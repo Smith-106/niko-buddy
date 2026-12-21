@@ -619,74 +619,78 @@ function VerifyBackupCard({
   tOr: BackupTranslateFn
 }) {
   return (
-    <div className="rounded-lg border p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <BadgeCheck className="h-5 w-5 shrink-0 text-primary" />
-        <h3 className="font-medium">{tOr("novel.backupExport.verifyTitle", "验证备份包")}</h3>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        {tOr(
-          "novel.backupExport.verifyDescription",
-          "恢复前预检备份包：容器 SHA-256（优先 .sha256 sidecar）+ 包内 manifest 内容摘要，只校验不落盘。",
-        )}
-      </p>
-      <Button onClick={onVerify} disabled={!projectPath || isBusy !== null} variant="outline">
-        {isBusy === "verify" ? (
-          <>
-            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {tOr("novel.backupExport.verifying", "验证中...")}
-          </>
-        ) : (
-          <>
-            <FileSearch className="mr-2 h-4 w-4 shrink-0" />
-            {tOr("novel.backupExport.verifyButton", "选择备份包并验证")}
-          </>
-        )}
-      </Button>
-      {verifyResult && (
-        <div className="text-sm space-y-1">
-          {verifyResult.success ? (
-            <div className="flex items-start gap-2 text-success-foreground">
-              <CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0" />
-              <div className="space-y-1">
-                <p>
-                  {tOr("novel.backupExport.verifySuccess", "验证通过")}：
-                  {verifyResult.fileCount} {tOr("novel.backupExport.filesUnit", "个文件")}，
-                  {tOr("novel.backupExport.verifyContentDigest", "内容摘要校验")}{" "}
-                  {verifyResult.contentDigestVerified ? "✓" : "✗"}
-                  {verifyResult.formatVersion !== undefined
-                    ? ` · ${tOr("novel.backupExport.verifyFormatVersion", `格式版本：v${verifyResult.formatVersion}`, { version: verifyResult.formatVersion })}`
-                    : ""}
-                </p>
-                {verifyResult.componentCounts ? (
-                  <p className="text-xs text-muted-foreground" data-testid="verify-component-summary">
-                    {formatVerifyComponents(verifyResult.componentCounts, tOr)}
-                  </p>
-                ) : null}
-                {verifyResult.computedChecksum && (
-                  <p className="font-mono text-xs break-all text-muted-foreground select-all">
-                    SHA-256: {verifyResult.computedChecksum}
-                  </p>
-                )}
-                {verifyResult.containerChecksumMatches === null && (
-                  <p className="text-xs text-warning-foreground">
-                    {tOr(
-                      "novel.backupExport.verifyShaMissing",
-                      "没有找到旁边的校验文件：这次只检查包里的内容是否完整。建议重新导出，才能做完整校验。",
-                    )}
-                  </p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-start gap-2 text-destructive">
-              <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
-              <p>{verifyResult.error}</p>
-            </div>
-          )}
-          <BackupWarnings items={verifyResult.warnings} />
+    <div className="flex h-full flex-col justify-between gap-3 rounded-lg border p-4">
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <BadgeCheck className="h-5 w-5 shrink-0 text-primary" />
+          <h3 className="font-medium">{tOr("novel.backupExport.verifyTitle", "验证备份包")}</h3>
         </div>
-      )}
+        <p className="text-sm text-muted-foreground">
+          {tOr(
+            "novel.backupExport.verifyDescription",
+            "恢复前预检备份包：容器 SHA-256（优先 .sha256 sidecar）+ 包内 manifest 内容摘要，只校验不落盘。",
+          )}
+        </p>
+      </div>
+      <div className="space-y-3">
+        <Button onClick={onVerify} disabled={!projectPath || isBusy !== null} variant="outline">
+          {isBusy === "verify" ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
+              {tOr("novel.backupExport.verifying", "验证中...")}
+            </>
+          ) : (
+            <>
+              <FileSearch className="mr-2 h-4 w-4 shrink-0" />
+              {tOr("novel.backupExport.verifyButton", "选择备份包并验证")}
+            </>
+          )}
+        </Button>
+        {verifyResult && (
+          <div className="text-sm space-y-1">
+            {verifyResult.success ? (
+              <div className="flex items-start gap-2 text-success-foreground">
+                <CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                <div className="space-y-1">
+                  <p>
+                    {tOr("novel.backupExport.verifySuccess", "验证通过")}：
+                    {verifyResult.fileCount} {tOr("novel.backupExport.filesUnit", "个文件")}，
+                    {tOr("novel.backupExport.verifyContentDigest", "内容摘要校验")}{" "}
+                    {verifyResult.contentDigestVerified ? "✓" : "✗"}
+                    {verifyResult.formatVersion !== undefined
+                      ? ` · ${tOr("novel.backupExport.verifyFormatVersion", `格式版本：v${verifyResult.formatVersion}`, { version: verifyResult.formatVersion })}`
+                      : ""}
+                  </p>
+                  {verifyResult.componentCounts ? (
+                    <p className="text-xs text-muted-foreground" data-testid="verify-component-summary">
+                      {formatVerifyComponents(verifyResult.componentCounts, tOr)}
+                    </p>
+                  ) : null}
+                  {verifyResult.computedChecksum && (
+                    <p className="font-mono text-xs break-all text-muted-foreground select-all">
+                      SHA-256: {verifyResult.computedChecksum}
+                    </p>
+                  )}
+                  {verifyResult.containerChecksumMatches === null && (
+                    <p className="text-xs text-warning-foreground">
+                      {tOr(
+                        "novel.backupExport.verifyShaMissing",
+                        "没有找到旁边的校验文件：这次只检查包里的内容是否完整。建议重新导出，才能做完整校验。",
+                      )}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-destructive">
+                <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                <p>{verifyResult.error}</p>
+              </div>
+            )}
+            <BackupWarnings items={verifyResult.warnings} />
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -713,75 +717,79 @@ function RestoreBackupCard({
     : false
 
   return (
-    <div className="rounded-lg border p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <ArchiveRestore className="h-5 w-5 shrink-0 text-primary" />
-        <h3 className="font-medium">{tOr("novel.backupExport.restoreTitle", "从备份包恢复")}</h3>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        {tOr(
-          "novel.backupExport.restoreDescription",
-          "校验（SHA-256 + 内容摘要）通过后原子替换当前项目数据；替换前自动备份现状到 backups/auto/。",
-        )}
-      </p>
-      <Button onClick={onRestore} disabled={!projectPath || isBusy !== null} variant="outline">
-        {isBusy === "restore" ? (
-          <>
-            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {tOr("novel.backupExport.restoring", "恢复中...")}
-          </>
-        ) : (
-          <>
-            <ArchiveRestore className="mr-2 h-4 w-4 shrink-0" />
-            {tOr("novel.backupExport.restoreButton", "选择备份包并恢复")}
-          </>
-        )}
-      </Button>
-      {restoreResult && (
-        <div className="text-sm space-y-1">
-          {restoreResult.success ? (
-            <div className="flex items-start gap-2 text-success-foreground">
-              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
-              <div className="space-y-1">
-                <p>
-                  {tOr("novel.backupExport.restoreSuccess", "恢复成功")}：
-                  {restoreResult.restoredFiles} {tOr("novel.backupExport.filesUnit", "个文件")}
-                  {restoreResult.formatVersion !== undefined
-                    ? ` · ${tOr("novel.backupExport.restoreFormatVersion", `备份格式：v${restoreResult.formatVersion}`, { version: restoreResult.formatVersion })}`
-                    : ""}
-                </p>
-                <p className="text-xs text-muted-foreground" data-testid="restore-components-detail">
-                  {[
-                    `${tOr("novel.backupExport.restoreComponentStatus", "写作状态")}：${restoreResult.restoredStatus ? "✓" : "—"}`,
-                    `${tOr("novel.backupExport.restoreComponentDrafts", "旧草稿工件")}：${restoreResult.restoredDrafts ? "✓" : "—"}`,
-                    `${tOr("novel.backupExport.restoreComponentCanon", "事实库")}：${restoreResult.restoredCanonLancedb ? "✓" : "—"}`,
-                    ...(showV2Flags
-                      ? [
-                          `${tOr("novel.backupExport.restoreComponentWiki", "正文与设定")}：${restoreResult.restoredWiki ? "✓" : "—"}`,
-                          `${tOr("novel.backupExport.restoreComponentSnapshots", "历史快照")}：${restoreResult.restoredSnapshots ? "✓" : "—"}`,
-                          `${tOr("novel.backupExport.restoreComponentQmDrafts", "草稿箱")}：${restoreResult.restoredQmDrafts ? "✓" : "—"}`,
-                          `${tOr("novel.backupExport.restoreComponentRootDocs", "书魂文档")}：${restoreResult.restoredRootDocs ? "✓" : "—"}`,
-                        ]
-                      : []),
-                  ].join(" · ")}
-                </p>
-                {restoreResult.autoBackupPath && (
-                  <p className="text-xs text-muted-foreground">
-                    {tOr("novel.backupExport.autoBackupTaken", "替换前自动备份")}:{" "}
-                    {restoreResult.autoBackupPath}
-                  </p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-start gap-2 text-destructive">
-              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-              <p>{restoreResult.error}</p>
-            </div>
-          )}
-          <BackupWarnings items={restoreResult.warnings} />
+    <div className="flex h-full flex-col justify-between gap-3 rounded-lg border p-4">
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <ArchiveRestore className="h-5 w-5 shrink-0 text-primary" />
+          <h3 className="font-medium">{tOr("novel.backupExport.restoreTitle", "从备份包恢复")}</h3>
         </div>
-      )}
+        <p className="text-sm text-muted-foreground">
+          {tOr(
+            "novel.backupExport.restoreDescription",
+            "校验（SHA-256 + 内容摘要）通过后原子替换当前项目数据；替换前自动备份现状到 backups/auto/。",
+          )}
+        </p>
+      </div>
+      <div className="space-y-3">
+        <Button onClick={onRestore} disabled={!projectPath || isBusy !== null} variant="outline">
+          {isBusy === "restore" ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
+              {tOr("novel.backupExport.restoring", "恢复中...")}
+            </>
+          ) : (
+            <>
+              <ArchiveRestore className="mr-2 h-4 w-4 shrink-0" />
+              {tOr("novel.backupExport.restoreButton", "选择备份包并恢复")}
+            </>
+          )}
+        </Button>
+        {restoreResult && (
+          <div className="text-sm space-y-1">
+            {restoreResult.success ? (
+              <div className="flex items-start gap-2 text-success-foreground">
+                <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+                <div className="space-y-1">
+                  <p>
+                    {tOr("novel.backupExport.restoreSuccess", "恢复成功")}：
+                    {restoreResult.restoredFiles} {tOr("novel.backupExport.filesUnit", "个文件")}
+                    {restoreResult.formatVersion !== undefined
+                      ? ` · ${tOr("novel.backupExport.restoreFormatVersion", `备份格式：v${restoreResult.formatVersion}`, { version: restoreResult.formatVersion })}`
+                      : ""}
+                  </p>
+                  <p className="text-xs text-muted-foreground" data-testid="restore-components-detail">
+                    {[
+                      `${tOr("novel.backupExport.restoreComponentStatus", "写作状态")}：${restoreResult.restoredStatus ? "✓" : "—"}`,
+                      `${tOr("novel.backupExport.restoreComponentDrafts", "旧草稿工件")}：${restoreResult.restoredDrafts ? "✓" : "—"}`,
+                      `${tOr("novel.backupExport.restoreComponentCanon", "事实库")}：${restoreResult.restoredCanonLancedb ? "✓" : "—"}`,
+                      ...(showV2Flags
+                        ? [
+                            `${tOr("novel.backupExport.restoreComponentWiki", "正文与设定")}：${restoreResult.restoredWiki ? "✓" : "—"}`,
+                            `${tOr("novel.backupExport.restoreComponentSnapshots", "历史快照")}：${restoreResult.restoredSnapshots ? "✓" : "—"}`,
+                            `${tOr("novel.backupExport.restoreComponentQmDrafts", "草稿箱")}：${restoreResult.restoredQmDrafts ? "✓" : "—"}`,
+                            `${tOr("novel.backupExport.restoreComponentRootDocs", "书魂文档")}：${restoreResult.restoredRootDocs ? "✓" : "—"}`,
+                          ]
+                        : []),
+                    ].join(" · ")}
+                  </p>
+                  {restoreResult.autoBackupPath && (
+                    <p className="text-xs text-muted-foreground">
+                      {tOr("novel.backupExport.autoBackupTaken", "替换前自动备份")}:{" "}
+                      {restoreResult.autoBackupPath}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-destructive">
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                <p>{restoreResult.error}</p>
+              </div>
+            )}
+            <BackupWarnings items={restoreResult.warnings} />
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -800,49 +808,53 @@ function AutoBackupCard({
   tOr: BackupTranslateFn
 }) {
   return (
-    <div className="rounded-lg border p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
-        <h3 className="font-medium">{tOr("novel.backupExport.autoTitle", "自动备份（替换设定或迁移之前）")}</h3>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        {tOr(
-          "novel.backupExport.autoDescription",
-          "在替换正式设定或做数据结构迁移之前，先把当前项目存一份带校验的快照，放在项目内的自动备份目录。",
-        )}
-      </p>
-      <Button onClick={onAutoBackup} disabled={!projectPath || isBusy !== null} variant="outline">
-        {isBusy === "auto" ? (
-          <>
-            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {tOr("novel.backupExport.autoRunning", "备份中...")}
-          </>
-        ) : (
-          <>
-            <ShieldCheck className="mr-2 h-4 w-4 shrink-0" />
-            {tOr("novel.backupExport.autoButton", "立即自动备份")}
-          </>
-        )}
-      </Button>
-      {autoResult && (
-        <div className="text-sm space-y-1">
-          {autoResult.success ? (
-            <div className="flex items-start gap-2 text-success-foreground">
-              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
-              <div className="space-y-1">
-                <p>{tOr("novel.backupExport.autoSuccess", "自动备份完成")}</p>
-                <p className="text-xs text-muted-foreground break-all">{autoResult.backupPath}</p>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-start gap-2 text-destructive">
-              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-              <p>{autoResult.error}</p>
-            </div>
-          )}
-          <BackupWarnings items={autoResult.warnings} />
+    <div className="flex h-full flex-col justify-between gap-3 rounded-lg border p-4">
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
+          <h3 className="font-medium">{tOr("novel.backupExport.autoTitle", "自动备份（替换设定或迁移之前）")}</h3>
         </div>
-      )}
+        <p className="text-sm text-muted-foreground">
+          {tOr(
+            "novel.backupExport.autoDescription",
+            "在替换正式设定或做数据结构迁移之前，先把当前项目存一份带校验的快照，放在项目内的自动备份目录。",
+          )}
+        </p>
+      </div>
+      <div className="space-y-3">
+        <Button onClick={onAutoBackup} disabled={!projectPath || isBusy !== null} variant="outline">
+          {isBusy === "auto" ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
+              {tOr("novel.backupExport.autoRunning", "备份中...")}
+            </>
+          ) : (
+            <>
+              <ShieldCheck className="mr-2 h-4 w-4 shrink-0" />
+              {tOr("novel.backupExport.autoButton", "立即自动备份")}
+            </>
+          )}
+        </Button>
+        {autoResult && (
+          <div className="text-sm space-y-1">
+            {autoResult.success ? (
+              <div className="flex items-start gap-2 text-success-foreground">
+                <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+                <div className="space-y-1">
+                  <p>{tOr("novel.backupExport.autoSuccess", "自动备份完成")}</p>
+                  <p className="text-xs text-muted-foreground break-all">{autoResult.backupPath}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-destructive">
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                <p>{autoResult.error}</p>
+              </div>
+            )}
+            <BackupWarnings items={autoResult.warnings} />
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -971,6 +983,7 @@ function BackupCloudSection({
 export function BackupExportView() {
   const { t } = useTranslation()
   const currentProject = useWikiStore((s) => s.project)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const projectPath = currentProject?.path ?? ""
   const lifecycle = useBackupExportLifecycle(projectPath)
   const BACKUP_HISTORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
@@ -1093,7 +1106,14 @@ export function BackupExportView() {
 
       {projectPath ? (
         <div className="rounded-lg border" data-testid="snapshot-timeline-section">
-          <SnapshotTimeline projectPath={projectPath} />
+          <SnapshotTimeline
+            projectPath={projectPath}
+            onRestored={() => {
+              bumpDataVersion?.()
+              void lifecycle.refreshBackupHistory()
+              void lifecycle.refreshScopeInventory()
+            }}
+          />
         </div>
       ) : null}
       </div>

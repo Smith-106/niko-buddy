@@ -582,28 +582,16 @@ impl crate::mcp_server::registry::McpTool for DraftPatchTool {
                     "maxItems": DRAFT_PATCH_MAX_EDITS,
                     "description": "1..=25 ordered surgical edits (total chars across find/replace/replacement <= 100000); each item is either {find, replace, occurrence?} or 1-based inclusive {startLine, endLine, replacement}",
                     "items": {
-                        "oneOf": [
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "find": { "type": "string", "minLength": 1 },
-                                    "replace": { "type": "string" },
-                                    "occurrence": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_OCCURRENCE }
-                                },
-                                "required": ["find", "replace"],
-                                "additionalProperties": false
-                            },
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "startLine": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_LINE },
-                                    "endLine": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_LINE },
-                                    "replacement": { "type": "string" }
-                                },
-                                "required": ["startLine", "endLine", "replacement"],
-                                "additionalProperties": false
-                            }
-                        ]
+                        "type": "object",
+                        "properties": {
+                            "find": { "type": "string", "minLength": 1, "description": "Exact text to locate (search-and-replace mode; mutually exclusive with startLine/endLine/replacement)" },
+                            "replace": { "type": "string", "description": "Replacement text for `find`" },
+                            "occurrence": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_OCCURRENCE, "description": "Optional 1-based occurrence index when `find` appears multiple times" },
+                            "startLine": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_LINE, "description": "1-based inclusive start line (line-range mode; mutually exclusive with find/replace)" },
+                            "endLine": { "type": "integer", "minimum": 1, "maximum": DRAFT_PATCH_MAX_LINE, "description": "1-based inclusive end line" },
+                            "replacement": { "type": "string", "description": "Replacement text for [startLine..=endLine]" }
+                        },
+                        "additionalProperties": false
                     }
                 },
                 "note": {
@@ -908,9 +896,15 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
                 },
                 "dimensionScores": {
                     "type": "object",
-                    "maxProperties": DRAFT_REVIEW_MAX_DIMENSIONS,
-                    "propertyNames": { "type": "string", "enum": DRAFT_REVIEW_DIMENSION_KEYS },
-                    "additionalProperties": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                    "properties": {
+                        "thrill": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                        "consistency": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                        "pacing": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                        "character": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                        "continuity": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                        "pull": { "type": "number", "minimum": 0.0, "maximum": 10.0 }
+                    },
+                    "additionalProperties": false,
                     "description": "Optional per-dimension score map (<= 6 entries, each 0.0..=10.0; canonical six keys: thrill, consistency, pacing, character, continuity, pull)"
                 },
                 "summary": {

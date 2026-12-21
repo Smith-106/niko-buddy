@@ -88,39 +88,60 @@ function syncCustomCardActivation(
   }
 }
 
+function toCustomProviderCard(
+  key: string,
+  config: ProviderOverride,
+  defaultLabel: string,
+): CustomProviderCard {
+  return {
+    id: key,
+    label: config.label || defaultLabel,
+    apiMode: config.apiMode || "chat_completions",
+    baseUrl: config.baseUrl || "",
+    apiKey: config.apiKey || "",
+    model: config.model || "",
+    maxContextSize: config.maxContextSize,
+    reasoning: config.reasoning,
+    promptCacheTtl: config.promptCacheTtl,
+    httpConnectTimeoutMs: config.httpConnectTimeoutMs,
+    httpHeaderTimeoutMs: config.httpHeaderTimeoutMs,
+    httpStreamIdleMs: config.httpStreamIdleMs,
+    enabled: config.enabled ?? true,
+    savedModels: config.savedModels || [],
+  }
+}
+
+function mergeExternalCustomCards(
+  prev: CustomProviderCard[],
+  providerConfigs: Record<string, ProviderOverride>,
+  defaultLabel: string,
+): CustomProviderCard[] {
+  const customKeys = Object.keys(providerConfigs).filter((k) => k.startsWith("custom-"))
+  const existingIds = new Set(prev.map((c) => c.id))
+  const added = customKeys
+    .filter((key) => !existingIds.has(key))
+    .map((key) => toCustomProviderCard(key, providerConfigs[key], defaultLabel))
+  return added.length === 0 ? prev : [...prev, ...added]
+}
+
 export function CustomProviderCards() {
   const { t } = useTranslation()
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
   const setProviderConfigs = useWikiStore((s) => s.setProviderConfigs)
   const activePresetId = useWikiStore((s) => s.activePresetId)
   const setActivePresetId = useWikiStore((s) => s.setActivePresetId)
+  const defaultLabel = t("settings.sections.shared.defaultCustomLabel")
 
-  // Load existing custom provider configs as cards
-  const [cards, setCards] = useState<CustomProviderCard[]>(() => {
-    const customKeys = Object.keys(providerConfigs).filter((k) => k.startsWith("custom-"))
-    return customKeys.map((key) => {
-      const config = providerConfigs[key]
-      return {
-        id: key,
-        label: config.label || t("settings.sections.shared.defaultCustomLabel"),
-        apiMode: config.apiMode || "chat_completions",
-        baseUrl: config.baseUrl || "",
-        apiKey: config.apiKey || "",
-        model: config.model || "",
-        maxContextSize: config.maxContextSize,
-        reasoning: config.reasoning,
-        promptCacheTtl: config.promptCacheTtl,
-        httpConnectTimeoutMs: config.httpConnectTimeoutMs,
-        httpHeaderTimeoutMs: config.httpHeaderTimeoutMs,
-        httpStreamIdleMs: config.httpStreamIdleMs,
-        enabled: config.enabled ?? true,
-        savedModels: config.savedModels || [],
-      }
-    })
-  })
+  const [cards, setCards] = useState<CustomProviderCard[]>(() =>
+    mergeExternalCustomCards([], providerConfigs, defaultLabel),
+  )
 
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
   const lastCardIdRef = useRef(0)
+
+  useEffect(() => {
+    setCards((prev) => mergeExternalCustomCards(prev, providerConfigs, defaultLabel))
+  }, [providerConfigs, defaultLabel])
 
   function enqueuePersist(task: () => Promise<void>, label: string) {
     persistQueueRef.current = persistQueueRef.current

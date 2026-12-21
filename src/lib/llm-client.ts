@@ -832,7 +832,7 @@ async function readHttpSseStream(ctx: HttpSseReadContext): Promise<void> {
   }
   const endParseErr = getSseStreamEndError(result.tracker, result.hasMeaningfulOutput)
   if (endParseErr) { ctx.onError(endParseErr); return }
-  if (contentCharsEmitted === 0 && reasoningCharsObserved >= 200) {
+  if (contentCharsEmitted === 0 && reasoningCharsObserved > 0) {
     ctx.onError(new Error(
       `模型只输出了 ${reasoningCharsObserved.toLocaleString()} 字符的思考内容，但没有输出正文。` +
       `这通常表示接口触发了思考 token 上限、模型没有从思考阶段切换到正式回答，或当前兼容接口的流式输出不完整。` +

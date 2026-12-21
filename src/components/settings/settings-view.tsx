@@ -449,7 +449,7 @@ function SettingsNavSidebar({
   }, [normalizedQuery, t])
 
   return (
-    <aside className="flex shrink-0 flex-col border-b bg-muted/30 md:w-60 md:border-b-0 md:border-r">
+    <aside className="flex shrink-0 flex-col border-b bg-muted/30 md:w-72 md:border-b-0 md:border-r">
       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3 text-xs font-semibold uppercase tracking-wider md:pt-4">
         <PanelHeaderWithHelp
           title={t("settings.title")}

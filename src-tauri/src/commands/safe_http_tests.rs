@@ -1050,3 +1050,39 @@ fn w3c_safe_http_policy_unknown_port_and_trailing_dot_pin() {
         "build_hop_client must succeed for trailing-dot host"
     );
 }
+
+#[tokio::test]
+async fn bug00_tun_fake_ip_allowed_for_public_https_domain_and_blocked_for_ip_literal() {
+    // 1. Raw IP literal in 198.18.0.0/15 remains strictly blocked at URL policy stage.
+    assert!(validate_outbound_url_policy("https://198.18.5.245/v1/embeddings").is_err());
+    assert!(validate_outbound_url_policy("https://198.19.255.1/v1/chat").is_err());
+
+    // 2. Public HTTPS domain resolved through Clash/Mihomo TUN Fake-IP (198.18.0.0/15) is permitted.
+    let validated = validate_outbound_url_policy("https://api.siliconflow.cn/v1/embeddings")
+        .expect("public https domain allowed by policy");
+    let fake_ip = IpAddr::V4(Ipv4Addr::new(198, 18, 5, 245));
+    let resolved = resolve_and_validate_addrs(&validated, |_, port| async move {
+        Ok(vec![SocketAddr::new(fake_ip, port)])
+    })
+    .await
+    .expect("TUN Fake-IP must be allowed for resolved public HTTPS domains")
+    .expect("pinned socket addr");
+    assert_eq!(resolved, vec![SocketAddr::new(fake_ip, 443)]);
+
+    // 3. Real SSRF targets (loopback / RFC1918 / link-local metadata / CGNAT) remain blocked.
+    for blocked_ip in [
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+    ] {
+        assert!(
+            resolve_and_validate_addrs(&validated, |_, port| async move {
+                Ok(vec![SocketAddr::new(blocked_ip, port)])
+            })
+            .await
+            .is_err(),
+            "SSRF target {blocked_ip} must stay blocked"
+        );
+    }
+}

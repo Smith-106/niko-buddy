@@ -342,7 +342,7 @@ async function executeDraftConfirmAdopt(params: {
           error: toErrorMessage(cancelErr),
         })
       })
-      state.setSettled(false); state.setLastIngestStatus(null)
+      state.setSettled(false); state.setNoteTone("error"); state.setLastIngestStatus(null)
       state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.notAdopted", { defaultValue: "没有写入正式章" }))
     }
   } finally {
@@ -367,7 +367,7 @@ async function askAdoptDraftAction(
     target = await resolveChapterDraftAdoptionTarget(projectPath, draft, selectedFile)
   } catch (error) {
     if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
-    state.setLastIngestStatus(null)
+    state.setNoteTone("error"); state.setLastIngestStatus(null)
     state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.resolveTargetFailed", { defaultValue: "不能确定正式章位置" }))
     return
   }

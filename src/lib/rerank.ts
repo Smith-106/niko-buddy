@@ -399,16 +399,30 @@ function buildRerankCacheSignature<T extends RerankCandidate>(
   query: string,
   candidates: T[],
   options: RerankOptions,
+  rerankConfig?: RerankConfig,
 ): { cacheKey: string; candidatesKey: string } {
   const modeTag = wantsLocalRust && tauriRuntime ? "local_rust" : "remote"
+  const mainLlm = rerankConfig?.useMainLlm ? (options.llmConfig ?? getOptionalWikiState()?.llmConfig) : undefined
+  const cfgTag = rerankConfig
+    ? rerankConfig.useMainLlm
+      ? `main:${mainLlm?.provider ?? ""}:${mainLlm?.model ?? ""}:${mainLlm?.customEndpoint ?? ""}`
+      : `own:${rerankConfig.provider}:${rerankConfig.model}:${rerankConfig.customEndpoint ?? ""}`
+    : "default"
   const qLen = options.queryEmbedding?.length ?? 0
   const matchedEmbeds = qLen > 0
     ? candidates.filter((c) => c.embedding?.length === qLen).length
     : 0
   const embedTag = qLen > 0 ? `q${qLen}:c${matchedEmbeds}` : "lex"
   const candidatesKey = candidates.map((c) => c.path ?? c.title).join("|")
-  const cacheKey = `${modeTag}::${embedTag}::${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
+  const cacheKey = `${modeTag}::${cfgTag}::${embedTag}::${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
   return { cacheKey, candidatesKey }
+}
+
+function shouldUseDirectHttpRerank(
+  rerankConfig: RerankConfig | undefined,
+  modelConfig: LlmConfig,
+): boolean {
+  return !rerankConfig?.useMainLlm && isRerankCapableEndpoint(modelConfig)
 }
 
 export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
@@ -444,6 +458,7 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     query,
     candidates,
     options,
+    rerankConfig,
   )
   const cached = rerankCache.get(cacheKey)
   if (cached && Date.now() - cached.cachedAt < RERANK_CACHE_TTL_MS) {
@@ -476,7 +491,7 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
   }
 
-  const remoteResult = isRerankCapableEndpoint(modelConfig)
+  const remoteResult = shouldUseDirectHttpRerank(rerankConfig, modelConfig)
     ? await runDirectHttpRerank(modelConfig, query, candidates, candidateLimit, options.topK)
     : await runLlmJsonRerank(modelConfig, query, candidates, candidateLimit, options)
 

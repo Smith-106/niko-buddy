@@ -36,7 +36,8 @@ const EMPTY_FORM: ModelFormData = {
 
 async function fetchModelCountViaHttp(endpoint: string, apiKey: string): Promise<number> {
   const httpFetch = await getHttpFetch()
-  const response = await httpFetch(`${endpoint}/models`, {
+  const base = endpoint.trim().replace(/\/+$/, "")
+  const response = await httpFetch(`${base}/models`, {
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -46,7 +47,8 @@ async function fetchModelCountViaHttp(endpoint: string, apiKey: string): Promise
 
 async function probeSavedModelViaHttp(endpoint: string, apiKey: string, modelName: string): Promise<void> {
   const httpFetch = await getHttpFetch()
-  const response = await httpFetch(`${endpoint}/chat/completions`, {
+  const base = endpoint.trim().replace(/\/+$/, "")
+  const response = await httpFetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({ model: modelName, messages: [{ role: "user", content: "Hi" }], max_tokens: 10 }),

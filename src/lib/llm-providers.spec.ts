@@ -2181,4 +2181,20 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
       })
     }
   })
+
+  it("BUG-04 回归：OpenAI 兼容请求体在多轮 assistant 工具消息中保留 reasoning_content", () => {
+    const body = getProviderConfig(
+      customConfig({ apiMode: "chat_completions", model: "deepseek-v4.1-flash", customEndpoint: "https://cpa.nikoniko.tech/v1" }),
+    ).buildBody([
+      { role: "user", content: "检查设定" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning_content: "先查阅人物卡再回答",
+        tool_calls: [{ id: "tc-1", type: "function", function: { name: "canon_query", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: "tc-1", content: "ok" },
+    ]) as { messages: Array<{ role: string; reasoning_content?: string }> }
+    expect(body.messages[1]?.reasoning_content).toBe("先查阅人物卡再回答")
+  })
 })

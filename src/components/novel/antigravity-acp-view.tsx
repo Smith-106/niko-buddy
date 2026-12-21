@@ -302,6 +302,10 @@ function useAcpViewLocalState(initialHttpMcp: boolean, initialCwd: string, proje
   }
 }
 
+function syncHttpMcpWhenConnected(status: { connected: boolean; httpMcpEnabled: boolean }, setEnableHttpMcp: (enabled: boolean) => void) {
+  if (status.connected) setEnableHttpMcp(status.httpMcpEnabled)
+}
+
 function useAcpLifecycleSync(params: {
   projectPath: string | undefined
   state: ReturnType<typeof useAcpViewLocalState>
@@ -376,7 +380,7 @@ function useAcpLifecycleSync(params: {
         if (handoffSlot && effectiveStatus.activeSlot !== handoffSlot) {
           useAntigravityAcpStore.getState().setActiveSlot(handoffSlot)
         }
-        setEnableHttpMcp(effectiveStatus.httpMcpEnabled)
+        syncHttpMcpWhenConnected(effectiveStatus, setEnableHttpMcp)
         if (effectiveStatus.cwd) setWorkspacePath(effectiveStatus.cwd)
       } else {
         const handoffSlot = useAntigravityAcpStore.getState().consumeSlotHandoff()
@@ -404,7 +408,7 @@ function useAcpLifecycleSync(params: {
         if (nextMcp) setMcpStatus(nextMcp)
         if (nextStatus) {
           applyStatusSnapshot(nextStatus)
-          if (nextStatus.connected) setEnableHttpMcp(nextStatus.httpMcpEnabled)
+          syncHttpMcpWhenConnected(nextStatus, setEnableHttpMcp)
         }
       })
     }

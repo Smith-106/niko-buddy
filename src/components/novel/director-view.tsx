@@ -14,6 +14,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { writeFileAtomic, createDirectory, fileExists, listDirectory } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { toast } from "@/lib/toast"
 import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { Play, Rocket, PenLine, Settings as SettingsIcon } from "lucide-react"
 import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
@@ -87,6 +88,10 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
 
   useEffect(() => {
     let cancelled = false
+    setPersisted(null)
+    setStarted(false)
+    setSnapshot(null)
+    setArtifacts({})
     void (async () => {
       const has = await hasPersistedDirectorState(projectId)
       if (cancelled) return
@@ -551,6 +556,136 @@ function DirectorNextStepBar({ onGotoWriting, onGotoMainControl }: { onGotoWriti
  * MIG-001：阶段门输入改为从项目真实产物自动采集（world-blueprint store /
  * entities characters / wiki-outlines / snapshots），不再依赖手动 checkbox。
  */
+function useDirectorQuickActions({
+  project,
+  projectId,
+  ideaTitle,
+  persisted,
+  artifacts,
+  setBusy,
+  setGap,
+  setPersisted,
+  setStarted,
+  setProgress,
+  refreshSnapshot,
+  appendLog,
+  setFileTree,
+  bumpDataVersion,
+  setSelectedFile,
+  setActiveView,
+  t,
+}: {
+  project: ReturnType<typeof useWikiStore.getState>["project"]
+  projectId: string
+  ideaTitle: string
+  persisted: DirectorPersistedFile | null
+  artifacts: DirectorStageArtifacts
+  setBusy: (busy: boolean) => void
+  setGap: (gap: string | null) => void
+  setPersisted: (file: DirectorPersistedFile) => void
+  setStarted: (started: boolean) => void
+  setProgress: (progress: DirectorPanelProgress) => void
+  refreshSnapshot: () => Promise<void>
+  appendLog: AppendLogFn
+  setFileTree: ReturnType<typeof useWikiStore.getState>["setFileTree"]
+  bumpDataVersion: () => void
+  setSelectedFile: (path: string | null) => void
+  setActiveView: ReturnType<typeof useWikiStore.getState>["setActiveView"]
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const handleStart = useCallback(async () => {
+    setBusy(true)
+    try {
+      const file: DirectorPersistedFile = { fileVersion: 1, state: createDirectorPipeline(), ideaInput: { title: "", genre: "", coreConflict: "" } }
+      await saveDirectorPersisted(projectId, file)
+      setPersisted(file)
+      setStarted(true)
+      setGap(null)
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("DirectorView", "handleStart failed", { projectId, error: msg })
+      setGap(msg)
+      toast.error(msg)
+    } finally {
+      setBusy(false)
+    }
+  }, [projectId, setBusy, setGap, setPersisted, setStarted])
+
+  const handleRetry = useCallback(async () => {
+    const active = persisted!
+    setBusy(true)
+    setGap(null)
+    appendLog("info", t("directorPanel.logRetry", { defaultValue: "重试当前阶段" }))
+    try {
+      const file = { ...active, state: retryDirector(active.state) }
+      await saveDirectorPersisted(projectId, file)
+      setPersisted(file)
+      setProgress({ status: "idle", artifacts, error: null })
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("DirectorView", "handleRetry failed", { projectId, error: msg })
+      appendLog("error", msg)
+      setGap(msg)
+      toast.error(msg)
+    } finally {
+      setBusy(false)
+    }
+  }, [artifacts, persisted, projectId, appendLog, setBusy, setGap, setPersisted, setProgress, t])
+
+  const handleGenerateBlueprint = useCallback(async () => {
+    setBusy(true)
+    setGap(null)
+    try {
+      const bp = await deriveAndSaveWorldBlueprint(projectId)
+      await refreshSnapshot()
+      const total = Object.values(bp.layers).reduce((n, arr) => n + (arr?.length ?? 0), 0)
+      if (total === 0) {
+        appendLog("info", t("directorPanel.logBlueprintEmpty", { defaultValue: "世界骨架为空：未检测到项目实体" }))
+        setGap(t("directorPanel.blueprintEmpty", { defaultValue: "未检测到项目实体——世界骨架暂为空。请先写作或建立角色/地点/组织等实体后再生成。" }))
+      } else {
+        appendLog("success", t("directorPanel.logBlueprintDone", { defaultValue: "已根据实体生成世界骨架草稿" }))
+        setGap(t("directorPanel.blueprintDone", { defaultValue: "已根据实体生成世界骨架草稿。" }))
+      }
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("DirectorView", "handleGenerateBlueprint failed", { projectId, error: msg })
+      appendLog("error", msg)
+      setGap(msg)
+      toast.error(msg)
+    } finally {
+      setBusy(false)
+    }
+  }, [projectId, refreshSnapshot, setBusy, setGap, t, appendLog])
+
+  const handleLocalWrite = useCallback(async () => {
+    if (!project) return
+    setBusy(true)
+    try {
+      const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
+      const chapterPath = await createNextLocalChapter(pp, ideaTitle, (num) =>
+        t("directorPanel.defaultChapterTitle", { defaultValue: "第{{num}}章", num }),
+      )
+      try {
+        setFileTree(await listDirectory(pp))
+      } catch (err) {
+        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", { path: pp, error: toErrorMessage(err) })
+      }
+      bumpDataVersion()
+      setSelectedFile(chapterPath)
+      setActiveView("wiki")
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      logger.warn("DirectorView", "handleLocalWrite failed", { projectId, error: msg })
+      setGap(msg)
+      toast.error(msg)
+    } finally {
+      setBusy(false)
+    }
+  }, [project, projectId, ideaTitle, setBusy, setGap, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t])
+
+  return { handleStart, handleRetry, handleGenerateBlueprint, handleLocalWrite }
+}
+
 export function DirectorView({ projectId }: DirectorViewProps) {
   const { t } = useTranslation()
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -577,73 +712,11 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     projectId, llmConfig, persisted, artifacts, setPersisted, setBusy, setGap, setProgress, refreshArtifacts, refreshSnapshot, appendLog,
   })
 
-  const handleStart = useCallback(async () => {
-    setBusy(true)
-    try {
-      const file: DirectorPersistedFile = { fileVersion: 1, state: createDirectorPipeline(), ideaInput: { title: "", genre: "", coreConflict: "" } }
-      await saveDirectorPersisted(projectId, file)
-      setPersisted(file)
-      setStarted(true)
-      setGap(null)
-    } finally {
-      setBusy(false)
-    }
-  }, [projectId, setPersisted, setStarted])
-
-  const handleRetry = useCallback(async () => {
-    const active = persisted!
-    setBusy(true)
-    setGap(null)
-    appendLog("info", t("directorPanel.logRetry", { defaultValue: "重试当前阶段" }))
-    try {
-      const file = { ...active, state: retryDirector(active.state) }
-      await saveDirectorPersisted(projectId, file)
-      setPersisted(file)
-      setProgress({ status: "idle", artifacts, error: null })
-    } finally {
-      setBusy(false)
-    }
-  }, [artifacts, persisted, projectId, appendLog, setPersisted, t])
-
-  const handleGenerateBlueprint = useCallback(async () => {
-    setBusy(true)
-    setGap(null)
-    try {
-      const bp = await deriveAndSaveWorldBlueprint(projectId)
-      await refreshSnapshot()
-      const total = Object.values(bp.layers).reduce((n, arr) => n + (arr?.length ?? 0), 0)
-      if (total === 0) {
-        appendLog("info", t("directorPanel.logBlueprintEmpty", { defaultValue: "世界骨架为空：未检测到项目实体" }))
-        setGap(t("directorPanel.blueprintEmpty", { defaultValue: "未检测到项目实体——世界骨架暂为空。请先写作或建立角色/地点/组织等实体后再生成。" }))
-      } else {
-        appendLog("success", t("directorPanel.logBlueprintDone", { defaultValue: "已根据实体生成世界骨架草稿" }))
-        setGap(t("directorPanel.blueprintDone", { defaultValue: "已根据实体生成世界骨架草稿。" }))
-      }
-    } finally {
-      setBusy(false)
-    }
-  }, [projectId, refreshSnapshot, t, appendLog])
-
-  const handleLocalWrite = useCallback(async () => {
-    if (!project) return
-    setBusy(true)
-    try {
-      const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
-      const chapterPath = await createNextLocalChapter(pp, ideaInput.title, (num) =>
-        t("directorPanel.defaultChapterTitle", { defaultValue: "第{{num}}章", num }),
-      )
-      try {
-        setFileTree(await listDirectory(pp))
-      } catch (err) {
-        logger.warn("DirectorView", "refresh file tree after local chapter write failed (non-fatal)", { path: pp, error: toErrorMessage(err) })
-      }
-      bumpDataVersion()
-      setSelectedFile(chapterPath)
-      setActiveView("wiki")
-    } finally {
-      setBusy(false)
-    }
-  }, [project, ideaInput.title, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t])
+  const { handleStart, handleRetry, handleGenerateBlueprint, handleLocalWrite } = useDirectorQuickActions({
+    project, projectId, ideaTitle: ideaInput.title, persisted, artifacts,
+    setBusy, setGap, setPersisted, setStarted, setProgress, refreshSnapshot,
+    appendLog, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t,
+  })
 
   const localizedLlmHealthLabel = t(llmHealth.labelKey, { defaultValue: llmHealth.label })
 

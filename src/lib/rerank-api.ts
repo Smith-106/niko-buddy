@@ -10,6 +10,7 @@ interface DirectRerankResponse {
   results?: Array<{
     index?: number
     relevance_score?: number
+    score?: number
   }>
 }
 
@@ -96,11 +97,17 @@ export async function requestDirectRerank(
 
     const data = await response.json() as DirectRerankResponse
     const results = data.results
-      ?.filter((item): item is { index: number; relevance_score?: number } => typeof item?.index === "number")
+      ?.filter((item): item is { index: number; relevance_score?: number; score?: number } => typeof item?.index === "number")
       .map((item) => ({
         index: item.index,
-        relevanceScore: typeof item.relevance_score === "number" ? item.relevance_score : 0,
+        relevanceScore:
+          typeof item.relevance_score === "number"
+            ? item.relevance_score
+            : typeof item.score === "number"
+              ? item.score
+              : 0,
       }))
+      .sort((a, b) => b.relevanceScore - a.relevanceScore)
 
     if (!results || results.length === 0) {
       throw new Error("重排接口已连通，但没有返回有效的 results 结果。")

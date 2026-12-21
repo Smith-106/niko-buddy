@@ -445,6 +445,21 @@ describe("EmbeddingSection", () => {
     )
   })
 
+  it("reindex 抛错回归：embedAllPages reject 后退出 running 状态并展示错误提示", async () => {
+    mocks.state.project = DEFAULT_PROJECT
+    mocks.embedAllPages.mockRejectedValueOnce(new Error("dimension rebuild failed"))
+    render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
+    await flushAsync()
+    expandPanel()
+
+    const reindexBtn = screen.getByText("settings.sections.embedding.reindexAll") as HTMLButtonElement
+    fireEvent.click(reindexBtn)
+    await flushAsync()
+
+    expect(screen.queryByText("settings.sections.embedding.reindexing")).toBeNull()
+    expect(screen.getByText(/dimension rebuild failed/)).toBeTruthy()
+  })
+
   it("reindex 无项目时按钮禁用", async () => {
     render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
     await flushAsync()

@@ -233,6 +233,35 @@ async fn coverage_pipeline_tools_metadata_and_bridge_calls() {
 }
 
 #[test]
+fn bug07_draft_patch_and_record_review_schemas_are_agy_gemini_compatible() {
+    let patch_schema_str = DraftPatchTool.input_schema().to_string();
+    assert!(
+        !patch_schema_str.contains("\"oneOf\""),
+        "draft.patch schema must not contain oneOf for AGY/Gemini compatibility: {patch_schema_str}"
+    );
+
+    let review_schema = DraftRecordReviewTool.input_schema();
+    let review_schema_str = review_schema.to_string();
+    assert!(
+        !review_schema_str.contains("\"propertyNames\""),
+        "draft.record_review schema must not contain propertyNames for AGY/Gemini compatibility: {review_schema_str}"
+    );
+    let dim_props = review_schema["properties"]["dimensionScores"]["properties"]
+        .as_object()
+        .expect("explicit dimensionScores properties");
+    for key in [
+        "thrill",
+        "consistency",
+        "pacing",
+        "character",
+        "continuity",
+        "pull",
+    ] {
+        assert!(dim_props.contains_key(key), "missing dimension key {key}");
+    }
+}
+
+#[test]
 fn coverage_draft_patch_and_record_review_validation_errors() {
     let sha = "b".repeat(64);
 

@@ -151,8 +151,13 @@ function SnapshotRestoreConfirmDialog({
             {t("timemachine.restore.truthSurface")}
           </p>
         ) : null}
-        <div className="mt-2 flex gap-2">
-          <button type="button" disabled={busy} onClick={onCancel}>
+        <div className="mt-2 flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
             {t("common.close")}
           </button>
           <button
@@ -160,6 +165,7 @@ function SnapshotRestoreConfirmDialog({
             disabled={busy}
             data-testid="snapshot-restore-confirm-run"
             onClick={onConfirm}
+            className="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t("timemachine.restore.action")}
           </button>
@@ -215,14 +221,12 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
   );
 
   useEffect(() => {
+    setLeftId(null); setRightId(null); setDiff(null); setPendingConfirm(null); setRestoreResult(null); setError(null);
     void load(0);
   }, [load]);
 
   useEffect(() => {
-    if (!leftId) {
-      setDiff(null);
-      return;
-    }
+    if (!leftId) { setDiff(null); return; }
     let alive = true;
     void (async () => {
       try {

@@ -31,6 +31,7 @@ function buildOpenAiBody(
     // 多轮工具结果会变成没有 `tool_call_id` 的 `role:"tool"` —— 上游直接 400。
     ...(m.name ? { name: m.name } : {}),
     ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
+    ...(m.reasoning_content ? { reasoning_content: m.reasoning_content } : {}),
     ...(m.tool_calls && m.tool_calls.length > 0
       ? {
           tool_calls: m.tool_calls.map((call) => ({

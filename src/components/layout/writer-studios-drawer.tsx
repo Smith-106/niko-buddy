@@ -45,7 +45,7 @@ export function WriterStudiosDrawer({ activeView, onSelectView }: WriterStudiosD
         <span className="min-w-0 flex-1 truncate text-left">
           {t("novel.nav.writerStudiosDrawer")}
         </span>
-        <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">6</span>
+        <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">{WRITER_STUDIO_VIEWS.length}</span>
       </button>
       {expanded && (
         <div

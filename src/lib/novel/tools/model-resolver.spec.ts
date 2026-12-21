@@ -155,6 +155,22 @@ describe("model-resolver", () => {
       expect(resolved).toEqual({ ...baseConfig, model: "/model-only" })
       expect(mocks.resolveConfig).not.toHaveBeenCalled()
     })
+
+    it("BUG-02 回归：保留自带斜杠的完整模型 ID 并命中对应 provider", () => {
+      const resolved = resolveModelConfig("Qwen/Qwen3-235B", baseConfig, {
+        custom: { savedModels: [{ id: "q1", name: "Qwen3", model: "Qwen/Qwen3-235B", createdAt: 1 }] },
+      })
+      expect(resolved.model).toBe("Qwen/Qwen3-235B")
+      expect(mocks.resolveConfig).toHaveBeenCalledTimes(1)
+    })
+
+    it("BUG-02 回归：savedModels 为空但 override.model 匹配时解析该 provider", () => {
+      const resolved = resolveModelConfig("anthropic/claude-haiku-4", baseConfig, {
+        anthropic: { model: "claude-haiku-4" },
+      })
+      expect(resolved.model).toBe("claude-haiku-4")
+      expect(mocks.resolveConfig).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe("resolveDefaultModel", () => {

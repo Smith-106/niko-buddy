@@ -40,37 +40,48 @@ export function getNovelRoleTemperature(role: NovelRoleTemperatureKey): number {
   return NOVEL_ROLE_TEMPERATURES[role]
 }
 
-export function resolveModelConfig(
+function findProviderByExactModel(
   targetModel: string,
   baseConfig: LlmConfig,
   providerConfigs: Record<string, ProviderOverride>,
-): LlmConfig {
-  // 优先按 "providerId/modelId" 格式精确匹配
-  const slashIdx = targetModel.indexOf("/")
-  if (slashIdx > 0) {
-    const providerId = targetModel.slice(0, slashIdx)
-    const modelId = targetModel.slice(slashIdx + 1)
-    const override = providerConfigs[providerId]
-    if (override?.savedModels?.some((m) => m.model === modelId)) {
-      const template = LLM_PRESETS.find((p) => p.id === providerId) ?? LLM_PRESETS.find((p) => p.id === "custom")
-      /* v8 ignore next */
-      if (template) {
-        return { ...resolveConfig(template, override, baseConfig), model: modelId }
-      }
-    }
-    return { ...baseConfig, model: modelId }
-  }
-  // 回退：按纯模型名匹配（兼容旧数据）
+): LlmConfig | null {
   for (const [providerId, override] of Object.entries(providerConfigs)) {
-    if (override.savedModels?.some((m) => m.model === targetModel)) {
+    if (override.savedModels?.some((m) => m.model === targetModel) || override.model?.trim() === targetModel) {
       const template = LLM_PRESETS.find((p) => p.id === providerId) ?? LLM_PRESETS.find((p) => p.id === "custom")
-      /* v8 ignore next */
       if (template) {
         return { ...resolveConfig(template, override, baseConfig), model: targetModel }
       }
     }
   }
-  return { ...baseConfig, model: targetModel }
+  return null
+}
+
+export function resolveModelConfig(
+  targetModel: string,
+  baseConfig: LlmConfig,
+  providerConfigs: Record<string, ProviderOverride>,
+): LlmConfig {
+  const slashIdx = targetModel.indexOf("/")
+  if (slashIdx > 0) {
+    const providerId = targetModel.slice(0, slashIdx)
+    const modelId = targetModel.slice(slashIdx + 1)
+    const override = providerConfigs[providerId]
+    const matchesOverride = Boolean(
+      override &&
+        (override.savedModels?.some((m) => m.model === modelId) ||
+          (!override.savedModels?.length && override.model?.trim() === modelId)),
+    )
+    if (override && matchesOverride) {
+      const template = LLM_PRESETS.find((p) => p.id === providerId) ?? LLM_PRESETS.find((p) => p.id === "custom")
+      if (template) {
+        return { ...resolveConfig(template, override, baseConfig), model: modelId }
+      }
+    }
+    const exactMatch = findProviderByExactModel(targetModel, baseConfig, providerConfigs)
+    if (exactMatch) return exactMatch
+    return baseConfig.model === targetModel ? baseConfig : { ...baseConfig, model: modelId }
+  }
+  return findProviderByExactModel(targetModel, baseConfig, providerConfigs) ?? { ...baseConfig, model: targetModel }
 }
 
 /**

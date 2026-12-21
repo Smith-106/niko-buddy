@@ -137,6 +137,16 @@ fn is_local_http_hostname(host: &str) -> bool {
     false
 }
 
+fn is_tun_fake_ip_v4(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [o0, o1, _, _] = v4.octets();
+            o0 == 198 && (o1 == 18 || o1 == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
 fn is_allowed_local_http_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -300,7 +310,7 @@ async fn resolve_and_validate_addrs_dyn(
                     "[SEC-02] Local HTTP host {domain} resolved to disallowed IP {ip} (SSRF prevention)."
                 ));
             }
-        } else if is_blocked_ip(ip) {
+        } else if is_blocked_ip(ip) && !is_tun_fake_ip_v4(ip) {
             return Err(format!(
                 "[SEC-02] DNS resolved {domain} to private/reserved IP {ip} (DNS rebinding SSRF prevention)."
             ));

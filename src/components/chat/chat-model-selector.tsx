@@ -66,17 +66,29 @@ function buildModelGroups(
   for (const key of builtinKeys) {
     const config = providerConfigs[key]
     if (config.enabled !== true) continue
-    if (config.savedModels && config.savedModels.length > 0) {
+    const models =
+      config.savedModels && config.savedModels.length > 0
+        ? config.savedModels
+        : config.model?.trim()
+          ? [{ id: `${key}-default`, name: config.model.trim(), model: config.model.trim(), createdAt: 0 }]
+          : []
+    if (models.length > 0) {
       const preset = LLM_PRESETS.find((p) => p.id === key)
-      groups.push({ id: key, label: preset?.label || config.label || key, models: config.savedModels })
+      groups.push({ id: key, label: preset?.label || config.label || key, models })
     }
   }
   const customKeys = Object.keys(providerConfigs).filter((k) => k.startsWith("custom-"))
   for (const key of customKeys) {
     const config = providerConfigs[key]
     if (config.enabled === false) continue
-    if (config.savedModels && config.savedModels.length > 0) {
-      groups.push({ id: key, label: config.label || customFallbackLabel, models: config.savedModels })
+    const models =
+      config.savedModels && config.savedModels.length > 0
+        ? config.savedModels
+        : config.model?.trim()
+          ? [{ id: `${key}-default`, name: config.model.trim(), model: config.model.trim(), createdAt: 0 }]
+          : []
+    if (models.length > 0) {
+      groups.push({ id: key, label: config.label || customFallbackLabel, models })
     }
   }
   return groups

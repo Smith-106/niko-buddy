@@ -647,4 +647,40 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
     expect(metaEvents).toHaveLength(1)
     expect(metaEvents[0]?.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC)
   })
+
+  it("BUG-03 回归：useMainLlm=true 时不走直连 HTTP 重排，且切换重排配置后缓存失效", async () => {
+    mocks.isRerankCapableEndpoint.mockReturnValue(true)
+    mocks.requestDirectRerank.mockResolvedValue([
+      { index: 1, relevanceScore: 0.95 },
+      { index: 0, relevanceScore: 0.2 },
+    ])
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, callbacks) => {
+      callbacks.onToken('{"order":[{"id":"a","score":0.9},{"id":"b","score":0.1}]}')
+      callbacks.onDone()
+    })
+
+    // 1. useMainLlm=false + customEndpoint -> 直连 /rerank（b 在前）
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      rerankConfig: { ...rerankConfig, useMainLlm: false, provider: "custom", customEndpoint: "https://api.siliconflow.cn/v1" },
+      dataVersion: 0,
+      offlineMode: false,
+    })
+    const list = [candidate("a"), candidate("b")]
+    const directOut = await rerankCandidates("q-bug03", list)
+    expect(directOut.map((c) => c.id)).toEqual(["b", "a"])
+    expect(mocks.requestDirectRerank).toHaveBeenCalledTimes(1)
+
+    // 2. 切到 useMainLlm=true（相同查询与候选）-> 缓存签名不同且必须走主模型流式重排（a 在前）
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      rerankConfig: { ...rerankConfig, useMainLlm: true, provider: "custom", customEndpoint: "https://api.siliconflow.cn/v1" },
+      dataVersion: 0,
+      offlineMode: false,
+    })
+    const mainLlmOut = await rerankCandidates("q-bug03", list)
+    expect(mainLlmOut.map((c) => c.id)).toEqual(["a", "b"])
+    expect(mocks.requestDirectRerank).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+  })
 })

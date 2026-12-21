@@ -149,7 +149,7 @@ impl crate::mcp_server::registry::McpTool for OutlineGenerateTool {
             Ok(json!({
                 "taskId": started.get("taskId").cloned().unwrap_or(Value::Null),
                 "stage": started.get("stage").cloned().unwrap_or(Value::Null),
-                "note": "任务已起，用 pipeline.status 轮询；完成后 outline 路径在结果的 error/末态里。",
+                "note": "任务已起，用 pipeline.status 轮询；完成后大纲路径在结果的 artifactPath / 末态里。",
             }))
         })
     }

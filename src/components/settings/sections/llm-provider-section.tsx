@@ -23,7 +23,15 @@ function resolveNextActivePresetId(params: {
   llmConfig: ReturnType<typeof selectLlmSlice>
 }): string | null {
   const { preset, override, activePresetId, providerConfigs, llmConfig } = params
-  if (override.enabled === false) return activePresetId
+  if (override.enabled === false) {
+    if (activePresetId !== preset.id) return activePresetId
+    const fallback = LLM_PRESETS.find((candidate) => {
+      if (candidate.id === preset.id || candidate.id === "custom") return false
+      const cfg = providerConfigs[candidate.id]
+      return cfg?.enabled === true && hasUsableLlm(resolveConfig(candidate, cfg, llmConfig))
+    })
+    return fallback ? fallback.id : null
+  }
   const canAutoPromote =
     !activePresetId ||
     (activePresetId !== preset.id &&
@@ -177,8 +185,11 @@ function useLlmProviderPersistence() {
       : activePresetId
     setProviderConfigs(next)
     if (nextActive !== activePresetId) setActivePresetId(nextActive)
-    if (preset && id === nextActive && !currentEnabled) {
-      setLlmConfig(resolveConfig(preset, merged, llmConfig))
+    if (nextActive) {
+      const nextPreset = LLM_PRESETS.find((p) => p.id === nextActive)
+      if (nextPreset && (nextActive !== activePresetId || (preset && id === nextActive && !currentEnabled))) {
+        setLlmConfig(resolveConfig(nextPreset, next[nextActive], llmConfig))
+      }
     }
     debouncedPersist.cancel()
     enqueuePersist(next, nextActive)

@@ -792,9 +792,11 @@ async fn reconcile_keeps_pending_for_failed_reprovision() {
             .is_err()
     );
 
-    // Reconcile with an INCOMPATIBLE inventory (dim 8 vs table dim 16) →
+    // Reconcile with an INVALID inventory (empty embedding vector) →
     // re-provision fails → the pending entry must survive for the next run.
-    let report = run_startup_reconcile(pp.clone(), expected_inputs("page-a", 1, 8))
+    let mut bad_expected = expected_inputs("page-a", 1, 16);
+    bad_expected[0].embedding.clear();
+    let report = run_startup_reconcile(pp.clone(), bad_expected)
         .await
         .unwrap();
     assert_eq!(report.failed_pages, vec!["page-a".to_string()]);
@@ -804,6 +806,40 @@ async fn reconcile_keeps_pending_for_failed_reprovision() {
         1,
         "failed re-provision keeps the pending entry"
     );
+}
+
+#[tokio::test]
+async fn bug05_reconcile_atomically_rebuilds_table_on_uniform_dimension_switch() {
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+
+    vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
+        .await
+        .unwrap();
+    assert!(
+        vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 1, 8))
+            .await
+            .is_err()
+    );
+    assert_eq!(read_reconcile_pending(&pp).len(), 1);
+
+    // Uniform new dimension (dim 8 vs old table dim 16) atomically rebuilds wiki_chunks_v2.
+    let mut next_expected = expected_inputs("page-a", 1, 8);
+    next_expected.extend(expected_inputs("page-b", 1, 8));
+    let report = run_startup_reconcile(pp.clone(), next_expected)
+        .await
+        .unwrap();
+    assert!(report.failed_pages.is_empty(), "{report:?}");
+    assert!(
+        read_reconcile_pending(&pp).is_empty(),
+        "atomic dimension rebuild must drain pending queue"
+    );
+    assert_eq!(vector_count_chunks(pp.clone()).await.unwrap(), 2);
+
+    let hits = do_vector_search_chunks(pp.clone(), vec![1.0; 8], 5)
+        .await
+        .expect("search works immediately at new dimension");
+    assert_eq!(hits.len(), 2);
 }
 
 // ── R-5: 向量对账豁免社区摘要命名空间 ──

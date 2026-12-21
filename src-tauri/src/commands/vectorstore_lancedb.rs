@@ -475,6 +475,57 @@ where
     let checked_entries = snapshot_pending_entries_async(&project_path).await;
     post_snapshot();
 
+    // 当用户切换嵌入模型或修改 outputDimensionality 导致整批预期向量维度与现有 Float16 表不一致时，
+    // 直接走 LanceDB 原生 `CreateTableMode::Overwrite` 原子重建整张表，打破维度变更死锁。
+    if let Some(first) = expected.first() {
+        let target_dim = first.embedding.len() as i32;
+        if target_dim > 0
+            && expected
+                .iter()
+                .all(|item| item.embedding.len() as i32 == target_dim)
+        {
+            if let Ok((_, Some(cached))) =
+                super::vectorstore_ann::get_cached_table_v2_with_db(&project_path).await
+            {
+                if let Some((_, existing_dim)) = cached.vector_spec {
+                    if existing_dim != target_dim {
+                        let mut grouped: std::collections::BTreeMap<String, Vec<ChunkUpsertInput>> =
+                            std::collections::BTreeMap::new();
+                        for item in &expected {
+                            grouped
+                                .entry(item.page_id.clone())
+                                .or_default()
+                                .push(chunk_input_to_upsert(item));
+                        }
+                        let pages_for_rebuild: Vec<(String, Vec<ChunkUpsertInput>)> =
+                            grouped.into_iter().collect();
+                        let rebuilt_pages: Vec<String> =
+                            pages_for_rebuild.iter().map(|(id, _)| id.clone()).collect();
+                        super::vectorstore_ann::rebuild_chunks_table_f16(
+                            &project_path,
+                            &pages_for_rebuild,
+                        )
+                        .await?;
+                        let empty_drift = HashSet::new();
+                        let pending_consumed = consume_checked_pending_entries_async(
+                            &project_path,
+                            &checked_entries,
+                            &empty_drift,
+                        )
+                        .await
+                        .unwrap_or(0);
+                        return Ok(ReconcileReport {
+                            upserted_pages: rebuilt_pages,
+                            pending_consumed,
+                            drifted: 0,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     let workset = build_startup_reconcile_workset(&project_path, expected).await?;
     let mut report = ReconcileReport {
         unchanged_pages: workset.unchanged_pages,

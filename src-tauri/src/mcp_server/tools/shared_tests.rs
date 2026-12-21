@@ -257,3 +257,14 @@ fn async_bridge_poll_delay_ramps_and_caps_at_poll_interval() {
         std::time::Duration::from_millis(1)
     );
 }
+
+#[test]
+fn bug13a_validate_multiline_allows_empty_when_min_chars_is_zero() {
+    let empty_ok = validate_multiline_no_nul("", "review.analyze_impact", "before", 0, 1000)
+        .expect("empty string must be allowed when min_chars == 0");
+    assert_eq!(empty_ok, "");
+    assert!(
+        validate_multiline_no_nul("", "review.analyze_impact", "after", 1, 1000).is_err(),
+        "empty string must still be rejected when min_chars >= 1"
+    );
+}

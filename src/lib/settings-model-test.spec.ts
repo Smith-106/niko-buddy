@@ -282,4 +282,23 @@ describe("testSettingsRerankModel", () => {
     })
     await expect(testSettingsRerankModel(baseConfig, rerankConfig)).rejects.toThrow("不是可用的 JSON 结果")
   })
+
+  it("BUG-03 回归：useMainLlm=true 时即使 customEndpoint 支持直连 /rerank 也必须走主模型对话测试", async () => {
+    mocks.isRerankCapableEndpoint.mockReturnValue(true)
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, callbacks) => {
+      callbacks.onToken('{"order":[{"id":"a","score":1},{"id":"b","score":0.2}]}')
+      callbacks.onDone()
+    })
+    const res = await testSettingsRerankModel(baseConfig, {
+      ...rerankConfig,
+      useMainLlm: true,
+      provider: "custom",
+      customEndpoint: "https://api.siliconflow.cn/v1",
+      model: "Qwen/Qwen3-Reranker-8B",
+    })
+    expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChat.mock.calls[0]?.[4]).toMatchObject({ reasoning: { mode: "off" } })
+    expect(res.usedMainLlm).toBe(true)
+  })
 })

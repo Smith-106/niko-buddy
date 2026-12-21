@@ -179,6 +179,11 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
       setReindex({ kind: "done", count })
       setReconcileOutcome(getLastReconcileOutcome())
       await refreshStats()
+    } catch (err) {
+      if (!signal.aborted) {
+        setLastError(toErrorMessage(err))
+        setReindex({ kind: "idle" })
+      }
     } finally {
       reindexingRef.current = false
     }
@@ -472,7 +477,7 @@ function EmbeddingStatsCard({
           )}
         </div>
         {reindex.kind === "done" && (
-          <p className="text-xs text-muted-foreground">
+          <p className={`text-xs ${lastError && (chunkCount === null || chunkCount === 0) ? "text-destructive" : "text-muted-foreground"}`}>
             {t("settings.sections.embedding.reindexDone", { count: reindex.count })}
           </p>
         )}

@@ -272,6 +272,101 @@ pub async fn dispatch_as_with_session_and_naming(
 /// 区分两类失败，这个区分是 MCP 规范要求的、也是客户端重试逻辑的依据：
 /// * **协议层**失败（参数缺失/工具不存在）→ JSON-RPC `error`
 /// * **业务层**失败（工具被 Profile 隐藏 / scope 不足 / 工具执行失败）→ HTTP 200 + `isError: true`
+fn format_tool_names_in_text(
+    text: &str,
+    registry: &registry::ToolRegistry,
+    tool_naming: session::ToolNamingStyle,
+) -> String {
+    if tool_naming == session::ToolNamingStyle::Dot || !text.contains('.') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_lowercase() {
+            let start = i;
+            let mut has_dot = false;
+            while i < len
+                && (bytes[i].is_ascii_lowercase()
+                    || bytes[i].is_ascii_digit()
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'.')
+            {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let raw_tok = &text[start..i];
+            let trimmed_tok = raw_tok.trim_end_matches('.');
+            let trailing_dots = raw_tok.len() - trimmed_tok.len();
+            if has_dot
+                && !trimmed_tok.is_empty()
+                && registry.resolve_canonical_name(trimmed_tok) == Some(trimmed_tok)
+            {
+                out.push_str(&tool_naming.format_tool_name(trimmed_tok));
+                for _ in 0..trailing_dots {
+                    out.push('.');
+                }
+            } else {
+                out.push_str(raw_tok);
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn rewrite_tool_result_names(
+    value: &mut Value,
+    registry: &registry::ToolRegistry,
+    tool_naming: session::ToolNamingStyle,
+) {
+    if tool_naming == session::ToolNamingStyle::Dot {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if k == "recommendedTools" || k == "replacementTools" {
+                    if let Value::Array(arr) = v {
+                        for item in arr.iter_mut() {
+                            if let Some(s) = item.as_str() {
+                                if registry.resolve_canonical_name(s) == Some(s) {
+                                    *item = Value::String(tool_naming.format_tool_name(s));
+                                }
+                            }
+                        }
+                    }
+                } else if matches!(
+                    k.as_str(),
+                    "workflowHint" | "nextStep" | "hint" | "note" | "message"
+                ) {
+                    if let Some(s) = v.as_str() {
+                        *v = Value::String(format_tool_names_in_text(s, registry, tool_naming));
+                    }
+                } else if v.is_object() || v.is_array() {
+                    rewrite_tool_result_names(v, registry, tool_naming);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                if item.is_object() || item.is_array() {
+                    rewrite_tool_result_names(item, registry, tool_naming);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 async fn handle_tools_call(
     state: &ServerState,
     id: Value,
@@ -314,12 +409,13 @@ async fn handle_tools_call(
             .map(|r| tool_naming.format_tool_name(r))
             .collect();
         let display_name = tool_naming.format_tool_name(canonical_name);
+        let formatted_message = format_tool_names_in_text(message, &state.registry, tool_naming);
         let payload = json!({
             "code": "TOOL_HIDDEN_BY_PROFILE",
             "tool": display_name,
             "activeProfile": profile.as_str(),
             "replacementTools": formatted_replacements,
-            "message": message,
+            "message": formatted_message,
         });
         let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
         return ok_response(id, tool_error(&text));
@@ -354,13 +450,17 @@ async fn handle_tools_call(
             METHOD_NOT_FOUND,
             &format!("unknown tool: {raw_name}"),
         ),
-        Some(Ok(value)) => ok_response(id, tool_result(&value)),
+        Some(Ok(mut value)) => {
+            rewrite_tool_result_names(&mut value, &state.registry, tool_naming);
+            ok_response(id, tool_result(&value))
+        }
         Some(Err(ToolError { code, message })) => {
+            let formatted_msg = format_tool_names_in_text(&message, &state.registry, tool_naming);
             // 参数类错误走 JSON-RPC error；其余按业务失败处理（200 + isError）。
             if code == protocol::INVALID_PARAMS {
-                error_response(Some(id), code, &message)
+                error_response(Some(id), code, &formatted_msg)
             } else {
-                ok_response(id, tool_error(&message))
+                ok_response(id, tool_error(&formatted_msg))
             }
         }
     }

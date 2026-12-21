@@ -427,4 +427,22 @@ describe("SnapshotTimeline", () => {
     });
     expect(previewMock).toHaveBeenCalledTimes(2);
   });
+
+  it("项目切换回归：切换 projectPath 时清空旧项目的选中快照、diff 与恢复确认框", async () => {
+    previewMock.mockResolvedValue(diff("s1", { status_diff: [field("old.field")] }));
+    listMock.mockImplementation((path: string) =>
+      Promise.resolve(chain([point(path === PROJECT ? "s1" : "n1")], 1)),
+    );
+    const view = render(<SnapshotTimeline projectPath={PROJECT} />);
+    const items = await screen.findAllByTestId("snapshot-point");
+    fireEvent.click(within(items[0]).getByText("s1"));
+    await screen.findByTestId("snapshot-diff");
+    fireEvent.click(screen.getByTestId("snapshot-restore-s1"));
+    await screen.findByTestId("snapshot-restore-confirm");
+
+    view.rerender(<SnapshotTimeline projectPath="B:/next-book" />);
+    await screen.findByText("n1");
+    expect(screen.queryByTestId("snapshot-diff")).toBeNull();
+    expect(screen.queryByTestId("snapshot-restore-confirm")).toBeNull();
+  });
 });

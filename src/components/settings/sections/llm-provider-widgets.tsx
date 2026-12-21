@@ -68,6 +68,7 @@ interface UsePresetRowModelActionsArgs {
   apiMode: ApiWireMode
   baseUrl: string
   model: string
+  explicitOverrideModel?: string
   resolvedConfig: ResolvedLlmConfig
   onChange: (patch: ProviderOverride) => void
 }
@@ -79,6 +80,7 @@ function usePresetRowModelActions({
   apiMode,
   baseUrl,
   model,
+  explicitOverrideModel,
   resolvedConfig,
   onChange,
 }: UsePresetRowModelActionsArgs) {
@@ -133,7 +135,14 @@ function usePresetRowModelActions({
   }
 
   async function runSelectedModelTest() {
-    const modelsToTest = savedModels.length > 0 ? savedModels.map((m) => m.model) : [model]
+    const savedIds = savedModels.map((m) => m.model)
+    const trimmedOverride = explicitOverrideModel?.trim() || ""
+    const modelsToTest =
+      savedIds.length > 0
+        ? trimmedOverride && !savedIds.includes(trimmedOverride)
+          ? [trimmedOverride, ...savedIds]
+          : savedIds
+        : [model]
     await runBatchTest(modelsToTest, (modelId) => ({ ...resolvedConfig, model: modelId }))
   }
 
@@ -596,7 +605,7 @@ export function PresetRow({
     [ov, preset],
   )
   const actions = usePresetRowModelActions({
-    preset, savedModels, apiKey, apiMode, baseUrl, model, resolvedConfig, onChange,
+    preset, savedModels, apiKey, apiMode, baseUrl, model, explicitOverrideModel: ov.model, resolvedConfig, onChange,
   })
 
   return (

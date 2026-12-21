@@ -393,15 +393,24 @@ function CommandPaletteOptionRow({
   )
 }
 
+function useAutoCloseOnViewChange(open: boolean, activeView: string, onOpenChange: (open: boolean) => void) {
+  const prevActiveViewRef = useRef(activeView)
+  useEffect(() => {
+    const prevView = prevActiveViewRef.current
+    prevActiveViewRef.current = activeView
+    if (open && prevView !== activeView) onOpenChange(false)
+  }, [activeView, open, onOpenChange])
+}
+
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const { t } = useTranslation()
+  const activeView = useWikiStore((s) => s.activeView)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const focusMode = useWikiStore((s) => s.focusMode)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const setTheme = useWikiStore((s) => s.setTheme)
-  // 关闭态不订阅 fileTree，避免后台树刷新触发无意义的面板重渲染与全书章节索引重建。
   const fileTree = useWikiStore((s) => (open ? s.fileTree : EMPTY_FILE_TREE))
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
@@ -409,12 +418,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const listRef = useRef<HTMLDivElement | null>(null)
   const ignoreHoverUntilPointerMoveRef = useRef(false)
   const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
+  useAutoCloseOnViewChange(open, activeView, onOpenChange)
 
   useEffect(() => {
     if (!open) return
-    setQuery("")
-    setActiveIndex(0)
-    ignoreHoverUntilPointerMoveRef.current = false
+    setQuery(""); setActiveIndex(0); ignoreHoverUntilPointerMoveRef.current = false
   }, [open])
 
   const { defaultEntries, allEntries } = useMemo(

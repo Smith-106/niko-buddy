@@ -680,9 +680,13 @@ pub(super) fn validate_multiline_no_nul<'a>(
     max_chars: usize,
 ) -> Result<&'a str, ToolError> {
     let char_len = raw.chars().count();
-    if char_len < min_chars || char_len > max_chars || raw.trim().is_empty() || raw.contains('\0') {
+    if char_len < min_chars
+        || char_len > max_chars
+        || (min_chars > 0 && raw.trim().is_empty())
+        || raw.contains('\0')
+    {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: `{field}` 必须是 {min_chars}..={max_chars} 字符的非空字符串，且不得包含 NUL 字节"
+            "{tool}: `{field}` 必须是 {min_chars}..={max_chars} 字符的有效字符串，且不得包含 NUL 字节"
         )));
     }
     Ok(raw)

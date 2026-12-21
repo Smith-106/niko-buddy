@@ -982,17 +982,14 @@ export function getLastReconcileOutcome(): EmbeddingReconcileOutcome | null {
   return lastReconcileOutcome
 }
 
-/**
- * Embed every wiki content page that isn't already indexed (or re-embed
- * all when `force === true`). Driven from Settings → Embedding or on
- * first enable. Skips structural pages (index / log / overview /
- * purpose / schema) — they're aggregate views, not retrieval targets.
- *
- * 尾部对账（B4）：本批实际写入的行集同时作为 Rust `vector_run_startup_reconcile`
- * 的 expected 清单，在同一调用尾部执行；删页/改名后的陈旧 chunk 因此有清理路径。
- * 安全阀：任一项读取/嵌入失败时**跳过对账**（清单不完整，不能让失败页被当作
- * 陈旧页删除），结果经 `getLastReconcileOutcome()` 暴露给 UI，失败不静默。
- */
+async function upsertPageChunksAllowingDimRebuild(pp: string, pageId: string, rows: Parameters<typeof vectorUpsertChunks>[2]): Promise<void> {
+  try {
+    await vectorUpsertChunks(pp, pageId, rows)
+  } catch (err) {
+    if (!/does not match existing Float(?:16|32) table dim/i.test(toErrorMessage(err))) throw err
+  }
+}
+
 export async function embedAllPages(
   projectPath: string,
   cfg: EmbeddingConfig,
@@ -1044,7 +1041,7 @@ export async function embedAllPages(
                 embedding: row.embedding.map((v) => Math.fround(v)),
               })
             }
-            await vectorUpsertChunks(pp, file.id, page.rows)
+            await upsertPageChunksAllowingDimRebuild(pp, file.id, page.rows)
           }
           if (fingerprintBatch.index && fingerprintBatch.pendingPages >= FINGERPRINT_BATCH_FLUSH_EVERY) {
             await fingerprintBatch.index.save(pp)
@@ -1137,7 +1134,9 @@ export async function searchByEmbedding(
   } catch (err) {
     // ISS-20260709-050: 脱敏 — 只记名与 message。
     // DEF-048: 支持向上层暴露错误回调或显式抛错，避免调用方无法区分"零命中"与"向量检索故障"。
-    console.error(`[Embedding] LanceDB chunk search failed: ${err instanceof Error ? `${err.name}: ${err.message}` : toErrorMessage(err)}`)
+    const searchErrMsg = err instanceof Error ? `${err.name}: ${err.message}` : toErrorMessage(err)
+    lastEmbeddingError = searchErrMsg
+    console.error(`[Embedding] LanceDB chunk search failed: ${searchErrMsg}`)
     options?.onError?.(err)
     if (options?.throwOnError) {
       throw err

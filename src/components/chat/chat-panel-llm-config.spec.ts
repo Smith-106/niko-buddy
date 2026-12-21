@@ -180,4 +180,34 @@ describe("resolveEffectiveChatLlmConfig", () => {
     expect(out).toBe(BASE_CONFIG)
     expect(mocks.resolveConfig).not.toHaveBeenCalled()
   })
+
+  it("BUG-02 回归：自带斜杠的模型 ID（如 Qwen/Qwen3-235B）不截断前缀且能匹配对应 provider", () => {
+    mocks.presetList.push({ id: "siliconflow", name: "SiliconFlow" })
+    const out = resolveEffectiveChatLlmConfig({
+      aiChatModel: "Qwen/Qwen3-235B",
+      llmConfig: BASE_CONFIG,
+      providerConfigs: { siliconflow: overrideFor(["Qwen/Qwen3-235B"]) },
+    })
+    expect(out).toEqual({
+      ...BASE_CONFIG,
+      provider: "siliconflow",
+      baseUrl: "merged-siliconflow",
+      model: "Qwen/Qwen3-235B",
+    })
+  })
+
+  it("BUG-02 回归：savedModels 为空但 override.model 匹配 provider/model 时仍按对应 provider 合并", () => {
+    mocks.presetList.push({ id: "deepseek", name: "DeepSeek" })
+    const out = resolveEffectiveChatLlmConfig({
+      aiChatModel: "deepseek/deepseek-v4.1-flash",
+      llmConfig: BASE_CONFIG,
+      providerConfigs: { deepseek: { model: "deepseek-v4.1-flash" } },
+    })
+    expect(out).toEqual({
+      ...BASE_CONFIG,
+      provider: "deepseek",
+      baseUrl: "merged-deepseek",
+      model: "deepseek-v4.1-flash",
+    })
+  })
 })

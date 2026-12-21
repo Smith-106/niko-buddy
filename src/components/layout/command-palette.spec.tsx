@@ -423,4 +423,14 @@ describe("CommandPalette", () => {
       document.documentElement.className = ""
     }
   })
+
+  it("视图切换回归：打开态下外部切换 activeView 时自动关闭命令面板", () => {
+    mocks.state.activeView = "wiki"
+    const onOpenChange = vi.fn()
+    const { rerender } = render(<CommandPalette open onOpenChange={onOpenChange} />)
+    expect(onOpenChange).not.toHaveBeenCalled()
+    mocks.state.activeView = "settings"
+    rerender(<CommandPalette open onOpenChange={onOpenChange} />)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

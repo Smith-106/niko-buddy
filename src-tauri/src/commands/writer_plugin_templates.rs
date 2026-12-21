@@ -31,18 +31,19 @@ pub(crate) const RULES_AGENTS_MD: &str = r#"# Niko Buddy Writing Workspace Rules
 Managed by **Niko Buddy** (novel, not code). Stay in planning, drafting, editing, review.
 
 ## Boundaries
-- **Draft-first**: `chapter.write`/`draft.patch` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `draft.record_review` (`niko-buddy-reviewer` `reviewer` only, `pending->ready`, UI accept only). Never edit formal chapters/memory or delete.
-- **Gate Priority**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)` (Quality never overrides P0).
-- **Zero-LLM Loop**: `workflow.next` -> `context.prepare_write` (`prepareId`+`page`) + `rules.get(compact:true)` + `skills.list`/`skills.get` + `canon.facts_known_by`/`canon.episodes` + `foreshadowing.list`/`character.read`/`outline.read`/`style.exemplars`/`chapter.search`/`audit.longform_health` -> `chapter.write`/`draft.patch` -> `draft.diff` + `gate.check_mechanical` -> `draft.record_review`.
-- **7-Domain Steward**: `planning.list_scene_beats`, `world.inspect`, `character.list_auras`, `review.analyze_impact`, `creative.inspect_style_engine`, `ops.status_dashboard`, `ui.navigate`.
+- **AGY Names**: AGY uses `_` names (`chapter_write`, `draft_patch`, `draft_record_review`) 1:1 with `.` names.
+- **Draft-first**: `chapter.write`/`draft.patch` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `draft.record_review` (`reviewer` only, `pending->ready`, UI accept). Never edit formal chapters/memory or delete.
+- **Gates**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)` (Quality never overrides P0).
+- **Loop**: `workflow.next`->`context.prepare_write`(`prepareId`+`page`)+`rules.get(compact:true)`+`skills.list`/`skills.get`+`canon.facts_known_by`/`canon.episodes`+`foreshadowing.list`/`character.read`/`outline.read`/`style.exemplars`/`chapter.search`/`audit.longform_health`->`chapter.write`/`draft.patch`->`draft.diff`+`gate.check_mechanical`->`draft.record_review`.
+- **Steward**: `planning.list_scene_beats`, `world.inspect`, `character.list_auras`, `review.analyze_impact`, `creative.inspect_style_engine`, `ops.status_dashboard`, `ui.navigate`.
 - **Planning**: `director.upsert_world`, `director.commit_phase`, `rules.upsert_book_rules`, `compass.update`, `foreshadowing.upsert`, `subplot.upsert`, `outline.write`, `character.upsert`.
-- **Swarm Sharding**: Disjoint `targetChapter` per writer; CAS `.novel/status.json`; RO fan-out via `niko-buddy-reviewer` (`mcp(niko-buddy-reviewer/*)`).
+- **Swarm Sharding**: Disjoint `targetChapter`; CAS `.novel/status.json`; RO fan-out `mcp(niko-buddy-reviewer/*)`.
 
 ## Skills (`skills/*/SKILL.md`)
 `nb-book-architect`, `nb-chapter-draft`, `nb-consistency-audit`, `nb-de-ai-polish`, `nb-six-dim-review`, `nb-story-ops`
 
 ## Playbooks (`playbooks/*.md`)
-`novel-architect`, `novel-writer`, `de-ai-stylist`, `canon-auditor`/`literary-critic` `[RO]` (`reviewer` + `SessionScope::Read`, `mcp_config.dual-profile.example.json`)
+`novel-architect`, `novel-writer`, `de-ai-stylist`, `canon-auditor`/`literary-critic` `[RO]` (`reviewer`+`SessionScope::Read`, `mcp_config.dual-profile.example.json`)
 "#;
 
 pub(crate) const SKILL_BOOK_ARCHITECT: &str = r#"---
@@ -273,9 +274,9 @@ Strictly **read-only** editorial-room persona for six-dimension literary critiqu
 pub(crate) const PROJECT_AGENTS_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
 <!-- niko-buddy-writer:version=1.6.0 -->
 # Niko Buddy Novel Workspace
-Fiction workspace (not code). Use `niko-buddy-writer` & Niko Buddy MCP (`writer-sub`/`reviewer`/`architect`): start with `workflow.next` + zero-LLM steward tools.
-- Draft-first: `chapter.write`/`draft.patch` (`writer-sub`); `niko-buddy-reviewer` for `draft.record_review` (no accept).
-- Priority: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`; shard parallel writers by disjoint `targetChapter`.
+Fiction workspace (not code). Use `niko-buddy-writer` & MCP (`writer-sub`/`reviewer`/`architect`): start with `workflow.next` + zero-LLM steward tools.
+- Draft-first: `chapter.write`/`draft.patch` (`writer-sub`); `niko-buddy-reviewer` for `draft.record_review` (no accept). AGY uses `_` names 1:1 with `.`.
+- Priority: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`; shard writers by disjoint `targetChapter`.
 <!-- niko-buddy-writer:end -->"#;
 
 pub(crate) const PROJECT_CLAUDE_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->

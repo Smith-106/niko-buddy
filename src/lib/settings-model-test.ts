@@ -5,7 +5,7 @@
  * model endpoints are exercised with minimal requests to verify
  * that the configured credentials and endpoints are functional.
  */
-import { fetchEmbedding } from "@/lib/embedding"
+import { fetchEmbedding, getLastEmbeddingError } from "@/lib/embedding"
 import { streamChat } from "@/lib/llm-client"
 import { isRerankCapableEndpoint, requestDirectRerank } from "@/lib/rerank-api"
 // ISS-20260708-001（依赖倒置）：本模块只依赖模型列表端口抽象；
@@ -95,7 +95,7 @@ async function runChatTest(config: LlmConfig, prompt: string): Promise<LlmModelT
 
   // stream-chat-allow-raw: 设置页模型连通性探测，禁止 failover 掩盖目标模型故障
   await streamChat(
-    resolved.config,
+    { ...resolved.config, reasoning: { mode: "off" } },
     [{ role: "user", content: prompt }],
     {
       onToken: (t) => { content += t },
@@ -103,7 +103,7 @@ async function runChatTest(config: LlmConfig, prompt: string): Promise<LlmModelT
       onError: (e) => { streamError = e },
     },
     AbortSignal.timeout(TIMEOUT),
-    { temperature: 0, max_tokens: 80 },
+    { temperature: 0, max_tokens: 160, reasoning: { mode: "off" } },
   )
 
   if (streamError) throw normalizeModelTestError(streamError)
@@ -151,7 +151,14 @@ export async function testSettingsEmbeddingModel(config: EmbeddingConfig): Promi
   if (!config.endpoint.trim()) throw new Error("请先填写嵌入接口地址后再测试。")
 
   const vector = await fetchEmbedding("这是一段用于测试嵌入模型可用性的短文本。", config, 1)
-  if (!vector || vector.length === 0) throw new Error("嵌入模型没有返回有效向量，请检查接口、密钥和模型名称。")
+  if (!vector || vector.length === 0) {
+    const detail = getLastEmbeddingError()?.trim()
+    throw new Error(
+      detail
+        ? `嵌入模型没有返回有效向量：${detail}`
+        : "嵌入模型没有返回有效向量，请检查接口、密钥和模型名称。",
+    )
+  }
   return { model, dimensions: vector.length }
 }
 
@@ -162,16 +169,21 @@ export async function testSettingsRerankModel(
 ): Promise<RerankModelTestResult> {
   const { config, model, usedMainLlm } = resolveRerankConfig(llmConfig, rerankConfig)
 
-  if (isRerankCapableEndpoint(config)) {
-    const results = await requestDirectRerank(
-      config,
-      "主角寻找关键线索",
-      [
-        "主角在旧仓库翻到了旧地图，并确认线索来源。",
-        "配角讨论午饭吃什么，与寻找线索无关。",
-      ],
-      AbortSignal.timeout(TIMEOUT),
-    )
+  if (!usedMainLlm && isRerankCapableEndpoint(config)) {
+    let results
+    try {
+      results = await requestDirectRerank(
+        config,
+        "主角寻找关键线索",
+        [
+          "主角在旧仓库翻到了旧地图，并确认线索来源。",
+          "配角讨论午饭吃什么，与寻找线索无关。",
+        ],
+        AbortSignal.timeout(TIMEOUT),
+      )
+    } catch (err) {
+      throw normalizeModelTestError(err instanceof Error ? err : new Error(String(err)))
+    }
     if (!Array.isArray(results) || results.length === 0 || results[0]?.index === undefined) {
       throw new Error("重排模型已返回内容，但结果格式不正确。")
     }

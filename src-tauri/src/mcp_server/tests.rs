@@ -3899,6 +3899,15 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
     let blocked_payload: Value = serde_json::from_str(blocked_text).expect("blocked payload");
     assert_eq!(blocked_payload["code"], "TOOL_HIDDEN_BY_PROFILE");
     assert_eq!(blocked_payload["tool"], "chapter_write_direct");
+    let blocked_msg = blocked_payload["message"].as_str().unwrap_or_default();
+    assert!(
+        blocked_msg.contains("chapter_write"),
+        "BUG-06: message should rewrite replacement tool to underscore, got: {blocked_msg}"
+    );
+    assert!(
+        !blocked_msg.contains("chapter.write"),
+        "BUG-06: message must not leak dot tool name, got: {blocked_msg}"
+    );
     let replacements = blocked_payload["replacementTools"]
         .as_array()
         .expect("replacementTools");
