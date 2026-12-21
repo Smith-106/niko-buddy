@@ -27,6 +27,8 @@ use tauri::{AppHandle, Emitter};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::err_ctx::ResultCtxExt;
+
 /// A single chapter to export: `title` becomes a Heading1 paragraph, `body` is
 /// split on blank lines into body paragraphs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,13 +363,12 @@ impl OoxmlDocument {
 
             for (name, payload) in entries {
                 zip.start_file(name, opts)
-                    .map_err(|e| format!("failed to pack docx entry '{name}': {e}"))?;
+                    .ctx_quoted("failed to pack docx entry", name)?;
                 zip.write_all(payload)
-                    .map_err(|e| format!("failed to write docx entry '{name}': {e}"))?;
+                    .ctx_quoted("failed to write docx entry", name)?;
             }
 
-            zip.finish()
-                .map_err(|e| format!("failed to finalize docx zip: {e}"))?;
+            zip.finish().ctx("failed to finalize docx zip")?;
         }
         Ok(cursor.into_inner())
     }
@@ -475,11 +476,10 @@ fn build_and_write_docx(
         crate::pdf_export::assert_standalone_export_path_safe(target)?;
         crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)?;
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create docx parent directory: {e}"))?;
+            std::fs::create_dir_all(parent).ctx("failed to create docx parent directory")?;
         }
         crate::commands::fs::write_atomic_physical_bytes(target, &bytes)
-            .map_err(|e| format!("failed to create docx file: {e}"))?;
+            .ctx("failed to create docx file")?;
     }
 
     Ok(DocxExportResult {
@@ -623,9 +623,11 @@ mod tests {
             "word/styles.xml",
             "word/_rels/document.xml.rels",
         ] {
-            let xml = entries
-                .get(required)
-                .unwrap_or_else(|| panic!("missing required OOXML entry: {required}"));
+            assert!(
+                entries.contains_key(required),
+                "missing required OOXML entry: {required}"
+            );
+            let xml = &entries[required];
             assert_xml_well_formed(required, xml);
         }
         assert!(entries["word/styles.xml"].contains("SimSun"));
@@ -848,3 +850,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+#[path = "docx_export_w3b_tests.rs"]
+mod w3b_tests;

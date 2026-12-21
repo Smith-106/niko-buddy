@@ -2326,3 +2326,35 @@ fn mock_runtime_ipc_covers_all_nine_mcp_remote_api_commands() {
     let _ = server_thread.join();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn w3b_canonical_key_fallback_and_override_checked_inherit_policy() {
+    let _vault_lock = crate::credential_vault::vault_test_serial();
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _guard = lock();
+
+    let missing = std::env::temp_dir().join(format!("niko-mcp-missing-{}", uuid::Uuid::new_v4()));
+    let missing_key = canonical_project_key(&missing);
+    assert!(
+        missing_key.contains("niko-mcp-missing-"),
+        "fallback key should retain original path: {missing_key}"
+    );
+    assert_eq!(open_session_count_for_project(&missing), 0);
+
+    let root = temp_root("w3b-override-inherit");
+    crate::mcp_transport::set_mode_with_policy(&root, "http", true, true, true).unwrap();
+    let saved = mcp_transport_set_server_override_checked(
+        &root,
+        "srv-inherit",
+        Some(crate::mcp_transport::ServerTransportOverride {
+            transport: Some("http".to_string()),
+            allow_http: Some(true),
+            allow_loopback: None,
+            allow_plaintext_http: None,
+            endpoint: Some("http://127.0.0.1:9123/mcp".to_string()),
+        }),
+    )
+    .expect("inherits project loopback and plaintext_http flags");
+    assert!(saved.servers.contains_key("srv-inherit"));
+    let _ = std::fs::remove_dir_all(&root);
+}

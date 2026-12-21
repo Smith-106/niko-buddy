@@ -23,3 +23,165 @@ fn dir_size_sums_files_and_nested_directories_and_handles_missing() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn w3b_load_revision_and_divergence_trace_edge_cases() {
+    use arrow_array::{Int32Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let root = std::env::temp_dir().join(format!(
+        "nb-w3b-migrate-meta-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let pp = root.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    assert_eq!(store.load_revision().await.unwrap(), 0);
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    store.save_revision(42).await.unwrap();
+    assert_eq!(store.load_revision().await.unwrap(), 42);
+    store.save_divergence_trace("{\"t\":1}").await.unwrap();
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "{\"t\":1}");
+
+    // NULL values: load_revision fails closed; load_divergence_trace skips NULL.
+    let null_schema = Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, true),
+    ]));
+    let null_batch = RecordBatch::try_new(
+        null_schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                META_KEY_REVISION,
+                META_KEY_DIVERGENCE_TRACE,
+            ])),
+            Arc::new(StringArray::from(vec![None::<&str>, None::<&str>])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![null_batch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("NULL value"));
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    // Non-u64 revision fails closed.
+    let bad_u64 = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![META_KEY_REVISION])),
+            Arc::new(StringArray::from(vec!["not-a-u64"])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![bad_u64])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store.load_revision().await.unwrap_err().contains("non-u64"));
+
+    // Non-StringArray value column fails closed.
+    let int_meta = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Int32, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![META_KEY_REVISION])),
+            Arc::new(Int32Array::from(vec![7])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![int_meta])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("missing StringArray"));
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn w3b_migrate_rollback_compact_prune_and_disk_usage() {
+    let root = std::env::temp_dir().join(format!(
+        "nb-w3b-migrate-ops-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let pp = root.to_string_lossy().to_string();
+    let mut store = CanonStore::open(&pp).await.expect("open store");
+
+    // disk_usage on existing root sums all 5 tables.
+    let usage = store.disk_usage().unwrap();
+    assert!(usage.total_bytes > 0);
+
+    // disk_usage on missing root returns zeros.
+    let orig_pp = store.project_path.clone();
+    store.project_path = root.join("missing").to_string_lossy().to_string();
+    let zero_usage = store.disk_usage().unwrap();
+    assert_eq!(zero_usage.total_bytes, 0);
+    store.project_path = orig_pp;
+
+    // migrate_up no-op when already at target.
+    let current = store.manifest().version;
+    let noop = store.migrate_up(current).await.unwrap();
+    assert!(noop.is_empty());
+
+    // Injected failures on migrate_up_inner rollback cleanly.
+    store.manifest.version = SchemaVersion(1);
+    let err_edges = store
+        .migrate_up_inner(current, Some(CANON_TABLE_EDGES))
+        .await
+        .unwrap_err();
+    assert!(err_edges.contains("injected"), "{err_edges}");
+
+    let err_meta = store
+        .migrate_up_inner(current, Some(CANON_TABLE_META))
+        .await
+        .unwrap_err();
+    assert!(err_meta.contains("save_manifest failure"), "{err_meta}");
+
+    // Restore manifest version then exercise rollback (no-op + real target < current).
+    store.manifest.version = current;
+    store.migrate_rollback(current).await.unwrap();
+    store.migrate_rollback(SchemaVersion(4)).await.unwrap();
+    assert_eq!(store.manifest().version, SchemaVersion(4));
+
+    // Generate multiple meta versions and compact with retain_versions = 1 to trigger prune.
+    store.set_retain_versions(1);
+    for rev in 1..=4 {
+        store.save_revision(rev).await.unwrap();
+    }
+    let report = store.compact_tables().await.unwrap();
+    assert_eq!(report.tables_compacted.len(), 5);
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}

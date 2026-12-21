@@ -474,3 +474,102 @@ fn wave3_direct_write_error_and_reconcile_edge_branches() {
     let pending = read_direct_writes(proj.path()).expect("read ok");
     assert_eq!(pending.len(), 1);
 }
+
+#[tokio::test]
+async fn w3b_direct_write_sync_err_reconcile_commit_and_alias_block() {
+    let proj = TempProj::new("w3b-dw");
+    let proj_str = proj.path().to_string_lossy().to_string();
+    let ch = proj.path().join("QM").join("chapters").join("ch-w3b.md");
+    std::fs::create_dir_all(ch.parent().unwrap()).unwrap();
+    std::fs::write(&ch, "v2").unwrap();
+
+    // 1) sync_audit_line fails on read-only file handle
+    let ro_path = proj.path().join("readonly.jsonl");
+    std::fs::write(&ro_path, "").unwrap();
+    let mut ro = std::fs::File::open(&ro_path).unwrap();
+    assert!(sync_audit_line(&mut ro, &json!({ "ok": true })).is_err());
+
+    // 2) Reconcile dangling intent followed by committed direct_write using same path
+    let h_v0 = crate::mcp_server::writes::sha256_hex(b"v0");
+    let h_v1 = crate::mcp_server::writes::sha256_hex(b"v1");
+    let h_v2 = crate::mcp_server::writes::sha256_hex(b"v2");
+    let ch_str = ch.to_string_lossy().to_string();
+    let (_, audit_path) = open_audit_log(proj.path()).unwrap();
+    let lines = [
+        json!({
+            "ts": "2026-12-17T00:00:01Z",
+            "kind": "direct_write_intent",
+            "path": ch_str,
+            "before_hash": h_v0,
+            "after_hash": h_v1,
+            "snapshot_ref": "snap-old-intent"
+        }),
+        json!({
+            "ts": "2026-12-17T00:00:02Z",
+            "kind": "direct_write",
+            "path": ch_str,
+            "before_hash": h_v1,
+            "after_hash": h_v2,
+            "snapshot_ref": "snap-committed"
+        }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(&audit_path, format!("{lines}\n")).unwrap();
+    let pending = read_direct_writes(proj.path()).unwrap();
+    assert_eq!(pending.len(), 2);
+
+    // 3) undo_direct_writes blocks older entry when same physical path uses different string spelling
+    let alias_path = format!(
+        "{}/QM/./chapters/ch-w3b.md",
+        proj_str.replace('\\', "/").trim_end_matches('/')
+    );
+    let alias_lines = [
+        json!({
+            "ts": "2026-12-17T00:00:01Z",
+            "kind": "direct_write",
+            "path": alias_path,
+            "before_hash": h_v0,
+            "after_hash": h_v1,
+            "snapshot_ref": "snap_alias_1"
+        }),
+        json!({
+            "ts": "2026-12-17T00:00:02Z",
+            "kind": "direct_write",
+            "path": ch_str,
+            "before_hash": h_v1,
+            "after_hash": h_v2,
+            "snapshot_ref": "snap_alias_2"
+        }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(&audit_path, format!("{alias_lines}\n")).unwrap();
+    let err = undo_direct_writes(&proj_str, 2).unwrap_err();
+    assert!(
+        err.message.contains("同一目标较新的记录回滚失败"),
+        "{}",
+        err.message
+    );
+
+    // 4) call_direct_write_tool propagates formal-path & project bridge failures
+    let fail_fp = dw_mock_bridge_ctx(|op, _| Err(format!("fail {op}")));
+    assert!(ChapterWriteDirectTool
+        .call(&fail_fp, &json!({ "chapterName": "c1", "content": "x" }))
+        .await
+        .is_err());
+
+    let ch_for_fail = ch_str.clone();
+    let fail_proj = dw_mock_bridge_ctx(move |op, _| match op {
+        "formal-path" => Ok(json!({ "path": ch_for_fail })),
+        _ => Err("no project".to_string()),
+    });
+    assert!(ChapterWriteDirectTool
+        .call(&fail_proj, &json!({ "chapterName": "c1", "content": "x" }))
+        .await
+        .is_err());
+}

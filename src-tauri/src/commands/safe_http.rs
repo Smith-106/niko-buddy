@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::web_fetch::is_blocked_ip;
-use crate::err_ctx::{lock_recover, ResultCtxExt};
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 
 const MAX_REDIRECT_HOPS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -195,7 +195,7 @@ pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboun
         .ok_or_else(|| "[SEC-02] URL missing hostname.".to_string())?;
     let port = url
         .port_or_known_default()
-        .ok_or_else(|| "[SEC-02] Unable to determine target port.".to_string())?;
+        .ok_or_msg("[SEC-02] Unable to determine target port.")?;
 
     let is_local_http = url.scheme() == "http" && is_local_http_hostname(raw_host);
     if is_local_http {
@@ -294,16 +294,14 @@ where
         }
     }
 
-    let mut pinned: Vec<SocketAddr> = resolved
-        .into_iter()
-        .map(|addr| {
-            if addr.port() == 0 {
-                SocketAddr::new(addr.ip(), validated.port)
-            } else {
-                addr
-            }
-        })
-        .collect();
+    let mut pinned: Vec<SocketAddr> = Vec::with_capacity(resolved.len());
+    for addr in resolved {
+        if addr.port() == 0 {
+            pinned.push(SocketAddr::new(addr.ip(), validated.port));
+        } else {
+            pinned.push(addr);
+        }
+    }
     pinned.sort_unstable();
     pinned.dedup();
     Ok(Some(pinned))
@@ -403,7 +401,7 @@ where
         let client = build_hop_client(&current_validated, pinned.as_deref(), req.timeout_ms)?;
 
         let method = reqwest::Method::from_bytes(current_method.as_bytes())
-            .map_err(|e| format!("Invalid HTTP method '{current_method}': {e}"))?;
+            .ctx_fmt(format_args!("Invalid HTTP method '{current_method}'"))?;
         let mut request_builder = client.request(method, current_validated.url.as_str());
         for (name, value) in &current_headers {
             let trimmed_name = name.trim();
@@ -411,42 +409,52 @@ where
                 continue;
             }
             let header_name = reqwest::header::HeaderName::from_bytes(trimmed_name.as_bytes())
-                .map_err(|e| format!("Invalid header name '{trimmed_name}': {e}"))?;
+                .ctx_fmt(format_args!("Invalid header name '{trimmed_name}'"))?;
             let header_val = reqwest::header::HeaderValue::from_str(value)
-                .map_err(|e| format!("Invalid header value for '{trimmed_name}': {e}"))?;
+                .ctx_fmt(format_args!("Invalid header value for '{trimmed_name}'"))?;
             request_builder = request_builder.header(header_name, header_val);
         }
         if let Some(body_bytes) = current_body.as_ref() {
             request_builder = request_builder.body(body_bytes.clone());
         }
 
-        let mut response = request_builder
-            .send()
-            .await
-            .map_err(|e| format!("error sending request for url: {}", e.without_url()))?;
+        let mut response = match request_builder.send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                return Err(format!(
+                    "error sending request for url: {}",
+                    e.without_url()
+                ));
+            }
+        };
 
         let status = response.status();
         let status_code = status.as_u16();
         let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if is_redirect {
             if let Some(location_val) = response.headers().get(reqwest::header::LOCATION) {
-                let location_str = location_val.to_str().map_err(|_| {
-                    "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
-                })?;
+                let location_str = match location_val.to_str() {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return Err(
+                            "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
+                        );
+                    }
+                };
                 if hop >= MAX_REDIRECT_HOPS {
                     return Err(format!(
                         "[SEC-02] Too many redirects (max {MAX_REDIRECT_HOPS})."
                     ));
                 }
-                let next_url = current_validated
-                    .url
-                    .join(location_str.trim())
-                    .map_err(|_| {
-                        format!(
+                let next_url = match current_validated.url.join(location_str.trim()) {
+                    Ok(url) => url,
+                    Err(_) => {
+                        return Err(format!(
                             "[SEC-02] Invalid redirect Location: {}",
                             location_str.chars().take(120).collect::<String>()
-                        )
-                    })?;
+                        ));
+                    }
+                };
                 let next_validated = validate_outbound_url_policy(next_url.as_str())?;
                 if !current_validated.is_local_http && next_validated.is_local_http {
                     return Err(format!(
@@ -468,15 +476,12 @@ where
             }
         }
 
-        let resp_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .filter_map(|(k, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|s| (k.as_str().to_string(), s.to_string()))
-            })
-            .collect();
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
+        for (k, v) in response.headers().iter() {
+            if let Ok(s) = v.to_str() {
+                resp_headers.push((k.as_str().to_string(), s.to_string()));
+            }
+        }
         emit(SafeHttpStreamEvent::Headers {
             status: status_code,
             status_text: status.canonical_reason().unwrap_or("").to_string(),
@@ -484,11 +489,17 @@ where
             headers: resp_headers,
         })?;
 
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("network error reading response body: {}", e.without_url()))?
-        {
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => {
+                    return Err(format!(
+                        "network error reading response body: {}",
+                        e.without_url()
+                    ));
+                }
+            };
             if !chunk.is_empty() {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&chunk);
                 emit(SafeHttpStreamEvent::Chunk {
@@ -520,10 +531,12 @@ pub async fn safe_http_fetch(
             let result = execute_safe_http_request(
                 req,
                 |domain, port| async move {
-                    tokio::net::lookup_host((domain.as_str(), port))
-                        .await
-                        .map(|iter| iter.collect::<Vec<_>>())
-                        .map_err(|e| format!("network error: DNS lookup failed for {domain}: {e}"))
+                    match tokio::net::lookup_host((domain.as_str(), port)).await {
+                        Ok(iter) => Ok(iter.collect::<Vec<_>>()),
+                        Err(e) => Err(format!(
+                            "network error: DNS lookup failed for {domain}: {e}"
+                        )),
+                    }
                 },
                 |evt| channel.send(evt).ctx("IPC channel closed"),
             )

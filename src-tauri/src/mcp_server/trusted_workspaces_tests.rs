@@ -915,3 +915,163 @@ fn coverage_trusted_workspaces_unix_symlinks_and_non_utf8() {
     };
     assert!(s.add_root(&real.to_string_lossy()).is_err());
 }
+
+#[test]
+fn w3b_trusted_workspaces_extra_branches_and_protected_cold_root() {
+    let tmp = TempDir::new("w3b-extra");
+    let outer = tmp.path().join("outer");
+    let app_data = outer.join("app_data");
+    let sibling_book = outer.join("safe_book");
+    let another = tmp.path().join("another");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&sibling_book).unwrap();
+    fs::create_dir_all(&another).unwrap();
+
+    // 1) assert_not_sensitive_system_or_credential_dir: Windows non-OS & POSIX /private/other, /var/other
+    let win_ok = vec![
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Root,
+        NormComponent::Normal("users".to_string()),
+        NormComponent::Normal("niko".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&win_ok, r"C:\Users\niko").is_ok());
+    let win_pd = vec![
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Root,
+        NormComponent::Normal("programdata".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&win_pd, r"C:\ProgramData").is_err());
+    for ok_posix in ["/private/other", "/private/var/other", "/var/other"] {
+        let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
+            .chain(
+                ok_posix
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| NormComponent::Normal(s.to_string())),
+            )
+            .collect();
+        assert!(
+            assert_not_sensitive_system_or_credential_dir(&comps, ok_posix).is_ok(),
+            "expected {ok_posix} to be allowed"
+        );
+    }
+
+    // 2) Windows verbatim relative path rejected after strip_verbatim_prefix
+    #[cfg(windows)]
+    {
+        assert!(validate_basic_absolute_dir_syntax(r"\\?\rel\path").is_err());
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\Srv\Sh")),
+            PathBuf::from(r"\\Srv\Sh")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("//?/UNC/Srv/Sh")),
+            PathBuf::from("//Srv/Sh")
+        );
+    }
+
+    // 3) matches_verified_roots: cold root encompasses protected dir while candidate is safe sibling
+    let outer_comps = normalize_components(&outer).unwrap();
+    let prot_keys = normalize_protected_dirs(std::slice::from_ref(&app_data)).unwrap();
+    let cold_store = TrustedWorkspacesStore {
+        config_path: None,
+        roots: Mutex::new(vec![CachedRootEntry {
+            display: outer.to_string_lossy().to_string(),
+            components: outer_comps.clone(),
+            canonicalized: false,
+        }]),
+        protected_dirs: prot_keys,
+        write_disabled_reason: None,
+    };
+    assert!(!cold_store.is_path_trusted_or_child(&sibling_book).unwrap());
+
+    // 4) add_root collapses duplicate matching entries and preserves unrelated entries
+    let another_comps = normalize_components(&another).unwrap();
+    let dup_store = TrustedWorkspacesStore {
+        config_path: None,
+        roots: Mutex::new(vec![
+            CachedRootEntry {
+                display: another.to_string_lossy().to_string(),
+                components: another_comps.clone(),
+                canonicalized: false,
+            },
+            CachedRootEntry {
+                display: sibling_book.to_string_lossy().to_string(),
+                components: normalize_components(&sibling_book).unwrap(),
+                canonicalized: false,
+            },
+            CachedRootEntry {
+                display: format!("{}/", another.to_string_lossy().replace('\\', "/")),
+                components: another_comps,
+                canonicalized: false,
+            },
+        ]),
+        protected_dirs: Vec::new(),
+        write_disabled_reason: None,
+    };
+    let collapsed = dup_store.add_root(&another.to_string_lossy()).unwrap();
+    assert_eq!(collapsed.len(), 2);
+
+    // 5) normalized_project_key_for_compare rejects existing regular file instead of NotFound fallback
+    let file_path = tmp.path().join("plain.txt");
+    fs::write(&file_path, b"hi").unwrap();
+    assert!(normalized_project_key_for_compare(&file_path.to_string_lossy()).is_err());
+
+    // 6) normalize_protected_dirs deduplicates case/slash alias on Windows
+    #[cfg(windows)]
+    {
+        let upper_alias =
+            PathBuf::from(app_data.to_string_lossy().to_uppercase().replace('\\', "/"));
+        let keys = normalize_protected_dirs(&[app_data.clone(), upper_alias]).unwrap();
+        assert!(!keys.is_empty());
+    }
+
+    // 7) remove_root matches canon_key when raw_key differs (pre-seeded canonical entry)
+    let (_, canon_another_key) =
+        canonicalize_existing_safe_dir(&another.to_string_lossy()).unwrap();
+    let canon_store = TrustedWorkspacesStore {
+        config_path: None,
+        roots: Mutex::new(vec![CachedRootEntry {
+            display: another.to_string_lossy().to_string(),
+            components: canon_another_key,
+            canonicalized: true,
+        }]),
+        protected_dirs: Vec::new(),
+        write_disabled_reason: None,
+    };
+    assert!(canon_store
+        .remove_root(&another.to_string_lossy())
+        .unwrap()
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3b_trusted_workspaces_unix_enotdir_and_dangling_protected_dir() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("w3b-unix-extra");
+    let regular = tmp.path().join("regular.txt");
+    fs::write(&regular, b"x").unwrap();
+
+    // Non-NotFound error (ENOTDIR) in canonicalize / symlink_metadata
+    assert!(canonicalize_existing_safe_dir(&regular.join("child").to_string_lossy()).is_err());
+    assert!(resolve_protected_dir_components(&regular.join("child")).is_err());
+    assert!(TrustedWorkspacesStore::load_or_new(regular.join("cfg.json")).is_err());
+
+    // Dangling symlink as protected dir: canonicalize -> NotFound, symlink_metadata -> Ok
+    let missing_target = tmp.path().join("does-not-exist");
+    let dangling = tmp.path().join("dangling-prot");
+    symlink(&missing_target, &dangling).unwrap();
+    let comps = resolve_protected_dir_components(&dangling).expect("dangling fallback");
+    assert!(has_normal_component(&comps));
+
+    // Symlinked parent alias registers raw stripped key in normalize_protected_dirs
+    let real_parent = tmp.path().join("real-parent");
+    let real_prot = real_parent.join("prot");
+    fs::create_dir_all(&real_prot).unwrap();
+    let alias_parent = tmp.path().join("alias-parent");
+    symlink(&real_parent, &alias_parent).unwrap();
+    let keys = normalize_protected_dirs(&[alias_parent.join("prot")]).unwrap();
+    assert!(keys.len() >= 2);
+}

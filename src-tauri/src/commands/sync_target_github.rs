@@ -18,6 +18,7 @@ use super::sync_target_webdav::{
     SYNC_MAX_GITHUB_B64_JSON_BYTES, SYNC_MAX_METADATA_BYTES,
 };
 use crate::commands::secret_store::{self, read_secret_sync, store_status_sync};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // ── G1：GitHub 私有仓传输目标（D1 传输选型锁定）───────────────────────────────
 //
@@ -178,12 +179,10 @@ pub(crate) struct GitHubResponse {
 
 impl GitHubResponse {
     pub(crate) fn json(&self) -> Result<serde_json::Value, String> {
-        serde_json::from_str(&self.body).map_err(|e| {
-            format!(
-                "[sync_target] github response is not JSON (status {}): {e}",
-                self.status
-            )
-        })
+        serde_json::from_str(&self.body).ctx_fmt(format_args!(
+            "[sync_target] github response is not JSON (status {})",
+            self.status
+        ))
     }
 }
 
@@ -311,31 +310,30 @@ pub fn append_transport_journal(
         "rate_limit_reset": rate_limit_reset,
         "message": message,
     });
-    let line = serde_json::to_string(&entry)
-        .map_err(|e| format!("[sync_target] transport journal encode failed: {e}"))?;
+    let line =
+        serde_json::to_string(&entry).ctx("[sync_target] transport journal encode failed")?;
     let path = project_path.join(SYNC_JOURNAL_FILE);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[sync_target] create journal dir failed: {e}"))?;
+        fs::create_dir_all(parent).ctx("[sync_target] create journal dir failed")?;
     }
     let mut sink = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|e| format!("[sync_target] open journal failed: {e}"))?;
+        .ctx("[sync_target] open journal failed")?;
     use std::io::Write;
-    writeln!(sink, "{line}").map_err(|e| format!("[sync_target] append journal failed: {e}"))
+    writeln!(sink, "{line}").ctx("[sync_target] append journal failed")
 }
 
 /// manifest 的 `content_digest`（写后校验的唯一判据）。
 pub(crate) fn manifest_digest_of(bytes: &[u8]) -> Result<String, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| format!("[sync_target] manifest is not valid JSON: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).ctx("[sync_target] manifest is not valid JSON")?;
     value
         .get("content_digest")
         .and_then(|value| value.as_str())
         .map(|value| value.to_string())
-        .ok_or_else(|| "[sync_target] manifest has no content_digest".to_string())
+        .ok_or_msg("[sync_target] manifest has no content_digest")
 }
 
 /// manifest 写后校验（**两路共用**）：写进去的与读回来的必须同指纹。
@@ -374,7 +372,7 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
         .decode(text.as_bytes())
-        .map_err(|e| format!("[sync_target] github base64 decode failed: {e}"))
+        .ctx("[sync_target] github base64 decode failed")
 }
 
 /// GitHub 私有仓传输目标。
@@ -494,7 +492,7 @@ impl GitHubTarget {
                     Ok(token)
                 })
                 .await
-                .map_err(|e| format!("[sync_target] github credential read task join error: {e}"))?
+                .ctx("[sync_target] github credential read task join error")?
             })
             .await
             .cloned()
@@ -511,7 +509,7 @@ impl GitHubTarget {
         let url = self.api_url(suffix);
         let redacted_url = redact_sync_url(&url);
         let method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|e| format!("[sync_target] github method is invalid: {e}"))?;
+            .ctx("[sync_target] github method is invalid")?;
         let token = self.token().await?;
         let mut request = self
             .client
@@ -521,8 +519,8 @@ impl GitHubTarget {
             // token 只进请求头：**永不**进 journal / 错误文案 / 配置文件。
             .header("Authorization", format!("Bearer {token}"));
         if let Some(body) = body {
-            let encoded = serde_json::to_string(&body)
-                .map_err(|e| format!("[sync_target] github request encode failed: {e}"))?;
+            let encoded =
+                serde_json::to_string(&body).ctx("[sync_target] github request encode failed")?;
             request = request
                 .header("Content-Type", "application/json")
                 .body(encoded);
@@ -545,8 +543,8 @@ impl GitHubTarget {
             .and_then(|value| value.to_str().ok())
             .map(|value| value.to_string());
         let raw_bytes = read_response_bounded(response, max_response_bytes, "github").await?;
-        let body = String::from_utf8(raw_bytes)
-            .map_err(|e| format!("[sync_target] github response is not UTF-8: {e}"))?;
+        let body =
+            String::from_utf8(raw_bytes).ctx("[sync_target] github response is not UTF-8")?;
         Ok(GitHubResponse {
             status,
             body,
@@ -692,7 +690,7 @@ impl GitHubTarget {
             .get("object")
             .and_then(|object| object.get("sha"))
             .and_then(|value| value.as_str())
-            .ok_or_else(|| "[sync_target] github branch ref has no object sha".to_string())?
+            .ok_or_msg("[sync_target] github branch ref has no object sha")?
             .to_string();
         // 3) 基线 commit → base tree
         let commit = self
@@ -706,7 +704,7 @@ impl GitHubTarget {
             .get("tree")
             .and_then(|tree| tree.get("sha"))
             .and_then(|value| value.as_str())
-            .ok_or_else(|| "[sync_target] github head commit has no tree sha".to_string())?
+            .ok_or_msg("[sync_target] github head commit has no tree sha")?
             .to_string();
         // 4) create tree（在基线树之上只加本对象）
         let tree = self
@@ -761,7 +759,9 @@ impl GitHubTarget {
         let encoded = value
             .get("content")
             .and_then(|value| value.as_str())
-            .ok_or_else(|| format!("[sync_target] github blob {sha} has no content"))?;
+            .ok_or_fmt(format_args!(
+                "[sync_target] github blob {sha} has no content"
+            ))?;
         let decoded = base64_decode(&strip_whitespace(encoded))?;
         if decoded.len() > SYNC_MAX_BLOB_BYTES {
             return Err(format!(
@@ -850,7 +850,9 @@ fn json_str(value: &serde_json::Value, field: &str, context: &str) -> Result<Str
         .get(field)
         .and_then(|value| value.as_str())
         .map(|value| value.to_string())
-        .ok_or_else(|| format!("[sync_target] github {context} response has no '{field}'"))
+        .ok_or_fmt(format_args!(
+            "[sync_target] github {context} response has no '{field}'"
+        ))
 }
 
 impl SyncTarget for GitHubTarget {
@@ -884,9 +886,9 @@ impl SyncTarget for GitHubTarget {
             self.ensure_success(&response, &format!("list {dir}"))
                 .await?;
             let value = response.json()?;
-            let entries = value.as_array().ok_or_else(|| {
-                format!("[sync_target] github listing for '{dir}' is not a directory")
-            })?;
+            let entries = value.as_array().ok_or_fmt(format_args!(
+                "[sync_target] github listing for '{dir}' is not a directory"
+            ))?;
             for entry in entries {
                 let entry_path = entry
                     .get("path")
@@ -943,9 +945,9 @@ impl SyncTarget for GitHubTarget {
         let sha = value
             .get("sha")
             .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                format!("[sync_target] github get {path} returned neither content nor sha")
-            })?;
+            .ok_or_fmt(format_args!(
+                "[sync_target] github get {path} returned neither content nor sha"
+            ))?;
         self.get_blob(sha).await
     }
 
@@ -998,7 +1000,7 @@ pub(crate) async fn github_test(
             Ok(message)
         })
         .await
-        .map_err(|e| format!("[sync_target] github_test blocking task join error: {e}"))??;
+        .ctx("[sync_target] github_test blocking task join error")??;
         return Ok(SyncTestResult { message, ..base });
     }
     let target = GitHubTarget::new(github, credential_ref)?.with_journal_root(project_path);

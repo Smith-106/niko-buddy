@@ -916,4 +916,112 @@ fn coverage_writes_unix_symlinks_rejected() {
     let link_meta = meta_path(&dir, "snap_symlink");
     symlink(&real_file, &link_meta).unwrap();
     assert!(verify_direct_snapshot_child(&link_meta).is_err());
+
+    // Non-UTF8 filename skipped in count_snapshot_meta_files & list_snapshot_entries_with_validity
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let non_utf8 = dir.join(OsStr::from_bytes(b"snap_\xff.meta.json"));
+    std::fs::write(&non_utf8, b"{}").unwrap();
+    assert!(count_snapshot_meta_files(&dir).unwrap().is_some());
+    assert!(list_snapshot_entries_with_validity(&dir).is_ok());
+}
+
+#[test]
+fn w3b_writes_tie_break_missing_body_invalid_hash_and_sweep_edges() {
+    let project = TempProject::new("w3b-edges");
+    let root = canonical_project(project.path()).unwrap();
+    let dir = snapshots_dir(&root);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1) Tie-break identical ts_ms by descending id
+    for id in ["snap_tie_a", "snap_tie_b"] {
+        std::fs::write(
+            meta_path(&dir, id),
+            serde_json::json!({ "id": id, "ts_ms": 1_000u64 }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(body_path(&dir, id), b"x").unwrap();
+    }
+    let tied = list_snapshot_entries_with_validity(&dir).unwrap();
+    assert_eq!(tied[0].0.id, "snap_tie_b");
+    assert_eq!(tied[1].0.id, "snap_tie_a");
+
+    // 2) Valid JSON missing ts_ms or non-numeric ts_ms -> meta_valid == false
+    for (id, raw) in [
+        ("snap_no_ts", r#"{}"#),
+        ("snap_bad_ts", r#"{"ts_ms":"nope"}"#),
+    ] {
+        let mp = meta_path(&dir, id);
+        std::fs::write(&mp, raw).unwrap();
+        let entry = read_snapshot_entry_from_meta(id, &mp).unwrap().unwrap();
+        assert!(!entry.1);
+    }
+
+    // 3) Prune expired snapshot whose body file is already missing (NotFound ignored)
+    std::fs::remove_file(body_path(&dir, "snap_tie_a")).unwrap();
+    let far_future = 1_000u64 + MAX_AGE_SECS * 1000 + 20_000;
+    let removed = prune_snapshots(project.path(), far_future).unwrap();
+    assert_eq!(removed, vec!["snap_tie_a".to_string()]);
+
+    // 4) Clock skewed backwards skips sweep fast path
+    assert!(prune_snapshots(project.path(), 500).unwrap().is_empty());
+
+    // 5) Within sweep window with > MAX_SNAPSHOTS still runs prune
+    for i in 0..(MAX_SNAPSHOTS + 2) {
+        let id = format!("snap_cap_{i:03}");
+        std::fs::write(
+            meta_path(&dir, &id),
+            serde_json::json!({ "id": id, "ts_ms": far_future + 100 + i as u64 }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(body_path(&dir, &id), b"c").unwrap();
+    }
+    {
+        let mut map = lock_recover(last_age_sweep_map());
+        map.insert(root.clone(), far_future + 100);
+    }
+    assert!(!prune_snapshots(project.path(), far_future + 200)
+        .unwrap()
+        .is_empty());
+
+    // 6) restore_snapshot rejects invalid meta.hash and missing body file
+    let target = root.join("QM/chapters/ch-w3b.md");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"orig").unwrap();
+    let snap = create_snapshot(project.path(), &target).unwrap();
+    let h_orig = sha256_hex(b"orig");
+    let h_new = sha256_hex(b"new");
+    std::fs::write(&target, b"new").unwrap();
+
+    let mp = meta_path(&dir, &snap.id);
+    let saved_meta = std::fs::read_to_string(&mp).unwrap();
+    std::fs::write(
+        &mp,
+        serde_json::json!({
+            "id": snap.id,
+            "target": target.to_string_lossy(),
+            "existed": true,
+            "hash": "not-a-sha256",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(restore_snapshot(project.path(), &snap.id, &target, &h_orig, &h_new).is_err());
+
+    std::fs::write(&mp, saved_meta).unwrap();
+    std::fs::remove_file(body_path(&dir, &snap.id)).unwrap();
+    assert!(restore_snapshot(project.path(), &snap.id, &target, &h_orig, &h_new).is_err());
+
+    // 7) Windows same_anchored_path prefix & component kind mismatch
+    #[cfg(windows)]
+    {
+        assert!(!same_anchored_path(
+            Path::new(r"C:\proj\.novel\snapshots"),
+            Path::new(r"D:\proj\.novel\snapshots"),
+        ));
+        assert!(!same_anchored_path(
+            Path::new(r"C:\proj\.\snapshots"),
+            Path::new(r"C:\proj\other\snapshots"),
+        ));
+    }
 }

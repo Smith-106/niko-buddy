@@ -17,6 +17,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use crate::canon::types::{
     validate_edge_temporal, CanonEdge, CanonEntity, CanonEpisode, CanonEvent,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 pub(crate) fn db_path(project_path: &str) -> String {
     format!("{}/.niko-buddy/lancedb", project_path.replace('\\', "/"))
@@ -311,7 +312,7 @@ pub(crate) fn entities_batch_many(entities: &[CanonEntity]) -> Result<RecordBatc
     let mut datas = Vec::with_capacity(entities.len());
 
     for e in entities {
-        let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+        let data = serde_json::to_string(e).ctx("serde")?;
         let fts = entity_fts_text(e);
         ids.push(Some(e.id.as_str()));
         entity_types.push(Some(e.entity_type.as_str()));
@@ -349,7 +350,7 @@ pub(crate) fn entities_batch_many(entities: &[CanonEntity]) -> Result<RecordBatc
             )),
         ],
     )
-    .map_err(|e| format!("batch: {e}"))
+    .ctx("batch")
 }
 
 pub(crate) fn edges_batch(e: &CanonEdge) -> Result<RecordBatch, String> {
@@ -378,7 +379,7 @@ pub(crate) fn edges_batch_many(edges: &[CanonEdge]) -> Result<RecordBatch, Strin
 
     for e in edges {
         let fts = edge_fts_text(e);
-        let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+        let data = serde_json::to_string(e).ctx("serde")?;
         ids.push(Some(e.id.as_str()));
         source_ids.push(Some(e.source_id.as_str()));
         target_ids.push(Some(e.target_id.as_str()));
@@ -427,7 +428,7 @@ pub(crate) fn edges_batch_many(edges: &[CanonEdge]) -> Result<RecordBatch, Strin
             )),
         ],
     )
-    .map_err(|e| format!("batch: {e}"))
+    .ctx("batch")
 }
 
 pub(crate) fn prepare_edge_upsert_chunks(
@@ -439,8 +440,7 @@ pub(crate) fn prepare_edge_upsert_chunks(
     let mut by_id: HashMap<String, CanonEdge> = HashMap::with_capacity(edges.len());
 
     for raw in edges {
-        validate_edge_temporal(raw)
-            .map_err(|err| format!("invalid edge temporal bounds: {err}"))?;
+        validate_edge_temporal(raw).ctx("invalid edge temporal bounds")?;
         let mut normalized = raw.clone();
         if normalized.created_at.is_none() {
             normalized.created_at = Some(now_secs);
@@ -476,7 +476,7 @@ pub(crate) fn prepare_edge_upsert_chunks(
 pub(crate) fn episodes_batch(e: &CanonEpisode) -> Result<RecordBatch, String> {
     let schema = episodes_schema();
     let fts = episode_fts_text(e);
-    let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+    let data = serde_json::to_string(e).ctx("serde")?;
     RecordBatch::try_new(
         schema,
         vec![
@@ -493,7 +493,7 @@ pub(crate) fn episodes_batch(e: &CanonEpisode) -> Result<RecordBatch, String> {
             Arc::new(StringArray::from(vec![Some(data.as_str())])),
         ],
     )
-    .map_err(|e| format!("batch: {e}"))
+    .ctx("batch")
 }
 
 pub(crate) fn meta_batch(key: &str, value: &str) -> Result<RecordBatch, String> {
@@ -505,7 +505,7 @@ pub(crate) fn meta_batch(key: &str, value: &str) -> Result<RecordBatch, String> 
             Arc::new(StringArray::from(vec![Some(value)])),
         ],
     )
-    .map_err(|e| format!("batch: {e}"))
+    .ctx("batch")
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -513,11 +513,13 @@ pub(crate) fn meta_batch(key: &str, value: &str) -> Result<RecordBatch, String> 
 // ──────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn read_data_column(batch: &RecordBatch) -> Result<Vec<String>, String> {
-    let col = batch.column_by_name("data").ok_or("missing data column")?;
+    let col = batch
+        .column_by_name("data")
+        .ok_or_msg("missing data column")?;
     let arr = col
         .as_any()
         .downcast_ref::<StringArray>()
-        .ok_or("data column not Utf8")?;
+        .ok_or_msg("data column not Utf8")?;
     Ok((0..arr.len())
         .map(|i| {
             if arr.is_null(i) {
@@ -536,8 +538,7 @@ pub(crate) fn read_edges(batches: &[RecordBatch]) -> Result<Vec<CanonEdge>, Stri
             if json.is_empty() {
                 continue;
             }
-            let e: CanonEdge =
-                serde_json::from_str(&json).map_err(|e| format!("deserialize edge: {e}"))?;
+            let e: CanonEdge = serde_json::from_str(&json).ctx("deserialize edge")?;
             out.push(e);
         }
     }
@@ -551,8 +552,7 @@ pub(crate) fn read_episodes(batches: &[RecordBatch]) -> Result<Vec<CanonEpisode>
             if json.is_empty() {
                 continue;
             }
-            let e: CanonEpisode =
-                serde_json::from_str(&json).map_err(|e| format!("deserialize episode: {e}"))?;
+            let e: CanonEpisode = serde_json::from_str(&json).ctx("deserialize episode")?;
             out.push(e);
         }
     }
@@ -584,7 +584,7 @@ pub(crate) fn events_schema() -> SchemaRef {
 /// 事件 → 单行 RecordBatch（data 列承载完整 JSON）。
 pub(crate) fn events_batch(e: &CanonEvent) -> Result<RecordBatch, String> {
     let schema = events_schema();
-    let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+    let data = serde_json::to_string(e).ctx("serde")?;
     RecordBatch::try_new(
         schema,
         vec![
@@ -597,7 +597,7 @@ pub(crate) fn events_batch(e: &CanonEvent) -> Result<RecordBatch, String> {
             Arc::new(StringArray::from(vec![Some(data.as_str())])),
         ],
     )
-    .map_err(|e| format!("batch: {e}"))
+    .ctx("batch")
 }
 
 /// 批量读取审计事件：损坏行 Err 传播（非静默跳过）。
@@ -608,8 +608,7 @@ pub(crate) fn read_events(batches: &[RecordBatch]) -> Result<Vec<CanonEvent>, St
             if json.is_empty() {
                 continue;
             }
-            let e: CanonEvent =
-                serde_json::from_str(&json).map_err(|e| format!("deserialize event: {e}"))?;
+            let e: CanonEvent = serde_json::from_str(&json).ctx("deserialize event")?;
             out.push(e);
         }
     }
@@ -663,3 +662,7 @@ mod tests {
         assert_eq!(tokenize_fts_query("  ABC! "), "abc");
     }
 }
+
+#[cfg(test)]
+#[path = "store_state_w3b_tests.rs"]
+mod w3b_tests;

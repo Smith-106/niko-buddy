@@ -22,6 +22,7 @@ use super::fs_archive::{
     epub_spine_order, extract_docx_markdown, extract_odf_text, extract_pptx_markdown,
     extract_xhtml_text, read_zip_file_with_budget, resolve_opf_relative,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 /// Office / EPUB / legacy-doc 源文件体积硬上限（128 MiB），与 `archive-limits.json` 对齐。
 #[cfg(test)]
@@ -38,8 +39,7 @@ pub(crate) const EXTRACT_MAX_TOTAL_SIZE: u64 = 256 * 1024 * 1024;
 
 fn check_office_file_size_limit(path: &str, label: &str) -> Result<u64, String> {
     let max_input = archive_limits().max_archive_input_bytes;
-    let meta =
-        fs::metadata(path).map_err(|e| format!("Failed to inspect {label} '{path}': {e}"))?;
+    let meta = fs::metadata(path).ctx_fmt(format_args!("Failed to inspect {label} '{path}'"))?;
     if meta.len() > max_input {
         return Err(format!(
             "{label} '{path}' rejected: file size {} bytes exceeds limit {max_input}",
@@ -80,7 +80,7 @@ fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
     for i in 0..entry_count {
         let entry = archive
             .by_index_raw(i)
-            .map_err(|e| format!("Failed to inspect {label} entry #{i}: {e}"))?;
+            .ctx_fmt(format_args!("Failed to inspect {label} entry #{i}"))?;
         total_uncompressed = total_uncompressed.saturating_add(entry.size());
     }
     if total_uncompressed > max_total_size {
@@ -93,14 +93,14 @@ fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
     for i in 0..entry_count {
         let entry = archive
             .by_index(i)
-            .map_err(|e| format!("Failed to decompress {label} entry #{i}: {e}"))?;
+            .ctx_fmt(format_args!("Failed to decompress {label} entry #{i}"))?;
         if entry.is_dir() {
             continue;
         }
         let remaining = max_total_size.saturating_sub(actual_total);
         let mut limited = entry.take(remaining.saturating_add(1));
         let copied = std::io::copy(&mut limited, &mut std::io::sink())
-            .map_err(|e| format!("Failed to stream {label} entry #{i}: {e}"))?;
+            .ctx_fmt(format_args!("Failed to stream {label} entry #{i}"))?;
         actual_total = actual_total.saturating_add(copied);
         if actual_total > max_total_size {
             return Err(format!(
@@ -147,10 +147,10 @@ fn validate_zip_archive_headers_only<R: std::io::Read + std::io::Seek>(
     for i in 0..entry_count {
         let entry = archive
             .by_index_raw(i)
-            .map_err(|e| format!("Failed to inspect {label} entry #{i}: {e}"))?;
-        let name = entry
-            .name()
-            .map_err(|e| format!("{label} '{path}' rejected: invalid entry #{i} name: {e}"))?;
+            .ctx_fmt(format_args!("Failed to inspect {label} entry #{i}"))?;
+        let name = entry.name().ctx_fmt(format_args!(
+            "{label} '{path}' rejected: invalid entry #{i} name"
+        ))?;
         if !is_safe_zip_entry_name(name.as_ref()) {
             return Err(format!(
                 "{label} '{path}' rejected: unsafe entry path '{name}'"
@@ -167,9 +167,9 @@ fn validate_zip_archive_headers_only<R: std::io::Read + std::io::Seek>(
 }
 
 fn validate_zip_file_at_path(path: &str, label: &str) -> Result<(), String> {
-    let file = fs::File::open(path).map_err(|e| format!("Failed to open {label} '{path}': {e}"))?;
+    let file = fs::File::open(path).ctx_fmt(format_args!("Failed to open {label} '{path}'"))?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Failed to read {label} (ZIP) '{path}': {e}"))?;
+        .ctx_fmt(format_args!("Failed to read {label} (ZIP) '{path}'"))?;
     validate_zip_archive_limits(&mut archive, path, label)
 }
 
@@ -192,9 +192,8 @@ pub(crate) fn extract_office_text(path: &str, ext: &str) -> Result<String, Strin
     }
 
     // PPTX and ODF: use ZIP-based parsing
-    let file = fs::File::open(path).map_err(|e| format!("Failed to open '{}': {}", path, e))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Failed to read ZIP archive '{}': {}", path, e))?;
+    let file = fs::File::open(path).ctx_quoted("Failed to open", path)?;
+    let mut archive = zip::ZipArchive::new(file).ctx_quoted("Failed to read ZIP archive", path)?;
     validate_zip_archive_headers_only(&mut archive, path, "Office archive")?;
 
     match ext {
@@ -207,8 +206,7 @@ pub(crate) fn extract_office_text(path: &str, ext: &str) -> Result<String, Strin
 pub(crate) fn extract_legacy_doc_text(path: &str) -> Result<String, String> {
     check_office_file_size_limit(path, "Legacy .doc")?;
     let bytes = read_legacy_doc_payload(path)?;
-    extract_legacy_doc_text_from_bytes(&bytes)
-        .map_err(|e| format!("旧版 .doc 文本提取失败 '{}': {}", path, e))
+    extract_legacy_doc_text_from_bytes(&bytes).ctx_quoted("旧版 .doc 文本提取失败", path)
 }
 
 pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
@@ -224,7 +222,7 @@ pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
                 stream
                     .take(remaining.saturating_add(1))
                     .read_to_end(&mut bytes)
-                    .map_err(|e| format!("Failed to read .doc stream '{}': {}", stream_name, e))?;
+                    .ctx_quoted("Failed to read .doc stream", stream_name)?;
                 if (bytes.len() as u64) > remaining {
                     return Err(format!(
                         "Legacy .doc '{}' rejected: stream payload exceeds limit {max_input}",
@@ -240,7 +238,7 @@ pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    fs::read(path).map_err(|e| format!("Failed to read legacy .doc '{}': {}", path, e))
+    fs::read(path).ctx_quoted("Failed to read legacy .doc", path)
 }
 
 pub(crate) fn extract_legacy_doc_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
@@ -345,10 +343,8 @@ pub(crate) fn legacy_doc_text_score(input: &str) -> usize {
 
 /// Extract DOCX to Markdown via pure-Rust ZIP + streaming OOXML parsing.
 pub(crate) fn extract_docx_with_library(path: &str) -> Result<String, String> {
-    let file =
-        fs::File::open(path).map_err(|e| format!("Failed to read DOCX '{}': {}", path, e))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Failed to parse DOCX '{}': {}", path, e))?;
+    let file = fs::File::open(path).ctx_quoted("Failed to read DOCX", path)?;
+    let mut archive = zip::ZipArchive::new(file).ctx_quoted("Failed to parse DOCX", path)?;
     extract_docx_markdown(&mut archive)
 }
 
@@ -425,7 +421,10 @@ where
             let mut padded = row.clone();
             padded.resize(max_cols, String::new());
             // Escape pipe characters in cell values
-            let escaped: Vec<String> = padded.iter().map(|c| c.replace('|', "\\|")).collect();
+            let mut escaped = Vec::with_capacity(padded.len());
+            for cell in &padded {
+                escaped.push(cell.replace('|', "\\|"));
+            }
             result.push_str("| ");
             result.push_str(&escaped.join(" | "));
             result.push_str(" |\n");
@@ -465,14 +464,13 @@ where
 
 /// Extract spreadsheet to Markdown using calamine (supports xlsx, xls, ods).
 pub(crate) fn extract_spreadsheet(path: &str) -> Result<String, String> {
-    let mut workbook = open_workbook_auto(path)
-        .map_err(|e| format!("Failed to open spreadsheet '{}': {}", path, e))?;
+    let mut workbook = open_workbook_auto(path).ctx_quoted("Failed to open spreadsheet", path)?;
     let sheet_names = workbook.sheet_names().to_vec();
     render_spreadsheet_sheets(path, &sheet_names, |sheet_name| {
         workbook
             .worksheet_range(sheet_name)
             .map(|range| worksheet_range_to_rows(&range))
-            .map_err(|e| e.to_string())
+            .ctx_str()
     })
 }
 
@@ -493,9 +491,9 @@ pub(crate) fn extract_spreadsheet(path: &str) -> Result<String, String> {
 /// Extract the full plain-text body of an EPUB.
 pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     check_office_file_size_limit(path, "EPUB")?;
-    let file = fs::File::open(path).map_err(|e| format!("Failed to open EPUB '{path}': {e}"))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Failed to read EPUB (ZIP) '{path}': {e}"))?;
+    let file = fs::File::open(path).ctx_fmt(format_args!("Failed to open EPUB '{path}'"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).ctx_fmt(format_args!("Failed to read EPUB (ZIP) '{path}'"))?;
 
     // Zip-bomb header & path defense BEFORE touching any entry body;
     // actual decompressed byte limit is enforced in a single pass by `read_zip_file_with_budget`.
@@ -513,9 +511,12 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
         &mut total_unpacked,
         limits.max_archive_uncompressed_bytes,
     )?
-    .ok_or_else(|| format!("EPUB '{path}': missing META-INF/container.xml"))?;
-    let opf_path = epub_find_opf_path(&container_xml)
-        .ok_or_else(|| format!("EPUB '{path}': container.xml has no rootfile full-path"))?;
+    .ok_or_fmt(format_args!(
+        "EPUB '{path}': missing META-INF/container.xml"
+    ))?;
+    let opf_path = epub_find_opf_path(&container_xml).ok_or_fmt(format_args!(
+        "EPUB '{path}': container.xml has no rootfile full-path"
+    ))?;
     let opf_xml = read_zip_file_with_budget(
         &mut archive,
         &opf_path,
@@ -523,7 +524,7 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
         &mut total_unpacked,
         limits.max_archive_uncompressed_bytes,
     )?
-    .ok_or_else(|| format!("EPUB '{path}': OPF '{opf_path}' not found"))?;
+    .ok_or_fmt(format_args!("EPUB '{path}': OPF '{opf_path}' not found"))?;
 
     // Spine-ordered content documents (resolved against the OPF directory).
     let spine = epub_spine_order(&opf_xml);

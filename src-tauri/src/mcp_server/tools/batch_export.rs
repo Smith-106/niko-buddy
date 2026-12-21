@@ -515,6 +515,36 @@ pub(super) fn format_export_run_result(
 /// 时给出原因。这里**不**另写打包逻辑——备份包的格式、校验和与加密只有一份实现。
 pub struct ExportRunTool;
 
+pub(super) fn parse_export_run_args(
+    args: &Value,
+) -> Result<(Option<&str>, Option<String>), ToolError> {
+    let raw_output = match args.get("outputZipPath") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => Some(raw.as_str()),
+        Some(other) => {
+            return Err(ToolError::invalid_params(format!(
+                "export.run: `outputZipPath` 必须是字符串，收到 {other}"
+            )))
+        }
+    };
+    let passphrase = match args.get("passphrase") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.clone())
+            }
+        }
+        Some(other) => {
+            return Err(ToolError::invalid_params(format!(
+                "export.run: `passphrase` 必须是字符串，收到 {other}"
+            )))
+        }
+    };
+    Ok((raw_output, passphrase))
+}
+
 impl crate::mcp_server::registry::McpTool for ExportRunTool {
     fn name(&self) -> &'static str {
         "export.run"
@@ -546,24 +576,7 @@ impl crate::mcp_server::registry::McpTool for ExportRunTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             let app = ctx.app()?.clone();
-            let raw_output = match args.get("outputZipPath") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(raw)) => Some(raw.as_str()),
-                Some(other) => {
-                    return Err(ToolError::invalid_params(format!(
-                        "export.run: `outputZipPath` 必须是字符串，收到 {other}"
-                    )))
-                }
-            };
-            let passphrase = match args.get("passphrase") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
-                Some(other) => {
-                    return Err(ToolError::invalid_params(format!(
-                        "export.run: `passphrase` 必须是字符串，收到 {other}"
-                    )))
-                }
-            };
+            let (raw_output, passphrase) = parse_export_run_args(args)?;
             let project_path = ctx.project_path().await?;
             let raw_output_owned = raw_output.map(str::to_string);
             let project_path_for_resolve = project_path.clone();

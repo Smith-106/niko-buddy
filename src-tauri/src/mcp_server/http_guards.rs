@@ -63,7 +63,7 @@ impl RateLimiter {
     }
 
     pub(super) fn check_and_record_request(&self, now: Instant) -> Result<(), u64> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
         if let Some(until) = inner.auth_blocked_until {
             if now < until {
                 return Err(until.saturating_duration_since(now).as_secs().max(1));
@@ -96,7 +96,7 @@ impl RateLimiter {
     }
 
     pub(super) fn record_auth_failure(&self, now: Instant) -> Option<u64> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
         inner.consecutive_auth_failures = inner.consecutive_auth_failures.saturating_add(1);
         self.has_auth_failures.store(true, Ordering::Release);
         if inner.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
@@ -113,7 +113,7 @@ impl RateLimiter {
         if !self.has_auth_failures.load(Ordering::Acquire) {
             return;
         }
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
         inner.consecutive_auth_failures = 0;
         inner.auth_blocked_until = None;
         self.has_auth_failures.store(false, Ordering::Release);
@@ -415,9 +415,10 @@ pub(super) fn resolve_requested_profile(
             if header_values.next().is_some() {
                 return Err("duplicate `X-Niko-Profile` header".to_string());
             }
-            let raw_val = first
-                .to_str()
-                .map_err(|_| "invalid `X-Niko-Profile` header encoding".to_string())?;
+            let raw_val = match first.to_str() {
+                Ok(v) => v,
+                Err(_) => return Err("invalid `X-Niko-Profile` header encoding".to_string()),
+            };
             let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
                 format!(
                     "invalid MCP tool profile in `X-Niko-Profile` header: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
@@ -661,3 +662,7 @@ mod audit_tests {
         assert!(limiter.check_and_record_request(now).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "http_guards_w3b_tests.rs"]
+mod w3b_tests;

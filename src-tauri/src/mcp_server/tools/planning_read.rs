@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::StateQuery;
+use crate::mcp_server::ToolOptionCtxExt;
 
 use super::shared::*;
 
@@ -15,11 +16,9 @@ fn apply_context_prepare_retrieval_mode(
     let retrieval_mode = match normalized.get("retrievalMode") {
         None => None,
         Some(v) => {
-            let mode = v.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {v}"
-                ))
-            })?;
+            let mode = v.as_str().ok_or_invalid_fmt(format_args!(
+                "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {v}"
+            ))?;
             if !matches!(mode, "local_only" | "configured_network") {
                 return Err(ToolError::invalid_params(format!(
                     "{tool}: `retrievalMode` 只接受 local_only / configured_network，收到 {mode}"
@@ -109,9 +108,9 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
     let mut params = json!({});
 
     if let Some(v) = normalized.get("prepareId") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `prepareId` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `prepareId` 必须是字符串，收到 {v}"))?;
         let prepare_id = validate_ascii_id(raw, tool, "prepareId")?;
         params["prepareId"] = json!(prepare_id);
     }
@@ -123,17 +122,17 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
     }
 
     if let Some(v) = normalized.get("draftId") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `draftId` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `draftId` 必须是字符串，收到 {v}"))?;
         let draft_id = validate_draft_id(raw, tool)?;
         params["draftId"] = json!(draft_id);
     }
 
     if let Some(v) = normalized.get("task") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `task` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `task` 必须是字符串，收到 {v}"))?;
         if raw.trim().is_empty() {
             return Err(ToolError::invalid_params(format!(
                 "{tool}: `task` 必须是非空字符串"
@@ -155,9 +154,9 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
     }
 
     if let Some(v) = normalized.get("dimension") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `dimension` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `dimension` 必须是字符串，收到 {v}"))?;
         if raw.trim().is_empty() {
             return Err(ToolError::invalid_params(format!(
                 "{tool}: `dimension` 必须是非空字符串"
@@ -343,9 +342,9 @@ pub(super) fn build_workflow_next_query(args: &Value) -> Result<StateQuery, Tool
         params["targetChapter"] = json!(target_chapter);
     }
     if let Some(v) = normalized.get("draftId") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `draftId` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `draftId` 必须是字符串，收到 {v}"))?;
         let draft_id = validate_draft_id(raw, tool)?;
         params["draftId"] = json!(draft_id);
     }
@@ -421,9 +420,9 @@ pub(super) fn build_foreshadowing_list_query(args: &Value) -> Result<StateQuery,
         params["status"] = json!(status);
     }
     if let Some(v) = normalized.get("character") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `character` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `character` 必须是字符串，收到 {v}"))?;
         let character = validate_single_line_str(raw, tool, "character", 1, 128)?;
         params["character"] = json!(character);
     }
@@ -550,9 +549,9 @@ pub(super) fn build_character_read_query(args: &Value) -> Result<StateQuery, Too
     )?);
     let mut params = json!({});
     if let Some(v) = normalized.get("name") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `name` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `name` 必须是字符串，收到 {v}"))?;
         let name = validate_single_line_str(raw, tool, "name", 1, 128)?;
         if name.contains('/') || name.contains('\\') || name.contains("..") {
             return Err(ToolError::invalid_params(format!(
@@ -562,9 +561,9 @@ pub(super) fn build_character_read_query(args: &Value) -> Result<StateQuery, Too
         params["name"] = json!(name);
     }
     if let Some(v) = normalized.get("query") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `query` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `query` 必须是字符串，收到 {v}"))?;
         let q = validate_single_line_str(raw, tool, "query", 1, CHARACTER_READ_MAX_QUERY_CHARS)?;
         params["query"] = json!(q);
     }
@@ -692,9 +691,9 @@ pub(super) fn build_outline_read_query(args: &Value) -> Result<StateQuery, ToolE
     let filename = match normalized.get("filename") {
         None => None,
         Some(v) => {
-            let raw = v.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!("{tool}: `filename` 必须是字符串，收到 {v}"))
-            })?;
+            let raw = v
+                .as_str()
+                .ok_or_invalid_fmt(format_args!("{tool}: `filename` 必须是字符串，收到 {v}"))?;
             Some(validate_outline_filename(raw, tool)?)
         }
     };
@@ -833,9 +832,9 @@ pub(super) fn build_style_exemplars_query(args: &Value) -> Result<StateQuery, To
     )?);
     let mut params = json!({});
     if let Some(v) = normalized.get("markTypes") {
-        let arr = v.as_array().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `markTypes` 必须是非空数组"))
-        })?;
+        let arr = v
+            .as_array()
+            .ok_or_invalid_fmt(format_args!("{tool}: `markTypes` 必须是非空数组"))?;
         if arr.is_empty() {
             return Err(ToolError::invalid_params(format!(
                 "{tool}: `markTypes` 不能为空数组"
@@ -851,21 +850,17 @@ pub(super) fn build_style_exemplars_query(args: &Value) -> Result<StateQuery, To
         let mut deduped = Vec::with_capacity(arr.len());
         let mut seen = HashSet::with_capacity(arr.len());
         for (idx, item) in arr.iter().enumerate() {
-            let raw = item.as_str().ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `markTypes[{idx}]` 必须是字符串，收到 {item}"
-                ))
-            })?;
+            let raw = item.as_str().ok_or_invalid_fmt(format_args!(
+                "{tool}: `markTypes[{idx}]` 必须是字符串，收到 {item}"
+            ))?;
             let matched = STYLE_EXEMPLARS_MARK_TYPES
                 .iter()
                 .copied()
                 .find(|allowed| *allowed == raw)
-                .ok_or_else(|| {
-                    ToolError::invalid_params(format!(
-                        "{tool}: `markTypes[{idx}]` 只接受 {}，收到 {raw}",
-                        STYLE_EXEMPLARS_MARK_TYPES.join(" / ")
-                    ))
-                })?;
+                .ok_or_invalid_fmt(format_args!(
+                    "{tool}: `markTypes[{idx}]` 只接受 {}，收到 {raw}",
+                    STYLE_EXEMPLARS_MARK_TYPES.join(" / ")
+                ))?;
             if seen.insert(matched) {
                 deduped.push(matched);
             }
@@ -873,16 +868,16 @@ pub(super) fn build_style_exemplars_query(args: &Value) -> Result<StateQuery, To
         params["markTypes"] = json!(deduped);
     }
     if let Some(v) = normalized.get("category") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `category` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `category` 必须是字符串，收到 {v}"))?;
         let category = validate_single_line_str(raw, tool, "category", 1, 128)?;
         params["category"] = json!(category);
     }
     if let Some(v) = normalized.get("chapterId") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `chapterId` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `chapterId` 必须是字符串，收到 {v}"))?;
         let chapter_id = validate_single_line_str(raw, tool, "chapterId", 1, 128)?;
         params["chapterId"] = json!(chapter_id);
     }
@@ -1035,3 +1030,7 @@ mod tests {
             .contains(&format!("1..={STYLE_EXEMPLARS_MAX_LIMIT}")));
     }
 }
+
+#[cfg(test)]
+#[path = "planning_read_w3b_tests.rs"]
+mod w3b_tests;

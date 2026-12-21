@@ -1175,3 +1175,50 @@ fn locked_app_denies_all_cursor_cli_commands() {
                 .is_err());
         });
 }
+
+#[test]
+fn w3b_cursor_cli_installed_version_mismatch_and_launcher_fallback() {
+    let temp = std::env::temp_dir().join(format!("niko-cursor-w3b-{}", uuid::Uuid::new_v4()));
+    let pkg_dir = temp.join("node_modules").join("cursor-api-proxy");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    let bin = temp.join("cursor-api-proxy");
+    std::fs::write(&bin, b"").unwrap();
+    let pkg_json = pkg_dir.join("package.json");
+
+    // Wrong package name -> None
+    std::fs::write(&pkg_json, r#"{"name":"other-pkg","version":"9.9.9"}"#).unwrap();
+    assert_eq!(installed_proxy_version(&bin), None);
+
+    // Matching name without version -> None
+    std::fs::write(&pkg_json, r#"{"name":"cursor-api-proxy"}"#).unwrap();
+    assert_eq!(installed_proxy_version(&bin), None);
+
+    // Wrong version with npx fallback -> logs warning and chooses npx
+    std::fs::write(
+        &pkg_json,
+        r#"{"name":"cursor-api-proxy","version":"0.0.1"}"#,
+    )
+    .unwrap();
+    assert_eq!(installed_proxy_version(&bin).as_deref(), Some("0.0.1"));
+    let fake_npx = temp.join("npx");
+    std::fs::write(&fake_npx, b"").unwrap();
+    let (chosen, args) =
+        choose_proxy_launcher(Some(bin.clone()), Some(fake_npx.clone())).expect("fallback npx");
+    assert_eq!(chosen, fake_npx);
+    assert!(!args.is_empty());
+
+    // Exact pinned version -> uses PATH binary directly
+    let pinned = pinned_proxy_version();
+    std::fs::write(
+        &pkg_json,
+        format!(r#"{{"name":"cursor-api-proxy","version":"{pinned}"}}"#),
+    )
+    .unwrap();
+    let (chosen_exact, args_exact) =
+        choose_proxy_launcher(Some(bin.clone()), Some(fake_npx)).expect("exact pinned");
+    assert_eq!(chosen_exact, bin);
+    assert!(args_exact.is_empty());
+
+    assert!(allocate_proxy_port().expect("port allocation") > 0);
+    let _ = std::fs::remove_dir_all(&temp);
+}

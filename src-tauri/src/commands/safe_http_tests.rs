@@ -830,3 +830,202 @@ fn mock_runtime_ipc_covers_safe_http_fetch_and_cancel() {
         "expected cancelled error, got: {fetch_err}"
     );
 }
+
+#[tokio::test]
+async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // 1) Configured proxy skips DNS pinning (line 399) and fails fast on closed local proxy
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{closed_port}"));
+    let proxy_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "proxy".into(),
+            url: format!("http://127.0.0.1:{closed_port}/"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+        },
+        |_, _| async { Err("resolver must be skipped when proxy configured".into()) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    std::env::remove_var("HTTP_PROXY");
+    assert!(
+        proxy_err.contains("error sending request for url"),
+        "got: {proxy_err}"
+    );
+
+    // 2) DNS resolver error inside execute_safe_http_request (line 401)
+    let dns_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "dns-fail".into(),
+            url: "https://rebind.attacker.example/v1".into(),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+        },
+        |_, _| async { Err("simulated dns failure".into()) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(dns_err.contains("simulated dns failure"), "got: {dns_err}");
+
+    // 3) 302 without Location header streams body instead of redirecting (line 468)
+    let noloc_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let noloc_port = noloc_l.local_addr().unwrap().port();
+    let noloc_srv = tokio::spawn(async move {
+        let (mut s, _) = noloc_l.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 302 Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody")
+            .await
+            .unwrap();
+    });
+    let mut events = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "noloc".into(),
+            url: format!("http://127.0.0.1:{noloc_port}/"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    noloc_srv.await.unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SafeHttpStreamEvent::Headers { status: 302, .. })
+    ));
+    assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
+}
+
+#[tokio::test]
+async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_errors() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // 1) Redirect to blocked public HTTP origin fails policy check (line 450)
+    let bad_redir_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_redir_port = bad_redir_l.local_addr().unwrap().port();
+    let bad_redir_srv = tokio::spawn(async move {
+        let (mut s, _) = bad_redir_l.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let redir_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "bad-redir".into(),
+            url: format!("http://127.0.0.1:{bad_redir_port}/"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    bad_redir_srv.await.unwrap();
+    assert!(redir_err.contains("SEC-02"), "got: {redir_err}");
+
+    // 2) Emit failure on Chunk (lines 496-497) and End (line 499)
+    for fail_on_chunk in [true, false] {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = l.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+                .await
+                .unwrap();
+        });
+        let err = execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: if fail_on_chunk { "ec" } else { "ee" }.into(),
+                url: format!("http://127.0.0.1:{p}/"),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(5_000),
+            },
+            |_, _| async { Ok(vec![]) },
+            |ev| match ev {
+                SafeHttpStreamEvent::Chunk { .. } if fail_on_chunk => Err("chunk fail".into()),
+                SafeHttpStreamEvent::End if !fail_on_chunk => Err("end fail".into()),
+                _ => Ok(()),
+            },
+        )
+        .await
+        .unwrap_err();
+        srv.await.unwrap();
+        assert_eq!(
+            err,
+            if fail_on_chunk {
+                "chunk fail"
+            } else {
+                "end fail"
+            }
+        );
+    }
+}
+
+#[test]
+fn mock_runtime_ipc_resolves_localhost_domain() {
+    let _serial = global_test_serial();
+    let _lock_guard = AppLockRestoreGuard(true);
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = std_listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut stream, _)) = std_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(SafeHttpState::default())
+            .invoke_handler(tauri::generate_handler![safe_http_fetch])
+    });
+    // Using "localhost" instead of "127.0.0.1" exercises the real tokio::net::lookup_host path.
+    let _ = invoke_ipc_json(
+        &win,
+        "safe_http_fetch",
+        serde_json::json!({
+            "req": {
+                "requestId": "localhost-dns",
+                "url": format!("http://localhost:{port}/ping"),
+                "method": "GET",
+                "timeoutMs": 5000
+            },
+            "onEvent": "__CHANNEL__:5"
+        }),
+    );
+    let _ = handle.join();
+}

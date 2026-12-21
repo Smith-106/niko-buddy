@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::StateQuery;
+use crate::mcp_server::ToolOptionCtxExt;
 
 use super::shared::*;
 
@@ -34,9 +35,9 @@ fn parse_optional_skill_selector_array(
     match args.get(field) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
-            let arr = v.as_array().ok_or_else(|| {
-                ToolError::invalid_params(format!("{tool}: `{field}` 必须是非空字符串数组"))
-            })?;
+            let arr = v
+                .as_array()
+                .ok_or_invalid_fmt(format_args!("{tool}: `{field}` 必须是非空字符串数组"))?;
             if arr.is_empty() {
                 return Err(ToolError::invalid_params(format!(
                     "{tool}: `{field}` 不能为空数组"
@@ -51,11 +52,9 @@ fn parse_optional_skill_selector_array(
             let mut deduped = Vec::with_capacity(arr.len());
             let mut seen = HashSet::with_capacity(arr.len());
             for (idx, item) in arr.iter().enumerate() {
-                let raw = item.as_str().ok_or_else(|| {
-                    ToolError::invalid_params(format!(
-                        "{tool}: `{field}[{idx}]` 必须是字符串，收到 {item}"
-                    ))
-                })?;
+                let raw = item.as_str().ok_or_invalid_fmt(format_args!(
+                    "{tool}: `{field}[{idx}]` 必须是字符串，收到 {item}"
+                ))?;
                 let valid = validate_single_line_str(raw, tool, field, 1, SKILLS_MAX_QUERY_CHARS)?;
                 let trimmed = valid.trim().to_string();
                 if seen.insert(trimmed.clone()) {
@@ -102,9 +101,9 @@ pub(super) fn build_skills_list_query(args: &Value) -> Result<StateQuery, ToolEr
         params["enabledOnly"] = json!(enabled_only);
     }
     if let Some(v) = normalized.get("query") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `query` 必须是字符串，收到 {v}"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `query` 必须是字符串，收到 {v}"))?;
         let valid = validate_single_line_str(raw, tool, "query", 1, SKILLS_MAX_QUERY_CHARS)?;
         params["query"] = json!(valid.trim());
     }
@@ -471,7 +470,7 @@ pub(super) fn build_deduction_list_query(args: &Value) -> Result<StateQuery, Too
     if let Some(v) = normalized.get("query") {
         let raw = v
             .as_str()
-            .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `query` 必须是 string")))?;
+            .ok_or_invalid_fmt(format_args!("{tool}: `query` 必须是 string"))?;
         let valid = validate_single_line_str(raw, tool, "query", 1, DEDUCTION_MAX_QUERY_CHARS)?;
         params.insert("query".into(), json!(valid.trim()));
     }
@@ -672,3 +671,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "skills_deduction_w3b_tests.rs"]
+mod w3b_tests;

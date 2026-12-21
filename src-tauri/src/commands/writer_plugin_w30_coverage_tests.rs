@@ -354,3 +354,158 @@ async fn async_commands_reject_when_app_is_locked() {
     );
     assert!(writer_plugin_install_global(Some(false)).await.is_err());
 }
+
+#[test]
+fn symlinked_target_and_legacy_file_rejected_and_sync_command_missing_proj_safe() {
+    let mut tmp = TempDirGuard::new("symlink-legacy");
+    let home = tmp.path.join("home");
+    let proj = tmp.path.join("proj");
+    let outside = tmp.path.join("outside");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("secret.md");
+    fs::write(&outside_file, b"secret").unwrap();
+
+    // 符号链接目标文件在 read_regular_file_if_present 与 legacy 清理路径均必须拒绝。
+    let link_file = proj.join("linked.md");
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_file, &link_file).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&outside_file, &link_file).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    };
+    if linked {
+        let err = read_regular_file_if_present(&proj, &link_file).unwrap_err();
+        assert!(err.contains("Symlink or reparse point rejected"), "{err}");
+    }
+
+    let iso = isolated_plugin_dir(&home);
+    let legacy_rel = LEGACY_AGENT_PLAYBOOK_PATHS[0];
+    let mut legacy_path = iso.clone();
+    for seg in legacy_rel.split('/') {
+        legacy_path.push(seg);
+    }
+    fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    let legacy_linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_file, &legacy_path).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&outside_file, &legacy_path).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    };
+    if legacy_linked {
+        let mut w = Vec::new();
+        let mut u = Vec::new();
+        let err = write_plugin_bundle(&home, &iso, None, &mut w, &mut u).unwrap_err();
+        assert!(
+            err.contains("Refusing to remove symlinked legacy file"),
+            "{err}"
+        );
+    }
+
+    // Also test junction/symlink directory at legacy path on Windows/Unix.
+    if !legacy_linked {
+        #[cfg(any(windows, unix))]
+        {
+            #[cfg(windows)]
+            let dir_linked = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &legacy_path.to_string_lossy(),
+                    &outside.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            #[cfg(unix)]
+            let dir_linked = std::os::unix::fs::symlink(&outside, &legacy_path).is_ok();
+            if dir_linked {
+                tmp.register_junction(legacy_path.clone());
+                let mut w = Vec::new();
+                let mut u = Vec::new();
+                let err = write_plugin_bundle(&home, &iso, None, &mut w, &mut u).unwrap_err();
+                assert!(
+                    err.contains("symlink or reparse point rejected")
+                        || err.contains("Refusing to remove symlinked legacy file"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    // writer_plugin_sync_project 对不存在路径在接触真实 home 前即失败。
+    let absent = tmp.path.join("never-exists-proj");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = tauri::async_runtime::block_on(writer_plugin_sync_project(
+            absent.to_string_lossy().to_string(),
+            Some(true),
+        ))
+        .unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_enotdir_and_unreadable_file_branches() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDirGuard::new("unix-errs");
+    let proj = tmp.path.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    let reg = proj.join("reg");
+    fs::write(&reg, b"x").unwrap();
+    let err_inspect = read_regular_file_if_present(&proj, &reg.join("child")).unwrap_err();
+    assert!(err_inspect.contains("Failed to inspect"), "{err_inspect}");
+
+    let secret = proj.join("unreadable.md");
+    fs::write(&secret, b"data").unwrap();
+    let orig = fs::metadata(&secret).unwrap().permissions().mode();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    let res = read_regular_file_if_present(&proj, &secret);
+    fs::set_permissions(&secret, fs::Permissions::from_mode(orig)).unwrap();
+    if let Err(err) = res {
+        assert!(err.contains("Failed to read"), "{err}");
+    }
+
+    // 只读 legacy agents 目录 -> remove_file 失败
+    let home = tmp.path.join("home");
+    let iso = isolated_plugin_dir(&home);
+    let legacy_rel = LEGACY_AGENT_PLAYBOOK_PATHS[0];
+    let mut legacy_path = iso.clone();
+    for seg in legacy_rel.split('/') {
+        legacy_path.push(seg);
+    }
+    let legacy_dir = legacy_path.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&legacy_dir).unwrap();
+    fs::write(&legacy_path, b"old").unwrap();
+    let dir_orig = fs::metadata(&legacy_dir).unwrap().permissions().mode();
+    fs::set_permissions(&legacy_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut w = Vec::new();
+    let mut u = Vec::new();
+    let rm_res = write_plugin_bundle(&home, &iso, None, &mut w, &mut u);
+    fs::set_permissions(&legacy_dir, fs::Permissions::from_mode(dir_orig)).unwrap();
+    if let Err(err) = rm_res {
+        assert!(err.contains("Failed to remove legacy file"), "{err}");
+    }
+}

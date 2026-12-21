@@ -7,18 +7,16 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 /// 原子创建一个仅限当前用户访问的新文件并写入 `content`；若目标已存在返回 `Ok(false)`。
 /// 权限在内核创建文件句柄时即生效（Unix `O_CREAT|O_EXCL` `0o600`；Windows `CreateFileW` + `SECURITY_ATTRIBUTES`），
 /// 在任何敏感字节落盘前消除 TOCTOU 暴露窗口。
 pub fn create_restricted_file_exclusive(path: &Path, content: &[u8]) -> Result<bool, String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create parent directory for '{}': {e}",
-                    path.display()
-                )
-            })?;
+            std::fs::create_dir_all(parent)
+                .ctx_quoted_path("Failed to create parent directory for", path)?;
         }
     }
     let Some(mut file) = open_new_restricted_file(path)? else {
@@ -41,13 +39,11 @@ pub fn write_restricted_file_atomic(path: &Path, content: &[u8]) -> Result<(), S
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("Target path '{}' has no parent directory", path.display()))?;
-    std::fs::create_dir_all(parent).map_err(|e| {
-        format!(
-            "Failed to create parent directory '{}': {e}",
-            parent.display()
-        )
-    })?;
+        .ok_or_fmt(format_args!(
+            "Target path '{}' has no parent directory",
+            path.display()
+        ))?;
+    std::fs::create_dir_all(parent).ctx_quoted_path("Failed to create parent directory", parent)?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -111,20 +107,19 @@ fn replace_file_with_retry(src: &Path, dst: &Path) -> Result<(), String> {
             "Failed to atomically replace '{}' with '{}': {}",
             dst.display(),
             src.display(),
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_string())
+            match last_err {
+                Some(e) => e.to_string(),
+                None => "unknown error".to_string(),
+            }
         ))
     }
     #[cfg(not(windows))]
     {
-        std::fs::rename(src, dst).map_err(|e| {
-            format!(
-                "Failed to atomically rename '{}' to '{}': {e}",
-                src.display(),
-                dst.display()
-            )
-        })
+        std::fs::rename(src, dst).ctx_fmt(format_args!(
+            "Failed to atomically rename '{}' to '{}'",
+            src.display(),
+            dst.display()
+        ))
     }
 }
 
@@ -142,10 +137,7 @@ fn open_new_restricted_file(path: &Path) -> Result<Option<std::fs::File>, String
     {
         Ok(file) => Ok(Some(file)),
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-        Err(err) => Err(format!(
-            "Failed to create restricted file '{}': {err}",
-            path.display()
-        )),
+        Err(err) => Err(err).ctx_quoted_path("Failed to create restricted file", path),
     }
 }
 
@@ -177,7 +169,7 @@ fn open_new_restricted_file(path: &Path) -> Result<Option<std::fs::File>, String
             None,
         )
     }
-    .map_err(|e| format!("Failed to build protected SDDL security descriptor: {e}"))?;
+    .ctx("Failed to build protected SDDL security descriptor")?;
     let _sd_guard = OwnedLocalAlloc(sd.0);
 
     let sa = SECURITY_ATTRIBUTES {
@@ -224,19 +216,15 @@ fn open_new_restricted_file(path: &Path) -> Result<Option<std::fs::File>, String
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => Ok(Some(file)),
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-        Err(err) => Err(format!("Failed to create file '{}': {err}", path.display())),
+        Err(err) => Err(err).ctx_quoted_path("Failed to create file", path),
     }
 }
 
 #[cfg(unix)]
 pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
-        format!(
-            "Failed to restrict permissions on '{}': {e}",
-            path.display()
-        )
-    })
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .ctx_quoted_path("Failed to restrict permissions on", path)
 }
 
 #[cfg(windows)]
@@ -267,7 +255,7 @@ pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
             None,
         )
     }
-    .map_err(|e| format!("Failed to build protected SDDL security descriptor: {e}"))?;
+    .ctx("Failed to build protected SDDL security descriptor")?;
     let _sd_guard = OwnedLocalAlloc(sd.0);
 
     let mut dacl_present = BOOL(0);
@@ -275,7 +263,7 @@ pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
     let mut dacl_defaulted = BOOL(0);
     // SAFETY: `sd` 为刚转换得到的有效自相对安全描述符，输出指针均为有效栈变量。
     unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut p_dacl, &mut dacl_defaulted) }
-        .map_err(|e| format!("GetSecurityDescriptorDacl failed: {e}"))?;
+        .ctx("GetSecurityDescriptorDacl failed")?;
     if !dacl_present.as_bool() || p_dacl.is_null() {
         return Err("Constructed security descriptor does not contain a DACL".to_string());
     }
@@ -351,7 +339,7 @@ fn current_user_sid_string() -> Result<String, String> {
     let mut raw_token = HANDLE::default();
     // SAFETY: 获取当前进程查询权限令牌并移交 RAII `OwnedHandle` 管理。
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }
-        .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+        .ctx("OpenProcessToken failed")?;
     let token = OwnedHandle(raw_token);
 
     let mut needed: u32 = 0;
@@ -372,7 +360,7 @@ fn current_user_sid_string() -> Result<String, String> {
             &mut needed,
         )
     }
-    .map_err(|e| format!("GetTokenInformation(TokenUser) failed: {e}"))?;
+    .ctx("GetTokenInformation(TokenUser) failed")?;
     if buf.len() < std::mem::size_of::<TOKEN_USER>() {
         return Err("TokenUser buffer smaller than expected".to_string());
     }
@@ -382,12 +370,11 @@ fn current_user_sid_string() -> Result<String, String> {
     let mut sid_pwstr = PWSTR::null();
     // SAFETY: `token_user.User.Sid` 在 `buf` 存活期间有效，`sid_pwstr` 交由 `OwnedLocalAlloc` 释放。
     unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr) }
-        .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
+        .ctx("ConvertSidToStringSidW failed")?;
     let _sid_guard = OwnedLocalAlloc(sid_pwstr.0.cast());
 
     // SAFETY: `ConvertSidToStringSidW` 返回有效空结尾 UTF-16 字符串指针。
-    unsafe { sid_pwstr.to_string() }
-        .map_err(|e| format!("Failed to decode Windows user SID string: {e}"))
+    unsafe { sid_pwstr.to_string() }.ctx("Failed to decode Windows user SID string")
 }
 
 #[cfg(all(test, windows))]
@@ -520,3 +507,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "acl_w3b_tests.rs"]
+mod w3b_tests;

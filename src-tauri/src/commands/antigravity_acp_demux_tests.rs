@@ -1379,3 +1379,87 @@ async fn mcp_attachment_source_for_handle_returns_none_when_stopped() {
     .await
     .is_none());
 }
+
+#[tokio::test]
+async fn w3b_demux_sink_disconnected_epoch_and_disconnect_target_edges() {
+    let state = AntigravityAcpState::default();
+    let events: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let target = AcpEventTarget::TestSink(Arc::clone(&events));
+
+    // 1) disconnect_slot_container with Some(target) emits slot disconnected event.
+    let writer_c = state.slot_container(AcpRoleSlot::Writer);
+    let (tx_w, _rx_w) = tokio::io::duplex(64);
+    let mut w_slots = HashMap::new();
+    w_slots.insert(
+        AcpRoleSlot::Writer,
+        make_slot_session(AcpRoleSlot::Writer, "w-target-sid"),
+    );
+    let (w_conn, _, _) = make_active_conn(AcpRoleSlot::Writer, 1, tx_w, w_slots, None, None);
+    *writer_c.conn.lock().await = Some(w_conn);
+    assert!(disconnect_slot_container(writer_c, Some(&target), true).await);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == json!("disconnected") && e["slot"] == json!("writer")));
+
+    // 2) ProductionDemuxSink when conn is None -> resolve_slot_for_session returns None,
+    //    and update_config_options is a clean no-op.
+    let arch_c = state.slot_container(AcpRoleSlot::Architect);
+    let epoch = arch_c.bump_epoch();
+    let (tx_a, _rx_a) = tokio::io::duplex(64);
+    let sink = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Architect,
+        my_epoch: epoch,
+        conn_epoch: Arc::clone(&arch_c.conn_epoch),
+        pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+        pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+        stdin: Arc::new(Mutex::new(Box::new(tx_a))),
+        conn: Arc::clone(&arch_c.conn),
+        exit_guard: Arc::clone(&arch_c.exit_guard),
+        runtime: Arc::clone(&arch_c.runtime),
+        event_target: target.clone(),
+    };
+    assert!(sink
+        .resolve_slot_for_session(Some("missing-sid"))
+        .await
+        .is_none());
+    sink.update_config_options(Some("missing-sid".to_string()), vec![json!({"id": "m"})])
+        .await;
+
+    // 3) Stale active.epoch inside conn -> both methods ignore stale connection safely.
+    let (tx_stale, _rx_stale) = tokio::io::duplex(64);
+    let (stale_conn, _, _) = make_active_conn(
+        AcpRoleSlot::Architect,
+        epoch.saturating_add(99),
+        tx_stale,
+        HashMap::new(),
+        None,
+        None,
+    );
+    *arch_c.conn.lock().await = Some(stale_conn);
+    assert!(sink.resolve_slot_for_session(None).await.is_none());
+    sink.update_config_options(None, vec![json!({"id": "ignored"})])
+        .await;
+
+    // 4) status_snapshot_from_state skips resumable metadata when the slot already has an active session.
+    let rev_c = state.slot_container(AcpRoleSlot::Reviewer);
+    let (tx_r, _rx_r) = tokio::io::duplex(64);
+    let mut r_slots = HashMap::new();
+    r_slots.insert(
+        AcpRoleSlot::Reviewer,
+        make_slot_session(AcpRoleSlot::Reviewer, "r-live-sid"),
+    );
+    let (r_conn, _, _) = make_active_conn(AcpRoleSlot::Reviewer, 2, tx_r, r_slots, None, None);
+    *rev_c.conn.lock().await = Some(r_conn);
+    rev_c.runtime.set_resumable(ResumableSlotMetadata {
+        slot: "reviewer".to_string(),
+        session_id: "r-old-sid".to_string(),
+        cwd: "/rev".to_string(),
+        attach_local_mcp: false,
+        mcp_profile: Some("reviewer".to_string()),
+    });
+    let snap = status_snapshot_from_state(&state, None).await;
+    assert!(snap.connected);
+    assert!(!snap.resumable_slots.contains_key("reviewer"));
+}

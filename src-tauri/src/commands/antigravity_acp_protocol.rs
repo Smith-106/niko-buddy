@@ -24,6 +24,7 @@ use super::antigravity_acp_types::{
     MAX_RAW_INPUT_SUMMARY_CHARS,
 };
 use super::local_cli_config::ensure_cli_workspace_dir;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::{LocalMcpBinding, ToolProfile};
 
 pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
@@ -121,10 +122,12 @@ pub(crate) fn resolve_spawn_cwd(cwd: Option<&str>) -> Result<PathBuf, String> {
             "Invalid ACP spawn working directory (must be an absolute path): {trimmed}"
         ));
     }
-    std::fs::symlink_metadata(path)
-        .map_err(|e| format!("Failed to inspect ACP spawn working directory `{trimmed}`: {e}"))?;
-    let meta = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to access ACP spawn working directory `{trimmed}`: {e}"))?;
+    std::fs::symlink_metadata(path).ctx_fmt(format_args!(
+        "Failed to inspect ACP spawn working directory `{trimmed}`"
+    ))?;
+    let meta = std::fs::metadata(path).ctx_fmt(format_args!(
+        "Failed to access ACP spawn working directory `{trimmed}`"
+    ))?;
     if !meta.is_dir() {
         return Err(format!(
             "Invalid ACP spawn working directory (path is not a directory): {trimmed}"
@@ -304,11 +307,9 @@ pub(crate) fn detect_parent_code_repo_warning(cwd: &Path) -> Option<String> {
 pub(crate) fn resolve_acp_mcp_profile(raw: Option<&str>) -> Result<ToolProfile, String> {
     match raw {
         None => Ok(ToolProfile::WriterSub),
-        Some(value) => ToolProfile::parse(value).ok_or_else(|| {
-            format!(
-                "Invalid ACP mcpProfile `{value}` (expected writer-sub, reviewer, architect, or full-legacy)"
-            )
-        }),
+        Some(value) => ToolProfile::parse(value).ok_or_fmt(format_args!(
+            "Invalid ACP mcpProfile `{value}` (expected writer-sub, reviewer, architect, or full-legacy)"
+        )),
     }
 }
 
@@ -319,9 +320,9 @@ pub(crate) fn resolve_acp_slot(
 ) -> Result<AcpRoleSlot, String> {
     match raw {
         None => Ok(fallback),
-        Some(value) => AcpRoleSlot::parse(value).ok_or_else(|| {
-            format!("Invalid ACP slot `{value}` (expected writer, reviewer, or architect)")
-        }),
+        Some(value) => AcpRoleSlot::parse(value).ok_or_fmt(format_args!(
+            "Invalid ACP slot `{value}` (expected writer, reviewer, or architect)"
+        )),
     }
 }
 
@@ -424,9 +425,10 @@ pub(crate) fn resolve_live_slot_for_command<'a>(
 ) -> Result<&'a AcpSlotSession, String> {
     if let Some(raw_slot) = requested_slot {
         let target_slot = resolve_acp_slot(Some(raw_slot), active_slot)?;
-        let slot_sess = slots
-            .get(&target_slot)
-            .ok_or_else(|| format!("ACP slot `{}` has no active session", target_slot.as_str()))?;
+        let slot_sess = slots.get(&target_slot).ok_or_fmt(format_args!(
+            "ACP slot `{}` has no active session",
+            target_slot.as_str()
+        ))?;
         if slot_sess.session_id != sid {
             return Err(format!(
                 "ACP session `{sid}` does not match slot `{}` active session `{}`",
@@ -667,9 +669,9 @@ pub(crate) fn build_validated_extra_mcp_servers(
                 if !http_mcp_enabled || supports_http_mcp == Some(false) {
                     continue;
                 }
-                let raw_url = spec.url.as_deref().ok_or_else(|| {
-                    format!("External MCP server `{name}` ({transport}) requires a URL")
-                })?;
+                let raw_url = spec.url.as_deref().ok_or_fmt(format_args!(
+                    "External MCP server `{name}` ({transport}) requires a URL"
+                ))?;
                 let safe_url = validate_extra_mcp_http_url(raw_url)?;
                 built.push(json!({
                     "type": transport,
@@ -923,18 +925,15 @@ pub(crate) async fn write_jsonrpc_line_to<W: AsyncWrite + Unpin>(
     writer: &Arc<Mutex<W>>,
     payload: &Value,
 ) -> Result<(), String> {
-    let mut line = serde_json::to_string(payload)
-        .map_err(|e| format!("Failed to serialize ACP JSON-RPC payload: {e}"))?;
+    let mut line =
+        serde_json::to_string(payload).ctx("Failed to serialize ACP JSON-RPC payload")?;
     line.push('\n');
     let mut guard = writer.lock().await;
     guard
         .write_all(line.as_bytes())
         .await
-        .map_err(|e| format!("Failed to write to agy acp stdin: {e}"))?;
-    guard
-        .flush()
-        .await
-        .map_err(|e| format!("Failed to flush agy acp stdin: {e}"))?;
+        .ctx("Failed to write to agy acp stdin")?;
+    guard.flush().await.ctx("Failed to flush agy acp stdin")?;
     Ok(())
 }
 
@@ -1375,3 +1374,7 @@ mod tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "antigravity_acp_protocol_w3b_tests.rs"]
+mod w3b_tests;

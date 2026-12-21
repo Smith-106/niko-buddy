@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 
 use crate::canon::store_helpers::{canon_store_cache, CachedCanonEntry};
 use crate::canon::store_state::db_path;
+#[cfg(test)]
+use crate::err_ctx::lock_recover;
+use crate::err_ctx::ResultCtxExt;
 
 /// M2-05：进程级 schema 自动迁移互斥锁，防止并发 `CanonStore::open` 重复触发 `add_columns`。
 static MIGRATE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -32,7 +35,7 @@ pub(super) fn record_cold_open_for_test(project_path: &str) {
     CANON_COLD_OPEN_COUNT.fetch_add(1, Ordering::Relaxed);
     let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     let map = CANON_COLD_OPENS_BY_KEY.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(map);
     *guard.entry(key).or_insert(0) += 1;
 }
 
@@ -41,28 +44,30 @@ pub(crate) fn cold_open_count_for_test(project_path: &str) -> usize {
     let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     CANON_COLD_OPENS_BY_KEY
         .get()
-        .map(|m| {
-            m.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key)
-                .copied()
-                .unwrap_or(0)
-        })
+        .map(|m| lock_recover(m).get(&key).copied().unwrap_or(0))
         .unwrap_or(0)
 }
 
 /// 单调递增的 `CANON_STORE_CACHE` 失效 epoch，屏蔽跨 `.await` 并发失效后的陈旧连接回填。
 pub(super) static CANON_STORE_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
+fn lock_canon_store_cache(
+) -> std::sync::MutexGuard<'static, crate::canon::store_helpers::CanonStoreCache> {
+    match canon_store_cache().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+            poisoned.into_inner()
+        }
+    }
+}
+
 pub(super) fn commit_canon_store_cache_if_epoch(
     cache_key: String,
     entry: CachedCanonEntry,
     epoch_before: u64,
 ) -> bool {
-    let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
-        log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
-        e.into_inner()
-    });
+    let mut guard = lock_canon_store_cache();
     let current_epoch = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
     if guard.was_invalidated_since(&cache_key, epoch_before, current_epoch) {
         return false;
@@ -76,10 +81,7 @@ pub(super) fn commit_canon_store_cache_if_epoch(
 pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
     let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     {
-        let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
-            log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
-            e.into_inner()
-        });
+        let mut guard = lock_canon_store_cache();
         let next_epoch = CANON_STORE_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
         guard.invalidate(&key, next_epoch);
     }
@@ -144,16 +146,19 @@ pub(super) fn write_pending_backfill_marker(marker_path: &std::path::Path) -> Re
 pub(super) fn pending_backfill_marker_exists(
     marker_path: &std::path::Path,
 ) -> Result<bool, String> {
-    marker_path.try_exists().map_err(|err| {
-        log::error!(
-            "[canon_store] failed to check pending backfill marker {:?}: {err}",
-            marker_path
-        );
-        format!(
-            "failed to inspect pending backfill marker '{}': {err}",
-            marker_path.display()
-        )
-    })
+    match marker_path.try_exists() {
+        Ok(exists) => Ok(exists),
+        Err(err) => {
+            log::error!(
+                "[canon_store] failed to check pending backfill marker {:?}: {err}",
+                marker_path
+            );
+            Err(format!(
+                "failed to inspect pending backfill marker '{}': {err}",
+                marker_path.display()
+            ))
+        }
+    }
 }
 
 pub(super) fn clear_pending_backfill_marker(marker_path: &std::path::Path) {
@@ -173,7 +178,7 @@ pub(super) async fn pending_backfill_marker_exists_async(
     let owned = marker_path.to_path_buf();
     tokio::task::spawn_blocking(move || pending_backfill_marker_exists(&owned))
         .await
-        .map_err(|e| format!("inspect pending backfill marker task join error: {e}"))?
+        .ctx("inspect pending backfill marker task join error")?
 }
 
 pub(super) async fn write_pending_backfill_marker_async(
@@ -182,7 +187,7 @@ pub(super) async fn write_pending_backfill_marker_async(
     let owned = marker_path.to_path_buf();
     tokio::task::spawn_blocking(move || write_pending_backfill_marker(&owned))
         .await
-        .map_err(|e| format!("write pending backfill marker task join error: {e}"))?
+        .ctx("write pending backfill marker task join error")?
 }
 
 pub(super) async fn clear_pending_backfill_marker_async(marker_path: &std::path::Path) {
@@ -290,3 +295,7 @@ mod tests {
         assert!(subdir.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "store_cache_w3b_tests.rs"]
+mod w3b_tests;

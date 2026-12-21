@@ -1872,10 +1872,13 @@ mod w30_coverage_tests {
             assert!(import_impl(&valid_zip, &dest_root, true)
                 .unwrap_err()
                 .contains("sidecar missing"));
-            let leftover_staging = fs::read_dir(&dest_root)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
+            let mut leftover_staging = false;
+            for entry in fs::read_dir(&dest_root).unwrap().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(".staging-") {
+                    leftover_staging = true;
+                    break;
+                }
+            }
             assert!(!leftover_staging);
 
             // 补齐 sidecar 后校验通过 & 成功导入并盖章为 untrusted
@@ -2205,3 +2208,7 @@ mod w30_coverage_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "skill_bundle_io_w3b_tests.rs"]
+mod w3b_tests;

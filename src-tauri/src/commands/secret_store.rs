@@ -97,16 +97,25 @@ impl SecretBackend for OsKeyringBackend {
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(service, account)
-            .map_err(|e| format!("[secret_store] open entry failed: {}", opaque(&e)))?;
-        entry
-            .set_password(secret)
-            .map_err(|e| format!("[secret_store] write failed: {}", opaque(&e)))
+        let entry = match keyring::Entry::new(service, account) {
+            Ok(entry) => entry,
+            Err(e) => {
+                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            }
+        };
+        match entry.set_password(secret) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(format!("[secret_store] write failed: {}", opaque(&e))),
+        }
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        let entry = keyring::Entry::new(service, account)
-            .map_err(|e| format!("[secret_store] open entry failed: {}", opaque(&e)))?;
+        let entry = match keyring::Entry::new(service, account) {
+            Ok(entry) => entry,
+            Err(e) => {
+                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            }
+        };
         match entry.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -115,8 +124,12 @@ impl SecretBackend for OsKeyringBackend {
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        let entry = keyring::Entry::new(service, account)
-            .map_err(|e| format!("[secret_store] open entry failed: {}", opaque(&e)))?;
+        let entry = match keyring::Entry::new(service, account) {
+            Ok(entry) => entry,
+            Err(e) => {
+                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            }
+        };
         match entry.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),

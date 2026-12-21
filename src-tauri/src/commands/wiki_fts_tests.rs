@@ -857,3 +857,72 @@ async fn async_commands_reject_when_app_is_locked() {
         .is_err());
     assert!(wiki_fts_stats(p).await.is_err());
 }
+
+#[test]
+fn w3b_wiki_fts_error_paths_and_boundaries() {
+    // build_quoted_fts_queries: empty input & MAX_QUERY_TOKENS cap
+    assert_eq!(build_quoted_fts_queries(""), (String::new(), None));
+    let many_words = (0..(MAX_QUERY_TOKENS + 6))
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (and_expr, or_expr) = build_quoted_fts_queries(&many_words);
+    assert_eq!(and_expr.split_whitespace().count(), MAX_QUERY_TOKENS);
+    assert!(or_expr.is_some());
+
+    // evict_wiki_fts_ro_pool_for_project ignores empty prefix
+    evict_wiki_fts_ro_pool_for_project("   ");
+
+    let proj_dir = make_temp_wiki_project("w3b-errs");
+    let proj = proj_dir.to_string_lossy().to_string();
+    fs::write(proj_dir.join("QM/aaa-ok.md"), "# 正常\n\nAlphaToken").unwrap();
+    fs::write(proj_dir.join("QM/zzz-bad.md"), [0xFFu8, 0xFE, 0x80]).unwrap();
+
+    with_test_scope_override(false, None, || {
+        // zzz-bad.md is alphabetically after aaa-ok.md so it hits the files_iter Err arm.
+        let r = wiki_fts_rebuild_sync(&proj).expect("rebuild with trailing bad file");
+        assert_eq!(r.indexed, 1);
+        assert_eq!(r.errors.len(), 1);
+
+        // delete_doc_in_tx with wiki_docs row lacking wiki_docs_tokens row skips FTS delete.
+        let db_path = wiki_fts_db_path_from_root(&proj_dir, Access::Write).unwrap();
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
+                 VALUES('orphan.md', 'QM/orphan.md', 'orphan', 'body', 1)",
+                [],
+            )
+            .unwrap();
+            assert!(delete_doc_in_tx(&conn, "orphan.md").unwrap());
+            assert!(!delete_doc_in_tx(&conn, "orphan.md").unwrap());
+        }
+
+        // Corrupt wiki_docs as an external-content fts5 table with missing backing table:
+        // has_expected_tables stays true while SELECT COUNT(*) FROM wiki_docs errors,
+        // exercising both stats_sync error mapping and with_read_only_conn non-caching.
+        let lock_key = wiki_fts_lock_key(&db_path);
+        bump_write_gen_and_evict(&lock_key);
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE wiki_docs;
+                 CREATE VIRTUAL TABLE wiki_docs USING fts5(x, content='missing_backing_tbl');",
+            )
+            .unwrap();
+        }
+        let err = wiki_fts_stats_sync(&proj).expect_err("broken wiki_docs should error");
+        assert!(err.contains("统计 wiki_docs 失败"), "{err}");
+
+        // Scope denial paths (uninitialized/denied scope).
+        with_test_scope_override(true, None, || {
+            assert!(wiki_fts_rebuild_sync(&proj).is_err());
+            assert!(wiki_fts_upsert_sync(&proj, "QM/aaa-ok.md").is_err());
+            assert!(wiki_fts_delete_sync(&proj, "QM/aaa-ok.md").is_err());
+            assert!(wiki_fts_search_sync(&proj, "AlphaToken", None).is_err());
+            assert!(wiki_fts_stats_sync(&proj).is_err());
+        });
+    });
+
+    let _ = fs::remove_dir_all(&proj_dir);
+}

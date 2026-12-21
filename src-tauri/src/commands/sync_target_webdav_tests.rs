@@ -826,3 +826,49 @@ async fn webdav_target_sync_target_list_get_put_success_and_error_paths() {
         .expect_err("put conn refused");
     assert!(err_p.contains("PUT") && err_p.contains("failed"), "{err_p}");
 }
+
+#[tokio::test]
+async fn webdav_target_early_error_propagation_and_oversized_propfind() {
+    // 1) list / get / put 在 authorization() 失败时正确传播 Err（不降级为匿名）
+    let bad_cred =
+        WebDavTarget::new("http://127.0.0.1:1", "", "nb:other:acct").allow_loopback_for_test();
+    assert!(bad_cred
+        .list("rev-1")
+        .await
+        .expect_err("list bad cred")
+        .contains("invalid credential_ref"));
+    assert!(bad_cred
+        .get("rev-1/manifest.json")
+        .await
+        .expect_err("get bad cred")
+        .contains("invalid credential_ref"));
+    assert!(bad_cred
+        .put("rev-1/blocks/a", b"x")
+        .await
+        .expect_err("put bad cred")
+        .contains("invalid credential_ref"));
+
+    // 2) put 在 pinned_http_client() 失败时正确传播 Err（未开启 loopback 测试放行）
+    let blocked = WebDavTarget::new("http://127.0.0.1:9999", "", "nb:webdav:test");
+    assert!(blocked
+        .put("rev-1/blocks/a", b"x")
+        .await
+        .expect_err("put blocked endpoint")
+        .contains("https://"));
+
+    // 3) list 收到 207 XML 但 Content-Length 超过 SYNC_MAX_METADATA_BYTES 时快拒
+    let oversized_len = SYNC_MAX_METADATA_BYTES + 1;
+    let raw = format!(
+        "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+    );
+    let (ep_over, h_over) = spawn_one_shot_bytes(raw.into_bytes()).await;
+    let t_over = WebDavTarget::new(&ep_over, "", "nb:webdav:test")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_over = t_over
+        .list("rev-1")
+        .await
+        .expect_err("oversized PROPFIND must fail");
+    assert!(err_over.contains("exceeds"), "{err_over}");
+    let _ = h_over.await.expect("server");
+}

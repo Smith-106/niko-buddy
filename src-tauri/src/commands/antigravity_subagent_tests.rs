@@ -1020,3 +1020,48 @@ async fn wave3_subagent_roles_cancel_paths_and_bounded_stream_overflow() {
     assert!(err.contains("cancelled"), "{err}");
     drop(reg);
 }
+
+#[tokio::test]
+async fn w3b_subagent_read_error_and_uncancellable_helpers() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct ErrReader;
+    impl AsyncRead for ErrReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe broken",
+            )))
+        }
+    }
+
+    let err = read_bounded_stream(ErrReader, 128)
+        .await
+        .expect_err("read_bounded_stream must propagate io error");
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+
+    let out = run_cancellable(async { 42u32 }, None)
+        .await
+        .expect("no registration runs future to completion");
+    assert_eq!(out, 42);
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), wait_for_cancel(None))
+            .await
+            .is_err()
+    );
+
+    let (tx, mut rx) = watch::channel(false);
+    drop(tx);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), wait_for_cancel(Some(&mut rx)))
+            .await
+            .is_err()
+    );
+}

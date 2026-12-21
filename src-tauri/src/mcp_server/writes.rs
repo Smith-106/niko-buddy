@@ -237,9 +237,10 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
         format_args!("目标实际路径不在活动项目内（{}）", target.display()),
         "：",
     )?;
-    let relative = actual
-        .strip_prefix(root)
-        .map_err(|_| format!("目标实际路径不在活动项目内：{}", target.display()))?;
+    let relative = actual.strip_prefix(root).ok().ok_or_fmt(format_args!(
+        "目标实际路径不在活动项目内：{}",
+        target.display()
+    ))?;
     let matches_component = |component: Option<Component<'_>>, expected: &str| {
         let expected = std::ffi::OsStr::new(expected);
         matches!(component, Some(Component::Normal(name)) if
@@ -680,7 +681,7 @@ fn list_snapshot_entries_with_validity(dir: &Path) -> Result<Vec<(SnapshotEntry,
             out.push(parsed);
         }
     }
-    out.sort_by(|a, b| b.0.ts_ms.cmp(&a.0.ts_ms).then_with(|| b.0.id.cmp(&a.0.id)));
+    out.sort_by(|a, b| b.0.ts_ms.cmp(&a.0.ts_ms).then(b.0.id.cmp(&a.0.id)));
     Ok(out)
 }
 

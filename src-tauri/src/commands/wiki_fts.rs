@@ -34,6 +34,10 @@ static WIKI_FTS_WRITE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = 
 static WIKI_FTS_WRITE_GENS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
 static WIKI_FTS_RO_POOL: OnceLock<Mutex<VecDeque<CachedRoConn>>> = OnceLock::new();
 
+fn ro_pool() -> &'static Mutex<VecDeque<CachedRoConn>> {
+    WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
 fn wiki_fts_lock_key(db_path: &Path) -> String {
     let normalized = db_path.to_string_lossy().replace('\\', "/");
     #[cfg(target_os = "windows")]
@@ -83,8 +87,7 @@ fn evict_expired_ro_pool_locked(guard: &mut VecDeque<CachedRoConn>, now: Instant
 
 fn bump_write_gen_and_evict(key: &str) {
     let gen_counter = wiki_fts_write_gen(key);
-    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
-    let mut guard = lock_recover(pool);
+    let mut guard = lock_recover(ro_pool());
     gen_counter.fetch_add(1, Ordering::AcqRel);
     guard.retain(|entry| entry.key != key);
 }
@@ -97,8 +100,7 @@ pub(crate) fn evict_wiki_fts_ro_pool_for_project(project_path: &str) {
         return;
     }
     let prefix_slash = format!("{prefix}/");
-    let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
-    let mut pool_guard = lock_recover(pool);
+    let mut pool_guard = lock_recover(ro_pool());
     if let Some(gens_map) = WIKI_FTS_WRITE_GENS.get() {
         let gens_guard = lock_recover(gens_map);
         for (key, counter) in gens_guard.iter() {
@@ -121,8 +123,7 @@ where
     let current_gen = gen_counter.load(Ordering::Acquire);
 
     let cached_conn = {
-        let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
-        let mut guard = lock_recover(pool);
+        let mut guard = lock_recover(ro_pool());
         evict_expired_ro_pool_locked(&mut guard, Instant::now());
         let mut found = None;
         let mut idx = guard.len();
@@ -152,8 +153,7 @@ where
 
     let result = f(&conn);
     if result.is_ok() {
-        let pool = WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()));
-        let mut guard = lock_recover(pool);
+        let mut guard = lock_recover(ro_pool());
         let now = Instant::now();
         evict_expired_ro_pool_locked(&mut guard, now);
         if gen_counter.load(Ordering::Acquire) == current_gen {

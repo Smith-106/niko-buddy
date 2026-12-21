@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::StateQuery;
+use crate::mcp_server::ToolOptionCtxExt;
 
 use super::shared::*;
 
@@ -43,22 +44,25 @@ pub(super) fn open_audit_log(project: &Path) -> Result<(std::fs::File, PathBuf),
         .parent()
         .ok_or_msg("审计路径没有父目录")
         .map_err(ToolError::internal)?;
-    std::fs::create_dir_all(audit_dir).map_err(|e| {
-        ToolError::internal(format!(
+    if let Err(e) = std::fs::create_dir_all(audit_dir) {
+        return Err(ToolError::internal(format!(
             "无法创建审计目录 {}: {e}；为安全起见本次写入未执行",
             audit_dir.display()
-        ))
-    })?;
-    let file = std::fs::OpenOptions::new()
+        )));
+    }
+    let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&audit_path)
-        .map_err(|e| {
-            ToolError::internal(format!(
+    {
+        Ok(f) => f,
+        Err(e) => {
+            return Err(ToolError::internal(format!(
                 "审计文件不可写 {}: {e}；为安全起见本次写入未执行",
                 audit_path.display()
-            ))
-        })?;
+            )));
+        }
+    };
     Ok((file, audit_path))
 }
 
@@ -380,8 +384,14 @@ fn direct_write_with_audit_inner(
             .map_err(ToolError::permission)?;
 
     let (mut audit_file, audit_path) = open_audit_log(&project)?;
-    let snapshot = crate::mcp_server::writes::create_snapshot(&project, &physical)
-        .map_err(|e| ToolError::internal(format!("{e}；为安全起见本次写入未执行")))?;
+    let snapshot = match crate::mcp_server::writes::create_snapshot(&project, &physical) {
+        Ok(s) => s,
+        Err(e) => {
+            return Err(ToolError::internal(format!(
+                "{e}；为安全起见本次写入未执行"
+            )));
+        }
+    };
     // 复用 create_snapshot 在持有 FILE_MUTATION_LOCK 期间算出的写前哈希，避免重复整文件读取。
     let before = snapshot.existed.then_some(snapshot.hash);
     let parent = physical
@@ -692,8 +702,9 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
                 after_hash,
                 ..intent
             };
-            append_audit_line(&mut audit_file, &record)
-                .map_err(|e| format!("已还原但审计落盘失败: {e}；回滚意图和快照已保留"))?;
+            if let Err(e) = append_audit_line(&mut audit_file, &record) {
+                return Err(format!("已还原但审计落盘失败: {e}；回滚意图和快照已保留"));
+            }
             Ok(json!({
                 "path": target,
                 "snapshotRef": identity.snapshot_ref,
@@ -785,9 +796,9 @@ impl crate::mcp_server::registry::McpTool for UndoLastTool {
             let n = match args.get("n") {
                 None | Some(Value::Null) => 1usize,
                 Some(value) => {
-                    let raw = value.as_u64().ok_or_else(|| {
-                        ToolError::invalid_params("undo_last: `n` must be a positive integer")
-                    })?;
+                    let raw = value
+                        .as_u64()
+                        .ok_or_invalid("undo_last: `n` must be a positive integer")?;
                     if raw == 0 || raw > 20 {
                         return Err(ToolError::invalid_params(
                             "undo_last: `n` must be between 1 and 20",

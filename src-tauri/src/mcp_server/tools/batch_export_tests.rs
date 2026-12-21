@@ -305,4 +305,55 @@ fn coverage_export_path_unix_symlink_rejected() {
         resolve_controlled_export_path(&proj.0, Some(&sym.join("out.zip").to_string_lossy()))
             .is_err()
     );
+
+    // Self-referential symlink inside project root triggers walk_canon == root && parent starts_with(root)
+    let self_link = proj.0.join("self_root");
+    symlink(&proj.0, &self_link).unwrap();
+    let self_target = self_link.join("backups").join("exports").join("out.zip");
+    assert!(resolve_controlled_export_path(&proj.0, Some(&self_target.to_string_lossy())).is_err());
+
+    // Non-UTF8 filename rejected cleanly by verify_export_target_filename_and_freshness
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let non_utf8 = exports_dir.join(OsStr::from_bytes(b"bad-\xff.zip"));
+    assert!(verify_export_target_filename_and_freshness(&non_utf8).is_err());
+
+    // ENOTDIR inside resolve_absolute_export_path
+    let blocker = exports_dir.join("regular-blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    assert!(resolve_controlled_export_path(
+        &proj.0,
+        Some(&blocker.join("nested").join("out.zip").to_string_lossy())
+    )
+    .is_err());
+}
+
+#[test]
+fn w3b_parse_export_run_args_and_extra_validation() {
+    assert_eq!(parse_export_run_args(&json!({})).unwrap(), (None, None));
+    assert_eq!(
+        parse_export_run_args(&json!({ "outputZipPath": null, "passphrase": null })).unwrap(),
+        (None, None)
+    );
+    assert_eq!(
+        parse_export_run_args(&json!({ "outputZipPath": "a.zip", "passphrase": "" })).unwrap(),
+        (Some("a.zip"), None)
+    );
+    assert_eq!(
+        parse_export_run_args(&json!({ "outputZipPath": "a.zip", "passphrase": "secret" }))
+            .unwrap(),
+        (Some("a.zip"), Some("secret".to_string()))
+    );
+    assert_eq!(
+        parse_export_run_args(&json!({ "outputZipPath": 123 }))
+            .unwrap_err()
+            .code,
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        parse_export_run_args(&json!({ "passphrase": false }))
+            .unwrap_err()
+            .code,
+        INVALID_PARAMS
+    );
 }

@@ -128,10 +128,10 @@ impl MigrationReport {
 
 /// Rename legacy directories to the current naming convention when safe.
 pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
-    let _migrate_guard = PROJECT_MIGRATE_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .map_err(|_| "项目目录迁移锁已中毒".to_string())?;
+    let _migrate_guard = match PROJECT_MIGRATE_LOCK.get_or_init(|| Mutex::new(())).lock() {
+        Ok(guard) => guard,
+        Err(_) => return Err("项目目录迁移锁已中毒".to_string()),
+    };
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     let planned = migrate_project_dirs_dry_run(root);
     let mut steps = Vec::with_capacity(planned.steps.len());

@@ -31,6 +31,7 @@ use super::local_cli_config::resolve_home_dir;
 use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, metadata_is_symlink_or_reparse_point,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 #[cfg(test)]
 use super::writer_plugin_templates::{
@@ -139,8 +140,9 @@ fn validate_existing_dir_root(raw: &str, label: &str) -> Result<PathBuf, String>
     // Strip any trailing separator (and trailing `.`) so `symlink_metadata` inspects
     // the directory entry itself instead of traversing a symlink/junction root.
     let normalized: PathBuf = path.components().collect();
-    let meta = fs::symlink_metadata(&normalized)
-        .map_err(|e| format!("{label} does not exist or cannot be inspected: {e}"))?;
+    let meta = fs::symlink_metadata(&normalized).ctx_fmt(format_args!(
+        "{label} does not exist or cannot be inspected"
+    ))?;
     if metadata_is_symlink_or_reparse_point(&meta) {
         return Err(format!(
             "{label} must not be a symlink or reparse point: {}",
@@ -153,8 +155,8 @@ fn validate_existing_dir_root(raw: &str, label: &str) -> Result<PathBuf, String>
             clean_display_path(&normalized)
         ));
     }
-    let canonical = fs::canonicalize(&normalized)
-        .map_err(|e| format!("Failed to canonicalize {label}: {e}"))?;
+    let canonical =
+        fs::canonicalize(&normalized).ctx_fmt(format_args!("Failed to canonicalize {label}"))?;
     if !canonical.is_dir() {
         return Err(format!(
             "{label} is not a directory: {}",
@@ -175,7 +177,10 @@ fn probe_dir_writable(dir: &Path, label: &str) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(&probe_path)
-        .map_err(|e| format!("{label} is not writable ({}): {e}", clean_display_path(dir)))?;
+        .ctx_fmt(format_args!(
+            "{label} is not writable ({})",
+            clean_display_path(dir)
+        ))?;
     drop(file);
     let _ = fs::remove_file(&probe_path);
     Ok(())
@@ -197,8 +202,10 @@ fn read_regular_file_if_present(root: &Path, target: &Path) -> Result<Option<Vec
                     clean_display_path(target)
                 ));
             }
-            let bytes = fs::read(target)
-                .map_err(|e| format!("Failed to read '{}': {e}", clean_display_path(target)))?;
+            let bytes = fs::read(target).ctx_fmt(format_args!(
+                "Failed to read '{}'",
+                clean_display_path(target)
+            ))?;
             Ok(Some(bytes))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -219,12 +226,10 @@ fn write_managed_file(
     assert_no_symlink_in_ancestors(root, target)?;
     if let Some(parent) = target.parent() {
         assert_no_symlink_in_ancestors(root, parent)?;
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create directory '{}': {e}",
-                clean_display_path(parent)
-            )
-        })?;
+        fs::create_dir_all(parent).ctx_fmt(format_args!(
+            "Failed to create directory '{}'",
+            clean_display_path(parent)
+        ))?;
     }
     assert_no_symlink_in_ancestors(root, target)?;
 
@@ -248,12 +253,10 @@ fn write_plugin_bundle(
     unchanged_files: &mut Vec<String>,
 ) -> Result<(), String> {
     assert_no_symlink_in_ancestors(home_root, plugin_dir)?;
-    fs::create_dir_all(plugin_dir).map_err(|e| {
-        format!(
-            "Failed to create plugin directory '{}': {e}",
-            clean_display_path(plugin_dir)
-        )
-    })?;
+    fs::create_dir_all(plugin_dir).ctx_fmt(format_args!(
+        "Failed to create plugin directory '{}'",
+        clean_display_path(plugin_dir)
+    ))?;
     assert_no_symlink_in_ancestors(home_root, plugin_dir)?;
     probe_dir_writable(plugin_dir, "Plugin directory")?;
 
@@ -288,12 +291,10 @@ fn write_plugin_bundle(
                     ));
                 }
                 if meta.is_file() {
-                    fs::remove_file(&legacy).map_err(|e| {
-                        format!(
-                            "Failed to remove legacy file '{}': {e}",
-                            clean_display_path(&legacy)
-                        )
-                    })?;
+                    fs::remove_file(&legacy).ctx_fmt(format_args!(
+                        "Failed to remove legacy file '{}'",
+                        clean_display_path(&legacy)
+                    ))?;
                 }
             }
             Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -358,27 +359,22 @@ pub(crate) fn merge_project_plugins_json(existing: Option<&str>) -> Result<Strin
                     { "path": ISOLATED_PLUGIN_ROOT_REF }
                 ]
             });
-            let mut out = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            let mut out = serde_json::to_string_pretty(&doc).ctx_str()?;
             out.push('\n');
             Ok(out)
         }
         Some(raw) => {
-            let mut doc: Value = serde_json::from_str(raw).map_err(|e| {
-                format!(
-                    "Existing .agents/plugins.json is malformed JSON (refusing to overwrite): {e}"
-                )
-            })?;
-            let root = doc.as_object_mut().ok_or_else(|| {
-                "Existing .agents/plugins.json root must be a JSON object (refusing to overwrite)"
-                    .to_string()
-            })?;
+            let mut doc: Value = serde_json::from_str(raw)
+                .ctx("Existing .agents/plugins.json is malformed JSON (refusing to overwrite)")?;
+            let root = doc.as_object_mut().ok_or_msg(
+                "Existing .agents/plugins.json root must be a JSON object (refusing to overwrite)",
+            )?;
             let entries_val = root
                 .entry("entries".to_string())
                 .or_insert_with(|| json!([]));
-            let entries = entries_val.as_array_mut().ok_or_else(|| {
-                "Existing .agents/plugins.json `entries` must be a JSON array (refusing to overwrite)"
-                    .to_string()
-            })?;
+            let entries = entries_val.as_array_mut().ok_or_msg(
+                "Existing .agents/plugins.json `entries` must be a JSON array (refusing to overwrite)",
+            )?;
             let already_present = entries.iter().any(|entry| {
                 entry.get("path").and_then(Value::as_str) == Some(ISOLATED_PLUGIN_ROOT_REF)
             });
@@ -386,7 +382,7 @@ pub(crate) fn merge_project_plugins_json(existing: Option<&str>) -> Result<Strin
                 return Ok(raw.to_string());
             }
             entries.push(json!({ "path": ISOLATED_PLUGIN_ROOT_REF }));
-            let mut out = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            let mut out = serde_json::to_string_pretty(&doc).ctx_str()?;
             out.push('\n');
             Ok(out)
         }
@@ -780,7 +776,7 @@ pub(crate) fn install_global_in(
 }
 
 fn require_home_dir() -> Result<PathBuf, String> {
-    resolve_home_dir().ok_or_else(|| "Unable to resolve user home directory".to_string())
+    resolve_home_dir().ok_or_msg("Unable to resolve user home directory")
 }
 
 #[tauri::command]

@@ -119,7 +119,7 @@ impl ToolContext {
     pub(super) fn app(&self) -> Result<&AppHandle, ToolError> {
         self.app
             .as_ref()
-            .ok_or_else(|| ToolError::internal("状态桥不可用：应用句柄未就绪"))
+            .ok_or_internal("状态桥不可用：应用句柄未就绪")
     }
 
     pub(in crate::mcp_server) fn ensure_app_ready(&self) -> Result<(), ToolError> {
@@ -229,7 +229,7 @@ impl ToolContext {
                     )
                 })
                 .await
-                .map_err(|e| ToolError::internal(format!("项目路径漂移校验后台任务异常: {e}")))?;
+                .tool_internal("项目路径漂移校验后台任务异常")?;
 
                 if !same_project {
                     return Err(session_project_mismatch_error(&bound, active_path));
@@ -280,7 +280,7 @@ impl ToolContext {
             .get("projectPath")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| ToolError::internal("状态桥未返回 projectPath"))?;
+            .ok_or_internal("状态桥未返回 projectPath")?;
 
         if active_path.trim().is_empty() {
             return Err(ToolError::internal("当前未打开项目"));
@@ -301,9 +301,7 @@ impl ToolContext {
                         )
                     })
                     .await
-                    .map_err(|e| {
-                        ToolError::internal(format!("项目路径一致性校验后台任务异常: {e}"))
-                    })?;
+                    .tool_internal("项目路径一致性校验后台任务异常")?;
                     if !same_project {
                         return Err(session_project_mismatch_error(&bound, &active_path));
                     }
@@ -821,8 +819,7 @@ pub(super) fn validate_outline_filename<'a>(
             "{tool}: `filename` 不允许包含 `..`：{raw}"
         )));
     }
-    crate::agent_gate_policy::validate_safe_single_segment(raw, "filename")
-        .map_err(|e| ToolError::invalid_params(format!("{tool}: {e}")))?;
+    crate::agent_gate_policy::validate_safe_single_segment(raw, "filename").tool_invalid(tool)?;
     // 补充防御：`CON .md` / `NUL .md` 等在首段与 `.md` 间夹尾随空格的 Windows 保留设备名变体。
     let first_segment = raw
         .split('.')
@@ -989,6 +986,72 @@ pub(super) fn validate_optional_non_empty_text(
                 )));
             }
             Ok(Some(text))
+        }
+    }
+}
+
+/// 零闭包 `ToolError` 上下文适配 trait，消除重复的 `.map_err(|e| ToolError::...(format!(...)))` 闭包区域。
+pub(crate) trait ToolResultCtxExt<T> {
+    fn tool_internal(self, prefix: &str) -> Result<T, ToolError>;
+    fn tool_internal_fmt(self, args: std::fmt::Arguments<'_>) -> Result<T, ToolError>;
+    fn tool_invalid(self, prefix: &str) -> Result<T, ToolError>;
+}
+
+impl<T, E: std::fmt::Display> ToolResultCtxExt<T> for Result<T, E> {
+    #[inline]
+    fn tool_internal(self, prefix: &str) -> Result<T, ToolError> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(ToolError::internal(format!("{prefix}: {e}"))),
+        }
+    }
+
+    #[inline]
+    fn tool_internal_fmt(self, args: std::fmt::Arguments<'_>) -> Result<T, ToolError> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(ToolError::internal(format!("{args}: {e}"))),
+        }
+    }
+
+    #[inline]
+    fn tool_invalid(self, prefix: &str) -> Result<T, ToolError> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(ToolError::invalid_params(format!("{prefix}: {e}"))),
+        }
+    }
+}
+
+/// 零闭包 `Option -> Result<T, ToolError>` 上下文适配 trait，消除重复的 `.ok_or_else(|| ToolError::...(...))` 闭包区域。
+pub(crate) trait ToolOptionCtxExt<T> {
+    fn ok_or_invalid(self, msg: &str) -> Result<T, ToolError>;
+    fn ok_or_invalid_fmt(self, args: std::fmt::Arguments<'_>) -> Result<T, ToolError>;
+    fn ok_or_internal(self, msg: &str) -> Result<T, ToolError>;
+}
+
+impl<T> ToolOptionCtxExt<T> for Option<T> {
+    #[inline]
+    fn ok_or_invalid(self, msg: &str) -> Result<T, ToolError> {
+        match self {
+            Some(v) => Ok(v),
+            None => Err(ToolError::invalid_params(msg)),
+        }
+    }
+
+    #[inline]
+    fn ok_or_invalid_fmt(self, args: std::fmt::Arguments<'_>) -> Result<T, ToolError> {
+        match self {
+            Some(v) => Ok(v),
+            None => Err(ToolError::invalid_params(format!("{args}"))),
+        }
+    }
+
+    #[inline]
+    fn ok_or_internal(self, msg: &str) -> Result<T, ToolError> {
+        match self {
+            Some(v) => Ok(v),
+            None => Err(ToolError::internal(msg)),
         }
     }
 }
@@ -1256,3 +1319,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "shared_w3b_tests.rs"]
+mod w3b_tests;

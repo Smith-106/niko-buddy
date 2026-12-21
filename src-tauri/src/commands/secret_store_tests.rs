@@ -351,3 +351,90 @@ async fn secret_commands_reject_when_app_locked_and_reserved_when_unlocked() {
         "{del_err}"
     );
 }
+
+struct FailingBackend {
+    fail_on_legacy: bool,
+}
+
+impl SecretBackend for FailingBackend {
+    fn available(&self) -> bool {
+        true
+    }
+    fn set(&self, _service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+        Err("simulated set failure".to_string())
+    }
+    fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+        if self.fail_on_legacy && !account.starts_with("legacy:") {
+            return Ok(None);
+        }
+        Err("simulated get failure".to_string())
+    }
+    fn delete(&self, _service: &str, account: &str) -> Result<bool, String> {
+        if self.fail_on_legacy && !account.starts_with("legacy:") {
+            return Ok(false);
+        }
+        Err("simulated delete failure".to_string())
+    }
+}
+
+#[test]
+fn error_propagation_and_malformed_ref_paths() {
+    // build_credential_ref rejects invalid domain
+    assert!(build_credential_ref("bad/domain", "acc").is_err());
+
+    // Malformed nb: account in reject_reserved_secret_target & resolve_target_with_prefixes
+    assert!(resolve_target_with_prefixes("webdav", "nb:malformed", "abcd", None).is_err());
+    assert!(resolve_target_with_prefixes("bad/domain", "acc", "abcd", None).is_err());
+    assert!(resolve_target_with_prefixes("webdav", "   ", "abcd", None).is_err());
+
+    // Backend error propagation on put / get (primary & legacy) / delete (primary & legacy)
+    let fail_primary = FailingBackend {
+        fail_on_legacy: false,
+    };
+    assert_eq!(
+        put_with(&fail_primary, "webdav", "p1", "sec").unwrap_err(),
+        "simulated set failure"
+    );
+    let target =
+        resolve_target_with_prefixes("webdav", "p1", "primary", Some("legacy")).expect("target");
+    assert_eq!(
+        get_with_target(&fail_primary, &target).unwrap_err(),
+        "simulated get failure"
+    );
+    assert_eq!(
+        delete_with_target(&fail_primary, &target).unwrap_err(),
+        "simulated delete failure"
+    );
+
+    let fail_legacy = FailingBackend {
+        fail_on_legacy: true,
+    };
+    assert_eq!(
+        get_with_target(&fail_legacy, &target).unwrap_err(),
+        "simulated get failure"
+    );
+    assert_eq!(
+        delete_with_target(&fail_legacy, &target).unwrap_err(),
+        "simulated delete failure"
+    );
+}
+
+#[test]
+fn mock_runtime_ipc_covers_secret_commands_when_locked() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+    rt.block_on(async {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(
+            secret_put("webdav".to_string(), "p1".to_string(), "s".to_string())
+                .await
+                .is_err()
+        );
+        assert!(secret_delete("webdav".to_string(), "p1".to_string())
+            .await
+            .is_err());
+        assert!(!secret_available().await);
+    });
+}

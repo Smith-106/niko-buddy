@@ -207,3 +207,130 @@ async fn cosine_distance_to_score_rejects_non_finite_values() {
     assert_eq!(cosine_distance_to_score(f32::INFINITY), None);
     assert_eq!(cosine_distance_to_score(-0.5), Some(1.0));
 }
+
+#[tokio::test]
+async fn w3b_vectorstore_validation_open_errors_and_schema_checks() {
+    // validate_page_id_for_v2 length boundaries
+    assert!(validate_page_id_for_v2("").is_err());
+    assert!(validate_page_id_for_v2(&"a".repeat(257)).is_err());
+
+    // consume_checked_pending_entries with empty set is a clean no-op
+    let dir = make_temp_project("w3b-main");
+    let pp = dir.to_string_lossy().into_owned();
+    let empty_checked = std::collections::HashSet::new();
+    let empty_pending = std::collections::HashSet::new();
+    assert_eq!(
+        consume_checked_pending_entries(&pp, &empty_checked, &empty_pending).unwrap(),
+        0
+    );
+
+    // Missing table paths for compact/search/count
+    let empty_compact = compact_chunks(&pp).await.expect("compact missing table");
+    assert_eq!(empty_compact.fragments_removed, 0);
+    assert!(do_vector_search_chunks(pp.clone(), vec![1.0, 0.0], 5)
+        .await
+        .expect("search missing table")
+        .is_empty());
+    assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 0);
+
+    // Seed real rows and delete them via batch delete to exercise total_rows_removed > 0 path.
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-batch".into(),
+        vec![chunk_input(0, "hello", vec![1.0, 0.0, 0.0, 0.0])],
+    )
+    .await
+    .unwrap();
+    let (del_ok, fail_ok) = do_vector_delete_pages_batch(&pp, &["p-batch".into()]).await;
+    assert_eq!(del_ok, vec!["p-batch".to_string()]);
+    assert!(fail_ok.is_empty());
+    assert!(wait_for_chunk_compaction_idle(&pp, Duration::from_secs(5)).await);
+
+    // Invalid page_id on delete
+    assert!(do_vector_delete_page(pp.clone(), "".into()).await.is_err());
+
+    // Block .niko-buddy with a regular file to trigger get_or_connect_db errors.
+    let blocked = make_temp_project("w3b-blocked");
+    let bpp = blocked.to_string_lossy().into_owned();
+    std::fs::write(blocked.join(".niko-buddy"), b"not-a-dir").unwrap();
+    assert!(do_vector_upsert_chunks(
+        bpp.clone(),
+        "p1".into(),
+        vec![chunk_input(0, "x", vec![1.0, 0.0])],
+    )
+    .await
+    .is_err());
+    let (del_b, fail_b) = do_vector_delete_pages_batch(&bpp, &["p1".into()]).await;
+    assert!(del_b.is_empty());
+    assert_eq!(fail_b, vec!["p1".to_string()]);
+    assert!(do_vector_delete_page(bpp.clone(), "p1".into())
+        .await
+        .is_err());
+    assert!(do_vector_search_chunks(bpp.clone(), vec![1.0, 0.0], 2)
+        .await
+        .is_err());
+    assert!(do_vector_count_chunks(bpp.clone()).await.is_err());
+    assert!(do_vector_legacy_row_count(bpp.clone()).await.is_err());
+    assert!(do_vector_drop_legacy(bpp.clone()).await.is_err());
+
+    // Missing required columns in v2 table -> search reports Missing <col> column.
+    let bad_dir = make_temp_project("w3b-bad-cols");
+    let bad_pp = bad_dir.to_string_lossy().into_owned();
+    let db = super::super::vectorstore_ann::get_or_connect_db(&bad_pp)
+        .await
+        .expect("connect db");
+    let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+    let mut fields: Vec<Field> = vec![Field::new(
+        "vector",
+        DataType::FixedSizeList(vec_field.clone(), 2),
+        false,
+    )];
+    for (col_name, expected_msg) in [
+        ("chunk_id", "Missing chunk_id column"),
+        ("page_id", "Missing page_id column"),
+        ("chunk_index", "Missing chunk_index column"),
+        ("chunk_text", "Missing chunk_text column"),
+        ("heading_path", "Missing heading_path column"),
+    ] {
+        let mut cols: Vec<arrow_array::ArrayRef> =
+            vec![Arc::new(FixedSizeListArray::from_iter_primitive::<
+                arrow_array::types::Float32Type,
+                _,
+                _,
+            >(
+                vec![Some(vec![Some(1.0f32), Some(0.0f32)])], 2
+            ))];
+        let schema = Arc::new(Schema::new(fields.clone()));
+        for f in &fields[1..] {
+            if f.name() == "chunk_index" {
+                cols.push(Arc::new(UInt32Array::from(vec![0u32])));
+            } else {
+                cols.push(Arc::new(StringArray::from(vec!["x"])));
+            }
+        }
+        let batch = RecordBatch::try_new(schema, cols).expect("batch");
+        let _ = db.drop_table(TABLE_V2, &[]).await;
+        super::super::vectorstore_ann::invalidate_db_conn(&bad_pp).await;
+        db.create_table(TABLE_V2, vec![batch])
+            .execute()
+            .await
+            .expect("create bad v2");
+        let err = do_vector_search_chunks(bad_pp.clone(), vec![1.0, 0.0], 2)
+            .await
+            .expect_err("missing column should fail");
+        assert!(
+            err.contains(expected_msg),
+            "expected {expected_msg}, got {err}"
+        );
+        let dt = if col_name == "chunk_index" {
+            DataType::UInt32
+        } else {
+            DataType::Utf8
+        };
+        fields.push(Field::new(col_name, dt, false));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&blocked);
+    let _ = std::fs::remove_dir_all(&bad_dir);
+}

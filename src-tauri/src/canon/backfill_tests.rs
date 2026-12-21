@@ -1020,3 +1020,194 @@ async fn backfill_and_vector_helpers_cover_empty_missing_and_filter_branches() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3b_backfill_pure_and_archived_id_edge_cases() {
+    // 1. build_chunk_batches skips mismatched ParsedCanonRow variants.
+    let ent = CanonEntity::new("e1", "character", "甲", 1);
+    let edge = CanonEdge::new("g1", "e1", "e2", "REL", EdgeKind::WorldFact);
+    let ep = CanonEpisode::new("p1", 1, "e1", "d1");
+    let ent_schema = crate::canon::store_state::entities_schema();
+    let edge_schema = crate::canon::store_state::edges_schema();
+    let ep_schema = crate::canon::store_state::episodes_schema();
+    let mixed = vec![
+        ParsedCanonRow::Entity(ent.clone()),
+        ParsedCanonRow::Edge(edge.clone()),
+        ParsedCanonRow::Episode(ep.clone()),
+    ];
+    let b_ent = super::build_chunk_batches(CanonTableKind::Entities, &mixed, &ent_schema).unwrap();
+    assert_eq!(b_ent[0].num_rows(), 1);
+    let b_edge = super::build_chunk_batches(CanonTableKind::Edges, &mixed, &edge_schema).unwrap();
+    assert_eq!(b_edge.len(), 1);
+    let b_ep = super::build_chunk_batches(CanonTableKind::Episodes, &mixed, &ep_schema).unwrap();
+    assert_eq!(b_ep.len(), 1);
+
+    // 2. partition_canon_vector_updates handles Some(invalid_vec) with no prior Upsert -> NoOp.
+    let mut bad_ent = ent.clone();
+    bad_ent.embedding = Some(vec![0.0, 0.0]);
+    let (upserts, deletes) = partition_canon_vector_updates(std::slice::from_mut(&mut bad_ent));
+    assert!(upserts.is_empty());
+    assert!(deletes.is_empty());
+
+    // 3. collect_archived_entity_ids skips NULL id and non-StringArray id column.
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3b-backfill-arch-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().into_owned();
+    let db = get_or_connect_db(&pp).await.unwrap();
+
+    let non_str_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("archived", DataType::Boolean, false),
+    ]));
+    let non_str_batch = RecordBatch::try_new(
+        non_str_schema,
+        vec![
+            Arc::new(Int32Array::from(vec![1])) as ArrayRef,
+            Arc::new(BooleanArray::from(vec![true])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![non_str_batch])
+        .execute()
+        .await
+        .unwrap();
+    let tables = db.table_names().execute().await.unwrap();
+    assert!(collect_archived_entity_ids(&db, &tables)
+        .await
+        .unwrap()
+        .is_empty());
+
+    db.drop_table(CANON_TABLE_ENTITIES, &[]).await.unwrap();
+    let null_id_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, true),
+        Field::new("archived", DataType::Boolean, false),
+    ]));
+    let null_id_batch = RecordBatch::try_new(
+        null_id_schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                None::<&str>,
+                Some("  "),
+                Some("a1"),
+            ])) as ArrayRef,
+            Arc::new(BooleanArray::from(vec![true, true, true])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![null_id_batch])
+        .execute()
+        .await
+        .unwrap();
+    let tables = db.table_names().execute().await.unwrap();
+    assert_eq!(
+        collect_archived_entity_ids(&db, &tables).await.unwrap(),
+        vec!["a1".to_string()]
+    );
+
+    // 4. purge_archived_canon_vectors succeeds when canon_vectors lacks `archived` column.
+    let no_arch_schema = Arc::new(Schema::new(vec![Field::new(
+        "entity_id",
+        DataType::Utf8,
+        false,
+    )]));
+    let no_arch_batch = RecordBatch::try_new(
+        no_arch_schema,
+        vec![Arc::new(StringArray::from(vec!["a1", "keep"])) as ArrayRef],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_VECTORS, vec![no_arch_batch])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(purge_archived_canon_vectors(&pp).await.unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w3b_backfill_recall_missing_cols_and_blocked_db() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3b-backfill-cols-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().into_owned();
+    let db = get_or_connect_db(&pp).await.unwrap();
+
+    // 5. recall_canon_vectors reports missing entity_id / entity_type / first_seen_chapter.
+    let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+    let mut fields = vec![Field::new(
+        "vector",
+        DataType::FixedSizeList(vec_field, 4),
+        false,
+    )];
+    for (name, expected) in [
+        ("entity_id", "Missing canon_vectors.entity_id"),
+        ("entity_type", "Missing canon_vectors.entity_type"),
+        (
+            "first_seen_chapter",
+            "Missing canon_vectors.first_seen_chapter",
+        ),
+    ] {
+        let mut cols: Vec<ArrayRef> = vec![Arc::new(
+            arrow_array::FixedSizeListArray::from_iter_primitive::<
+                arrow_array::types::Float32Type,
+                _,
+                _,
+            >(
+                vec![Some(vec![Some(1.0f32), Some(0.0), Some(0.0), Some(0.0)])],
+                4,
+            ),
+        )];
+        for f in &fields[1..] {
+            if f.name() == "first_seen_chapter" {
+                cols.push(Arc::new(Int32Array::from(vec![1])));
+            } else {
+                cols.push(Arc::new(StringArray::from(vec!["x"])));
+            }
+        }
+        let mut schema_fields = fields.clone();
+        schema_fields.push(Field::new("archived", DataType::Boolean, true));
+        cols.push(Arc::new(BooleanArray::from(vec![Some(false)])));
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(schema_fields)), cols).unwrap();
+        let _ = db.drop_table(CANON_TABLE_VECTORS, &[]).await;
+        invalidate_db_conn(&pp).await;
+        db.create_table(CANON_TABLE_VECTORS, vec![batch])
+            .execute()
+            .await
+            .unwrap();
+        let err = recall_canon_vectors(&pp, &[1.0f32, 0.0, 0.0, 0.0], None, None, 2)
+            .await
+            .expect_err("missing column");
+        assert!(err.contains(expected), "expected {expected}, got {err}");
+        let dt = if name == "first_seen_chapter" {
+            DataType::Int32
+        } else {
+            DataType::Utf8
+        };
+        fields.push(Field::new(name, dt, false));
+    }
+
+    // 6. Blocked .niko-buddy triggers get_or_connect_db errors.
+    let blocked = std::env::temp_dir().join(format!(
+        "nb-w3b-backfill-blk-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::write(blocked.join(".niko-buddy"), b"file").unwrap();
+    let bpp = blocked.to_string_lossy().into_owned();
+    assert!(ensure_all_canon_fts_indices(&bpp).await.is_err());
+    assert!(purge_archived_canon_vectors(&bpp).await.is_err());
+    assert!(recall_canon_vectors(&bpp, &vec32(1.0), None, None, 2)
+        .await
+        .is_err());
+    assert!(delete_canon_vectors(&bpp, &["e1".into()]).await.is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&blocked);
+}

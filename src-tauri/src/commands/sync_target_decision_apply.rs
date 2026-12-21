@@ -14,6 +14,7 @@ use super::sync_target_decision::{
     PickChoice, SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH,
 };
 use super::sync_target_decision_config::assert_local_target_allowed;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // ── 逐项裁决落盘 ────────────────────────────────────────────────────────────
 
@@ -54,7 +55,7 @@ pub fn assert_safe_relative_path(path: &str) -> Result<(), String> {
     }
     for segment in path.split('/') {
         crate::agent_gate_policy::validate_safe_single_segment(segment, "item path segment")
-            .map_err(|e| format!("[sync_target] malformed item path '{path}': {e}"))?;
+            .ctx_fmt(format_args!("[sync_target] malformed item path '{path}'"))?;
     }
     Ok(())
 }
@@ -231,17 +232,17 @@ pub(super) fn apply_single_item(
     let source_root = match choice {
         // 保留两者：两侧本已各自保留，无落盘动作。
         PickChoice::KeepBoth => return Ok((ITEM_STATUS_KEEP_BOTH.to_string(), None, None)),
-        PickChoice::PickMine => mine_root.ok_or_else(|| {
-            "[sync_target] local (mine) side is not available for this batch".to_string()
-        })?,
-        PickChoice::PickTheirs => theirs_root.ok_or_else(|| {
-            "[sync_target] remote (theirs) side is not available for this batch".to_string()
-        })?,
+        PickChoice::PickMine => mine_root
+            .ok_or_msg("[sync_target] local (mine) side is not available for this batch")?,
+        PickChoice::PickTheirs => theirs_root
+            .ok_or_msg("[sync_target] remote (theirs) side is not available for this batch")?,
     };
     let source = source_root.join(&request.path);
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &source)?;
-    let source_meta = fs::symlink_metadata(&source)
-        .map_err(|e| format!("[sync_target] read {} failed: {e}", source.display()))?;
+    let source_meta = fs::symlink_metadata(&source).ctx_fmt(format_args!(
+        "[sync_target] read {} failed",
+        source.display()
+    ))?;
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&source_meta)
         || !source_meta.is_file()
     {
@@ -250,8 +251,10 @@ pub(super) fn apply_single_item(
             source.display()
         ));
     }
-    let bytes = fs::read(&source)
-        .map_err(|e| format!("[sync_target] read {} failed: {e}", source.display()))?;
+    let bytes = fs::read(&source).ctx_fmt(format_args!(
+        "[sync_target] read {} failed",
+        source.display()
+    ))?;
     let destination = project_path
         .join(".novel/resolutions")
         .join(sanitize_batch_token(batch_id))
@@ -260,12 +263,15 @@ pub(super) fn apply_single_item(
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &destination)?;
     if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[sync_target] create {} failed: {e}", parent.display()))?;
+        fs::create_dir_all(parent).ctx_fmt(format_args!(
+            "[sync_target] create {} failed",
+            parent.display()
+        ))?;
     }
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &destination)?;
-    crate::commands::fs::write_atomic_physical_bytes(&destination, &bytes)
-        .map_err(|e| format!("[sync_target] write {} failed: {e}", destination.display()))?;
+    crate::commands::fs::write_atomic_physical_bytes(&destination, &bytes).ctx_fmt(
+        format_args!("[sync_target] write {} failed", destination.display()),
+    )?;
     let relative = destination
         .strip_prefix(project_path)
         .unwrap_or(destination.as_path())
@@ -344,3 +350,7 @@ mod def_w2_057_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "sync_target_decision_apply_w3b_tests.rs"]
+mod w3b_tests;

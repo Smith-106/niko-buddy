@@ -63,6 +63,7 @@ pub use read_novel::{
 };
 pub use reference_pack_read::{ReferenceInspectPackTool, ReferenceSearchPackTool};
 pub use shared::{ToolContext, ToolFuture};
+pub(crate) use shared::{ToolOptionCtxExt, ToolResultCtxExt};
 pub use skills_deduction::{DeductionListTool, DeductionReadTool, SkillsGetTool, SkillsListTool};
 pub use steward_ops_nav::{
     OpsDiagnosticsTool, OpsExportBookTool, OpsExportReadinessTool, OpsListBackupsTool,

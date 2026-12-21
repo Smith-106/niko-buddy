@@ -1183,3 +1183,134 @@ async fn wave2b_github_full_http_mock_covers_call_list_contents_git_data_get_blo
         .contains("no tree sha"));
     h_bad_tree.abort();
 }
+
+#[tokio::test]
+async fn w3b_github_error_propagation_dead_port_and_git_data_failures() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_gh_err_mock(
+        handler: impl Fn(&str, &str) -> (u16, &'static str, String) + Send + Sync + 'static,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = std::sync::Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+                    let m = parts.next().unwrap_or("");
+                    let p = parts.next().unwrap_or("");
+                    let (code, ct, body) = h(m, p);
+                    let len = if p.contains("/oversized") {
+                        SYNC_MAX_METADATA_BYTES + 1
+                    } else {
+                        body.len()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {code} T\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}/repos"), handle)
+    }
+
+    let cfg = sample_config();
+    let cred = absent_credential_ref();
+
+    // 1) Dead loopback port covers request.send() error mapping and verify_repo_and_branch_reachable
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+    let dead_target = GitHubTarget::new(&cfg, &cred)
+        .unwrap()
+        .with_test_endpoint(format!("http://{dead_addr}/repos"), "ghp_tok");
+    let send_err = dead_target
+        .call("GET", "", None, SYNC_MAX_METADATA_BYTES)
+        .await
+        .err()
+        .expect("dead port must fail");
+    assert!(send_err.contains("failed"), "{send_err}");
+    assert!(dead_target
+        .verify_repo_and_branch_reachable("x")
+        .await
+        .is_err());
+
+    // 2) Mock error matrix covering oversized, non-JSON, 500, bad base64, and second 404 skip
+    let (err_base, h_err) = spawn_gh_err_mock(|m, p| {
+        if p.contains("/oversized") {
+            return (200, "application/json", String::new());
+        }
+        if p.contains("/bad-json") {
+            return (200, "application/json", "not-json".to_string());
+        }
+        if p.contains("/bad-b64") {
+            return (200, "application/json", r#"{"content":"!!!bad!!!"}"#.to_string());
+        }
+        if p.contains("/s500") {
+            return (500, "application/json", r#"{"message":"err"}"#.to_string());
+        }
+        if p.contains("/two404") || p.contains("/miss-a") || p.contains("/miss-b") {
+            if p.contains("/two404") {
+                return (
+                    200,
+                    "application/json",
+                    r#"[{"path":"backups/qmai/miss-a","type":"dir"},{"path":"backups/qmai/miss-b","type":"dir"}]"#.to_string(),
+                );
+            }
+            return (404, "application/json", "{}".to_string());
+        }
+        if p.contains("/branches/") {
+            return (200, "application/json", r#"{"name":"sync/main-v1"}"#.to_string());
+        }
+        if m == "GET" && p.ends_with("/novel_repo.v1") {
+            return (200, "application/json", r#"{"full_name":"o/r"}"#.to_string());
+        }
+        if p.ends_with("/git/blobs") {
+            return (201, "application/json", r#"{"bad":1}"#.to_string());
+        }
+        (500, "application/json", "{}".to_string())
+    })
+    .await;
+    let err_t = GitHubTarget::new(&cfg, &cred)
+        .unwrap()
+        .with_test_endpoint(&err_base, "ghp_tok");
+    assert!(err_t
+        .call("GET", "/oversized", None, SYNC_MAX_METADATA_BYTES)
+        .await
+        .is_err());
+    assert!(err_t
+        .get_json("/s500", "ctx", SYNC_MAX_METADATA_BYTES)
+        .await
+        .is_err());
+    assert!(err_t
+        .post_json("/s500", serde_json::json!({}), "ctx")
+        .await
+        .is_err());
+    assert!(err_t
+        .patch_json("/s500", serde_json::json!({}), "ctx")
+        .await
+        .is_err());
+    assert!(err_t
+        .contents_sha("backups/qmai/bad-json", "k")
+        .await
+        .is_err());
+    assert!(err_t.put_via_contents("s500", b"x").await.is_err());
+    assert!(err_t.list("s500").await.is_err());
+    assert!(err_t.list("bad-json").await.is_err());
+    assert!(err_t.list("two404").await.unwrap().is_empty());
+    assert!(err_t.get("s500").await.is_err());
+    assert!(err_t.get("bad-json").await.is_err());
+    assert!(err_t.get("bad-b64").await.is_err());
+    assert!(err_t.put_via_git_data("demo/big", b"x").await.is_err());
+    h_err.abort();
+}

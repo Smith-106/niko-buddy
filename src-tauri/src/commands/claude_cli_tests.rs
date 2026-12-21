@@ -1433,3 +1433,12 @@ fn locked_app_denies_all_claude_cli_commands() {
             assert!(!err_term.is_empty());
         });
 }
+
+#[test]
+fn tauri_cli_emitter_clone_emits_data_and_done_without_panic() {
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let emitter = TauriCliEmitter::new(app.handle().clone());
+    let cloned = emitter.clone();
+    cloned.emit_data("w3b-stream", "chunk".to_string());
+    cloned.emit_done("w3b-stream", Some(0), String::new());
+}

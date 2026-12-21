@@ -29,6 +29,7 @@ use super::trusted_workspaces::{
     clean_display_path, clean_existing_dir_forward, paths_refer_to_same_project,
     validate_basic_absolute_dir_syntax, TrustedWorkspacesStore,
 };
+use super::ToolResultCtxExt;
 
 const CREATE_ALLOWED_KEYS: &[&str] = &["name", "parentDir"];
 const PATH_ALLOWED_KEYS: &[&str] = &["path"];
@@ -175,8 +176,8 @@ where
     let name = validate_project_name(require_non_empty_str(map, "name")?)?;
     let parent_raw = require_non_empty_str(map, "parentDir")?;
 
-    let stripped_parent = validate_basic_absolute_dir_syntax(parent_raw)
-        .map_err(|e| ToolError::invalid_params(format!("invalid 'parentDir': {e}")))?;
+    let stripped_parent =
+        validate_basic_absolute_dir_syntax(parent_raw).tool_invalid("invalid 'parentDir'")?;
 
     let store = require_trusted_store(ctx)?;
     let parent_raw_owned = parent_raw.to_string();
@@ -272,8 +273,8 @@ where
     let map = require_object_with_allowed_keys(args, PATH_ALLOWED_KEYS)?;
     let raw_path = require_non_empty_str(map, "path")?;
 
-    let stripped_path = validate_basic_absolute_dir_syntax(raw_path)
-        .map_err(|e| ToolError::invalid_params(format!("invalid 'path': {e}")))?;
+    let stripped_path =
+        validate_basic_absolute_dir_syntax(raw_path).tool_invalid("invalid 'path'")?;
 
     let store = require_trusted_store(ctx)?;
     let raw_path_owned = raw_path.to_string();
@@ -309,9 +310,7 @@ where
                 .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))
         })
         .await
-        .map_err(|e| {
-            ToolError::internal(format!("project.{mode} 路径安全校验后台任务失败: {e}"))
-        })??;
+        .tool_internal_fmt(format_args!("project.{mode} 路径安全校验后台任务失败"))??;
 
     ensure_ready()?;
 
@@ -320,7 +319,7 @@ where
         open_project_with_optional_app(app_handle.as_ref(), &path_for_blocking)
     })
     .await
-    .map_err(|e| ToolError::internal(format!("project.{mode} 后台任务执行失败: {e}")))?
+    .tool_internal_fmt(format_args!("project.{mode} 后台任务执行失败"))?
     .map_err(map_project_command_error)?;
 
     let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({

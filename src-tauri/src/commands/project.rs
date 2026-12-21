@@ -91,12 +91,8 @@ pub async fn open_file_location<R: tauri::Runtime>(
 
 /// 将确认门与文件作用域绑定到真实项目根目录；若 `canonicalize` 或 `fs_scope` 注册失败则 fail-closed 返回错误。
 fn bind_gate_project_root(root: &Path) -> Result<(), String> {
-    let resolved = fs::canonicalize(root).map_err(|e| {
-        format!(
-            "FS_SCOPE_DENIED: 无法规范化项目根目录 '{}': {e}",
-            root.display()
-        )
-    })?;
+    let resolved =
+        fs::canonicalize(root).ctx_quoted_path("FS_SCOPE_DENIED: 无法规范化项目根目录", root)?;
     crate::fs_scope::register_project_root(&resolved)?;
     crate::agent_gate::set_gate_project_root(resolved);
     Ok(())
@@ -247,7 +243,7 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
     ];
     for subdir in subdirs {
         fs::create_dir_all(root.join(subdir))
-            .map_err(|e| format!("创建目录 '{}' 失败：{}", subdir, e))?;
+            .ctx_sep_fmt(format_args!("创建目录 '{}' 失败", subdir), "：")?;
     }
 
     let today = Local::now().format("%Y-%m-%d").to_string();
@@ -407,7 +403,7 @@ fn validate_open_project_folder_target(path: &str) -> Result<PathBuf, String> {
     validate_wiki_project_root(root)?;
 
     root.canonicalize()
-        .map_err(|e| format!("Failed to resolve project path '{}': {}", path, e))
+        .ctx_quoted("Failed to resolve project path", path)
 }
 
 fn open_project_folder_impl<R: tauri::Runtime>(
@@ -423,12 +419,9 @@ fn open_project_folder_impl<R: tauri::Runtime>(
         Err(open_err) => app
             .opener()
             .reveal_item_in_dir(canonical_str)
-            .map_err(|reveal_err| {
-                format!(
-                    "Failed to open project folder: {}; reveal fallback also failed: {}",
-                    open_err, reveal_err
-                )
-            }),
+            .ctx_fmt(format_args!(
+                "Failed to open project folder: {open_err}; reveal fallback also failed"
+            )),
     }
 }
 
@@ -445,7 +438,7 @@ fn validate_open_file_location_target(path: &str) -> Result<PathBuf, String> {
     }
     file_path
         .canonicalize()
-        .map_err(|e| format!("Failed to resolve file path '{}': {}", resolved, e))
+        .ctx_quoted("Failed to resolve file path", &resolved)
 }
 
 fn open_file_location_impl<R: tauri::Runtime>(
@@ -456,7 +449,7 @@ fn open_file_location_impl<R: tauri::Runtime>(
     let canonical_str = canonical.to_string_lossy().to_string();
     app.opener()
         .reveal_item_in_dir(canonical_str)
-        .map_err(|e| format!("Failed to reveal file in directory: {}", e))
+        .ctx("Failed to reveal file in directory")
 }
 
 // ── Validation ──────────────────────────────────────────────────────────────
@@ -544,14 +537,13 @@ pub fn validate_wiki_project_root(root: &Path) -> Result<(), String> {
     // Auto-create schema.md if it does not exist yet.
     if !has_schema {
         write_project_file(root.join("schema.md"), schema_stub_content())
-            .map_err(|e| format!("自动创建 schema.md 失败：{}", e))?;
+            .ctx_sep("自动创建 schema.md 失败", "：")?;
     }
 
     // Ensure the knowledge directory exists (new name).
     if !has_wiki {
         reject_if_symlink_or_reparse(&root.join(KNOWLEDGE_DIR), "wiki 目录")?;
-        fs::create_dir_all(root.join(KNOWLEDGE_DIR))
-            .map_err(|e| format!("自动创建 wiki 目录失败：{}", e))?;
+        fs::create_dir_all(root.join(KNOWLEDGE_DIR)).ctx_sep("自动创建 wiki 目录失败", "：")?;
     }
 
     Ok(())
@@ -564,16 +556,10 @@ fn write_project_file(path: std::path::PathBuf, contents: &str) -> Result<(), St
     reject_if_symlink_or_reparse(&path, "项目文件")?;
     if let Some(parent) = path.parent() {
         reject_if_symlink_or_reparse(parent, "父目录")?;
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create parent dirs for '{}': {}",
-                path.display(),
-                e
-            )
-        })?;
+        fs::create_dir_all(parent).ctx_quoted_path("Failed to create parent dirs for", &path)?;
     }
     crate::commands::fs::write_atomic_physical_bytes(&path, contents.as_bytes())
-        .map_err(|e| format!("Failed to write file '{}': {}", path.display(), e))
+        .ctx_quoted_path("Failed to write file", &path)
 }
 
 // ── Bootstrap helpers (Obsidian compatibility) ──────────────────────────────

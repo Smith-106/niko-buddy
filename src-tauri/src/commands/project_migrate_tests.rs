@@ -928,3 +928,97 @@ fn rename_dir_if_safe_rejects_symlinks_and_enotdir() {
         "{err_dst_enotdir}"
     );
 }
+
+#[test]
+fn migrate_and_conflicts_reject_junction_or_symlink_cross_platform() {
+    let outside = TempDir::new("mig-xp-out");
+    outside.seed_file("ext.txt", "external");
+
+    let make_dir_link = |target: &Path, link: &Path| -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link).is_ok()
+                || std::process::Command::new("cmd")
+                    .args([
+                        "/c",
+                        "mklink",
+                        "/J",
+                        &link.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
+    };
+    let remove_dir_link = |link: &Path| {
+        #[cfg(windows)]
+        let _ = fs::remove_dir(link);
+        #[cfg(not(windows))]
+        let _ = fs::remove_file(link);
+    };
+
+    let r1 = TempDir::new("mig-xp-src");
+    let link_src = r1.join(LEGACY_KNOWLEDGE_DIR);
+    if make_dir_link(outside.path(), &link_src) {
+        let err = migrate_project_dirs(r1.path()).unwrap_err();
+        assert!(err.contains("迁移源路径不允许为符号链接"), "{err}");
+        let err_conf = migrate_project_dirs_conflicts(r1.path()).unwrap_err();
+        assert!(err_conf.contains("安全拒绝"), "{err_conf}");
+        remove_dir_link(&link_src);
+    }
+
+    let r2 = TempDir::new("mig-xp-dst");
+    r2.seed_file("wiki/a.txt", "data");
+    let link_dst = r2.join(KNOWLEDGE_DIR);
+    if make_dir_link(outside.path(), &link_dst) {
+        let err = migrate_project_dirs(r2.path()).unwrap_err();
+        assert!(err.contains("迁移目标路径不允许为符号链接"), "{err}");
+        let err_conf = migrate_project_dirs_conflicts(r2.path()).unwrap_err();
+        assert!(err_conf.contains("安全拒绝"), "{err_conf}");
+        remove_dir_link(&link_dst);
+    }
+
+    let r3 = TempDir::new("mig-xp-conflicts-dir");
+    r3.seed_file("wiki/a.txt", "data");
+    r3.seed_file("QM/b.txt", "data2");
+    let link_conf = r3.join(LEGACY_CONFLICTS_DIR);
+    if make_dir_link(outside.path(), &link_conf) {
+        let err = migrate_project_dirs(r3.path()).unwrap_err();
+        assert!(err.contains("冲突备份目录"), "{err}");
+        remove_dir_link(&link_conf);
+    }
+
+    let r4 = TempDir::new("mig-xp-nested-link");
+    r4.seed_file("wiki/sub/a.txt", "data");
+    fs::create_dir_all(r4.join(KNOWLEDGE_DIR)).unwrap();
+    let nested_link = r4.join(KNOWLEDGE_DIR).join("sub");
+    if make_dir_link(outside.path(), &nested_link) {
+        let err_conf = migrate_project_dirs_conflicts(r4.path()).unwrap_err();
+        assert!(err_conf.contains("安全拒绝"), "{err_conf}");
+        remove_dir_link(&nested_link);
+    }
+
+    // Ensure symlinked file under legacy dir is skipped in collect_relative_files and prune_empty_dirs.
+    let r5 = TempDir::new("mig-xp-prune-link");
+    fs::create_dir_all(r5.join("wiki")).unwrap();
+    let wiki_link = r5.join("wiki/ext_dir");
+    if make_dir_link(outside.path(), &wiki_link) {
+        let mut out = Vec::new();
+        collect_relative_files(&r5.join("wiki"), &r5.join("wiki"), &mut out).unwrap();
+        assert!(out.is_empty());
+        prune_empty_dirs(&r5.join("wiki")).unwrap();
+        assert!(outside.path().is_dir());
+        remove_dir_link(&wiki_link);
+    }
+}

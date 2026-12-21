@@ -165,7 +165,7 @@ pub(crate) fn commit_table_meta_fts_if_epoch(
     epoch_before: u64,
 ) -> bool {
     let cache_key = (db_key.to_string(), table_name.to_string());
-    let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(table_meta_cache());
     let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
     if guard
         .epochs
@@ -193,7 +193,7 @@ pub(crate) fn commit_table_meta_legacy_null_if_epoch(
     epoch_before: u64,
 ) -> bool {
     let cache_key = (db_key.to_string(), table_name.to_string());
-    let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(table_meta_cache());
     let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
     if guard
         .epochs

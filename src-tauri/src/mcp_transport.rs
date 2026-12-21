@@ -11,6 +11,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::err_ctx::{lock_recover, ResultCtxExt};
+
 const TRANSPORT_CONFIG_CACHE_MAX_ENTRIES: usize = 64;
 
 #[derive(Clone)]
@@ -28,9 +30,7 @@ fn transport_config_cache() -> &'static Mutex<HashMap<String, CachedTransportCon
 }
 
 fn evict_cached_transport_config(cache_key: &str) {
-    let mut guard = transport_config_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(transport_config_cache());
     guard.remove(cache_key);
 }
 
@@ -40,9 +40,7 @@ fn store_cached_transport_config(
     len: u64,
     config: TransportConfig,
 ) {
-    let mut guard = transport_config_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(transport_config_cache());
     if guard.len() >= TRANSPORT_CONFIG_CACHE_MAX_ENTRIES && !guard.contains_key(&cache_key) {
         if let Some(victim) = guard.keys().next().cloned() {
             guard.remove(&victim);
@@ -231,9 +229,7 @@ pub fn load_config_strict_with_key(
     let mtime = meta.modified().ok();
     let len = meta.len();
     if mtime.is_some() {
-        let guard = transport_config_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let guard = lock_recover(transport_config_cache());
         if let Some(entry) = guard.get(&cache_key) {
             if entry.mtime == mtime && entry.len == len {
                 return Ok(entry.config.clone());
@@ -254,13 +250,16 @@ pub fn load_config_strict_with_key(
             ));
         }
     };
-    let cfg = serde_json::from_str::<TransportConfig>(&raw).map_err(|e| {
-        evict_cached_transport_config(&cache_key);
-        format!(
-            "[mcp_transport] parse config '{}' failed: {e}",
-            path.display()
-        )
-    })?;
+    let cfg = match serde_json::from_str::<TransportConfig>(&raw) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            evict_cached_transport_config(&cache_key);
+            return Err(format!(
+                "[mcp_transport] parse config '{}' failed: {e}",
+                path.display()
+            ));
+        }
+    };
     store_cached_transport_config(cache_key, mtime, len, cfg.clone());
     Ok(cfg)
 }
@@ -292,14 +291,13 @@ pub fn load_config(project_root: &Path) -> TransportConfig {
 pub fn save_config(project_root: &Path, config: &TransportConfig) -> Result<(), String> {
     let path = transport_config_path(project_root);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("[mcp_transport] create config dir failed: {}", e))?;
+        std::fs::create_dir_all(parent).ctx("[mcp_transport] create config dir failed")?;
     }
-    let body = serde_json::to_string_pretty(config)
-        .map_err(|e| format!("[mcp_transport] serialize config failed: {}", e))?;
+    let body =
+        serde_json::to_string_pretty(config).ctx("[mcp_transport] serialize config failed")?;
     let payload = format!("{body}\n");
     crate::commands::fs::write_atomic_physical_bytes(&path, payload.as_bytes())
-        .map_err(|e| format!("[mcp_transport] write config failed: {}", e))?;
+        .ctx("[mcp_transport] write config failed")?;
     let cache_key = crate::mcp_remote::canonical_project_key(project_root);
     match std::fs::metadata(&path) {
         Ok(meta) => {
@@ -558,3 +556,7 @@ mod mcp {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_transport_w3b_tests.rs"]
+mod w3b_tests;

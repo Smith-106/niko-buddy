@@ -275,20 +275,18 @@ fn commit_batch_file(canonical: &Path, rewritten: &str) -> Result<(), String> {
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .map_err(|e| format!("create temp file '{}' failed: {e}", tmp.display()))?;
+            .ctx_fmt(format_args!("create temp file '{}' failed", tmp.display()))?;
         file.write_all(rewritten.as_bytes())
-            .map_err(|e| format!("write temp file '{}' failed: {e}", tmp.display()))?;
+            .ctx_fmt(format_args!("write temp file '{}' failed", tmp.display()))?;
         file.sync_all()
-            .map_err(|e| format!("sync temp file '{}' failed: {e}", tmp.display()))?;
+            .ctx_fmt(format_args!("sync temp file '{}' failed", tmp.display()))?;
         drop(file);
         crate::commands::file_sync::mark_app_write_path(canonical);
-        std::fs::rename(&tmp, canonical).map_err(|e| {
-            format!(
-                "rename '{}' -> '{}' failed: {e}",
-                tmp.display(),
-                canonical.display()
-            )
-        })?;
+        std::fs::rename(&tmp, canonical).ctx_fmt(format_args!(
+            "rename '{}' -> '{}' failed",
+            tmp.display(),
+            canonical.display()
+        ))?;
         crate::commands::file_sync::mark_app_write_path(canonical);
         Ok(())
     })();
@@ -361,7 +359,8 @@ fn batch_replace_apply_inner(
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &backup_root)
         .map_err(BatchReplaceError::InvalidTarget)?;
     std::fs::create_dir_all(&backup_root)
-        .map_err(|e| BatchReplaceError::Io(format!("create drafts failed: {e}")))?;
+        .ctx("create drafts failed")
+        .map_err(BatchReplaceError::Io)?;
 
     // 2) drafts 先行：备份原文 + 落新内容副本。
     let mut staged: Vec<(String, PathBuf, String)> = Vec::new();
@@ -375,15 +374,19 @@ fn batch_replace_apply_inner(
         for path in [backup.clone(), draft.clone()] {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| BatchReplaceError::Io(format!("create dir failed: {e}")))?;
+                    .ctx("create dir failed")
+                    .map_err(BatchReplaceError::Io)?;
             }
         }
         let original = std::fs::read_to_string(&canonical)
-            .map_err(|e| BatchReplaceError::Io(format!("read {} failed: {e}", diff.path)))?;
+            .ctx_fmt(format_args!("read {} failed", diff.path))
+            .map_err(BatchReplaceError::Io)?;
         std::fs::write(&backup, &original)
-            .map_err(|e| BatchReplaceError::Io(format!("backup failed: {e}")))?;
+            .ctx("backup failed")
+            .map_err(BatchReplaceError::Io)?;
         std::fs::write(&draft, &rewritten)
-            .map_err(|e| BatchReplaceError::Io(format!("draft failed: {e}")))?;
+            .ctx("draft failed")
+            .map_err(BatchReplaceError::Io)?;
         drafts_written.push(rel_of(project_root, &draft));
         total += diff.replacements;
         staged.push((diff.path.clone(), canonical, rewritten));
@@ -463,8 +466,10 @@ fn mark_projection_status(
         std::fs::create_dir_all(parent).ctx_str()?;
     }
     let mut value: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map_err(|e| format!("corrupt projection status json '{}': {e}", path.display()))?,
+        Ok(raw) => serde_json::from_str(&raw).ctx_fmt(format_args!(
+            "corrupt projection status json '{}'",
+            path.display()
+        ))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => {
             return Err(format!(
@@ -503,8 +508,7 @@ pub mod api {
             crate::app_lock::require_unlocked_async().await?;
             crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
             crate::panic_guard::run_guarded_blocking("batch_replace_preview", move || {
-                super::batch_replace_preview(Path::new(&project_path), &files, &rule)
-                    .map_err(|e| e.to_string())
+                super::batch_replace_preview(Path::new(&project_path), &files, &rule).ctx_str()
             })
             .await
         })
@@ -527,7 +531,7 @@ pub mod api {
                     &rule,
                     GateActor::Agent,
                 )
-                .map_err(|e| e.to_string())
+                .ctx_str()
             })
             .await
         })

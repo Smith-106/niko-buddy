@@ -1396,3 +1396,170 @@ async fn wave2b_spawn_and_init_with_fake_acp_binary_and_session_error_paths() {
 
     state.stop_sync();
 }
+
+#[tokio::test]
+async fn w3b_session_derives_logical_config_and_rejects_invalid_load_and_extra_mcp() {
+    let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    let state = AntigravityAcpState::default();
+    let mcp = ScriptedMcpSource::fixed(None, None);
+
+    // 1) load_session_on_container_with_extra_mcp rejects empty sessionId and relative cwd.
+    let empty_sid_err = load_session_on_container_with_extra_mcp(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "   ".to_string(),
+        "/tmp".to_string(),
+        Some(false),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect_err("empty sessionId must fail");
+    assert!(empty_sid_err.contains("cannot be empty"), "{empty_sid_err}");
+
+    let rel_cwd_err = load_session_on_container_with_extra_mcp(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "sid-rel".to_string(),
+        "relative/path".to_string(),
+        Some(false),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect_err("relative cwd must fail");
+    assert!(
+        rel_cwd_err.contains("Invalid session workspace directory"),
+        "{rel_cwd_err}"
+    );
+
+    // 2) new_session_on_container_with_extra_mcp fails closed when disconnected.
+    let tmp = std::env::temp_dir().join(format!("niko-acp-sess-w3b-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let new_disc_err = new_session_on_container_with_extra_mcp(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        tmp.to_string_lossy().to_string(),
+        Some(false),
+        crate::mcp_server::ToolProfile::WriterSub,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect_err("disconnected new_session must fail");
+    assert!(new_disc_err.contains("not connected"), "{new_disc_err}");
+    let _ = std::fs::remove_dir_all(&tmp);
+    state.stop_sync();
+}
+
+#[tokio::test]
+async fn w3b_session_derived_config_load_capability_and_extra_mcp_errors() {
+    let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    let state = AntigravityAcpState::default();
+    let mcp = ScriptedMcpSource::fixed(None, None);
+    let tmp = std::env::temp_dir().join(format!("niko-acp-sess-w3b-d-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Install a fake active connection on Writer (without supports_load_session and with missing connect_cwd)
+    // so secondary slot derives LogicalConnectConfig and fails cleanly inside resolve_slot_spawn_cwd.
+    let writer_container = state.slot_container(AcpRoleSlot::Writer);
+    let writer_epoch = writer_container.bump_epoch();
+    let missing_cwd = tmp
+        .join("missing-derived-cwd")
+        .to_string_lossy()
+        .to_string();
+    let active = ActiveAcpConnection {
+        epoch: writer_epoch,
+        child: None,
+        stdin: Arc::new(Mutex::new(Box::new(Vec::<u8>::new()))),
+        next_id: AtomicU64::new(2),
+        pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+        pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+        binary_path: "fake-agy".to_string(),
+        agent_name: None,
+        agent_version: None,
+        protocol_version: Some(1),
+        auth_methods: Vec::new(),
+        slots: HashMap::new(),
+        active_slot: AcpRoleSlot::Writer,
+        resetting_slots: Arc::new(std::sync::Mutex::new(HashSet::new())),
+        connect_cwd: Some(missing_cwd),
+        connect_parent_code_repo_warning: None,
+        http_mcp_enabled: false,
+        supports_http_mcp: Some(false),
+        supports_load_session: Some(false),
+        stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
+    };
+    *writer_container.conn.lock().await = Some(active);
+    state.pool.set_logical_connect_config(None);
+
+    let derived_err = ensure_slot_connected_for_session(
+        &event_target,
+        &state,
+        AcpRoleSlot::Reviewer,
+        &tmp.to_string_lossy(),
+    )
+    .await
+    .expect_err("derived missing connect_cwd must fail closed without spawning");
+    assert!(derived_err.contains("Failed to inspect"), "{derived_err}");
+
+    // 4) prepare_slot_session_reset rejects load_session when capability is false.
+    let no_load_err = prepare_slot_session_reset(
+        writer_container,
+        AcpRoleSlot::Writer,
+        &event_target,
+        true,
+        "load",
+    )
+    .await
+    .err()
+    .expect("loadSession=false must fail");
+    assert!(no_load_err.contains("loadSession"), "{no_load_err}");
+
+    // 5) new_session_on_container_with_extra_mcp rejects invalid extra MCP server spec.
+    let bad_extra = vec![AcpExtraMcpServerSpec {
+        name: "bad name".to_string(),
+        transport: "http".to_string(),
+        url: Some("https://example.com/mcp".to_string()),
+        command: None,
+        args: None,
+        env: None,
+        read_only: true,
+    }];
+    let bad_extra_err = new_session_on_container_with_extra_mcp(
+        &state,
+        writer_container,
+        &mcp,
+        &event_target,
+        tmp.to_string_lossy().to_string(),
+        Some(false),
+        crate::mcp_server::ToolProfile::WriterSub,
+        false,
+        None,
+        Some(bad_extra),
+    )
+    .await
+    .expect_err("invalid extra MCP must fail");
+    assert!(bad_extra_err.contains("name"), "{bad_extra_err}");
+
+    // 6) find_container_for_session_or_slot when requested_slot is disconnected returns Err.
+    let disc_slot_err = find_container_for_session_or_slot(&state, "sid-x", Some("reviewer"))
+        .await
+        .err()
+        .expect("disconnected requested slot must fail");
+    assert!(disc_slot_err.contains("not connected"), "{disc_slot_err}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    state.stop_sync();
+}

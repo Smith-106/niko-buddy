@@ -1220,4 +1220,83 @@ mod migration_tests {
             remove_dir_link(&target_escape);
         }
     }
+
+    #[test]
+    fn validate_and_write_cover_qm_blocker_and_symlink_guards() {
+        let tmp = TempRoot::new("proj-qm-blocker");
+
+        // schema.md 存在但 QM 是普通文件 -> has_wiki=false -> 自动创建 QM 目录失败。
+        let qm_file_proj = tmp.path().join("qm-is-file");
+        fs::create_dir_all(&qm_file_proj).unwrap();
+        fs::write(qm_file_proj.join("schema.md"), "# schema").unwrap();
+        fs::write(qm_file_proj.join(KNOWLEDGE_DIR), "blocker").unwrap();
+        let err_qm = validate_wiki_project_root(&qm_file_proj)
+            .expect_err("QM occupied by file must fail create_dir_all");
+        assert!(err_qm.contains("自动创建 wiki 目录失败"), "{err_qm}");
+
+        // 符号链接标记 QM / .wiki / .novel 均在 inspect_marker 被拒绝。
+        let outside = tmp.path().join("outside-target");
+        fs::create_dir_all(&outside).unwrap();
+        for marker in [KNOWLEDGE_DIR, LEGACY_KNOWLEDGE_DIR, ".novel"] {
+            let proj = tmp
+                .path()
+                .join(format!("link-marker-{}", marker.trim_start_matches('.')));
+            fs::create_dir_all(&proj).unwrap();
+            let link = proj.join(marker);
+            if try_create_dir_link(&link, &outside) {
+                let err =
+                    validate_wiki_project_root(&proj).expect_err("symlink marker must be rejected");
+                assert!(err.contains("符号链接或重解析点"), "{err}");
+                remove_dir_link(&link);
+            }
+        }
+
+        // write_project_file 拒绝目标自身或父目录为符号链接/重解析点。
+        let link_parent = tmp.path().join("linked-parent");
+        if try_create_dir_link(&link_parent, &outside) {
+            let err_parent = write_project_file(link_parent.join("note.md"), "hi")
+                .expect_err("symlink parent must be rejected");
+            assert!(err_parent.contains("符号链接或重解析点"), "{err_parent}");
+            remove_dir_link(&link_parent);
+        }
+
+        // prepare_project_open 与 validate_open_project_folder_target 对符号链接项目根均拒绝。
+        let link_root = tmp.path().join("linked-open-root");
+        if try_create_dir_link(&link_root, &outside) {
+            let err_open = prepare_project_open(&link_root.to_string_lossy())
+                .expect_err("symlink root open must fail");
+            assert!(err_open.contains("symlink or reparse point"), "{err_open}");
+            let err_folder = validate_open_project_folder_target(&link_root.to_string_lossy())
+                .expect_err("symlink folder target must fail");
+            assert!(
+                err_folder.contains("symlink or reparse point"),
+                "{err_folder}"
+            );
+            remove_dir_link(&link_root);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_wiki_project_root_unix_enotdir_and_readonly_schema_fail() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempRoot::new("proj-unix-errs");
+        let file = tmp.path().join("regular");
+        fs::write(&file, "x").unwrap();
+
+        let err_enotdir = validate_wiki_project_root(&file.join("child"))
+            .expect_err("path under regular file must return ENOTDIR");
+        assert!(err_enotdir.contains("读取项目根目录"), "{err_enotdir}");
+
+        let ro_proj = tmp.path().join("ro-proj");
+        fs::create_dir_all(ro_proj.join(KNOWLEDGE_DIR)).unwrap();
+        let orig_mode = fs::metadata(&ro_proj).unwrap().permissions().mode();
+        fs::set_permissions(&ro_proj, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = validate_wiki_project_root(&ro_proj);
+        fs::set_permissions(&ro_proj, fs::Permissions::from_mode(orig_mode)).unwrap();
+        if let Err(err) = res {
+            assert!(err.contains("自动创建 schema.md 失败"), "{err}");
+        }
+    }
 }

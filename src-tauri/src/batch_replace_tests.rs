@@ -456,3 +456,86 @@ async fn batch_replace_api_rejects_when_app_locked() {
         "batch_replace_apply unexpected error: {apply_err:?}"
     );
 }
+
+#[test]
+fn unicode_case_fold_boundary_and_partial_rollback_and_error_branches() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let root = temp_root("extra-branches");
+    seed(&root, "book/c1.md", "line1\nline2");
+    seed(&root, "book/c2.md", "line1\nline2\n");
+
+    // 1) Unicode case-fold expansion ("İ" 2B -> "i\u{307}" 3B) hits char-boundary break guard.
+    let (out, hits) = replace_literal("İa", &rule("a", "X"));
+    assert_eq!(out, "İa");
+    assert_eq!(hits, 0);
+
+    // 2) commit_batch_file rename failure when canonical target is a directory.
+    let dir_target = root.join("book/dir-target");
+    std::fs::create_dir_all(&dir_target).unwrap();
+    let rename_err = commit_batch_file(&dir_target, "body").unwrap_err();
+    assert!(rename_err.contains("rename"), "{rename_err}");
+
+    // 3) rollback write failure when canonical target is a directory.
+    let backup_dir = root.join("manual-backup");
+    seed(&backup_dir, "book/dir-target", "original");
+    let (ok_count, failed) = rollback(&backup_dir, &[("book/dir-target".into(), dir_target)]);
+    assert_eq!(ok_count, 0);
+    assert_eq!(failed.len(), 1);
+
+    // 4) PARTIAL ROLLBACK FAILURE in batch_replace_apply_inner: wipe drafts backup before failing on c2.
+    let c2_path = root.join("book/c2.md");
+    let drafts_dir = root.join(DRAFTS_ROOT);
+    let commit_wipe_and_fail = |canonical: &Path, rewritten: &str| {
+        if canonical == c2_path {
+            let _ = std::fs::remove_dir_all(&drafts_dir);
+            Err("forced failure on c2".to_string())
+        } else {
+            commit_batch_file(canonical, rewritten)
+        }
+    };
+    let err = batch_replace_apply_inner(
+        &root,
+        &["book/c1.md".to_string(), "book/c2.md".to_string()],
+        &rule("line1", "L1"),
+        GateActor::Agent,
+        &allow_all,
+        &commit_wipe_and_fail,
+    )
+    .expect_err("partial rollback failure must return RolledBack");
+    assert!(
+        err.to_string().contains("PARTIAL ROLLBACK FAILURE"),
+        "{err}"
+    );
+
+    // 5) mark_projection_status read error (non-NotFound) when status path is a directory.
+    let status_dir = root.join(PROJECTION_STATUS_FILE);
+    std::fs::create_dir_all(&status_dir).unwrap();
+    let status_err = mark_projection_status(&root, 42, 1).unwrap_err();
+    assert!(
+        status_err.contains("read projection status"),
+        "{status_err}"
+    );
+
+    // 6) batch_replace_apply_inner create drafts failure when DRAFTS_ROOT is a regular file.
+    let blocked_root = temp_root("blocked-drafts");
+    seed(&blocked_root, "book/c1.md", "hello\n");
+    seed(&blocked_root, DRAFTS_ROOT, "not-a-dir");
+    let drafts_err = batch_replace_apply_with(
+        &blocked_root,
+        &["book/c1.md".to_string()],
+        &rule("hello", "hi"),
+        GateActor::Agent,
+        &allow_all,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            drafts_err,
+            BatchReplaceError::Io(_) | BatchReplaceError::InvalidTarget(_)
+        ),
+        "{drafts_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&blocked_root);
+}

@@ -47,6 +47,7 @@ use super::antigravity_cli::find_agy_command;
 use super::cli_resolver::child_path_env;
 use super::local_cli_config::apply_local_cli_environment;
 use super::process_tree;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 async fn spawn_acp_child_process(
     bin: &Path,
@@ -74,8 +75,7 @@ async fn spawn_acp_child_process(
         .kill_on_drop(true);
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
-    cmd.spawn()
-        .map_err(|e| format!("Failed to start official `agy acp`: {e}"))
+    cmd.spawn().ctx("Failed to start official `agy acp`")
 }
 
 fn spawn_slot_stderr_task(
@@ -277,16 +277,16 @@ pub(crate) async fn spawn_and_initialize_slot_connection_with_bin(
     let child_stdin = child
         .stdin
         .take()
-        .ok_or_else(|| "Missing stdin handle on agy acp".to_string())?;
+        .ok_or_msg("Missing stdin handle on agy acp")?;
     let stdin: AcpStdinWriter = Arc::new(Mutex::new(Box::new(child_stdin)));
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "Missing stdout handle on agy acp".to_string())?;
+        .ok_or_msg("Missing stdout handle on agy acp")?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Missing stderr handle on agy acp".to_string())?;
+        .ok_or_msg("Missing stderr handle on agy acp")?;
 
     let pending_rpc: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
     let pending_permissions: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
@@ -421,7 +421,7 @@ pub(crate) async fn find_container_for_session_or_slot<'a>(
         let guard = container.conn.lock().await;
         let conn = guard
             .as_ref()
-            .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+            .ok_or_msg("Antigravity ACP is not connected")?;
         let _ = resolve_live_slot_for_command(&conn.slots, target_slot, sid, Some(raw_slot))?;
         return Ok((target_slot, container));
     }
@@ -470,9 +470,9 @@ pub(crate) fn validate_session_workspace_cwd(cwd: &str) -> Result<String, String
         ));
     }
     crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
-    let meta = std::fs::metadata(cwd_path).map_err(|e| {
-        format!("Invalid session workspace directory (cannot access `{trimmed_cwd}`): {e}")
-    })?;
+    let meta = std::fs::metadata(cwd_path).ctx_fmt(format_args!(
+        "Invalid session workspace directory (cannot access `{trimmed_cwd}`)"
+    ))?;
     if !meta.is_dir() {
         return Err(format!(
             "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
@@ -514,7 +514,7 @@ async fn prepare_slot_session_reset(
         let guard = container.conn.lock().await;
         let conn = guard
             .as_ref()
-            .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+            .ok_or_msg("Antigravity ACP is not connected")?;
         if require_load_session && conn.supports_load_session != Some(true) {
             return Err(
                 "Antigravity ACP agent does not advertise loadSession capability; start a new session instead"
@@ -790,7 +790,7 @@ pub(crate) async fn new_session_on_container_with_extra_mcp<M: McpAttachmentSour
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "ACP session/new response missing sessionId".to_string())?
+        .ok_or_msg("ACP session/new response missing sessionId")?
         .to_string();
 
     let config_options = sanitized_raw_result
@@ -924,11 +924,9 @@ pub(crate) async fn load_session_on_container_with_extra_mcp<M: McpAttachmentSou
     let check_cwd = cwd_path.to_path_buf();
     let trimmed_cwd_for_err = trimmed_cwd.clone();
     let parent_code_repo_warning = tokio::task::spawn_blocking(move || {
-        let meta = std::fs::metadata(&check_cwd).map_err(|e| {
-            format!(
-                "Invalid session workspace directory (cannot access `{trimmed_cwd_for_err}`): {e}"
-            )
-        })?;
+        let meta = std::fs::metadata(&check_cwd).ctx_fmt(format_args!(
+            "Invalid session workspace directory (cannot access `{trimmed_cwd_for_err}`)"
+        ))?;
         if !meta.is_dir() {
             return Err(format!(
                 "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd_for_err}"
@@ -937,7 +935,7 @@ pub(crate) async fn load_session_on_container_with_extra_mcp<M: McpAttachmentSou
         Ok::<Option<String>, String>(detect_parent_code_repo_warning(&check_cwd))
     })
     .await
-    .map_err(|e| format!("Invalid session workspace directory (validation task error): {e}"))??;
+    .ctx("Invalid session workspace directory (validation task error)")??;
 
     let prepared = prepare_slot_session_reset(
         container,

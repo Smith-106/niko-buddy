@@ -6,6 +6,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::Mutex;
 
+use crate::err_ctx::ResultCtxExt;
+
 pub(crate) const MCP_STDIO_STDERR_MAX_LINES: usize = 200;
 pub(crate) const MCP_STDIO_STDERR_MAX_BYTES: usize = 64 * 1024;
 const MCP_STDIO_STDERR_TAIL_LINES: usize = 20;
@@ -191,10 +193,7 @@ where
     loop {
         if *discarding_overflow {
             partial.clear();
-            let available = reader
-                .fill_buf()
-                .await
-                .map_err(|e| format!("MCP 读取失败：{e}"))?;
+            let available = reader.fill_buf().await.ctx_sep("MCP 读取失败", "：")?;
             if available.is_empty() {
                 *discarding_overflow = false;
                 return Err(format!(
@@ -221,15 +220,12 @@ where
                     "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
                 ));
             }
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            let text =
+                String::from_utf8(line_bytes).ctx_sep("MCP 读取失败：输出不是有效 UTF-8", "：")?;
             return Ok(Some(text));
         }
 
-        let available = reader
-            .fill_buf()
-            .await
-            .map_err(|e| format!("MCP 读取失败：{e}"))?;
+        let available = reader.fill_buf().await.ctx_sep("MCP 读取失败", "：")?;
 
         if available.is_empty() {
             if partial.is_empty() {
@@ -242,8 +238,8 @@ where
                     "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
                 ));
             }
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            let text =
+                String::from_utf8(line_bytes).ctx_sep("MCP 读取失败：输出不是有效 UTF-8", "：")?;
             return Ok(Some(text));
         }
 
@@ -274,8 +270,8 @@ where
             reader.consume(take_len);
             let mut line_bytes = std::mem::take(partial);
             trim_line_endings(&mut line_bytes);
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            let text =
+                String::from_utf8(line_bytes).ctx_sep("MCP 读取失败：输出不是有效 UTF-8", "：")?;
             return Ok(Some(text));
         }
 
@@ -368,3 +364,7 @@ mod tests {
         assert!(!tail.contains("sk-ant-abcdef1234567890"), "{tail}");
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_stdio_stderr_w3b_tests.rs"]
+mod w3b_tests;

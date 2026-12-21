@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
 use tauri::Manager;
 
+use crate::err_ctx::ResultCtxExt;
 use crate::mcp_server::registry::ToolError;
+use crate::mcp_server::{ToolOptionCtxExt, ToolResultCtxExt};
 
 use super::shared::*;
 
@@ -22,8 +24,7 @@ pub(super) fn parse_canon_query_filter(
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    serde_json::from_value(filter_value)
-        .map_err(|e| ToolError::invalid_params(format!("`filter` is invalid: {e}")))
+    serde_json::from_value(filter_value).tool_invalid("`filter` is invalid")
 }
 
 impl crate::mcp_server::registry::McpTool for CanonQueryTool {
@@ -78,11 +79,10 @@ impl crate::mcp_server::registry::McpTool for CanonQueryTool {
             let state = app.state::<CanonCommandState>();
             let response = canon_query_impl(&state, project_path, filter)
                 .await
-                .map_err(|e| ToolError {
-                    code: crate::mcp_server::protocol::INTERNAL_ERROR,
-                    message: e,
-                })?;
-            serde_json::to_value(response).map_err(|e| ToolError::internal(e.to_string()))
+                .map_err(ToolError::internal)?;
+            serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)
         })
     }
 }
@@ -114,9 +114,9 @@ pub(super) fn parse_canon_facts_known_by_args(
     )?);
 
     let raw_pov = match normalized.get("pov") {
-        Some(v) => v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `pov` 必须是字符串，收到 {v}"))
-        })?,
+        Some(v) => v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `pov` 必须是字符串，收到 {v}"))?,
         None => {
             return Err(ToolError::invalid_params(format!(
                 "{tool}: 缺少必填字符串参数 `pov`"
@@ -221,11 +221,10 @@ impl crate::mcp_server::registry::McpTool for CanonFactsKnownByTool {
                 parsed.limit,
             )
             .await
-            .map_err(|e| ToolError {
-                code: crate::mcp_server::protocol::INTERNAL_ERROR,
-                message: e,
-            })?;
-            serde_json::to_value(response).map_err(|e| ToolError::internal(e.to_string()))
+            .map_err(ToolError::internal)?;
+            serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)
         })
     }
 }
@@ -340,11 +339,14 @@ impl crate::mcp_server::registry::McpTool for CanonEpisodesTool {
                 parsed.limit,
             )
             .await
-            .map_err(|e| ToolError {
-                code: crate::mcp_server::protocol::INTERNAL_ERROR,
-                message: e,
-            })?;
-            serde_json::to_value(response).map_err(|e| ToolError::internal(e.to_string()))
+            .map_err(ToolError::internal)?;
+            serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)
         })
     }
 }
+
+#[cfg(test)]
+#[path = "canon_w3b_tests.rs"]
+mod w3b_tests;

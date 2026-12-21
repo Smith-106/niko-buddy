@@ -58,6 +58,7 @@ pub use http_guards::{
     RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
 };
 pub use session::ToolProfile;
+pub(crate) use tools::{ToolOptionCtxExt, ToolResultCtxExt};
 
 use std::sync::Arc;
 #[cfg(test)]

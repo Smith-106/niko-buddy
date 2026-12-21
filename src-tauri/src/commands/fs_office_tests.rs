@@ -985,3 +985,20 @@ fn extract_epub_text_covers_spine_fallback_empty_missing_parts_and_security() {
         extract_epub_text(bad_utf8_epub.to_str().expect("path")).expect_err("invalid utf8 chapter");
     assert!(utf8_err.contains("not valid UTF-8"), "{utf8_err}");
 }
+
+#[test]
+fn extract_office_text_rejects_corrupt_xlsx_and_multi_entry_zip_bomb_cap() {
+    let dir = TempDirGuard::new("extra-limits");
+    let bad_xlsx = dir.file_path("corrupt.xlsx");
+    fs::write(&bad_xlsx, b"not a zip").unwrap();
+    let err = extract_office_text(bad_xlsx.to_str().unwrap(), "xlsx").unwrap_err();
+    assert!(err.contains("Failed to read Spreadsheet (ZIP)"), "{err}");
+
+    let bad_epub_dir = dir.file_path("epub-dir.epub");
+    fs::create_dir_all(&bad_epub_dir).unwrap();
+    let epub_err = extract_epub_text(bad_epub_dir.to_str().unwrap()).unwrap_err();
+    assert!(
+        epub_err.contains("Failed to open EPUB") || epub_err.contains("Failed to read EPUB (ZIP)"),
+        "{epub_err}"
+    );
+}

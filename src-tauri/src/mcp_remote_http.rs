@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
 
-use crate::err_ctx::lock_recover;
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 use crate::mcp_remote::{
     credential_key, parse_remote_host, redact_endpoint, validate_remote_endpoint_with_policy,
     McpError, RemoteHost, RemoteRequestPlan, RemoteSession, MCP_PROTOCOL_VERSION,
@@ -424,9 +424,10 @@ async fn build_pinned_client_with_timeout(
             redact_endpoint(endpoint)
         ))
     })?;
-    let port = validated_url.port_or_known_default().ok_or_else(|| {
-        McpError::Transport("remote endpoint missing default or explicit port".to_string())
-    })?;
+    let port = validated_url
+        .port_or_known_default()
+        .ok_or_msg("remote endpoint missing default or explicit port")
+        .map_err(McpError::Transport)?;
     let raw_host_default = validated_url
         .host_str()
         .unwrap_or_default()
@@ -460,12 +461,11 @@ async fn build_pinned_client_with_timeout(
     let pinned_addrs = if let Some(domain) = domain_to_resolve {
         let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
             .await
-            .map_err(|e| {
-                McpError::Transport(format!(
-                    "DNS lookup failed for {}: {e}",
-                    redact_endpoint(endpoint)
-                ))
-            })?
+            .ctx_fmt(format_args!(
+                "DNS lookup failed for {}",
+                redact_endpoint(endpoint)
+            ))
+            .map_err(McpError::Transport)?
             .collect();
         if resolved.is_empty() {
             return Err(McpError::Transport(format!(
@@ -516,7 +516,8 @@ async fn build_pinned_client_with_timeout(
     }
     let client = builder
         .build()
-        .map_err(|e| McpError::Transport(format!("client build failed: {e}")))?;
+        .ctx("client build failed")
+        .map_err(McpError::Transport)?;
     store_cached_pinned_client(cache_key.clone(), client.clone());
     Ok((client, cache_key))
 }
@@ -552,7 +553,8 @@ async fn read_vault_token(server_id: &str) -> Result<Option<ZeroizingString>, Mc
     let fetched =
         tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
             .await
-            .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
+            .ctx("vault read task join error")
+            .map_err(McpError::Vault)?
             .map_err(McpError::Vault)?
             .map(ZeroizingString::new);
     update_cached_remote_credential(server_id, fetched.clone());
@@ -569,7 +571,8 @@ async fn read_vault_token_no_populate(
     let fetched =
         tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
             .await
-            .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
+            .ctx("vault read task join error")
+            .map_err(McpError::Vault)?
             .map_err(McpError::Vault)?;
     Ok(fetched.map(ZeroizingString::new))
 }
@@ -1171,7 +1174,8 @@ async fn read_http_response_body(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| McpError::Transport(format!("read body failed: {e}")))?
+        .ctx("read body failed")
+        .map_err(McpError::Transport)?
     {
         if buf.len().saturating_add(chunk.len()) > max_response_bytes {
             return Err(McpError::Transport(format!(
@@ -1180,7 +1184,9 @@ async fn read_http_response_body(
         }
         buf.extend_from_slice(&chunk);
     }
-    String::from_utf8(buf).map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))
+    String::from_utf8(buf)
+        .ctx("response is not utf-8")
+        .map_err(McpError::Transport)
 }
 
 #[cfg(test)]
@@ -1287,3 +1293,7 @@ mod tests {
         clear_remote_credential_cache();
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_remote_http_w3b_tests.rs"]
+mod w3b_tests;

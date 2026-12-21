@@ -749,7 +749,7 @@ pub async fn do_vector_upsert_chunks(
         table
             .delete(&format!("page_id = '{}'", page_id))
             .await
-            .map_err(|e| format!("Delete error for page '{}': {e}", page_id))?;
+            .ctx_quoted("Delete error for page", &page_id)?;
 
         if let Err(e) = table.add(vec![batch]).execute().await {
             // P1-IMP-10: delete succeeded but add failed → the page's rows
