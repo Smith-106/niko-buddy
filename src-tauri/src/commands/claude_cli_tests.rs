@@ -1079,6 +1079,7 @@ async fn write_claude_cli_stdin_and_debug_spec_cover_all_branches() {
 #[tokio::test]
 async fn do_claude_cli_spawn_with_binary_covers_happy_path_spawn_err_and_gate_trip() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    crate::agent_gate::__reset_state_for_test();
     let dir = TempDirGuard::new("spawn");
     let fake_cli = write_fake_script(
         &dir.path,

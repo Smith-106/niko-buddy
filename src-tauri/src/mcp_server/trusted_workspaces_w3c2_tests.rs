@@ -62,12 +62,14 @@ fn w3c2_root_sensitive_dirs_and_protected_dir_edges() {
     assert!(resolve_protected_dir_components(Path::new("/")).is_err());
 
     let tmp = TempDirGuard::new("prot");
-    let protected_missing = tmp.path().join("protected").join("missing-b");
+    // Canonicalize so Windows CI 8.3 short paths (e.g. RUNNER~1) match resolve_protected_dir_components.
+    let base = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let protected_missing = base.join("protected").join("missing-b");
     let comps =
         resolve_protected_dir_components(&protected_missing).expect("missing tail resolved");
     assert!(has_normal_component(&comps));
 
-    let allowed = tmp.path().join("allowed-ws");
+    let allowed = base.join("allowed-ws");
     fs::create_dir_all(&allowed).unwrap();
     let allowed_str = allowed.to_string_lossy().to_string();
     let dedup = deduplicate_loaded_roots(
@@ -75,7 +77,7 @@ fn w3c2_root_sensitive_dirs_and_protected_dir_edges() {
             "".to_string(),
             "/etc".to_string(),
             protected_missing.to_string_lossy().to_string(),
-            tmp.path().to_string_lossy().to_string(),
+            base.to_string_lossy().to_string(),
             allowed_str.clone(),
             allowed_str,
         ],

@@ -208,8 +208,9 @@ fn w3c2_unix_symlink_and_enotdir_guards() {
 
     // `apply_migration_step` & `rename_dir_if_safe` ENOTDIR on non-dir source/target.
     let mut rec = MergeRecord::default();
+    fs::create_dir_all(tmp.path.join("present_src")).expect("mkdir present_src");
     assert!(apply_migration_step(&tmp.path, "reg_file/sub", "dst", &mut rec).is_err());
-    assert!(apply_migration_step(&tmp.path, "missing_src", "reg_file/sub", &mut rec).is_err());
+    assert!(apply_migration_step(&tmp.path, "present_src", "reg_file/sub", &mut rec).is_err());
     assert!(rename_dir_if_safe(&tmp.path, "reg_file/sub", "dst").is_err());
     assert!(rename_dir_if_safe(&tmp.path, "missing_src", "reg_file/sub").is_err());
 

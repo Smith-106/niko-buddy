@@ -171,15 +171,10 @@ fn w3c2_standalone_and_export_path_guards_cover_edge_arms() {
     assert!(assert_export_path_outside_data_sections(&proj, Path::new(".")).is_err());
     assert!(assert_export_path_outside_data_sections(&proj, &proj).is_err());
 
-    // Mixed-case target inside lexical project root hits `res_folded.starts_with(&root_folded)`.
+    // `normalized_lower_segments` always folds ASCII case conservatively on all platforms.
     let lower_proj = tmp.path.join("mixedcaseproj");
     let err = assert_export_path_outside_data_sections(&proj, &lower_proj.join("QM/book.pdf"));
-    if cfg!(windows) || cfg!(target_os = "macos") {
-        assert!(matches!(err, Err(PdfExportError::PathInsideDataSection(_))));
-    } else {
-        // Case-sensitive filesystems treat them as distinct directories.
-        assert!(err.is_ok());
-    }
+    assert!(matches!(err, Err(PdfExportError::PathInsideDataSection(_))));
 
     // Outside project root with `backups/` segment is allowed.
     assert!(assert_export_path_outside_data_sections(&proj, &outside).is_ok());

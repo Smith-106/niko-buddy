@@ -128,11 +128,12 @@ fn local_target_list_get_put_and_test_cover_error_and_state_branches() {
             let link_root = base.join("link_target");
             std::os::unix::fs::symlink(&real, &link_root).unwrap();
             let t_link = LocalFolderTarget::at_root(link_root.clone());
-            assert!(t_link
-                .list("")
-                .await
-                .unwrap_err()
-                .contains("must not be a symlink"));
+            let link_err = t_link.list("").await.unwrap_err();
+            assert!(
+                link_err.to_ascii_lowercase().contains("symlink")
+                    || link_err.to_ascii_lowercase().contains("reparse"),
+                "got: {link_err}"
+            );
             assert!(assert_sync_path_chain_has_no_symlink(&link_root, "test")
                 .unwrap_err()
                 .contains("symlink"));

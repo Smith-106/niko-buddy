@@ -16,6 +16,11 @@ fn default_watch_config() -> SourceWatchConfig {
     SourceWatchConfig::default()
 }
 
+fn apply_task_to_snapshot(root: &Path, task: &FileChangeTask) -> Result<(), String> {
+    let meta = read_meta(root, &task.path)?;
+    with_queue_lock(root, || write_task_meta_to_snapshot(root, task, meta))
+}
+
 #[test]
 fn md5_detects_same_size_content_changes() {
     let root = temp_root("same-size");

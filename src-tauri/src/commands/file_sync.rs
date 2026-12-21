@@ -17,14 +17,12 @@ use walkdir::WalkDir;
 
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::panic_guard::run_guarded_async;
-
 const EVENT_QUEUE_UPDATED: &str = "file-sync://queue-updated";
 const EVENT_CHANGED: &str = "file-sync://changed";
 const MAX_RETRY_COUNT: u32 = 3;
 const QUEUE_EMIT_EVERY: usize = 25;
 const PROCESS_BATCH_SIZE: usize = QUEUE_EMIT_EVERY;
 const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
-
 pub use super::file_sync_store::mark_app_write_path;
 use super::file_sync_store::{
     fast_meta_matches_snapshot_safely, file_meta_fast_from_metadata, hydrate_meta_hash,
@@ -34,7 +32,6 @@ use super::file_sync_store::{
 };
 #[cfg(test)]
 use super::file_sync_store::{queue_lock_for, write_task_meta_to_snapshot, SNAPSHOT_FILE};
-
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 #[cfg(all(test, windows))]
 pub(crate) use super::file_sync_watch::normalize_path_key;
@@ -46,9 +43,7 @@ pub(crate) use super::file_sync_watch::{
 #[cfg(test)]
 pub(crate) use super::file_sync_watch::{path_key, write_json};
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
-
 static WATCHER_GENERATION: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Default)]
 pub struct FileSyncState {
     inner: Mutex<FileSyncInner>,
@@ -1176,12 +1171,6 @@ fn process_queue_with_final_queue(
             on_queue(&queue);
         }
     }
-}
-
-#[cfg(test)]
-fn apply_task_to_snapshot(root: &Path, task: &FileChangeTask) -> Result<(), String> {
-    let meta = read_meta(root, &task.path)?;
-    with_queue_lock(root, || write_task_meta_to_snapshot(root, task, meta))
 }
 
 fn emit_queue<R: tauri::Runtime>(app: &AppHandle<R>, project_id: &str, queue: &FileChangeQueue) {

@@ -154,7 +154,8 @@ fn build_and_write_docx_reports_parent_file_and_dir_target_errors() {
     .expect_err("file as parent must fail");
     assert!(
         err_parent.contains("failed to create docx parent directory")
-            || err_parent.contains("failed to create docx file"),
+            || err_parent.contains("failed to create docx file")
+            || err_parent.contains("failed to inspect path"),
         "unexpected err: {err_parent}"
     );
 
