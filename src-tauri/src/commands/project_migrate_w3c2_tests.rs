@@ -212,7 +212,7 @@ fn w3c2_unix_symlink_and_enotdir_guards() {
     assert!(apply_migration_step(&tmp.path, "reg_file/sub", "dst", &mut rec).is_err());
     assert!(apply_migration_step(&tmp.path, "present_src", "reg_file/sub", &mut rec).is_err());
     assert!(rename_dir_if_safe(&tmp.path, "reg_file/sub", "dst").is_err());
-    assert!(rename_dir_if_safe(&tmp.path, "missing_src", "reg_file/sub").is_err());
+    assert!(rename_dir_if_safe(&tmp.path, "present_src", "reg_file/sub").is_err());
 
     // `rename_dir_if_safe` rejects symlink source and symlink target.
     let link_src = tmp.path.join("link_src");
