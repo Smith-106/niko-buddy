@@ -233,17 +233,20 @@ pub async fn skill_bundle_verify<R: tauri::Runtime>(
 ///
 /// `confirmed` = 用户在导入对话框的逐项确认；`RequireGate` 判定在它为 `false` 时
 /// 直接失败，使「确认门」不是 UI 装饰而是机械约束。
-pub(crate) async fn skill_bundle_import_with_confirm<R, F, Fut>(
+pub(crate) type ConfirmFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+pub(crate) type ConfirmFn<'a> =
+    Box<dyn FnOnce(&'static str, String) -> ConfirmFuture<'a> + Send + 'a>;
+
+pub(crate) async fn skill_bundle_import_with_confirm<R>(
     app: tauri::AppHandle<R>,
     bundle_path: String,
     dest_root: String,
     confirmed: bool,
-    confirm: F,
+    confirm: ConfirmFn<'_>,
 ) -> Result<SkillBundleImportResult, String>
 where
     R: tauri::Runtime,
-    F: FnOnce(&'static str, String) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
     crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -307,10 +310,10 @@ pub async fn skill_bundle_import<R: tauri::Runtime>(
             bundle_path,
             dest_root,
             confirmed,
-            move |title, msg| {
+            Box::new(move |title, msg| {
                 let a = dialog_app.clone();
-                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
-            },
+                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
+            }),
         )
         .await
     })
@@ -380,18 +383,16 @@ async fn confirm_trust_store_mutation_native<R: tauri::Runtime>(
     }
 }
 
-pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R, F, Fut>(
+pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R>(
     app: tauri::AppHandle<R>,
     publisher_id: String,
     key_id: String,
     public_key_base64: String,
     confirmed: bool,
-    confirm: F,
+    confirm: ConfirmFn<'_>,
 ) -> Result<Vec<TrustedPublisherKey>, String>
 where
     R: tauri::Runtime,
-    F: FnOnce(&'static str, String) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
     crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -448,27 +449,25 @@ pub async fn skill_bundle_add_trusted_publisher<R: tauri::Runtime>(
             key_id,
             public_key_base64,
             confirmed,
-            move |title, msg| {
+            Box::new(move |title, msg| {
                 let a = dialog_app.clone();
-                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
-            },
+                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
+            }),
         )
         .await
     })
     .await
 }
 
-pub(crate) async fn skill_bundle_revoke_trusted_publisher_with_confirm<R, F, Fut>(
+pub(crate) async fn skill_bundle_revoke_trusted_publisher_with_confirm<R>(
     app: tauri::AppHandle<R>,
     publisher_id: String,
     key_id: String,
     confirmed: bool,
-    confirm: F,
+    confirm: ConfirmFn<'_>,
 ) -> Result<Vec<TrustedPublisherKey>, String>
 where
     R: tauri::Runtime,
-    F: FnOnce(&'static str, String) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
     crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -521,10 +520,10 @@ pub async fn skill_bundle_revoke_trusted_publisher<R: tauri::Runtime>(
             publisher_id,
             key_id,
             confirmed,
-            move |title, msg| {
+            Box::new(move |title, msg| {
                 let a = dialog_app.clone();
-                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
-            },
+                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
+            }),
         )
         .await
     })

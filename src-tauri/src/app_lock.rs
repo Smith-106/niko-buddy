@@ -176,14 +176,14 @@ struct StubLockedVault {
 #[cfg(test)]
 impl crate::credential_vault::VaultBackend for StubLockedVault {
     fn set(&self, _service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = crate::err_ctx::lock_recover(&self.entries);
         guard.retain(|(a, _)| a != account);
         guard.push((account.to_string(), secret.to_string()));
         Ok(())
     }
 
     fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::err_ctx::lock_recover(&self.entries);
         Ok(guard
             .iter()
             .find(|(a, _)| a == account)
@@ -191,7 +191,7 @@ impl crate::credential_vault::VaultBackend for StubLockedVault {
     }
 
     fn delete(&self, _service: &str, account: &str) -> Result<bool, String> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = crate::err_ctx::lock_recover(&self.entries);
         let before = guard.len();
         guard.retain(|(a, _)| a != account);
         Ok(guard.len() != before)
@@ -329,7 +329,7 @@ fn clear_persisted_rate_limit() {
 }
 
 fn check_verify_rate_limit() -> Result<(), String> {
-    let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = crate::err_ctx::lock_recover(&APP_LOCK_RATE);
     load_rate_limit_into(&mut guard)?;
     if let Some(until) = guard.locked_until_unix_secs {
         let now = now_unix_secs();
@@ -347,7 +347,7 @@ fn check_verify_rate_limit() -> Result<(), String> {
 }
 
 fn record_verify_outcome(ok: bool) {
-    let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = crate::err_ctx::lock_recover(&APP_LOCK_RATE);
     let loaded_ok = load_rate_limit_into(&mut guard).is_ok();
     if ok {
         guard.consecutive_failures = 0;
@@ -370,7 +370,7 @@ fn record_verify_outcome(ok: bool) {
 }
 
 fn reset_verify_rate_limit() {
-    let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = crate::err_ctx::lock_recover(&APP_LOCK_RATE);
     guard.loaded = false;
     guard.consecutive_failures = 0;
     guard.lockout_count = 0;
@@ -387,7 +387,7 @@ pub fn __reset_rate_limit_for_test() {
 /// 仅测试可用：仅清空内存限流缓存，保留凭据库持久化记录以模拟进程重启。
 #[cfg(test)]
 fn __simulate_restart_rate_limit_cache_for_test() {
-    let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = crate::err_ctx::lock_recover(&APP_LOCK_RATE);
     guard.loaded = false;
     guard.consecutive_failures = 0;
     guard.lockout_count = 0;

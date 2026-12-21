@@ -503,17 +503,26 @@ fn all_skill_bundle_tauri_commands_work_end_to_end_via_mock_ipc() {
 async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_branches() {
     let _serial = global_test_serial_async().await;
     let tmp = TempDirGuard::new("confirm-helpers");
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant confirm-helpers tmp");
     let (app, _win, _data_guard, trust_dir, install_root) = build_skill_bundle_mock_app();
 
     // 1) add_trusted_publisher_with_confirm: confirmed=false, cancelled, approved
     let pk_b64 = BASE64_STANDARD.encode([42u8; 32]);
+    let ok_confirm = || -> ConfirmFn<'static> { Box::new(|_t, _m| Box::pin(async { Ok(()) })) };
+    let cancel_confirm = || -> ConfirmFn<'static> {
+        Box::new(|_t, _m| {
+            Box::pin(async {
+                Err("[skill_bundle] user cancelled native trust-store confirmation".into())
+            })
+        })
+    };
     let add_unconf = skill_bundle_add_trusted_publisher_with_confirm(
         app.handle().clone(),
         "pub-c".into(),
         "k1".into(),
         pk_b64.clone(),
         false,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect_err("confirmed=false rejected");
@@ -525,9 +534,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         "k1".into(),
         pk_b64.clone(),
         true,
-        |_t, _m| async {
-            Err("[skill_bundle] user cancelled native trust-store confirmation".into())
-        },
+        cancel_confirm(),
     )
     .await
     .expect_err("cancel propagated");
@@ -539,7 +546,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         "k1".into(),
         pk_b64,
         true,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect("approved add succeeds");
@@ -551,7 +558,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         "pub-c".into(),
         "k1".into(),
         false,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect_err("confirmed=false rejected");
@@ -562,9 +569,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         "pub-c".into(),
         "k1".into(),
         true,
-        |_t, _m| async {
-            Err("[skill_bundle] user cancelled native trust-store confirmation".into())
-        },
+        cancel_confirm(),
     )
     .await
     .expect_err("cancel propagated");
@@ -575,7 +580,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         "pub-c".into(),
         "k1".into(),
         true,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect("approved revoke succeeds");
@@ -618,7 +623,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         mm_zip.to_string_lossy().to_string(),
         install_root.to_string_lossy().to_string(),
         true,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect_err("content_hash mismatch rejected");
@@ -639,9 +644,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         uns_zip.to_string_lossy().to_string(),
         install_root.to_string_lossy().to_string(),
         true,
-        |_t, _m| async {
-            Err("[skill_bundle] user cancelled native trust-store confirmation".into())
-        },
+        cancel_confirm(),
     )
     .await
     .expect_err("cancelled unsigned import");
@@ -652,7 +655,7 @@ async fn skill_bundle_confirm_gated_helpers_cover_approve_cancel_and_preverify_b
         uns_zip.to_string_lossy().to_string(),
         install_root.to_string_lossy().to_string(),
         true,
-        |_t, _m| async { Ok(()) },
+        ok_confirm(),
     )
     .await
     .expect("approved unsigned import succeeds");

@@ -916,6 +916,8 @@ fn coverage_writes_unix_symlinks_rejected() {
     let link_meta = meta_path(&dir, "snap_symlink");
     symlink(&real_file, &link_meta).unwrap();
     assert!(verify_direct_snapshot_child(&link_meta).is_err());
+    assert!(list_snapshot_entries_with_validity(&dir).is_err());
+    std::fs::remove_file(&link_meta).unwrap();
 
     // Non-UTF8 filename skipped in count_snapshot_meta_files & list_snapshot_entries_with_validity
     use std::ffi::OsStr;

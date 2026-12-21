@@ -346,9 +346,7 @@ mod tests {
     /// proxy env vars, clears them, executes `f`, then restores
     /// the originals — preventing test cross-contamination.
     fn with_isolated_env<F: FnOnce()>(f: F) {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = crate::err_ctx::lock_recover(&ENV_MUTEX);
         let snapshot: Vec<Option<String>> = PROXY_ENV_NAMES
             .iter()
             .map(|name| std::env::var(name).ok())

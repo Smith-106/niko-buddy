@@ -846,6 +846,7 @@ fn stage_zip_entries_rejects_case_colliding_duplicates() {
 
 #[test]
 fn full_import_rolls_back_committed_projects_when_global_commit_fails() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     use super::super::backup::{
         do_export_backup, do_import_backup, ExportParams, ImportParams, ImportStrategy,
         ProjectBackupInfo,

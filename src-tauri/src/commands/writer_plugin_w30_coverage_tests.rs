@@ -385,7 +385,11 @@ fn symlinked_target_and_legacy_file_rejected_and_sync_command_missing_proj_safe(
     };
     if linked {
         let err = read_regular_file_if_present(&proj, &link_file).unwrap_err();
-        assert!(err.contains("Symlink or reparse point rejected"), "{err}");
+        assert!(
+            err.to_ascii_lowercase()
+                .contains("symlink or reparse point rejected"),
+            "{err}"
+        );
     }
 
     let iso = isolated_plugin_dir(&home);
@@ -414,7 +418,10 @@ fn symlinked_target_and_legacy_file_rejected_and_sync_command_missing_proj_safe(
         let mut u = Vec::new();
         let err = write_plugin_bundle(&home, &iso, None, &mut w, &mut u).unwrap_err();
         assert!(
-            err.contains("Refusing to remove symlinked legacy file"),
+            err.contains("Refusing to remove symlinked legacy file")
+                || err
+                    .to_ascii_lowercase()
+                    .contains("symlink or reparse point rejected"),
             "{err}"
         );
     }

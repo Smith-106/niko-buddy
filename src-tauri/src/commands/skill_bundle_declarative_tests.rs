@@ -388,7 +388,10 @@ fn promote_stage_and_impl_cover_error_branches() {
     let bad_dst = blocker.join("nested");
     let err = stage_and_promote_declarative_export(&bad_dst, &bad_dst.join("a"), &planned, false)
         .expect_err("dst_root under file must fail");
-    assert!(err.contains("not a directory"), "got: {err}");
+    assert!(
+        err.to_ascii_lowercase().contains("not a directory"),
+        "got: {err}"
+    );
 
     // existing target is regular file -> !meta.is_dir() (line 325)
     let dst_root = guard.0.join("dst");

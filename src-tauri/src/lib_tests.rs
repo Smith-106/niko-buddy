@@ -551,3 +551,379 @@ fn handle_navigation_url_and_windowless_lifecycle_helpers() {
         let _ = win2;
     }
 }
+
+fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    vec![
+        (
+            "confirm_gate_classify",
+            json!({"op": "read", "target": "x", "actor": 123}),
+        ),
+        (
+            "confirm_gate_resolve",
+            json!({"requestId": "r1", "decision": "allow", "note": 123}),
+        ),
+        (
+            "app_lock_set_passphrase",
+            json!({"passphrase": "secret", "currentPassphrase": 123}),
+        ),
+        (
+            "batch_replace_preview",
+            json!({"projectPath": "p", "files": [], "rule": "bad"}),
+        ),
+        (
+            "batch_replace_apply",
+            json!({"projectPath": "p", "files": [], "rule": "bad"}),
+        ),
+        (
+            "canon_upsert_entities",
+            json!({"projectId": "p", "entities": "bad"}),
+        ),
+        ("canon_query", json!({"projectId": "p", "filter": "bad"})),
+        (
+            "canon_query_batch",
+            json!({"projectId": "p", "filters": "bad"}),
+        ),
+        (
+            "canon_facts_known_by",
+            json!({"projectId": "p", "pov": "a", "atChapter": 1, "includeInvalidated": false, "offset": 0, "limit": "bad"}),
+        ),
+        (
+            "canon_ingest_episode",
+            json!({"projectId": "p", "episode": "bad"}),
+        ),
+        (
+            "canon_supersede_edges",
+            json!({"projectId": "p", "request": "bad"}),
+        ),
+        (
+            "canon_query_episodes",
+            json!({"projectId": "p", "chapterNumber": 1, "offset": 0, "limit": "bad"}),
+        ),
+        (
+            "canon_save_divergence_trace",
+            json!({"projectId": "p", "traceJson": 123}),
+        ),
+        (
+            "canon_search",
+            json!({"projectId": "p", "query": "q", "entityType": "c", "chapterMin": 1, "chapterMax": 2, "limit": 5, "budgetMs": 100, "queryEmbedding": [], "povCharacter": 123}),
+        ),
+        (
+            "canon_rerank_local",
+            json!({"query": "q", "candidates": [], "queryEmbedding": [], "modelPath": "m", "timeoutMs": 100, "localFilesOnly": "bad"}),
+        ),
+        (
+            "antigravity_acp_connect",
+            json!({"cwd": "p", "enableHttpMcp": false, "slot": 123}),
+        ),
+        (
+            "antigravity_acp_authenticate",
+            json!({"methodId": "m", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_new_session",
+            json!({"cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": "bad"}),
+        ),
+        (
+            "antigravity_acp_load_session",
+            json!({"sessionId": "sid", "cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": "bad"}),
+        ),
+        (
+            "antigravity_acp_prompt",
+            json!({"sessionId": "sid", "text": "hi", "contextTitle": "t", "contextText": "c", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_cancel",
+            json!({"sessionId": "sid", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_set_config_option",
+            json!({"sessionId": "sid", "configId": "c", "value": "v", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_respond_permission",
+            json!({"requestId": "r", "optionId": "o", "confirmHighRiskOverride": "bad"}),
+        ),
+        (
+            "antigravity_subagent_run",
+            json!({"task": "t", "role": "r", "workspacePath": "w", "contextExcerpt": "c", "model": "m", "effort": "e", "sandbox": true, "timeoutSecs": 5, "runId": 123}),
+        ),
+        (
+            "claude_cli_spawn",
+            json!({"streamId": "s", "model": "m", "messages": [], "isolateLocalConfig": true, "jsonSchema": null, "retryAttempt": "bad"}),
+        ),
+        (
+            "codex_cli_spawn",
+            json!({"streamId": "s", "model": "m", "prompt": "p", "isolateLocalConfig": true, "timeoutMinutes": "bad"}),
+        ),
+        (
+            "export_novel_docx",
+            json!({"chapters": [], "exportPath": 123}),
+        ),
+        (
+            "export_novel_epub",
+            json!({"chapters": [], "exportPath": "x.epub", "meta": "bad"}),
+        ),
+        (
+            "mark_style_exemplar",
+            json!({"projectPath": "p", "mark": "bad"}),
+        ),
+        (
+            "delete_style_exemplar",
+            json!({"projectPath": "p", "exemplarId": 123}),
+        ),
+        (
+            "extract_and_save_pdf_images_cmd",
+            json!({"sourcePath": "a", "destDir": "b", "relTo": 123}),
+        ),
+        (
+            "extract_and_save_office_images_cmd",
+            json!({"sourcePath": "a", "destDir": "b", "relTo": 123}),
+        ),
+    ]
+}
+
+fn multi_arg_serde_probes_group_b() -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    vec![
+        (
+            "start_project_file_watcher",
+            json!({"projectId": "p", "projectPath": "d", "sourceWatchConfig": "bad"}),
+        ),
+        (
+            "rescan_project_files",
+            json!({"projectId": "p", "projectPath": "d", "sourceWatchConfig": "bad"}),
+        ),
+        (
+            "retry_file_change_task",
+            json!({"projectId": "p", "projectPath": "d", "taskId": 123}),
+        ),
+        (
+            "ignore_file_change_task",
+            json!({"projectId": "p", "projectPath": "d", "taskId": 123}),
+        ),
+        ("read_file", json!({"path": "p", "exactUtf8": "bad"})),
+        ("write_file", json!({"path": "p", "contents": 123})),
+        ("append_file", json!({"path": "p", "contents": 123})),
+        ("write_file_atomic", json!({"path": "p", "contents": 123})),
+        (
+            "write_files_atomic",
+            json!({"files": [], "expectedContents": "bad"}),
+        ),
+        ("list_directory", json!({"path": "p", "maxDepth": "bad"})),
+        (
+            "copy_file",
+            json!({"source": "a", "destination": "b", "exclusive": "bad"}),
+        ),
+        ("copy_directory", json!({"source": "a", "destination": 123})),
+        ("delete_file", json!({"path": "p", "expectedContent": 123})),
+        (
+            "find_related_wiki_pages",
+            json!({"projectPath": "p", "sourceName": 123}),
+        ),
+        ("log_diagnostic", json!({"message": "m", "level": 123})),
+        (
+            "mcp_stdio_unregister",
+            json!({"tupleSha256": "abc", "options": "bad"}),
+        ),
+        ("mcp_stdio_write", json!({"pid": 1, "data": 123})),
+        (
+            "mcp_stdio_request",
+            json!({"pid": 1, "requestId": "r", "data": "d", "timeoutMs": "bad"}),
+        ),
+        (
+            "mcp_stdio_cancel_request",
+            json!({"pid": 1, "requestId": 123}),
+        ),
+        ("mcp_stdio_read", json!({"pid": 1, "timeoutMs": "bad"})),
+        ("create_project", json!({"name": "n", "path": 123})),
+        (
+            "reference_pack_search",
+            json!({"packPath": "p", "query": "q", "collections": [], "limit": 5, "includeDrafts": "bad"}),
+        ),
+        ("safe_http_fetch", json!({"req": "bad"})),
+        (
+            "secret_put",
+            json!({"service": "s", "account": "a", "secret": 123}),
+        ),
+        ("secret_delete", json!({"service": "s", "account": 123})),
+        (
+            "skill_bundle_export",
+            json!({"skillIds": [], "sourceRoot": "s", "destPath": 123}),
+        ),
+        (
+            "skill_bundle_verify",
+            json!({"bundlePath": "b", "destRoot": 123}),
+        ),
+        (
+            "skill_bundle_import",
+            json!({"bundlePath": "b", "destRoot": "d", "confirmed": "bad"}),
+        ),
+        (
+            "skill_bundle_add_trusted_publisher",
+            json!({"destRoot": "d", "publisherId": "p", "keyId": "k", "publicKeyBase64": "pk", "confirmed": "bad"}),
+        ),
+        (
+            "skill_bundle_revoke_trusted_publisher",
+            json!({"destRoot": "d", "publisherId": "p", "keyId": "k", "confirmed": "bad"}),
+        ),
+        (
+            "skill_bundle_mark_reviewed",
+            json!({"installedDir": "d", "reviewed": true, "confirmed": true, "reviewerNote": 123}),
+        ),
+        (
+            "skill_bundle_export_declarative_skill_md",
+            json!({"installedDir": "d", "destRoot": "r", "skillId": "s", "overwrite": "bad"}),
+        ),
+    ]
+}
+
+fn multi_arg_serde_probes_group_c() -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    vec![
+        (
+            "sync_scheduler_start",
+            json!({"projectPath": "p", "deviceId": "d", "intervalMinutes": "bad"}),
+        ),
+        ("sync_now", json!({"projectPath": "p", "deviceId": 123})),
+        (
+            "sync_configure",
+            json!({"projectPath": "p", "config": "bad"}),
+        ),
+        (
+            "sync_push",
+            json!({"projectPath": "p", "artifactPath": "a", "deviceId": 123}),
+        ),
+        (
+            "sync_pull",
+            json!({"projectPath": "p", "manifestId": "m", "deviceId": 123}),
+        ),
+        (
+            "sync_apply_per_item_decision",
+            json!({"projectPath": "p", "manifestId": "m", "revision": 1, "direction": "push", "ts": "t", "deviceId": "d", "actor": "a", "items": "bad"}),
+        ),
+        (
+            "vector_upsert_chunks",
+            json!({"projectPath": "p", "pageId": "pg", "chunks": "bad"}),
+        ),
+        (
+            "vector_search_chunks",
+            json!({"projectPath": "p", "queryEmbedding": [], "topK": "bad"}),
+        ),
+        (
+            "vector_delete_page",
+            json!({"projectPath": "p", "pageId": 123}),
+        ),
+        (
+            "vector_run_startup_reconcile",
+            json!({"projectPath": "p", "expected": "bad"}),
+        ),
+        (
+            "vector_reconcile_pages",
+            json!({"projectPath": "p", "expectedPageIds": [], "pruneStale": "bad"}),
+        ),
+        (
+            "safe_fetch_web_page",
+            json!({"url": "https://example.com", "maxRedirects": "bad"}),
+        ),
+        (
+            "wiki_fts_upsert",
+            json!({"projectPath": "p", "filePath": 123}),
+        ),
+        (
+            "wiki_fts_delete",
+            json!({"projectPath": "p", "filePath": 123}),
+        ),
+        (
+            "wiki_fts_search",
+            json!({"projectPath": "p", "query": "q", "limit": "bad"}),
+        ),
+        (
+            "writer_plugin_sync_project",
+            json!({"projectPath": "p", "includeClaudeMd": "bad"}),
+        ),
+        ("vault_put_secret", json!({"key": "k", "secret": 123})),
+        (
+            "mcp_transport_set_mode",
+            json!({"projectPath": "p", "transport": "stdio", "allowHttp": false, "allowLoopback": false, "allowPlaintextHttp": "bad"}),
+        ),
+        (
+            "mcp_transport_set_server_override",
+            json!({"projectPath": "p", "serverId": "s", "overrideCfg": "bad"}),
+        ),
+        (
+            "mcp_remote_connect",
+            json!({"projectPath": "p", "serverId": "s", "transport": "http", "endpoint": 123}),
+        ),
+        (
+            "mcp_remote_request",
+            json!({"projectPath": "p", "serverId": "s", "payload": "p", "timeoutMs": "bad"}),
+        ),
+        (
+            "mcp_remote_set_credential",
+            json!({"serverId": "s", "token": 123}),
+        ),
+        (
+            "mcp_server_write_antigravity_config",
+            json!({"profile": "full", "dualProfile": "bad"}),
+        ),
+        (
+            "mcp_state_respond",
+            json!({"id": "i", "ok": true, "value": null, "error": 123}),
+        ),
+        (
+            "export_pdf",
+            json!({"projectPath": "p", "target": "t", "title": "ti", "paragraphs": "bad"}),
+        ),
+        (
+            "snapshot_list_chain",
+            json!({"projectPath": "p", "offset": 0, "limit": "bad"}),
+        ),
+        (
+            "snapshot_preview_point",
+            json!({"projectPath": "p", "snapshotId": 123}),
+        ),
+        (
+            "snapshot_restore_atomic",
+            json!({"projectPath": "p", "snapshotId": "s", "confirmToken": 123}),
+        ),
+    ]
+}
+
+#[test]
+fn multi_arg_command_serde_rejections_cover_prefix_paths_without_side_effects() {
+    use crate::tauri_test_harness::invoke_ipc_raw;
+
+    struct TrustedStoreRestore(
+        Option<std::sync::Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore>>,
+    );
+    impl Drop for TrustedStoreRestore {
+        fn drop(&mut self) {
+            crate::fs_scope::swap_global_trusted_store_for_test(self.0.take());
+        }
+    }
+
+    let _serial = global_test_serial();
+    let prev_store = crate::fs_scope::swap_global_trusted_store_for_test(None);
+    let _restore_store = TrustedStoreRestore(prev_store);
+
+    let (mut app, win) = build_mock_app(register_app_commands);
+    setup_app_inner(&mut app, |_| {}, |_| {})
+        .expect("setup_app_inner should succeed for serde matrix");
+
+    for (cmd, payload) in multi_arg_serde_probes_group_a()
+        .into_iter()
+        .chain(multi_arg_serde_probes_group_b())
+        .chain(multi_arg_serde_probes_group_c())
+    {
+        let err = invoke_ipc_raw(&win, cmd, payload)
+            .expect_err(&format!("expected serde rejection for {cmd}"))
+            .to_string();
+        assert!(
+            !(err.contains("Command ") && err.contains(" not found"))
+                && !err.contains("unknown command"),
+            "command {cmd} failed to dispatch: {err}"
+        );
+    }
+    cleanup_on_exit(app.handle());
+}
