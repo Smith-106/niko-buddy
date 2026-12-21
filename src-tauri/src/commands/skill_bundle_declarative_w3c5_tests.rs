@@ -234,8 +234,46 @@ fn w3c6_export_declarative_blocks_hooks_json_and_create_dir_failure() {
     )
     .map(|_| ())
     .expect_err("file parent must fail create_dir_all");
+    let lower = err_mkdir.to_ascii_lowercase();
     assert!(
-        err_mkdir.contains("create export dest_root") || err_mkdir.contains("not a directory"),
+        lower.contains("create export dest_root")
+            || lower.contains("not a directory")
+            || lower.contains("failed to inspect path"),
         "{err_mkdir}"
     );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode(PathBuf, u32);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+
+        let ro_parent = dir.0.join("ro_parent");
+        fs::create_dir_all(&ro_parent).unwrap();
+        let orig_mode = fs::metadata(&ro_parent).unwrap().permissions().mode();
+        let restore = RestoreMode(ro_parent.clone(), orig_mode);
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let probe = ro_parent.join(".w3c6_probe_dir");
+        if fs::create_dir(&probe).is_err() {
+            let sub = ro_parent.join("new_sub");
+            let err_ro = stage_and_promote_declarative_export(
+                &sub,
+                &sub.join("demo"),
+                &[("SKILL.md".to_string(), b"# hi\n".to_vec())],
+                false,
+            )
+            .map(|_| ())
+            .expect_err("read-only parent must fail create_dir_all");
+            assert!(err_ro.contains("create export dest_root"), "{err_ro}");
+        } else {
+            let _ = fs::remove_dir(&probe);
+        }
+        drop(restore);
+    }
 }

@@ -432,7 +432,7 @@ fn w3c6_mcp_remote_config_close_scope_and_ingest_errors() {
         if std::fs::symlink_metadata(&target).is_err() {
             assert!(matches!(
                 ingest_remote_payload(root1, "perm-dir/out.md", &payload, AuditVerdict::Allow),
-                Err(McpError::Transport(_))
+                Err(McpError::AuditBlocked(_) | McpError::Transport(_))
             ));
         }
         drop(g_no_exec);

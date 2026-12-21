@@ -44,6 +44,7 @@ fn w3c2_installed_proxy_version_validates_package_name_and_version() {
 
 #[tokio::test]
 async fn w3c2_http_get_status_errors_and_cursor_proxy_ensure_with() {
+    let _port_guard = super::tests::TEST_PORT_LOCK.lock().await;
     // 1) Refused connection error
     let unused_port = allocate_proxy_port().unwrap();
     let unused_base = base_url_for_port(unused_port);

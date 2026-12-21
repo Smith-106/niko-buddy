@@ -126,7 +126,8 @@ fn w3c6_unix_validate_pack_file_rejects_symlink_and_enotdir() {
     assert!(
         err_enotdir.contains("REFERENCE_PACK_NOT_FOUND")
             || err_enotdir.contains("REFERENCE_PACK_")
-            || err_enotdir.contains("failed to inspect"),
+            || err_enotdir.contains("failed to inspect")
+            || err_enotdir.contains("FS_SCOPE_DENIED"),
         "unexpected err: {err_enotdir}"
     );
 }

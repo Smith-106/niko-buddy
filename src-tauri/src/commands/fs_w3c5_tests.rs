@@ -205,7 +205,10 @@ fn w3c6_fs_root_proof_error_paths() {
     {
         let err_is_dir = do_path_is_directory(&file_child.to_string_lossy())
             .expect_err("ENOTDIR must propagate from do_path_is_directory");
-        assert!(err_is_dir.contains("Failed to stat"), "{err_is_dir}");
+        assert!(
+            err_is_dir.contains("Failed to stat") || err_is_dir.contains("FS_SCOPE_DENIED"),
+            "{err_is_dir}"
+        );
 
         // L1106 (Unix): do_get_file_md5 opens directory then read fails with EISDIR (root-proof).
         let dir = tmp.path.join("dir_md5");

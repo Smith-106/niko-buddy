@@ -6,7 +6,7 @@ use tauri::Manager;
 use tokio::net::TcpListener;
 
 // 两个端口分配测试共享 8765 端口，串行化避免 TOCTOU 竞态（68 号 P0-3）
-static TEST_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static TEST_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct TempDirGuard {
     path: PathBuf,
@@ -1218,7 +1218,10 @@ fn w3b_cursor_cli_installed_version_mismatch_and_launcher_fallback() {
     assert_eq!(chosen_exact, bin);
     assert!(args_exact.is_empty());
 
-    assert!(allocate_proxy_port().expect("port allocation") > 0);
+    {
+        let _port_guard = TEST_PORT_LOCK.blocking_lock();
+        assert!(allocate_proxy_port().expect("port allocation") > 0);
+    }
     let _ = std::fs::remove_dir_all(&temp);
 }
 
@@ -1260,6 +1263,7 @@ async fn w3c_cursor_proxy_auth_cache_hit_refresh_and_unhealthy_restart() {
         g.child = Some(child);
         g.base_url = Some(base_url_for_port(closed_port));
     }
+    let _port_guard = TEST_PORT_LOCK.lock().await;
     let err = cursor_proxy_ensure_with(
         &state,
         Some(false),

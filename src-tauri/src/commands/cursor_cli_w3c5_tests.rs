@@ -5,6 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn w3c5_cursor_proxy_ensure_restarts_live_but_unhealthy_child() {
+    let _port_guard = super::tests::TEST_PORT_LOCK.lock().await;
     let state = CursorProxyState::default();
 
     #[cfg(windows)]
@@ -164,6 +165,7 @@ async fn w3c6_http_get_status_refused_and_drop_peer_and_live_no_base_url() {
         guard.child = Some(child);
         guard.base_url = None;
     }
+    let _port_guard = super::tests::TEST_PORT_LOCK.lock().await;
     let err = match cursor_proxy_ensure_with(
         &state,
         Some(false),
