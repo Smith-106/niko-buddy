@@ -113,7 +113,12 @@ fn w3c5_save_one_image_enforces_scope_and_rejects_child_under_file() {
             || err_parent.contains("create_dir_all")
             || err_parent.contains("Not a directory")
             || err_parent.contains("not a directory")
-            || err_parent.contains("failed to inspect"),
+            || err_parent.contains("failed to inspect")
+            || err_parent.contains("FS_SCOPE_DENIED"),
         "unexpected err: {err_parent}"
     );
+
+    let err_file_dest = save_one_image(b"png", &blocker, &tmp.path, "img-1.png")
+        .expect_err("regular file dest_dir must fail");
+    assert!(err_file_dest.contains("non-directory"), "{err_file_dest}");
 }

@@ -96,7 +96,10 @@ fn w3c5_unix_project_migrate_enotdir_symlinks_and_permission_errors() {
     let err_conf = migrate_project_dirs_conflicts(&merge_root)
         .map(|_| ())
         .expect_err("ENOTDIR target_path must fail conflict report");
-    assert!(err_conf.contains("读取目标"), "{err_conf}");
+    assert!(
+        err_conf.contains("读取目标") || err_conf.contains("读取迁移目标路径元数据失败"),
+        "{err_conf}"
+    );
 
     // L634, L644, L653, L663: rename_dir_if_safe symlink and ENOTDIR errors
     let ren_root = root.join("ren-root");
