@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn fingerprint_is_consistent() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let fp1 = get_device_fingerprint();
     let fp2 = get_device_fingerprint();
     assert_eq!(fp1, fp2, "Device fingerprint must be stable across calls");
@@ -19,6 +20,7 @@ fn fingerprint_is_hex() {
 
 #[tokio::test]
 async fn cmd_returns_64_hex_and_preserves_legacy_formula() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let fp = get_device_fingerprint_cmd()
         .await
         .expect("get_device_fingerprint_cmd should succeed");
@@ -107,6 +109,7 @@ fn def_w2_055_empty_env_and_domain_prefixed_whoami_resolve_cleanly() {
 
 #[test]
 fn v2_key_material_is_idempotent_and_isolated_per_install() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let base = std::env::temp_dir().join(format!("qmai-crypto-v2-{}", Uuid::new_v4()));
     let dir_a = base.join("install-a");
     let dir_b = base.join("install-b");
@@ -171,6 +174,7 @@ fn load_or_create_install_salt_reports_dir_and_read_errors() {
 
 #[test]
 fn hostname_and_username_fallbacks_and_legacy_fingerprint() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     // Missing env + missing OS fallback -> sentinel values.
     assert_eq!(resolve_hostname_with(&|_| None, &|| None), "unknown-host");
     assert_eq!(resolve_username_with(&|_| None, &|| None), "unknown-user");

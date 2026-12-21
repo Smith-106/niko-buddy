@@ -151,6 +151,9 @@ pub(crate) fn minimal_system_path_for_test() -> std::ffi::OsString {
                 let _ = std::fs::create_dir_all(&bin_dir);
                 let tools = [
                     "sh", "sleep", "cat", "mkfifo", "echo", "true", "false", "env", "printf",
+                    "awk", "sed", "head", "tail", "wc", "grep", "cut", "tr", "dd", "whoami",
+                    "hostname", "id", "uname", "ls", "rm", "mkdir", "cp", "mv", "chmod", "touch",
+                    "pwd", "basename", "dirname", "kill", "ps",
                 ];
                 for tool in tools {
                     let dst = bin_dir.join(tool);
