@@ -1,23 +1,23 @@
 {
   "version": 1,
   "bootstrap": false,
-  "measuredOn": "2026-12-20",
-  "lines": 82.93,
-  "functions": 73.75,
-  "regions": 82.2,
+  "measuredOn": "2026-12-21",
+  "lines": 98.51,
+  "functions": 99,
+  "regions": 98.08,
   "counts": {
     "lines": {
-      "covered": 75077,
-      "count": 90534
+      "covered": 72502,
+      "count": 73600
     },
     "functions": {
-      "covered": 7184,
-      "count": 9741
+      "covered": 7629,
+      "count": 7706
     },
     "regions": {
-      "covered": 83151,
-      "count": 101159
+      "covered": 77003,
+      "count": 78510
     }
   },
-  "note": "Linux (ubuntu-22.04) cargo-llvm-cov --features test-vault-stub --lib --tests 纯生产代码基线（2026-12-20 经掌舵人确认重标定：十维重构将 26 个内联 #[cfg(test)] 模块共 ~2.7 万行测试代码外提至 *_tests.rs 后触发 cargo-llvm-cov 默认测试文件排除正则，无测试删减；Windows MSVC 基线独立保留于 scripts/rust-coverage-baseline.json，双平台继续实行只升不降防回退棘轮）。"
+  "note": "Linux (ubuntu-22.04) GitHub Actions CI run 50828457647 (d623e0ec) cargo-llvm-cov --features test-vault-stub --lib --tests 纯生产代码基线（161 文件，三维均 >= 98.00%，只升不降防回退棘轮）。"
 }

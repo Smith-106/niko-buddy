@@ -1,23 +1,23 @@
 {
   "version": 1,
   "bootstrap": false,
-  "measuredOn": "2026-12-09",
-  "lines": 86.98,
-  "functions": 75.9,
-  "regions": 87.99,
+  "measuredOn": "2026-12-21",
+  "lines": 97.89,
+  "functions": 98.83,
+  "regions": 97.36,
   "counts": {
     "lines": {
-      "covered": 85220,
-      "count": 97981
+      "covered": 72874,
+      "count": 74442
     },
     "functions": {
-      "covered": 6922,
-      "count": 9120
+      "covered": 7671,
+      "count": 7762
     },
     "regions": {
-      "covered": 136639,
-      "count": 155291
+      "covered": 77239,
+      "count": 79334
     }
   },
-  "note": "cargo-llvm-cov --lib --tests 真实全仓基线（只升不降防回退棘轮）。"
+  "note": "Windows MSVC 本地 llvm-cov 同口径纯生产代码基线（d623e0ec，162 文件：排除 */tests/*、tests.rs 与 _tests.rs，含 mcp_stdio_windows.rs，只升不降防回退棘轮）。"
 }
