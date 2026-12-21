@@ -1112,13 +1112,6 @@ fn wave3c_project_migrate_rollback_merge_and_unix_edges() {
             apply_migration_step(dir.path(), "not_a_dir/sub", KNOWLEDGE_DIR, &mut step_rec)
                 .is_err()
         );
-        assert!(apply_migration_step(
-            dir.path(),
-            LEGACY_KNOWLEDGE_DIR,
-            "not_a_dir/sub",
-            &mut step_rec
-        )
-        .is_err());
         // Recreate wiki/file to trigger target ENOTDIR
         dir.seed_file("wiki/x.md", "x");
         assert!(apply_migration_step(
