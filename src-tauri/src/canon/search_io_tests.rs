@@ -23,6 +23,7 @@ fn invalidation_epoch_tracker_evicts_oldest_and_tracks_watermark() {
 
 #[tokio::test]
 async fn w3b_cache_epoch_commits_and_invalidation() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let dir = std::env::temp_dir().join(format!(
         "nb-w3b-search-io-cache-{}-{}",
         std::process::id(),
@@ -261,6 +262,7 @@ async fn w3b_fts_index_and_legacy_null_probe() {
 
 #[tokio::test]
 async fn w3c2_cache_eviction_invalid_db_and_legacy_degraded_paths() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     use arrow_array::RecordBatch;
     use arrow_schema::{DataType, Field, Schema};
     use std::sync::Arc;

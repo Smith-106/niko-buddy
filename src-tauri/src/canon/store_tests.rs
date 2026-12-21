@@ -2695,6 +2695,7 @@ async fn def_w2_023_pending_backfill_marker_failure_aborts_open_without_caching_
 
 #[tokio::test]
 async fn disc_002_invalidate_canon_store_cache_clears_search_caches_and_blocks_stale_epoch() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     use crate::canon::search::CanonSearch;
     use crate::canon::search_io::{
         cached_meta_entry_for_test, commit_search_conn_if_epoch, commit_table_meta_fts_if_epoch,

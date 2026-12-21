@@ -210,6 +210,7 @@ fn def_w2_066_extract_id_chapter_archived_skips_corrupt_and_empty_ids() {
 
 #[tokio::test]
 async fn def_w2_047_050_065_legacy_null_probe_append_and_version_bypass_cache() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     use crate::canon::search_io::{
         append_legacy_null_fts_matches, cached_meta_entry_for_test, clear_meta_cache_for_test,
     };

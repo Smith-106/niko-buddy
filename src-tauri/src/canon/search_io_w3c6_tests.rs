@@ -223,6 +223,7 @@ impl Drop for W3c8TempDir {
 
 #[tokio::test]
 async fn w3c8_cache_eviction_and_legacy_fts_missing_column_degraded() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     // 1) L43-54: InvalidationEpochTracker eviction and duplicate key update at capacity.
     let mut tracker = InvalidationEpochTracker::default();
     for i in 0..=MAX_SEARCH_INVALIDATION_EPOCHS {
@@ -463,6 +464,7 @@ async fn w3c8_unix_ensure_fts_index_readonly_create_index_error() {
 
 #[tokio::test]
 async fn w3c9_seams_cache_eviction_and_fts_meta_partial_cache_hit() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     // 1) InvalidationEpochTracker evicts lowest epoch at capacity (L53).
     let mut tracker = InvalidationEpochTracker::default();
     for i in 0..=MAX_SEARCH_INVALIDATION_EPOCHS {
