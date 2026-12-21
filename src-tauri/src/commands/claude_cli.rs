@@ -204,10 +204,27 @@ async fn find_claude_command() -> Result<PathBuf, String> {
     Ok(prefer_direct_claude_exe(path))
 }
 
+type BuildCliCommandFn = fn(&Path, &[String], Option<&Path>) -> Result<Command, String>;
+
 async fn do_claude_cli_detect_from(
     local_config: LocalCliConfigInfo,
     find_res: Result<PathBuf, String>,
     timeout: Duration,
+) -> DetectResult {
+    do_claude_cli_detect_from_with_builder(
+        local_config,
+        find_res,
+        timeout,
+        super::cli_resolver::build_safe_cli_command,
+    )
+    .await
+}
+
+async fn do_claude_cli_detect_from_with_builder(
+    local_config: LocalCliConfigInfo,
+    find_res: Result<PathBuf, String>,
+    timeout: Duration,
+    build_cmd: BuildCliCommandFn,
 ) -> DetectResult {
     let path = match find_res {
         Ok(p) => p,
@@ -224,11 +241,7 @@ async fn do_claude_cli_detect_from(
 
     let path_str = path.to_string_lossy().to_string();
 
-    let mut cmd = match super::cli_resolver::build_safe_cli_command(
-        &path,
-        &["--version".to_string()],
-        None,
-    ) {
+    let mut cmd = match build_cmd(&path, &["--version".to_string()], None) {
         Ok(cmd) => cmd,
         Err(error) => {
             return DetectResult {
@@ -588,7 +601,17 @@ async fn write_claude_cli_stdin(
     turns: &[(String, Vec<serde_json::Value>)],
     debug_spec: &ClaudeLaunchDebugSpec<'_>,
 ) -> Result<Child, String> {
-    let mut stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    write_claude_cli_stdin_with(stdin, child, input_mode, turns, debug_spec).await
+}
+
+async fn write_claude_cli_stdin_with<W: tokio::io::AsyncWrite + Unpin + Send>(
+    mut stdin: W,
+    child: Child,
+    input_mode: &ClaudeCliInputMode,
+    turns: &[(String, Vec<serde_json::Value>)],
+    debug_spec: &ClaudeLaunchDebugSpec<'_>,
+) -> Result<Child, String> {
     match input_mode {
         ClaudeCliInputMode::StreamJson => {
             // Serialize all turns into one contiguous buffer so stdin takes a single write_all

@@ -508,3 +508,11 @@ fn w3c8_load_export_font_and_export_pdf_dir_target() {
         "{err_dir}"
     );
 }
+
+#[test]
+fn w3c10_standalone_export_nonexistent_relative_path() {
+    let _serial = global_test_serial();
+    // L351: nonexistent relative path takes the canonicalize_existing_prefix fallback cleanly.
+    assert_standalone_export_path_safe(Path::new("nonexistent-rel-w3c10.pdf"))
+        .expect("nonexistent relative path should be safe");
+}

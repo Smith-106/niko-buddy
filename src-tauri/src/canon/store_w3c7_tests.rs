@@ -620,3 +620,127 @@ async fn w3c8_pending_marker_version_rollback_edges_and_episodes_errors() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn w3c10_reconcile_locked_manifest_and_retry_pending_backfill_paths() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let dir = TempStoreDir::new("w3c10-locked-helpers");
+    let pp = dir.path_str();
+
+    // 1) load_manifest Err propagates (old L245).
+    let err_load = reconcile_locked_manifest_action(&pp, Err("manifest read boom".to_string()))
+        .expect_err("load_manifest error must propagate");
+    assert_eq!(err_load, "manifest read boom");
+
+    // 2) future manifest version invalidates cache and fails closed (old L248-254).
+    let epoch_before = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
+    let future_ver = SchemaVersion(CURRENT_SCHEMA_VERSION.get() + 1);
+    let err_future =
+        reconcile_locked_manifest_action(&pp, Ok(Some(SchemaManifest::new(future_ver))))
+            .expect_err("future schema version must fail closed");
+    assert!(err_future.contains("newer than supported"), "{err_future}");
+    assert!(CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire) > epoch_before);
+
+    // 3) current manifest version returns needs_migrate = false (old L256 false).
+    let (cur, needs_cur) = reconcile_locked_manifest_action(
+        &pp,
+        Ok(Some(SchemaManifest::new(CURRENT_SCHEMA_VERSION))),
+    )
+    .expect("current version should succeed");
+    assert_eq!(cur.version, CURRENT_SCHEMA_VERSION);
+    assert!(!needs_cur);
+
+    // 4) missing manifest defaults to v1 and requests migration.
+    let (missing, needs_missing) =
+        reconcile_locked_manifest_action(&pp, Ok(None)).expect("missing manifest defaults to v1");
+    assert_eq!(missing.version, SchemaVersion(1));
+    assert!(needs_missing);
+
+    // 5) marker read Err propagates (old L282 Err).
+    let ran = Arc::new(AtomicBool::new(false));
+    let cleared = Arc::new(AtomicBool::new(false));
+    let ran_c = Arc::clone(&ran);
+    let cleared_c = Arc::clone(&cleared);
+    let err_marker = retry_pending_backfill_with(
+        Err("marker io boom".to_string()),
+        move || {
+            ran_c.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        },
+        move || {
+            cleared_c.store(true, Ordering::SeqCst);
+            Box::pin(async {})
+        },
+    )
+    .await
+    .expect_err("marker read error must propagate");
+    assert_eq!(err_marker, "marker io boom");
+    assert!(!ran.load(Ordering::SeqCst));
+    assert!(!cleared.load(Ordering::SeqCst));
+
+    // 6) marker gone returns Ok(false) without running backfill (old L297).
+    let ran_c = Arc::clone(&ran);
+    let cleared_c = Arc::clone(&cleared);
+    let pending_gone = retry_pending_backfill_with(
+        Ok(false),
+        move || {
+            ran_c.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        },
+        move || {
+            cleared_c.store(true, Ordering::SeqCst);
+            Box::pin(async {})
+        },
+    )
+    .await
+    .expect("missing marker should return Ok(false)");
+    assert!(!pending_gone);
+    assert!(!ran.load(Ordering::SeqCst));
+    assert!(!cleared.load(Ordering::SeqCst));
+
+    // 7) marker present + backfill Err retains pending state without clearing marker.
+    let ran_err = Arc::new(AtomicBool::new(false));
+    let cleared_err = Arc::new(AtomicBool::new(false));
+    let ran_c = Arc::clone(&ran_err);
+    let cleared_c = Arc::clone(&cleared_err);
+    let pending_err = retry_pending_backfill_with(
+        Ok(true),
+        move || {
+            ran_c.store(true, Ordering::SeqCst);
+            Box::pin(async { Err("backfill boom".to_string()) })
+        },
+        move || {
+            cleared_c.store(true, Ordering::SeqCst);
+            Box::pin(async {})
+        },
+    )
+    .await
+    .expect("backfill error should keep pending flag");
+    assert!(pending_err);
+    assert!(ran_err.load(Ordering::SeqCst));
+    assert!(!cleared_err.load(Ordering::SeqCst));
+
+    // 8) marker present + backfill Ok clears marker and returns Ok(false).
+    let ran_ok = Arc::new(AtomicBool::new(false));
+    let cleared_ok = Arc::new(AtomicBool::new(false));
+    let ran_c = Arc::clone(&ran_ok);
+    let cleared_c = Arc::clone(&cleared_ok);
+    let pending_ok = retry_pending_backfill_with(
+        Ok(true),
+        move || {
+            ran_c.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        },
+        move || {
+            cleared_c.store(true, Ordering::SeqCst);
+            Box::pin(async {})
+        },
+    )
+    .await
+    .expect("backfill ok should clear pending flag");
+    assert!(!pending_ok);
+    assert!(ran_ok.load(Ordering::SeqCst));
+    assert!(cleared_ok.load(Ordering::SeqCst));
+}

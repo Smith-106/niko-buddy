@@ -3742,3 +3742,33 @@ fn w3c8_emitter_from_app_valid_and_invalid_event_name() {
         .expect_err("invalid event name must return Err");
     assert!(err.contains("bad event!"), "unexpected error: {err}");
 }
+
+#[tokio::test]
+async fn w3c10_start_captures_managed_canon_state() {
+    let _global = crate::tauri_test_harness::global_test_serial_async().await;
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.msw3c10.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let app = tauri::test::mock_builder()
+        .manage(crate::canon::commands::CanonCommandState::default())
+        .build(ctx)
+        .expect("build mock app with CanonCommandState");
+    let tokens = test_tokens_with_writer("w3c10-canon-state");
+    let bridge = state_bridge::StateBridgeState::new();
+    let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
+    let server = start(
+        app.handle().clone(),
+        bridge,
+        trusted,
+        0,
+        tokens,
+        session::SessionScope::Read,
+    )
+    .await
+    .expect("start with managed CanonCommandState");
+
+    assert!(server.state.ctx.canon_state.is_some());
+    server.stop();
+}

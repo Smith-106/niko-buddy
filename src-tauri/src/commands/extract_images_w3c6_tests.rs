@@ -507,3 +507,143 @@ fn w3c9_office_corrupt_lfh_triggers_by_index_warn_skip() {
         assert!(saved.is_empty());
     });
 }
+
+fn build_dangling_page_ref_pdf() -> Vec<u8> {
+    let objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [ 99 0 R ] /Count 1 >>".to_vec(),
+    ];
+    assemble_pdf(&objs, "")
+}
+
+#[test]
+fn w3c10_pdf_dangling_page_ref_warns_and_skips() {
+    let _serial = global_test_serial();
+    let has_pdfium = {
+        let _g = crate::commands::fs::lock_pdfium();
+        crate::commands::fs::pdfium().is_ok()
+    };
+    if !has_pdfium {
+        return;
+    }
+
+    let tmp = TempDirGuard::new("w3c10-dangling-page");
+    let pdf_path = tmp.path.join("dangling.pdf");
+    std::fs::write(&pdf_path, build_dangling_page_ref_pdf()).expect("write dangling pdf");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // doc.pages().get(0) fails for dangling kid 99 0 R (hits L615-617, L619, L623).
+        let saved = extract_and_save_pdf_images(
+            NO_APP,
+            &pdf_path.to_string_lossy(),
+            &tmp.path.join("out"),
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect("dangling page ref should warn and skip cleanly");
+        assert!(saved.is_empty());
+    });
+}
+
+#[test]
+fn w3c10_pdf_batch_and_extract_seam_branches() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c10-seam");
+    let pdf_path = tmp.path.join("dummy.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").expect("write dummy pdf");
+    let pdf_str = pdf_path.to_string_lossy().to_string();
+    let out_dir = tmp.path.join("out");
+    let opts = ExtractOptions::default();
+
+    // L582: injected PDFium Err propagates directly from extract_pdf_batch_raw_images_with_pdfium.
+    let mut tp = None;
+    let mut st = PdfExtractStats::default();
+    let err_pdfium = match extract_pdf_batch_raw_images_with_pdfium(
+        &pdf_str,
+        (0, 4, 10),
+        &opts,
+        &mut tp,
+        &mut st,
+        Err("sim".into()),
+    ) {
+        Ok(_) => panic!("injected pdfium error must fail"),
+        Err(e) => e,
+    };
+    assert_eq!(err_pdfium, "sim");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L776: persist_pdf_image returns Ok(None) for ImageRgb32F (PNG unsupported).
+        let hdr = image::DynamicImage::ImageRgb32F(image::Rgb32FImage::new(4, 4));
+        let mut hdr_vec = Some(hdr);
+        let saved_hdr = extract_and_save_pdf_images_with(
+            NO_APP,
+            &pdf_str,
+            &out_dir,
+            &tmp.path,
+            &opts,
+            &mut |_, _, _, total_pages, _| {
+                *total_pages = Some(1);
+                let imgs = hdr_vec.take().into_iter().collect();
+                Ok((
+                    vec![RawPdfPageImages {
+                        page_idx: 0,
+                        images: imgs,
+                    }],
+                    1,
+                ))
+            },
+        )
+        .expect("ImageRgb32F encode skip should succeed");
+        assert!(saved_hdr.is_empty());
+
+        // L767: empty batch_pages breaks out cleanly.
+        let saved_empty = extract_and_save_pdf_images_with(
+            NO_APP,
+            &pdf_str,
+            &out_dir,
+            &tmp.path,
+            &opts,
+            &mut |_, _, _, total_pages, _| {
+                *total_pages = Some(1);
+                Ok((Vec::new(), 0))
+            },
+        )
+        .expect("empty batch should exit loop cleanly");
+        assert!(saved_empty.is_empty());
+
+        // L753: second iteration observes total_pages = Some(0) and batch_start >= 0.
+        let mut calls = 0usize;
+        let saved_zero = extract_and_save_pdf_images_with(
+            NO_APP,
+            &pdf_str,
+            &out_dir,
+            &tmp.path,
+            &opts,
+            &mut |_, _, _, total_pages, _| {
+                calls += 1;
+                *total_pages = Some(0);
+                Ok((
+                    vec![RawPdfPageImages {
+                        page_idx: 0,
+                        images: Vec::new(),
+                    }],
+                    0,
+                ))
+            },
+        )
+        .expect("total_pages=0 should stop on next loop guard");
+        assert!(saved_zero.is_empty());
+        assert_eq!(calls, 1);
+
+        // L764: Err from batch fetcher propagates upward.
+        let err_batch = extract_and_save_pdf_images_with(
+            NO_APP,
+            &pdf_str,
+            &out_dir,
+            &tmp.path,
+            &opts,
+            &mut |_, _, _, _, _| Err("sim batch err".into()),
+        )
+        .expect_err("batch error must propagate");
+        assert_eq!(err_batch, "sim batch err");
+    });
+}

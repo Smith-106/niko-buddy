@@ -103,6 +103,9 @@ async fn api_vault_commands_enforce_webview_key_rules_with_memory_vault() {
 
 #[test]
 fn w3c4_os_vault_errors_when_store_unavailable() {
+    let _serial = vault_test_serial();
+    __set_test_backend(None);
+    let _ = vault_available();
     if keyring::Entry::store_status().is_err() {
         let vault = OsVault;
         let secret = "w3c4-never-leaked-vault-dummy";

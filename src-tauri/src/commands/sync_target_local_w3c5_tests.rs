@@ -435,3 +435,133 @@ fn w3c9_local_get_and_put_child_scope_denied() {
         },
     );
 }
+
+#[tokio::test]
+async fn w3c10_local_list_exact_key() {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c10-exact-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let root = base.join("target");
+    fs::create_dir_all(root.join("m/rev-1/blocks")).unwrap();
+    fs::write(root.join("m/rev-1/blocks/b1"), b"one").unwrap();
+    fs::write(root.join("m/rev-1/blocks/b10"), b"ten").unwrap();
+    let _guard = Guard(base.clone());
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&base).expect("grant base");
+
+    let target = LocalFolderTarget::at_root(root);
+    let keys = target
+        .list("m/rev-1/blocks/b1")
+        .await
+        .expect("exact key list ok");
+    assert_eq!(keys, vec!["m/rev-1/blocks/b1".to_string()]);
+}
+
+#[test]
+fn w3c10_local_test_scope_denied() {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c10-deny-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let unauth = base.join("unauth");
+    let other = base.join("other.txt");
+    fs::create_dir_all(&unauth).unwrap();
+    fs::write(&other, b"x").unwrap();
+    let _guard = Guard(base.clone());
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_open_file(&other).expect("grant unrelated file only");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        let err = rt
+            .block_on(local_test(
+                &LocalFolderConfig {
+                    local_path: unauth.to_string_lossy().into_owned(),
+                },
+                "",
+            ))
+            .expect_err("unauthorized dir must fail local_test");
+        assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+    });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c10_unix_local_get_unreadable_regular_file() {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c10-unix-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let root = base.join("target");
+    let obj_dir = root.join("m/rev-1/blocks");
+    fs::create_dir_all(&obj_dir).unwrap();
+    let obj_path = obj_dir.join("unreadable");
+    fs::write(&obj_path, b"secret").unwrap();
+    let _guard = Guard(base.clone());
+
+    let orig = fs::metadata(&obj_path).unwrap().permissions().mode();
+    let _restore = ModeRestore(obj_path.clone(), orig);
+    fs::set_permissions(&obj_path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&obj_path).is_ok() {
+        return;
+    }
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&base).expect("grant base");
+
+    let target = LocalFolderTarget::at_root(root);
+    let err = target
+        .get("m/rev-1/blocks/unreadable")
+        .await
+        .expect_err("0o000 file must fail get");
+    assert!(err.contains("local read"), "{err}");
+}

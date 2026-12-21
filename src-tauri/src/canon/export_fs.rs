@@ -88,6 +88,24 @@ pub(crate) const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 1024 * 1024 * 1024;
 /// 单个备份 zip 允许的最大条目总数。
 pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 65_536;
 
+/// 打包导出安全上限（供 `export.rs` 生产路径与限额测试注入共用）。
+#[derive(Clone, Copy)]
+pub(super) struct PackLimits {
+    pub(super) max_entries: usize,
+    pub(super) max_entry_bytes: u64,
+    pub(super) max_total_bytes: u64,
+}
+
+impl PackLimits {
+    pub(super) const fn standard() -> Self {
+        Self {
+            max_entries: crate::commands::backup::MAX_BACKUP_ENTRIES,
+            max_entry_bytes: crate::commands::backup::MAX_BACKUP_ENTRY_BYTES,
+            max_total_bytes: crate::commands::backup::MAX_BACKUP_TOTAL_BYTES,
+        }
+    }
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // 小工具
 // ──────────────────────────────────────────────────────────────────────────
@@ -316,7 +334,15 @@ pub(crate) fn enumerate_dir(
     root: &Path,
     zip_prefix: &str,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    if check_symlink_or_reparse_point(root)? {
+    enumerate_dir_with_check(root, zip_prefix, &check_symlink_or_reparse_point)
+}
+
+pub(super) fn enumerate_dir_with_check(
+    root: &Path,
+    zip_prefix: &str,
+    check_link: &dyn Fn(&Path) -> Result<bool, String>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    if check_link(root)? {
         return Ok(Vec::new());
     }
     let inspect_err = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
@@ -335,7 +361,7 @@ pub(crate) fn enumerate_dir(
             if entry.file_type().is_symlink() {
                 return false;
             }
-            match check_symlink_or_reparse_point(entry.path()) {
+            match check_link(entry.path()) {
                 Ok(true) => return false,
                 Ok(false) => {}
                 Err(err) => {
@@ -360,7 +386,7 @@ pub(crate) fn enumerate_dir(
         if entry.depth() == 0 || !entry.file_type().is_file() {
             continue;
         }
-        if check_symlink_or_reparse_point(entry.path())? {
+        if check_link(entry.path())? {
             continue;
         }
         let rel = entry

@@ -306,6 +306,74 @@ async fn w3c9_ensure_ivf_pq_index_skips_large_table_without_vector_column() {
     invalidate_db_conn(&pp).await;
 }
 
+#[tokio::test]
+async fn w3c10_open_table_err_batch_schema_err_and_collect_err() {
+    // 1) L363: empty wiki_chunks_v2.lance/ directory triggers open_table Err.
+    let empty_tbl_dir = DirGuard::new("w3c10-open-empty");
+    let epp = empty_tbl_dir.0.to_string_lossy().to_string();
+    std::fs::create_dir_all(
+        empty_tbl_dir
+            .0
+            .join(".niko-buddy/lancedb/wiki_chunks_v2.lance"),
+    )
+    .unwrap();
+    let err_open = match get_cached_table_v2_with_db(&epp).await {
+        Ok(_) => panic!("empty .lance dir must fail open_table"),
+        Err(e) => e,
+    };
+    assert!(err_open.contains("Open table error"), "{err_open}");
+    invalidate_db_conn(&epp).await;
+
+    // 2) L516 & L548: mismatched schema passed to make_batch_v2_f16 / make_batch_v2_f32.
+    let chunk4 = ChunkUpsertInput {
+        chunk_index: 0,
+        chunk_text: "ok".into(),
+        heading_path: "".into(),
+        embedding: basis(4, 0),
+    };
+    let err_f16 = make_batch_v2_f16(
+        make_schema_v2_f16(2),
+        "p1",
+        std::slice::from_ref(&chunk4),
+        4,
+    )
+    .expect_err("mismatched f16 schema must fail");
+    assert!(err_f16.contains("Batch error"), "{err_f16}");
+    let err_f32 = make_batch_v2_f32(
+        make_schema_v2_f32(2),
+        "p1",
+        std::slice::from_ref(&chunk4),
+        4,
+    )
+    .expect_err("mismatched f32 schema must fail");
+    assert!(err_f32.contains("Batch error"), "{err_f32}");
+
+    // 3) L639: keep _versions/, delete data/, search triggers Collect error.
+    let dir = DirGuard::new("w3c10-collect-err");
+    let pp = dir.0.to_string_lossy().to_string();
+    let db = get_or_connect_db(&pp).await.unwrap();
+    let batch = make_batch_v2_f16(
+        make_schema_v2_f16(4),
+        "p1",
+        std::slice::from_ref(&chunk4),
+        4,
+    )
+    .unwrap();
+    let tbl = db
+        .create_table("wiki_chunks_v2", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    let data_dir = dir.0.join(".niko-buddy/lancedb/wiki_chunks_v2.lance/data");
+    std::fs::remove_dir_all(&data_dir).unwrap();
+    let err_collect =
+        execute_cosine_vector_search_with_spec(&tbl, Some(&(DataType::Float16, 4)), basis(4, 0), 3)
+            .await
+            .expect_err("deleted data/ must fail stream collect");
+    assert!(err_collect.contains("Collect error"), "{err_collect}");
+    invalidate_db_conn(&pp).await;
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;
@@ -368,6 +436,40 @@ mod unix_tests {
         if std::fs::read_dir(&db_root).is_err() {
             assert!(get_cached_table_v2_with_db(&pp).await.is_err());
         }
+
+        drop(restore);
+        invalidate_db_conn(&pp).await;
+    }
+
+    #[tokio::test]
+    async fn w3c10_unix_rebuild_chunks_table_f16_overwrite_err_readonly_lancedb() {
+        let dir = DirGuard::new("w3c10-ro-rebuild");
+        let pp = dir.0.to_string_lossy().to_string();
+        let db_root = dir.0.join(".niko-buddy/lancedb");
+        std::fs::create_dir_all(&db_root).unwrap();
+
+        let orig = std::fs::metadata(&db_root).unwrap().permissions().mode();
+        let restore = ModeRestore(vec![(db_root.clone(), orig)]);
+        std::fs::set_permissions(&db_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = db_root.join(".w3c10_probe");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            drop(restore);
+            invalidate_db_conn(&pp).await;
+            return;
+        }
+
+        // L740: Overwrite Float16 fails on empty read-only lancedb directory.
+        let chunk = ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "ok".into(),
+            heading_path: "".into(),
+            embedding: basis(4, 0),
+        };
+        let err = rebuild_chunks_table_f16(&pp, &[("p1".to_string(), vec![chunk])])
+            .await
+            .expect_err("readonly lancedb must fail overwrite");
+        assert!(err.contains("Overwrite Float16"), "{err}");
 
         drop(restore);
         invalidate_db_conn(&pp).await;

@@ -309,4 +309,126 @@ mod unix_tests {
             }
         }
     }
+
+    #[test]
+    fn w3c10_unix_collect_skips_fifo_in_wiki_root() {
+        let tmp = TempWikiDir::new("w3c10_unix_fifo");
+        let wiki_root = tmp.0.join("QM");
+        fs::create_dir_all(&wiki_root).unwrap();
+        fs::write(wiki_root.join("ok.md"), "# OK\n\nbody").unwrap();
+        let fifo = wiki_root.join("pipe.md");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        // FIFO is neither dir nor regular file nor symlink (hits non-file branch at L498/L506).
+        let collected = collect_wiki_markdown_files(&wiki_root);
+        assert!(collected.files.iter().any(|(rel, _)| rel == "ok.md"));
+        assert!(!collected.files.iter().any(|(rel, _)| rel == "pipe.md"));
+    }
+}
+
+#[test]
+fn w3c10_extract_markdown_title_fallback_and_collect_seam_errors() {
+    // L254: empty rel_path has no file_stem, falling back to rel_path.
+    assert_eq!(extract_markdown_title("", "plain"), "");
+
+    let tmp = TempWikiDir::new("w3c10_collect_seam");
+    let wiki_root = tmp.0.join("QM");
+    fs::create_dir_all(&wiki_root).unwrap();
+    let bad_path = wiki_root.join("bad.md");
+    let collected = collect_wiki_markdown_files_with(&wiki_root, &|_| {
+        Ok(vec![
+            Err(std::io::Error::other("simulated readdir error")),
+            Ok((
+                bad_path.clone(),
+                "bad.md".to_string(),
+                Err(std::io::Error::other("simulated file_type error")),
+            )),
+        ])
+    });
+    assert!(
+        collected
+            .errors
+            .iter()
+            .any(|e| e.contains("遍历目录项失败")),
+        "{:?}",
+        collected.errors
+    );
+    assert!(
+        collected
+            .errors
+            .iter()
+            .any(|e| e.contains("读取元数据失败")),
+        "{:?}",
+        collected.errors
+    );
+}
+
+#[test]
+fn w3c10_rebuild_sync_with_triggers_and_commit_err() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp_two = TempWikiDir::new("w3c10_rebuild_two");
+    let notes = tmp_two.0.join("QM/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("a.md"), "# A\n\nBodyA").unwrap();
+    fs::write(notes.join("b.md"), "# B\n\nBodyB").unwrap();
+    let proj_two = tmp_two.0.to_string_lossy().to_string();
+
+    let tmp_empty = TempWikiDir::new("w3c10_rebuild_empty");
+    fs::create_dir_all(tmp_empty.0.join("QM")).unwrap();
+    let proj_empty = tmp_empty.0.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        // L776: first_doc insert fails under BEFORE INSERT trigger.
+        let err_first = wiki_fts_rebuild_sync_with(&proj_two, &|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER w3c10_blk_first BEFORE INSERT ON wiki_docs
+                 BEGIN SELECT RAISE(ABORT, 'first doc blocked'); END;",
+            )
+            .ctx("install trigger")
+        })
+        .expect_err("first doc trigger must abort rebuild");
+        assert!(err_first.contains("写入 wiki_docs 失败"), "{err_first}");
+
+        // L788: second doc insert fails while first_doc succeeds.
+        let err_second = wiki_fts_rebuild_sync_with(&proj_two, &|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER w3c10_blk_second BEFORE INSERT ON wiki_docs
+                 WHEN NEW.rel_path = 'notes/b.md'
+                 BEGIN SELECT RAISE(ABORT, 'second doc blocked'); END;",
+            )
+            .ctx("install trigger")
+        })
+        .expect_err("second doc trigger must abort rebuild");
+        assert!(err_second.contains("写入 wiki_docs 失败"), "{err_second}");
+
+        // L799: meta insert fails under BEFORE INSERT trigger.
+        let err_meta = wiki_fts_rebuild_sync_with(&proj_two, &|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER w3c10_blk_meta BEFORE INSERT ON meta
+                 BEGIN SELECT RAISE(ABORT, 'meta blocked'); END;",
+            )
+            .ctx("install trigger")
+        })
+        .expect_err("meta trigger must abort rebuild");
+        assert!(err_meta.contains("写入 wiki-fts 元数据失败"), "{err_meta}");
+
+        // L800: rolling back before commit leaves meta writable and forces tx.commit() error.
+        let err_commit = wiki_fts_rebuild_sync_with(&proj_empty, &|tx| {
+            tx.execute_batch(
+                "ROLLBACK;
+                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .ctx("end tx")
+        })
+        .expect_err("commit without active tx must fail");
+        assert!(
+            err_commit.contains("提交 wiki-fts 重建事务失败"),
+            "{err_commit}"
+        );
+    });
 }

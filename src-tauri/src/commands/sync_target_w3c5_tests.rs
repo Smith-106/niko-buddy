@@ -810,3 +810,149 @@ async fn w3c8_strict_fs_scope_denies_sync_commands_and_configured_targets() {
             .expect_err("pull_configured must deny ungranted local target"),
     );
 }
+
+#[tokio::test]
+async fn w3c10_sync_test_inner_and_configured_with_branches() {
+    use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
+    use crate::commands::sync_target_local::LocalFolderConfig;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = TempDirGuard::new("w3c10-inner");
+    let proj = tmp.0.join("proj");
+    let local_dir = tmp.0.join("local");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp");
+
+    let webdav_file = SyncConfigFile {
+        endpoint: "https://dav.example/dav".to_string(),
+        root: "backup".to_string(),
+        credential_ref: "nb:webdav:w3c10".to_string(),
+        enabled: true,
+        github: None,
+        local: None,
+        schedule: None,
+    };
+
+    // L402: endpoint=local without local block.
+    let err_local = sync_test_inner(
+        &proj,
+        Some(SyncConfigFile {
+            endpoint: LOCAL_ENDPOINT.to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: None,
+            schedule: None,
+        }),
+        true,
+        |_| async { Ok(vec![]) },
+    )
+    .await
+    .expect_err("local without block must fail");
+    assert!(err_local.contains("requires a local block"), "{err_local}");
+
+    // L409: endpoint=github without github block.
+    let err_gh = sync_test_inner(
+        &proj,
+        Some(SyncConfigFile {
+            endpoint: "github".to_string(),
+            root: String::new(),
+            credential_ref: "nb:github:w3c10".to_string(),
+            enabled: true,
+            github: None,
+            local: None,
+            schedule: None,
+        }),
+        true,
+        |_| async { Ok(vec![]) },
+    )
+    .await
+    .expect_err("github without block must fail");
+    assert!(err_gh.contains("requires a github block"), "{err_gh}");
+
+    // L415-420: WebDAV credential_available=false.
+    let no_cred = sync_test_inner(&proj, Some(webdav_file.clone()), false, |_| async {
+        panic!("must not call list_webdav without credential")
+    })
+    .await
+    .expect("missing credential returns structured result");
+    assert!(!no_cred.ok && !no_cred.reachable && !no_cred.credential_available);
+    assert!(
+        no_cred.message.contains("credential store unavailable"),
+        "{}",
+        no_cred.message
+    );
+
+    // L422-428: WebDAV credential_available=true -> Ok & Err.
+    let ok_res = sync_test_inner(&proj, Some(webdav_file.clone()), true, |_| async {
+        Ok(vec!["a".to_string(), "b".to_string()])
+    })
+    .await
+    .expect("webdav ok");
+    assert!(ok_res.ok && ok_res.reachable && ok_res.object_count == 2);
+
+    let err_res = sync_test_inner(&proj, Some(webdav_file), true, |_| async {
+        Err("injected dav err".to_string())
+    })
+    .await
+    .expect("webdav err returns structured result");
+    assert!(!err_res.ok && !err_res.reachable && err_res.message == "injected dav err");
+
+    // push_configured_with / pull_configured_with: build Err and non-Local WebDAV branch.
+    save_config_file(
+        &proj,
+        &SyncConfigFile {
+            endpoint: LOCAL_ENDPOINT.to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: Some(LocalFolderConfig {
+                local_path: local_dir.to_string_lossy().into_owned(),
+            }),
+            schedule: None,
+        },
+    )
+    .expect("save config");
+
+    let missing_art = tmp.0.join("missing.zip");
+    let e_push_b = push_configured_with(&proj, &missing_art, "dev1", "20261221-040001", |_, _| {
+        Err("injected build push".to_string())
+    })
+    .await
+    .expect_err("push build err must propagate");
+    assert!(e_push_b.contains("injected build push"), "{e_push_b}");
+
+    let e_pull_b = pull_configured_with(&proj, "book", "dev1", "20261221-040002", |_, _| {
+        Err("injected build pull".to_string())
+    })
+    .await
+    .expect_err("pull build err must propagate");
+    assert!(e_pull_b.contains("injected build pull"), "{e_pull_b}");
+
+    let e_push_dav =
+        push_configured_with(&proj, &missing_art, "dev1", "20261221-040003", |_, _| {
+            Ok(ConfiguredTarget::WebDav(WebDavTarget::new(
+                "https://dav.example/dav",
+                "root",
+                "nb:webdav:w3c10",
+            )))
+        })
+        .await
+        .expect_err("missing artifact fails before network");
+    assert!(e_push_dav.contains("not found"), "{e_push_dav}");
+
+    let e_pull_dav = pull_configured_with(&proj, "../bad", "dev1", "20261221-040004", |_, _| {
+        Ok(ConfiguredTarget::WebDav(WebDavTarget::new(
+            "https://dav.example/dav",
+            "root",
+            "nb:webdav:w3c10",
+        )))
+    })
+    .await
+    .expect_err("bad manifest_id fails before network");
+    assert!(!e_pull_dav.is_empty());
+}

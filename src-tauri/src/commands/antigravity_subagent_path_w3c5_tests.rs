@@ -299,4 +299,129 @@ mod unix_w3c5 {
             Some(&missing)
         ));
     }
+
+    #[test]
+    fn w3c10_unix_symlink_meta_and_non_utf8_canon_fault_injection() {
+        let tmp = PathTempGuard::new("w3c10-sym-utf8");
+        let root = tmp.0.join("root");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).expect("mkdir child");
+        let canon_child =
+            strip_verbatim_prefix(&std::fs::canonicalize(&child).expect("canon child"));
+        let sym_path = tmp.0.join("sym-target");
+        std::os::unix::fs::symlink(&root, &sym_path).expect("symlink");
+
+        let fake_sym_meta = |_p: &Path| std::fs::symlink_metadata(&sym_path);
+        // L119: symlink metadata on active_project_root rejected after scope check passes.
+        assert!(!is_under_verified_active_project_root_with(
+            &child,
+            &canon_child,
+            Some(&root),
+            &fake_sym_meta,
+            &std::fs::canonicalize,
+        ));
+
+        // L127: non-UTF-8 canonicalized root path rejected.
+        let non_utf8_canon = |_p: &Path| Ok(PathBuf::from(OsStr::from_bytes(b"/tmp/\xff\xfe")));
+        assert!(!is_under_verified_active_project_root_with(
+            &child,
+            &canon_child,
+            Some(&root),
+            &|p| std::fs::symlink_metadata(p),
+            &non_utf8_canon,
+        ));
+
+        // L175-178: symlink metadata on target rejected.
+        let err_sym = resolve_subagent_cwd_with(
+            Some(&child.to_string_lossy()),
+            None,
+            Some(&root),
+            &fake_sym_meta,
+            &std::fs::canonicalize,
+        )
+        .expect_err("symlink metadata on target must fail");
+        assert!(
+            err_sym.contains("symlink or reparse point"),
+            "got: {err_sym}"
+        );
+    }
+}
+
+#[test]
+fn w3c10_canon_fn_fault_injection_errors() {
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp = TempDir(std::env::temp_dir().join(format!(
+        "nb-subagent-path-w3c10-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    let root = tmp.0.join("root");
+    let child = root.join("child");
+    std::fs::create_dir_all(&child).expect("mkdir child");
+    let canon_child = strip_verbatim_prefix(&std::fs::canonicalize(&child).expect("canon child"));
+    let child_str = child.to_string_lossy().into_owned();
+
+    let err_canon = |_p: &Path| Err(std::io::Error::other("forced canon err"));
+    let unc_canon = |_p: &Path| Ok(PathBuf::from(r"\\server\share\x"));
+    let root_canon = |_p: &Path| Ok(PathBuf::from("/"));
+
+    // L123, L130, L133: is_under_verified_active_project_root_with rejects bad canon results.
+    assert!(!is_under_verified_active_project_root_with(
+        &child,
+        &canon_child,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &err_canon,
+    ));
+    assert!(!is_under_verified_active_project_root_with(
+        &child,
+        &canon_child,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &unc_canon,
+    ));
+    assert!(!is_under_verified_active_project_root_with(
+        &child,
+        &canon_child,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &root_canon,
+    ));
+
+    // L187-192, L195, L196: resolve_subagent_cwd_with rejects bad canon results.
+    let e_canon = resolve_subagent_cwd_with(
+        Some(&child_str),
+        None,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &err_canon,
+    )
+    .expect_err("canon Err must fail");
+    assert!(
+        e_canon.contains("failed to canonicalize directory"),
+        "got: {e_canon}"
+    );
+    let e_unc = resolve_subagent_cwd_with(
+        Some(&child_str),
+        None,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &unc_canon,
+    )
+    .expect_err("UNC canon must fail");
+    assert!(e_unc.contains("UNC"), "got: {e_unc}");
+    assert!(resolve_subagent_cwd_with(
+        Some(&child_str),
+        None,
+        Some(&root),
+        &|p| std::fs::symlink_metadata(p),
+        &root_canon,
+    )
+    .is_err());
 }

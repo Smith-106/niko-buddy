@@ -21,6 +21,7 @@ use zip::{AesMode, ZipWriter};
 use crate::canon::commands::CanonCommandState;
 use crate::commands::backup::BackupProgressPayload;
 use crate::err_ctx::{lock_recover, ResultCtxExt};
+use crate::fs_scope::{assert_path, Access};
 
 use super::export_restore::{
     compare_container_checksum, replace_staged_components_with_rename, stage_verified_archive,
@@ -39,6 +40,7 @@ use super::export_types::{ManifestComponents, ProjectBackupManifest};
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 #[cfg(test)]
 use super::export_fs::copy_and_hash;
+use super::export_fs::PackLimits;
 pub(crate) use super::export_fs::{
     assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, enumerate_entries,
     err_ctx, hex, normalize_pass, now_stamp, sanitize_reason, sidecar_path, stream_file_sha256,
@@ -196,10 +198,11 @@ fn flush_zip_err(e: std::io::IntoInnerError<std::io::BufWriter<fs::File>>) -> St
     err_ctx("刷新 zip 写入缓冲失败", e.into_error())
 }
 
-fn copy_and_hash_buffered(
+fn copy_and_hash_buffered_with_limit(
     file: &mut fs::File,
     sink: &mut dyn Write,
     cancel: Option<&AtomicBool>,
+    max_entry_bytes: u64,
 ) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut len: u64 = 0;
@@ -215,10 +218,9 @@ fn copy_and_hash_buffered(
         hasher.update(&buf[..n]);
         sink.write_all(&buf[..n]).ctx("写入 zip 失败")?;
         len += n as u64;
-        if len > crate::commands::backup::MAX_BACKUP_ENTRY_BYTES {
+        if len > max_entry_bytes {
             return Err(format!(
-                "安全拦截：导出文件超过单文件大小上限 {} 字节",
-                crate::commands::backup::MAX_BACKUP_ENTRY_BYTES
+                "安全拦截：导出文件超过单文件大小上限 {max_entry_bytes} 字节"
             ));
         }
     }
@@ -227,7 +229,6 @@ fn copy_and_hash_buffered(
 
 pub(super) type PackProgressCb<'a> = &'a dyn Fn(usize, usize, &str);
 
-#[allow(clippy::too_many_arguments)]
 fn pack_entries_and_manifest_into(
     progress: Option<PackProgressCb<'_>>,
     project_name: &str,
@@ -237,12 +238,32 @@ fn pack_entries_and_manifest_into(
     passphrase: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> Result<u64, String> {
-    if entries.len() > crate::commands::backup::MAX_BACKUP_ENTRIES {
-        return Err(format!(
-            "安全拦截：备份导出条目数 {} 超过安全上限 {}",
-            entries.len(),
-            crate::commands::backup::MAX_BACKUP_ENTRIES
-        ));
+    pack_entries_and_manifest_into_with_limits(
+        progress,
+        project_name,
+        roots,
+        entries,
+        writer,
+        passphrase,
+        cancel,
+        PackLimits::standard(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_entries_and_manifest_into_with_limits(
+    progress: Option<PackProgressCb<'_>>,
+    project_name: &str,
+    roots: &ComponentRoots,
+    entries: &[(String, PathBuf)],
+    writer: crate::err_ctx::DynWriteSeek<'_>,
+    passphrase: Option<&str>,
+    cancel: Option<&AtomicBool>,
+    limits: PackLimits,
+) -> Result<u64, String> {
+    let (n, max) = (entries.len(), limits.max_entries);
+    if n > max {
+        return Err(format!("安全拦截：备份导出条目数 {n} 超过安全上限 {max}"));
     }
     let mut zip = ZipWriter::new(writer);
 
@@ -272,26 +293,21 @@ fn pack_entries_and_manifest_into(
                 fs::File::open(path).ctx_fmt(format_args!("打开 {} 失败", path.display()))?;
             zip.start_file(name, opts)
                 .ctx_fmt(format_args!("创建 zip 条目 {name} 失败"))?;
-            copy_and_hash_buffered(&mut src, &mut zip, cancel)?
+            copy_and_hash_buffered_with_limit(&mut src, &mut zip, cancel, limits.max_entry_bytes)?
         };
         total_bytes = total_bytes.saturating_add(len);
-        if total_bytes > crate::commands::backup::MAX_BACKUP_TOTAL_BYTES {
+        if total_bytes > limits.max_total_bytes {
             return Err(format!(
                 "安全拦截：备份导出总大小超过安全上限 {} 字节",
-                crate::commands::backup::MAX_BACKUP_TOTAL_BYTES
+                limits.max_total_bytes
             ));
         }
-        // 内容摘要记录（pack/verify 两端共享此格式）
-        for part in [
-            name.as_bytes(),
-            b"\0",
-            &len.to_le_bytes(),
-            b"\0",
-            file_hex.as_bytes(),
-            b"\n",
-        ] {
-            digest.update(part);
-        }
+        digest.update(name.as_bytes());
+        digest.update(b"\0");
+        digest.update(len.to_le_bytes());
+        digest.update(b"\0");
+        digest.update(file_hex.as_bytes());
+        digest.update(b"\n");
         packed += 1;
         if let Some(cb) = progress {
             cb(packed as usize, entries.len(), name);
@@ -359,19 +375,30 @@ fn pack_entries_and_manifest(
 }
 
 fn finalize_packed_zip(
-    mut staged: crate::commands::fs_atomic_batch::StagedBytes,
+    staged: crate::commands::fs_atomic_batch::StagedBytes,
     output_zip: &Path,
     packed: u64,
     warnings: Vec<String>,
     cancel: Option<&AtomicBool>,
 ) -> Result<PackOutcome, String> {
+    finalize_packed_zip_with_meta(staged, output_zip, packed, warnings, cancel, &|p| {
+        fs::metadata(p).map(|m| m.len())
+    })
+}
+
+fn finalize_packed_zip_with_meta(
+    mut staged: crate::commands::fs_atomic_batch::StagedBytes,
+    output_zip: &Path,
+    packed: u64,
+    warnings: Vec<String>,
+    cancel: Option<&AtomicBool>,
+    file_len: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<PackOutcome, String> {
     let checksum_hex = stream_file_sha256(&staged.path)?;
     if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
-    let total_size = fs::metadata(&staged.path)
-        .map(|m| m.len())
-        .ctx("读取备份文件大小失败")?;
+    let total_size = file_len(&staged.path).ctx("读取备份文件大小失败")?;
     staged
         .commit(output_zip, |from, to| fs::rename(from, to))
         .ctx_fmt(format_args!(
@@ -420,23 +447,16 @@ fn pack_project_with_cancel(
     let roots = ComponentRoots::from_project(project_path)?;
 
     let mut warnings = Vec::new();
-    for (missing, msg) in [
-        (
-            roots.status.is_none(),
-            format!("缺少 {STATUS_REL}（尚未生成会话状态？），包内将不含 status"),
-        ),
-        (
-            roots.drafts.is_none(),
-            format!("缺少 {DRAFTS_REL}，包内不含草稿目录"),
-        ),
-        (
-            roots.lancedb.is_none(),
-            format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"),
-        ),
-    ] {
-        if missing {
-            warnings.push(msg);
-        }
+    if roots.status.is_none() {
+        warnings.push(format!(
+            "缺少 {STATUS_REL}（尚未生成会话状态？），包内将不含 status"
+        ));
+    }
+    if roots.drafts.is_none() {
+        warnings.push(format!("缺少 {DRAFTS_REL}，包内不含草稿目录"));
+    }
+    if roots.lancedb.is_none() {
+        warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
     }
 
     let entries = enumerate_entries(&roots)?;
@@ -951,11 +971,8 @@ fn auto_backup_impl_with_cancel(
         )));
     }
     fs::create_dir_all(&auto_dir).ctx("创建自动备份目录失败")?;
-    let output = auto_dir.join(format!(
-        "{}-{}.zip",
-        now_stamp(),
-        sanitize_reason(&request.reason)
-    ));
+    let reason = sanitize_reason(&request.reason);
+    let output = auto_dir.join(format!("{}-{reason}.zip", now_stamp()));
     let project_name = project_name_of(project);
     let outcome =
         match pack_project_with_cancel(progress, project, &output, None, &project_name, cancel) {
@@ -1000,18 +1017,12 @@ async fn canon_export_with_state_dyn(
     state: Option<&CanonCommandState>,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
-    crate::fs_scope::assert_path(
-        Path::new(&request.project_path),
-        crate::fs_scope::Access::Read,
-    )?;
+    assert_path(Path::new(&request.project_path), Access::Read)?;
     assert_canon_export_output_path_safe(
         Path::new(&request.project_path),
         Path::new(&request.output_zip_path),
     )?;
-    crate::fs_scope::assert_path(
-        Path::new(&request.output_zip_path),
-        crate::fs_scope::Access::Write,
-    )?;
+    assert_path(Path::new(&request.output_zip_path), Access::Write)?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
     let _write_guard = lock_write_opt(state, &request.project_path).await;
@@ -1051,11 +1062,8 @@ async fn canon_restore_with_state_dyn(
     state: Option<&CanonCommandState>,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
-    crate::fs_scope::assert_path(
-        Path::new(&request.project_path),
-        crate::fs_scope::Access::Write,
-    )?;
-    crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
+    assert_path(Path::new(&request.project_path), Access::Write)?;
+    assert_path(Path::new(&request.zip_path), Access::Read)?;
     let _op_guard = op_lock().lock().await;
     let project_path = request.project_path.clone();
     let _write_guard = lock_write_opt(state, &project_path).await;
@@ -1105,10 +1113,7 @@ async fn canon_auto_backup_with_state_dyn(
     state: Option<&CanonCommandState>,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
-    crate::fs_scope::assert_path(
-        Path::new(&request.project_path),
-        crate::fs_scope::Access::Write,
-    )?;
+    assert_path(Path::new(&request.project_path), Access::Write)?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
     let _write_guard = lock_write_opt(state, &request.project_path).await;

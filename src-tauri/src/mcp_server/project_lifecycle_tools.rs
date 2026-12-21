@@ -11,7 +11,7 @@
 //! - 通过状态桥 `project-activate` 异步等待前端完成 `hydrateProjectOnOpen`，校验回传路径一致后，
 //!   再原子更新 `SessionInfo.bound_project_path` 并单调递增 `project_generation`。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -170,6 +170,75 @@ async fn validate_activation_response_path_async(
 type ReadyFn<'a> = Box<dyn FnOnce() -> Result<(), ToolError> + Send + 'a>;
 type ActivateFuture<'a> = ToolFuture<'a, Result<Value, ToolError>>;
 type ActivateFn<'a> = Box<dyn FnOnce(StateQuery) -> ActivateFuture<'a> + Send + 'a>;
+type TrustedCheckFn<'a> = &'a dyn Fn(&Path) -> Result<bool, String>;
+type CanonDirFn<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+struct LifecyclePathChecks<'a> {
+    is_ancestor_trusted: TrustedCheckFn<'a>,
+    is_target_trusted: TrustedCheckFn<'a>,
+    canon_dir: CanonDirFn<'a>,
+}
+
+fn resolve_create_parent_with(
+    stripped_parent: &Path,
+    parent_raw: &str,
+    name: &str,
+    checks: LifecyclePathChecks<'_>,
+) -> Result<PathBuf, ToolError> {
+    let parent_trusted = (checks.is_ancestor_trusted)(stripped_parent)
+        .map_err(|e| map_trust_error("受信任工作区校验拒绝 parentDir", e))?;
+    if !parent_trusted {
+        return Err(ToolError::permission(format!(
+            "parentDir '{}' 不在任何已配置的受信任工作区内，已拒绝 project.create",
+            clean_display_path(stripped_parent)
+        )));
+    }
+
+    let normalized_parent = match (checks.canon_dir)(parent_raw) {
+        Ok(canon_parent) => PathBuf::from(canon_parent),
+        Err(canon_err) => match std::fs::symlink_metadata(stripped_parent) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => stripped_parent.to_path_buf(),
+            _ => return Err(map_trust_error("parentDir 目录状态不安全", canon_err)),
+        },
+    };
+
+    let candidate_target = normalized_parent.join(name);
+    let target_trusted = (checks.is_target_trusted)(&candidate_target)
+        .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))?;
+    if !target_trusted {
+        return Err(ToolError::permission(format!(
+            "目标项目路径 '{}' 超出受信任工作区范围，已拒绝 project.create",
+            clean_display_path(&candidate_target)
+        )));
+    }
+    Ok(normalized_parent)
+}
+
+fn resolve_open_path_with(
+    stripped_path: &Path,
+    raw_path: &str,
+    mode: &str,
+    checks: LifecyclePathChecks<'_>,
+) -> Result<String, ToolError> {
+    let ancestor_trusted = (checks.is_ancestor_trusted)(stripped_path)
+        .map_err(|e| map_trust_error("受信任工作区安全校验失败", e))?;
+    if !ancestor_trusted {
+        return Err(ToolError::permission(format!(
+            "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
+            clean_display_path(stripped_path)
+        )));
+    }
+
+    let trusted = (checks.is_target_trusted)(stripped_path).map_err(map_open_trust_error)?;
+    if !trusted {
+        return Err(ToolError::permission(format!(
+            "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
+            clean_display_path(stripped_path)
+        )));
+    }
+
+    (checks.canon_dir)(raw_path).map_err(|e| map_trust_error("目标项目路径安全校验失败", e))
+}
 
 async fn execute_create_with(
     ctx: &ToolContext,
@@ -189,35 +258,17 @@ async fn execute_create_with(
     let parent_raw_owned = parent_raw.to_string();
     let name_for_check = name.clone();
     let normalized_parent = tokio::task::spawn_blocking(move || -> Result<PathBuf, ToolError> {
-        let parent_trusted = store
-            .is_path_or_existing_ancestor_trusted(&stripped_parent)
-            .map_err(|e| map_trust_error("受信任工作区校验拒绝 parentDir", e))?;
-        if !parent_trusted {
-            return Err(ToolError::permission(format!(
-                "parentDir '{}' 不在任何已配置的受信任工作区内，已拒绝 project.create",
-                clean_display_path(&stripped_parent)
-            )));
-        }
-
-        let normalized_parent = match clean_existing_dir_forward(&parent_raw_owned) {
-            Ok(canon_parent) => PathBuf::from(canon_parent),
-            Err(canon_err) => match std::fs::symlink_metadata(&stripped_parent) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => stripped_parent.clone(),
-                _ => return Err(map_trust_error("parentDir 目录状态不安全", canon_err)),
+        let is_trusted = |p: &Path| store.is_path_or_existing_ancestor_trusted(p);
+        resolve_create_parent_with(
+            &stripped_parent,
+            &parent_raw_owned,
+            &name_for_check,
+            LifecyclePathChecks {
+                is_ancestor_trusted: &is_trusted,
+                is_target_trusted: &is_trusted,
+                canon_dir: &clean_existing_dir_forward,
             },
-        };
-
-        let candidate_target = normalized_parent.join(&name_for_check);
-        let target_trusted = store
-            .is_path_or_existing_ancestor_trusted(&candidate_target)
-            .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))?;
-        if !target_trusted {
-            return Err(ToolError::permission(format!(
-                "目标项目路径 '{}' 超出受信任工作区范围，已拒绝 project.create",
-                clean_display_path(&candidate_target)
-            )));
-        }
-        Ok(normalized_parent)
+        )
     })
     .await
     .tool_internal("project.create 路径安全校验后台任务失败")??;
@@ -280,28 +331,18 @@ async fn execute_open_or_switch_with(
     let raw_path_owned = raw_path.to_string();
     let canonical_project_path =
         tokio::task::spawn_blocking(move || -> Result<String, ToolError> {
-            let ancestor_trusted = store
-                .is_path_or_existing_ancestor_trusted(&stripped_path)
-                .map_err(|e| map_trust_error("受信任工作区安全校验失败", e))?;
-            if !ancestor_trusted {
-                return Err(ToolError::permission(format!(
-                    "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
-                    clean_display_path(&stripped_path)
-                )));
-            }
-
-            let trusted = store
-                .is_path_trusted_or_child(&stripped_path)
-                .map_err(map_open_trust_error)?;
-            if !trusted {
-                return Err(ToolError::permission(format!(
-                    "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
-                    clean_display_path(&stripped_path)
-                )));
-            }
-
-            clean_existing_dir_forward(&raw_path_owned)
-                .map_err(|e| map_trust_error("目标项目路径安全校验失败", e))
+            let is_ancestor = |p: &Path| store.is_path_or_existing_ancestor_trusted(p);
+            let is_target = |p: &Path| store.is_path_trusted_or_child(p);
+            resolve_open_path_with(
+                &stripped_path,
+                &raw_path_owned,
+                mode,
+                LifecyclePathChecks {
+                    is_ancestor_trusted: &is_ancestor,
+                    is_target_trusted: &is_target,
+                    canon_dir: &clean_existing_dir_forward,
+                },
+            )
         })
         .await
         .tool_internal_fmt(format_args!("project.{mode} 路径安全校验后台任务失败"))??;

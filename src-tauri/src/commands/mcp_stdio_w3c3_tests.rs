@@ -1192,3 +1192,150 @@ async fn w3c9_mcp_stdio_list_registered_unlocked_direct() {
         .expect("mcp_stdio_list_registered unlocked direct call must succeed");
     let _ = listed.len();
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w3c10_unix_spawn_concurrent_overflow_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct CleanupDir(std::path::PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    struct StopGuard<'a>(&'a McpStdioState);
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            self.0.stop_sync();
+            crate::agent_gate::__reset_state_for_test();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = CleanupDir(std::env::temp_dir().join(format!(
+        "nb-stdio-w3c10-overflow-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(dir.0.join(".novel/audit")).expect("mkdir audit");
+    crate::agent_gate::set_gate_project_root(dir.0.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let state = McpStdioState::default();
+    let _stop_guard = StopGuard(&state);
+
+    // Pre-fill MAX_MCP_STDIO_CHILDREN - 1 alive handles so exactly one racer can win.
+    for _ in 0..(MAX_MCP_STDIO_CHILDREN - 1) {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn prefill sleeper");
+        let pid = child.id().expect("pid");
+        let h = McpChildHandle::new(McpChildSpawnParts {
+            pid,
+            stdin: child.stdin.take().expect("stdin"),
+            stdout: child.stdout.take().expect("stdout"),
+            stderr: spawn_stderr_capture(child.stderr.take().expect("stderr")),
+            child,
+            tree: None,
+            app: None,
+            notification_sink: None,
+        });
+        state.children.lock().await.insert(pid, h);
+    }
+
+    let sleep_sh = dir.0.join("w3c10-sleep.sh");
+    std::fs::write(&sleep_sh, "#!/bin/sh\nsleep 1\n").expect("write sleep script");
+    std::fs::set_permissions(&sleep_sh, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let reg_path = dir.0.join("registry.json");
+    let mut accept = |_p: &super::super::mcp_stdio_registry::PreparedMcpRegistration| -> super::super::mcp_stdio_registry::ConfirmRegisterFuture<'_> {
+        Box::pin(async { true })
+    };
+    let mut opts_list = Vec::with_capacity(4);
+    for idx in 0..4 {
+        let opts = McpStdioSpawnOptions {
+            command: sleep_sh.to_string_lossy().into_owned(),
+            args: Some(vec![idx.to_string()]),
+            cwd: Some(dir.0.to_string_lossy().into_owned()),
+            env: None,
+        };
+        register_mcp_stdio_with_confirm(&reg_path, opts.clone(), &mut accept)
+            .await
+            .expect("register sleep script");
+        opts_list.push(opts);
+    }
+
+    // Distinct args avoid LOOP_THRESHOLD=3 so all 4 race through capacity/insert.
+    let (r0, r1, r2, r3) = tokio::join!(
+        spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_list[0].clone()),
+        spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_list[1].clone()),
+        spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_list[2].clone()),
+        spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_list[3].clone()),
+    );
+
+    let mut ok_count = 0usize;
+    for res in [r0, r1, r2, r3] {
+        match res {
+            Ok(_) => ok_count += 1,
+            Err(e) => assert!(e.contains("活跃子进程数量已达上限"), "unexpected err: {e}"),
+        }
+    }
+    assert_eq!(ok_count, 1, "expected exactly one winner");
+    assert_eq!(state.children.lock().await.len(), MAX_MCP_STDIO_CHILDREN);
+
+    let leftover: Vec<Arc<McpChildHandle>> = {
+        let mut children = state.children.lock().await;
+        children.drain().map(|(_, h)| h).collect()
+    };
+    for h in leftover {
+        let _ = terminate_child_process(&h).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn w3c10_mcp_stdio_stop_sync_skips_locked_process() {
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 5"]);
+        c
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn sleeper");
+    let pid = child.id().expect("pid");
+    let h = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin: child.stdin.take().expect("stdin"),
+        stdout: child.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(child.stderr.take().expect("stderr")),
+        child,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+
+    let sync_state = McpStdioState::default();
+    sync_state.children.lock().await.insert(pid, Arc::clone(&h));
+
+    // L1172: holding h.process mutex makes stop_sync's try_lock() take the false branch.
+    let proc_guard = h.process.lock().await;
+    sync_state.stop_sync();
+    drop(proc_guard);
+    assert!(sync_state.children.lock().await.is_empty());
+    let _ = terminate_child_process(&h).await;
+}

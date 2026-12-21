@@ -19,6 +19,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use pdfium_render::prelude::{PdfPageIndex, PdfPageObjectsCommon};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
@@ -565,21 +566,41 @@ struct PdfExtractStats {
     filtered_encode_err: u32,
 }
 
-/// 仅在 `PDFIUM_LOCK` 保护下提取单批页面的原始位图（块结束时先 drop `doc` 再释放锁）。
-#[allow(clippy::too_many_arguments)]
+type PdfiumResult = Result<&'static pdfium_render::prelude::Pdfium, String>;
+type PdfBatchWindow = (PdfPageIndex, PdfPageIndex, usize);
+type PdfBatchOut = Result<(Vec<RawPdfPageImages>, PdfPageIndex), String>;
+type PdfBatchFetcher<'a> = dyn FnMut(
+        &str,
+        PdfBatchWindow,
+        &ExtractOptions,
+        &mut Option<PdfPageIndex>,
+        &mut PdfExtractStats,
+    ) -> PdfBatchOut
+    + 'a;
+
 fn extract_pdf_batch_raw_images(
     path: &str,
-    batch_start: pdfium_render::prelude::PdfPageIndex,
-    batch_pages_limit: pdfium_render::prelude::PdfPageIndex,
-    batch_cap: usize,
+    window: PdfBatchWindow,
     options: &ExtractOptions,
-    total_pages: &mut Option<pdfium_render::prelude::PdfPageIndex>,
+    total_pages: &mut Option<PdfPageIndex>,
     stats: &mut PdfExtractStats,
-) -> Result<(Vec<RawPdfPageImages>, pdfium_render::prelude::PdfPageIndex), String> {
-    use pdfium_render::prelude::*;
+) -> PdfBatchOut {
+    let _g = crate::commands::fs::lock_pdfium();
+    let pdf = crate::commands::fs::pdfium();
+    extract_pdf_batch_raw_images_with_pdfium(path, window, options, total_pages, stats, pdf)
+}
 
-    let _guard = crate::commands::fs::lock_pdfium();
-    let pdfium = crate::commands::fs::pdfium()?;
+/// 同上，由调用方持有 `PDFIUM_LOCK` 并注入 PDFium 结果。
+fn extract_pdf_batch_raw_images_with_pdfium(
+    path: &str,
+    window: PdfBatchWindow,
+    options: &ExtractOptions,
+    total_pages: &mut Option<PdfPageIndex>,
+    stats: &mut PdfExtractStats,
+    pdfium_result: PdfiumResult,
+) -> PdfBatchOut {
+    let (batch_start, batch_pages_limit, batch_cap) = window;
+    let pdfium = pdfium_result?;
     let doc = pdfium
         .load_pdf_from_file(path, None)
         .ctx_quoted("Failed to open PDF", path)?;
@@ -727,8 +748,18 @@ pub fn extract_and_save_pdf_images<R: tauri::Runtime>(
     rel_to: &Path,
     options: &ExtractOptions,
 ) -> Result<Vec<SavedImage>, String> {
-    use pdfium_render::prelude::PdfPageIndex;
+    let mut f = extract_pdf_batch_raw_images;
+    extract_and_save_pdf_images_with(app, path, dest_dir, rel_to, options, &mut f)
+}
 
+fn extract_and_save_pdf_images_with<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
+    path: &str,
+    dest_dir: &Path,
+    rel_to: &Path,
+    options: &ExtractOptions,
+    fetch_batch: &mut PdfBatchFetcher<'_>,
+) -> Result<Vec<SavedImage>, String> {
     crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
     crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
     if !rel_to.as_os_str().is_empty() {
@@ -753,15 +784,9 @@ pub fn extract_and_save_pdf_images<R: tauri::Runtime>(
             break;
         }
         let batch_cap = options.max_images.saturating_sub(out.len()).max(1);
-        let (batch_pages, next_batch_start) = extract_pdf_batch_raw_images(
-            path,
-            batch_start,
-            PDF_LOCK_BATCH_PAGES,
-            batch_cap,
-            options,
-            &mut total_pages,
-            &mut stats,
-        )?;
+        let w = (batch_start, PDF_LOCK_BATCH_PAGES, batch_cap);
+        let (batch_pages, next_batch_start) =
+            fetch_batch(path, w, options, &mut total_pages, &mut stats)?;
         let page_count_usize = total_pages.unwrap_or(0) as usize;
         if batch_pages.is_empty() {
             break;

@@ -15,6 +15,8 @@ use crate::canon::store_state::db_path;
 #[cfg(test)]
 use crate::err_ctx::lock_recover;
 
+pub(super) type BoxFut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// M2-05：进程级 schema 自动迁移互斥锁，防止并发 `CanonStore::open` 重复触发 `add_columns`。
 static MIGRATE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
@@ -196,6 +198,49 @@ pub(super) async fn clear_pending_backfill_marker_async(marker_path: &std::path:
     if let Err(e) = tokio::task::spawn_blocking(move || clear_pending_backfill_marker(&owned)).await
     {
         log::warn!("[canon_store] clear pending backfill marker task join error: {e}");
+    }
+}
+
+pub(super) fn reconcile_locked_manifest_action(
+    project_path: &str,
+    loaded: Result<Option<crate::canon::types::SchemaManifest>, String>,
+) -> Result<(crate::canon::types::SchemaManifest, bool), String> {
+    let latest = loaded?.unwrap_or_else(|| {
+        crate::canon::types::SchemaManifest::new(crate::canon::types::SchemaVersion(1))
+    });
+    if latest.version > crate::canon::types::CURRENT_SCHEMA_VERSION {
+        invalidate_canon_store_cache(project_path);
+        return Err(format!(
+            "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
+            latest.version.get(),
+            crate::canon::types::CURRENT_SCHEMA_VERSION.get()
+        ));
+    }
+    let needs_migrate = latest.version < crate::canon::types::CURRENT_SCHEMA_VERSION;
+    Ok((latest, needs_migrate))
+}
+
+pub(super) async fn retry_pending_backfill_with<'a, F, C>(
+    marker_exists: Result<bool, String>,
+    run_backfill: F,
+    clear_marker: C,
+) -> Result<bool, String>
+where
+    F: FnOnce() -> BoxFut<'a, Result<(), String>>,
+    C: FnOnce() -> BoxFut<'a, ()>,
+{
+    if !marker_exists? {
+        return Ok(false);
+    }
+    match run_backfill().await {
+        Ok(()) => {
+            clear_marker().await;
+            Ok(false)
+        }
+        Err(err) => {
+            log::error!("[canon_store] pending post-migrate backfill retry failed: {err}");
+            Ok(true)
+        }
     }
 }
 

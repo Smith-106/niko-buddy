@@ -282,3 +282,69 @@ fn w3c9_mark_projection_status_fails_when_dot_novel_is_file() {
         .expect_err("regular file .novel must fail create_dir_all");
     assert!(!err.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c10_unix_mark_projection_status_write_fails_on_readonly_novel_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempRoot::new("w3c10-ro-novel");
+    let novel = tmp.0.join(".novel");
+    std::fs::create_dir_all(&novel).expect("mkdir .novel");
+    std::fs::write(novel.join("projection-status.json"), "{}").expect("write status");
+    let orig = std::fs::metadata(&novel)
+        .expect("stat")
+        .permissions()
+        .mode();
+    let _restore = ModeRestore(novel.clone(), orig);
+    std::fs::set_permissions(&novel, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe = novel.join(".w3c10_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return;
+    }
+
+    // L493: read succeeds on 0o555 .novel/, atomic temp write fails.
+    let err =
+        mark_projection_status(&tmp.0, 123, 1).expect_err("readonly .novel must fail atomic write");
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn w3c10_apply_with_corrupt_projection_status_sets_updated_false() {
+    let tmp = TempRoot::new("w3c10-bad-proj");
+    let target = tmp.0.join("book/c1.md");
+    std::fs::write(&target, "alpha beta\n").expect("seed c1.md");
+    let status_path = tmp
+        .0
+        .join(PROJECTION_STATUS_FILE.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::create_dir_all(status_path.parent().unwrap()).expect("mkdir .novel");
+    std::fs::write(&status_path, "{bad").expect("write corrupt projection status");
+
+    let noop_gate = |_path: &Path, _actor: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+    let rule = ReplaceRule {
+        find: "alpha".to_string(),
+        replace: "omega".to_string(),
+        case_sensitive: false,
+    };
+
+    // L415: corrupt projection status leaves report.projection_status_updated == false without rolling back.
+    let report = batch_replace_apply_with(
+        &tmp.0,
+        &["book/c1.md".to_string()],
+        &rule,
+        GateActor::User,
+        &noop_gate,
+    )
+    .expect("apply must succeed even when projection status is corrupt");
+    assert!(!report.projection_status_updated);
+    assert_eq!(report.applied, vec!["book/c1.md".to_string()]);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "omega beta\n");
+}

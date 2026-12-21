@@ -225,6 +225,29 @@ pub(crate) fn stage_zip_entries_to_dir(
     )
 }
 
+type PathGuardFn<'a> = &'a dyn Fn(&Path, &Path) -> Result<(), String>;
+type SymlinkCheckFn<'a> = &'a dyn Fn(&Path) -> bool;
+type WriteBytesFn<'a> = &'a dyn Fn(&Path, &[u8]) -> std::io::Result<()>;
+type LiveMetaFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<fs::Metadata>;
+
+struct StageEntryOps<'a> {
+    check_parent_ancestors: PathGuardFn<'a>,
+    is_live_symlink: SymlinkCheckFn<'a>,
+    write_sanitized: WriteBytesFn<'a>,
+}
+
+struct StageLimits<'a> {
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+    expected_hashes: Option<&'a BTreeMap<String, String>>,
+}
+
+struct CommitEntryOps<'a> {
+    check_parent_ancestors: PathGuardFn<'a>,
+    is_live_symlink: SymlinkCheckFn<'a>,
+    symlink_metadata: LiveMetaFn<'a>,
+}
+
 /// Stage all planned zip entries into `staging_files_root`, enforcing optional manifest SHA-256
 /// integrity checks on raw archive bytes and import-time credential sanitization for
 /// `.niko-buddy/*.json` / `.novel/*.json` before touching the live target.
@@ -237,6 +260,74 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
     max_entry_bytes: u64,
     max_total_bytes: u64,
     expected_hashes: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
+    stage_zip_entries_to_dir_with_ops(
+        archive,
+        planned,
+        canonical_target,
+        staging_files_root,
+        StageLimits {
+            max_entry_bytes,
+            max_total_bytes,
+            expected_hashes,
+        },
+        &StageEntryOps {
+            check_parent_ancestors: &crate::agent_gate_policy::assert_no_symlink_in_ancestors,
+            is_live_symlink: &crate::agent_gate_policy::is_symlink_or_reparse_point,
+            write_sanitized: &|p, bytes| fs::write(p, bytes),
+        },
+    )
+}
+
+fn sanitize_staged_config_entry(
+    staged_path: &Path,
+    live_dest: &Path,
+    name: &str,
+    copied: u64,
+    write_sanitized: WriteBytesFn<'_>,
+) -> Result<(), String> {
+    // 导入侧脱敏（D4.2）：对 `.niko-buddy/*.json(l)` / `.novel/*.json(l)` 强制 fail-closed 脱敏，
+    // 超限或 JSON/JSONL 损坏一律拒绝写入，杜绝凭据/proxyConfig 绕过脱敏落盘。
+    let is_project_json = super::backup::should_sanitize_project_config_json(name);
+    let is_project_jsonl = super::backup::should_sanitize_project_jsonl(name);
+    if !is_project_json && !is_project_jsonl {
+        return Ok(());
+    }
+    if copied > super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES {
+        let _ = fs::remove_file(staged_path);
+        return Err(format!(
+            "安全拦截：导入配置文件 \"{}\" 超过脱敏体积上限 ({} > {} 字节)，拒绝未脱敏写入",
+            name,
+            copied,
+            super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES
+        ));
+    }
+    let raw = fs::read(staged_path).map_err(|e| {
+        let _ = fs::remove_file(staged_path);
+        format!("读取导入暂存配置失败 {}: {e}", live_dest.display())
+    })?;
+    let sanitized = if is_project_jsonl {
+        super::backup_sanitize::sanitize_backup_jsonl_bytes(&raw, name)
+    } else {
+        super::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(&raw, name, true)
+    }
+    .inspect_err(|_| {
+        let _ = fs::remove_file(staged_path);
+    })?;
+    write_sanitized(staged_path, &sanitized).map_err(|e| {
+        let _ = fs::remove_file(staged_path);
+        format!("写入导入脱敏暂存文件失败 {}: {e}", staged_path.display())
+    })?;
+    Ok(())
+}
+
+fn stage_zip_entries_to_dir_with_ops(
+    archive: &mut zip::ZipArchive<fs::File>,
+    planned: &[(String, PathBuf, bool)],
+    canonical_target: &Path,
+    staging_files_root: &Path,
+    limits: StageLimits<'_>,
+    ops: &StageEntryOps<'_>,
 ) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
     fs::create_dir_all(staging_files_root).ctx_path("创建导入暂存目录失败", staging_files_root)?;
 
@@ -272,11 +363,11 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
 
         if let Some(parent) = live_dest.parent() {
             if parent.exists() {
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, parent)
+                (ops.check_parent_ancestors)(canonical_target, parent)
                     .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
             }
         }
-        if crate::agent_gate_policy::is_symlink_or_reparse_point(live_dest) {
+        if (ops.is_live_symlink)(live_dest) {
             return Err(format!(
                 "安全拦截：目标文件不允许为符号链接或重解析点 {}",
                 live_dest.display()
@@ -287,8 +378,8 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
             fs::create_dir_all(parent).ctx_path("创建暂存父目录失败", parent)?;
         }
 
-        let remaining = max_total_bytes.saturating_sub(total_bytes);
-        let limit = max_entry_bytes.min(remaining);
+        let remaining = limits.max_total_bytes.saturating_sub(total_bytes);
+        let limit = limits.max_entry_bytes.min(remaining);
         let zip_file = archive
             .by_name(name)
             .ctx_fmt(format_args!("打开 zip 内文件 {} 失败", name))?;
@@ -313,55 +404,11 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
                 name
             ));
         }
-        if let Some(expected_map) = expected_hashes {
-            let Some(expected) = expected_map.get(name) else {
-                let _ = fs::remove_file(&staged_path);
-                return Err(format!(
-                    "安全拦截：备份条目 \"{}\" 未在 manifest.entry_sha256 中声明",
-                    name
-                ));
-            };
-            if !expected.eq_ignore_ascii_case(&actual_sha256) {
-                let _ = fs::remove_file(&staged_path);
-                return Err(format!(
-                    "安全拦截：备份条目 \"{}\" SHA-256 完整性校验失败（期望 {}，实际 {}）",
-                    name, expected, actual_sha256
-                ));
-            }
+        if let Err(err) = verify_entry_sha256(limits.expected_hashes, name, &actual_sha256) {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err);
         }
-        // 导入侧脱敏（D4.2）：对 `.niko-buddy/*.json(l)` / `.novel/*.json(l)` 强制 fail-closed 脱敏，
-        // 超限或 JSON/JSONL 损坏一律拒绝写入，杜绝凭据/proxyConfig 绕过脱敏落盘。
-        let is_project_json = super::backup::should_sanitize_project_config_json(name);
-        let is_project_jsonl = super::backup::should_sanitize_project_jsonl(name);
-        if is_project_json || is_project_jsonl {
-            if copied > super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES {
-                let _ = fs::remove_file(&staged_path);
-                return Err(format!(
-                    "安全拦截：导入配置文件 \"{}\" 超过脱敏体积上限 ({} > {} 字节)，拒绝未脱敏写入",
-                    name,
-                    copied,
-                    super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES
-                ));
-            }
-            let raw = fs::read(&staged_path).map_err(|e| {
-                let _ = fs::remove_file(&staged_path);
-                format!("读取导入暂存配置失败 {}: {e}", live_dest.display())
-            })?;
-            let sanitized = if is_project_jsonl {
-                super::backup_sanitize::sanitize_backup_jsonl_bytes(&raw, name)
-            } else {
-                super::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
-                    &raw, name, true,
-                )
-            }
-            .inspect_err(|_| {
-                let _ = fs::remove_file(&staged_path);
-            })?;
-            fs::write(&staged_path, sanitized).map_err(|e| {
-                let _ = fs::remove_file(&staged_path);
-                format!("写入导入脱敏暂存文件失败 {}: {e}", staged_path.display())
-            })?;
-        }
+        sanitize_staged_config_entry(&staged_path, live_dest, name, copied, ops.write_sanitized)?;
         total_bytes = total_bytes.saturating_add(copied);
         staged.push((staged_path, live_dest.clone(), false));
     }
@@ -920,6 +967,61 @@ pub(crate) fn commit_staged_entries_with_journal_ops(
     rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
     remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
+    commit_staged_entries_with_journal_ops_ex(
+        canonical_target,
+        staging_root,
+        backup_root,
+        staged,
+        rename_fn,
+        remove_fn,
+        &CommitEntryOps {
+            check_parent_ancestors: &crate::agent_gate_policy::assert_no_symlink_in_ancestors,
+            is_live_symlink: &crate::agent_gate_policy::is_symlink_or_reparse_point,
+            symlink_metadata: &|p| fs::symlink_metadata(p),
+        },
+    )
+}
+
+fn inspect_commit_dest(
+    canonical_target: &Path,
+    live_dest: &Path,
+    ops: &CommitEntryOps<'_>,
+) -> Result<bool, String> {
+    if let Some(parent) = live_dest.parent() {
+        fs::create_dir_all(parent).ctx_path("创建父目录失败", parent)?;
+        (ops.check_parent_ancestors)(canonical_target, parent)
+            .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
+    }
+    if (ops.is_live_symlink)(live_dest) {
+        return Err(format!(
+            "安全拦截：目标文件不允许为符号链接或重解析点 {}",
+            live_dest.display()
+        ));
+    }
+    match (ops.symlink_metadata)(live_dest) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拦截：目标文件不允许为符号链接或重解析点 {}",
+                    live_dest.display()
+                ));
+            }
+            Ok(meta.is_file())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("检查目标文件失败 {}: {e}", live_dest.display())),
+    }
+}
+
+fn commit_staged_entries_with_journal_ops_ex(
+    canonical_target: &Path,
+    staging_root: &Path,
+    backup_root: &Path,
+    staged: &[(PathBuf, PathBuf, bool)],
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    ops: &CommitEntryOps<'_>,
+) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
     let mut seen_file_dests: HashSet<String> = HashSet::new();
     for (_, live_dest, is_dir_entry) in staged {
         if !*is_dir_entry {
@@ -959,31 +1061,7 @@ pub(crate) fn commit_staged_entries_with_journal_ops(
                 continue;
             }
 
-            if let Some(parent) = live_dest.parent() {
-                fs::create_dir_all(parent).ctx_path("创建父目录失败", parent)?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, parent)
-                    .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
-            }
-            if crate::agent_gate_policy::is_symlink_or_reparse_point(live_dest) {
-                return Err(format!(
-                    "安全拦截：目标文件不允许为符号链接或重解析点 {}",
-                    live_dest.display()
-                ));
-            }
-
-            let existed = match fs::symlink_metadata(live_dest) {
-                Ok(meta) => {
-                    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                        return Err(format!(
-                            "安全拦截：目标文件不允许为符号链接或重解析点 {}",
-                            live_dest.display()
-                        ));
-                    }
-                    meta.is_file()
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(e) => return Err(format!("检查目标文件失败 {}: {e}", live_dest.display())),
-            };
+            let existed = inspect_commit_dest(canonical_target, live_dest, ops)?;
 
             if existed {
                 let bak = backup_root.join(format!("orig-{idx}.bak"));

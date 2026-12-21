@@ -551,3 +551,49 @@ fn w3c8_write_files_atomic_dup_precommit_readback_and_rollback_conflicts() {
         );
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c10_unix_is_pid_alive_child_lifecycle() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 5"])
+        .spawn()
+        .expect("spawn sleep child");
+    let pid = child.id();
+    let alive_before = is_pid_alive(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive_before, "spawned child must be reported alive");
+    assert!(
+        !is_pid_alive(pid),
+        "reaped child must not be reported alive"
+    );
+}
+
+#[test]
+fn w3c10_bare_relative_target_and_empty_ancestor() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // Bare relative target is rejected fail-closed by guard_write (fs_scope).
+        let err_bare = resolve_batch_target_readonly("nb_w3c10_missing_bare.md")
+            .expect_err("bare relative target must be denied by fs_scope");
+        assert!(err_bare.contains("FS_SCOPE_DENIED"), "{err_bare}");
+
+        // L290-293: empty path has no file_name/parent -> Err
+        let err_empty = canonicalize_existing_ancestor_readonly(Path::new(""))
+            .expect_err("empty path must fail ancestor lookup");
+        assert!(
+            err_empty.contains("Failed to find existing ancestor"),
+            "{err_empty}"
+        );
+
+        // L297: missing bare relative filename pushes name and uses Path::new(".")
+        let bare_anc =
+            canonicalize_existing_ancestor_readonly(Path::new("nb_w3c10_missing_bare.md"))
+                .expect("bare relative ancestor should resolve");
+        assert!(
+            bare_anc.ends_with("nb_w3c10_missing_bare.md"),
+            "{bare_anc:?}"
+        );
+    });
+}

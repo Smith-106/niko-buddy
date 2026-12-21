@@ -2140,14 +2140,16 @@ fn d42_canon_export_and_restore_sanitize_secrets_in_status_and_drafts() {
 
 #[test]
 fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
-    // 1) copy_and_hash_buffered：取消分支与写入失败分支。
+    // 1) copy_and_hash_buffered_with_limit：取消分支与写入失败分支。
     let src_dir = tmp_dir("copy-edge");
     let src_file = src_dir.join("data.bin");
     fs::write(&src_file, b"hello-world").unwrap();
     let cancelled = AtomicBool::new(true);
     let mut f = fs::File::open(&src_file).unwrap();
     let mut sink = Vec::new();
-    let err = copy_and_hash_buffered(&mut f, &mut sink, Some(&cancelled)).unwrap_err();
+    let max_entry = PackLimits::standard().max_entry_bytes;
+    let err = copy_and_hash_buffered_with_limit(&mut f, &mut sink, Some(&cancelled), max_entry)
+        .unwrap_err();
     assert_eq!(err, BACKUP_CANCELLED_ERR);
 
     struct FailingWriter;
@@ -2164,8 +2166,13 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     }
     let mut f2 = fs::File::open(&src_file).unwrap();
     let not_cancelled = AtomicBool::new(false);
-    let write_err =
-        copy_and_hash_buffered(&mut f2, &mut FailingWriter, Some(&not_cancelled)).unwrap_err();
+    let write_err = copy_and_hash_buffered_with_limit(
+        &mut f2,
+        &mut FailingWriter,
+        Some(&not_cancelled),
+        max_entry,
+    )
+    .unwrap_err();
     assert!(write_err.contains("写入 zip 失败"), "got: {write_err}");
 
     // 2) pack_entries_and_manifest：入口即取消分支。
@@ -3057,7 +3064,13 @@ fn w3c5_unix_copy_and_hash_buffered_dir_read_error() {
     let dir = tmp_dir("w3c5-unix-dir-read");
     let mut f = fs::File::open(&dir).expect("open dir succeeds on unix");
     let mut sink = Vec::<u8>::new();
-    let err = copy_and_hash_buffered(&mut f, &mut sink, None).unwrap_err();
+    let err = copy_and_hash_buffered_with_limit(
+        &mut f,
+        &mut sink,
+        None,
+        PackLimits::standard().max_entry_bytes,
+    )
+    .unwrap_err();
     assert!(err.contains("读取源文件失败"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }

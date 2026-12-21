@@ -433,7 +433,32 @@ struct CollectedWikiFiles {
     errors: Vec<String>,
 }
 
+type DirEntryItem = (PathBuf, String, std::io::Result<fs::FileType>);
+type DirEntryResult = std::io::Result<DirEntryItem>;
+type DirReader<'a> = dyn Fn(&Path) -> std::io::Result<Vec<DirEntryResult>> + 'a;
+type PostSchemaHook<'a> = dyn Fn(&rusqlite::Transaction<'_>) -> Result<(), String> + 'a;
+
 fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
+    collect_wiki_markdown_files_with(wiki_root, &|dir| {
+        fs::read_dir(dir).map(|it| {
+            it.map(|r| {
+                r.map(|e| {
+                    (
+                        e.path(),
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.file_type(),
+                    )
+                })
+            })
+            .collect()
+        })
+    })
+}
+
+fn collect_wiki_markdown_files_with(
+    wiki_root: &Path,
+    read_dir: &DirReader<'_>,
+) -> CollectedWikiFiles {
     let mut files = Vec::new();
     let mut skipped_drafts = 0usize;
     let mut errors = Vec::new();
@@ -458,7 +483,7 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
 
     let mut stack: Vec<(PathBuf, String)> = vec![(wiki_root.to_path_buf(), String::new())];
     while let Some((dir, rel_prefix)) = stack.pop() {
-        let entries = match fs::read_dir(&dir) {
+        let entries = match read_dir(&dir) {
             Ok(it) => it,
             Err(e) => {
                 errors.push(format!("读取目录失败 {}: {e}", dir.display()));
@@ -466,19 +491,17 @@ fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
             }
         };
         for entry_res in entries {
-            let entry = match entry_res {
+            let (path, name, file_type_res) = match entry_res {
                 Ok(ent) => ent,
                 Err(e) => {
                     errors.push(format!("遍历目录项失败: {e}"));
                     continue;
                 }
             };
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') {
                 continue;
             }
-            let file_type = match entry.file_type() {
+            let file_type = match file_type_res {
                 Ok(ft) => ft,
                 Err(e) => {
                     errors.push(format!("读取元数据失败 {}: {e}", path.display()));
@@ -717,6 +740,13 @@ fn run_fts_query(
 }
 
 fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
+    wiki_fts_rebuild_sync_with(project_path, &|_| Ok(()))
+}
+
+fn wiki_fts_rebuild_sync_with(
+    project_path: &str,
+    post_schema: &PostSchemaHook<'_>,
+) -> Result<WikiFtsRebuildResult, String> {
     let started = Instant::now();
     let root = resolve_wiki_root(project_path)?;
     let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
@@ -769,6 +799,7 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
     )
     .ctx("清理旧 wiki-fts 表失败")?;
     ensure_schema(&tx)?;
+    post_schema(&tx)?;
 
     let now = unix_timestamp_secs();
     let mut indexed = 0usize;

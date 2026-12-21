@@ -580,3 +580,42 @@ fn w3c7_resolve_protected_empty_tail_root_ancestor_and_store_edges() {
         &miss_a.to_string_lossy()
     ));
 }
+
+#[test]
+fn w3c10_protected_dir_and_sensitive_path_edge_branches() {
+    let tmp = TempDirGuard::new("w3c10-edges");
+    let a_dir = tmp.path().join("a");
+    fs::create_dir_all(&a_dir).expect("mkdir a");
+
+    // L452: root path with NotFound on both canon and symlink_metadata terminates cleanly with Err.
+    assert!(resolve_protected_dir_components_with(
+        Path::new("/"),
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+    )
+    .is_err());
+
+    // L508: raw path containing `..` resolves canonically while raw normalize_components returns Err.
+    let norm_keys =
+        normalize_protected_dirs(&[tmp.path().join("a").join("..").join("a")]).expect("normalize");
+    assert_eq!(norm_keys.len(), 1);
+
+    // L281: `/private/var/` (non-normal 4th component) is allowed.
+    let priv_var_non_normal = [
+        NormComponent::Root,
+        NormComponent::Normal("private".to_string()),
+        NormComponent::Normal("var".to_string()),
+        NormComponent::Root,
+    ];
+    assert!(
+        assert_not_sensitive_system_or_credential_dir(&priv_var_non_normal, "/private/var/")
+            .is_ok()
+    );
+
+    // L185: Windows prefix without Root component does not trip OS dir guard.
+    let win_prefix_no_root = [
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Normal("foo".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&win_prefix_no_root, "c:foo").is_ok());
+}

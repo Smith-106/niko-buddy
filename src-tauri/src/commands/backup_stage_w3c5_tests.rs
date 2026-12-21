@@ -779,3 +779,228 @@ fn w3c9_unix_stage_symlink_parent_and_commit_unsearchable_parent() {
         "{err_commit}"
     );
 }
+
+#[test]
+fn w3c10_stage_and_commit_entry_ops_errors() {
+    let dir = DirGuard::new("w3c10-ops");
+    let target = dir.0.join("live");
+    let staging = dir.0.join("staging");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(target.join("sub")).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = target.canonicalize().unwrap();
+
+    // L276: check_parent_ancestors Err during staging.
+    let z = dir.0.join("ops.zip");
+    write_zip(
+        &z,
+        &[
+            ("projects/p1/sub/a.txt", b"hello"),
+            ("projects/p1/.niko-buddy/cfg.json", br#"{"ok":true}"#),
+        ],
+    );
+    let mut ar1 = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+    let err_parent = match stage_zip_entries_to_dir_with_ops(
+        &mut ar1,
+        &[(
+            "projects/p1/sub/a.txt".to_string(),
+            canon.join("sub/a.txt"),
+            false,
+        )],
+        &canon,
+        &staging,
+        StageLimits {
+            max_entry_bytes: 4096,
+            max_total_bytes: 8192,
+            expected_hashes: None,
+        },
+        &StageEntryOps {
+            check_parent_ancestors: &|_, _| Err("injected parent sym".to_string()),
+            is_live_symlink: &|_| false,
+            write_sanitized: &|p, b| fs::write(p, b),
+        },
+    ) {
+        Ok(_) => panic!("injected parent guard err must fail staging"),
+        Err(e) => e,
+    };
+    assert!(
+        err_parent.contains("目标父目录包含符号链接或重解析点")
+            && err_parent.contains("injected parent sym"),
+        "{err_parent}"
+    );
+
+    // L280: is_live_symlink true during staging.
+    let mut ar2 = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+    let err_sym = match stage_zip_entries_to_dir_with_ops(
+        &mut ar2,
+        &[(
+            "projects/p1/sub/a.txt".to_string(),
+            canon.join("sub/a.txt"),
+            false,
+        )],
+        &canon,
+        &staging,
+        StageLimits {
+            max_entry_bytes: 4096,
+            max_total_bytes: 8192,
+            expected_hashes: None,
+        },
+        &StageEntryOps {
+            check_parent_ancestors: &|_, _| Ok(()),
+            is_live_symlink: &|_| true,
+            write_sanitized: &|p, b| fs::write(p, b),
+        },
+    ) {
+        Ok(_) => panic!("injected live symlink must fail staging"),
+        Err(e) => e,
+    };
+    assert!(
+        err_sym.contains("目标文件不允许为符号链接或重解析点"),
+        "{err_sym}"
+    );
+
+    // L360-363: write_sanitized Err on .niko-buddy/cfg.json cleans up staged file.
+    let mut ar3 = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+    let err_san = match stage_zip_entries_to_dir_with_ops(
+        &mut ar3,
+        &[(
+            "projects/p1/.niko-buddy/cfg.json".to_string(),
+            canon.join(".niko-buddy/cfg.json"),
+            false,
+        )],
+        &canon,
+        &staging,
+        StageLimits {
+            max_entry_bytes: 4096,
+            max_total_bytes: 8192,
+            expected_hashes: None,
+        },
+        &StageEntryOps {
+            check_parent_ancestors: &|_, _| Ok(()),
+            is_live_symlink: &|_| false,
+            write_sanitized: &|_, _| Err(std::io::Error::other("injected sanitize write")),
+        },
+    ) {
+        Ok(_) => panic!("write_sanitized failure must fail staging"),
+        Err(e) => e,
+    };
+    assert!(
+        err_san.contains("写入导入脱敏暂存文件失败") && err_san.contains("injected sanitize write"),
+        "{err_san}"
+    );
+    assert!(!staging.join(".niko-buddy/cfg.json").exists());
+
+    // CommitEntryOps L965-966, L968, L985
+    let src = staging.join("c.txt");
+    fs::write(&src, b"data").unwrap();
+    let dest = canon.join("sub/c.txt");
+
+    let err_c_parent = match commit_staged_entries_with_journal_ops_ex(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(src.clone(), dest.clone(), false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+        &CommitEntryOps {
+            check_parent_ancestors: &|_, _| Err("injected commit parent".to_string()),
+            is_live_symlink: &|_| false,
+            symlink_metadata: &|p| fs::symlink_metadata(p),
+        },
+    ) {
+        Ok(_) => panic!("commit parent guard err must fail"),
+        Err((msg, _)) => msg,
+    };
+    assert!(
+        err_c_parent.contains("目标父目录包含符号链接或重解析点")
+            && err_c_parent.contains("injected commit parent"),
+        "{err_c_parent}"
+    );
+
+    let err_c_sym = match commit_staged_entries_with_journal_ops_ex(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(src.clone(), dest.clone(), false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+        &CommitEntryOps {
+            check_parent_ancestors: &|_, _| Ok(()),
+            is_live_symlink: &|_| true,
+            symlink_metadata: &|p| fs::symlink_metadata(p),
+        },
+    ) {
+        Ok(_) => panic!("commit live symlink must fail"),
+        Err((msg, _)) => msg,
+    };
+    assert!(
+        err_c_sym.contains("目标文件不允许为符号链接或重解析点"),
+        "{err_c_sym}"
+    );
+
+    let err_c_perm = match commit_staged_entries_with_journal_ops_ex(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(src, dest, false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+        &CommitEntryOps {
+            check_parent_ancestors: &|_, _| Ok(()),
+            is_live_symlink: &|_| false,
+            symlink_metadata: &|_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected perm",
+                ))
+            },
+        },
+    ) {
+        Ok(_) => panic!("commit symlink_metadata PermissionDenied must fail"),
+        Err((msg, _)) => msg,
+    };
+    assert!(
+        err_c_perm.contains("检查目标文件失败") && err_c_perm.contains("injected perm"),
+        "{err_c_perm}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c10_unix_commit_entry_ops_real_symlink_metadata() {
+    use std::os::unix::fs::symlink;
+
+    let dir = DirGuard::new("w3c10-unix-meta");
+    let target = dir.0.join("live");
+    let outside = dir.0.join("outside");
+    let staging = dir.0.join("staging");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = target.canonicalize().unwrap();
+
+    let sym_dest = canon.join("sym-meta.txt");
+    symlink(outside.join("victim.txt"), &sym_dest).unwrap();
+    let src = staging.join("src.txt");
+    fs::write(&src, b"data").unwrap();
+
+    // Bypass early is_live_symlink check so real fs::symlink_metadata hits L977.
+    let err = match commit_staged_entries_with_journal_ops_ex(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(src, sym_dest, false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+        &CommitEntryOps {
+            check_parent_ancestors: &|_, _| Ok(()),
+            is_live_symlink: &|_| false,
+            symlink_metadata: &|p| fs::symlink_metadata(p),
+        },
+    ) {
+        Ok(_) => panic!("real symlink metadata must fail commit"),
+        Err((msg, _)) => msg,
+    };
+    assert!(err.contains("目标文件不允许为符号链接或重解析点"), "{err}");
+}

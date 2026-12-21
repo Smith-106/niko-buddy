@@ -91,10 +91,29 @@ fn is_component_prefix_match(root: &Path, candidate: &Path) -> bool {
     cand_keys.len() >= root_keys.len() && cand_keys[..root_keys.len()] == root_keys[..]
 }
 
+type SymlinkMetaFn = dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>;
+type CanonFn = dyn Fn(&Path) -> std::io::Result<PathBuf>;
+
 fn is_under_verified_active_project_root(
     stripped_candidate: &Path,
     canon_candidate: &Path,
     active_project_root: Option<&Path>,
+) -> bool {
+    is_under_verified_active_project_root_with(
+        stripped_candidate,
+        canon_candidate,
+        active_project_root,
+        &|p| std::fs::symlink_metadata(p),
+        &|p| std::fs::canonicalize(p),
+    )
+}
+
+fn is_under_verified_active_project_root_with(
+    stripped_candidate: &Path,
+    canon_candidate: &Path,
+    active_project_root: Option<&Path>,
+    symlink_meta_fn: &SymlinkMetaFn,
+    canon_fn: &CanonFn,
 ) -> bool {
     let Some(raw_root) = active_project_root else {
         return false;
@@ -113,13 +132,13 @@ fn is_under_verified_active_project_root(
     if assert_no_symlink_or_reparse_in_scope(&stripped_root, None).is_err() {
         return false;
     }
-    let Ok(root_meta) = std::fs::symlink_metadata(&stripped_root) else {
+    let Ok(root_meta) = symlink_meta_fn(&stripped_root) else {
         return false;
     };
     if metadata_is_symlink_or_reparse_point(&root_meta) || !root_meta.is_dir() {
         return false;
     }
-    let Ok(root_canon_raw) = std::fs::canonicalize(&stripped_root) else {
+    let Ok(root_canon_raw) = canon_fn(&stripped_root) else {
         return false;
     };
     let root_canon = strip_verbatim_prefix(&root_canon_raw);
@@ -150,6 +169,22 @@ pub(crate) fn resolve_subagent_cwd(
     trusted_workspaces: Option<&TrustedWorkspacesStore>,
     active_project_root: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    resolve_subagent_cwd_with(
+        workspace_path,
+        trusted_workspaces,
+        active_project_root,
+        &|p| std::fs::symlink_metadata(p),
+        &|p| std::fs::canonicalize(p),
+    )
+}
+
+fn resolve_subagent_cwd_with(
+    workspace_path: Option<&str>,
+    trusted_workspaces: Option<&TrustedWorkspacesStore>,
+    active_project_root: Option<&Path>,
+    symlink_meta_fn: &SymlinkMetaFn,
+    canon_fn: &CanonFn,
+) -> Result<PathBuf, String> {
     let Some(raw) = workspace_path else {
         return ensure_cli_workspace_dir();
     };
@@ -165,7 +200,7 @@ pub(crate) fn resolve_subagent_cwd(
     let stripped = validate_basic_absolute_dir_syntax(trimmed)?;
 
     assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
-    let meta = std::fs::symlink_metadata(&stripped).map_err(|e| {
+    let meta = symlink_meta_fn(&stripped).map_err(|e| {
         format!(
             "Invalid workspace_path `{}`: failed to inspect directory ({e})",
             stripped.display()
@@ -184,7 +219,7 @@ pub(crate) fn resolve_subagent_cwd(
         ));
     }
 
-    let canon_raw = std::fs::canonicalize(&stripped).map_err(|e| {
+    let canon_raw = canon_fn(&stripped).map_err(|e| {
         format!(
             "Invalid workspace_path `{}`: failed to canonicalize directory ({e})",
             stripped.display()

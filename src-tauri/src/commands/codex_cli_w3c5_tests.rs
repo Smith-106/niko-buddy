@@ -549,3 +549,114 @@ async fn w3c9_unix_codex_spawn_empty_path_errors_strictly() {
     .expect_err("missing codex on empty PATH must fail");
     assert!(err.contains("not found"), "got: {err}");
 }
+
+#[tokio::test]
+async fn w3c10_probe_builder_err_path_override_and_stdin_flush_err() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncWrite;
+
+    fn fail_build_cmd(
+        _: &std::path::Path,
+        _: &[String],
+        _: Option<&std::path::Path>,
+    ) -> Result<Command, String> {
+        Err("forced codex build err".to_string())
+    }
+
+    struct FlushFailWriter;
+    impl AsyncWrite for FlushFailWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "forced codex flush err",
+            )))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // L178-186: build_cmd returning Err surfaces DetectResult without spawning.
+    let res_err = probe_codex_version_with_builder(
+        std::path::Path::new("fake-codex-w3c10"),
+        Some("gpt-5".to_string()),
+        Duration::from_secs(1),
+        Some("/custom/w3c10/bin".to_string()),
+        fail_build_cmd,
+    )
+    .await;
+    assert!(!res_err.installed);
+    assert_eq!(res_err.version, None);
+    assert_eq!(res_err.path.as_deref(), Some("fake-codex-w3c10"));
+    assert_eq!(res_err.model.as_deref(), Some("gpt-5"));
+    assert_eq!(res_err.error.as_deref(), Some("forced codex build err"));
+
+    // L191: path_env_override = Some(...) applies PATH directly without RESOLVED_SHELL_PATH.
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-codex-w3c10-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).expect("mkdir");
+    #[cfg(windows)]
+    let script = {
+        let p = dir.0.join("echo-path.cmd");
+        std::fs::write(&p, "@echo off\r\necho %PATH%\r\n").expect("write cmd");
+        p
+    };
+    #[cfg(not(windows))]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.0.join("echo-path.sh");
+        std::fs::write(&p, "#!/bin/sh\necho \"$PATH\"\n").expect("write sh");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        p
+    };
+    let marker = "custom-w3c10-path-marker";
+    #[cfg(windows)]
+    let custom_path = format!("{marker};{}", std::env::var("PATH").unwrap_or_default());
+    #[cfg(not(windows))]
+    let custom_path = marker.to_string();
+    let res_ok = probe_codex_version_with_builder(
+        &script,
+        None,
+        Duration::from_secs(2),
+        Some(custom_path),
+        super::super::cli_resolver::build_safe_cli_command,
+    )
+    .await;
+    assert!(res_ok.installed, "err: {:?}", res_ok.error);
+    assert!(
+        res_ok
+            .version
+            .as_deref()
+            .is_some_and(|v| v.contains(marker)),
+        "got: {:?}",
+        res_ok.version
+    );
+
+    // L348: flush failure after successful write_all.
+    let mut writer = FlushFailWriter;
+    let flush_err = write_codex_cli_stdin_to(&mut writer, "hello")
+        .await
+        .expect_err("flush error must propagate");
+    assert!(
+        flush_err.contains("Failed to flush codex stdin"),
+        "got: {flush_err}"
+    );
+}

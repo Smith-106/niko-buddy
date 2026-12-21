@@ -397,3 +397,82 @@ async fn w3c8_meta_errors_migrate_rollback_and_prune_some() {
         .tables_compacted
         .contains(&CANON_TABLE_ENTITIES.to_string()));
 }
+
+#[tokio::test]
+async fn w3c10_finalize_manifest_clear_pre_migrate_and_map_prune_stats() {
+    // 1) finalize_manifest_after_migrate Err rolls back mutated table and keeps old manifest (L314-318).
+    let dir = TempMigrateDir::new("w3c10-finalize");
+    let pp = dir.path_str();
+    let mut store = CanonStore::open(&pp).await.unwrap();
+    store
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "e-before",
+            "character",
+            "林",
+            1,
+        ))
+        .await
+        .unwrap();
+    let pre_ver = store.table_version(CANON_TABLE_ENTITIES).await.unwrap();
+    store
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "e-after",
+            "character",
+            "渊",
+            2,
+        ))
+        .await
+        .unwrap();
+    let mut pre_versions = HashMap::new();
+    pre_versions.insert(CANON_TABLE_ENTITIES.to_string(), pre_ver);
+
+    let old_version = SchemaVersion(1);
+    let target = crate::canon::types::CURRENT_SCHEMA_VERSION;
+    store.manifest = SchemaManifest::new(old_version);
+    let plan = plan_migration(old_version, target);
+    let mut next_manifest = store.manifest.clone();
+    next_manifest.apply_plan(&plan);
+
+    let err = store
+        .finalize_manifest_after_migrate(
+            plan.clone(),
+            next_manifest.clone(),
+            Err("injected save_manifest failure".to_string()),
+            &[CANON_TABLE_ENTITIES],
+            &pre_versions,
+        )
+        .await
+        .expect_err("save_manifest error must return Err and roll back");
+    assert!(err.contains("injected save_manifest failure"), "{err}");
+    assert_eq!(store.manifest.version, old_version);
+    let ent_table = store
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(ent_table.count_rows(None).await.unwrap(), 1);
+
+    // 2) finalize_manifest_after_migrate Ok updates in-memory manifest.
+    let applied = store
+        .finalize_manifest_after_migrate(plan, next_manifest.clone(), Ok(()), &[], &HashMap::new())
+        .await
+        .expect("Ok save_res must commit manifest");
+    assert_eq!(applied.to, target);
+    assert_eq!(store.manifest.version, target);
+
+    // 3) clear_pre_migrate_and_invalidate_res Err and Ok paths (L356).
+    let clear_err = store
+        .clear_pre_migrate_and_invalidate_res(Err("clear pre_migrate boom".to_string()))
+        .expect_err("clear_res Err must propagate");
+    assert_eq!(clear_err, "clear pre_migrate boom");
+    assert!(store.clear_pre_migrate_and_invalidate_res(Ok(())).is_ok());
+
+    // 4) map_prune_stats None and Some paths (L481-483).
+    let mut stats = OptimizeStats::default();
+    assert_eq!(map_prune_stats(&stats), (0, 0));
+    let prune = stats.prune.get_or_insert_with(Default::default);
+    prune.bytes_removed = 128;
+    prune.old_versions = 3;
+    assert_eq!(map_prune_stats(&stats), (128, 3));
+}

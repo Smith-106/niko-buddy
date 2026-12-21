@@ -903,3 +903,77 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
         .unwrap();
     clear_remote_credential_cache();
 }
+
+#[tokio::test]
+async fn w3c10_resolve_and_pin_addrs_with_handles_empty_blocked_and_dedup() {
+    // 1) empty DNS results (L470-475)
+    let empty_err = resolve_and_pin_addrs_with(
+        "empty.example",
+        443,
+        "https://empty.example/mcp",
+        false,
+        |_, _| async { Ok(Vec::new()) },
+    )
+    .await
+    .expect_err("empty DNS must fail");
+    match empty_err {
+        McpError::Transport(msg) => assert!(msg.contains("empty addresses"), "{msg}"),
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+
+    // 2) allow_loopback = false blocks 127.0.0.1 (L476-485)
+    let loop_err = resolve_and_pin_addrs_with(
+        "loop.example",
+        443,
+        "https://loop.example/mcp",
+        false,
+        |_, _| async { Ok(vec!["127.0.0.1:443".parse().unwrap()]) },
+    )
+    .await
+    .expect_err("loopback must be blocked when allow_loopback=false");
+    match loop_err {
+        McpError::Transport(msg) => assert!(msg.contains("blocked IP"), "{msg}"),
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+
+    // 3) allow_loopback = true still blocks metadata IP 169.254.169.254 (L476-485)
+    let meta_err = resolve_and_pin_addrs_with(
+        "meta.example",
+        443,
+        "https://meta.example/mcp",
+        true,
+        |_, _| async { Ok(vec!["169.254.169.254:443".parse().unwrap()]) },
+    )
+    .await
+    .expect_err("link-local metadata IP must stay blocked");
+    match meta_err {
+        McpError::Transport(msg) => assert!(msg.contains("blocked IP"), "{msg}"),
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+
+    // 4) port == 0 replacement + sort + dedup (L490-491)
+    let pinned = resolve_and_pin_addrs_with(
+        "ok.example",
+        8443,
+        "https://ok.example:8443/mcp",
+        true,
+        |_, _| async {
+            Ok(vec![
+                "93.184.216.34:0".parse().unwrap(),
+                "127.0.0.1:8443".parse().unwrap(),
+                "93.184.216.34:8443".parse().unwrap(),
+                "1.1.1.1:0".parse().unwrap(),
+            ])
+        },
+    )
+    .await
+    .expect("valid addrs should succeed");
+    assert_eq!(
+        pinned,
+        vec![
+            "1.1.1.1:8443".parse().unwrap(),
+            "93.184.216.34:8443".parse().unwrap(),
+            "127.0.0.1:8443".parse().unwrap(),
+        ]
+    );
+}

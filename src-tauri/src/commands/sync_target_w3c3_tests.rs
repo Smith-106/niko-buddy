@@ -400,7 +400,7 @@ fn w3c3_dyn_dispatch_push_pull_manifest_journal_and_rollback_errors() {
         .expect("refuse stale ok");
         assert_eq!(refused.decision, "refuse_stale");
 
-        // 10) commit_refused_pull journal 错误（journal 路径是目录）
+        // 10) RefuseStale journal 错误（journal 路径是目录）
         let ctx_refuse_err = PullCommitCtx {
             project_path: &proj_bad_journal,
             remote_staging: &dummy_stage,
@@ -414,7 +414,14 @@ fn w3c3_dyn_dispatch_push_pull_manifest_journal_and_rollback_errors() {
             base_content_hash: None,
             elapsed_ms: 1,
         };
-        assert!(commit_refused_pull(&ctx_refuse_err, 5, 1).is_err());
+        assert!(commit_pull_decision(
+            &ctx_refuse_err,
+            PullDecision::RefuseStale {
+                local: 5,
+                remote: 1
+            }
+        )
+        .is_err());
     });
 }
 

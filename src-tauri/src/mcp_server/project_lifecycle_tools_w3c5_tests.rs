@@ -221,3 +221,95 @@ async fn w3c9_project_lifecycle_rejects_protected_dir_paths() {
         crate::mcp_server::protocol::PERMISSION_DENIED
     );
 }
+
+#[test]
+fn w3c10_resolve_create_parent_rejects_unsafe_existing_parent() {
+    let tmp = W3c9TempDirGuard::new("create-unsafe-parent");
+    let raw = tmp.0.to_string_lossy().to_string();
+    let err = resolve_create_parent_with(
+        &tmp.0,
+        &raw,
+        "BookX",
+        LifecyclePathChecks {
+            is_ancestor_trusted: &|_| Ok(true),
+            is_target_trusted: &|_| Ok(true),
+            canon_dir: &|_| Err("unsafe symlink parent".to_string()),
+        },
+    )
+    .expect_err("existing parent failing canon_dir must fail");
+    assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+    assert!(
+        err.message.contains("parentDir 目录状态不安全"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn w3c10_resolve_create_parent_rejects_untrusted_candidate_target() {
+    let tmp = W3c9TempDirGuard::new("create-untrusted-target");
+    let raw = tmp.0.to_string_lossy().to_string();
+    let err = resolve_create_parent_with(
+        &tmp.0,
+        &raw,
+        "BookY",
+        LifecyclePathChecks {
+            is_ancestor_trusted: &|_| Ok(true),
+            is_target_trusted: &|_| Ok(false),
+            canon_dir: &|p| Ok(p.to_string()),
+        },
+    )
+    .expect_err("untrusted candidate target must fail");
+    assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+    assert!(
+        err.message.contains("超出受信任工作区范围"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn w3c10_resolve_open_path_rejects_untrusted_target() {
+    let tmp = W3c9TempDirGuard::new("open-untrusted");
+    let raw = tmp.0.to_string_lossy().to_string();
+    let err = resolve_open_path_with(
+        &tmp.0,
+        &raw,
+        "open",
+        LifecyclePathChecks {
+            is_ancestor_trusted: &|_| Ok(true),
+            is_target_trusted: &|_| Ok(false),
+            canon_dir: &|p| Ok(p.to_string()),
+        },
+    )
+    .expect_err("untrusted open target must fail");
+    assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+    assert!(
+        err.message.contains("已拒绝 project.open"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn w3c10_resolve_open_path_propagates_canon_error() {
+    let tmp = W3c9TempDirGuard::new("open-canon-err");
+    let raw = tmp.0.to_string_lossy().to_string();
+    let err = resolve_open_path_with(
+        &tmp.0,
+        &raw,
+        "switch",
+        LifecyclePathChecks {
+            is_ancestor_trusted: &|_| Ok(true),
+            is_target_trusted: &|_| Ok(true),
+            canon_dir: &|_| Err("canon boom".to_string()),
+        },
+    )
+    .expect_err("canon error must propagate");
+    assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+    assert!(
+        err.message.contains("目标项目路径安全校验失败"),
+        "{}",
+        err.message
+    );
+}

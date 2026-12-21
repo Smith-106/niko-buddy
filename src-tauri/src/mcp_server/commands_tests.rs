@@ -1313,3 +1313,70 @@ fn w3c7_mcp_server_start_propagates_vault_error() {
     // L67: ensure_profile_tokens error propagates out of mcp_server_start.
     assert!(invoke_ipc_json(&win, "mcp_server_start", json!({})).is_err());
 }
+
+#[test]
+fn w3c10_mcp_server_start_and_rotate_fail_when_default_port_occupied() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault = VaultStubGuard::install();
+    let _blocker =
+        std::net::TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).expect("bind DEFAULT_PORT");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    // L78: mcp_server_start fails after bind retries when DEFAULT_PORT is occupied.
+    let start_err = invoke_ipc_json(&win, "mcp_server_start", json!({}))
+        .expect_err("start must fail when DEFAULT_PORT is occupied");
+    assert!(
+        start_err
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed after retries"),
+        "{start_err}"
+    );
+
+    // L367: mcp_server_rotate_token stops running port-0 server then fails rebinding DEFAULT_PORT.
+    let temp_server = tauri::async_runtime::block_on(start_headless_for_test(
+        test_tokens("w3c10-rot"),
+        session::SessionScope::Read,
+    ))
+    .expect("start temp port-0 server");
+    app.state::<McpServerHandle>().replace(Some(temp_server));
+    let rotate_err = invoke_ipc_json(&win, "mcp_server_rotate_token", json!({}))
+        .expect_err("rotate must fail when DEFAULT_PORT is occupied");
+    assert!(
+        rotate_err
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed after retries"),
+        "{rotate_err}"
+    );
+    app.state::<McpServerHandle>().stop();
+}
+
+#[test]
+fn w3c10_mcp_server_commands_reject_missing_managed_state() {
+    let _gate = global_test_serial();
+    let (_app, win) = build_mock_app(|builder| {
+        builder.invoke_handler(tauri::generate_handler![
+            mcp_server_stop,
+            mcp_server_status,
+            mcp_server_rotate_token,
+            trusted_workspace_roots_get,
+        ])
+    });
+
+    for cmd in [
+        "mcp_server_stop",
+        "mcp_server_status",
+        "mcp_server_rotate_token",
+        "trusted_workspace_roots_get",
+    ] {
+        assert!(
+            invoke_ipc_json(&win, cmd, json!({})).is_err(),
+            "{cmd} must fail when required Tauri State is not managed"
+        );
+    }
+}

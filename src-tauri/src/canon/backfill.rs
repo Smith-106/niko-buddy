@@ -237,22 +237,69 @@ fn build_chunk_batches(
     }
 }
 
-async fn backfill_table_kind(
-    db: &Connection,
-    existing_tables: &[String],
-    kind: CanonTableKind,
-) -> Result<(usize, usize), String> {
-    let table_name = kind.table_name();
-    if !existing_tables.iter().any(|t| t == table_name) {
-        return Ok((0, 0));
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+trait CanonTableOps: Sync {
+    fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>>;
+    fn query_null_fts(
+        &self,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::arrow::SendableRecordBatchStream>>;
+    fn delete_where<'a>(
+        &'a self,
+        predicate: &'a str,
+    ) -> BoxFut<'a, lancedb::Result<lancedb::table::DeleteResult>>;
+    fn add_batches(
+        &self,
+        batches: Vec<RecordBatch>,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::table::AddResult>>;
+    fn count_all(&self) -> BoxFut<'_, lancedb::Result<usize>>;
+    fn create_fts_index(&self) -> BoxFut<'_, lancedb::Result<()>>;
+}
+
+impl CanonTableOps for Table {
+    fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>> {
+        Box::pin(self.schema())
     }
 
-    let table = err_table(
-        db.open_table(table_name).execute().await,
-        "Open",
-        table_name,
-        " error",
-    )?;
+    fn query_null_fts(
+        &self,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::arrow::SendableRecordBatchStream>> {
+        let table = self.clone();
+        Box::pin(async move { table.query().only_if("fts_text IS NULL").execute().await })
+    }
+
+    fn delete_where<'a>(
+        &'a self,
+        predicate: &'a str,
+    ) -> BoxFut<'a, lancedb::Result<lancedb::table::DeleteResult>> {
+        Box::pin(self.delete(predicate))
+    }
+
+    fn add_batches(
+        &self,
+        batches: Vec<RecordBatch>,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::table::AddResult>> {
+        Box::pin(self.add(batches).execute())
+    }
+
+    fn count_all(&self) -> BoxFut<'_, lancedb::Result<usize>> {
+        Box::pin(self.count_rows(None))
+    }
+
+    fn create_fts_index(&self) -> BoxFut<'_, lancedb::Result<()>> {
+        Box::pin(
+            self.create_index(&["fts_text"], Index::FTS(FtsIndexBuilder::default()))
+                .replace(true)
+                .execute(),
+        )
+    }
+}
+
+async fn backfill_table_kind_with<T: CanonTableOps>(
+    table_name: &str,
+    table: &T,
+    kind: CanonTableKind,
+) -> Result<(usize, usize), String> {
     let target_schema = err_table(table.schema().await, "Schema", table_name, " error")?;
     if target_schema.field_with_name("fts_text").is_err() {
         return Ok((0, 0));
@@ -260,7 +307,7 @@ async fn backfill_table_kind(
 
     let batches: Vec<RecordBatch> = err_table(
         err_table(
-            table.query().only_if("fts_text IS NULL").execute().await,
+            table.query_null_fts().await,
             "Query NULL fts_text on",
             table_name,
             "",
@@ -309,13 +356,13 @@ async fn backfill_table_kind(
             .collect::<Vec<_>>()
             .join(", ");
         err_table(
-            table.delete(&format!("id IN ({id_list})")).await,
+            table.delete_where(&format!("id IN ({id_list})")).await,
             "Delete backfill chunk on",
             table_name,
             "",
         )?;
         err_table(
-            table.add(aligned).execute().await,
+            table.add_batches(aligned).await,
             "Add backfill chunk on",
             table_name,
             "",
@@ -324,6 +371,24 @@ async fn backfill_table_kind(
     }
 
     Ok((backfilled, skipped))
+}
+
+async fn backfill_table_kind(
+    db: &Connection,
+    existing_tables: &[String],
+    kind: CanonTableKind,
+) -> Result<(usize, usize), String> {
+    let table_name = kind.table_name();
+    if !existing_tables.iter().any(|t| t == table_name) {
+        return Ok((0, 0));
+    }
+    let table = err_table(
+        db.open_table(table_name).execute().await,
+        "Open",
+        table_name,
+        " error",
+    )?;
+    backfill_table_kind_with(table_name, &table, kind).await
 }
 
 /// 扫描并回填 `canon_entities` / `canon_edges` / `canon_episodes` 中所有 `fts_text IS NULL` 行。
@@ -348,33 +413,27 @@ pub async fn backfill_null_fts_text(project_path: &str) -> Result<CanonBackfillR
     Ok(report)
 }
 
-/// 为三张非空 Canon 表的 `fts_text` 列构建或刷新 Tantivy FTS 索引（`.replace(true)` 覆盖旧索引）。
-pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, String> {
-    let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .ctx("List tables for canon FTS index")?;
-
+async fn ensure_all_canon_fts_indices_with<'a, T, F>(
+    existing_tables: &[String],
+    mut open_table: F,
+) -> Result<usize, String>
+where
+    T: CanonTableOps,
+    F: FnMut(&'static str) -> BoxFut<'a, Result<T, String>>,
+{
     let mut built = 0usize;
     for kind in CanonTableKind::ALL {
         let table_name = kind.table_name();
-        if !tables.iter().any(|t| t == table_name) {
+        if !existing_tables.iter().any(|t| t == table_name) {
             continue;
         }
-        let table = err_table(
-            db.open_table(table_name).execute().await,
-            "Open",
-            table_name,
-            " for FTS index",
-        )?;
+        let table = open_table(table_name).await?;
         let schema = err_table(table.schema().await, "Schema", table_name, " for FTS index")?;
         if schema.field_with_name("fts_text").is_err() {
             continue;
         }
         let rows = err_table(
-            table.count_rows(None).await,
+            table.count_all().await,
             "Count rows on",
             table_name,
             " for FTS index",
@@ -383,11 +442,7 @@ pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, S
             continue;
         }
         err_table(
-            table
-                .create_index(&["fts_text"], Index::FTS(FtsIndexBuilder::default()))
-                .replace(true)
-                .execute()
-                .await,
+            table.create_fts_index().await,
             "Create FTS index on",
             table_name,
             "",
@@ -395,6 +450,28 @@ pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, S
         built += 1;
     }
     Ok(built)
+}
+
+/// 为三张非空 Canon 表的 `fts_text` 列构建或刷新 Tantivy FTS 索引（`.replace(true)` 覆盖旧索引）。
+pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, String> {
+    let db = get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .ctx("List tables for canon FTS index")?;
+    ensure_all_canon_fts_indices_with(&tables, |table_name| {
+        let db = db.clone();
+        Box::pin(async move {
+            err_table(
+                db.open_table(table_name).execute().await,
+                "Open",
+                table_name,
+                " for FTS index",
+            )
+        })
+    })
+    .await
 }
 
 /// 在 `CanonStore::open` 执行迁移 lock 内调用，不重入 `CanonStore::open`，避免自锁。
@@ -926,8 +1003,16 @@ pub(crate) async fn recall_canon_vectors(
         .await
         .ctx("Canon vector search collect")?;
 
+    extract_recall_items(&batches, specific_type, limit)
+}
+
+fn extract_recall_items(
+    batches: &[RecordBatch],
+    specific_type: Option<&str>,
+    limit: usize,
+) -> Result<Vec<RecallItem>, String> {
     let mut out = Vec::new();
-    for batch in &batches {
+    for batch in batches {
         let entity_ids = batch
             .column_by_name("entity_id")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>())

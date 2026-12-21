@@ -979,3 +979,97 @@ fn w3c8_unix_worker_loop_eloop_logs_change_handling_error() {
     drop(tx);
     worker.join().expect("eloop worker exits cleanly");
 }
+
+#[test]
+fn w3c10_live_watcher_corrupt_rescan_queue_and_remaining_zero() {
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("w3c10-sync");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+
+    // 1) Live watcher callback path (L342-344): write QM/inotify-live.md and poll up to 2s.
+    let live_root = tmp.0.join("live");
+    fs::create_dir_all(live_root.join("QM")).unwrap();
+    fs::create_dir_all(live_root.join(".niko-buddy")).unwrap();
+    let (watcher, _wroot, _wq) = start_project_file_watcher_blocking(
+        app.handle(),
+        "p-w3c10-live",
+        &live_root.to_string_lossy(),
+        None,
+    )
+    .expect("start live watcher");
+    fs::write(live_root.join("QM/inotify-live.md"), b"live-change").unwrap();
+    let mut saw_live = false;
+    for _ in 0..40 {
+        if let Ok(snap) = read_snapshot(&live_root) {
+            if snap.files.contains_key("QM/inotify-live.md") {
+                saw_live = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(watcher);
+    assert!(
+        saw_live,
+        "live watcher must ingest QM/inotify-live.md within 2s"
+    );
+
+    // 2) Empty project + corrupt queue -> rescan_watch_roots fails at process_queue (L667).
+    let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+    let bad_q_root = tmp.0.join("bad-q");
+    fs::create_dir_all(bad_q_root.join(".niko-buddy")).unwrap();
+    fs::write(
+        bad_q_root.join(".niko-buddy/file-change-queue.json"),
+        b"{bad-queue",
+    )
+    .unwrap();
+    let err_rescan = rescan_watch_roots(
+        app.handle(),
+        &bad_q_root,
+        "p-w3c10-badq",
+        &SourceWatchConfig::default(),
+        active_gen,
+    )
+    .expect_err("corrupt queue must fail rescan_watch_roots");
+    assert!(!err_rescan.is_empty());
+
+    // 3) Worker loop with rescan_on=true, rescan_ms=20, debounce=40 + 1 valid event (L242-244).
+    let loop_root = tmp.0.join("rem-zero");
+    fs::create_dir_all(loop_root.join("QM")).unwrap();
+    fs::create_dir_all(loop_root.join(".niko-buddy")).unwrap();
+    let evt_path = loop_root.join("QM/evt.md");
+    fs::write(&evt_path, b"evt").unwrap();
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(8);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let worker_root = loop_root.clone();
+    let worker_app = app.handle().clone();
+    let worker = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx,
+            overflow,
+            worker_app,
+            worker_root,
+            "p-w3c10-rem0".to_string(),
+            SourceWatchConfig::default(),
+            active_gen,
+            Duration::from_millis(40),
+            20,
+            true,
+        );
+    });
+    tx.send(evt_path).expect("send valid event");
+    std::thread::sleep(Duration::from_millis(120));
+    drop(tx);
+    worker.join().expect("worker loop exits cleanly");
+    assert!(read_snapshot(&loop_root)
+        .unwrap()
+        .files
+        .contains_key("QM/evt.md"));
+}

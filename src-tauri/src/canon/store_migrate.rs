@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use arrow_array::{Array, StringArray};
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
-use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction};
+use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction, OptimizeStats};
 use lancedb::Table;
 
 use super::store::CanonStore;
@@ -311,14 +311,42 @@ impl CanonStore {
         // 4) 先落盘新 manifest，成功后再更新内存 self.manifest；失败则逆序回滚全部已改表
         let mut next_manifest = self.manifest.clone();
         next_manifest.apply_plan(&plan);
-        if let Err(e) = Self::save_manifest(&self.db, &next_manifest).await {
-            let err = Self::rollback_err(&self.db, &mutated_tables, &pre_versions, e).await;
+        let save_res = Self::save_manifest(&self.db, &next_manifest).await;
+        self.finalize_manifest_after_migrate(
+            plan,
+            next_manifest,
+            save_res,
+            &mutated_tables,
+            &pre_versions,
+        )
+        .await
+    }
+
+    async fn finalize_manifest_after_migrate(
+        &mut self,
+        plan: MigrationPlan,
+        next_manifest: SchemaManifest,
+        save_res: Result<(), String>,
+        mutated_tables: &[&str],
+        pre_versions: &HashMap<String, u64>,
+    ) -> Result<MigrationPlan, String> {
+        if let Err(e) = save_res {
+            let err = Self::rollback_err(&self.db, mutated_tables, pre_versions, e).await;
             super::store::invalidate_canon_store_cache(&self.project_path);
             return Err(err);
         }
         self.manifest = next_manifest;
         super::store::invalidate_canon_store_cache(&self.project_path);
         Ok(plan)
+    }
+
+    fn clear_pre_migrate_and_invalidate_res(
+        &self,
+        clear_res: Result<(), String>,
+    ) -> Result<(), String> {
+        clear_res?;
+        super::store::invalidate_canon_store_cache(&self.project_path);
+        Ok(())
     }
 
     /// rollback：物理回退各表 schema 到迁移前 LanceDB 版本（checkout+restore），
@@ -353,9 +381,8 @@ impl CanonStore {
         self.manifest.rollback_to(target);
         Self::save_manifest(&self.db, &self.manifest).await?;
         // 清空捕获版本（已回退）
-        Self::save_lance_pre_migrate(&self.db, &HashMap::new()).await?;
-        super::store::invalidate_canon_store_cache(&self.project_path);
-        Ok(())
+        let clear_res = Self::save_lance_pre_migrate(&self.db, &HashMap::new()).await;
+        self.clear_pre_migrate_and_invalidate_res(clear_res)
     }
 
     // ── compaction + 版本保留 + 磁盘指标 ──
@@ -476,11 +503,7 @@ impl CanonStore {
             .await
             .ctx("prune")?;
 
-        if let Some(ref p) = stats.prune {
-            Ok((p.bytes_removed, p.old_versions))
-        } else {
-            Ok((0, 0))
-        }
+        Ok(map_prune_stats(&stats))
     }
 
     /// 磁盘占用指标（bytes）。遍历 LanceDB 目录按表子目录区分。
@@ -536,6 +559,13 @@ impl CanonStore {
             meta_bytes,
             total_bytes,
         })
+    }
+}
+
+fn map_prune_stats(stats: &OptimizeStats) -> (u64, u64) {
+    match stats.prune {
+        Some(ref p) => (p.bytes_removed, p.old_versions),
+        None => (0, 0),
     }
 }
 

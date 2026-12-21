@@ -641,3 +641,26 @@ mod w3c9_tests {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c10_unix_ensure_parent_dir_safe_readonly_root() {
+    let dir = DirGuard::new("w3c10-ro-root");
+    let ro_root = dir.0.join("ro-root");
+    fs::create_dir_all(&ro_root).expect("mkdir ro_root");
+    let orig = fs::metadata(&ro_root)
+        .expect("stat ro_root")
+        .permissions()
+        .mode();
+    fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _restore = ModeRestore(ro_root.clone(), orig);
+    let probe = ro_root.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return;
+    }
+    // L354: create_dir fails inside 0o555 root.
+    let err = ensure_parent_dir_safe(&ro_root, &ro_root.join("sub/file.md"))
+        .expect_err("0o555 root must fail create_dir in ensure_parent_dir_safe");
+    assert!(err.contains("创建目录"), "{err}");
+}

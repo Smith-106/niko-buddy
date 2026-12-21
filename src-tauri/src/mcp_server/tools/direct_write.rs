@@ -369,12 +369,34 @@ pub(super) fn direct_write_with_audit(
     direct_write_with_audit_inner(project_path, tool, virtual_path, contents, &append)
 }
 
+type AuditAppendFn<'a> =
+    &'a dyn Fn(&mut std::fs::File, &DirectWriteAudit<'_>) -> Result<(), String>;
+type ReadbackHashFn<'a> = &'a dyn Fn(&Path) -> Result<Option<String>, String>;
+
 fn direct_write_with_audit_inner(
     project_path: &str,
     tool: &'static str,
     virtual_path: &str,
     contents: &str,
-    append: &dyn Fn(&mut std::fs::File, &DirectWriteAudit<'_>) -> Result<(), String>,
+    append: AuditAppendFn<'_>,
+) -> Result<Value, ToolError> {
+    direct_write_with_audit_and_readback_inner(
+        project_path,
+        tool,
+        virtual_path,
+        contents,
+        append,
+        &file_hash,
+    )
+}
+
+fn direct_write_with_audit_and_readback_inner(
+    project_path: &str,
+    tool: &'static str,
+    virtual_path: &str,
+    contents: &str,
+    append: AuditAppendFn<'_>,
+    readback_hash: ReadbackHashFn<'_>,
 ) -> Result<Value, ToolError> {
     let _mutation = crate::commands::fs::lock_file_mutations().map_err(ToolError::internal)?;
     let project = crate::mcp_server::writes::canonical_project(Path::new(project_path))
@@ -423,7 +445,7 @@ fn direct_write_with_audit_inner(
     crate::commands::fs::write_atomic_physical_bytes(&physical, bytes)
         .ctx("写入失败（目标未改动）")
         .map_err(ToolError::internal)?;
-    let readback = file_hash(&physical);
+    let readback = readback_hash(&physical);
 
     // rename 已发生：即使回读见到更晚的内容，审计也只记录本次实际提交的字节身份。
     let record = DirectWriteAudit {
@@ -628,6 +650,22 @@ impl crate::mcp_server::registry::McpTool for MemoryWriteTool {
 }
 
 pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, ToolError> {
+    undo_direct_writes_with_audit(project_path, n, append_audit_line)
+}
+
+pub(super) fn undo_direct_writes_with_audit(
+    project_path: &str,
+    n: usize,
+    append: impl Fn(&mut std::fs::File, &DirectWriteAudit<'_>) -> Result<(), String>,
+) -> Result<Value, ToolError> {
+    undo_direct_writes_with_audit_inner(project_path, n, &append)
+}
+
+fn undo_direct_writes_with_audit_inner(
+    project_path: &str,
+    n: usize,
+    append: AuditAppendFn<'_>,
+) -> Result<Value, ToolError> {
     let _mutation = crate::commands::fs::lock_file_mutations().map_err(ToolError::internal)?;
     let project = crate::mcp_server::writes::canonical_project(Path::new(project_path))
         .map_err(ToolError::internal)?;
@@ -684,8 +722,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
                 after_hash: identity.before_hash.to_ascii_lowercase(),
                 snapshot_ref: Some(identity.snapshot_ref.clone()),
             };
-            append_audit_line(&mut audit_file, &intent)
-                .ctx("回滚意图未能同步到审计，未执行还原")?;
+            append(&mut audit_file, &intent).ctx("回滚意图未能同步到审计，未执行还原")?;
             let result = crate::mcp_server::writes::restore_snapshot(
                 &project,
                 &identity.snapshot_ref,
@@ -705,7 +742,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
                 after_hash,
                 ..intent
             };
-            if let Err(e) = append_audit_line(&mut audit_file, &record) {
+            if let Err(e) = append(&mut audit_file, &record) {
                 return Err(format!("已还原但审计落盘失败: {e}；回滚意图和快照已保留"));
             }
             Ok(json!({

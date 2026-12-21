@@ -166,28 +166,49 @@ fn isolate_llm_api_key_env(cmd: &mut Command) {
     }
 }
 
+type BuildCodexCommandFn =
+    fn(&std::path::Path, &[String], Option<&std::path::Path>) -> Result<Command, String>;
+
 async fn probe_codex_version_with_timeout(
     path: &std::path::Path,
     model: Option<String>,
     timeout: Duration,
 ) -> DetectResult {
+    probe_codex_version_with_builder(
+        path,
+        model,
+        timeout,
+        None,
+        super::cli_resolver::build_safe_cli_command,
+    )
+    .await
+}
+
+async fn probe_codex_version_with_builder(
+    path: &std::path::Path,
+    model: Option<String>,
+    timeout: Duration,
+    path_env_override: Option<String>,
+    build_cmd: BuildCodexCommandFn,
+) -> DetectResult {
     let path_str = path.to_string_lossy().to_string();
-    let mut cmd =
-        match super::cli_resolver::build_safe_cli_command(path, &["--version".to_string()], None) {
-            Ok(cmd) => cmd,
-            Err(error) => {
-                return DetectResult {
-                    installed: false,
-                    version: None,
-                    path: Some(path_str),
-                    model,
-                    error: Some(error),
-                };
-            }
-        };
+    let mut cmd = match build_cmd(path, &["--version".to_string()], None) {
+        Ok(cmd) => cmd,
+        Err(error) => {
+            return DetectResult {
+                installed: false,
+                version: None,
+                path: Some(path_str),
+                model,
+                error: Some(error),
+            };
+        }
+    };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
-    if let Some(path_env) = child_path_env().await {
+    if let Some(path_env) = path_env_override {
+        cmd.env("PATH", path_env);
+    } else if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
     cmd.kill_on_drop(true);
@@ -337,8 +358,8 @@ fn take_codex_child_pipes(
     Ok((stdin, stdout, stderr))
 }
 
-async fn write_codex_cli_stdin(
-    stdin: &mut tokio::process::ChildStdin,
+async fn write_codex_cli_stdin_to<W: tokio::io::AsyncWrite + Unpin>(
+    stdin: &mut W,
     prompt: &str,
 ) -> Result<(), String> {
     stdin
@@ -346,6 +367,13 @@ async fn write_codex_cli_stdin(
         .await
         .ctx("Failed to write to codex stdin")?;
     stdin.flush().await.ctx("Failed to flush codex stdin")
+}
+
+async fn write_codex_cli_stdin(
+    stdin: &mut tokio::process::ChildStdin,
+    prompt: &str,
+) -> Result<(), String> {
+    write_codex_cli_stdin_to(stdin, prompt).await
 }
 
 #[allow(clippy::too_many_arguments)]

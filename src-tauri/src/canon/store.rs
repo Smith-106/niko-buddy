@@ -114,6 +114,7 @@ pub(super) use store_cache::rollback_table_to_version;
 use store_cache::{
     clear_pending_backfill_marker_async, commit_canon_store_cache_if_epoch, migrate_lock,
     pending_backfill_marker_exists_async, pending_backfill_marker_path,
+    reconcile_locked_manifest_action, retry_pending_backfill_with,
     write_pending_backfill_marker_async, CANON_STORE_CACHE_EPOCH, UPSERT_CHUNK_SIZE,
 };
 #[cfg(test)]
@@ -241,19 +242,12 @@ impl CanonStore {
         if store.manifest.version < CURRENT_SCHEMA_VERSION {
             let _guard = migrate_lock().lock().await;
             // 双检磁盘 manifest，防止并发 open 重复触发 add_columns
-            let latest = Self::load_manifest(&store.db)
-                .await?
-                .unwrap_or_else(|| SchemaManifest::new(SchemaVersion(1)));
-            if latest.version > CURRENT_SCHEMA_VERSION {
-                invalidate_canon_store_cache(project_path);
-                return Err(format!(
-                    "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
-                    latest.version.get(),
-                    CURRENT_SCHEMA_VERSION.get()
-                ));
-            }
+            let (latest, needs_migrate) = reconcile_locked_manifest_action(
+                project_path,
+                Self::load_manifest(&store.db).await,
+            )?;
             store.manifest = latest;
-            if store.manifest.version < CURRENT_SCHEMA_VERSION {
+            if needs_migrate {
                 // DEF-034 / DEF-W2-023: 先落盘 pending-backfill 标记再升级 manifest，
                 // 落盘失败立即 fail-closed 返回 Err，绝不缓存 CURRENT_SCHEMA_VERSION。
                 write_pending_backfill_marker_async(&pending_marker).await?;
@@ -279,23 +273,22 @@ impl CanonStore {
             }
         } else if backfill_still_pending {
             let _guard = migrate_lock().lock().await;
-            if pending_backfill_marker_exists_async(&pending_marker).await? {
-                match crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
-                    .await
-                {
-                    Ok(_) => {
-                        clear_pending_backfill_marker_async(&pending_marker).await;
-                        backfill_still_pending = false;
-                    }
-                    Err(err) => {
-                        log::error!(
-                            "[canon_store] pending post-migrate backfill retry failed: {err}"
-                        );
-                    }
-                }
-            } else {
-                backfill_still_pending = false;
-            }
+            backfill_still_pending = retry_pending_backfill_with(
+                pending_backfill_marker_exists_async(&pending_marker).await,
+                || {
+                    let project = store.project_path.clone();
+                    Box::pin(async move {
+                        crate::canon::backfill::backfill_and_index_post_migrate(&project)
+                            .await
+                            .map(|_| ())
+                    })
+                },
+                || {
+                    let marker = pending_marker.clone();
+                    Box::pin(async move { clear_pending_backfill_marker_async(&marker).await })
+                },
+            )
+            .await?;
         }
         if store.manifest.version == CURRENT_SCHEMA_VERSION && !backfill_still_pending {
             commit_canon_store_cache_if_epoch(

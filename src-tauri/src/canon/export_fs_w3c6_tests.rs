@@ -399,3 +399,92 @@ fn w3c8_unix_enumerate_dir_non_exec_subdir_and_probe_eacces() {
     }
     drop(guard_p);
 }
+
+#[test]
+fn w3c10_enumerate_dir_with_check_and_copy_write_err() {
+    use std::cell::Cell;
+
+    let dir = W3c6TempDir::new("w3c10-enum-check");
+
+    // 1) Root check returning Err (L319).
+    let root = dir.path().join("root-err");
+    fs::create_dir_all(&root).unwrap();
+    let err_root = enumerate_dir_with_check(&root, DRAFTS_PREFIX, &|_| Err("root err".into()))
+        .expect_err("root check err must fail");
+    assert!(err_root.contains("root err"), "{err_root}");
+
+    // 2) Child entry returning Ok(true) is skipped (L339).
+    let root_skip = dir.path().join("root-skip");
+    fs::create_dir_all(&root_skip).unwrap();
+    let keep = root_skip.join("keep.md");
+    let skip = root_skip.join("skip.md");
+    fs::write(&keep, b"keep").unwrap();
+    fs::write(&skip, b"skip").unwrap();
+    let listed = enumerate_dir_with_check(&root_skip, DRAFTS_PREFIX, &|p| Ok(p == skip)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, "drafts/keep.md");
+
+    // 3) 2-file dir where 1st non-root check returns Err (hits L342-343, L330, L350-355/L374-379).
+    let calls2 = Cell::new(0usize);
+    let err2 = enumerate_dir_with_check(&root_skip, DRAFTS_PREFIX, &|_| {
+        let n = calls2.get() + 1;
+        calls2.set(n);
+        if n == 2 {
+            Err("first child err".into())
+        } else {
+            Ok(false)
+        }
+    })
+    .expect_err("first child err must fail");
+    assert!(err2.contains("first child err"), "{err2}");
+
+    // 4) 1-file dir where that entry returns Err (hits L374-379).
+    let root_one = dir.path().join("root-one");
+    fs::create_dir_all(&root_one).unwrap();
+    fs::write(root_one.join("only.md"), b"only").unwrap();
+    let calls1 = Cell::new(0usize);
+    let err1 = enumerate_dir_with_check(&root_one, DRAFTS_PREFIX, &|_| {
+        let n = calls1.get() + 1;
+        calls1.set(n);
+        if n == 2 {
+            Err("only child err".into())
+        } else {
+            Ok(false)
+        }
+    })
+    .expect_err("only child err must fail");
+    assert!(err1.contains("only child err"), "{err1}");
+
+    // 5) Loop re-check (3rd check: root -> filter_entry -> loop) returning Ok(true) (L363-364).
+    let calls_skip = Cell::new(0usize);
+    let rechecked_skip = enumerate_dir_with_check(&root_one, DRAFTS_PREFIX, &|_| {
+        let n = calls_skip.get() + 1;
+        calls_skip.set(n);
+        Ok(n == 3)
+    })
+    .unwrap();
+    assert!(rechecked_skip.is_empty());
+
+    // 6) Loop re-check (3rd check) returning Err (L363).
+    let calls_err = Cell::new(0usize);
+    let rechecked_err = enumerate_dir_with_check(&root_one, DRAFTS_PREFIX, &|_| {
+        let n = calls_err.get() + 1;
+        calls_err.set(n);
+        if n == 3 {
+            Err("recheck err".into())
+        } else {
+            Ok(false)
+        }
+    })
+    .expect_err("recheck err must fail");
+    assert!(rechecked_err.contains("recheck err"), "{rechecked_err}");
+
+    // 7) copy_and_hash hitting L433 write_all Err via ZipWriter without start_file.
+    let src_path = dir.path().join("payload.bin");
+    fs::write(&src_path, b"hello copy_and_hash").unwrap();
+    let mut src_file = fs::File::open(&src_path).unwrap();
+    let mut zw = ZipWriter::new(fs::File::create(dir.path().join("no-entry.zip")).unwrap());
+    let write_err = copy_and_hash(&mut src_file, &mut zw, None)
+        .expect_err("write without start_file must fail");
+    assert!(write_err.contains("写入 zip 失败"), "{write_err}");
+}

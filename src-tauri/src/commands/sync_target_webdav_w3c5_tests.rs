@@ -457,3 +457,17 @@ async fn w3c8_webdav_loopback_drop_truncated_chunked_and_oversized_content_lengt
         .expect_err("oversized Content-Length must fail fast");
     assert!(err_big_cl.contains("exceeds"), "{err_big_cl}");
 }
+
+#[tokio::test]
+async fn w3c10_webdav_list_rejects_non_utf8_content_type() {
+    let raw = b"HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; x=\xff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+    let url = spawn_webdav_raw_response(raw).await;
+    let t = WebDavTarget::new(&url, "root", "nb:webdav:w3c10")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err = t
+        .list("")
+        .await
+        .expect_err("invalid UTF-8 Content-Type header must fail PROPFIND");
+    assert!(!err.is_empty());
+}

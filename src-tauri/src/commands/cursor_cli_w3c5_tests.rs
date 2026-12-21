@@ -420,3 +420,75 @@ async fn w3c8_unix_spawn_proxy_process_with_launcher_res_ok_and_missing_shell() 
         let _ = tokio::time::timeout(Duration::from_secs(2), fallback_child.wait()).await;
     }
 }
+
+#[test]
+fn w3c10_installed_proxy_version_missing_dir_returns_none() {
+    // L124: canonicalize fails on nonexistent dir and falls back to original path -> None.
+    assert_eq!(
+        installed_proxy_version(std::path::Path::new(
+            "/nonexistent-w3c10-dir/cursor-api-proxy"
+        )),
+        None
+    );
+}
+
+#[tokio::test]
+async fn w3c10_spawn_proxy_process_with_launcher_res_fails_when_cache_base_is_file() {
+    use std::ffi::OsString;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl RestoreEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-cursor-w3c10-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).expect("mkdir");
+    let blocker = dir.0.join("not-a-dir");
+    std::fs::write(&blocker, b"file").expect("write blocker file");
+    let script = dir.0.join("dummy-proxy");
+
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_xdg = RestoreEnv::new("XDG_CACHE_HOME");
+    let _r_local = RestoreEnv::new("LOCALAPPDATA");
+    let _r_profile = RestoreEnv::new("USERPROFILE");
+    std::env::set_var("HOME", &blocker);
+    std::env::set_var("XDG_CACHE_HOME", &blocker);
+    std::env::set_var("LOCALAPPDATA", &blocker);
+    std::env::set_var("USERPROFILE", &blocker);
+
+    // L720: ensure_cli_workspace_dir() fails because cache base points at an existing regular file.
+    let err = spawn_proxy_process_with_launcher_res(18782, Ok((script, vec![])), None)
+        .await
+        .expect_err("file cache base must fail workspace creation");
+    assert!(
+        err.contains("Failed to create local CLI working directory"),
+        "got: {err}"
+    );
+}

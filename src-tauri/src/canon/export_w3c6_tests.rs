@@ -80,10 +80,16 @@ fn w3c6_unix_export_eisdir_long_sidecar_and_permission_errors() {
 
     let base = w3c6_export_dir("unix-errs");
 
-    // 1) Opening a directory and passing to copy_and_hash_buffered hits read() EISDIR (L211).
+    // 1) Opening a directory and passing to copy_and_hash_buffered_with_limit hits read() EISDIR.
     let mut dir_file = fs::File::open(&base).unwrap();
     let mut sink = Vec::new();
-    assert!(copy_and_hash_buffered(&mut dir_file, &mut sink, None).is_err());
+    assert!(copy_and_hash_buffered_with_limit(
+        &mut dir_file,
+        &mut sink,
+        None,
+        PackLimits::standard().max_entry_bytes,
+    )
+    .is_err());
 
     // 2) output_zip filename length 253 -> sidecar length 260 (>255 ENAMETOOLONG on Linux) hits L412.
     let proj_ok = base.join("proj-ok");
@@ -158,6 +164,67 @@ fn w3c6_unix_export_eisdir_long_sidecar_and_permission_errors() {
             let _ = fs::remove_file(root_probe);
         }
     }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn w3c10_pack_limits_and_finalize_meta_err() {
+    let base = w3c6_export_dir("w3c10-limits");
+
+    // 1) 16B file with max_entry_bytes = 8 hits L218-223.
+    let big_file = base.join("sixteen.bin");
+    fs::write(&big_file, vec![b'x'; 16]).unwrap();
+    let mut src = fs::File::open(&big_file).unwrap();
+    let mut sink = Vec::new();
+    let entry_err = copy_and_hash_buffered_with_limit(&mut src, &mut sink, None, 8)
+        .expect_err("16B file must exceed 8B limit");
+    assert!(entry_err.contains("单文件大小上限 8 字节"), "{entry_err}");
+
+    // 2) Two 6B entries with max_total_bytes = 8 hits L278-283.
+    let proj = base.join("proj");
+    let qm = proj.join("QM");
+    fs::create_dir_all(&qm).unwrap();
+    let a = qm.join("a.md");
+    let b = qm.join("b.md");
+    fs::write(&a, b"123456").unwrap();
+    fs::write(&b, b"abcdef").unwrap();
+    let roots = ComponentRoots::from_project(&proj).unwrap();
+    let entries = vec![("wiki/a.md".to_string(), a), ("wiki/b.md".to_string(), b)];
+    let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+    let total_err = pack_entries_and_manifest_into_with_limits(
+        None,
+        "proj",
+        &roots,
+        &entries,
+        crate::err_ctx::DynWriteSeek(&mut cursor),
+        None,
+        None,
+        PackLimits {
+            max_entries: 10,
+            max_entry_bytes: 100,
+            max_total_bytes: 8,
+        },
+    )
+    .expect_err("12B total must exceed 8B limit");
+    assert!(
+        total_err.contains("总大小超过安全上限 8 字节"),
+        "{total_err}"
+    );
+
+    // 3) finalize_packed_zip_with_meta with injected Err hits L372-374.
+    let out_zip = base.join("out-meta-err.zip");
+    let (mut f, staged) =
+        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(&out_zip, None).unwrap();
+    std::io::Write::write_all(&mut f, b"zip-bytes").unwrap();
+    drop(f);
+    let meta_err = match finalize_packed_zip_with_meta(staged, &out_zip, 1, vec![], None, &|_| {
+        Err(std::io::Error::other("w3c10 meta fail"))
+    }) {
+        Ok(_) => panic!("injected metadata error must fail"),
+        Err(e) => e,
+    };
+    assert!(meta_err.contains("读取备份文件大小失败"), "{meta_err}");
 
     let _ = fs::remove_dir_all(&base);
 }

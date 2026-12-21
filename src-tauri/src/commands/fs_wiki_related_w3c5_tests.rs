@@ -313,3 +313,27 @@ fn w3c9_unix_unreadable_qm_root_returns_error() {
         assert!(err.contains("Failed to read knowledge directory"), "{err}");
     });
 }
+
+#[test]
+fn w3c10_collect_related_pages_with_reader_counts_entry_and_stat_errors() {
+    let tmp = TempDirGuard::new("w3c10-reader-errs");
+    let bad_stat_path = tmp.path.join("bad-stat.md");
+    let keys = parse_source_match_keys("ref.pdf");
+    let mut report = RelatedWikiPagesReport::default();
+    let mut rem = 50;
+
+    let reader = |_: &Path| {
+        Ok(vec![
+            Err(std::io::Error::other("dir entry")),
+            Ok(RelatedDirEntry {
+                path: bad_stat_path.clone(),
+                kind: Err(std::io::Error::other("stat")),
+            }),
+        ])
+    };
+    collect_related_pages_with_reader(&tmp.path, &keys, 0, 5, &mut rem, &mut report, &reader)
+        .expect("injected entry and stat errors must be skipped");
+    assert_eq!(report.skipped_errors, 2);
+    assert!(report.pages.is_empty());
+    assert!(!report.truncated);
+}

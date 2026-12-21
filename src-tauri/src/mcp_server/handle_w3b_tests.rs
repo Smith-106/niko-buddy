@@ -108,3 +108,34 @@ fn handle_token_status_sync_propagates_vault_error() {
         assert!(err.contains("vault get unavailable"), "{err}");
     }
 }
+
+#[tokio::test]
+async fn w3c10_handle_poisoned_running_accessors_recover_state() {
+    let tokens = auth::ProfileTokens {
+        writer_sub: "w3c10-handle-writer-sub-token-0001".to_string(),
+        reviewer: "w3c10-handle-reviewer-token-0002".to_string(),
+        architect: "w3c10-handle-architect-token-0003".to_string(),
+        full_legacy: "w3c10-handle-full-legacy-token-0004".to_string(),
+    };
+    let server = crate::mcp_server::start_headless_for_test(tokens, session::SessionScope::Read)
+        .await
+        .expect("start headless server");
+    let expected_port = server.port;
+    let _sid = server.state.sessions.create(session::SessionScope::Read);
+
+    let handle = McpServerHandle::default();
+    handle.replace(Some(server));
+
+    let poisoned = catch_unwind(AssertUnwindSafe(|| {
+        let _guard = handle.inner.lock().expect("acquire inner lock");
+        panic!("simulate mutex poison with running server");
+    }));
+    assert!(poisoned.is_err());
+
+    assert_eq!(handle.sessions().len(), 1);
+    assert_eq!(handle.port(), Some(expected_port));
+    assert_eq!(handle.scope(), Some(session::SessionScope::Read));
+    assert_eq!(handle.with_state(|_| 1u8), Some(1u8));
+
+    handle.stop();
+}

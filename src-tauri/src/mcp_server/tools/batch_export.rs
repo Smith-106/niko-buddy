@@ -152,11 +152,25 @@ fn component_matches_dir_name(comp: Option<Component<'_>>, expected: &str) -> bo
     }
 }
 
+type SymlinkMetaFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>;
+type CanonPathFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<PathBuf>;
+
 /// 逐级检查 `base` 下目录链：所有已存在目录必须非符号链接/Windows 重解析点、必须为目录，
 /// 且规范路径不得逃逸出父级；尚未创建的目录段按原名拼接。
 fn verify_controlled_subdir_chain(
     base: &Path,
     components: &[&std::ffi::OsStr],
+) -> Result<PathBuf, ToolError> {
+    verify_controlled_subdir_chain_with(base, components, &|p| std::fs::symlink_metadata(p), &|p| {
+        std::fs::canonicalize(p)
+    })
+}
+
+fn verify_controlled_subdir_chain_with(
+    base: &Path,
+    components: &[&std::ffi::OsStr],
+    symlink_meta_fn: SymlinkMetaFn<'_>,
+    canon_fn: CanonPathFn<'_>,
 ) -> Result<PathBuf, ToolError> {
     let mut current = base.to_path_buf();
     let mut anchored_parent = base.to_path_buf();
@@ -166,7 +180,7 @@ fn verify_controlled_subdir_chain(
         if ancestor_missing {
             continue;
         }
-        match std::fs::symlink_metadata(&current) {
+        match symlink_meta_fn(&current) {
             Ok(meta) => {
                 if is_symlink_or_reparse_point(&meta) {
                     return Err(ToolError::permission(format!(
@@ -180,7 +194,7 @@ fn verify_controlled_subdir_chain(
                         current.display()
                     )));
                 }
-                let canon = std::fs::canonicalize(&current)
+                let canon = canon_fn(&current)
                     .ctx_path("export.run: 无法解析导出目录", &current)
                     .map_err(ToolError::internal)?;
                 if !canon.starts_with(&anchored_parent) || canon == anchored_parent {
@@ -269,6 +283,24 @@ fn resolve_absolute_export_path(
     raw: &str,
     raw_path: &Path,
 ) -> Result<PathBuf, ToolError> {
+    resolve_absolute_export_path_with(
+        root,
+        exports_dir,
+        raw,
+        raw_path,
+        &|p| std::fs::symlink_metadata(p),
+        &|p| std::fs::canonicalize(p),
+    )
+}
+
+fn resolve_absolute_export_path_with(
+    root: &Path,
+    exports_dir: &Path,
+    raw: &str,
+    raw_path: &Path,
+    symlink_meta_fn: SymlinkMetaFn<'_>,
+    canon_fn: CanonPathFn<'_>,
+) -> Result<PathBuf, ToolError> {
     let (Some(raw_parent), Some(raw_file_name)) = (raw_path.parent(), raw_path.file_name()) else {
         return Err(ToolError::invalid_params(
             "export.run: `outputZipPath` 缺少有效文件名或父目录",
@@ -278,7 +310,7 @@ fn resolve_absolute_export_path(
     let mut existing = raw_parent;
     let mut missing_tail = Vec::new();
     loop {
-        match std::fs::symlink_metadata(existing) {
+        match symlink_meta_fn(existing) {
             Ok(_) => break,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
@@ -298,7 +330,7 @@ fn resolve_absolute_export_path(
         }
     }
 
-    let existing_canon = std::fs::canonicalize(existing)
+    let existing_canon = canon_fn(existing)
         .ctx_path("export.run: 无法解析输出路径祖先", existing)
         .map_err(ToolError::internal)?;
     if !existing_canon.is_dir() {
@@ -316,17 +348,17 @@ fn resolve_absolute_export_path(
     // 从已存在祖先逐级回溯到活动项目根，拒绝项目内任何符号链接或重解析点。
     let mut walk = existing;
     loop {
-        let walk_canon = std::fs::canonicalize(walk)
+        let walk_canon = canon_fn(walk)
             .ctx_path("export.run: 无法解析输出路径", walk)
             .map_err(ToolError::internal)?;
-        let meta = std::fs::symlink_metadata(walk)
+        let meta = symlink_meta_fn(walk)
             .ctx_path("export.run: 无法检查输出路径", walk)
             .map_err(ToolError::internal)?;
         if walk_canon == root {
             if is_symlink_or_reparse_point(&meta)
                 && walk
                     .parent()
-                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .and_then(|p| canon_fn(p).ok())
                     .is_some_and(|p_canon| p_canon.starts_with(root))
             {
                 return Err(ToolError::permission(format!(
@@ -375,7 +407,8 @@ fn resolve_absolute_export_path(
             _ => None,
         })
         .collect();
-    let parent_dir = verify_controlled_subdir_chain(exports_dir, &sub_parts)?;
+    let parent_dir =
+        verify_controlled_subdir_chain_with(exports_dir, &sub_parts, symlink_meta_fn, canon_fn)?;
     Ok(parent_dir.join(raw_file_name))
 }
 

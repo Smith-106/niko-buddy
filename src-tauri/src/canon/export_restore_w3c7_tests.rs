@@ -512,3 +512,154 @@ fn w3c9_extract_blocked_parent_and_non_empty_aside_cleanup_warn() {
     assert_eq!(clean_warnings.len(), 1);
     assert!(clean_warnings[0].contains("清理旧副本"));
 }
+
+#[test]
+fn w3c10_restore_progress_guards_cleanup_and_rollback() {
+    use std::cell::Cell;
+
+    let base = TempRestoreDir::new("w3c10-restore");
+
+    // 1) on_progress callback invoked during extract_entries_to_staging (L253-255).
+    let prog_zip = base.0.join("prog.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&prog_zip).unwrap());
+        zw.start_file("wiki/a.md", super::super::export_fs::base_opts())
+            .unwrap();
+        zw.write_all(b"hello").unwrap();
+        zw.finish().unwrap();
+    }
+    let cb_hits = Cell::new(0usize);
+    let cb = |cur: usize, tot: usize, name: &str| {
+        assert_eq!(cur, 1);
+        assert_eq!(tot, 1);
+        assert_eq!(name, "wiki/a.md");
+        cb_hits.set(cb_hits.get() + 1);
+    };
+    let mut prog_arch = ZipArchive::new(fs::File::open(&prog_zip).unwrap()).unwrap();
+    let mut warnings = Vec::new();
+    let mut total = 0u64;
+    let st_prog = base.0.join("st-prog");
+    let prog_params = StageArchiveParams {
+        on_progress: Some(&cb),
+        zip_path: &prog_zip,
+        staging_root: &st_prog,
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    let staged_n = extract_entries_to_staging(
+        &mut prog_arch,
+        &["wiki/a.md".to_string()],
+        &prog_params,
+        &mut warnings,
+        &mut total,
+    )
+    .unwrap();
+    assert_eq!(staged_n, 1);
+    assert_eq!(cb_hits.get(), 1);
+
+    // 2) >1 MiB manifest.json triggers read_entry_bytes Err (L194).
+    let big_man_zip = base.0.join("big-manifest.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&big_man_zip).unwrap());
+        zw.start_file(MANIFEST_ENTRY, super::super::export_fs::base_opts())
+            .unwrap();
+        zw.write_all(&vec![b'a'; 1024 * 1024 + 16]).unwrap();
+        zw.finish().unwrap();
+    }
+    let mut big_arch = ZipArchive::new(fs::File::open(&big_man_zip).unwrap()).unwrap();
+    let mut big_total = 0u64;
+    let big_err = read_and_validate_manifest(&mut big_arch, None, &mut big_total)
+        .expect_err("oversized manifest must fail");
+    assert!(big_err.contains("单条目上限"), "{big_err}");
+
+    // 3) Entry name "drafts/../evil.txt" triggers safe_staging_target Err (L230).
+    let mut slip_arch = ZipArchive::new(fs::File::open(&prog_zip).unwrap()).unwrap();
+    let mut slip_total = 0u64;
+    let slip_params = StageArchiveParams {
+        on_progress: None,
+        zip_path: &prog_zip,
+        staging_root: &base.0.join("st-slip"),
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    let slip_err = extract_entries_to_staging(
+        &mut slip_arch,
+        &["drafts/../evil.txt".to_string()],
+        &slip_params,
+        &mut warnings,
+        &mut slip_total,
+    )
+    .expect_err("zip-slip entry must fail");
+    assert!(slip_err.contains("安全拦截"), "{slip_err}");
+
+    // 4) finalize_phase2a_cleanup silently ignores missing aside path (L791).
+    let mut nf_warnings = Vec::new();
+    let nf_outcome = finalize_phase2a_cleanup(
+        &[SwappedComponent {
+            kind: RestoreComponentKind::Status,
+            staged: base.0.join("st-nf"),
+            current: base.0.join("cur-nf"),
+            aside: base.0.join("absent-aside"),
+            existed_before: true,
+        }],
+        &mut nf_warnings,
+    );
+    assert!(nf_outcome.restored_status);
+    assert!(nf_warnings.is_empty());
+
+    // 5) 2-component replace where 2nd rename fails triggers rollback_phase2b_swaps (L938).
+    let proj = base.0.join("proj-rb");
+    let staging_rb = base.0.join("st-rb");
+    let backups_rb = proj.join("backups");
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+    fs::write(proj.join(STATUS_REL), b"old-status").unwrap();
+    fs::create_dir_all(staging_rb.join("status")).unwrap();
+    fs::write(staging_rb.join("status/status.json"), b"new-status").unwrap();
+    fs::create_dir_all(staging_rb.join("drafts")).unwrap();
+    let mut rb_warnings = Vec::new();
+    let staged_drafts = staging_rb.join("drafts");
+    let rb_outcome = replace_staged_components_with_rename(
+        &ManifestComponents {
+            status: true,
+            drafts: true,
+            ..Default::default()
+        },
+        &staging_rb,
+        &proj,
+        &backups_rb,
+        "w3c10",
+        &mut rb_warnings,
+        &mut |from, to| {
+            if from == staged_drafts {
+                Err(std::io::Error::other("w3c10 drafts rename fail"))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+    );
+    let rb_err = rb_outcome.error.expect("second component failure must err");
+    assert!(rb_err.contains("已逆序回滚"), "{rb_err}");
+    assert!(!rb_outcome.restored_status);
+    assert!(!rb_outcome.restored_drafts);
+    assert_eq!(fs::read(proj.join(STATUS_REL)).unwrap(), b"old-status");
+
+    // 6) 2-entry zip with read_and_validate_manifest_with_limit(..., 1) (L171-176).
+    let two_zip = base.0.join("two.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&two_zip).unwrap());
+        zw.start_file(MANIFEST_ENTRY, super::super::export_fs::base_opts())
+            .unwrap();
+        zw.write_all(b"{}").unwrap();
+        zw.start_file("wiki/a.md", super::super::export_fs::base_opts())
+            .unwrap();
+        zw.write_all(b"x").unwrap();
+        zw.finish().unwrap();
+    }
+    let mut two_arch = ZipArchive::new(fs::File::open(&two_zip).unwrap()).unwrap();
+    let mut two_total = 0u64;
+    let lim_err = read_and_validate_manifest_with_limit(&mut two_arch, None, &mut two_total, 1)
+        .expect_err("2-entry zip must trip limit=1");
+    assert!(lim_err.contains("条目总数"), "{lim_err}");
+}

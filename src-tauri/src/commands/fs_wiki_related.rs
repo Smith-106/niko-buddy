@@ -231,6 +231,42 @@ fn collect_related_pages_with_limits(
     collect_related_pages_inner(dir, &keys, depth, max_depth, remaining, report)
 }
 
+enum RelatedEntryKind {
+    Symlink,
+    Dir,
+    File,
+}
+
+struct RelatedDirEntry {
+    path: PathBuf,
+    kind: std::io::Result<RelatedEntryKind>,
+}
+
+type DirReaderFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<Vec<std::io::Result<RelatedDirEntry>>>;
+
+fn fs_list_dir_entries(dir: &Path) -> std::io::Result<Vec<std::io::Result<RelatedDirEntry>>> {
+    let mut out = Vec::new();
+    for entry_res in fs::read_dir(dir)? {
+        match entry_res {
+            Ok(entry) => {
+                let path = entry.path();
+                // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 FileType::is_symlink()，
+                // 涵盖符号链接与目录联接 Junction，无需对每个条目再补一次 symlink_metadata 系统调用。
+                let kind = match entry.file_type() {
+                    Ok(ft) if ft.is_symlink() => Ok(RelatedEntryKind::Symlink),
+                    Ok(ft) if ft.is_dir() => Ok(RelatedEntryKind::Dir),
+                    Ok(ft) if ft.is_file() => Ok(RelatedEntryKind::File),
+                    Ok(_) => continue,
+                    Err(e) => Err(e),
+                };
+                out.push(Ok(RelatedDirEntry { path, kind }));
+            }
+            Err(e) => out.push(Err(e)),
+        }
+    }
+    Ok(out)
+}
+
 fn collect_related_pages_inner(
     dir: &Path,
     keys: &SourceMatchKeys,
@@ -238,6 +274,26 @@ fn collect_related_pages_inner(
     max_depth: usize,
     remaining: &mut usize,
     report: &mut RelatedWikiPagesReport,
+) -> Result<(), String> {
+    collect_related_pages_with_reader(
+        dir,
+        keys,
+        depth,
+        max_depth,
+        remaining,
+        report,
+        &fs_list_dir_entries,
+    )
+}
+
+fn collect_related_pages_with_reader(
+    dir: &Path,
+    keys: &SourceMatchKeys,
+    depth: usize,
+    max_depth: usize,
+    remaining: &mut usize,
+    report: &mut RelatedWikiPagesReport,
+    read_dir: DirReaderFn<'_>,
 ) -> Result<(), String> {
     if depth >= max_depth {
         if !report.truncated {
@@ -260,7 +316,7 @@ fn collect_related_pages_inner(
         return Ok(());
     }
 
-    let entries = match fs::read_dir(dir) {
+    let entries = match read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if depth == 0 => {
             return Err(format!(
@@ -300,9 +356,9 @@ fn collect_related_pages_inner(
             report.truncated = true;
             break;
         }
-        let path = entry.path();
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
+        let path = entry.path;
+        let kind = match entry.kind {
+            Ok(k) => k,
             Err(e) => {
                 report.skipped_errors += 1;
                 log::warn!(
@@ -312,21 +368,30 @@ fn collect_related_pages_inner(
                 continue;
             }
         };
-        // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 FileType::is_symlink()，
-        // 涵盖符号链接与目录联接 Junction，无需对每个条目再补一次 symlink_metadata 系统调用。
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_dir() {
-            collect_related_pages_inner(&path, keys, depth + 1, max_depth, remaining, report)?;
-        } else if ft.is_file() && path.extension().map(|e| e == "md").unwrap_or(false) {
-            *remaining -= 1;
-            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // Skip index.md, log.md, overview.md — updated separately
-            if fname == "index.md" || fname == "log.md" || fname == "overview.md" {
-                continue;
+        match kind {
+            RelatedEntryKind::Symlink => continue,
+            RelatedEntryKind::Dir => {
+                collect_related_pages_with_reader(
+                    &path,
+                    keys,
+                    depth + 1,
+                    max_depth,
+                    remaining,
+                    report,
+                    read_dir,
+                )?;
             }
-            evaluate_related_markdown_file(&path, fname, keys, report);
+            RelatedEntryKind::File => {
+                if path.extension().map(|e| e == "md").unwrap_or(false) {
+                    *remaining -= 1;
+                    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    // Skip index.md, log.md, overview.md — updated separately
+                    if fname == "index.md" || fname == "log.md" || fname == "overview.md" {
+                        continue;
+                    }
+                    evaluate_related_markdown_file(&path, fname, keys, report);
+                }
+            }
         }
     }
     Ok(())

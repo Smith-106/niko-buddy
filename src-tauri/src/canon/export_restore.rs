@@ -168,9 +168,23 @@ fn read_and_validate_manifest(
     passphrase: Option<&str>,
     total_uncompressed: &mut u64,
 ) -> Result<(Vec<String>, ProjectBackupManifest), String> {
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
+    read_and_validate_manifest_with_limit(
+        archive,
+        passphrase,
+        total_uncompressed,
+        MAX_ARCHIVE_ENTRIES,
+    )
+}
+
+fn read_and_validate_manifest_with_limit(
+    archive: &mut ZipArchive<fs::File>,
+    passphrase: Option<&str>,
+    total_uncompressed: &mut u64,
+    max_entries: usize,
+) -> Result<(Vec<String>, ProjectBackupManifest), String> {
+    if archive.len() > max_entries {
         return Err(format!(
-            "安全拦截：zip 条目总数 {} 超过上限 {MAX_ARCHIVE_ENTRIES}",
+            "安全拦截：zip 条目总数 {} 超过上限 {max_entries}",
             archive.len()
         ));
     }

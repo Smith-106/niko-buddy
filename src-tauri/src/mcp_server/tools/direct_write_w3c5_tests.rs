@@ -309,3 +309,96 @@ fn w3c9_reconcile_dangling_intent_dir_target_skips_file_hash_err() {
     let writes = read_direct_writes(&canon).expect("read_direct_writes ok");
     assert!(writes.is_empty());
 }
+
+#[test]
+fn w3c10_direct_write_prune_failure_reports_warning_error() {
+    let tmp = TempDirGuard::new("w3c10-prune-err");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let root = canon.to_string_lossy().to_string();
+    let snap_dir = canon.join(".novel").join("snapshots");
+    std::fs::create_dir_all(snap_dir.join("snap_old.snap")).expect("mkdir snap_old.snap");
+    std::fs::write(snap_dir.join("snap_old.meta.json"), r#"{"ts_ms":1}"#)
+        .expect("write snap_old.meta.json");
+
+    let err = direct_write(&root, "chapter.write_direct", "QM/chapters/ch.md", "hello")
+        .expect_err("prune_snapshots must fail when old .snap path is a directory");
+    assert!(
+        err.message.contains("快照裁剪失败"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn w3c10_direct_write_readback_hash_error_and_mismatch() {
+    let tmp = TempDirGuard::new("w3c10-readback");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let root = canon.to_string_lossy().to_string();
+
+    let io_err = direct_write_with_audit_and_readback_inner(
+        &root,
+        "chapter.write_direct",
+        "QM/chapters/rb_err.md",
+        "body-1",
+        &append_audit_line,
+        &|_| Err("readback io boom".to_string()),
+    )
+    .expect_err("readback Err must fail");
+    assert!(
+        io_err.message.contains("无法回读校验"),
+        "unexpected error: {}",
+        io_err.message
+    );
+
+    let mismatch_hash = "0".repeat(64);
+    let mismatch_err = direct_write_with_audit_and_readback_inner(
+        &root,
+        "chapter.write_direct",
+        "QM/chapters/rb_mismatch.md",
+        "body-2",
+        &append_audit_line,
+        &|_| Ok(Some(mismatch_hash.clone())),
+    )
+    .expect_err("readback mismatch must fail");
+    assert!(
+        mismatch_err.message.contains("回读冲突"),
+        "unexpected error: {}",
+        mismatch_err.message
+    );
+}
+
+#[test]
+fn w3c10_undo_direct_writes_audit_append_failures() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = TempDirGuard::new("w3c10-undo-audit");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let root = canon.to_string_lossy().to_string();
+    direct_write(&root, "chapter.write_direct", "QM/chapters/u.md", "v1")
+        .expect("seed direct write");
+
+    // 1st audit append (undo_intent) fails before restoring file.
+    let err_intent = undo_direct_writes_with_audit(&root, 1, |_, _| Err("intent fail".to_string()))
+        .expect_err("undo intent audit failure must propagate");
+    assert!(
+        err_intent.message.contains("回滚意图未能同步到审计"),
+        "unexpected error: {}",
+        err_intent.message
+    );
+
+    // 1st audit append succeeds (undo_intent), 2nd (undo commit) fails after restoring file.
+    let calls = AtomicUsize::new(0);
+    let err_commit = undo_direct_writes_with_audit(&root, 1, |file, rec| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            append_audit_line(file, rec)
+        } else {
+            Err("commit fail".to_string())
+        }
+    })
+    .expect_err("undo commit audit failure must propagate");
+    assert!(
+        err_commit.message.contains("已还原但审计落盘失败"),
+        "unexpected error: {}",
+        err_commit.message
+    );
+}

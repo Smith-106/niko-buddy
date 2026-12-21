@@ -223,3 +223,156 @@ fn w3c6_unix_batch_export_permission_errors() {
         );
     }
 }
+
+#[test]
+fn w3c10_batch_export_seam_errors_for_subdir_chain_and_abs_path() {
+    use crate::mcp_server::protocol::PERMISSION_DENIED;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = TempDirGuard::new("w3c10-seam");
+    let root = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let backups = root.join("backups");
+    let exports_dir = backups.join("exports");
+    let outside = TempDirGuard::new("w3c10-outside");
+    let outside_dir = crate::mcp_server::writes::canonical_project(outside.path()).expect("out");
+    std::fs::create_dir_all(&exports_dir).expect("mkdir exports");
+    let root_for_meta = root.clone();
+
+    // 1) verify_controlled_subdir_chain_with: canonicalize Err (L184-185)
+    let err_chain_canon = verify_controlled_subdir_chain_with(
+        &root,
+        &[std::ffi::OsStr::new("backups")],
+        &|p| std::fs::symlink_metadata(p),
+        &|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "canon denied",
+            ))
+        },
+    )
+    .expect_err("chain canon err must fail");
+    assert_eq!(err_chain_canon.code, INTERNAL_ERROR);
+    assert!(err_chain_canon.message.contains("无法解析导出目录"));
+
+    // 2) verify_controlled_subdir_chain_with: canonical path escape (L186-191)
+    let err_chain_escape = verify_controlled_subdir_chain_with(
+        &root,
+        &[std::ffi::OsStr::new("backups")],
+        &|p| std::fs::symlink_metadata(p),
+        &|_| Ok(outside_dir.clone()),
+    )
+    .expect_err("chain escape must fail");
+    assert_eq!(err_chain_escape.code, PERMISSION_DENIED);
+    assert!(err_chain_escape.message.contains("发生路径逃逸"));
+
+    // 3) resolve_absolute_export_path_with: all ancestors NotFound up to root (L285-287)
+    let target = exports_dir.join("out.zip");
+    let target_str = target.to_string_lossy().to_string();
+    let err_missing_root = resolve_absolute_export_path_with(
+        &root,
+        &exports_dir,
+        &target_str,
+        &target,
+        &|_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+        &|p| std::fs::canonicalize(p),
+    )
+    .expect_err("missing all ancestors must fail");
+    assert_eq!(err_missing_root.code, PERMISSION_DENIED);
+    assert!(err_missing_root
+        .message
+        .contains("不在活动项目的受控导出目录内"));
+
+    // 4) resolve_absolute_export_path_with: ancestor canonicalize Err (L302-303)
+    let err_anc_canon = resolve_absolute_export_path_with(
+        &root,
+        &exports_dir,
+        &target_str,
+        &target,
+        &|_| std::fs::symlink_metadata(&root_for_meta),
+        &|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "anc canon",
+            ))
+        },
+    )
+    .expect_err("ancestor canon err must fail");
+    assert_eq!(err_anc_canon.code, INTERNAL_ERROR);
+    assert!(err_anc_canon.message.contains("无法解析输出路径祖先"));
+
+    // 5a) resolve_absolute_export_path_with: walk loop canonicalize Err (L319-321)
+    let canon_calls = AtomicUsize::new(0);
+    let exports_for_walk = exports_dir.clone();
+    let err_walk_canon = resolve_absolute_export_path_with(
+        &root,
+        &exports_dir,
+        &target_str,
+        &target,
+        &|_| std::fs::symlink_metadata(&root_for_meta),
+        &|_| {
+            if canon_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(exports_for_walk.clone())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "walk canon",
+                ))
+            }
+        },
+    )
+    .expect_err("walk canon err must fail");
+    assert_eq!(err_walk_canon.code, INTERNAL_ERROR);
+    assert!(err_walk_canon.message.contains("无法解析输出路径"));
+
+    // 5b) resolve_absolute_export_path_with: walk loop symlink_metadata Err (L322-324)
+    let meta_calls = AtomicUsize::new(0);
+    let err_walk_meta = resolve_absolute_export_path_with(
+        &root,
+        &exports_dir,
+        &target_str,
+        &target,
+        &|_| {
+            if meta_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::symlink_metadata(&root_for_meta)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "walk meta",
+                ))
+            }
+        },
+        &|_| Ok(exports_dir.clone()),
+    )
+    .expect_err("walk meta err must fail");
+    assert_eq!(err_walk_meta.code, INTERNAL_ERROR);
+    assert!(err_walk_meta.message.contains("无法检查输出路径"));
+
+    // 6) resolve_absolute_export_path_with: walk runs out of parent before reaching root (L346-348)
+    let root_level_zip = if cfg!(windows) {
+        PathBuf::from(r"C:\out.zip")
+    } else {
+        PathBuf::from("/out.zip")
+    };
+    let root_level_str = root_level_zip.to_string_lossy().to_string();
+    let other_under_root = root.join("other");
+    let walk_parent_calls = AtomicUsize::new(0);
+    let err_walk_no_parent = resolve_absolute_export_path_with(
+        &root,
+        &exports_dir,
+        &root_level_str,
+        &root_level_zip,
+        &|_| std::fs::symlink_metadata(&root_for_meta),
+        &|_| {
+            if walk_parent_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(exports_dir.clone())
+            } else {
+                Ok(other_under_root.clone())
+            }
+        },
+    )
+    .expect_err("walk ending without parent must fail");
+    assert_eq!(err_walk_no_parent.code, PERMISSION_DENIED);
+    assert!(err_walk_no_parent
+        .message
+        .contains("不在活动项目的受控导出目录内"));
+}

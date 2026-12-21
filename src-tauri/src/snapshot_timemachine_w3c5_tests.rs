@@ -245,6 +245,24 @@ mod w3c7_unix_tests {
         modes.set_mode(&backups, 0o444);
         assert!(latest_canon_export(&b_proj).is_none());
     }
+
+    #[test]
+    fn w3c10_unix_latest_canon_export_skips_unreadable_subdir() {
+        let tmp = TempDirGuard::new("w3c10-sub000");
+        let mut modes = ModeRestoreVec::new();
+        let b_proj = tmp.0.join("b_proj");
+        let backups = b_proj.join("backups");
+        let sub = backups.join("sub000");
+        std::fs::create_dir_all(&sub).expect("mkdir backups/sub000");
+        let good_zip = backups.join("good.zip");
+        std::fs::write(&good_zip, b"PK").expect("write good.zip");
+        modes.set_mode(&sub, 0o000);
+        if std::fs::read_dir(&sub).is_ok() {
+            return;
+        }
+        // L917-918: unreadable subdir read_dir Err is skipped cleanly while keeping sibling zip.
+        assert_eq!(latest_canon_export(&b_proj), Some(good_zip));
+    }
 }
 
 #[test]

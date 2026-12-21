@@ -43,16 +43,19 @@
 //! 拉取 / 冲突裁决 / journal 全部复用既有编排（没有第二套同步引擎）。
 
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 #[cfg(test)]
-use std::collections::BTreeMap;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
@@ -96,25 +99,19 @@ use super::sync_target_webdav::{
 
 /// 传输配置文件名（与项目内既有配置同族）。
 pub const SYNC_CONFIG_FILE: &str = ".niko-buddy/sync-config.json";
-
 /// 传输 journal（会话态、可清、**非第二真源**）。
 pub const SYNC_JOURNAL_FILE: &str = ".novel/sync-journal.jsonl";
-
 /// 逐项 journal（G2b：每批次逐项状态 / 裁决 / actor / 时间）。
 ///
 /// 与 [`SYNC_JOURNAL_FILE`] **分文件**：`local_state` / `local_revision` 以传输 journal
 /// 的单调版本水位为准，逐项行混进去会污染水位（判新旧只能靠传输记录）。
 pub const SYNC_ITEM_JOURNAL_FILE: &str = ".novel/sync-item-journal.jsonl";
-
 /// 冲突副本前缀：`.conflict-<device>-<timestamp>`。
 pub const CONFLICT_PREFIX: &str = ".conflict-";
-
 /// 远端块目录名（与归档布局一致：清单与内容分离）。
 pub const REMOTE_BLOCKS_DIR: &str = "blocks";
-
 /// 远端清单文件名。
 pub const REMOTE_MANIFEST_FILE: &str = "manifest.json";
-
 /// 版本目录前缀（远端以 `rev-<n>/` 承载单调版本）。
 pub const REMOTE_REVISION_PREFIX: &str = "rev-";
 
@@ -126,21 +123,14 @@ pub const REMOTE_REVISION_PREFIX: &str = "rev-";
 /// （冲突副本与旧版本必须可追溯，「保留两者」是默认裁决）。
 pub trait SyncTarget: Sync {
     /// 列举 `path` 前缀下的对象键（相对目标根，POSIX 分隔符）。
-    fn list(
-        &self,
-        path: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
+    fn list(&self, path: &str) -> impl Future<Output = Result<Vec<String>, String>> + Send;
     /// 读取单个对象的字节。
-    fn get(&self, path: &str) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+    fn get(&self, path: &str) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     /// 写入单个对象。
-    fn put(
-        &self,
-        path: &str,
-        bytes: &[u8],
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    fn put(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-type SyncBoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+type SyncBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 trait SyncTargetDyn: Sync {
     fn list_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<String>, String>>;
@@ -238,6 +228,21 @@ pub fn build_target(
     )))
 }
 
+async fn open_and_build_target(
+    op: &'static str,
+    project_path: &Path,
+    access: crate::fs_scope::Access,
+    build: impl FnOnce(&SyncConfigFile, &Path) -> Result<ConfiguredTarget, String>,
+) -> Result<ConfiguredTarget, String> {
+    let p = project_path.to_path_buf();
+    let file = crate::panic_guard::run_guarded_blocking(op, move || open_target_file(&p)).await?;
+    let target = build(&file, project_path)?;
+    if let ConfiguredTarget::Local(ref local_target) = target {
+        assert_local_target_scope(local_target.root(), access)?;
+    }
+    Ok(target)
+}
+
 /// 按已启用配置推送导出产物（命令层与调度器共用同一入口）。
 pub async fn push_configured(
     project_path: &Path,
@@ -245,15 +250,30 @@ pub async fn push_configured(
     device_id: &str,
     timestamp: &str,
 ) -> Result<SyncPushResult, String> {
-    let project_owned = project_path.to_path_buf();
-    let file = crate::panic_guard::run_guarded_blocking("sync_push_open_target", move || {
-        open_target_file(&project_owned)
-    })
+    push_configured_with(
+        project_path,
+        artifact_path,
+        device_id,
+        timestamp,
+        build_target,
+    )
+    .await
+}
+
+async fn push_configured_with(
+    project_path: &Path,
+    artifact_path: &Path,
+    device_id: &str,
+    timestamp: &str,
+    build: impl FnOnce(&SyncConfigFile, &Path) -> Result<ConfiguredTarget, String>,
+) -> Result<SyncPushResult, String> {
+    let target = open_and_build_target(
+        "sync_push_open_target",
+        project_path,
+        crate::fs_scope::Access::Write,
+        build,
+    )
     .await?;
-    let target = build_target(&file, project_path)?;
-    if let ConfiguredTarget::Local(ref local_target) = target {
-        assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Write)?;
-    }
     push_impl_dyn(&target, project_path, artifact_path, device_id, timestamp).await
 }
 
@@ -264,15 +284,30 @@ pub async fn pull_configured(
     device_id: &str,
     timestamp: &str,
 ) -> Result<SyncPullResult, String> {
-    let project_owned = project_path.to_path_buf();
-    let file = crate::panic_guard::run_guarded_blocking("sync_pull_open_target", move || {
-        open_target_file(&project_owned)
-    })
+    pull_configured_with(
+        project_path,
+        manifest_id,
+        device_id,
+        timestamp,
+        build_target,
+    )
+    .await
+}
+
+async fn pull_configured_with(
+    project_path: &Path,
+    manifest_id: &str,
+    device_id: &str,
+    timestamp: &str,
+    build: impl FnOnce(&SyncConfigFile, &Path) -> Result<ConfiguredTarget, String>,
+) -> Result<SyncPullResult, String> {
+    let target = open_and_build_target(
+        "sync_pull_open_target",
+        project_path,
+        crate::fs_scope::Access::Read,
+        build,
+    )
     .await?;
-    let target = build_target(&file, project_path)?;
-    if let ConfiguredTarget::Local(ref local_target) = target {
-        assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Read)?;
-    }
     pull_impl_dyn(&target, project_path, manifest_id, device_id, timestamp).await
 }
 
@@ -370,71 +405,87 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
     crate::panic_guard::run_guarded_async("sync_test", async move {
         require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
-        let project_for_load = PathBuf::from(&project_path);
-        let (file_opt, credential_available) =
+        let p = PathBuf::from(&project_path);
+        let (file_opt, cred_ok) =
             crate::panic_guard::run_guarded_blocking("sync_test", move || {
-                let file = load_config_file(&project_for_load)?;
-                let cred_ok = if file.is_some() {
-                    store_status_sync() && is_available_sync()
-                } else {
-                    false
-                };
-                Ok((file, cred_ok))
+                let file = load_config_file(&p)?;
+                let ok = file.is_some() && store_status_sync() && is_available_sync();
+                Ok((file, ok))
             })
             .await?;
-
-        let Some(file) = file_opt else {
-            return Ok(SyncTestResult {
-                ok: false,
-                endpoint: String::new(),
-                root: String::new(),
-                credential_available: false,
-                reachable: false,
-                object_count: 0,
-                message: "[sync_target] cloud backup is not configured".to_string(),
-            });
-        };
-        let project = Path::new(&project_path);
-        if file.is_local() {
-            let local = file
-                .local
-                .as_ref()
-                .ok_or_msg("[sync_target] endpoint=local requires a local block")?;
-            return local_test(local, &file.credential_ref).await;
-        }
-        if file.is_github() {
-            let github = file
-                .github
-                .as_ref()
-                .ok_or_msg("[sync_target] endpoint=github requires a github block")?;
-            return github_test(project, github, &file.credential_ref, credential_available).await;
-        }
-        let config = file.transport_config();
-        let target = WebDavTarget::new(&config.endpoint, &config.root, &config.credential_ref);
-        let (reachable, object_count, message) = if !credential_available {
-            (
-                false,
-                0usize,
-                "[sync_target] credential store unavailable; keep this cloud backup target disabled"
-                    .to_string(),
-            )
-        } else {
-            match target.list("").await {
-                Ok(objects) => (true, objects.len(), "[sync_target] reachable".to_string()),
-                Err(reason) => (false, 0usize, reason),
-            }
-        };
-        Ok(SyncTestResult {
-            ok: reachable && credential_available,
-            endpoint: config.endpoint,
-            root: config.root,
-            credential_available,
-            reachable,
-            object_count,
-            message,
-        })
+        sync_test_inner(
+            Path::new(&project_path),
+            file_opt,
+            cred_ok,
+            |c| async move {
+                WebDavTarget::new(&c.endpoint, &c.root, &c.credential_ref)
+                    .list("")
+                    .await
+            },
+        )
+        .await
     })
     .await
+}
+
+async fn sync_test_inner<F, Fut>(
+    project: &Path,
+    file_opt: Option<SyncConfigFile>,
+    credential_available: bool,
+    list_webdav: F,
+) -> Result<SyncTestResult, String>
+where
+    F: FnOnce(SyncConfig) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<String>, String>>,
+{
+    let Some(file) = file_opt else {
+        return Ok(SyncTestResult {
+            ok: false,
+            endpoint: String::new(),
+            root: String::new(),
+            credential_available: false,
+            reachable: false,
+            object_count: 0,
+            message: "[sync_target] cloud backup is not configured".to_string(),
+        });
+    };
+    if file.is_local() {
+        let local = file
+            .local
+            .as_ref()
+            .ok_or_msg("[sync_target] endpoint=local requires a local block")?;
+        return local_test(local, &file.credential_ref).await;
+    }
+    if file.is_github() {
+        let github = file
+            .github
+            .as_ref()
+            .ok_or_msg("[sync_target] endpoint=github requires a github block")?;
+        return github_test(project, github, &file.credential_ref, credential_available).await;
+    }
+    let config = file.transport_config();
+    let (reachable, object_count, message) = if !credential_available {
+        (
+            false,
+            0usize,
+            "[sync_target] credential store unavailable; keep this cloud backup target disabled"
+                .to_string(),
+        )
+    } else {
+        match list_webdav(config.clone()).await {
+            Ok(objects) => (true, objects.len(), "[sync_target] reachable".to_string()),
+            Err(reason) => (false, 0usize, reason),
+        }
+    };
+    Ok(SyncTestResult {
+        ok: reachable && credential_available,
+        endpoint: config.endpoint,
+        root: config.root,
+        credential_available,
+        reachable,
+        object_count,
+        message,
+    })
 }
 
 /// 传输状态（不触网）。
@@ -942,75 +993,65 @@ fn record_pull_commit_outcome(
     )
 }
 
-fn commit_refused_pull(
-    ctx: &PullCommitCtx<'_>,
-    local_rev: u64,
-    remote_rev: u64,
-) -> Result<SyncPullResult, String> {
-    record_pull_commit_outcome(ctx, remote_rev, "refused", ITEM_STATUS_REFUSED)?;
-    Ok(SyncPullResult {
-        manifest_id: ctx.manifest_id.to_string(),
-        remote_revision: ctx.remote_revision,
-        decision: "refuse_stale".to_string(),
-        snapshot_dir: None,
-        conflict_path: None,
-        message: format!(
-            "[sync_target] remote revision {remote_rev} is older than local {local_rev}; local newer state preserved"
-        ),
-    })
-}
-
 fn commit_pull_decision(
     ctx: &PullCommitCtx<'_>,
     decision: PullDecision,
 ) -> Result<SyncPullResult, String> {
-    let project_path = ctx.project_path;
-    let manifest_id = ctx.manifest_id;
-    let remote_revision = ctx.remote_revision;
-    match decision {
-        PullDecision::RefuseStale { local, remote } => commit_refused_pull(ctx, local, remote),
-        PullDecision::KeepBoth { conflict_name } => {
-            let conflict_dir = project_path.join(".novel").join(&conflict_name);
-            let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
-            assert_local_target_allowed(&manifest_dest)?;
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            prepare_pull_commit_dir(ctx, &conflict_dir, &manifest_dest, "conflict")?;
-            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .ctx("[sync_target] write conflict manifest failed")?;
-            record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
-            Ok(SyncPullResult {
-                manifest_id: manifest_id.to_string(),
-                remote_revision,
-                decision: "keep_both".to_string(),
+    let (dir, label, direction, status, dec_name, is_conflict, msg) = match decision {
+        PullDecision::RefuseStale { local, remote } => {
+            record_pull_commit_outcome(ctx, remote, "refused", ITEM_STATUS_REFUSED)?;
+            return Ok(SyncPullResult {
+                manifest_id: ctx.manifest_id.to_string(),
+                remote_revision: ctx.remote_revision,
+                decision: "refuse_stale".to_string(),
                 snapshot_dir: None,
-                conflict_path: Some(conflict_dir.to_string_lossy().replace('\\', "/")),
-                message:
-                    "[sync_target] diverged content at the same revision; both copies preserved"
-                        .to_string(),
-            })
-        }
-        PullDecision::Apply => {
-            let snapshot_dir = project_path
-                .join(".novel/snapshots")
-                .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
-            let manifest_dest = snapshot_dir.join(REMOTE_MANIFEST_FILE);
-            assert_local_target_allowed(&manifest_dest)?;
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
-            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .ctx("[sync_target] write snapshot manifest failed")?;
-            record_pull_commit_outcome(ctx, remote_revision, "pull", ITEM_STATUS_APPLIED)?;
-            Ok(SyncPullResult {
-                manifest_id: manifest_id.to_string(),
-                remote_revision,
-                decision: "apply".to_string(),
-                snapshot_dir: Some(snapshot_dir.to_string_lossy().replace('\\', "/")),
                 conflict_path: None,
-                message: "[sync_target] restored as a snapshot (no working tree replacement)"
-                    .to_string(),
-            })
+                message: format!("[sync_target] remote revision {remote} is older than local {local}; local newer state preserved"),
+            });
         }
-    }
+        PullDecision::KeepBoth { conflict_name } => (
+            ctx.project_path.join(".novel").join(&conflict_name),
+            "conflict",
+            "conflict",
+            ITEM_STATUS_KEEP_BOTH,
+            "keep_both",
+            true,
+            "[sync_target] diverged content at the same revision; both copies preserved",
+        ),
+        PullDecision::Apply => (
+            ctx.project_path.join(".novel/snapshots").join(format!(
+                "remote-{}-rev-{}",
+                ctx.manifest_id, ctx.remote_revision
+            )),
+            "snapshot",
+            "pull",
+            ITEM_STATUS_APPLIED,
+            "apply",
+            false,
+            "[sync_target] restored as a snapshot (no working tree replacement)",
+        ),
+    };
+    let manifest_dest = dir.join(REMOTE_MANIFEST_FILE);
+    assert_local_target_allowed(&manifest_dest)?;
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
+    prepare_pull_commit_dir(ctx, &dir, &manifest_dest, label)?;
+    crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+        .ctx_fmt(format_args!("[sync_target] write {label} manifest failed"))?;
+    record_pull_commit_outcome(ctx, ctx.remote_revision, direction, status)?;
+    let path = dir.to_string_lossy().replace('\\', "/");
+    let (snapshot_dir, conflict_path) = if is_conflict {
+        (None, Some(path))
+    } else {
+        (Some(path), None)
+    };
+    Ok(SyncPullResult {
+        manifest_id: ctx.manifest_id.to_string(),
+        remote_revision: ctx.remote_revision,
+        decision: dec_name.to_string(),
+        snapshot_dir,
+        conflict_path,
+        message: msg.to_string(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1189,24 +1230,19 @@ pub async fn sync_apply_per_item_decision(
 #[cfg(test)]
 #[path = "sync_target_tests.rs"]
 mod tests;
-
+#[cfg(test)]
+#[path = "sync_target_w30_coverage_tests.rs"]
+mod w30_coverage_tests;
+#[cfg(test)]
+#[path = "sync_target_w3c2_tests.rs"]
+mod w3c2_tests;
+#[cfg(test)]
+#[path = "sync_target_w3c3_tests.rs"]
+mod w3c3_tests;
+#[cfg(test)]
+#[path = "sync_target_w3c5_tests.rs"]
+mod w3c5_tests;
 /// A-F-004 真机冒烟（默认忽略）：真实 HTTP WebDAV 靶端验证（`cargo test --lib sync_target::webdav_smoke -- --ignored --nocapture`）。
 #[cfg(test)]
 #[path = "sync_target_webdav_smoke_tests.rs"]
 mod webdav_smoke;
-
-#[cfg(test)]
-#[path = "sync_target_w30_coverage_tests.rs"]
-mod w30_coverage_tests;
-
-#[cfg(test)]
-#[path = "sync_target_w3c2_tests.rs"]
-mod w3c2_tests;
-
-#[cfg(test)]
-#[path = "sync_target_w3c3_tests.rs"]
-mod w3c3_tests;
-
-#[cfg(test)]
-#[path = "sync_target_w3c5_tests.rs"]
-mod w3c5_tests;

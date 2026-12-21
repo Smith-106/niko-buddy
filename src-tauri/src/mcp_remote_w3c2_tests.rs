@@ -755,3 +755,70 @@ async fn w3c9_api_apply_session_outcome_ignores_removed_session() {
         .expect("w3c9 mock server timed out")
         .unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn w3c10_api_remaining_commands_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let tmp = TempDirGuard::new("w3c10-locked");
+    let root_str = tmp.path().to_string_lossy().to_string();
+
+    let errs = [
+        api::mcp_transport_set_mode(root_str.clone(), "http".to_string(), true, None, None)
+            .await
+            .expect_err("mcp_transport_set_mode must reject when locked"),
+        api::mcp_transport_set_server_override(root_str.clone(), "srv".to_string(), None)
+            .await
+            .expect_err("mcp_transport_set_server_override must reject when locked"),
+        api::mcp_remote_connect(root_str.clone(), "srv".to_string(), None, None)
+            .await
+            .expect_err("mcp_remote_connect must reject when locked"),
+        api::mcp_remote_request(root_str.clone(), "srv".to_string(), "{}".to_string(), None)
+            .await
+            .expect_err("mcp_remote_request must reject when locked"),
+        api::mcp_remote_close(Some(root_str), "srv".to_string())
+            .await
+            .expect_err("mcp_remote_close must reject when locked"),
+        api::mcp_remote_set_credential("srv".to_string(), "tok".to_string())
+            .await
+            .expect_err("mcp_remote_set_credential must reject when locked"),
+        api::mcp_remote_has_credential("srv".to_string())
+            .await
+            .expect_err("mcp_remote_has_credential must reject when locked"),
+        api::mcp_remote_delete_credential("srv".to_string())
+            .await
+            .expect_err("mcp_remote_delete_credential must reject when locked"),
+    ];
+    for err in errs {
+        assert!(
+            err.contains("[app_lock]"),
+            "expected app_lock err, got: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn w3c10_api_and_override_param_validation_errors() {
+    let _global = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = TempDirGuard::new("w3c10-param-val");
+    let root = tmp.path();
+    let root_str = root.to_string_lossy().to_string();
+
+    // L122: empty server_id in set_server_override_checked.
+    assert!(mcp_transport_set_server_override_checked(root, "   ", None).is_err());
+    // L965: invalid transport mode in api::mcp_transport_set_mode.
+    assert!(
+        api::mcp_transport_set_mode(root_str.clone(), "bogus".to_string(), false, None, None)
+            .await
+            .is_err()
+    );
+    // L1014: empty server_id in api::mcp_remote_connect.
+    assert!(
+        api::mcp_remote_connect(root_str.clone(), "   ".to_string(), None, None)
+            .await
+            .is_err()
+    );
+    // L1083: empty server_id in api::mcp_remote_close with project path.
+    assert!(api::mcp_remote_close(Some(root_str), "   ".to_string())
+        .await
+        .is_err());
+}

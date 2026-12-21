@@ -211,4 +211,124 @@ mod unix_tests {
         crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn w3c10_unix_compact_index_and_prune_errors_after_converge() {
+        let dir = make_temp_dir("unix-ro-converged");
+        let pp = dir.to_string_lossy().into_owned();
+
+        let batch_rows: Vec<ChunkUpsertInput> = (0..260u32)
+            .map(|i| {
+                let a = ((i % 7) as f32) + 1.0;
+                let b = ((i % 5) as f32) + 1.0;
+                mk_chunk(i, &format!("row-{i}"), vec![a, b, 0.5, 0.25])
+            })
+            .collect();
+        do_vector_upsert_chunks(pp.clone(), "p-big".into(), batch_rows)
+            .await
+            .unwrap();
+        for rev in 0..(CHUNK_RETAIN_VERSIONS + 2) {
+            do_vector_upsert_chunks(
+                pp.clone(),
+                format!("p-rev-{rev}"),
+                vec![mk_chunk(0, "r", vec![1.0, 0.0, 0.0, 0.0])],
+            )
+            .await
+            .unwrap();
+        }
+
+        // Converge to a single fragment WITHOUT pruning so > CHUNK_RETAIN_VERSIONS versions remain.
+        let cached = crate::commands::vectorstore_ann::get_cached_table_v2(&pp)
+            .await
+            .unwrap()
+            .expect("table_v2 exists");
+        cached
+            .table
+            .optimize(OptimizeAction::Compact {
+                options: CompactionOptions::default(),
+                remap_options: None,
+            })
+            .await
+            .expect("converge compact");
+        assert!(cached.table.list_versions().await.unwrap().len() > CHUNK_RETAIN_VERSIONS as usize);
+
+        let tbl_dir = dir.join(format!(".niko-buddy/lancedb/{TABLE_V2}.lance"));
+        let versions_dir = tbl_dir.join("_versions");
+        let indices_path = tbl_dir.join("_indices");
+        struct RemoveFileGuard(Option<std::path::PathBuf>);
+        impl Drop for RemoveFileGuard {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+
+        let mut saved = Vec::new();
+        let mut _rm_indices = RemoveFileGuard(None);
+        if indices_path.is_dir() {
+            save_and_chmod_tree(&indices_path, 0o555, &mut saved);
+        } else if !indices_path.exists() {
+            let _ = std::fs::write(&indices_path, b"blocker");
+            _rm_indices.0 = Some(indices_path.clone());
+        }
+        save_and_chmod_tree(&versions_dir, 0o555, &mut saved);
+        let restore = ModeRestore(saved);
+
+        let probe = versions_dir.join(".w3c10_probe");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            drop(restore);
+            drop(_rm_indices);
+            crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        // L98-99 (ensure_ivf_pq_index fails non-fatally) + L104/L144 (prune fails on ro _versions).
+        let err = compact_chunks(&pp)
+            .await
+            .expect_err("prune must fail with read-only _versions");
+        assert!(err.contains("prune chunks"), "{err}");
+
+        drop(restore);
+        drop(_rm_indices);
+        crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn w3c10_unix_upsert_create_table_error_readonly_lancedb() {
+        let dir = make_temp_dir("unix-ro-create");
+        let pp = dir.to_string_lossy().into_owned();
+        let db_root = dir.join(".niko-buddy/lancedb");
+        std::fs::create_dir_all(&db_root).unwrap();
+
+        let orig = std::fs::metadata(&db_root).unwrap().permissions().mode();
+        let restore = ModeRestore(vec![(db_root.clone(), orig)]);
+        std::fs::set_permissions(&db_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let probe = db_root.join(".w3c10_probe");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            drop(restore);
+            crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        // L776: create_table fails in empty read-only lancedb directory.
+        let err = do_vector_upsert_chunks(
+            pp.clone(),
+            "p1".into(),
+            vec![mk_chunk(0, "x", vec![1.0, 0.0, 0.0, 0.0])],
+        )
+        .await
+        .expect_err("create_table must fail on readonly lancedb dir");
+        assert!(err.contains("Create table error"), "{err}");
+
+        drop(restore);
+        crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

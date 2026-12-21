@@ -647,3 +647,86 @@ async fn w3c9_unix_do_claude_cli_spawn_missing_and_mock_claude_on_path() {
         .await
         .expect("kill mock claude ok");
 }
+
+#[tokio::test]
+async fn w3c10_detect_builder_err_and_stdin_flush_err() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncWrite;
+
+    fn fail_build_cmd(_: &Path, _: &[String], _: Option<&Path>) -> Result<Command, String> {
+        Err("forced claude build err".to_string())
+    }
+
+    struct FlushFailWriter;
+    impl AsyncWrite for FlushFailWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "forced flush err",
+            )))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    // L233-241: build_cmd returning Err surfaces structured DetectResult.
+    let res = do_claude_cli_detect_from_with_builder(
+        LocalCliConfigInfo {
+            model: Some("sonnet".to_string()),
+        },
+        Ok(PathBuf::from("fake-claude-w3c10")),
+        Duration::from_secs(1),
+        fail_build_cmd,
+    )
+    .await;
+    assert!(!res.installed);
+    assert_eq!(res.version, None);
+    assert_eq!(res.path.as_deref(), Some("fake-claude-w3c10"));
+    assert_eq!(res.model.as_deref(), Some("sonnet"));
+    assert_eq!(res.error.as_deref(), Some("forced claude build err"));
+
+    // L640-645: flush failure after successful write_all collects early-exit diagnostics.
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "exit 0"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "exit 0"]);
+        c
+    };
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 0");
+    let mode = ClaudeCliInputMode::TextStdin("hello".to_string());
+    let args = vec!["-p".to_string()];
+    let tmp_dir = std::env::temp_dir();
+    let debug_spec = ClaudeLaunchDebugSpec {
+        claude: Path::new("fake-claude-w3c10"),
+        args: &args,
+        input_mode: &mode,
+        isolate_local_config: true,
+        working_dir: tmp_dir.as_path(),
+    };
+    let err = write_claude_cli_stdin_with(FlushFailWriter, child, &mode, &[], &debug_spec)
+        .await
+        .expect_err("flush error must propagate");
+    assert!(err.contains("flush claude stdin"), "got: {err}");
+}

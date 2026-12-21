@@ -585,3 +585,13 @@ fn w3c9_unix_write_cache_symlink_file_and_write_readonly_parent() {
         "{err_atomic}"
     );
 }
+
+#[test]
+fn w3c10_do_write_file_atomic_root_is_scope_denied() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = do_write_file_atomic("/", "x")
+            .expect_err("root path must be rejected by fs_scope before file_name check");
+        assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+    });
+}

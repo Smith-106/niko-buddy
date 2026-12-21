@@ -617,3 +617,281 @@ async fn w3c8_schema_mismatch_backfill_purge_and_recall_errors() {
         assert!(err.contains("Missing canon_vectors."), "{stage}: {err}");
     }
 }
+
+fn fake_ldb_err(msg: &str) -> lancedb::Error {
+    lancedb::Error::Other {
+        message: msg.to_string(),
+        source: None,
+    }
+}
+
+struct FakeCanonTable {
+    schema: Option<SchemaRef>,
+    schema_err: Option<&'static str>,
+    null_fts_batches: Option<Vec<RecordBatch>>,
+    query_err: Option<&'static str>,
+    delete_err: Option<&'static str>,
+    add_err: Option<&'static str>,
+    count_rows: Option<usize>,
+    count_err: Option<&'static str>,
+    create_index_err: Option<&'static str>,
+}
+
+impl FakeCanonTable {
+    fn empty() -> Self {
+        Self {
+            schema: None,
+            schema_err: None,
+            null_fts_batches: None,
+            query_err: None,
+            delete_err: None,
+            add_err: None,
+            count_rows: None,
+            count_err: None,
+            create_index_err: None,
+        }
+    }
+}
+
+impl CanonTableOps for FakeCanonTable {
+    fn schema(&self) -> BoxFut<'_, lancedb::Result<SchemaRef>> {
+        let res = match self.schema_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(self
+                .schema
+                .clone()
+                .expect("fake schema required when schema_err is None")),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn query_null_fts(
+        &self,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::arrow::SendableRecordBatchStream>> {
+        let res = match self.query_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => {
+                let batches = self.null_fts_batches.clone().unwrap_or_default();
+                let schema = batches
+                    .first()
+                    .map(|b| b.schema())
+                    .or_else(|| self.schema.clone())
+                    .expect("fake schema required for query stream");
+                let items: Vec<lancedb::Result<RecordBatch>> =
+                    batches.into_iter().map(Ok).collect();
+                let stream: lancedb::arrow::SendableRecordBatchStream =
+                    Box::pin(lancedb::arrow::SimpleRecordBatchStream {
+                        schema,
+                        stream: futures::stream::iter(items),
+                    });
+                Ok(stream)
+            }
+        };
+        Box::pin(async move { res })
+    }
+
+    fn delete_where<'a>(
+        &'a self,
+        _predicate: &'a str,
+    ) -> BoxFut<'a, lancedb::Result<lancedb::table::DeleteResult>> {
+        let res = match self.delete_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(lancedb::table::DeleteResult::default()),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn add_batches(
+        &self,
+        _batches: Vec<RecordBatch>,
+    ) -> BoxFut<'_, lancedb::Result<lancedb::table::AddResult>> {
+        let res = match self.add_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(lancedb::table::AddResult::default()),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn count_all(&self) -> BoxFut<'_, lancedb::Result<usize>> {
+        let res = match self.count_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(self.count_rows.unwrap_or(0)),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn create_fts_index(&self) -> BoxFut<'_, lancedb::Result<()>> {
+        let res = match self.create_index_err {
+            Some(msg) => Err(fake_ldb_err(msg)),
+            None => Ok(()),
+        };
+        Box::pin(async move { res })
+    }
+}
+
+#[test]
+fn w3c10_extract_recall_items_missing_distance_and_nullable_filter() {
+    use arrow_array::Float32Array;
+
+    // 1) Missing `_distance` column (old L949).
+    let no_dist = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("entity_id", DataType::Utf8, false),
+            Field::new("entity_type", DataType::Utf8, false),
+            Field::new("first_seen_chapter", DataType::Int32, false),
+            Field::new("valid_at", DataType::Int32, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e1"])),
+            Arc::new(StringArray::from(vec!["character"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+        ],
+    )
+    .unwrap();
+    let err =
+        extract_recall_items(&[no_dist], None, 5).expect_err("missing _distance column must fail");
+    assert!(err.contains("Missing canon_vectors._distance"), "{err}");
+
+    // 2) Nullable Float32Array skips None, NaN, and Infinity while keeping finite row (old L957-972).
+    let nullable_dist = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("entity_id", DataType::Utf8, false),
+            Field::new("entity_type", DataType::Utf8, false),
+            Field::new("first_seen_chapter", DataType::Int32, false),
+            Field::new("valid_at", DataType::Int32, true),
+            Field::new("_distance", DataType::Float32, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e-null", "e-nan", "e-inf", "e-ok"])),
+            Arc::new(StringArray::from(vec![
+                "character",
+                "character",
+                "character",
+                "character",
+            ])),
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
+            Arc::new(Int32Array::from(vec![Some(1), Some(2), Some(3), None])),
+            Arc::new(Float32Array::from(vec![
+                None,
+                Some(f32::NAN),
+                Some(f32::INFINITY),
+                Some(0.2),
+            ])),
+        ],
+    )
+    .unwrap();
+    let items = extract_recall_items(&[nullable_dist], Some("character"), 5)
+        .expect("nullable distance batch should filter invalid rows");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "entity::e-ok");
+    assert_eq!(items[0].rank, 0);
+    assert_eq!(items[0].reference_chapter, Some(4));
+    assert!(items[0].raw_score.is_finite());
+}
+
+#[tokio::test]
+async fn w3c10_fake_canon_table_ops_error_paths() {
+    let target_schema = crate::canon::store_state::entities_schema();
+    let ent = CanonEntity::new("e-fk", "character", "林渊", 1);
+    let ent_json = serde_json::to_string(&ent).unwrap();
+    let null_fts_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e-fk"])),
+            Arc::new(StringArray::from(vec![ent_json])),
+            Arc::new(StringArray::from(vec![Option::<&str>::None])),
+        ],
+    )
+    .unwrap();
+
+    // 1) backfill_table_kind_with: schema Err (old L256).
+    let mut f_schema = FakeCanonTable::empty();
+    f_schema.schema_err = Some("schema boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_schema, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Schema canon_entities error"), "{err}");
+
+    // 2) backfill_table_kind_with: query_null_fts Err (old L267).
+    let mut f_query = FakeCanonTable::empty();
+    f_query.schema = Some(target_schema.clone());
+    f_query.query_err = Some("query boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_query, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Query NULL fts_text on canon_entities"),
+        "{err}"
+    );
+
+    // 3) backfill_table_kind_with: delete_where Err (old L316).
+    let mut f_del = FakeCanonTable::empty();
+    f_del.schema = Some(target_schema.clone());
+    f_del.null_fts_batches = Some(vec![null_fts_batch.clone()]);
+    f_del.delete_err = Some("delete boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_del, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Delete backfill chunk on canon_entities"),
+        "{err}"
+    );
+
+    // 4) backfill_table_kind_with: add_batches Err (old L322).
+    let mut f_add = FakeCanonTable::empty();
+    f_add.schema = Some(target_schema.clone());
+    f_add.null_fts_batches = Some(vec![null_fts_batch]);
+    f_add.add_err = Some("add boom");
+    let err = backfill_table_kind_with(CANON_TABLE_ENTITIES, &f_add, CanonTableKind::Entities)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Add backfill chunk on canon_entities"),
+        "{err}"
+    );
+
+    let tables = vec![CANON_TABLE_ENTITIES.to_string()];
+
+    // 5) ensure_all_canon_fts_indices_with: schema Err (old L372).
+    let err = ensure_all_canon_fts_indices_with(&tables, |_| {
+        let mut fake = FakeCanonTable::empty();
+        fake.schema_err = Some("fts schema boom");
+        Box::pin(async move { Ok(fake) })
+    })
+    .await
+    .unwrap_err();
+    assert!(err.contains("Schema canon_entities for FTS index"), "{err}");
+
+    // 6) ensure_all_canon_fts_indices_with: count_all Err (old L381).
+    let schema_for_count = target_schema.clone();
+    let err = ensure_all_canon_fts_indices_with(&tables, |_| {
+        let mut fake = FakeCanonTable::empty();
+        fake.schema = Some(schema_for_count.clone());
+        fake.count_err = Some("count boom");
+        Box::pin(async move { Ok(fake) })
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("Count rows on canon_entities for FTS index"),
+        "{err}"
+    );
+
+    // 7) ensure_all_canon_fts_indices_with: create_fts_index Err.
+    let schema_for_idx = target_schema;
+    let err = ensure_all_canon_fts_indices_with(&tables, |_| {
+        let mut fake = FakeCanonTable::empty();
+        fake.schema = Some(schema_for_idx.clone());
+        fake.count_rows = Some(1);
+        fake.create_index_err = Some("idx boom");
+        Box::pin(async move { Ok(fake) })
+    })
+    .await
+    .unwrap_err();
+    assert!(err.contains("Create FTS index on canon_entities"), "{err}");
+}

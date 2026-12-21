@@ -411,6 +411,56 @@ pub(crate) struct RemoteSendOutcome {
     pub(crate) discovered_message_endpoint: Option<String>,
 }
 
+async fn resolve_and_pin_addrs_with<F, Fut>(
+    domain: &str,
+    port: u16,
+    endpoint: &str,
+    allow_loopback: bool,
+    resolver: F,
+) -> Result<Vec<SocketAddr>, McpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    let resolved = resolver(domain.to_string(), port)
+        .await
+        .ctx_fmt(format_args!(
+            "DNS lookup failed for {}",
+            redact_endpoint(endpoint)
+        ))
+        .map_err(McpError::Transport)?;
+    if resolved.is_empty() {
+        return Err(McpError::Transport(format!(
+            "DNS lookup returned empty addresses for {}",
+            redact_endpoint(endpoint)
+        )));
+    }
+    for addr in &resolved {
+        if crate::commands::web_fetch::is_blocked_ip(addr.ip())
+            && !(allow_loopback && addr.ip().is_loopback())
+        {
+            return Err(McpError::Transport(format!(
+                "DNS resolved {} to blocked IP {} (SSRF prevention)",
+                redact_endpoint(endpoint),
+                addr.ip()
+            )));
+        }
+    }
+    let mut pinned: Vec<SocketAddr> = resolved
+        .into_iter()
+        .map(|addr| {
+            if addr.port() == 0 {
+                SocketAddr::new(addr.ip(), port)
+            } else {
+                addr
+            }
+        })
+        .collect();
+    pinned.sort_unstable();
+    pinned.dedup();
+    Ok(pinned)
+}
+
 async fn build_pinned_client_with_timeout(
     endpoint: &str,
     allow_loopback: bool,
@@ -459,44 +509,20 @@ async fn build_pinned_client_with_timeout(
     }
 
     let pinned_addrs = if let Some(domain) = domain_to_resolve {
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
-            .await
-            .ctx_fmt(format_args!(
-                "DNS lookup failed for {}",
-                redact_endpoint(endpoint)
-            ))
-            .map_err(McpError::Transport)?
-            .collect();
-        if resolved.is_empty() {
-            return Err(McpError::Transport(format!(
-                "DNS lookup returned empty addresses for {}",
-                redact_endpoint(endpoint)
-            )));
-        }
-        for addr in &resolved {
-            if crate::commands::web_fetch::is_blocked_ip(addr.ip())
-                && !(allow_loopback && addr.ip().is_loopback())
-            {
-                return Err(McpError::Transport(format!(
-                    "DNS resolved {} to blocked IP {} (SSRF prevention)",
-                    redact_endpoint(endpoint),
-                    addr.ip()
-                )));
-            }
-        }
-        let mut pinned: Vec<SocketAddr> = resolved
-            .into_iter()
-            .map(|addr| {
-                if addr.port() == 0 {
-                    SocketAddr::new(addr.ip(), port)
-                } else {
-                    addr
-                }
-            })
-            .collect();
-        pinned.sort_unstable();
-        pinned.dedup();
-        Some(pinned)
+        Some(
+            resolve_and_pin_addrs_with(
+                &domain,
+                port,
+                endpoint,
+                allow_loopback,
+                |host, p| async move {
+                    tokio::net::lookup_host((host.as_str(), p))
+                        .await
+                        .map(Iterator::collect)
+                },
+            )
+            .await?,
+        )
     } else {
         None
     };
