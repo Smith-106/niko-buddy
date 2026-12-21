@@ -752,3 +752,123 @@ fn wave3b_snapshot_timemachine_error_and_rollback_branches() {
         assert_eq!(latest_canon_export(&t.root), None);
     }
 }
+
+#[test]
+fn w3c_snapshot_deep_measure_rollback_and_verify_errors() {
+    let t = fixture("w3c-tm");
+    let canon_root = std::fs::canonicalize(&t.root).expect("canon root");
+    let proj = t.root.to_string_lossy().into_owned();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&t.root).expect("grant root");
+
+        // 1. measure respects MAX_TRAVERSAL_DEPTH limit.
+        let deep_root = t.root.join("deep");
+        let mut cur = deep_root.clone();
+        for _ in 0..(MAX_TRAVERSAL_DEPTH + 2) {
+            cur = cur.join("a");
+        }
+        std::fs::create_dir_all(&cur).expect("mkdir deep");
+        std::fs::write(cur.join("leaf.txt"), "data").expect("write leaf");
+        assert_eq!(measure(&deep_root), (0, 0));
+
+        // 2. do_restore_atomic rolls back cleanly when target #2 rename fails (non-empty dir).
+        let diff = rt
+            .block_on(snapshot_preview_point(proj.clone(), "ch-10-20".into()))
+            .expect("preview");
+        let token = diff.confirm_token.expect("confirm token");
+        let proj_status = t.root.join(".novel/projection-status.json");
+        std::fs::remove_file(&proj_status).expect("rm projection-status file");
+        std::fs::create_dir_all(proj_status.join("keep")).expect("mkdir blocker dir");
+        let rb_err = do_restore_atomic(&t.root, "ch-10-20", &token)
+            .expect_err("non-empty dir target must abort and roll back");
+        assert!(rb_err.contains("rolled back"), "got: {rb_err}");
+        let status_after =
+            std::fs::read_to_string(t.root.join(".novel/status.json")).expect("read status");
+        assert!(
+            status_after.contains("新标题"),
+            "status must roll back: {status_after}"
+        );
+
+        // 3. apply_target reports inspect error on embedded NUL target path.
+        let mut tracker = AtomicRestoreTracker::default();
+        let seq = AtomicU64::new(0);
+        let snap_src = t.root.join(".novel/snapshots/ch-10-20/status.json");
+        let nul_err = tracker
+            .apply_target(
+                &canon_root,
+                &snap_src,
+                &canon_root.join("bad\0target"),
+                1,
+                &seq,
+            )
+            .expect_err("NUL target must fail symlink_metadata");
+        assert!(nul_err.contains("inspect target failed"), "got: {nul_err}");
+    }
+
+    // 4. verify_after_restore records error detail when canon_verify_export fails (app locked).
+    t.write("backups/test.zip", "not-a-zip");
+    rt.block_on(async {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let verify = verify_after_restore(&t.root).await;
+        assert!(!verify.verified);
+        assert!(
+            verify.detail.contains("canon verify reported an error"),
+            "got: {}",
+            verify.detail
+        );
+    });
+
+    // 5. Windows junctions rejected in resolve_safe_snapshot_dir, measure, and latest_canon_export.
+    #[cfg(windows)]
+    {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let ext = t.root.join("ext-target");
+        std::fs::create_dir_all(&ext).expect("mkdir ext");
+        std::fs::write(ext.join("ignored.zip"), "zip").expect("write ignored");
+        let mk_junc = |link: &Path, target: &Path| {
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("mklink /J");
+            assert!(st.success());
+        };
+
+        let snap_link = t.root.join(".novel").join("snapshots").join("sym-snap");
+        mk_junc(&snap_link, &ext);
+        let sym_err = resolve_safe_snapshot_dir(&t.root, "sym-snap")
+            .expect_err("junction snapshot must be rejected");
+        assert!(sym_err
+            .to_ascii_lowercase()
+            .contains("symlink or reparse point rejected"));
+        let _ = std::fs::remove_dir(&snap_link);
+
+        let meas_dir = t.root.join("meas-dir");
+        std::fs::create_dir_all(&meas_dir).expect("mkdir meas");
+        let meas_link = meas_dir.join("junc");
+        mk_junc(&meas_link, &ext);
+        assert_eq!(measure(&meas_dir), (0, 0));
+        let _ = std::fs::remove_dir(&meas_link);
+
+        let backups_dir = t.root.join("backups");
+        let _ = std::fs::remove_file(backups_dir.join("test.zip"));
+        let sub_link = backups_dir.join("sub-junc");
+        mk_junc(&sub_link, &ext);
+        assert_eq!(latest_canon_export(&t.root), None);
+        let _ = std::fs::remove_dir(&sub_link);
+
+        let _ = std::fs::remove_dir_all(&backups_dir);
+        mk_junc(&backups_dir, &ext);
+        assert_eq!(latest_canon_export(&t.root), None);
+        let _ = std::fs::remove_dir(&backups_dir);
+    }
+}

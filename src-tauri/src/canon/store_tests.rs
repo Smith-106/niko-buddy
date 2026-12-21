@@ -3356,3 +3356,195 @@ async fn store_future_version_meta_only_pending_backfill_and_missing_table_paths
     assert!(!retried.invalidate_edge("missing-edge", 3).await.unwrap());
     assert!(retried.invalidate_edge("e-cap", 10).await.unwrap());
 }
+
+#[tokio::test]
+async fn w3c_store_corrupt_meta_and_post_migrate_backfill_retry_paths() {
+    use arrow_array::Int32Array;
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+
+    // 1) Corrupt canon_schema_meta JSON fails closed inside load_manifest.
+    let corrupt_dir = tmp_project();
+    let corrupt_pp = corrupt_dir.to_string_lossy().to_string();
+    let corrupt_db = connect(&db_path(&corrupt_pp)).execute().await.unwrap();
+    let meta_batch = RecordBatch::try_new(
+        meta_schema(),
+        vec![
+            Arc::new(StringArray::from(vec!["schema_version"])),
+            Arc::new(StringArray::from(vec!["{not-json"])),
+        ],
+    )
+    .unwrap();
+    corrupt_db
+        .create_table(CANON_TABLE_META, vec![meta_batch])
+        .execute()
+        .await
+        .unwrap();
+    let meta_err = match CanonStore::open_without_auto_migrate(&corrupt_pp).await {
+        Ok(_) => panic!("corrupt meta JSON must fail"),
+        Err(e) => e,
+    };
+    assert!(meta_err.contains("deserialize manifest"), "{meta_err}");
+
+    // 2) Blocking .niko-buddy/lancedb with a file triggers DB connect/list error.
+    let blk_dir = tmp_project();
+    std::fs::create_dir_all(blk_dir.join(".niko-buddy")).unwrap();
+    std::fs::write(blk_dir.join(".niko-buddy").join("lancedb"), b"not-a-dir").unwrap();
+    let blk_pp = blk_dir.to_string_lossy().to_string();
+    assert!(CanonStore::open_without_auto_migrate(&blk_pp)
+        .await
+        .is_err());
+    #[cfg(unix)]
+    assert!(CanonStore::open(&blk_pp).await.is_err());
+
+    // 3) Legacy v1 DB where post-migrate backfill fails (corrupt canon_vectors):
+    //    retains pending marker, does not cache, retries on next open, then clears after repair.
+    let mig_dir = tmp_project();
+    let mig_pp = mig_dir.to_string_lossy().to_string();
+    let mig_db_dir = db_path(&mig_pp);
+    let mig_db = connect(&mig_db_dir).execute().await.unwrap();
+    let ent = CanonEntity::new("ent-m1", "character", "Hero", 1);
+    mig_db
+        .create_table(CANON_TABLE_ENTITIES, vec![entities_batch(&ent).unwrap()])
+        .execute()
+        .await
+        .unwrap();
+    let vec_stub = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)])),
+        vec![Arc::new(Int32Array::from(vec![1]))],
+    )
+    .unwrap();
+    mig_db
+        .create_table("canon_vectors", vec![vec_stub])
+        .execute()
+        .await
+        .unwrap();
+    let ver_dir = std::path::Path::new(&mig_db_dir)
+        .join("canon_vectors.lance")
+        .join("_versions");
+    for entry in std::fs::read_dir(&ver_dir).unwrap().flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+
+    let marker = pending_backfill_marker_path(&mig_pp);
+    let s1 = CanonStore::open(&mig_pp)
+        .await
+        .expect("open migrates despite backfill err");
+    assert_eq!(s1.manifest.version, CURRENT_SCHEMA_VERSION);
+    assert!(
+        marker.exists(),
+        "pending marker must stay after backfill failure"
+    );
+    let opens_after_first = cold_open_count_for_test(&mig_pp);
+
+    let s2 = CanonStore::open(&mig_pp)
+        .await
+        .expect("retry open succeeds with marker");
+    assert_eq!(s2.manifest.version, CURRENT_SCHEMA_VERSION);
+    assert!(
+        marker.exists(),
+        "marker stays while canon_vectors is corrupt"
+    );
+    assert!(cold_open_count_for_test(&mig_pp) > opens_after_first);
+
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&mig_db_dir).join("canon_vectors.lance"));
+    crate::commands::vectorstore_ann::invalidate_db_conn(&mig_pp).await;
+    let s3 = CanonStore::open(&mig_pp).await.expect("retry after repair");
+    assert_eq!(s3.manifest.version, CURRENT_SCHEMA_VERSION);
+    assert!(!marker.exists(), "marker cleared after backfill succeeds");
+
+    // 4) Stale epoch cannot commit back into CanonStore cache after invalidation.
+    let epoch_before = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
+    invalidate_canon_store_cache(&mig_pp);
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(&mig_pp);
+    let committed = commit_canon_store_cache_if_epoch(
+        key,
+        CachedCanonEntry {
+            db: s3.db.clone(),
+            manifest: s3.manifest.clone(),
+        },
+        epoch_before,
+    );
+    assert!(!committed);
+}
+
+#[tokio::test]
+async fn w3c_store_rollback_err_helper_and_add_failures() {
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    // 1) Directly exercise rollback_with_err both Ok and Err rollback branches.
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.unwrap();
+    let e_seed = edge("e-rb-seed", Some(1), None);
+    store.upsert_edge(e_seed.clone()).await.unwrap();
+    let edge_tbl = store
+        .open_canon_table(CANON_TABLE_EDGES, "open edges")
+        .await
+        .unwrap();
+    let pre_ver = edge_tbl.version().await.unwrap();
+    let ok_msg =
+        CanonStore::rollback_with_err(&edge_tbl, pre_ver, "t-ok", "edges add", "boom").await;
+    assert_eq!(ok_msg, "edges add: boom");
+    let err_msg =
+        CanonStore::rollback_with_err(&edge_tbl, 99999, "t-err", "edges add", "boom").await;
+    assert!(err_msg.starts_with("edges add: boom; "), "{err_msg}");
+
+    // 2) Non-empty canon_edges with extra non-nullable column triggers upsert_edges add rollback.
+    let p2 = tmp_project();
+    let pp2 = p2.to_string_lossy().to_string();
+    let db2 = connect(&db_path(&pp2)).execute().await.unwrap();
+    let base_batch = edges_batch(&e_seed).unwrap();
+    let mut edge_fields: Vec<Field> = edges_schema()
+        .fields()
+        .iter()
+        .map(|f| (**f).clone())
+        .collect();
+    edge_fields.push(Field::new("extra_req", DataType::Utf8, false));
+    let mut edge_cols = base_batch.columns().to_vec();
+    edge_cols.push(Arc::new(StringArray::from(vec!["req"])));
+    let ext_edge_batch =
+        RecordBatch::try_new(Arc::new(Schema::new(edge_fields)), edge_cols).unwrap();
+    db2.create_table(CANON_TABLE_EDGES, vec![ext_edge_batch])
+        .execute()
+        .await
+        .unwrap();
+    let store2 = CanonStore::open(&pp2).await.unwrap();
+    assert!(store2
+        .upsert_edges(vec![edge("e-new", Some(2), None)])
+        .await
+        .is_err());
+
+    // 3) query_episodes_by_chapter fails cleanly when id column is missing.
+    let p3 = tmp_project();
+    let pp3 = p3.to_string_lossy().to_string();
+    let db3 = connect(&db_path(&pp3)).execute().await.unwrap();
+    let bad_ep_schema = Arc::new(Schema::new(vec![
+        Field::new("chapter_number", DataType::Int32, false),
+        Field::new("archived", DataType::Boolean, true),
+    ]));
+    let bad_ep_batch = RecordBatch::try_new(
+        bad_ep_schema,
+        vec![
+            Arc::new(arrow_array::Int32Array::from(vec![1])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+        ],
+    )
+    .unwrap();
+    db3.create_table(CANON_TABLE_EPISODES, vec![bad_ep_batch])
+        .execute()
+        .await
+        .unwrap();
+    let store3 = CanonStore::open(&pp3).await.unwrap();
+    let ep_err = store3
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        ep_err.contains("missing episode id column") || ep_err.contains("query episode ids"),
+        "{ep_err}"
+    );
+}

@@ -1223,22 +1223,39 @@ fn covers_integrity_sanitize_global_backup_journal_and_two_phase_rollback() {
         ("p3".into(), p3.to_string_lossy().to_string(), "P3".into()),
     ];
     let mut am = open_zip(&multi_zip);
-    let (rb_results, _, rb_journals) =
-        restore_projects_from_zip(&mut am, &targets, None, true, &|_| {}).unwrap();
+    let (rb_results, _, rb_journals) = restore_projects_from_zip(
+        &mut am,
+        &targets,
+        None,
+        true,
+        &|_: &super::super::backup::BackupProgressPayload| {},
+    )
+    .unwrap();
     assert!(rb_journals.is_empty());
     assert!(rb_results.iter().all(|r| !r.success));
     assert_eq!(fs::read_to_string(p1.join("QM/ch1.md")).unwrap(), "ORIG-P1");
 
     // 非原子模式：p2 失败但 p1 成功
-    let (non_atomic, _, _) =
-        restore_projects_from_zip(&mut am, &targets[..2], None, false, &|_| {}).unwrap();
+    let (non_atomic, _, _) = restore_projects_from_zip(
+        &mut am,
+        &targets[..2],
+        None,
+        false,
+        &|_: &super::super::backup::BackupProgressPayload| {},
+    )
+    .unwrap();
     assert!(non_atomic[0].success);
     assert!(!non_atomic[1].success);
 
     // Phase 1 校验失败分支（expected_hashes 不匹配）
-    let (stage_fail, _, _) =
-        restore_projects_from_zip(&mut am, &targets[..2], Some(&empty_hashes), true, &|_| {})
-            .unwrap();
+    let (stage_fail, _, _) = restore_projects_from_zip(
+        &mut am,
+        &targets[..2],
+        Some(&empty_hashes),
+        true,
+        &|_: &super::super::backup::BackupProgressPayload| {},
+    )
+    .unwrap();
     assert!(stage_fail.iter().all(|r| !r.success));
     assert!(stage_fail[1]
         .error
@@ -1383,7 +1400,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         ],
         None,
         true,
-        &|_| {},
+        &|_: &super::super::backup::BackupProgressPayload| {},
     )
     .expect("two-phase with empty project ok");
     assert!(res.iter().all(|r| r.success));
@@ -1400,7 +1417,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         ],
         None,
         true,
-        &|_| {},
+        &|_: &super::super::backup::BackupProgressPayload| {},
     );
     assert!(invalid_res.is_err());
 
@@ -1410,7 +1427,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         &[("bad".into(), String::new(), "Bad".into())],
         None,
         false,
-        &|_| {},
+        &|_: &super::super::backup::BackupProgressPayload| {},
     );
     assert!(non_atomic_err.is_err());
 }
@@ -1468,4 +1485,110 @@ fn backup_stage_rejects_symlink_targets_and_parents() {
         &[(staged_src, live.join("link.md"), false)],
     );
     assert!(commit_err.is_err());
+
+    // commit_global_backup_data rejects symlinked app-state.json
+    let g_zip = dir.join("g-sym.zip");
+    create_zip(&g_zip, &[], &[("global/app-state.json", br#"{"a":1}"#)]);
+    let mut ga = open_zip(&g_zip);
+    let prepared = stage_global_backup_data_with_integrity(&mut ga, None).expect("stage global");
+    let state_dir = dir.join("state-sym");
+    fs::create_dir_all(&state_dir).expect("mkdir state-sym");
+    std::os::unix::fs::symlink(&target_file, state_dir.join("app-state.json"))
+        .expect("symlink app-state.json");
+    let g_err = commit_global_backup_data(
+        prepared,
+        &state_dir,
+        &|_: &super::super::backup::BackupProgressPayload| {},
+    )
+    .expect_err("symlink app-state.json must fail");
+    assert!(g_err.contains("符号链接"), "{g_err}");
+}
+
+#[test]
+fn wave3c_backup_stage_sanitize_size_limit_and_rollback_cleanup() {
+    let dir = TempDir::new("stage-w3c");
+    let live = dir.join("live");
+    fs::create_dir_all(&live).expect("mkdir live");
+
+    // 1. Oversized .niko-buddy/*.json triggers import-time fail-closed sanitization cap
+    let big_bytes = vec![b' '; super::super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES as usize + 1];
+    let big_zip = dir.join("big-cfg.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&big_zip).expect("create big zip"));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zw.start_file("projects/p1/.niko-buddy/big.json", opts)
+            .expect("start big.json");
+        std::io::Write::write_all(&mut zw, &big_bytes).expect("write big.json");
+        zw.finish().expect("finish big zip");
+    }
+    let mut big_archive = open_zip(&big_zip);
+    let staged_root = dir.join("st-big");
+    let err = stage_zip_entries_to_dir_with_integrity(
+        &mut big_archive,
+        &[(
+            "projects/p1/.niko-buddy/big.json".into(),
+            live.join(".niko-buddy/big.json"),
+            false,
+        )],
+        &live,
+        &staged_root,
+        super::super::backup::MAX_BACKUP_ENTRY_BYTES,
+        super::super::backup::MAX_BACKUP_TOTAL_BYTES,
+        None,
+    )
+    .expect_err("oversized config json must fail sanitization cap");
+    assert!(err.contains("超过脱敏体积上限"), "{err}");
+    assert!(!staged_root.join(".niko-buddy/big.json").exists());
+
+    // 2. rollback_failed_commit_batch cleans failed idx staging (when failed_preserved empty) & later idx staging
+    let prep_zip = dir.join("prep.zip");
+    create_zip(
+        &prep_zip,
+        &[],
+        &[("projects/p1/a.md", b"A"), ("projects/p2/b.md", b"B")],
+    );
+    let mut pa = open_zip(&prep_zip);
+    let p1 = dir.join("p1");
+    let p2 = dir.join("p2");
+    fs::create_dir_all(&p1).expect("mkdir p1");
+    fs::create_dir_all(&p2).expect("mkdir p2");
+    let prep1 = prepare_project_staging_from_zip(&mut pa, "projects/p1/", &p1, None)
+        .expect("prep1 ok")
+        .expect("prep1 some");
+    let prep2 = prepare_project_staging_from_zip(&mut pa, "projects/p2/", &p2, None)
+        .expect("prep2 ok")
+        .expect("prep2 some");
+    let sr1 = prep1.staging_root.clone();
+    let sr2 = prep2.staging_root.clone();
+    let targets = vec![
+        ("p1".into(), p1.to_string_lossy().to_string(), "P1".into()),
+        ("p2".into(), p2.to_string_lossy().to_string(), "P2".into()),
+    ];
+    let res = rollback_failed_commit_batch(
+        &targets,
+        &[(0, p1, Some(prep1)), (1, p2, Some(prep2))],
+        &[],
+        0,
+        "fail0".into(),
+        &[],
+    );
+    assert!(res.iter().all(|r| !r.success));
+    assert!(!sr1.exists());
+    assert!(!sr2.exists());
+
+    // 3. Unix ENOTDIR in commit_staged_entries_with_journal symlink_metadata check
+    #[cfg(unix)]
+    {
+        let blocker = live.join("blocker");
+        fs::write(&blocker, b"x").expect("write blocker");
+        let tmp_src = dir.join("tmp.md");
+        fs::write(&tmp_src, b"data").expect("write tmp");
+        let enotdir_res = commit_staged_entries_with_journal(
+            &live,
+            &dir.join("st-e"),
+            &dir.join("st-e/bak"),
+            &[(tmp_src, blocker.join("child.md"), false)],
+        );
+        assert!(enotdir_res.is_err());
+    }
 }

@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use super::*;
 use crate::commands::mcp_stdio_registry::ResolvedLaunchSpec;
 use crate::commands::mcp_stdio_windows::{
-    build_windows_search_paths, is_batch_extension, is_forbidden_windows_shell,
-    resolve_windows_launch,
+    build_windows_search_paths, ends_with_node_invoker, find_windows_node_exe, is_batch_extension,
+    is_forbidden_windows_shell, parse_npm_cmd_shim_script, resolve_windows_executable,
+    resolve_windows_launch, strip_cmd_shim_dp0_prefix, try_unpack_windows_npm_shim,
+    validate_unpacked_js_script, MAX_CMD_SHIM_INSPECT_BYTES,
 };
 
 struct TempDir(PathBuf);
@@ -383,9 +385,11 @@ async fn windows_unpacked_cmd_shim_binds_shim_and_target_script_in_tuple_hash() 
         cwd: Some(tmp.0.to_string_lossy().into_owned()),
         env: None,
     };
-    let entry = register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
-        .await
-        .expect("shim 应成功登记");
+    let entry = register_mcp_stdio_with_confirm(&registry_path, opts.clone(), &mut |_| {
+        Box::pin(async { true })
+    })
+    .await
+    .expect("shim 应成功登记");
     assert_eq!(entry.args, user_args, "登记元数据 args 应保留用户输入参数");
     assert_eq!(entry.program, canonical_clean(&node_exe).to_string_lossy());
 
@@ -444,4 +448,134 @@ async fn mcp_stdio_cancel_read_notifies_pending_waiter() {
         } => false,
     };
     assert!(woken, "cancel_read.notify_waiters 应立即唤醒挂起读取");
+}
+
+#[test]
+fn w3c_windows_shim_parsing_and_validation_helpers() {
+    assert!(ends_with_node_invoker("title x & \"%_prog%\""));
+    assert!(ends_with_node_invoker("cmd1|node.exe"));
+    assert!(!ends_with_node_invoker("python.exe"));
+    assert!(!ends_with_node_invoker("fake_node.exe"));
+
+    assert_eq!(
+        strip_cmd_shim_dp0_prefix(r"%dp0%\node_modules\a.js"),
+        Some(r"node_modules\a.js")
+    );
+    assert_eq!(strip_cmd_shim_dp0_prefix("%dp0%"), None);
+    assert_eq!(strip_cmd_shim_dp0_prefix("node_modules\\a.js"), None);
+
+    // parse_npm_cmd_shim_script reject paths
+    assert_eq!(parse_npm_cmd_shim_script("echo hello\r\n"), None);
+    assert_eq!(
+        parse_npm_cmd_shim_script("node \"%dp0%\\a.js\"%*\r\n"),
+        None
+    );
+    assert_eq!(parse_npm_cmd_shim_script("node %dp0%\\a.js\" %*\r\n"), None);
+    assert_eq!(
+        parse_npm_cmd_shim_script("python \"%dp0%\\a.js\" %*\r\n"),
+        None
+    );
+    assert_eq!(parse_npm_cmd_shim_script("node \"plain.js\" %*\r\n"), None);
+
+    // validate_unpacked_js_script reject paths
+    let tmp = TempDir::new("validate-js");
+    assert!(validate_unpacked_js_script(&tmp.0, "").is_none());
+    assert!(validate_unpacked_js_script(&tmp.0, "bad%path.js").is_none());
+    assert!(validate_unpacked_js_script(&tmp.0, "../escape.js").is_none());
+    assert!(validate_unpacked_js_script(&tmp.0, r"C:\abs\a.js").is_none());
+    assert!(validate_unpacked_js_script(&tmp.0, "run.py").is_none());
+    assert!(validate_unpacked_js_script(&tmp.0, "missing.js").is_none());
+
+    let ok_js = tmp.0.join("ok.mjs");
+    std::fs::write(&ok_js, "export default 1;\n").unwrap();
+    assert!(validate_unpacked_js_script(&tmp.0, "ok.mjs").is_some());
+
+    let link_js = tmp.0.join("link.js");
+    if std::os::windows::fs::symlink_file(&ok_js, &link_js).is_ok() {
+        assert!(validate_unpacked_js_script(&tmp.0, "link.js").is_none());
+    }
+
+    let qm_dir = tmp.0.join("QM");
+    std::fs::create_dir_all(&qm_dir).unwrap();
+    let qm_js = qm_dir.join("evil.js");
+    std::fs::write(&qm_js, "1").unwrap();
+    assert!(validate_unpacked_js_script(&tmp.0, r"QM\evil.js").is_none());
+}
+
+#[test]
+fn w3c_windows_npm_unpack_and_executable_resolution_branches() {
+    let tmp = TempDir::new("win-resolve");
+    let bin_dir = tmp.0.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    // find_windows_node_exe: missing everywhere -> None, fallback via search_paths -> Some
+    let empty_dir = tmp.0.join("empty");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    assert!(find_windows_node_exe(&empty_dir, Some(empty_dir.as_os_str()), &tmp.0).is_none());
+    let alt_node = bin_dir.join("node.exe");
+    std::fs::write(&alt_node, b"fake-node").unwrap();
+    assert_eq!(
+        find_windows_node_exe(&empty_dir, Some(bin_dir.as_os_str()), &tmp.0),
+        Some(canonical_clean(&alt_node))
+    );
+
+    // try_unpack_windows_npm_shim: npm.cmd -> npm-cli.js, oversized shim -> None, missing node -> None
+    let npm_cmd = tmp.0.join("npm.cmd");
+    let npm_cli = tmp
+        .0
+        .join("node_modules")
+        .join("npm")
+        .join("bin")
+        .join("npm-cli.js");
+    std::fs::create_dir_all(npm_cli.parent().unwrap()).unwrap();
+    std::fs::write(&npm_cmd, "@echo off\r\n").unwrap();
+    std::fs::write(&npm_cli, "console.log('npm');\n").unwrap();
+    let unpacked = try_unpack_windows_npm_shim(
+        &npm_cmd,
+        &["--version".to_string()],
+        Some(bin_dir.as_os_str()),
+        &tmp.0,
+    )
+    .expect("npm.cmd should unpack");
+    assert_eq!(unpacked.program, canonical_clean(&alt_node));
+    assert!(unpacked.args[0]
+        .to_ascii_lowercase()
+        .ends_with("npm-cli.js"));
+
+    let big_cmd = tmp.0.join("big.cmd");
+    std::fs::write(
+        &big_cmd,
+        vec![b'x'; (MAX_CMD_SHIM_INSPECT_BYTES + 16) as usize],
+    )
+    .unwrap();
+    assert!(
+        try_unpack_windows_npm_shim(&big_cmd, &[], Some(bin_dir.as_os_str()), &tmp.0).is_none()
+    );
+
+    // resolve_windows_executable: relative path with sep + ext, missing with/without ext, extensionless relative
+    let sub_dir = tmp.0.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let rel_exe = sub_dir.join("helper.exe");
+    std::fs::write(&rel_exe, b"fake").unwrap();
+    let resolved_rel =
+        resolve_windows_executable(r"sub\helper.exe", Some(empty_dir.as_os_str()), &tmp.0)
+            .expect("relative exe with sep");
+    assert_eq!(resolved_rel.canonical, canonical_clean(&rel_exe));
+
+    let resolved_no_ext =
+        resolve_windows_executable(r"sub\helper", Some(empty_dir.as_os_str()), &tmp.0)
+            .expect("extensionless relative exe");
+    assert_eq!(resolved_no_ext.canonical, canonical_clean(&rel_exe));
+
+    assert!(
+        resolve_windows_executable(r"sub\missing.exe", Some(empty_dir.as_os_str()), &tmp.0)
+            .is_err()
+    );
+    assert!(
+        resolve_windows_executable("missing.exe", Some(empty_dir.as_os_str()), &tmp.0).is_err()
+    );
+    assert!(
+        resolve_windows_executable(r"sub\missing", Some(empty_dir.as_os_str()), &tmp.0).is_err()
+    );
+    assert!(resolve_windows_executable("missing", Some(empty_dir.as_os_str()), &tmp.0).is_err());
 }

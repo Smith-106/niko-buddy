@@ -1169,3 +1169,71 @@ fn fs_transfer_unix_enotdir_and_unreadable_dir_errors() {
     }
     let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
 }
+
+#[test]
+fn wave3c_fs_transfer_scope_symlink_and_rollback_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let proj = GateProject::new("w3c-transfer");
+    let root = proj.root();
+    let outside = TempDir::new("w3c-transfer-out");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(root).expect("grant project root");
+
+    let src = root.join("QM").join("chapters").join("ch1.md");
+    let dest = root.join("backups").join("ch1.md");
+    fs::write(&src, "v1").expect("write src");
+    let src_str = src.to_string_lossy().into_owned();
+    let dest_str = dest.to_string_lossy().into_owned();
+    let outside_str = outside.join("ext.md").to_string_lossy().into_owned();
+
+    // 1. Scope denials on copy/delete helpers
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(do_copy_file(&outside_str, &dest_str, false).is_err());
+        assert!(do_copy_file(&src_str, &outside_str, false).is_err());
+        assert!(do_copy_directory(&outside.path().to_string_lossy(), &dest_str).is_err());
+        assert!(do_delete_file(&outside_str).is_err());
+        assert!(do_delete_file_if_unchanged(&outside_str, "x").is_err());
+    });
+
+    // 2. Overwrite copy + exclusive copy onto directory error + empty filename error
+    do_copy_file(&src_str, &dest_str, false).expect("copy ok");
+    fs::write(&src, "v2").expect("update src");
+    do_copy_file(&src_str, &dest_str, false).expect("overwrite ok");
+    assert_eq!(fs::read_to_string(&dest).expect("read dest"), "v2");
+    let dir_target = root.join("backups").join("dir_target");
+    fs::create_dir_all(&dir_target).expect("mkdir dir_target");
+    let excl_err = do_copy_file(&src_str, &dir_target.to_string_lossy(), true)
+        .expect_err("exclusive onto dir must err");
+    assert!(excl_err.contains("not a regular file"), "{excl_err}");
+    assert!(do_copy_file(&src_str, "/", false).is_err());
+
+    // 3. remove_regular_file_if_unchanged missing, dir, changed, and matching
+    let missing = root.join("backups").join("gone.md");
+    assert!(remove_regular_file_if_unchanged(&missing, b"x").is_ok());
+    assert!(remove_regular_file_if_unchanged(&dir_target, b"x").is_err());
+    let changed_err = remove_regular_file_if_unchanged(&dest, b"stale")
+        .expect_err("changed file must stay untouched");
+    assert!(changed_err.contains("target changed"), "{changed_err}");
+    assert!(remove_regular_file_if_unchanged(&dest, b"v2").is_ok());
+    assert!(!dest.exists());
+
+    // 4. Unix symlink & ENOTDIR branches
+    #[cfg(unix)]
+    {
+        let link_file = root.join("backups").join("sym.md");
+        std::os::unix::fs::symlink(&src, &link_file).expect("symlink file");
+        assert!(remove_regular_file_if_unchanged(&link_file, b"v2").is_err());
+        assert!(check_target_not_symlink_or_reparse(&src.join("child"), "delete").is_err());
+        let link_dir = root.join("backups").join("sym-dir");
+        std::os::unix::fs::symlink(outside.path(), &link_dir).expect("symlink dir");
+        let dir_err = do_copy_directory(
+            &link_dir.to_string_lossy(),
+            &root.join("backups").join("out").to_string_lossy(),
+        )
+        .expect_err("symlink dir source must fail");
+        assert!(
+            dir_err.to_ascii_lowercase().contains("symlink"),
+            "{dir_err}"
+        );
+    }
+}

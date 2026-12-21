@@ -633,6 +633,8 @@ pub(crate) fn init_app_dirs(dirs: AppDirs) {
 
 /// 按当前运行时作用域状态校验路径访问权限。
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     if crate::app_lock::is_locked() {
         return crate::app_lock::require_unlocked();
     }

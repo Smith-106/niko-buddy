@@ -35,11 +35,49 @@ pub(crate) fn ensure_main_window(app: &App<MockRuntime>) -> WebviewWindow<MockRu
     }
 }
 
+struct DiscardWrite;
+
+impl std::fmt::Write for DiscardWrite {
+    fn write_str(&mut self, _s: &str) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+struct SilentTestLogger;
+
+impl log::Log for SilentTestLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("niko_buddy")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            let mut sink = DiscardWrite;
+            let _ = std::fmt::Write::write_fmt(&mut sink, *record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static SILENT_TEST_LOGGER: SilentTestLogger = SilentTestLogger;
+static SILENT_LOGGER_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// 注册进程级静默测试日志接收器，仅放行 `niko_buddy` 目标以零开销覆盖 `log::*!` 格式化分支。
+pub(crate) fn ensure_test_logger() {
+    SILENT_LOGGER_ONCE.call_once(|| {
+        if log::set_logger(&SILENT_TEST_LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+    });
+}
+
 /// 使用默认 `noop_assets` 构造一个 `MockRuntime` `App`（由调用方传入 `invoke_handler` 与 `.manage(...)`）。
 pub(crate) fn build_mock_app<F>(configure: F) -> (App<MockRuntime>, WebviewWindow<MockRuntime>)
 where
     F: FnOnce(tauri::Builder<MockRuntime>) -> tauri::Builder<MockRuntime>,
 {
+    ensure_test_logger();
     let app = configure(mock_builder())
         .build(mock_context(noop_assets()))
         .expect("build mock tauri app");

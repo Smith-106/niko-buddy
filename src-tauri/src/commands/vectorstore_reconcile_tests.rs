@@ -230,3 +230,61 @@ fn collect_actual_chunk_batch_rejects_missing_columns_and_empty_page_scans() {
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c_reconcile_missing_cols_and_empty_remove() {
+    use arrow_schema::{DataType, Field, Schema};
+
+    // 1. Empty write on absent pending file returns Ok(()), and missing table scan returns empty.
+    let empty_dir = tmp_dir("w3c-empty");
+    let empty_pp = empty_dir.to_string_lossy().into_owned();
+    assert!(write_reconcile_pending(&empty_pp, &[]).is_ok());
+    assert!(scan_actual_chunks(&empty_pp).await.unwrap().is_empty());
+
+    // 2. wiki_chunks_v2 with only unrelated column triggers scan errors across all scan helpers.
+    let bad_dir = tmp_dir("w3c-bad-cols");
+    let bad_pp = bad_dir.to_string_lossy().into_owned();
+    let db = super::super::vectorstore_ann::get_or_connect_db(&bad_pp)
+        .await
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "other",
+        DataType::Utf8,
+        false,
+    )]));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(vec!["x"]))]).unwrap();
+    db.create_table(super::super::vectorstore_lancedb::TABLE_V2, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    super::super::vectorstore_ann::invalidate_db_conn(&bad_pp).await;
+
+    let table = open_table_v2_if_exists(&bad_pp, crate::fs_scope::Access::Read)
+        .await
+        .unwrap()
+        .expect("table should exist");
+    assert!(scan_table_page_counts(&table).await.is_err());
+    assert!(scan_distinct_page_ids(&bad_pp).await.is_err());
+    assert!(scan_existing_page_ids_for_pages(&bad_pp, &["p1".into()])
+        .await
+        .is_err());
+    assert!(scan_actual_chunks(&bad_pp).await.is_err());
+    assert!(scan_actual_chunks_for_pages(&bad_pp, &["p1".into()])
+        .await
+        .is_err());
+    assert!(build_startup_reconcile_workset(
+        &bad_pp,
+        vec![ExpectedChunkInput {
+            page_id: "p1".into(),
+            chunk_index: 0,
+            chunk_text: "t".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0],
+        }],
+    )
+    .await
+    .is_err());
+
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    let _ = std::fs::remove_dir_all(&bad_dir);
+}

@@ -1027,3 +1027,92 @@ fn w3b_writes_tie_break_missing_body_invalid_hash_and_sweep_edges() {
         ));
     }
 }
+
+#[test]
+fn w3c_writes_snapshot_error_and_metadata_branches() {
+    let project = TempProject::new("w3c-errs");
+    let root = fs::canonicalize(project.path()).expect("canon project");
+    let target_dir = root.join("QM/chapters/is-dir");
+    let target_file = root.join("QM/chapters/ch-w3c.md");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::write(&target_file, b"v1").unwrap();
+
+    // 1) write_new_snapshot_file fails when target already exists (create_new=true)
+    assert!(write_new_snapshot_file(&target_file, b"overwrite").is_err());
+
+    // 2) create_snapshot rejects a directory target
+    assert!(create_snapshot(project.path(), &target_dir).is_err());
+
+    // 3) create_snapshot fails when snapshots dir path collides with a regular file
+    let blocker_proj = TempProject::new("w3c-snap-blocker");
+    let blocker_novel = blocker_proj.path().join(".novel");
+    std::fs::create_dir_all(&blocker_novel).unwrap();
+    std::fs::write(blocker_novel.join("snapshots"), b"not-a-dir").unwrap();
+    let blocker_target = blocker_proj.path().join("QM/chapters/a.md");
+    std::fs::create_dir_all(blocker_target.parent().unwrap()).unwrap();
+    std::fs::write(&blocker_target, b"x").unwrap();
+    assert!(create_snapshot(blocker_proj.path(), &blocker_target).is_err());
+
+    // 4) verify_direct_snapshot_child rejects subdirectory named *.meta.json
+    let snap = create_snapshot(project.path(), &target_file).unwrap();
+    let sdir = snapshots_dir(&root);
+    let dir_meta = sdir.join("dir-entry.meta.json");
+    std::fs::create_dir_all(&dir_meta).unwrap();
+    assert!(verify_direct_snapshot_child(&dir_meta).is_err());
+
+    // 5) count_snapshot_meta_files & list_snapshot_entries_with_validity error on regular file
+    assert!(count_snapshot_meta_files(&target_file).is_err());
+    assert!(list_snapshot_entries_with_validity(&target_file).is_err());
+
+    // 6) restore_snapshot rejects invalid id, invalid hashes, mismatched target, tampered content
+    let h_v1 = sha256_hex(b"v1");
+    let h_v2 = sha256_hex(b"v2");
+    assert!(restore_snapshot(project.path(), "../bad", &target_file, &h_v1, &h_v2).is_err());
+    assert!(restore_snapshot(project.path(), &snap.id, &target_file, "short", &h_v2).is_err());
+    let other_target = root.join("QM/chapters/other.md");
+    std::fs::write(&target_file, b"v2").unwrap();
+    assert!(restore_snapshot(project.path(), &snap.id, &other_target, &h_v1, &h_v2).is_err());
+    std::fs::write(&target_file, b"tampered").unwrap();
+    assert!(restore_snapshot(project.path(), &snap.id, &target_file, &h_v1, &h_v2).is_err());
+
+    // 7) resolve_external_truth_target rejects traversal & out-of-root paths
+    assert!(resolve_external_truth_target(&root, Path::new("QM/chapters/../evil.md")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c_writes_unix_symlink_rebase_and_non_utf8_branches() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let project = TempProject::new("w3c-unix");
+    let outside = TempProject::new("w3c-outside");
+    let root = fs::canonicalize(project.path()).expect("canon project");
+    let chapters = root.join("QM/chapters");
+    std::fs::create_dir_all(&chapters).unwrap();
+
+    // Symlink target rejected by create_snapshot
+    let out_file = outside.path().join("secret.md");
+    std::fs::write(&out_file, b"secret").unwrap();
+    let link_target = chapters.join("link.md");
+    symlink(&out_file, &link_target).unwrap();
+    assert!(create_snapshot(project.path(), &link_target).is_err());
+    assert!(resolve_external_truth_target(&root, &link_target).is_err());
+
+    // Non-UTF8 target path rejected cleanly
+    let non_utf8 = chapters.join(OsStr::from_bytes(b"bad-\xff.md"));
+    assert!(create_snapshot(project.path(), &non_utf8).is_err());
+
+    // Symlink alias to project root is NOT rebased onto canonical root
+    let alias_root = outside.path().join("alias-proj");
+    symlink(&root, &alias_root).unwrap();
+    let alias_cand = alias_root.join("QM/chapters/ch.md");
+    assert_eq!(rebase_onto_canonical_root(&root, &alias_cand), alias_cand);
+
+    // Redirected .novel/snapshots symlink rejected by anchored_state_path
+    let novel = root.join(".novel");
+    std::fs::create_dir_all(&novel).unwrap();
+    symlink(outside.path(), novel.join("snapshots")).unwrap();
+    assert!(anchored_state_path(&root, &snapshots_dir(&root)).is_err());
+}

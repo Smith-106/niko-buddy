@@ -1314,3 +1314,132 @@ fn wave3b_unix_pdf_export_symlink_and_enotdir_edges() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn w3c_pdf_export_error_paths_and_api_guards() {
+    let base = temp_dir("w3c-pdf");
+    let proj = base.join("proj");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(proj.join(".novel")).expect("mkdir .novel");
+    std::fs::create_dir_all(&outside).expect("mkdir outside");
+    let proj_target = proj.join("exports").join("book.pdf");
+    let out_target = outside.join("book.pdf");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    // 1) api::export_pdf rejects while app is locked.
+    rt.block_on(async {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let locked_err = api::export_pdf(
+            proj.to_string_lossy().into_owned(),
+            proj_target.to_string_lossy().into_owned(),
+            "T".to_string(),
+            vec!["p".to_string()],
+        )
+        .await
+        .expect_err("locked app must reject export_pdf");
+        assert!(
+            locked_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "got: {locked_err}"
+        );
+    });
+
+    // 2) api::export_pdf enforces Write scope on target outside user_assets_root.
+    {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let dirs = crate::fs_scope::AppDirs {
+            user_assets_root: Some(proj.clone()),
+            ..Default::default()
+        };
+        let write_err = crate::fs_scope::with_test_scope_override(true, Some(dirs), || {
+            rt.block_on(api::export_pdf(
+                proj.to_string_lossy().into_owned(),
+                out_target.to_string_lossy().into_owned(),
+                "T".to_string(),
+                vec!["p".to_string()],
+            ))
+        })
+        .expect_err("target outside user_assets_root must be denied");
+        assert!(write_err.contains("FS_SCOPE_DENIED"), "got: {write_err}");
+    }
+
+    // 3) assert_export_path_outside_data_sections: case mismatch + NUL canonicalize error.
+    let alt_root = if cfg!(windows) {
+        PathBuf::from(proj.to_string_lossy().to_ascii_uppercase())
+    } else {
+        proj.clone()
+    };
+    let ok_case =
+        assert_export_path_outside_data_sections(&alt_root, &proj.join("exports").join("ok.pdf"));
+    assert!(ok_case.is_ok(), "unexpected case-mismatch err: {ok_case:?}");
+    let nul_err =
+        assert_export_path_outside_data_sections(Path::new("bad\0root"), Path::new("a.pdf"))
+            .expect_err("NUL project_root must fail canonicalize");
+    assert!(matches!(nul_err, PdfExportError::PathInsideDataSection(_)));
+
+    // 4) check_standalone_path_components blocks project data section under real project root.
+    let backups_err = check_standalone_path_components(
+        &proj.join("backups").join("book.pdf"),
+        "backups/book.pdf",
+    )
+    .expect_err("backups under real project root must be blocked");
+    assert!(
+        backups_err.contains("project data section"),
+        "got: {backups_err}"
+    );
+
+    // 5) export_pdf with regular-file parent triggers PdfTempGuard::new failure before pdfium.
+    let bad_font = base.join("corrupt.ttf");
+    std::fs::write(&bad_font, b"not-a-valid-ttf").expect("write bad font");
+    let blocker = base.join("file-parent");
+    std::fs::write(&blocker, b"x").expect("write blocker");
+    let tmp_err = export_pdf(&PdfExportRequest {
+        project_root: proj.clone(),
+        target: blocker.join("out.pdf").to_string_lossy().into_owned(),
+        title: "Title".to_string(),
+        paragraphs: vec!["line".to_string()],
+        font_path: Some(bad_font.clone()),
+    })
+    .expect_err("regular-file parent must fail temp allocation");
+    assert!(matches!(tmp_err, PdfExportError::Io(_)), "got: {tmp_err:?}");
+
+    // 6) With pdfium available, corrupt font + non-empty title hits load_export_font fallback error.
+    if pdfium_available() {
+        let render_err = export_pdf(&PdfExportRequest {
+            project_root: proj.clone(),
+            target: proj_target.to_string_lossy().into_owned(),
+            title: "Title".to_string(),
+            paragraphs: vec!["line".to_string()],
+            font_path: Some(bad_font.clone()),
+        })
+        .expect_err("corrupt font must fail rendering");
+        assert!(
+            matches!(render_err, PdfExportError::Render(_)),
+            "got: {render_err:?}"
+        );
+    }
+
+    // 7) Windows junction tests for symlink/reparse guards.
+    #[cfg(windows)]
+    {
+        let junc = base.join("junc-out");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .status()
+            .expect("mklink /J");
+        assert!(st.success());
+        let junc_pdf = junc.join("book.pdf");
+        assert!(assert_no_symlink_in_path(&junc_pdf).is_err());
+        assert!(assert_standalone_export_path_safe(&junc_pdf).is_err());
+        assert!(assert_export_path_outside_data_sections(&proj, &junc_pdf).is_err());
+        let _ = std::fs::remove_dir(&junc);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

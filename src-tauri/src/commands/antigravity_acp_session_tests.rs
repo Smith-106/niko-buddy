@@ -1563,3 +1563,139 @@ async fn w3b_session_derived_config_load_capability_and_extra_mcp_errors() {
     let _ = std::fs::remove_dir_all(&tmp);
     state.stop_sync();
 }
+
+#[tokio::test]
+async fn w3c_session_stderr_epoch_mismatch_and_superseded_initialize() {
+    let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    let state = AntigravityAcpState::default();
+    let tmp = std::env::temp_dir().join(format!("niko-acp-sess-w3c-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1) Stale epoch causes spawn_slot_stderr_task to exit before pushing into ring.
+    #[cfg(windows)]
+    let mut err_child = Command::new("cmd")
+        .args(["/C", "echo should-be-dropped 1>&2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn stderr child win");
+    #[cfg(not(windows))]
+    let mut err_child = Command::new("sh")
+        .args(["-c", "echo should-be-dropped >&2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn stderr child unix");
+    let stderr = err_child.stderr.take().expect("stderr");
+    let ring: StderrRing = Arc::new(Mutex::new(VecDeque::new()));
+    let epoch = Arc::new(AtomicU64::new(5));
+    spawn_slot_stderr_task(
+        event_target.clone(),
+        stderr,
+        Arc::clone(&ring),
+        epoch,
+        4,
+        "writer".to_string(),
+    );
+    let _ = err_child.wait().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(ring.lock().await.is_empty(), "stale epoch must drop stderr");
+
+    // 2) Pre-seeded initialize response with bumped epoch triggers superseded branch.
+    let writer_c = state.slot_container(AcpRoleSlot::Writer);
+    let my_epoch = writer_c.bump_epoch();
+    let pending_rpc: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+    let pending_rpc_resp = Arc::clone(&pending_rpc);
+    let writer_c_bump = Arc::clone(writer_c);
+    tokio::spawn(async move {
+        for _ in 0..200 {
+            if let Some(tx) = pending_rpc_resp.lock().await.remove("n:1") {
+                writer_c_bump.bump_epoch();
+                let _ = tx.send(Ok(json!({ "protocolVersion": 1 })));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    #[cfg(windows)]
+    let child = Command::new("cmd")
+        .args(["/C", "ping -n 6 127.0.0.1 >nul"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn child win");
+    #[cfg(not(windows))]
+    let child = Command::new("sleep")
+        .arg("10")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn child unix");
+    let sup_err = initialize_and_register_slot_connection(
+        &state,
+        writer_c,
+        AcpRoleSlot::Writer,
+        my_epoch,
+        child,
+        Arc::new(Mutex::new(Box::new(Vec::<u8>::new()))),
+        pending_rpc,
+        Arc::new(Mutex::new(HashMap::new())),
+        Arc::new(Mutex::new(VecDeque::new())),
+        "fake-agy".to_string(),
+        tmp.to_string_lossy().into_owned(),
+        None,
+        false,
+    )
+    .await
+    .expect_err("bumped epoch must fail as superseded");
+    assert!(sup_err.contains("superseded"), "{sup_err}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    state.stop_sync();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c_unix_parity_spawn_handshake_stderr_ring_and_bad_auth() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    let state = AntigravityAcpState::default();
+    let tmp = std::env::temp_dir().join(format!("niko-acp-sess-unix-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let script = tmp.join("bad-auth-agy.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         echo 'unix-init-stderr' >&2\n\
+         IFS= read -r _line\n\
+         echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":\"not-an-array\"}}'\n\
+         sleep 5\n",
+    )
+    .expect("write sh");
+    let mut perms = std::fs::metadata(&script).expect("stat").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod 0o755");
+
+    let err = spawn_and_initialize_slot_connection_with_bin(
+        &event_target,
+        &state,
+        AcpRoleSlot::Writer,
+        &tmp,
+        false,
+        &script,
+    )
+    .await
+    .expect_err("malformed authMethods must fail");
+    assert!(err.contains("authMethods"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    state.stop_sync();
+}

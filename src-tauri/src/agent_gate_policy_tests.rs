@@ -450,3 +450,124 @@ fn agp_audit_writer_batch_drain_and_effective_decision_arms() {
         Decision::RequireConfirm
     );
 }
+
+#[test]
+fn w3c_agent_gate_policy_strip_join_and_audit_open_fail() {
+    struct W3cDir(PathBuf);
+    impl W3cDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nb-w3c-agp-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for W3cDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp = W3cDir::new("audit");
+    let root = &tmp.0;
+
+    // strip_path_under_root when root does not exist (canonicalize fallback returns None)
+    let missing_root = root.join("nonexistent-root");
+    assert!(strip_path_under_root(&missing_root, &root.join("other/file.md")).is_none());
+
+    // join_rel skips empty segments
+    let joined = join_rel(root, "a//b/");
+    assert_eq!(joined, root.join("a").join("b"));
+
+    // write_audit_payload_sync handles empty payload & open failure (directory at audit file path)
+    write_audit_payload_sync(root, "");
+    let audit_file = join_rel(root, GATE_AUDIT_FILE);
+    std::fs::create_dir_all(&audit_file).unwrap();
+    write_audit_payload_sync(root, "{\"event\":\"ignored\"}\n");
+    assert!(audit_file.is_dir());
+
+    // Cached root check rejects empty path and traversal
+    let cache = build_active_root_cache(root);
+    assert!(assert_no_symlink_or_reparse_in_scope_cached(Path::new(""), Some(&cache)).is_err());
+    assert!(
+        assert_no_symlink_or_reparse_in_scope_cached(&root.join("a/../b.md"), Some(&cache))
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c_agent_gate_policy_unix_enotdir_and_cached_symlink_root() {
+    use std::os::unix::fs::symlink;
+
+    struct W3cDir(PathBuf);
+    impl W3cDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nb-w3c-agp-unix-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for W3cDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp = W3cDir::new("unix");
+    let real_root = tmp.0.join("real-root");
+    std::fs::create_dir_all(&real_root).unwrap();
+    let regular = real_root.join("file.txt");
+    std::fs::write(&regular, b"x").unwrap();
+
+    // Unix ENOTDIR (NotADirectory) on file/child
+    let under_file = regular.join("child");
+    let chain_err = assert_no_symlink_chain(&under_file).unwrap_err();
+    assert!(
+        chain_err.to_ascii_lowercase().contains("not a directory")
+            || chain_err.to_ascii_lowercase().contains("inspect")
+            || chain_err.to_ascii_lowercase().contains("directory"),
+        "{chain_err}"
+    );
+    assert!(assert_no_symlink_in_ancestors(&real_root, &under_file).is_err());
+
+    // Cached root with canon_resolved=false pointing to a symlink whose target matches canonical path
+    let link_root = tmp.0.join("link-root");
+    symlink(&real_root, &link_root).unwrap();
+    let canon_real = std::fs::canonicalize(&real_root).unwrap();
+    let stale_cache = ActiveRootCache {
+        raw: Arc::new(link_root.clone()),
+        stripped_canon: Arc::new(link_root.clone()),
+        canon_resolved: false,
+    };
+    let err_canon = assert_no_symlink_or_reparse_in_scope_cached(
+        &canon_real.join("child.md"),
+        Some(&stale_cache),
+    )
+    .unwrap_err();
+    assert!(
+        err_canon
+            .to_ascii_lowercase()
+            .contains("symlink or reparse point rejected"),
+        "{err_canon}"
+    );
+
+    let err_raw = assert_no_symlink_or_reparse_in_scope_cached(
+        &link_root.join("child.md"),
+        Some(&stale_cache),
+    )
+    .unwrap_err();
+    assert!(
+        err_raw
+            .to_ascii_lowercase()
+            .contains("symlink or reparse point rejected"),
+        "{err_raw}"
+    );
+}

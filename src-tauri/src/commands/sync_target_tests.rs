@@ -1701,3 +1701,187 @@ fn wave2b_configured_entry_errors_and_local_roundtrip() {
         journal_line(&journal_entry("exp", 1, "push", &"a".repeat(64))).expect("journal_line");
     assert!(line.contains("\"manifest_id\":\"exp\""), "{line}");
 }
+
+#[test]
+fn w3c_sync_commands_reject_out_of_scope_and_invalid_local_configure() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let project = TempTree::new("w3c-scope");
+    let artifact = project.root.join("exp.zip");
+    std::fs::write(&artifact, b"artifact").expect("write artifact");
+    let p = project.root.to_string_lossy().to_string();
+    let a = artifact.to_string_lossy().to_string();
+    let cfg = SyncConfigFile {
+        endpoint: LOCAL_ENDPOINT.to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: None,
+        schedule: None,
+    };
+
+    // Out-of-scope project_path rejected by all 9 commands via shared guard helper.
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        runtime().block_on(async {
+            let results: [(&str, Option<String>); 9] = [
+                (
+                    "sync_configure",
+                    sync_configure(p.clone(), cfg.clone()).await.err(),
+                ),
+                ("sync_config_read", sync_config_read(p.clone()).await.err()),
+                ("sync_test", sync_test(p.clone()).await.err()),
+                ("sync_status", sync_status(p.clone()).await.err()),
+                (
+                    "sync_push",
+                    sync_push(p.clone(), a.clone(), "d".into()).await.err(),
+                ),
+                (
+                    "sync_pull",
+                    sync_pull(p.clone(), "m".into(), "d".into()).await.err(),
+                ),
+                ("sync_conflicts", sync_conflicts(p.clone()).await.err()),
+                ("sync_batches", sync_batches(p.clone()).await.err()),
+                (
+                    "sync_apply_per_item_decision",
+                    sync_apply_per_item_decision(
+                        p.clone(),
+                        "m".into(),
+                        1,
+                        "pull".into(),
+                        "2026-01-01T00:00:00Z".into(),
+                        "d".into(),
+                        "a".into(),
+                        vec![],
+                    )
+                    .await
+                    .err(),
+                ),
+            ];
+            for (name, err_opt) in results {
+                let err = err_opt.unwrap_or_default();
+                assert!(
+                    err.contains("FS_SCOPE_DENIED"),
+                    "{name} expected FS_SCOPE_DENIED, got: {err}"
+                );
+            }
+        });
+    });
+
+    // sync_configure rejects endpoint=local without local block, and out-of-scope localPath.
+    let outside = TempTree::new("w3c-outside-target");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        runtime().block_on(async {
+            let missing_local = sync_configure(p.clone(), cfg)
+                .await
+                .expect_err("local block required");
+            assert!(missing_local.contains("local block"), "{missing_local}");
+        });
+    });
+    let _ = crate::fs_scope::grant_dir_subtree(&project.root);
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        runtime().block_on(async {
+            let bad_target_cfg = SyncConfigFile {
+                endpoint: LOCAL_ENDPOINT.to_string(),
+                root: String::new(),
+                credential_ref: String::new(),
+                enabled: true,
+                github: None,
+                local: Some(local_fixture(&outside.root)),
+                schedule: None,
+            };
+            let err = sync_configure(p.clone(), bad_target_cfg)
+                .await
+                .expect_err("out-of-scope local target");
+            assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+
+            let push_err = sync_push(
+                p.clone(),
+                outside.root.join("missing.zip").to_string_lossy().into(),
+                "d".into(),
+            )
+            .await
+            .expect_err("out-of-scope artifact path");
+            assert!(push_err.contains("FS_SCOPE_DENIED"), "{push_err}");
+        });
+    });
+}
+
+#[test]
+fn w3c_sync_test_and_dispatch_errors_from_raw_config() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let project = TempTree::new("w3c-raw-cfg");
+    let cfg_path = project.root.join(SYNC_CONFIG_FILE);
+    std::fs::create_dir_all(cfg_path.parent().expect("cfg parent")).expect("mkdir cfg");
+    let artifact = project.root.join("exp.zip");
+    std::fs::write(&artifact, b"payload").expect("write artifact");
+    let p = project.root.to_string_lossy().to_string();
+    let a = artifact.to_string_lossy().to_string();
+
+    let cases = [
+        serde_json::json!({
+            "endpoint": LOCAL_ENDPOINT,
+            "root": "",
+            "credential_ref": "",
+            "enabled": true,
+            "local": null
+        }),
+        serde_json::json!({
+            "endpoint": GITHUB_ENDPOINT,
+            "root": "",
+            "credential_ref": "nb:github:acct",
+            "enabled": true,
+            "github": null
+        }),
+    ];
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        runtime().block_on(async {
+            for raw in cases {
+                std::fs::write(&cfg_path, raw.to_string()).expect("write raw cfg");
+                assert!(sync_test(p.clone()).await.is_err());
+                assert!(sync_push(p.clone(), a.clone(), "dev".into()).await.is_err());
+                assert!(sync_pull(p.clone(), "m1".into(), "dev".into())
+                    .await
+                    .is_err());
+            }
+
+            // WebDAV endpoint on loopback is rejected by the SSRF guard before network I/O.
+            let dav_cfg = serde_json::json!({
+                "endpoint": "https://127.0.0.1:1/dav",
+                "root": "book-a",
+                "credential_ref": "nb:webdav:test",
+                "enabled": true
+            });
+            std::fs::write(&cfg_path, dav_cfg.to_string()).expect("write dav cfg");
+            let dav_err = sync_test(p.clone())
+                .await
+                .expect_err("loopback dav endpoint must be blocked by SSRF guard");
+            assert!(
+                dav_err.contains("endpoint IP is blocked"),
+                "unexpected dav err: {dav_err}"
+            );
+            assert!(sync_push(p.clone(), a.clone(), "dev".into()).await.is_err());
+            assert!(sync_pull(p.clone(), "m1".into(), "dev".into())
+                .await
+                .is_err());
+
+            // Valid GitHub config without live credential returns clean error or !ok result.
+            let gh_cfg = serde_json::json!({
+                "endpoint": GITHUB_ENDPOINT,
+                "root": "",
+                "credential_ref": "nb:github:offline-test",
+                "enabled": true,
+                "github": {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "branch": "main",
+                    "pathPrefix": "backups"
+                }
+            });
+            std::fs::write(&cfg_path, gh_cfg.to_string()).expect("write gh cfg");
+            if let Ok(res) = sync_test(p.clone()).await {
+                assert!(!res.ok);
+            }
+        });
+    });
+}

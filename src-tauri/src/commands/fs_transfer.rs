@@ -28,9 +28,9 @@ use crate::err_ctx::ResultCtxExt;
 use crate::panic_guard::run_guarded;
 
 use super::fs::{
-    assert_safe_fs_path, guard_write, lock_file_mutation_path, lock_file_mutations,
-    resolve_project_storage_path, virtualize_project_storage_path, FileMutationGuard,
-    PathMutationGuard, WriteMode,
+    guard_fs_path, guard_write, lock_file_mutation_path, lock_file_mutations,
+    resolve_and_guard_fs_path, resolve_project_storage_path, virtualize_project_storage_path,
+    FileMutationGuard, PathMutationGuard, WriteMode,
 };
 #[cfg(not(windows))]
 use super::fs_atomic_batch::read_raw_optional;
@@ -76,8 +76,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         let src = Path::new(&source);
         let dest = Path::new(&destination);
         let _mutation = lock_file_mutation_path(dest)?;
-        crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(src)?;
+        guard_fs_path(src, crate::fs_scope::Access::Read)?;
         // guard_write 内部已涵盖 fs_scope::assert_path(Write) + assert_safe_fs_path + write_authority。
         guard_write(dest, &destination, WriteMode::Atomic)?;
         if dest.file_name().is_none() {
@@ -129,6 +128,14 @@ fn commit_exclusive_staged(
     staged: &mut StagedBytes,
     dest: &Path,
     mut link_fn: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    commit_exclusive_staged_dyn(staged, dest, &mut link_fn)
+}
+
+fn commit_exclusive_staged_dyn(
+    staged: &mut StagedBytes,
+    dest: &Path,
+    link_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     match link_fn(&staged.path, dest) {
         Ok(()) => {
@@ -216,8 +223,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
         let destination = resolve_project_storage_path(destination)?;
         let src = Path::new(&source);
         let dest = Path::new(&destination);
-        crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(src)?;
+        guard_fs_path(src, crate::fs_scope::Access::Read)?;
         // 顶层目标目录统一经 guard_write 校验（含 fs_scope Write + assert_safe_fs_path + write_authority）。
         guard_write(dest, &destination, WriteMode::Atomic)?;
 
@@ -368,8 +374,7 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
                 _guard: lock_file_mutation_path(p)?,
             }
         };
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
+        guard_fs_path(p, crate::fs_scope::Access::Write)?;
         file_sync::mark_app_write_path(p);
         let mut is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
             Some(meta) => meta.is_dir(),
@@ -392,8 +397,7 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
             mutation_guard = DeleteLockGuard::Global {
                 _guard: lock_file_mutations()?,
             };
-            crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-            assert_safe_fs_path(p)?;
+            guard_fs_path(p, crate::fs_scope::Access::Write)?;
             file_sync::mark_app_write_path(p);
             is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
                 Some(meta) => meta.is_dir(),
@@ -445,10 +449,8 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
 /// Core logic for `delete_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_delete_file(path: &str) -> Result<(), String> {
     run_guarded("delete_file", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Write)?;
+        let path = p.to_string_lossy();
         let gate = crate::agent_gate::gate_authorize(
             "deleteFile",
             &path,
@@ -457,7 +459,7 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        delete_path_locked_with_retries(p, &path)
+        delete_path_locked_with_retries(&p, &path)
     })
 }
 
@@ -467,8 +469,7 @@ pub fn do_delete_file_if_unchanged(path: &str, expected: &str) -> Result<(), Str
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
         let _mutation = lock_file_mutation_path(p)?;
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
+        guard_fs_path(p, crate::fs_scope::Access::Write)?;
         let key = physical_rollback_key(p);
         let digest = sha256_bytes(expected.as_bytes());
         let gate = crate::agent_gate::gate_authorize_rollback_delete(&path, &key, &digest);

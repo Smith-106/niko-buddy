@@ -252,10 +252,10 @@ async fn output_task_streams_flushes_batches_and_handles_tail() {
     let notified = emitter.notify.notified();
     spawn_codex_output_task(
         &state,
-        emitter.clone(),
+        Arc::new(emitter.clone()),
         "s-batch".to_string(),
-        out_r,
-        err_r,
+        Box::new(out_r),
+        Box::new(err_r),
         timed_out,
         10,
     );
@@ -293,10 +293,10 @@ async fn output_task_handles_timeout_invalid_utf8_and_stderr_truncation() {
     let n1 = em1.notify.notified();
     spawn_codex_output_task(
         &state,
-        em1.clone(),
+        Arc::new(em1.clone()),
         "s-to-empty".to_string(),
-        out_r1,
-        err_r1,
+        Box::new(out_r1),
+        Box::new(err_r1),
         Arc::new(AtomicBool::new(true)),
         7,
     );
@@ -321,10 +321,10 @@ async fn output_task_handles_timeout_invalid_utf8_and_stderr_truncation() {
     let n2 = em2.notify.notified();
     spawn_codex_output_task(
         &state,
-        em2.clone(),
+        Arc::new(em2.clone()),
         "s-to-err".to_string(),
-        out_r2,
-        err_r2,
+        Box::new(out_r2),
+        Box::new(err_r2),
         Arc::new(AtomicBool::new(true)),
         3,
     );
@@ -352,10 +352,10 @@ async fn output_task_handles_timeout_invalid_utf8_and_stderr_truncation() {
     let n3 = em3.notify.notified();
     spawn_codex_output_task(
         &state,
-        em3.clone(),
+        Arc::new(em3.clone()),
         "s-trunc".to_string(),
-        out_r3,
-        err_r3,
+        Box::new(out_r3),
+        Box::new(err_r3),
         Arc::new(AtomicBool::new(false)),
         1,
     );
@@ -484,7 +484,10 @@ fn wave2b_tauri_codex_emitter_and_command_locks_under_mock_runtime() {
 
 #[tokio::test]
 async fn wave2b_probe_codex_version_and_spawn_with_fake_cli_script() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let tmp = TempDirGuard::new("fake-codex");
+    crate::agent_gate::set_gate_project_root(tmp.path.clone());
+    crate::agent_gate::__reset_state_for_test();
 
     // 1) probe_codex_version_with_timeout: ok / non-zero stderr / non-zero empty / spawn err / timeout.
     let ok_bin = write_fake_codex_script(
@@ -555,7 +558,7 @@ async fn wave2b_probe_codex_version_and_spawn_with_fake_cli_script() {
     let done_wait = emitter.notify.notified();
     let spawn_res = do_codex_cli_spawn_with_bin(
         &state,
-        emitter.clone(),
+        Arc::new(emitter.clone()),
         "s-live-ok".to_string(),
         String::new(),
         "write a line".to_string(),
@@ -564,16 +567,15 @@ async fn wave2b_probe_codex_version_and_spawn_with_fake_cli_script() {
         stream_bin,
     )
     .await;
-    if spawn_res.is_ok() {
-        tokio::time::timeout(Duration::from_secs(5), done_wait)
-            .await
-            .expect("live done emitted");
-        let done = emitter.done.lock().expect("done").clone();
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].1, Some(0));
-        assert!(done[0].3.contains("msg"));
-        assert!(done[0].2.contains("diag-ok"));
-    }
+    spawn_res.expect("fake codex spawn must succeed");
+    tokio::time::timeout(Duration::from_secs(5), done_wait)
+        .await
+        .expect("live done emitted");
+    let done = emitter.done.lock().expect("done").clone();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].1, Some(0));
+    assert!(done[0].3.contains("msg"));
+    assert!(done[0].2.contains("diag-ok"));
 
     // 3) Live child kill & stop_sync cover jobs/children termination arms.
     #[cfg(windows)]
@@ -655,7 +657,7 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
     // 1) Direct do_codex_cli_spawn_with_bin guards: empty prompt, bad model, missing bin.
     let empty_err = do_codex_cli_spawn_with_bin(
         &state,
-        MockCodexEmitter::default(),
+        Arc::new(MockCodexEmitter::default()),
         "s-empty-direct".to_string(),
         String::new(),
         "   ".to_string(),
@@ -669,7 +671,7 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
 
     let bad_model_res = do_codex_cli_spawn_with_bin(
         &state,
-        MockCodexEmitter::default(),
+        Arc::new(MockCodexEmitter::default()),
         "s-bad-model".to_string(),
         "--bad-flag".to_string(),
         "hello".to_string(),
@@ -682,7 +684,7 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
 
     let missing_bin_res = do_codex_cli_spawn_with_bin(
         &state,
-        MockCodexEmitter::default(),
+        Arc::new(MockCodexEmitter::default()),
         "s-missing-bin".to_string(),
         "gpt-5".to_string(),
         "hello".to_string(),
@@ -743,10 +745,10 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
     let n_err = em_err.notify.notified();
     spawn_codex_output_task_with_limits(
         &state,
-        em_err.clone(),
+        Arc::new(em_err.clone()),
         "s-stdout-err".to_string(),
-        FailingAsyncRead,
-        err_r,
+        Box::new(FailingAsyncRead),
+        Box::new(err_r),
         Arc::new(AtomicBool::new(false)),
         1,
         1024,
@@ -777,10 +779,10 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
     let n_trunc = em_trunc.notify.notified();
     spawn_codex_output_task_with_limits(
         &state,
-        em_trunc.clone(),
+        Arc::new(em_trunc.clone()),
         "s-stdout-trunc".to_string(),
-        out_r,
-        err_r2,
+        Box::new(out_r),
+        Box::new(err_r2),
         Arc::new(AtomicBool::new(false)),
         1,
         8,
@@ -791,4 +793,196 @@ async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
         .expect("stdout trunc done");
     let done_trunc = em_trunc.done.lock().expect("done trunc").clone();
     assert!(done_trunc[0].3.ends_with("\n[stdout truncated]"));
+}
+
+#[tokio::test]
+async fn w3c_output_task_timer_flush_and_nonzero_exit_preserve_diagnostics() {
+    let state = CodexCliState::default();
+    let emitter = MockCodexEmitter::default();
+    let (mut out_w, out_r) = tokio::io::duplex(256);
+    let (err_w, err_r) = tokio::io::duplex(64);
+    drop(err_w);
+
+    // Emit a short line and pause longer than EmitBatcher's 24ms flush window so
+    // the timer closure inside `next_line_with_flush` fires before EOF.
+    let writer = tokio::spawn(async move {
+        out_w.write_all(b"first-line\n").await.expect("write first");
+        out_w.flush().await.expect("flush first");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        out_w
+            .write_all(b"second-line\n")
+            .await
+            .expect("write second");
+        drop(out_w);
+    });
+
+    let done_wait = emitter.notify.notified();
+    spawn_codex_output_task(
+        &state,
+        Arc::new(emitter.clone()),
+        "s-timer-flush".to_string(),
+        Box::new(out_r),
+        Box::new(err_r),
+        Arc::new(AtomicBool::new(false)),
+        5,
+    );
+    writer.await.expect("writer join");
+    tokio::time::timeout(Duration::from_secs(5), done_wait)
+        .await
+        .expect("done emitted");
+    let chunks = emitter.data.lock().expect("data").clone();
+    assert!(
+        chunks.len() >= 2,
+        "expected timer flush to split delayed lines, got {chunks:?}"
+    );
+    assert!(chunks[0].1.contains("first-line"));
+
+    // stdout read error with empty stderr and a real non-zero child exit code.
+    let em_nz = MockCodexEmitter::default();
+    #[cfg(windows)]
+    let nz_child = Command::new("cmd")
+        .args(["/C", "exit /b 7"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 7 windows");
+    #[cfg(not(windows))]
+    let nz_child = Command::new("sh")
+        .args(["-c", "exit 7"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 7 unix");
+    // Deliberately skip inserting into state.jobs here so terminate_async() does not kill
+    // the short-lived `exit 7` child before child.wait() observes exit code 7 on Windows.
+    state
+        .children
+        .lock()
+        .await
+        .insert("s-nz-err".to_string(), nz_child);
+    let (_err_w2, err_r2) = tokio::io::duplex(64);
+    drop(_err_w2);
+    let nz_wait = em_nz.notify.notified();
+    spawn_codex_output_task_with_limits(
+        &state,
+        Arc::new(em_nz.clone()),
+        "s-nz-err".to_string(),
+        Box::new(FailingAsyncRead),
+        Box::new(err_r2),
+        Arc::new(AtomicBool::new(false)),
+        1,
+        1024,
+        1024,
+    );
+    tokio::time::timeout(Duration::from_secs(5), nz_wait)
+        .await
+        .expect("nonzero done");
+    let done_nz = em_nz.done.lock().expect("done nz").clone();
+    assert_eq!(done_nz[0].1, Some(7));
+    assert!(done_nz[0].2.starts_with("stdout-read-error:"));
+}
+
+#[test]
+fn w3c_tauri_codex_emitter_runs_through_output_task_dyn() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial};
+    let _serial = global_test_serial();
+    let (app, _win) = build_mock_app(|b| b.manage(CodexCliState::default()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async move {
+        let state = CodexCliState::default();
+        let emitter = TauriCodexEmitter::new(app.handle().clone());
+        let (mut out_w, out_r) = tokio::io::duplex(128);
+        let (err_w, err_r) = tokio::io::duplex(64);
+        out_w.write_all(b"dyn-ok\n").await.expect("write");
+        drop(out_w);
+        drop(err_w);
+        spawn_codex_output_task(
+            &state,
+            Arc::new(emitter),
+            "s-tauri-dyn".to_string(),
+            Box::new(out_r),
+            Box::new(err_r),
+            Arc::new(AtomicBool::new(false)),
+            1,
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c_unix_parity_codex_spawn_stream_stderr_exit_and_kill() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = TempDirGuard::new("unix-parity");
+    let write_sh = |name: &str, body: &str| {
+        let path = tmp.path.join(name);
+        std::fs::write(&path, body).expect("write sh");
+        let mut perms = std::fs::metadata(&path).expect("stat").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod");
+        path
+    };
+
+    // Non-zero exit with stderr and stdout.
+    let nz_bin = write_sh(
+        "codex-nz",
+        "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"partial\"}'\necho 'boom stderr' >&2\nexit 5\n",
+    );
+    let state = CodexCliState::default();
+    let emitter = MockCodexEmitter::default();
+    let wait_done = emitter.notify.notified();
+    do_codex_cli_spawn_with_bin(
+        &state,
+        Arc::new(emitter.clone()),
+        "s-unix-nz".to_string(),
+        String::new(),
+        "prompt".to_string(),
+        true,
+        Some(1),
+        nz_bin,
+    )
+    .await
+    .expect("unix spawn nz");
+    tokio::time::timeout(Duration::from_secs(5), wait_done)
+        .await
+        .expect("unix nz done");
+    let done = emitter.done.lock().expect("done").clone();
+    assert_eq!(done[0].1, Some(5));
+    assert!(done[0].2.contains("boom stderr"));
+    assert!(done[0].3.contains("partial"));
+
+    // Long-running script cancelled via do_codex_cli_kill.
+    let sleep_bin = write_sh(
+        "codex-sleep",
+        "#!/bin/sh\ncat >/dev/null\necho 'started'\nsleep 30\n",
+    );
+    let em_kill = MockCodexEmitter::default();
+    let wait_kill = em_kill.notify.notified();
+    do_codex_cli_spawn_with_bin(
+        &state,
+        Arc::new(em_kill.clone()),
+        "s-unix-kill".to_string(),
+        String::new(),
+        "prompt".to_string(),
+        false,
+        Some(1),
+        sleep_bin,
+    )
+    .await
+    .expect("unix spawn sleep");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    do_codex_cli_kill(&state, "s-unix-kill")
+        .await
+        .expect("unix kill");
+    tokio::time::timeout(Duration::from_secs(5), wait_kill)
+        .await
+        .expect("unix kill done");
+    assert_eq!(em_kill.done.lock().expect("done").len(), 1);
 }

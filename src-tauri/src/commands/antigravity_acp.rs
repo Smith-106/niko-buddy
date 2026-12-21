@@ -849,3 +849,7 @@ pub async fn antigravity_acp_switch_slot(
 #[cfg(test)]
 #[path = "antigravity_acp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_w3c_tests.rs"]
+mod w3c_tests;

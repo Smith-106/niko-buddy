@@ -1009,7 +1009,7 @@ fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
             &mut total,
             &mut warns,
             &mut hashes,
-            &|_| {},
+            &|_: &BackupProgressPayload| {},
         )
         .expect_err("regular file project path must fail")
         .contains("不是有效目录"));
@@ -1025,7 +1025,7 @@ fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
             &mut total,
             &mut warns,
             &mut hashes,
-            &|_| {},
+            &|_: &BackupProgressPayload| {},
         )
         .expect_err("cancelled pack must fail")
         .contains("取消"));
@@ -1073,4 +1073,247 @@ fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
     }
 
     let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn wave3c_backup_cancel_symlink_and_cache_invalidation() {
+    struct CancelReset;
+    impl Drop for CancelReset {
+        fn drop(&mut self) {
+            BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _cancel_reset = CancelReset;
+    let mut tmp = TempDirGuard::new("w3c-backup-sym");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.root).expect("grant tmp root");
+
+    let proj_dir = tmp.root.join("proj");
+    let outside_dir = tmp.root.join("outside");
+    fs::create_dir_all(proj_dir.join("QM")).expect("mkdir QM");
+    fs::create_dir_all(proj_dir.join(".novel")).expect("mkdir .novel");
+    fs::create_dir_all(&outside_dir).expect("mkdir outside");
+    fs::write(proj_dir.join("soul.md"), "soul").expect("write soul");
+    let proj_str = proj_dir.to_string_lossy().to_string();
+
+    // 1. invalidate_backup_project_caches with managed CanonCommandState (hits L181)
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| {
+        b.manage(crate::canon::commands::CanonCommandState::default())
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(invalidate_backup_project_caches(
+        app.handle(),
+        std::slice::from_ref(&proj_str),
+    ));
+
+    // 2. pack_backup_project cancelled mid-pack via on_progress callback (hits L775/L795)
+    let cancel_zip = tmp.root.join("mid-cancel.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&cancel_zip).expect("create cancel zip"));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let info = ProjectBackupInfo {
+            id: "pc".into(),
+            path: proj_str,
+            name: "CancelProj".into(),
+        };
+        let err = pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            2,
+            &info,
+            &mut 0usize,
+            &mut 0u64,
+            &mut Vec::new(),
+            &mut BTreeMap::new(),
+            &|payload: &BackupProgressPayload| {
+                if payload.stage == "packing" {
+                    BACKUP_CANCEL.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .expect_err("mid-pack cancel must fail");
+        assert!(err.contains("取消"), "{err}");
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        let _ = zw.finish();
+    }
+
+    // 3. Symlink/junction checks on export, import, validate_restore_target_path, resolve_safe_zip_dest
+    if let Some(link_proj) = tmp.make_junction("link-proj", &outside_dir) {
+        let exp_err = do_export_backup(
+            ExportParams {
+                save_path: tmp
+                    .root
+                    .join("sym-export.zip")
+                    .to_string_lossy()
+                    .to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![ProjectBackupInfo {
+                    id: "sp".into(),
+                    path: link_proj.to_string_lossy().to_string(),
+                    name: "SymProj".into(),
+                }],
+            },
+            &tmp.root.join("missing-state.json"),
+            |_| {},
+        )
+        .expect_err("symlink project dir must fail export");
+        assert!(exp_err.contains("符号链接"), "{exp_err}");
+        assert!(validate_restore_target_path(&link_proj.to_string_lossy()).is_err());
+
+        let imp_err = do_import_backup(
+            ImportParams {
+                zip_path: cancel_zip.to_string_lossy().to_string(),
+                strategy: ImportStrategy::GlobalOnly,
+                projects: None,
+                allow_legacy_unverified: false,
+            },
+            &link_proj,
+            |_| {},
+        )
+        .expect_err("symlink app_state_dir must fail import");
+        assert!(imp_err.contains("符号链接"), "{imp_err}");
+    }
+
+    let target_with_link = tmp.root.join("target-with-link");
+    fs::create_dir_all(&target_with_link).expect("mkdir target");
+    if let Some(_sub_link) = tmp.make_junction("target-with-link/esc", &outside_dir) {
+        let canon = target_with_link.canonicalize().expect("canon target");
+        let res = resolve_safe_zip_dest(&canon, "projects/p1/esc/evil.md", "projects/p1/");
+        assert!(res.is_err());
+    }
+}
+
+#[test]
+fn wave3c_backup_global_rollback_and_unix_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3c-backup-rb");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.root).expect("grant tmp root");
+
+    let g_zip = tmp.root.join("global-rb.zip");
+    write_zip_entries(
+        &g_zip,
+        &[("global/app-state.json", Some(br#"{"k":"v"}"#.as_slice()))],
+        CompressionMethod::Stored,
+    );
+    let mut g_archive =
+        zip::ZipArchive::new(fs::File::open(&g_zip).expect("open g_zip")).expect("read g_zip");
+
+    // any_failed = true -> finalize_cleanup without committing global state
+    let prepared_a =
+        super::super::backup_stage::stage_global_backup_data_with_integrity(&mut g_archive, None)
+            .expect("stage global A");
+    let live_a = tmp.root.join("live-a");
+    fs::create_dir_all(&live_a).expect("mkdir live_a");
+    fs::write(live_a.join("f.md"), b"old").expect("seed f.md");
+    let src_a = tmp.root.join("src-a.tmp");
+    fs::write(&src_a, b"new").expect("seed src-a");
+    let (_w, journal_a) = super::super::backup_stage::commit_staged_entries_with_journal(
+        &live_a,
+        &tmp.root.join("st-a"),
+        &tmp.root.join("st-a/backups"),
+        &[(src_a, live_a.join("f.md"), false)],
+    )
+    .expect("commit journal A");
+    let (as_a, ls_a) = commit_global_or_rollback_projects(
+        Some(prepared_a),
+        true,
+        &[journal_a],
+        &tmp.root.join("state-a"),
+        &|_: &BackupProgressPayload| {},
+    )
+    .expect("any_failed skips global commit");
+    assert!(as_a.is_none() && ls_a.is_none());
+
+    // global commit fails & missing backup file triggers partial rollback preservation error
+    let prepared_b =
+        super::super::backup_stage::stage_global_backup_data_with_integrity(&mut g_archive, None)
+            .expect("stage global B");
+    let live_b = tmp.root.join("live-b");
+    fs::create_dir_all(&live_b).expect("mkdir live_b");
+    fs::write(live_b.join("f.md"), b"old-b").expect("seed f.md");
+    let src_b = tmp.root.join("src-b.tmp");
+    fs::write(&src_b, b"new-b").expect("seed src-b");
+    let bak_dir_b = tmp.root.join("st-b/backups");
+    let (_w, journal_b) = super::super::backup_stage::commit_staged_entries_with_journal(
+        &live_b,
+        &tmp.root.join("st-b"),
+        &bak_dir_b,
+        &[(src_b, live_b.join("f.md"), false)],
+    )
+    .expect("commit journal B");
+    let _ = fs::remove_dir_all(&bak_dir_b);
+    let file_as_state_dir = tmp.root.join("state-is-file");
+    fs::write(&file_as_state_dir, b"blocker").expect("write blocker");
+    let rb_err = commit_global_or_rollback_projects(
+        Some(prepared_b),
+        false,
+        &[journal_b],
+        &file_as_state_dir,
+        &|_: &BackupProgressPayload| {},
+    )
+    .expect_err("global commit failure with broken backup must error");
+    assert!(rb_err.contains("项目回滚部分失败"), "{rb_err}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let real_state = tmp.root.join("real-state.json");
+        fs::write(&real_state, "{}").expect("write state");
+        let link_state = tmp.root.join("link-state.json");
+        symlink(&real_state, &link_state).expect("symlink state");
+        let state_err = do_export_backup(
+            ExportParams {
+                save_path: tmp.root.join("sym-state.zip").to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![],
+            },
+            &link_state,
+            |_| {},
+        )
+        .expect_err("symlink app_state_path must fail");
+        assert!(state_err.contains("符号链接"), "{state_err}");
+
+        let link_zip = tmp.root.join("link-backup.zip");
+        symlink(&g_zip, &link_zip).expect("symlink zip");
+        let zip_err = do_import_backup(
+            ImportParams {
+                zip_path: link_zip.to_string_lossy().to_string(),
+                strategy: ImportStrategy::GlobalOnly,
+                projects: None,
+                allow_legacy_unverified: false,
+            },
+            &tmp.root.join("state-ok"),
+            |_| {},
+        )
+        .expect_err("symlink zip_path must fail");
+        assert!(zip_err.contains("符号链接"), "{zip_err}");
+
+        let unreadable = tmp.root.join("unreadable-dir");
+        fs::create_dir_all(unreadable.join("locked")).expect("mkdir locked");
+        fs::set_permissions(unreadable.join("locked"), fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        if fs::read_dir(unreadable.join("locked")).is_err() {
+            let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
+            let walk_err = add_dir_to_zip_with_hashes(
+                &mut zw,
+                &unreadable,
+                "projects/u",
+                &mut 0usize,
+                &mut 0u64,
+                &mut Vec::new(),
+                &AtomicBool::new(false),
+                &mut BTreeMap::new(),
+            )
+            .expect_err("unreadable dir must fail walk");
+            assert!(walk_err.contains("备份遍历失败"), "{walk_err}");
+        }
+        let _ = fs::set_permissions(unreadable.join("locked"), fs::Permissions::from_mode(0o755));
+    }
 }

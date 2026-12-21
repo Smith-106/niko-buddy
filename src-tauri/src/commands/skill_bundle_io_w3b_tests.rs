@@ -192,3 +192,155 @@ fn unix_enotdir_and_unreadable_file_branches() {
         assert!(err.contains("read SKILL.md failed"), "{err}");
     }
 }
+
+fn write_raw_cd_zip(path: &Path, names: &[&str]) {
+    let mut out = Vec::<u8>::new();
+    let mut cd = Vec::<u8>::new();
+    for name in names {
+        let nb = name.as_bytes();
+        let lfh_off = out.len() as u32;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&lfh_off.to_le_bytes());
+        cd.extend_from_slice(nb);
+    }
+    let cd_off = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    let count = names.len() as u16;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).unwrap();
+}
+
+#[test]
+fn w3c_duplicate_zip_entries_and_trust_store_corrupt_errors() {
+    let tmp = TempDirGuard::new("w3c-zip-dups");
+    let exact = tmp.0.join("exact-dup.nbskill.zip");
+    write_raw_cd_zip(&exact, &["skills/demo/a.md", "skills/demo/a.md"]);
+    let exact_err = assert_no_raw_duplicate_zip_entries(&exact).unwrap_err();
+    assert!(exact_err.contains("duplicate zip entry"), "{exact_err}");
+
+    let folded = tmp.0.join("case-dup.nbskill.zip");
+    write_raw_cd_zip(&folded, &["skills/demo/a.md", "skills/demo/A.MD"]);
+    let folded_err = assert_no_raw_duplicate_zip_entries(&folded).unwrap_err();
+    assert!(folded_err.contains("duplicate zip entry"), "{folded_err}");
+
+    // Export destination whose parent collides with a regular file fails cleanly.
+    let src = tmp.0.join("src");
+    fs::create_dir_all(src.join("demo")).unwrap();
+    fs::write(src.join("demo/SKILL.md"), b"# Demo").unwrap();
+    let blocker = tmp.0.join("blocker-file");
+    fs::write(&blocker, b"x").unwrap();
+    let bad_dest = blocker.join("out.nbskill.zip");
+    assert!(export_impl(&["demo".to_string()], &src, &bad_dest).is_err());
+
+    // Corrupt trusted-publishers.json fails add and revoke cleanly.
+    let trust_dir = tmp.0.join("corrupt-trust");
+    fs::create_dir_all(&trust_dir).unwrap();
+    fs::write(
+        trust_dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        b"{bad",
+    )
+    .unwrap();
+    let valid_pk = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 32]);
+    assert!(add_trusted_publisher_impl_with_dirs(
+        &trust_dir,
+        &[trust_dir.as_path()],
+        TrustedPublisherKey {
+            publisher_id: "pub".into(),
+            key_id: "k1".into(),
+            public_key_base64: valid_pk,
+            revoked: false,
+        },
+        true,
+    )
+    .is_err());
+    assert!(
+        revoke_trusted_publisher_impl_with_dirs(&[trust_dir.as_path()], "pub", "k1", true,)
+            .is_err()
+    );
+
+    // Non-directory trust root fails add_trusted_publisher cleanly.
+    let trust_file = tmp.0.join("trust-is-file");
+    fs::write(&trust_file, b"x").unwrap();
+    let valid_pk2 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [8u8; 32]);
+    assert!(add_trusted_publisher_impl_with_dirs(
+        &trust_file,
+        &[tmp.0.join("empty-trust").as_path()],
+        TrustedPublisherKey {
+            publisher_id: "pub".into(),
+            key_id: "k2".into(),
+            public_key_base64: valid_pk2,
+            revoked: false,
+        },
+        true,
+    )
+    .is_err());
+}
+
+#[test]
+fn w3c_import_rejects_malformed_min_nb_version() {
+    use std::io::Write as _;
+    let tmp = TempDirGuard::new("w3c-min-ver");
+    let bundle = tmp.0.join("bad-ver.nbskill.zip");
+    let dest = tmp.0.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+
+    let manifest = serde_json::json!({
+        "schema": SKILL_BUNDLE_SCHEMA,
+        "schema_version": SKILL_BUNDLE_SCHEMA_VERSION,
+        "id": "demo",
+        "version": "1.0.0",
+        "min_nb_version": "not-a-semver",
+        "allowlist": { "roots": ["skills/"], "extensions": [".md"] },
+        "content_hash": "a".repeat(64),
+        "files": [],
+        "trust_level": SKILL_BUNDLE_TRUST_UNTRUSTED
+    });
+    let m_bytes = serde_json::to_vec(&manifest).unwrap();
+    let mut w = zip::ZipWriter::new(fs::File::create(&bundle).unwrap());
+    w.start_file(
+        SKILL_BUNDLE_MANIFEST_FILE,
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(&m_bytes).unwrap();
+    w.finish().unwrap();
+    write_checksum_sidecar(&bundle, &manifest_sha256_of(&m_bytes)).unwrap();
+
+    assert!(import_impl_with_trusted_dirs(&bundle, &dest, true, &[]).is_err());
+}

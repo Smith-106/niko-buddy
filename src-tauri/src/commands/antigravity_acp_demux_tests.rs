@@ -1463,3 +1463,75 @@ async fn w3b_demux_sink_disconnected_epoch_and_disconnect_target_edges() {
     assert!(snap.connected);
     assert!(!snap.resumable_slots.contains_key("reviewer"));
 }
+
+#[tokio::test]
+async fn w3c_demux_inserts_resolved_slot_on_permission_request_and_session_update() {
+    struct SlotEchoSink {
+        events: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+    impl DemuxSessionSink for SlotEchoSink {
+        fn is_epoch_active(&self) -> bool {
+            true
+        }
+        fn resolve_rpc_response<'a>(
+            &'a self,
+            _key: String,
+            _result: Result<Value, AcpRpcError>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write_client_reply<'a>(&'a self, _payload: Value) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn insert_pending_permission<'a>(
+            &'a self,
+            _req_key: String,
+            _entry: PendingPermissionEntry,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn update_config_options<'a>(
+            &'a self,
+            _evt_sid: Option<String>,
+            _opts: Vec<Value>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn resolve_slot_for_session<'a>(
+            &'a self,
+            _session_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("reviewer".to_string()) })
+        }
+        fn emit_event(&self, payload: Value) {
+            self.events.lock().unwrap().push(payload);
+        }
+        fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = SlotEchoSink {
+        events: Arc::clone(&events),
+    };
+    let stream = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s-rev\",\"options\":[]}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-rev\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hi\"}}}}\n",
+    );
+    run_stdout_demux_loop(BufReader::new(stream.as_bytes()), sink, 4096).await;
+
+    let captured = events.lock().unwrap().clone();
+    assert!(
+        captured
+            .iter()
+            .any(|e| e["kind"] == json!("permission_request") && e["slot"] == json!("reviewer")),
+        "permission_request must carry slot, got {captured:?}"
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|e| e["kind"] == json!("session_update") && e["slot"] == json!("reviewer")),
+        "session_update must carry slot, got {captured:?}"
+    );
+}

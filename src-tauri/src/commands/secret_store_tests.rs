@@ -438,3 +438,28 @@ fn mock_runtime_ipc_covers_secret_commands_when_locked() {
         assert!(!secret_available().await);
     });
 }
+
+#[test]
+fn w3c_secret_store_nb_ref_reserved_and_legacy_prefix_edges() {
+    // Valid nb:webdav ref passed as account resolves service & logical account.
+    let resolved = resolve_target_with_prefixes("ignored", "nb:webdav:profile-1", "p1", Some("l1"))
+        .expect("nb:webdav ref resolves");
+    assert_eq!(resolved.service, "nb:webdav");
+    assert_eq!(resolved.logical_account, "profile-1");
+    assert!(resolved.legacy_bound_account.is_some());
+
+    // Same primary & legacy prefix yields legacy_bound_account = None.
+    let same_prefix = resolve_target_with_prefixes("webdav", "profile-1", "p1", Some("p1"))
+        .expect("same prefix ok");
+    assert!(same_prefix.legacy_bound_account.is_none());
+
+    // Reserved domain/prefix behind nb: ref is rejected fail-closed.
+    assert!(resolve_target_with_prefixes("webdav", "nb:mcp-server:x", "p1", None).is_err());
+    assert!(resolve_target_with_prefixes("webdav", "nb:webdav:mcp:x", "p1", None).is_err());
+    assert!(resolve_target_with_prefixes("webdav", "nb:github:", "p1", None).is_err());
+
+    // require_github_credential_ref rejects empty account after valid prefix.
+    assert!(require_github_credential_ref("nb:github:").is_err());
+    assert!(require_github_credential_ref("nb:webdav:p1").is_err());
+    assert!(require_webdav_credential_ref("nb:webdav:").is_err());
+}

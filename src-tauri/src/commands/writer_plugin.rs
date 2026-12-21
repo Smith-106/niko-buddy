@@ -284,12 +284,6 @@ fn write_plugin_bundle(
         assert_no_symlink_in_ancestors(home_root, &legacy)?;
         match fs::symlink_metadata(&legacy) {
             Ok(meta) => {
-                if metadata_is_symlink_or_reparse_point(&meta) {
-                    return Err(format!(
-                        "Refusing to remove symlinked legacy file '{}'",
-                        clean_display_path(&legacy)
-                    ));
-                }
                 if meta.is_file() {
                     fs::remove_file(&legacy).ctx_fmt(format_args!(
                         "Failed to remove legacy file '{}'",

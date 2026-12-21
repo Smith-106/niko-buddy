@@ -671,15 +671,14 @@ fn env_cache_auth_dto_and_root_path_helpers() {
 
 #[tokio::test]
 async fn http_get_status_connect_error_bad_code_and_read_timeout() {
-    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
-    let conn_err = http_get_status(&base_url_for_port(closed_port), "/health")
+    // Port 1 is outside the ephemeral range so parallel tests cannot steal it before connect.
+    let conn_err = http_get_status(&base_url_for_port(1), "/health")
         .await
         .unwrap_err();
     assert!(
         conn_err.contains("health check connect failed")
-            || conn_err.contains("health check timed out connecting")
+            || conn_err.contains("health check timed out connecting"),
+        "unexpected connect err: {conn_err}"
     );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1221,4 +1220,55 @@ fn w3b_cursor_cli_installed_version_mismatch_and_launcher_fallback() {
 
     assert!(allocate_proxy_port().expect("port allocation") > 0);
     let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[tokio::test]
+async fn w3c_cursor_proxy_auth_cache_hit_refresh_and_unhealthy_restart() {
+    // 1) read_cached_user_auth: initial fill -> cache hit -> expired refresh
+    let cache: std::sync::OnceLock<std::sync::Mutex<AuthCacheEntry>> = std::sync::OnceLock::new();
+    let v1 = read_cached_user_auth(&cache, || Some("tok-1".to_string()));
+    assert_eq!(v1.as_deref(), Some("tok-1"));
+    let v2 = read_cached_user_auth(&cache, || Some("tok-should-not-run".to_string()));
+    assert_eq!(v2.as_deref(), Some("tok-1"));
+    if let Some(entry) = cache.get() {
+        entry.lock().unwrap().fetched =
+            std::time::Instant::now() - AUTH_CACHE_TTL - std::time::Duration::from_secs(2);
+    }
+    let v3 = read_cached_user_auth(&cache, || Some("tok-2".to_string()));
+    assert_eq!(v3.as_deref(), Some("tok-2"));
+
+    // 2) installed_proxy_version with invalid JSON returns None
+    let temp = std::env::temp_dir().join(format!("niko-cursor-w3c-{}", uuid::Uuid::new_v4()));
+    let pkg_dir = temp.join("node_modules").join("cursor-api-proxy");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    let bin = temp.join("cursor-api-proxy");
+    std::fs::write(&bin, b"").unwrap();
+    std::fs::write(pkg_dir.join("package.json"), "{not-valid-json").unwrap();
+    assert_eq!(installed_proxy_version(&bin), None);
+    let _ = std::fs::remove_dir_all(&temp);
+
+    // 3) Alive managed child pointing at closed port fails /health and falls through to restart
+    let closed_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed_l.local_addr().unwrap().port();
+    drop(closed_l);
+
+    let state = CursorProxyState::default();
+    {
+        let mut g = state.managed.lock().await;
+        let child = spawn_short_lived_child();
+        g.tree = child.id().and_then(process_tree::attach_pid);
+        g.child = Some(child);
+        g.base_url = Some(base_url_for_port(closed_port));
+    }
+    let err = cursor_proxy_ensure_with(
+        &state,
+        Some(false),
+        |_port| async move { Err("restart-triggered".to_string()) },
+        std::time::Duration::from_millis(80),
+        std::time::Duration::from_millis(20),
+    )
+    .await
+    .err()
+    .expect("unhealthy managed child must fall through to spawn_fn");
+    assert_eq!(err, "restart-triggered");
 }

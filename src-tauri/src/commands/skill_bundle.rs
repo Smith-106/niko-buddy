@@ -80,6 +80,30 @@ fn require_host_install_root<R: tauri::Runtime>(
         )
 }
 
+async fn require_unlocked_and_host_trust_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    require_host_trust_dir(app)
+}
+
+async fn require_unlocked_and_host_install_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    require_host_install_root(app)
+}
+
+async fn require_unlocked_and_host_dirs<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(PathBuf, PathBuf), String> {
+    crate::app_lock::require_unlocked_async().await?;
+    Ok((
+        require_host_trust_dir(app)?,
+        require_host_install_root(app)?,
+    ))
+}
+
 fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String>), String> {
     use std::path::Component;
     let mut prefix: Option<String> = None;
@@ -213,8 +237,7 @@ pub async fn skill_bundle_verify<R: tauri::Runtime>(
     _dest_root: Option<String>,
 ) -> Result<SkillBundleVerifyResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_verify", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_trust_dir = require_host_trust_dir(&app)?;
+        let host_trust_dir = require_unlocked_and_host_trust_dir(&app).await?;
         crate::panic_guard::run_guarded_blocking("skill_bundle_verify", move || {
             verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
         })
@@ -249,9 +272,7 @@ where
     R: tauri::Runtime,
 {
     crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_trust_dir = require_host_trust_dir(&app)?;
-        let host_install_root = require_host_install_root(&app)?;
+        let (host_trust_dir, host_install_root) = require_unlocked_and_host_dirs(&app).await?;
         let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
         let pre_bundle = bundle_path.clone();
         let pre_trust = host_trust_dir.clone();
@@ -331,9 +352,7 @@ pub async fn skill_bundle_list_installed<R: tauri::Runtime>(
     dest_root: String,
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_list_installed", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_trust_dir = require_host_trust_dir(&app)?;
-        let host_install_root = require_host_install_root(&app)?;
+        let (host_trust_dir, host_install_root) = require_unlocked_and_host_dirs(&app).await?;
         let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
         let safe_dest_str = safe_dest_root.to_string_lossy().into_owned();
         crate::panic_guard::run_guarded_blocking("skill_bundle_list_installed", move || {
@@ -351,8 +370,7 @@ pub async fn skill_bundle_list_trusted_publishers<R: tauri::Runtime>(
     _dest_root: Option<String>,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_list_trusted_publishers", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_trust_dir = require_host_trust_dir(&app)?;
+        let host_trust_dir = require_unlocked_and_host_trust_dir(&app).await?;
         crate::panic_guard::run_guarded_blocking(
             "skill_bundle_list_trusted_publishers",
             move || list_trusted_publishers_merged(&[host_trust_dir.as_path()]),
@@ -547,8 +565,7 @@ pub async fn skill_bundle_mark_reviewed<R: tauri::Runtime>(
     reviewer_note: Option<String>,
 ) -> Result<SkillBundleReviewResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_mark_reviewed", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_install_root = require_host_install_root(&app)?;
+        let host_install_root = require_unlocked_and_host_install_root(&app).await?;
         let scoped_installed_dir =
             resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
         let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
@@ -581,8 +598,7 @@ pub async fn skill_bundle_export_declarative_skill_md<R: tauri::Runtime>(
     overwrite: Option<bool>,
 ) -> Result<SkillBundleDeclarativeExportResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_export_declarative_skill_md", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let host_install_root = require_host_install_root(&app)?;
+        let host_install_root = require_unlocked_and_host_install_root(&app).await?;
         let scoped_installed_dir =
             resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
         let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();

@@ -508,6 +508,14 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
     app_state_path: &Path,
     on_progress: F,
 ) -> Result<ExportResult, String> {
+    do_export_backup_inner(params, app_state_path, &on_progress)
+}
+
+fn do_export_backup_inner(
+    params: ExportParams,
+    app_state_path: &Path,
+    on_progress: &dyn Fn(&BackupProgressPayload),
+) -> Result<ExportResult, String> {
     // 持 T4 FILE_MUTATION_LOCK（同步执行，绝不跨 .await）保护备份读写一致性。
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     let save_path = Path::new(&params.save_path);
@@ -578,7 +586,7 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
             &mut export_total_bytes,
             &mut warnings,
             &mut entry_hashes,
-            &on_progress,
+            on_progress,
         )?;
     }
 
@@ -673,7 +681,7 @@ fn write_backup_manifest_entry<W: Write + std::io::Seek>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_backup_project<W: Write + std::io::Seek, F: Fn(&BackupProgressPayload)>(
+fn pack_backup_project<W: Write + std::io::Seek>(
     zip: &mut ZipWriter<W>,
     opts: zip::write::SimpleFileOptions,
     idx: usize,
@@ -683,7 +691,7 @@ fn pack_backup_project<W: Write + std::io::Seek, F: Fn(&BackupProgressPayload)>(
     total_bytes: &mut u64,
     warnings: &mut Vec<String>,
     entry_hashes: &mut BTreeMap<String, String>,
-    on_progress: &F,
+    on_progress: &dyn Fn(&BackupProgressPayload),
 ) -> Result<(), String> {
     if BACKUP_CANCEL.load(Ordering::SeqCst) {
         return Err("备份已取消".into());
@@ -873,12 +881,12 @@ fn open_validated_backup_archive(zip_path: &Path) -> Result<zip::ZipArchive<fs::
     Ok(archive)
 }
 
-fn commit_global_or_rollback_projects<F: Fn(&BackupProgressPayload)>(
+fn commit_global_or_rollback_projects(
     staged_global: Option<super::backup_stage::PreparedGlobalBackup>,
     any_failed: bool,
     committed_journals: &[super::backup_stage::CommittedProjectJournal],
     app_state_dir: &Path,
-    on_progress: &F,
+    on_progress: &dyn Fn(&BackupProgressPayload),
 ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
     if let (Some(prepared), false) = (staged_global, any_failed) {
         match super::backup_stage::commit_global_backup_data(prepared, app_state_dir, on_progress) {
@@ -919,27 +927,39 @@ fn commit_global_or_rollback_projects<F: Fn(&BackupProgressPayload)>(
 /// * `params`         – what to restore and from where.
 /// * `app_state_dir`  – directory where `app-state.json` should be written.
 /// * `on_progress`    – callback invoked at each major stage.
+fn check_import_zip_present(zip_path: &Path) -> Result<Option<ImportResult>, String> {
+    match fs::symlink_metadata(zip_path) {
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(ImportResult {
+            success: false,
+            app_state: None,
+            local_storage_data: None,
+            projects: vec![],
+            warnings: vec![],
+            error: Some("备份文件不存在".into()),
+        })),
+        Err(e) => Err(format!("无法访问备份文件: {e}")),
+    }
+}
+
 pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     params: ImportParams,
     app_state_dir: &Path,
     on_progress: F,
 ) -> Result<ImportResult, String> {
+    do_import_backup_inner(params, app_state_dir, &on_progress)
+}
+
+fn do_import_backup_inner(
+    params: ImportParams,
+    app_state_dir: &Path,
+    on_progress: &dyn Fn(&BackupProgressPayload),
+) -> Result<ImportResult, String> {
     let zip_path = Path::new(&params.zip_path);
     assert_path_chain_has_no_symlink(zip_path, "备份归档文件")?;
     assert_path_chain_has_no_symlink(app_state_dir, "应用状态目录")?;
-    match fs::symlink_metadata(zip_path) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ImportResult {
-                success: false,
-                app_state: None,
-                local_storage_data: None,
-                projects: vec![],
-                warnings: vec![],
-                error: Some("备份文件不存在".into()),
-            });
-        }
-        Err(e) => return Err(format!("无法访问备份文件: {e}")),
+    if let Some(missing) = check_import_zip_present(zip_path)? {
+        return Ok(missing);
     }
 
     on_progress(&BackupProgressPayload {
@@ -1009,7 +1029,7 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         &restore_targets,
         expected_hashes,
         atomic_projects,
-        &on_progress,
+        on_progress,
     )?;
 
     let any_failed = project_results.iter().any(|p| !p.success);
@@ -1020,7 +1040,7 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         any_failed,
         &committed_journals,
         app_state_dir,
-        &on_progress,
+        on_progress,
     )?;
 
     // 严格遵守全局锁序 T3 (PROJECT_MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)：
@@ -1069,10 +1089,10 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
 }
 
 #[cfg(test)]
-fn restore_global_backup_data<F: Fn(&BackupProgressPayload)>(
+fn restore_global_backup_data(
     archive: &mut zip::ZipArchive<fs::File>,
     app_state_dir: &Path,
-    on_progress: &F,
+    on_progress: &dyn Fn(&BackupProgressPayload),
 ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
     let prepared = super::backup_stage::stage_global_backup_data_with_integrity(archive, None)?;
     super::backup_stage::commit_global_backup_data(prepared, app_state_dir, on_progress)

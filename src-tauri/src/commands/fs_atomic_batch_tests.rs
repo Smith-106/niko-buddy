@@ -569,3 +569,105 @@ fn unix_enotdir_paths_in_batch_helpers_return_errors() {
     assert!(canonicalize_existing_ancestor_readonly(&under_file).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wave3c_fs_atomic_batch_edge_guards_and_compensation() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = make_temp_dir("w3c-batch");
+    let outside = make_temp_dir("w3c-batch-out");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir).expect("grant dir");
+
+    // 1. physical_rollback_key edge cases
+    assert!(!physical_rollback_key(Path::new("relative_only.md")).is_empty());
+    assert!(!physical_rollback_key(Path::new("/")).is_empty());
+
+    // 2. batch_file_exists / read_raw_optional / canonicalize / resolve_batch_target_readonly
+    let subdir = dir.join("subdir");
+    fs::create_dir_all(&subdir).expect("mkdir subdir");
+    assert!(batch_file_exists(&subdir).is_err());
+    assert!(read_raw_optional(&subdir).is_err());
+    let plain = dir.join("plain.txt");
+    fs::write(&plain, b"abc").expect("write plain");
+    let err_parent = canonicalize_existing_ancestor_readonly(&plain).expect_err("file not dir");
+    assert!(err_parent.contains("not a directory"), "{err_parent}");
+    assert!(resolve_batch_target_readonly("/").is_err());
+
+    // 3. BatchWrite::compensate restore, remove, noop, and conflict branches
+    let target = dir.join("comp.md");
+    fs::write(&target, b"after").expect("seed after");
+    let bw_restore = BatchWrite {
+        target: target.clone(),
+        before: Some(b"before".to_vec()),
+        after: b"after",
+    };
+    bw_restore.compensate().expect("restore ok");
+    assert_eq!(fs::read(&target).expect("read"), b"before");
+    bw_restore.compensate().expect("already before ok");
+
+    fs::write(&target, b"external").expect("seed external");
+    let conflict = bw_restore
+        .compensate()
+        .expect_err("external edit conflicts");
+    assert!(conflict.contains("target changed"), "{conflict}");
+
+    fs::write(&target, b"created").expect("seed created");
+    let bw_remove = BatchWrite {
+        target: target.clone(),
+        before: None,
+        after: b"created",
+    };
+    bw_remove.compensate().expect("remove created ok");
+    assert!(!target.exists());
+
+    // 4. do_append_file_inner happy path, status.json reject, scope deny, dir target error
+    let log_file = dir.join("logs").join("audit.jsonl");
+    let log_str = log_file.to_string_lossy().into_owned();
+    do_append_file_inner(&log_str, "line1\n").expect("append 1");
+    do_append_file_inner(&log_str, "line2\n").expect("append 2");
+    assert_eq!(
+        fs::read_to_string(&log_file).expect("read"),
+        "line1\nline2\n"
+    );
+    let status_file = dir.join(".novel").join("status.json");
+    assert!(do_append_file_inner(&status_file.to_string_lossy(), "{}").is_err());
+    assert!(do_append_file_inner(&subdir.to_string_lossy(), "x").is_err());
+    let outside_log = outside.join("ext.jsonl");
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(do_append_file_inner(&outside_log.to_string_lossy(), "x").is_err());
+    });
+
+    // 5. recover_interrupted_batch_journals with duplicate / malformed / symlink / unreadable
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let sym_target = dir.join("sym.md");
+        symlink(&plain, &sym_target).expect("symlink target");
+        assert!(batch_file_exists(&sym_target).is_err());
+        let sym_dir = dir.join("symdir");
+        symlink(&outside, &sym_dir).expect("symlink dir");
+        assert!(canonicalize_existing_ancestor_readonly(&sym_dir.join("a.md")).is_err());
+
+        let locked_j = dir.join(format!("{BATCH_JOURNAL_PREFIX}999991-0.json"));
+        fs::write(&locked_j, b"{}").expect("write locked journal");
+        fs::set_permissions(&locked_j, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        if fs::read(&locked_j).is_err() {
+            assert!(recover_interrupted_batch_journals(&dir).is_err());
+        }
+        let _ = fs::set_permissions(&locked_j, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_file(&locked_j);
+    }
+
+    // 6. do_write_files_atomic_inner duplicate target error
+    let dup_str = plain.to_string_lossy().into_owned();
+    let dup_err = do_write_files_atomic_inner(
+        &[(dup_str.clone(), "a".into()), (dup_str, "b".into())],
+        None,
+        |from, to| fs::rename(from, to),
+    )
+    .expect_err("duplicate target must fail");
+    assert!(dup_err.contains("Duplicate"), "{dup_err}");
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}

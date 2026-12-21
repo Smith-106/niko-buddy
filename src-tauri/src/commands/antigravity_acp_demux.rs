@@ -148,7 +148,7 @@ pub(crate) trait DemuxSessionSink: Send + Sync {
     fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()>;
 }
 
-async fn handle_demux_rpc_response<S: DemuxSessionSink>(msg: &Value, id_val: Value, sink: &S) {
+async fn handle_demux_rpc_response(msg: &Value, id_val: Value, sink: &dyn DemuxSessionSink) {
     let key = rpc_id_key(&id_val);
     if let Some(rpc_err) = extract_rpc_error(msg) {
         sink.resolve_rpc_response(key, Err(rpc_err)).await;
@@ -170,11 +170,11 @@ async fn handle_demux_rpc_response<S: DemuxSessionSink>(msg: &Value, id_val: Val
     }
 }
 
-async fn handle_demux_agent_request<S: DemuxSessionSink>(
+async fn handle_demux_agent_request(
     id_val: Value,
     method: &str,
     params: Value,
-    sink: &S,
+    sink: &dyn DemuxSessionSink,
 ) -> bool {
     if method != "session/request_permission" {
         // Unsupported client-side method: respond cleanly with JSON-RPC MethodNotFound.
@@ -250,9 +250,9 @@ async fn handle_demux_agent_request<S: DemuxSessionSink>(
     false
 }
 
-async fn handle_demux_session_update<S: DemuxSessionSink>(
+async fn handle_demux_session_update(
     params: Value,
-    sink: &S,
+    sink: &dyn DemuxSessionSink,
     coalescer: &mut TextDeltaCoalescer,
 ) -> bool {
     if !sink.is_epoch_active() {
@@ -303,9 +303,17 @@ async fn handle_demux_session_update<S: DemuxSessionSink>(
 ///   by flushing buffered text before any control frame, tool call, permission request, RPC response, or EOF.
 pub(crate) async fn run_stdout_demux_loop<R, S>(mut reader: R, sink: S, max_line_bytes: usize)
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
     S: DemuxSessionSink,
 {
+    run_stdout_demux_loop_dyn(&mut reader, &sink, max_line_bytes).await;
+}
+
+async fn run_stdout_demux_loop_dyn(
+    mut reader: &mut (dyn AsyncBufRead + Unpin + Send),
+    sink: &dyn DemuxSessionSink,
+    max_line_bytes: usize,
+) {
     let mut coalescer = TextDeltaCoalescer::new();
 
     loop {
@@ -323,7 +331,7 @@ where
                         biased;
                         res = &mut read_fut => break res,
                         _ = tokio::time::sleep_until(deadline) => {
-                            coalescer.flush(&sink);
+                            coalescer.flush(sink);
                         }
                     }
                 } else {
@@ -337,7 +345,7 @@ where
         let outcome = match read_res {
             Ok(o) => o,
             Err(e) => {
-                coalescer.flush(&sink);
+                coalescer.flush(sink);
                 log::debug!("[antigravity-acp stdout read error] {e}");
                 break;
             }
@@ -348,11 +356,11 @@ where
 
         let line = match outcome {
             BoundedLineOutcome::Eof => {
-                coalescer.flush(&sink);
+                coalescer.flush(sink);
                 break;
             }
             BoundedLineOutcome::Oversized { bytes, preview } => {
-                coalescer.flush_and_reset_window(&sink);
+                coalescer.flush_and_reset_window(sink);
                 let redacted_preview = redact_sensitive_text(&preview);
                 log::warn!(
                     "[antigravity-acp] dropped oversized stdout line ({bytes} bytes > {max_line_bytes} bytes)"
@@ -387,24 +395,24 @@ where
 
         let Some(method) = method_opt else {
             if let Some(id_val) = id_opt {
-                coalescer.flush_and_reset_window(&sink);
-                handle_demux_rpc_response(&msg, id_val, &sink).await;
+                coalescer.flush_and_reset_window(sink);
+                handle_demux_rpc_response(&msg, id_val, sink).await;
             }
             continue;
         };
 
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         if let Some(id_val) = id_opt {
-            coalescer.flush_and_reset_window(&sink);
-            if handle_demux_agent_request(id_val, method, params, &sink).await {
+            coalescer.flush_and_reset_window(sink);
+            if handle_demux_agent_request(id_val, method, params, sink).await {
                 break;
             }
         } else if method == "session/update" {
-            if handle_demux_session_update(params, &sink, &mut coalescer).await {
+            if handle_demux_session_update(params, sink, &mut coalescer).await {
                 break;
             }
         } else {
-            coalescer.flush_and_reset_window(&sink);
+            coalescer.flush_and_reset_window(sink);
         }
     }
 

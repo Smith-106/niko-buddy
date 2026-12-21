@@ -357,3 +357,109 @@ fn w3b_parse_export_run_args_and_extra_validation() {
         INVALID_PARAMS
     );
 }
+
+#[test]
+fn w3c_batch_export_curdir_missing_root_and_tool_missing_app() {
+    struct W3cDir(PathBuf);
+    impl W3cDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nb-w3c-bexp-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for W3cDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let proj = W3cDir::new("curdir");
+    let exports_dir = proj.0.join("backups").join("exports");
+    std::fs::create_dir_all(&exports_dir).unwrap();
+
+    // Missing / regular-file project root rejected cleanly.
+    let missing_proj = proj.0.join("does-not-exist");
+    assert!(resolve_controlled_export_path(&missing_proj, None).is_err());
+    let file_proj = proj.0.join("not-a-dir.txt");
+    std::fs::write(&file_proj, b"x").unwrap();
+    assert!(resolve_controlled_export_path(&file_proj, None).is_err());
+
+    // Relative path with CurDir segments normalized cleanly.
+    let cur_ok = resolve_controlled_export_path(&proj.0, Some("./nested/ok.zip"))
+        .expect("curdir relative zip ok");
+    assert!(cur_ok.ends_with("ok.zip"));
+
+    // Empty relative name / traversal / invalid extension rejected.
+    for bad in [".", "./", "../escape.zip", "bad.txt", "nested/bad.tar"] {
+        assert!(
+            resolve_controlled_export_path(&proj.0, Some(bad)).is_err(),
+            "{bad}"
+        );
+    }
+
+    // ExportRunTool::call without AppHandle returns INTERNAL_ERROR cleanly.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let ctx = ToolContext::for_test();
+        let err = ExportRunTool
+            .call(&ctx, &json!({ "outputZipPath": "out.zip" }))
+            .await
+            .expect_err("missing app handle");
+        assert_eq!(err.code, INTERNAL_ERROR);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c_batch_export_unix_symlink_chain_and_enotdir() {
+    use std::os::unix::fs::symlink;
+
+    struct W3cDir(PathBuf);
+    impl W3cDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nb-w3c-bexp-unix-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for W3cDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let proj = W3cDir::new("proj");
+    let outside = W3cDir::new("out");
+    let backups = proj.0.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let link_exports = backups.join("exports");
+    symlink(&outside.0, &link_exports).unwrap();
+
+    // Symlinked exports dir rejected cleanly.
+    assert!(resolve_controlled_export_path(&proj.0, Some("a.zip")).is_err());
+
+    // ENOTDIR inside verify_controlled_subdir_chain when parent is a regular file.
+    let proj2 = W3cDir::new("enotdir");
+    let file_backups = proj2.0.join("backups");
+    std::fs::write(&file_backups, b"not-a-dir").unwrap();
+    assert!(verify_controlled_subdir_chain(
+        &std::fs::canonicalize(&proj2.0).unwrap(),
+        &[
+            std::ffi::OsStr::new("backups"),
+            std::ffi::OsStr::new("exports"),
+        ],
+    )
+    .is_err());
+}

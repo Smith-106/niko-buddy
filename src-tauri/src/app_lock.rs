@@ -707,6 +707,8 @@ pub fn app_lock_state() -> LockState {
 
 /// 敏感 IPC 同步门禁：`NotConfigured` / `Unlocked` 放行，`Locked` 拒绝。
 pub fn require_unlocked() -> Result<(), String> {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     if fast_unlocked_or_test_bypass() {
         return Ok(());
     }
@@ -735,6 +737,8 @@ pub fn is_locked() -> bool {
 
 /// 敏感 IPC 异步门禁：快速路径无阻塞；仅首次未知态将凭据库探测转入阻塞线程池。
 pub async fn require_unlocked_async() -> Result<(), String> {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     if fast_unlocked_or_test_bypass() {
         return Ok(());
     }

@@ -441,15 +441,16 @@ pub(super) fn format_register_dialog_message(prepared: &PreparedMcpRegistration)
     )
 }
 
-pub(super) async fn register_mcp_stdio_with_confirm<F, Fut>(
+pub(super) type ConfirmRegisterFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+pub(super) type ConfirmRegisterFn<'a> =
+    dyn FnMut(&PreparedMcpRegistration) -> ConfirmRegisterFuture<'a> + Send + 'a;
+
+pub(super) async fn register_mcp_stdio_with_confirm(
     registry_path: &Path,
     options: McpStdioSpawnOptions,
-    confirm: F,
-) -> Result<McpStdioRegisteredEntry, String>
-where
-    F: FnOnce(&PreparedMcpRegistration) -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
+    confirm: &mut ConfirmRegisterFn<'_>,
+) -> Result<McpStdioRegisteredEntry, String> {
     let prepared = tokio::task::spawn_blocking(move || prepare_mcp_registration(&options))
         .await
         .ctx_sep("MCP 登记前置校验任务失败", "：")??;

@@ -1299,4 +1299,119 @@ mod migration_tests {
             assert!(err.contains("自动创建 schema.md 失败"), "{err}");
         }
     }
+
+    #[test]
+    fn wave3c_project_create_open_scope_and_bootstrap_edges() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let tmp = TempRoot::new("w3c-proj");
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(tmp.path()).expect("grant tmp");
+
+        // 1. create_project_impl invalid name, empty/control/traversal path, existing dir, file parent
+        assert!(
+            create_project_impl("../bad".into(), tmp.path().to_string_lossy().into_owned())
+                .is_err()
+        );
+        assert!(create_project_impl("ok".into(), "   ".into()).is_err());
+        assert!(create_project_impl("ok".into(), "bad\0path".into()).is_err());
+        assert!(
+            create_project_impl("ok".into(), format!("{}/../x", tmp.path().display())).is_err()
+        );
+
+        let file_parent = tmp.path().join("file-parent");
+        fs::write(&file_parent, "x").expect("write file parent");
+        let fp_err = create_project_impl("p".into(), file_parent.to_string_lossy().into_owned())
+            .expect_err("file parent must fail");
+        assert!(fp_err.contains("不是目录"), "{fp_err}");
+
+        let existing = tmp.path().join("existing");
+        fs::create_dir_all(&existing).expect("mkdir existing");
+        let ex_err =
+            create_project_impl("existing".into(), tmp.path().to_string_lossy().into_owned())
+                .expect_err("existing project dir must fail");
+        assert!(ex_err.contains("目录已存在"), "{ex_err}");
+
+        // 2. strict-scope denial on create_project_impl & open helpers
+        let outside = TempRoot::new("w3c-proj-out");
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            assert!(create_project_impl(
+                "scoped".into(),
+                outside.path().join(".ssh").to_string_lossy().into_owned()
+            )
+            .is_err());
+            assert!(prepare_project_open(&outside.path().to_string_lossy()).is_err());
+            assert!(
+                validate_open_project_folder_target(&outside.path().to_string_lossy()).is_err()
+            );
+            assert!(validate_open_file_location_target(
+                &outside.path().join("a.md").to_string_lossy()
+            )
+            .is_err());
+        });
+
+        // 3. create_project_impl happy path + bootstrap_novel_status idempotent when existing
+        let created =
+            create_project_impl("novel_a".into(), tmp.path().to_string_lossy().into_owned())
+                .expect("create project ok");
+        let created_path = PathBuf::from(&created.path);
+        assert!(created_path.join("schema.md").is_file());
+        assert!(created_path.join("purpose.md").is_file());
+        assert!(created_path.join("QM/index.md").is_file());
+        assert!(created_path.join("QM/log.md").is_file());
+        assert!(created_path.join("QM/overview.md").is_file());
+        assert!(created_path.join(".obsidian/app.json").is_file());
+        let status_path = created_path.join(".novel/status.json");
+        let before_status = fs::read_to_string(&status_path).expect("read status");
+        bootstrap_novel_status(&created_path).expect("idempotent status bootstrap");
+        assert_eq!(
+            fs::read_to_string(&status_path).expect("read status 2"),
+            before_status
+        );
+
+        // 4. validate_open_file_location_target missing file & validate_wiki_project_root errors/md-only
+        let miss_file = created_path.join("missing-chapter.md");
+        let miss_err = validate_open_file_location_target(&miss_file.to_string_lossy())
+            .expect_err("missing file must fail");
+        assert!(miss_err.contains("文件不存在"), "{miss_err}");
+        assert!(validate_wiki_project_root(&miss_file).is_err());
+        assert!(validate_wiki_project_root(&file_parent).is_err());
+
+        let md_only = tmp.path().join("md-only");
+        fs::create_dir_all(&md_only).expect("mkdir md_only");
+        fs::write(md_only.join("draft.md"), "# hi").expect("write draft");
+        validate_wiki_project_root(&md_only).expect("md-only project auto-bootstraps");
+        assert!(md_only.join("schema.md").is_file());
+        assert!(md_only.join(KNOWLEDGE_DIR).is_dir());
+
+        let empty_dir = tmp.path().join("empty-dir");
+        fs::create_dir_all(&empty_dir).expect("mkdir empty_dir");
+        assert!(validate_wiki_project_root(&empty_dir).is_err());
+
+        // 5. Unix ENOTDIR and symlink parent/target checks in create_project_impl
+        #[cfg(unix)]
+        {
+            let enotdir_parent = file_parent.join("child");
+            assert!(
+                create_project_impl("x".into(), enotdir_parent.to_string_lossy().into_owned())
+                    .is_err()
+            );
+            let sym_parent = tmp.path().join("sym-parent");
+            if try_create_dir_link(&sym_parent, outside.path()) {
+                assert!(
+                    create_project_impl("y".into(), sym_parent.to_string_lossy().into_owned())
+                        .is_err()
+                );
+                remove_dir_link(&sym_parent);
+            }
+            let sym_target = tmp.path().join("sym-proj");
+            if try_create_dir_link(&sym_target, outside.path()) {
+                assert!(create_project_impl(
+                    "sym-proj".into(),
+                    tmp.path().to_string_lossy().into_owned()
+                )
+                .is_err());
+                remove_dir_link(&sym_target);
+            }
+        }
+    }
 }

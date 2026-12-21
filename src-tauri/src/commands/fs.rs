@@ -4,9 +4,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::commands::file_sync;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -238,6 +236,23 @@ pub(crate) fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
     )
 }
 
+/// 对已解析路径执行作用域与符号链接/重解析点守卫（保持严格检查顺序）。
+pub(super) fn guard_fs_path(path: &Path, access: crate::fs_scope::Access) -> Result<(), String> {
+    crate::fs_scope::assert_path(path, access)?;
+    assert_safe_fs_path(path)
+}
+
+/// 解析存储别名并完成作用域与符号链接/重解析点守卫。
+pub(super) fn resolve_and_guard_fs_path(
+    raw: &str,
+    access: crate::fs_scope::Access,
+) -> Result<PathBuf, String> {
+    let resolved = resolve_project_storage_path(raw)?;
+    let p = Path::new(&resolved);
+    guard_fs_path(p, access)?;
+    Ok(PathBuf::from(resolved))
+}
+
 /// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式注册测试项目根，严禁暴露为 Tauri IPC 命令。
 #[doc(hidden)]
 pub fn register_fs_scope_project_root_for_test(root: &Path) -> Result<(), String> {
@@ -255,10 +270,8 @@ pub fn grant_fs_scope_dir_for_test(dir: &Path) -> Result<(), String> {
 /// Core logic for `read_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_read_file(path: &str) -> Result<String, String> {
     run_guarded("read_file", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -269,7 +282,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
             || OFFICE_EXTS.contains(&ext.as_str())
             || is_plain_text_ext(&ext);
         if may_have_cache {
-            if let Some(cached) = read_cache(p) {
+            if let Some(cached) = read_cache(&p) {
                 return Ok(cached);
             }
         }
@@ -282,7 +295,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
         match ext.as_str() {
             e if OFFICE_EXTS.contains(&e) => extract_office_text(&path, e),
             e if IMAGE_EXTS.contains(&e) => {
-                let size = fs::metadata(&path)
+                let size = fs::metadata(&p)
                     .ctx_quoted("Failed to stat image file", &path)?
                     .len();
                 Ok(format!(
@@ -292,7 +305,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
                 ))
             }
             e if MEDIA_EXTS.contains(&e) => {
-                let size = fs::metadata(&path)
+                let size = fs::metadata(&p)
                     .ctx_quoted("Failed to stat media file", &path)?
                     .len();
                 Ok(format!(
@@ -307,7 +320,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
                 e
             )),
             e if is_plain_text_ext(e) => read_plain_text_file(&path),
-            _ => match fs::read_to_string(&path) {
+            _ => match fs::read_to_string(&p) {
                 Ok(content) => Ok(content),
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     Err(format!("File does not exist: '{}'", path))
@@ -328,11 +341,9 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
 pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String, String> {
     crate::panic_guard::run_guarded_blocking("read_file", move || {
         if exact_utf8.unwrap_or(false) {
-            let path = resolve_project_storage_path(&path)?;
-            let path_ref = Path::new(&path);
-            crate::fs_scope::assert_path(path_ref, crate::fs_scope::Access::Read)?;
-            assert_safe_fs_path(path_ref)?;
-            fs::read_to_string(&path).map_err(|err| match err.kind() {
+            let p = resolve_and_guard_fs_path(&path, crate::fs_scope::Access::Read)?;
+            let path = p.to_string_lossy();
+            fs::read_to_string(&p).map_err(|err| match err.kind() {
                 ErrorKind::NotFound => format!("ENOENT: '{path}'"),
                 ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
                 _ => format!("Failed to read exact UTF-8 from '{path}': {err}"),
@@ -347,10 +358,8 @@ pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String,
 /// Core logic for `preprocess_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_preprocess_file(path: &str) -> Result<String, String> {
     run_guarded("preprocess_file", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -367,7 +376,7 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
             },
         };
 
-        write_cache(p, &text)?;
+        write_cache(&p, &text)?;
         Ok(text)
     })
 }
@@ -433,8 +442,7 @@ fn read_cache(original: &Path) -> Option<String> {
         return None;
     }
     // 安全不变量（STD-001）：读取缓存前必须校验读作用域与符号链接安全，且绝不创建目录或溢写到 temp_dir。
-    crate::fs_scope::assert_path(&cache_path, crate::fs_scope::Access::Read).ok()?;
-    assert_safe_fs_path(&cache_path).ok()?;
+    guard_fs_path(&cache_path, crate::fs_scope::Access::Read).ok()?;
     let original_modified = fs::symlink_metadata(original).ok()?.modified().ok()?;
     let cache_modified = cache_meta.modified().ok()?;
     if cache_modified >= original_modified {
@@ -478,8 +486,7 @@ pub(super) enum WriteMode {
 }
 
 pub(super) fn guard_write(p: &Path, raw_path: &str, mode: WriteMode) -> Result<(), String> {
-    crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-    assert_safe_fs_path(p)?;
+    guard_fs_path(p, crate::fs_scope::Access::Write)?;
     // 守卫：正面写权威接线（草稿 accept / 用户回写权威审计）；仅在明确 Deny 时硬拒，
     // 不误拦 user-assets 的 RequireGate。
     if crate::canon::write_authority::may_write(
@@ -593,11 +600,9 @@ pub fn do_list_directory_with_depth(
     max_depth: Option<usize>,
 ) -> Result<Vec<FileNode>, String> {
     run_guarded("list_directory", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        let meta = match fs::symlink_metadata(p) {
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
+        let meta = match fs::symlink_metadata(&p) {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Err(format!("Path does not exist: '{}'", path));
@@ -618,7 +623,7 @@ pub fn do_list_directory_with_depth(
         let depth_limit = max_depth.unwrap_or(30).clamp(1, 30);
         let mut remaining = MAX_TREE_NODES;
         let mut truncated = false;
-        let nodes = build_tree(p, 0, depth_limit, &mut remaining, &mut truncated)?;
+        let nodes = build_tree(&p, 0, depth_limit, &mut remaining, &mut truncated)?;
         if truncated {
             log::warn!(
                 "[fs::list_directory] directory listing truncated at MAX_TREE_NODES ({MAX_TREE_NODES}) under '{}'",
@@ -870,11 +875,9 @@ pub async fn find_related_wiki_pages(
 pub fn do_create_directory(path: &str) -> Result<(), String> {
     run_guarded("create_directory", || {
         let _mutation = lock_file_mutations()?;
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
-        fs::create_dir_all(&path).ctx_quoted("Failed to create directory", &path)
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Write)?;
+        let path = p.to_string_lossy();
+        fs::create_dir_all(&p).ctx_quoted("Failed to create directory", &path)
     })
 }
 
@@ -936,11 +939,8 @@ fn read_file_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String
 pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     run_guarded("read_file_as_base64", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        let bytes = read_file_bytes_capped(p, MAX_BASE64_FILE_BYTES)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let bytes = read_file_bytes_capped(&p, MAX_BASE64_FILE_BYTES)?;
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -977,10 +977,8 @@ pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
 /// Returns true iff `path` refers to something on disk right now.
 pub fn do_file_exists(path: &str) -> Result<bool, String> {
     run_guarded("file_exists", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
         p.try_exists()
             .ctx_quoted("Failed to check existence of", &path)
     })
@@ -1000,15 +998,12 @@ pub async fn file_exists(path: String) -> Result<bool, String> {
 /// 缺失路径视为「不是目录」（`Ok(false)`），其余 I/O 错误如实上抛。
 pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
     run_guarded("path_is_directory", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        match fs::metadata(&path) {
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        match fs::metadata(&p) {
             // 已先经过 `assert_safe_fs_path` 拒斥作用域内符号链接/重解析点。
             Ok(metadata) => Ok(metadata.file_type().is_dir()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(format!("Failed to stat '{}': {}", path, e)),
+            Err(e) => Err(format!("Failed to stat '{}': {}", p.display(), e)),
         }
     })
 }
@@ -1025,11 +1020,9 @@ pub async fn path_is_directory(path: String) -> Result<bool, String> {
 /// Get the last modified timestamp of a file in milliseconds since Unix epoch.
 pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
     run_guarded("get_file_modified_time", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        let metadata = fs::metadata(&path).ctx_quoted("Failed to get metadata for", &path)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
+        let metadata = fs::metadata(&p).ctx_quoted("Failed to get metadata for", &path)?;
         let modified = metadata
             .modified()
             .ctx_quoted("Failed to get modified time for", &path)?;
@@ -1051,11 +1044,9 @@ pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
 /// Core logic for `get_file_size`, callable from both Tauri commands and Axum handlers.
 pub fn do_get_file_size(path: &str) -> Result<u64, String> {
     run_guarded("get_file_size", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        let metadata = fs::metadata(&path).ctx_quoted("Failed to get metadata for", &path)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
+        let metadata = fs::metadata(&p).ctx_quoted("Failed to get metadata for", &path)?;
         Ok(metadata.len())
     })
 }
@@ -1070,11 +1061,9 @@ pub async fn get_file_size(path: String) -> Result<u64, String> {
 pub fn do_get_file_md5(path: &str) -> Result<String, String> {
     use md5::{Digest, Md5};
     run_guarded("get_file_md5", || {
-        let path = resolve_project_storage_path(path)?;
-        let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
-        assert_safe_fs_path(p)?;
-        let mut file = fs::File::open(&path).ctx_quoted("Failed to open file", &path)?;
+        let p = resolve_and_guard_fs_path(path, crate::fs_scope::Access::Read)?;
+        let path = p.to_string_lossy();
+        let mut file = fs::File::open(&p).ctx_quoted("Failed to open file", &path)?;
         let mut hasher = Md5::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {

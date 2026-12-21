@@ -945,10 +945,10 @@ pub async fn mcp_stdio_register<R: tauri::Runtime>(
     crate::panic_guard::run_guarded_async("mcp_stdio_register", async move {
         crate::app_lock::require_unlocked_async().await?;
         let registry_path = mcp_stdio_registry_path_for(&app)?;
-        register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
+        register_mcp_stdio_with_confirm(&registry_path, options, &mut |prepared| {
             let message = format_register_dialog_message(prepared);
             let app_handle = app.clone();
-            async move {
+            Box::pin(async move {
                 let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
                 app_handle
                     .dialog()
@@ -960,7 +960,7 @@ pub async fn mcp_stdio_register<R: tauri::Runtime>(
                         let _ = tx.send(confirmed);
                     });
                 rx.await.unwrap_or(false)
-            }
+            })
         })
         .await
     })

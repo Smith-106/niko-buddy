@@ -15,7 +15,7 @@ struct MockDialogLauncher {
 
 impl FileDialogLauncher for MockDialogLauncher {
     #[cfg(desktop)]
-    fn pick_folders(self, on_done: impl FnOnce(Option<Vec<FilePath>>) + Send + 'static) {
+    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback) {
         match self.response {
             MockResponse::Multiple(v) => on_done(v),
             MockResponse::Single(_) => panic!("unexpected single response for pick_folders"),
@@ -23,33 +23,37 @@ impl FileDialogLauncher for MockDialogLauncher {
     }
 
     #[cfg(desktop)]
-    fn pick_folder(self, on_done: impl FnOnce(Option<FilePath>) + Send + 'static) {
+    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback) {
         match self.response {
             MockResponse::Single(v) => on_done(v),
             MockResponse::Multiple(_) => panic!("unexpected multiple response for pick_folder"),
         }
     }
 
-    fn pick_files(self, on_done: impl FnOnce(Option<Vec<FilePath>>) + Send + 'static) {
+    fn pick_files(self: Box<Self>, on_done: MultiPickCallback) {
         match self.response {
             MockResponse::Multiple(v) => on_done(v),
             MockResponse::Single(_) => panic!("unexpected single response for pick_files"),
         }
     }
 
-    fn pick_file(self, on_done: impl FnOnce(Option<FilePath>) + Send + 'static) {
+    fn pick_file(self: Box<Self>, on_done: SinglePickCallback) {
         match self.response {
             MockResponse::Single(v) => on_done(v),
             MockResponse::Multiple(_) => panic!("unexpected multiple response for pick_file"),
         }
     }
 
-    fn save_file(self, on_done: impl FnOnce(Option<FilePath>) + Send + 'static) {
+    fn save_file(self: Box<Self>, on_done: SinglePickCallback) {
         match self.response {
             MockResponse::Single(v) => on_done(v),
             MockResponse::Multiple(_) => panic!("unexpected multiple response for save_file"),
         }
     }
+}
+
+fn mock(response: MockResponse) -> Box<dyn FileDialogLauncher + Send> {
+    Box::new(MockDialogLauncher { response })
 }
 
 fn make_temp_dir(label: &str) -> PathBuf {
@@ -193,9 +197,7 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
 
     // Single file open
     let single = run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Single(Some(FilePath::Path(file_a.clone()))),
-        },
+        mock(MockResponse::Single(Some(FilePath::Path(file_a.clone())))),
         false,
         false,
     )
@@ -205,26 +207,18 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
 
     // Single file cancelled
     assert_eq!(
-        run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Single(None),
-            },
-            false,
-            false,
-        )
-        .await
-        .unwrap(),
+        run_fs_pick_open(mock(MockResponse::Single(None)), false, false)
+            .await
+            .unwrap(),
         None
     );
 
     // Multi file open
     let multi = run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Multiple(Some(vec![
-                FilePath::Path(file_a.clone()),
-                FilePath::Path(file_b.clone()),
-            ])),
-        },
+        mock(MockResponse::Multiple(Some(vec![
+            FilePath::Path(file_a.clone()),
+            FilePath::Path(file_b.clone()),
+        ]))),
         false,
         true,
     )
@@ -234,15 +228,9 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
 
     // Multi file cancelled
     assert_eq!(
-        run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Multiple(Some(vec![])),
-            },
-            false,
-            true,
-        )
-        .await
-        .unwrap(),
+        run_fs_pick_open(mock(MockResponse::Multiple(Some(vec![]))), false, true)
+            .await
+            .unwrap(),
         None
     );
 
@@ -250,9 +238,7 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
     #[cfg(desktop)]
     {
         let single_dir = run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Single(Some(FilePath::Path(dir.clone()))),
-            },
+            mock(MockResponse::Single(Some(FilePath::Path(dir.clone())))),
             true,
             false,
         )
@@ -261,22 +247,16 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
         assert!(matches!(single_dir, Some(FsPickOpenResult::Single(_))));
 
         assert_eq!(
-            run_fs_pick_open(
-                MockDialogLauncher {
-                    response: MockResponse::Single(None),
-                },
-                true,
-                false,
-            )
-            .await
-            .unwrap(),
+            run_fs_pick_open(mock(MockResponse::Single(None)), true, false)
+                .await
+                .unwrap(),
             None
         );
 
         let multi_dir = run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Multiple(Some(vec![FilePath::Path(dir.clone())])),
-            },
+            mock(MockResponse::Multiple(Some(vec![FilePath::Path(
+                dir.clone(),
+            )]))),
             true,
             true,
         )
@@ -285,37 +265,29 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
         assert!(matches!(multi_dir, Some(FsPickOpenResult::Multiple(v)) if v.len() == 1));
 
         assert_eq!(
-            run_fs_pick_open(
-                MockDialogLauncher {
-                    response: MockResponse::Multiple(None),
-                },
-                true,
-                true,
-            )
-            .await
-            .unwrap(),
+            run_fs_pick_open(mock(MockResponse::Multiple(None)), true, true)
+                .await
+                .unwrap(),
             None
         );
     }
 
     // Save file + cancelled + wrong kind error
-    let saved = run_fs_pick_save(MockDialogLauncher {
-        response: MockResponse::Single(Some(FilePath::Path(save_target))),
-    })
+    let saved = run_fs_pick_save(mock(MockResponse::Single(Some(FilePath::Path(
+        save_target,
+    )))))
     .await
     .unwrap();
     assert!(saved.is_some());
     assert_eq!(
-        run_fs_pick_save(MockDialogLauncher {
-            response: MockResponse::Single(None),
-        })
-        .await
-        .unwrap(),
+        run_fs_pick_save(mock(MockResponse::Single(None)))
+            .await
+            .unwrap(),
         None
     );
-    let err_dir_as_file = run_fs_pick_save(MockDialogLauncher {
-        response: MockResponse::Single(Some(FilePath::Path(dir.clone()))),
-    })
+    let err_dir_as_file = run_fs_pick_save(mock(MockResponse::Single(Some(FilePath::Path(
+        dir.clone(),
+    )))))
     .await
     .unwrap_err();
     assert!(!err_dir_as_file.is_empty());
@@ -339,18 +311,16 @@ async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
     {
         // Multi dir: bad URL & file-as-dir
         assert!(run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Multiple(Some(vec![bad_url()])),
-            },
+            mock(MockResponse::Multiple(Some(vec![bad_url()]))),
             true,
-            true,
+            true
         )
         .await
         .is_err());
         assert!(run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Multiple(Some(vec![FilePath::Path(file.clone())])),
-            },
+            mock(MockResponse::Multiple(Some(vec![FilePath::Path(
+                file.clone(),
+            )]))),
             true,
             true,
         )
@@ -358,19 +328,13 @@ async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
         .is_err());
 
         // Single dir: bad URL & file-as-dir
+        assert!(
+            run_fs_pick_open(mock(MockResponse::Single(Some(bad_url()))), true, false)
+                .await
+                .is_err()
+        );
         assert!(run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Single(Some(bad_url())),
-            },
-            true,
-            false,
-        )
-        .await
-        .is_err());
-        assert!(run_fs_pick_open(
-            MockDialogLauncher {
-                response: MockResponse::Single(Some(FilePath::Path(file.clone()))),
-            },
+            mock(MockResponse::Single(Some(FilePath::Path(file.clone())))),
             true,
             false,
         )
@@ -380,18 +344,16 @@ async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
 
     // Multi file: bad URL & dir-as-file
     assert!(run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Multiple(Some(vec![bad_url()])),
-        },
+        mock(MockResponse::Multiple(Some(vec![bad_url()]))),
         false,
-        true,
+        true
     )
     .await
     .is_err());
     assert!(run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Multiple(Some(vec![FilePath::Path(dir.clone())])),
-        },
+        mock(MockResponse::Multiple(Some(vec![FilePath::Path(
+            dir.clone(),
+        )]))),
         false,
         true,
     )
@@ -399,19 +361,13 @@ async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
     .is_err());
 
     // Single file: bad URL & dir-as-file
+    assert!(
+        run_fs_pick_open(mock(MockResponse::Single(Some(bad_url()))), false, false)
+            .await
+            .is_err()
+    );
     assert!(run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Single(Some(bad_url())),
-        },
-        false,
-        false,
-    )
-    .await
-    .is_err());
-    assert!(run_fs_pick_open(
-        MockDialogLauncher {
-            response: MockResponse::Single(Some(FilePath::Path(dir.clone()))),
-        },
+        mock(MockResponse::Single(Some(FilePath::Path(dir.clone())))),
         false,
         false,
     )
@@ -419,11 +375,11 @@ async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
     .is_err());
 
     // Save: bad URL
-    assert!(run_fs_pick_save(MockDialogLauncher {
-        response: MockResponse::Single(Some(bad_url())),
-    })
-    .await
-    .is_err());
+    assert!(
+        run_fs_pick_save(mock(MockResponse::Single(Some(bad_url()))))
+            .await
+            .is_err()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

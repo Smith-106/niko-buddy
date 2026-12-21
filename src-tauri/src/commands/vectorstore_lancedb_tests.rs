@@ -464,3 +464,147 @@ async fn w3b2c_vectorstore_lancedb_edge_and_error_paths() {
     let _ = std::fs::remove_dir_all(&blocked);
     let _ = std::fs::remove_dir_all(&tbl_block);
 }
+
+#[tokio::test]
+async fn w3c_vectorstore_lancedb_corrupt_table_and_add_fail_paths() {
+    let make_vec2 = || {
+        Arc::new(FixedSizeListArray::from_iter_primitive::<
+            arrow_array::types::Float32Type,
+            _,
+            _,
+        >(vec![Some(vec![Some(1.0f32), Some(0.0f32)])], 2))
+    };
+
+    // 1. wiki_chunks_v2 missing page_id column -> upsert delete error, batch fallback, delete error.
+    let no_pid_dir = make_temp_project("w3c-no-pid");
+    let no_pid_pp = no_pid_dir.to_string_lossy().into_owned();
+    let db1 = super::super::vectorstore_ann::get_or_connect_db(&no_pid_pp)
+        .await
+        .unwrap();
+    let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+    let schema1 = Arc::new(Schema::new(vec![Field::new(
+        "vector",
+        DataType::FixedSizeList(vec_field.clone(), 2),
+        false,
+    )]));
+    let batch1 = RecordBatch::try_new(schema1, vec![make_vec2()]).unwrap();
+    db1.create_table(TABLE_V2, vec![batch1])
+        .execute()
+        .await
+        .unwrap();
+    super::super::vectorstore_ann::invalidate_db_conn(&no_pid_pp).await;
+    let up_del_err = do_vector_upsert_chunks(
+        no_pid_pp.clone(),
+        "p1".into(),
+        vec![chunk_input(0, "t", vec![1.0, 0.0])],
+    )
+    .await;
+    assert!(up_del_err.is_err());
+    let (del_ok, del_fail) = do_vector_delete_pages_batch(&no_pid_pp, &["p1".into()]).await;
+    assert!(del_ok.is_empty());
+    assert_eq!(del_fail, vec!["p1".to_string()]);
+    assert!(do_vector_delete_page(no_pid_pp.clone(), "p1".into())
+        .await
+        .is_err());
+
+    // 2. Extra non-nullable column -> delete succeeds, add fails & queues reconcile-pending.
+    let add_fail_dir = make_temp_project("w3c-add-fail");
+    let add_fail_pp = add_fail_dir.to_string_lossy().into_owned();
+    let db2 = super::super::vectorstore_ann::get_or_connect_db(&add_fail_pp)
+        .await
+        .unwrap();
+    let schema2 = Arc::new(Schema::new(vec![
+        Field::new("chunk_id", DataType::Utf8, false),
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+        Field::new("chunk_text", DataType::Utf8, false),
+        Field::new("heading_path", DataType::Utf8, false),
+        Field::new("vector", DataType::FixedSizeList(vec_field, 2), false),
+        Field::new("extra_req", DataType::Utf8, false),
+    ]));
+    let batch2 = RecordBatch::try_new(
+        schema2,
+        vec![
+            Arc::new(StringArray::from(vec!["p-add-fail#0"])),
+            Arc::new(StringArray::from(vec!["p-add-fail"])),
+            Arc::new(UInt32Array::from(vec![0u32])),
+            Arc::new(StringArray::from(vec!["old"])),
+            Arc::new(StringArray::from(vec!["# H"])),
+            make_vec2(),
+            Arc::new(StringArray::from(vec!["required"])),
+        ],
+    )
+    .unwrap();
+    db2.create_table(TABLE_V2, vec![batch2])
+        .execute()
+        .await
+        .unwrap();
+    super::super::vectorstore_ann::invalidate_db_conn(&add_fail_pp).await;
+    let add_err = do_vector_upsert_chunks(
+        add_fail_pp.clone(),
+        "p-add-fail".into(),
+        vec![chunk_input(0, "new", vec![1.0, 0.0])],
+    )
+    .await
+    .expect_err("extra non-nullable column must fail add");
+    assert!(add_err.contains("Add error"), "got: {add_err}");
+    assert!(read_reconcile_pending(&add_fail_pp)
+        .iter()
+        .any(|e| e.page_id == "p-add-fail"));
+
+    // 3. Corrupt wiki_chunks_v2 data/versions after caching -> compact_chunks_unchecked error.
+    let corrupt_dir = make_temp_project("w3c-corrupt-v2");
+    let corrupt_pp = corrupt_dir.to_string_lossy().into_owned();
+    do_vector_upsert_chunks(
+        corrupt_pp.clone(),
+        "p1".into(),
+        vec![chunk_input(0, "seed", vec![1.0, 0.0])],
+    )
+    .await
+    .unwrap();
+    assert_eq!(do_vector_count_chunks(corrupt_pp.clone()).await.unwrap(), 1);
+    let v2_lance = corrupt_dir
+        .join(".niko-buddy")
+        .join("lancedb")
+        .join(format!("{TABLE_V2}.lance"));
+    let _ = std::fs::remove_dir_all(v2_lance.join("data"));
+    let _ = std::fs::remove_dir_all(v2_lance.join("_versions"));
+    assert!(compact_chunks_unchecked(&corrupt_pp).await.is_err());
+
+    // 4. Legacy v1 table: corrupt open error + clean drop path.
+    let v1_dir = make_temp_project("w3c-v1");
+    let v1_pp = v1_dir.to_string_lossy().into_owned();
+    let db4 = super::super::vectorstore_ann::get_or_connect_db(&v1_pp)
+        .await
+        .unwrap();
+    let s4 = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+    let b4 = RecordBatch::try_new(s4, vec![Arc::new(StringArray::from(vec!["1"]))]).unwrap();
+    db4.create_table(TABLE_V1, vec![b4])
+        .execute()
+        .await
+        .unwrap();
+    assert!(do_vector_drop_legacy(v1_pp.clone()).await.is_ok());
+
+    let db4b = super::super::vectorstore_ann::get_or_connect_db(&v1_pp)
+        .await
+        .unwrap();
+    let s4b = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+    let b4b = RecordBatch::try_new(s4b, vec![Arc::new(StringArray::from(vec!["2"]))]).unwrap();
+    db4b.create_table(TABLE_V1, vec![b4b])
+        .execute()
+        .await
+        .unwrap();
+    let v1_versions = v1_dir
+        .join(".niko-buddy")
+        .join("lancedb")
+        .join(format!("{TABLE_V1}.lance"))
+        .join("_versions");
+    let _ = std::fs::remove_dir_all(&v1_versions);
+    let _ = std::fs::create_dir_all(&v1_versions);
+    assert!(do_vector_legacy_row_count(v1_pp.clone()).await.is_err());
+
+    let _ = std::fs::remove_dir_all(&no_pid_dir);
+    let _ = std::fs::remove_dir_all(&add_fail_dir);
+    let _ = std::fs::remove_dir_all(&corrupt_dir);
+    let _ = std::fs::remove_dir_all(&v1_dir);
+}

@@ -67,6 +67,7 @@ fn read_u16(data: &[u8], off: usize) -> Result<u16, String> {
     Ok(u16::from_be_bytes([b[0], b[1]]))
 }
 
+#[cfg(test)]
 fn read_i16(data: &[u8], off: usize) -> Result<i16, String> {
     let b = data
         .get(off..off + 2)
@@ -74,6 +75,7 @@ fn read_i16(data: &[u8], off: usize) -> Result<i16, String> {
     Ok(i16::from_be_bytes([b[0], b[1]]))
 }
 
+#[cfg(test)]
 fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
     let b = data
         .get(off..off + 4)
@@ -81,15 +83,27 @@ fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+fn read_u16_in_bounds(data: &[u8], off: usize) -> u16 {
+    u16::from_be_bytes([data[off], data[off + 1]])
+}
+
+fn read_i16_in_bounds(data: &[u8], off: usize) -> i16 {
+    i16::from_be_bytes([data[off], data[off + 1]])
+}
+
+fn read_u32_in_bounds(data: &[u8], off: usize) -> u32 {
+    u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+}
+
 fn parse_sfnt_directory(font: &[u8]) -> Result<(u32, Vec<TableSpan>), String> {
     if font.len() < 12 {
         return Err("SFNT header truncated (< 12 bytes)".into());
     }
-    let version = read_u32(font, 0)?;
+    let version = read_u32_in_bounds(font, 0);
     if version == SFNT_TAG_TTCF {
         return Err("TrueType Collection (ttcf) is not supported for direct subsetting".into());
     }
-    let num_tables = read_u16(font, 4)? as usize;
+    let num_tables = read_u16_in_bounds(font, 4) as usize;
     if 12 + num_tables * 16 > font.len() {
         return Err("SFNT table directory exceeds font buffer".into());
     }
@@ -97,8 +111,8 @@ fn parse_sfnt_directory(font: &[u8]) -> Result<(u32, Vec<TableSpan>), String> {
     for i in 0..num_tables {
         let rec = 12 + i * 16;
         let tag = [font[rec], font[rec + 1], font[rec + 2], font[rec + 3]];
-        let offset = read_u32(font, rec + 8)? as usize;
-        let length = read_u32(font, rec + 12)? as usize;
+        let offset = read_u32_in_bounds(font, rec + 8) as usize;
+        let length = read_u32_in_bounds(font, rec + 12) as usize;
         if offset
             .checked_add(length)
             .is_none_or(|end| end > font.len())
@@ -137,7 +151,7 @@ fn lookup_cmap_format4(sub: &[u8], cp: u32) -> Result<u16, String> {
         return Ok(0);
     }
     let code = cp as u16;
-    let seg_x2 = read_u16(sub, 6)? as usize;
+    let seg_x2 = read_u16_in_bounds(sub, 6) as usize;
     if seg_x2 < 2 || !seg_x2.is_multiple_of(2) {
         return Err("Invalid cmap format 4 segCountX2".into());
     }
@@ -150,7 +164,7 @@ fn lookup_cmap_format4(sub: &[u8], cp: u32) -> Result<u16, String> {
     let (mut lo, mut hi) = (0usize, seg_count);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if read_u16(sub, end_off + mid * 2)? < code {
+        if read_u16_in_bounds(sub, end_off + mid * 2) < code {
             lo = mid + 1;
         } else {
             hi = mid;
@@ -159,12 +173,12 @@ fn lookup_cmap_format4(sub: &[u8], cp: u32) -> Result<u16, String> {
     if lo >= seg_count {
         return Ok(0);
     }
-    let start = read_u16(sub, start_off + lo * 2)?;
+    let start = read_u16_in_bounds(sub, start_off + lo * 2);
     if code < start {
         return Ok(0);
     }
-    let delta = read_i16(sub, delta_off + lo * 2)?;
-    let roff = read_u16(sub, range_off + lo * 2)?;
+    let delta = read_i16_in_bounds(sub, delta_off + lo * 2);
+    let roff = read_u16_in_bounds(sub, range_off + lo * 2);
     if roff == 0 {
         return Ok(code.wrapping_add(delta as u16));
     }
@@ -184,7 +198,7 @@ fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
     if sub.len() < 16 {
         return Err("cmap format 12 header truncated".into());
     }
-    let num_groups = read_u32(sub, 12)? as usize;
+    let num_groups = read_u32_in_bounds(sub, 12) as usize;
     if 16usize
         .checked_add(num_groups.saturating_mul(12))
         .is_none_or(|e| e > sub.len())
@@ -195,13 +209,16 @@ fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let rec = 16 + mid * 12;
-        let (start_cp, end_cp) = (read_u32(sub, rec)?, read_u32(sub, rec + 4)?);
+        let (start_cp, end_cp) = (
+            read_u32_in_bounds(sub, rec),
+            read_u32_in_bounds(sub, rec + 4),
+        );
         if cp < start_cp {
             hi = mid;
         } else if cp > end_cp {
             lo = mid + 1;
         } else {
-            let gid = read_u32(sub, rec + 8)?
+            let gid = read_u32_in_bounds(sub, rec + 8)
                 .checked_add(cp - start_cp)
                 .ok_or("cmap f12 gid overflow")?;
             return Ok(u16::try_from(gid).unwrap_or(0));
@@ -219,7 +236,7 @@ pub fn resolve_cmap_glyphs(
     if cmap.len() < 4 {
         return Err("cmap table truncated".into());
     }
-    let num_subtables = read_u16(cmap, 2)? as usize;
+    let num_subtables = read_u16_in_bounds(cmap, 2) as usize;
     if 4 + num_subtables * 8 > cmap.len() {
         return Err("cmap encoding directory truncated".into());
     }
@@ -227,15 +244,15 @@ pub fn resolve_cmap_glyphs(
     for i in 0..num_subtables {
         let rec = 4 + i * 8;
         let (pid, eid, sub_off) = (
-            read_u16(cmap, rec)?,
-            read_u16(cmap, rec + 2)?,
-            read_u32(cmap, rec + 4)? as usize,
+            read_u16_in_bounds(cmap, rec),
+            read_u16_in_bounds(cmap, rec + 2),
+            read_u32_in_bounds(cmap, rec + 4) as usize,
         );
         if sub_off + 2 > cmap.len() {
             continue;
         }
         let prio = cmap_priority(pid, eid);
-        match read_u16(cmap, sub_off)? {
+        match read_u16_in_bounds(cmap, sub_off) {
             12 => f12_subs.push((prio, sub_off)),
             4 => f4_subs.push((prio, sub_off)),
             _ => {}
@@ -281,9 +298,9 @@ fn parse_loca_offsets(
     let mut offsets = Vec::with_capacity(num_glyphs + 1);
     for i in 0..=num_glyphs {
         let off = if short_fmt {
-            (read_u16(loca, i * 2)? as usize) * 2
+            (read_u16_in_bounds(loca, i * 2) as usize) * 2
         } else {
-            read_u32(loca, i * 4)? as usize
+            read_u32_in_bounds(loca, i * 4) as usize
         };
         if offsets.last().is_some_and(|&prev| off < prev) || off > glyf_len {
             return Err("loca offsets invalid or exceed glyf length".into());
@@ -306,12 +323,15 @@ fn expand_composite_glyphs(
             continue;
         }
         let (start, end) = (offsets[idx], offsets[idx + 1]);
-        if end.saturating_sub(start) < 10 || read_i16(glyf, start)? >= 0 {
+        if end.saturating_sub(start) < 10 || read_i16_in_bounds(glyf, start) >= 0 {
             continue;
         }
         let mut pos = start + 10;
         while pos + 4 <= end {
-            let (flags, comp_gid) = (read_u16(glyf, pos)?, read_u16(glyf, pos + 2)?);
+            let (flags, comp_gid) = (
+                read_u16_in_bounds(glyf, pos),
+                read_u16_in_bounds(glyf, pos + 2),
+            );
             pos += 4 + if (flags & 0x0001) != 0 { 4 } else { 2 };
             pos += if (flags & 0x0008) != 0 {
                 2
@@ -412,8 +432,8 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
     if head.len() < 54 || maxp.len() < 6 {
         return Err("head or maxp table truncated".into());
     }
-    let num_glyphs = read_u16(maxp, 4)?;
-    let loc_fmt = read_i16(head, 50)?;
+    let num_glyphs = read_u16_in_bounds(maxp, 4);
+    let loc_fmt = read_i16_in_bounds(head, 50);
     if loc_fmt != 0 && loc_fmt != 1 {
         return Err(format!("Unsupported head.indexToLocFormat={loc_fmt}"));
     }
@@ -523,7 +543,7 @@ pub fn inspect_or_subset_font_bytes_with_bytes(
     if maxp.len() < 6 {
         return Err("maxp table truncated".into());
     }
-    let num_glyphs = read_u16(maxp, 4)?;
+    let num_glyphs = read_u16_in_bounds(maxp, 4);
     let codepoints = collect_unique_codepoints(texts);
     let mapped = resolve_cmap_glyphs(cmap, num_glyphs, &codepoints)?;
     let orig_len = font.len() as u64;

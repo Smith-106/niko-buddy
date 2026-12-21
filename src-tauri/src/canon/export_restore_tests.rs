@@ -1009,3 +1009,131 @@ fn export_restore_edge_errors_sanitize_clone_extract_and_cleanup() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn w3c_export_restore_clone_and_error_paths() {
+    let base = temp_restore_dir("w3c-restore");
+    let dummy_zip = base.join("dummy.zip");
+    let dummy_staging = base.join("staging");
+    let params = StageArchiveParams {
+        app: None::<&AppHandle>,
+        operation: "verify",
+        zip_path: &dummy_zip,
+        staging_root: &dummy_staging,
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    // Explicitly invoke Clone::clone via a generic bound (not bitwise Copy) to cover the Clone impl.
+    fn invoke_clone<T: Clone>(v: &T) -> T {
+        v.clone()
+    }
+    let cloned = invoke_clone(&params);
+    assert_eq!(cloned.operation, "verify");
+
+    // Non-NotFound OS errors in wiki candidate & replace plan validation.
+    let proj = base.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    assert!(inspect_wiki_candidate(Path::new("bad\0wiki")).is_err());
+
+    fs::write(proj.join("QM"), b"not-a-dir").unwrap();
+    let wiki_comp = ManifestComponents {
+        wiki: true,
+        ..Default::default()
+    };
+    let plan_err = match build_replace_plan(
+        &wiki_comp,
+        &dummy_staging,
+        &proj,
+        &proj.join("backups"),
+        "s1",
+    ) {
+        Ok(_) => panic!("non-dir QM must abort build_replace_plan"),
+        Err(out) => out,
+    };
+    assert!(plan_err.error.is_some());
+
+    let bad_dir_plan = vec![(
+        RestoreComponentKind::Drafts,
+        PathBuf::from("bad\0drafts"),
+        proj.join(".novel/drafts"),
+        proj.join("backups/aside-drafts"),
+    )];
+    assert!(
+        validate_and_materialize_replace_plan(&proj, &proj.join("backups"), &bad_dir_plan).is_err()
+    );
+
+    let bad_file_plan = vec![(
+        RestoreComponentKind::Status,
+        PathBuf::from("bad\0status.json"),
+        proj.join(".novel/status.json"),
+        proj.join("backups/aside-status.json"),
+    )];
+    assert!(
+        validate_and_materialize_replace_plan(&proj, &proj.join("backups"), &bad_file_plan)
+            .is_err()
+    );
+
+    // execute_phase1_swaps_with_probe: rename new fails AND rollback rename fails.
+    let mut call_idx = 0usize;
+    let mut warnings = Vec::new();
+    let (swapped, p1_err, rb_fails) = execute_phase1_swaps_with_probe(
+        vec![(
+            RestoreComponentKind::Status,
+            base.join("s.json"),
+            proj.join("live.json"),
+            base.join("aside.json"),
+        )],
+        &mut warnings,
+        &mut |_, _| {
+            call_idx += 1;
+            if call_idx == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("injected rename failure"))
+            }
+        },
+        &mut |_| Ok(true),
+    );
+    assert!(swapped.is_empty());
+    assert!(p1_err.is_some());
+    assert_eq!(rb_fails.len(), 1);
+    assert!(rb_fails[0].contains("恢复 status.json 原副本失败"));
+
+    #[cfg(windows)]
+    {
+        let ext = base.join("ext-dir");
+        fs::create_dir_all(&ext).unwrap();
+        let sym_proj = base.join("sym-proj");
+        let sym_qm = base.join("qm-holder");
+        fs::create_dir_all(&sym_qm).unwrap();
+        let qm_link = sym_qm.join("QM");
+        let st1 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&sym_proj)
+            .arg(&ext)
+            .status()
+            .expect("mklink proj");
+        let st2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&qm_link)
+            .arg(&ext)
+            .status()
+            .expect("mklink qm");
+        assert!(st1.success() && st2.success());
+        assert!(inspect_wiki_candidate(&qm_link).is_err());
+        assert!(probe_live_target(&qm_link).is_err());
+        assert!(build_replace_plan(
+            &ManifestComponents::default(),
+            &dummy_staging,
+            &sym_proj,
+            &base.join("b"),
+            "s"
+        )
+        .is_err());
+        let _ = fs::remove_dir(&sym_proj);
+        let _ = fs::remove_dir(&qm_link);
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

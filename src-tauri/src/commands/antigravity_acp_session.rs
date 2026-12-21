@@ -577,8 +577,8 @@ async fn prepare_slot_session_reset(
     })
 }
 
-async fn resolve_session_mcp_plan<M: McpAttachmentSource>(
-    mcp_source: &M,
+async fn resolve_session_mcp_plan(
+    mcp_source: &dyn McpAttachmentSource,
     target_slot: AcpRoleSlot,
     attach_local_mcp: Option<bool>,
     http_mcp_enabled: bool,
@@ -702,10 +702,10 @@ async fn commit_slot_session_and_drain(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
+pub(crate) async fn new_session_on_container(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     trimmed_cwd: String,
     attach_local_mcp: Option<bool>,
@@ -729,10 +729,10 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn new_session_on_container_with_extra_mcp<M: McpAttachmentSource>(
+pub(crate) async fn new_session_on_container_with_extra_mcp(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     trimmed_cwd: String,
     attach_local_mcp: Option<bool>,
@@ -865,10 +865,10 @@ pub(crate) async fn perform_session_load_rpc(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
+pub(crate) async fn load_session_on_container(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     session_id: String,
     cwd: String,
@@ -892,10 +892,10 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn load_session_on_container_with_extra_mcp<M: McpAttachmentSource>(
+pub(crate) async fn load_session_on_container_with_extra_mcp(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     session_id: String,
     cwd: String,

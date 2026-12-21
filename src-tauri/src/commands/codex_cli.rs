@@ -38,6 +38,25 @@ pub trait CodexEmitter: Clone + Send + Sync + 'static {
     fn emit_done(&self, stream_id: &str, code: Option<i32>, stderr: String, stdout: String);
 }
 
+/// Object-safe internal emitter trait so spawn/output tasks are non-generic
+/// (avoids monomorphizing large async state machines per emitter type).
+trait CodexEmitterDyn: Send + Sync + 'static {
+    fn emit_data_dyn(&self, stream_id: &str, data: String);
+    fn emit_done_dyn(&self, stream_id: &str, code: Option<i32>, stderr: String, stdout: String);
+}
+
+impl<T: CodexEmitter> CodexEmitterDyn for T {
+    fn emit_data_dyn(&self, stream_id: &str, data: String) {
+        self.emit_data(stream_id, data);
+    }
+
+    fn emit_done_dyn(&self, stream_id: &str, code: Option<i32>, stderr: String, stdout: String) {
+        self.emit_done(stream_id, code, stderr, stdout);
+    }
+}
+
+type BoxedAsyncRead = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
+
 /// Tauri-based emitter that forwards to `app.emit()`.
 pub struct TauriCodexEmitter<R: tauri::Runtime = tauri::Wry> {
     app: AppHandle<R>,
@@ -282,7 +301,7 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     let codex = find_codex_command().await?;
     do_codex_cli_spawn_with_bin(
         state,
-        emitter,
+        Arc::new(emitter),
         stream_id,
         model,
         prompt,
@@ -294,9 +313,9 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn do_codex_cli_spawn_with_bin<E: CodexEmitter>(
+async fn do_codex_cli_spawn_with_bin(
     state: &CodexCliState,
-    emitter: E,
+    emitter: Arc<dyn CodexEmitterDyn>,
     stream_id: String,
     model: String,
     prompt: String,
@@ -371,8 +390,8 @@ async fn do_codex_cli_spawn_with_bin<E: CodexEmitter>(
         state,
         emitter,
         stream_id,
-        stdout,
-        stderr,
+        Box::new(stdout),
+        Box::new(stderr),
         timed_out,
         timeout_minutes,
     );
@@ -406,19 +425,15 @@ fn spawn_codex_timeout_task(
     });
 }
 
-fn spawn_codex_output_task<E, R1, R2>(
+fn spawn_codex_output_task(
     state: &CodexCliState,
-    emitter_task: E,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
     stream_id_task: String,
-    stdout: R1,
-    stderr: R2,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
     timed_out: Arc<AtomicBool>,
     timeout_minutes: u64,
-) where
-    E: CodexEmitter,
-    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
-    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
+) {
     spawn_codex_output_task_with_limits(
         state,
         emitter_task,
@@ -433,21 +448,17 @@ fn spawn_codex_output_task<E, R1, R2>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_codex_output_task_with_limits<E, R1, R2>(
+fn spawn_codex_output_task_with_limits(
     state: &CodexCliState,
-    emitter_task: E,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
     stream_id_task: String,
-    stdout: R1,
-    stderr: R2,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
     timed_out: Arc<AtomicBool>,
     timeout_minutes: u64,
     stdout_limit_bytes: usize,
     stderr_limit_bytes: usize,
-) where
-    E: CodexEmitter,
-    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
-    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
+) {
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
@@ -469,7 +480,7 @@ fn spawn_codex_output_task_with_limits<E, R1, R2>(
         let mut stdout_read_error: Option<String> = None;
         loop {
             let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
-                emitter_task.emit_data(&stream_id_task, flushed);
+                emitter_task.emit_data_dyn(&stream_id_task, flushed);
             })
             .await;
             match next_res {
@@ -477,7 +488,7 @@ fn spawn_codex_output_task_with_limits<E, R1, R2>(
                     append_capped_line(&mut stdout_text, &line, stdout_limit_bytes);
                     batcher.push(&line);
                     if batcher.should_flush() {
-                        emitter_task.emit_data(&stream_id_task, batcher.take());
+                        emitter_task.emit_data_dyn(&stream_id_task, batcher.take());
                     }
                 }
                 Ok(None) => break,
@@ -491,7 +502,7 @@ fn spawn_codex_output_task_with_limits<E, R1, R2>(
         // 尾刷：EOF/出错时把窗口残余一次发出，done 事件前不丢行。
         let tail = batcher.take();
         if !tail.is_empty() {
-            emitter_task.emit_data(&stream_id_task, tail);
+            emitter_task.emit_data_dyn(&stream_id_task, tail);
         }
 
         // R5：子进程正常退出后先释放异步锁再异步回收 job 句柄。
@@ -555,7 +566,7 @@ fn spawn_codex_output_task_with_limits<E, R1, R2>(
         };
 
         let safe_stderr = super::antigravity_acp::redact_sensitive_text(&stderr_text);
-        emitter_task.emit_done(&stream_id_task, code, safe_stderr, stdout_text);
+        emitter_task.emit_done_dyn(&stream_id_task, code, safe_stderr, stdout_text);
     });
 }
 

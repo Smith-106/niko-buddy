@@ -484,10 +484,10 @@ pub(crate) fn stage_global_backup_data_with_integrity(
     })
 }
 
-pub(crate) fn commit_global_backup_data<F: Fn(&super::backup::BackupProgressPayload)>(
+pub(crate) fn commit_global_backup_data(
     prepared: PreparedGlobalBackup,
     app_state_dir: &Path,
-    on_progress: &F,
+    on_progress: &dyn Fn(&super::backup::BackupProgressPayload),
 ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
     on_progress(&super::backup::BackupProgressPayload {
         operation: "import".into(),
@@ -591,12 +591,12 @@ pub(crate) type RestoredProjectsBatch = (
     Vec<CommittedProjectJournal>,
 );
 
-pub(crate) fn restore_projects_from_zip<F: Fn(&super::backup::BackupProgressPayload)>(
+pub(crate) fn restore_projects_from_zip(
     archive: &mut zip::ZipArchive<fs::File>,
     restore_targets: &[(String, String, String)],
     expected_hashes: Option<&BTreeMap<String, String>>,
     atomic_all_or_nothing: bool,
-    on_progress: &F,
+    on_progress: &dyn Fn(&super::backup::BackupProgressPayload),
 ) -> Result<RestoredProjectsBatch, String> {
     if atomic_all_or_nothing && !restore_targets.is_empty() {
         return restore_projects_two_phase_atomic(
@@ -664,11 +664,11 @@ fn cleanup_staged_batch(staged_batch: &[(usize, PathBuf, Option<PreparedProjectS
 /// D4.2 多项目 `ImportStrategy::Full` 两阶段原子提交：
 /// Phase 1 将全部项目解压至各自暂存目录并完成路径/SHA-256/脱敏校验，任一失败即清理全部暂存、零污染现役目录；
 /// Phase 2 逐项提交并保留回滚日志，任一失败自动回滚此前已提交项目；成功时将日志交由调用方在全局配置落盘后再清理。
-fn restore_projects_two_phase_atomic<F: Fn(&super::backup::BackupProgressPayload)>(
+fn restore_projects_two_phase_atomic(
     archive: &mut zip::ZipArchive<fs::File>,
     restore_targets: &[(String, String, String)],
     expected_hashes: Option<&BTreeMap<String, String>>,
-    on_progress: &F,
+    on_progress: &dyn Fn(&super::backup::BackupProgressPayload),
 ) -> Result<RestoredProjectsBatch, String> {
     let total = restore_targets.len().max(1);
     let mut staged_batch: Vec<(usize, PathBuf, Option<PreparedProjectStaging>)> = Vec::new();

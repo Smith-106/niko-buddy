@@ -5,12 +5,13 @@
 
 use super::{
     align_batch_to_schema, backfill_and_index_post_migrate, backfill_null_fts_text,
-    backfill_table_kind, canon_distance_to_score, canon_vectors_batch, collect_archived_entity_ids,
-    delete_canon_vectors, ensure_all_canon_fts_indices, err_entity, err_table,
-    is_valid_canon_embedding, maintain_canon_health, partition_canon_vector_updates,
-    purge_archived_canon_vectors, read_id_and_data_rows, recall_canon_vectors,
-    upsert_canon_vectors, CanonTableKind, CanonVectorRow, ParsedCanonRow, CANON_TABLE_EDGES,
-    CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_VECTORS,
+    backfill_table_kind, build_chunk_batches, canon_distance_to_score, canon_vectors_batch,
+    canon_vectors_schema, collect_archived_entity_ids, delete_canon_vectors,
+    ensure_all_canon_fts_indices, err_entity, err_table, is_valid_canon_embedding,
+    maintain_canon_health, partition_canon_vector_updates, purge_archived_canon_vectors,
+    read_id_and_data_rows, recall_canon_vectors, upsert_canon_vectors, CanonTableKind,
+    CanonVectorRow, ParsedCanonRow, CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES,
+    CANON_TABLE_VECTORS,
 };
 use crate::canon::commands::CanonCommandState;
 use crate::canon::commands_core::{canon_search_impl, canon_upsert_entities_impl};
@@ -23,10 +24,12 @@ use crate::canon::store_state::{
 use crate::canon::types::{CanonEdge, CanonEntity, CanonEpisode, EdgeKind, CURRENT_SCHEMA_VERSION};
 use crate::commands::vectorstore_ann::{get_or_connect_db, invalidate_db_conn};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float32Array, Int32Array, RecordBatch, StringArray,
+    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float16Array, Float32Array, Int32Array,
+    RecordBatch, StringArray,
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::TryStreamExt;
+use half::f16;
 use lancedb::index::IndexType;
 use lancedb::query::ExecutableQuery;
 use std::path::PathBuf;
@@ -1210,4 +1213,130 @@ async fn w3b_backfill_recall_missing_cols_and_blocked_db() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&blocked);
+}
+
+#[tokio::test]
+async fn w3c_backfill_align_errors_blocked_db_and_nan_recall() {
+    // 1) build_chunk_batches propagates align_batch_to_schema errors for all 3 table kinds.
+    let ent = CanonEntity::new("e-align", "character", "甲", 1);
+    let edge = CanonEdge::new("g-align", "e1", "e2", "REL", EdgeKind::WorldFact);
+    let ep = CanonEpisode::new("p-align", 1, "e1", "d1");
+    let bad_schema = Schema::new(vec![Field::new("no_such_col", DataType::Utf8, false)]);
+    let mixed = vec![
+        ParsedCanonRow::Entity(ent.clone()),
+        ParsedCanonRow::Edge(edge),
+        ParsedCanonRow::Episode(ep),
+    ];
+    assert!(build_chunk_batches(CanonTableKind::Entities, &mixed, &bad_schema).is_err());
+    assert!(build_chunk_batches(CanonTableKind::Edges, &mixed, &bad_schema).is_err());
+    assert!(build_chunk_batches(CanonTableKind::Episodes, &mixed, &bad_schema).is_err());
+
+    // 2) Blocked .niko-buddy propagates get_or_connect_db errors on all backfill entry points.
+    let blocked = std::env::temp_dir().join(format!(
+        "nb-w3c-backfill-blk-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::write(blocked.join(".niko-buddy"), b"file").unwrap();
+    let bpp = blocked.to_string_lossy().into_owned();
+    assert!(backfill_null_fts_text(&bpp).await.is_err());
+    assert!(backfill_and_index_post_migrate(&bpp).await.is_err());
+    assert!(maintain_canon_health(&bpp).await.is_err());
+    assert!(upsert_canon_vectors(
+        &bpp,
+        &[CanonVectorRow {
+            entity_id: "e1".into(),
+            entity_type: "character".into(),
+            canonical_name: "甲".into(),
+            first_seen_chapter: 1,
+            valid_at: Some(1),
+            invalid_at: None,
+            archived: false,
+            vector: vec32(1.0),
+        }],
+    )
+    .await
+    .is_err());
+
+    // 3) maintain_canon_health happy path on a valid project with one entity.
+    let ok_dir = tmp_vec_project();
+    let ok_pp = ok_dir.to_string_lossy().into_owned();
+    let store = CanonStore::open(&ok_pp).await.unwrap();
+    store.upsert_entity(ent).await.unwrap();
+    let report = maintain_canon_health(&ok_pp).await.unwrap();
+    assert!(report.compacted);
+    assert!(report.fts_indices_built >= 1);
+
+    // 4) backfill_table_kind fails cleanly when fts_text exists but data column is missing.
+    let bad_dir = tmp_vec_project();
+    let bad_pp = bad_dir.to_string_lossy().into_owned();
+    let bad_db = get_or_connect_db(&bad_pp).await.unwrap();
+    let no_data_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("fts_text", DataType::Utf8, true),
+    ]));
+    let no_data_batch = RecordBatch::try_new(
+        no_data_schema,
+        vec![
+            Arc::new(StringArray::from(vec!["e1"])) as ArrayRef,
+            Arc::new(StringArray::from(vec![None::<&str>])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    bad_db
+        .create_table(CANON_TABLE_ENTITIES, vec![no_data_batch])
+        .execute()
+        .await
+        .unwrap();
+    let tables = bad_db.table_names().execute().await.unwrap();
+    let err = backfill_table_kind(&bad_db, &tables, CanonTableKind::Entities)
+        .await
+        .expect_err("missing data column must fail");
+    assert!(err.contains("data"), "{err}");
+
+    // 5) recall_canon_vectors skips rows with non-finite _distance (NaN Float16 vector).
+    let nan_dir = tmp_vec_project();
+    let nan_pp = nan_dir.to_string_lossy().into_owned();
+    let nan_db = get_or_connect_db(&nan_pp).await.unwrap();
+    let nan_vals = Float16Array::from(vec![
+        f16::NAN,
+        f16::from_f32(0.0),
+        f16::from_f32(1.0),
+        f16::from_f32(0.0),
+    ]);
+    let vec_col: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float16, true)),
+        2,
+        Arc::new(nan_vals),
+        None,
+    ));
+    let nan_batch = RecordBatch::try_new(
+        canon_vectors_schema(2),
+        vec![
+            Arc::new(StringArray::from(vec!["nan-id", "ok-id"])),
+            Arc::new(StringArray::from(vec!["character", "character"])),
+            Arc::new(StringArray::from(vec!["NaN", "Ok"])),
+            Arc::new(Int32Array::from(vec![1, 1])),
+            Arc::new(Int32Array::from(vec![Some(1), Some(1)])),
+            Arc::new(Int32Array::from(vec![None, None])),
+            Arc::new(BooleanArray::from(vec![Some(false), Some(false)])),
+            vec_col,
+        ],
+    )
+    .unwrap();
+    nan_db
+        .create_table(CANON_TABLE_VECTORS, vec![nan_batch])
+        .execute()
+        .await
+        .unwrap();
+    let hits = recall_canon_vectors(&nan_pp, &[1.0, 0.0], None, None, 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().all(|h| h.id != "entity::nan-id"));
+
+    let _ = std::fs::remove_dir_all(&blocked);
+    let _ = std::fs::remove_dir_all(&ok_dir);
+    let _ = std::fs::remove_dir_all(&bad_dir);
+    let _ = std::fs::remove_dir_all(&nan_dir);
 }

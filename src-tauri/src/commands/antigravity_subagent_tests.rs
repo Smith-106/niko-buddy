@@ -1065,3 +1065,151 @@ async fn w3b_subagent_read_error_and_uncancellable_helpers() {
             .is_err()
     );
 }
+
+#[test]
+fn w3c_subagent_ipc_validation_errors_when_unlocked() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    struct ResetLock;
+    impl Drop for ResetLock {
+        fn drop(&mut self) {
+            crate::app_lock::__set_unlocked_for_test(false);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _reset = ResetLock;
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravitySubagentState::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_subagent_run,
+                antigravity_subagent_cancel,
+            ])
+    });
+
+    // Empty task
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({ "role": "researcher", "task": "   " }),
+    )
+    .is_err());
+    // Invalid model
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({ "role": "researcher", "task": "check", "model": "--inject" }),
+    )
+    .is_err());
+    // Sandbox disabled rejected
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({ "role": "researcher", "task": "check", "sandbox": false }),
+    )
+    .is_err());
+    // Invalid reasoning effort
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({ "role": "researcher", "task": "check", "reasoningEffort": "ultra-invalid" }),
+    )
+    .is_err());
+    // Cancel unknown run id
+    let cancelled = invoke_ipc_json(
+        &win,
+        "antigravity_subagent_cancel",
+        serde_json::json!({ "runId": "no-such-run-w3c" }),
+    )
+    .expect("cancel unknown run ok");
+    assert_eq!(cancelled, serde_json::json!(false));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c_unix_parity_subagent_exec_success_stderr_overflow_cancel_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-subagent-unix-w3c-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let write_sh = |name: &str, body: &str| {
+        let p = tmp.join(name);
+        std::fs::write(&p, body).expect("write sh");
+        let mut perms = std::fs::metadata(&p).expect("stat").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).expect("chmod 0o755");
+        p
+    };
+
+    // 1) Non-zero exit with stderr
+    let nz_sh = write_sh("nz.sh", "#!/bin/sh\necho 'unix-sub-err' >&2\nexit 4\n");
+    let mut cmd_nz = Command::new(&nz_sh);
+    cmd_nz
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let nz_res = execute_monitored_child(cmd_nz, 5, Duration::from_secs(5), None)
+        .await
+        .expect("nz child executes");
+    assert!(!nz_res.exit_success);
+    assert_eq!(nz_res.exit_code, Some(4));
+    assert!(String::from_utf8_lossy(&nz_res.stderr_bytes).contains("unix-sub-err"));
+
+    // 2) Stdout overflow sets truncated flag (> MAX_STDOUT_BYTES = 4 MiB)
+    let big_sh = write_sh(
+        "big.sh",
+        "#!/bin/sh\nawk 'BEGIN{s=\"0123456789abcdef\"; s=s s s s; s=s s s s; for(i=0;i<16800;i++) print s}'\n",
+    );
+    let mut cmd_big = Command::new(&big_sh);
+    cmd_big
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let big_res = execute_monitored_child(cmd_big, 10, Duration::from_secs(10), None)
+        .await
+        .expect("big child executes");
+    assert!(big_res.stdout_truncated);
+
+    // 3) Hard timeout kills long-running unix script
+    let slow_sh = write_sh("slow.sh", "#!/bin/sh\nsleep 15\n");
+    let mut cmd_to = Command::new(&slow_sh);
+    cmd_to
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let to_err = execute_monitored_child(cmd_to, 1, Duration::from_millis(80), None)
+        .await
+        .err()
+        .expect("timeout must fail");
+    assert!(
+        to_err.to_ascii_lowercase().contains("timed out"),
+        "{to_err}"
+    );
+
+    // 4) Cancel during run aborts cleanly
+    let state = Arc::new(AntigravitySubagentState::default());
+    let mut reg = state.register("unix-cancel-live").expect("register");
+    let state_c = Arc::clone(&state);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        state_c.cancel("unix-cancel-live");
+    });
+    let mut cmd_c = Command::new(&slow_sh);
+    cmd_c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let c_err = execute_monitored_child(cmd_c, 5, Duration::from_secs(5), Some(&mut reg))
+        .await
+        .err()
+        .expect("cancel must fail");
+    assert!(c_err.to_ascii_lowercase().contains("cancelled"), "{c_err}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

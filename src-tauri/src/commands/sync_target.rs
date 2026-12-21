@@ -295,6 +295,14 @@ pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
 
 // ── Tauri commands：配置 / 测试 / 状态 ─────────────────────────────────────
 
+async fn require_unlocked_and_scope(
+    project_path: &str,
+    access: crate::fs_scope::Access,
+) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
+    crate::fs_scope::assert_path(Path::new(project_path), access)
+}
+
 /// 保存云端备份配置。
 ///
 /// `endpoint == "github"` 时 payload 为 `{endpoint, root, credential_ref, enabled,
@@ -303,8 +311,7 @@ pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
 #[tauri::command]
 pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("sync_configure", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Write).await?;
         if config.is_local() {
             let local = config
                 .local
@@ -334,8 +341,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
 #[tauri::command]
 pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigFile>, String> {
     crate::panic_guard::run_guarded_async("sync_config_read", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
         crate::panic_guard::run_guarded_blocking("sync_config_read", move || {
             load_config_file(Path::new(&project_path))
         })
@@ -348,8 +354,7 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
 #[tauri::command]
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
     crate::panic_guard::run_guarded_async("sync_test", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
         let project_for_load = PathBuf::from(&project_path);
         let (file_opt, credential_available) =
             crate::panic_guard::run_guarded_blocking("sync_test", move || {
@@ -421,8 +426,7 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
 #[tauri::command]
 pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
     crate::panic_guard::run_guarded_async("sync_status", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
         crate::panic_guard::run_guarded_blocking("sync_status", move || {
             status_impl(Path::new(&project_path))
         })
@@ -447,8 +451,7 @@ pub async fn sync_push(
     device_id: String,
 ) -> Result<SyncPushResult, String> {
     crate::panic_guard::run_guarded_async("sync_push", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Write).await?;
         crate::fs_scope::assert_path(Path::new(&artifact_path), crate::fs_scope::Access::Read)?;
         let timestamp = now_ts();
         push_configured(
@@ -708,8 +711,7 @@ pub async fn sync_pull(
     device_id: String,
 ) -> Result<SyncPullResult, String> {
     crate::panic_guard::run_guarded_async("sync_pull", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Write).await?;
         let timestamp = now_ts();
         pull_configured(
             Path::new(&project_path),
@@ -1073,8 +1075,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, String> {
     crate::panic_guard::run_guarded_async("sync_conflicts", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
         crate::panic_guard::run_guarded_blocking("sync_conflicts", move || {
             conflicts_impl(Path::new(&project_path))
         })
@@ -1095,8 +1096,7 @@ pub const BATCH_DETAIL_LIMIT: usize = 20;
 #[tauri::command]
 pub async fn sync_batches(project_path: String) -> Result<Vec<SyncBatch>, String> {
     crate::panic_guard::run_guarded_async("sync_batches", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Read).await?;
         crate::panic_guard::run_guarded_blocking("sync_batches", move || {
             batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
         })
@@ -1123,8 +1123,7 @@ pub async fn sync_apply_per_item_decision(
     items: Vec<SyncItemDecisionRequest>,
 ) -> Result<Vec<SyncItemDecisionResult>, String> {
     crate::panic_guard::run_guarded_async("sync_apply_per_item_decision", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+        require_unlocked_and_scope(&project_path, crate::fs_scope::Access::Write).await?;
         crate::panic_guard::run_guarded_blocking("sync_apply_per_item_decision", move || {
             apply_item_decisions_impl(
                 Path::new(&project_path),

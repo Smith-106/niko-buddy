@@ -86,6 +86,8 @@ pub fn run_guarded<T, F>(label: &str, f: F) -> Result<T, String>
 where
     F: FnOnce() -> Result<T, String>,
 {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(payload) => Err(report(label, payload)),
@@ -97,6 +99,8 @@ pub async fn run_guarded_async<T, Fut>(label: &str, fut: Fut) -> Result<T, Strin
 where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     use futures::FutureExt;
     match AssertUnwindSafe(fut).catch_unwind().await {
         Ok(r) => r,
@@ -120,6 +124,8 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
+    #[cfg(test)]
+    crate::tauri_test_harness::ensure_test_logger();
     let res = tauri::async_runtime::spawn_blocking(move || run_guarded(label, f)).await;
     map_blocking_join_result(label, res)
 }

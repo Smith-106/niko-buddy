@@ -472,9 +472,9 @@ async fn register_validates_before_dialog_and_rejects_decline() {
             cwd: None,
             env: Some(bad_env),
         },
-        |_| {
+        &mut |_| {
             confirm_called = true;
-            async { true }
+            Box::pin(async { true })
         },
     )
     .await
@@ -492,9 +492,9 @@ async fn register_validates_before_dialog_and_rejects_decline() {
             cwd: None,
             env: None,
         },
-        |_| {
+        &mut |_| {
             gate_called = true;
-            async { true }
+            Box::pin(async { true })
         },
     )
     .await
@@ -515,7 +515,7 @@ async fn register_validates_before_dialog_and_rejects_decline() {
             cwd: Some(tmp.0.to_string_lossy().into_owned()),
             env: None,
         },
-        |_| async { false },
+        &mut |_| Box::pin(async { false }),
     )
     .await
     .unwrap_err();
@@ -546,11 +546,11 @@ async fn register_persists_no_plaintext_env_and_list_unregister_work() {
             cwd: Some(tmp.0.to_string_lossy().into_owned()),
             env: Some(env.clone()),
         },
-        |prepared| {
+        &mut |prepared| {
             let msg = format_register_dialog_message(prepared);
             assert!(!msg.contains(secret_val), "弹窗正文绝不可回显明文 env 值");
             assert!(msg.contains("Z_TOKEN"));
-            async { true }
+            Box::pin(async { true })
         },
     )
     .await
@@ -644,8 +644,8 @@ async fn spawn_enforces_registry_and_rejects_tampered_4_tuples() {
         env: Some(env.clone()),
     };
     let entry =
-        register_mcp_stdio_with_confirm(&registry_path, registered_opts.clone(), |_| async {
-            true
+        register_mcp_stdio_with_confirm(&registry_path, registered_opts.clone(), &mut |_| {
+            Box::pin(async { true })
         })
         .await
         .unwrap();
@@ -1105,7 +1105,7 @@ fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
         .block_on(register_mcp_stdio_with_confirm(
             &reg_path,
             opts.clone(),
-            |_| async { true },
+            &mut |_| Box::pin(async { true }),
         ))
         .expect("pre-register interactive script");
     drop(rt);

@@ -204,72 +204,45 @@ async fn pick_multiple_via_callback(
         .map(Some)
 }
 
+type SinglePickCallback = Box<dyn FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send>;
+type MultiPickCallback = Box<dyn FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send>;
+
 trait FileDialogLauncher {
     #[cfg(desktop)]
-    fn pick_folders(
-        self,
-        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
-    );
+    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback);
     #[cfg(desktop)]
-    fn pick_folder(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    );
-    fn pick_files(
-        self,
-        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
-    );
-    fn pick_file(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    );
-    fn save_file(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    );
+    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback);
+    fn pick_files(self: Box<Self>, on_done: MultiPickCallback);
+    fn pick_file(self: Box<Self>, on_done: SinglePickCallback);
+    fn save_file(self: Box<Self>, on_done: SinglePickCallback);
 }
 
 impl<R: tauri::Runtime> FileDialogLauncher for tauri_plugin_dialog::FileDialogBuilder<R> {
     #[cfg(desktop)]
-    fn pick_folders(
-        self,
-        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
-    ) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_folders(self, on_done);
+    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_folders(*self, on_done);
     }
 
     #[cfg(desktop)]
-    fn pick_folder(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    ) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_folder(self, on_done);
+    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_folder(*self, on_done);
     }
 
-    fn pick_files(
-        self,
-        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
-    ) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_files(self, on_done);
+    fn pick_files(self: Box<Self>, on_done: MultiPickCallback) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_files(*self, on_done);
     }
 
-    fn pick_file(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    ) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_file(self, on_done);
+    fn pick_file(self: Box<Self>, on_done: SinglePickCallback) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_file(*self, on_done);
     }
 
-    fn save_file(
-        self,
-        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
-    ) {
-        tauri_plugin_dialog::FileDialogBuilder::save_file(self, on_done);
+    fn save_file(self: Box<Self>, on_done: SinglePickCallback) {
+        tauri_plugin_dialog::FileDialogBuilder::save_file(*self, on_done);
     }
 }
 
-async fn run_fs_pick_open<L: FileDialogLauncher>(
-    launcher: L,
+async fn run_fs_pick_open(
+    launcher: Box<dyn FileDialogLauncher + Send>,
     is_dir: bool,
     is_multiple: bool,
 ) -> Result<Option<FsPickOpenResult>, String> {
@@ -278,9 +251,9 @@ async fn run_fs_pick_open<L: FileDialogLauncher>(
         {
             if is_multiple {
                 let Some(paths) = pick_multiple_via_callback(|tx| {
-                    launcher.pick_folders(move |res| {
+                    launcher.pick_folders(Box::new(move |res| {
                         let _ = tx.send(res);
-                    });
+                    }));
                 })
                 .await?
                 else {
@@ -290,9 +263,9 @@ async fn run_fs_pick_open<L: FileDialogLauncher>(
                 return Ok(Some(FsPickOpenResult::Multiple(granted)));
             }
             let Some(path) = pick_single_via_callback(|tx| {
-                launcher.pick_folder(move |res| {
+                launcher.pick_folder(Box::new(move |res| {
                     let _ = tx.send(res);
-                });
+                }));
             })
             .await?
             else {
@@ -310,9 +283,9 @@ async fn run_fs_pick_open<L: FileDialogLauncher>(
 
     if is_multiple {
         let Some(paths) = pick_multiple_via_callback(|tx| {
-            launcher.pick_files(move |res| {
+            launcher.pick_files(Box::new(move |res| {
                 let _ = tx.send(res);
-            });
+            }));
         })
         .await?
         else {
@@ -323,9 +296,9 @@ async fn run_fs_pick_open<L: FileDialogLauncher>(
     }
 
     let Some(path) = pick_single_via_callback(|tx| {
-        launcher.pick_file(move |res| {
+        launcher.pick_file(Box::new(move |res| {
             let _ = tx.send(res);
-        });
+        }));
     })
     .await?
     else {
@@ -335,11 +308,13 @@ async fn run_fs_pick_open<L: FileDialogLauncher>(
     Ok(Some(FsPickOpenResult::Single(granted)))
 }
 
-async fn run_fs_pick_save<L: FileDialogLauncher>(launcher: L) -> Result<Option<String>, String> {
+async fn run_fs_pick_save(
+    launcher: Box<dyn FileDialogLauncher + Send>,
+) -> Result<Option<String>, String> {
     let Some(path) = pick_single_via_callback(|tx| {
-        launcher.save_file(move |res| {
+        launcher.save_file(Box::new(move |res| {
             let _ = tx.send(res);
-        });
+        }));
     })
     .await?
     else {
@@ -363,7 +338,7 @@ pub(super) async fn do_fs_pick_open<R: tauri::Runtime>(
         opts.filters.as_deref(),
         is_dir,
     );
-    run_fs_pick_open(builder, is_dir, is_multiple).await
+    run_fs_pick_open(Box::new(builder), is_dir, is_multiple).await
 }
 
 pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
@@ -378,7 +353,7 @@ pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
         opts.filters.as_deref(),
         false,
     );
-    run_fs_pick_save(builder).await
+    run_fs_pick_save(Box::new(builder)).await
 }
 
 #[cfg(test)]

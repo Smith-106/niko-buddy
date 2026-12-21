@@ -1075,3 +1075,104 @@ fn w3b_trusted_workspaces_unix_enotdir_and_dangling_protected_dir() {
     let keys = normalize_protected_dirs(&[alias_parent.join("prot")]).unwrap();
     assert!(keys.len() >= 2);
 }
+
+#[test]
+fn w3c_trusted_workspaces_corrupt_fail_closed_and_prefix_branches() {
+    let tmp = TempDir::new("w3c-tw");
+    let root = tmp.path();
+    let ws = root.join("workspace");
+    let prot = root.join("protected-internal");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&prot).unwrap();
+
+    // CurDir normalization & component prefix check
+    let ws_cur = ws.join(".").join("sub");
+    let comps = normalize_components(&ws_cur).expect("curdir comps");
+    assert!(!comps.is_empty());
+    assert!(is_component_prefix_path(&ws, &ws_cur).unwrap());
+    assert!(!is_component_prefix_path(&ws, &prot).unwrap());
+
+    // Empty config path, directory-as-config-path, and corrupt JSON rejected cleanly
+    assert!(
+        TrustedWorkspacesStore::load_or_new_with_protected_dirs(PathBuf::new(), vec![]).is_err()
+    );
+    let dir_cfg = root.join("cfg-is-dir");
+    fs::create_dir_all(&dir_cfg).unwrap();
+    assert!(TrustedWorkspacesStore::load_or_new_with_protected_dirs(dir_cfg, vec![]).is_err());
+    let corrupt_cfg = root.join("corrupt.json");
+    fs::write(&corrupt_cfg, b"{not-json").unwrap();
+    assert!(TrustedWorkspacesStore::load_or_new_with_protected_dirs(corrupt_cfg, vec![]).is_err());
+
+    // Fail-closed in-memory store rejects mutations & trust checks
+    let fc = TrustedWorkspacesStore::in_memory_fail_closed("test lock");
+    assert!(fc.is_fail_closed());
+    assert!(fc.add_root(&ws.to_string_lossy()).is_err());
+    assert!(fc.remove_root(&ws.to_string_lossy()).is_err());
+    assert!(fc.is_path_or_existing_ancestor_trusted(&ws).is_err());
+
+    // Store with protected dir rejects credential/protected tails and non-existent tail fallback
+    let valid_cfg = root.join("trusted.json");
+    let store =
+        TrustedWorkspacesStore::load_or_new_with_protected_dirs(valid_cfg, vec![prot.clone()])
+            .expect("load store");
+    store.add_root(&ws.to_string_lossy()).expect("add ws");
+    assert!(store
+        .is_path_or_existing_ancestor_trusted(ws.join(".ssh").join("future"))
+        .is_err());
+    assert!(store
+        .is_path_or_existing_ancestor_trusted(prot.join("future"))
+        .is_err());
+    let prot_future =
+        resolve_protected_dir_components(&prot.join("missing-child")).expect("missing tail");
+    assert!(!prot_future.is_empty());
+
+    // paths_refer_to_same_project rejects relative & traversal paths
+    assert!(!paths_refer_to_same_project("relative/a", "relative/a"));
+    assert!(!paths_refer_to_same_project(
+        &ws.join("..").join("workspace").to_string_lossy(),
+        &ws.to_string_lossy()
+    ));
+
+    // Persist fails cleanly when config path parent becomes a regular file
+    let file_parent = root.join("parent-file");
+    fs::write(&file_parent, b"x").unwrap();
+    let bad_store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+        file_parent.join("cfg.json"),
+        vec![],
+    );
+    #[cfg(unix)]
+    assert!(bad_store.is_err());
+    #[cfg(not(unix))]
+    if let Ok(s) = bad_store {
+        assert!(s.add_root(&ws.to_string_lossy()).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c_trusted_workspaces_unix_symlink_ancestor_and_config_parent() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("w3c-tw-unix");
+    let real = tmp.path().join("real-ws");
+    fs::create_dir_all(&real).unwrap();
+    let link = tmp.path().join("link-ws");
+    symlink(&real, &link).unwrap();
+
+    assert!(
+        TrustedWorkspacesStore::load_or_new_with_protected_dirs(link.join("cfg.json"), vec![])
+            .is_err()
+    );
+
+    let store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+        tmp.path().join("store.json"),
+        vec![],
+    )
+    .expect("load");
+    store.add_root(&real.to_string_lossy()).expect("add real");
+    assert!(!store.is_path_or_existing_ancestor_trusted(&link.join("child").to_string_lossy()));
+    assert!(!paths_refer_to_same_project(
+        &real.to_string_lossy(),
+        &link.to_string_lossy()
+    ));
+}

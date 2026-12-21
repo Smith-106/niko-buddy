@@ -5,6 +5,11 @@ use super::*;
 use crate::tauri_test_harness::{build_mock_app, global_test_serial};
 
 #[test]
+fn __000_init_test_logger() {
+    crate::tauri_test_harness::ensure_test_logger();
+}
+
+#[test]
 fn aud_o03_parse_log_level_filter_handles_bare_and_directive_strings() {
     assert_eq!(parse_log_level_filter("off"), Some(log::LevelFilter::Off));
     assert_eq!(

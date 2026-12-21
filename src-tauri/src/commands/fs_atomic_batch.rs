@@ -84,8 +84,16 @@ impl StagedBytes {
         mut reader: impl IoRead,
         reserved: Option<&HashSet<PathBuf>>,
     ) -> Result<Self, String> {
+        Self::prepare_from_reader_dyn(target, &mut reader, reserved)
+    }
+
+    fn prepare_from_reader_dyn(
+        target: &Path,
+        reader: &mut dyn IoRead,
+        reserved: Option<&HashSet<PathBuf>>,
+    ) -> Result<Self, String> {
         let (mut file, staged) = Self::create_staged_file(target, reserved)?;
-        let synced = std::io::copy(&mut reader, &mut file).and_then(|_| file.sync_all());
+        let synced = std::io::copy(reader, &mut file).and_then(|_| file.sync_all());
         // Windows 上先关闭句柄，失败时 Drop 才能清理当前暂存文件。
         drop(file);
         synced.ctx_quoted_path("Failed to write/sync temp file", &staged.path)?;
@@ -96,6 +104,14 @@ impl StagedBytes {
         &mut self,
         target: &Path,
         mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        self.commit_dyn(target, &mut rename)
+    }
+
+    fn commit_dyn(
+        &mut self,
+        target: &Path,
+        rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<(), String> {
         file_sync::mark_app_write_path(target);
         #[cfg(windows)]
@@ -679,6 +695,14 @@ pub(super) fn do_write_files_atomic_inner(
     expected_contents: Option<&[Option<String>]>,
     commit_rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    do_write_files_atomic_dyn(files, expected_contents, &commit_rename)
+}
+
+fn do_write_files_atomic_dyn(
+    files: &[(String, String)],
+    expected_contents: Option<&[Option<String>]>,
+    commit_rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     if expected_contents.is_some_and(|values| values.len() != files.len()) {
         return Err("Expected batch contents must match the number of targets".into());
     }
@@ -751,7 +775,7 @@ pub(super) fn do_write_files_atomic_inner(
                     ));
                 }
             }
-            tmp.commit(&step.target, &commit_rename)?;
+            tmp.commit(&step.target, commit_rename)?;
             committed = index + 1;
             if read_raw_optional(&step.target)?.as_deref() != Some(step.after) {
                 return Err(format!(

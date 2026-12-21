@@ -3630,3 +3630,102 @@ fn wave3b_fs_guard_cache_write_and_locked_dialog_commands() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn wave3c_fs_guard_helper_and_error_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let root = make_temp_dir("wave3c-fs");
+    let outside = make_temp_dir("wave3c-fs-out");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // 1. resolve_and_guard_fs_path parametric checks
+    for bad in ["", "wiki/../escape.md", "a\0b.md", "C:/CON.md"] {
+        assert!(
+            resolve_and_guard_fs_path(bad, crate::fs_scope::Access::Read).is_err(),
+            "bad path should fail: {bad:?}"
+        );
+    }
+    let valid_txt = root.join("note.txt");
+    fs::write(&valid_txt, "hello w3c").expect("write note.txt");
+    let valid_str = valid_txt.to_string_lossy().into_owned();
+    assert!(resolve_and_guard_fs_path(&valid_str, crate::fs_scope::Access::Read).is_ok());
+
+    let outside_txt = outside.join("secret.txt");
+    fs::write(&outside_txt, "secret").expect("write outside");
+    let outside_str = outside_txt.to_string_lossy().into_owned();
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(resolve_and_guard_fs_path(&outside_str, crate::fs_scope::Access::Read).is_err());
+        assert!(do_read_file(&outside_str).is_err());
+        assert!(do_preprocess_file(&outside_str).is_err());
+        assert!(do_list_directory_with_depth(&outside_str, Some(1)).is_err());
+        assert!(do_create_directory(&outside_str).is_err());
+        assert!(do_read_file_as_base64(&outside_str).is_err());
+        assert!(do_file_exists(&outside_str).is_err());
+        assert!(do_path_is_directory(&outside_str).is_err());
+        assert!(do_get_file_modified_time(&outside_str).is_err());
+        assert!(do_get_file_size(&outside_str).is_err());
+        assert!(do_get_file_md5(&outside_str).is_err());
+        assert!(write_cache(&outside_txt, "skip").is_ok());
+        assert!(!cache_path_for(&outside_txt).exists());
+        assert!(read_cache(&outside_txt).is_none());
+    });
+
+    // 2. read_file exact_utf8 branches (valid, missing, invalid UTF-8)
+    let bad_utf8 = root.join("bad-utf8.txt");
+    fs::write(&bad_utf8, [0xFF, 0xFE, 0x80]).expect("write bad utf8");
+    let missing_txt = root.join("missing.txt");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        assert_eq!(
+            read_file(valid_str.clone(), Some(true))
+                .await
+                .expect("valid"),
+            "hello w3c"
+        );
+        let enoent = read_file(missing_txt.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect_err("missing exact_utf8");
+        assert!(enoent.contains("ENOENT"), "{enoent}");
+        let invalid = read_file(bad_utf8.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect_err("invalid exact_utf8");
+        assert!(invalid.contains("INVALID_UTF8"), "{invalid}");
+    });
+
+    // 3. do_preprocess_file plain text, unknown ext, missing file; size cap; empty filename
+    assert_eq!(
+        do_preprocess_file(&valid_str).expect("preprocess txt"),
+        "hello w3c"
+    );
+    let unknown = root.join("blob.xyz");
+    fs::write(&unknown, "raw").expect("write unknown");
+    assert_eq!(
+        do_preprocess_file(&unknown.to_string_lossy()).expect("preprocess unknown"),
+        "no preprocessing needed"
+    );
+    assert!(do_preprocess_file(&missing_txt.to_string_lossy()).is_err());
+    let cap_err = read_file_bytes_capped(&valid_txt, 4).expect_err("over cap");
+    assert!(cap_err.contains("too large"), "{cap_err}");
+    assert!(do_write_file_atomic("/", "x").is_err());
+
+    #[cfg(unix)]
+    {
+        assert!(do_path_is_directory(&valid_txt.join("child").to_string_lossy()).is_err());
+        let cache_dir = root.join(".cache");
+        fs::create_dir_all(&cache_dir).expect("mkdir .cache");
+        let sym_doc = root.join("symdoc.txt");
+        fs::write(&sym_doc, "body").expect("write symdoc");
+        let sym_cache = cache_path_for(&sym_doc);
+        let _ = fs::remove_file(&sym_cache);
+        std::os::unix::fs::symlink(&outside_txt, &sym_cache).expect("symlink cache file");
+        assert!(write_cache(&sym_doc, "nope").is_err());
+        assert!(read_cache(&sym_doc).is_none());
+    }
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+}

@@ -1030,3 +1030,146 @@ fn wave3b_fs_scope_additional_branch_coverage() {
         assert!(validate_project_root_with_app_dirs(&under_file, None).is_err());
     }
 }
+
+#[test]
+fn w3c_fs_scope_snapshot_grants_and_credential_branches() {
+    let tmp = TempDir::new("w3c-snap");
+    let root = tmp.path();
+    let app_data = root.join("app-data");
+    let ro_dir = root.join("ro-dir");
+    let user_assets = root.join("user-assets");
+    let missing_assets = root.join("missing-assets");
+    let proj_dir = root.join("proj");
+    let save_file = root.join("allowed-save.md");
+    let other_file = root.join("other.md");
+    for d in [&app_data, &ro_dir, &user_assets, &proj_dir] {
+        fs::create_dir_all(d).expect("mkdir");
+    }
+    fs::write(&save_file, b"ok").expect("write save");
+    fs::write(&other_file, b"no").expect("write other");
+
+    // 1. resolve_user_assets falls back when path is root (no normal component)
+    #[cfg(unix)]
+    let root_path = Path::new("/");
+    #[cfg(windows)]
+    let root_path = Path::new(r"C:\");
+    let root_ua = resolve_user_assets(root_path).expect("resolve root ua");
+    assert!(!root_ua.resolved_existing);
+
+    // 2. build_scope_snapshot skips empty deny dir & unresolvable readonly dir
+    let dirs = AppDirs {
+        app_data_dir: Some(PathBuf::from("")),
+        app_config_dir: Some(app_data.clone()),
+        app_local_data_dir: None,
+        executable_dir: Some(ro_dir.clone()),
+        resource_dir: Some(PathBuf::from("rel/resource")),
+        user_assets_root: Some(user_assets.clone()),
+    };
+    let state = ScopeState {
+        project_roots: vec![],
+        grants: vec![ResolvedGrant::SaveFile(
+            normalize_components(&save_file).expect("save comps"),
+        )],
+    };
+    let snap = build_scope_snapshot(&dirs, &state, false);
+    assert!(check_with_snapshot(&app_data.join("secret.db"), Access::Read, &snap).is_err());
+    assert!(check_with_snapshot(&ro_dir.join("bin.dat"), Access::Read, &snap).is_ok());
+    assert!(check_with_snapshot(&ro_dir.join("bin.dat"), Access::Write, &snap).is_err());
+    assert!(check_with_snapshot(&save_file, Access::Write, &snap).is_ok());
+    assert!(check_with_snapshot(&other_file, Access::Write, &snap).is_err());
+    assert!(check_with_snapshot(&user_assets.join("note.md"), Access::Write, &snap).is_ok());
+    assert!(check_with_snapshot(
+        &user_assets.join("trusted-publishers.json"),
+        Access::Write,
+        &snap
+    )
+    .is_err());
+
+    // 2b. ScopeConfig::grants skips unnormalizable relative OpenFile / SaveFile entries
+    let rel_cfg = ScopeConfig {
+        grants: vec![
+            Grant::OpenFile(PathBuf::from("relative-open.md")),
+            Grant::SaveFile(PathBuf::from("relative-save.md")),
+        ],
+        ..Default::default()
+    };
+    assert!(check(&other_file, Access::Read, &rel_cfg).is_err());
+    assert!(check(&other_file, Access::Write, &rel_cfg).is_err());
+
+    // 3. user_assets resolved_existing = false live normalization path
+    let dirs_missing = AppDirs {
+        user_assets_root: Some(missing_assets.clone()),
+        ..Default::default()
+    };
+    let snap_missing = build_scope_snapshot(&dirs_missing, &ScopeState::default(), false);
+    assert!(
+        check_with_snapshot(&missing_assets.join("new.md"), Access::Write, &snap_missing).is_ok()
+    );
+
+    // 4. Credential dir checks (.config/other allowed; gh/gcloud/op rejected)
+    let home_like = root.join("home");
+    let cfg_dir = home_like.join(".config");
+    let other_cfg = normalize_components(&cfg_dir.join("other")).expect("other cfg");
+    assert!(assert_not_credential_dir(&other_cfg, &cfg_dir.join("other")).is_ok());
+    for blocked in ["gh", "gcloud", "op"] {
+        let p = cfg_dir.join(blocked);
+        let comps = normalize_components(&p).expect("blocked cfg");
+        assert!(assert_not_credential_dir(&comps, &p).is_err(), "{blocked}");
+    }
+
+    // 5. validate_project_root_with_app_dirs rejects user_assets_root parent/child
+    let ua_dirs = AppDirs {
+        user_assets_root: Some(user_assets.clone()),
+        ..Default::default()
+    };
+    assert!(validate_project_root_with_app_dirs(&user_assets.join("sub"), Some(&ua_dirs)).is_err());
+    assert!(validate_project_root_with_app_dirs(root, Some(&ua_dirs)).is_err());
+
+    // 6. Exact home directory candidate rejected when set in environment
+    #[cfg(unix)]
+    let home_env = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home_env = std::env::var_os("USERPROFILE");
+    if let Some(h) = home_env.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        assert!(validate_project_root_with_app_dirs(&h, None).is_err());
+    }
+
+    // 7. current_global_snapshot & with_test_scope_override instantiations
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _global = current_global_snapshot();
+    with_test_scope_override(false, None, || {});
+    let res: Result<(), String> = with_test_scope_override(false, None, || Ok(()));
+    assert!(res.is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c_fs_scope_unix_symlinks_and_trailing_dot_security_name() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("w3c-unix");
+    let real_dir = tmp.path().join("real-dir");
+    let real_file = real_dir.join("real.md");
+    fs::create_dir_all(&real_dir).expect("mkdir");
+    fs::write(&real_file, b"hi").expect("write");
+
+    let link_dir = tmp.path().join("link-dir");
+    let link_file = tmp.path().join("link.md");
+    symlink(&real_dir, &link_dir).expect("symlink dir");
+    symlink(&real_file, &link_file).expect("symlink file");
+
+    assert!(normalize_grant_target(&link_file, GrantTargetKind::File).is_err());
+    assert!(normalize_grant_target(&link_dir, GrantTargetKind::Dir).is_err());
+    assert!(validate_project_root_with_app_dirs(&link_dir, None).is_err());
+    assert!(validate_project_root_with_app_dirs(&link_dir.join("nested"), None).is_err());
+
+    // On Unix trailing dot is NOT stripped from filenames.
+    let ua = tmp.path().join("ua");
+    fs::create_dir_all(&ua).expect("mkdir ua");
+    let dirs = AppDirs {
+        user_assets_root: Some(ua.clone()),
+        ..Default::default()
+    };
+    let snap = build_scope_snapshot(&dirs, &ScopeState::default(), false);
+    assert!(check_with_snapshot(&ua.join("trusted-publishers.json."), Access::Read, &snap).is_ok());
+}

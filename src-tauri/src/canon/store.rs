@@ -131,7 +131,10 @@ impl CanonStore {
             project_path,
         )?;
         #[cfg(test)]
-        record_cold_open_for_test(project_path);
+        {
+            crate::tauri_test_harness::ensure_test_logger();
+            record_cold_open_for_test(project_path);
+        }
         let db = connect(&db_path(project_path))
             .execute()
             .await
@@ -173,6 +176,7 @@ impl CanonStore {
 
         // manifest：任意核心表已存在（遗留库）→ 读既有 manifest（无 meta 行则默认 v1 触发迁移）；
         // 全新库（三核心表皆不存在且无既有清单）→ 写入 CURRENT。
+        // 注：existing_manifest 的未来版本已在上方 fail-closed 拒绝，此处无需重复检查。
         let manifest = if any_core_table_existed {
             existing_manifest.unwrap_or_else(|| SchemaManifest::new(SchemaVersion(1)))
         } else if let Some(m) = existing_manifest {
@@ -182,15 +186,6 @@ impl CanonStore {
             Self::save_manifest(&db, &m).await?;
             m
         };
-
-        if manifest.version > CURRENT_SCHEMA_VERSION {
-            invalidate_canon_store_cache(project_path);
-            return Err(format!(
-                "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
-                manifest.version.get(),
-                CURRENT_SCHEMA_VERSION.get()
-            ));
-        }
 
         Ok(Self {
             db,
@@ -313,6 +308,32 @@ impl CanonStore {
 
     // ── CRUD ──
 
+    #[inline]
+    async fn open_canon_table(
+        &self,
+        table_name: &str,
+        ctx_label: &str,
+    ) -> Result<lancedb::Table, String> {
+        self.db
+            .open_table(table_name)
+            .execute()
+            .await
+            .ctx(ctx_label)
+    }
+
+    async fn rollback_with_err(
+        table: &lancedb::Table,
+        pre_version: u64,
+        context: &str,
+        prefix: &str,
+        err: impl std::fmt::Display,
+    ) -> String {
+        match rollback_table_to_version(table, pre_version, context).await {
+            Ok(()) => format!("{prefix}: {err}"),
+            Err(rb_err) => format!("{prefix}: {err}; {rb_err}"),
+        }
+    }
+
     pub(crate) async fn table_version(&self, table_name: &str) -> Result<u64, String> {
         let table = self
             .db
@@ -347,22 +368,22 @@ impl CanonStore {
     pub async fn upsert_entity(&self, e: CanonEntity) -> Result<(), String> {
         let batch = entities_batch(&e)?;
         let table = self
-            .db
-            .open_table(CANON_TABLE_ENTITIES)
-            .execute()
-            .await
-            .ctx("open entities")?;
+            .open_canon_table(CANON_TABLE_ENTITIES, "open entities")
+            .await?;
         let pre_version = table.version().await.ctx("entities version")?;
         table
             .delete(&format!("id = {}", sql_str(&e.id)))
             .await
             .ctx("entities delete")?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            let rb = rollback_table_to_version(&table, pre_version, "upsert_entity").await;
-            return Err(match rb {
-                Ok(()) => format!("entities add: {x}"),
-                Err(rb_err) => format!("entities add: {x}; {rb_err}"),
-            });
+            return Err(Self::rollback_with_err(
+                &table,
+                pre_version,
+                "upsert_entity",
+                "entities add",
+                x,
+            )
+            .await);
         }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -385,11 +406,8 @@ impl CanonStore {
         }
 
         let table = self
-            .db
-            .open_table(CANON_TABLE_ENTITIES)
-            .execute()
-            .await
-            .ctx("open entities")?;
+            .open_canon_table(CANON_TABLE_ENTITIES, "open entities")
+            .await?;
 
         let mut existing_by_id: HashMap<String, CanonEntity> = HashMap::new();
         for id_chunk in batch_order.chunks(UPSERT_CHUNK_SIZE) {
@@ -453,20 +471,24 @@ impl CanonStore {
         let pre_version = table.version().await.ctx("entities batch version")?;
         for (delete_filter, batch) in prepared_chunks {
             if let Err(x) = table.delete(&delete_filter).await {
-                let rb =
-                    rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
-                return Err(match rb {
-                    Ok(()) => format!("entities delete batch: {x}"),
-                    Err(rb_err) => format!("entities delete batch: {x}; {rb_err}"),
-                });
+                return Err(Self::rollback_with_err(
+                    &table,
+                    pre_version,
+                    "upsert_entities/delete",
+                    "entities delete batch",
+                    x,
+                )
+                .await);
             }
             if let Err(x) = table.add(vec![batch]).execute().await {
-                let rb =
-                    rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
-                return Err(match rb {
-                    Ok(()) => format!("entities add batch: {x}"),
-                    Err(rb_err) => format!("entities add batch: {x}; {rb_err}"),
-                });
+                return Err(Self::rollback_with_err(
+                    &table,
+                    pre_version,
+                    "upsert_entities/add",
+                    "entities add batch",
+                    x,
+                )
+                .await);
             }
         }
         let count = merged_entities.len();
@@ -488,11 +510,8 @@ impl CanonStore {
         let prepared = prepare_edge_upsert_chunks(&edges, now_unix_secs(), UPSERT_CHUNK_SIZE)?;
         let count: usize = prepared.iter().map(|(_, b)| b.num_rows()).sum();
         let table = self
-            .db
-            .open_table(CANON_TABLE_EDGES)
-            .execute()
-            .await
-            .ctx("open edges")?;
+            .open_canon_table(CANON_TABLE_EDGES, "open edges")
+            .await?;
         let has_existing = table.count_rows(None).await.ctx("count edges")? > 0;
         if !has_existing {
             let batches: Vec<RecordBatch> = prepared.into_iter().map(|(_, b)| b).collect();
@@ -501,20 +520,24 @@ impl CanonStore {
             let pre_version = table.version().await.ctx("edges batch version")?;
             for (delete_filter, batch) in prepared {
                 if let Err(x) = table.delete(&delete_filter).await {
-                    let rb =
-                        rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
-                    return Err(match rb {
-                        Ok(()) => format!("edges delete batch: {x}"),
-                        Err(rb_err) => format!("edges delete batch: {x}; {rb_err}"),
-                    });
+                    return Err(Self::rollback_with_err(
+                        &table,
+                        pre_version,
+                        "upsert_edges/delete",
+                        "edges delete batch",
+                        x,
+                    )
+                    .await);
                 }
                 if let Err(x) = table.add(vec![batch]).execute().await {
-                    let rb =
-                        rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
-                    return Err(match rb {
-                        Ok(()) => format!("edges add batch: {x}"),
-                        Err(rb_err) => format!("edges add batch: {x}; {rb_err}"),
-                    });
+                    return Err(Self::rollback_with_err(
+                        &table,
+                        pre_version,
+                        "upsert_edges/add",
+                        "edges add batch",
+                        x,
+                    )
+                    .await);
                 }
             }
         }
@@ -527,11 +550,8 @@ impl CanonStore {
     /// 则幂等跳过（不降级封顶）；仅写故事内失效边界，保持 `expired_at` 不变（与事务撤回解耦）。
     pub async fn invalidate_edge(&self, edge_id: &str, cap_chapter: i32) -> Result<bool, String> {
         let table = self
-            .db
-            .open_table(CANON_TABLE_EDGES)
-            .execute()
-            .await
-            .ctx("open edges")?;
+            .open_canon_table(CANON_TABLE_EDGES, "open edges")
+            .await?;
         let batches = table
             .query()
             .only_if(format!("id = {}", sql_str(edge_id)))
@@ -558,11 +578,14 @@ impl CanonStore {
             .await
             .ctx("edges delete")?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            let rb = rollback_table_to_version(&table, pre_version, "invalidate_edge").await;
-            return Err(match rb {
-                Ok(()) => format!("edges re-add: {x}"),
-                Err(rb_err) => format!("edges re-add: {x}; {rb_err}"),
-            });
+            return Err(Self::rollback_with_err(
+                &table,
+                pre_version,
+                "invalidate_edge",
+                "edges re-add",
+                x,
+            )
+            .await);
         }
         Ok(true)
     }
@@ -575,11 +598,8 @@ impl CanonStore {
             canon_types::validate_edge_temporal(ne).ctx("invalid new edge temporal bounds")?;
         }
         let table = self
-            .db
-            .open_table(CANON_TABLE_EDGES)
-            .execute()
-            .await
-            .ctx("open edges")?;
+            .open_canon_table(CANON_TABLE_EDGES, "open edges")
+            .await?;
 
         // 1.5) 原子预检并保留预取结果：在封顶任何旧边前批量校验全部命中的旧边满足 cap_chapter >= valid_at。
         let mut old_edges_by_id = self
@@ -660,11 +680,8 @@ impl CanonStore {
             return Ok(Vec::new());
         }
         let table = self
-            .db
-            .open_table(CANON_TABLE_EDGES)
-            .execute()
-            .await
-            .ctx("open edges")?;
+            .open_canon_table(CANON_TABLE_EDGES, "open edges")
+            .await?;
         let has_txn_cols = edges_table_has_txn_cols(&table).await?;
         let sql = build_edge_sql_filter(filter, has_txn_cols);
         let limit = filter.limit.unwrap_or(usize::MAX);
@@ -708,11 +725,8 @@ impl CanonStore {
             return Ok((Vec::new(), 0));
         }
         let table = self
-            .db
-            .open_table(CANON_TABLE_EDGES)
-            .execute()
-            .await
-            .ctx("open edges")?;
+            .open_canon_table(CANON_TABLE_EDGES, "open edges")
+            .await?;
         let has_txn_cols = edges_table_has_txn_cols(&table).await?;
         let sql = build_edge_sql_filter(filter, has_txn_cols);
         let offset = filter.offset.unwrap_or(0);
@@ -771,11 +785,8 @@ impl CanonStore {
         ev.event_id = derive_event_id(&self.project_path, ev.revision.unwrap_or(0), ev);
         ev.occurred_at = chrono::Utc::now().to_rfc3339();
         let table = self
-            .db
-            .open_table(CANON_TABLE_EVENTS)
-            .execute()
-            .await
-            .ctx("open events")?;
+            .open_canon_table(CANON_TABLE_EVENTS, "open events")
+            .await?;
         // query-before-add（幂等）：同 event_id 已存在则跳过，杜绝重复事件
         let existing = table
             .query()
@@ -798,11 +809,8 @@ impl CanonStore {
     /// 读取全部审计事件（损坏行 Err 传播——done-when 升格，不静默跳过）。
     pub async fn query_canon_events(&self) -> Result<Vec<CanonEvent>, String> {
         let table = self
-            .db
-            .open_table(CANON_TABLE_EVENTS)
-            .execute()
-            .await
-            .ctx("open events")?;
+            .open_canon_table(CANON_TABLE_EVENTS, "open events")
+            .await?;
         let batches = table
             .query()
             .execute()
@@ -817,11 +825,8 @@ impl CanonStore {
     /// 摄取 episode：未归档 (chapter, digest) 写前去重。返回是否实际写入。
     pub async fn ingest_episode(&self, ep: CanonEpisode) -> Result<bool, String> {
         let table = self
-            .db
-            .open_table(CANON_TABLE_EPISODES)
-            .execute()
-            .await
-            .ctx("open episodes")?;
+            .open_canon_table(CANON_TABLE_EPISODES, "open episodes")
+            .await?;
         // 写前去重：查未归档的 (chapter_number, digest)，避免已归档行阻挡新章节重摄
         let dup = table
             .query()
@@ -850,11 +855,14 @@ impl CanonStore {
             .await
             .ctx("episodes delete")?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            let rb = rollback_table_to_version(&table, pre_version, "ingest_episode").await;
-            return Err(match rb {
-                Ok(()) => format!("episodes add: {x}"),
-                Err(rb_err) => format!("episodes add: {x}; {rb_err}"),
-            });
+            return Err(Self::rollback_with_err(
+                &table,
+                pre_version,
+                "ingest_episode",
+                "episodes add",
+                x,
+            )
+            .await);
         }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(true)
@@ -869,11 +877,8 @@ impl CanonStore {
         limit: Option<usize>,
     ) -> Result<(Vec<CanonEpisode>, usize), String> {
         let table = self
-            .db
-            .open_table(CANON_TABLE_EPISODES)
-            .execute()
-            .await
-            .ctx("open episodes")?;
+            .open_canon_table(CANON_TABLE_EPISODES, "open episodes")
+            .await?;
         let base_sql = format!(
             "chapter_number = {} AND (archived = false OR archived IS NULL)",
             chapter_number

@@ -1029,3 +1029,107 @@ fn wave3b_unix_save_one_image_rejects_symlink_dest_and_file() {
     symlink(&real_file, &link_file).unwrap();
     assert!(save_one_image(b"new", &real_dir, &tmp.path, "sym.png").is_err());
 }
+
+#[test]
+fn wave3c_extract_images_error_cap_and_rels_edges() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3c-img");
+    let outside = TempDirGuard::new("w3c-img-out");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+    let dest = tmp.path.join("out");
+    let opts = ExtractOptions {
+        min_width: 40,
+        min_height: 40,
+        max_images: 1,
+    };
+
+    // 1. save_one_image: unsafe filename, dest is file, target is dir, rel fallback
+    assert!(save_one_image(b"x", &dest, &tmp.path, "../bad.png").is_err());
+    let file_dest = tmp.path.join("as-file");
+    std::fs::write(&file_dest, b"x").expect("write file_dest");
+    assert!(save_one_image(b"x", &file_dest, &tmp.path, "a.png").is_err());
+    let dir_target = tmp.path.join("dir-target");
+    std::fs::create_dir_all(&dir_target).expect("mkdir dir_target");
+    assert!(save_one_image(b"x", &tmp.path, &tmp.path, "dir-target").is_err());
+    let (rel, _) = save_one_image(b"png", &dest, &outside.path, "ok.png").expect("rel fallback ok");
+    assert_eq!(rel, "ok.png");
+
+    // 2. extract_pdf_markdown scope denials & max_images=1 cap on valid 2-page PDF
+    let pdf_path = tmp.path.join("two-page.pdf");
+    std::fs::write(
+        &pdf_path,
+        build_valid_multipage_pdf(&[("p1", &[(50, 50)]), ("p2", &[(50, 50)])]),
+    )
+    .expect("write pdf");
+    let pdf_str = pdf_path.to_string_lossy().into_owned();
+    let outside_pdf_str = outside
+        .path
+        .join("two-page.pdf")
+        .to_string_lossy()
+        .into_owned();
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(extract_pdf_markdown(&outside_pdf_str, None, "/m", &opts).is_err());
+        assert!(extract_pdf_markdown(&pdf_str, Some(&outside.path), "/m", &opts).is_err());
+    });
+    let md_only = extract_pdf_markdown(&pdf_str, None, "/m", &opts).expect("text-only pdf ok");
+    assert!(md_only.contains("Page 1"));
+    let md_capped =
+        extract_pdf_markdown(&pdf_str, Some(&dest), "/m", &opts).expect("capped pdf ok");
+    assert!(md_capped.contains("img-1.png") && !md_capped.contains("img-2.png"));
+
+    // 3. extract_and_save_office_images: archive entry limit & malformed rels + max_images emit
+    let bomb_zip = tmp.path.join("too-many.pptx");
+    {
+        let mut zw = zip::ZipWriter::new(File::create(&bomb_zip).expect("create bomb zip"));
+        let zopts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..=MAX_OFFICE_ZIP_ENTRIES {
+            zw.start_file(format!("e{i}.txt"), zopts)
+                .expect("start entry");
+        }
+        zw.finish().expect("finish bomb zip");
+    }
+    let lim_err = extract_and_save_office_images(
+        NO_APP,
+        &bomb_zip.to_string_lossy(),
+        &dest,
+        Path::new(""),
+        &opts,
+    )
+    .expect_err("entry limit must fail");
+    assert!(lim_err.contains("exceeding limit"), "{lim_err}");
+
+    let pptx = tmp.path.join("cap.pptx");
+    {
+        let mut zw = zip::ZipWriter::new(File::create(&pptx).expect("create pptx"));
+        let zopts = zip::write::SimpleFileOptions::default();
+        zw.start_file("ppt/presentation.xml", zopts).expect("pres");
+        zw.write_all(b"<p/>").expect("write pres");
+        zw.start_file("ppt/slides/_rels/slide1.xml.rels", zopts)
+            .expect("rels");
+        zw.write_all(
+            br#"<Relationships><Relationship Target="../media/i1.png"/><Relationship Target="../theme/t.xml"/><Relationship Target="unterminated"#,
+        )
+        .expect("write rels");
+        zw.start_file("ppt/media/i1.png", zopts).expect("i1");
+        zw.write_all(&make_png(60, 60, [1, 2, 3, 255]))
+            .expect("w i1");
+        zw.start_file("ppt/media/i2.png", zopts).expect("i2");
+        zw.write_all(&make_png(60, 60, [4, 5, 6, 255]))
+            .expect("w i2");
+        zw.finish().expect("finish pptx");
+    }
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let saved = extract_and_save_office_images(
+        Some(app.handle()),
+        &pptx.to_string_lossy(),
+        &dest,
+        &tmp.path,
+        &opts,
+    )
+    .expect("capped office ok");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].page, Some(1));
+}

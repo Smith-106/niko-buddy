@@ -1022,3 +1022,130 @@ fn migrate_and_conflicts_reject_junction_or_symlink_cross_platform() {
         remove_dir_link(&wiki_link);
     }
 }
+
+#[test]
+fn wave3c_project_migrate_rollback_merge_and_unix_edges() {
+    let dir = TempDir::new("w3c-pm");
+
+    // 1. merge_legacy_into_target covers move-in, identical discard, conflict backup, and empty dir prune
+    dir.seed_file("wiki/only_old.md", "old-only");
+    dir.seed_file("wiki/same.md", "identical");
+    dir.seed_file("QM/same.md", "identical");
+    dir.seed_file("wiki/diff.md", "legacy-v");
+    dir.seed_file("QM/diff.md", "new-v");
+    fs::create_dir_all(dir.join("wiki/empty_nested/deep")).expect("mkdir nested empty");
+    let mut rec = MergeRecord::default();
+    merge_legacy_into_target(dir.path(), LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
+        .expect("merge ok");
+    assert_eq!(rec.moved_in.len(), 1);
+    assert_eq!(rec.discarded.len(), 1);
+    assert_eq!(rec.backed_up.len(), 1);
+    assert_eq!(
+        fs::read_to_string(dir.join("QM/only_old.md")).unwrap(),
+        "old-only"
+    );
+    assert_eq!(fs::read_to_string(dir.join("QM/diff.md")).unwrap(), "new-v");
+    assert_eq!(
+        fs::read_to_string(dir.join(&format!("{LEGACY_CONFLICTS_DIR}/wiki/diff.md"))).unwrap(),
+        "legacy-v"
+    );
+
+    // 2. rollback_merges conflict & ensure_parent_dir_safe failure paths
+    let rb_dir = TempDir::new("w3c-pm-rb");
+    rb_dir.seed_file("wiki/a.md", "reappeared-a");
+    rb_dir.seed_file("legacy-conflicts/wiki/a.md", "bak-a");
+    rb_dir.seed_file("wiki/b.md", "reappeared-b");
+    rb_dir.seed_file("QM/b.md", "moved-b");
+    rb_dir.seed_file("legacy-conflicts/wiki/c.md", "bak-c");
+    rb_dir.seed_file("blocker", "not-a-dir");
+    let rec_fail = MergeRecord {
+        moved_in: vec![(rb_dir.join("wiki/b.md"), rb_dir.join("QM/b.md"))],
+        backed_up: vec![
+            (
+                rb_dir.join("wiki/a.md"),
+                rb_dir.join("legacy-conflicts/wiki/a.md"),
+            ),
+            (
+                rb_dir.join("blocker/c.md"),
+                rb_dir.join("legacy-conflicts/wiki/c.md"),
+            ),
+        ],
+        discarded: vec![],
+    };
+    let (rolled, failed) = rollback_merges(rb_dir.path(), &[rec_fail]);
+    assert_eq!(rolled, 0);
+    assert_eq!(failed.len(), 3);
+
+    // 3. rollback_renames conflict + success
+    let rn_dir = TempDir::new("w3c-pm-rn");
+    rn_dir.seed_file("QM/keep.md", "x");
+    rn_dir.seed_file("wiki/keep.md", "y");
+    let (rn_ok, rn_fail) =
+        rollback_renames(rn_dir.path(), &[(LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR)]);
+    assert_eq!(rn_ok, 0);
+    assert_eq!(rn_fail.len(), 1);
+
+    // 4. ensure_parent_dir_safe rejects regular file occupying directory slot
+    let file_slot = dir.join("not_a_dir");
+    fs::write(&file_slot, "x").expect("write blocker");
+    let err_slot = ensure_parent_dir_safe(dir.path(), &file_slot.join("child.md"))
+        .expect_err("file occupying dir slot must fail");
+    assert!(err_slot.contains("路径不是目录"), "{err_slot}");
+
+    // 5. Unix ENOTDIR and symlink guards on helper functions
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = TempDir::new("w3c-pm-out");
+        assert!(reject_if_symlink_or_reparse(&file_slot.join("child"), "test").is_err());
+
+        let sym_root = outside.join("sym-root");
+        symlink(dir.path(), &sym_root).expect("symlink root");
+        assert!(ensure_no_symlink_under_root(&sym_root, &sym_root.join("a"), "test").is_err());
+        assert!(prune_empty_dirs(&sym_root).is_ok());
+
+        let mut step_rec = MergeRecord::default();
+        assert!(
+            apply_migration_step(dir.path(), "not_a_dir/sub", KNOWLEDGE_DIR, &mut step_rec)
+                .is_err()
+        );
+        assert!(apply_migration_step(
+            dir.path(),
+            LEGACY_KNOWLEDGE_DIR,
+            "not_a_dir/sub",
+            &mut step_rec
+        )
+        .is_err());
+        // Recreate wiki/file to trigger target ENOTDIR
+        dir.seed_file("wiki/x.md", "x");
+        assert!(apply_migration_step(
+            dir.path(),
+            LEGACY_KNOWLEDGE_DIR,
+            "not_a_dir/sub",
+            &mut step_rec
+        )
+        .is_err());
+
+        // migrate_project_dirs_conflicts ENOTDIR on target path
+        let conf_dir = TempDir::new("w3c-pm-conf");
+        conf_dir.seed_file("wiki/p/a.md", "a");
+        conf_dir.seed_file("QM/p", "file-not-dir");
+        assert!(migrate_project_dirs_conflicts(conf_dir.path()).is_err());
+
+        // merge_legacy_into_target skips symlinked files inside legacy dir
+        let sym_src_dir = TempDir::new("w3c-pm-symsrc");
+        fs::create_dir_all(sym_src_dir.join("wiki")).expect("mkdir wiki");
+        fs::create_dir_all(sym_src_dir.join("QM")).expect("mkdir QM");
+        let ext_file = outside.join("ext.md");
+        fs::write(&ext_file, "ext").expect("write ext");
+        symlink(&ext_file, sym_src_dir.join("wiki/link.md")).expect("symlink file");
+        let mut files = Vec::new();
+        collect_relative_files(
+            &sym_src_dir.join("wiki"),
+            &sym_src_dir.join("wiki"),
+            &mut files,
+        )
+        .expect("collect skips symlink");
+        assert!(files.is_empty());
+    }
+}

@@ -2874,3 +2874,140 @@ fn export_state_wrappers_reject_out_of_scope_and_invalidate_without_state() {
         assert!(!ab.success);
     });
 }
+
+#[test]
+fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
+    let proj = seed_project("w3c-exp-edges");
+    let out_dir = tmp_dir("w3c-exp-out");
+    let zip = out_dir.join("backup.zip");
+    let exp = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
+        &export_req(&proj, &zip),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(exp.success, "{:?}", exp.error);
+
+    // 1) Corrupt empty .sha256 sidecar aborts verify_export_impl via compare_container_checksum.
+    let sp = sidecar_path(&zip);
+    fs::write(&sp, b"").unwrap();
+    assert!(verify_export_impl(&CanonVerifyRequest {
+        zip_path: zip.to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    })
+    .is_err());
+
+    // 2) Non-NotFound OS error (NUL path) hits symlink-check error paths.
+    let nul = Path::new("bad\0proj");
+    assert!(
+        pack_project_with_cancel(None::<&AppHandle>, "op", nul, &zip, None, "p", None).is_err()
+    );
+    assert!(export_project_impl_with_cancel::<tauri::test::MockRuntime>(
+        &export_req(nul, &zip),
+        None,
+        None
+    )
+    .is_err());
+    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+        &CanonAutoBackupRequest {
+            project_path: "bad\0proj".into(),
+            reason: "nul".into(),
+        },
+        None,
+        None
+    )
+    .is_err());
+    let nul_zip = Path::new("bad\0out.zip");
+    assert!(
+        pack_project_with_cancel(None::<&AppHandle>, "op", &proj, nul_zip, None, "p", None)
+            .is_err()
+    );
+
+    // 3) fs_scope rejects output_zip_path (export) and zip_path (restore) when only project is allowed.
+    let scope_proj = tmp_dir("w3c-exp-scope-proj");
+    let outside_zip = out_dir.join("outside.zip");
+    let dirs = crate::fs_scope::AppDirs {
+        user_assets_root: Some(scope_proj.clone()),
+        ..Default::default()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+    crate::fs_scope::with_test_scope_override(true, Some(dirs), || {
+        rt.block_on(async {
+            let e_err = canon_export_with_state_for(
+                None::<&AppHandle>,
+                None,
+                export_req(&scope_proj, &outside_zip),
+            )
+            .await;
+            assert!(e_err.is_err());
+            let r_err = canon_restore_with_state_for(
+                None::<&AppHandle>,
+                None,
+                CanonRestoreRequest {
+                    project_path: scope_proj.to_string_lossy().to_string(),
+                    zip_path: outside_zip.to_string_lossy().to_string(),
+                    expected_checksum: None,
+                    passphrase: None,
+                    allow_unverified_container: false,
+                },
+            )
+            .await;
+            assert!(r_err.is_err());
+        });
+    });
+
+    // 4) Failed restore with Some(state) invokes state.invalidate_project.
+    rt.block_on(async {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        crate::agent_gate::set_gate_project_root(scope_proj.clone());
+        crate::agent_gate::__reset_state_for_test();
+        let state = CanonCommandState::default();
+        let res = canon_restore_with_state_for(
+            None::<&AppHandle>,
+            Some(&state),
+            CanonRestoreRequest {
+                project_path: scope_proj.to_string_lossy().to_string(),
+                zip_path: out_dir.join("missing.zip").to_string_lossy().to_string(),
+                expected_checksum: None,
+                passphrase: None,
+                allow_unverified_container: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!res.success);
+    });
+
+    #[cfg(windows)]
+    {
+        let auto_proj = seed_project("w3c-win-auto-sym");
+        fs::create_dir_all(auto_proj.join("backups")).unwrap();
+        let ext = tmp_dir("w3c-win-auto-ext");
+        let auto_link = auto_proj.join("backups").join("auto");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&auto_link)
+            .arg(&ext)
+            .status()
+            .expect("mklink auto");
+        assert!(status.success());
+        let mut w = Vec::new();
+        let pre = auto_backup_before_restore(
+            None::<&AppHandle>,
+            &auto_proj,
+            &auto_proj.join("backups").join(".st"),
+            &auto_link,
+            "s",
+            None,
+            2,
+            &mut w,
+        )
+        .unwrap();
+        assert!(matches!(pre, PreRestoreBackup::Abort(_)));
+        let _ = fs::remove_dir(&auto_link);
+    }
+}

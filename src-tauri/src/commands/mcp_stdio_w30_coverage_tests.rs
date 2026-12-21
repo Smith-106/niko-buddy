@@ -216,9 +216,11 @@ async fn spawn_with_registry_enforces_capacity_and_trims_env_keys() {
         cwd: None,
         env: Some(env),
     };
-    register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
-        .await
-        .expect("register script");
+    register_mcp_stdio_with_confirm(&registry_path, opts.clone(), &mut |_| {
+        Box::pin(async { true })
+    })
+    .await
+    .expect("register script");
 
     // 复用 1 个真实活跃句柄填满 MAX_MCP_STDIO_CHILDREN 槽位以验证容量上限
     let state = McpStdioState::default();
@@ -652,4 +654,216 @@ async fn wave3b_stdio_payload_and_cancel_error_paths() {
 
     // stop_sync on empty state is a safe no-op
     state.stop_sync();
+}
+
+#[test]
+fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+    use tauri::Manager;
+
+    struct ResetLockOnDrop;
+    impl Drop for ResetLockOnDrop {
+        fn drop(&mut self) {
+            crate::app_lock::__set_unlocked_for_test(false);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _reset = ResetLockOnDrop;
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let state = McpStdioState::default();
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(McpStdioState::default())
+            .invoke_handler(tauri::generate_handler![
+                mcp_stdio_read,
+                mcp_stdio_cancel_read,
+                mcp_stdio_kill,
+            ])
+    });
+    let app_state = win.state::<McpStdioState>();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    // 1) killed flag already true -> Ok(None)
+    let (p_kill, h_kill) = rt.block_on(async {
+        let (p, h) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
+        h.killed.store(true, Ordering::SeqCst);
+        app_state.children.lock().await.insert(p, Arc::clone(&h));
+        (p, h)
+    });
+    let res_killed = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": p_kill, "timeoutMs": 500 }),
+    )
+    .expect("killed read returns null");
+    assert!(res_killed.is_null());
+    rt.block_on(async {
+        app_state.children.lock().await.remove(&p_kill);
+        let _ = terminate_child_process(&h_kill).await;
+    });
+
+    // 2) EOF with closed_error populated -> Err(closed_error)
+    let h_closed = rt.block_on(async {
+        let (p, h) = spawn_handle("exit 0", "exit 0", false);
+        h.reader_abort.abort();
+        lock_recover(&h.pending).closed_error = Some("w3c-closed-marker".to_string());
+        let (dead_tx, dead_rx) = mpsc::channel(1);
+        drop(dead_tx);
+        *h.legacy_rx.lock().await = dead_rx;
+        app_state.children.lock().await.insert(p, Arc::clone(&h));
+        (p, h)
+    });
+    let closed_err = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": h_closed.0, "timeoutMs": 500 }),
+    )
+    .expect_err("eof with closed_error must fail");
+    assert!(
+        closed_err.to_string().contains("w3c-closed-marker"),
+        "{closed_err}"
+    );
+    rt.block_on(async {
+        let _ = terminate_child_process(&h_closed.1).await;
+    });
+
+    // 3) Ok(Some(Err(...))) pushed on legacy channel -> Err(msg)
+    let h_err = rt.block_on(async {
+        let (p, h) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
+        h.reader_abort.abort();
+        let (err_tx, err_rx) = mpsc::channel(2);
+        err_tx
+            .try_send(Err("w3c-stream-err".to_string()))
+            .expect("send err");
+        *h.legacy_rx.lock().await = err_rx;
+        app_state.children.lock().await.insert(p, Arc::clone(&h));
+        (p, h)
+    });
+    let stream_err = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": h_err.0, "timeoutMs": 500 }),
+    )
+    .expect_err("legacy err line must fail");
+    assert!(
+        stream_err.to_string().contains("w3c-stream-err"),
+        "{stream_err}"
+    );
+    rt.block_on(async {
+        app_state.children.lock().await.remove(&h_err.0);
+        let _ = terminate_child_process(&h_err.1).await;
+    });
+
+    // 4) EOF with closed_error = None returns formatted stderr error
+    let h_eof = rt.block_on(async {
+        let (p, h) = spawn_handle("exit 0", "exit 0", false);
+        h.reader_abort.abort();
+        let (tx_k, rx_k) = mpsc::channel(1);
+        drop(tx_k);
+        *h.legacy_rx.lock().await = rx_k;
+        app_state.children.lock().await.insert(p, Arc::clone(&h));
+        (p, h)
+    });
+    let res_eof_none = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": h_eof.0, "timeoutMs": 500 }),
+    );
+    assert!(res_eof_none.is_err());
+    rt.block_on(async {
+        let _ = terminate_child_process(&h_eof.1).await;
+    });
+
+    // 5) mcp_stdio_cancel_read missing pid -> Ok(false)
+    let cancel_missing = invoke_ipc_json(
+        &win,
+        "mcp_stdio_cancel_read",
+        serde_json::json!({ "pid": 999_888 }),
+    )
+    .expect("cancel missing ok");
+    assert_eq!(cancel_missing, serde_json::json!(false));
+
+    // 6) mcp_stdio_kill unknown pid -> Ok(())
+    invoke_ipc_json(
+        &win,
+        "mcp_stdio_kill",
+        serde_json::json!({ "pid": 999_888 }),
+    )
+    .expect("kill missing ok");
+
+    // 7) stop_sync drains pending waiter with error message
+    rt.block_on(async {
+        let (p_wait, h_wait) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", true);
+        let (wtx, wrx) = oneshot::channel();
+        lock_recover(&h_wait.pending)
+            .waiters
+            .insert("n:55".to_string(), (1, wtx));
+        state.children.lock().await.insert(p_wait, h_wait);
+        state.stop_sync();
+        let waiter_err = wrx
+            .await
+            .expect("waiter channel")
+            .expect_err("waiter failed");
+        assert!(waiter_err.contains("进程已终止"), "{waiter_err}");
+    });
+}
+
+#[tokio::test]
+async fn w3c_stdout_reader_pump_emits_app_notification_callback() {
+    let payload_path = std::env::temp_dir().join(format!(
+        "nb-stdio-w3c-emit-{}-{}.jsonl",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(
+        &payload_path,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\"}\n",
+    )
+    .unwrap();
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg("type").arg(&payload_path);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("cat");
+        c.arg(&payload_path);
+        c
+    };
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn fixture");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = Arc::new(spawn_stderr_capture(child.stderr.take().expect("stderr")));
+    let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+    let (legacy_tx, _legacy_rx) = mpsc::channel(MCP_STDIO_LEGACY_CHANNEL_CAPACITY);
+    let emitted = Arc::new(std::sync::Mutex::new(
+        Vec::<(String, serde_json::Value)>::new(),
+    ));
+    let emitted_cb = Arc::clone(&emitted);
+    let emitter: StdioEventEmitter = Arc::new(move |evt, payload| {
+        emitted_cb.lock().unwrap().push((evt.to_string(), payload));
+    });
+    let pump =
+        spawn_stdout_reader_pump(77, stdout, pending, legacy_tx, stderr, Some(emitter), None);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let captured = emitted.lock().unwrap().clone();
+    assert!(
+        captured
+            .iter()
+            .any(|(evt, p)| evt == MCP_STDIO_NOTIFICATION_EVENT && p["pid"] == 77),
+        "expected notification emitter event, got {captured:?}"
+    );
+    pump.abort();
+    let _ = child.wait().await;
+    let _ = std::fs::remove_file(&payload_path);
 }

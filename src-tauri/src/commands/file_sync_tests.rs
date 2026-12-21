@@ -1286,3 +1286,150 @@ fn file_sync_remaining_edge_branches_for_coverage() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn w3c_file_sync_corrupt_state_rescan_and_apply_task_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = temp_root("w3c-corrupt-and-rescan");
+    let rel_unchanged = "raw/sources/unchanged.md";
+    let rel_changed = "raw/sources/changed.md";
+    let rel_deleted = "raw/sources/deleted.md";
+    fs::write(root.join(rel_unchanged), "same").unwrap();
+    fs::write(root.join(rel_changed), "v1").unwrap();
+    fs::write(root.join(rel_deleted), "gone").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    let cfg = default_watch_config();
+    enqueue_rescan_changes(&root, "p1", &cfg).unwrap();
+    let tasks = read_queue(&root).unwrap().tasks;
+    for t in &tasks {
+        apply_task_to_snapshot(&root, t).unwrap();
+    }
+    write_queue(
+        &root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![],
+        },
+    )
+    .unwrap();
+
+    // Update one file, remove one file, leave one unchanged.
+    fs::write(root.join(rel_changed), "v2-updated").unwrap();
+    fs::remove_file(root.join(rel_deleted)).unwrap();
+    sync_snapshot_paths(&root, BTreeSet::from([rel_deleted.to_string()])).unwrap();
+    assert!(!read_snapshot(&root)
+        .unwrap()
+        .files
+        .contains_key(rel_deleted));
+
+    enqueue_rescan_changes_for_prefixes(&root, "p1", &[rel_unchanged, "raw/sources"], &cfg)
+        .unwrap();
+    let queued = read_queue(&root).unwrap();
+    assert!(queued.tasks.iter().any(|t| t.path == rel_changed));
+
+    // apply_task_to_snapshot on a deleted file removes cleanly without error.
+    let del_task = FileChangeTask {
+        id: "del-1".into(),
+        project_id: "p1".into(),
+        path: rel_deleted.into(),
+        kind: FileChangeKind::Deleted,
+        status: FileChangeStatus::Pending,
+        hash_before: None,
+        hash_after: None,
+        size: None,
+        mtime_ms: None,
+        created_at: 1,
+        updated_at: 1,
+        retry_count: 0,
+        error: None,
+        needs_rerun: false,
+    };
+    apply_task_to_snapshot(&root, &del_task).unwrap();
+
+    // Corrupt snapshot surfaces Err across rescan/sync helpers.
+    fs::write(root.join(SNAPSHOT_FILE), "{bad-json").unwrap();
+    assert!(sync_snapshot_paths(&root, BTreeSet::from([rel_unchanged.to_string()])).is_err());
+    assert!(enqueue_rescan_changes(&root, "p1", &cfg).is_err());
+    assert!(enqueue_rescan_changes_for_prefixes(&root, "p1", &["raw/sources"], &cfg).is_err());
+
+    // Corrupt queue surfaces Err across prepare/rescan/retry/ignore helpers.
+    fs::write(
+        root.join(".niko-buddy/file-change-queue.json"),
+        "{bad-queue",
+    )
+    .unwrap();
+    let p_str = root.to_string_lossy().to_string();
+    assert!(prepare_project_file_watcher("p1", &p_str, None, |_| {}, |_| {}).is_err());
+    assert!(rescan_project_files_inner("p1", &p_str, None, |_| {}, |_| {}).is_err());
+    assert!(retry_file_change_task_inner("p1", &p_str, "del-1", |_| {}, |_| {}).is_err());
+    assert!(ignore_file_change_task_inner("p1", &p_str, "del-1", |_| {}).is_err());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn w3c_file_sync_worker_loop_handles_rescan_overflow_and_error() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = temp_root("w3c-worker-loop");
+    ensure_sync_dir(&root).unwrap();
+    fs::write(root.join("raw/sources/a.md"), "hello").unwrap();
+    // Corrupt snapshot so handle_changed_paths returns Err inside worker loop.
+    fs::write(root.join(SNAPSHOT_FILE), "{not-valid-snapshot").unwrap();
+
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    let overflow = Arc::new(AtomicBool::new(true));
+    let watch_gen = WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let changed_path = root.join("raw/sources/a.md");
+    let sender = std::thread::spawn(move || {
+        let _ = tx.send(changed_path);
+        // Wait longer than debounce (5ms) so Timeout fires and invokes handle_changed_paths.
+        std::thread::sleep(Duration::from_millis(40));
+        drop(tx);
+    });
+
+    // Run with rescan_on=true and non-zero rescan_ms (rescan_ms=0 never polls Disconnected),
+    // so overflow drain, error handling, periodic rescan timeout, and disconnect exit all run.
+    run_file_watcher_worker_loop(
+        rx,
+        overflow,
+        app.handle().clone(),
+        root.clone(),
+        "p1".to_string(),
+        default_watch_config(),
+        watch_gen,
+        Duration::from_millis(5),
+        10,
+        true,
+    );
+    let _ = sender.join();
+
+    // Second pass with empty channel + overflow=false hits rescan timeout (L253-257) then break.
+    let (tx2, rx2) = mpsc::channel::<PathBuf>();
+    let sender2 = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        drop(tx2);
+    });
+    run_file_watcher_worker_loop(
+        rx2,
+        Arc::new(AtomicBool::new(false)),
+        app.handle().clone(),
+        root.clone(),
+        "p1".to_string(),
+        default_watch_config(),
+        watch_gen,
+        Duration::from_millis(5),
+        10,
+        true,
+    );
+    let _ = sender2.join();
+
+    let _ = fs::remove_dir_all(root);
+}

@@ -1029,3 +1029,24 @@ fn mock_runtime_ipc_resolves_localhost_domain() {
     );
     let _ = handle.join();
 }
+
+#[test]
+fn w3c_safe_http_policy_unknown_port_and_trailing_dot_pin() {
+    let _serial = global_test_serial();
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // Custom scheme with no known default port hits `port_or_known_default().ok_or_msg(...)`.
+    let err = validate_outbound_url_policy("custom://example.com/")
+        .expect_err("unknown port scheme must fail");
+    assert!(err.contains("port"), "{err}");
+
+    // Trailing dot hostname exercises `raw_lower != *domain` pinning branch inside build_hop_client.
+    let validated = validate_outbound_url_policy("https://api.openai.com./v1/models")
+        .expect("trailing dot https public url allowed by policy");
+    let pinned = ["127.0.0.1:443".parse::<SocketAddr>().unwrap()];
+    let client = build_hop_client(&validated, Some(&pinned), Some(1_000));
+    assert!(
+        client.is_ok(),
+        "build_hop_client must succeed for trailing-dot host"
+    );
+}

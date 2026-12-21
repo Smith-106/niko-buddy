@@ -1104,3 +1104,196 @@ fn resolve_host_install_helpers_cover_empty_curdir_exact_root_and_subdir() {
     let resolved = resolve_host_installed_subdir(&host_root, &subdir_str).expect("valid subdir");
     assert_eq!(resolved, subdir_with_dot);
 }
+
+#[tokio::test]
+async fn w3c_skill_bundle_commands_reject_when_app_locked() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win, _cleanup, _trust_dir, install_root) = build_skill_bundle_mock_app();
+    let h = app.handle().clone();
+    let root_s = install_root.to_string_lossy().to_string();
+    let sub_s = install_root.join("pkg").to_string_lossy().to_string();
+    let b_s = install_root.join("b.zip").to_string_lossy().to_string();
+    let ok_confirm = || -> ConfirmFn<'static> { Box::new(|_t, _m| Box::pin(async { Ok(()) })) };
+
+    let results: [(&str, Option<String>); 12] = [
+        (
+            "export",
+            skill_bundle_export(vec![], root_s.clone(), b_s.clone())
+                .await
+                .err(),
+        ),
+        (
+            "verify",
+            skill_bundle_verify(h.clone(), b_s.clone(), None)
+                .await
+                .err(),
+        ),
+        (
+            "import",
+            skill_bundle_import(h.clone(), b_s.clone(), root_s.clone(), true)
+                .await
+                .err(),
+        ),
+        (
+            "import_with_confirm",
+            skill_bundle_import_with_confirm(
+                h.clone(),
+                b_s.clone(),
+                root_s.clone(),
+                true,
+                ok_confirm(),
+            )
+            .await
+            .err(),
+        ),
+        (
+            "list_installed",
+            skill_bundle_list_installed(h.clone(), root_s.clone())
+                .await
+                .err(),
+        ),
+        (
+            "list_trusted_publishers",
+            skill_bundle_list_trusted_publishers(h.clone(), None)
+                .await
+                .err(),
+        ),
+        (
+            "add_trusted_publisher",
+            skill_bundle_add_trusted_publisher(
+                h.clone(),
+                None,
+                "pub".into(),
+                "k1".into(),
+                "AAAA".into(),
+                true,
+            )
+            .await
+            .err(),
+        ),
+        (
+            "add_trusted_publisher_with_confirm",
+            skill_bundle_add_trusted_publisher_with_confirm(
+                h.clone(),
+                "pub".into(),
+                "k1".into(),
+                "AAAA".into(),
+                true,
+                ok_confirm(),
+            )
+            .await
+            .err(),
+        ),
+        (
+            "revoke_trusted_publisher",
+            skill_bundle_revoke_trusted_publisher(h.clone(), None, "pub".into(), "k1".into(), true)
+                .await
+                .err(),
+        ),
+        (
+            "revoke_trusted_publisher_with_confirm",
+            skill_bundle_revoke_trusted_publisher_with_confirm(
+                h.clone(),
+                "pub".into(),
+                "k1".into(),
+                true,
+                ok_confirm(),
+            )
+            .await
+            .err(),
+        ),
+        (
+            "mark_reviewed",
+            skill_bundle_mark_reviewed(h.clone(), sub_s.clone(), true, true, None)
+                .await
+                .err(),
+        ),
+        (
+            "export_declarative_skill_md",
+            skill_bundle_export_declarative_skill_md(h, sub_s, root_s, None, None)
+                .await
+                .err(),
+        ),
+    ];
+
+    for (name, err_opt) in results {
+        let err = err_opt.unwrap_or_default();
+        assert!(
+            err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "{name} expected APP_LOCK_LOCKED_ERR, got: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn w3c_skill_bundle_command_validation_and_confirm_gates() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let (app, _win, _cleanup, _trust_dir, install_root) = build_skill_bundle_mock_app();
+    let h = app.handle().clone();
+    let tmp = TempDirGuard::new("w3c-cmd-val");
+    let bad_zip = tmp.path.join("corrupt.nbskill.zip");
+    fs::write(&bad_zip, b"not-a-zip-archive").expect("write bad zip");
+    let root_s = install_root.to_string_lossy().to_string();
+    let cancel_confirm = || -> ConfirmFn<'static> {
+        Box::new(|_t, _m| {
+            Box::pin(async {
+                Err("[skill_bundle] user cancelled native trust-store confirmation".into())
+            })
+        })
+    };
+
+    // Corrupt zip fails pre-verify before confirm callback is ever invoked.
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called_cl = called.clone();
+    let import_err = skill_bundle_import_with_confirm(
+        h.clone(),
+        bad_zip.to_string_lossy().to_string(),
+        root_s.clone(),
+        true,
+        Box::new(move |_t, _m| {
+            called_cl.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }),
+    )
+    .await
+    .expect_err("corrupt zip rejected");
+    assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(import_err.contains("skill_bundle"), "{import_err}");
+
+    // confirmed=false short-circuits add/revoke before confirm callback.
+    let add_err = skill_bundle_add_trusted_publisher_with_confirm(
+        h.clone(),
+        "pub".into(),
+        "k1".into(),
+        "AAAA".into(),
+        false,
+        cancel_confirm(),
+    )
+    .await
+    .expect_err("add requires confirmed=true");
+    assert!(add_err.contains("confirmed=true"), "{add_err}");
+
+    let rev_err = skill_bundle_revoke_trusted_publisher_with_confirm(
+        h.clone(),
+        "pub".into(),
+        "k1".into(),
+        false,
+        cancel_confirm(),
+    )
+    .await
+    .expect_err("revoke requires confirmed=true");
+    assert!(rev_err.contains("confirmed=true"), "{rev_err}");
+
+    // Exact host root rejected by mark_reviewed and export_declarative_skill_md.
+    assert!(
+        skill_bundle_mark_reviewed(h.clone(), root_s.clone(), true, true, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        skill_bundle_export_declarative_skill_md(h, root_s.clone(), root_s, None, None)
+            .await
+            .is_err()
+    );
+}
