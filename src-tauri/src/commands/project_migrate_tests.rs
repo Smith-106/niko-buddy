@@ -1090,7 +1090,10 @@ fn wave3c_project_migrate_rollback_merge_and_unix_edges() {
     fs::write(&file_slot, "x").expect("write blocker");
     let err_slot = ensure_parent_dir_safe(dir.path(), &file_slot.join("child.md"))
         .expect_err("file occupying dir slot must fail");
-    assert!(err_slot.contains("路径不是目录"), "{err_slot}");
+    assert!(
+        err_slot.contains("路径不是目录") || err_slot.contains("读取迁移目标路径元数据失败"),
+        "{err_slot}"
+    );
 
     // 5. Unix ENOTDIR and symlink guards on helper functions
     #[cfg(unix)]

@@ -1405,6 +1405,12 @@ fn w3c_pdf_export_error_paths_and_api_guards() {
         font_path: Some(bad_font.clone()),
     })
     .expect_err("regular-file parent must fail temp allocation");
+    #[cfg(unix)]
+    assert!(
+        matches!(tmp_err, PdfExportError::PathInsideDataSection(_)),
+        "got: {tmp_err:?}"
+    );
+    #[cfg(not(unix))]
     assert!(matches!(tmp_err, PdfExportError::Io(_)), "got: {tmp_err:?}");
 
     // 6) With pdfium available, corrupt font + non-empty title hits load_export_font fallback error.

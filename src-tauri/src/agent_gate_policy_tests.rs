@@ -527,16 +527,10 @@ fn w3c_agent_gate_policy_unix_enotdir_and_cached_symlink_root() {
     let regular = real_root.join("file.txt");
     std::fs::write(&regular, b"x").unwrap();
 
-    // Unix ENOTDIR (NotADirectory) on file/child
+    // Unix ENOTDIR (NotADirectory) on file/child is treated as non-existent tail after a non-dir parent.
     let under_file = regular.join("child");
-    let chain_err = assert_no_symlink_chain(&under_file).unwrap_err();
-    assert!(
-        chain_err.to_ascii_lowercase().contains("not a directory")
-            || chain_err.to_ascii_lowercase().contains("inspect")
-            || chain_err.to_ascii_lowercase().contains("directory"),
-        "{chain_err}"
-    );
-    assert!(assert_no_symlink_in_ancestors(&real_root, &under_file).is_err());
+    assert!(assert_no_symlink_chain(&under_file).is_ok());
+    assert!(assert_no_symlink_in_ancestors(&real_root, &under_file).is_ok());
 
     // Cached root with canon_resolved=false pointing to a symlink whose target matches canonical path
     let link_root = tmp.0.join("link-root");

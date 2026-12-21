@@ -1110,9 +1110,12 @@ fn w3c_writes_unix_symlink_rebase_and_non_utf8_branches() {
     let alias_cand = alias_root.join("QM/chapters/ch.md");
     assert_eq!(rebase_onto_canonical_root(&root, &alias_cand), alias_cand);
 
-    // Redirected .novel/snapshots symlink rejected by anchored_state_path
-    let novel = root.join(".novel");
+    // Redirected .novel/snapshots symlink rejected by anchored_state_path (fresh project
+    // because create_snapshot above creates .novel/snapshots before validating target symlink).
+    let snap_proj = TempProject::new("w3c-unix-snap");
+    let snap_root = fs::canonicalize(snap_proj.path()).expect("canon snap project");
+    let novel = snap_root.join(".novel");
     std::fs::create_dir_all(&novel).unwrap();
     symlink(outside.path(), novel.join("snapshots")).unwrap();
-    assert!(anchored_state_path(&root, &snapshots_dir(&root)).is_err());
+    assert!(anchored_state_path(&snap_root, &snapshots_dir(&snap_root)).is_err());
 }
