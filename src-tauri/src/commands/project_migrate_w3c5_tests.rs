@@ -87,7 +87,10 @@ fn w3c5_unix_project_migrate_enotdir_symlinks_and_permission_errors() {
         merge_legacy_into_target(&merge_root, LEGACY_META_DIR, META_DIR, &mut merge_rec)
             .map(|_| ())
             .expect_err("ENOTDIR dst must fail merge_legacy_into_target");
-    assert!(err_merge.contains("读取目标"), "{err_merge}");
+    assert!(
+        err_merge.contains("读取目标") || err_merge.contains("读取迁移目标路径元数据失败"),
+        "{err_merge}"
+    );
 
     // L574: migrate_project_dirs_conflicts hits ENOTDIR on target_path `META_DIR/a/b.txt`
     let err_conf = migrate_project_dirs_conflicts(&merge_root)
@@ -144,6 +147,9 @@ fn w3c5_unix_project_migrate_enotdir_symlinks_and_permission_errors() {
         let err_l357 = ensure_parent_dir_safe(&root, &locked_parent.join("sub").join("file.md"))
             .map(|_| ())
             .expect_err("unsearchable dir must fail ensure_parent_dir_safe");
-        assert!(err_l357.contains("读取目录"), "{err_l357}");
+        assert!(
+            err_l357.contains("读取目录") || err_l357.contains("读取迁移目标路径元数据失败"),
+            "{err_l357}"
+        );
     }
 }

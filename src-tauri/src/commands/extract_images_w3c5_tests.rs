@@ -89,6 +89,7 @@ fn w3c5_office_corrupt_lfh_skips_rels_and_media_entries() {
 
 #[test]
 fn w3c5_save_one_image_enforces_scope_and_rejects_child_under_file() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let tmp = TempDirGuard::new("save-err");
     let out_dir = tmp.path.join("out");
 
@@ -98,6 +99,8 @@ fn w3c5_save_one_image_enforces_scope_and_rejects_child_under_file() {
             .expect_err("strict scope must deny save_one_image");
         assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
     });
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
 
     // Non-directory parent triggers ENOTDIR (L483 on Unix) or create_dir_all error cross-platform.
     let blocker = tmp.path.join("blocker.txt");

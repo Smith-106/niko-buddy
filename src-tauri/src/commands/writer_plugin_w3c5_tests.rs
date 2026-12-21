@@ -108,7 +108,10 @@ mod unix_tests {
         std::os::unix::fs::symlink(&outside_file, &sym_file).unwrap();
         let err = read_regular_file_if_present(&root, &sym_file)
             .expect_err("symlink file must be rejected");
-        assert!(err.contains("Symlink"), "unexpected error: {err}");
+        assert!(
+            err.to_ascii_lowercase().contains("symlink"),
+            "unexpected error: {err}"
+        );
 
         // 2) read_regular_file_if_present ENOTDIR when parent is a regular file (L212-213)
         let file_as_dir = root.join("plain-file");

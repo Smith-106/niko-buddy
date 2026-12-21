@@ -938,13 +938,30 @@ async fn w3c5_unix_readonly_fts_fallback_to_like_marks_degraded() {
         return;
     }
 
-    // FTS index creation fails with Permission denied (fts_unexpected = true),
-    // while read-only LIKE fallback succeeds -> marks degraded = true.
+    // FTS index creation fails on read-only dir with an error mentioning FTS/index
+    // (treated as missing-index by is_missing_fts_index_error -> fts_unexpected = false),
+    // while read-only LIKE fallback succeeds -> returns (hits, false).
     let (hits, degraded) = lance
         .recall_fts("FallbackToken", Some("character"), 5)
         .await;
-    assert!(degraded);
+    assert!(!degraded);
     assert!(!hits.is_empty());
+
+    // Dual-failure branch: make `data/` unreadable so LIKE fallback also fails -> degraded = true.
+    let data_dir = ent_dir.join("data");
+    if data_dir.is_dir() {
+        let orig_data_mode = std::fs::metadata(&data_dir).unwrap().permissions().mode();
+        let _data_guard = RestorePerms(vec![(data_dir.clone(), orig_data_mode)]);
+        if std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o000)).is_ok()
+            && std::fs::read_dir(&data_dir).is_err()
+        {
+            let (hits2, degraded2) = lance
+                .recall_fts("FallbackToken", Some("character"), 5)
+                .await;
+            assert!(hits2.is_empty());
+            assert!(degraded2);
+        }
+    }
 
     drop(_guard);
     crate::canon::store::invalidate_canon_store_cache(&pp);

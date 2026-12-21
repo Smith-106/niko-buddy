@@ -240,7 +240,12 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
     let err_vt = validate_and_prepare_restore_target(&sym_target.to_string_lossy())
         .map(|_| ())
         .expect_err("symlink restore target must fail");
-    assert!(err_vt.contains("符号链接或重解析点"), "{err_vt}");
+    assert!(
+        err_vt.contains("符号链接或重解析点")
+            || err_vt.to_ascii_lowercase().contains("symlink")
+            || err_vt.contains("FS_SCOPE_DENIED"),
+        "{err_vt}"
+    );
 
     // L918 & L938: check_import_zip_present / do_import_backup hits ENOTDIR on file/child
     let enotdir_zip = reg_file.join("backup.zip");

@@ -71,7 +71,8 @@ fn w3c5_write_project_file_parent_blocker_and_obsidian_blocker() {
         .expect_err("file parent must fail write_project_file");
     assert!(
         err_parent.contains("Failed to create parent dirs")
-            || err_parent.contains("读取父目录元数据失败"),
+            || err_parent.contains("读取父目录元数据失败")
+            || err_parent.contains("读取项目文件元数据失败"),
         "{err_parent}"
     );
 

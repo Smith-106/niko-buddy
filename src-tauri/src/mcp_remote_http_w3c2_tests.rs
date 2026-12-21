@@ -227,9 +227,52 @@ fn w3c5_serde_visitor_error_propagation_branches() {
     assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(5)).is_err());
 }
 
+async fn read_http_request_full(s: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let mut expected_total: Option<usize> = None;
+
+    while buf.len() < 16 * 1024 {
+        let Ok(Ok(n)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut chunk)).await
+        else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if expected_total.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header_end = pos + 4;
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                expected_total = Some((header_end + content_len).min(16 * 1024));
+            }
+        }
+        if let Some(total) = expected_total {
+            if buf.len() >= total {
+                break;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
     clear_remote_credential_cache();
@@ -255,6 +298,7 @@ async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
     // 3) discover_and_retry_legacy_sse retry POST 500: POST 405 -> GET endpoint -> retry POST 500 (L963)
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
     let srv = tokio::spawn(async move {
         let ep_body = b"event: endpoint\ndata: /post-msg\n\n";
         let ep_resp = format!(
@@ -279,11 +323,14 @@ async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
                 .to_vec(),
         ];
         for r in resps {
-            let Ok((mut s, _)) = listener.accept().await else {
-                break;
+            let mut s = tokio::select! {
+                _ = &mut stop_rx => break,
+                res = listener.accept() => match res {
+                    Ok((sock, _)) => sock,
+                    Err(_) => break,
+                },
             };
-            let mut buf = [0u8; 2048];
-            let _ = s.read(&mut buf).await;
+            read_http_request_full(&mut s).await;
             let _ = s.write_all(&r).await;
             let _ = s.shutdown().await;
         }
@@ -316,7 +363,14 @@ async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
     p_retry_500.server_id = "w3c5-retry-500".into();
     assert!(send_plan_outcome(&p_retry_500, true, true).await.is_err());
 
-    srv.await.unwrap();
+    crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
+        &p_retry_500,
+    ));
+    let _ = stop_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), srv)
+        .await
+        .expect("mock sse server timed out")
+        .unwrap();
     clear_remote_credential_cache();
 }
 

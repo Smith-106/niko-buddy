@@ -160,7 +160,7 @@ fn w3c5_unix_read_file_bytes_capped_open_and_eisdir_errors() {
     // L934: directory opens on Unix then read_to_end fails with EISDIR.
     let sub = tmp.path.join("subdir");
     fs::create_dir_all(&sub).expect("mkdir sub");
-    let err_dir = read_file_bytes_capped(&sub, 1024).expect_err("reading dir must fail");
+    let err_dir = read_file_bytes_capped(&sub, 1024 * 1024).expect_err("reading dir must fail");
     assert!(err_dir.contains("Failed to read"), "{err_dir}");
 
     // L930: chmod 000 file passes metadata() then fails File::open() (skip if root).

@@ -408,6 +408,7 @@ fn resolve_subagent_cwd_rejects_symlinks_and_windows_junctions() {
 
 #[tokio::test]
 async fn antigravity_subagent_cancel_terminates_active_child_and_cleans_registry() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let state = AntigravitySubagentState::default();
 
     assert!(!do_antigravity_subagent_cancel(&state, "").await.unwrap());
@@ -430,7 +431,7 @@ async fn antigravity_subagent_cancel_terminates_active_child_and_cleans_registry
     };
     #[cfg(not(windows))]
     let cmd = {
-        let mut c = Command::new("sh");
+        let mut c = Command::new("/bin/sh");
         c.args(["-c", "sleep 30"]);
         c
     };
