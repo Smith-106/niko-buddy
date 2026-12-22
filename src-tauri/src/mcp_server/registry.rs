@@ -698,6 +698,12 @@ impl ToolRegistry {
         Some(self.tools[idx].name())
     }
 
+    /// 按入站工具名（规范点号名或下划线兼容线名）单次查找并返回已注册工具句柄。
+    pub fn resolve_tool(&self, name: &str) -> Option<&Arc<dyn McpTool>> {
+        let idx = self.resolve_index(name)?;
+        Some(&self.tools[idx])
+    }
+
     fn build_list_payload<'a>(
         &self,
         iter: impl Iterator<Item = &'a Arc<dyn McpTool>>,

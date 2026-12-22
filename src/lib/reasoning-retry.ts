@@ -93,6 +93,70 @@ function pickFallbackEffortFromDetail(errorDetail: string, currentEffort: string
   return candidates[0]
 }
 
+type ReasoningEffortLocation = "top" | "nested"
+
+function extractReasoningEffortField(
+  parsed: Record<string, unknown>,
+): { currentEffort: string; location: ReasoningEffortLocation } | null {
+  if (typeof parsed.reasoning_effort === "string" && parsed.reasoning_effort.trim()) {
+    return { currentEffort: parsed.reasoning_effort.trim(), location: "top" }
+  }
+  if (
+    isPlainObject(parsed.reasoning) &&
+    typeof parsed.reasoning.effort === "string" &&
+    parsed.reasoning.effort.trim()
+  ) {
+    return { currentEffort: parsed.reasoning.effort.trim(), location: "nested" }
+  }
+  return null
+}
+
+function applyAdjustedReasoningEffort(
+  parsed: Record<string, unknown>,
+  location: ReasoningEffortLocation,
+  currentEffort: string,
+  nextEffort: string,
+): UnsupportedReasoningEffortFallback {
+  if (location === "top") {
+    parsed.reasoning_effort = nextEffort
+  } else {
+    ;(parsed.reasoning as Record<string, unknown>).effort = nextEffort
+  }
+  // 当档位被迫上调至 high/xhigh/max（如 DeepSeek v4.1 拒 medium 升 high）时，同步保底输出预算防止思考吃满 max_tokens 截断 JSON
+  if (
+    (nextEffort === "high" || nextEffort === "xhigh" || nextEffort === "max") &&
+    typeof parsed.max_tokens === "number" &&
+    parsed.max_tokens > 0 &&
+    parsed.max_tokens < 12288
+  ) {
+    parsed.max_tokens = 12288
+  }
+  return { nextBody: JSON.stringify(parsed), action: "adjusted", fromEffort: currentEffort, nextEffort }
+}
+
+function stripReasoningEffortField(
+  parsed: Record<string, unknown>,
+  location: ReasoningEffortLocation,
+  currentEffort: string,
+): UnsupportedReasoningEffortFallback {
+  if (location === "top") {
+    delete parsed.reasoning_effort
+  } else {
+    const reasoningObj = parsed.reasoning as Record<string, unknown>
+    delete reasoningObj.effort
+    if (Object.keys(reasoningObj).length === 0) {
+      delete parsed.reasoning
+    }
+  }
+  return { nextBody: JSON.stringify(parsed), action: "stripped", fromEffort: currentEffort }
+}
+
+export function formatReasoningEffortFallbackStatus(fallback: UnsupportedReasoningEffortFallback): string {
+  return fallback.nextEffort
+    ? `模型不支持思考档位「${fallback.fromEffort}」，已自动调整为「${fallback.nextEffort}」重试`
+    : `模型不支持思考档位「${fallback.fromEffort}」，已自动省略 reasoning_effort 参数重试`
+}
+
 /**
  * 400/422 思考档位兼容降级：当上游模型不支持请求体里的 reasoning_effort（如 DeepSeek v4.1 仅支持 high/max 拒绝 medium）时，
  * 优先按报错中声明的 valid/supported levels 切换到最接近的合法档位；无法解析合法列表时剥离该字段重试。
@@ -112,45 +176,13 @@ export function tryBuildUnsupportedReasoningEffortFallbackBody(
   }
   if (!isPlainObject(parsed)) return null
 
-  let currentEffort: string | undefined
-  let location: "top" | "nested" | null = null
-  if (typeof parsed.reasoning_effort === "string" && parsed.reasoning_effort.trim()) {
-    currentEffort = parsed.reasoning_effort.trim()
-    location = "top"
-  } else if (isPlainObject(parsed.reasoning) && typeof parsed.reasoning.effort === "string" && parsed.reasoning.effort.trim()) {
-    currentEffort = parsed.reasoning.effort.trim()
-    location = "nested"
-  }
-  if (!currentEffort || !location) return null
+  const field = extractReasoningEffortField(parsed)
+  if (!field) return null
+  const { currentEffort, location } = field
   if (!isUnsupportedReasoningEffortError(errorDetail, currentEffort)) return null
 
   const nextEffort = pickFallbackEffortFromDetail(errorDetail, currentEffort)
-  if (nextEffort) {
-    if (location === "top") {
-      parsed.reasoning_effort = nextEffort
-    } else {
-      ;(parsed.reasoning as Record<string, unknown>).effort = nextEffort
-    }
-    // 当档位被迫上调至 high/xhigh/max（如 DeepSeek v4.1 拒 medium 升 high）时，同步保底输出预算防止思考吃满 max_tokens 截断 JSON
-    if (
-      (nextEffort === "high" || nextEffort === "xhigh" || nextEffort === "max") &&
-      typeof parsed.max_tokens === "number" &&
-      parsed.max_tokens > 0 &&
-      parsed.max_tokens < 12288
-    ) {
-      parsed.max_tokens = 12288
-    }
-    return { nextBody: JSON.stringify(parsed), action: "adjusted", fromEffort: currentEffort, nextEffort }
-  }
-
-  if (location === "top") {
-    delete parsed.reasoning_effort
-  } else {
-    const reasoningObj = parsed.reasoning as Record<string, unknown>
-    delete reasoningObj.effort
-    if (Object.keys(reasoningObj).length === 0) {
-      delete parsed.reasoning
-    }
-  }
-  return { nextBody: JSON.stringify(parsed), action: "stripped", fromEffort: currentEffort }
+  return nextEffort
+    ? applyAdjustedReasoningEffort(parsed, location, currentEffort, nextEffort)
+    : stripReasoningEffortField(parsed, location, currentEffort)
 }

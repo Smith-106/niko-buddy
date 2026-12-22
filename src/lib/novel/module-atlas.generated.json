@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7791,
-  "loc": 477483
+  "loc": 477513
  },
  "modules": [
   {
@@ -13138,7 +13138,7 @@
   {
    "p": "src/lib/llm-client.ts",
    "s": 18,
-   "l": 1193,
+   "l": 1191,
    "r": true,
    "o": false,
    "x": false,
@@ -24545,7 +24545,7 @@
   {
    "p": "src/lib/reasoning-retry.ts",
    "s": 18,
-   "l": 157,
+   "l": 189,
    "r": true,
    "o": false,
    "x": false,

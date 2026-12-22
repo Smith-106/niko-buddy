@@ -386,20 +386,15 @@ async fn handle_tools_call(
     let args = params.get("arguments").unwrap_or(&empty);
 
     // 1. 未知工具优先报标准 JSON-RPC -32601（同时兼容规范点号名与 agy 1.6.1+ 下划线线名）。
-    let Some(canonical_name) = state.registry.resolve_canonical_name(raw_name) else {
+    let Some(tool) = state.registry.resolve_tool(raw_name) else {
         return error_response(
             Some(id),
             METHOD_NOT_FOUND,
             &format!("unknown tool: {raw_name}"),
         );
     };
-    let Some(required) = state.registry.required_scope(canonical_name) else {
-        return error_response(
-            Some(id),
-            METHOD_NOT_FOUND,
-            &format!("unknown tool: {raw_name}"),
-        );
-    };
+    let canonical_name = tool.name();
+    let required = tool.required_scope();
 
     // 2. Profile 门控优先于 scope 门控：订阅写作模式下隐藏工具应直接给出零 LLM 替代方案。
     if !profile.allows(canonical_name) {
@@ -444,17 +439,12 @@ async fn handle_tools_call(
         Some(Arc::clone(&state.sessions)),
         Some(Arc::clone(&state.trusted_workspaces)),
     );
-    match state.registry.call(&ctx, canonical_name, args).await {
-        None => error_response(
-            Some(id),
-            METHOD_NOT_FOUND,
-            &format!("unknown tool: {raw_name}"),
-        ),
-        Some(Ok(mut value)) => {
+    match tool.call(&ctx, args).await {
+        Ok(mut value) => {
             rewrite_tool_result_names(&mut value, &state.registry, tool_naming);
             ok_response(id, tool_result(&value))
         }
-        Some(Err(ToolError { code, message })) => {
+        Err(ToolError { code, message }) => {
             let formatted_msg = format_tool_names_in_text(&message, &state.registry, tool_naming);
             // 参数类错误走 JSON-RPC error；其余按业务失败处理（200 + isError）。
             if code == protocol::INVALID_PARAMS {

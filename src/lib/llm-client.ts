@@ -22,6 +22,7 @@ import {
 } from "./llm-request-attempt"
 import { countReasoningCharsFromExtracted, extractReasoningTextFromParsed } from "./reasoning-detector"
 import {
+  formatReasoningEffortFallbackStatus,
   isReasoningDisabled,
   isReasoningOnlyResponseError,
   tryBuildUnsupportedReasoningEffortFallbackBody,
@@ -656,6 +657,30 @@ function buildPromptBackoffAttempt(
   return { nextMessages, nextInit, promptLimitTokens: backoff.prompt_limit_tokens }
 }
 
+function tryApplyReasoningEffortFallback(
+  ctx: HttpResilienceContext,
+  requestInit: RequestInit,
+  status: number,
+  errorDetail: string,
+  caughtOverflowError: Error | null,
+  attempts: number,
+): RequestInit | null {
+  if (caughtOverflowError || attempts >= 2) return null
+  const effortFallback = tryBuildUnsupportedReasoningEffortFallbackBody(requestInit.body, status, errorDetail)
+  if (!effortFallback) return null
+  logger.warn("llm-client", "Unsupported reasoning_effort fallback retry", {
+    provider: ctx.runtimeConfig.provider, model: ctx.runtimeConfig.model, action: effortFallback.action,
+    fromEffort: effortFallback.fromEffort, ...(effortFallback.nextEffort ? { nextEffort: effortFallback.nextEffort } : {}),
+  })
+  ctx.callbacks.onStatus?.(formatReasoningEffortFallbackStatus(effortFallback))
+  return { ...requestInit, body: effortFallback.nextBody }
+}
+
+function isAzureDeploymentNotFound(ctx: HttpResilienceContext, status: number, caughtOverflowError: Error | null): boolean {
+  const { provider, customEndpoint } = ctx.runtimeConfig
+  return !caughtOverflowError && status === 404 && (provider === "azure" || (provider === "custom" && isAzureOpenAiEndpoint(customEndpoint)))
+}
+
 async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
   const rawEst = estimateChatMessagesTokens(ctx.messages)
   let activeMessages =
@@ -711,42 +736,15 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       }
     }
 
-    if (!caughtOverflowError && reasoningEffortFallbackAttempts < 2) {
-      const effortFallback = tryBuildUnsupportedReasoningEffortFallbackBody(
-        requestInit.body,
-        response.status,
-        errorDetail,
-      )
-      if (effortFallback) {
-        reasoningEffortFallbackAttempts += 1
-        logger.warn("llm-client", "Unsupported reasoning_effort fallback retry", {
-          provider: ctx.runtimeConfig.provider,
-          model: ctx.runtimeConfig.model,
-          action: effortFallback.action,
-          fromEffort: effortFallback.fromEffort,
-          ...(effortFallback.nextEffort ? { nextEffort: effortFallback.nextEffort } : {}),
-        })
-        ctx.callbacks.onStatus?.(
-          effortFallback.nextEffort
-            ? `模型不支持思考档位「${effortFallback.fromEffort}」，已自动调整为「${effortFallback.nextEffort}」重试`
-            : `模型不支持思考档位「${effortFallback.fromEffort}」，已自动省略 reasoning_effort 参数重试`,
-        )
-        requestInit = { ...requestInit, body: effortFallback.nextBody }
-        continue
-      }
-    }
+    const nextInit = tryApplyReasoningEffortFallback(ctx, requestInit, response.status, errorDetail, caughtOverflowError, reasoningEffortFallbackAttempts)
+    if (nextInit) { reasoningEffortFallbackAttempts += 1; requestInit = nextInit; continue }
 
     if (lastInputLimit) { ctx.onError(new Error(inputLengthLimitMessage(lastInputLimit))); return null }
     if (backoffAttempt > 0 && lastPromptLimit !== undefined) {
       ctx.onError(new Error(`${errorDetail}（已尝试按 prompt_limit_tokens=${lastPromptLimit} 收缩上下文重试仍失败）`))
       return null
     }
-    const isAzure404 =
-      !caughtOverflowError &&
-      response.status === 404 &&
-      (ctx.runtimeConfig.provider === "azure" ||
-        (ctx.runtimeConfig.provider === "custom" && isAzureOpenAiEndpoint(ctx.runtimeConfig.customEndpoint)))
-    if (isAzure404) {
+    if (isAzureDeploymentNotFound(ctx, response.status, caughtOverflowError)) {
       ctx.onError(new Error(`${errorDetail}。Azure OpenAI 返回 404 通常表示部署名称不正确。请确认模型栏填写的是 Azure deployment name，而不是模型 SKU；接口地址填写 https://<resource>.openai.azure.com 或包含 /openai/deployments/<deployment-name> 的地址。`))
       return null
     }

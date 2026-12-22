@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  formatReasoningEffortFallbackStatus,
   hasUnreplayableToolAssistantReasoning,
   stripEmptyReasoningContent,
   isReasoningOnlyResponseError,
@@ -201,5 +202,9 @@ describe("tryBuildUnsupportedReasoningEffortFallbackBody", () => {
     expect(maxRes?.action).toBe("adjusted")
     expect(maxRes?.nextEffort).toBe("max")
     expect(JSON.parse(maxRes!.nextBody).max_tokens).toBe(12288)
+    expect(formatReasoningEffortFallbackStatus(maxRes!)).toContain("自动调整为「max」")
+    expect(
+      formatReasoningEffortFallbackStatus({ nextBody: "{}", action: "stripped", fromEffort: "low" }),
+    ).toContain("自动省略 reasoning_effort")
   })
 })
