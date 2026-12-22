@@ -391,65 +391,79 @@ export async function buildWikiGraph(
   return { nodes, edges, communities }
 }
 
-function collectWikiGraphEdges(
-  nodeMap: Map<
-    string,
-    {
-      id: string
-      label: string
-      type: string
-      path: string
-      links: string[]
-      relationLinks: Array<{ target: string; relation: string }>
-      aliases: string[]
-      sources: string[]
-      snapshotId: string | null
-    }
-  >,
-): { linkCounts: Map<string, number>; dedupedEdges: GraphEdge[] } {
-  const linkCounts = new Map<string, number>()
-  for (const [id] of nodeMap) {
-    linkCounts.set(id, 0)
+type WikiGraphNodeRecord = {
+  id: string
+  label: string
+  type: string
+  path: string
+  links: string[]
+  relationLinks: Array<{ target: string; relation: string }>
+  aliases: string[]
+  sources: string[]
+  snapshotId: string | null
+}
+
+function recordWikiEdge(
+  edge: GraphEdge,
+  rawEdges: GraphEdge[],
+  linkCounts: Map<string, number>,
+): void {
+  rawEdges.push(edge)
+  linkCounts.set(edge.source, (linkCounts.get(edge.source) ?? 0) + 1)
+  linkCounts.set(edge.target, (linkCounts.get(edge.target) ?? 0) + 1)
+}
+
+function appendDirectWikiNodeEdges(
+  sourceId: string,
+  nodeData: WikiGraphNodeRecord,
+  nodeMap: Map<string, WikiGraphNodeRecord>,
+  rawEdges: GraphEdge[],
+  linkCounts: Map<string, number>,
+): void {
+  const relationTargets = new Set<string>()
+  for (const link of nodeData.relationLinks) {
+    relationTargets.add(link.target)
+    const targetId = resolveTarget(link.target, nodeMap)
+    if (targetId === null || targetId === sourceId) continue
+    recordWikiEdge(
+      { source: sourceId, target: targetId, weight: 1, relation: link.relation, sources: nodeData.sources },
+      rawEdges,
+      linkCounts,
+    )
   }
-
-  const rawEdges: GraphEdge[] = []
-
-  for (const [sourceId, nodeData] of nodeMap) {
-    const relationLinksByTarget = new Map<string, string[]>()
-    for (const link of nodeData.relationLinks) {
-      relationLinksByTarget.set(link.target, [...(relationLinksByTarget.get(link.target) ?? []), link.relation])
-    }
-
-    for (const link of nodeData.relationLinks) {
-      const targetId = resolveTarget(link.target, nodeMap)
-      if (targetId === null || targetId === sourceId) continue
-      rawEdges.push({ source: sourceId, target: targetId, weight: 1, relation: link.relation, sources: nodeData.sources })
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
-    }
-
-    for (const targetRaw of nodeData.links) {
-      if (relationLinksByTarget.has(targetRaw)) continue
-      const targetId = resolveTarget(targetRaw, nodeMap)
-      if (targetId === null || targetId === sourceId) continue
-      rawEdges.push({ source: sourceId, target: targetId, weight: 1, sources: nodeData.sources })
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
-    }
+  for (const targetRaw of nodeData.links) {
+    if (relationTargets.has(targetRaw)) continue
+    const targetId = resolveTarget(targetRaw, nodeMap)
+    if (targetId === null || targetId === sourceId) continue
+    recordWikiEdge(
+      { source: sourceId, target: targetId, weight: 1, sources: nodeData.sources },
+      rawEdges,
+      linkCounts,
+    )
   }
+}
 
+function appendSnapshotFallbackEdges(
+  nodeMap: Map<string, WikiGraphNodeRecord>,
+  rawEdges: GraphEdge[],
+  linkCounts: Map<string, number>,
+): void {
   for (const [sourceId, nodeData] of nodeMap) {
     if (!NOVEL_ENTITY_TYPES.has(nodeData.type) || !nodeData.snapshotId || (linkCounts.get(sourceId) ?? 0) > 0) continue
     const chapterIds = Array.from(nodeMap.values())
       .filter((node) => node.id !== sourceId && node.type === "chapter" && node.snapshotId === nodeData.snapshotId)
       .map((node) => node.id)
     for (const targetId of chapterIds) {
-      rawEdges.push({ source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources })
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
+      recordWikiEdge(
+        { source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources },
+        rawEdges,
+        linkCounts,
+      )
     }
   }
+}
 
+function dedupeRawWikiEdges(rawEdges: readonly GraphEdge[]): GraphEdge[] {
   const seenEdges = new Set<string>()
   const dedupedEdges: GraphEdge[] = []
   for (const edge of rawEdges) {
@@ -459,7 +473,22 @@ function collectWikiGraphEdges(
       dedupedEdges.push(edge)
     }
   }
-  return { linkCounts, dedupedEdges }
+  return dedupedEdges
+}
+
+function collectWikiGraphEdges(
+  nodeMap: Map<string, WikiGraphNodeRecord>,
+): { linkCounts: Map<string, number>; dedupedEdges: GraphEdge[] } {
+  const linkCounts = new Map<string, number>()
+  for (const [id] of nodeMap) {
+    linkCounts.set(id, 0)
+  }
+  const rawEdges: GraphEdge[] = []
+  for (const [sourceId, nodeData] of nodeMap) {
+    appendDirectWikiNodeEdges(sourceId, nodeData, nodeMap, rawEdges, linkCounts)
+  }
+  appendSnapshotFallbackEdges(nodeMap, rawEdges, linkCounts)
+  return { linkCounts, dedupedEdges: dedupeRawWikiEdges(rawEdges) }
 }
 
 /**

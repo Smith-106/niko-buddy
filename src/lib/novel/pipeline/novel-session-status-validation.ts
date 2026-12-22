@@ -205,6 +205,40 @@ export function buildDraftWriteFiles(
   return { filePath, files }
 }
 
+function pickStatusOverride<K extends keyof NovelSessionStatus & keyof BuildLifecycleStatusOverrides>(
+  base: NovelSessionStatus,
+  overrides: BuildLifecycleStatusOverrides,
+  key: K,
+): NovelSessionStatus[K] {
+  return (key in overrides ? overrides[key] : base[key]) as NovelSessionStatus[K]
+}
+
+function buildOptionalStatusExtensions(
+  base: NovelSessionStatus,
+  overrides: BuildLifecycleStatusOverrides,
+): Partial<NovelSessionStatus> {
+  const out: Partial<NovelSessionStatus> = {}
+  const optionalKeys = [
+    "llm_cache_telemetry",
+    "l9_lift_report",
+    "book_optimization",
+    "external_draft_revisions",
+    "external_draft_states",
+    "pending_rewrites",
+    "review_interval",
+    "last_global_review_chapter",
+    "arc_settlement_completed",
+    "book_completed",
+  ] as const
+  for (const key of optionalKeys) {
+    const val = pickStatusOverride(base, overrides, key)
+    if (val !== undefined) {
+      ;(out as Record<string, unknown>)[key] = val
+    }
+  }
+  return out
+}
+
 /**
  * Pure field-construction helper backing `buildNextStatus` / `buildLifecycleStatus`.
  */
@@ -223,69 +257,9 @@ export function computeNextStatusFields(
   const decisionGates = "decision_gates" in overrides
     ? cloneDecisionGates(overrides.decision_gates)
     : base.decision_gates
-  const resumeCheckpoint = "resume_checkpoint" in overrides
-    ? overrides.resume_checkpoint
-    : base.resume_checkpoint
   const evidenceRefs = "evidence_refs" in overrides
     ? (overrides.evidence_refs ?? base.evidence_refs)
     : base.evidence_refs
-  const dimensionResults = "dimension_results" in overrides
-    ? overrides.dimension_results
-    : base.dimension_results
-  const stageMetrics = "stage_metrics" in overrides
-    ? overrides.stage_metrics
-    : base.stage_metrics
-  const llmCacheTelemetry = "llm_cache_telemetry" in overrides
-    ? overrides.llm_cache_telemetry
-    : base.llm_cache_telemetry
-  const l9LiftReport = "l9_lift_report" in overrides
-    ? overrides.l9_lift_report
-    : base.l9_lift_report
-  const reviewJob = "review_job" in overrides
-    ? overrides.review_job
-    : base.review_job
-  const chaseDebt = "chase_debt" in overrides
-    ? overrides.chase_debt
-    : base.chase_debt
-  const deAiBatch = "de_ai_batch" in overrides
-    ? overrides.de_ai_batch
-    : base.de_ai_batch
-  const bookOptimization = "book_optimization" in overrides
-    ? overrides.book_optimization
-    : base.book_optimization
-  const stepDigest = "step_digest" in overrides
-    ? overrides.step_digest
-    : base.step_digest
-  const routeShellMode = "route_shell_mode" in overrides
-    ? overrides.route_shell_mode
-    : base.route_shell_mode
-  const canonMigration = "canon_migration" in overrides
-    ? overrides.canon_migration
-    : base.canon_migration
-  const antiAiMode = "anti_ai_mode" in overrides
-    ? overrides.anti_ai_mode
-    : base.anti_ai_mode
-  const externalDraftRevisions = "external_draft_revisions" in overrides
-    ? overrides.external_draft_revisions
-    : base.external_draft_revisions
-  const externalDraftStates = "external_draft_states" in overrides
-    ? overrides.external_draft_states
-    : base.external_draft_states
-  const pendingRewrites = "pending_rewrites" in overrides
-    ? overrides.pending_rewrites
-    : base.pending_rewrites
-  const reviewInterval = "review_interval" in overrides
-    ? overrides.review_interval
-    : base.review_interval
-  const lastGlobalReviewChapter = "last_global_review_chapter" in overrides
-    ? overrides.last_global_review_chapter
-    : base.last_global_review_chapter
-  const arcSettlementCompleted = "arc_settlement_completed" in overrides
-    ? overrides.arc_settlement_completed
-    : base.arc_settlement_completed
-  const bookCompleted = "book_completed" in overrides
-    ? overrides.book_completed
-    : base.book_completed
   return {
     schema_version: base.schema_version,
     session_id: base.session_id,
@@ -300,27 +274,18 @@ export function computeNextStatusFields(
     current_task: currentTask,
     draft,
     decision_gates: decisionGates,
-    resume_checkpoint: resumeCheckpoint,
+    resume_checkpoint: pickStatusOverride(base, overrides, "resume_checkpoint"),
     evidence_refs: evidenceRefs,
-    dimension_results: dimensionResults,
-    stage_metrics: stageMetrics,
-    ...(llmCacheTelemetry !== undefined ? { llm_cache_telemetry: llmCacheTelemetry } : {}),
-    ...(l9LiftReport !== undefined ? { l9_lift_report: l9LiftReport } : {}),
-    review_job: reviewJob,
-    chase_debt: chaseDebt,
-    de_ai_batch: deAiBatch,
-    ...(bookOptimization !== undefined ? { book_optimization: bookOptimization } : {}),
-    step_digest: stepDigest,
-    route_shell_mode: routeShellMode,
-    canon_migration: canonMigration,
-    anti_ai_mode: antiAiMode,
-    ...(externalDraftRevisions !== undefined ? { external_draft_revisions: externalDraftRevisions } : {}),
-    ...(externalDraftStates !== undefined ? { external_draft_states: externalDraftStates } : {}),
-    ...(pendingRewrites !== undefined ? { pending_rewrites: pendingRewrites } : {}),
-    ...(reviewInterval !== undefined ? { review_interval: reviewInterval } : {}),
-    ...(lastGlobalReviewChapter !== undefined ? { last_global_review_chapter: lastGlobalReviewChapter } : {}),
-    ...(arcSettlementCompleted !== undefined ? { arc_settlement_completed: arcSettlementCompleted } : {}),
-    ...(bookCompleted !== undefined ? { book_completed: bookCompleted } : {}),
+    dimension_results: pickStatusOverride(base, overrides, "dimension_results"),
+    stage_metrics: pickStatusOverride(base, overrides, "stage_metrics"),
+    review_job: pickStatusOverride(base, overrides, "review_job"),
+    chase_debt: pickStatusOverride(base, overrides, "chase_debt"),
+    de_ai_batch: pickStatusOverride(base, overrides, "de_ai_batch"),
+    step_digest: pickStatusOverride(base, overrides, "step_digest"),
+    route_shell_mode: pickStatusOverride(base, overrides, "route_shell_mode"),
+    canon_migration: pickStatusOverride(base, overrides, "canon_migration"),
+    anti_ai_mode: pickStatusOverride(base, overrides, "anti_ai_mode"),
+    ...buildOptionalStatusExtensions(base, overrides),
   }
 }
 

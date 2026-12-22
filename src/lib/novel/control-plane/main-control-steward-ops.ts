@@ -508,6 +508,52 @@ async function handleUpdateModelRoute(
   })
 }
 
+const WORKFLOW_NUMERIC_CLAMPERS: Readonly<Record<string, (value: number) => number>> = {
+  mainControlMaxRounds: clampMainControlMaxRounds,
+  chapterTargetChars: clampChapterTargetChars,
+  l9TargetOverall: clampL9TargetOverall,
+  l9MaxLiftRounds: clampL9MaxLiftRounds,
+}
+
+function applyWorkflowConfigEntry(
+  k: string,
+  v: unknown,
+  safePatch: Partial<NovelConfig>,
+  rejectedKeys: string[],
+): void {
+  if (!ALLOWED_WORKFLOW_CONFIG_KEYS.has(k)) {
+    rejectedKeys.push(k)
+    return
+  }
+  const clamper = WORKFLOW_NUMERIC_CLAMPERS[k]
+  if (clamper) {
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+      rejectedKeys.push(k)
+      return
+    }
+    ;(safePatch as Record<string, unknown>)[k] = clamper(v)
+    return
+  }
+  if (WORKFLOW_BOOLEAN_KEYS.has(k)) {
+    if (typeof v !== "boolean") {
+      rejectedKeys.push(k)
+      return
+    }
+    ;(safePatch as Record<string, unknown>)[k] = v
+    return
+  }
+  if (k in WORKFLOW_ENUM_VALUES) {
+    const normalized = typeof v === "string" ? v.trim() : ""
+    if (!WORKFLOW_ENUM_VALUES[k].has(normalized)) {
+      rejectedKeys.push(k)
+      return
+    }
+    ;(safePatch as Record<string, unknown>)[k] = normalized
+    return
+  }
+  rejectedKeys.push(k)
+}
+
 async function handleUpdateWorkflowConfig(
   pp: string,
   params: Record<string, unknown>,
@@ -528,50 +574,7 @@ async function handleUpdateWorkflowConfig(
   const safePatch: Partial<NovelConfig> = {}
   const rejectedKeys: string[] = []
   for (const [k, v] of Object.entries(patchInput)) {
-    if (!ALLOWED_WORKFLOW_CONFIG_KEYS.has(k)) {
-      rejectedKeys.push(k)
-      continue
-    }
-    if (k === "mainControlMaxRounds") {
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        rejectedKeys.push(k)
-        continue
-      }
-      safePatch.mainControlMaxRounds = clampMainControlMaxRounds(v)
-    } else if (k === "chapterTargetChars") {
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        rejectedKeys.push(k)
-        continue
-      }
-      safePatch.chapterTargetChars = clampChapterTargetChars(v)
-    } else if (k === "l9TargetOverall") {
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        rejectedKeys.push(k)
-        continue
-      }
-      safePatch.l9TargetOverall = clampL9TargetOverall(v)
-    } else if (k === "l9MaxLiftRounds") {
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        rejectedKeys.push(k)
-        continue
-      }
-      safePatch.l9MaxLiftRounds = clampL9MaxLiftRounds(v)
-    } else if (WORKFLOW_BOOLEAN_KEYS.has(k)) {
-      if (typeof v !== "boolean") {
-        rejectedKeys.push(k)
-        continue
-      }
-      ;(safePatch as Record<string, unknown>)[k] = v
-    } else if (k in WORKFLOW_ENUM_VALUES) {
-      const normalized = typeof v === "string" ? v.trim() : ""
-      if (!WORKFLOW_ENUM_VALUES[k].has(normalized)) {
-        rejectedKeys.push(k)
-        continue
-      }
-      ;(safePatch as Record<string, unknown>)[k] = normalized
-    } else {
-      rejectedKeys.push(k)
-    }
+    applyWorkflowConfigEntry(k, v, safePatch, rejectedKeys)
   }
   if (Object.keys(safePatch).length === 0) {
     return `错误：update_workflow_config 未包含合法可写工作流字段（被拒绝字段：${rejectedKeys.join(", ") || "无"}）。`

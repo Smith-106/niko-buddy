@@ -623,26 +623,10 @@ export class AntiAiCandidatePool {
    * 标定 (synthetic-degraded): AI 语料 self-3gram 重合度 ~60-80%,
    * 人写语料对 AI 3-gram 重合度 ~15-30%。阈值 40% 为保守中间值。
    */
-  detectNGramOverlap(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
-    const useCalibrated = this._calibratedIndexMeta !== null
-    const ngoMin = useCalibrated
-      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.min
-      : ANTI_AI_THRESHOLDS.nGramOverlap.min
-    const ratioMin = useCalibrated
-      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.ratioMin
-      : 1.5
-    const ngrams = extractTextNGrams(text)
-    if (ngrams.length === 0) {
-      return {
-        factor: "nGramOverlap",
-        value: 0,
-        threshold: ngoMin,
-        warn: false,
-        description: "文本过短, 无法计算 n-gram 重合度",
-      }
-    }
-
-    const excludeSelfLayer = options?.excludeSelfLayer
+  private computeNGramOverlapStats(
+    ngrams: readonly string[],
+    excludeSelfLayer?: "ai" | "human",
+  ): { overlap: number; humanOverlap: number; aiRate: number; humanRate: number } {
     const selfCounts = (excludeSelfLayer === "ai" || excludeSelfLayer === "human") ? new Map<string, number>() : null
     if (selfCounts) {
       for (const ng of ngrams) selfCounts.set(ng, (selfCounts.get(ng) || 0) + 1)
@@ -663,16 +647,43 @@ export class AntiAiCandidatePool {
       if (effAiTotal > 0) aiRateSum += aiCount / effAiTotal
       if (effHumanTotal > 0) humanRateSum += humanCount / effHumanTotal
     }
-    const overlap = hits / ngrams.length
-    const humanOverlap = humanHits / ngrams.length
-    const aiRate = aiRateSum / ngrams.length
-    const humanRate = humanRateSum / ngrams.length
-    const normRatio = humanRate > 0 ? aiRate / humanRate : aiRate > 0 ? Number.POSITIVE_INFINITY : 0
+    return {
+      overlap: hits / ngrams.length,
+      humanOverlap: humanHits / ngrams.length,
+      aiRate: aiRateSum / ngrams.length,
+      humanRate: humanRateSum / ngrams.length,
+    }
+  }
 
+  detectNGramOverlap(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
+    const useCalibrated = this._calibratedIndexMeta !== null
+    const ngoMin = useCalibrated
+      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.min
+      : ANTI_AI_THRESHOLDS.nGramOverlap.min
+    const ratioMin = useCalibrated
+      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.ratioMin
+      : 1.5
+    const ngrams = extractTextNGrams(text)
+    if (ngrams.length === 0) {
+      return {
+        factor: "nGramOverlap",
+        value: 0,
+        threshold: ngoMin,
+        warn: false,
+        description: "文本过短, 无法计算 n-gram 重合度",
+      }
+    }
+
+    const { overlap, humanOverlap, aiRate, humanRate } = this.computeNGramOverlapStats(
+      ngrams,
+      options?.excludeSelfLayer,
+    )
+    const normRatio = humanRate > 0 ? aiRate / humanRate : aiRate > 0 ? Number.POSITIVE_INFINITY : 0
     const rateExceedsHuman = humanRate === 0 ? aiRate > 0 : aiRate > humanRate * ratioMin
     const warn = overlap > ngoMin && rateExceedsHuman
     const calBlock = ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapBlock
     const blockHit = useCalibrated && overlap >= calBlock.min && normRatio >= calBlock.ratioMin
+    const ratioLabel = humanRate > 0 ? (aiRate / humanRate).toFixed(2) : aiRate > 0 ? "∞" : "0.00"
 
     return {
       factor: "nGramOverlap",
@@ -682,7 +693,7 @@ export class AntiAiCandidatePool {
       ...(useCalibrated
         ? { normRatio: Number.isFinite(normRatio) ? normRatio : 999, blockThreshold: calBlock.min, blockHit }
         : {}),
-      description: `AI n-gram 重合度 ${(overlap * 100).toFixed(1)}% (人写覆盖 ${(humanOverlap * 100).toFixed(1)}%, 归一比率 ${humanRate > 0 ? (aiRate / humanRate).toFixed(2) : aiRate > 0 ? "∞" : "0.00"}x), 阈值 >${(ngoMin * 100).toFixed(0)}% 且频率显著高于人写参照时 warn`,
+      description: `AI n-gram 重合度 ${(overlap * 100).toFixed(1)}% (人写覆盖 ${(humanOverlap * 100).toFixed(1)}%, 归一比率 ${ratioLabel}x), 阈值 >${(ngoMin * 100).toFixed(0)}% 且频率显著高于人写参照时 warn`,
     }
   }
 
@@ -751,6 +762,32 @@ export class AntiAiCandidatePool {
    * 标定 (synthetic-degraded): AI 语料 self-指纹余弦 ~0.95-1.0,
    * 人写语料对 AI 指纹余弦 ~0.4-0.7。阈值 0.85 为保守值。
    */
+  private computePunctuationCosine(
+    allPunct: readonly string[],
+    punctCounts: Record<string, number>,
+    totalPunct: number,
+    refFingerprint: Record<string, number>,
+    refCounts: Record<string, number>,
+    useLoo: boolean,
+    effTotal: number,
+  ): number {
+    let dotProduct = 0
+    let refMag = 0
+    let textMag = 0
+    for (const ch of allPunct) {
+      const refFreq = useLoo
+        ? (effTotal > 0 ? Math.max(0, (refCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effTotal : 0)
+        : (refFingerprint[ch] ?? 0)
+      const textFreq = (punctCounts[ch] ?? 0) / totalPunct
+      dotProduct += refFreq * textFreq
+      refMag += refFreq * refFreq
+      textMag += textFreq * textFreq
+    }
+    const refMagSqrt = Math.sqrt(refMag)
+    const textMagSqrt = Math.sqrt(textMag)
+    return refMagSqrt > 0 && textMagSqrt > 0 ? dotProduct / (refMagSqrt * textMagSqrt) : 0
+  }
+
   detectPunctuationFingerprint(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
     const pfMin = ANTI_AI_THRESHOLDS.punctuationFingerprint.min
     const punctuationChars = "，。！？、；：\u201c\u201d''…—·～"
@@ -779,44 +816,16 @@ export class AntiAiCandidatePool {
     const useHumanLoo = excludeSelfLayer === "human" && this.humanPunctTotal > 0
     const effAiTotal = useAiLoo ? Math.max(0, this.aiPunctTotal - totalPunct) : 0
     const effHumanTotal = useHumanLoo ? Math.max(0, this.humanPunctTotal - totalPunct) : 0
-
-    // 计算余弦相似度 (与 AI 语料指纹)
     const allPunct = punctuationChars.split("")
-    let dotProduct = 0
-    let aiMag = 0
-    let textMag = 0
 
-    for (const ch of allPunct) {
-      const aiFreq = useAiLoo
-        ? (effAiTotal > 0 ? Math.max(0, (this.aiPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effAiTotal : 0)
-        : (this.aiPunctuationFingerprint[ch] ?? 0)
-      const textFreq = (punctCounts[ch] ?? 0) / totalPunct
-      dotProduct += aiFreq * textFreq
-      aiMag += aiFreq * aiFreq
-      textMag += textFreq * textFreq
-    }
-
-    const aiMagSqrt = Math.sqrt(aiMag)
-    const textMagSqrt = Math.sqrt(textMag)
-    const cosineSimilarity = aiMagSqrt > 0 && textMagSqrt > 0
-      ? dotProduct / (aiMagSqrt * textMagSqrt)
-      : 0
-
-    // 同时计算与人写指纹的相似度作为参照
-    let humanDotProduct = 0
-    let humanMag = 0
-    for (const ch of allPunct) {
-      const humanFreq = useHumanLoo
-        ? (effHumanTotal > 0 ? Math.max(0, (this.humanPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effHumanTotal : 0)
-        : (this.humanPunctuationFingerprint[ch] ?? 0)
-      const textFreq = (punctCounts[ch] ?? 0) / totalPunct
-      humanDotProduct += humanFreq * textFreq
-      humanMag += humanFreq * humanFreq
-    }
-    const humanMagSqrt = Math.sqrt(humanMag)
-    const humanSimilarity = humanMagSqrt > 0 && textMagSqrt > 0
-      ? humanDotProduct / (humanMagSqrt * textMagSqrt)
-      : 0
+    const cosineSimilarity = this.computePunctuationCosine(
+      allPunct, punctCounts, totalPunct,
+      this.aiPunctuationFingerprint, this.aiPunctCounts, useAiLoo, effAiTotal,
+    )
+    const humanSimilarity = this.computePunctuationCosine(
+      allPunct, punctCounts, totalPunct,
+      this.humanPunctuationFingerprint, this.humanPunctCounts, useHumanLoo, effHumanTotal,
+    )
 
     // warn: 接近 AI 指纹且远于人写指纹
     const warn = cosineSimilarity > pfMin && cosineSimilarity > humanSimilarity * 1.2

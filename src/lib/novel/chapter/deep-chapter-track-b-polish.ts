@@ -4,10 +4,7 @@
  * 从 deep-chapter-review-repair-helpers.ts 拆出以保持 helpers 模块低于 1200 行阈值（C-02），
  * 并委派给 deep-chapter-l9-lifter.ts 执行单轮兼容润色或多轮 Track L9 自动抬分闭环。
  */
-import {
-  runTrackL9AutoLifter,
-  type TrackL9LiftReport,
-} from "./deep-chapter-l9-lifter"
+import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 import type {
   ReviewRepairRuntimeState,
   ReviewRepairSharedContext,
@@ -19,5 +16,6 @@ export async function runTrackBLiteraryPolish(
   knownProperNouns: readonly string[],
   characterNames: readonly string[] = [],
 ): Promise<TrackL9LiftReport | undefined> {
+  const { runTrackL9AutoLifter } = await import("./deep-chapter-l9-lifter")
   return runTrackL9AutoLifter(ctx, state, knownProperNouns, characterNames)
 }

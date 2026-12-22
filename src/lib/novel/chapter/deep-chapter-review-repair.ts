@@ -47,6 +47,56 @@ export type {
   RunReviewAndRepairParams,
 }
 
+function createInitialReviewRepairState(
+  draftContent: string,
+  resumeCheckpoint: RunReviewAndRepairParams["generation"]["resumeCheckpoint"],
+): ReviewRepairRuntimeState {
+  return {
+    reviewResults: hasCheckpointReview(resumeCheckpoint) ? resumeCheckpoint.reviewResults : [],
+    decisionGates: resumeCheckpoint?.decisionGates ?? emptyDecisionGates(),
+    retryCount: resumeCheckpoint?.retryCount ?? 0,
+    manualReviewRequired: Boolean(resumeCheckpoint?.manualReviewRequired),
+    reviewParseFailedFlag: false,
+    semanticallyReviewedContent: undefined,
+    latestDimensionResults:
+      resumeCheckpoint?.dimensionResults && Object.keys(resumeCheckpoint.dimensionResults).length > 0
+        ? resumeCheckpoint.dimensionResults
+        : undefined,
+    currentContent: draftContent,
+    revised: false,
+    resettled: false,
+    lastRepairScope: undefined,
+    latestStyleDrift: undefined,
+    blockingIssues: [],
+    prevCandidate: null,
+    slopHistory: new SlopHistoryTracker(),
+    paretoTracker: createParetoRepairTracker(),
+    l9LiftReport: undefined,
+  }
+}
+
+function buildReviewAndRepairResult(state: ReviewRepairRuntimeState): ReviewAndRepairResult {
+  return {
+    reviewResults: state.reviewResults,
+    decisionGates: state.decisionGates,
+    retryCount: state.retryCount,
+    manualReviewRequired: state.manualReviewRequired,
+    currentContent: state.currentContent,
+    revised: state.revised,
+    ...(state.resettled ? { resettled: true } : {}),
+    manualHandoff: false,
+    semanticallyReviewedContent: state.semanticallyReviewedContent,
+    ...(state.latestDimensionResults ? { dimensionResults: state.latestDimensionResults } : {}),
+    ...(state.lastRepairScope ? { repairScope: state.lastRepairScope } : {}),
+    ...(state.latestStyleDrift ? {
+      fingerprintDriftGate: state.latestStyleDrift.fingerprintDriftGate,
+      styleDriftReport: state.latestStyleDrift.styleDriftReport,
+      properNounInvariance: state.latestStyleDrift.properNounInvariance,
+    } : {}),
+    ...(state.l9LiftReport ? { l9LiftReport: state.l9LiftReport } : {}),
+  }
+}
+
 /**
  * 阶段4-5：AI 审稿 + 自动返修循环 + 阶段5.7 Track B 可选文学抛光。
  * 采用具名参数对象以守卫函数签名可读性与调用点显式契约（A-22）。
@@ -82,28 +132,7 @@ export async function runReviewAndRepair(
     ),
   }
 
-  const state: ReviewRepairRuntimeState = {
-    reviewResults: hasCheckpointReview(resumeCheckpoint) ? resumeCheckpoint.reviewResults : [],
-    decisionGates: resumeCheckpoint?.decisionGates ?? emptyDecisionGates(),
-    retryCount: resumeCheckpoint?.retryCount ?? 0,
-    manualReviewRequired: Boolean(resumeCheckpoint?.manualReviewRequired),
-    reviewParseFailedFlag: false,
-    semanticallyReviewedContent: undefined,
-    latestDimensionResults:
-      resumeCheckpoint?.dimensionResults && Object.keys(resumeCheckpoint.dimensionResults).length > 0
-        ? resumeCheckpoint.dimensionResults
-        : undefined,
-    currentContent: draftContent,
-    revised: false,
-    resettled: false,
-    lastRepairScope: undefined,
-    latestStyleDrift: undefined,
-    blockingIssues: [],
-    prevCandidate: null,
-    slopHistory: new SlopHistoryTracker(),
-    paretoTracker: createParetoRepairTracker(),
-    l9LiftReport: undefined,
-  }
+  const state = createInitialReviewRepairState(draftContent, resumeCheckpoint)
 
   await runInitialStage4Review(ctx, state)
   await runResumedStage55Review(ctx, state)
@@ -148,23 +177,5 @@ export async function runReviewAndRepair(
   finalizeParetoSelection(ctx, state, knownProperNouns)
   await runTrackBLiteraryPolish(ctx, state, knownProperNouns, plateauCharacterNames)
 
-  return {
-    reviewResults: state.reviewResults,
-    decisionGates: state.decisionGates,
-    retryCount: state.retryCount,
-    manualReviewRequired: state.manualReviewRequired,
-    currentContent: state.currentContent,
-    revised: state.revised,
-    ...(state.resettled ? { resettled: true } : {}),
-    manualHandoff: false,
-    semanticallyReviewedContent: state.semanticallyReviewedContent,
-    ...(state.latestDimensionResults ? { dimensionResults: state.latestDimensionResults } : {}),
-    ...(state.lastRepairScope ? { repairScope: state.lastRepairScope } : {}),
-    ...(state.latestStyleDrift ? {
-      fingerprintDriftGate: state.latestStyleDrift.fingerprintDriftGate,
-      styleDriftReport: state.latestStyleDrift.styleDriftReport,
-      properNounInvariance: state.latestStyleDrift.properNounInvariance,
-    } : {}),
-    ...(state.l9LiftReport ? { l9LiftReport: state.l9LiftReport } : {}),
-  }
+  return buildReviewAndRepairResult(state)
 }

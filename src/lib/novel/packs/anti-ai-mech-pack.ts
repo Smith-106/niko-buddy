@@ -91,55 +91,44 @@ export const ANTI_AI_MECH_PACK_ID = "pack.anti-ai-mech"
 // 工厂
 // ============================================================================
 
-function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
-  const warnedFactors = statReport?.factors.filter((f) => f.warn) ?? []
-  const nGramFactor = statReport?.factors.find((f) => f.factor === "nGramOverlap")
-  const punctFactor = statReport?.factors.find((f) => f.factor === "punctuationFingerprint")
-  const selfRepFactor = statReport?.factors.find((f) => f.factor === "selfRepetition")
-  const nGramBlockHit =
-    nGramFactor?.blockHit === true ||
-    (nGramFactor?.warn === true &&
-      typeof nGramFactor.value === "number" &&
-      nGramFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min)
-  const punctBlockHit =
-    punctFactor?.blockHit === true ||
-    (punctFactor?.warn === true &&
-      typeof punctFactor.value === "number" &&
-      punctFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min)
-  const selfRepBlockHit =
-    selfRepFactor?.warn === true &&
-    typeof selfRepFactor.value === "number" &&
-    selfRepFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min
-  const calibratedSingleBlockHits: Array<{ factor: string; value: number; threshold: number }> = []
-  if (nGramFactor?.blockHit === true && typeof nGramFactor.value === "number") {
-    calibratedSingleBlockHits.push({
-      factor: "nGramOverlap",
-      value: nGramFactor.value,
-      threshold: nGramFactor.blockThreshold ?? ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min,
-    })
+interface AntiAiStatBlockHit {
+  factor: string
+  value: number
+  threshold: number
+}
+
+type AntiAiFactorEntry = AntiAiAnalysisReport["factors"][number]
+
+function isFactorBlockHit(factor: AntiAiFactorEntry | undefined, minThreshold: number, allowDirectBlockFlag: boolean): boolean {
+  if (!factor) return false
+  if (allowDirectBlockFlag && factor.blockHit === true) return true
+  return factor.warn === true && typeof factor.value === "number" && factor.value >= minThreshold
+}
+
+function collectStatBlockHits(
+  nGramFactor: AntiAiFactorEntry | undefined,
+  punctFactor: AntiAiFactorEntry | undefined,
+  selfRepFactor: AntiAiFactorEntry | undefined,
+): {
+  calibratedSingleBlockHits: AntiAiStatBlockHit[]
+  blockHits: AntiAiStatBlockHit[]
+  selfRepBlockHit: boolean
+} {
+  const calibratedSingleBlockHits: AntiAiStatBlockHit[] = []
+  const blockHits: AntiAiStatBlockHit[] = []
+  const calibratedSpecs: Array<{ name: string; factor: AntiAiFactorEntry | undefined; min: number }> = [
+    { name: "nGramOverlap", factor: nGramFactor, min: ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min },
+    { name: "punctuationFingerprint", factor: punctFactor, min: ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min },
+  ]
+  for (const { name, factor, min } of calibratedSpecs) {
+    if (factor?.blockHit === true && typeof factor.value === "number") {
+      calibratedSingleBlockHits.push({ factor: name, value: factor.value, threshold: factor.blockThreshold ?? min })
+    }
+    if (isFactorBlockHit(factor, min, true)) {
+      blockHits.push({ factor: name, value: factor!.value, threshold: factor!.blockThreshold ?? min })
+    }
   }
-  if (punctFactor?.blockHit === true && typeof punctFactor.value === "number") {
-    calibratedSingleBlockHits.push({
-      factor: "punctuationFingerprint",
-      value: punctFactor.value,
-      threshold: punctFactor.blockThreshold ?? ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min,
-    })
-  }
-  const blockHits: Array<{ factor: string; value: number; threshold: number }> = []
-  if (nGramBlockHit) {
-    blockHits.push({
-      factor: "nGramOverlap",
-      value: nGramFactor!.value,
-      threshold: nGramFactor!.blockThreshold ?? ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min,
-    })
-  }
-  if (punctBlockHit) {
-    blockHits.push({
-      factor: "punctuationFingerprint",
-      value: punctFactor!.value,
-      threshold: punctFactor!.blockThreshold ?? ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min,
-    })
-  }
+  const selfRepBlockHit = isFactorBlockHit(selfRepFactor, ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min, false)
   if (selfRepBlockHit) {
     blockHits.push({
       factor: "selfRepetition",
@@ -147,6 +136,19 @@ function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
       threshold: ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min,
     })
   }
+  return { calibratedSingleBlockHits, blockHits, selfRepBlockHit }
+}
+
+function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
+  const warnedFactors = statReport?.factors.filter((f) => f.warn) ?? []
+  const nGramFactor = statReport?.factors.find((f) => f.factor === "nGramOverlap")
+  const punctFactor = statReport?.factors.find((f) => f.factor === "punctuationFingerprint")
+  const selfRepFactor = statReport?.factors.find((f) => f.factor === "selfRepetition")
+  const { calibratedSingleBlockHits, blockHits, selfRepBlockHit } = collectStatBlockHits(
+    nGramFactor,
+    punctFactor,
+    selfRepFactor,
+  )
   const hasCoreDual =
     warnedFactors.some((f) => f.factor === "nGramOverlap") &&
     warnedFactors.some((f) => f.factor === "punctuationFingerprint")
@@ -169,8 +171,77 @@ function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
   }
 }
 
+type AntiAiStatSignals = ReturnType<typeof computeAntiAiStatSignals>
+
 function resolveBlockSeverity(mode: AntiAiMechPackInput["antiAiMode"]): RuleSeverity {
   return mode === "warn" ? "warning" : "error"
+}
+
+function makeSlopFinding(severity: RuleSeverity, message: string): readonly RawRuleFinding[] {
+  return [{ dimensionId: "slop_mechanical", severity, message }]
+}
+
+function evaluateSlopBlockSeverityFinding(
+  report: ReturnType<typeof slopScore>,
+  fineSignalsCount: number,
+  bypass: number,
+  blockSeverity: RuleSeverity,
+  getPoolReport: () => AntiAiAnalysisReport | null,
+): readonly RawRuleFinding[] {
+  const tier1Len = report.tier1Hits?.length ?? 0
+  const tier2Len = report.tier2Hits?.length ?? 0
+  const tier3Hits = report.tier3Hits ?? []
+  if (hasCalibratedSlopBlockEvidence(report, fineSignalsCount, bypass)) {
+    return makeSlopFinding(
+      blockSeverity,
+      `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${tier1Len} tier2:${tier2Len} tier3:${tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
+    )
+  }
+  const statCheck = computeAntiAiStatSignals(getPoolReport())
+  if (
+    statCheck.hasDualBlockHit ||
+    statCheck.calibratedSingleBlockHits.length > 0 ||
+    statCheck.extremeSelfRepValue !== null ||
+    statCheck.hasCalibratedStatWarn
+  ) {
+    return makeSlopFinding(blockSeverity, `反AI 跨模态协同阻断: 机械 slop penalty ${report.slopPenalty.toFixed(1)}/10 + 统计因子命中`)
+  }
+  return makeSlopFinding("warning", `机械 slop 高密度提醒: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${tier1Len} tier2:${tier2Len} tier3:0，无统计异常不硬挡)`)
+}
+
+function evaluateZeroTier3StatFinding(
+  input: AntiAiMechPackInput,
+  signals: AntiAiStatSignals,
+  fineSignals: readonly AntiAiDimensionSignal[],
+  blockSeverity: RuleSeverity,
+): readonly RawRuleFinding[] {
+  const fmtHits = (hits: readonly AntiAiStatBlockHit[]) =>
+    hits.map((h) => `${h.factor}=${h.value.toFixed(2)}>=${h.threshold}`).join(", ")
+  if (signals.hasDualBlockHit) {
+    return makeSlopFinding(blockSeverity, `反AI 统计标定 block 阈值协同阻断 (${fmtHits(signals.blockHits)})`)
+  }
+  if (signals.calibratedSingleBlockHits.length > 0) {
+    return makeSlopFinding(blockSeverity, `反AI 真实语料标定 block 阈值阻断 (${fmtHits(signals.calibratedSingleBlockHits)})`)
+  }
+  if (signals.extremeSelfRepValue !== null) {
+    return makeSlopFinding(
+      blockSeverity,
+      `反AI 极端自复读单因子阻断 (selfRepetition=${signals.extremeSelfRepValue.toFixed(2)}>=${signals.selfRepExtremeThreshold.toFixed(2)})`,
+    )
+  }
+  if (fineSignals.length >= 1 && (signals.hasCoreDual || signals.hasAnyBlockHit || signals.hasCalibratedStatWarn)) {
+    return makeSlopFinding(
+      blockSeverity,
+      `反AI 跨模态协同阻断 (统计校准信号 + 细粒度 AI 维度 ${fineSignals.length} 项): ${fineSignals.slice(0, 3).map((s) => s.dimensionId).join(" / ")}`,
+    )
+  }
+  if (input.escalateCompositeToError && signals.hasCoreDual && signals.warnedFactors.length >= 3) {
+    return makeSlopFinding(
+      blockSeverity,
+      `反AI 统计多因子协同阻断: ${signals.warnedFactors.length} 项统计因子同时触发 (${signals.warnedFactors.map((f) => f.factor).join(" + ")})`,
+    )
+  }
+  return []
 }
 
 function evaluateSlopTier3Rule(
@@ -182,103 +253,28 @@ function evaluateSlopTier3Rule(
 ): readonly RawRuleFinding[] {
   if (!hasText || input.antiAiMode === "off") return []
   const blockSeverity = resolveBlockSeverity(input.antiAiMode)
-  // 共享预计算复用：调用方已预计算 features 时直接消费规范化文本
-  // （省一次全文 normalizeText 扫描；幂等重入安全，结果与传原文一致）；
-  // 未提供时回退原文，与 review-adapter 现行调用完全同口径。
   const scanText = input.features?.normalizedText ?? text
   const report = slopScore(scanText)
-  const tier1Len = report.tier1Hits?.length ?? 0
-  const tier2Len = report.tier2Hits?.length ?? 0
   const tier3Hits = report.tier3Hits ?? []
   const fineSignals = getFineSignals()
   const bypass = input.features?.bypassCount ?? report.bypassCount ?? 0
   if (classifySlop(report) === "block") {
-    const corroborated = hasCalibratedSlopBlockEvidence(report, fineSignals.length, bypass)
-    if (corroborated) {
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${tier1Len} tier2:${tier2Len} tier3:${tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
-      }]
-    }
-    const statCheck = computeAntiAiStatSignals(getPoolReport())
-    if (statCheck.hasDualBlockHit || statCheck.calibratedSingleBlockHits.length > 0 || statCheck.extremeSelfRepValue !== null || statCheck.hasCalibratedStatWarn) {
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 跨模态协同阻断: 机械 slop penalty ${report.slopPenalty.toFixed(1)}/10 + 统计因子命中`,
-      }]
-    }
-    return [{
-      dimensionId: "slop_mechanical",
-      severity: "warning",
-      message: `机械 slop 高密度提醒: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${tier1Len} tier2:${tier2Len} tier3:0，无统计异常不硬挡)`,
-    }]
+    return evaluateSlopBlockSeverityFinding(report, fineSignals.length, bypass, blockSeverity, getPoolReport)
   }
-  const {
-    warnedFactors,
-    blockHits,
-    calibratedSingleBlockHits,
-    hasAnyBlockHit,
-    hasDualBlockHit,
-    hasCoreDual,
-    hasCalibratedStatWarn,
-    extremeSelfRepValue,
-    selfRepExtremeThreshold,
-  } = computeAntiAiStatSignals(getPoolReport())
-
+  const signals = computeAntiAiStatSignals(getPoolReport())
   if (tier3Hits.length === 0) {
-    if (hasDualBlockHit) {
-      const detail = blockHits.map((h) => `${h.factor}=${h.value.toFixed(2)}>=${h.threshold}`).join(", ")
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 统计标定 block 阈值协同阻断 (${detail})`,
-      }]
-    }
-    if (calibratedSingleBlockHits.length > 0) {
-      const detail = calibratedSingleBlockHits.map((h) => `${h.factor}=${h.value.toFixed(2)}>=${h.threshold}`).join(", ")
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 真实语料标定 block 阈值阻断 (${detail})`,
-      }]
-    }
-    if (extremeSelfRepValue !== null) {
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 极端自复读单因子阻断 (selfRepetition=${extremeSelfRepValue.toFixed(2)}>=${selfRepExtremeThreshold.toFixed(2)})`,
-      }]
-    }
-    if (fineSignals.length >= 1 && (hasCoreDual || hasAnyBlockHit || hasCalibratedStatWarn)) {
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 跨模态协同阻断 (统计校准信号 + 细粒度 AI 维度 ${fineSignals.length} 项): ${fineSignals.slice(0, 3).map((s) => s.dimensionId).join(" / ")}`,
-      }]
-    }
-    if (input.escalateCompositeToError && hasCoreDual && warnedFactors.length >= 3) {
-      return [{
-        dimensionId: "slop_mechanical",
-        severity: blockSeverity,
-        message: `反AI 统计多因子协同阻断: ${warnedFactors.length} 项统计因子同时触发 (${warnedFactors.map((f) => f.factor).join(" + ")})`,
-      }]
-    }
-    return []
+    return evaluateZeroTier3StatFinding(input, signals, fineSignals, blockSeverity)
   }
-  if (hasCoreDual || hasAnyBlockHit || hasCalibratedStatWarn) {
-    return [{
-      dimensionId: "slop_mechanical",
-      severity: blockSeverity,
-      message: `反AI 跨模态协同阻断 (统计${hasCoreDual ? "双因子" : "block阈值"} + 机械句式 TIER3 ${tier3Hits.length} 类): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
-    }]
+  if (signals.hasCoreDual || signals.hasAnyBlockHit || signals.hasCalibratedStatWarn) {
+    return makeSlopFinding(
+      blockSeverity,
+      `反AI 跨模态协同阻断 (统计${signals.hasCoreDual ? "双因子" : "block阈值"} + 机械句式 TIER3 ${tier3Hits.length} 类): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+    )
   }
-  return [{
-    dimensionId: "slop_mechanical",
-    severity: "warning",
-    message: `机械句式 TIER3 命中 ${tier3Hits.length} 类 (共 ${tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
-  }]
+  return makeSlopFinding(
+    "warning",
+    `机械句式 TIER3 命中 ${tier3Hits.length} 类 (共 ${tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+  )
 }
 
 const FINE_DIM_RULE_ID: Readonly<Record<AntiAiMechDimensionId, string>> = {

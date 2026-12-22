@@ -20,16 +20,7 @@ import {
   clampL9TargetOverall,
 } from "@/lib/novel-config-defaults"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  L9_CONSISTENCY_FLOOR,
-  L9_DIMENSIONS,
-  applyJudgeCalibration,
-  computeMedian,
-  estimateJudgeCalibrationOffsets,
-  type L9DimensionScores,
-  type L9JudgeCalibrationOffset,
-  type L9JudgeScoreSample,
-} from "../governance/l9-pairwise-calibrator"
+import { computeMedian } from "../governance/l9-pairwise-calibrator"
 import { scoreCandidate } from "../kernel/candidate-selector"
 import {
   detectPlateau,
@@ -39,18 +30,11 @@ import {
 import {
   buildTrackBMultiObjectiveConstraint,
   createDefaultTrackBMultiObjectivePolicy,
-  evaluateTrackBCandidate,
+  shouldAcceptTrackBPolishText,
   type TrackBMultiObjectivePolicy,
 } from "../kernel/track-b-multi-objective"
-import {
-  detectChorusSing,
-  detectRepeatedParagraphOpenings,
-  detectSilentStretch,
-  hasSevereProperNounViolation,
-  verifyProperNounInvariance,
-} from "../de-ai/mechanical-slop-detector"
 import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repair"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
 import { createDefaultStructureThrilPacingPlan } from "./chapter-structure-plan"
 import { formatStageThinking } from "./chapter-utils"
@@ -59,6 +43,17 @@ import {
   collectBlockingIssues,
   collectLiteraryPolishIssues,
 } from "./deep-chapter-decision-gates"
+import {
+  buildL9DebtTargetedDirective,
+  computeSixDimL9Snapshot,
+  detectL9StructuralSignals,
+  evaluateL9CandidateAcceptance,
+  type EvaluateL9CandidateDecision,
+  type EvaluateL9CandidateParams,
+  type L9StructuralDiagnosis,
+  type TrackL9DimensionDebt,
+  type TrackL9Snapshot,
+} from "./deep-chapter-l9-lifter-helpers"
 import { buildDeepChapterRevisionPrompt } from "./deep-chapter-prompts"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import {
@@ -80,7 +75,14 @@ import { assertNotAborted, formatReviewIssueList } from "./deep-chapter-utils"
 import { buildStructureFirstRewriteConstraint } from "./structure-first-rewrite"
 
 const L9_PLATEAU_CONFIG = { window: 2, epsilon: 0.15 } as const
-const L9_MONOTONIC_EPSILON = 0.01
+
+export type {
+  EvaluateL9CandidateDecision,
+  EvaluateL9CandidateParams,
+  L9StructuralDiagnosis,
+  TrackL9DimensionDebt,
+  TrackL9Snapshot,
+}
 
 export type TrackL9LiftStoppedReason =
   | "target_met"
@@ -89,24 +91,6 @@ export type TrackL9LiftStoppedReason =
   | "no_debt"
   | "gate_blocked"
   | "empty_output"
-
-export interface TrackL9DimensionDebt {
-  dimension: SixReviewDimensionKey
-  score: number
-  gap: number
-}
-
-export interface TrackL9Snapshot {
-  rawScores: Partial<Record<SixReviewDimensionKey, number>>
-  calibratedScores: Partial<Record<SixReviewDimensionKey, number>>
-  assessedCount: number
-  rawOverall: number | null
-  calibratedOverall: number | null
-  consistencyFloorMet: boolean
-  targetMet: boolean
-  judgeCalibrationApplied: boolean
-  debts: TrackL9DimensionDebt[]
-}
 
 export interface TrackL9LiftRoundTrace {
   round: number
@@ -138,349 +122,6 @@ export interface TrackL9LiftReport {
   judgeCalibrationApplied: boolean
   productHardGate: false
   rounds: TrackL9LiftRoundTrace[]
-}
-
-export interface L9StructuralDiagnosis {
-  flags: string[]
-  instructions: string[]
-}
-
-function roundScore(value: number): number {
-  return Math.round(value * 100) / 100
-}
-
-function resolveJudgeOffsets(
-  explicitOffsets?: readonly L9JudgeCalibrationOffset[],
-  calibrationSamples?: readonly L9JudgeScoreSample[],
-): readonly L9JudgeCalibrationOffset[] {
-  if (explicitOffsets && explicitOffsets.length > 0) return explicitOffsets
-  if (calibrationSamples && calibrationSamples.length > 0) {
-    return estimateJudgeCalibrationOffsets(calibrationSamples)
-  }
-  return []
-}
-
-function buildCompleteScoresForCalibration(
-  rawScores: Partial<Record<SixReviewDimensionKey, number>>,
-  fallbackAvg: number,
-): L9DimensionScores {
-  const out = {} as L9DimensionScores
-  for (const dim of L9_DIMENSIONS) {
-    const val = rawScores[dim]
-    out[dim] = typeof val === "number" && Number.isFinite(val) ? val : fallbackAvg
-  }
-  return out
-}
-
-/**
- * 从六维评审结果计算 Track L9 快照：提取有效分数、可选应用评委标尺校准、校验 P0 地板并排序缺口。
- */
-export function computeSixDimL9Snapshot(
-  dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | undefined,
-  targetOverall: number,
-  options?: {
-    judgeModel?: string
-    judgeOffsets?: readonly L9JudgeCalibrationOffset[]
-    calibrationSamples?: readonly L9JudgeScoreSample[]
-  },
-): TrackL9Snapshot {
-  const rawScores: Partial<Record<SixReviewDimensionKey, number>> = {}
-  const rawValues: number[] = []
-  for (const dim of L9_DIMENSIONS) {
-    const entry = dimensionResults?.[dim]
-    if (!entry || entry.executionFailed === true) continue
-    if (typeof entry.score === "number" && Number.isFinite(entry.score)) {
-      const clamped = Math.max(0, Math.min(10, roundScore(entry.score)))
-      rawScores[dim] = clamped
-      rawValues.push(clamped)
-    }
-  }
-  if (rawValues.length === 0) {
-    return {
-      rawScores,
-      calibratedScores: {},
-      assessedCount: 0,
-      rawOverall: null,
-      calibratedOverall: null,
-      consistencyFloorMet: true,
-      targetMet: false,
-      judgeCalibrationApplied: false,
-      debts: [],
-    }
-  }
-
-  const rawAvg = rawValues.reduce((sum, v) => sum + v, 0) / rawValues.length
-  const rawOverall = roundScore(rawAvg)
-  const offsets = resolveJudgeOffsets(options?.judgeOffsets, options?.calibrationSamples)
-  const judgeKey = options?.judgeModel?.trim() || offsets[0]?.judgeModel || ""
-  const matchedOffset = offsets.find((o) => o.judgeModel === judgeKey)
-
-  let calibratedScores: Partial<Record<SixReviewDimensionKey, number>> = { ...rawScores }
-  let judgeCalibrationApplied = false
-  if (matchedOffset) {
-    const sample: L9JudgeScoreSample = {
-      chapterId: "runtime",
-      judgeModel: matchedOffset.judgeModel,
-      sampleIndex: 1,
-      scores: buildCompleteScoresForCalibration(rawScores, rawAvg),
-      overall: rawOverall,
-    }
-    const [calibrated] = applyJudgeCalibration([sample], [matchedOffset])
-    if (calibrated) {
-      calibratedScores = {}
-      for (const dim of L9_DIMENSIONS) {
-        if (rawScores[dim] !== undefined) {
-          calibratedScores[dim] = roundScore(calibrated.scores[dim])
-        }
-      }
-      judgeCalibrationApplied = true
-    }
-  }
-
-  const calValues = L9_DIMENSIONS
-    .map((dim) => calibratedScores[dim])
-    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
-  const calibratedOverall = calValues.length > 0
-    ? roundScore(calValues.reduce((sum, v) => sum + v, 0) / calValues.length)
-    : rawOverall
-
-  const consScore = calibratedScores.consistency
-  const contScore = calibratedScores.continuity
-  const consistencyFloorMet =
-    (consScore === undefined || consScore >= L9_CONSISTENCY_FLOOR)
-    && (contScore === undefined || contScore >= L9_CONSISTENCY_FLOOR)
-
-  const debts: TrackL9DimensionDebt[] = []
-  for (const dim of L9_DIMENSIONS) {
-    const score = calibratedScores[dim]
-    if (score !== undefined && score < targetOverall) {
-      debts.push({
-        dimension: dim,
-        score,
-        gap: roundScore(targetOverall - score),
-      })
-    }
-  }
-  debts.sort((a, b) => b.gap - a.gap)
-
-  const targetMet =
-    rawValues.length >= 4
-    && consistencyFloorMet
-    && calibratedOverall !== null
-    && calibratedOverall >= targetOverall
-
-  return {
-    rawScores,
-    calibratedScores,
-    assessedCount: rawValues.length,
-    rawOverall,
-    calibratedOverall,
-    consistencyFloorMet,
-    targetMet,
-    judgeCalibrationApplied,
-    debts,
-  }
-}
-
-/**
- * 机械层结构缺口诊断（零 LLM）：检测轮唱、角色静默段与高频重复段落开头，供平台期结构手术使用。
- */
-export function detectL9StructuralSignals(
-  text: string,
-  characterNames: readonly string[] = [],
-): L9StructuralDiagnosis {
-  const flags: string[] = []
-  const instructions: string[] = []
-
-  const chorusHits = detectChorusSing(text)
-  if (chorusHits.length > 0) {
-    const first = chorusHits[0]
-    flags.push(`chorus_sing:${chorusHits.length}@p${first.para}`)
-    instructions.push(
-      `- 消除轮唱（命中 ${chorusHits.length} 处，首处约第 ${first.para} 段）：合并或删去连续齐声喊话，改为 1-2 个带立场分歧的具体动作与短台词。`,
-    )
-  }
-
-  const silentHits = detectSilentStretch(text, characterNames)
-  if (silentHits.length > 0) {
-    const worst = silentHits[0]
-    flags.push(`silent_stretch:p${worst.fromPara}-p${worst.toPara}`)
-    instructions.push(
-      `- 补足关键角色在场锚（第 ${worst.fromPara}-${worst.toPara} 段连续缺席）：插入 1-2 处自然反应/物件/视角呼应，避免群体失声。`,
-    )
-  }
-
-  const openingHits = detectRepeatedParagraphOpenings(text)
-  if (openingHits.length > 0) {
-    const top = openingHits[0]
-    flags.push(`repeated_opening:${top.opening}x${top.count}`)
-    instructions.push(
-      `- 打破重复段落开头（「${top.opening}」重复 ${top.count} 次）：改写段首句式，交替使用动作切入、环境反衬、对话直入。`,
-    )
-  }
-
-  return { flags, instructions }
-}
-
-/**
- * 生成 Track L9 债务定向抬分指令（整合爽感/节奏专项 + 追读/人设缺口 + 结构手术 + 多目标护栏）。
- */
-export function buildL9DebtTargetedDirective(params: {
-  snapshot: TrackL9Snapshot
-  targetOverall: number
-  round: number
-  maxRounds: number
-  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
-  literaryContract?: ReviewRepairSharedContext["chapterLiteraryContract"]
-  policy: TrackBMultiObjectivePolicy
-  structuralDiagnosis?: L9StructuralDiagnosis
-  useStructureSurgery: boolean
-}): string {
-  const {
-    snapshot, targetOverall, round, maxRounds, dimensionResults,
-    literaryContract, policy, structuralDiagnosis, useStructureSurgery,
-  } = params
-  const sections: string[] = []
-
-  const thrillPacing = buildThrillPacingRepairDirective({
-    dimensionResults,
-    p0Blocked: false,
-    literaryContract,
-    thresholds: {
-      thrillTarget: Math.min(targetOverall, 9.0),
-      pacingTarget: Math.min(targetOverall, 9.0),
-    },
-  })
-  if (thrillPacing) sections.push(thrillPacing)
-
-  const lines: string[] = [
-    `【Track L9 自动抬分指令（第 ${round}/${maxRounds} 轮 · 目标均分 ${targetOverall.toFixed(1)}）】`,
-    `- 当前校准均分：${snapshot.calibratedOverall !== null ? snapshot.calibratedOverall.toFixed(2) : "n/a"}（本阶段属 Track B 质量增强，productHardGate=false；严禁破坏 Consistency P0 与 Anti-AI P1）。`,
-  ]
-  for (const debt of snapshot.debts.slice(0, 3)) {
-    if (debt.dimension === "pull") {
-      lines.push(
-        `- 追读力 pull（当前 ${debt.score.toFixed(1)}，差 ${debt.gap.toFixed(1)}）：在章尾最后 2-3 段落实不可逆信息差、迫近危机或具体选择钩子，避免平淡收尾。`,
-      )
-    } else if (debt.dimension === "character") {
-      lines.push(
-        `- 人设立体度 character（当前 ${debt.score.toFixed(1)}，差 ${debt.gap.toFixed(1)}）：通过潜台词、微动作与利益权衡体现人物一贯性格与声线差异，禁止工具人说教。`,
-      )
-    } else if (debt.dimension === "consistency" || debt.dimension === "continuity") {
-      lines.push(
-        `- 设定与连续性 ${debt.dimension}（当前 ${debt.score.toFixed(1)}）：优先消除细节含混与衔接断层，确保时间线、道具、伤势与人物认知 100% 闭环。`,
-      )
-    }
-  }
-  if (useStructureSurgery && structuralDiagnosis && structuralDiagnosis.instructions.length > 0) {
-    lines.push("【平台期结构手术模式（单轮 <= 3 处精准手术，拒绝泛化微调）】")
-    lines.push(...structuralDiagnosis.instructions.slice(0, 3))
-  }
-  sections.push(lines.join("\n"))
-  sections.push(buildTrackBMultiObjectiveConstraint(policy))
-  return sections.filter(Boolean).join("\n\n")
-}
-
-export interface EvaluateL9CandidateParams {
-  beforeText: string
-  afterText: string
-  beforeSnapshot: TrackL9Snapshot
-  afterSnapshot: TrackL9Snapshot
-  beforeSlop: number
-  afterSlop: number
-  policy: TrackBMultiObjectivePolicy
-  knownProperNouns: readonly string[]
-  blockingCount: number
-  reviewParseFailed: boolean
-  prePolishSemanticallyReviewed: boolean
-  postPolishSemanticCompleted: boolean
-  requireMonotonicGain: boolean
-}
-
-export interface EvaluateL9CandidateDecision {
-  accept: boolean
-  reason: string
-  fix1Violation: boolean
-}
-
-/**
- * 候选稿验收裁决：P0/P1 绝对硬拦 → FIX-1/Slop/受保护维退化 → 专名守恒 → P0 地板 → 单调抬分增益。
- */
-export function evaluateL9CandidateAcceptance(
-  params: EvaluateL9CandidateParams,
-): EvaluateL9CandidateDecision {
-  const {
-    beforeText, afterText, beforeSnapshot, afterSnapshot, beforeSlop, afterSlop,
-    policy, knownProperNouns, blockingCount, reviewParseFailed,
-    prePolishSemanticallyReviewed, postPolishSemanticCompleted, requireMonotonicGain,
-  } = params
-
-  if (reviewParseFailed) {
-    return { accept: false, reason: "抛光后复审输出不可解析（reviewParseFailed）", fix1Violation: false }
-  }
-  if (blockingCount > 0) {
-    return { accept: false, reason: `抛光引入 ${blockingCount} 个阻断问题（P0/P1 不可覆盖）`, fix1Violation: false }
-  }
-  if (prePolishSemanticallyReviewed && !postPolishSemanticCompleted) {
-    return { accept: false, reason: "润色后语义复核未完成，已回滚保留原已审稿", fix1Violation: false }
-  }
-
-  const trackBGuard = evaluateTrackBCandidate(
-    { scores: beforeSnapshot.calibratedScores, slopPenalty: beforeSlop },
-    { scores: afterSnapshot.calibratedScores, slopPenalty: afterSlop },
-    afterText,
-    policy,
-  )
-  if (!trackBGuard.accept) {
-    return {
-      accept: false,
-      reason: `多目标护栏拒绝：${trackBGuard.reason}${trackBGuard.fix1Violation ? "（FIX-1）" : ""}`,
-      fix1Violation: trackBGuard.fix1Violation,
-    }
-  }
-
-  if (knownProperNouns.length > 0) {
-    const nounCheck = verifyProperNounInvariance(beforeText, afterText, knownProperNouns)
-    if (hasSevereProperNounViolation(nounCheck)) {
-      return {
-        accept: false,
-        reason: `专名守恒违例（丢失=${nounCheck.dropped.length}，篡改=${nounCheck.altered.length}）`,
-        fix1Violation: false,
-      }
-    }
-  }
-
-  if (beforeSnapshot.consistencyFloorMet && !afterSnapshot.consistencyFloorMet) {
-    return {
-      accept: false,
-      reason: `Consistency/Continuity 跌破 ${L9_CONSISTENCY_FLOOR.toFixed(1)} 地板`,
-      fix1Violation: false,
-    }
-  }
-
-  if (
-    requireMonotonicGain
-    && beforeSnapshot.calibratedOverall !== null
-    && afterSnapshot.calibratedOverall !== null
-  ) {
-    const gain = roundScore(afterSnapshot.calibratedOverall - beforeSnapshot.calibratedOverall)
-    const equalWithBetterProfile =
-      Math.abs(gain) <= L9_MONOTONIC_EPSILON
-      && (afterSnapshot.debts.length < beforeSnapshot.debts.length || afterSlop < beforeSlop - 0.05)
-    if (gain <= L9_MONOTONIC_EPSILON && !equalWithBetterProfile) {
-      return {
-        accept: false,
-        reason: `未实现单调抬分（${beforeSnapshot.calibratedOverall.toFixed(2)} -> ${afterSnapshot.calibratedOverall.toFixed(2)}）`,
-        fix1Violation: false,
-      }
-    }
-  }
-
-  return {
-    accept: true,
-    reason: trackBGuard.reason,
-    fix1Violation: false,
-  }
 }
 
 interface L9BestSnapshot {
@@ -752,12 +393,13 @@ async function runSingleL9Round(params: SingleL9RoundParams): Promise<SingleL9Ro
   }
 
   const afterSlop = scoreCandidate(polishedContent)
-  const preCheck = evaluateTrackBCandidate(
-    { scores: {}, slopPenalty: best.slopPenalty },
-    { scores: {}, slopPenalty: afterSlop },
-    polishedContent,
-    trackBPolicy,
-  )
+  const preCheck = shouldAcceptTrackBPolishText({
+    beforeText: best.content,
+    afterText: polishedContent,
+    beforeSlop: best.slopPenalty,
+    afterSlop,
+    policy: trackBPolicy,
+  })
   if (!preCheck.accept) {
     const reason = `多目标护栏拒绝：${preCheck.reason}${preCheck.fix1Violation ? "（FIX-1）" : ""}`
     callbacks.onThinking?.(formatStageThinking("阶段5.7：文学抛光回退", `${reason}。已回退门控绿稿。`))
@@ -888,6 +530,139 @@ function announceL9Start(params: {
   ))
 }
 
+function resolveL9PlateauStep(params: {
+  autoLiftMode: boolean
+  round: number
+  overallHistory: readonly number[]
+  surgeryUsed: boolean
+  structuralDiagnosis: L9StructuralDiagnosis
+}): {
+  stopForPlateau: boolean
+  structuralAction: PostPlateauAction | undefined
+  useStructureSurgery: boolean
+  surgeryUsed: boolean
+} {
+  const { autoLiftMode, round, overallHistory, surgeryUsed, structuralDiagnosis } = params
+  if (!autoLiftMode || round <= 1 || overallHistory.length < L9_PLATEAU_CONFIG.window + 1) {
+    return { stopForPlateau: false, structuralAction: undefined, useStructureSurgery: false, surgeryUsed }
+  }
+  const plateau = detectPlateau(overallHistory, L9_PLATEAU_CONFIG)
+  if (!plateau.plateau) {
+    return { stopForPlateau: false, structuralAction: undefined, useStructureSurgery: false, surgeryUsed }
+  }
+  const structuralAction = recommendPostPlateauAction(
+    overallHistory,
+    surgeryUsed ? [] : structuralDiagnosis.flags,
+    L9_PLATEAU_CONFIG,
+  )
+  if (structuralAction === "keep-current") {
+    return { stopForPlateau: true, structuralAction, useStructureSurgery: false, surgeryUsed }
+  }
+  if (structuralAction === "diagnose-structure") {
+    return { stopForPlateau: false, structuralAction, useStructureSurgery: true, surgeryUsed: true }
+  }
+  return { stopForPlateau: false, structuralAction, useStructureSurgery: false, surgeryUsed }
+}
+
+function appendL9OverallHistory(
+  overallHistory: number[],
+  trace: TrackL9LiftRoundTrace,
+  best: L9BestSnapshot,
+): void {
+  const nextVal = trace.calibratedOverallAfter ?? best.l9Snapshot.calibratedOverall
+  if (nextVal !== null) overallHistory.push(nextVal)
+}
+
+function emitL9SummaryThinking(
+  callbacks: ReviewRepairSharedContext["params"]["callbacks"],
+  report: TrackL9LiftReport,
+  maxRounds: number,
+  rounds: readonly TrackL9LiftRoundTrace[],
+): void {
+  const medianTrace = computeMedian(
+    rounds
+      .map((r) => r.calibratedOverallAfter)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v)),
+  )
+  callbacks.onThinking?.(formatStageThinking(
+    "阶段5.7：Track L9 抬分收口",
+    `结束原因=${report.stoppedReason} · 轮次=${report.roundsExecuted}/${maxRounds}（采纳=${report.acceptedRounds}，回滚=${report.rolledBackRounds}）· 均分 ${report.initialOverall?.toFixed(2) ?? "n/a"} -> ${report.calibratedFinalOverall?.toFixed(2) ?? "n/a"}（轮次中位=${medianTrace.toFixed(2)}，targetMet=${report.targetMet}）`,
+  ))
+}
+
+function shouldSkipL9Lifter(
+  novelConfig: ReviewRepairSharedContext["params"]["generation"]["novelConfig"],
+  state: ReviewRepairRuntimeState,
+  autoLiftMode: boolean,
+  legacyPolishEnabled: boolean,
+  residualOptIn: boolean,
+): boolean {
+  if (!novelConfig.deepChapterReview) return true
+  if (!autoLiftMode && !legacyPolishEnabled && !residualOptIn) return true
+  return state.manualReviewRequired || collectBlockingIssues(state.decisionGates).length > 0
+}
+
+async function executeTrackL9LiftLoop(params: {
+  ctx: ReviewRepairSharedContext
+  state: ReviewRepairRuntimeState
+  initialBest: L9BestSnapshot
+  maxRounds: number
+  targetOverall: number
+  autoLiftMode: boolean
+  residualOptIn: boolean
+  literaryIssues: ReturnType<typeof collectLiteraryPolishIssues>
+  knownProperNouns: readonly string[]
+  namesForDiagnosis: readonly string[]
+}): Promise<{ best: L9BestSnapshot; rounds: TrackL9LiftRoundTrace[]; stoppedReason: TrackL9LiftStoppedReason }> {
+  const {
+    ctx, state, maxRounds, targetOverall, autoLiftMode, residualOptIn,
+    literaryIssues, knownProperNouns, namesForDiagnosis,
+  } = params
+  let best = params.initialBest
+  const trackBPolicy = createDefaultTrackBMultiObjectivePolicy({ maxPasses: maxRounds })
+  const overallHistory: number[] =
+    best.l9Snapshot.calibratedOverall !== null ? [best.l9Snapshot.calibratedOverall] : []
+  const rounds: TrackL9LiftRoundTrace[] = []
+  let stoppedReason: TrackL9LiftStoppedReason = "max_rounds"
+  let surgeryUsed = false
+
+  for (let round = 1; round <= maxRounds; round += 1) {
+    const structuralDiagnosis = detectL9StructuralSignals(best.content, namesForDiagnosis)
+    const plateauStep = resolveL9PlateauStep({
+      autoLiftMode, round, overallHistory, surgeryUsed, structuralDiagnosis,
+    })
+    surgeryUsed = plateauStep.surgeryUsed
+    if (plateauStep.stopForPlateau) {
+      stoppedReason = "plateau"
+      break
+    }
+
+    const outcome = await runSingleL9Round({
+      ctx, state, best, round, maxRounds, targetOverall, autoLiftMode, residualOptIn,
+      literaryIssues, trackBPolicy, knownProperNouns,
+      useStructureSurgery: plateauStep.useStructureSurgery,
+      structuralAction: plateauStep.structuralAction,
+      structuralDiagnosis,
+    })
+    rounds.push(outcome.trace)
+    best = outcome.nextBest
+    if (outcome.emptyOutput) {
+      stoppedReason = "empty_output"
+      break
+    }
+    appendL9OverallHistory(overallHistory, outcome.trace, best)
+    if (best.l9Snapshot.targetMet) {
+      stoppedReason = "target_met"
+      break
+    }
+    if (autoLiftMode && outcome.trace.blockingCount > 0 && round === maxRounds) {
+      stoppedReason = "gate_blocked"
+    }
+  }
+
+  return { best, rounds, stoppedReason }
+}
+
 /**
  * 阶段 5.7 主编排入口：支持传统单轮文学抛光与多轮 Track L9 自动抬分闭环。
  */
@@ -903,10 +678,7 @@ export async function runTrackL9AutoLifter(
   const autoLiftMode = input.l9AutoLift === true || novelConfig.l9AutoLiftEnabled === true
   const legacyPolishEnabled = novelConfig.literaryPolishAfterGate === true
 
-  if (!novelConfig.deepChapterReview || (!autoLiftMode && !legacyPolishEnabled && !residualOptIn)) {
-    return undefined
-  }
-  if (state.manualReviewRequired || collectBlockingIssues(state.decisionGates).length > 0) {
+  if (shouldSkipL9Lifter(novelConfig, state, autoLiftMode, legacyPolishEnabled, residualOptIn)) {
     return undefined
   }
 
@@ -924,10 +696,10 @@ export async function runTrackL9AutoLifter(
     return undefined
   }
 
-  let best = captureBestSnapshot(state, initialSnapshot, 0)
+  const initialBest = captureBestSnapshot(state, initialSnapshot, 0)
   if (autoLiftMode && initialSnapshot.targetMet) {
     const report = buildFinalReport({
-      mode, targetOverall, maxRounds, initialSnapshot, best, rounds: [], stoppedReason: "target_met",
+      mode, targetOverall, maxRounds, initialSnapshot, best: initialBest, rounds: [], stoppedReason: "target_met",
     })
     state.l9LiftReport = report
     callbacks.onThinking?.(formatStageThinking(
@@ -938,78 +710,16 @@ export async function runTrackL9AutoLifter(
   }
 
   announceL9Start({ callbacks, input, autoLiftMode, residualOptIn, maxRounds, targetOverall, initialSnapshot, literaryIssues })
-  const trackBPolicy = createDefaultTrackBMultiObjectivePolicy({ maxPasses: maxRounds })
-  const overallHistory: number[] =
-    initialSnapshot.calibratedOverall !== null ? [initialSnapshot.calibratedOverall] : []
-  const rounds: TrackL9LiftRoundTrace[] = []
-  let stoppedReason: TrackL9LiftStoppedReason = "max_rounds"
-  let surgeryUsed = false
-
-  for (let round = 1; round <= maxRounds; round += 1) {
-    const structuralDiagnosis = detectL9StructuralSignals(
-      best.content,
-      characterNames.length > 0 ? characterNames : knownProperNouns,
-    )
-    let structuralAction: PostPlateauAction | undefined
-    let useStructureSurgery = false
-    if (autoLiftMode && round > 1 && overallHistory.length >= L9_PLATEAU_CONFIG.window + 1) {
-      const plateau = detectPlateau(overallHistory, L9_PLATEAU_CONFIG)
-      if (plateau.plateau) {
-        structuralAction = recommendPostPlateauAction(
-          overallHistory,
-          surgeryUsed ? [] : structuralDiagnosis.flags,
-          L9_PLATEAU_CONFIG,
-        )
-        if (structuralAction === "keep-current") {
-          stoppedReason = "plateau"
-          break
-        }
-        if (structuralAction === "diagnose-structure") {
-          useStructureSurgery = true
-          surgeryUsed = true
-        }
-      }
-    }
-
-    const outcome = await runSingleL9Round({
-      ctx, state, best, round, maxRounds, targetOverall, autoLiftMode, residualOptIn,
-      literaryIssues, trackBPolicy, knownProperNouns,
-      useStructureSurgery, structuralAction, structuralDiagnosis,
-    })
-    rounds.push(outcome.trace)
-    best = outcome.nextBest
-    if (outcome.emptyOutput) {
-      stoppedReason = "empty_output"
-      break
-    }
-    if (outcome.trace.calibratedOverallAfter !== null) {
-      overallHistory.push(outcome.trace.calibratedOverallAfter)
-    } else if (best.l9Snapshot.calibratedOverall !== null) {
-      overallHistory.push(best.l9Snapshot.calibratedOverall)
-    }
-    if (best.l9Snapshot.targetMet) {
-      stoppedReason = "target_met"
-      break
-    }
-    if (autoLiftMode && outcome.trace.blockingCount > 0 && round === maxRounds) {
-      stoppedReason = "gate_blocked"
-    }
-  }
+  const namesForDiagnosis = characterNames.length > 0 ? characterNames : knownProperNouns
+  const { best, rounds, stoppedReason } = await executeTrackL9LiftLoop({
+    ctx, state, initialBest, maxRounds, targetOverall, autoLiftMode, residualOptIn,
+    literaryIssues, knownProperNouns, namesForDiagnosis,
+  })
 
   const report = buildFinalReport({
     mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason,
   })
   state.l9LiftReport = report
-  if (autoLiftMode) {
-    const medianTrace = computeMedian(
-      rounds
-        .map((r) => r.calibratedOverallAfter)
-        .filter((v): v is number => typeof v === "number" && Number.isFinite(v)),
-    )
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段5.7：Track L9 抬分收口",
-      `结束原因=${report.stoppedReason} · 轮次=${report.roundsExecuted}/${maxRounds}（采纳=${report.acceptedRounds}，回滚=${report.rolledBackRounds}）· 均分 ${report.initialOverall?.toFixed(2) ?? "n/a"} -> ${report.calibratedFinalOverall?.toFixed(2) ?? "n/a"}（轮次中位=${medianTrace.toFixed(2)}，targetMet=${report.targetMet}）`,
-    ))
-  }
+  if (autoLiftMode) emitL9SummaryThinking(callbacks, report, maxRounds, rounds)
   return report
 }

@@ -16,8 +16,8 @@ import {
   computeSixDimL9Snapshot,
   detectL9StructuralSignals,
   evaluateL9CandidateAcceptance,
-  runTrackL9AutoLifter,
-} from "./deep-chapter-l9-lifter"
+} from "./deep-chapter-l9-lifter-helpers"
+import { runTrackL9AutoLifter } from "./deep-chapter-l9-lifter"
 import { createParetoRepairTracker, recordParetoCandidate } from "./deep-chapter-pareto-selector"
 import type { ReviewRepairRuntimeState, ReviewRepairSharedContext } from "./deep-chapter-review-repair-helpers"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
