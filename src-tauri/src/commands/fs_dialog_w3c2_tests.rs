@@ -145,3 +145,46 @@ fn grant_picked_paths_reject_symlinks_on_unix() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c10_dialog_types_derives_and_default_path_coverage() {
+    let filter = FsPickFilter {
+        name: "Markdown".into(),
+        extensions: vec!["md".into()],
+    };
+    let filter_clone = filter.clone();
+    assert!(format!("{filter_clone:?}").contains("Markdown"));
+
+    let open_opts = FsPickOpenOptions {
+        title: Some("Open".into()),
+        default_path: Some("/tmp/ch1.md".into()),
+        filters: Some(vec![filter]),
+        directory: Some(false),
+        multiple: Some(false),
+    };
+    let open_clone = open_opts.clone();
+    assert!(format!("{open_clone:?}").contains("Open"));
+
+    let save_default = FsPickSaveOptions::default();
+    let save_clone = save_default.clone();
+    assert!(format!("{save_clone:?}").contains("FsPickSaveOptions"));
+
+    let r1 = FsPickOpenResult::Single("/a.md".into());
+    let r1_clone = r1.clone();
+    assert_eq!(r1, r1_clone);
+    assert!(format!("{r1:?}").contains("/a.md"));
+
+    let r2 = FsPickOpenResult::Multiple(vec!["/a.md".into(), "/b.md".into()]);
+    let r2_clone = r2.clone();
+    assert_eq!(r2, r2_clone);
+    assert_ne!(r1, r2);
+    assert!(format!("{r2:?}").contains("/b.md"));
+
+    let parts = DefaultPathParts {
+        directory: Some(PathBuf::from("/tmp")),
+        file_name: Some("out.md".into()),
+    };
+    let parts_clone = parts.clone();
+    assert_eq!(parts, parts_clone);
+    assert!(format!("{parts:?}").contains("out.md"));
+}

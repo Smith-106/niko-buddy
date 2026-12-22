@@ -325,6 +325,40 @@ mod handle_ratchet_tests {
         .expect("default profile succeeds");
         assert_eq!(ok.profile, "writer-sub");
         assert!(ok.endpoint.contains(&DEFAULT_PORT.to_string()));
+
+        // Exercise derives & profile status helpers on status/result DTOs.
+        let ok_clone = ok.clone();
+        assert_eq!(ok, ok_clone);
+        assert!(format!("{ok:?}").contains("niko-buddy"));
+        let ok_val = serde_json::to_value(&ok).expect("serialize config write result");
+        assert_eq!(ok_val["serverName"], "niko-buddy");
+
+        let status_dto = McpServerStatus {
+            running: false,
+            port: None,
+            tool_count: 1,
+            tools: vec!["app.status"],
+            scope: session::SessionScope::Read,
+            sessions: vec![],
+            endpoint: "http://127.0.0.1:45871/mcp".into(),
+        };
+        let status_clone = status_dto.clone();
+        assert!(format!("{status_clone:?}").contains("app.status"));
+        assert!(serde_json::to_value(&status_clone).is_ok());
+
+        let tok_clone = long.clone();
+        assert_eq!(long, tok_clone);
+        assert!(format!("{tok_clone:?}").contains("nb_s"));
+
+        let slots = auth::ProfileTokenSlots {
+            writer_sub: Some("nb_writer_token_12345".into()),
+            reviewer: Some("nb_review_token_12345".into()),
+            architect: None,
+            full_legacy: Some("short".into()),
+        };
+        let agg = build_profile_token_statuses(&slots);
+        assert!(agg.configured);
+        assert_eq!(agg.profiles.as_ref().map(|m| m.len()), Some(4));
     }
 }
 

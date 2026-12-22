@@ -139,6 +139,22 @@ pub(crate) fn invalidate_canon_search_caches_by_key(cache_key: Option<&str>) {
     }
 }
 
+fn evict_oldest_entry<K: Eq + std::hash::Hash + Clone, V>(
+    entries: &mut HashMap<K, (u64, V)>,
+    max_entries: usize,
+    incoming_key: &K,
+) {
+    if entries.len() >= max_entries && !entries.contains_key(incoming_key) {
+        if let Some(evict_key) = entries
+            .iter()
+            .min_by_key(|(_, (seq, _))| *seq)
+            .map(|(k, _)| k.clone())
+        {
+            entries.remove(&evict_key);
+        }
+    }
+}
+
 pub(crate) fn commit_search_conn_if_epoch(
     cache_key: &str,
     db: &lancedb::Connection,
@@ -152,21 +168,11 @@ pub(crate) fn commit_search_conn_if_epoch(
     {
         return false;
     }
-    if guard.entries.len() >= MAX_CACHED_CONNECTIONS && !guard.entries.contains_key(cache_key) {
-        if let Some(evict_key) = guard
-            .entries
-            .iter()
-            .min_by_key(|(_, (seq, _))| *seq)
-            .map(|(k, _)| k.clone())
-        {
-            guard.entries.remove(&evict_key);
-        }
-    }
+    let key_owned = cache_key.to_string();
+    evict_oldest_entry(&mut guard.entries, MAX_CACHED_CONNECTIONS, &key_owned);
     let seq = guard.next_seq;
     guard.next_seq = guard.next_seq.wrapping_add(1);
-    guard
-        .entries
-        .insert(cache_key.to_string(), (seq, db.clone()));
+    guard.entries.insert(key_owned, (seq, db.clone()));
     true
 }
 
@@ -185,16 +191,7 @@ fn with_table_meta_slot(
     {
         return false;
     }
-    if guard.entries.len() >= MAX_CACHED_TABLE_META && !guard.entries.contains_key(&cache_key) {
-        if let Some(evict_key) = guard
-            .entries
-            .iter()
-            .min_by_key(|(_, (seq, _))| *seq)
-            .map(|(k, _)| k.clone())
-        {
-            guard.entries.remove(&evict_key);
-        }
-    }
+    evict_oldest_entry(&mut guard.entries, MAX_CACHED_TABLE_META, &cache_key);
     let seq = guard.next_seq;
     guard.next_seq = guard.next_seq.wrapping_add(1);
     let entry = guard

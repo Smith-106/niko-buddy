@@ -435,3 +435,97 @@ fn w3c8_unix_symlink_parent_into_git_dir_is_denied() {
         );
     });
 }
+
+#[test]
+fn w3c10_exact_sql_fallback_collections_and_struct_derives() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c10-exact-sql");
+    let db_path = tmp.path.join("exact_fallback.sqlite");
+    {
+        let conn = Connection::open(&db_path).expect("create sqlite");
+        conn.execute_batch(
+            "CREATE TABLE wiki_pages(
+               rowid_id INTEGER PRIMARY KEY AUTOINCREMENT,
+               id TEXT NOT NULL UNIQUE,
+               collection TEXT NOT NULL,
+               kb_id TEXT NOT NULL,
+               kb_name TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               title TEXT NOT NULL,
+               page_type TEXT NOT NULL,
+               status TEXT NOT NULL,
+               wiki_path TEXT NOT NULL,
+               category_path TEXT NOT NULL,
+               summary TEXT NOT NULL,
+               content TEXT NOT NULL,
+               aliases TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );
+             CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(
+               title_tokens, summary_tokens, content_tokens, content='', detail='column'
+             );",
+        )
+        .expect("init schema without pack_meta");
+
+        conn.execute(
+            "INSERT INTO wiki_pages(
+               id, collection, kb_id, kb_name, slug, title, page_type, status,
+               wiki_path, category_path, summary, content, aliases, updated_at
+             ) VALUES ('d1', 'craft', 'kb1', 'KB', 'draft-one', 'shadow', 'concept', 'draft',
+                       'concept/draft-one', '[]', 'shadow draft', 'shadow body', '[]', '')",
+            [],
+        )
+        .expect("insert draft page");
+        let rowid = conn.last_insert_rowid();
+        let tok = crate::canon::store_state::tokenize_fts_cjk("shadow");
+        conn.execute(
+            "INSERT INTO wiki_pages_fts(rowid, title_tokens, summary_tokens, content_tokens) VALUES (?, ?, ?, ?)",
+            rusqlite::params![rowid, tok, tok, tok],
+        )
+        .expect("insert draft fts");
+    }
+
+    // Exercise normalize_requested_collections blank-only & duplicate branches.
+    assert_eq!(
+        normalize_requested_collections(Some(vec!["  ".into(), "\t".into()])).unwrap(),
+        None
+    );
+    assert_eq!(
+        normalize_requested_collections(Some(vec![" craft ".into(), "CRAFT".into(), " ".into()]))
+            .unwrap(),
+        Some(vec!["craft".to_string()])
+    );
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // Pack without pack_meta table exercises inspect_pack_sync defaults + Clone/Debug.
+        let inspected = inspect_pack_sync(&db_path.to_string_lossy()).expect("inspect ok");
+        let inspected_clone = inspected.clone();
+        assert!(format!("{inspected_clone:?}").contains("reference-pack/1.0"));
+
+        // Draft-only match with include_drafts=false produces 0 fast_hits and falls through to exact_sql.
+        let res_no_draft = search_pack_sync(
+            &db_path.to_string_lossy(),
+            "shadow",
+            Some(vec!["craft".into()]),
+            Some(5),
+            Some(false),
+        )
+        .expect("search excluding drafts ok");
+        assert!(res_no_draft.hits.is_empty());
+
+        // With include_drafts=true, draft row is returned; exercise Clone/Debug on Hit and SearchResult.
+        let res_with_draft = search_pack_sync(
+            &db_path.to_string_lossy(),
+            "shadow",
+            Some(vec!["craft".into()]),
+            Some(5),
+            Some(true),
+        )
+        .expect("search including drafts ok");
+        assert_eq!(res_with_draft.hits.len(), 1);
+        let res_clone = res_with_draft.clone();
+        let hit_clone = res_clone.hits[0].clone();
+        assert!(format!("{res_clone:?}").contains("shadow"));
+        assert!(format!("{hit_clone:?}").contains("d1"));
+    });
+}

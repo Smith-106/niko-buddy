@@ -354,3 +354,33 @@ async fn settings_set_validates_params_writes_audit_and_reports_post_write_audit
     assert_eq!(bridge_err.code, INTERNAL_ERROR);
     assert!(bridge_err.message.contains("bridge set rejected"));
 }
+
+#[tokio::test]
+async fn w3c10_external_write_audit_debug_and_missing_project_error() {
+    let audit = ExternalWriteAudit {
+        ts: "2026-12-23T00:00:00Z".into(),
+        source: "external_agent",
+        tool: "settings.set",
+        key: "theme",
+        before_hash: "a".repeat(64),
+        after_hash: "b".repeat(64),
+    };
+    assert!(format!("{audit:?}").contains("settings.set"));
+
+    let no_proj_ctx = ctx_with_bridge(
+        45876,
+        SessionScope::Settings,
+        ToolProfile::WriterSub,
+        |_payload| BridgeOutcome {
+            ok: false,
+            value: None,
+            error: Some("no active project".to_string()),
+        },
+    );
+    let err = SettingsSetTool
+        .call(&no_proj_ctx, &json!({ "key": "theme", "value": "dark" }))
+        .await
+        .expect_err("missing project must fail before audit probe");
+    assert_eq!(err.code, INTERNAL_ERROR);
+    assert!(err.message.contains("no active project"));
+}

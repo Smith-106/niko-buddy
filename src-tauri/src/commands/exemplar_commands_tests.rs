@@ -410,6 +410,7 @@ fn atomic_mark_load_delete_load_roundtrip() {
 
 #[tokio::test]
 async fn async_tauri_commands_mark_load_delete_roundtrip_and_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let dir = tmp_project_dir("async-cmds");
     let pp = dir.to_str().unwrap().to_string();
 

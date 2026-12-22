@@ -721,3 +721,46 @@ fn w3c9_delete_dir_exhausts_four_retries_returns_directory_error() {
         );
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c10_unix_hard_link_and_rollback_verify_edge_branches() {
+    let tmp = TempDir::new("w3c10-unix-transfer");
+    let existing = tmp.path.join("still_here.md");
+    fs::write(&existing, b"keep").expect("write existing");
+
+    // Non-windows transient delete helper always returns false.
+    assert!(!is_windows_transient_delete_error(&std::io::Error::from(
+        ErrorKind::PermissionDenied
+    )));
+
+    // verify_rollback_target_removed: existing file -> Err("still exists"), ENOTDIR -> Err("Could not verify").
+    let err_exists = verify_rollback_target_removed(&existing)
+        .expect_err("existing file must fail verify_rollback_target_removed");
+    assert!(
+        err_exists.contains("still exists after guarded removal"),
+        "{err_exists}"
+    );
+    let err_enotdir = verify_rollback_target_removed(&existing.join("child.md"))
+        .expect_err("ENOTDIR path must fail verify_rollback_target_removed");
+    assert!(
+        err_enotdir.contains("Could not verify removal"),
+        "{err_enotdir}"
+    );
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(is_hard_link_unsupported_error(
+            &std::io::Error::from_raw_os_error(95)
+        ));
+        assert!(is_hard_link_unsupported_error(
+            &std::io::Error::from_raw_os_error(38)
+        ));
+        assert!(is_hard_link_unsupported_error(
+            &std::io::Error::from_raw_os_error(31)
+        ));
+        assert!(!is_hard_link_unsupported_error(
+            &std::io::Error::from_raw_os_error(2)
+        ));
+    }
+}
