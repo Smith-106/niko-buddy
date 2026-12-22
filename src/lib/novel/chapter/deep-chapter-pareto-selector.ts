@@ -2,7 +2,7 @@
 // 五维帕累托非支配择优与返修轨迹守卫：复用 A 方 mechanical-slop-core / style-drift-guard，
 // 实现 NSGA-II 分层拥挤距离排序、轨迹平台期/震荡/退化识别、阻塞数上升回滚与原子快照恢复。
 
-import { slopScore, verifyProperNounInvariance } from "../de-ai/mechanical-slop-core"
+import { hasSevereProperNounViolation, slopScore, verifyProperNounInvariance } from "../de-ai/mechanical-slop-core"
 import { checkChapterStyleDrift } from "../de-ai/style-drift-guard"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { NovelReviewResult } from "../review/review-adapter"
@@ -206,8 +206,10 @@ function buildObjectiveVector(
     : null
   const nounInv = protectedNouns.length > 0 && baselineText.trim().length > 0
     ? verifyProperNounInvariance(baselineText, candidate.content, protectedNouns)
-    : { invariant: true, dropped: [] as string[], altered: [] as string[] }
-  const brokenNouns = (nounInv.dropped?.length ?? 0) + (nounInv.altered?.length ?? 0)
+    : { invariant: true, preserved: [] as string[], dropped: [] as string[], altered: [] as string[], addedUnknown: [] as string[], summary: "" }
+  const completeDroppedCount = (nounInv.dropped ?? []).filter((d) => !/\(\d+->\d+\)$/.test(d)).length
+  const severeBrokenNouns = completeDroppedCount + (nounInv.altered?.length ?? 0)
+  const softDropPenalty = ((nounInv.dropped?.length ?? 0) - completeDroppedCount) * 8
 
   const consistency = Math.max(0, 100 - candidate.blockingIssuesCount * 28 - candidate.warningIssuesCount * 4)
   const antiAi = Math.max(0, Math.min(100, 100 - slop.slopPenalty * 6.5))
@@ -215,13 +217,13 @@ function buildObjectiveVector(
     ? driftReport.fingerprintDriftScore * 38 + driftReport.alerts.length * 8
     : 0
   const styleFidelity = Math.max(0, Math.min(100, 100 - driftPenalty))
-  const properNounIntegrity = Math.max(0, 100 - brokenNouns * 35)
+  const properNounIntegrity = Math.max(0, 100 - severeBrokenNouns * 35 - softDropPenalty)
   const narrativeTension = estimateNarrativeTensionScore(candidate.content)
 
   const hardPassed =
     candidate.content.trim().length > 0
     && candidate.blockingIssuesCount === 0
-    && brokenNouns === 0
+    && !hasSevereProperNounViolation(nounInv)
 
   return {
     objectives: {

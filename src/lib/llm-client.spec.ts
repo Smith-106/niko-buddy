@@ -3442,3 +3442,102 @@ describe("P0-1 缓存命中率零值透传回归（消除 LlmCacheStatsCard 虚�
     ])
   })
 })
+
+describe("llm-client: 400 reasoning_effort 自动兼容降级重试 (BUG-15)", () => {
+  it("上游报 level \"medium\" not supported, valid levels: high, max → 自动切换 reasoning_effort=high 并流式成功", async () => {
+    const sentBodies: Array<Record<string, unknown>> = []
+    setupHttpFetch((async (_url: string | URL | Request, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      if (sentBodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: `level "medium" not supported, valid levels: high, max`,
+              type: "invalid_request_error",
+            },
+          }),
+          { status: 400, statusText: "Bad Request", headers: { "content-type": "application/json" } },
+        )
+      }
+      return streamResponse(sseLines(openAiToken("审稿通过"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const callbacks = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: "https://relay.example.com/v1", model: "deepseek-v4.1-flash" }),
+      [{ role: "user", content: "审查本章" }],
+      callbacks,
+      undefined,
+      { reasoning: { mode: "medium" } },
+    )
+
+    expect(sentBodies).toHaveLength(2)
+    expect(sentBodies[0]!.reasoning_effort).toBe("medium")
+    expect(sentBodies[1]!.reasoning_effort).toBe("high")
+    expect(callbacks.onStatus).toHaveBeenCalledWith(expect.stringContaining("已自动调整为「high」重试"))
+    expect(callbacks.onToken).toHaveBeenCalledWith("审稿通过")
+    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it("上游彻底拒绝 reasoning_effort 且未给合法列表 → 自动剥离字段重试并成功", async () => {
+    const sentBodies: Array<Record<string, unknown>> = []
+    setupHttpFetch((async (_url: string | URL | Request, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      if (sentBodies.length === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: "Unsupported parameter: reasoning_effort", type: "invalid_request_error" } }),
+          { status: 400, statusText: "Bad Request" },
+        )
+      }
+      return streamResponse(sseLines(openAiToken("降级成功"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const callbacks = makeCallbacks()
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: "https://relay.example.com/v1", model: "custom-model" }),
+      [{ role: "user", content: "审查本章" }],
+      callbacks,
+      undefined,
+      { reasoning: { mode: "low" } },
+    )
+
+    expect(sentBodies).toHaveLength(2)
+    expect(sentBodies[0]!.reasoning_effort).toBe("low")
+    expect(sentBodies[1]).not.toHaveProperty("reasoning_effort")
+    expect(callbacks.onStatus).toHaveBeenCalledWith(expect.stringContaining("已自动省略 reasoning_effort 参数重试"))
+    expect(callbacks.onToken).toHaveBeenCalledWith("降级成功")
+    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+})
+
+describe("llm-client: BUG-16 思考审稿 utilityRole 预算叠加思考余量", () => {
+  it("OpenAI 兼容思考审稿（utilityRole=review + reasoning=high）放宽至 8192，Anthropic 不重复叠加", async () => {
+    const captured: Array<Record<string, unknown>> = []
+    setupHttpFetch((async (_url: string | URL | Request, init?: RequestInit) => {
+      captured.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      return streamResponse(sseLines(openAiToken('{"issues":[]}'), "data: [DONE]"))
+    }) as typeof fetch)
+
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: "https://relay.example.com/v1", model: "deepseek-v4.1-flash" }),
+      [{ role: "user", content: "审查" }],
+      makeCallbacks(),
+      undefined,
+      { utilityRole: "review", reasoning: { mode: "high" } },
+    )
+    expect(captured[0]!.max_tokens).toBe(12288)
+    expect(captured[0]!.reasoning_effort).toBe("high")
+
+    await streamChat(
+      llmConfig({ provider: "anthropic", model: "claude-sonnet-4-6" }),
+      [{ role: "user", content: "审查" }],
+      makeCallbacks(),
+      undefined,
+      { utilityRole: "review", reasoning: { mode: "high" } },
+    )
+    // Anthropic 基础 critique=2048 + buildAnthropicRequestBody 内部 8192 budget = 10240（无双重叠加）
+    expect(captured[1]!.max_tokens).toBe(2048 + 8192)
+  })
+})

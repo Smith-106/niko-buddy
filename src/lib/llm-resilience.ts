@@ -29,15 +29,42 @@ const UTILITY_ROLE_ALIASES: Record<string, UtilityBudgetCategory> = {
 
 const PROSE_ROLES = new Set(["prose", "writing", "chapter", "draft", "polish", "generation"])
 
-/** 按角色解析输出 token 上限：正文角色不受工具上限裁剪；非正文工具按档位封顶。 */
-export function resolveUtilityTokenBudget(role?: string, maxTokens?: number): number | undefined {
+const UTILITY_REASONING_HEADROOM: Readonly<Record<string, number>> = {
+  low: 2048,
+  medium: 6144,
+  high: 10240,
+}
+
+/** 按思考档位计算 OpenAI 兼容思考模型（max_tokens 含 reasoning_tokens）的工具调用额外思考余量。 */
+export function resolveUtilityReasoningHeadroom(
+  reasoning?: { mode?: string; budgetTokens?: number },
+): number {
+  const mode = reasoning?.mode
+  if (!mode || mode === "off" || mode === "auto") return 0
+  if (mode === "custom") {
+    const budget = reasoning.budgetTokens
+    if (typeof budget === "number" && Number.isFinite(budget) && budget > 0) {
+      return Math.min(8192, Math.max(1024, Math.floor(budget)))
+    }
+    return 4096
+  }
+  return UTILITY_REASONING_HEADROOM[mode] ?? 0
+}
+
+/** 按角色解析输出 token 上限：正文角色不受工具上限裁剪；非正文工具按档位封顶（显式开启思考时叠加思考余量防 JSON 截断）。 */
+export function resolveUtilityTokenBudget(
+  role?: string,
+  maxTokens?: number,
+  reasoningHeadroom = 0,
+): number | undefined {
   const normalizedMax = typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
     ? Math.floor(maxTokens)
     : undefined
   const normalizedRole = typeof role === "string" ? role.trim().toLowerCase() : ""
   if (!normalizedRole || PROSE_ROLES.has(normalizedRole)) return normalizedMax
   const category = UTILITY_ROLE_ALIASES[normalizedRole] ?? "utility"
-  const cap = UTILITY_TOKEN_BUDGET[category]
+  const extra = Number.isFinite(reasoningHeadroom) && reasoningHeadroom > 0 ? Math.floor(reasoningHeadroom) : 0
+  const cap = UTILITY_TOKEN_BUDGET[category] + extra
   return normalizedMax !== undefined ? Math.min(normalizedMax, cap) : cap
 }
 

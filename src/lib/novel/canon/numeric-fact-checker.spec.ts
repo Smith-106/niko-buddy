@@ -267,3 +267,32 @@ describe("Wave P0: powerSystems 境界阶梯防倒退与越阶能力检测", () 
     expect(carryForward.findings.some((f) => f.chapter === 2 && f.message.includes("御剑飞行"))).toBe(true)
   })
 })
+
+describe("BUG-17 回归：非修仙日常物理量词与跨单位/未知主语防误报", () => {
+  it("过滤日常物理量词与气象/台阶等级（九十七级铁梯、风向六级、三层铁壳船、一层薄绿的海藻、油纸裹了三层）零误报", () => {
+    const findings = runNumericFactCheck(
+      [
+        {
+          chapter: 1,
+          text: "陈屿手心里出了一层汗，记下风向东北偏北，六级。他顺着九十七级铁梯上了灯室，远处海面蒙着一层薄雾。",
+        },
+        {
+          chapter: 2,
+          text: "他踩稳第一级往下走，礁面上糊了一层薄绿的海藻。三层铁壳船锈成暗红，他拆开油纸裹了三层的黄铜筒。",
+        },
+      ],
+      [],
+    )
+    expect(findings.filter((f) => f.message.includes("序数类只允许递增"))).toEqual([])
+  })
+
+  it("不同序数单位（级 vs 层）与未归属主语（未知）不交叉误判回退", () => {
+    const findings = checkOrdinalMonotonicity([
+      { chapter: 1, subject: "未知", kind: "ordinal", unit: "层", rawValue: "三", normalizedValue: 3 },
+      { chapter: 2, subject: "未知", kind: "ordinal", unit: "层", rawValue: "一", normalizedValue: 1 },
+      { chapter: 1, subject: "陈屿", kind: "ordinal", unit: "级", rawValue: "十", normalizedValue: 10 },
+      { chapter: 2, subject: "陈屿", kind: "ordinal", unit: "层", rawValue: "三", normalizedValue: 3 },
+    ])
+    expect(findings).toEqual([])
+  })
+})

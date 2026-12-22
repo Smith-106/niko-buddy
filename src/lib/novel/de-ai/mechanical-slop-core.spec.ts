@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import {
   coefficientOfVariation,
   countOccurrences,
+  hasSevereProperNounViolation,
   isNearMatchAlteration,
   verifyProperNounInvariance,
   type ProperNounInvarianceResult,
@@ -71,5 +72,31 @@ describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
     expect(coefficientOfVariation([0, 0])).toBe(0)
     expect(coefficientOfVariation([-2, -4])).toBe(0)
     expect(coefficientOfVariation([2, 4])).toBeGreaterThan(0)
+  })
+
+  it("BUG-18 回归：原文已有的同首字常词（陈气/周干事）不误报 altered，代词减频不构成 Stage 5 严重破坏", () => {
+    const before = "陈屿撬开铜筒，一股陈气涌出。陈屿合上日志。周衡走上塔梯，陈屿说周干事请坐。"
+    const after = "陈屿撬开铜筒，一股陈气涌出。他合上日志。周衡走上塔梯，他答周干事请坐，并记下第七灯塔。"
+    const res = verifyProperNounInvariance(before, after, ["陈屿", "周衡", "第七灯塔"])
+    expect(res.altered).toEqual([])
+    expect(res.dropped).toEqual(["陈屿(3->1)"])
+    expect(res.addedUnknown).toEqual(["第七灯塔"])
+    expect(hasSevereProperNounViolation(res)).toBe(false)
+
+    // 真实近形篡改或完全消失仍判定为严重破坏
+    const tampered = verifyProperNounInvariance(
+      "陈屿撬开铜筒。陈屿合上日志。",
+      "陈明撬开铜筒。陈屿合上日志。",
+      ["陈屿"],
+    )
+    expect(tampered.altered).toEqual(["陈屿"])
+    expect(hasSevereProperNounViolation(tampered)).toBe(true)
+
+    const vanished = verifyProperNounInvariance(
+      "陈屿推开门。",
+      "他推开门。",
+      ["陈屿"],
+    )
+    expect(hasSevereProperNounViolation(vanished)).toBe(true)
   })
 })

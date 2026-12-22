@@ -656,4 +656,33 @@ describe("P1 返修裁决退化守卫与全量 manualHandoff 诊断透传", () =
     expect(result.manualHandoff).toBe(false)
     expect(result.currentContent).toBe(fixed)
   })
+
+  it("8) BUG-18 回归：Stage 5 返修代词减频（陈屿 3->1）且保留已有同首字词（陈气/周干事）并补入已知地点不误触发 P0 回滚", async () => {
+    const contextWithEntities = {
+      task: "生成第2章",
+      activeEntities: [
+        { entityId: "c1", name: "陈屿", type: "character" },
+        { entityId: "c2", name: "周衡", type: "character" },
+        { entityId: "l1", name: "第七灯塔", type: "location" },
+      ],
+    } as unknown as ContextPack
+    const draft = "陈屿撬开铜筒，一股陈气扑面。陈屿抬头望见周衡，说周干事来得早。陈屿合上日志。"
+    const fixed = "陈屿撬开铜筒，一股陈气扑面。他抬头望见周衡，说周干事来得早，并把第七灯塔记录收好。"
+    let calls = 0
+    const { result } = await runCase({
+      chapterNumber: 2,
+      contextPack: contextWithEntities,
+      draft,
+      streamOutputs: [fixed],
+      reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+        calls += 1
+        opts?.onSemanticReviewCompleted?.()
+        return calls === 1 ? [P0_CONSISTENCY_ERR] : []
+      }) as unknown as DeepChapterGenerationDeps["reviewChapter"],
+    })
+
+    expect(result.revised).toBe(true)
+    expect(result.manualHandoff).toBe(false)
+    expect(result.currentContent).toBe(fixed)
+  })
 })

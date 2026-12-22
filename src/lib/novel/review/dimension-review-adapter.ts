@@ -396,6 +396,8 @@ export async function reviewChapterDimension({
   }
 
   // 单次降级修复：仅在首轮输出纯分析未附有效 JSON 时触发一次补全，绝不循环重试。
+  // BUG-19：首轮已完成高强度思考分析，二次补全仅为结构化 JSON 抽取，显式关闭 reasoning 并分配 4096 纯 JSON 预算，
+  // 防止思考模型再次在 reasoning_content 中耗尽预算返回空串触发 DEF-032 误阻断。
   const repairSuffix = [
     effectiveSuffix,
     "",
@@ -417,6 +419,7 @@ export async function reviewChapterDimension({
     traceRunId,
     hasUntrustedReviewSkills,
     canonPool,
+    { reasoningMode: "off", utilityRole: "extraction" },
   )
   return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
@@ -959,6 +962,10 @@ async function runDimensionStage(
   traceRunId?: string,
   hasUntrustedReviewSkills = false,
   canonPool?: ProjectCanonPool,
+  stageOverrides?: {
+    reasoningMode?: "off" | "low" | "medium" | "high"
+    utilityRole?: "review" | "extraction"
+  },
 ): Promise<string> {
   const messages = buildDimensionReviewMessages({
     novelConfig,
@@ -1005,11 +1012,16 @@ async function runDimensionStage(
   // (start-six-dimension-review-run.ts manual UI trigger, no external signal)
   // are unaffected.
   const roleKey = isCanonAuditDimension(dimension.key) ? "canon_audit" : "review"
+  const effectiveReasoningMode =
+    stageOverrides?.reasoningMode
+    ?? (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort
+    ?? "high"
+  const effectiveUtilityRole = stageOverrides?.utilityRole ?? "review"
   try {
-    await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
+    await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(180000)), {
       temperature: getNovelRoleTemperature(roleKey),
-      reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
-      utilityRole: "review", workspaceRole: "review",
+      reasoning: { mode: effectiveReasoningMode },
+      utilityRole: effectiveUtilityRole, workspaceRole: "review",
       jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
       ...(promptCacheKey ? { promptCacheKey } : {}),
       ...(traceRunId ? { traceRunId } : {}),

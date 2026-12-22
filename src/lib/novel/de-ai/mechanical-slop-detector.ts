@@ -65,6 +65,7 @@ export {
   SLOP_DENSITY_TARGETS,
   TIER3_EXTENDED_PATTERN_COUNT,
   classifySlop,
+  hasSevereProperNounViolation,
   slopScore,
   verifyProperNounInvariance,
 } from "./mechanical-slop-core"

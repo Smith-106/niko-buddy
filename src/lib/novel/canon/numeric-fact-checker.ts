@@ -96,6 +96,50 @@ const UNIT_MAP: Record<string, number> = {
 /** 序数类关键词 (境界/层级, 只做单调性校验)。 */
 const ORDINAL_KEYWORDS = ["层", "阶", "级", "品", "重", "转", "境"]
 
+/**
+ * 过滤日常物理量词/涂层/建筑/气象等非角色境界语境，避免写实/悬疑/科幻正文中的
+ * "九十七级铁梯"、"三层铁壳船"、"一层薄绿的海藻"、"油纸裹了三层"、"出了一层汗" 等触发修仙序数回退 P0 误报。
+ */
+const PHYSICAL_AFTER_BY_UNIT: Readonly<Record<string, RegExp>> = {
+  级: /^(?:的)?(?:铁梯|楼梯|台阶|石阶|阶梯|石梯|木梯|旋梯|扶梯|云梯|梯|风|大风|海风|狂风|台风|飓风|阵风|浪|巨浪|海浪|地震|震|警报|戒备|响应|预案|公路|路|水|浪头)/,
+  层: /^(?:的)?(?:铁壳船|船|楼|阁|房|屋|室|甲板|舱|墙|门|窗|纸|油纸|布|油布|纱|衣|衫|棉|皮|壳|漆|锈|灰|尘|雾|烟|霜|冰|雪|水|油|汗|血|泥|沙|苔|藻|海藻|盐|垢|蜡|膜|影|光|浪|云|褶|皱|茧|玻璃|木板|铁皮|薄|厚|白|黑|红|绿|黄|青|暗|浅|细|粗|湿|干|冷|热|硬|软|旧|新|夹|隔|底|外|内|表|里)/,
+  阶: /^(?:的)?(?:石阶|台阶|石梯|楼梯|梯)/,
+  重: /^(?:的)?(?:浪|雾|门|锁|影|山|水|衣|纱|帘|帐|院|檐|壳|网|铁|钢)/,
+  品: /^(?:的)?(?:茶|酒|药|菜|鱼|肉|香|纸|布|货|物)/,
+}
+const LAYER_PHYSICAL_BEFORE_VERB_RE =
+  /(?:裹|包|缠|蒙|糊|抹|涂|刷|镀|铺|盖|覆|叠|折|垫|衬|积|结|挂|沾|浮|起|出|冒|渗|浸|透|隔|罩|落|凝|泛|披|穿|套|剥|撕|掀|揭|刮|擦|洗|掉|脱|多|厚|薄)了?$/
+const LAYER_PHYSICAL_BEFORE_NOUN_RE =
+  /(?:油纸|帆布|纱布|毛巾|棉布|油布|铁壳|甲板|海藻|铁皮|木板|窗|门|墙|抽屉|夹层|船|楼|风向|风力|海况|浪高|梯|台阶|石阶)[^，。！？；\n]{0,12}$/
+const ORDINAL_REDUPLICATION_AFTER_RE = /^(?:层|阶|级|品|重|转|境)/
+
+/**
+ * 裸中文/数字序数（未命中显式 `powerSystems` 阶梯时）必须具备进阶/境界/攀登语义才纳入单调递增校验，
+ * 避免写实/悬疑/科幻正文中的气象等级（"风向东北偏北六级"）、台阶序号（"踩稳第一级"）、建筑/涂层层数误报 P0。
+ */
+const ORDINAL_PROGRESSION_CONTEXT_RE =
+  /(?:练气|炼气|筑基|金丹|元婴|化神|合体|大乘|渡劫|结丹|凝气|聚气|引气|淬体|锻体|通脉|气海|灵海|先天|后天|宗师|武徒|武师|武者|斗者|斗师|魂师|灵师|法师|魔导|斗气|修为|境界|境地|品阶|品级|位阶|职阶|段位|星级|序列|功法|心法|内功|真气|灵力|魂力|魔力|剑意|神通|突破|破境|晋升|晋级|进阶|升到|升至|跌落|跌回|退回|降至|倒退|登上|踏入|迈入|跨入|达到|已是|仍是|处于|停留在|卡在|稳固|巅峰|圆满|初期|中期|后期)/
+
+function isNonOrdinalPhysicalContext(
+  text: string,
+  matchStart: number,
+  matchEnd: number,
+  unit: string,
+): boolean {
+  const after = text.slice(matchEnd, matchEnd + 8)
+  if (ORDINAL_REDUPLICATION_AFTER_RE.test(after)) return true
+  const afterRe = PHYSICAL_AFTER_BY_UNIT[unit]
+  if (afterRe && afterRe.test(after)) return true
+  const clauseBefore = extractClauseBefore(text, matchStart).trim()
+  if (unit === "层") {
+    if (LAYER_PHYSICAL_BEFORE_VERB_RE.test(clauseBefore)) return true
+  }
+  if (LAYER_PHYSICAL_BEFORE_NOUN_RE.test(clauseBefore)) return true
+  const localWindow = text.slice(Math.max(0, matchStart - 16), Math.min(text.length, matchEnd + 8))
+  if (!ORDINAL_PROGRESSION_CONTEXT_RE.test(localWindow)) return true
+  return false
+}
+
 const MONEY_RE = /([\d.]+)\s*(元|块|两|万|亿)/g
 const MEASURE_RE = /([\d.]+)\s*(年|月|天|日|小时|时|分钟|分|秒|米|公里|千米|里|英里|斤|公斤|千克)/g
 const COUNT_RE = /([\d.]+)\s*(个|人|名|只|件|把|辆|艘|架|次|枚|颗|发|匹|头|条|间|座|层|阶|级|重|转|境)/g
@@ -593,6 +637,9 @@ export function extractNumericFacts(
       if (effectiveKind === "ordinal" && overlapsAnySpan(index, index + m[0].length, skipOrdinalSpans)) {
         continue
       }
+      if (effectiveKind === "ordinal" && isNonOrdinalPhysicalContext(text, index, index + m[0].length, unit)) {
+        continue
+      }
       const before = text.slice(Math.max(0, index - 40), index)
       const subjMatch = before.match(subjectRe)
       const subject = subjMatch ? subjMatch[1]! : "未知"
@@ -620,6 +667,9 @@ export function extractNumericFacts(
       continue
     }
     const unit = m[2]!
+    if (isNonOrdinalPhysicalContext(text, index, index + m[0].length, unit)) {
+      continue
+    }
     const before = text.slice(Math.max(0, index - 40), index)
     const subjMatch = before.match(subjectRe)
     const subject = subjMatch ? subjMatch[1]! : "未知"
@@ -637,20 +687,24 @@ export function extractNumericFacts(
 }
 
 /**
- * 序数类单调性校验: 同一 subject 的序数 (境界/层级) 只允许递增, 回退 → candidate_conflict。
+ * 序数类单调性校验: 同一 (subject, unit) 的序数 (境界/层级) 只允许递增, 回退 → candidate_conflict。
+ * 跳过未归属主语 ("未知")，避免不同场景的零散物理描述被误判为同一角色境界倒退。
  */
 export function checkOrdinalMonotonicity(
   facts: NumericFact[],
 ): NumericFactFinding[] {
   const findings: NumericFactFinding[] = []
-  const bySubject = new Map<string, NumericFact[]>()
+  const bySubjectAndUnit = new Map<string, NumericFact[]>()
   for (const f of facts) {
     if (f.kind !== "ordinal") continue
-    const arr = bySubject.get(f.subject) ?? []
+    if (!f.subject || f.subject === "未知") continue
+    const key = `${f.subject}|${f.unit}`
+    const arr = bySubjectAndUnit.get(key) ?? []
     arr.push(f)
-    bySubject.set(f.subject, arr)
+    bySubjectAndUnit.set(key, arr)
   }
-  for (const [subject, arr] of bySubject) {
+  for (const [, arr] of bySubjectAndUnit) {
+    const subject = arr[0]!.subject
     const sorted = [...arr].sort((a, b) => a.chapter - b.chapter)
     for (let i = 1; i < sorted.length; i += 1) {
       const prev = sorted[i - 1]!

@@ -674,6 +674,10 @@ describe("six-dimension review adapter", () => {
     })
 
     expect(calls).toBe(2)
+    expect(streamChatMock.mock.calls[0]?.[4]?.reasoning?.mode).toBe("high")
+    expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
+    expect(streamChatMock.mock.calls[1]?.[4]?.reasoning?.mode).toBe("off")
+    expect(streamChatMock.mock.calls[1]?.[4]?.utilityRole).toBe("extraction")
     expect(result.score).toBe(8.5)
     expect(result.summary).toBe("修复成功")
     expect(result.thinking).toContain("纯文本分析，忘了输出 JSON")

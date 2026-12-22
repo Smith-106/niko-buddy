@@ -2,7 +2,7 @@
  * 审稿单段 LLM 阶段执行器、超时钳制、流式思考节流与门控 JSON 解析。
  * 从 `review-adapter.ts` 拆出（零反向依赖 `review-adapter.ts`），对外符号由其显式 re-export。
  */
-import { extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, streamChat, streamChatWithFailover, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
+import { extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, streamChat, streamChatWithFailover, stripCodeFence, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { getNovelRoleTemperature, resolveNovelModel } from "../tools/model-resolver"
@@ -77,9 +77,10 @@ export function parseReviewChunkResult(
   chunkIndex: number,
   gateLevel: GateLevel = "consistency",
 ): unknown[] {
-  const unwrapped = result.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
+  const fenced = stripCodeFence(result)
+  const unwrapped = fenced.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
   const isObjectEnvelope = unwrapped.startsWith("{")
-  const candidate = isObjectEnvelope ? result : extractJsonArray(result)
+  const candidate = isObjectEnvelope ? unwrapped : extractJsonArray(result)
   if (!candidate) {
     throw new ReviewParseError(result, `Chunk ${chunkIndex + 1} did not return a JSON array.`)
   }
@@ -133,11 +134,18 @@ export async function runReviewStage(
   stageTimeoutMs: number = REVIEW_STAGE_TIMEOUT_DEFAULT_MS,
   promptCacheKey?: string,
   traceRunId?: string,
+  lastErrorWasParseFailure = false,
 ): Promise<unknown[]> {
   publishReviewStageThinking(stageThinking, callbacks, stageTitle, "正在分析...")
+  const effectiveUserPrompt =
+    lastErrorWasParseFailure
+      ? `${userPrompt}\n\n[重试格式强约束] 上一次输出未能解析为完整 JSON（可能因篇幅过长被截断）。请直接输出紧凑单行 JSON 对象 {"issues":[...]}（禁止缩进换行与多余解释），并只保留最关键的前 10 条问题。`
+      : userPrompt
+  const effectiveReasoningMode: "off" | "low" | "medium" | "high" =
+    lastErrorWasParseFailure && retryCount >= 2 ? "off" : reasoningMode
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt },
-    { role: "user", content: userPrompt },
+    { role: "user", content: effectiveUserPrompt },
   ]
 
   let result = ""
@@ -203,7 +211,7 @@ export async function runReviewStage(
       combinedSignal,
       {
         temperature: getNovelRoleTemperature("canon_audit"),
-        reasoning: { mode: reasoningMode },
+        reasoning: { mode: effectiveReasoningMode },
         utilityRole: "review",
         jsonSchema: REVIEW_PAYLOAD_JSON_SCHEMA,
         ...(promptCacheKey ? { promptCacheKey } : {}),
@@ -234,7 +242,7 @@ export async function runReviewStage(
       })
       publishReviewStageThinking(stageThinking, callbacks, stageTitle, "网络波动，正在重试...")
       await new Promise(resolve => setTimeout(resolve, 2000))
-      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey, traceRunId)
+      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey, traceRunId, isReviewParseError(err))
     }
     throw err
   }

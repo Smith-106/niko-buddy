@@ -60,6 +60,7 @@ import {
   countEchoFamily,
   detectChorusSing,
   detectSilentStretch,
+  hasSevereProperNounViolation,
   verifyProperNounInvariance,
   type ProperNounInvarianceResult,
 } from "../de-ai/mechanical-slop-detector"
@@ -876,9 +877,10 @@ function applyRevisionRollbackGuard(
   const prevBlocking = collectBlockingIssues(snap.decisionGates).length
   const nextBlocking = collectBlockingIssues(state.decisionGates).length
   if (state.latestStyleDrift) {
+    const severeProperNounBroken = hasSevereProperNounViolation(state.latestStyleDrift.properNounInvariance)
     const guard = evaluateRevisionVerdictGuard(
       { gates: snap.decisionGates, blockingCount: prevBlocking, properNounInvariant: true, metaLeakDetected: detectStage6MetaCommentaryLeak(snap.currentContent).leaked },
-      { gates: state.decisionGates, blockingCount: nextBlocking, properNounInvariant: state.latestStyleDrift.properNounInvariance.invariant, metaLeakDetected: detectStage6MetaCommentaryLeak(state.currentContent).leaked },
+      { gates: state.decisionGates, blockingCount: nextBlocking, properNounInvariant: !severeProperNounBroken, metaLeakDetected: detectStage6MetaCommentaryLeak(state.currentContent).leaked },
       { afterParseFailed: false, afterSemanticCompleted: stage5SemanticCompleted },
     )
     if (guard.worsened) {

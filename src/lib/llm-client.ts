@@ -21,7 +21,12 @@ import {
   type SlotHandle,
 } from "./llm-request-attempt"
 import { countReasoningCharsFromExtracted, extractReasoningTextFromParsed } from "./reasoning-detector"
-import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "./reasoning-retry"
+import {
+  isReasoningDisabled,
+  isReasoningOnlyResponseError,
+  tryBuildUnsupportedReasoningEffortFallbackBody,
+  withReasoningDisabled,
+} from "./reasoning-retry"
 import { detectLocalCliConfig, resolveRuntimeLocalCliConfig } from "./local-cli-config"
 import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
@@ -29,7 +34,7 @@ import {
   assertSalvageAllowedForGate, computePromptLimitBackoff, DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
   defaultModelHealthRegistry, inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError,
   ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry, resolveEffectivePromptLimit,
-  resolveUtilityTokenBudget, SalvageGateError, salvageTruncatedJson, stripCodeFence,
+  resolveUtilityReasoningHeadroom, resolveUtilityTokenBudget, SalvageGateError, salvageTruncatedJson, stripCodeFence,
   stripResilienceOverrides, UTILITY_TOKEN_BUDGET,
   type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
   type PromptLimitBackoffResult, type ResilientRequestOverrides, type UtilityCallRole,
@@ -358,12 +363,18 @@ export function mergeConfigMaxTokens(
 
 /** 合并模型输出上限与非正文工具调用角色预算封顶（UTILITY_TOKEN_BUDGET）。 */
 export function applyResilienceOverrides(
-  config: Pick<LlmConfig, "maxOutputTokens">,
+  config: Pick<LlmConfig, "maxOutputTokens"> & Partial<Pick<LlmConfig, "provider" | "reasoning">>,
   requestOverrides?: ResilientRequestOverrides,
 ): ResilientRequestOverrides | undefined {
   const merged = mergeConfigMaxTokens(config, requestOverrides) as ResilientRequestOverrides | undefined
   if (!merged?.utilityRole) return merged
-  const budgeted = resolveUtilityTokenBudget(merged.utilityRole, merged.max_tokens)
+  // Anthropic provider 内部已在 buildAnthropicRequestBody 上叠加 budget_tokens，此处不重复叠加；
+  // OpenAI 兼容思考模型（DeepSeek / Qwen3 / GLM / o-series 等）的 max_tokens 包含思考 token，
+  // 显式开启 reasoning 时需叠加思考余量，避免审稿/抽取 JSON 被 2048 上限拦腰截断。
+  const effectiveReasoning = merged.reasoning ?? config.reasoning
+  const reasoningHeadroom =
+    config.provider === "anthropic" ? 0 : resolveUtilityReasoningHeadroom(effectiveReasoning)
+  const budgeted = resolveUtilityTokenBudget(merged.utilityRole, merged.max_tokens, reasoningHeadroom)
   if (budgeted === undefined || budgeted === merged.max_tokens) return merged
   return { ...merged, max_tokens: budgeted }
 }
@@ -662,6 +673,7 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
   const timeoutError = () =>
     new Error(`Request timed out after ${Math.round(ctx.timeoutMs / 60000)} min. Try a faster model or a smaller context.`)
   let backoffAttempt = 0
+  let reasoningEffortFallbackAttempts = 0
   let lastInputLimit: { inputLength: number; maxLength: number } | null = null
   let lastPromptLimit: number | undefined
 
@@ -695,6 +707,31 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
         lastPromptLimit = retry.promptLimitTokens
         activeMessages = retry.nextMessages
         requestInit = retry.nextInit
+        continue
+      }
+    }
+
+    if (!caughtOverflowError && reasoningEffortFallbackAttempts < 2) {
+      const effortFallback = tryBuildUnsupportedReasoningEffortFallbackBody(
+        requestInit.body,
+        response.status,
+        errorDetail,
+      )
+      if (effortFallback) {
+        reasoningEffortFallbackAttempts += 1
+        logger.warn("llm-client", "Unsupported reasoning_effort fallback retry", {
+          provider: ctx.runtimeConfig.provider,
+          model: ctx.runtimeConfig.model,
+          action: effortFallback.action,
+          fromEffort: effortFallback.fromEffort,
+          ...(effortFallback.nextEffort ? { nextEffort: effortFallback.nextEffort } : {}),
+        })
+        ctx.callbacks.onStatus?.(
+          effortFallback.nextEffort
+            ? `模型不支持思考档位「${effortFallback.fromEffort}」，已自动调整为「${effortFallback.nextEffort}」重试`
+            : `模型不支持思考档位「${effortFallback.fromEffort}」，已自动省略 reasoning_effort 参数重试`,
+        )
+        requestInit = { ...requestInit, body: effortFallback.nextBody }
         continue
       }
     }

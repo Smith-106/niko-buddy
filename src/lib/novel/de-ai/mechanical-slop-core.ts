@@ -474,20 +474,60 @@ export interface ProperNounInvarianceResult {
 
 /**
  * 检测专名是否被近形改写（如「林渊」→「林远」、「林远」→「林墨」、「青铜钥匙」→「青铜密钥」）。
- * 先剔除精确匹配的原专名，避免保留下来的原专名自身触发误报。
+ * 先剔除精确匹配的原专名，避免保留下来的原专名自身触发误报；
+ * 若提供 `beforeText`，仅将相对修订前**新增或频次上升**的近形词视为篡改，避免「陈屿」把原文已有的
+ * 「陈气」、或「周衡」把原文已有的「周干事」误判为专名篡改。
  */
-export function isNearMatchAlteration(noun: string, text: string): boolean {
+export function isNearMatchAlteration(noun: string, text: string, beforeText?: string): boolean {
   if (noun.length < 2) return false
   const residualText = text.split(noun).join(" ")
+  const residualBefore = beforeText !== undefined ? beforeText.split(noun).join(" ") : undefined
   if (noun.length === 2) {
     const escapedFirst = noun[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`).test(residualText)
+    const re = new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`, "g")
+    if (residualBefore === undefined) {
+      return re.test(residualText)
+    }
+    const afterCounts = new Map<string, number>()
+    for (const m of residualText.matchAll(re)) {
+      const tok = m[0]!
+      afterCounts.set(tok, (afterCounts.get(tok) ?? 0) + 1)
+    }
+    if (afterCounts.size === 0) return false
+    const beforeCounts = new Map<string, number>()
+    for (const m of residualBefore.matchAll(re)) {
+      const tok = m[0]!
+      beforeCounts.set(tok, (beforeCounts.get(tok) ?? 0) + 1)
+    }
+    for (const [tok, cnt] of afterCounts) {
+      if (cnt > (beforeCounts.get(tok) ?? 0)) return true
+    }
+    return false
   }
   for (let i = 0; i < noun.length; i += 1) {
     const stem = noun.slice(0, i) + noun.slice(i + 1)
-    if (stem.length >= 2 && residualText.includes(stem)) return true
+    if (stem.length < 2) continue
+    if (residualBefore === undefined) {
+      if (residualText.includes(stem)) return true
+    } else if (countOccurrences(residualText, stem) > countOccurrences(residualBefore, stem)) {
+      return true
+    }
   }
   return false
+}
+
+const PARTIAL_DROP_SUFFIX_RE = /\(\d+->\d+\)$/
+
+/**
+ * 判定专名核对结果是否构成 Stage 5 实质返修的 P0 级专名破坏：
+ * - 命中真实近形篡改（`altered.length > 0`），或
+ * - 已知专名在返修后完全消失（`beforeCount > 0 && afterCount === 0`，不带 `(a->b)` 后缀）。
+ * 正常代词替换引起的轻微频次变化（如 `陈屿(14->12)` 且无篡改）或按审稿建议补入已有正典实体，
+ * 不应被误判为 P0 专名破坏而强制回滚整轮返修。
+ */
+export function hasSevereProperNounViolation(result: ProperNounInvarianceResult): boolean {
+  if (result.altered.length > 0) return true
+  return result.dropped.some((entry) => !PARTIAL_DROP_SUFFIX_RE.test(entry))
 }
 
 /**
@@ -514,10 +554,10 @@ export function verifyProperNounInvariance(
     const afterCount = countOccurrences(after, noun)
     if (beforeCount > 0 && afterCount === 0) {
       dropped.push(noun)
-      if (isNearMatchAlteration(noun, after)) altered.push(noun)
+      if (isNearMatchAlteration(noun, after, before)) altered.push(noun)
     } else if (beforeCount > 0 && afterCount < beforeCount) {
       dropped.push(`${noun}(${beforeCount}->${afterCount})`)
-      if (isNearMatchAlteration(noun, after)) altered.push(noun)
+      if (isNearMatchAlteration(noun, after, before)) altered.push(noun)
     } else if (beforeCount > 0) {
       preserved.push(noun)
     } else if (afterCount > 0) {

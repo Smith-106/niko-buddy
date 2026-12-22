@@ -95,33 +95,47 @@ export function readCacheUsage(usage: Record<string, unknown> | null): {
     "prompt_cache_hit_tokens",
     "cached_tokens",
   ]
+  // 优先取首个 > 0 的命中字段：部分 OpenAI/DeepSeek 兼容网关（如 CPA）会同时下发占位的
+  // cache_read_input_tokens: 0 与真实的 prompt_tokens_details.cached_tokens / prompt_cache_hit_tokens > 0。
+  let firstNumeric: { key: string; value: number } | null = null
+  let positiveHit: { key: string; value: number } | null = null
   for (const key of cachedKeys) {
     const value = key
       .split(".")
       .reduce<unknown>((acc, part) => (acc == null ? acc : (acc as Record<string, unknown>)[part]), usage)
     if (typeof value === "number" && Number.isFinite(value)) {
-      // 分母口径因 provider 而异，不能一律用 prompt_tokens：
-      //  - OpenAI 风格：prompt_tokens **已含**缓存部分，直接用它；
-      //  - Anthropic 风格：input_tokens **不含**缓存部分，命中率分母必须是
-      //    input_tokens + cache_creation_input_tokens + cache_read_input_tokens。
-      // 拿 input_tokens 当分母会算出 9500% 这种荒谬值。
-      const readTokens = usage.cache_read_input_tokens
-      const creationTokens = usage.cache_creation_input_tokens
-      const isAnthropicShape =
-        typeof readTokens === "number" || typeof creationTokens === "number"
-      let inputTotalTokens: number | undefined
-      if (isAnthropicShape) {
-        const parts = [usage.input_tokens, readTokens, creationTokens]
-        inputTotalTokens = parts.every((p) => typeof p === "number" || p === undefined)
-          ? parts.reduce<number>((sum, p) => sum + (typeof p === "number" ? p : 0), 0)
-          : undefined
-      } else if (typeof usage.prompt_tokens === "number") {
-        inputTotalTokens = usage.prompt_tokens
+      if (!firstNumeric) firstNumeric = { key, value }
+      if (value > 0) {
+        positiveHit = { key, value }
+        break
       }
-      return { cachedTokens: value, inputTotalTokens, key }
     }
   }
-  return null
+  const picked = positiveHit ?? firstNumeric
+  if (!picked) return null
+
+  // 分母口径因 provider 而异，不能一律用 prompt_tokens：
+  //  - OpenAI 风格：prompt_tokens **已含**缓存部分，直接用它；
+  //  - Anthropic 风格：input_tokens **不含**缓存部分，命中率分母必须是
+  //    input_tokens + cache_creation_input_tokens + cache_read_input_tokens。
+  //  - 双字段混合网关（有 prompt_tokens 且无 input_tokens，同时带 0 占位 cache_read_input_tokens）按 OpenAI 口径取 prompt_tokens。
+  const readTokens = usage.cache_read_input_tokens
+  const creationTokens = usage.cache_creation_input_tokens
+  const hasPromptTokens = typeof usage.prompt_tokens === "number" && Number.isFinite(usage.prompt_tokens)
+  const hasInputTokens = typeof usage.input_tokens === "number" && Number.isFinite(usage.input_tokens)
+  const isAnthropicShape =
+    hasInputTokens ||
+    (!hasPromptTokens && (typeof readTokens === "number" || typeof creationTokens === "number"))
+  let inputTotalTokens: number | undefined
+  if (isAnthropicShape) {
+    const parts = [usage.input_tokens, readTokens, creationTokens]
+    inputTotalTokens = parts.every((p) => typeof p === "number" || p === undefined)
+      ? parts.reduce<number>((sum, p) => sum + (typeof p === "number" ? p : 0), 0)
+      : undefined
+  } else if (hasPromptTokens) {
+    inputTotalTokens = usage.prompt_tokens as number
+  }
+  return { cachedTokens: picked.value, inputTotalTokens, key: picked.key }
 }
 
 /** 命中率；分母缺失或算出的值超出 [0,1] 时返回 null（宁可不给数字，也不给错的）。 */
@@ -146,6 +160,39 @@ async function sendOnce(llm: LlmConfig, messages: { role: string; content: strin
 }
 
 const enabled = process.env.NIKO_MEASURE_CACHE === "1"
+
+describe("readCacheUsage / cacheHitRate 双字段兼容口径 (BUG-14)", () => {
+  it("CPA/DeepSeek 同时返回 cache_read_input_tokens=0 与 prompt_tokens_details.cached_tokens>0 时正确取正值与 prompt_tokens 分母", () => {
+    const parsed = readCacheUsage({
+      prompt_tokens: 291,
+      completion_tokens: 16,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      prompt_tokens_details: { cached_tokens: 256 },
+      prompt_cache_hit_tokens: 256,
+    })
+    expect(parsed).toEqual({
+      cachedTokens: 256,
+      inputTotalTokens: 291,
+      key: "prompt_tokens_details.cached_tokens",
+    })
+    expect(cacheHitRate(parsed!)).toBeCloseTo(256 / 291, 4)
+  })
+
+  it("纯 Anthropic 形状仍按 input_tokens + cache_read + cache_creation 为分母", () => {
+    const parsed = readCacheUsage({
+      input_tokens: 100,
+      cache_read_input_tokens: 900,
+      cache_creation_input_tokens: 0,
+    })
+    expect(parsed).toEqual({
+      cachedTokens: 900,
+      inputTotalTokens: 1000,
+      key: "cache_read_input_tokens",
+    })
+    expect(cacheHitRate(parsed!)).toBeCloseTo(0.9, 4)
+  })
+})
 
 describe.skipIf(!enabled)("G4 实测层：真实请求读 usage 缓存字段", () => {
   it("冷/热两次同前缀请求，从 usage 读真实缓存命中率", async (ctx) => {

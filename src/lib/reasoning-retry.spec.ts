@@ -5,6 +5,7 @@ import {
   isReasoningOnlyResponseError,
   isReasoningDisabled,
   withReasoningDisabled,
+  tryBuildUnsupportedReasoningEffortFallbackBody,
 } from "./reasoning-retry"
 import type { ChatMessage } from "./llm-providers"
 
@@ -111,5 +112,64 @@ describe("isReasoningDisabled / withReasoningDisabled", () => {
       reasoning: { mode: "off" },
     })
     expect(withReasoningDisabled()).toEqual({ reasoning: { mode: "off" } })
+  })
+})
+
+describe("tryBuildUnsupportedReasoningEffortFallbackBody", () => {
+  it("DeepSeek/CPA 报 level \"medium\" not supported, valid levels: high, max → 自动切至 high 并同步保底 max_tokens>=12288", () => {
+    const raw = JSON.stringify({ model: "deepseek-v4.1-flash", reasoning_effort: "medium", max_tokens: 6144, messages: [] })
+    const detail = `HTTP 400: Bad Request — {"error":{"message":"level \\"medium\\" not supported, valid levels: high, max","type":"invalid_request_error"}}`
+    const res = tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, detail)
+    expect(res).not.toBeNull()
+    expect(res?.action).toBe("adjusted")
+    expect(res?.fromEffort).toBe("medium")
+    expect(res?.nextEffort).toBe("high")
+    expect(JSON.parse(res!.nextBody).reasoning_effort).toBe("high")
+    expect(JSON.parse(res!.nextBody).max_tokens).toBe(12288)
+  })
+
+  it("Responses API 嵌套 reasoning.effort 不被支持且无可用列表 → 剥离 reasoning 对象", () => {
+    const raw = JSON.stringify({ model: "o-custom", reasoning: { effort: "low" }, input: [] })
+    const detail = `HTTP 400: Unsupported parameter: 'reasoning.effort' is not supported with this model`
+    const res = tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, detail)
+    expect(res).toEqual({
+      nextBody: JSON.stringify({ model: "o-custom", input: [] }),
+      action: "stripped",
+      fromEffort: "low",
+    })
+  })
+
+  it("嵌套 reasoning 含其他键时仅删 effort，保留其余字段", () => {
+    const raw = JSON.stringify({ model: "o-custom", reasoning: { effort: "medium", summary: "auto" } })
+    const detail = `HTTP 422: reasoning.effort is invalid`
+    const res = tryBuildUnsupportedReasoningEffortFallbackBody(raw, 422, detail)
+    expect(res?.action).toBe("stripped")
+    expect(JSON.parse(res!.nextBody).reasoning).toEqual({ summary: "auto" })
+  })
+
+  it("顶层 reasoning_effort 无可用列表 → 剥离 reasoning_effort 保留其余字段", () => {
+    const raw = JSON.stringify({ model: "custom-model", reasoning_effort: "high", stream: true })
+    const detail = `HTTP 400: Unknown field reasoning_effort`
+    const res = tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, detail)
+    expect(res?.action).toBe("stripped")
+    expect(JSON.parse(res!.nextBody)).toEqual({ model: "custom-model", stream: true })
+  })
+
+  it("Responses API 嵌套 reasoning.effort 有 supported values → 切换到最近合法档位", () => {
+    const raw = JSON.stringify({ model: "o-custom", reasoning: { effort: "high" } })
+    const detail = `HTTP 400: reasoning.effort invalid, supported values: minimal, xhigh`
+    const res = tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, detail)
+    expect(res?.action).toBe("adjusted")
+    expect(res?.nextEffort).toBe("xhigh")
+    expect(JSON.parse(res!.nextBody).reasoning.effort).toBe("xhigh")
+  })
+
+  it("非 400/422、无关错误、非法 JSON、无 reasoning_effort 字段均返回 null", () => {
+    const raw = JSON.stringify({ model: "m", reasoning_effort: "medium" })
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody(raw, 500, `level "medium" not supported`)).toBeNull()
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, "Invalid API key")).toBeNull()
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody("not-json", 400, "reasoning_effort invalid")).toBeNull()
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody(JSON.stringify({ model: "m" }), 400, "reasoning_effort invalid")).toBeNull()
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody(null, 400, "reasoning_effort invalid")).toBeNull()
   })
 })

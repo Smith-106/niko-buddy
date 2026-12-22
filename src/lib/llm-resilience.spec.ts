@@ -12,6 +12,7 @@ import {
   ModelHealthRegistry,
   resetModelHealthRegistry,
   resolveEffectivePromptLimit,
+  resolveUtilityReasoningHeadroom,
   resolveUtilityTokenBudget,
   SalvageGateError,
   salvageTruncatedJson,
@@ -59,6 +60,20 @@ describe("P0-2 Model Gateway Resilience Trio — UTILITY_TOKEN_BUDGET", () => {
     expect(wire && "utilityRole" in wire).toBe(false)
     expect(wire && "promptLimitTokens" in wire).toBe(false)
     expect(stripResilienceOverrides(undefined)).toBeUndefined()
+  })
+
+  it("BUG-16: 显式开启思考档位时为非正文工具调用叠加思考余量，off/auto 保持零余量", () => {
+    expect(resolveUtilityReasoningHeadroom(undefined)).toBe(0)
+    expect(resolveUtilityReasoningHeadroom({ mode: "off" })).toBe(0)
+    expect(resolveUtilityReasoningHeadroom({ mode: "auto" })).toBe(0)
+    expect(resolveUtilityReasoningHeadroom({ mode: "low" })).toBe(2048)
+    expect(resolveUtilityReasoningHeadroom({ mode: "medium" })).toBe(6144)
+    expect(resolveUtilityReasoningHeadroom({ mode: "high" })).toBe(10240)
+    expect(resolveUtilityReasoningHeadroom({ mode: "custom", budgetTokens: 3000 })).toBe(3000)
+    expect(resolveUtilityReasoningHeadroom({ mode: "custom" })).toBe(4096)
+    expect(resolveUtilityTokenBudget("review", undefined, resolveUtilityReasoningHeadroom({ mode: "high" }))).toBe(12288)
+    expect(resolveUtilityTokenBudget("review", 16384, resolveUtilityReasoningHeadroom({ mode: "medium" }))).toBe(8192)
+    expect(resolveUtilityTokenBudget("review", 3000, resolveUtilityReasoningHeadroom({ mode: "high" }))).toBe(3000)
   })
 })
 
