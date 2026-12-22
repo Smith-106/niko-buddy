@@ -1392,7 +1392,7 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
     expect(sanitized?.mainControlMaxRounds).toBe(48)
     expect(sanitized?.mainControlAutonomyMode).toBe("standard")
     expect(sanitized?.routeShellMode).toBeUndefined()
-    expect(sanitized?.antiAiMode).toBe("warn")
+    expect(sanitized?.antiAiMode).toBe("block")
     expect(sanitized?.enableAntigravitySubagentTool).toBe(false)
   })
 })

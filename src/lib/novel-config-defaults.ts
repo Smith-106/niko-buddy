@@ -157,7 +157,7 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   // 硬连续性矛盾默认阻断 Track A（死亡角色活跃/物理悖论/时间线倒错等）；软提示维持 warn
   stateDeltaBlocksTrackA: true,
   // Anti-AI 门控统一默认 warn（与 review-adapter 跨模态机械门控一致，显式 "off" 可关闭、"block" 强制阻断）
-  antiAiMode: "warn",
+  antiAiMode: "block",
   outlineThrillSoftGateEnabled: true,
   // W15 (R4-A02 / GOV-TRUST-05): trustFilterEnabled 默认开启；仍保留显式 false 可逆回退
   trustFilterEnabled: true,

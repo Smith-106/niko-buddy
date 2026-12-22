@@ -25,7 +25,7 @@ export type { BookStyleStats, CharacterActionHit, ChorusHit, OverCorrectionRepor
 export { STYLE_RADAR_NOT_APPLICABLE, projectStyleRadar, radarPoints, toPointsAttr } from "./style-radar-projection"
 export type { StyleRadarAxis, StyleRadarInput, StyleRadarLoader, StyleRadarProjection, StyleRadarTarget } from "./style-radar-projection"
 export { loadStyleRadarInput, chapterDraftPath, parseOutlinePositionBullets } from "./style-radar-loader"
-export { AntiAiCandidatePool } from "./anti-ai-candidate-pool"
+export { AntiAiCandidatePool, getEmbeddedCalibratedIndexMeta } from "./anti-ai-candidate-pool"
 export type { AntiAiAnalysisReport, AntiAiTextOrigin, CorpusLoadResult, CorpusSample, StatisticalFactorReport } from "./anti-ai-candidate-pool"
 export { assessGoldScaleReadiness, loadGoldScaleMaterials } from "./literary-gold-scale"
 export type { GoldScaleReadiness, LiteraryGoldAnchor } from "./literary-gold-scale"

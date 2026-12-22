@@ -13,6 +13,7 @@ import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
 import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
+import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
 import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
@@ -852,6 +853,7 @@ function buildRoutingControlState(params: {
     pendingRewrites,
     gates,
     antiAiMode,
+    blockThresholdApplied: getEmbeddedCalibratedIndexMeta() !== null,
     manualReviewRequired,
     foundationMissing,
     planningTier: foundationMissing.length > 0 ? "long" : "",

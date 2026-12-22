@@ -7,6 +7,7 @@ import { buildContextPack, type ContextPack } from "../context/context-engine"
 import { buildCharacterAuraContext } from "../character/character-aura"
 import { resolveNovelModel } from "../tools/model-resolver"
 import { slopScore, classifySlop, slopReportToText, detectCharacterActions, characterActionsToText } from "../de-ai/mechanical-slop-detector"
+import { detectAntiAiDimensionSignals, hasCalibratedSlopBlockEvidence } from "../de-ai/mechanical-slop-dimensions"
 import type { AntiAiPoolLike } from "../packs/anti-ai-mech-pack"
 import type { SharedTextFeatures } from "../packs/shared-text-features"
 import { getBuiltInAntiAiPool } from "../de-ai/anti-ai-shadow-telemetry"
@@ -536,12 +537,19 @@ async function runMechanicalReviewPreflightBundle(
     ...(options.injectedFactCheckResults ?? []),
   ]
 
-  const rawAntiAiMode = options.novelConfig?.antiAiMode ?? "warn"
+  const rawAntiAiMode = options.novelConfig?.antiAiMode ?? "block"
   const antiAiMode: "block" | "warn" | "off" =
-    rawAntiAiMode === "block" ? "block" : rawAntiAiMode === "off" ? "off" : "warn"
+    rawAntiAiMode === "off" ? "off" : rawAntiAiMode === "warn" ? "warn" : "block"
   const antiAiSeverity: "error" | "warning" = antiAiMode === "block" ? "error" : "warning"
   const slopReport = slopScore(chapterContent)
-  const slopBlocking: NovelReviewResult[] = antiAiMode !== "off" && classifySlop(slopReport) === "block"
+  const slopHardBlocked =
+    antiAiMode !== "off" &&
+    classifySlop(slopReport) === "block" &&
+    hasCalibratedSlopBlockEvidence(
+      slopReport,
+      detectAntiAiDimensionSignals(chapterContent, { characterNames: behaviorCharacterNames }).length,
+    )
+  const slopBlocking: NovelReviewResult[] = slopHardBlocked
     ? [{
         severity: antiAiSeverity,
         type: "anti_ai",

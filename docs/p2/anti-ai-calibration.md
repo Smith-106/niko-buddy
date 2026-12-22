@@ -1,6 +1,6 @@
 # 反AI 四统计因子标定报告
 
-> **A-12.3 可回溯阈值** | TASK-P2-20 (T20) | 生成: 2026-12-20
+> **A-12.3 可回溯阈值** | TASK-P2-20 (T20) | 生成: 2026-12-22
 > 本报告由 `scripts/anti-ai-calibrate.js` 自动生成，每次运行覆盖。
 
 ## 标定来源声明
@@ -106,7 +106,8 @@ $$\text{center} = \frac{k + z^2/2}{n + z^2}, \quad \text{margin} = \frac{z\sqrt{
 - **离线组合标定因子**: nGramOverlap + punctuationFingerprint + selfRepetition（3 因子任一触发）→ FPR 4.0% [CI上界 5.3%] (41/1035)，召回 71.8% [CI下界 67.1%] (287/400)
 - **生产导出组合因子（ANTI_AI_COMBINED_FACTORS）**: nGramOverlap + punctuationFingerprint + selfRepetition（与离线 3 因子标定严格同源，selfRepetition 阈值 0.25 来自真实语料网格扫描）
 - **降级诊断因子**: sentenceEntropy / paragraphLengthDist（真实语料无稳定区分度，不进 warn 组合）
-- **block 档标定**: 实测 FPR 0.0% [CI上界 0.4%] (0/1035)，召回 2.0% (8/400)
+- **block 档标定（全量离线 3 因子）**: 实测 FPR 0.0% [CI上界 0.4%] (0/1035)，召回 2.0% (8/400)
+- **block 档标定（生产嵌入式不可逆截断索引，LOO）**: warn (0.28/1.5x) FPR 0.0% [CI上界 0.4%]，召回 79.0%；block (0.32/1.8x + 标点指纹/双因子/极端自复读) FPR 0.0% [CI上界 0.4%] (0/1035)，统计召回 49.5% [CI下界 44.6%] (198/400)
 
 
 
@@ -169,7 +170,8 @@ $$\text{center} = \frac{k + z^2/2}{n + z^2}, \quad \text{margin} = \frac{z\sqrt{
 | paragraphLengthDist warn | CV < 0.2 | 真实语料标定（降级诊断因子） | ✅ 已标定 |
 | selfRepetition warn | 字符 2-gram 自重复率 rep2 > 0.25 | 真实语料标定 (1035+400) | ✅ 已标定 |
 | 离线组合 warn 触发 | nGramOverlap + punctuationFingerprint + selfRepetition 任一触发 | 离线 3 因子组合标定（与生产 ANTI_AI_COMBINED_FACTORS 100% 同源） | ✅ 已标定 |
-| block 档（3 因子至少命中 2 项协同阻断） | 任意 ≥2 项达到 block 阈值（nGramOverlap ≥ 0.6 / punctuationFingerprint ≥ 0.7 / selfRepetition ≥ 0.28） | 真实语料标定（实测 FPR 0.0% [CI上界 0.4%] (0/1035)，单统计召回 2.0% [CI下界 1.0%]；与生产 `anti-ai-mech-pack.ts` 100% 同源，并配合 TIER3 机械句式跨模态升格保障综合召回） | ✅ 已标定 |
+| block 档（3 因子至少命中 2 项协同阻断） | 任意 ≥2 项达到 block 阈值（nGramOverlap ≥ 0.6 / punctuationFingerprint ≥ 0.7 / selfRepetition ≥ 0.28） | 真实语料标定（实测 FPR 0.0% [CI上界 0.4%] (0/1035)，单统计召回 2.0% [CI下界 1.0%]；全量 FS 索引口径） | ✅ 已标定 |
+| 生产嵌入式不可逆索引 nGramOverlap warn / block | warn ≥ 0.28 且归一比率 ≥ 1.5x；block ≥ 0.32 且归一比率 ≥ 1.8x | 真实语料 LOO（与 `anti-ai-calibrated-index.generated.json` 10,800 截断词表 100% 同源；实测 block FPR 0.0% [CI上界 0.4%]，统计召回 49.5%） | ✅ 已标定 |
 
 ## 风险与边界声明
 
@@ -182,4 +184,4 @@ $$\text{center} = \frac{k + z^2/2}{n + z^2}, \quad \text{margin} = \frac{z\sqrt{
 
 | 版本 | 日期 | 变更 | 决策日志 |
 |------|------|------|----------|
-| v2 | 2026-12-20 | 阶段 2 激活：真实语料 1035+400 全量重标 + 阈值扫描（零误杀硬门） | `docs/p2/anti-ai-thresholds.json`（四元组可回溯） |
+| v2 | 2026-12-22 | 阶段 2 激活：真实语料 1035+400 全量重标 + 阈值扫描（零误杀硬门） | `docs/p2/anti-ai-thresholds.json`（四元组可回溯） |

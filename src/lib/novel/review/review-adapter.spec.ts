@@ -1417,7 +1417,12 @@ describe("review-adapter — 全口径收口 (可达分支 100%) ", () => {
       callbacks.onDone()
     })
 
-    await reviewChapter("E:/Novel", longContent, 8, { contextPack, characterOnly: true, onThinking: (c) => thinking.push(c) })
+    await reviewChapter("E:/Novel", longContent, 8, {
+      contextPack,
+      characterOnly: true,
+      novelConfig: { antiAiMode: "off" } as NovelConfig,
+      onThinking: (c) => thinking.push(c),
+    })
 
     const joined = thinking.join("\n")
     expect(joined).toContain("角色一致性审查（第1/3段）")

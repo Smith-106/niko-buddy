@@ -375,4 +375,39 @@ describe("D1.4: 标定阈值单调性与 ANTI_AI_BLOCK_THRESHOLDS + 真实嵌入
     expect(shResWithFeat.verdicts.anti_ai).toBe("fail")
     expect(shResWithFeat.allFindings.some((f) => f.severity === "error" && f.message.includes("极端自复读单因子阻断"))).toBe(true)
   })
+
+  it("真实语料校准 block 档：普通人写高连词/比喻词不误杀，嵌入式标定 blockHit 硬挡且 warn/off 可逆", async () => {
+    const realPool = new AntiAiCandidatePool()
+    await realPool.loadCorpus()
+
+    // 1. 普通人写叙事含「似乎/仿佛/不过/其实」触顶 slopPenalty>=8，但无 TIER3 / 多细粒度 AI 腔 / 统计异常 → 不误杀（仅 warning，门控 pass）
+    const humanSimileProse =
+      "陈默靠在墙角点起一支烟，火柴划了两次才着。楼下麻将馆的哗啦声隔着三层水泥板传上来，似乎混着远处高架桥的轮胎噪音。不过他低头看了眼表，其实离约定的时间还差十二分钟，口袋里的录音笔指示灯仿佛一颗微弱的红点，不过楼道里依旧没有脚步声，其实他也早就习惯了等待。"
+    const humanPack = createAntiAiMechPack({ text: humanSimileProse, pool: realPool, antiAiMode: "block" })
+    const humanRes = runRuleStack(combinePacks([humanPack]), { isFinale: false })
+    expect(humanRes.verdicts.anti_ai).toBe("pass")
+    expect(humanRes.allFindings.some((f) => f.severity === "error")).toBe(false)
+
+    // 2. 嵌入式校准索引单因子 blockHit=true → block 模式硬挡，warn 模式降级告警，off 模式跳过
+    const calibratedBlockPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 1,
+      calibrationSource: "calibrated-real-corpus-1035-400",
+      factors: [
+        factor({ factor: "nGramOverlap", value: 0.36, threshold: 0.28, warn: true, normRatio: 2.1, blockThreshold: 0.32, blockHit: true }),
+      ],
+    }))
+    const cleanText = "窗外下着细雨，他端起茶杯抿了一口，没有说话。"
+    const blkRes = runRuleStack(combinePacks([createAntiAiMechPack({ text: cleanText, pool: calibratedBlockPool, antiAiMode: "block" })]), { isFinale: false })
+    expect(blkRes.verdicts.anti_ai).toBe("fail")
+    expect(blkRes.allFindings.some((f) => f.severity === "error" && f.message.includes("真实语料标定 block 阈值阻断"))).toBe(true)
+
+    const warnRes = runRuleStack(combinePacks([createAntiAiMechPack({ text: cleanText, pool: calibratedBlockPool, antiAiMode: "warn" })]), { isFinale: false })
+    expect(warnRes.verdicts.anti_ai).toBe("pass")
+    expect(warnRes.allFindings.some((f) => f.severity === "warning" && f.message.includes("真实语料标定 block 阈值阻断"))).toBe(true)
+
+    const offRes = runRuleStack(combinePacks([createAntiAiMechPack({ text: cleanText, pool: calibratedBlockPool, antiAiMode: "off" })]), { isFinale: false })
+    expect(offRes.verdicts.anti_ai).toBe("pass")
+    expect(offRes.allFindings).toEqual([])
+  })
 })

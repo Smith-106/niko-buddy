@@ -60,8 +60,9 @@ const GOLD_ROOT = resolve(CORPUS_ROOT, "gold")
 assertBatchesIndexed(CORPUS_ROOT, ALL_BATCHES)
 
 import {
-  mean, stddev, buildCorpusIndexes, runDetection,
+  mean, stddev, buildCorpusIndexes, extractTextNGrams, runDetection,
 } from "./lib/anti-ai-factors.mjs"
+import { TRUNCATION_POLICY } from "./generate-anti-ai-calibrated-index.mjs"
 
 // ============================================================================
 // Wilson 95% 置信区间 (Wilson Score Interval, 无连续性校正)
@@ -470,7 +471,8 @@ $$\\text{center} = \\frac{k + z^2/2}{n + z^2}, \\quad \\text{margin} = \\frac{z\
 - **离线组合标定因子**: ${COMBINED_FACTORS.join(" + ")}（3 因子任一触发）→ FPR ${fmtPct(combined.fpr)} [CI上界 ${fmtPct(combinedFprWilson.ciUpper)}] (${combined.fprK}/${combined.fprN})，召回 ${fmtPct(combined.recall)} [CI下界 ${fmtPct(combinedRecallWilson.ciLower)}] (${combined.recallK}/${combined.recallN})
 - **生产导出组合因子（ANTI_AI_COMBINED_FACTORS）**: ${COMBINED_FACTORS.join(" + ")}（与离线 3 因子标定严格同源，selfRepetition 阈值 ${sel.selfRepetition?.min ?? 0.35} 来自真实语料网格扫描）
 - **降级诊断因子**: sentenceEntropy / paragraphLengthDist（真实语料无稳定区分度，不进 warn 组合）
-- **block 档标定**: ${blockCombined ? `实测 FPR ${fmtPct(blockCombined.fpr)} [CI上界 ${fmtPct(blockFprWilson.ciUpper)}] (${blockCombined.fprK}/${blockCombined.fprN})，召回 ${fmtPct(blockCombined.recall)} (${blockCombined.recallK}/${blockCombined.recallN})` : "待重跑"}
+- **block 档标定（全量离线 3 因子）**: ${blockCombined ? `实测 FPR ${fmtPct(blockCombined.fpr)} [CI上界 ${fmtPct(blockFprWilson.ciUpper)}] (${blockCombined.fprK}/${blockCombined.fprN})，召回 ${fmtPct(blockCombined.recall)} (${blockCombined.recallK}/${blockCombined.recallN})` : "待重跑"}
+- **block 档标定（生产嵌入式不可逆截断索引，LOO）**: ${thresholdConfig.metrics?.embeddedCalibratedIndex ? `warn (${thresholdConfig.calibratedIndexThresholds.nGramOverlapWarn.min}/${thresholdConfig.calibratedIndexThresholds.nGramOverlapWarn.ratioMin}x) FPR ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.warn.fpr)} [CI上界 ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.warn.fprCiUpper)}]，召回 ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.warn.recall)}；block (${thresholdConfig.calibratedIndexThresholds.nGramOverlapBlock.min}/${thresholdConfig.calibratedIndexThresholds.nGramOverlapBlock.ratioMin}x + 标点指纹/双因子/极端自复读) FPR ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fpr)} [CI上界 ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fprCiUpper)}] (${thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fprK}/${thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fprN})，统计召回 ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.recall)} [CI下界 ${fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.recallCiLower)}] (${thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.recallK}/${thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.recallN})` : "待重跑"}
 
 ${allPass ? "" : "### 未通过项\n\n| 族 | 因子 | 问题 |\n|----|------|------|\n" + results.filter(r => !r.warnPass).map(r => `| ${genreLabels[r.genre]} | ${factorLabels[r.factor]} | FPR ${fmtPct(r.fpr.proportion)} [${fmtPct(r.fpr.ciLower)}–${fmtPct(r.fpr.ciUpper)}], 召回 ${fmtPct(r.recall.proportion)} [${fmtPct(r.recall.ciLower)}–${fmtPct(r.recall.ciUpper)}] |`).join("\n") + "\n\n"}
 
@@ -489,7 +491,8 @@ ${buildVoiceProfileSection()}
 | paragraphLengthDist warn | CV < ${sel.paragraphLengthDist?.shortThreshold ?? 0.2} | 真实语料标定（降级诊断因子） | ✅ 已标定 |
 | selfRepetition warn | 字符 2-gram 自重复率 rep2 > ${sel.selfRepetition?.min ?? 0.35} | 真实语料标定 (${humanSamples.length}+${aiSamples.length}) | ✅ 已标定 |
 | 离线组合 warn 触发 | nGramOverlap + punctuationFingerprint + selfRepetition 任一触发 | 离线 3 因子组合标定（与生产 ANTI_AI_COMBINED_FACTORS 100% 同源） | ✅ 已标定 |
-| block 档（3 因子至少命中 2 项协同阻断） | 任意 ≥2 项达到 block 阈值（nGramOverlap ≥ ${blk.nGramOverlap?.min ?? 0.6} / punctuationFingerprint ≥ ${blk.punctuationFingerprint?.min ?? 0.7} / selfRepetition ≥ ${blk.selfRepetition?.min ?? 0.28}） | 真实语料标定（实测 FPR ${blockCombined ? fmtPct(blockCombined.fpr) : "N/A"} [CI上界 ${blockFprWilson ? fmtPct(blockFprWilson.ciUpper) : "N/A"}] (${blockCombined ? `${blockCombined.fprK}/${blockCombined.fprN}` : "N/A"})，单统计召回 ${blockCombined ? fmtPct(blockCombined.recall) : "N/A"} [CI下界 ${blockRecallWilson ? fmtPct(blockRecallWilson.ciLower) : "N/A"}]；与生产 \`anti-ai-mech-pack.ts\` 100% 同源，并配合 TIER3 机械句式跨模态升格保障综合召回） | ✅ 已标定 |
+| block 档（3 因子至少命中 2 项协同阻断） | 任意 ≥2 项达到 block 阈值（nGramOverlap ≥ ${blk.nGramOverlap?.min ?? 0.6} / punctuationFingerprint ≥ ${blk.punctuationFingerprint?.min ?? 0.7} / selfRepetition ≥ ${blk.selfRepetition?.min ?? 0.28}） | 真实语料标定（实测 FPR ${blockCombined ? fmtPct(blockCombined.fpr) : "N/A"} [CI上界 ${blockFprWilson ? fmtPct(blockFprWilson.ciUpper) : "N/A"}] (${blockCombined ? `${blockCombined.fprK}/${blockCombined.fprN}` : "N/A"})，单统计召回 ${blockCombined ? fmtPct(blockCombined.recall) : "N/A"} [CI下界 ${blockRecallWilson ? fmtPct(blockRecallWilson.ciLower) : "N/A"}]；全量 FS 索引口径） | ✅ 已标定 |
+| 生产嵌入式不可逆索引 nGramOverlap warn / block | warn ≥ ${thresholdConfig.calibratedIndexThresholds?.nGramOverlapWarn?.min ?? 0.28} 且归一比率 ≥ ${thresholdConfig.calibratedIndexThresholds?.nGramOverlapWarn?.ratioMin ?? 1.5}x；block ≥ ${thresholdConfig.calibratedIndexThresholds?.nGramOverlapBlock?.min ?? 0.32} 且归一比率 ≥ ${thresholdConfig.calibratedIndexThresholds?.nGramOverlapBlock?.ratioMin ?? 1.8}x | 真实语料 LOO（与 \`anti-ai-calibrated-index.generated.json\` 10,800 截断词表 100% 同源；实测 block FPR ${thresholdConfig.metrics?.embeddedCalibratedIndex ? fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fpr) : "N/A"} [CI上界 ${thresholdConfig.metrics?.embeddedCalibratedIndex ? fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.fprCiUpper) : "N/A"}]，统计召回 ${thresholdConfig.metrics?.embeddedCalibratedIndex ? fmtPct(thresholdConfig.metrics.embeddedCalibratedIndex.blockCombined.recall) : "N/A"}） | ✅ 已标定 |
 
 ## 风险与边界声明
 
@@ -619,6 +622,104 @@ function main() {
   console.log(`  离线 3 因子组合 warn (${COMBINED_FACTORS.join(" + ")} 任一触发): FPR=${(combined.fpr * 100).toFixed(1)}% [CI上界=${(combinedFprWilson.ciUpper * 100).toFixed(1)}%] (${combined.fprK}/${combined.fprN}) 召回=${(combined.recall * 100).toFixed(1)}% [CI下界=${(combinedRecallWilson.ciLower * 100).toFixed(1)}%] (${combined.recallK}/${combined.recallN})`)
   console.log(`  离线 3 因子组合 block (${COMBINED_FACTORS.join(" + ")} 至少命中2项): FPR=${(blockCombined.fpr * 100).toFixed(1)}% [CI上界=${(blockFprWilson.ciUpper * 100).toFixed(1)}%] (${blockCombined.fprK}/${blockCombined.fprN}) 召回=${(blockCombined.recall * 100).toFixed(1)}% [CI下界=${(blockRecallWilson.ciLower * 100).toFixed(1)}%] (${blockCombined.recallK}/${blockCombined.recallN})`)
 
+  // 生产嵌入式不可逆截断索引（与 generate-anti-ai-calibrated-index.mjs 同源 TRUNCATION_POLICY）LOO 标定：
+  // 截断词表会压缩 nGramOverlap 原始重合度，单独给出与生产池同源的 warn/block 阈值，杜绝线上静默失效。
+  const buildTruncMap = (freqMap, min2, max2, min3, max3) => {
+    const pick = (len, minFreq, maxEntries) => {
+      const items = []
+      for (const [k, c] of freqMap.entries()) {
+        if (k.length === len && c >= minFreq) items.push([k, c])
+      }
+      items.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+      return items.slice(0, maxEntries)
+    }
+    return new Map([...pick(2, min2, max2), ...pick(3, min3, max3)])
+  }
+  const truncAiMap = buildTruncMap(
+    indexes.ai3GramIndex,
+    TRUNCATION_POLICY.minFreq.ai2,
+    TRUNCATION_POLICY.maxEntries.ai2,
+    TRUNCATION_POLICY.minFreq.ai3,
+    TRUNCATION_POLICY.maxEntries.ai3,
+  )
+  const truncHumanMap = buildTruncMap(
+    indexes.human3GramIndex,
+    TRUNCATION_POLICY.minFreq.human2,
+    TRUNCATION_POLICY.maxEntries.human2,
+    TRUNCATION_POLICY.minFreq.human3,
+    TRUNCATION_POLICY.maxEntries.human3,
+  )
+  const evalEmbeddedNgoLoo = (text, layer) => {
+    const ngrams = extractTextNGrams(text)
+    if (ngrams.length === 0) return { overlap: 0, ratio: 0 }
+    const selfCounts = new Map()
+    for (const g of ngrams) selfCounts.set(g, (selfCounts.get(g) || 0) + 1)
+    const effAiTotal = layer === "ai" ? Math.max(0, indexes.ai3GramTotal - ngrams.length) : indexes.ai3GramTotal
+    const effHuTotal = layer === "human" ? Math.max(0, indexes.human3GramTotal - ngrams.length) : indexes.human3GramTotal
+    let hits = 0
+    let aiRateSum = 0
+    let huRateSum = 0
+    for (const g of ngrams) {
+      const sc = selfCounts.get(g) || 0
+      const ac = Math.max(0, (truncAiMap.get(g) || 0) - (layer === "ai" ? sc : 0))
+      const hc = Math.max(0, (truncHumanMap.get(g) || 0) - (layer === "human" ? sc : 0))
+      if (ac > 0) hits++
+      if (effAiTotal > 0) aiRateSum += ac / effAiTotal
+      if (effHuTotal > 0) huRateSum += hc / effHuTotal
+    }
+    const overlap = hits / ngrams.length
+    const aiRate = aiRateSum / ngrams.length
+    const huRate = huRateSum / ngrams.length
+    const ratio = huRate > 0 ? aiRate / huRate : (aiRate > 0 ? Infinity : 0)
+    return { overlap, ratio }
+  }
+  const calibratedIndexThresholds = {
+    nGramOverlapWarn: { min: 0.28, ratioMin: 1.5 },
+    nGramOverlapBlock: { min: 0.32, ratioMin: 1.8 },
+    punctuationFingerprintBlock: { min: blockThresholds.punctuationFingerprint.min, ratioMin: 1.2 },
+    selfRepetitionBlock: { min: blockThresholds.selfRepetition.min, extremeMin: 0.55 },
+  }
+  const evalEmbeddedLayer = (samples, layer) => {
+    let warnK = 0
+    let ngoBlockK = 0
+    let blockCombinedK = 0
+    for (const s of samples) {
+      const ngo = evalEmbeddedNgoLoo(s.text, layer)
+      const det = runDetection(s.text, indexes, selectedThresholds, { excludeSelfLayer: layer })
+      const ngoWarn = ngo.overlap >= calibratedIndexThresholds.nGramOverlapWarn.min && ngo.ratio >= calibratedIndexThresholds.nGramOverlapWarn.ratioMin
+      const ngoBlk = ngo.overlap >= calibratedIndexThresholds.nGramOverlapBlock.min && ngo.ratio >= calibratedIndexThresholds.nGramOverlapBlock.ratioMin
+      const pfBlk = det.warns.punctuationFingerprint && det.punctuationFingerprint.aiCosine >= calibratedIndexThresholds.punctuationFingerprintBlock.min
+      const srBlk = det.warns.selfRepetition && det.selfRepetition.rep2 >= calibratedIndexThresholds.selfRepetitionBlock.min
+      const srExtreme = det.warns.selfRepetition && det.selfRepetition.rep2 >= calibratedIndexThresholds.selfRepetitionBlock.extremeMin
+      const dualBlk = [ngoWarn, pfBlk, srBlk].filter(Boolean).length >= 2
+      if (ngoWarn) warnK++
+      if (ngoBlk) ngoBlockK++
+      if (ngoBlk || pfBlk || dualBlk || srExtreme) blockCombinedK++
+    }
+    return { warnK, ngoBlockK, blockCombinedK, n: samples.length }
+  }
+  const embHu = evalEmbeddedLayer(humanSamples, "human")
+  const embAi = evalEmbeddedLayer(aiSamples, "ai")
+  const embWarnFprW = wilson95(embHu.warnK, embHu.n)
+  const embWarnRecW = wilson95(embAi.warnK, embAi.n)
+  const embBlkFprW = wilson95(embHu.blockCombinedK, embHu.n)
+  const embBlkRecW = wilson95(embAi.blockCombinedK, embAi.n)
+  const embeddedCalibratedIndexMetrics = {
+    warn: {
+      fprK: embHu.warnK, fprN: embHu.n, fpr: embHu.warnK / embHu.n, fprCiUpper: embWarnFprW.ciUpper,
+      recallK: embAi.warnK, recallN: embAi.n, recall: embAi.warnK / embAi.n, recallCiLower: embWarnRecW.ciLower,
+    },
+    nGramOverlapBlock: {
+      fprK: embHu.ngoBlockK, fprN: embHu.n, fpr: embHu.ngoBlockK / embHu.n,
+      recallK: embAi.ngoBlockK, recallN: embAi.n, recall: embAi.ngoBlockK / embAi.n,
+    },
+    blockCombined: {
+      fprK: embHu.blockCombinedK, fprN: embHu.n, fpr: embHu.blockCombinedK / embHu.n, fprCiUpper: embBlkFprW.ciUpper,
+      recallK: embAi.blockCombinedK, recallN: embAi.n, recall: embAi.blockCombinedK / embAi.n, recallCiLower: embBlkRecW.ciLower,
+    },
+  }
+  console.log(`  生产嵌入式不可逆索引 LOO block: FPR=${(embeddedCalibratedIndexMetrics.blockCombined.fpr * 100).toFixed(2)}% [CI上界=${(embBlkFprW.ciUpper * 100).toFixed(2)}%] (${embHu.blockCombinedK}/${embHu.n}) 统计召回=${(embeddedCalibratedIndexMetrics.blockCombined.recall * 100).toFixed(2)}% [CI下界=${(embBlkRecW.ciLower * 100).toFixed(2)}%] (${embAi.blockCombinedK}/${embAi.n})`)
+
   // 阈值配置 JSON（A-12.3 四元组：corpus_hash + thresholds + metrics + commit）
   const corpusHash = createHash("sha256")
     .update(JSON.stringify({ human: humanSamples.length, ai: aiSamples.length, batches: ALL_BATCHES }))
@@ -631,6 +732,7 @@ function main() {
     corpus: { human: humanSamples.length, ai: aiSamples.length, batches: ALL_BATCHES, hash: corpusHash },
     thresholds: selectedThresholds,
     blockThresholds,
+    calibratedIndexThresholds,
     metrics: {
       combined: {
         ...combined,
@@ -646,6 +748,7 @@ function main() {
         recallCiLower: blockRecallWilson.ciLower,
         calibratedFactors: COMBINED_FACTORS,
       },
+      embeddedCalibratedIndex: embeddedCalibratedIndexMetrics,
       byFactor: Object.fromEntries(factorNames.map(f => [f, { fpr: scans[f].best.fpr, recall: scans[f].best.recall, fprZero: scans[f].fprZeroFound }])),
     },
     provenance: { date: new Date().toISOString().slice(0, 10), gitCommit, source: `real-corpus-${humanSamples.length}-${aiSamples.length}` },
@@ -666,6 +769,8 @@ function main() {
 export const ANTI_AI_THRESHOLDS = ${JSON.stringify(selectedThresholds, null, 2)}
 
 export const ANTI_AI_BLOCK_THRESHOLDS = ${JSON.stringify(blockThresholds, null, 2)}
+
+export const ANTI_AI_CALIBRATED_INDEX_THRESHOLDS = ${JSON.stringify(calibratedIndexThresholds, null, 2)}
 
 export const ANTI_AI_COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint", "selfRepetition"]
 

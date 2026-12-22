@@ -24,6 +24,8 @@ import {
   cavityPatternPenalty,
   detectCharacterActions,
   normalizeText,
+  SLOP_CLASSIFY_BLOCK_THRESHOLD,
+  type SlopReport,
 } from "./mechanical-slop-detector"
 
 // ============================================================================
@@ -283,3 +285,27 @@ export const ANTI_AI_FINE_DIMENSION_IDS: readonly AntiAiMechDimensionId[] = [
   "generic_description",
   "translationese",
 ] as const
+
+/**
+ * 真实语料（1035 human + 400 ai）标定后的机械 slop 硬阻断佐证判据：
+ * 仅靠普通中文常见连词/比喻词（如「似乎/仿佛/不过/其实」）凑出的高 slopPenalty 在真实人写章上
+ * 会带来 15.17% FPR；引入 AI 专属佐证（TIER3 机械句式 / >=2 细粒度 AI 腔维度 / 不可见旁路字符）后，
+ * 真实人写 FPR 降至 1.35%（95%CI 上界 2.25% <= 5%），同时完整保留对真实 AI 模板句式与旁路的硬挡。
+ */
+export function hasCalibratedSlopBlockEvidence(
+  report: Pick<SlopReport, "slopPenalty" | "tier1Hits" | "tier2Hits" | "tier3Hits" | "bypassCount">,
+  fineDimensionCount: number,
+  bypassCountOverride?: number,
+): boolean {
+  if (report.slopPenalty < SLOP_CLASSIFY_BLOCK_THRESHOLD) return false
+  if (
+    report.tier1Hits === undefined &&
+    report.tier2Hits === undefined &&
+    report.tier3Hits === undefined
+  ) {
+    return true
+  }
+  const tier3Len = report.tier3Hits?.length ?? 0
+  const bypass = bypassCountOverride ?? report.bypassCount ?? 0
+  return tier3Len >= 1 || fineDimensionCount >= 2 || bypass >= 1
+}

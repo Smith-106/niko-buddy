@@ -31,7 +31,7 @@ import seedsBundle from "../anti-ai-seeds.generated.json"
 import calibratedIndexBundle from "../anti-ai-calibrated-index.generated.json"
 import { computeSelfRepetition } from "../kernel/self-repetition"
 // T20 标定阈值（scripts/anti-ai-calibrate.js 生成产物，A-12.3 可回溯：docs/p2/anti-ai-thresholds.json）
-import { ANTI_AI_THRESHOLDS, ANTI_AI_COMBINED_FACTORS } from "../anti-ai-thresholds.generated"
+import { ANTI_AI_CALIBRATED_INDEX_THRESHOLDS, ANTI_AI_THRESHOLDS, ANTI_AI_COMBINED_FACTORS } from "../anti-ai-thresholds.generated"
 
 // ============================================================================
 // 类型定义
@@ -75,6 +75,12 @@ export interface StatisticalFactorReport {
   rawValue?: number
   /** 句长分桶观测桶数 K (sentenceEntropy 调试字段; 归一化分母 = log2(K)) */
   bucketCount?: number
+  /** 相对人写参照的归一频次比率 (nGramOverlap 嵌入式校准索引使用) */
+  normRatio?: number
+  /** 真实语料标定 block 阈值（仅启用嵌入式校准统计索引时填充） */
+  blockThreshold?: number
+  /** 是否命中真实语料标定单因子 block 档（FPR CI上界 <= 0.4%，供 anti-ai-mech-pack 消费） */
+  blockHit?: boolean
 }
 
 /** 文本来源声明（调用方上下文，非文本可推导属性；pack 层装饰进报告，analyze 本体恒不设置）。 */
@@ -618,7 +624,13 @@ export class AntiAiCandidatePool {
    * 人写语料对 AI 3-gram 重合度 ~15-30%。阈值 40% 为保守中间值。
    */
   detectNGramOverlap(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
-    const ngoMin = ANTI_AI_THRESHOLDS.nGramOverlap.min
+    const useCalibrated = this._calibratedIndexMeta !== null
+    const ngoMin = useCalibrated
+      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.min
+      : ANTI_AI_THRESHOLDS.nGramOverlap.min
+    const ratioMin = useCalibrated
+      ? ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapWarn.ratioMin
+      : 1.5
     const ngrams = extractTextNGrams(text)
     if (ngrams.length === 0) {
       return {
@@ -655,15 +667,21 @@ export class AntiAiCandidatePool {
     const humanOverlap = humanHits / ngrams.length
     const aiRate = aiRateSum / ngrams.length
     const humanRate = humanRateSum / ngrams.length
+    const normRatio = humanRate > 0 ? aiRate / humanRate : aiRate > 0 ? Number.POSITIVE_INFINITY : 0
 
-    const rateExceedsHuman = humanRate === 0 ? aiRate > 0 : aiRate > humanRate * 1.5
+    const rateExceedsHuman = humanRate === 0 ? aiRate > 0 : aiRate > humanRate * ratioMin
     const warn = overlap > ngoMin && rateExceedsHuman
+    const calBlock = ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.nGramOverlapBlock
+    const blockHit = useCalibrated && overlap >= calBlock.min && normRatio >= calBlock.ratioMin
 
     return {
       factor: "nGramOverlap",
       value: overlap,
       threshold: ngoMin,
       warn,
+      ...(useCalibrated
+        ? { normRatio: Number.isFinite(normRatio) ? normRatio : 999, blockThreshold: calBlock.min, blockHit }
+        : {}),
       description: `AI n-gram 重合度 ${(overlap * 100).toFixed(1)}% (人写覆盖 ${(humanOverlap * 100).toFixed(1)}%, 归一比率 ${humanRate > 0 ? (aiRate / humanRate).toFixed(2) : aiRate > 0 ? "∞" : "0.00"}x), 阈值 >${(ngoMin * 100).toFixed(0)}% 且频率显著高于人写参照时 warn`,
     }
   }
@@ -802,12 +820,16 @@ export class AntiAiCandidatePool {
 
     // warn: 接近 AI 指纹且远于人写指纹
     const warn = cosineSimilarity > pfMin && cosineSimilarity > humanSimilarity * 1.2
+    const useCalibrated = this._calibratedIndexMeta !== null
+    const pfBlockMin = ANTI_AI_CALIBRATED_INDEX_THRESHOLDS.punctuationFingerprintBlock.min
+    const blockHit = useCalibrated && warn && cosineSimilarity >= pfBlockMin
 
     return {
       factor: "punctuationFingerprint",
       value: cosineSimilarity,
       threshold: pfMin,
       warn,
+      ...(useCalibrated ? { blockThreshold: pfBlockMin, blockHit } : {}),
       description: `AI 标点指纹余弦相似度 ${cosineSimilarity.toFixed(3)} (人写参照 ${humanSimilarity.toFixed(3)}), 阈值 >${pfMin} 且高于人写参照时 warn`,
     }
   }

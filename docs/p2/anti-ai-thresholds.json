@@ -51,6 +51,24 @@
       "min": 0.28
     }
   },
+  "calibratedIndexThresholds": {
+    "nGramOverlapWarn": {
+      "min": 0.28,
+      "ratioMin": 1.5
+    },
+    "nGramOverlapBlock": {
+      "min": 0.32,
+      "ratioMin": 1.8
+    },
+    "punctuationFingerprintBlock": {
+      "min": 0.7,
+      "ratioMin": 1.2
+    },
+    "selfRepetitionBlock": {
+      "min": 0.28,
+      "extremeMin": 0.55
+    }
+  },
   "metrics": {
     "combined": {
       "fpr": 0.03961352657004831,
@@ -90,6 +108,36 @@
         "selfRepetition"
       ]
     },
+    "embeddedCalibratedIndex": {
+      "warn": {
+        "fprK": 0,
+        "fprN": 1035,
+        "fpr": 0,
+        "fprCiUpper": 0.003697965118069973,
+        "recallK": 316,
+        "recallN": 400,
+        "recall": 0.79,
+        "recallCiLower": 0.7474197657946615
+      },
+      "nGramOverlapBlock": {
+        "fprK": 0,
+        "fprN": 1035,
+        "fpr": 0,
+        "recallK": 181,
+        "recallN": 400,
+        "recall": 0.4525
+      },
+      "blockCombined": {
+        "fprK": 0,
+        "fprN": 1035,
+        "fpr": 0,
+        "fprCiUpper": 0.003697965118069973,
+        "recallK": 198,
+        "recallN": 400,
+        "recall": 0.495,
+        "recallCiLower": 0.44628359498707637
+      }
+    },
     "byFactor": {
       "nGramOverlap": {
         "fpr": 0.012560386473429951,
@@ -119,8 +167,8 @@
     }
   },
   "provenance": {
-    "date": "2026-12-20",
-    "gitCommit": "dead7281",
+    "date": "2026-12-22",
+    "gitCommit": "4eb45b67",
     "source": "real-corpus-1035-400"
   }
 }

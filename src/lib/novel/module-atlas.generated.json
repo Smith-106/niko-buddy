@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7885,
-  "loc": 481820
+  "edges": 7887,
+  "loc": 481954
  },
  "modules": [
   {
@@ -14411,7 +14411,7 @@
   {
    "p": "src/lib/mcp/workflow-next-tool.ts",
    "s": 18,
-   "l": 1031,
+   "l": 1033,
    "r": true,
    "o": false,
    "x": false,
@@ -14423,6 +14423,7 @@
     874,
     933,
     959,
+    1021,
     1037,
     1312,
     1330,
@@ -14561,7 +14562,7 @@
   {
    "p": "src/lib/novel/anti-ai-thresholds.generated.ts",
    "s": 7,
-   "l": 56,
+   "l": 75,
    "r": true,
    "o": false,
    "x": false,
@@ -19460,7 +19461,7 @@
   {
    "p": "src/lib/novel/de-ai/anti-ai-candidate-pool.ts",
    "s": 7,
-   "l": 1114,
+   "l": 1136,
    "r": true,
    "o": false,
    "x": false,
@@ -19769,7 +19770,7 @@
   {
    "p": "src/lib/novel/de-ai/mechanical-slop-dimensions.ts",
    "s": 18,
-   "l": 286,
+   "l": 312,
    "r": true,
    "o": false,
    "x": false,
@@ -21328,7 +21329,7 @@
   {
    "p": "src/lib/novel/packs/anti-ai-mech-pack.ts",
    "s": 7,
-   "l": 373,
+   "l": 430,
    "r": true,
    "o": false,
    "x": false,
@@ -22884,7 +22885,7 @@
   {
    "p": "src/lib/novel/review/review-adapter.ts",
    "s": 10,
-   "l": 840,
+   "l": 848,
    "r": true,
    "o": false,
    "x": false,
@@ -22899,6 +22900,7 @@
     925,
     1007,
     1025,
+    1026,
     1061,
     1064,
     1129,

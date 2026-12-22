@@ -260,6 +260,22 @@ function checkThresholds() {
     }
   }
 
+  if (sourceJson.calibratedIndexThresholds) {
+    const calLit = extractConstLiteral(ts, "ANTI_AI_CALIBRATED_INDEX_THRESHOLDS")
+    if (calLit === null) {
+      problems.push("ANTI_AI_CALIBRATED_INDEX_THRESHOLDS literal not found")
+    } else {
+      try {
+        const calParsed = parseConstLiteral(calLit)
+        for (const d of diffPaths(sourceJson.calibratedIndexThresholds, calParsed)) {
+          problems.push(`calibratedIndexThresholds.${d}`)
+        }
+      } catch (err) {
+        problems.push(`ANTI_AI_CALIBRATED_INDEX_THRESHOLDS is not a valid literal: ${toAscii(err.message)}`)
+      }
+    }
+  }
+
   const metaLit = extractConstLiteral(ts, "ANTI_AI_CALIBRATION_META")
   if (metaLit === null) {
     problems.push("ANTI_AI_CALIBRATION_META literal not found")
