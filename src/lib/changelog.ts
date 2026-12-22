@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.2（2026-12-23）：fix-forward 全绿 CI 收口补丁，补齐 coverage-gate 完整历史检出、消除草稿确认面板切换竞态、补全 Rust clipper/代理/fs_scope 覆盖率单测并同步模块图谱生成产物。
+    version: "2.50.2",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Enabled full git history checkout in the CI coverage-gate workflow so SPDX license-header checks resolve the fork base commit reliably.",
+        "Fixed an async race in ChapterDraftDock confirmation switching tests and resynchronized the generated module atlas artifact for release.",
+        "Expanded Rust test coverage across the MCP Web Clipper server, proxy metadata blocking, safe_http proxy hop validation, and explicit directory authorization.",
+      ],
+      zh: [
+        "为 CI coverage-gate 作业补齐完整 Git 历史拉取，确保 SPDX 许可证文件头门禁稳定解析分叉基点。",
+        "修复章节草稿确认面板切换场景的异步测试竞态，并同步重生成模块图谱产物以闭合发布生成物校验。",
+        "补全 Rust MCP Web Clipper 服务端、代理元数据主机拦截、safe_http 代理策略与显式目录授权等边界单测并收敛重复错误处理分支。",
+      ],
+    },
+  },
+  {
     // 2.50.1（2026-12-22）：fix-forward 发布补丁，修复跨平台 .ps1 安全拦截、大纲评估模块拆分与死导出门禁、懒加载弹窗单测竞态与桌面冒烟冷启超时。
     version: "2.50.1",
     date: "2026-12-22",

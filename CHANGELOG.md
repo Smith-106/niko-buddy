@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.2] - 2026-12-23
+
+> 面向 `v2.50.1` 的全绿 CI 发行收口补丁（fix-forward）：补齐 `coverage-gate` 完整 Git 历史拉取以闭合 SPDX 许可头守卫、消除草稿确认面板切换竞态、补全 Rust Web Clipper / 代理 / `fs_scope` 边界单测并重同步模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。
+
+### Fixed
+
+- **CI 覆盖率门禁完整历史检出**：在 `.github/workflows/checks.yml` 的 `coverage-gate` 作业补充 `fetch-depth: 0`，确保 `check-consistency.spec.mjs` 内的 `legal/license-headers` 能稳定解析分叉基点提交历史。
+- **草稿确认面板切换单测竞态与模块图谱同步**：在 `chapter-draft-dock.coverage.spec.tsx` 中显式等待目标章节切换完成再触发取消以消除并发竞态，并在切版同步 `src/lib/changelog.ts` 后重生成 `module-atlas.generated.json` 闭合 `gen:check`。
+- **Rust 覆盖率棘轮闭环与 `clipper.rs` 错误映射收敛**：复用 `clipper.rs` 共享错误构造辅助并补全 Web Clipper HTTP 鉴权/限流/路径校验/状态桥合流、`safe_http` 代理策略、`proxy` 元数据主机拦截与 `fs_scope` 显式授权单测。
+
 ## [2.50.1] - 2026-12-22
 
 > 面向 `v2.50.0` 纯 Windows x64 开源发行的修复跟进版本（fix-forward）：修复跨平台 `.ps1` 安全拦截、大纲评估纯函数模块边界、`React.lazy` 弹窗测试竞态与 Windows 桌面冒烟冷启等待窗口超时，确保全套 CI 门禁与 Windows x64 安装包流水线绿灯交付。
