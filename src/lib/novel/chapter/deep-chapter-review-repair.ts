@@ -102,6 +102,7 @@ export async function runReviewAndRepair(
     prevCandidate: null,
     slopHistory: new SlopHistoryTracker(),
     paretoTracker: createParetoRepairTracker(),
+    l9LiftReport: undefined,
   }
 
   await runInitialStage4Review(ctx, state)
@@ -144,8 +145,8 @@ export async function runReviewAndRepair(
     if (recheck.shouldBreak) break
   }
 
-  await runTrackBLiteraryPolish(ctx, state, knownProperNouns)
   finalizeParetoSelection(ctx, state, knownProperNouns)
+  await runTrackBLiteraryPolish(ctx, state, knownProperNouns, plateauCharacterNames)
 
   return {
     reviewResults: state.reviewResults,
@@ -164,5 +165,6 @@ export async function runReviewAndRepair(
       styleDriftReport: state.latestStyleDrift.styleDriftReport,
       properNounInvariance: state.latestStyleDrift.properNounInvariance,
     } : {}),
+    ...(state.l9LiftReport ? { l9LiftReport: state.l9LiftReport } : {}),
   }
 }

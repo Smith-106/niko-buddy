@@ -98,6 +98,7 @@ export function buildCompletedOverrides(
     evidence_refs: mergeEvidenceRefs(...base.evidence_refs, draftPath),
     dimension_results: resolveDimensionResults(input.checkpoint, base, input.dimensionResults),
     ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
+    ...(input.l9LiftReport ? { l9_lift_report: input.l9LiftReport } : {}),
     review_job: markWriteReadyThenQueueReview(
       base.review_job,
       input.checkpoint?.chapterNumber ?? input.chapterNumber,

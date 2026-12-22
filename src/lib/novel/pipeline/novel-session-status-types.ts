@@ -204,6 +204,8 @@ export interface CompleteDeepChapterSessionInput extends DeepChapterSessionInput
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   /** W2-2: 最终结果透传的真实 LLM 前缀缓存遥测汇总。 */
   llmCacheTelemetry?: LlmSessionCacheTelemetry
+  /** Track L9 自动抬分闭环运行报告（additive-optional）。 */
+  l9LiftReport?: import("../chapter/deep-chapter-l9-lifter").TrackL9LiftReport
 }
 
 export interface PauseDeepChapterSessionInput extends DeepChapterSessionInput {
@@ -259,6 +261,7 @@ export interface BuildLifecycleStatusOverrides {
   dimension_results?: NovelSessionStatus["dimension_results"]
   stage_metrics?: StageMetricEntry[]
   llm_cache_telemetry?: NovelSessionStatus["llm_cache_telemetry"]
+  l9_lift_report?: NovelSessionStatus["l9_lift_report"]
   review_job?: NovelSessionStatus["review_job"]
   chase_debt?: NovelSessionStatus["chase_debt"]
   de_ai_batch?: NovelSessionStatus["de_ai_batch"]

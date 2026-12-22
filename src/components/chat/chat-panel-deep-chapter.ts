@@ -87,6 +87,7 @@ async function persistDeepChapterFinalOutcome(params: {
     decisionGates: generationResult.decisionGates, finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
     ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
     ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
+    ...(generationResult.l9LiftReport ? { l9LiftReport: generationResult.l9LiftReport } : {}),
     contextUsage: generationResult.contextUsage,
   })
   sessionDebug.finalWrite = {

@@ -32,6 +32,8 @@ import type { Tool } from "@/lib/agent/types"
 import type { McpConfig } from "@/lib/mcp/config"
 import {
   clampChapterTargetChars,
+  clampL9MaxLiftRounds,
+  clampL9TargetOverall,
   clampMainControlMaxRounds,
   DEFAULT_NOVEL_CONFIG,
 } from "@/lib/novel-config-defaults"
@@ -112,6 +114,9 @@ const ALLOWED_WORKFLOW_CONFIG_KEYS = new Set<string>([
   "sceneBreakdownEnabled",
   "deepChapterReview",
   "literaryPolishAfterGate",
+  "l9AutoLiftEnabled",
+  "l9TargetOverall",
+  "l9MaxLiftRounds",
   "preWriteGateMode",
   "antiAiMode",
   "reviewReasoningEffort",
@@ -142,6 +147,7 @@ const WORKFLOW_BOOLEAN_KEYS = new Set<string>([
   "sceneBreakdownEnabled",
   "deepChapterReview",
   "literaryPolishAfterGate",
+  "l9AutoLiftEnabled",
   "autoGenerateChapterTitle",
   "enableMultiAgentOutline",
 ])
@@ -538,6 +544,18 @@ async function handleUpdateWorkflowConfig(
         continue
       }
       safePatch.chapterTargetChars = clampChapterTargetChars(v)
+    } else if (k === "l9TargetOverall") {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        rejectedKeys.push(k)
+        continue
+      }
+      safePatch.l9TargetOverall = clampL9TargetOverall(v)
+    } else if (k === "l9MaxLiftRounds") {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        rejectedKeys.push(k)
+        continue
+      }
+      safePatch.l9MaxLiftRounds = clampL9MaxLiftRounds(v)
     } else if (WORKFLOW_BOOLEAN_KEYS.has(k)) {
       if (typeof v !== "boolean") {
         rejectedKeys.push(k)

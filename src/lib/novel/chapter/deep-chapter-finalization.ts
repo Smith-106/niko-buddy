@@ -40,6 +40,7 @@ import type {
   DeepChapterGenerationInput,
   DeepChapterGenerationResult,
 } from "./deep-chapter-types"
+import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 
 export interface Stage45OutcomeLike {
   currentContent: string
@@ -54,6 +55,7 @@ export interface Stage45OutcomeLike {
   fingerprintDriftGate?: FingerprintDriftGateResult
   styleDriftReport?: ChapterStyleDriftReport
   properNounInvariance?: ProperNounInvarianceResult
+  l9LiftReport?: TrackL9LiftReport
 }
 
 export interface Stage76State {
@@ -582,6 +584,7 @@ export function buildDeepChapterResult(params: BuildDeepChapterResultParams): De
       ? { dimensionResults }
       : {}),
     ...(pipelineTimings ? { pipelineTimings } : {}),
+    ...(stage45.l9LiftReport ? { l9LiftReport: stage45.l9LiftReport } : {}),
     ...pickStage45DriftFields(stage45),
   }
 }

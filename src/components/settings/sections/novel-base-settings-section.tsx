@@ -16,7 +16,17 @@ import {
   subscribeDiscardedWritingConfig,
 } from "@/lib/discarded-writing-config-notice"
 import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
-import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+import {
+  DEFAULT_NOVEL_CONFIG,
+  L9_MAX_LIFT_ROUNDS_DEFAULT,
+  L9_MAX_LIFT_ROUNDS_MAX,
+  L9_MAX_LIFT_ROUNDS_MIN,
+  L9_TARGET_OVERALL_DEFAULT,
+  L9_TARGET_OVERALL_MAX,
+  L9_TARGET_OVERALL_MIN,
+  clampL9MaxLiftRounds,
+  clampL9TargetOverall,
+} from "@/lib/novel-config-defaults"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import {
   NovelDecimalField,
@@ -501,6 +511,29 @@ function NovelWritingAndCampaignControls({
       <NovelSwitchRow label={t("novel.settings.deepPreviousChaptersAnalysis")} tipKey="deepPreviousChaptersAnalysisHint" checked={draft.novelConfig.deepPreviousChaptersAnalysis} onChange={() => updateNovelConfig({ deepPreviousChaptersAnalysis: !draft.novelConfig.deepPreviousChaptersAnalysis })} />
       <NovelSwitchRow label={t("novel.settings.deepChapterReview")} tipKey="deepChapterReviewHint" checked={draft.novelConfig.deepChapterReview} onChange={() => updateNovelConfig({ deepChapterReview: !draft.novelConfig.deepChapterReview })} />
       <NovelSwitchRow label={t("novel.settings.literaryPolishAfterGate")} tipKey="literaryPolishAfterGateHint" checked={!!draft.novelConfig.literaryPolishAfterGate} onChange={() => updateNovelConfig({ literaryPolishAfterGate: !draft.novelConfig.literaryPolishAfterGate })} />
+      <NovelSwitchRow label={t("novel.settings.l9AutoLiftEnabled")} tipKey="l9AutoLiftEnabledHint" checked={draft.novelConfig.l9AutoLiftEnabled === true} onChange={() => updateNovelConfig({ l9AutoLiftEnabled: !(draft.novelConfig.l9AutoLiftEnabled === true) })} />
+      {draft.novelConfig.l9AutoLiftEnabled === true && (
+        <div className="grid grid-cols-1 gap-3 pl-4 sm:grid-cols-2">
+          <NovelDecimalField
+            label={t("novel.settings.l9TargetOverall")}
+            tipKey="l9TargetOverallHint"
+            value={draft.novelConfig.l9TargetOverall ?? L9_TARGET_OVERALL_DEFAULT}
+            min={L9_TARGET_OVERALL_MIN}
+            max={L9_TARGET_OVERALL_MAX}
+            step={0.1}
+            onCommit={(n) => updateNovelConfig({ l9TargetOverall: clampL9TargetOverall(n) })}
+          />
+          <NovelNumberField
+            label={t("novel.settings.l9MaxLiftRounds")}
+            tipKey="l9MaxLiftRoundsHint"
+            value={draft.novelConfig.l9MaxLiftRounds ?? L9_MAX_LIFT_ROUNDS_DEFAULT}
+            min={L9_MAX_LIFT_ROUNDS_MIN}
+            max={L9_MAX_LIFT_ROUNDS_MAX}
+            step={1}
+            onCommit={(n) => updateNovelConfig({ l9MaxLiftRounds: clampL9MaxLiftRounds(n) })}
+          />
+        </div>
+      )}
       <NovelSwitchRow label={t("novel.settings.autoGenerateChapterTitle")} tipKey="autoGenerateChapterTitleHint" checked={!!draft.novelConfig.autoGenerateChapterTitle} onChange={() => updateNovelConfig({ autoGenerateChapterTitle: !draft.novelConfig.autoGenerateChapterTitle })} />
       <NovelSwitchRow label={t("novel.settings.autoPlanningEnabled")} tipKey="autoPlanningEnabledHint" checked={draft.novelConfig.autoPlanningEnabled !== false} onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })} />
       <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />

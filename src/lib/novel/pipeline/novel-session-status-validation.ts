@@ -238,6 +238,9 @@ export function computeNextStatusFields(
   const llmCacheTelemetry = "llm_cache_telemetry" in overrides
     ? overrides.llm_cache_telemetry
     : base.llm_cache_telemetry
+  const l9LiftReport = "l9_lift_report" in overrides
+    ? overrides.l9_lift_report
+    : base.l9_lift_report
   const reviewJob = "review_job" in overrides
     ? overrides.review_job
     : base.review_job
@@ -302,6 +305,7 @@ export function computeNextStatusFields(
     dimension_results: dimensionResults,
     stage_metrics: stageMetrics,
     ...(llmCacheTelemetry !== undefined ? { llm_cache_telemetry: llmCacheTelemetry } : {}),
+    ...(l9LiftReport !== undefined ? { l9_lift_report: l9LiftReport } : {}),
     review_job: reviewJob,
     chase_debt: chaseDebt,
     de_ai_batch: deAiBatch,
@@ -694,6 +698,21 @@ const novelSessionStatusLoadSchema = z
         cacheWriteTokens: z.number().finite().nonnegative().optional(),
         totalTokens: z.number().finite().nonnegative().optional(),
         recordedAt: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    l9_lift_report: z
+      .object({
+        enabled: z.boolean(),
+        mode: z.enum(["auto_lift", "legacy_single_pass"]),
+        targetOverall: z.number().finite(),
+        maxRounds: z.number().finite().nonnegative(),
+        roundsExecuted: z.number().finite().nonnegative(),
+        acceptedRounds: z.number().finite().nonnegative(),
+        rolledBackRounds: z.number().finite().nonnegative(),
+        targetMet: z.boolean(),
+        stoppedReason: z.string(),
+        productHardGate: z.literal(false),
       })
       .passthrough()
       .optional(),

@@ -212,6 +212,12 @@ export interface NovelConfig {
   deepChapterReview: boolean
   /** Optionally run Track B literary polish after Track A gates pass (default off). */
   literaryPolishAfterGate: boolean
+  /** Track L9 bounded multi-round auto score-lifting after Track A gates pass (default off; productHardGate=false). */
+  l9AutoLiftEnabled?: boolean
+  /** Track L9 target six-dimension overall median/mean (default 9.0, range 7.5..9.8). */
+  l9TargetOverall?: number
+  /** Track L9 bounded max lifting rounds per chapter (default 3, range 1..5). */
+  l9MaxLiftRounds?: number
   /** Canon pre-write gate mode ("warn" | "block", default "warn"). */
   preWriteGateMode?: "warn" | "block"
   /** Residual campaign product opt-in (default off / fail-open). */
@@ -290,7 +296,7 @@ export interface NovelConfig {
   activeCraftPresetId?: string
   /** route-shell 模式：legacy / route / authoritative（缺省回退 "legacy"）。 */
   routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
-  /** Anti-AI 门控模式：off / warn / block（默认 "warn"，与 DEFAULT_NOVEL_CONFIG 统一）。 */
+  /** Anti-AI 门控模式：off / warn / block（默认 "block"，与 DEFAULT_NOVEL_CONFIG 统一）。 */
   antiAiMode?: "off" | "warn" | "block" | (string & {})
   /** Opt-in: autonomous incubator runs multi-agent outline orchestration when true. */
   enableMultiAgentOutline?: boolean

@@ -31,6 +31,8 @@ import type {
   DeepChapterDecisionGates,
   DeepChapterGateVerdict,
 } from "./deep-chapter-decision-gates"
+import type { L9JudgeCalibrationOffset } from "../governance/l9-pairwise-calibrator"
+import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 export type {
   DeepChapterDecisionGate,
   DeepChapterDecisionGateKey,
@@ -132,6 +134,14 @@ export interface DeepChapterGenerationInput {
   reviewCircuitBreaker?: import("./deep-chapter-review-circuit-breaker").ReviewCircuitBreakerOptions
   /** 可选：启用平台期早退（显式 === true 时才触发）。 */
   revisionPlateauEarlyStop?: boolean
+  /** 可选：启用 Track L9 有界多轮自动抬分闭环（覆盖 novelConfig.l9AutoLiftEnabled；productHardGate=false）。 */
+  l9AutoLift?: boolean
+  /** 可选：Track L9 目标均分覆盖（默认 9.0，范围 7.5..9.8）。 */
+  l9TargetOverall?: number
+  /** 可选：Track L9 自动抬分最大轮次覆盖（默认 3，范围 1..5）。 */
+  l9MaxLiftRounds?: number
+  /** 可选：评委系统性标尺偏置表（供 l9-pairwise-calibrator 在运行时校准六维打分）。 */
+  l9JudgeCalibrationOffsets?: readonly L9JudgeCalibrationOffset[]
 }
 
 export interface DeepChapterGenerationCallbacks {
@@ -176,6 +186,8 @@ export interface DeepChapterGenerationResult {
   styleDriftReport?: ChapterStyleDriftReport
   properNounInvariance?: ProperNounInvarianceResult
   pipelineTimings?: PipelineTimingSummary
+  /** Track L9 自动抬分闭环运行报告（additive-optional，productHardGate=false）。 */
+  l9LiftReport?: TrackL9LiftReport
 }
 
 export type DeepChapterGenerationResumeStage =

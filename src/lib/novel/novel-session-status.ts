@@ -118,6 +118,8 @@ export interface NovelSessionStatus {
   stage_metrics?: StageMetricEntry[]
   /** W2-2: 会话级真实 LLM 前缀缓存与 token 遥测汇总（additive-optional）。 */
   llm_cache_telemetry?: LlmSessionCacheTelemetry
+  /** Track L9 自动抬分闭环运行报告（additive-optional，productHardGate=false）。 */
+  l9_lift_report?: import("./chapter/deep-chapter-l9-lifter").TrackL9LiftReport
   /** Wave B: write/review split job state (additive). Review never blocks write. */
   review_job?: import("./chapter/write-review-split").ReviewJobState
   /** S2b (roadmap R07): chase_debt 追读债务台账 (additive-optional)。 */

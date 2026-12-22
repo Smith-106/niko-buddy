@@ -74,6 +74,7 @@ import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repa
 import { checkVoiceprintConvergence } from "../character/voiceprint-alignment"
 import type { VoiceprintBaselineResult } from "../character/voiceprint-baseline-resolver"
 import type { WatchdogState } from "../kernel/watchdog"
+import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import {
   evaluateRevisionTrajectory,
@@ -139,6 +140,7 @@ export interface ReviewAndRepairResult {
   fingerprintDriftGate?: FingerprintDriftGateResult
   styleDriftReport?: ChapterStyleDriftReport
   properNounInvariance?: ProperNounInvarianceResult
+  l9LiftReport?: TrackL9LiftReport
 }
 
 export interface PostRewriteDriftBundle {
@@ -174,6 +176,7 @@ export interface ReviewRepairRuntimeState {
   prevCandidate: CandidateVersion | null
   slopHistory: SlopHistoryTracker
   paretoTracker: ParetoRepairTracker
+  l9LiftReport?: TrackL9LiftReport
 }
 
 export interface ReviewRepairSharedContext {

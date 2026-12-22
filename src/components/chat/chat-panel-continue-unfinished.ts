@@ -346,6 +346,7 @@ async function finalizeCheckpointResumeSession(opts: {
           decisionGates: generationResult.decisionGates,
           finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
           ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
+          ...(generationResult.l9LiftReport ? { l9LiftReport: generationResult.l9LiftReport } : {}),
           contextUsage: generationResult.contextUsage,
         })
   sessionDebug.finalWrite = {

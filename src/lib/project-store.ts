@@ -10,6 +10,8 @@ import {
   DEFAULT_RERANK_CONFIG,
   clampChapterTargetChars,
   clampConsensusDebateRounds,
+  clampL9MaxLiftRounds,
+  clampL9TargetOverall,
   clampMainControlMaxRounds,
   clampMultimodalConcurrency,
   clampReviewStageTimeoutMs,
@@ -1033,6 +1035,15 @@ function normalizeNovelConfigOptionalFields(config: Partial<NovelConfig>): Parti
       : {}),
     ...(config.antiAiMode === "off" || config.antiAiMode === "warn" || config.antiAiMode === "block"
       ? { antiAiMode: config.antiAiMode }
+      : {}),
+    ...(typeof config.l9AutoLiftEnabled === "boolean"
+      ? { l9AutoLiftEnabled: config.l9AutoLiftEnabled }
+      : {}),
+    ...(typeof config.l9TargetOverall === "number" && Number.isFinite(config.l9TargetOverall) && config.l9TargetOverall > 0
+      ? { l9TargetOverall: clampL9TargetOverall(config.l9TargetOverall) }
+      : {}),
+    ...(typeof config.l9MaxLiftRounds === "number" && Number.isFinite(config.l9MaxLiftRounds) && config.l9MaxLiftRounds > 0
+      ? { l9MaxLiftRounds: clampL9MaxLiftRounds(config.l9MaxLiftRounds) }
       : {}),
   }
 }

@@ -43,6 +43,31 @@ export const MAIN_CONTROL_MAX_ROUNDS_DEFAULT = 24
 export const MAIN_CONTROL_MAX_ROUNDS_MIN = 8
 export const MAIN_CONTROL_MAX_ROUNDS_MAX = 48
 
+/** Track L9 自动抬分目标均分与有界轮次默认边界（productHardGate=false）。 */
+export const L9_TARGET_OVERALL_DEFAULT = 9.0
+export const L9_TARGET_OVERALL_MIN = 7.5
+export const L9_TARGET_OVERALL_MAX = 9.8
+export const L9_MAX_LIFT_ROUNDS_DEFAULT = 3
+export const L9_MAX_LIFT_ROUNDS_MIN = 1
+export const L9_MAX_LIFT_ROUNDS_MAX = 5
+
+/** Track L9 目标均分钳制：非有限数或 <=0 回退默认 9.0，其余夹到 [7.5, 9.8] 并保留 1 位小数。 */
+export function clampL9TargetOverall(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return L9_TARGET_OVERALL_DEFAULT
+  }
+  const clamped = Math.min(L9_TARGET_OVERALL_MAX, Math.max(L9_TARGET_OVERALL_MIN, value))
+  return Math.round(clamped * 10) / 10
+}
+
+/** Track L9 自动抬分最大轮次钳制：非有限数或 <=0 回退默认 3，其余夹到 [1, 5] 并取整。 */
+export function clampL9MaxLiftRounds(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return L9_MAX_LIFT_ROUNDS_DEFAULT
+  }
+  return Math.min(L9_MAX_LIFT_ROUNDS_MAX, Math.max(L9_MAX_LIFT_ROUNDS_MIN, Math.floor(value)))
+}
+
 /** 主控最大工具调用轮次钳制：非有限数或 <=0 回退默认 24，其余夹到 [8, 48] 并取整。 */
 export function clampMainControlMaxRounds(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -115,6 +140,9 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   deepPreviousChaptersAnalysis: false,
   deepChapterReview: true,
   literaryPolishAfterGate: false,
+  l9AutoLiftEnabled: false,
+  l9TargetOverall: L9_TARGET_OVERALL_DEFAULT,
+  l9MaxLiftRounds: L9_MAX_LIFT_ROUNDS_DEFAULT,
   // B8: canon 写前门默认 block 硬拦（显式 "warn" 可降级观察模式）
   preWriteGateMode: "block",
   residualCampaignEnabled: false,
@@ -156,7 +184,7 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   stateDeltaLightCheckEnabled: true,
   // 硬连续性矛盾默认阻断 Track A（死亡角色活跃/物理悖论/时间线倒错等）；软提示维持 warn
   stateDeltaBlocksTrackA: true,
-  // Anti-AI 门控统一默认 warn（与 review-adapter 跨模态机械门控一致，显式 "off" 可关闭、"block" 强制阻断）
+  // Anti-AI 门控统一默认 block（真实语料嵌入式索引标定闭环；显式 "warn" 可降级观察、"off" 可关闭）
   antiAiMode: "block",
   outlineThrillSoftGateEnabled: true,
   // W15 (R4-A02 / GOV-TRUST-05): trustFilterEnabled 默认开启；仍保留显式 false 可逆回退
