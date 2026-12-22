@@ -8,20 +8,21 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 ## 获取最新版本
 
 <!-- release-sync:latest:start -->
-**v2.49.0**（2026-12-22 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
+**v2.50.0**（2026-12-22 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
 
-- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.49.0` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
-  - Windows x64 安装包：`niko-buddy_2.49.0_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.49.0_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.49.0_windows_X64_portable.zip`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0_sbom.cdx.json`
+- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.50.0` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
+  - Windows x64 安装包：`niko-buddy_2.50.0_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.50.0_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.50.0_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.50.0_sbom.cdx.json`
   - Authenticode 签名说明：官方当前采用开源未签名 Windows x64 发行模式（暂不附带商业 Windows Authenticode 证书，首次安装可能弹出 SmartScreen 提示）；应用内自动更新固定由 Ed25519 `.sig` 校验，请结合 `SHA256SUMS.txt` 与 SLSA 溯源核对完整性
 
-### v2.49.0 更新要点
+### v2.50.0 更新要点
 
-- 收敛 v2.49.0 纯 Windows x64 发布主干，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
-- 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。
-- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，Rust 三维覆盖率实测达 Linux >= 98%、Windows 97.89% / 98.83% / 97.36%。
-- 修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。
+- 落地 Track L9 有界多轮自动抬分闭环与状态落盘接线，并完成反 AI 真实语料嵌入式索引 block 档标定与默认硬挡闭环。
+- 新增 Rust MCP Web Clipper 服务端并重构浏览器剪藏扩展的 Bearer 鉴权流程，同时加固代理配置、CLI 解析与权限快照链路。
+- 补齐 37 维审阅接线与核心写作/状态层连续性检测，完成全站中英双语国际化、GPLv3 法律声明卡片及双语巡检 E2E 守护。
+- 落地纯 Windows x64 阶段性未签名开源发行策略（继续强制保留 Tauri Ed25519 .exe.sig 更新签名、PDFium SHA-256、CycloneDX 1.5 SBOM、SHA256SUMS.txt 与 SLSA 溯源），并新增源码 SPDX 许可头门禁。
+- 升级 parse5 消除高危依赖审计漏洞，拆分高复杂度辅助函数、消除 MCP 工具派发冗余查找死分支，并补齐 MCP/ACP 与 TS 分支覆盖率单测。
 <!-- release-sync:latest:end -->
 
 > 想查阅自 v2.4.0 起的详细工程变更、测试统计与发布语义？请移步 [完整工程发行记录](/niko-buddy/changelog-engineering/) 或 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
@@ -36,13 +37,13 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前主干版本为 **v2.49.0**（2026-12-22 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.49.0` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
+当前主干版本为 **v2.50.0**（2026-12-22 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.50.0` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
 
-预期资产文件名：`niko-buddy_2.49.0_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
+预期资产文件名：`niko-buddy_2.50.0_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
 
 ## 便携版
 
-预期资产文件名：`niko-buddy_2.49.0_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
+预期资产文件名：`niko-buddy_2.50.0_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
 <!-- release-sync:assets:end -->
 
 ## 系统要求

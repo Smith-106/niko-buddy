@@ -7,6 +7,26 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.0] - 2026-12-22
+
+> Track L9 有界多轮自动抬分闭环、反 AI 真实语料嵌入式索引 `block` 档硬挡、Rust MCP Web Clipper、37 维审阅与全站中英双语/GPLv3 声明及纯 Windows x64 未签名开源发行正式版：在 `v2.49.0` 基础上推进写作质量闭环（Track L9 自动抬分 + 反 AI `block` 档标定 + 37 维审阅接线）、生态采集（Rust MCP Web Clipper + Bearer 鉴权扩展）、全站双语与许可证合规门禁，并落地阶段性未签名纯 Windows x64 开源发行流水线。
+
+### Added
+
+- **Track L9 有界多轮自动抬分闭环**：实现 `deep-chapter-l9-lifter` 多轮有界抬分编排、配置默认项与状态落盘接线，支持中后章质量达标闭环。
+- **反 AI 真实语料嵌入式索引 `block` 档标定与默认硬挡**：完成真实语料嵌入式索引阈值标定（`anti-ai-thresholds.generated.ts`）与默认 `block` 档机械硬挡闭环，并将生成物校验纳入 `gen:check`。
+- **Rust MCP Web Clipper 与 Bearer 鉴权扩展**：新增 Rust 侧 MCP Web Clipper 服务端，重构浏览器剪藏扩展的 Bearer Token 鉴权并加固代理、CLI 解析与权限快照。
+- **37 维审阅接线、全站中英双语与 SPDX 许可头门禁**：补齐 37 维审阅接线与连续性检测，完成全站中英双语国际化与 GPLv3 法律声明卡片，并新增 `check:license-headers` SPDX 源码许可头门禁与双语巡检 E2E 用例。
+
+### Changed
+
+- **落地纯 Windows x64 阶段性未签名开源发行策略**：在未配置商业 Authenticode 凭据时跳过 PE Authenticode 签名并在发布说明中追加 SmartScreen 与校验提示（支持通过 `REQUIRE_AUTHENTICODE=true` 一键复锁），同时继续强制保留 Tauri Ed25519 `.exe.sig` 更新签名、PDFium SHA-256、CycloneDX 1.5 SBOM、`SHA256SUMS.txt` 与 SLSA 构建溯源。
+- **代码复杂度拆分与 MCP 工具派发精简**：拆分高复杂度辅助函数并消除 MCP 工具派发中的冗余查找死分支，同步棘轮基线与文档站内容。
+
+### Fixed
+
+- **升级 `parse5` 消除高危依赖审计漏洞并补强测试覆盖**：升级 `parse5` 修复安全通告，并补齐 MCP/ACP 与 TypeScript 分支覆盖率单测。
+
 ## [2.49.0] - 2026-12-22
 
 > 十维工程架构升级、51 篇网文技法库、Rust 后端双平台高覆盖率（Linux 三维 `>= 98%`，Windows 实测 `97.89% / 98.83% / 97.36%`）与纯 Windows x64 发布主干里程碑（自 `v2.48.2` / `v2.49.0-rc.5` 收敛）：完整承接 `v2.49.0-rc.1`–`rc.5` 的域模块化重构、IPC 强类型契约生成、双库路由与本地混合重排、SSRF/CSP/ACL/Ed25519 纵深安全加固与 Windows x64 供应链流水线，并合入路线 B 八项选择性回流、51 篇 `web-novel-craft` 写作手册接入、Rust 三维覆盖率实测基线收紧以及实机联测与推理模型审稿链路三项定向修复。

@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.50.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0（2026-12-22 同步，当前主干版本）
+## v2.50.0（2026-12-22 同步，当前主干版本）
 
-**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.49.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.50.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.50.0_windows_X64.exe` / 便携版 `niko-buddy_2.50.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
-- 收敛 v2.49.0 纯 Windows x64 发布主干，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
-- 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。
-- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，Rust 三维覆盖率实测达 Linux >= 98%、Windows 97.89% / 98.83% / 97.36%。
-- 修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。
+- 落地 Track L9 有界多轮自动抬分闭环与状态落盘接线，并完成反 AI 真实语料嵌入式索引 block 档标定与默认硬挡闭环。
+- 新增 Rust MCP Web Clipper 服务端并重构浏览器剪藏扩展的 Bearer 鉴权流程，同时加固代理配置、CLI 解析与权限快照链路。
+- 补齐 37 维审阅接线与核心写作/状态层连续性检测，完成全站中英双语国际化、GPLv3 法律声明卡片及双语巡检 E2E 守护。
+- 落地纯 Windows x64 阶段性未签名开源发行策略（继续强制保留 Tauri Ed25519 .exe.sig 更新签名、PDFium SHA-256、CycloneDX 1.5 SBOM、SHA256SUMS.txt 与 SLSA 溯源），并新增源码 SPDX 许可头门禁。
+- 升级 parse5 消除高危依赖审计漏洞，拆分高复杂度辅助函数、消除 MCP 工具派发冗余查找死分支，并补齐 MCP/ACP 与 TS 分支覆盖率单测。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

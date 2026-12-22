@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.0（2026-12-22）：Track L9 有界多轮自动抬分闭环、反 AI 真实语料嵌入式索引 block 档标定与默认硬挡、Rust MCP Web Clipper 与 Bearer 扩展、37 维审阅与全站中英双语/GPLv3 声明、纯 Windows x64 未签名开源发行策略与 SPDX 许可头门禁。
+    version: "2.50.0",
+    date: "2026-12-22",
+    highlights: {
+      en: [
+        "Added a bounded multi-round Track L9 auto-lift loop with status persistence wiring, and completed real-corpus Anti-AI embedding index block-tier calibration with default hard-block enforcement.",
+        "Added the Rust MCP Web Clipper server and refactored the browser clipper extension with Bearer token authentication, while hardening proxy handling, CLI parsing, and permission snapshots.",
+        "Wired the 37-dimension review pipeline, expanded continuity checks across the core writing and state layers, and shipped complete Chinese/English i18n coverage with GPL-3.0 legal notice cards and bilingual E2E guards.",
+        "Adopted the open-source unsigned Windows x64 release delivery policy (keeping Tauri Ed25519 .exe.sig updater signing, PDFium SHA-256 verification, CycloneDX 1.5 SBOM, SHA256SUMS.txt, and SLSA provenance) and added an SPDX license header CI gate.",
+        "Upgraded parse5 to eliminate a high-severity advisory, split high-complexity helper functions, removed redundant MCP tool dispatch lookups, and strengthened MCP/ACP and TypeScript branch test coverage.",
+      ],
+      zh: [
+        "落地 Track L9 有界多轮自动抬分闭环与状态落盘接线，并完成反 AI 真实语料嵌入式索引 block 档标定与默认硬挡闭环。",
+        "新增 Rust MCP Web Clipper 服务端并重构浏览器剪藏扩展的 Bearer 鉴权流程，同时加固代理配置、CLI 解析与权限快照链路。",
+        "补齐 37 维审阅接线与核心写作/状态层连续性检测，完成全站中英双语国际化、GPLv3 法律声明卡片及双语巡检 E2E 守护。",
+        "落地纯 Windows x64 阶段性未签名开源发行策略（继续强制保留 Tauri Ed25519 .exe.sig 更新签名、PDFium SHA-256、CycloneDX 1.5 SBOM、SHA256SUMS.txt 与 SLSA 溯源），并新增源码 SPDX 许可头门禁。",
+        "升级 parse5 消除高危依赖审计漏洞，拆分高复杂度辅助函数、消除 MCP 工具派发冗余查找死分支，并补齐 MCP/ACP 与 TS 分支覆盖率单测。",
+      ],
+    },
+  },
+  {
     // 2.49.0（2026-12-22）：十维工程架构升级、路线 B 八项回流与 51 篇网文技法库接入、Rust 三维覆盖率（Linux >= 98%，Windows 97.89% / 98.83% / 97.36%）及 agy 1.6.1 / 实机联测 / 推理审稿链路修复版本。
     version: "2.49.0",
     date: "2026-12-22",
