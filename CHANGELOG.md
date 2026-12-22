@@ -7,6 +7,15 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.5] - 2026-12-23
+
+> 面向 `v2.50.4` 的全绿 CI 发行收口补丁（fix-forward）：修正 Unix 平台 `cli_resolver` `.ps1` 路径边界单测的引号测试输入，闭合全部 14 项 `Release CI Gate` 门禁，完成纯 Windows x64 未签名开源正式 Release 交付。
+
+### Fixed
+
+- **Unix `cli_resolver` `.ps1` 边界单测引号断言**：修正 `w3c10_unix_build_safe_cli_command_rejects_symlink_to_ps1_and_ps1_edges` 中尾随句点置于引号外的测试输入，分别覆测引号内尾随句点与空白字符路径，使 Linux `rust-coverage` 全量测试与覆盖率门禁全绿通过。
+- **发行清单与模块图谱同步**：统一更新全套版本单源清单、下载文档与 `module-atlas.generated.json`，所有静态门禁与生成物检查零偏差。
+
 ## [2.50.4] - 2026-12-23
 
 > 面向 `v2.50.3` 的全绿 CI 发行收口补丁（fix-forward）：将 LanceDB 搜索连接与表元数据缓存上限淘汰改为 FIFO 单项淘汰以消除并发单测竞态，并补齐 Rust 跨平台 CLI 解析、`safe_http`、`clipper`、时光机快照与代理边界单测以稳定通过 Linux `rust-coverage` 棘轮门禁，完成纯 Windows x64 未签名开源正式 Release 交付。

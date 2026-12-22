@@ -1,7 +1,7 @@
 {
   "name": "niko-buddy",
   "private": true,
-  "version": "2.50.4",
+  "version": "2.50.5",
   "license": "GPL-3.0-only",
   "type": "module",
   "engines": {

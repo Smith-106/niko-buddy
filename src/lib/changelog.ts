@@ -15,6 +15,21 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.5（2026-12-23）：fix-forward 全绿 CI 收口补丁，修正 Unix cli_resolver .ps1 路径引号边界单测并同步发行清单与模块图谱，完成纯 Windows x64 未签名开源正式 Release 交付。
+    version: "2.50.5",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Corrected the quoted trailing-dot and trailing-space test inputs in the Unix cli_resolver PowerShell script path test so the Linux rust-coverage gate completes cleanly.",
+        "Synchronized all release version manifests, bilingual download documentation, and the generated module atlas for the official Windows x64 open-source release.",
+      ],
+      zh: [
+        "修正 Unix 侧 cli_resolver 的 PowerShell 脚本路径引号与尾随句点/空白边界测试输入，确保 Linux rust-coverage 全量测试与覆盖率门禁全绿通过。",
+        "统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。",
+      ],
+    },
+  },
+  {
     // 2.50.4（2026-12-23）：fix-forward 全绿 CI 收口补丁，修复搜索连接与表元数据缓存上限全量清空导致的并发竞态，并补齐 Linux Rust 覆盖率棘轮边界单测，完成纯 Windows x64 未签名开源正式 Release 交付。
     version: "2.50.4",
     date: "2026-12-23",
