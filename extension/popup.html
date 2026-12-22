@@ -6,26 +6,66 @@
   <title>Niko Buddy Web Clipper</title>
   <style>
     :root {
-      color-scheme: light;
+      color-scheme: light dark;
       --bg: #f8fafc;
       --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
       --border: #cbd5e1;
+      --border-subtle: #e2e8f0;
       --text: #0f172a;
       --muted: #475569;
       --accent: #1d4ed8;
       --accent-hover: #1e40af;
+      --accent-text: #ffffff;
+      --disabled-bg: #94a3b8;
+      --disabled-text: #f8fafc;
       --ok-bg: #ecfdf5;
       --ok-text: #065f46;
       --ok-border: #6ee7b7;
+      --ok-dot: #059669;
       --warn-bg: #fff7ed;
       --warn-text: #9a3412;
       --warn-border: #fdba74;
+      --warn-dot: #ea580c;
       --err-bg: #fef2f2;
       --err-text: #991b1b;
       --err-border: #fca5a5;
+      --err-dot: #dc2626;
       --info-bg: #eff6ff;
       --info-text: #1e3a8a;
       --info-border: #93c5fd;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --surface: #1e293b;
+        --surface-subtle: #0b1220;
+        --border: #334155;
+        --border-subtle: #1e293b;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --accent-text: #ffffff;
+        --disabled-bg: #334155;
+        --disabled-text: #94a3b8;
+        --ok-bg: #052e16;
+        --ok-text: #86efac;
+        --ok-border: #166534;
+        --ok-dot: #22c55e;
+        --warn-bg: #431407;
+        --warn-text: #fdba74;
+        --warn-border: #9a3412;
+        --warn-dot: #fb923c;
+        --err-bg: #450a0a;
+        --err-text: #fca5a5;
+        --err-border: #991b1b;
+        --err-dot: #f87171;
+        --info-bg: #172554;
+        --info-text: #93c5fd;
+        --info-border: #1e40af;
+      }
     }
 
     * {
@@ -37,8 +77,9 @@
       margin: 0;
       padding: 0;
       width: 480px;
-      height: 500px;
-      overflow: hidden;
+      min-height: 500px;
+      max-height: 590px;
+      overflow-y: auto;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -49,9 +90,9 @@
     .shell {
       display: flex;
       flex-direction: column;
-      height: 100%;
+      min-height: 500px;
       padding: 12px 14px;
-      gap: 10px;
+      gap: 9px;
     }
 
     .header {
@@ -67,6 +108,33 @@
       font-weight: 700;
       letter-spacing: -0.01em;
       color: var(--text);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ghost-btn {
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .ghost-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .ghost-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
 
     .status-bar {
@@ -99,7 +167,7 @@
 
     .status-bar[data-status="connected"] .status-dot,
     .status-bar[data-status="success"] .status-dot {
-      background: #059669;
+      background: var(--ok-dot);
     }
 
     .status-bar[data-status="disconnected"] {
@@ -109,7 +177,7 @@
     }
 
     .status-bar[data-status="disconnected"] .status-dot {
-      background: #ea580c;
+      background: var(--warn-dot);
     }
 
     .status-bar[data-status="sending"] {
@@ -129,7 +197,40 @@
     }
 
     .status-bar[data-status="error"] .status-dot {
-      background: #dc2626;
+      background: var(--err-dot);
+    }
+
+    .pairing-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+
+    .pairing-panel[hidden] {
+      display: none;
+    }
+
+    .pairing-grid {
+      display: grid;
+      grid-template-columns: 112px 1fr;
+      gap: 8px;
+    }
+
+    .pairing-hint {
+      margin: 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .pairing-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
     }
 
     .field {
@@ -171,9 +272,9 @@
 
     .url-preview {
       padding: 5px 8px;
-      border: 1px solid #e2e8f0;
+      border: 1px solid var(--border-subtle);
       border-radius: 6px;
-      background: #f1f5f9;
+      background: var(--surface-subtle);
       color: var(--muted);
       font-size: 11px;
       white-space: nowrap;
@@ -216,11 +317,11 @@
     }
 
     .clip-btn {
-      padding: 8px 16px;
+      padding: 7px 14px;
       border: none;
       border-radius: 6px;
       background: var(--accent);
-      color: #ffffff;
+      color: var(--accent-text);
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
@@ -232,8 +333,8 @@
     }
 
     .clip-btn:disabled {
-      background: #94a3b8;
-      color: #f8fafc;
+      background: var(--disabled-bg);
+      color: var(--disabled-text);
       cursor: not-allowed;
     }
   </style>
@@ -242,6 +343,10 @@
   <main class="shell" id="popupShell">
     <header class="header">
       <div class="brand">Niko Buddy Web Clipper</div>
+      <div class="header-actions">
+        <button id="pairingToggleBtn" class="ghost-btn" type="button" aria-expanded="false">配对设置</button>
+        <button id="localeToggleBtn" class="ghost-btn" type="button" aria-label="Switch language">EN</button>
+      </div>
     </header>
 
     <div id="statusBar" class="status-bar" data-status="disconnected" role="status" aria-live="polite">
@@ -249,25 +354,42 @@
       <span id="statusText">正在检测本地 Niko Buddy 服务…</span>
     </div>
 
+    <section id="pairingPanel" class="pairing-panel" hidden>
+      <div class="pairing-grid">
+        <div class="field">
+          <label id="portLabel" class="field-label" for="portInput">本机端口</label>
+          <input id="portInput" class="control" type="number" min="1024" max="65535" step="1" value="45871" />
+        </div>
+        <div class="field">
+          <label id="tokenLabel" class="field-label" for="tokenInput">Bearer Token</label>
+          <input id="tokenInput" class="control" type="password" autocomplete="off" placeholder="粘贴设置页「外部控制」令牌" />
+        </div>
+      </div>
+      <p id="pairingHint" class="pairing-hint">在 Niko Buddy「设置 → 外部控制（MCP）」开启本地服务并复制 Bearer Token（仅连接 127.0.0.1 回环）。</p>
+      <div class="pairing-actions">
+        <button id="savePairingBtn" class="clip-btn" type="button">保存并测试连接</button>
+      </div>
+    </section>
+
     <div class="field">
-      <label class="field-label" for="projectSelect">目标项目</label>
+      <label id="projectLabel" class="field-label" for="projectSelect">目标项目</label>
       <select id="projectSelect" class="control" aria-label="目标项目">
         <option value="">加载项目中…</option>
       </select>
     </div>
 
     <div class="field">
-      <label class="field-label" for="titleInput">剪藏标题</label>
+      <label id="titleLabel" class="field-label" for="titleInput">剪藏标题</label>
       <input id="titleInput" class="control" type="text" placeholder="页面标题" />
     </div>
 
     <div class="field">
-      <div class="field-label">来源地址</div>
+      <div id="urlLabel" class="field-label">来源地址</div>
       <div id="urlPreview" class="url-preview" title="">-</div>
     </div>
 
     <div class="field-grow">
-      <label class="field-label" for="contentPreview">Markdown 预览</label>
+      <label id="previewLabel" class="field-label" for="contentPreview">Markdown 预览</label>
       <textarea id="contentPreview" class="preview-box" readonly placeholder="正在提取网页正文…"></textarea>
     </div>
 

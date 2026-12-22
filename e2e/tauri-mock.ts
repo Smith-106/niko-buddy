@@ -465,13 +465,13 @@ export const MOCK_INIT = `
         case "claude_cli_detect":
           return { installed: true, version: "2.1.0 (mock)", path: "C:/mock/bin/claude", error: null };
         case "codex_cli_detect":
-          return { installed: false, version: null, path: null, error: "未检测到 codex（模拟环境）" };
+          return { installed: false, version: null, path: null, error: "codex not detected (mock environment)" };
         case "cursor_cli_detect":
-          return { installed: false, version: null, path: null, error: "未检测到 cursor（模拟环境）" };
+          return { installed: false, version: null, path: null, error: "cursor not detected (mock environment)" };
         case "antigravity_cli_detect":
           return { installed: true, version: "1.5.0 (mock)", path: "C:/mock/bin/agy", fallback_path: null, error: null };
         case "cursor_proxy_status":
-          return { healthy: false, base_url: "http://127.0.0.1:8765", managed: false, error: "未启动（模拟环境）" };
+          return { healthy: false, base_url: "http://127.0.0.1:8765", managed: false, error: "not running (mock environment)" };
         default: return null;
       }
     }

@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Niko Buddy Web Clipper",
-  "version": "0.1.0",
-  "description": "Extract clean Markdown from the active webpage and clip it to your local Niko Buddy desktop workspace.",
+  "version": "0.2.0",
+  "description": "Extract clean Markdown from the active webpage and clip it securely to your local Niko Buddy desktop workspace via Bearer-authenticated loopback API.",
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "storage"
   ],
   "host_permissions": [
-    "http://127.0.0.1:19827/*"
+    "http://127.0.0.1/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -24,17 +25,6 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "Readability.js",
-        "Turndown.js"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    }
-  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }

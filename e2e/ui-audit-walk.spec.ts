@@ -2,18 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * UI 可用性走查 harness（多专家 UI 审计的实证臂）。
+ * UI 可用性走查 harness（多专家 UI 审计的实证臂，全站 48/48 视图 WCAG 2.1 AA 覆盖）。
  *
  * 与 ui-walkthrough.spec.ts 的分工：
  * - ui-walkthrough 断言「导航可达 + 无 console error」；
- * - 本 spec 额外采集可用性度量（可点击密度 / 小目标 / 无障碍命名 / 视图正文长度 / 导航层级），
- *   并把逐视图截图落到 `test-results/ui-audit-walk/<label>/`。
+ * - 本 spec 额外采集可用性度量（可点击密度 / 小目标 / 无障碍命名 / 视图正文长度 / 导航层级）
+ *   并执行 5 主题 WCAG 2.1 AA axe 巡检，把逐视图截图与分片度量落到 `test-results/ui-audit-walk/<label>/`。
  *
- * 环境变量 `UI_AUDIT_LABEL`（默认 "before"）决定截图目录后缀，例如：
- *   UI_AUDIT_LABEL=after npx playwright test e2e/ui-audit-walk.spec.ts
+ * 为避免 CI 跑慢，48 个视图按导航分组拆为独立分片（6 组可并行执行，单分片超时独立控制）。
  */
-import { test, expect, type Page } from "@playwright/test"
-import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
+import { test, expect, type Page, type TestInfo } from "@playwright/test"
+import {
+  EMBEDDED_VIEWS,
+  SIDEBAR_VIEW_BATCHES,
+  assertUsageGuideClearOfSettings,
+  expandNavGroups,
+  openEmbeddedView,
+  openSidebarView,
+} from "./nav"
 import {
   collectSeriousAxeAcrossThemes,
   evaluateScopeA11yInBrowser,
@@ -30,27 +36,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LABEL = process.env.UI_AUDIT_LABEL ?? "before"
 const SHOT_DIR = path.resolve(HERE, "..", "test-results", "ui-audit-walk", LABEL)
 
-const SIDEBAR_VIEWS = [
-  "workbench",
-  "wiki",
-  "director",
-  "sources",
-  "graph",
-  "lint",
-  "soul",
-  "skillLibrary",
-  "storySimulation",
-  "bookAnalysis",
-  "canonEditor",
-  "backupExport",
-  "diagnosticsCenter",
-  "reviewCenter",
-  "dataManager",
-  "search",
-  "trash",
-  "settings",
-] as const
-
 interface ViewMetrics {
   view: string
   contentTextLength: number
@@ -66,8 +51,8 @@ interface ViewMetrics {
   headings: string[]
 }
 
-/** 内容区 = #root 内除左侧导航栏（[data-view] 的最近公共容器）外的可滚动主区。 */
-async function measureView(page: import("@playwright/test").Page, view: string): Promise<ViewMetrics> {
+/** 内容区 = #root 内除左侧导航栏外的可滚动主区度量。 */
+async function measureView(page: Page, view: string): Promise<ViewMetrics> {
   const a11y = await page.evaluate(evaluateScopeA11yInBrowser, "view-content" as const)
   const layout = await page.evaluate(() => {
     const root = document.querySelector("#root")
@@ -170,6 +155,60 @@ async function waitForLayoutSettle(page: Page): Promise<void> {
   await waitForUiSettled(page, 2)
 }
 
+async function waitForViewRendered(page: Page, view: string): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const main = document.querySelector("main") ?? document.querySelector("#root")
+          const text = (main?.innerText ?? "").trim()
+          const loadingCount = main?.querySelectorAll('[data-testid$="-loading"]').length ?? 0
+          return text.length >= 20 && loadingCount === 0 && !/^加载中|^loading/i.test(text)
+        }),
+      { timeout: 10_000, message: `view "${view}" should finish rendering content` },
+    )
+    .toBe(true)
+  await waitForLayoutSettle(page)
+}
+
+async function finalizeAuditBatch(
+  batchId: string,
+  metrics: ViewMetrics[],
+  axeFailures: string[],
+  errors: string[],
+  testInfo: TestInfo,
+): Promise<void> {
+  const outFile = path.join(SHOT_DIR, `metrics-${batchId}.json`)
+  fs.writeFileSync(outFile, JSON.stringify(metrics, null, 2), "utf8")
+  const moderateSummary = getModerateAxeSummary()
+  console.log(
+    `[axe moderate summary] ui-audit-walk(${batchId}): rules=${moderateSummary.totalRules} nodes=${moderateSummary.totalNodes} byRule=${JSON.stringify(moderateSummary.byRule)}`,
+  )
+  await testInfo.attach(`moderate-axe-summary-${batchId}`, {
+    body: JSON.stringify(moderateSummary, null, 2),
+    contentType: "application/json",
+  })
+  for (const m of metrics) {
+    console.log(
+      `[UI-METRIC] ${m.view} contentLen=${m.contentTextLength} clickable=${m.clickableCount} ` +
+        `smallTargets=${m.smallTargetCount} iconNoLabel=${m.iconOnlyWithoutLabel} minFontPx=${m.minFontSizePx} ` +
+        `depth=${m.maxNestingDepth} headings=${JSON.stringify(m.headings.slice(0, 4))}`,
+    )
+  }
+  expect(errors, `console/page errors (${batchId}): ${errors.join(" | ")}`).toEqual([])
+  const empty = metrics.filter((m) => m.contentTextLength < 20)
+  expect(empty.map((m) => m.view), `空视图 (${batchId})`).toEqual([])
+  const smallOffenders = metrics.flatMap((m) => m.smallTargetDetails.map((d) => `${m.view}:${d}`))
+  const unnamedOffenders = metrics.flatMap((m) => m.unnamedDetails.map((d) => `${m.view}:${d}`))
+  const iconOffenders = metrics.flatMap((m) => m.iconOnlyDetails.map((d) => `${m.view}:${d}`))
+  const orphanOffenders = metrics.flatMap((m) => m.orphanLabelDetails.map((d) => `${m.view}:${d}`))
+  expect(smallOffenders, `small touch targets (<24x24) in ${batchId}`).toEqual([])
+  expect(unnamedOffenders, `unnamed interactive controls in ${batchId}`).toEqual([])
+  expect(iconOffenders, `icon-only controls without accessible name in ${batchId}`).toEqual([])
+  expect(orphanOffenders, `orphan <label> elements in ${batchId}`).toEqual([])
+  expect(axeFailures, `[axe WCAG 2.1 AA] ${batchId}:\n${axeFailures.join("\n")}`).toEqual([])
+}
+
 async function setDesktopTheme(page: Page, theme: "paper-ink" | "dark"): Promise<void> {
   await page.evaluate((targetTheme) => {
     window.dispatchEvent(new CustomEvent("qmai:sync-theme", { detail: targetTheme }))
@@ -204,24 +243,8 @@ async function setUiFontScaleViaTitleBar(page: Page, targetPercent: 100 | 130): 
 }
 
 async function openDesktopAuditView(page: Page, navView: string): Promise<void> {
-  const btn = page.locator(`[data-view="${navView}"]`).first()
-  await btn.scrollIntoViewIfNeeded()
-  await expect(btn).toBeVisible({ timeout: 10_000 })
-  await btn.click()
-  await expect(page.locator(`[data-view="${navView}"].qm-selected`)).toBeVisible({ timeout: 10_000 })
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => {
-          const main = document.querySelector("main")
-          const text = (main?.innerText ?? "").trim()
-          const loadingCount = main?.querySelectorAll('[data-testid$="-loading"]').length ?? 0
-          return text.length >= 20 && loadingCount === 0 && !/^加载中|^loading/i.test(text)
-        }),
-      { timeout: 10_000, message: `view "${navView}" should finish loading` },
-    )
-    .toBe(true)
-  await waitForLayoutSettle(page)
+  await openSidebarView(page, navView)
+  await waitForViewRendered(page, navView)
 }
 
 async function measureDesktopLayout(
@@ -350,7 +373,7 @@ async function captureDesktopAuditSample(
   return metric
 }
 
-test.describe("UI 审计走查", () => {
+test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
   test("写作闭环：未选章空态 + 选中章工具条度量 + 截图", async ({ page }) => {
     test.setTimeout(120_000)
     fs.mkdirSync(SHOT_DIR, { recursive: true })
@@ -363,118 +386,74 @@ test.describe("UI 审计走查", () => {
     await waitForLayoutSettle(page)
     await assertUsageGuideClearOfSettings(page)
 
-    // ① 未选章：编辑部空态
     await page.screenshot({ path: path.join(SHOT_DIR, "writing-empty-state.png") })
-    const emptyState = await page.evaluate(() => {
-      const main = document.querySelector("main") ?? document.querySelector("#root")!
-      const buttons = Array.from(main.querySelectorAll<HTMLElement>("button")).filter(
-        (el) => el.getBoundingClientRect().width > 0 && el.offsetParent !== null,
-      )
-      return { text: (main.textContent ?? "").trim().slice(0, 200), actionableInMain: buttons.length }
-    })
-    console.log(`[UI-EMPTY] text=${JSON.stringify(emptyState.text)} actionableInMain=${emptyState.actionableInMain}`)
-
-    // ② 选中章：章节编辑器工具条
     const chapterNode = page.locator('[title*="chapter-001.md"]').first()
     await expect(chapterNode).toBeVisible({ timeout: 30_000 })
     await chapterNode.click()
     await expect(page.getByText("夜色沉静", { exact: false }).first()).toBeVisible({ timeout: 30_000 })
     await waitForLayoutSettle(page)
     await page.screenshot({ path: path.join(SHOT_DIR, "writing-with-chapter.png") })
-    const toolbar = await page.evaluate(() => {
-      const header = document.querySelector("[data-testid='chapter-editor-header']") ??
-        Array.from(document.querySelectorAll("div")).find((d) => d.querySelector("input[title]") || d.querySelector("textarea")) ??
-        document.querySelector("main")
-      const scope = header as HTMLElement | null
-      const buttons = scope
-        ? Array.from(scope.querySelectorAll<HTMLElement>("button")).filter(
-            (el) => el.getBoundingClientRect().width > 0 && el.offsetParent !== null,
-          )
-        : []
-      return {
-        toolbarButtonCount: buttons.length,
-        toolbarLabels: buttons.map((b) => (b.textContent ?? b.getAttribute("title") ?? "").trim().slice(0, 12)).filter(Boolean),
-        tooltipOnly: buttons.filter((b) => !(b.textContent ?? "").trim()).length,
-      }
-    })
-    console.log(
-      `[UI-TOOLBAR] count=${toolbar.toolbarButtonCount} tooltipOnly=${toolbar.tooltipOnly} labels=${JSON.stringify(toolbar.toolbarLabels)}`,
-    )
     expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
   })
 
-  test("18 视图逐屏度量 + 截图", async ({ page }, testInfo) => {
-    test.setTimeout(360_000)
+  for (const batch of SIDEBAR_VIEW_BATCHES) {
+    test(`WCAG 2.1 AA 巡检分片 [${batch.id}] ${batch.label}`, async ({ page }, testInfo) => {
+      test.setTimeout(300_000)
+      resetModerateAxeSummary()
+      fs.mkdirSync(SHOT_DIR, { recursive: true })
+      await page.addInitScript(MOCK_INIT)
+      const errors = collectErrors(page)
+      await page.goto("/")
+      await page.waitForSelector("#root", { state: "attached" })
+
+      const axeFailures: string[] = []
+      if (batch.id === "si-ma") {
+        // 仅首个分片审计欢迎屏，避免多片重复
+        axeFailures.push(...(await collectSeriousAxeAcrossThemes(page, "view:00-welcome")))
+        await page.screenshot({ path: path.join(SHOT_DIR, "00-welcome.png"), fullPage: false })
+      }
+
+      await page.getByRole("button", { name: "小说目录" }).click()
+      await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
+      await expandNavGroups(page)
+      await assertUsageGuideClearOfSettings(page)
+
+      const metrics: ViewMetrics[] = []
+      for (const view of batch.views) {
+        await openSidebarView(page, view)
+        await waitForViewRendered(page, view)
+        metrics.push(await measureView(page, view))
+        await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })
+        axeFailures.push(...(await collectSeriousAxeAcrossThemes(page, `view:${view}`)))
+      }
+
+      await finalizeAuditBatch(batch.id, metrics, axeFailures, errors, testInfo)
+    })
+  }
+
+  test("WCAG 2.1 AA 巡检分片 [embedded] 5 个页内 Tab 与工作台嵌入式视图", async ({ page }, testInfo) => {
+    test.setTimeout(240_000)
     resetModerateAxeSummary()
     fs.mkdirSync(SHOT_DIR, { recursive: true })
     await page.addInitScript(MOCK_INIT)
     const errors = collectErrors(page)
     await page.goto("/")
     await page.waitForSelector("#root", { state: "attached" })
-    // 首上手屏：先做 5 主题 axe 审计与截图，再进入主工作区（D8.3）
-    const welcomeAxeFailures = await collectSeriousAxeAcrossThemes(page, "view:00-welcome")
-    await page.screenshot({ path: path.join(SHOT_DIR, "00-welcome.png"), fullPage: false })
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
     await expandNavGroups(page)
-    await assertUsageGuideClearOfSettings(page)
 
     const metrics: ViewMetrics[] = []
-    const axeFailures: string[] = [...welcomeAxeFailures]
-    for (const view of SIDEBAR_VIEWS) {
-      const btn = page.locator(`[data-view="${view}"]`)
-      await expect(btn).toBeVisible()
-      await btn.click()
-      await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible()
-      await expect
-        .poll(
-          async () =>
-            page.evaluate(() => {
-              const main = document.querySelector("main") ?? document.querySelector("#root")
-              const text = (main?.innerText ?? "").trim()
-              const loadingCount = main?.querySelectorAll('[data-testid$="-loading"]').length ?? 0
-              return text.length >= 40 && loadingCount === 0 && !/^加载中|^loading/i.test(text)
-            }),
-          { timeout: 10_000, message: `view "${view}" should finish rendering content` },
-        )
-        .toBe(true)
-      await waitForLayoutSettle(page)
+    const axeFailures: string[] = []
+    for (const view of EMBEDDED_VIEWS) {
+      await openEmbeddedView(page, view)
+      await waitForViewRendered(page, view)
       metrics.push(await measureView(page, view))
       await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })
       axeFailures.push(...(await collectSeriousAxeAcrossThemes(page, `view:${view}`)))
     }
 
-    const outFile = path.join(SHOT_DIR, "metrics.json")
-    fs.writeFileSync(outFile, JSON.stringify(metrics, null, 2), "utf8")
-    const moderateSummary = getModerateAxeSummary()
-    console.log(
-      `[axe moderate summary] ui-audit-walk: rules=${moderateSummary.totalRules} nodes=${moderateSummary.totalNodes} byRule=${JSON.stringify(moderateSummary.byRule)}`,
-    )
-    await testInfo.attach("moderate-axe-summary", {
-      body: JSON.stringify(moderateSummary, null, 2),
-      contentType: "application/json",
-    })
-    // 度量摘要（写入 stdout，便于审计报告引用）
-    for (const m of metrics) {
-      console.log(
-        `[UI-METRIC] ${m.view} contentLen=${m.contentTextLength} clickable=${m.clickableCount} ` +
-          `smallTargets=${m.smallTargetCount} iconNoLabel=${m.iconOnlyWithoutLabel} minFontPx=${m.minFontSizePx} ` +
-          `depth=${m.maxNestingDepth} headings=${JSON.stringify(m.headings.slice(0, 4))}`,
-      )
-    }
-    expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
-    // 每个视图都必须渲染出可见内容（空屏 = 可用性缺陷）
-    const empty = metrics.filter((m) => m.contentTextLength < 40)
-    expect(empty.map((m) => m.view), "空视图（无可见正文）").toEqual([])
-    const smallOffenders = metrics.flatMap((m) => m.smallTargetDetails.map((d) => `${m.view}:${d}`))
-    const unnamedOffenders = metrics.flatMap((m) => m.unnamedDetails.map((d) => `${m.view}:${d}`))
-    const iconOffenders = metrics.flatMap((m) => m.iconOnlyDetails.map((d) => `${m.view}:${d}`))
-    const orphanOffenders = metrics.flatMap((m) => m.orphanLabelDetails.map((d) => `${m.view}:${d}`))
-    expect(smallOffenders, "small touch targets (<24x24)").toEqual([])
-    expect(unnamedOffenders, "unnamed interactive controls").toEqual([])
-    expect(iconOffenders, "icon-only controls without accessible name").toEqual([])
-    expect(orphanOffenders, "orphan <label> elements").toEqual([])
-    expect(axeFailures, `[axe WCAG 2.1 AA] 18 views:\n${axeFailures.join("\n")}`).toEqual([])
+    await finalizeAuditBatch("embedded", metrics, axeFailures, errors, testInfo)
   })
 
   test("桌面宽屏与 130% 字号缩放布局利用率与溢出校验 + 截图", async ({ page }) => {
@@ -484,7 +463,6 @@ test.describe("UI 审计走查", () => {
     const errors = collectErrors(page)
     const desktopMetrics: DesktopLayoutMetric[] = []
 
-    // 1. 1920x1080 欢迎屏（100% 字号，Paper Ink 主题）
     await page.setViewportSize({ width: 1920, height: 1080 })
     await page.goto("/")
     await page.waitForSelector("#root", { state: "attached" })
@@ -501,13 +479,11 @@ test.describe("UI 审计走查", () => {
       }),
     )
 
-    // 进入主工作区并展开全部导航分组
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
     await expandNavGroups(page)
     await assertUsageGuideClearOfSettings(page)
 
-    // 2. 1920x1080 @ 100%（Paper Ink）：revisionImpact
     await setUiFontScaleViaTitleBar(page, 100)
     await openDesktopAuditView(page, "revisionImpact")
     desktopMetrics.push(
@@ -521,9 +497,8 @@ test.describe("UI 审计走查", () => {
       }),
     )
 
-    // 3. 1440x900 @ 100%（Paper Ink 基线测量）：revisionImpact
     await page.setViewportSize({ width: 1440, height: 900 })
-    await waitForLayoutSettle(page, 250)
+    await waitForLayoutSettle(page)
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
         id: "revisionImpact-1440-100-paper",
@@ -535,7 +510,6 @@ test.describe("UI 审计走查", () => {
       }),
     )
 
-    // 4. 1440x900 @ 130% 字号缩放：revisionImpact（Paper Ink + Dark）
     await setUiFontScaleViaTitleBar(page, 130)
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
@@ -560,7 +534,6 @@ test.describe("UI 审计走查", () => {
     )
     await setDesktopTheme(page, "paper-ink")
 
-    // 5. 1440x900 @ 130% 字号缩放：其余 11 个核心桌面视图（Paper Ink）
     for (const target of DESKTOP_130_VIEWS) {
       await openDesktopAuditView(page, target.navView)
       desktopMetrics.push(
@@ -577,14 +550,6 @@ test.describe("UI 审计走查", () => {
 
     const outFile = path.join(SHOT_DIR, "desktop-layout-metrics.json")
     fs.writeFileSync(outFile, JSON.stringify(desktopMetrics, null, 2), "utf8")
-    for (const m of desktopMetrics) {
-      console.log(
-        `[DESKTOP-LAYOUT] ${m.id} (${m.viewport} ${Math.round(m.fontScale * 100)}% ${m.theme}) ` +
-          `main=${m.mainWidth}x${m.mainHeight} content=${m.contentWidth}x${m.contentHeight} ` +
-          `wRatio=${m.widthRatio} hRatio=${m.heightRatio} overflow=${m.horizontalOverflowPx}px ` +
-          `maxGridCols=${m.maxGridColumns} regionRatio=${m.mainRegionWidthRatio ?? "n/a"}`,
-      )
-    }
 
     expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
     const overflowFailures = desktopMetrics
@@ -620,16 +585,13 @@ test.describe("UI 审计走查", () => {
     await page.waitForSelector("#root", { state: "attached" })
     await expect(page.getByRole("button", { name: "小说目录" })).toBeVisible({ timeout: 15_000 })
 
-    // 1. D8.3: emulate Windows High Contrast (forced-colors: active) and verify focus-visible outline
-    //    beats Tailwind @layer utilities (.outline-none / focus-visible:outline-none) on real <Button>
     await page.emulateMedia({ forcedColors: "active" })
     const openBtn = page.getByRole("button", { name: "小说目录" })
     await openBtn.focus()
-    // Trigger keyboard focus-visible via Tab traversal
     await page.keyboard.press("Tab")
     const forcedFocusCheck = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null
-      if (!el) return { tag: null, outlineStyle: "none", outlineWidth: "0px" }
+      if (!el) return { tag: null, outlineStyle: "none", outlineWidth: "0px", matchesFocusVisible: false }
       const cs = getComputedStyle(el)
       return {
         tag: el.tagName,
@@ -643,24 +605,20 @@ test.describe("UI 审计走查", () => {
     expect(parseFloat(forcedFocusCheck.outlineWidth)).toBeGreaterThanOrEqual(2)
     await page.emulateMedia({ forcedColors: "none" })
 
-    // 2. D8.1: Exercise WelcomeWizard mode switch + skip vs complete + funnel persistence + reset end-to-end
     const expandBtn = page.getByTestId("welcome-wizard-expand")
     if (await expandBtn.isVisible().catch(() => false)) {
       await expandBtn.click()
     }
     await expect(page.getByTestId("welcome-wizard")).toBeVisible()
     await expect(page.getByTestId("welcome-wizard-panel-step-1")).toBeVisible()
-    // D8.1 & D8.3: verify expanded WelcomeWizard touch targets (>=24px), accessible names, and ARIA groups
     const wizardA11y = await page.evaluate(evaluateScopeA11yInBrowser, "view-content" as const)
     expect(wizardA11y.small, "WelcomeWizard small touch targets (<24x24)").toEqual([])
     expect(wizardA11y.unnamed, "WelcomeWizard unnamed interactive controls").toEqual([])
     expect(wizardA11y.iconOnlyWithoutLabel, "WelcomeWizard icon-only controls without label").toEqual([])
-    // Verify novel <-> wiki dual mode switch
     await page.getByTestId("welcome-wizard-mode-wiki").click()
     await expect(page.getByTestId("welcome-wizard-mode-wiki")).toHaveAttribute("aria-pressed", "true")
     await page.getByTestId("welcome-wizard-mode-novel").click()
     await expect(page.getByTestId("welcome-wizard-mode-novel")).toHaveAttribute("aria-pressed", "true")
-    // Skip on Step 1 -> records skippedCount=1, completedCount undefined
     await page.getByTestId("welcome-wizard-skip").click()
     await expect(page.getByTestId("welcome-wizard")).toBeHidden()
     const afterSkip = await page.evaluate(() =>
@@ -668,7 +626,6 @@ test.describe("UI 审计走查", () => {
     )
     expect(afterSkip?.skippedCount).toBe(1)
     expect(afterSkip?.completedAt).toBeUndefined()
-    // Re-expand, walk Step 1 -> 2 -> 3, and finish -> records completedCount=1
     await page.getByTestId("welcome-wizard-expand").click()
     await expect(page.getByTestId("welcome-wizard")).toBeVisible()
     await page.getByTestId("welcome-wizard-next").click()

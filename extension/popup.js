@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Niko Buddy Web Clipper popup controller (backported from Clean-Room per ADR-005 DEC-R4)
+// Niko Buddy Web Clipper popup controller (authenticated loopback bridge + bilingual + dark theme)
 
 "use strict";
 
 (function initNikoBuddyClipperModule(globalScope) {
-  const BRIDGE_BASE_URL = "http://127.0.0.1:19827";
+  const DEFAULT_BRIDGE_PORT = 45871;
+  const MIN_BRIDGE_PORT = 1024;
+  const MAX_BRIDGE_PORT = 65535;
+  const STORAGE_KEY_CONFIG = "nikoBuddyClipperConfig";
   const FALLBACK_MAX_CHARS = 50000;
   const MIN_PREVIEW_HEIGHT = 100;
   const MAX_PREVIEW_HEIGHT = 300;
@@ -29,9 +32,203 @@
     '[role="contentinfo"]',
   ].join(", ");
 
+  const I18N = {
+    zh: {
+      pairingSettings: "配对设置",
+      hidePairing: "收起配对",
+      localeToggle: "EN",
+      localeToggleAria: "切换到英文界面",
+      portLabel: "本机端口",
+      tokenLabel: "Bearer Token",
+      tokenPlaceholder: "粘贴设置页「外部控制」令牌",
+      pairingHint: "在 Niko Buddy「设置 → 外部控制（MCP）」开启本地服务并复制 Bearer Token（仅连接 127.0.0.1 回环）。",
+      saveAndTest: "保存并测试连接",
+      projectLabel: "目标项目",
+      loadingProjects: "加载项目中…",
+      noProjects: "无可用项目",
+      titleLabel: "剪藏标题",
+      titlePlaceholder: "页面标题",
+      urlLabel: "来源地址",
+      previewLabel: "Markdown 预览",
+      previewPlaceholder: "正在提取网页正文…",
+      extractPending: "准备提取…",
+      modeFallback: "纯文本降级",
+      modeReadability: "Readability + Markdown",
+      charsUnit: "字符",
+      checking: "正在检测本地 Niko Buddy 服务…",
+      needPairing: "请先配置本机端口与 Bearer Token 后再连接",
+      connected: "已通过鉴权连接本地 Niko Buddy 服务（127.0.0.1:",
+      connectedEnd: "）",
+      authFailed: "鉴权失败：请检查 Bearer Token 是否有效（HTTP 401）",
+      disconnected: "未连接到 Niko Buddy 桌面端（仅本地预览，不可保存）",
+      invalidPort: "端口无效：请输入 1024–65535 之间的整数",
+      needToken: "请填写 Bearer Token 后再测试连接",
+      submitBtn: "投递到 Niko Buddy",
+      submitDisconnected: "桌面端未连接（不可保存）",
+      submitDone: "已投递",
+      selectProjectFirst: "请先选择一个目标项目",
+      sending: "正在投递剪藏内容…",
+      clipSuccessPrefix: "已保存至 ",
+      clipSuccessFallback: "已成功投递至 Niko Buddy 项目",
+      clipFailedPrefix: "投递失败：",
+      noResponse: "无响应",
+      invalidJson: "服务响应非合法 JSON",
+      httpErrorPrefix: "投递失败（HTTP ",
+      httpErrorSuffix: "）",
+      unknownError: "未知错误",
+    },
+    en: {
+      pairingSettings: "Pairing",
+      hidePairing: "Hide Pairing",
+      localeToggle: "中文",
+      localeToggleAria: "Switch to Chinese UI",
+      portLabel: "Local Port",
+      tokenLabel: "Bearer Token",
+      tokenPlaceholder: "Paste token from Settings → External Control",
+      pairingHint: "Enable local MCP server in Niko Buddy (Settings → External Control) and paste its Bearer Token (127.0.0.1 loopback only).",
+      saveAndTest: "Save & Test",
+      projectLabel: "Target Project",
+      loadingProjects: "Loading projects…",
+      noProjects: "No registered projects",
+      titleLabel: "Clip Title",
+      titlePlaceholder: "Page title",
+      urlLabel: "Source URL",
+      previewLabel: "Markdown Preview",
+      previewPlaceholder: "Extracting webpage content…",
+      extractPending: "Preparing extraction…",
+      modeFallback: "Plain text fallback",
+      modeReadability: "Readability + Markdown",
+      charsUnit: "chars",
+      checking: "Checking local Niko Buddy service…",
+      needPairing: "Configure local port & Bearer Token to connect",
+      connected: "Authenticated with local Niko Buddy (127.0.0.1:",
+      connectedEnd: ")",
+      authFailed: "Authentication failed: check your Bearer Token (HTTP 401)",
+      disconnected: "Niko Buddy desktop not connected (local preview only)",
+      invalidPort: "Invalid port: enter an integer between 1024 and 65535",
+      needToken: "Enter a Bearer Token before testing connection",
+      submitBtn: "Clip to Niko Buddy",
+      submitDisconnected: "Desktop not connected",
+      submitDone: "Clipped",
+      selectProjectFirst: "Select a target project first",
+      sending: "Sending clipped Markdown…",
+      clipSuccessPrefix: "Saved to ",
+      clipSuccessFallback: "Clipped to Niko Buddy project",
+      clipFailedPrefix: "Clip failed: ",
+      noResponse: "No response",
+      invalidJson: "Invalid JSON response from server",
+      httpErrorPrefix: "Clip failed (HTTP ",
+      httpErrorSuffix: ")",
+      unknownError: "Unknown error",
+    },
+  };
+
+  function resolveLocale(raw) {
+    if (typeof raw === "string") {
+      const lower = raw.trim().toLowerCase();
+      if (lower.startsWith("en")) return "en";
+      if (lower.startsWith("zh")) return "zh";
+    }
+    const navLang =
+      globalScope &&
+      globalScope.navigator &&
+      typeof globalScope.navigator.language === "string"
+        ? globalScope.navigator.language
+        : "zh";
+    return navLang.toLowerCase().startsWith("en") ? "en" : "zh";
+  }
+
+  function normalizePort(raw) {
+    const n = typeof raw === "number" ? raw : Number.parseInt(String(raw ?? "").trim(), 10);
+    if (!Number.isInteger(n) || n < MIN_BRIDGE_PORT || n > MAX_BRIDGE_PORT) {
+      return null;
+    }
+    return n;
+  }
+
   /**
-   * 跨平台截取项目路径末尾目录名（兼容 Windows 反斜杠与 POSIX 正斜杠）。
+   * 仅构造 `127.0.0.1` 回环地址，杜绝任何外部主机或 SSRF 跳转。
    */
+  function buildBridgeBaseUrl(port) {
+    const safePort = normalizePort(port) || DEFAULT_BRIDGE_PORT;
+    return "http://127.0.0.1:" + safePort;
+  }
+
+  function buildAuthHeaders(token, includeJson) {
+    const headers = {};
+    const trimmed = typeof token === "string" ? token.trim() : "";
+    if (trimmed) {
+      headers.Authorization = "Bearer " + trimmed;
+    }
+    if (includeJson) {
+      headers["Content-Type"] = "application/json";
+    }
+    return headers;
+  }
+
+  function getStorageArea(chromeApi, storageOverride) {
+    if (storageOverride) return storageOverride;
+    if (chromeApi && chromeApi.storage && chromeApi.storage.local) {
+      return chromeApi.storage.local;
+    }
+    return null;
+  }
+
+  async function loadConfig(chromeApi, storageOverride) {
+    const defaults = {
+      port: DEFAULT_BRIDGE_PORT,
+      token: "",
+      locale: resolveLocale(),
+    };
+    const area = getStorageArea(chromeApi, storageOverride);
+    if (!area || typeof area.get !== "function") {
+      return defaults;
+    }
+    try {
+      const data = await new Promise((resolve) => {
+        const maybePromise = area.get([STORAGE_KEY_CONFIG], (result) => {
+          resolve(result || {});
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then((res) => resolve(res || {}), () => resolve({}));
+        }
+      });
+      const saved = data && data[STORAGE_KEY_CONFIG];
+      if (!saved || typeof saved !== "object") return defaults;
+      return {
+        port: normalizePort(saved.port) || DEFAULT_BRIDGE_PORT,
+        token: typeof saved.token === "string" ? saved.token.trim() : "",
+        locale: saved.locale === "en" || saved.locale === "zh" ? saved.locale : defaults.locale,
+      };
+    } catch (_err) {
+      return defaults;
+    }
+  }
+
+  async function saveConfig(config, chromeApi, storageOverride) {
+    const area = getStorageArea(chromeApi, storageOverride);
+    const normalized = {
+      port: normalizePort(config.port) || DEFAULT_BRIDGE_PORT,
+      token: typeof config.token === "string" ? config.token.trim() : "",
+      locale: config.locale === "en" ? "en" : "zh",
+    };
+    if (!area || typeof area.set !== "function") {
+      return normalized;
+    }
+    try {
+      await new Promise((resolve) => {
+        const payload = { [STORAGE_KEY_CONFIG]: normalized };
+        const maybePromise = area.set(payload, () => resolve(undefined));
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(() => resolve(undefined), () => resolve(undefined));
+        }
+      });
+    } catch (_err) {
+      // 存储不可用时仅保留当前内存会话
+    }
+    return normalized;
+  }
+
   function extractProjectName(projectPath) {
     if (typeof projectPath !== "string") return "";
     const trimmed = projectPath.trim().replace(/[\\/]+$/, "");
@@ -40,9 +237,6 @@
     return segments.length > 0 ? segments[segments.length - 1] : trimmed;
   }
 
-  /**
-   * 检测 <img> 元素是否为微小跟踪像素（显式 width < 10 或 height < 10）。
-   */
   function isTrackingPixelImage(node) {
     if (!node || node.nodeName !== "IMG") return false;
 
@@ -67,16 +261,9 @@
     const styleHMatch = /(?:^|;)\s*height\s*:\s*([^;]+)/i.exec(styleAttr);
     const styleW = styleWMatch ? parsePx(styleWMatch[1]) : null;
     const styleH = styleHMatch ? parsePx(styleHMatch[1]) : null;
-    if ((styleW !== null && styleW < 10) || (styleH !== null && styleH < 10)) {
-      return true;
-    }
-
-    return false;
+    return (styleW !== null && styleW < 10) || (styleH !== null && styleH < 10);
   }
 
-  /**
-   * 将 HTML <table> 节点转换为 GitHub 风格 Markdown 管道表，首行后插入 `| --- | ...`。
-   */
   function convertHtmlTableToMarkdown(tableNode) {
     const rowNodes = Array.from(tableNode.querySelectorAll("tr"));
     if (rowNodes.length === 0) return "";
@@ -99,10 +286,7 @@
 
     if (matrix.length === 0) return "";
 
-    const colCount = Math.max(
-      1,
-      ...matrix.map((row) => row.length),
-    );
+    const colCount = Math.max(1, ...matrix.map((row) => row.length));
     const padRow = (row) => {
       const copy = row.slice(0, colCount);
       while (copy.length < colCount) copy.push("");
@@ -115,9 +299,6 @@
     return "\n\n" + [headerLine, separatorLine].concat(bodyLines).join("\n") + "\n\n";
   }
 
-  /**
-   * 创建带 ATX 标题、围栏代码块、短横线列表、表格规则与微小像素过滤规则的 Turndown 实例。
-   */
   function createConfiguredTurndownService(TurndownCtor) {
     const service = new TurndownCtor({
       headingStyle: "atx",
@@ -144,9 +325,6 @@
     return service;
   }
 
-  /**
-   * 纯文本降级提取：在克隆 body 副本上移除噪声节点，按行清理并截断至 maxChars。
-   */
   function extractFallbackPlainText(doc, maxChars) {
     const limit = typeof maxChars === "number" && maxChars > 0 ? maxChars : FALLBACK_MAX_CHARS;
     if (!doc || !doc.body) return "";
@@ -179,13 +357,9 @@
     }
 
     const joined = paragraphs.join("\n").trim();
-    if (joined.length <= limit) return joined;
-    return joined.slice(0, limit);
+    return joined.length <= limit ? joined : joined.slice(0, limit);
   }
 
-  /**
-   * 非破坏性主提取管线：优先克隆 document 执行 Readability + Turndown，失败自动回退纯文本。
-   */
   function extractArticleFromDocument(doc, ReadabilityCtor, TurndownCtor, maxChars) {
     const pageTitle = (doc && typeof doc.title === "string" ? doc.title : "").trim();
     const limit = typeof maxChars === "number" && maxChars > 0 ? maxChars : FALLBACK_MAX_CHARS;
@@ -222,29 +396,12 @@
     };
   }
 
-  /**
-   * 注入至活动标签页隔离世界执行的自包含提取函数（零外部闭包依赖）。
-   */
   function runPageExtractionInTab() {
     const MAX_FALLBACK = 50000;
     const NOISE = [
-      "script",
-      "style",
-      "noscript",
-      "iframe",
-      "nav",
-      "header",
-      "footer",
-      "aside",
-      ".sidebar",
-      ".ad",
-      ".ads",
-      ".advertisement",
-      ".comments",
-      "#comments",
-      '[role="navigation"]',
-      '[role="banner"]',
-      '[role="contentinfo"]',
+      "script", "style", "noscript", "iframe", "nav", "header", "footer", "aside",
+      ".sidebar", ".ad", ".ads", ".advertisement", ".comments", "#comments",
+      '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
     ].join(", ");
 
     const parsePx = (raw) => {
@@ -270,17 +427,11 @@
       const rows = Array.from(table.querySelectorAll("tr"));
       const matrix = [];
       for (const r of rows) {
-        const cells = Array.from(r.children).filter(
-          (el) => el.nodeName === "TH" || el.nodeName === "TD",
-        );
+        const cells = Array.from(r.children).filter((el) => el.nodeName === "TH" || el.nodeName === "TD");
         if (cells.length === 0) continue;
         matrix.push(
           cells.map((c) =>
-            (c.textContent || "")
-              .replace(/\r?\n+/g, " ")
-              .replace(/\s+/g, " ")
-              .replace(/\|/g, "\\|")
-              .trim(),
+            (c.textContent || "").replace(/\r?\n+/g, " ").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim(),
           ),
         );
       }
@@ -330,14 +481,8 @@
             codeBlockStyle: "fenced",
             bulletListMarker: "-",
           });
-          td.addRule("nikoTrackingPixelFilter", {
-            filter: isTinyImg,
-            replacement: () => "",
-          });
-          td.addRule("nikoMarkdownTable", {
-            filter: "table",
-            replacement: (_c, node) => tableToMd(node),
-          });
+          td.addRule("nikoTrackingPixelFilter", { filter: isTinyImg, replacement: () => "" });
+          td.addRule("nikoMarkdownTable", { filter: "table", replacement: (_c, node) => tableToMd(node) });
           const bodyMd = td.turndown(article.content).trim();
           if (bodyMd) {
             const excerpt = typeof article.excerpt === "string" ? article.excerpt.trim() : "";
@@ -365,28 +510,52 @@
   }
 
   /**
-   * 仅向本地回环桥接端口发起健康检查：`GET http://127.0.0.1:19827/status`。
+   * 携带 Bearer Token 探测本地受控剪藏服务：`GET http://127.0.0.1:<port>/clipper/status`。
    */
-  async function checkBridgeStatus(fetchFn) {
+  async function checkBridgeStatus(fetchFn, config) {
+    const token = config && typeof config.token === "string" ? config.token.trim() : "";
+    if (!token) {
+      return { connected: false, reason: "missing_token", statusCode: 0 };
+    }
+    const baseUrl = buildBridgeBaseUrl(config.port);
     try {
-      const response = await fetchFn(BRIDGE_BASE_URL + "/status", { method: "GET" });
-      if (!response || !response.ok) return false;
+      const response = await fetchFn(baseUrl + "/clipper/status", {
+        method: "GET",
+        headers: buildAuthHeaders(token, false),
+      });
+      if (!response) return { connected: false, reason: "network", statusCode: 0 };
+      if (response.status === 401 || response.status === 403) {
+        return { connected: false, reason: "unauthorized", statusCode: response.status };
+      }
+      if (!response.ok) {
+        return { connected: false, reason: "http_error", statusCode: response.status };
+      }
       const data = await response.json();
-      return Boolean(data && data.ok === true);
+      return {
+        connected: Boolean(data && data.ok === true),
+        reason: data && data.ok === true ? "ok" : "invalid_response",
+        statusCode: response.status,
+      };
     } catch (_err) {
-      return false;
+      return { connected: false, reason: "network", statusCode: 0 };
     }
   }
 
   /**
-   * 拉取可用项目列表：优先 `GET /projects`，不可用或为空时回退 `GET /project`。
+   * 携带 Bearer Token 拉取已登记项目列表：`GET http://127.0.0.1:<port>/clipper/projects`。
    */
-  async function fetchProjectsWithFallback(fetchFn) {
+  async function fetchProjects(fetchFn, config) {
+    const token = config && typeof config.token === "string" ? config.token.trim() : "";
+    if (!token) return [];
+    const baseUrl = buildBridgeBaseUrl(config.port);
     try {
-      const res = await fetchFn(BRIDGE_BASE_URL + "/projects", { method: "GET" });
+      const res = await fetchFn(baseUrl + "/clipper/projects", {
+        method: "GET",
+        headers: buildAuthHeaders(token, false),
+      });
       if (res && res.ok) {
         const data = await res.json();
-        if (data && data.ok === true && Array.isArray(data.projects) && data.projects.length > 0) {
+        if (data && data.ok === true && Array.isArray(data.projects)) {
           return data.projects
             .filter((item) => item && typeof item.path === "string" && item.path.trim().length > 0)
             .map((item) => ({
@@ -400,37 +569,24 @@
         }
       }
     } catch (_err) {
-      // 自动回退至单项目端点
+      // 网络失败返回空列表
     }
-
-    try {
-      const res = await fetchFn(BRIDGE_BASE_URL + "/project", { method: "GET" });
-      if (res && res.ok) {
-        const data = await res.json();
-        if (data && data.ok === true && typeof data.path === "string" && data.path.trim().length > 0) {
-          return [
-            {
-              path: data.path,
-              name: extractProjectName(data.path) || data.path,
-              current: true,
-            },
-          ];
-        }
-      }
-    } catch (_err) {
-      // 忽略异常返回空项目列表
-    }
-
     return [];
   }
 
   /**
-   * 投递剪藏内容至本地桌面端：`POST http://127.0.0.1:19827/clip`。
+   * 携带 Bearer Token 投递剪藏内容：`POST http://127.0.0.1:<port>/clipper/clip`。
    */
-  async function submitClip(fetchFn, payload) {
-    const response = await fetchFn(BRIDGE_BASE_URL + "/clip", {
+  async function submitClip(fetchFn, config, payload, locale) {
+    const t = I18N[locale === "en" ? "en" : "zh"];
+    const token = config && typeof config.token === "string" ? config.token.trim() : "";
+    if (!token) {
+      return { ok: false, error: t.needToken };
+    }
+    const baseUrl = buildBridgeBaseUrl(config.port);
+    const response = await fetchFn(baseUrl + "/clipper/clip", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders(token, true),
       body: JSON.stringify({
         title: payload.title,
         url: payload.url,
@@ -440,48 +596,44 @@
     });
 
     if (!response) {
-      return { ok: false, error: "无响应" };
+      return { ok: false, error: t.noResponse };
     }
 
     let data = null;
     try {
       data = await response.json();
     } catch (_err) {
-      return { ok: false, error: "服务响应非合法 JSON" };
+      return { ok: false, error: t.invalidJson };
     }
 
     if (response.ok && data && data.ok === true) {
-      return { ok: true };
+      return {
+        ok: true,
+        relativePath: typeof data.relativePath === "string" ? data.relativePath : "",
+        fileName: typeof data.fileName === "string" ? data.fileName : "",
+      };
     }
 
     return {
       ok: false,
-      error: (data && typeof data.error === "string" && data.error) || "投递失败（HTTP " + response.status + "）",
+      error:
+        (data && typeof data.error === "string" && data.error) ||
+        t.httpErrorPrefix + response.status + t.httpErrorSuffix,
     };
   }
 
-  /**
-   * 动态计算并夹紧 `#contentPreview` 最大高度在 [100px, 300px]，避免挤压页脚按钮。
-   */
   function adjustPreviewMaxHeight(doc) {
     const previewEl = doc.getElementById("contentPreview");
     const shellEl = doc.getElementById("popupShell");
     if (!previewEl) return MIN_PREVIEW_HEIGHT;
 
-    const totalHeight =
-      (shellEl && shellEl.clientHeight > 0 ? shellEl.clientHeight : POPUP_FIXED_HEIGHT);
+    const totalHeight = shellEl && shellEl.clientHeight > 0 ? shellEl.clientHeight : POPUP_FIXED_HEIGHT;
     const reserved = 290;
-    const computed = Math.max(
-      MIN_PREVIEW_HEIGHT,
-      Math.min(MAX_PREVIEW_HEIGHT, totalHeight - reserved),
-    );
+    const computed = Math.max(MIN_PREVIEW_HEIGHT, Math.min(MAX_PREVIEW_HEIGHT, totalHeight - reserved));
     previewEl.style.maxHeight = computed + "px";
     return computed;
   }
 
-  /**
-   * 通过 chrome.scripting.executeScript 向当前活动标签页按需注入提取库并抓取正文。
-   */
   async function extractActiveTabViaChrome(chromeApi) {
     if (!chromeApi || !chromeApi.tabs || !chromeApi.scripting) {
       return { title: "", url: "", content: "", excerpt: "", usedFallback: true };
@@ -516,7 +668,7 @@
         };
       }
     } catch (_err) {
-      // 某些受限页面（如 chrome://）无法注入脚本，降级为空预览
+      // 受限页面（如 chrome://）降级为空预览
     }
 
     return {
@@ -529,10 +681,7 @@
     };
   }
 
-  /**
-   * 安全填充项目下拉框（全量采用 createElement + textContent，严禁 innerHTML）。
-   */
-  function renderProjectOptions(doc, selectEl, projects) {
+  function renderProjectOptions(doc, selectEl, projects, emptyLabel) {
     while (selectEl.firstChild) {
       selectEl.removeChild(selectEl.firstChild);
     }
@@ -540,7 +689,7 @@
     if (!Array.isArray(projects) || projects.length === 0) {
       const emptyOpt = doc.createElement("option");
       emptyOpt.value = "";
-      emptyOpt.textContent = "无可用项目";
+      emptyOpt.textContent = emptyLabel || I18N.zh.noProjects;
       selectEl.appendChild(emptyOpt);
       selectEl.value = "";
       return;
@@ -559,44 +708,172 @@
     selectEl.value = selectedPath;
   }
 
-  /**
-   * 初始化弹窗控制器（支持真实扩展环境及测试注入依赖）。
-   */
   async function initPopup(deps) {
     const options = deps || {};
     const doc = options.document || globalScope.document;
     const fetchFn = options.fetch || globalScope.fetch;
     const chromeApi = options.chrome || globalScope.chrome;
-    const extractFn =
-      options.extractTab || (() => extractActiveTabViaChrome(chromeApi));
+    const storageOverride = options.storage || null;
+    const extractFn = options.extractTab || (() => extractActiveTabViaChrome(chromeApi));
 
     const statusBar = doc.getElementById("statusBar");
     const statusText = doc.getElementById("statusText");
+    const pairingToggleBtn = doc.getElementById("pairingToggleBtn");
+    const localeToggleBtn = doc.getElementById("localeToggleBtn");
+    const pairingPanel = doc.getElementById("pairingPanel");
+    const portLabel = doc.getElementById("portLabel");
+    const portInput = doc.getElementById("portInput");
+    const tokenLabel = doc.getElementById("tokenLabel");
+    const tokenInput = doc.getElementById("tokenInput");
+    const pairingHint = doc.getElementById("pairingHint");
+    const savePairingBtn = doc.getElementById("savePairingBtn");
+    const projectLabel = doc.getElementById("projectLabel");
     const projectSelect = doc.getElementById("projectSelect");
+    const titleLabel = doc.getElementById("titleLabel");
     const titleInput = doc.getElementById("titleInput");
+    const urlLabel = doc.getElementById("urlLabel");
     const urlPreview = doc.getElementById("urlPreview");
+    const previewLabel = doc.getElementById("previewLabel");
     const contentPreview = doc.getElementById("contentPreview");
     const extractMeta = doc.getElementById("extractMeta");
     const clipButton = doc.getElementById("clipButton");
 
+    const config = await loadConfig(chromeApi, storageOverride);
     const state = {
       connected: false,
+      connectionReason: "missing_token",
       submitting: false,
       submitted: false,
+      pairingOpen: !config.token,
+      locale: config.locale,
+      port: config.port,
+      token: config.token,
       url: "",
       content: "",
+      usedFallback: true,
+      projects: [],
     };
+
+    const t = () => I18N[state.locale === "en" ? "en" : "zh"];
 
     const setStatus = (status, message) => {
       if (statusBar) statusBar.setAttribute("data-status", status);
       if (statusText) statusText.textContent = message;
     };
 
+    const setPairingVisible = (visible) => {
+      state.pairingOpen = visible;
+      if (pairingPanel) pairingPanel.hidden = !visible;
+      if (pairingToggleBtn) {
+        pairingToggleBtn.setAttribute("aria-expanded", visible ? "true" : "false");
+        pairingToggleBtn.textContent = visible ? t().hidePairing : t().pairingSettings;
+      }
+    };
+
+    const updateExtractMetaText = () => {
+      if (!extractMeta) return;
+      const modeLabel = state.usedFallback ? t().modeFallback : t().modeReadability;
+      extractMeta.textContent = modeLabel + " · " + state.content.length + " " + t().charsUnit;
+    };
+
+    const applyLocaleTexts = () => {
+      const dict = t();
+      if (doc.documentElement) {
+        doc.documentElement.lang = state.locale === "en" ? "en" : "zh-CN";
+      }
+      if (pairingToggleBtn) {
+        pairingToggleBtn.textContent = state.pairingOpen ? dict.hidePairing : dict.pairingSettings;
+      }
+      if (localeToggleBtn) {
+        localeToggleBtn.textContent = dict.localeToggle;
+        localeToggleBtn.setAttribute("aria-label", dict.localeToggleAria);
+      }
+      if (portLabel) portLabel.textContent = dict.portLabel;
+      if (tokenLabel) tokenLabel.textContent = dict.tokenLabel;
+      if (tokenInput) tokenInput.placeholder = dict.tokenPlaceholder;
+      if (pairingHint) pairingHint.textContent = dict.pairingHint;
+      if (savePairingBtn) savePairingBtn.textContent = dict.saveAndTest;
+      if (projectLabel) projectLabel.textContent = dict.projectLabel;
+      if (projectSelect) {
+        projectSelect.setAttribute("aria-label", dict.projectLabel);
+        if (state.projects.length === 0) {
+          renderProjectOptions(doc, projectSelect, [], dict.noProjects);
+        }
+      }
+      if (titleLabel) titleLabel.textContent = dict.titleLabel;
+      if (titleInput) titleInput.placeholder = dict.titlePlaceholder;
+      if (urlLabel) urlLabel.textContent = dict.urlLabel;
+      if (previewLabel) previewLabel.textContent = dict.previewLabel;
+      if (contentPreview) contentPreview.placeholder = dict.previewPlaceholder;
+      updateExtractMetaText();
+      if (clipButton) {
+        if (state.submitted) {
+          clipButton.textContent = dict.submitDone;
+        } else if (state.connected) {
+          clipButton.textContent = dict.submitBtn;
+        } else {
+          clipButton.textContent = dict.submitDisconnected;
+        }
+      }
+    };
+
+    const refreshConnection = async () => {
+      const dict = t();
+      if (!state.token) {
+        state.connected = false;
+        state.connectionReason = "missing_token";
+        state.projects = [];
+        if (projectSelect) renderProjectOptions(doc, projectSelect, [], dict.noProjects);
+        setStatus("disconnected", dict.needPairing);
+        setPairingVisible(true);
+        if (clipButton) {
+          clipButton.disabled = true;
+          clipButton.textContent = dict.submitDisconnected;
+        }
+        return false;
+      }
+
+      setStatus("sending", dict.checking);
+      const probe = await checkBridgeStatus(fetchFn, { port: state.port, token: state.token });
+      state.connected = probe.connected;
+      state.connectionReason = probe.reason;
+
+      if (probe.connected) {
+        const projects = await fetchProjects(fetchFn, { port: state.port, token: state.token });
+        state.projects = projects;
+        if (projectSelect) renderProjectOptions(doc, projectSelect, projects, dict.noProjects);
+        setStatus("connected", dict.connected + state.port + dict.connectedEnd);
+        setPairingVisible(false);
+        if (clipButton) {
+          clipButton.disabled = state.submitted;
+          clipButton.textContent = state.submitted ? dict.submitDone : dict.submitBtn;
+        }
+        return true;
+      }
+
+      state.projects = [];
+      if (projectSelect) renderProjectOptions(doc, projectSelect, [], dict.noProjects);
+      if (probe.reason === "unauthorized") {
+        setStatus("error", dict.authFailed);
+        setPairingVisible(true);
+      } else {
+        setStatus("disconnected", dict.disconnected);
+      }
+      if (clipButton) {
+        clipButton.disabled = true;
+        clipButton.textContent = dict.submitDisconnected;
+      }
+      return false;
+    };
+
+    if (portInput) portInput.value = String(state.port);
+    if (tokenInput) tokenInput.value = state.token;
+    setPairingVisible(state.pairingOpen);
+    applyLocaleTexts();
     adjustPreviewMaxHeight(doc);
 
-    // 无论桌面桥接是否在线，均并行执行连通性探测与页面正文提取
-    const [connected, extracted] = await Promise.all([
-      checkBridgeStatus(fetchFn),
+    const [, extracted] = await Promise.all([
+      refreshConnection(),
       Promise.resolve().then(() => extractFn()).catch(() => ({
         tabTitle: "",
         title: "",
@@ -607,9 +884,9 @@
       })),
     ]);
 
-    state.connected = connected;
     state.url = (extracted && extracted.url) || "";
     state.content = (extracted && extracted.content) || "";
+    state.usedFallback = Boolean(!extracted || extracted.usedFallback);
 
     const tabTitle = (extracted && extracted.tabTitle) || "";
     const extractedTitle = (extracted && extracted.title) || "";
@@ -622,69 +899,115 @@
       urlPreview.title = state.url || "";
     }
     if (contentPreview) contentPreview.value = state.content;
-    if (extractMeta) {
-      const modeLabel = extracted && extracted.usedFallback ? "纯文本降级" : "Readability + Markdown";
-      extractMeta.textContent = modeLabel + " · " + state.content.length + " 字符";
-    }
+    updateExtractMetaText();
 
-    if (connected) {
-      const projects = await fetchProjectsWithFallback(fetchFn);
-      if (projectSelect) renderProjectOptions(doc, projectSelect, projects);
-      setStatus("connected", "已连接本地 Niko Buddy 服务");
-      if (clipButton) {
-        clipButton.disabled = false;
-        clipButton.textContent = "投递到 Niko Buddy";
+    const handleSavePairing = async () => {
+      const dict = t();
+      const parsedPort = normalizePort(portInput ? portInput.value : state.port);
+      if (!parsedPort) {
+        setStatus("error", dict.invalidPort);
+        return false;
       }
-    } else {
-      if (projectSelect) renderProjectOptions(doc, projectSelect, []);
-      setStatus("disconnected", "未连接到 Niko Buddy 桌面端（仅本地预览，不可保存）");
-      if (clipButton) {
-        clipButton.disabled = true;
-        clipButton.textContent = "桌面端未连接（不可保存）";
+      const nextToken = tokenInput ? tokenInput.value.trim() : "";
+      if (!nextToken) {
+        setStatus("error", dict.needToken);
+        return false;
       }
-    }
+      state.port = parsedPort;
+      state.token = nextToken;
+      await saveConfig(
+        { port: state.port, token: state.token, locale: state.locale },
+        chromeApi,
+        storageOverride,
+      );
+      return refreshConnection();
+    };
+
+    const handleToggleLocale = async () => {
+      state.locale = state.locale === "zh" ? "en" : "zh";
+      await saveConfig(
+        { port: state.port, token: state.token, locale: state.locale },
+        chromeApi,
+        storageOverride,
+      );
+      applyLocaleTexts();
+      const dict = t();
+      if (state.connected) {
+        setStatus("connected", dict.connected + state.port + dict.connectedEnd);
+      } else if (state.connectionReason === "missing_token") {
+        setStatus("disconnected", dict.needPairing);
+      } else if (state.connectionReason === "unauthorized") {
+        setStatus("error", dict.authFailed);
+      } else {
+        setStatus("disconnected", dict.disconnected);
+      }
+    };
 
     const handleClipSubmit = async () => {
+      const dict = t();
       if (state.submitting || state.submitted || !state.connected) return;
       const projectPath = projectSelect ? projectSelect.value.trim() : "";
       if (!projectPath) {
-        setStatus("error", "请先选择一个目标项目");
+        setStatus("error", dict.selectProjectFirst);
         return;
       }
 
       state.submitting = true;
       if (clipButton) clipButton.disabled = true;
-      setStatus("sending", "正在投递剪藏内容…");
+      setStatus("sending", dict.sending);
 
       try {
-        const result = await submitClip(fetchFn, {
-          title: titleInput ? titleInput.value.trim() : effectiveTitle,
-          url: state.url,
-          content: contentPreview ? contentPreview.value : state.content,
-          projectPath,
-        });
+        const result = await submitClip(
+          fetchFn,
+          { port: state.port, token: state.token },
+          {
+            title: titleInput ? titleInput.value.trim() : effectiveTitle,
+            url: state.url,
+            content: contentPreview ? contentPreview.value : state.content,
+            projectPath,
+          },
+          state.locale,
+        );
 
         if (result.ok) {
           state.submitted = true;
           state.submitting = false;
-          setStatus("success", "已成功投递至 Niko Buddy 项目");
+          const okMsg = result.relativePath
+            ? dict.clipSuccessPrefix + result.relativePath
+            : dict.clipSuccessFallback;
+          setStatus("success", okMsg);
           if (clipButton) {
             clipButton.disabled = true;
-            clipButton.textContent = "已投递";
+            clipButton.textContent = dict.submitDone;
           }
         } else {
           state.submitting = false;
-          setStatus("error", "投递失败：" + (result.error || "未知错误"));
+          setStatus("error", dict.clipFailedPrefix + (result.error || dict.unknownError));
           if (clipButton) clipButton.disabled = false;
         }
       } catch (err) {
         state.submitting = false;
         const msg = err instanceof Error ? err.message : String(err);
-        setStatus("error", "投递失败：" + msg);
+        setStatus("error", dict.clipFailedPrefix + msg);
         if (clipButton) clipButton.disabled = false;
       }
     };
 
+    if (pairingToggleBtn) {
+      pairingToggleBtn.addEventListener("click", () => {
+        setPairingVisible(!state.pairingOpen);
+      });
+    }
+    if (savePairingBtn) {
+      savePairingBtn.addEventListener("click", () => {
+        void handleSavePairing();
+      });
+    }
+    if (localeToggleBtn) {
+      localeToggleBtn.addEventListener("click", () => {
+        void handleToggleLocale();
+      });
+    }
     if (clipButton) {
       clipButton.addEventListener("click", () => {
         void handleClipSubmit();
@@ -694,14 +1017,27 @@
     return {
       state,
       submit: handleClipSubmit,
+      savePairing: handleSavePairing,
+      toggleLocale: handleToggleLocale,
+      refreshConnection,
     };
   }
 
   const exportedApi = {
-    BRIDGE_BASE_URL,
+    DEFAULT_BRIDGE_PORT,
+    MIN_BRIDGE_PORT,
+    MAX_BRIDGE_PORT,
+    STORAGE_KEY_CONFIG,
     FALLBACK_MAX_CHARS,
     MIN_PREVIEW_HEIGHT,
     MAX_PREVIEW_HEIGHT,
+    I18N,
+    resolveLocale,
+    normalizePort,
+    buildBridgeBaseUrl,
+    buildAuthHeaders,
+    loadConfig,
+    saveConfig,
     extractProjectName,
     isTrackingPixelImage,
     convertHtmlTableToMarkdown,
@@ -710,7 +1046,7 @@
     extractArticleFromDocument,
     runPageExtractionInTab,
     checkBridgeStatus,
-    fetchProjectsWithFallback,
+    fetchProjects,
     submitClip,
     adjustPreviewMaxHeight,
     renderProjectOptions,
