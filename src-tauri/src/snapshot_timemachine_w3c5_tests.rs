@@ -432,3 +432,52 @@ fn w3c9_measure_regular_file_and_apply_target_outside_root() {
     assert!(tracker.restored.is_empty());
     assert!(!target.exists());
 }
+
+#[test]
+fn w3c10_apply_target_cleans_backup_on_stage_failure_and_handles_rename_failure() {
+    let tmp = TempDirGuard::new("w3c10-apply-target-err");
+    let proj = tmp.0.join("proj");
+    std::fs::create_dir_all(&proj).expect("mkdir proj");
+    let canon_proj = std::fs::canonicalize(&proj).expect("canon proj");
+    let source = tmp.0.join("src.json");
+    std::fs::write(&source, b"{\"v\":2}").expect("write source");
+
+    // 1) Pre-create expected `.nb-snap-<pid>-77.tmp` so `write_unique_file_synced(&tmp)` fails
+    // after `created_backup` was written -> cleans up `.bak` and returns "stage failed".
+    let existing_target = canon_proj.join("status.json");
+    std::fs::write(&existing_target, b"{\"v\":1}").expect("write existing target");
+    let pid = std::process::id();
+    let blocking_tmp = canon_proj.join(format!(".nb-snap-{pid}-77.tmp"));
+    let expected_bak = canon_proj.join(format!(".nb-snap-{pid}-77.bak"));
+    std::fs::write(&blocking_tmp, b"already-exists").expect("write blocking tmp");
+
+    let mut tracker = AtomicRestoreTracker::default();
+    let stage_err = tracker
+        .apply_target(
+            &canon_proj,
+            &source,
+            &existing_target,
+            pid,
+            &AtomicU64::new(77),
+        )
+        .expect_err("pre-existing tmp must fail stage");
+    assert!(stage_err.contains("stage failed"), "got: {stage_err}");
+    assert!(
+        !expected_bak.exists(),
+        "temporary backup must be removed when staging fails"
+    );
+
+    // 2) Target is an existing directory -> `rename(&tmp, target)` fails across OSes -> cleans `.tmp`
+    // and returns "rename failed".
+    let dir_target = canon_proj.join("target_is_dir");
+    std::fs::create_dir_all(dir_target.join("nested")).expect("mkdir non-empty target dir");
+    let rename_tmp = canon_proj.join(format!(".nb-snap-{pid}-88.tmp"));
+    let rename_err = tracker
+        .apply_target(&canon_proj, &source, &dir_target, pid, &AtomicU64::new(88))
+        .expect_err("renaming file over non-empty dir must fail");
+    assert!(rename_err.contains("rename failed"), "got: {rename_err}");
+    assert!(
+        !rename_tmp.exists(),
+        "temporary staged file must be cleaned up on rename failure"
+    );
+}

@@ -24,6 +24,7 @@ fn invalidation_epoch_tracker_evicts_oldest_and_tracks_watermark() {
 #[tokio::test]
 async fn w3b_cache_epoch_commits_and_invalidation() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    invalidate_canon_search_caches(None);
     let dir = std::env::temp_dir().join(format!(
         "nb-w3b-search-io-cache-{}-{}",
         std::process::id(),

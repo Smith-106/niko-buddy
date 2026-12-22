@@ -1320,4 +1320,51 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
         "expected proxy hop path instead of direct DNS: {proxied_err}"
     );
     std::env::remove_var("HTTPS_PROXY");
+
+    // 7) 补齐 IPv4-compatible IPv6（or_else(|| v6.to_ipv4())）、无 hostname URL 代理校验与保留域名边界分支
+    for compat_host in [
+        "[::169.254.169.254]",
+        "[::100.100.100.200]",
+        "[::192.0.0.192]",
+    ] {
+        assert!(
+            is_cloud_metadata_host(compat_host),
+            "IPv4-compatible IPv6 metadata host must be blocked: {compat_host}"
+        );
+    }
+    assert!(!is_cloud_metadata_host("[::8.8.8.8]"));
+    assert!(!is_cloud_metadata_host("[2001:db8::1]"));
+
+    assert!(!is_local_http_hostname("169.254.169.254"));
+    assert!(is_local_http_hostname("127.0.0.1"));
+    assert!(is_loopback_http_hostname("127.0.0.2"));
+    assert!(!is_loopback_http_hostname("192.168.1.1"));
+    assert!(!is_loopback_http_hostname("example.com"));
+
+    for reserved_https in [
+        "https://localhost/v1",
+        "https://sub.localhost/v1",
+        "https://box.local/v1",
+        "https://host.localdomain/v1",
+        "https://svc.internal/v1",
+        "mailto:user@example.com",
+    ] {
+        assert!(
+            validate_outbound_url_policy(reserved_https).is_err(),
+            "reserved/hostless URL must be rejected: {reserved_https}"
+        );
+    }
+
+    let hostless_validated = ValidatedOutboundUrl {
+        url: reqwest::Url::parse("data:text/plain,hello").unwrap(),
+        is_local_http: false,
+        domain: None,
+        port: 443,
+    };
+    let hostless_err = validate_proxy_hop_policy(&hostless_validated)
+        .expect_err("hostless URL must be rejected by validate_proxy_hop_policy");
+    assert!(
+        hostless_err.contains("URL missing hostname"),
+        "unexpected err: {hostless_err}"
+    );
 }

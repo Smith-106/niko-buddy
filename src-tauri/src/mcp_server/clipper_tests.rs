@@ -925,3 +925,151 @@ fn clipper_write_and_validate_cover_validation_collision_size_and_symlink_errors
     let _ = fs::remove_dir_all(&proj_dir);
     let _ = fs::remove_dir_all(&blocked_proj);
 }
+
+#[tokio::test]
+async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems() {
+    // 1. 覆盖结构体 Debug / Clone / PartialEq 派生与保留设备名全部分支
+    let entry = ClipperProjectEntry {
+        path: "/tmp/book".into(),
+        name: "book".into(),
+        current: true,
+    };
+    let entry_clone = entry.clone();
+    assert_eq!(entry, entry_clone);
+    assert!(format!("{entry:?}").contains("book"));
+
+    let payload = ClipPayload {
+        title: "T".into(),
+        url: "https://example.com".into(),
+        content: "body".into(),
+        project_path: "/tmp/book".into(),
+    };
+    assert!(format!("{payload:?}").contains("body"));
+
+    let ok_resp = ClipSuccessResponse {
+        ok: true,
+        path: "/tmp/book/sources/clipped/a.md".into(),
+        relative_path: "sources/clipped/a.md".into(),
+        file_name: "a.md".into(),
+        bytes_written: 4,
+    };
+    assert!(format!("{ok_resp:?}").contains("a.md"));
+
+    for stem in ["PRN", "AUX", "COM2", "COM9", "LPT1", "LPT8"] {
+        assert_eq!(sanitize_clip_filename_slug(stem), format!("clip-{stem}"));
+    }
+
+    // 2. attach_cors 遇非法 header 字符优雅回退（仅写 Vary，不写无效 ACAO）
+    let resp_bad_origin = attach_cors(StatusCode::OK.into_response(), Some("bad\r\norigin"));
+    assert!(resp_bad_origin
+        .headers()
+        .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+    assert!(resp_bad_origin.headers().get(VARY).is_some());
+
+    // 3. collect_registered_projects：bridge 返回 Err / 无 projectPath / 已删目录被跳过
+    let deleted_dir = make_temp_project("deleted-root");
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted
+        .add_root(&deleted_dir.to_string_lossy())
+        .expect("register before delete");
+    let _ = fs::remove_dir_all(&deleted_dir);
+
+    let mut ctx_err = ToolContext::for_test();
+    let bridge_err = ctx_err.bridge.clone();
+    ctx_err.emit_event = Some(Arc::new(move |_event, payload| {
+        if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
+            bridge_err.resolve(
+                id,
+                crate::mcp_server::state_bridge::BridgeOutcome {
+                    ok: false,
+                    value: None,
+                    error: Some("bridge unavailable".into()),
+                },
+            );
+        }
+        Ok(())
+    }));
+    let state_err = Arc::new(ServerState {
+        tokens: test_tokens("br-err"),
+        port: 0,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ctx_err),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    });
+    assert!(collect_registered_projects(&state_err).await.is_empty());
+
+    let mut ctx_empty = ToolContext::for_test();
+    let bridge_empty = ctx_empty.bridge.clone();
+    ctx_empty.emit_event = Some(Arc::new(move |_event, payload| {
+        if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
+            bridge_empty.resolve(
+                id,
+                crate::mcp_server::state_bridge::BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({})),
+                    error: None,
+                },
+            );
+        }
+        Ok(())
+    }));
+    let state_empty = Arc::new(ServerState {
+        tokens: test_tokens("br-empty"),
+        port: 0,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ctx_empty),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    });
+    assert!(collect_registered_projects(&state_empty).await.is_empty());
+
+    // 4. validate_registered_project_dir 拒绝敏感凭据目录（.ssh）
+    let ssh_dir = make_temp_project("parent").join(".ssh");
+    fs::create_dir_all(&ssh_dir).unwrap();
+    assert_eq!(
+        validate_registered_project_dir(&state_empty, &ssh_dir.to_string_lossy())
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let _ = fs::remove_dir_all(ssh_dir.parent().unwrap());
+
+    // 5. OPTIONS /clipper/status 与 /clipper/projects + 带扩展 Origin 的 POST 错误回显 CORS
+    let srv = spawn_clipper_server("clip-cors-tok", trusted).await;
+    let ext_origin = "chrome-extension://cccccccccccccccccccccccccccccccc";
+    for route in ["/clipper/status", "/clipper/projects"] {
+        let resp = srv
+            .client
+            .request(reqwest::Method::OPTIONS, format!("{}{route}", srv.base_url))
+            .header("Origin", ext_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 204);
+    }
+    let resp_bad = srv
+        .client
+        .post(format!("{}/clipper/clip", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer clip-cors-tok")
+        .body("not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_bad.status().as_u16(), 400);
+    assert_eq!(
+        resp_bad
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(ext_origin)
+    );
+}

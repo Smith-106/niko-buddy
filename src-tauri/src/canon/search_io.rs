@@ -76,13 +76,15 @@ impl InvalidationEpochTracker {
 
 #[derive(Default)]
 struct SearchConnCacheState {
-    entries: HashMap<String, lancedb::Connection>,
+    entries: HashMap<String, (u64, lancedb::Connection)>,
+    next_seq: u64,
     epochs: InvalidationEpochTracker,
 }
 
 #[derive(Default)]
 struct TableMetaCacheState {
-    entries: HashMap<(String, String), CachedTableSearchMeta>,
+    entries: HashMap<(String, String), (u64, CachedTableSearchMeta)>,
+    next_seq: u64,
     epochs: InvalidationEpochTracker,
 }
 
@@ -151,9 +153,20 @@ pub(crate) fn commit_search_conn_if_epoch(
         return false;
     }
     if guard.entries.len() >= MAX_CACHED_CONNECTIONS && !guard.entries.contains_key(cache_key) {
-        guard.entries.clear();
+        if let Some(evict_key) = guard
+            .entries
+            .iter()
+            .min_by_key(|(_, (seq, _))| *seq)
+            .map(|(k, _)| k.clone())
+        {
+            guard.entries.remove(&evict_key);
+        }
     }
-    guard.entries.insert(cache_key.to_string(), db.clone());
+    let seq = guard.next_seq;
+    guard.next_seq = guard.next_seq.wrapping_add(1);
+    guard
+        .entries
+        .insert(cache_key.to_string(), (seq, db.clone()));
     true
 }
 
@@ -173,10 +186,23 @@ fn with_table_meta_slot(
         return false;
     }
     if guard.entries.len() >= MAX_CACHED_TABLE_META && !guard.entries.contains_key(&cache_key) {
-        guard.entries.clear();
+        if let Some(evict_key) = guard
+            .entries
+            .iter()
+            .min_by_key(|(_, (seq, _))| *seq)
+            .map(|(k, _)| k.clone())
+        {
+            guard.entries.remove(&evict_key);
+        }
     }
-    let entry = guard.entries.entry(cache_key).or_default();
-    update(entry);
+    let seq = guard.next_seq;
+    guard.next_seq = guard.next_seq.wrapping_add(1);
+    let entry = guard
+        .entries
+        .entry(cache_key)
+        .or_insert_with(|| (seq, CachedTableSearchMeta::default()));
+    entry.0 = seq;
+    update(&mut entry.1);
     true
 }
 
@@ -218,8 +244,8 @@ pub(crate) async fn get_or_open_connection(
 ) -> Result<lancedb::Connection, String> {
     let epoch_before = {
         let guard = lock_recover(search_conn_cache());
-        if let Some(cached) = guard.entries.get(cache_key).cloned() {
-            return Ok(cached);
+        if let Some((_, cached)) = guard.entries.get(cache_key) {
+            return Ok(cached.clone());
         }
         CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
     };
@@ -245,7 +271,7 @@ pub(crate) async fn ensure_fts_index_on_table(
     let epoch_before = {
         let guard = lock_recover(table_meta_cache());
         if let Some(ver) = version {
-            if let Some(meta) = guard.entries.get(&cache_key) {
+            if let Some((_, meta)) = guard.entries.get(&cache_key) {
                 if meta.table_version == ver && meta.fts_indexed_column.as_deref() == Some(column) {
                     return Ok(false);
                 }
@@ -325,7 +351,7 @@ pub(crate) async fn table_has_legacy_null_fts_text(
     let epoch_before = {
         let guard = lock_recover(table_meta_cache());
         if let Some(ver) = version {
-            if let Some(meta) = guard.entries.get(&cache_key) {
+            if let Some((_, meta)) = guard.entries.get(&cache_key) {
                 if meta.table_version == ver {
                     if let Some(flag) = meta.has_legacy_null_fts_text {
                         return Ok(flag);
@@ -546,7 +572,7 @@ pub(crate) fn cached_meta_entry_for_test(
     lock_recover(table_meta_cache())
         .entries
         .get(&(db_key.to_string(), table_name.to_string()))
-        .map(|m| {
+        .map(|(_, m)| {
             (
                 m.table_version,
                 m.fts_indexed_column.clone(),

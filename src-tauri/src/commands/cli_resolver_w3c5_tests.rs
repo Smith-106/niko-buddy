@@ -218,4 +218,31 @@ mod unix_w3c5 {
         std::env::set_var("SHELL", "/");
         assert_eq!(login_shell_path(Duration::from_secs(1)), None);
     }
+
+    #[test]
+    fn w3c10_unix_build_safe_cli_command_rejects_symlink_to_ps1_and_ps1_edges() {
+        let tmp = TempDir::new("ps1-symlink");
+        let ps1_target = tmp.0.join("evil.ps1");
+        std::fs::write(&ps1_target, "Write-Host pwned\n").expect("write ps1");
+        let symlink_cli = tmp.0.join("fake-agent");
+        std::os::unix::fs::symlink(&ps1_target, &symlink_cli).expect("create symlink to ps1");
+
+        let err = build_safe_cli_command(&symlink_cli, &[], None)
+            .expect_err("symlink resolving to .ps1 must be rejected");
+        assert!(
+            err.contains("Refusing to execute CLI resolving to PowerShell script"),
+            "unexpected err: {err}"
+        );
+
+        let direct_err = build_safe_cli_command(&ps1_target, &[], None)
+            .expect_err("direct .ps1 must be rejected");
+        assert!(
+            direct_err.contains("Refusing to execute PowerShell script CLI directly"),
+            "unexpected err: {direct_err}"
+        );
+
+        assert!(!is_powershell_script_path(Path::new("/")));
+        assert!(is_powershell_script_path(Path::new("'script.PS1'. ")));
+        assert!(!is_powershell_script_path(Path::new("agent")));
+    }
 }
