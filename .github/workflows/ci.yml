@@ -70,6 +70,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --features test-vault-stub
 
+      - name: Run real-fs transaction & snapshot smoke (bf002/bf007)
+        working-directory: src-tauri
+        run: cargo test --features test-vault-stub --test bf002_bf007_smoke -- --ignored --test-threads=1
+
       - name: Check Rust build
         working-directory: src-tauri
         run: cargo build

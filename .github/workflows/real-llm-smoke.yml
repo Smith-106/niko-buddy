@@ -6,8 +6,11 @@
 #   - Optional (`include_cache_probe=true`): `cache-hit-measure.real-llm.spec.ts` (cold+warm probe)
 #
 # Intentionally isolated from the 60-call A/B calibration suite.
-# When repository secrets/variables are not configured, this workflow skips cleanly
-# with exit code 0 and a `::notice::` annotation. No secret values are ever echoed (CWE-532).
+# When repository secrets/variables are not configured, the preflight job writes a
+# transparent summary and the live `real-llm-smoke` job is explicitly skipped (never
+# reported as a false-green live pass). Pass `require_configured=true` on manual
+# pre-release dispatch to fail-closed when secrets are absent. No secret values are
+# ever echoed (CWE-532).
 
 name: Real LLM Smoke (Nightly & Manual)
 
@@ -22,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      require_configured:
+        description: "Fail closed if SMOKE_LLM_* secrets/variables are not configured (recommended for pre-release checks)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -31,10 +39,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  real-llm-smoke:
-    name: Real LLM Smoke
+  preflight:
+    name: Check Real LLM Smoke Config
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 2
+    outputs:
+      configured: ${{ steps.check-config.outputs.configured }}
     steps:
       - name: Check smoke LLM configuration
         id: check-config
@@ -43,34 +53,62 @@ jobs:
           HAS_KEY: ${{ secrets.SMOKE_LLM_API_KEY != '' }}
           HAS_BASE: ${{ vars.SMOKE_LLM_BASE_URL != '' }}
           HAS_MODEL: ${{ vars.SMOKE_LLM_MODEL != '' }}
+          REQUIRE_CONFIGURED: ${{ inputs.require_configured == true }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          {
+            echo "### Real LLM Smoke Preflight"
+            echo ""
+            echo "| Setting | Status |"
+            echo "|---|---|"
+            echo "| \`secrets.SMOKE_LLM_API_KEY\` | $([ "${HAS_KEY:-false}" = "true" ] && echo "configured" || echo "missing") |"
+            echo "| \`vars.SMOKE_LLM_BASE_URL\` | $([ "${HAS_BASE:-false}" = "true" ] && echo "configured" || echo "missing") |"
+            echo "| \`vars.SMOKE_LLM_MODEL\` | $([ "${HAS_MODEL:-false}" = "true" ] && echo "configured" || echo "missing") |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ "${HAS_KEY:-false}" != "true" ] || [ "${HAS_BASE:-false}" != "true" ] || [ "${HAS_MODEL:-false}" != "true" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; skipping live real-LLM smoke cleanly."
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Result:** Live \`real-llm-smoke\` job will be **skipped** (secrets/variables incomplete)." >> "$GITHUB_STEP_SUMMARY"
+            if [ "${REQUIRE_CONFIGURED:-false}" = "true" ]; then
+              echo "::error::require_configured=true, but SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL are not fully configured."
+              exit 1
+            fi
+            if [ "${EVENT_NAME:-}" = "workflow_dispatch" ]; then
+              echo "::warning::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; live real-llm-smoke job skipped (set require_configured=true to fail-closed)."
+            else
+              echo "::notice::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; live real-llm-smoke job skipped."
+            fi
             exit 0
           fi
-          echo "configured=true" >> "$GITHUB_OUTPUT"
 
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Result:** Configuration complete; proceeding to live \`real-llm-smoke\` job." >> "$GITHUB_STEP_SUMMARY"
+
+  real-llm-smoke:
+    name: Real LLM Smoke
+    needs: preflight
+    if: needs.preflight.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
       - name: Checkout
-        if: steps.check-config.outputs.configured == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        if: steps.check-config.outputs.configured == 'true'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
 
       - name: Install frontend dependencies
-        if: steps.check-config.outputs.configured == 'true'
         run: npm ci
 
       - name: Run real LLM smoke (real-provider-smoke)
-        if: steps.check-config.outputs.configured == 'true'
         env:
           STEP0_REAL_LLM_KEY: ${{ secrets.SMOKE_LLM_API_KEY }}
           STEP0_REAL_LLM_BASE: ${{ vars.SMOKE_LLM_BASE_URL }}
@@ -78,7 +116,7 @@ jobs:
         run: npm run test:llm:smoke
 
       - name: Run optional prompt cache hit probe (cache-hit-measure)
-        if: steps.check-config.outputs.configured == 'true' && inputs.include_cache_probe == true
+        if: inputs.include_cache_probe == true
         env:
           NIKO_MEASURE_CACHE: "1"
           NIKO_MEASURE_CACHE_KEY: ${{ secrets.SMOKE_LLM_API_KEY }}

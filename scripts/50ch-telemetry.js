@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * 50ch-telemetry.js — T34 哨兵硬化：50 章 telemetry 汇总（TASK-P6-34）。
  *

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * offline-replay.js — T31 P4 垂直切片全验收 driver（TASK-P4-31 / A-10 全项）。
  *

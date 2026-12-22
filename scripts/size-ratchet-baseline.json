@@ -55,7 +55,6 @@
     "src/components/novel/work-heatmap-panel.tsx::WorkHeatmapPanel": 221,
     "src/components/novel/world-library-widgets.tsx::WorldLayersEditorTable": 154,
     "src/components/project/create-project-dialog.tsx::CreateProjectDialog": 286,
-    "src/components/review/use-review-rewrite.ts::useReviewRewrite": 155,
     "src/components/settings/sections/changelog-section.tsx::ChangelogSection": 247,
     "src/components/settings/sections/external-control-trusted-roots-card.tsx::ExternalControlTrustedRootsCard": 294,
     "src/components/settings/sections/maintenance-section.tsx::MaintenanceSection": 273,
@@ -66,12 +65,7 @@
     "src/components/timemachine/SnapshotTimeline.tsx::SnapshotTimeline": 185,
     "src/components/tools/BatchReplacePanel.tsx::BatchReplacePanel": 235,
     "src/lib/novel/book-analysis/character-extraction-engine.ts::extractCharactersFromChapters": 218,
-    "src/lib/novel/chapter/chapter-ingest-commit.ts::commitIngestSnapshot": 152,
     "src/lib/novel/chapter/deep-chapter-context-assembly.ts::generateDraft": 201,
-    "src/lib/novel/chapter/deep-chapter-review.ts::runFullReviewWithSixDim": 187,
-    "src/lib/novel/chapter/deep-chapter-runtime-support.ts::collectModelText": 199,
-    "src/lib/novel/memory/antigravity-hybrid-ingest.ts::prepareInteractiveChapterSnapshot": 188,
-    "src/lib/novel/story-simulation/sim-agent-tools.ts::createSimAgentTools": 152,
-    "src/lib/wiki-graph.ts::buildWikiGraph": 192
+    "src/lib/novel/chapter/deep-chapter-runtime-support.ts::collectModelText": 199
   }
 }

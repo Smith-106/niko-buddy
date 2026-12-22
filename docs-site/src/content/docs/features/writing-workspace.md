@@ -5,7 +5,7 @@ description: 编辑器、预览与聊天面板一体的主创作界面
 
 # ✍️ 写作工作区
 
-写作工作区是 niko-hub 的默认主界面（侧栏 `wiki` 入口），由 `WritingWorkspace` 组件承载。它的核心是占据主体的**预览/编辑面板**（`PreviewPanel`），可随时在右侧或底部停靠一个**聊天面板**（`ChatPanel`），形成「边写边问」的创作环境。默认状态下聊天面板收起（`chatExpanded=false`），编辑区占满整屏。
+写作工作区是 Niko Buddy 的默认主界面（侧栏 `wiki` 入口），由 `WritingWorkspace` 组件承载。它的核心是占据主体的**预览/编辑面板**（`PreviewPanel`），可随时在右侧或底部停靠一个**聊天面板**（`ChatPanel`），形成「边写边问」的创作环境。默认状态下聊天面板收起（`chatExpanded=false`），编辑区占满整屏。
 
 ## 布局与组件
 

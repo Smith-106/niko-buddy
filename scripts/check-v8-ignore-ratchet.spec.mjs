@@ -3,7 +3,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
+  buildV8IgnoreBaselinePayload,
   countV8IgnoresInSource,
+  inspectV8IgnoresInSource,
   measureV8Ignores,
   validateV8IgnoreRatchet,
 } from "./check-v8-ignore-ratchet.mjs"
@@ -82,6 +84,8 @@ describe("check-v8-ignore-ratchet: comment-aware counting", () => {
       expect(measured).toEqual({
         total: 1,
         files: { "src/real.ts": 1 },
+        unreasonedTotal: 0,
+        unreasonedFiles: {},
       })
 
       expect(validateV8IgnoreRatchet(measured, { total: 1, files: { "src/real.ts": 1 } }).ok).toBe(true)
@@ -89,5 +93,58 @@ describe("check-v8-ignore-ratchet: comment-aware counting", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it("enforces mandatory -- <reason> on non-stop directives and blocks new unreasoned ignores", () => {
+    const code = [
+      "// v8 ignore next -- valid line reason",
+      "const a = 1",
+      "/* v8 ignore start -- valid block reason */",
+      "const b = 2",
+      "/* v8 ignore stop */",
+      "/* v8 ignore next 2 -- valid counted reason */",
+      "const c = 3",
+      "/* v8 ignore next */",
+      "const d = 4",
+      "/* v8 ignore start */",
+      "const e = 5",
+      "/* v8 ignore stop */",
+    ].join("\n")
+
+    const inspected = inspectV8IgnoresInSource(code, "reasoned.ts")
+    expect(inspected).toEqual({ total: 7, unreasoned: 2 })
+
+    const actual = {
+      total: 2,
+      files: { "src/a.ts": 2 },
+      unreasonedTotal: 1,
+      unreasonedFiles: { "src/a.ts": 1 },
+    }
+    // 即使总数未超过基线，新增无理由 v8 ignore 仍必须失败
+    const blocked = validateV8IgnoreRatchet(actual, {
+      total: 2,
+      unreasonedTotal: 0,
+      files: { "src/a.ts": 2 },
+      unreasonedFiles: {},
+    })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.details.some((d) => d.includes("禁止新增无理由 v8 ignore"))).toBe(true)
+
+    // 历史基线记录的无理由数下降时放行并给出收紧提示
+    const improved = validateV8IgnoreRatchet(
+      { total: 2, files: { "src/a.ts": 2 }, unreasonedTotal: 0, unreasonedFiles: {} },
+      { total: 2, files: { "src/a.ts": 2 }, unreasonedTotal: 1, unreasonedFiles: { "src/a.ts": 1 } },
+    )
+    expect(improved.ok).toBe(true)
+    expect(improved.decreased.some((d) => d.includes("无理由 v8 ignore 减少"))).toBe(true)
+
+    const payload = buildV8IgnoreBaselinePayload(actual)
+    expect(payload).toEqual({
+      version: 2,
+      total: 2,
+      unreasonedTotal: 1,
+      files: { "src/a.ts": 2 },
+      unreasonedFiles: { "src/a.ts": 1 },
+    })
   })
 })

@@ -25,6 +25,7 @@ import { runStreamChatFacadeCheck } from "./check-stream-chat-facade.mjs"
 import { runSilentCatchCheck } from "./check-silent-catch.mjs"
 import { runGhostDepsCheck } from "./check-ghost-deps.mjs"
 import { runUxIdleMountGuardCheck } from "./check-ux-idle-mount-guard.mjs"
+import { runLicenseHeadersCheck } from "./check-license-headers.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1750,6 +1751,11 @@ export function main(argv = process.argv.slice(2)) {
     record("ux/idle-mount-guard", report.ok, report.details)
   }
 
+  function checkLicenseHeaders() {
+    const report = runLicenseHeadersCheck(ROOT)
+    record("legal/license-headers", report.ok, report.details)
+  }
+
   function checkTauriPluginVersionParity() {
     const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
     const pkgLockPath = join(ROOT, "package-lock.json")
@@ -1780,6 +1786,7 @@ export function main(argv = process.argv.slice(2)) {
     checkSilentCatchRatchet,
     checkGhostDeps,
     checkUxIdleMountGuard,
+    checkLicenseHeaders,
     checkTauriPluginVersionParity,
   ]
 
@@ -1973,6 +1980,8 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/encounter-matrix.json": ["src/lib/novel/character/encounter-matrix.ts"],
   ".novel/export-history.json": ["src/lib/export/pdf-export-gate.ts"],
   ".novel/fanfic-merge-pending.json": ["src/lib/novel/canon/fanfic-canon-import.ts"],
+  ".novel/drafts/incubation-preview.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
+  ".novel/incubator-write-audit.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
   ".novel/market-radar.json": ["src/lib/novel/planning/market-radar-store.ts"],
   ".novel/narrative-state.json": ["src/lib/novel/planning/narrative-state.ts"],
   ".novel/outline-model.json": ["src/lib/novel/planning/outline-model-store.ts"],
@@ -2149,6 +2158,9 @@ export function normalizeNovelJsonTarget(rawTarget) {
   if (/^\.novel\/status\.corrupt-[^/]+\.json$/.test(relNovel)) return ".novel/status.corrupt-*.json"
   if (/^\.novel\/projection-status\.corrupt-[^/]+\.json$/.test(relNovel)) {
     return ".novel/projection-status.corrupt-*.json"
+  }
+  if (relNovel === ".novel/drafts/incubation-preview.json") {
+    return ".novel/drafts/incubation-preview.json"
   }
   if (/^\.novel\/drafts\/[^/]+\.json$/.test(relNovel)) return ".novel/drafts/*.json"
   if (/^\.novel\/asset-library\/[^/]+\.json$/.test(relNovel)) return ".novel/asset-library/*.json"

@@ -83,7 +83,7 @@
 | canon_search 重调参 | `src-tauri/src/canon/search.rs`（T32，α/β 参数扫 + 邻接物化 + 窗口衰减纯函数 spec） |
 | 模型角色化层 | `src/lib/llm/{provider-registry,model-resolver,model-port}.ts`（T33，五角色 writer/critic/reviser/arbiter/judge 默认单模型向后兼容，fallback 链+TaskTier 路由） |
 | 哨兵硬化 | `src/lib/novel/{budget-counters,watchdog,status-write-merge}.ts` + `scripts/50ch-telemetry.js`（T34，wallclock 全角色计入 + 分角色 token 软警告/硬封顶 + 无 token 卡死回落 + per-stage 预算表恰 45min） |
-| 精品模式 | `src/lib/novel/premium-config.ts`（T33b 默认 off+一键回退+前缀缓存开关+硬前置检查）+ `premium-execution.ts`（T33c GCR 两轮封顶+交叉共识门分歧落 manual_review 仅 P2 additive 永不覆盖 P0/P1） |
+| 精品模式 | `src/lib/novel/premium-config.ts`（T33b 默认 off+一键回退+前缀缓存开关+硬前置检查，已于 `3a395172` 退役）+ `premium-execution.ts`（T33c GCR 两轮封顶+交叉共识门分歧落 manual_review 仅 P2 additive 永不覆盖 P0/P1，已于 `3a395172` 退役） |
 | S10-S12/P6 文档件 | `docs/s10-evaluation-replay-foundation.md` / `s11-premium-mode-protocol.md` / `s12-literary-improvement-dimensions.md` + `docs/p6/{production-default-switch-decision,auto-update-contract}.md`（T34b） |
 | ★T36 A/B 终端硬门 | offline-replay.js --ab 双臂配对 + offline-replay-t36-ab-pair.spec.ts（13 测试）+ `docs/p6/premium-mode-ab-report.md`（T36：机械三门槛②④⑤真跑 PASS；①六维差/③盲评 κ PENDING 需真实多模型+人工；建议=精品保持 opt-in 默认关闭+release notes 标注，T36 依契约可结案） |
 | P4 垂直切片全验收（T31 硬门） | `scripts/offline-replay.js`（QMAI 内，A-10 全项 driver：驱动证据 spec + T02 同源纯函数评分复算 + 非零码退出纪律）+ `src/lib/novel/offline-replay-t31-vertical-slice.spec.ts`（机械证据 spec，纳入 `vitest run offline-replay` 过滤器）+ `docs/p4/t31-vertical-slice-report.md`（验收报告，2026-08-22 PASS） |

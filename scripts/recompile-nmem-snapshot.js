@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * recompile-nmem-snapshot.js — nmem 快照重编译脚本（DEBT-20260822-t27b-03 偿还 + v0.10.124 远程适配）。
  *

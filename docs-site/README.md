@@ -31,11 +31,12 @@ docs-site/
 │   ├── content.config.ts   # docs 集合定义（glob base: src/content/docs）
 │   ├── content/
 │   │   └── docs/           # Markdown 内容
-│   │       ├── index.md        # 首页（产品门面）
-│   │       ├── download.md     # 下载安装
-│   │       ├── quickstart.md   # 快速开始
-│   │       ├── features/       # 功能页（27 篇）
-│   │       └── dev/            # 开发者文档（3 篇）
+│   │       ├── index.md                 # 首页（产品门面）
+│   │       ├── download.md              # 下载安装（作者向）
+│   │       ├── changelog-engineering.md # 完整工程发行记录
+│   │       ├── quickstart.md            # 快速开始
+│   │       ├── features/                # 功能页（35 篇）
+│   │       └── dev/                     # 开发者文档（3 篇）
 │   ├── layouts/
 │   │   └── Home.astro      # 首页自定义 layout
 │   └── styles/
@@ -43,7 +44,7 @@ docs-site/
 └── tsconfig.json
 ```
 
-功能页共 27 篇、开发者文档共 3 篇，与 `astro.config.mjs` 的 `sidebar` 登记逐条一一对应；维护时以 `sidebar` 与 `src/content/docs/` 实际文件为准。
+功能页共 35 篇、开发者文档共 3 篇，与 `astro.config.mjs` 的 `sidebar` 登记逐条一一对应；维护时以 `sidebar` 与 `src/content/docs/` 实际文件为准。
 
 ## 部署
 

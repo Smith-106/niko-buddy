@@ -13,7 +13,9 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * 与 GPL-3.0-only 发行兼容的单一 SPDX 许可证集合（与 src-tauri/deny.toml 保持口径一致）。
- * 注意：故意不包含纯 EPL-2.0（不含 OR GPL-3.0-or-later 时与 GPL-3.0 不兼容）、GPL-2.0-only 与 AGPL-3.0。
+ * 注意：故意不包含纯 EPL-2.0（不含 OR GPL-3.0-or-later 时与 GPL-3.0 不兼容）、GPL-2.0-only、
+ * AGPL-3.0 与旧版裸 OpenSSL（`ring 0.17.14` 在 Cargo metadata 中已规范声明为 `Apache-2.0 AND ISC`，
+ * 由下列 `Apache-2.0` 与 `ISC` 覆盖，无需放宽 GPL-3.0 合规底线）。
  */
 const GPL3_COMPATIBLE_SINGLE_LICENSES = new Set([
   // Permissive (GPL-3.0 compatible)

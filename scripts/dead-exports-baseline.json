@@ -1,7 +1,7 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1706,
+  "testOnlyTotal": 1692,
   "files": {},
   "testOnlyFiles": {
     "src/commands/canon.ts": [
@@ -57,9 +57,6 @@
     "src/components/editor/use-editor-slash-commands.ts": [
       "useEditorSlashCommands"
     ],
-    "src/components/graph/graph-hover-card.tsx": [
-      "GraphHoverCard"
-    ],
     "src/components/graph/graph-interactive-filter-panel.tsx": [
       "countInteractiveFilters",
       "deriveGraphFilterComposition",
@@ -67,9 +64,6 @@
     ],
     "src/components/graph/graph-view-derived.ts": [
       "FOCUS_AUTO_THRESHOLD"
-    ],
-    "src/components/graph/graph-view-stage.tsx": [
-      "GraphFocusStatusBar"
     ],
     "src/components/graph/mindmap-views.tsx": [
       "MindMapBranch",
@@ -148,9 +142,6 @@
     ],
     "src/components/mermaid-diagram.tsx": [
       "sanitizeMermaidSvg"
-    ],
-    "src/components/novel/agent-studio-panel.tsx": [
-      "AgentStudioPanel"
     ],
     "src/components/novel/antigravity-acp-handoff-helpers.ts": [
       "ACP_HANDOFF_ENVELOPE_MAX_BYTES"
@@ -336,12 +327,6 @@
     "src/components/settings/sync-settings.tsx": [
       "default"
     ],
-    "src/components/skill-library/skill-library-view.tsx": [
-      "SkillLibrarySidebarPanel"
-    ],
-    "src/components/skill-library/writing-skill-library-view.tsx": [
-      "WritingSkillLibrarySidebarPanel"
-    ],
     "src/components/skill-library/writing-skill-sidebar-panel.tsx": [
       "WritingSkillLibrarySidebarPanel"
     ],
@@ -436,8 +421,7 @@
       "stopAnalytics"
     ],
     "src/lib/antigravity-acp-client.ts": [
-      "ANTIGRAVITY_ACP_EVENT_TOPIC",
-      "cancelAntigravitySubagent"
+      "ANTIGRAVITY_ACP_EVENT_TOPIC"
     ],
     "src/lib/app-lock/lock-client.ts": [
       "APP_LOCK_KEY",
@@ -504,7 +488,6 @@
     "src/lib/crypto.ts": [
       "countApiKeyStatus",
       "encryptApiKeysInObject",
-      "getDeviceFingerprint",
       "safeDecryptApiKey",
       "safeEncryptApiKey"
     ],
@@ -1042,9 +1025,6 @@
       "countCodePoints",
       "planBlueprintSection",
       "truncateToCodePoints"
-    ],
-    "src/lib/novel/chapter/deep-chapter-review-repair-helpers.ts": [
-      "evaluatePostRewriteStyleDrift"
     ],
     "src/lib/novel/chapter/deep-chapter-review.ts": [
       "assertNeverSixDimOutcome"
@@ -1957,23 +1937,16 @@
       "validateAndBackfillNovelSessionStatus"
     ],
     "src/lib/novel/packs/anti-ai-llm-pack.ts": [
-      "ANTI_AI_LLM_PACK_ID",
       "ANTI_AI_LLM_TYPE_TO_DIM"
     ],
     "src/lib/novel/packs/anti-ai-mech-pack.ts": [
-      "ANTI_AI_MECH_PACK_ID",
       "withPoolReportOrigin"
     ],
-    "src/lib/novel/packs/continuity-pack.ts": [
-      "CONTINUITY_PACK_ID"
-    ],
     "src/lib/novel/packs/quality-six-dim-pack.ts": [
-      "QUALITY_SIX_DIM_PACK_ID",
       "SIX_DIM_KEY_GATE"
     ],
     "src/lib/novel/packs/shared-text-features.ts": [
-      "SHARED_PUNCTUATION_CHARS",
-      "precomputeTextFeatures"
+      "SHARED_PUNCTUATION_CHARS"
     ],
     "src/lib/novel/pipeline/consensus-aggregate.ts": [
       "CONSENSUS_DISPUTE_THRESHOLD"
@@ -2109,7 +2082,6 @@
     ],
     "src/lib/novel/planning/outline-thrill-checkpoints.ts": [
       "buildThrillOutlinePromptBlock",
-      "evaluateOutlineThrillCheckpoints",
       "formatThrillSoftGateThinking",
       "setThrillSoftGateAcknowledged",
       "splitOutlineIntoChapters",

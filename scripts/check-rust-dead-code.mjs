@@ -236,9 +236,10 @@ export function scanRustDeadCodeAllows(source, relPath) {
     prodLines.push(cleaned)
   }
 
-  // 全文属性扫描（支持跨行 `#[allow(...)]` / `#[expect(...)]`，覆盖 dead_code / unused / warnings）
+  // 全文属性扫描（支持跨行 `#[allow(...)]` / `#[expect(...)]`，覆盖 dead_code / unused / unused_* / warnings）
   const prodSource = prodLines.join("\n")
-  const attrRe = /#!?\[[^\]]*\b(?:allow|expect)\s*\([^)]*\b(?:dead_code|unused|warnings)\b[^)]*\)[^\]]*\]/gs
+  const attrRe =
+    /#!?\[[^\]]*\b(?:allow|expect)\s*\([^)]*\b(?:dead_code|unused(?:_[a-z_]+)?|warnings)\b[^)]*\)[^\]]*\]/gs
   let m
   while ((m = attrRe.exec(prodSource)) !== null) {
     const prefix = prodSource.slice(0, m.index)

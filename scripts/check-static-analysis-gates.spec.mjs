@@ -27,6 +27,27 @@ mod tests {
     expect(hits.map((h) => h.line)).toEqual([4, 6, 8])
   })
 
+  it("scanRustDeadCodeAllows also catches unused_imports, unused_variables, unused_mut, and cfg_attr variants", () => {
+    const src = `
+#[allow(unused_imports)]
+use std::path::Path;
+fn demo(#[allow(unused_variables)] x: i32) {
+    #[allow(unused_mut)]
+    let mut y = 1;
+    let _ = y;
+}
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn cross_platform(v: i32) { let _ = v; }
+#[cfg(test)]
+mod tests {
+    #[allow(unused_imports)]
+    use std::fs;
+}
+`
+    const hits = scanRustDeadCodeAllows(src, "src-tauri/src/unused_sample.rs")
+    expect(hits.map((h) => h.line)).toEqual([2, 4, 5, 9])
+  })
+
   it("scanRustDeadCodeAllows handles multi-line raw strings, char literals containing quotes, and lifetimes", () => {
     const src = [
       'const RAW: &str = r#"',

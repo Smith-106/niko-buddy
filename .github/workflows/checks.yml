@@ -46,6 +46,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -68,6 +69,10 @@ jobs:
       - name: SPDX license compliance gate (npm)
         # ADR-005 DEC-R3：全量 npm 传递依赖（含 analytics-worker）GPL-3.0-only 兼容性硬门禁。
         run: node scripts/audit-licenses.mjs --skip-cargo
+
+      - name: Source license header gate
+        # 源码版权/SPDX 头部守卫：禁止误归属头与 pre-fork 上游版权漂移。
+        run: npm run check:license-headers
 
       - name: CycloneDX 1.5 SBOM reproducibility gate (npm, D6.3)
         run: node scripts/gen-sbom.mjs --skip-cargo-metadata --out /tmp/sbom.cdx.json && node scripts/gen-sbom.mjs --skip-cargo-metadata --out /tmp/sbom.cdx.json --check

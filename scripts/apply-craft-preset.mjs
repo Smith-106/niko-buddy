@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * apply-craft-preset.mjs — 小说流派与写作专家配方一键配装器。
  *

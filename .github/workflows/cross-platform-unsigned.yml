@@ -4,7 +4,7 @@ name: Cross-Platform Unsigned Package Smoke
 # 正式签名发布流在 build.yml（自 v2.49.0-rc.4 起收敛为纯 Windows x64 单平台，draft-only），本工作流：
 # 1. 仅支持 workflow_dispatch 手动触发，不响应 tag push，不创建/修改 GitHub Release；
 # 2. 零签名密钥、零 environment、零 secrets 引用，仅上传 14 天测试 artifact；
-# 3. 与 ci.yml 的 cross-platform-rust-check 形成「静态编译测试 + 安装包产物验证」闭环。
+# 3. 与 ci.yml 的 Windows 主干门禁互补，提供 macOS / Linux 跨平台源码编译与未签名安装包手动验证。
 on:
   workflow_dispatch:
     inputs:

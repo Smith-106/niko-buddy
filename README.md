@@ -23,13 +23,13 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0（2026-12-22 发布，当前主干版本）
+## v2.49.0（2026-12-22 同步，当前主干版本）
 
-**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.49.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。单版预期资产为 Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM；发布流水线固定附带 Tauri Updater Ed25519 签名（`.sig`），Windows Authenticode 代码签名状态以当次 GitHub Release 页面说明为准。
 
-- 正式发布 v2.49.0 纯 Windows x64 签名稳定版，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
+- 收敛 v2.49.0 纯 Windows x64 发布主干，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
 - 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。
-- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，将双平台 Rust 三维覆盖率防回退基线上调至 98%+。
+- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，Rust 三维覆盖率实测达 Linux >= 98%、Windows 97.89% / 98.83% / 97.36%。
 - 修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。
 <!-- release-sync:current:end -->
 
@@ -321,11 +321,11 @@ Draft-first 是硬边界：白名单只有只读工具 + `write_chapter(draftMod
 | — | v2.12.1 | 三债清零批次 | 类型债零any + UI债349键i18n/aria/语义token/嵌套修复 + 测试债180新spec（test:mocks 1070/14155+graph75全绿） |
 | — | v2.12.0 | 写作主链能力批次 + 导出闭环 | 章节契约/评审举证硬门/verdict解耦 + 指南针/完结清单/上下文压缩 + style_stats rollup/最小返工集/四维度重评 + 三权分立单章编排 repair-loop + PDF导出确认门/导出历史闭环 + confirm批准执行通道/status interrupted态/本地写作路径/凭据恢复/onboarding纵切面 |
 | — | v2.11.0 | Capability Commander（A-34） | `select_skills` 从确定性技能查表升级为受约束能力决策层：BM25 召回（复用中文 bigram 排序）→ Rule Filter 硬裁剪（mode/intent/source/autoOnly 能力沙箱）→ LLM Capability DAG 规划（closed-world `capabilityId∈候选集` 防幻觉）→ DAG 验证（id唯一/依赖/DFS环/上限6）→ permission 门控执行 → append-only trace 落 `.novel/capability-traces/trace.jsonl`；`planExecuteEnabled && mode!="fast"` 灰度，失败静默回退查表 |
-| 1 | v2.7.0 | 门控地基 | 门控解耦 / 模型切换闸 / 版本锁定 / 自动结案 / 审计报告 / Draft-first 草稿闸 |
-| 2 | v2.7.1 | 对抗纵深 | D3 探针 / 灰区审查 / 对抗语料 / 每日回归 / 攻击向量 / 软告警 |
-| 3 | v2.7.2 | 自动化闭环 | 自愈回滚 / 回滚追踪 / 混沌平台 / 结案终态 / W3 干预 / 门控不变量 |
-| 4 | v2.7.3 | 写作产能 | 风格模板自动套用（一致率≥90% P95<2s）/ 回溯显影（命中≥90% 误报≤10%）/ 记忆自动改写（diff=0 闸门） |
-| 5 | v2.7.4 | 收敛泛化（stretch） | 维度收敛（核心维≤3 方差降≥15%）/ 跨模型偏差≤0.5 / 跨语言 F1≥基线×95% |
+| 1 | v2.7.0 | 门控地基（历史归档） | **已归档至 `archive/unwired/`（历史架构探索，非当前运行时产品能力）**：原规划的门控解耦 / 模型切换闸 / 版本锁定 / 自动结案 / 审计报告 / Draft-first 原型；现行主链门控与 Draft-first 以 `src/` 实际运行模块为准 |
+| 2 | v2.7.1 | 对抗纵深（历史归档） | **已归档至 `archive/unwired/`（历史架构探索，非当前运行时产品能力）**：原 D3 探针 / 灰区审查 / 对抗语料 / 每日回归 / 攻击向量 / 软告警原型 |
+| 3 | v2.7.2 | 自动化闭环（历史归档） | **已归档至 `archive/unwired/`（历史架构探索，非当前运行时产品能力）**：原自愈回滚 / 回滚追踪 / 混沌平台 / 结案终态 / W3 干预 / 门控不变量原型 |
+| 4 | v2.7.3 | 写作产能（历史归档） | **已归档至 `archive/unwired/`（历史架构探索，非当前运行时产品能力）**：原风格模板自动套用 / 回溯显影 / 记忆自动改写原型 |
+| 5 | v2.7.4 | 收敛泛化（历史归档） | **已归档至 `archive/unwired/`（历史架构探索，非当前运行时产品能力）**：原维度收敛 / 跨模型偏差 / 跨语言 F1 原型 |
 | 6 | v2.7.7 | 参考池覆盖 v2 | 55 号设计全链：genre 单真源 / EPUB-DOCX reveal / 数值事实检查 / 自重复率激活 / CJK 切分增强 / mojibake 修复默认开启 / RAG 注入审计 / humanizer 115 条模式矩阵 / 覆盖度 L1-L3 100% |
 | 7 | v2.7.8 | 三轴 20 缺口落地（64 号实施） | 机制 7（多文件原子事务 / source 五标签 / run kind 8 种 / 批量自动连写 / 卷弧滚动 / 项目医生 / 8 模块零接线收口）+ 检索 6（chunk 标注 / RAG layer-8 注入审计 12/12 覆盖 / 查询分解 / multi-query RRF / FTS5 bigram 索引可重建 / 分支正史绑定）+ 形态 7（互动影游 + Play / 同人四模式 + 正典合并 / 翻译执行链 / 封面 provider / Webhook 守护 / 形态诊断）+ 形态 Skill 5 个（XingshiSkill） |
 | 8 | v2.8.0 | 检索实测 + UI 补全 + 隔离加固（R5 线） | KB 影子双臂检索实测 harness（真实码路零镜像，golden 34 双臂 1.000 + paired 不变式）+ 判别力毒化压力臂 v2（治疗-对照：veto +64.7pp vs 无标记对照 0.0pp，先验阈值 fail-loud 入常态套件）+ 设置页 KB 路由/内容装配三区块 + R5 采集触发 UI + 隔离审计 10 面 + consent 显式裁决（三模型 P1 复评综合 9.58，95 三条件式全票 TRUE） |
@@ -336,7 +336,7 @@ Draft-first 是硬边界：白名单只有只读工具 + `write_chapter(draftMod
 | 13 | v2.9.1 | 安全修复 + UI 可达性批次 | 互动影游导出页运行时 XSS（CWE-79，FIX-HIGH）修复（f59b1361）+ npm audit fix 7 漏洞（2H/4M/1L）+ CI 依赖审计回归门（0544de22）+ 全局焦点环/禁用态基线 + 键盘可达卡片区 + role 语义修复（94e3eb5d）+ ARIA 嵌套 6 处包裹层重构（role=button 卡内交互控件平级化）+ mermaid 灯箱焦点回移（ee945de6）+ preview 存在性检查响亮报错（0691a58a）+ dashboard 域 H/M/L 处置（37153b3c）（prerelease） |
 | 14 | v2.9.3 | 实体物理分层 + 治理审计沉淀 | wiki/entities 走 entity-subdir-resolver 按 entity_subtype 落 5 子目录（335 实体迁入，扁平字面量路径废弃→spec wiki-entities-resolver-contract）+ graph-relevance frontmatter 收敛 canonical（REV-005）+ detective-board `hsl(var(--primary))` 非法 CSS 修复（UI-001）+ 7 个 odyssey session 全库审计 50 findings 沉淀 spec/knowhow/issue 池（prerelease） |
 
-> 五波全链收官审计 PASS（A1-A8），详见 [`../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md`](../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md)。stretch gate 指标为自述目标，证据 deferred（见 16-final-acceptance-framework）。
+> 说明：上表第 1–5 行（`v2.7.0`–`v2.7.4`）对应未接线原型模块均已移入 `archive/unwired/`，仅作历史架构探索留档，不再列入当前运行时产品能力；现行写作主链、Draft-first 与门控能力以 `src/` 实际运行模块为准。历史收官审计见 [`../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md`](../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md)。
 
 ## 核心功能
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * export-nmem-to-niko-buddy.mjs — Nowledge Mem 小说创作 Skills、Rules 与自适应流派配方一键导出器。
  *

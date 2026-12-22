@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * weknora-novel-mcp-bridge.mjs — WeKnora 小说创作三库（只读）stdio MCP 桥接器。
  *

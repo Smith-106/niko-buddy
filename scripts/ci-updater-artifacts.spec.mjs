@@ -417,8 +417,25 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     const unsignedCross = load(unsignedCrossRaw)
     expect(Object.keys(unsignedCross.on ?? {})).toEqual(["workflow_dispatch"])
     expect(unsignedCrossRaw).not.toContain("secrets.")
+    expect(unsignedCrossRaw).not.toContain("cross-platform-rust-check")
     const unsignedInclude = unsignedCross.jobs?.["build-unsigned-cross-platform"]?.strategy?.matrix?.include ?? []
     expect(unsignedInclude.map((item) => item.platform)).toEqual(expect.arrayContaining(["macos", "linux"]))
+
+    // checks.yml runs explicit source license header gate with full git history; ci.yml runs real-fs bf002/bf007 smoke
+    expect(checksRaw).toContain("npm run check:license-headers")
+    const checksWf = load(checksRaw)
+    const nodeGatesCheckout = checksWf.jobs?.["node-gates"]?.steps?.find((s) => s.name === "Checkout")
+    expect(nodeGatesCheckout?.with?.["fetch-depth"]).toBe(0)
+    expect(ciRaw).toContain("--test bf002_bf007_smoke -- --ignored")
+
+    // real-llm-smoke.yml separates preflight from live execution to prevent false-green runs
+    const smokeRaw = readFileSync(new URL("../.github/workflows/real-llm-smoke.yml", import.meta.url), "utf8")
+    const smokeWf = load(smokeRaw)
+    expect(smokeWf.jobs?.preflight?.outputs?.configured).toBe("${{ steps.check-config.outputs.configured }}")
+    expect(smokeWf.jobs?.["real-llm-smoke"]?.needs).toBe("preflight")
+    expect(smokeWf.jobs?.["real-llm-smoke"]?.if).toBe("needs.preflight.outputs.configured == 'true'")
+    expect(smokeWf.on?.workflow_dispatch?.inputs?.require_configured?.default).toBe(false)
+    expect(smokeRaw).toContain("$GITHUB_STEP_SUMMARY")
   })
 })
 

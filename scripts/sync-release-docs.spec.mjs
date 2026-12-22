@@ -27,8 +27,10 @@ describe("sync-release-docs", () => {
 
     const synced = applyReadmeSync(rawReadme, sampleEntry)
     expect(synced).toContain("badge/version-2.37.0-blue")
-    expect(synced).toContain("## v2.37.0（2026-12-01 发布，当前主干版本）")
+    expect(synced).toContain("## v2.37.0（2026-12-01 同步，当前主干版本）")
     expect(synced).toContain("niko-buddy_2.37.0_windows_X64_portable.zip")
+    expect(synced).toContain("https://github.com/Smith-106/niko-buddy/releases")
+    expect(synced).toContain("Authenticode")
     expect(synced).toContain("**v2.31.0 历史摘要：**")
     // idempotent on second pass
     expect(applyReadmeSync(synced, sampleEntry)).toBe(synced)
@@ -56,13 +58,16 @@ describe("sync-release-docs", () => {
     ].join("\n")
 
     const synced = applyDownloadDocSync(rawDownload, sampleEntry)
-    expect(synced).toContain("**v2.37.0**（2026-12-01 发布")
+    expect(synced).toContain("**v2.37.0**（2026-12-01 同步")
     expect(synced).toContain("niko-buddy_2.37.0_windows_X64_portable.zip")
-    expect(synced).toContain("releases/download/v2.37.0/niko-buddy_2.37.0_windows_X64_portable.zip")
+    expect(synced).toContain("https://github.com/Smith-106/niko-buddy/releases")
+    expect(synced).toContain("https://github.com/Smith-106/niko-buddy/releases/latest")
+    expect(synced).not.toContain("releases/tag/v2.37.0")
+    expect(synced).not.toContain("releases/download/v2.37.0/")
     expect(synced).not.toContain("v2.27.2**（旧版）")
     expect(synced).toContain("> **上一稳定版 v2.27.1**")
     expect(synced).toContain("## 系统要求")
-    expect(synced).not.toContain("releases/download/v2.37.0/niko-buddy_2.37.0_macOS_AppleSilicon.dmg")
+    expect(synced).not.toContain("macOS_AppleSilicon.dmg")
     expect(applyDownloadDocSync(synced, sampleEntry)).toBe(synced)
 
     // Post-v2.48.2 releases emit Windows x64 + supply-chain assets only (no macOS/Linux)
@@ -74,9 +79,12 @@ describe("sync-release-docs", () => {
     expect(nextSynced).not.toContain("macOS_AppleSilicon.dmg")
     expect(nextSynced).not.toContain("linux_X64.AppImage")
     expect(nextSynced).not.toContain("linux_X64.deb")
-    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64.exe")
+    expect(nextSynced).not.toContain("releases/tag/v2.49.0")
+    expect(nextSynced).not.toContain("releases/download/v2.49.0/")
+    expect(nextSynced).toContain("niko-buddy_2.49.0_windows_X64.exe")
     expect(nextSynced).toContain("SHA256SUMS.txt")
     expect(nextSynced).toContain("niko-buddy_2.49.0_sbom.cdx.json")
+    expect(nextSynced).toContain("Authenticode")
   })
 
   it("detects drift in check mode and synchronizes files in write mode", async () => {

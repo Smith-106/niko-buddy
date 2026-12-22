@@ -11,7 +11,7 @@
 ## 四条不可退让的硬约束
 
 1. **`status.json` 是运行时唯一真源** — `.novel/status.json`，编排层与生成层共同读取、分层写入。禁止新建第二份会话状态文件替代它，禁止用临时 Markdown 清单替代状态契约。
-2. **Draft-first 是写作安全边界** — 所有 AI 输出先进 pending/ready 草稿，accept 后才回填正式正文与正式记忆。accept 前禁止污染正式层。
+2. **Draft-first 是默认写作安全边界（与 `write_authority.rs` C-002 同源）** — AI 生成正文与常规记忆默认严格进入 pending/ready 草稿，经用户显式 accept 后才回填正式正文与正式记忆（accept 前禁止污染正式层）。两类受控例外均须经用户显式授权且受审计/快照兜底：(a) 外部 MCP `full-legacy + grant_full` 会话直写正文须经用户逐会话显式授权，每次直写强制落 append-only 审计（C-008）并保留可回滚快照（C-002）；(b) 冷启动孵化器（`autonomous-incubator.ts`）正式写入骨架目录须经用户显式确认（`confirmFormalWrite: true`）并记录写盘审计摘要，未确认时走 Draft-first 草稿预览（零正式层写入）。
 3. **门控优先级固定** — `Consistency(P0) > Anti-AI(P1) > Quality(P2)`。Quality 不得覆盖 Consistency 的失败；机械层检测先于语义层。
 4. **收敛入口锁死** — 新增时间戳一律 `utils.todayStamp`，新增错误文案一律 `utils.toErrorMessage`；严禁在新文件中硬编码散落同类逻辑。
 
