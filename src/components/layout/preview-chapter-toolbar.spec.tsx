@@ -239,4 +239,79 @@ describe("ChapterToolbarHeader — 展开态三槽位收敛与 Base UI 更多弹
     expect(btn.className).toContain("hover:bg-success/20")
     expect(btn.className).not.toMatch(/hover:bg-success(?:\s|$)/)
   })
+
+  it("覆盖标题输入 focus/change/blur/Escape/mousedown/click 与紧凑菜单 Escape/blur 及全状态项", () => {
+    const props = compactMenuProps({
+      chapterDisplayTitle: "",
+      chatExpanded: true,
+      deAiProcessing: true,
+      isOutlineIngesting: true,
+      outlineIngested: true,
+      outlineSnapshotNumber: 2,
+      canSaveAsFinal: true,
+      alreadyFinal: false,
+      isFinalChapterSaving: true,
+      canFormatWriting: true,
+      canViewSnapshot: true,
+      novelMode: true,
+    })
+    const { rerender } = render(<ChapterToolbarHeader {...props} />)
+
+    const titleInput = screen.getByLabelText("preview.chapterTitle")
+    fireEvent.focus(titleInput)
+    fireEvent.change(titleInput, { target: { value: "新标题" } })
+    fireEvent.mouseDown(titleInput)
+    fireEvent.click(titleInput)
+    fireEvent.blur(titleInput)
+    expect(props.onTitleFocus).toHaveBeenCalledTimes(1)
+    expect(props.onTitleChange).toHaveBeenCalledWith("新标题")
+    expect(props.onTitleCommit).toHaveBeenCalledTimes(1)
+
+    // Escape 后 blur 不再重复提交
+    fireEvent.keyDown(titleInput, { key: "Escape" })
+    fireEvent.blur(titleInput)
+    expect(props.onTitleCancel).toHaveBeenCalledTimes(1)
+    expect(props.onTitleCommit).toHaveBeenCalledTimes(1)
+
+    // 紧凑菜单 Escape 与失焦关闭
+    const moreBtn = screen.getByTitle("preview.moreActions")
+    fireEvent.keyDown(moreBtn.parentElement!, { key: "Escape" })
+    fireEvent.blur(moreBtn.parentElement!, { relatedTarget: document.body })
+    expect(props.onCloseMoreMenu).toHaveBeenCalledTimes(2)
+
+    // 切换 alreadyFinal=true / isFinalChapterSaving=false / outlineIngested=true & isOutlineIngesting=false / focusMode & 无 chapterHeader
+    rerender(
+      <ChapterToolbarHeader
+        {...compactMenuProps({
+          alreadyFinal: true,
+          canSaveAsFinal: true,
+          isFinalChapterSaving: false,
+          isOutlineIngesting: false,
+          outlineIngested: true,
+          outlineSnapshotNumber: 3,
+          canFormatWriting: true,
+          canViewSnapshot: true,
+          novelMode: true,
+        })}
+      />,
+    )
+    expect(screen.getByText("novel.chapter.reingestButton")).toBeInTheDocument()
+    expect(screen.getByText("preview.deAiIngested")).toBeInTheDocument()
+    expect(screen.getByText("novel.cognition.title")).toBeInTheDocument()
+    expect(screen.getByText("novel.persona.title")).toBeInTheDocument()
+
+    // 展开态无任何次级操作时隐藏更多按钮 + chapterHeader 为 null
+    rerender(
+      <ChapterToolbarHeader
+        {...makeProps({
+          chapterHeader: null,
+          hasProject: false,
+          canIngestOutline: false,
+          canFormatWriting: false,
+          canViewSnapshot: false,
+        })}
+      />,
+    )
+    expect(screen.queryByTestId("chapter-toolbar-more-btn")).toBeNull()
+  })
 })

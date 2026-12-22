@@ -99,4 +99,21 @@ describe("wiki-editor-gutter-helpers", () => {
     expect(note).toContain("[L1 · Show/Tell]")
     expect(note).toContain("感到非常愤怒")
   })
+
+  it("覆盖 CRLF 换行、英文同段视角切换、直角引号多于弯引号混用与 voice 类型笔记格式化", () => {
+    const crlfEnPov = "I walked into the dim hallway. He thought about turning back.\r\n「第一句直角引号。」\r\n「第二句直角引号。」\r\n“第三句混入弯引号。”"
+    const hints = analyzeInlineWritingHints(crlfEnPov)
+    const enPov = hints.find((h) => h.id.includes("en-pov-shift"))
+    expect(enPov).toBeDefined()
+    expect(enPov?.kind).toBe("voice")
+
+    const mixedQuote = hints.find((h) => h.id.includes("mixed-quotes"))
+    expect(mixedQuote).toBeDefined()
+    expect(mixedQuote?.line).toBe(4)
+    expect(mixedQuote?.excerpt).toBe("“第三句混入弯引号。”")
+
+    const voiceNote = formatHintAsDraftNote(enPov!)
+    expect(voiceNote).toContain("[L1 · ")
+    expect(voiceNote).not.toContain("Show/Tell")
+  })
 })

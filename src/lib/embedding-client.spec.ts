@@ -224,4 +224,104 @@ describe("embedding-client（真实向量通道 + 不可用异常 + 余弦相似
     expect(cosineSimilarity([1, 1], [1])).toBeCloseTo(1 / Math.SQRT2)
     expect(cosineSimilarity([1, 2, 3], [1, 2, 3, 4])).toBeLessThan(1)
   })
+
+  it("覆盖 provider 分支：显式 embed 模型名、缺 key/url/model、custom 按模型名识别与非字符串 apiKey 归一化", async () => {
+    fetchEmbeddingMock.mockResolvedValue([0.5, 0.5])
+
+    // OpenAI / Google 显式含 embed 模型名保留原模型
+    await embed("t1", makeLlmConfig({ provider: "openai", apiKey: "sk-2", model: "text-embedding-3-large" }))
+    expect(fetchEmbeddingMock).toHaveBeenLastCalledWith(
+      "t1",
+      expect.objectContaining({ model: "text-embedding-3-large" }),
+      2,
+      expect.any(Function),
+      expect.any(Object),
+    )
+
+    await embed("t2", makeLlmConfig({ provider: "google", apiKey: "gk-2", model: "gemini-embedding-001" }))
+    expect(fetchEmbeddingMock).toHaveBeenLastCalledWith(
+      "t2",
+      expect.objectContaining({ model: "gemini-embedding-001" }),
+      2,
+      expect.any(Function),
+      expect.any(Object),
+    )
+
+    // Custom 端点不以 /embeddings 结尾但模型名命中 CUSTOM_EMBEDDING_MODEL_RE
+    await embed(
+      "t3",
+      makeLlmConfig({
+        provider: "custom",
+        customEndpoint: "https://proxy.example.com/v1/vec/",
+        apiKey: "ck-2",
+        model: "BAAI/bge-m3",
+      }),
+    )
+    expect(fetchEmbeddingMock).toHaveBeenLastCalledWith(
+      "t3",
+      expect.objectContaining({ endpoint: "https://proxy.example.com/v1/vec", model: "BAAI/bge-m3" }),
+      2,
+      expect.any(Function),
+      expect.any(Object),
+    )
+
+    // 显式 EmbeddingConfig 与 store embeddingConfig 缺 apiKey（非字符串）归一为空串
+    await embed("t4", {
+      enabled: true,
+      endpoint: "https://api.example.com/v1/embeddings",
+      apiKey: undefined as unknown as string,
+      model: "bge-m3",
+    })
+    expect(fetchEmbeddingMock).toHaveBeenLastCalledWith(
+      "t4",
+      expect.objectContaining({ apiKey: "" }),
+      2,
+      expect.any(Function),
+      expect.any(Object),
+    )
+
+    registerStoreState({
+      embeddingConfig: {
+        enabled: true,
+        endpoint: "http://127.0.0.1:11434/v1/embeddings",
+        apiKey: null as unknown as string,
+        model: "nomic-embed-text",
+      },
+    })
+    await embed("t5")
+    expect(fetchEmbeddingMock).toHaveBeenLastCalledWith(
+      "t5",
+      expect.objectContaining({ apiKey: "" }),
+      2,
+      expect.any(Function),
+      expect.any(Object),
+    )
+    resetNovelHostPortsForTest()
+
+    // Google 缺 key、Ollama 缺 url/model、Custom 缺 endpoint/model、非字符串字段均抛 EmbeddingUnavailableError
+    await expect(embed("x", makeLlmConfig({ provider: "google", apiKey: "" }))).rejects.toThrow(EmbeddingUnavailableError)
+    await expect(embed("x", makeLlmConfig({ provider: "ollama", ollamaUrl: "", model: "bge-m3" }))).rejects.toThrow(
+      EmbeddingUnavailableError,
+    )
+    await expect(
+      embed("x", makeLlmConfig({ provider: "ollama", ollamaUrl: "http://localhost:11434", model: "" })),
+    ).rejects.toThrow(EmbeddingUnavailableError)
+    await expect(
+      embed("x", makeLlmConfig({ provider: "ollama", ollamaUrl: undefined as unknown as string, model: undefined as unknown as string })),
+    ).rejects.toThrow(EmbeddingUnavailableError)
+    await expect(
+      embed("x", makeLlmConfig({ provider: "custom", customEndpoint: "", model: "bge-m3" })),
+    ).rejects.toThrow(EmbeddingUnavailableError)
+    await expect(
+      embed(
+        "x",
+        makeLlmConfig({
+          provider: "custom",
+          customEndpoint: undefined as unknown as string,
+          apiKey: undefined as unknown as string,
+          model: undefined as unknown as string,
+        }),
+      ),
+    ).rejects.toThrow(EmbeddingUnavailableError)
+  })
 })

@@ -21,12 +21,20 @@ import { buildDecisionGates, emptyDecisionGates } from "../chapter/deep-chapter-
 import type { ChapterGateEvidenceInput, ChapterGateEvidenceResult } from "../chapter/deep-chapter-gate-evidence"
 import type { ChapterDraft } from "../lifecycle-types"
 
-const mocks = vi.hoisted(() => ({ evaluateChapterGates: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  evaluateChapterGates: vi.fn(),
+  recordManagedDraftAdoptionGate: vi.fn(),
+}))
 const evaluateChapterGates = mocks.evaluateChapterGates
+const recordManagedDraftAdoptionGateMock = mocks.recordManagedDraftAdoptionGate
 
 vi.mock("../chapter/chapter-gate-evaluation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../chapter/chapter-gate-evaluation")>()
   return { ...actual, evaluateChapterGates: mocks.evaluateChapterGates }
+})
+vi.mock("../novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../novel-session-status")>()
+  return { ...actual, recordManagedDraftAdoptionGate: mocks.recordManagedDraftAdoptionGate }
 })
 
 const { rerunMainControlGates, buildMainControlGateRows } = await import("./main-control-gate-rerun")
@@ -60,6 +68,8 @@ const recordEvidence = vi.fn(
 
 beforeEach(() => {
   evaluateChapterGates.mockReset()
+  recordManagedDraftAdoptionGateMock.mockReset()
+  recordManagedDraftAdoptionGateMock.mockResolvedValue("passed")
   listDrafts.mockReset()
   buildPack.mockReset()
   recordEvidence.mockReset()
@@ -327,5 +337,57 @@ describe("rerunMainControlGates adoptionGate (A01)", () => {
     )
     expect(out.adoptionGate).toBe("partial")
     expect(recordAdoptionGate).toHaveBeenCalledExactlyOnceWith("/proj", partial, "partial")
+  })
+
+  it("managedDraft 走托管草稿路径（不读普通收件箱，并写回 recordManagedDraftAdoptionGate）与空 repair_suggestions 过滤", async () => {
+    const gates = buildDecisionGates([], 0)
+    gates.consistency.repair_suggestions = undefined as unknown as string[]
+    expect(buildMainControlGateRows({ decisionGates: gates })[0]?.repairSuggestions).toBeUndefined()
+
+    evaluateChapterGates.mockResolvedValueOnce({
+      reviewResults: [],
+      decisionGates: buildDecisionGates([], 0),
+      semanticReviewCompleted: true,
+      llmMediated: true,
+      contractEvaluated: true,
+      unassessedGates: [],
+      unassessedDimensions: [],
+    })
+    const managedArtifact = {
+      draft_id: "managed-1",
+      chapter_number: 5,
+      content: "第五章深章正文内容。",
+      user_request: "写好第五章转折",
+    } as unknown as import("../novel-session-status").NovelDraftArtifact
+
+    const out = await rerunMainControlGates(
+      {
+        projectPath: "/proj",
+        draftId: "managed-1",
+        novelConfig: novelConfig(),
+        llmConfig,
+        managedDraft: { artifact: managedArtifact, chapterNumber: 5 },
+      },
+      { listDrafts, buildPack, recordEvidence },
+    )
+    expect(listDrafts).not.toHaveBeenCalled()
+    expect(recordManagedDraftAdoptionGateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "/proj",
+        reviewed: managedArtifact,
+        chapterNumber: 5,
+        finalConsistencyReviewed: true,
+      }),
+    )
+    expect(out.chapterNumber).toBe(5)
+    expect(out.adoptionGate).toBe("passed")
+
+    // 无 goal 且 chapterName 为空时任务书回退空字符串
+    listDrafts.mockResolvedValueOnce([draft({ chapterName: "" })])
+    const fallbackOut = await rerunMainControlGates(
+      { projectPath: "/proj", draftId: "draft_1_abc", novelConfig: novelConfig(), llmConfig },
+      { listDrafts, buildPack, recordEvidence },
+    )
+    expect(fallbackOut.chapterNumber).toBeUndefined()
   })
 })

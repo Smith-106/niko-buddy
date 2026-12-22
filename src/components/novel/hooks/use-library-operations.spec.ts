@@ -885,4 +885,44 @@ describe("useLibraryOperations", () => {
       localStorage.clear()
     }
   })
+
+  it("覆盖 recordImportedAuraIds 缺省 auraId/别名映射、listCharacterAuras 异常回退与 refreshBindableCharacters 边界", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      // 1) recordImportedAuraIds: 忽略无 auraId 项，且不同 characterId 同名角色同时写入 selectedCharacter.id
+      mocks.importBookAnalysisSkillsAsAuras.mockResolvedValueOnce([
+        { skillId: "skill-1", characterId: "char-1", characterName: "林烬", auraId: "", auraName: "" },
+        { skillId: "skill-1", characterId: "alias-id", characterName: "林烬", auraId: "aura-alias", auraName: "林烬" },
+      ])
+      const { result } = makeParams({
+        libraryState: { books: [libraryBook], enabledStyle: null, bindings: [] },
+      })
+      await act(async () => { await result.current.handleLibraryAddSkillsToSoul("skill-1") })
+      // 缓存命中 char-1 -> aura-alias
+      mocks.listBindableNovelCharacters.mockResolvedValueOnce(["林烬"])
+      await act(async () => { await result.current.handleLibraryBindCharacter("char-1", "林烬") })
+      expect(mocks.bindCharacterAura).toHaveBeenCalledWith("/proj", { characterName: "林烬", auraId: "aura-alias" })
+
+      // 2) listCharacterAuras 抛错 → catch 降级为空列表并 toast.info
+      const { result: r2 } = makeParams({
+        libraryState: { books: [libraryBook], enabledStyle: null, bindings: [] },
+      })
+      mocks.listBindableNovelCharacters.mockResolvedValueOnce(["林烬"])
+      mocks.listCharacterAuras.mockRejectedValueOnce(new Error("aura-list-fail"))
+      await act(async () => { await r2.current.handleLibraryBindCharacter("char-1") })
+      expect(mocks.toast.info).toHaveBeenCalledWith("请先将该角色技能加入自定义灵魂库，再绑定到小说人物。")
+
+      // 3) reloadLibraryState: 无项目早退 + 拉取可绑定人物失败捕获
+      const { result: rNull } = makeParams({ currentProjectPath: null })
+      await act(async () => { await rNull.current.reloadLibraryState() })
+      expect(rNull.current.bindableCharacters).toEqual([])
+
+      mocks.listBindableNovelCharacters.mockRejectedValueOnce(new Error("bindable-fail"))
+      await act(async () => { await r2.current.reloadLibraryState() })
+      expect(r2.current.bindableCharacters).toEqual([])
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

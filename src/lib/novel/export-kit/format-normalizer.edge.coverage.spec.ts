@@ -17,6 +17,14 @@ describe("format-normalizer edge branch coverage", () => {
     expect(res.text).toContain("https://en.wikipedia.org/wiki/Foo_bar。")
     expect(res.text).toContain("https://example.com/a/b）")
     expect(res.text).toContain("， 结束。")
+
+    // \uF000 哨兵冲突自增 + 行内代码透传 + 非平衡右括号剥离
+    const balanced = formatNormalize(
+      "\uF000 详见 https://example.com/x) 和 `code`.",
+      { enableFullwidth: true },
+    )
+    expect(balanced.text).toContain("https://example.com/x）")
+    expect(balanced.text).toContain("`code`")
   })
 
   it("scores control characters, PUA, replacement char, and latin-extended bursts", () => {

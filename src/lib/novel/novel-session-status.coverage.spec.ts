@@ -12,6 +12,8 @@ const fsState = vi.hoisted(() => {
   return {
     fileMap,
     stripParsedReviewFields: false,
+    isTauriValue: false,
+    listenHandler: null as ((event: { payload?: { projectId?: string } }) => void) | null,
     createDirectory: vi.fn<typeof import("@/commands/fs").createDirectory>(async () => {}),
     readFile: vi.fn<typeof import("@/commands/fs").readFile>(async (path) => {
       const content = fileMap.get(path)
@@ -36,11 +38,16 @@ vi.mock("@/commands/fs", async (importOriginal) => ({
 }))
 
 vi.mock("@/lib/platform", () => ({
-  isTauri: () => false,
+  isTauri: () => fsState.isTauriValue,
 }))
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (_event: string, cb: (event: { payload?: { projectId?: string } }) => void) => {
+    fsState.listenHandler = cb
+    return () => {
+      fsState.listenHandler = null
+    }
+  }),
 }))
 
 vi.mock("./pipeline/novel-session-status-validation", async (importOriginal) => {
@@ -66,9 +73,11 @@ vi.mock("./pipeline/novel-session-status-validation", async (importOriginal) => 
 import {
   acceptDeepChapterDraft,
   loadNovelDraftArtifact,
+  mergeNovelSessionStatusAtomically,
   recordManagedDraftAdoptionGate,
   registerManagedCampaignDraft,
   rejectDeepChapterDraft,
+  subscribeStatusJson,
 } from "./novel-session-status"
 
 const PROJECT = "E:/NovelW30"
@@ -391,5 +400,49 @@ describe("novel-session-status w30 coverage branches", () => {
       chapterNumber: 2,
     })
     expect(freshFromDraft.session_id).toMatch(/^novel-/)
+  })
+
+  it("覆盖 mergeNovelSessionStatusAtomically 空盘直写与 watchNovelSessionStatus 非 Tauri/异常兜底", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      // 1) mergeNovelSessionStatusAtomically 在无既有 status.json 时直接落盘 localStatus
+      await registerManagedCampaignDraft({
+        projectPath: PROJECT,
+        conversationId: "conv-merge-seed",
+        userRequest: "第1章",
+        chapterNumber: 1,
+        finalContent: "内容",
+        finalConsistencyReviewed: true,
+      })
+      const seeded = await rejectDeepChapterDraft({
+        projectPath: PROJECT,
+        conversationId: "conv-merge-seed",
+        userRequest: "第1章",
+        chapterNumber: 1,
+      })
+      fsState.fileMap.delete(STATUS_PATH)
+      const merged = await mergeNovelSessionStatusAtomically(PROJECT, null, seeded)
+      expect(merged.session_id).toBe(seeded.session_id)
+
+      // 2) subscribeStatusJson: 非 Tauri 返回空退订函数
+      fsState.isTauriValue = false
+      const noopUnsub = await subscribeStatusJson(PROJECT, () => {})
+      expect(typeof noopUnsub).toBe("function")
+      noopUnsub()
+
+      // 3) subscribeStatusJson: Tauri 环境下跨项目事件忽略 + onStatus 抛错与重载抛错均告警不崩
+      fsState.isTauriValue = true
+      const unsub = await subscribeStatusJson(PROJECT, async () => {
+        throw new Error("onStatus-boom")
+      })
+      fsState.listenHandler?.({ payload: { projectId: "E:/OtherProject" } })
+      fsState.listenHandler?.({ payload: { projectId: PROJECT } })
+      await new Promise((r) => setTimeout(r, 30))
+      expect(warnSpy).toHaveBeenCalled()
+      unsub()
+    } finally {
+      fsState.isTauriValue = false
+      warnSpy.mockRestore()
+    }
   })
 })

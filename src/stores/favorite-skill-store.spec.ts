@@ -537,4 +537,110 @@ describe("copyToCurrentProject", () => {
     const result = await useFavoriteSkillStore.getState().copyToCurrentProject(id)
     expect(result).toEqual({ ok: false, reason: "write-failed" })
   })
+
+  it("preserves matching categoryId, falls back to category name lookup, handles non-standard priority/tags, and normalizes same-path reloads", async () => {
+    await loadEmpty()
+    // 路径分隔符不同但 normalizePath 一致时，不清空已有状态（isDifferentProject = false）
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: [] })
+    await useFavoriteSkillStore.getState().load("\\P")
+    expect(useFavoriteSkillStore.getState().loaded).toBe(true)
+
+    // 1. categoryId 命中目标项目分类 + priority/tags 非标准类型回退默认值
+    useFavoriteSkillStore.setState({
+      currentProjectPath: "/P",
+      favorites: [
+        {
+          favoriteId: "fav-cat-id",
+          library: "writing",
+          skillId: "skill:cat-id",
+          originProjectPath: "/P",
+          source: "uploaded",
+          favoritedAt: 1,
+          snapshot: {
+            name: "按ID匹配分类",
+            description: "desc",
+            content: "正文",
+            kind: ["structure"],
+            stages: ["planning"],
+            modes: ["standard"],
+            categoryId: "cat-1",
+            category: "分类一",
+            templateId: "",
+            priority: undefined as unknown as number,
+            tags: undefined as unknown as string[],
+          },
+        },
+        {
+          favoriteId: "fav-cat-name",
+          library: "writing",
+          skillId: "skill:cat-name",
+          originProjectPath: "/P",
+          source: "uploaded",
+          favoritedAt: 2,
+          snapshot: {
+            name: "按名称回退分类",
+            description: "desc",
+            content: "正文",
+            kind: ["structure"],
+            stages: ["planning"],
+            modes: ["standard"],
+            categoryId: "missing-id",
+            category: "分类二",
+            templateId: "",
+            priority: 80,
+            tags: ["tagA"],
+          },
+        },
+        {
+          favoriteId: "fav-cat-miss",
+          library: "writing",
+          skillId: "skill:cat-miss",
+          originProjectPath: "/P",
+          source: "uploaded",
+          favoritedAt: 3,
+          snapshot: {
+            name: "无匹配分类",
+            description: "desc",
+            content: "正文",
+            kind: ["structure"],
+            stages: ["planning"],
+            modes: ["standard"],
+            categoryId: "",
+            category: "不存在的分类",
+            templateId: "",
+            priority: 60,
+            tags: [],
+          },
+        },
+      ],
+    })
+
+    novelMocks.loadUserSkillConfig.mockResolvedValue({
+      skills: [],
+      categories: [
+        { id: "cat-1", name: "分类一" },
+        { id: "cat-2", name: "分类二" },
+      ],
+    })
+    novelMocks.saveUserSkillConfig.mockResolvedValue(undefined)
+
+    expect(await useFavoriteSkillStore.getState().copyToCurrentProject("fav-cat-id")).toEqual({ ok: true })
+    const calls1 = novelMocks.saveUserSkillConfig.mock.calls
+    const saved1 = (calls1[calls1.length - 1]?.[1] as { skills: UserSkill[] }).skills[0]
+    expect(saved1.categoryId).toBe("cat-1")
+    expect(saved1.priority).toBe(DEFAULT_SKILL_PRIORITY)
+    expect(saved1.tags).toEqual([])
+
+    expect(await useFavoriteSkillStore.getState().copyToCurrentProject("fav-cat-name")).toEqual({ ok: true })
+    const calls2 = novelMocks.saveUserSkillConfig.mock.calls
+    const saved2 = (calls2[calls2.length - 1]?.[1] as { skills: UserSkill[] }).skills[0]
+    expect(saved2.categoryId).toBe("cat-2")
+    expect(saved2.priority).toBe(80)
+    expect(saved2.tags).toEqual(["tagA"])
+
+    expect(await useFavoriteSkillStore.getState().copyToCurrentProject("fav-cat-miss")).toEqual({ ok: true })
+    const calls3 = novelMocks.saveUserSkillConfig.mock.calls
+    const saved3 = (calls3[calls3.length - 1]?.[1] as { skills: UserSkill[] }).skills[0]
+    expect(saved3.categoryId).toBe("")
+  })
 })

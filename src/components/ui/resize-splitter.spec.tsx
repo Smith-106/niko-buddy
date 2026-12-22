@@ -150,4 +150,82 @@ describe("ResizeSplitter", () => {
     fireEvent.mouseMove(document, { clientX: 350 })
     expect(onChange).toHaveBeenCalledTimes(countAfterUnmount)
   })
+
+  it("handles non-left click, resolveDragValue, non-finite clamp, vertical drag, non-hidden visibility, and horizontal ignored keys", () => {
+    const onChange = vi.fn()
+    const onCommit = vi.fn()
+    const resolveDragValue = vi
+      .fn<({ clientX, clientY }: { clientX: number; clientY: number }) => number | null>()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(Number.NaN)
+      .mockReturnValueOnce(280)
+
+    const { rerender } = render(
+      <ResizeSplitter
+        orientation="vertical"
+        value={220}
+        min={150}
+        max={400}
+        ariaLabel="分隔条"
+        resolveDragValue={resolveDragValue}
+        onChange={onChange}
+        onCommit={onCommit}
+      />,
+    )
+    const sep = screen.getByRole("separator", { name: "分隔条" })
+
+    // Right click ignored
+    fireEvent.mouseDown(sep, { clientX: 200, button: 2 })
+    expect(document.body.dataset.panelResizing).toBeUndefined()
+
+    // resolveDragValue null -> ignored, NaN -> clamps to min (150), 280 -> 280
+    fireEvent.mouseDown(sep, { clientX: 200, button: 0 })
+    fireEvent.mouseMove(document, { clientX: 210 })
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.mouseMove(document, { clientX: 220 })
+    expect(onChange).toHaveBeenLastCalledWith(150)
+    fireEvent.mouseMove(document, { clientX: 230 })
+    expect(onChange).toHaveBeenLastCalledWith(280)
+
+    // visibilitychange when document.hidden === false does NOT abort drag
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false })
+    fireEvent(document, new Event("visibilitychange"))
+    expect(document.body.dataset.panelResizing).toBe("true")
+
+    // Starting a second mouseDown while active cleans up the previous drag silently
+    fireEvent.mouseDown(sep, { clientX: 250, button: 0 })
+    fireEvent.mouseUp(document)
+    expect(onCommit).toHaveBeenCalled()
+
+    // Non-inverted vertical drag without resolveDragValue
+    rerender(
+      <ResizeSplitter
+        orientation="vertical"
+        value={220}
+        min={150}
+        max={400}
+        ariaLabel="分隔条"
+        onChange={onChange}
+      />,
+    )
+    fireEvent.mouseDown(sep, { clientX: 200, button: 0 })
+    fireEvent.mouseMove(document, { clientX: 260 })
+    expect(onChange).toHaveBeenLastCalledWith(280)
+    fireEvent.mouseUp(document)
+
+    // Horizontal orientation with non-matching key
+    rerender(
+      <ResizeSplitter
+        orientation="horizontal"
+        value={220}
+        min={150}
+        max={400}
+        ariaLabel="分隔条"
+        onChange={onChange}
+      />,
+    )
+    const callsBefore = onChange.mock.calls.length
+    fireEvent.keyDown(sep, { key: "ArrowRight" })
+    expect(onChange).toHaveBeenCalledTimes(callsBefore)
+  })
 })

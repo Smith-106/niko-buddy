@@ -177,4 +177,96 @@ describe("foreshadowing-visual-model extra branch coverage", () => {
     })
     expect(applyForeshadowingFlowSelection(collapsedBase, "missing").milestoneCount).toBe(0)
   })
+
+  it("covers chapterWindow intersection, recurring theme sort comparator, and overflow pinned miss/hit", () => {
+    const windowItems: Foreshadowing[] = [
+      makeItem("w1", {
+        name: "青铜古剑 黑雾古城 秘境试炼",
+        plantedChapter: 1,
+        advancedChapters: [65],
+        status: "advanced",
+      }),
+      makeItem("w2", {
+        name: "青铜古剑 黑雾古城 灵脉异变",
+        plantedChapter: 1,
+        resolvedChapter: 120,
+        status: "resolved",
+      }),
+      makeItem("w3", {
+        name: "青铜古剑 遗失残片",
+        plantedChapter: 60,
+        status: "planted",
+      }),
+      makeItem("w4", {
+        name: "废弃分支线索",
+        plantedChapter: 1,
+        status: "abandoned",
+      }),
+      makeItem("w5", {
+        name: "远期伏笔",
+        plantedChapter: 145,
+        status: "planted",
+      }),
+    ]
+    const allModel = buildForeshadowingChainModel({ items: windowItems, anchor: 150 })
+    const midWindow = allModel.presets.find((p) => p.kind === "volume" && p.start > 1)
+    expect(midWindow).toBeDefined()
+    const windowed = buildForeshadowingChainModel({
+      items: windowItems,
+      anchor: 150,
+      windowId: midWindow!.id,
+      sortBy: "urgency",
+    })
+    expect(windowed.rows.map((r) => r.item.id)).toEqual(expect.arrayContaining(["w1", "w2", "w3"]))
+    expect(windowed.rows.some((r) => r.item.id === "w5")).toBe(false)
+
+    // 覆盖多分支叶节点预算耗尽与 pinnedItemId 命中前 N 项 vs 未命中
+    const multiBranchItems: Foreshadowing[] = []
+    for (let b = 0; b < 4; b++) {
+      for (let i = 0; i < MAX_LEAVES_PER_BRANCH_CANVAS + 2; i++) {
+        multiBranchItems.push(
+          makeItem(`mb-${b}-${i}`, {
+            name: `分支${b}伏笔${i}`,
+            plantedChapter: i + 1,
+            relatedCharacters: [`角色${b}`],
+            relatedEvents: [`主题${b}`],
+          }),
+        )
+      }
+    }
+    const multiModel = buildForeshadowingChainModel({ items: multiBranchItems, anchor: 40 })
+    const multiTree = buildForeshadowingTreeModel({
+      rows: multiModel.rows,
+      groupBy: "character",
+      maxChapter: 40,
+      fallbackLabel: "未归类",
+      formatVolumeLabel: (i, s, e) => `V${i}:${s}-${e}`,
+    })
+    expect(multiTree.defaultExpandedIds.length).toBeGreaterThan(0)
+    const firstBranch = multiTree.branches[0]!
+    const expanded = new Set([firstBranch.id])
+    // 已在可见前 N 项内 → 返回 null
+    expect(resolveOverflowPinnedItemId(multiTree, expanded, firstBranch.rows[0]!.item.id)).toBeNull()
+    // 命中溢出区 → buildForeshadowingFlowGraphBase 覆盖 pinnedRow 已在 sliced / 不存在 / 存在 三支
+    const baseInSlice = buildForeshadowingFlowGraphBase({
+      tree: multiTree,
+      expandedBranchIds: expanded,
+      pinnedItemId: firstBranch.rows[0]!.item.id,
+      rootTitle: "全书",
+      totalOpen: 10,
+      totalResolved: 0,
+      totalCritical: 0,
+    })
+    expect(baseInSlice.nodes.length).toBeGreaterThan(0)
+    const baseMissingPin = buildForeshadowingFlowGraphBase({
+      tree: multiTree,
+      expandedBranchIds: expanded,
+      pinnedItemId: "does-not-exist",
+      rootTitle: "全书",
+      totalOpen: 10,
+      totalResolved: 0,
+      totalCritical: 0,
+    })
+    expect(baseMissingPin.nodes.length).toBeGreaterThan(0)
+  })
 })

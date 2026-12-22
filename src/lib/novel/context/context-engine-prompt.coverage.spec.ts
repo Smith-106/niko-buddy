@@ -165,5 +165,11 @@ describe("context-engine-prompt extra branch coverage", () => {
     })
     const withRestoreShrink = contextPackToPrompt(restorePackHeavy, 240)
     expect(withRestoreShrink.length).toBeGreaterThan(0)
+
+    // 阶梯预算扫描：命中 compactPrompt 直接达标、remainingTokens < 12 跳过压缩恢复包以及二分截断分支
+    for (const budget of [24, 48, 72, 96, 128, 160, 192, 220, 280, 360]) {
+      expect(contextPackToPrompt(p0CompactFit, budget).length).toBeGreaterThan(0)
+      expect(contextPackToPrompt(restorePackHeavy, budget).length).toBeGreaterThan(0)
+    }
   })
 })

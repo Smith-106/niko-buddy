@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
-import { useMainControlRuntimeStore } from "./main-control-runtime-store"
+import type { MainControlResult } from "@/lib/novel/control-plane"
+import { useMainControlRuntimeStore, type MainControlPlanBlueprintNotice } from "./main-control-runtime-store"
 
 function makeOutput(finalContent = "第3章正文内容"): DeepChapterGenerationResult {
   return {
@@ -298,5 +299,72 @@ describe("useMainControlRuntimeStore（纯内存保活与项目切换清理）",
     expect(controller2.signal.aborted).toBe(true)
     expect(useMainControlRuntimeStore.getState().runRunning).toBe(false)
     expect(useMainControlRuntimeStore.getState().runCancelledAt).toBe(8123)
+  })
+
+  it("补齐常规主控与深章运行态边界：新运行中止旧句柄、preserveBaseGoal、蓝图提示、成功/取消/清理与过期守卫", () => {
+    const store = useMainControlRuntimeStore.getState()
+    expect(store.consumePendingLaunchDialog()).toBeNull()
+
+    const c1 = new AbortController()
+    const c2 = new AbortController()
+    const notice1 = { chapter: 1, source: "draft", savedAt: "2026-12-23T00:00:00.000Z" } as unknown as MainControlPlanBlueprintNotice
+    const notice2 = { chapter: 2, source: "draft", savedAt: "2026-12-23T00:00:01.000Z" } as unknown as MainControlPlanBlueprintNotice
+    const notice3 = { chapter: 3, source: "draft", savedAt: "2026-12-23T00:00:02.000Z" } as unknown as MainControlPlanBlueprintNotice
+    const fakeResult = { finalText: "ok" } as unknown as MainControlResult
+    store.beginMainRun({ projectPath: "/proj-x", goal: "原目标", controller: c1 })
+    store.setMainRunPlanBlueprintNotice(c1, notice1)
+    expect(useMainControlRuntimeStore.getState().runPlanBlueprintNotice).toEqual(notice1)
+
+    // 新 controller 顶替旧 controller 时自动 abort 旧句柄，并支持 preserveBaseGoal
+    store.beginMainRun({ projectPath: "/proj-x", goal: "新目标", controller: c2, preserveBaseGoal: true })
+    expect(c1.signal.aborted).toBe(true)
+    expect(useMainControlRuntimeStore.getState().runGoal).toBe("原目标")
+
+    // 旧句柄迟到回调全部忽略
+    store.setMainRunPlanBlueprintNotice(c1, notice2)
+    store.finishMainRunSuccess(c1, { result: fakeResult, steps: [], trace: [], projectPath: "/proj-x" })
+    store.finishMainRunCancelled(c1, 100)
+    store.finishMainRunCleanup(c1)
+    expect(useMainControlRuntimeStore.getState().runRunning).toBe(true)
+    expect(useMainControlRuntimeStore.getState().runPlanBlueprintNotice).toBeNull()
+
+    store.patchMainRunState({ runPlanBlueprintNotice: notice3 })
+    expect(useMainControlRuntimeStore.getState().runPlanBlueprintNotice).toEqual(notice3)
+
+    store.finishMainRunSuccess(c2, { result: fakeResult, steps: [], trace: [], projectPath: "/proj-x" })
+    expect(useMainControlRuntimeStore.getState().runRunning).toBe(false)
+
+    // finishMainRunCancelled / finishMainRunCleanup / abortMainRun 无参分支
+    const c3 = new AbortController()
+    store.beginMainRun({ projectPath: "/proj-x", goal: "g3", controller: c3 })
+    store.finishMainRunCancelled(c3)
+    expect(useMainControlRuntimeStore.getState().runCancelledAt).toBeTypeOf("number")
+
+    const c4 = new AbortController()
+    store.beginMainRun({ projectPath: "/proj-x", goal: "g4", controller: c4 })
+    store.finishMainRunCleanup(c4)
+    expect(useMainControlRuntimeStore.getState().runRunning).toBe(false)
+
+    const c5 = new AbortController()
+    store.beginMainRun({ projectPath: "/proj-x", goal: "g5", controller: c5 })
+    store.abortMainRun()
+    expect(c5.signal.aborted).toBe(true)
+
+    // 深章：新句柄顶替旧句柄 + finishDeepRunCancelled（过期与当前）+ abortDeepRun 无参
+    const d1 = new AbortController()
+    const d2 = new AbortController()
+    store.beginDeepRun({ projectPath: "/proj-x", chapterNumber: 1, controller: d1 })
+    store.beginDeepRun({ projectPath: "/proj-x", chapterNumber: 2, controller: d2 })
+    expect(d1.signal.aborted).toBe(true)
+    store.finishDeepRunCancelled(d1, 999)
+    expect(useMainControlRuntimeStore.getState().deepRunning).toBe(true)
+    store.finishDeepRunCancelled(d2)
+    expect(useMainControlRuntimeStore.getState().deepRunning).toBe(false)
+    expect(useMainControlRuntimeStore.getState().deepCancelledAt).toBeTypeOf("number")
+
+    const d3 = new AbortController()
+    store.beginDeepRun({ projectPath: "/proj-x", chapterNumber: 3, controller: d3 })
+    store.abortDeepRun()
+    expect(d3.signal.aborted).toBe(true)
   })
 })

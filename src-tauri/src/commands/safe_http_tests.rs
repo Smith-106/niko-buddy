@@ -1236,5 +1236,88 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
     assert!(has_configured_proxy_for_scheme("https"));
     assert!(should_use_proxy_for_url(&public_https));
     assert!(build_hop_client(&public_https, None, Some(1_000)).is_ok());
+
+    // 6) 补齐云元数据 IPv4-mapped IPv6、zone ID、local/TUN IP 与代理 hop 执行路径覆盖
+    for host in [
+        "sub.metadata.google.internal",
+        "sub.metadata.goog",
+        "metadata.azure.internal",
+        "instance-data.ec2.internal",
+        "192.0.0.192",
+        "[::ffff:169.254.169.254]",
+        "[::ffff:100.100.100.200]",
+        "[::ffff:192.0.0.192]",
+        "[fe80::1%eth0]",
+    ] {
+        assert!(
+            is_cloud_metadata_host(host),
+            "expected cloud metadata/link-local host: {host}"
+        );
+    }
+    assert!(!is_cloud_metadata_host("[::ffff:8.8.8.8]"));
+    assert!(!is_cloud_metadata_host("api.example.com"));
+    assert_eq!(
+        parse_host_ip("[fe80::1%eth0]"),
+        Some(IpAddr::V6("fe80::1".parse().unwrap()))
+    );
+    assert!(is_tun_fake_ip_v4(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))));
+    assert!(is_tun_fake_ip_v4(IpAddr::V4(Ipv4Addr::new(
+        198, 19, 255, 1
+    ))));
+    assert!(!is_tun_fake_ip_v4(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+    assert!(!is_tun_fake_ip_v4(IpAddr::V6(
+        std::net::Ipv6Addr::LOCALHOST
+    )));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        10, 0, 0, 1
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        172, 16, 0, 1
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        192, 168, 1, 1
+    ))));
+    assert!(!is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        8, 8, 8, 8
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V6(
+        std::net::Ipv6Addr::LOCALHOST
+    )));
+    assert!(!is_allowed_local_http_ip(IpAddr::V6(
+        "2001:db8::1".parse().unwrap()
+    )));
+    assert!(!is_local_http_hostname(""));
+    assert!(!is_local_http_hostname("foo.metadata.local"));
+    assert!(!is_local_http_hostname("foo..local"));
+    assert!(is_local_http_hostname("ollama.local."));
+    assert!(is_local_http_hostname("172.16.0.1"));
+    assert!(is_local_http_hostname("192.168.1.1"));
+    assert!(!is_local_http_hostname("8.8.8.8"));
+
+    let closed_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_proxy_port = closed_proxy.local_addr().unwrap().port();
+    drop(closed_proxy);
+    std::env::set_var(
+        "HTTPS_PROXY",
+        format!("http://127.0.0.1:{closed_proxy_port}"),
+    );
+    let proxied_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "p2-https-proxy-hop".into(),
+            url: "https://api.example.com/v1".into(),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+        },
+        |_, _| async { Err("direct DNS resolver must be skipped in proxy mode".into()) },
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("unreachable local HTTPS_PROXY must fail at send, after passing proxy hop policy");
+    assert!(
+        !proxied_err.contains("direct DNS resolver must be skipped"),
+        "expected proxy hop path instead of direct DNS: {proxied_err}"
+    );
     std::env::remove_var("HTTPS_PROXY");
 }

@@ -122,4 +122,65 @@ describe("style-drift-guard（MOD-03 双态样本与机械漂移校验）", () =
     const emptyCheck = checkChapterStyleDrift("", driftedCandidate)
     expect(emptyCheck.drifted).toBe(false)
   })
+
+  it("覆盖单条口语样本、已有锚点标注、超长样本截断、空 writingStyle 挂载与等分排序回退", async () => {
+    // 1. 单条样本偏好口语短节拍 + 已有 note 拼接
+    const singleCol = selectDualModeExemplarAnchors([
+      ex({
+        exemplarId: "single-col",
+        markType: "pacing",
+        note: "人工精标",
+        text: "“行了吧！”“咱走呗！”“咋了？”",
+      }),
+    ])
+    expect(singleCol.colloquialAnchor?.exemplarId).toBe("single-col")
+    expect(singleCol.narrativeAnchor).toBeNull()
+    expect(singleCol.colloquialAnchor?.note).toBe("[双态锚点·口语短节拍] 人工精标")
+
+    // 2. 已有锚点标签不重复叠加 + 超 180 字截断 + 相同得分按 index 稳定排序
+    const longText = "暮色沉沉压在青石长街尽头，".repeat(20)
+    const dupA = ex({
+      exemplarId: "dup-a",
+      markType: "pull",
+      note: "[双态锚点·口语短节拍] 已标",
+      text: longText,
+    })
+    const dupB = ex({
+      exemplarId: "dup-b",
+      markType: "pull",
+      note: "[双态锚点·叙述长句] 已标",
+      text: longText,
+    })
+    const dupC = ex({
+      exemplarId: "dup-c",
+      markType: "pull",
+      text: longText,
+    })
+    const tied = selectDualModeExemplarAnchors([dupA, dupB, dupC])
+    expect(tied.colloquialAnchor?.exemplarId).toBe("dup-a")
+    expect(tied.colloquialAnchor?.note).toBe("[双态锚点·口语短节拍] 已标")
+    expect(tied.narrativeAnchor?.exemplarId).toBe("dup-b")
+    expect(tied.anchorBlockText).toContain("...")
+
+    // 3. mountDualModeExemplarsToContext 在 writingStyle 为空串时直接赋值，空样本不改动
+    const emptyPack = { writingStyle: "   " }
+    mountDualModeExemplarsToContext(emptyPack, [dupA])
+    expect(emptyPack.writingStyle.startsWith("## 双态文风对照样本")).toBe(true)
+
+    const untouchedPack = { writingStyle: "原风格" }
+    mountDualModeExemplarsToContext(untouchedPack, [])
+    expect(untouchedPack.writingStyle).toBe("原风格")
+
+    // 4. loadAndSelectDualModeExemplars 成功读取有效库
+    fsMocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({
+        exemplars: [
+          ex({ exemplarId: "disk-1", markType: "voice", text: "“走吧！”“行啊。”" }),
+          ex({ exemplarId: "disk-2", markType: "style", text: longText }),
+        ],
+      }),
+    )
+    const loaded = await loadAndSelectDualModeExemplars("/proj", 2)
+    expect(loaded.exemplars).toHaveLength(2)
+  })
 })

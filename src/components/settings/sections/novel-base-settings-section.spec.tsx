@@ -478,4 +478,33 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     fireEvent.click(sceneSwitch)
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ sceneBreakdownEnabled: false })
   })
+
+  it("Track L9 自动抬分开关与目标均分/最大轮次控件：切换开关并提交小数/整数配置", () => {
+    renderFull()
+    const l9Switch = screen.getByRole("switch", { name: "novel.settings.l9AutoLiftEnabled" })
+    expect(l9Switch).toHaveAttribute("aria-checked", "false")
+    fireEvent.click(l9Switch)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9AutoLiftEnabled: true })
+
+    cleanup()
+    const l9Draft = buildDraft()
+    renderFull({
+      ...l9Draft,
+      novelConfig: {
+        ...(l9Draft.novelConfig as Record<string, unknown>),
+        l9AutoLiftEnabled: true,
+        l9TargetOverall: 9.0,
+        l9MaxLiftRounds: 3,
+      },
+    })
+    const targetInput = screen.getByLabelText("novel.settings.l9TargetOverall") as HTMLInputElement
+    fireEvent.change(targetInput, { target: { value: "9.3" } })
+    fireEvent.blur(targetInput)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9TargetOverall: 9.3 })
+
+    const roundsInput = screen.getByLabelText("novel.settings.l9MaxLiftRounds") as HTMLInputElement
+    fireEvent.change(roundsInput, { target: { value: "4" } })
+    fireEvent.blur(roundsInput)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9MaxLiftRounds: 4 })
+  })
 })

@@ -110,7 +110,7 @@ const mocks = vi.hoisted(() => {
       return base
     }),
     LLM_PRESETS: [] as LlmPreset[],
-    resolveConfig: vi.fn(() => ({
+    resolveConfig: vi.fn((_preset?: LlmPreset) => ({
       provider: "openai",
       apiKey: "",
       model: "",
@@ -144,6 +144,9 @@ const mocks = vi.hoisted(() => {
     getCursorProxyStatus: vi.fn(),
     stopCursorProxy: vi.fn(),
     toastError: vi.fn(),
+    migrateAllSecretsToVault: vi.fn<() => Promise<{ vaultAvailable: boolean; migratedCount: number; failedCount: number }>>(),
+    isOsVaultAvailable: vi.fn<() => Promise<boolean>>(),
+    vaultDegradationState: null as { degraded: boolean; reason: string; failedKeyCount: number; lastDegradedAt: string | null } | null,
   }
 })
 
@@ -260,6 +263,29 @@ vi.mock("@/lib/web-store", async (importOriginal) => {
     ...actual,
       getStore: async () => mocks.store,
     
+  }
+})
+
+vi.mock("@/lib/project-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/project-store")>()
+  return {
+    ...actual,
+    migrateAllSecretsToVault: (...args: Parameters<typeof actual.migrateAllSecretsToVault>) =>
+      mocks.migrateAllSecretsToVault.getMockImplementation()
+        ? mocks.migrateAllSecretsToVault(...args)
+        : actual.migrateAllSecretsToVault(...args),
+  }
+})
+
+vi.mock("@/lib/credential-ref-helpers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/credential-ref-helpers")>()
+  return {
+    ...actual,
+    getVaultDegradationState: () => mocks.vaultDegradationState ?? actual.getVaultDegradationState(),
+    isOsVaultAvailable: () =>
+      mocks.isOsVaultAvailable.getMockImplementation()
+        ? mocks.isOsVaultAvailable()
+        : actual.isOsVaultAvailable(),
   }
 })
 
@@ -384,6 +410,9 @@ beforeEach(() => {
   mocks.store.data = {}
   mocks.recordModelOptions.mockClear()
   mocks.toastError.mockClear()
+  mocks.migrateAllSecretsToVault.mockReset()
+  mocks.isOsVaultAvailable.mockReset()
+  mocks.vaultDegradationState = null
   mocks.useWikiStore.mockClear()
   mocks.getCursorProxyStatus.mockClear()
   mocks.stopCursorProxy.mockClear()
@@ -1503,5 +1532,82 @@ describe("LlmProviderSection Antigravity 合规迁移引导", () => {
     })
     expect(legacySlice.provider).toBe("antigravity-cli")
     expect(legacySlice.apiKey).toBe("old-k")
+  })
+
+  it("停用当前激活预设：存在可用备选预设时回退至备选并刷新 llmConfig，无备选时回退为 null", async () => {
+    mocks.LLM_PRESETS.push({ id: "custom", label: "HiddenCustom", provider: "custom" })
+    mocks.state.activePresetId = "openai-main"
+    mocks.state.providerConfigs = {
+      "openai-main": { enabled: true, apiKey: "sk-1", model: "gpt-4o" },
+      "my-custom": { enabled: true, apiKey: "sk-2", model: "dm", baseUrl: "https://api.example.com/v1" },
+    }
+    mocks.resolveConfig.mockImplementation((preset?: LlmPreset) => ({
+      provider: preset?.provider === "custom" ? "custom" : "openai",
+      apiKey: preset?.id === "my-custom" ? "sk-2" : "sk-1",
+      model: preset?.id === "my-custom" ? "dm" : "gpt-4o",
+      ollamaUrl: "http://localhost:11434",
+      customEndpoint: preset?.id === "my-custom" ? "https://api.example.com/v1" : "",
+      maxContextSize: 204800,
+      reasoning: { mode: "auto" },
+      localCliIsolation: false,
+    }))
+
+    const { rerender } = render(<LlmProviderSection />)
+    fireEvent.click(within(cardByLabel("OpenAI")).getByTitle("停用此模型"))
+    expect(mocks.state.activePresetId).toBe("my-custom")
+    expect(mocks.state.setLlmConfig).toHaveBeenCalled()
+
+    // 停用最后一个已启用且激活的预设 → 无备选，activePresetId 归 null
+    rerender(<LlmProviderSection />)
+    fireEvent.click(within(cardByLabel("MyCustom")).getByTitle("停用此模型"))
+    expect(mocks.state.activePresetId).toBeNull()
+  })
+
+  it("清理旧版 antigravity-cli 持久化失败时触发 toast.error", async () => {
+    mocks.state.llmConfig = { ...mocks.state.llmConfig, provider: "antigravity-cli" }
+    mocks.store.set.mockRejectedValueOnce(new Error("legacy-clear-boom"))
+    render(<LlmProviderSection />)
+    fireEvent.click(screen.getByTestId("antigravity-migration-clear"))
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalled()
+    })
+  })
+
+  it("VaultStatusBanner onRetryMigrate 覆盖全成功与部分失败（failedCount > 0）两条分支", async () => {
+    mocks.vaultDegradationState = {
+      degraded: true,
+      reason: "keyring locked",
+      failedKeyCount: 1,
+      lastDegradedAt: "2026-12-23T00:00:00.000Z",
+    }
+    mocks.isOsVaultAvailable.mockResolvedValue(true)
+
+    render(<LlmProviderSection />)
+    const retryBtn = screen.getByTestId("vault-degradation-retry-btn")
+
+    // 1) failedCount > 0 → 抛错并提示 toast.error
+    mocks.migrateAllSecretsToVault.mockResolvedValueOnce({
+      vaultAvailable: true,
+      migratedCount: 0,
+      failedCount: 2,
+    })
+    fireEvent.click(retryBtn)
+    await waitFor(() => {
+      expect(mocks.migrateAllSecretsToVault).toHaveBeenCalledTimes(1)
+      expect(mocks.toastError).toHaveBeenCalled()
+    })
+
+    // 2) failedCount === 0 → 迁移成功
+    mocks.toastError.mockClear()
+    mocks.migrateAllSecretsToVault.mockResolvedValueOnce({
+      vaultAvailable: true,
+      migratedCount: 1,
+      failedCount: 0,
+    })
+    fireEvent.click(retryBtn)
+    await waitFor(() => {
+      expect(mocks.migrateAllSecretsToVault).toHaveBeenCalledTimes(2)
+    })
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 })

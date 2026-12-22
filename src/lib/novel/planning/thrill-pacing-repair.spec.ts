@@ -99,4 +99,61 @@ describe("thrill-pacing-repair 专项提分指令", () => {
     expect(diag.needsThrillLift).toBe(true)
     expect(diag.needsPacingLift).toBe(true)
   })
+
+  it("兼容非数组 issues、非字符串/空白 issue.message、非法 score、仅 pacing 提分与无可选字段契约", () => {
+    const malformedThrill: DimensionReviewResult = {
+      ...makeDim("thrill", Number.NaN),
+      issues: undefined as unknown as DimensionReviewResult["issues"],
+    }
+    const blankIssuesPacing: DimensionReviewResult = {
+      ...makeDim("pacing", 7.2),
+      issues: [
+        {
+          dimensionKey: "pacing",
+          severity: "warning",
+          type: "pacing",
+          message: "   ",
+          evidence: "",
+          relatedMemory: "",
+          suggestion: "",
+        },
+        {
+          dimensionKey: "pacing",
+          severity: "warning",
+          type: "pacing",
+          message: undefined as unknown as string,
+          evidence: "",
+          relatedMemory: "",
+          suggestion: "",
+        },
+      ],
+    }
+
+    const diag = diagnoseThrillPacingNeeds({
+      thrill: malformedThrill,
+      pacing: blankIssuesPacing,
+    })
+    expect(diag.needsThrillLift).toBe(false)
+    expect(diag.thrillScore).toBeNull()
+    expect(diag.needsPacingLift).toBe(true)
+    expect(diag.pacingIssues).toEqual([])
+
+    const pacingOnly = buildThrillPacingRepairDirective({
+      dimensionResults: {
+        thrill: malformedThrill,
+        pacing: { ...makeDim("pacing", 7.8), issues: undefined as unknown as DimensionReviewResult["issues"] },
+      },
+      literaryContract: {
+        conflict: "城门盘查危机",
+        hook: "玉佩碎裂露出暗纹",
+      },
+    })
+    expect(pacingOnly).not.toContain("- 爽感专项")
+    expect(pacingOnly).toContain("- 节奏专项")
+    expect(pacingOnly).not.toContain("审稿扣分点")
+    expect(pacingOnly).toContain("城门盘查危机")
+    expect(pacingOnly).not.toContain("爽点节拍须落到")
+    expect(pacingOnly).not.toContain("兑现点须完成")
+    expect(pacingOnly).toContain("玉佩碎裂露出暗纹")
+  })
 })

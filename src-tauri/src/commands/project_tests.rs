@@ -1503,5 +1503,24 @@ mod migration_tests {
         let trusted_proj = trusted_res.expect("trusted workspace md-only dir should open");
         assert_eq!(trusted_proj.name, "book-md");
         assert!(trusted_md.join("schema.md").is_file());
+
+        // 5) 显式授权但不含任何普通 .md 文件的目录（仅含子目录、非 .md 文件或符号链接 .md）必须返回明确错误
+        let empty_granted = tmp.path().join("empty-granted");
+        fs::create_dir_all(empty_granted.join("nested-dir")).expect("mkdir nested");
+        fs::write(empty_granted.join("notes.txt"), "plain text").expect("write txt");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(
+                plain_desktop_like.join("README.md"),
+                empty_granted.join("linked.md"),
+            );
+        }
+        crate::fs_scope::grant_dir_subtree(&empty_granted).expect("grant empty_granted");
+        let empty_err = validate_wiki_project_root(&empty_granted)
+            .expect_err("authorized dir without regular .md file must be rejected");
+        assert!(
+            empty_err.contains("不是有效的项目文件夹"),
+            "unexpected empty_granted err: {empty_err}"
+        );
     }
 }

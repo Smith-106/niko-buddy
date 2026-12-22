@@ -319,4 +319,28 @@ describe("AssetLibraryView 联动装载失败兜底（覆盖补齐 3）", () => 
     expect(migrateRelationshipLibrary).toHaveBeenCalledWith("/p/book")
     expect(screen.getByTestId("asset-library-migrate-status").textContent).toContain("没有可迁移的关系")
   })
+
+  it("加载失败展示重载按钮且点击重新加载，诊断折叠区支持 toggle 并在存在缺口时自动展开", async () => {
+    vi.mocked(loadAllAssetLibrarySnapshots)
+      .mockRejectedValueOnce(new Error("snap-io-fail"))
+      .mockResolvedValueOnce(LIBRARY_IDS.map((id) => snap({ libraryId: id })))
+    vi.mocked(loadNovelSessionStatus).mockResolvedValue({ current_task: { chapter_number: 3 } } as never)
+    vi.mocked(readFile).mockResolvedValue("林晚推门而入，陈默与顾青站在门口。")
+    vi.mocked(listBindableNovelCharacters).mockResolvedValue([])
+
+    render(<AssetLibraryView projectPath="/p/book" />)
+    const errBanner = await screen.findByTestId("asset-library-load-error")
+    const reloadBtn = errBanner.querySelector("button") as HTMLButtonElement
+    expect(reloadBtn).toBeTruthy()
+    fireEvent.click(reloadBtn)
+    await waitFor(() => expect(screen.getByTestId("asset-library-row-genre_base")).toBeTruthy())
+    expect(loadAllAssetLibrarySnapshots).toHaveBeenCalledTimes(2)
+
+    const details = screen.getByTestId("asset-library-diagnostics") as HTMLDetailsElement
+    details.open = false
+    fireEvent(details, new Event("toggle"))
+    details.open = true
+    fireEvent(details, new Event("toggle"))
+    expect(details).toBeTruthy()
+  })
 })

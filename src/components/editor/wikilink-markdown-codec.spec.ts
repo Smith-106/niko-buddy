@@ -63,4 +63,35 @@ describe("wikilink-markdown-codec", () => {
     expect(decodeWikilinksFromMilkdown(malformed)).toBe(malformed)
     expect(decodeWikilinksFromMilkdown("![图](#qmai-wikilink:img)")).toBe("![图](#qmai-wikilink:img)")
   })
+
+  it("覆盖围栏边界、CRLF、未闭合行内反引号、错误闭合围栏与 EOF 未闭合代码块", () => {
+    // 1) 缩进围栏、短反引号伪闭合、带非空白字符伪闭合、带制表符真闭合与 EOF 未闭合波浪围栏
+    const fencedMd = [
+      "  ```txt",
+      "代码块内 [[保留1]]",
+      "  ``",
+      "  ``` extra-not-closing",
+      "  ``` \t ",
+      "段落 [[编码0]]",
+      "~~~",
+      "未闭合波浪围栏到末尾 [[保留2]]",
+    ].join("\r\n")
+    const fencedEncoded = encodeWikilinksForMilkdown(fencedMd)
+    expect(fencedEncoded).toContain("代码块内 [[保留1]]")
+    expect(fencedEncoded).toContain("未闭合波浪围栏到末尾 [[保留2]]")
+    expect(fencedEncoded).not.toContain("[[编码0]]")
+    expect(decodeWikilinksFromMilkdown(fencedEncoded)).toBe(fencedMd)
+
+    // 2) 非围栏（info 含反引号）、短反引号、未闭合单反引号与不匹配双反引号（独立测试避免跨行匹配）
+    expect(encodeWikilinksForMilkdown("```foo`bar\n[[编码1]]")).toContain("#qmai-wikilink:")
+    expect(encodeWikilinksForMilkdown("``\n[[编码2]]")).toContain("#qmai-wikilink:")
+    expect(encodeWikilinksForMilkdown("未闭合 ` [[编码3]]")).toContain("#qmai-wikilink:")
+    expect(encodeWikilinksForMilkdown("`` x ` y `` [[编码4]]")).toContain("#qmai-wikilink:")
+
+    // 3) 仅含围栏（pos === proseStart）、前缀未闭合多反引号、行内代码到末尾与空 decoded target
+    expect(encodeWikilinksForMilkdown("```\n[[a]]\n```")).toBe("```\n[[a]]\n```")
+    expect(encodeWikilinksForMilkdown("前缀 ``` [[林渊]]")).toContain("#qmai-wikilink:")
+    expect(encodeWikilinksForMilkdown("[[林渊]] `code`")).toContain("`code`")
+    expect(decodeWikilinksFromMilkdown("[x](#qmai-wikilink:%20%20)")).toBe("[[  |x]]")
+  })
 })

@@ -832,4 +832,61 @@ describe("canon-backfill (Wave 30 branch coverage)", () => {
       opsOverride.emptyDrafts = false
     }
   })
+
+  it("覆盖 extractEpisodeFactText 非 summary 兜底与 createSemanticDigestClaimer 同键多桶/槽位认领分支", async () => {
+    const queryEpSpy = vi.spyOn(CanonGraphClient, "queryEpisodesByChapter")
+    const ops: CanonDualWriteOp[] = [
+      {
+        digest: "dig-sem-1",
+        content: { fact: "林澈:位于:青石镇" },
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "ch2-ep-111111111111", chapter_number: 2, entity_id: "ch2", summary: 123 as unknown as string },
+        },
+      },
+      {
+        digest: "dig-sem-2",
+        content: { fact: "林澈:位于:青石镇" },
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "ch2-ep-222222222222", chapter_number: 2, entity_id: "ch2", summary: undefined as unknown as string },
+        },
+      },
+      {
+        digest: "dig-nonstring-fact",
+        content: { fact: 999 },
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "ch2-ep-333333333333", chapter_number: 2, entity_id: "ch2", summary: undefined as unknown as string },
+        },
+      },
+      {
+        digest: "dig-null-content",
+        content: null,
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "ch2-ep-444444444444", chapter_number: 2, entity_id: "ch2", summary: undefined as unknown as string },
+        },
+      },
+    ]
+
+    queryEpSpy.mockResolvedValueOnce({
+      episodes: [
+        { id: "ch2-ep-aaaa11111111", digest: "old-dig-1", summary: "林澈:位于:青石镇" },
+        { id: "ch2-ep-bbbb22222222", digest: "old-dig-2", summary: "林澈:位于:青石镇" },
+        { id: "ch2-fact2", digest: "old-slot-2", summary: "完全不相关的旧摘要" },
+        { id: "ch2-fact3", digest: "old-slot-3", summary: "" },
+      ],
+    } as unknown as Awaited<ReturnType<typeof CanonGraphClient.queryEpisodesByChapter>>)
+
+    const divs = await detectSupersedeDivergences(PROJECT, 2, ops)
+    expect(divs).toHaveLength(4)
+    expect(divs.map((d) => d.newDigest)).toEqual(
+      expect.arrayContaining(["dig-sem-1", "dig-sem-2", "dig-nonstring-fact", "dig-null-content"]),
+    )
+  })
 })

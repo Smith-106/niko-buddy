@@ -227,4 +227,53 @@ describe("resolveArcEndChapterForChapter", () => {
       resolveArcEndChapterForChapter(4, { outlineModel, volumes, explicitArcEnds: [4, 9] }),
     ).toBe(4)
   })
+
+  it("忽略空卷、非法章号、非字符串 arc、多嵌套卷取最小封顶及 volumes 边界防御分支", () => {
+    const outlineModel: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-01-01",
+      volumes: [
+        { number: 1, title: "空卷", arc: "", chapters: [] },
+        { number: 2, title: "非法章号卷", arc: "", chapters: [makeOutlineChapter(2, 0, "a")] },
+        {
+          number: 3,
+          title: "大跨度卷",
+          arc: "",
+          chapters: [makeOutlineChapter(3, 1, ""), makeOutlineChapter(3, 20, "")],
+        },
+        {
+          number: 4,
+          title: "小跨度嵌套卷",
+          arc: "",
+          chapters: [makeOutlineChapter(4, 2, ""), makeOutlineChapter(4, 9, "")],
+        },
+        {
+          number: 5,
+          title: "非字符串arc卷",
+          arc: "",
+          chapters: [
+            { ...makeOutlineChapter(5, 30, "主线"), arc: "主线" },
+            { ...makeOutlineChapter(5, 31, ""), arc: undefined as unknown as string },
+            { ...makeOutlineChapter(5, 32, ""), arc: null as unknown as string },
+          ],
+        },
+      ],
+    }
+
+    // 缺口章 5 同时落在卷3(1..20)和卷4(2..9)，取最小封顶 9
+    expect(resolveArcEndChapterForChapter(5, { outlineModel })).toBe(9)
+    // 第30章 arc="主线"，下一章 arc 非字符串 -> 弧尾停在 30
+    expect(resolveArcEndChapterForChapter(30, { outlineModel })).toBe(30)
+    // 第32章 arc 非字符串 -> 退化为卷末章 32
+    expect(resolveArcEndChapterForChapter(32, { outlineModel })).toBe(32)
+
+    const volumes: VolumeMeta[] = [
+      { volumeNumber: 1, title: "缺结束章", summary: "", chapterRangeStart: 1, chapterRangeEnd: undefined },
+      { volumeNumber: 2, title: "非法起始章", summary: "", chapterRangeStart: 0, chapterRangeEnd: 10 },
+      { volumeNumber: 3, title: "未开始卷", summary: "", chapterRangeStart: 15, chapterRangeEnd: 20 },
+      { volumeNumber: 4, title: "仅设结束章A", summary: "", chapterRangeStart: undefined, chapterRangeEnd: 18 },
+      { volumeNumber: 5, title: "仅设结束章B", summary: "", chapterRangeStart: undefined, chapterRangeEnd: 12 },
+    ]
+    expect(resolveArcEndChapterForChapter(10, { volumes })).toBe(12)
+  })
 })

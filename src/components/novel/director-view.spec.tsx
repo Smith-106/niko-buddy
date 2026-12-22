@@ -824,4 +824,57 @@ describe("DirectorView statements 缺口补齐（第十五批）", () => {
     fireEvent.click(screen.getByTestId("director-use-antigravity-acp-banner"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
+
+  it("异常兜底：handleStart / handleRetry / handleGenerateBlueprint / handleLocalWrite / debouncedSaveIdea 写盘失败记录告警并展示错误", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      // 1) handleStart 写盘失败
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("start-disk-fail"))
+      const r1 = render(<DirectorView projectId="/proj" />)
+      await waitFor(() => expect(screen.getByTestId("director-start")).toBeInTheDocument())
+      fireEvent.click(screen.getByTestId("director-start"))
+      await waitFor(() =>
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("start-disk-fail")),
+      )
+      expect(screen.getByTestId("director-start")).not.toBeDisabled()
+      r1.unmount()
+
+      // 2) handleRetry 写盘失败 + handleGenerateBlueprint 写盘失败 + debouncedSaveIdea 写盘失败
+      const base = createDirectorPipeline()
+      const failedState: DirectorPipelineState = {
+        ...base,
+        currentPhase: "idea",
+        statuses: { ...base.statuses, idea: "failed" },
+      }
+      mocks.fileExists.mockResolvedValue(true)
+      mocks.readFile.mockResolvedValue(JSON.stringify(makeFile({ state: failedState })))
+      const r2 = render(<DirectorView projectId="/proj" />)
+      await waitFor(() => expect(screen.getByTestId("director-retry")).toBeInTheDocument())
+
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("retry-disk-fail"))
+      fireEvent.click(screen.getByTestId("director-retry"))
+      await waitFor(() => expect(screen.getByTestId("director-gap").textContent).toContain("retry-disk-fail"))
+
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("bp-disk-fail"))
+      fireEvent.click(screen.getByTestId("director-generate-blueprint"))
+      await waitFor(() => expect(screen.getByTestId("director-gap").textContent).toContain("bp-disk-fail"))
+
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("idea-save-fail"))
+      fireEvent.change(screen.getByTestId("director-idea-title"), { target: { value: "触发防抖失败" } })
+      await waitFor(() =>
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("idea-save-fail")),
+      )
+      r2.unmount()
+
+      // 3) handleLocalWrite 建目录失败
+      mocks.llmConfig = { provider: "openai", apiKey: "", model: "" }
+      mocks.createDirectory.mockRejectedValueOnce(new Error("mkdir-disk-fail"))
+      render(<DirectorView projectId="/proj" />)
+      await waitFor(() => expect(screen.getByTestId("director-local-write-banner")).toBeInTheDocument())
+      fireEvent.click(screen.getByTestId("director-local-write-banner"))
+      await waitFor(() => expect(screen.getByTestId("director-gap").textContent).toContain("mkdir-disk-fail"))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

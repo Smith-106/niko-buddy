@@ -13,6 +13,7 @@ import { ChapterEmptyState } from "./chapter-empty-state"
 
 const mocks = vi.hoisted(() => ({
   project: { id: "p1", name: "demo", path: "/p" } as { id: string; name: string; path: string } | null,
+  activeView: "wiki" as string,
   setActiveView: vi.fn(),
   requestChapterCreate: vi.fn(),
 }))
@@ -25,6 +26,7 @@ vi.mock("@/stores/wiki-store", () => ({
   useWikiStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       project: mocks.project,
+      activeView: mocks.activeView,
       setActiveView: mocks.setActiveView,
       requestChapterCreate: mocks.requestChapterCreate,
     }),
@@ -32,6 +34,7 @@ vi.mock("@/stores/wiki-store", () => ({
 
 beforeEach(() => {
   mocks.project = { id: "p1", name: "demo", path: "/p" }
+  mocks.activeView = "wiki"
 })
 
 afterEach(() => {
@@ -93,5 +96,31 @@ describe("ChapterEmptyState", () => {
     fireEvent.click(screen.getByTestId("preview-empty-graph"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("graph")
     expect(mocks.requestChapterCreate).not.toHaveBeenCalled()
+  })
+
+  it("大纲视图与回收站视图各自渲染对应文案与返回写作按钮，且点击最近章节触发回调", () => {
+    const onSelect = vi.fn()
+    mocks.activeView = "wiki"
+    const { rerender } = render(
+      <ChapterEmptyState
+        recentChapters={[{ path: "/p/wiki/chapters/ch1.md", label: "第1章" }]}
+        onSelectChapter={onSelect}
+      />,
+    )
+    fireEvent.click(screen.getByText("第1章"))
+    expect(onSelect).toHaveBeenCalledWith("/p/wiki/chapters/ch1.md")
+
+    mocks.activeView = "sources"
+    rerender(<ChapterEmptyState recentChapters={[]} onSelectChapter={onSelect} />)
+    expect(screen.getByText("preview.emptyState.outlineTitle")).toBeInTheDocument()
+    expect(screen.getByText("preview.emptyState.outlineHint")).toBeInTheDocument()
+    expect(screen.queryByTestId("preview-empty-create")).not.toBeInTheDocument()
+
+    mocks.activeView = "trash"
+    rerender(<ChapterEmptyState recentChapters={[]} onSelectChapter={onSelect} />)
+    expect(screen.getByText("preview.emptyState.trashTitle")).toBeInTheDocument()
+    expect(screen.getByText("preview.emptyState.trashHint")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("preview-empty-back-writing"))
+    expect(mocks.setActiveView).toHaveBeenCalledWith("wiki")
   })
 })

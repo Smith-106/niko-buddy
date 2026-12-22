@@ -929,3 +929,45 @@ fn restore_rolls_back_cleanly_when_readonly_target_rename_fails() {
         "回滚后不得遗留任何 .tmp / .bak 孤儿文件：{leftover:?}"
     );
 }
+
+/// 跨平台（含 Linux CI）rename 失败原子回滚单测：将第二目标替换为非空目录使 `rename(&tmp, target)`
+/// 稳定失败（Linux `EISDIR` / Windows `AccessDenied`），验证前置已覆盖的 `status.json` 完整回滚且零孤儿 `.tmp`/`.bak`。
+#[test]
+fn restore_rolls_back_cleanly_when_target_replaced_by_non_empty_directory() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("rollback-dir-target");
+    let token = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token");
+
+    let original_status = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("read status");
+    let blocking_dir = abs(&t.root, PROJECTION_STATUS_FILE);
+    std::fs::remove_file(&blocking_dir).expect("remove projection file");
+    std::fs::create_dir_all(&blocking_dir).expect("mkdir blocking dir");
+    std::fs::write(blocking_dir.join("keep.txt"), "blocker").expect("write blocker");
+
+    let err = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token)
+        .expect_err("renaming temp file onto non-empty directory must fail and roll back");
+    assert!(
+        err.contains("rename failed") && err.contains("rolled back"),
+        "unexpected error: {err}"
+    );
+
+    let status_after =
+        std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("read status after rollback");
+    assert_eq!(
+        status_after, original_status,
+        "前置已覆盖的 status.json 必须无损还原"
+    );
+
+    let leftover: Vec<String> = std::fs::read_dir(abs(&t.root, ".novel"))
+        .expect("read .novel")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(TMP_SUFFIX) || n.ends_with(".bak"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "回滚后不得遗留任何 .tmp / .bak 孤儿文件：{leftover:?}"
+    );
+}

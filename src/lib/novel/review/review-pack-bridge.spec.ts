@@ -221,5 +221,60 @@ describe("review-pack-bridge (T24 核心规则包生产消费桥)", () => {
     expect(summary.verdicts.quality).toBe("pass")
     expect(summary.qualityDiagnosticCount).toBe(9)
     expect(qualityDiagnostics).toHaveLength(9)
+
+    // 不传 preProjectedDiagnostics 时直接从 stackResult.allFindings 兜底提取质量诊断
+    const fallbackSummary = summarizeRuleStackEvaluation(postEval.stackResult)
+    expect(fallbackSummary.qualityDiagnostics).toHaveLength(9)
+    expect(fallbackSummary.summary.qualityDiagnosticCount).toBe(9)
+  })
+
+  it("覆盖 slop_mechanical 去重、t19-sentence-entropy 去重、antiAiMode=off 与 P0 阻断映射分支", () => {
+    const slopLegacy: NovelReviewResult = {
+      severity: "error",
+      type: "slop_mechanical",
+      dimensionId: "slop_mechanical",
+      message: "已有 slop 机械告警",
+      evidence: "片段",
+      relatedMemory: "",
+      suggestion: "改写",
+    }
+    const poolWithEntropy: AntiAiPoolLike = {
+      analyze: (): AntiAiAnalysisReport => ({
+        factors: [
+          { factor: "sentenceEntropy", value: 0.1, threshold: 0.4, warn: true, description: "句熵偏低" },
+          { factor: "nGramOverlap", value: 0.45, threshold: 0.3, warn: true, description: "重复偏高" },
+        ],
+        hasWarnings: true,
+        warningCount: 2,
+        summary: "warn",
+        calibrationSource: "calibrated",
+      }),
+    }
+    const dedupRes = evaluatePreflightWithCorePacks({
+      chapterContent: "说白了，综上所述，他心中五味杂陈。与此同时，作为一名冷静的观察者，他微微一笑。",
+      p0Results: [],
+      slopBlocking: [slopLegacy],
+      behaviorReview: [],
+      antiAiMode: "block",
+      antiAiPool: poolWithEntropy,
+    })
+    expect(dedupRes.evaluation.orderedFindings.some((f) => f.dimensionId === "slop_mechanical")).toBe(true)
+
+    const offRes = evaluatePreflightWithCorePacks({
+      chapterContent: "说白了，综上所述，他心中五味杂陈。",
+      p0Results: [{
+        severity: "error",
+        type: "timeline_drift",
+        message: "时间线矛盾",
+        evidence: "第1段",
+        relatedMemory: "",
+        suggestion: "修正时间线",
+      }],
+      slopBlocking: [],
+      behaviorReview: [],
+      antiAiMode: "off",
+    })
+    expect(offRes.evaluation.stackResult.shortCircuited).toBe(true)
+    expect(offRes.extraAntiAiFindings).toEqual([])
   })
 })

@@ -10,7 +10,8 @@
  * `projectPath` 保留统一签名，组件内部 void；`@/commands/fs` mock 按统一要求保留。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import i18n from "@/i18n"
 import zhBundle from "@/i18n/zh.json"
 import enBundle from "@/i18n/en.json"
 import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
@@ -134,6 +135,31 @@ describe("HelpView", () => {
       expect(text).not.toContain("功能导航")
     } finally {
       i18nState.lang = "zh"
+    }
+  })
+
+  it("无匹配空态点击清除关键词按钮恢复全部帮助条目", () => {
+    render(<HelpView projectPath="C:/proj" />)
+    const input = screen.getByTestId("help-search") as HTMLInputElement
+    fireEvent.change(input, { target: { value: "不存在的关键词xyz" } })
+    const empty = screen.getByTestId("help-no-match")
+    fireEvent.click(within(empty).getByRole("button"))
+    expect(input.value).toBe("")
+    expect(screen.getByTestId("help-sections")).toBeTruthy()
+  })
+
+  it("i18n 切至英文时 HELP_SECTIONS.ops.a3 与 HelpView 走非中文快捷键格式化分支", async () => {
+    const prevLang = i18n.language
+    await i18n.changeLanguage("en")
+    i18nState.lang = "en"
+    try {
+      const ops = HELP_SECTIONS.find((s) => s.id === "ops")
+      expect(ops?.items[2]?.a).toContain("Ctrl/⌘ + Shift + B")
+      render(<HelpView projectPath="C:/proj" />)
+      expect(screen.getByTestId("help-sections").textContent ?? "").toContain("Ctrl/⌘ + Shift + B")
+    } finally {
+      i18nState.lang = "zh"
+      await i18n.changeLanguage(prevLang)
     }
   })
 })

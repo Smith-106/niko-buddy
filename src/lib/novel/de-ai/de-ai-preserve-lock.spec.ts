@@ -3,6 +3,7 @@ import {
   lockProtectedSpans,
   buildPreserveDirective,
   preserveLockToText,
+  partitionProperNounCharacters,
 } from "./de-ai-preserve-lock"
 
 describe("de-ai-preserve-lock — P1-2 改写前锁定关键内容", () => {
@@ -166,5 +167,29 @@ describe("de-ai-preserve-lock（P0-2b：extraProperNouns / 重复专名全量加
     const check = lock.verify(withResidual)
     expect(check.restored).toBe(false)
     expect(check.missing).toContain("⟦LOCK0⟧")
+  })
+
+  it("partitionProperNounCharacters 按在世状态、死亡章节与状态文案正确分流活跃与已故专名", () => {
+    expect(partitionProperNounCharacters(undefined, 5)).toEqual({ activeNames: [], deceasedNames: [] })
+    expect(partitionProperNounCharacters(null, 5)).toEqual({ activeNames: [], deceasedNames: [] })
+
+    const result = partitionProperNounCharacters(
+      [
+        { characterName: "   " },
+        { characterName: undefined },
+        { characterName: "林远", isAlive: true, status: "在世" },
+        { characterName: "旧友", isAlive: false },
+        { characterName: "前辈", isAlive: true, deathChapter: 4 },
+        { characterName: "今章故人", isAlive: true, deathChapter: 5 },
+        { characterName: "阵亡将领", isAlive: true, status: " 阵亡 " },
+      ],
+      5,
+    )
+    expect(result.activeNames).toEqual(["林远", "今章故人"])
+    expect(result.deceasedNames).toEqual(["旧友", "前辈", "阵亡将领"])
+
+    // 未指定 chapterNumber 时，带 deathChapter 但 isAlive!=false 的角色保持活跃
+    const noChap = partitionProperNounCharacters([{ characterName: "前辈", deathChapter: 4 }])
+    expect(noChap).toEqual({ activeNames: ["前辈"], deceasedNames: [] })
   })
 })

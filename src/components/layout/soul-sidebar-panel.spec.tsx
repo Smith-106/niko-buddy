@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
     selectedSoulTab: "project" | "character" | "workstation"
     selectedSoulSection: "builtIn" | "custom"
     bumpDataVersion: ReturnType<typeof vi.fn>
+    navigateWithReturn: ReturnType<typeof vi.fn>
     setSelectedSoulId: (id: string | null) => void
     setSelectedSoulTab: (tab: "project" | "character" | "workstation") => void
     setSelectedSoulSection: (section: "builtIn" | "custom") => void
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => {
     selectedSoulTab: "project",
     selectedSoulSection: "builtIn",
     bumpDataVersion: vi.fn(),
+    navigateWithReturn: vi.fn(),
     setSelectedSoulId: (id) => {
       state.selectedSoulId = id
     },
@@ -156,6 +158,7 @@ beforeEach(() => {
   mocks.state.selectedSoulTab = "project"
   mocks.state.selectedSoulSection = "builtIn"
   mocks.state.bumpDataVersion.mockClear()
+  mocks.state.navigateWithReturn.mockClear()
   mocks.listCharacterAuras.mockClear()
   mocks.listCharacterAuras.mockResolvedValue(LOADED_AURAS)
   mocks.getCharacterAuraBindings.mockClear()
@@ -507,5 +510,18 @@ describe("SoulSidebarPanel", () => {
     expect(errorSpy).not.toHaveBeenCalled()
     expect(screen.getByText("林冲")).toBeInTheDocument()
     errorSpy.mockRestore()
+  })
+
+  it("人物工作台 tab：切换 tab 并点击打开世界设定关系图谱", () => {
+    const { rerender } = render(<SoulSidebarPanel />)
+    fireEvent.click(screen.getByTestId("soul-tab-workstation"))
+    expect(mocks.state.selectedSoulTab).toBe("workstation")
+    rerender(<SoulSidebarPanel />)
+    const card = screen.getByTestId("soul-workstation-sidebar-card")
+    expect(card).toBeInTheDocument()
+    fireEvent.click(within(card).getByRole("button"))
+    expect(mocks.state.navigateWithReturn).toHaveBeenCalledWith("worldLibrary", {
+      worldLibraryTarget: { sectionId: "people-relations" },
+    })
   })
 })

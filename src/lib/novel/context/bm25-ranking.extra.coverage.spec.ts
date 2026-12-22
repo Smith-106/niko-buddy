@@ -23,5 +23,18 @@ describe("bm25-ranking extra branch coverage", () => {
       { hardInjectProtected: true, limit: 4 },
     )
     expect(assembled.map((r) => r.id)).toEqual(["same-pos", "same-prot", "cross-pos", "zero-other"])
+
+    // PRF 扩展词 df/tf 均相等时走 corpusDf IDF 平局打破分支，及 includeZeroScoreSameChapter
+    const tieBreak = rankScopedCanonDocsWithPrf(
+      "第1章 青铜古镜",
+      [
+        { id: "fb1", subject: "book:ch1", text: "青铜古镜 幽冥 玄铁" },
+        { id: "fb2", subject: "book:ch1", text: "青铜古镜 幽冥 玄铁" },
+        { id: "extra1", subject: "book:ch2", text: "幽冥 幽冥" },
+        { id: "extra2", subject: "book:ch1", text: "毫无相关词汇的同章文档" },
+      ],
+      { includeZeroScoreSameChapter: true, maxExpansionTerms: 2 },
+    )
+    expect(tieBreak).toHaveLength(4)
   })
 })

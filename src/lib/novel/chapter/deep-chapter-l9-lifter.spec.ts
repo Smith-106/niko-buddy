@@ -3,7 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+import {
+  DEFAULT_NOVEL_CONFIG,
+  clampL9MaxLiftRounds,
+  clampL9TargetOverall,
+} from "@/lib/novel-config-defaults"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { L9JudgeScoreSample } from "../governance/l9-pairwise-calibrator"
 import { estimateJudgeCalibrationOffsets } from "../governance/l9-pairwise-calibrator"
@@ -622,5 +626,349 @@ describe("deep-chapter-l9-lifter", () => {
     expect(report?.maxRounds).toBe(1)
     expect(report?.roundsExecuted).toBe(1)
     expect(streamChat).toHaveBeenCalledTimes(1)
+  })
+
+  it("覆盖 L9 辅助边界：空评审、calibrationSamples 推断、未命中 judgeModel、失败维度、债务指令与验收全部拒绝/平局路径", () => {
+    expect(clampL9TargetOverall(Number.NaN)).toBe(9.0)
+    expect(clampL9TargetOverall(0)).toBe(9.0)
+    expect(clampL9TargetOverall(5)).toBe(7.5)
+    expect(clampL9TargetOverall(11)).toBe(9.8)
+    expect(clampL9TargetOverall(9.26)).toBe(9.3)
+    expect(clampL9MaxLiftRounds(Number.NaN)).toBe(3)
+    expect(clampL9MaxLiftRounds(-1)).toBe(3)
+    expect(clampL9MaxLiftRounds(9)).toBe(5)
+    expect(clampL9MaxLiftRounds(2.9)).toBe(2)
+
+    // 空评审结果返回 null 快照
+    const emptySnap = computeSixDimL9Snapshot(undefined, 9.0)
+    expect(emptySnap.assessedCount).toBe(0)
+    expect(emptySnap.rawOverall).toBeNull()
+    expect(emptySnap.calibratedOverall).toBeNull()
+    expect(emptySnap.targetMet).toBe(false)
+
+    // 含 executionFailed 与缺失维度的校准样本 + 未命中 judgeModel
+    const partialDims = {
+      ...makeDimResults({ consistency: 8.6, continuity: 8.5, character: 8.4, pacing: 8.2, thrill: 8.1, pull: 8.3 }),
+      thrill: {
+        dimensionKey: "thrill" as const,
+        score: 7.0,
+        status: "medium" as const,
+        summary: "failed",
+        thinking: "",
+        issues: [],
+        executionFailed: true,
+      },
+    }
+    const samples: L9JudgeScoreSample[] = [
+      {
+        chapterId: "c1",
+        judgeModel: "judge-a",
+        sampleIndex: 1,
+        scores: { consistency: 8.2, continuity: 8.2, character: 8.2, pacing: 8.2, thrill: 8.2, pull: 8.2 },
+      },
+      {
+        chapterId: "c1",
+        judgeModel: "judge-b",
+        sampleIndex: 1,
+        scores: { consistency: 8.8, continuity: 8.8, character: 8.8, pacing: 8.8, thrill: 8.8, pull: 8.8 },
+      },
+    ]
+    const fromSamples = computeSixDimL9Snapshot(partialDims, 9.0, {
+      judgeModel: "judge-a",
+      calibrationSamples: samples,
+    })
+    expect(fromSamples.assessedCount).toBe(5)
+    expect(fromSamples.judgeCalibrationApplied).toBe(true)
+
+    const unmatchedJudge = computeSixDimL9Snapshot(partialDims, 9.0, {
+      judgeModel: "judge-other",
+      calibrationSamples: samples,
+    })
+    expect(unmatchedJudge.judgeCalibrationApplied).toBe(false)
+
+    // buildL9DebtTargetedDirective 覆盖 consistency / continuity / character / null 均分
+    const debtSnap = computeSixDimL9Snapshot(
+      makeDimResults({ consistency: 8.0, continuity: 8.1, character: 8.2, pacing: 9.2, thrill: 9.3, pull: 9.1 }),
+      9.0,
+    )
+    const debtDirective = buildL9DebtTargetedDirective({
+      snapshot: debtSnap,
+      targetOverall: 9.0,
+      round: 1,
+      maxRounds: 2,
+      policy: createDefaultTrackBMultiObjectivePolicy(),
+      useStructureSurgery: false,
+    })
+    expect(debtDirective).toContain("设定与连续性 consistency")
+    expect(debtDirective).toContain("设定与连续性 continuity")
+    expect(debtDirective).toContain("人设立体度 character")
+
+    const nullDirective = buildL9DebtTargetedDirective({
+      snapshot: emptySnap,
+      targetOverall: 9.0,
+      round: 1,
+      maxRounds: 2,
+      policy: createDefaultTrackBMultiObjectivePolicy(),
+      useStructureSurgery: false,
+    })
+    expect(nullDirective).toContain("当前校准均分：n/a")
+
+    // evaluateL9CandidateAcceptance 剩余拒绝与等分择优分支
+    const policy = createDefaultTrackBMultiObjectivePolicy()
+    const baseSnap = computeSixDimL9Snapshot(
+      makeDimResults({ consistency: 8.6, continuity: 8.6, character: 8.6, pacing: 8.4, thrill: 8.4, pull: 8.4 }),
+      9.0,
+    )
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊推门。",
+        afterText: "林渊推门进入。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: baseSnap,
+        beforeSlop: 0,
+        afterSlop: 0,
+        policy,
+        knownProperNouns: ["林渊"],
+        blockingCount: 0,
+        reviewParseFailed: true,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: true,
+        requireMonotonicGain: true,
+      }).reason,
+    ).toContain("reviewParseFailed")
+
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊推门。",
+        afterText: "林渊推门进入。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: baseSnap,
+        beforeSlop: 0,
+        afterSlop: 0,
+        policy,
+        knownProperNouns: ["林渊"],
+        blockingCount: 0,
+        reviewParseFailed: false,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: false,
+        requireMonotonicGain: true,
+      }).reason,
+    ).toContain("语义复核未完成")
+
+    const higherSnap = computeSixDimL9Snapshot(
+      makeDimResults({ consistency: 9.1, continuity: 9.1, character: 9.1, pacing: 9.1, thrill: 9.1, pull: 9.1 }),
+      9.0,
+    )
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊与沈清进入青冥宗。",
+        afterText: "主角独自进入山洞。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: higherSnap,
+        beforeSlop: 0,
+        afterSlop: 0,
+        policy,
+        knownProperNouns: ["林渊", "沈清", "青冥宗"],
+        blockingCount: 0,
+        reviewParseFailed: false,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: true,
+        requireMonotonicGain: true,
+      }).reason,
+    ).toContain("专名守恒违例")
+
+    const brokenFloorSnap = computeSixDimL9Snapshot(
+      makeDimResults({ consistency: 7.5, continuity: 8.8, character: 8.8, pacing: 9.2, thrill: 9.2, pull: 9.2 }),
+      9.0,
+    )
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊推门。",
+        afterText: "林渊快步推门。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: brokenFloorSnap,
+        beforeSlop: 0,
+        afterSlop: 0,
+        policy: createDefaultTrackBMultiObjectivePolicy({ regressionThreshold: 2.0 }),
+        knownProperNouns: ["林渊"],
+        blockingCount: 0,
+        reviewParseFailed: false,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: true,
+        requireMonotonicGain: true,
+      }).reason,
+    ).toContain("地板")
+
+    // 无单调增益拒绝 vs 同分但 slop 更低（equalWithBetterProfile）接受
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊推门。",
+        afterText: "林渊轻推门。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: baseSnap,
+        beforeSlop: 0.2,
+        afterSlop: 0.2,
+        policy,
+        knownProperNouns: ["林渊"],
+        blockingCount: 0,
+        reviewParseFailed: false,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: true,
+        requireMonotonicGain: true,
+      }).reason,
+    ).toContain("未实现单调抬分")
+
+    expect(
+      evaluateL9CandidateAcceptance({
+        beforeText: "林渊推门。",
+        afterText: "林渊反手推门。",
+        beforeSnapshot: baseSnap,
+        afterSnapshot: baseSnap,
+        beforeSlop: 0.5,
+        afterSlop: 0.1,
+        policy,
+        knownProperNouns: ["林渊"],
+        blockingCount: 0,
+        reviewParseFailed: false,
+        prePolishSemanticallyReviewed: true,
+        postPolishSemanticCompleted: true,
+        requireMonotonicGain: true,
+      }).accept,
+    ).toBe(true)
+  })
+
+  it("覆盖 runTrackL9AutoLifter 短路、空输出、预检拦截、复审异常/取消、residual opt-in 与 gate_blocked/max_rounds 收口", async () => {
+    // 1) deepChapterReview=false / 全开关关闭 / manualReviewRequired / 传统模式无文学问题 均直接跳过
+    const skipDeep = makeHarness({ novelConfig: { deepChapterReview: false } })
+    expect(await runTrackL9AutoLifter(skipDeep.ctx, skipDeep.state, ["林渊"])).toBeUndefined()
+
+    const skipAllOff = makeHarness({ novelConfig: { l9AutoLiftEnabled: false, literaryPolishAfterGate: false } })
+    expect(await runTrackL9AutoLifter(skipAllOff.ctx, skipAllOff.state, ["林渊"])).toBeUndefined()
+
+    const skipManual = makeHarness()
+    skipManual.state.manualReviewRequired = true
+    expect(await runTrackL9AutoLifter(skipManual.ctx, skipManual.state, ["林渊"])).toBeUndefined()
+
+    const skipLegacyNoIssues = makeHarness({
+      novelConfig: { l9AutoLiftEnabled: false, literaryPolishAfterGate: true },
+      literaryWarning: false,
+    })
+    expect(await runTrackL9AutoLifter(skipLegacyNoIssues.ctx, skipLegacyNoIssues.state, ["林渊"])).toBeUndefined()
+
+    // 2) 空输出立即以 empty_output 终止
+    const emptyOut = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.5, continuity: 8.5, character: 8.5, pacing: 8.2, thrill: 8.1, pull: 8.2 }),
+      streamOutputs: ["   "],
+    })
+    const emptyReport = await runTrackL9AutoLifter(emptyOut.ctx, emptyOut.state, ["林渊"])
+    expect(emptyReport?.stoppedReason).toBe("empty_output")
+    expect(emptyReport?.roundsExecuted).toBe(1)
+
+    // 3) 预检 FIX-1 剧透直接拒绝（不调复审）+ 第 2 轮复审抛普通异常回滚并走到 max_rounds
+    const preAndErr = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.5, continuity: 8.5, character: 8.5, pacing: 8.2, thrill: 8.1, pull: 8.2 }),
+      l9MaxLiftRounds: 2,
+      streamOutputs: [
+        "林渊终于明白这就是最终存活者的Offer。",
+        "林渊推开铁门，沈清紧随其后。",
+      ],
+    })
+    mockRunFullReviewWithSixDim.mockRejectedValueOnce(new Error("review network hiccup"))
+    const preErrReport = await runTrackL9AutoLifter(preAndErr.ctx, preAndErr.state, ["林渊", "沈清"])
+    expect(preErrReport?.stoppedReason).toBe("max_rounds")
+    expect(preErrReport?.rolledBackRounds).toBe(2)
+    expect(preErrReport?.rounds[0]?.rollbackReason).toContain("FIX-1")
+    expect(preErrReport?.rounds[1]?.rollbackReason).toContain("review network hiccup")
+
+    // 4) 复审抛出 AbortError 必须透传中止而非吞错回滚
+    const abortCase = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.5, continuity: 8.5, character: 8.5, pacing: 8.2, thrill: 8.1, pull: 8.2 }),
+      streamOutputs: ["林渊推开铁门，沈清紧随其后。"],
+    })
+    const abortErr = new Error("aborted")
+    abortErr.name = "AbortError"
+    mockRunFullReviewWithSixDim.mockRejectedValueOnce(abortErr)
+    await expect(runTrackL9AutoLifter(abortCase.ctx, abortCase.state, ["林渊", "沈清"])).rejects.toThrow("aborted")
+
+    // 5) 最后一轮被 P0/P1 阻断 → stoppedReason === "gate_blocked"；同时验证 stateDelta.recheck 与 traceRunId
+    const blockedLast = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.5, continuity: 8.5, character: 8.5, pacing: 8.2, thrill: 8.1, pull: 8.2 }),
+      l9MaxLiftRounds: 1,
+      streamOutputs: ["林渊推开铁门，沈清低声提醒。"],
+    })
+    blockedLast.ctx.params.runtime.traceRunId = "trace-l9-1"
+    blockedLast.ctx.params.stateDelta = {
+      recheck: vi.fn(async () => [{
+        severity: "error" as const,
+        type: "state_delta_conflict",
+        message: "状态冲突",
+        evidence: "门锁",
+        relatedMemory: "",
+        suggestion: "修复状态",
+      }]),
+    }
+    mockRunFullReviewWithSixDim.mockResolvedValueOnce({
+      reviewResults: [],
+      dimensionResults: makeDimResults({ consistency: 9.2, continuity: 9.2, character: 9.2, pacing: 9.2, thrill: 9.2, pull: 9.2 }),
+      semanticReviewCompleted: true,
+      reviewParseFailed: false,
+      sixDimStatus: "complete",
+      sixDimCoreFailed: false,
+    })
+    const blockedReport = await runTrackL9AutoLifter(blockedLast.ctx, blockedLast.state, ["林渊", "沈清"])
+    expect(blockedReport?.stoppedReason).toBe("gate_blocked")
+    expect(blockedLast.ctx.params.stateDelta.recheck).toHaveBeenCalledTimes(1)
+
+    // 6) residual campaign opt-in（无文学 warning + 有文学 warning 两种开场与 structure-first 约束）
+    for (const hasWarning of [false, true]) {
+      const residual = makeHarness({
+        novelConfig: {
+          l9AutoLiftEnabled: false,
+          literaryPolishAfterGate: false,
+          residualCampaignEnabled: true,
+        },
+        literaryWarning: hasWarning,
+        initialDims: undefined,
+        streamOutputs: ["林渊推开铁门，沈清握紧铜钥匙，听见楼道传来急促脚步声。"],
+      })
+      residual.ctx.params.generation.input.residualOverallMedian = 8.4
+      mockRunFullReviewWithSixDim.mockResolvedValueOnce({
+        reviewResults: [],
+        dimensionResults: makeDimResults({ consistency: 8.8, continuity: 8.8, character: 8.7, pacing: 8.8, thrill: 8.8, pull: 8.8 }),
+        semanticReviewCompleted: true,
+        reviewParseFailed: false,
+        sixDimStatus: "complete",
+        sixDimCoreFailed: false,
+      })
+      const rpt = await runTrackL9AutoLifter(residual.ctx, residual.state, ["林渊", "沈清"])
+      expect(rpt?.mode).toBe("legacy_single_pass")
+      expect(rpt?.roundsExecuted).toBe(1)
+    }
+
+    // 7) 手术已用完后再次触及平台期 → 即使仍有结构信号也停止于 plateau（surgeryUsed=true -> keep-current）
+    const postSurgeryPlateau = makeHarness({
+      initialContent: "“上！”\n“冲啊！”\n“拦住他们！”\n林渊与沈清背靠铁门。",
+      initialDims: makeDimResults({ consistency: 8.6, continuity: 8.6, character: 8.6, pacing: 8.6, thrill: 8.6, pull: 8.6 }),
+      l9MaxLiftRounds: 5,
+      streamOutputs: [
+        "“上！”\n“冲啊！”\n“拦住他们！”\n林渊握紧铁栓，沈清压低呼吸。",
+        "“上！”\n“冲啊！”\n“拦住他们！”\n林渊握紧铁栓，沈清摸到门后铜铃。",
+        "“上！”\n“冲啊！”\n“拦住他们！”\n林渊扣死铁栓，沈清听见警笛。",
+        "不该执行第4轮",
+      ],
+    })
+    for (const sc of [8.62, 8.64, 8.66]) {
+      mockRunFullReviewWithSixDim.mockResolvedValueOnce({
+        reviewResults: [],
+        dimensionResults: makeDimResults({ consistency: sc, continuity: sc, character: sc, pacing: sc, thrill: sc, pull: sc }),
+        semanticReviewCompleted: true,
+        reviewParseFailed: false,
+        sixDimStatus: "complete",
+        sixDimCoreFailed: false,
+      })
+    }
+    const psReport = await runTrackL9AutoLifter(postSurgeryPlateau.ctx, postSurgeryPlateau.state, ["林渊", "沈清"], ["林渊", "沈清"])
+    expect(psReport?.stoppedReason).toBe("plateau")
+    expect(psReport?.roundsExecuted).toBe(3)
   })
 })

@@ -1582,4 +1582,17 @@ describe("BookAnalysisResultViewer", () => {
       }),
     )
   })
+
+  it("覆盖单角色重提区 stopPropagation", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.bookState.tasks = [makeTask()]
+    const { container } = renderViewer()
+    fireEvent.click(characterCards(container)[0]!)
+    await waitFor(() => expect(screen.getByText("旧城巡夜人。")).toBeInTheDocument())
+    // 点击单角色重提区块外层 div 触发 stopPropagation
+    const retrySection = container.querySelector(".pt-4.border-t")
+    expect(retrySection).toBeTruthy()
+    fireEvent.click(retrySection!)
+    expect(screen.getByText("旧城巡夜人。")).toBeInTheDocument()
+  })
 })
