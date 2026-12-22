@@ -218,7 +218,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
 
   it("enforces required Windows signed build and staging steps", () => {
     for (const name of [
-      "Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)",
+      "Prepare Windows Authenticode certificate (open-source unsigned fallback unless required)",
       "Verify Windows Authenticode signature",
       "Prepare Windows updater manifest",
       "Build Windows portable",
@@ -353,7 +353,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
       "id-token": "write",
     })
     const azureLoginStep = findWinStep("Azure Login (OIDC for Trusted Signing)")
-    const prepCertStep = findWinStep("Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)")
+    const prepCertStep = findWinStep("Prepare Windows Authenticode certificate (open-source unsigned fallback unless required)")
     const buildSignedWinStep = findWinStep("Build signed Tauri app (Windows x64)")
     const authenticodeStep = findWinStep("Verify Windows Authenticode signature")
     expect(azureLoginStep?.uses).toMatch(/^azure\/login@[0-9a-f]{40}$/)
@@ -366,9 +366,12 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(prepCertStep.run).toContain("1.0.95")
     expect(prepCertStep.run).toContain("--verify-trusted-signing-nupkg")
     expect(prepCertStep.run).toContain("--verify-trusted-signing-dlib")
+    expect(prepCertStep.run).toContain('$env:REQUIRE_AUTHENTICODE -eq "true" -or $env:ALLOW_UNSIGNED_AUTHENTICODE -eq "false"')
+    expect(prepCertStep.run).toContain("SmartScreen")
     expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_DLIB_SHA256")
     expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_NUPKG_SHA256")
     expect(authenticodeStep).toBeTruthy()
+    expect(authenticodeStep.run).toContain('$env:REQUIRE_AUTHENTICODE -eq "true" -or $env:ALLOW_UNSIGNED_AUTHENTICODE -eq "false"')
     expect(authenticodeStep.run).toContain("verify /pa /v")
     expect(authenticodeStep.run).toContain("fail-closed")
     expect(authenticodeStep.run).not.toContain("{ continue }")

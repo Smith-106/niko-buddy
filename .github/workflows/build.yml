@@ -103,7 +103,7 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)
+      - name: Prepare Windows Authenticode certificate (open-source unsigned fallback unless required)
         shell: pwsh
         env:
           WINDOWS_CODESIGN_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_CERT_PFX_BASE64 }}
@@ -118,14 +118,18 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
-          $isPrerelease = $env:GITHUB_REF_NAME -match "-"
           $hasPfx = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_CERT_PFX_BASE64)
           $hasAzure = -not [string]::IsNullOrWhiteSpace($env:AZURE_CODESIGN_ENDPOINT)
           if (-not $hasPfx -and -not $hasAzure) {
-            if ($env:REQUIRE_AUTHENTICODE -eq "true" -or (-not $isPrerelease -and $env:ALLOW_UNSIGNED_AUTHENTICODE -ne "true")) {
-              throw "Stable release tag $($env:GITHUB_REF_NAME) requires Windows Authenticode signing (provision WINDOWS_CODESIGN_CERT_PFX_BASE64 or AZURE_CODESIGN_ENDPOINT, or set ALLOW_UNSIGNED_AUTHENTICODE=true explicitly)."
+            if ($env:REQUIRE_AUTHENTICODE -eq "true" -or $env:ALLOW_UNSIGNED_AUTHENTICODE -eq "false") {
+              throw "Release tag $($env:GITHUB_REF_NAME) requires Windows Authenticode signing (fail-closed via REQUIRE_AUTHENTICODE=true or ALLOW_UNSIGNED_AUTHENTICODE=false; provision WINDOWS_CODESIGN_CERT_PFX_BASE64 or AZURE_CODESIGN_ENDPOINT)."
             }
-            Write-Host "::notice::Prerelease/opted-out build without Authenticode credentials; skipping Authenticode (Tauri minisign Ed25519 updater signature remains enforced)."
+            $notesPath = "release-assets/release-notes.txt"
+            if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+              $unsignedNotice = "`n`n---`n> 开源未签名发行提示（Windows x64）：本版本暂未附带商业 Windows Authenticode 代码签名，首次安装时 Windows SmartScreen 可能提示“未知发布者”。请在安装前核对发布页 SHA256SUMS.txt、SLSA 构建溯源与 CycloneDX SBOM；应用内自动更新由 Tauri Ed25519 (.exe.sig) 强校验。"
+              Add-Content -LiteralPath $notesPath -Value $unsignedNotice -Encoding utf8
+            }
+            Write-Host "::notice::Open-source Windows x64 release without Authenticode credentials; skipping PE Authenticode signing (Tauri minisign Ed25519 .exe.sig, PDFium SHA-256, CycloneDX SBOM, SHA256SUMS.txt, and SLSA provenance remain enforced). Set REQUIRE_AUTHENTICODE=true to re-enable fail-closed Authenticode enforcement."
             exit 0
           }
           if ($hasPfx) {
@@ -194,13 +198,12 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
-          $isPrerelease = $env:GITHUB_REF_NAME -match "-"
           $hasCert = (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_CERT_PFX_BASE64)) -or (-not [string]::IsNullOrWhiteSpace($env:AZURE_CODESIGN_ENDPOINT))
           if (-not $hasCert) {
-            if ($env:REQUIRE_AUTHENTICODE -eq "true" -or (-not $isPrerelease -and $env:ALLOW_UNSIGNED_AUTHENTICODE -ne "true")) {
-              throw "Stable release tag $($env:GITHUB_REF_NAME) requires verified Windows Authenticode signature (fail-closed)."
+            if ($env:REQUIRE_AUTHENTICODE -eq "true" -or $env:ALLOW_UNSIGNED_AUTHENTICODE -eq "false") {
+              throw "Release tag $($env:GITHUB_REF_NAME) requires verified Windows Authenticode signature (fail-closed)."
             }
-            Write-Host "::notice::Prerelease/opted-out build; Authenticode verification skipped."
+            Write-Host "::notice::Open-source Windows x64 unsigned Authenticode mode; PE Authenticode verification skipped (Tauri Ed25519 .exe.sig remains verified)."
             exit 0
           }
           $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1

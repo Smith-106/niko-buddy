@@ -56,7 +56,7 @@ export function renderReadmeCurrentSection(entry) {
     README_SYNC_START,
     `## v${version}（${entry.date} 同步，当前主干版本）`,
     "",
-    `**当前主干版本（${entry.date} 同步）**：版本号以 \`package.json\` / \`src-tauri/tauri.conf.json\` / \`src-tauri/Cargo.toml\` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 \`v${version}\` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。单版预期资产为 ${assetSummary}；发布流水线固定附带 Tauri Updater Ed25519 签名（\`.sig\`），Windows Authenticode 代码签名状态以当次 GitHub Release 页面说明为准。`,
+    `**当前主干版本（${entry.date} 同步）**：版本号以 \`package.json\` / \`src-tauri/tauri.conf.json\` / \`src-tauri/Cargo.toml\` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 \`v${version}\` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（${assetSummary}）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（\`.sig\`）、\`SHA256SUMS.txt\`、CycloneDX SBOM 与 SLSA 溯源证明保障。`,
     "",
     ...bullets,
     README_SYNC_END,
@@ -97,7 +97,7 @@ export function renderDownloadLatestSection(entry) {
         `  - Windows x64 安装包：\`${installerName}\`（配 Tauri Updater Ed25519 签名 \`${installerName}.sig\`）`,
         `  - Windows x64 便携版：\`${portableName}\``,
         `  - 校验与供应链：\`latest.json\`、\`SHA256SUMS.txt\`、\`${sbomName}\``,
-        `  - Authenticode 签名说明：应用内更新统一由 Ed25519 \`.sig\` 校验；Windows Authenticode 代码签名视当次 Release 证书配置情况而定，请以 GitHub Releases 页面当次发布说明为准`,
+        `  - Authenticode 签名说明：官方当前采用开源未签名 Windows x64 发行模式（暂不附带商业 Windows Authenticode 证书，首次安装可能弹出 SmartScreen 提示）；应用内自动更新固定由 Ed25519 \`.sig\` 校验，请结合 \`SHA256SUMS.txt\` 与 SLSA 溯源核对完整性`,
       ]
     : [
         `- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取当前公开构建资产（Windows x64）：`,
@@ -133,7 +133,7 @@ export function renderDownloadAssetsSection(entry) {
     "",
     `当前主干版本为 **v${version}**（${entry.date} 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 \`v${version}\` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。`,
     "",
-    `预期资产文件名：\`${installerName}\`，下载后双击运行 NSIS 安装程序即可。若当次 Release 未附带 Windows Authenticode 代码签名，Windows SmartScreen 可能弹出“未知发布者”提示，建议先核对发布页 \`SHA256SUMS.txt\` 后再安装。`,
+    `预期资产文件名：\`${installerName}\`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 \`SHA256SUMS.txt\` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。`,
     "",
     "## 便携版",
     "",

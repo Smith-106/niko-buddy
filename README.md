@@ -25,7 +25,7 @@
 <!-- release-sync:current:start -->
 ## v2.49.0（2026-12-22 同步，当前主干版本）
 
-**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.49.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。单版预期资产为 Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM；发布流水线固定附带 Tauri Updater Ed25519 签名（`.sig`），Windows Authenticode 代码签名状态以当次 GitHub Release 页面说明为准。
+**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.49.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
 - 收敛 v2.49.0 纯 Windows x64 发布主干，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
 - 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。

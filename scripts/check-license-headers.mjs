@@ -8,7 +8,7 @@
  *   1. `1fcac3ac` 分叉基点之前的历史继承文件，除显式洁净室整文件重写白名单
  *      （`extension/popup.js`，ADR-005 DEC-R4）外，严禁出现 `MIT` 许可头。
  *   2. 全仓全部受跟踪源码文件（`.ts/.tsx/.mts/.cts/.rs/.js/.mjs/.cjs`），严禁出现
- *      伪造/过期的 `2024 Niko-hub`、`Niko-hub contributors` 或 `Niko Studio Contributors` 版权头。
+ *      伪造/过期的历史遗留版权头（正则定义见下文 `FORBIDDEN_COPYRIGHT_RE`）。
  *
  * 用法：
  *   node scripts/check-license-headers.mjs [--json]
