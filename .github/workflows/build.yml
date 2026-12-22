@@ -126,7 +126,7 @@ jobs:
             }
             $notesPath = "release-assets/release-notes.txt"
             if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
-              $unsignedNotice = "`n`n---`n> 开源未签名发行提示（Windows x64）：本版本暂未附带商业 Windows Authenticode 代码签名，首次安装时 Windows SmartScreen 可能提示“未知发布者”。请在安装前核对发布页 SHA256SUMS.txt、SLSA 构建溯源与 CycloneDX SBOM；应用内自动更新由 Tauri Ed25519 (.exe.sig) 强校验。"
+              $unsignedNotice = "`n`n---`n> 开源未签名发行提示（Windows x64）：本版本暂未附带商业 Windows Authenticode 代码签名，首次安装时 Windows SmartScreen 可能提示「未知发布者」。请在安装前核对发布页 SHA256SUMS.txt、SLSA 构建溯源与 CycloneDX SBOM；应用内自动更新由 Tauri Ed25519 (.exe.sig) 强校验。"
               Add-Content -LiteralPath $notesPath -Value $unsignedNotice -Encoding utf8
             }
             Write-Host "::notice::Open-source Windows x64 release without Authenticode credentials; skipping PE Authenticode signing (Tauri minisign Ed25519 .exe.sig, PDFium SHA-256, CycloneDX SBOM, SHA256SUMS.txt, and SLSA provenance remain enforced). Set REQUIRE_AUTHENTICODE=true to re-enable fail-closed Authenticode enforcement."
