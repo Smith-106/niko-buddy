@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.4] - 2026-12-23
+
+> 面向 `v2.50.3` 的全绿 CI 发行收口补丁（fix-forward）：将 LanceDB 搜索连接与表元数据缓存上限淘汰改为 FIFO 单项淘汰以消除并发单测竞态，并补齐 Rust 跨平台 CLI 解析、`safe_http`、`clipper`、时光机快照与代理边界单测以稳定通过 Linux `rust-coverage` 棘轮门禁，完成纯 Windows x64 未签名开源正式 Release 交付。
+
+### Fixed
+
+- **搜索连接与表元数据缓存并发淘汰竞态**：将 `canon/search_io.rs` 中的 `SearchConnCacheState` 与 `TableMetaCacheState` 上限淘汰策略由全量 `clear()` 改为基于单调序号 `next_seq` 的 FIFO 单项淘汰，并在 `w3b_cache_epoch_commits_and_invalidation` 启动时重置缓存，彻底消除并发 `canon::search` 用例误清空目标条目导致的间歇性失败与运行时缓存雪崩风险。
+- **Linux Rust 覆盖率棘轮闭环**：在 `cli_resolver_w3c5_tests.rs`、`safe_http_tests.rs`、`clipper_tests.rs`、`snapshot_timemachine_w3c5_tests.rs` 与 `proxy.rs` 增补跨平台符号链接 `.ps1` 校验、IPv4-compatible IPv6 代理/元数据拦截、Web Clipper CORS 与降级桥接、时光机暂存/重命名失败清理边界单测，在不放松基线的前提下通过 Linux `rust-coverage` 门禁。
+- **发行清单与模块图谱同步**：统一更新全套版本单源清单、下载文档与 `module-atlas.generated.json`，所有静态门禁与生成物检查零偏差。
+
 ## [2.50.3] - 2026-12-23
 
 > 面向 `v2.50.2` 的全绿 CI 发行收口补丁（fix-forward）：补齐 Rust 跨平台项目/安全 HTTP/时光机快照边界单测与 TypeScript 全量四维覆盖率棘轮单测（不放松任何基线），完成纯 Windows x64 未签名开源正式 Release 交付。

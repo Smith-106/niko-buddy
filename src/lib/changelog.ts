@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.4（2026-12-23）：fix-forward 全绿 CI 收口补丁，修复搜索连接与表元数据缓存上限全量清空导致的并发竞态，并补齐 Linux Rust 覆盖率棘轮边界单测，完成纯 Windows x64 未签名开源正式 Release 交付。
+    version: "2.50.4",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Replaced full-cache clear eviction in canon search connection and table-metadata caches with monotonic FIFO single-entry eviction, eliminating concurrent cache-invalidation test flakiness and preventing runtime cache stampedes.",
+        "Expanded cross-platform Rust unit tests across CLI symlink PowerShell checks, IPv4-compatible IPv6 proxy and safe_http guards, Web Clipper CORS and fallback branches, and Time Machine staging failure cleanup to clear the Linux rust-coverage ratchet.",
+        "Synchronized all release version manifests, bilingual download documentation, and the generated module atlas for the Windows x64 open-source release.",
+      ],
+      zh: [
+        "将搜索连接与表元数据缓存的上限淘汰策略由全量清空改为单调序号 FIFO 单项淘汰，彻底消除并发搜索用例竞态并避免运行时缓存雪崩。",
+        "补齐跨平台 CLI 符号链接 .ps1 校验、IPv4-compatible IPv6 代理与 safe_http 防护、Web Clipper 跨域/降级分支与时光机暂存失败清理单测，稳定通过 Linux rust-coverage 棘轮门禁。",
+        "统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。",
+      ],
+    },
+  },
+  {
     // 2.50.3（2026-12-23）：fix-forward 全绿 CI 收口补丁，在不放松任何基线的前提下补齐 Rust 跨平台与 TS 全量四维覆盖率棘轮单测并同步发行清单与模块图谱。
     version: "2.50.3",
     date: "2026-12-23",
