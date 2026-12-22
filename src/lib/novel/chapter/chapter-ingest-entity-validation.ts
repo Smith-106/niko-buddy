@@ -116,7 +116,7 @@ export async function validateEntityReferences(
     { key: "items" as const, label: "物品" },
   ]
 
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive init for legacy snapshot missing entityIsNew map */
   if (!snapshot.entityIsNew) {
     snapshot.entityIsNew = {}
   }

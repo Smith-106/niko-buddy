@@ -68,7 +68,10 @@ async function buildWikiIndex(projectPath: string): Promise<WikiIndex> {
     const sweepContents = await Promise.all(
       files.map((file) => readFile(file.path).then(
         (content) => ({ ok: true as const, content }),
-        () => ({ ok: false as const, content: "" }),
+        (err) => {
+          console.warn("[Sweep Reviews] Failed to read wiki page:", toErrorMessage(err))
+          return { ok: false as const, content: "" }
+        },
       )),
     )
     for (let sweepIndex = 0; sweepIndex < files.length; sweepIndex += 1) {
@@ -88,15 +91,15 @@ async function buildWikiIndex(projectPath: string): Promise<WikiIndex> {
             title = fmTitle
             byTitle.add(title.toLowerCase())
           }
-        } catch {
-          // skip unreadable files
+        } catch (err) {
+          console.warn("[Sweep Reviews] Failed to parse wiki frontmatter:", toErrorMessage(err))
         }
       }
 
       pages.push({ id, title })
     }
-  } catch {
-    // no wiki directory yet
+  } catch (err) {
+    console.warn("[Sweep Reviews] Failed to list wiki directory:", toErrorMessage(err))
   }
 
   return { byId, byTitle, pages }
@@ -212,7 +215,7 @@ async function judgeBatch(
   index: WikiIndex,
   signal?: AbortSignal,
 ): Promise<Set<string>> {
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive early return on empty batch or pre-aborted signal */
   if (batch.length === 0 || signal?.aborted) return new Set()
 
   const llmConfig = resolveDefaultModel(getWikiStorePort().getState().llmConfig)
@@ -315,14 +318,14 @@ async function llmJudgeReviews(
   signal?: AbortSignal,
 ): Promise<Set<string>> {
   const resolved = new Set<string>()
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive early return when no pending reviews remain */
   if (pending.length === 0) return resolved
 
   const remaining = [...pending]
   let batches = 0
 
   while (remaining.length > 0 && batches < MAX_JUDGE_BATCHES) {
-    /* v8 ignore next */
+    /* v8 ignore next -- cooperative cancellation check between review judge batches */
     if (signal?.aborted) break
     const batch = remaining.splice(0, JUDGE_BATCH_SIZE)
     const batchResolved = await judgeBatch(batch, index, signal)

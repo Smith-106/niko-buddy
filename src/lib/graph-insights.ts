@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Graph analysis utilities for discovering surprising connections
  * and knowledge gaps in the wiki knowledge graph.
  */

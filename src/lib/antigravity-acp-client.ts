@@ -1084,9 +1084,9 @@ function createSubagentRunId(): string {
 }
 
 /**
- * Cancel an active controlled `agy -p` subagent run by `runId`.
+ * Cancel an active controlled `agy -p` subagent run by `runId` (internal abort helper).
  */
-export async function cancelAntigravitySubagent(runId: string): Promise<boolean> {
+async function cancelAntigravitySubagent(runId: string): Promise<boolean> {
   const normalizedRunId = runId.trim()
   if (!normalizedRunId) return false
   return invokeTyped("antigravity_subagent_cancel", { runId: normalizedRunId })

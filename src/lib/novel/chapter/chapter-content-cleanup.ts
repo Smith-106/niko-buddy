@@ -11,7 +11,6 @@ function stripThinkingBlocks(content: string): string {
   const firstCloseIndex = result.search(/<\/think(?:ing)?>/i)
   if (firstCloseIndex >= 0) {
     const beforeClose = result.slice(0, firstCloseIndex)
-    /* v8 ignore next */
     if (!/<think(?:ing)?>/i.test(beforeClose)) {
       // 前面没有开头标签，把开头到第一个结尾标签都删掉
       result = result.replace(/^[\s\S]*?<\/think(?:ing)?>\s*/i, "")
@@ -153,7 +152,7 @@ export function cleanGeneratedChapterContentWithTitle(content: string): CleanedC
   // 构建清理后的内容：如果有标题，把标题加回去
   const cleanedLinesAfterMeta = lines.slice(index)
   const finalLines = hasTitleLine
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive empty-string fallback when allLines has no non-blank line */
     ? [allLines.find((l) => l.trim())?? "", "", ...cleanedLinesAfterMeta]
     : cleanedLinesAfterMeta
 

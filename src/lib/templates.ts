@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Wiki project templates — each bundles a schema document, a purpose
  * scaffold, and any extra directories the template expects.
  */

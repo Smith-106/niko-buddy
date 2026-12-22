@@ -565,7 +565,7 @@ export async function generateCommunitySummariesForChapter(
           continue
         }
       }
-      /* v8 ignore next */
+      /* v8 ignore next -- skip communities whose generated summary is empty */
       if (summary) {
         lines.push(`- 【社区摘要·社区${community.id}】: ${summary.slice(0, 400)}`)
       }

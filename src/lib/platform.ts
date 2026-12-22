@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Platform detection utilities for cross-environment compatibility.
  * Supports both Tauri desktop and browser web environments.
- * MIT licensed implementation.
  */
 
 type DirectoryPickerWindow = Window & {

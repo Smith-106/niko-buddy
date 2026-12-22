@@ -72,12 +72,20 @@ export interface ExtractionProposal {
   body: string
 }
 
+interface ExtractionNaItem {
+  readonly key: string
+  readonly params?: Record<string, string | number>
+  readonly fallback: string
+}
+
 /** 诊断结果。 */
 export interface ExtractionGapProjection {
   gaps: ExtractionGap[]
   proposals: ExtractionProposal[]
   /** 无法判定的部分，逐条写清原因。 */
   na: string[]
+  /** 可选 i18n 结构化 N/A 条目（UI 优先渲染）。 */
+  naItems?: ExtractionNaItem[]
   /** 是否真的检查过（false = 未装载/无正文，面板必须显示 N/A 而不是「0 条缺口」）。 */
   checked: boolean
   counts: {
@@ -124,7 +132,7 @@ function collectMissingCharacterGaps(
   wikiNames: string[],
   knownNames: string[],
   gaps: ExtractionGap[],
-  na: string[],
+  pushNa: (key: string, fallback: string, params?: Record<string, string | number>) => void,
 ): Array<{ name: string; evidence: string }> {
   const missingCharacters: Array<{ name: string; evidence: string }> = []
   const unreliableNames: string[] = []
@@ -142,8 +150,11 @@ function collectMissingCharacterGaps(
     missingCharacters.push({ name, evidence: hit })
   }
   if (unreliableNames.length > 0) {
-    na.push(
-      `单字名无法可靠判定是否指人，已跳过：${[...unreliableNames].sort(compareCodePoints).join("、")}（不报假缺口）`,
+    const sorted = [...unreliableNames].sort(compareCodePoints)
+    pushNa(
+      "naUnreliableNames",
+      `单字名无法可靠判定是否指人，已跳过：${sorted.join("、")}（不报假缺口）`,
+      { names: sorted.join(", ") },
     )
   }
   missingCharacters.sort((a, b) => compareCodePoints(a.name, b.name))
@@ -164,7 +175,7 @@ function collectCooccurrenceRelationGaps(
   stateNames: string[],
   knownNames: string[],
   gaps: ExtractionGap[],
-  na: string[],
+  pushNa: (key: string, fallback: string, params?: Record<string, string | number>) => void,
 ): ReadonlyArray<readonly [string, string]> {
   const relatedPairs = new Map<string, { sentence: string; distance: number }>()
   for (const sentence of sentences) {
@@ -198,11 +209,16 @@ function collectCooccurrenceRelationGaps(
     .slice(0, MAX_RELATION_GAPS)
     .map(([key, value]) => [key, value.sentence] as const)
   if (allPairs.length > pairEntries.length) {
-    na.push(
+    pushNa(
+      "naRelationCap",
       `关系候选共 ${allPairs.length} 条，按句内距离只列前 ${MAX_RELATION_GAPS} 条（共现不等于有关系，本面不做语义判断）。`,
+      { total: allPairs.length, limit: MAX_RELATION_GAPS },
     )
   }
-  na.push("关系缺口是「同句共现且双方无该关系」的候选提示，可能包含无关同框，请结合原文证据自行取舍。")
+  pushNa(
+    "naRelationHeuristic",
+    "关系缺口是「同句共现且双方无该关系」的候选提示，可能包含无关同框，请结合原文证据自行取舍。",
+  )
   for (const [key, sentence] of pairEntries) {
     const [left, right] = key.split("\u0000") as [string, string]
     gaps.push({
@@ -251,6 +267,11 @@ function buildGapProposals(
  */
 export function detectAssetExtractionGaps(input: ExtractionGapInput): ExtractionGapProjection {
   const na: string[] = []
+  const naItems: ExtractionNaItem[] = []
+  const pushNa = (key: string, fallback: string, params?: Record<string, string | number>) => {
+    na.push(fallback)
+    naItems.push({ key: `components.novelFinal.runtimeLabels.assetExtraction.${key}`, ...(params ? { params } : {}), fallback })
+  }
   const gaps: ExtractionGap[] = []
   const stateNames = (input.characters ?? [])
     .map((character) => (character.characterName ?? "").trim())
@@ -262,17 +283,17 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
   const knownNames = [...new Set([...stateNames, ...wikiNames])]
 
   if (!input.wikiLoaded) {
-    na.push("wiki 人物实体未装载：不判定「正文人物缺状态」，不是「没有缺口」")
+    pushNa("naWikiUnloaded", "wiki 人物实体未装载：不判定「正文人物缺状态」，不是「没有缺口」")
   }
   if (!input.charactersLoaded) {
-    na.push("角色状态未装载：不判定任何人物/关系缺口，不是「没有缺口」")
+    pushNa("naCharactersUnloaded", "角色状态未装载：不判定任何人物/关系缺口，不是「没有缺口」")
   }
   const text = input.chapterText ?? ""
   if (text.trim().length === 0) {
-    na.push("没有可检查的正文（当前章尚未创建草稿或内容为空）：本面不适用")
+    pushNa("naNoChapterText", "没有可检查的正文（当前章尚未创建草稿或内容为空）：本面不适用")
   }
   // 世界构建 / 场景没有结构化真源：显式不适用，禁止用关键词猜实体。
-  na.push("世界构建与场景：暂未建立结构化抽取源，本面不适用（不猜测实体，避免污染资产库）")
+  pushNa("naWorldAndScene", "世界构建与场景：暂未建立结构化抽取源，本面不适用（不猜测实体，避免污染资产库）")
 
   const canCheck = input.charactersLoaded && text.trim().length > 0
   if (!canCheck) {
@@ -280,6 +301,7 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
       gaps,
       proposals: [],
       na,
+      naItems,
       checked: false,
       counts: {
         mentionedCharacters: 0,
@@ -291,10 +313,10 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
 
   const sentences = splitSentences(text)
   const missingCharacters = collectMissingCharacterGaps(
-    input, sentences, stateNameSet, wikiNames, knownNames, gaps, na,
+    input, sentences, stateNameSet, wikiNames, knownNames, gaps, pushNa,
   )
   const pairEntries = collectCooccurrenceRelationGaps(
-    input, sentences, stateNames, knownNames, gaps, na,
+    input, sentences, stateNames, knownNames, gaps, pushNa,
   )
   const proposals = buildGapProposals(input.chapterNumber, missingCharacters, pairEntries)
 
@@ -307,6 +329,7 @@ export function detectAssetExtractionGaps(input: ExtractionGapInput): Extraction
     gaps,
     proposals,
     na,
+    naItems,
     checked: true,
     counts: {
       mentionedCharacters: mentioned.size,

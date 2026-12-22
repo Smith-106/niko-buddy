@@ -35,6 +35,7 @@ import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { buildContextPack, type ContextPack } from "../context/context-engine"
 import { DEFAULT_DEEP_CHAPTER_DEPS } from "./deep-chapter-generation"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
+import type { RuleStackEvalSummary } from "../review/review-pack-bridge"
 import { applyChapterContractCheck } from "./deep-chapter-runtime-support"
 import {
   buildDecisionGates,
@@ -97,6 +98,10 @@ export interface EvaluateChapterGatesResult {
   decisionGates: DeepChapterDecisionGates
   /** 本次 runFullReviewWithSixDim 产出的六维审查结果（透出供上层复用，避免重复调用六维 LLM）。 */
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** T24 核心规则栈评估摘要。 */
+  ruleStackSummary?: RuleStackEvalSummary
+  /** T24 Quality 9 条零 LLM 特征诊断（非阻断 info）。 */
+  qualityDiagnostics?: NovelReviewResult[]
   reviewParseFailed?: boolean
   /** A01: 语义审查是否对输入正文实跑（回调标记），不含 6 维与机械门。 */
   semanticReviewCompleted?: boolean
@@ -195,6 +200,8 @@ export async function evaluateChapterGates(
     reviewResults,
     decisionGates,
     dimensionResults: stage.dimensionResults,
+    ...(stage.ruleStackSummary ? { ruleStackSummary: stage.ruleStackSummary } : {}),
+    ...(stage.qualityDiagnostics ? { qualityDiagnostics: stage.qualityDiagnostics } : {}),
     reviewParseFailed: stage.reviewParseFailed,
     semanticReviewCompleted,
     llmMediated,

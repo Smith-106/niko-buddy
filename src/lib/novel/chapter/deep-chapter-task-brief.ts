@@ -271,7 +271,7 @@ function pickTaskBriefFallbackValue(...values: Array<string | null | undefined>)
     const normalized = sanitizeTaskBriefSourceText(value)
     if (normalized) return normalized
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive empty-string fallback for exhaustive switch */
   return ""
 }
 

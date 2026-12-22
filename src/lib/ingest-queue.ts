@@ -281,7 +281,7 @@ export async function cancelTask(taskId: string): Promise<void> {
     }
 
     // Clean up any files written by the interrupted ingest
-    /* v8 ignore next */
+    /* v8 ignore next -- cleanup written files on ingest retry/abort rollback */
     if (lastWrittenFiles.length > 0) {
       await cleanupWrittenFiles(currentProjectPath, lastWrittenFiles)
       lastWrittenFiles = []
@@ -319,7 +319,7 @@ export async function cancelAllTasks(): Promise<number> {
   }
   processing = false
 
-  /* v8 ignore next */
+  /* v8 ignore next -- cleanup written files on ingest failure rollback */
   if (lastWrittenFiles.length > 0) {
     await cleanupWrittenFiles(currentProjectPath, lastWrittenFiles)
     lastWrittenFiles = []
@@ -484,7 +484,7 @@ async function onQueueDrained(projectId: string, projectPath: string): Promise<v
   if (!processedSinceDrain) return
   // Stale-context guard — if we switched projects mid-drain, the sweep
   // would burn tokens analyzing the wrong project.
-  /* v8 ignore next */
+  /* v8 ignore next -- race guard: ignore queue drain completion after project switch */
   if (currentProjectId !== projectId) return
   processedSinceDrain = false
 

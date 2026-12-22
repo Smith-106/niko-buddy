@@ -23,6 +23,7 @@ import type {
 } from "../governance/rule-stack"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { SharedTextFeatures } from "./shared-text-features"
+import { buildQualityFeatureRules } from "./quality-feature-diagnostics"
 
 // ============================================================================
 // 类型与常量
@@ -127,22 +128,9 @@ export function createQualitySixDimPack(inputs: QualitySixDimInputs): RulePackDe
     }
   })
 
-  // 共享特征预计算消费方：结构统计 info 规则（P2 info 永不阻断；
-  // 句式/段落/n-gram 多样性作为结构平衡维的机械参照，一次扫描全局复用）。
-  const structureStatsRule: RuleDefinition = {
-    id: "six-dim.structure-stats",
-    gate: "quality",
-    dimensionId: "structural_balance",
-    run: (): readonly RawRuleFinding[] => {
-      const features = inputs.features
-      if (!features) return []
-      return [{
-        dimensionId: "structural_balance",
-        severity: "info",
-        message: `[共享特征预计算] 句 ${features.sentenceLengths.length} 句 (CV ${features.sentenceLengthCV.toFixed(3)}), 段 ${features.paragraphLengths.length} 段 (CV ${features.paragraphLengthCV.toFixed(3)}), 3-gram ${features.trigramUnique}/${features.trigramTotal} 唯一`,
-      }]
-    },
-  }
+  // 共享特征预计算消费方：9 条零 LLM 质量特征诊断规则（含 six-dim.structure-stats，
+  // 全部 P2 info 永不阻断、绝不覆盖 P0/P1；与六维投影共同覆盖 Quality 12/12 维）。
+  const featureRules = buildQualityFeatureRules(inputs.features)
 
-  return { id: QUALITY_SIX_DIM_PACK_ID, rules: [...dimRules, structureStatsRule] }
+  return { id: QUALITY_SIX_DIM_PACK_ID, rules: [...dimRules, ...featureRules] }
 }

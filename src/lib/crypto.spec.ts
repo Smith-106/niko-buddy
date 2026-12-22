@@ -48,15 +48,44 @@ afterEach(() => {
   delete (globalThis as { localStorage?: Storage }).localStorage
 })
 
-describe("getDeviceFingerprint", () => {
-  it("prefers a Tauri fingerprint and caches it", async () => {
+async function makeLegacyV1Ciphertext(plaintext: string, hexKey: string): Promise<string> {
+  const keyBytes = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) {
+    keyBytes[i] = parseInt(hexKey.slice(i * 2, i * 2 + 2), 16)
+  }
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"],
+  )
+  const nonce = new Uint8Array(12).fill(5)
+  const rawCipher = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce },
+      key,
+      new TextEncoder().encode(plaintext),
+    ),
+  )
+  const combined = new Uint8Array(12 + rawCipher.length)
+  combined.set(nonce, 0)
+  combined.set(rawCipher, 12)
+  let bin = ""
+  for (let i = 0; i < combined.length; i++) bin += String.fromCharCode(combined[i]!)
+  return "enc::v1::" + btoa(bin)
+}
+
+describe("device fingerprint resolution (via public encryptString / decryptString)", () => {
+  it("prefers a Tauri fingerprint and caches it across legacy enc::v1:: decryptions", async () => {
     vi.mocked(isTauri).mockReturnValue(true)
     vi.mocked(invoke).mockResolvedValue(hex64)
+    const legacyCipher = await makeLegacyV1Ciphertext("sk-cached-fp", hex64)
     const crypto = await loadCrypto()
-    expect(await crypto.getDeviceFingerprint()).toBe(hex64)
-    // second call returns the cache without re-invoking
+    expect(await crypto.decryptString(legacyCipher)).toBe("sk-cached-fp")
+    // second call returns the cached key/fingerprint without re-invoking
     vi.mocked(invoke).mockResolvedValue(hex64b)
-    expect(await crypto.getDeviceFingerprint()).toBe(hex64)
+    expect(await crypto.decryptString(legacyCipher)).toBe("sk-cached-fp")
     expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1)
   })
 
@@ -65,11 +94,15 @@ describe("getDeviceFingerprint", () => {
     try {
       vi.mocked(isTauri).mockReturnValue(true)
       vi.mocked(invoke).mockResolvedValue("short")
+      const dummyV1 = await makeLegacyV1Ciphertext("probe", hex64)
       const crypto = await loadCrypto()
-      const fp = await crypto.getDeviceFingerprint()
-      expect(fp).toHaveLength(64)
-      expect(globalThis.localStorage!.getItem(FALLBACK_KEY)).toBe(fp)
-      expect(warnSpy).toHaveBeenCalled()
+      await crypto.safeDecryptApiKey(dummyV1)
+      const stored = globalThis.localStorage!.getItem(FALLBACK_KEY)
+      expect(stored).toHaveLength(64)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[crypto] Device fingerprint too short, expected ≥64 chars, got:",
+        5,
+      )
     } finally {
       warnSpy.mockRestore()
     }
@@ -80,10 +113,32 @@ describe("getDeviceFingerprint", () => {
     try {
       vi.mocked(isTauri).mockReturnValue(true)
       vi.mocked(invoke).mockRejectedValue(new Error("no command"))
+      const dummyV1 = await makeLegacyV1Ciphertext("probe", hex64)
       const crypto = await loadCrypto()
-      const fp = await crypto.getDeviceFingerprint()
-      expect(fp).toHaveLength(64)
-      expect(warnSpy).toHaveBeenCalled()
+      await crypto.safeDecryptApiKey(dummyV1)
+      expect(globalThis.localStorage!.getItem(FALLBACK_KEY)).toHaveLength(64)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[crypto] Failed to get device fingerprint, using fallback:",
+        { name: "Error", message: "no command" },
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("sanitizes non-Error rejections when Tauri fingerprint invoke fails", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      vi.mocked(isTauri).mockReturnValue(true)
+      vi.mocked(invoke).mockRejectedValue("ipc-offline")
+      const dummyV1 = await makeLegacyV1Ciphertext("probe", hex64)
+      const crypto = await loadCrypto()
+      await crypto.safeDecryptApiKey(dummyV1)
+      expect(globalThis.localStorage!.getItem(FALLBACK_KEY)).toHaveLength(64)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[crypto] Failed to get device fingerprint, using fallback:",
+        "ipc-offline",
+      )
     } finally {
       warnSpy.mockRestore()
     }
@@ -92,18 +147,21 @@ describe("getDeviceFingerprint", () => {
   it("uses the stored fallback when present", async () => {
     vi.mocked(isTauri).mockReturnValue(false)
     globalThis.localStorage!.setItem(FALLBACK_KEY, hex64b)
+    const legacyCipher = await makeLegacyV1Ciphertext("sk-stored-fallback", hex64b)
     const crypto = await loadCrypto()
-    expect(await crypto.getDeviceFingerprint()).toBe(hex64b)
+    expect(await crypto.decryptString(legacyCipher)).toBe("sk-stored-fallback")
   })
 
   it("browser-only environment generates and persists a random fingerprint", async () => {
     vi.mocked(isTauri).mockReturnValue(false)
-    const crypto = await loadCrypto()
-    const fp = await crypto.getDeviceFingerprint()
+    const cryptoA = await loadCrypto()
+    const cipher = await cryptoA.encryptString("sk-web-persisted")
+    const fp = globalThis.localStorage!.getItem(FALLBACK_KEY)
     expect(fp).toHaveLength(64)
+    // fresh module reload reads the same persisted fallback from localStorage
+    const cryptoB = await loadCrypto()
+    expect(await cryptoB.decryptString(cipher)).toBe("sk-web-persisted")
     expect(globalThis.localStorage!.getItem(FALLBACK_KEY)).toBe(fp)
-    // not cached: a second call goes through the same path
-    expect(await crypto.getDeviceFingerprint()).toBe(fp)
   })
 })
 
@@ -222,9 +280,25 @@ describe("safe wrappers", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     try {
       expect(await crypto.safeDecryptApiKey("enc::v1::AAAA")).toBe("")
-      expect(warnSpy).toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[crypto] Decryption failed, keys may be mismatched:",
+        { name: "Error", message: "Ciphertext too short" },
+      )
     } finally {
       warnSpy.mockRestore()
+    }
+
+    const warnNonErrSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const decryptSpy = vi.spyOn(globalThis.crypto.subtle, "decrypt").mockRejectedValueOnce("raw-decrypt-failure")
+    try {
+      expect(await crypto.safeDecryptApiKey(enc)).toBe("")
+      expect(warnNonErrSpy).toHaveBeenCalledWith(
+        "[crypto] Decryption failed, keys may be mismatched:",
+        "raw-decrypt-failure",
+      )
+    } finally {
+      decryptSpy.mockRestore()
+      warnNonErrSpy.mockRestore()
     }
   })
 

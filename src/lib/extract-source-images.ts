@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Image extraction orchestration for the ingest pipeline.
  *
  * Dispatches to the Rust-side extraction commands based on file
@@ -14,6 +13,7 @@ import { isTauri } from "@/lib/platform"
 import { toast } from "@/lib/toast"
 import { safeUnlisten } from "@/lib/safe-unlisten"
 import { toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 
 /** Mirrors `commands::extract_images::SavedImage` on the Rust side. */
 export interface SavedImage {
@@ -111,7 +111,7 @@ export async function extractAndSaveSourceImages(
   } catch (err) {
     // ③-11：错误从静默吞错改为 toast 提示（保留 console.warn 供诊断）
     const message = toErrorMessage(err)
-    toast.error(`图片提取失败（${fileName}）：${message}`)
+    toast.error(i18n.t("activity.ingest.extractImagesFailed", { fileName, message }))
     console.warn(
       `[ingest:images] extraction failed for "${fileName}":`,
       message,

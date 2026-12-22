@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Utilities for managing LLM chat message size against token budgets.
  * Implements character-based trimming strategies to keep conversation history
  * within configurable limits while preserving user intent.
- * MIT licensed implementation.
  */
 
 import type { ChatMessage, ContentBlock } from "./llm-providers"

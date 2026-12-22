@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Outline chat store — persistent conversation state for the outline planning panel.
 
 import { create } from "zustand"

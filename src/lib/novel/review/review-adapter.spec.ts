@@ -1780,7 +1780,7 @@ describe("W1-03 门控优先级（Consistency P0 先于 Anti-AI P1）与过程�
     mocks.llmUsable = true
   })
 
-  it("P0 机械连续性 error 与 P1 机械 slop 阻断同时命中时：P0 恒前置且不被 P1 短路遮蔽", async () => {
+  it("P0 机械连续性 error 与 P1 机械 slop 阻断同时命中时：P0 触发规则栈硬短路并裁剪 P1，与后评估口径一致", async () => {
     mocks.slopBlock = true
     mocks.actionHitsOverride = [{ action: "皱眉", totalCount: 4 }]
     mocks.actionTextOverride = '重复动作: "皱眉"×4'
@@ -1793,20 +1793,22 @@ describe("W1-03 门控优先级（Consistency P0 先于 Anti-AI P1）与过程�
       chapter: 8,
     }]
 
+    let capturedStack: import("../governance/rule-stack").StackRunResult | undefined
     const results = await reviewChapter("E:/Novel", "正文", 8, {
       contextPack,
       novelConfig: { antiAiMode: "block" } as NovelConfig,
+      onRuleStackResult: (sr) => {
+        capturedStack = sr
+      },
     })
 
     expect(streamChatMock).not.toHaveBeenCalled()
-    expect(results).toHaveLength(3)
-    // 严格按 P0(consistency_mechanical) → P1(anti_ai slop) → P1(character_behavior) 排序
+    expect(capturedStack?.shortCircuited).toBe(true)
+    expect(capturedStack?.shortCircuitGate).toBe("consistency")
+    // 经 preEval.orderedFindings 短路裁剪后，仅返回 P0 consistency findings（P1 anti_ai/behavior 已被跳过）
+    expect(results).toHaveLength(1)
     expect(results[0]!.type).toBe("consistency_mechanical")
     expect(results[0]!.severity).toBe("error")
-    expect(results[1]!.type).toBe("anti_ai")
-    expect(results[1]!.severity).toBe("error")
-    expect(results[2]!.type).toBe("character_behavior")
-    expect(results[2]!.severity).toBe("warning")
   })
 
   it("P0 仅有 warning 但 P1 slop 触发阻断时：仍保留前置 P0 warning 不被吞掉", async () => {
@@ -1833,7 +1835,7 @@ describe("W1-03 门控优先级（Consistency P0 先于 Anti-AI P1）与过程�
     expect(results[1]!.severity).toBe("error")
   })
 
-  it("injectedContinuityResults 含 P0 error 时：与 P1 slop 并存仍以 P0 前置短路", async () => {
+  it("injectedContinuityResults 含 P0 error 时：与 P1 slop 并存以 P0 短路并裁剪 P1", async () => {
     mocks.slopBlock = true
     const injectedP0: NovelReviewResult = {
       severity: "error",
@@ -1844,16 +1846,19 @@ describe("W1-03 门控优先级（Consistency P0 先于 Anti-AI P1）与过程�
       suggestion: "删去越界认知",
     }
 
+    let capturedStack: import("../governance/rule-stack").StackRunResult | undefined
     const results = await reviewChapter("E:/Novel", "正文", 8, {
       contextPack,
       injectedContinuityResults: [injectedP0],
       novelConfig: { antiAiMode: "block" } as NovelConfig,
+      onRuleStackResult: (sr) => {
+        capturedStack = sr
+      },
     })
 
     expect(streamChatMock).not.toHaveBeenCalled()
-    expect(results[0]).toEqual(injectedP0)
-    expect(results[1]!.type).toBe("anti_ai")
-    expect(results[1]!.severity).toBe("error")
+    expect(capturedStack?.shortCircuitGate).toBe("consistency")
+    expect(results).toEqual([injectedP0])
   })
 })
 
@@ -2312,7 +2317,7 @@ describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
     streamChatMock.mockClear()
   })
 
-  it("injectedWorldConstraintResults 含 P0 error 时短路 LLM 审查且 P0 优先于 P1", async () => {
+  it("injectedWorldConstraintResults 含 P0 error 时短路 LLM 审查并按规则栈裁剪 P1", async () => {
     const prevSlop = mocks.slopBlock
     mocks.slopBlock = true
     try {
@@ -2325,6 +2330,7 @@ describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
         suggestion: "删除现代热武器设定",
       }
 
+      let capturedStack: import("../governance/rule-stack").StackRunResult | undefined
       const results = await reviewChapter("E:/Novel", "正文", 8, {
         contextPack,
         llmConfig,
@@ -2332,12 +2338,14 @@ describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
         injectedBookRulesResults: [],
         injectedWorldConstraintResults: [worldP0],
         novelConfig: { antiAiMode: "block" } as NovelConfig,
+        onRuleStackResult: (sr) => {
+          capturedStack = sr
+        },
       })
 
       expect(streamChatMock).not.toHaveBeenCalled()
-      expect(results[0]).toEqual(worldP0)
-      expect(results[1]!.type).toBe("anti_ai")
-      expect(results[1]!.severity).toBe("error")
+      expect(capturedStack?.shortCircuitGate).toBe("consistency")
+      expect(results).toEqual([worldP0])
     } finally {
       mocks.slopBlock = prevSlop
     }
@@ -2737,5 +2745,134 @@ describe("S1-A: 37 维审稿提示词清单、严格 JSON Schema 枚举与 resol
 
     const promptWithModality = buildReviewPrompt({ ...contextPack, temporalFacts: facts }, "测试正文")
     expect(promptWithModality).toContain("# canon 图事实（模态区分）")
+  })
+})
+
+describe("Wave 2B: T24 核心四包生产主链真接线验证", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.slopBlock = false
+    mocks.continuityFindingsOverride = undefined
+    mocks.actionHitsOverride = undefined
+    mocks.actionTextOverride = undefined
+  })
+
+  it("预检阶段真实装配 pack.continuity + pack.anti-ai-mech；后评估阶段真实装配 pack.anti-ai-llm + pack.quality-six-dim", async () => {
+    // 1) 无 LLM 路径 → 验证预检阶段真实执行 continuity-pack(14 规则) + anti-ai-mech-pack(14 规则) 并产出细粒度维
+    let preflightStack: import("../governance/rule-stack").StackRunResult | undefined
+    mocks.llmUsable = false
+    try {
+      await reviewChapter("E:/Novel", "说白了，这是因为他早有准备；换句话说，这意味着局面已定。", 8, {
+        contextPack,
+        novelMode: true,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        novelConfig: { antiAiMode: "warn" } as NovelConfig,
+        onRuleStackResult: (sr) => {
+          preflightStack = sr
+        },
+      })
+    } finally {
+      mocks.llmUsable = true
+    }
+    expect(preflightStack).toBeDefined()
+    expect(preflightStack!.executedRuleCount).toBeGreaterThanOrEqual(28)
+    expect(
+      preflightStack!.allFindings.some(
+        (f) => f.ruleId === "anti-ai-mech.slop-explanation" && f.dimensionId === "slop_explanation",
+      ),
+    ).toBe(true)
+
+    // 2) 完整 LLM 路径 → 验证后评估阶段真实执行 anti-ai-llm-pack + quality-six-dim-pack 且产出投影与共享特征诊断
+    let postStack: import("../governance/rule-stack").StackRunResult | undefined
+    streamChatMock.mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+      callbacks.onToken?.(JSON.stringify({
+        issues: [{
+          severity: "warning",
+          type: "translationese",
+          message: "段落存在轻微欧化译制腔",
+          evidence: "作为一名经验丰富的剑客",
+          relatedMemory: "",
+          suggestion: "改为更自然中文句式",
+        }],
+      }))
+      callbacks.onDone?.()
+    })
+    const results = await reviewChapter("E:/Novel", "主角推开祠堂木门，雨声落在青石阶上。\n\n「谁？」他压低声音。", 8, {
+      contextPack,
+      novelMode: true,
+      llmConfig,
+      injectedContinuityResults: [],
+      injectedBookRulesResults: [],
+      sixDimResults: {
+        thrill: {
+          dimensionKey: "thrill",
+          score: 8.6,
+          status: "pass",
+          summary: "爽点兑现良好",
+          thinking: "",
+          issues: [],
+        },
+      },
+      onRuleStackResult: (sr) => {
+        postStack = sr
+      },
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]!.type).toBe("translationese")
+    expect(postStack).toBeDefined()
+    expect(postStack!.executedRuleCount).toBeGreaterThanOrEqual(16)
+    expect(
+      postStack!.allFindings.some(
+        (f) => f.ruleId === "anti-ai-llm.projection" && f.dimensionId === "translationese",
+      ),
+    ).toBe(true)
+    expect(
+      postStack!.allFindings.some(
+        (f) => f.ruleId === "six-dim.thrill" && f.dimensionId === "thrill_density",
+      ),
+    ).toBe(true)
+    expect(
+      postStack!.allFindings.some(
+        (f) => f.ruleId === "quality-feature.dialogue-quality" && f.dimensionId === "dialogue_quality",
+      ),
+    ).toBe(true)
+  })
+
+  it("Wave 5B-2: reviewChapter 端到端产出 anti-ai-mech 细粒度维度并按 dimensionId 去重 behavioral_repetition", async () => {
+    mocks.actionHitsOverride = [{ action: "握紧拳头", totalCount: 4 }]
+    mocks.actionTextOverride = "角色「陈玄」动作「握紧拳头」重复 4 次"
+    mocks.llmUsable = false
+    try {
+      const text = [
+        "说白了，这一切原因在于他低估了对手，换句话说，这意味着局势彻底逆转。",
+        "综上所述，毫无疑问，不难发现总而言之这已是必然结局。",
+        "陈玄握紧拳头。陈玄又握紧拳头。陈玄第三次握紧拳头。陈玄第四次握紧拳头。",
+      ].join("\n")
+
+      const results = await reviewChapter("E:/Novel", text, 8, {
+        contextPack,
+        novelMode: true,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        novelConfig: { antiAiMode: "warn" } as NovelConfig,
+      })
+
+      expect(results.some((r) => r.dimensionId === "slop_explanation")).toBe(true)
+      expect(results.some((r) => r.dimensionId === "slop_summary")).toBe(true)
+      // behavioral_repetition 已由旧路径 behaviorReview（type="character_behavior"）覆盖，不得重复告警
+      const behaviorMatches = results.filter(
+        (r) =>
+          r.type === "character_behavior" ||
+          r.dimensionId === "behavioral_repetition" ||
+          r.type === "behavioral_repetition",
+      )
+      expect(behaviorMatches).toHaveLength(1)
+    } finally {
+      mocks.llmUsable = true
+      mocks.actionHitsOverride = undefined
+      mocks.actionTextOverride = undefined
+    }
   })
 })

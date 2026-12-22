@@ -161,7 +161,7 @@ export function parseDimensionReviewResult(
       parsed = greedy as Record<string, unknown>
     }
   } catch (error) {
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: JSON.parse only throws SyntaxError in standard JS */
     if (!(error instanceof SyntaxError)) {
       throw error
     }

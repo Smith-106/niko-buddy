@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Opens an external URL in the user's default browser.
  * Uses Tauri opener plugin when running as desktop app,
  * falls back to window.open for web environments.
- * MIT licensed implementation.
  */
 
 import { isTauri } from "@/lib/platform"
@@ -57,7 +57,7 @@ export async function openExternalUrl(url: string): Promise<void> {
     } catch (error) {
       console.warn(
         "[openExternalUrl] Tauri opener failed, falling back to window.open:",
-        error,
+        error instanceof Error ? { name: error.name, message: error.message } : toErrorMessage(error),
       )
     }
   }

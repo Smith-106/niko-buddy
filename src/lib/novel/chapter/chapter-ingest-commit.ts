@@ -191,6 +191,70 @@ async function runCommitSnapshotValidation(pp: string, snapshot: ChapterSnapshot
   }
 }
 
+async function syncSnapshotToFactsStore(pp: string, committedSnapshot: ChapterSnapshot): Promise<boolean> {
+  // 54 号设计 ③: facts-store 接线 (graphiti Fact 契约吸收)。
+  // newCanonFacts → facts 表 (JSON 文件唯一持久化源, ADR-26 无第二真源);
+  // 投影层 (temporal-memory) 仍为派生视图。additive: 写入失败仅 warn 不阻塞 ingest;
+  // 文件不存在自动重建 (emptyFactsFile)。
+  try {
+    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, recordEpisode } = await import("../canon/facts-store")
+    const factsPath = `${pp}/.novel/facts.json`
+    const canonFacts = committedSnapshot.newCanonFacts ?? []
+    // 项目级 facts 锁内完成读-改-写：同章同 source+valid_at+subject+predicate+object
+    // 重放复用既有行（含已退役行，绝不复活）；跨章/异源不去重、无遗漏删除。
+    // 表缺失 → 空表 fallback（与既有契约一致）；损坏/权限失败 → 外层 warn +
+    // factsStoreFailed，绝不把不可读的旧表当空表覆写。
+    // 空 canonFacts 仍保持既有一次读表契约。
+    await withProjectLock(`facts:${pp}`, async () => {
+      // 读失败与 JSON 解析失败分离：parse 错误绝不落 not-found 空表分支。
+      let raw: string | undefined
+      try {
+        raw = await readFile(factsPath)
+      } catch (err) {
+        if (!(await isMissingFile(factsPath, err))) {
+          throw err
+        }
+        // ISS-20260709-025 PAT-IM2: 记诊断（首次建表为预期路径，warn 弱提示），控制流不变。
+        logger.warn("Chapter Ingest", "facts file missing, rebuild empty (non-fatal)", { error: toErrorMessage(err) })
+      }
+      const factsState = raw === undefined ? emptyFactsFile() : loadFactsFile(raw, { strict: true })
+      if (canonFacts.length > 0) {
+        const source = "chapter-ingest newCanonFacts"
+        let next = factsState
+        const factIds = new Set<string>()
+        for (const object of canonFacts) {
+          const subject = parseFactsSubject(object)
+          const predicate = "状态"
+          const existing = next.facts.find(f => f.source === source && f.valid_at === committedSnapshot.chapterNumber && f.subject === subject && f.predicate === predicate && f.object === object)
+          if (existing) { factIds.add(existing.id); continue }
+          // 分配守卫：next_id 溢出或将生成 id 与既有行冲突 → 拒绝覆写（非致命上抛）。
+          if (next.next_id >= Number.MAX_SAFE_INTEGER
+            || next.facts.some(f => f.id === `fact-${next.next_id}`)) {
+            throw new Error("Invalid facts.json store; refusing to overwrite.")
+          }
+          next = addFact(next, { subject, predicate, object, valid_at: committedSnapshot.chapterNumber, source })
+          factIds.add(next.facts[next.facts.length - 1]!.id)
+        }
+        const previousIds = new Set(factsState.episodes.find(e => e.chapter === committedSnapshot.chapterNumber)?.fact_ids)
+        if (next !== factsState || [...factIds].some(id => !previousIds.has(id))) {
+          const added = next.facts.length - factsState.facts.length
+          next = recordEpisode(next, committedSnapshot.chapterNumber, [...factIds])
+          await writeFileAtomic(factsPath, saveFactsFile(next))
+          // 54 ③ 读侧接线：facts.json 变更后失效 temporal cache（空路径键 0:0:0:0 不变）
+          clearTemporalFactsCache(pp)
+          logger.info("Chapter Ingest", `facts-store ADD ${added} facts (chapter ${committedSnapshot.chapterNumber})`)
+        }
+      }
+    })
+    return false
+  } catch (err) {
+    logger.warn("Chapter Ingest", "facts-store write skipped", {
+      error: toErrorMessage(err),
+    })
+    return true
+  }
+}
+
 /**
  * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验与
  * facts-store 仍非致命（降级为 warn + factsStoreFailed 标志）。
@@ -271,67 +335,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
   // Canon/receipt 共用这一个值（snapshot JSON 可能含 extraction 时不存在的新身份）。
   const committedSnapshot = persisted.snapshot
 
-  // 54 号设计 ③: facts-store 接线 (graphiti Fact 契约吸收)。
-  // newCanonFacts → facts 表 (JSON 文件唯一持久化源, ADR-26 无第二真源);
-  // 投影层 (temporal-memory) 仍为派生视图。additive: 写入失败仅 warn 不阻塞 ingest;
-  // 文件不存在自动重建 (emptyFactsFile)。
-  let factsStoreFailed = false
-  try {
-    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, recordEpisode } = await import("../canon/facts-store")
-    const factsPath = `${pp}/.novel/facts.json`
-    const canonFacts = committedSnapshot.newCanonFacts ?? []
-    // 项目级 facts 锁内完成读-改-写：同章同 source+valid_at+subject+predicate+object
-    // 重放复用既有行（含已退役行，绝不复活）；跨章/异源不去重、无遗漏删除。
-    // 表缺失 → 空表 fallback（与既有契约一致）；损坏/权限失败 → 外层 warn +
-    // factsStoreFailed，绝不把不可读的旧表当空表覆写。
-    // 空 canonFacts 仍保持既有一次读表契约。
-    await withProjectLock(`facts:${pp}`, async () => {
-      // 读失败与 JSON 解析失败分离：parse 错误绝不落 not-found 空表分支。
-      let raw: string | undefined
-      try {
-        raw = await readFile(factsPath)
-      } catch (err) {
-        if (!(await isMissingFile(factsPath, err))) {
-          throw err
-        }
-        // ISS-20260709-025 PAT-IM2: 记诊断（首次建表为预期路径，warn 弱提示），控制流不变。
-        logger.warn("Chapter Ingest", "facts file missing, rebuild empty (non-fatal)", { error: toErrorMessage(err) })
-      }
-      const factsState = raw === undefined ? emptyFactsFile() : loadFactsFile(raw, { strict: true })
-      if (canonFacts.length > 0) {
-        const source = "chapter-ingest newCanonFacts"
-        let next = factsState
-        const factIds = new Set<string>()
-        for (const object of canonFacts) {
-          const subject = parseFactsSubject(object)
-          const predicate = "状态"
-          const existing = next.facts.find(f => f.source === source && f.valid_at === committedSnapshot.chapterNumber && f.subject === subject && f.predicate === predicate && f.object === object)
-          if (existing) { factIds.add(existing.id); continue }
-          // 分配守卫：next_id 溢出或将生成 id 与既有行冲突 → 拒绝覆写（非致命上抛）。
-          if (next.next_id >= Number.MAX_SAFE_INTEGER
-            || next.facts.some(f => f.id === `fact-${next.next_id}`)) {
-            throw new Error("Invalid facts.json store; refusing to overwrite.")
-          }
-          next = addFact(next, { subject, predicate, object, valid_at: committedSnapshot.chapterNumber, source })
-          factIds.add(next.facts[next.facts.length - 1]!.id)
-        }
-        const previousIds = new Set(factsState.episodes.find(e => e.chapter === committedSnapshot.chapterNumber)?.fact_ids)
-        if (next !== factsState || [...factIds].some(id => !previousIds.has(id))) {
-          const added = next.facts.length - factsState.facts.length
-          next = recordEpisode(next, committedSnapshot.chapterNumber, [...factIds])
-          await writeFileAtomic(factsPath, saveFactsFile(next))
-          // 54 ③ 读侧接线：facts.json 变更后失效 temporal cache（空路径键 0:0:0:0 不变）
-          clearTemporalFactsCache(pp)
-          logger.info("Chapter Ingest", `facts-store ADD ${added} facts (chapter ${committedSnapshot.chapterNumber})`)
-        }
-      }
-    })
-  } catch (err) {
-    factsStoreFailed = true
-    logger.warn("Chapter Ingest", "facts-store write skipped", {
-      error: toErrorMessage(err),
-    })
-  }
+  const factsStoreFailed = await syncSnapshotToFactsStore(pp, committedSnapshot)
 
   // T16 / F-14: canon 影子双写钩子（仅 final/accepted 章触发，deps 缺省空操作）。
   // reject 先于双写断言：draft 章提前 return（not_final）不触达此处。

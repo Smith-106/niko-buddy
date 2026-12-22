@@ -19,7 +19,7 @@ import type { AntiAiAnalysisReport, AntiAiTextOrigin } from "./anti-ai-candidate
 import type { SlopReport } from "./mechanical-slop-detector"
 import type { AntiAiMode } from "../novel-session-status"
 import type { GateVerdict } from "../governance/rule-stack"
-import { todayStamp } from "@/lib/utils"
+import { logger, todayStamp } from "@/lib/utils"
 
 // ── 常量（规格 §1/§3） ──────────────────────────────────────────────────────
 export const TELEMETRY_SCHEMA_VERSION = "qm-anti-ai-telemetry/1.0" as const
@@ -195,8 +195,11 @@ export async function pruneExpiredSegments(
       try {
         await deps.deleteFile(`${dir}/${name}`)
         removed++
-      } catch {
-        /* 非致命 */
+      } catch (err) {
+        /* 非致命（CWE-532 脱敏：不记录路径或错误正文） */
+        logger.warn("AntiAiTelemetrySink", "pruneExpiredSegments delete failed", {
+          errorType: err instanceof Error ? err.name : typeof err,
+        })
       }
     }
   }
@@ -254,9 +257,12 @@ export function createAntiAiTelemetrySink(
       await d.createDirectory(dir)
       const body = seg.lines.join("\n") + "\n"
       await d.writeFile(seg.path, body)
-    } catch {
+    } catch (err) {
       // 非致命（审计投影先例）：写失败丢缓冲尾，遥测非真源可接受
-      // 此处不 rethrow，调用方 fire-and-forget
+      // 此处不 rethrow，调用方 fire-and-forget（CWE-532 脱敏）
+      logger.warn("AntiAiTelemetrySink", "doFlush failed (non-fatal)", {
+        errorType: err instanceof Error ? err.name : typeof err,
+      })
     }
   }
 
@@ -312,8 +318,11 @@ export function createAntiAiTelemetrySink(
       // 退出时清理过期段（best-effort）
       try {
         await pruneExpiredSegments(dir, d.now(), d)
-      } catch {
-        /* 非致命 */
+      } catch (err) {
+        /* 非致命（CWE-532 脱敏） */
+        logger.warn("AntiAiTelemetrySink", "dispose pruneExpiredSegments failed", {
+          errorType: err instanceof Error ? err.name : typeof err,
+        })
       }
     },
     currentSegmentPath() {

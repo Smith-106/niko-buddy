@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { runAppUpdateFlow, checkForAppUpdate } from "./app-updater"
 import { isTauri } from "@/lib/platform"
 import { check } from "@tauri-apps/plugin-updater"
-import { confirm, message } from "@tauri-apps/plugin-dialog"
+import { requestConfirm } from "@/lib/confirm-dialog"
+import { toast } from "@/lib/toast"
 
 vi.mock("@/lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/platform")>()
@@ -11,7 +12,15 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   }
 })
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn() }))
-vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(), message: vi.fn() }))
+vi.mock("@/lib/confirm-dialog", () => ({ requestConfirm: vi.fn() }))
+vi.mock("@/lib/toast", () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+  },
+}))
 
 function createBindings() {
   return {
@@ -79,8 +88,10 @@ describe("runAppUpdateFlow — full-coverage extensions", () => {
     vi.restoreAllMocks()
     vi.mocked(isTauri).mockReset()
     vi.mocked(check).mockReset()
-    vi.mocked(confirm).mockReset()
-    vi.mocked(message).mockReset()
+    vi.mocked(requestConfirm).mockReset()
+    vi.mocked(toast.error).mockReset()
+    vi.mocked(toast.warning).mockReset()
+    vi.mocked(toast.info).mockReset()
   })
 
   it("returns no_update immediately when not running in Tauri", async () => {
@@ -298,8 +309,10 @@ describe("checkForAppUpdate — full-coverage extensions", () => {
     vi.restoreAllMocks()
     vi.mocked(isTauri).mockReset()
     vi.mocked(check).mockReset()
-    vi.mocked(confirm).mockReset()
-    vi.mocked(message).mockReset()
+    vi.mocked(requestConfirm).mockReset()
+    vi.mocked(toast.error).mockReset()
+    vi.mocked(toast.warning).mockReset()
+    vi.mocked(toast.info).mockReset()
   })
 
   it("does nothing when not running in Tauri", async () => {
@@ -311,16 +324,67 @@ describe("checkForAppUpdate — full-coverage extensions", () => {
     expect(check).not.toHaveBeenCalled()
   })
 
-  it("runs the update flow when running in Tauri", async () => {
+  it("runs the update flow with app-themed requestConfirm when running in Tauri", async () => {
     vi.mocked(isTauri).mockReturnValue(true)
     vi.mocked(check).mockResolvedValue({ version: "2.2.29", body: "" } as never)
-    vi.mocked(confirm).mockResolvedValue(false)
-    vi.mocked(message).mockResolvedValue("Ok")
+    vi.mocked(requestConfirm).mockResolvedValue(false)
 
     await checkForAppUpdate()
 
     expect(check).toHaveBeenCalled()
-    expect(confirm).toHaveBeenCalled()
+    expect(requestConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "发现新版本",
+        confirmLabel: "立即更新",
+        cancelLabel: "稍后再说",
+        variant: "default",
+      }),
+    )
+  })
+
+  it("reports download failures via app-themed toast.error instead of native dialog", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(check).mockResolvedValue({
+      version: "2.2.29",
+      body: "",
+      download: vi.fn().mockRejectedValue(new Error("timeout")),
+      install: vi.fn(),
+    } as never)
+    vi.mocked(requestConfirm).mockResolvedValueOnce(true)
+
+    await checkForAppUpdate()
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("下载更新失败：timeout"))
+  })
+
+  it("localizes prompts and error notifications when UI locale is en", async () => {
+    const { default: i18n } = await import("@/i18n")
+    const prevLang = i18n.language
+    try {
+      await i18n.changeLanguage("en")
+      vi.mocked(isTauri).mockReturnValue(true)
+      vi.mocked(check).mockResolvedValue({
+        version: "2.2.29",
+        body: "Bug fixes",
+        download: vi.fn().mockRejectedValue(new Error("offline")),
+        install: vi.fn(),
+      } as never)
+      vi.mocked(requestConfirm).mockResolvedValueOnce(true)
+
+      await checkForAppUpdate()
+
+      expect(requestConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Update Available",
+          confirmLabel: "Update Now",
+          cancelLabel: "Later",
+        }),
+      )
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Failed to download update: offline"))
+      expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/[\u4e00-\u9fff]/))
+    } finally {
+      await i18n.changeLanguage(prevLang)
+    }
   })
 
   it("logs a warning when the update check throws", async () => {

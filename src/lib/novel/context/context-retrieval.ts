@@ -318,7 +318,7 @@ function buildUnifiedCandidates(
   const out: UnifiedCandidateItem[] = []
   for (const item of raw) {
     const path = typeof item.path === "string" ? item.path : ""
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive fallback when retrieval item snippet is undefined */
     const snippet = item.snippet ?? ""
     if (!snippet || !path || isHistoricalProjectionSnippet(path, snippet)) continue
     if (!isAuthoritativeGenerationPath(path)) continue

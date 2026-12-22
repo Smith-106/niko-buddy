@@ -79,6 +79,7 @@ import {
   chapterSnapshotPath,
   classifyBackfillMerge,
   collectSnapshotCandidateKeys,
+  computeFactSemanticKey,
   createOldEdgeIdResolver,
   filterBackfillRange,
   parseChapterSnapshotFileName,
@@ -289,19 +290,130 @@ export interface SupersedeDivergence {
   newDigest: string
 }
 
+interface ExistingEpisodeRecord {
+  id: string
+  digest: string
+  summary: string
+}
+
+interface NewEpisodeCandidate {
+  slot: number
+  digest: string
+  semanticKey: string | null
+}
+
+function extractEpisodeFactText(op: CanonDualWriteOp): string {
+  if (op.canonPayload.kind === "episode" && typeof op.canonPayload.episode.summary === "string") {
+    return op.canonPayload.episode.summary
+  }
+  if (op.content && typeof op.content === "object" && "fact" in op.content) {
+    const rawFact = (op.content as { fact?: unknown }).fact
+    return typeof rawFact === "string" ? rawFact : ""
+  }
+  return ""
+}
+
+function collectNewEpisodeCandidates(
+  episodeOps: readonly CanonDualWriteOp[],
+  chapterKey: string,
+): {
+  candidates: NewEpisodeCandidate[]
+  bySlot: Map<number, NewEpisodeCandidate>
+  digestSet: Set<string>
+} {
+  const candidates: NewEpisodeCandidate[] = []
+  const bySlot = new Map<number, NewEpisodeCandidate>()
+  const digestSet = new Set<string>()
+  for (let i = 0; i < episodeOps.length; i++) {
+    const op = episodeOps[i]!
+    if (!op.digest) continue
+    const candidate: NewEpisodeCandidate = {
+      slot: i,
+      digest: op.digest,
+      semanticKey: computeFactSemanticKey(extractEpisodeFactText(op), chapterKey),
+    }
+    candidates.push(candidate)
+    bySlot.set(i, candidate)
+    digestSet.add(op.digest)
+  }
+  return { candidates, bySlot, digestSet }
+}
+
+function createSemanticDigestClaimer(
+  candidates: readonly NewEpisodeCandidate[],
+  bySlot: ReadonlyMap<number, NewEpisodeCandidate>,
+  existingAllDigests: ReadonlySet<string>,
+  chapterKey: string,
+): (oldSummary: string, preferredSlot?: number) => string {
+  const addedCandidates = candidates.filter((c) => !existingAllDigests.has(c.digest))
+  const consumedAddedIndices = new Set<number>()
+  const addedBySemanticKey = new Map<string, number[]>()
+  for (let idx = 0; idx < addedCandidates.length; idx++) {
+    const key = addedCandidates[idx]!.semanticKey
+    if (!key) continue
+    const bucket = addedBySemanticKey.get(key)
+    if (bucket) bucket.push(idx)
+    else addedBySemanticKey.set(key, [idx])
+  }
+
+  return (oldSummary: string, preferredSlot?: number): string => {
+    const oldKey = computeFactSemanticKey(oldSummary, chapterKey)
+    const bucket = oldKey ? addedBySemanticKey.get(oldKey) : undefined
+    const semanticIdx = bucket?.find((idx) => !consumedAddedIndices.has(idx))
+    if (semanticIdx !== undefined) {
+      consumedAddedIndices.add(semanticIdx)
+      return addedCandidates[semanticIdx]!.digest
+    }
+    if (preferredSlot !== undefined) {
+      const slotCandidate = bySlot.get(preferredSlot)
+      if (slotCandidate) {
+        const addedIdx = addedCandidates.findIndex(
+          (c, idx) => !consumedAddedIndices.has(idx) && c.digest === slotCandidate.digest,
+        )
+        if (addedIdx >= 0) consumedAddedIndices.add(addedIdx)
+        return slotCandidate.digest
+      }
+    }
+    const nextIdx = addedCandidates.findIndex((_c, idx) => !consumedAddedIndices.has(idx))
+    if (nextIdx >= 0) {
+      consumedAddedIndices.add(nextIdx)
+      return addedCandidates[nextIdx]!.digest
+    }
+    return candidates[0]!.digest
+  }
+}
+
+function partitionExistingEpisodes(existing: readonly ExistingEpisodeRecord[]): {
+  legacyEntries: Array<{ slot: number; digest: string; summary: string }>
+  digestEntries: ExistingEpisodeRecord[]
+  allDigests: Set<string>
+} {
+  const legacyEntries: Array<{ slot: number; digest: string; summary: string }> = []
+  const digestEntries: ExistingEpisodeRecord[] = []
+  const allDigests = new Set<string>()
+  for (const ep of existing) {
+    if (ep.digest) allDigests.add(ep.digest)
+    const legacyMatch = /^ch\d+-fact(\d+)$/.exec(ep.id)
+    if (legacyMatch) {
+      legacyEntries.push({ slot: Number(legacyMatch[1]), digest: ep.digest, summary: ep.summary })
+    } else if (/^ch\d+-ep-[0-9a-f]{12}$/i.test(ep.id)) {
+      digestEntries.push(ep)
+    }
+  }
+  return { legacyEntries, digestEntries, allDigests }
+}
+
 /**
  * 检测回填 ops 与已存 episodes 的 digest 分歧。
  *
  * 逻辑：
  * 1. 查询该章已存 episodes（经 canon_query_episodes IPC）
- * 2. 按 episode id 中的槽位索引（ch{n}-fact{i}）分组
- * 3. 对每个新 op，若同槽位已存在 episode 且 digest 不同 → 分歧
+ * 2. 无论旧格式（`ch{n}-fact{i}`）还是新格式（`ch{n}-ep-{hash12}`），凡旧 `digest` 仍存在于
+ *    本次新 ops 的 `newEpisodeDigestSet` 中的记录一律视为移位保留，彻底消除插删重排导致的假阳性
+ * 3. 对真正失效的旧 episode，优先通过 `computeFactSemanticKey` 按归一化 `(subject, predicate)`
+ *    语义键与未配对的新增 episode digest 精准对齐；仅在旧 summary 缺失或无同语义键命中时，
+ *    回退旧槽位 / 新增顺序 / 首个新 digest
  * 4. 返回分歧列表（旧行与新行语义并存但需封顶旧边）
- *
- * ## 已知限制（fact槽位位置索引漂移）
- *   同一事实在章节间插入/删除导致 fact[i] 语义漂移时，槽位 i 对应的
- *   旧行与新行可能不是同一事实（false positive divergence）。本轮不修
- *   schema——后续需按事实语义匹配（而非槽位索引）检测分歧。
  *
  * @param projectPath 项目路径（canon DB projectId）
  * @param chapter    章节号
@@ -316,13 +428,15 @@ export async function detectSupersedeDivergences(
   const episodeOps = ops.filter((op) => op.canonPayload.kind === "episode")
   if (episodeOps.length === 0) return []
 
-  // 查询已存 episodes
-  let existing: Array<{ id: string; digest: string }>
+  let existing: ExistingEpisodeRecord[]
   try {
     const res = await queryEpisodesByChapter(projectPath, chapter)
-    existing = res.episodes.map((ep) => ({ id: ep.id, digest: ep.digest }))
+    existing = res.episodes.map((ep) => ({
+      id: ep.id,
+      digest: ep.digest,
+      summary: typeof ep.summary === "string" ? ep.summary : "",
+    }))
   } catch (err) {
-    // 查询失败（如 DB 未初始化）→ 视为无已存数据，无分歧
     logger.warn("canon-backfill", "queryEpisodesByChapter failed, skipping divergence check", {
       chapter,
       error: toErrorMessage(err),
@@ -331,53 +445,33 @@ export async function detectSupersedeDivergences(
   }
   if (existing.length === 0) return []
 
-  // 1) 历史兼容：旧槽位格式 episode id = "ch{n}-fact{i}" → 按槽位 i 对比
-  const existingBySlot = new Map<number, string>()
-  const existingDigestEntries: Array<{ id: string; digest: string }> = []
-  const existingAllDigests = new Set<string>()
-  for (const ep of existing) {
-    if (ep.digest) existingAllDigests.add(ep.digest)
-    const legacyMatch = /^ch\d+-fact(\d+)$/.exec(ep.id)
-    if (legacyMatch) {
-      const slot = Number(legacyMatch[1])
-      existingBySlot.set(slot, ep.digest)
-    } else if (/^ch\d+-ep-[0-9a-f]{12}$/i.test(ep.id)) {
-      existingDigestEntries.push(ep)
-    }
-  }
+  const chapterKey = `ch${chapter}`
+  const { legacyEntries, digestEntries, allDigests } = partitionExistingEpisodes(existing)
+  const { candidates, bySlot, digestSet } = collectNewEpisodeCandidates(episodeOps, chapterKey)
+  if (candidates.length === 0) return []
 
+  const claimPairedNewDigest = createSemanticDigestClaimer(candidates, bySlot, allDigests, chapterKey)
   const divergences: SupersedeDivergence[] = []
   const recordedOldDigests = new Set<string>()
-  const newEpisodeDigests: string[] = []
-  const newEpisodeDigestSet = new Set<string>()
-  for (let i = 0; i < episodeOps.length; i++) {
-    const op = episodeOps[i]!
-    const newDigest = op.digest
-    if (!newDigest) continue
-    newEpisodeDigests.push(newDigest)
-    newEpisodeDigestSet.add(newDigest)
-    const oldDigest = existingBySlot.get(i)
-    if (oldDigest != null && oldDigest !== newDigest) {
-      divergences.push({ slot: i, oldDigest, newDigest })
-      recordedOldDigests.add(oldDigest)
+  const shouldInspect = (digest: string) =>
+    Boolean(digest) && !digestSet.has(digest) && !recordedOldDigests.has(digest)
+
+  // 1) 历史兼容：旧格式 ch{n}-fact{i}（先按 digest 集合差豁免移位保留事实，再优先按语义键/槽位配对）
+  for (const ep of legacyEntries) {
+    if (!shouldInspect(ep.digest)) continue
+    const pairedNewDigest = claimPairedNewDigest(ep.summary, ep.slot)
+    if (pairedNewDigest !== ep.digest) {
+      divergences.push({ slot: ep.slot, oldDigest: ep.digest, newDigest: pairedNewDigest })
+      recordedOldDigests.add(ep.digest)
     }
   }
 
-  // 2) 新格式 content-digest ID（ch{n}-ep-{hash12}）：按 digest 集合差检测失效旧事实，
-  //    消除重排导致的假阳性分歧。
-  if (existingDigestEntries.length > 0 && newEpisodeDigests.length > 0) {
-    const addedDigests = newEpisodeDigests.filter((d) => !existingAllDigests.has(d))
-    let addCursor = 0
-    for (let idx = 0; idx < existingDigestEntries.length; idx++) {
-      const ep = existingDigestEntries[idx]!
-      if (!ep.digest || newEpisodeDigestSet.has(ep.digest) || recordedOldDigests.has(ep.digest)) {
-        continue
-      }
-      const pairedNewDigest = addedDigests[addCursor] ?? newEpisodeDigests[0]!
-      addCursor += 1
-      divergences.push({ slot: idx, oldDigest: ep.digest, newDigest: pairedNewDigest })
-      recordedOldDigests.add(ep.digest)
-    }
+  // 2) 新格式 content-digest ID（ch{n}-ep-{hash12}）：按 digest 集合差检测失效旧事实，并按语义键精准配对
+  for (let idx = 0; idx < digestEntries.length; idx++) {
+    const ep = digestEntries[idx]!
+    if (!shouldInspect(ep.digest)) continue
+    divergences.push({ slot: idx, oldDigest: ep.digest, newDigest: claimPairedNewDigest(ep.summary) })
+    recordedOldDigests.add(ep.digest)
   }
 
   return divergences

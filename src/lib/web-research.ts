@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Web research utilities: URL extraction, search orchestration,
  * HTML-to-text conversion, and context assembly for LLM prompts.
- * MIT License — independently implemented.
  */
 
 import type { SearchApiConfig } from "@/stores/wiki-store"

@@ -395,6 +395,90 @@ async function runInteractiveSnapshotPreviewValidation(
   return { validationClone, warnings, validationWarnings }
 }
 
+function parseAndNormalizeInteractiveSnapshot(
+  rawJsonText: string,
+  chapterNumber: number,
+):
+  | { ok: true; snapshot: ChapterSnapshot }
+  | { ok: false; errorCode: PrepareInteractiveSnapshotErrorCode; error: string } {
+  const jsonText = extractJsonObjectFromModelText(rawJsonText)
+  if (!jsonText) {
+    return {
+      ok: false,
+      errorCode: "no_json_found",
+      error: "未在粘贴内容中检测到合法的 JSON 对象（请粘贴完整的 ```json ... ``` 代码块）",
+    }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(jsonText)
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      error: `快照 JSON 解析失败：${toErrorMessage(err)}`,
+    }
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      errorCode: "invalid_snapshot_shape",
+      error: "快照 JSON 根节点必须是对象",
+    }
+  }
+
+  const rawRecord = parsed as Record<string, unknown>
+  if (rawRecord.chapterNumber !== undefined && rawRecord.chapterNumber !== null) {
+    const parsedNum = parseChapterNumber(rawRecord.chapterNumber)
+    if (parsedNum !== chapterNumber) {
+      return {
+        ok: false,
+        errorCode: "snapshot_chapter_mismatch",
+        error: `JSON 中的 chapterNumber（${String(rawRecord.chapterNumber)}）与目标章号（${chapterNumber}）不一致`,
+      }
+    }
+  }
+
+  const normalized = normalizeChapterSnapshot(
+    {
+      ...rawRecord,
+      chapterId: `chapter-${chapterNumber}`,
+      chapterNumber,
+      // 剥离外部不可信的持久化身份与历史字段，由 commit 阶段从磁盘真源安全派生。
+      sourceType: undefined,
+      sourceSequence: undefined,
+      revision: undefined,
+      snapshotId: undefined,
+      supersedes: undefined,
+      isHistorical: undefined,
+      memorySyncedAt: undefined,
+      entityIsNew: {},
+      validationWarnings: [],
+    },
+    { chapterId: `chapter-${chapterNumber}`, chapterNumber },
+  )
+  if (!normalized) {
+    return {
+      ok: false,
+      errorCode: "invalid_snapshot_shape",
+      error: "无法将 JSON 规范化为合法的 ChapterSnapshot",
+    }
+  }
+
+  const canonicalized = canonicalizeSnapshotCharacters(normalized)
+  if (isSnapshotSemanticallyEmpty(canonicalized)) {
+    return {
+      ok: false,
+      errorCode: "empty_snapshot",
+      error: "快照内容为空（摘要、人物、事件、设定等核心字段均为空），拒绝入库",
+    }
+  }
+
+  return { ok: true, snapshot: canonicalized }
+}
+
 /**
  * 阶段 1（严格只读，零磁盘写入）：
  * 解析并校验正式章源与用户粘贴的 Antigravity JSON 输出，生成可直接提交的 `PreparedChapterIngest` 与人类可读同步预览。
@@ -483,80 +567,11 @@ export async function prepareInteractiveChapterSnapshot(
     }
   }
 
-  const jsonText = extractJsonObjectFromModelText(rawJsonText)
-  if (!jsonText) {
-    return {
-      ok: false,
-      errorCode: "no_json_found",
-      error: "未在粘贴内容中检测到合法的 JSON 对象（请粘贴完整的 ```json ... ``` 代码块）",
-    }
+  const parsedSnapshot = parseAndNormalizeInteractiveSnapshot(rawJsonText, chapterNumber)
+  if (!parsedSnapshot.ok) {
+    return parsedSnapshot
   }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(jsonText)
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: "invalid_json",
-      error: `快照 JSON 解析失败：${toErrorMessage(err)}`,
-    }
-  }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {
-      ok: false,
-      errorCode: "invalid_snapshot_shape",
-      error: "快照 JSON 根节点必须是对象",
-    }
-  }
-
-  const rawRecord = parsed as Record<string, unknown>
-  if (rawRecord.chapterNumber !== undefined && rawRecord.chapterNumber !== null) {
-    const parsedNum = parseChapterNumber(rawRecord.chapterNumber)
-    if (parsedNum !== chapterNumber) {
-      return {
-        ok: false,
-        errorCode: "snapshot_chapter_mismatch",
-        error: `JSON 中的 chapterNumber（${String(rawRecord.chapterNumber)}）与目标章号（${chapterNumber}）不一致`,
-      }
-    }
-  }
-
-  const normalized = normalizeChapterSnapshot(
-    {
-      ...rawRecord,
-      chapterId: `chapter-${chapterNumber}`,
-      chapterNumber,
-      // 剥离外部不可信的持久化身份与历史字段，由 commit 阶段从磁盘真源安全派生。
-      sourceType: undefined,
-      sourceSequence: undefined,
-      revision: undefined,
-      snapshotId: undefined,
-      supersedes: undefined,
-      isHistorical: undefined,
-      memorySyncedAt: undefined,
-      entityIsNew: {},
-      validationWarnings: [],
-    },
-    { chapterId: `chapter-${chapterNumber}`, chapterNumber },
-  )
-  if (!normalized) {
-    return {
-      ok: false,
-      errorCode: "invalid_snapshot_shape",
-      error: "无法将 JSON 规范化为合法的 ChapterSnapshot",
-    }
-  }
-
-  const canonicalized = canonicalizeSnapshotCharacters(normalized)
-  if (isSnapshotSemanticallyEmpty(canonicalized)) {
-    return {
-      ok: false,
-      errorCode: "empty_snapshot",
-      error: "快照内容为空（摘要、人物、事件、设定等核心字段均为空），拒绝入库",
-    }
-  }
+  const canonicalized = parsedSnapshot.snapshot
 
   const { validationClone, warnings, validationWarnings } = await runInteractiveSnapshotPreviewValidation(
     target.pp,

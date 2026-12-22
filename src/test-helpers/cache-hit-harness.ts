@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * G4b: 前缀缓存命中统计 harness（可重复跑出数字，**不把自测值当成上游回报**）。
  *

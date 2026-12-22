@@ -33,6 +33,7 @@
 export interface MetricSample {
   value: number | null
   unavailableReason?: string
+  unavailableReasonKey?: string
 }
 
 /** 6 项核心指标（GOV-OBS-01）。P2-IMP-13：三项真实采集已在 buildContextPackUnlocked 尾部接线。 */
@@ -72,18 +73,41 @@ export interface KbMetricsSources {
  * unavailableReason 精确为 seed-missing —— agentmemory 诚实降级模式，绝不伪造）。
  */
 export function collectKbMetrics(sources: KbMetricsSources): KbMetrics {
-  const sample = (value: number | null | undefined, reason: string): MetricSample =>
-    value === null || value === undefined ? { value: null, unavailableReason: reason } : { value }
+  const sample = (value: number | null | undefined, reason: string, reasonKey: string): MetricSample =>
+    value === null || value === undefined
+      ? { value: null, unavailableReason: reason, unavailableReasonKey: reasonKey }
+      : { value }
   return {
-    canon_violation_rate: sample(sources.canonViolationRate, "seed-missing（评测集种子未就绪）"),
-    obligation_coverage: sample(sources.obligationCoverage, "seed-missing（评测集种子未就绪）"),
+    canon_violation_rate: sample(
+      sources.canonViolationRate,
+      "seed-missing（评测集种子未就绪）",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.seedMissing",
+    ),
+    obligation_coverage: sample(
+      sources.obligationCoverage,
+      "seed-missing（评测集种子未就绪）",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.seedMissing",
+    ),
     hard_injection_budget_usage: sample(
       sources.hardInjectionBudgetUsage,
       "hardInjectUsage 缺失（hardInjectEnabled=false 或硬注入装配降级）",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.hardInjectMissing",
     ),
-    promotion_replay_success: sample(sources.promotionReplaySuccess, "promotionReplaySuccessRate 不可采集"),
-    truth_fold_drift: sample(sources.truthFoldDrift, "IMP-06 drift 采样不可用（sampleTruthFoldDrift 返回 null）"),
-    gap_report_rate: sample(sources.gapReportRate, "pack.gaps 缺失（legacy 构造器未装配）"),
+    promotion_replay_success: sample(
+      sources.promotionReplaySuccess,
+      "promotionReplaySuccessRate 不可采集",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.promotionReplayUnavailable",
+    ),
+    truth_fold_drift: sample(
+      sources.truthFoldDrift,
+      "IMP-06 drift 采样不可用（sampleTruthFoldDrift 返回 null）",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.driftSampleUnavailable",
+    ),
+    gap_report_rate: sample(
+      sources.gapReportRate,
+      "pack.gaps 缺失（legacy 构造器未装配）",
+      "components.novelFinal.runtimeLabels.kbMetricsReasons.packGapsMissing",
+    ),
   }
 }
 

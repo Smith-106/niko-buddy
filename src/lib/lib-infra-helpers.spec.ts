@@ -422,7 +422,7 @@ vi.mock("@/stores/register-novel-host", () => ({
   registerNovelHostPortsFromStores: () => mockRegisterNovelHostPortsFromStores(),
 }))
 
-vi.mock("@/lib/llm-client", () => ({
+vi.mock("@/lib/llm-metrics", () => ({
   setMetricsFilePath: (p: string) => mockSetMetricsFilePath(p),
   flushMetrics: () => mockFlushMetrics(),
   setContinuityMetricsFilePath: (p: string) => mockSetContinuityMetricsFilePath(p),

@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Frontmatter array-field parsing, writing, and union-merging.
  *
  * Handles the `sources`, `tags`, `related` and any other YAML

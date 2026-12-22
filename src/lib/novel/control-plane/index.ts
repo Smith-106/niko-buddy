@@ -8,8 +8,8 @@
 
 export { runAutonomousDraftCampaign, batchAcceptCampaignDrafts, filterAcceptableChapters } from "./campaign-runner"
 export type { CampaignChapterResult, CampaignRunOptions, CampaignReport, BatchAcceptResult } from "./campaign-runner"
-export { runAutonomousNovelIncubator, runEndToEndAutonomousNovelProduction } from "./autonomous-incubator"
-export type { NovelIncubatorOptions, NovelIncubatorResult, IncubatedCharacter } from "./autonomous-incubator"
+export { runAutonomousNovelIncubator, runEndToEndAutonomousNovelProduction, planIncubatorFormalFiles } from "./autonomous-incubator"
+export type { NovelIncubatorOptions, NovelIncubatorResult, IncubatedCharacter, IncubatorPlannedFile, IncubatorWriteAuditSummary } from "./autonomous-incubator"
 export { isChatEditRequest, resolveChatEditTarget, validateStructuredChapterEditResult } from "./chat-edit-mode"
 export type { ChatEditTarget, ParsedChapterEditFile } from "./chat-edit-mode"
 export { DRAFTS_DIR } from "../lifecycle-types"

@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Source file lifecycle management — import, delete, folder operations,
  * and the wiki-page cascade cleanup that follows.
  */

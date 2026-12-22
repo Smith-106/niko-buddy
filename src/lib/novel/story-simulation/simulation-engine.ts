@@ -1,6 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import type { LlmConfig } from "@/types/app-config"
-import { cosineSimilarity, embed } from "@/lib/embedding-client"
+import { EmbeddingUnavailableError, cosineSimilarity, embed } from "@/lib/embedding-client"
 import { buildAgentContext } from "@/lib/novel/story-simulation/agent-profile-builder"
 import { ModelDoesNotSupportToolsError } from "@/lib/agent/runner"
 import {
@@ -211,14 +211,18 @@ export function isNodeGoalReached(
 
 const EMBEDDING_SIMILARITY_THRESHOLD = 0.75
 
-/** 结合预期结果嵌入相似度判定节点目标达成（失败时回退启发式）。 */
+/** 结合预期结果嵌入相似度判定节点目标达成（失败或不可用时回退启发式）。 */
 export async function isNodeGoalReachedWithEmbedding(
   node: StoryNode,
   nodeTimelineEvents: TimelineEvent[],
   maxRounds: number,
   currentRound: number,
   llmConfig: LlmConfig,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) {
+    return false
+  }
   if (currentRound >= maxRounds - 1) {
     return true
   }
@@ -237,13 +241,24 @@ export async function isNodeGoalReachedWithEmbedding(
       .map((e) => `${e.actorName}：${e.content}`)
       .join("\n")
 
-    const expectedEmbedding = await embed(expectedOutcome, llmConfig)
-    const eventsEmbedding = await embed(eventsText, llmConfig)
+    const expectedEmbedding = signal
+      ? await embed(expectedOutcome, llmConfig, { signal })
+      : await embed(expectedOutcome, llmConfig)
+    const eventsEmbedding = signal
+      ? await embed(eventsText, llmConfig, { signal })
+      : await embed(eventsText, llmConfig)
 
     const similarity = cosineSimilarity(expectedEmbedding, eventsEmbedding)
     return similarity >= EMBEDDING_SIMILARITY_THRESHOLD
   } catch (err) {
-    console.warn("[simulation] embedding 判定失败，降级为启发式判定：", err)
+    if (signal?.aborted) {
+      return false
+    }
+    if (err instanceof EmbeddingUnavailableError) {
+      console.warn("[simulation] embedding 通道不可用，降级为启发式判定：", err.message)
+    } else {
+      console.warn("[simulation] embedding 判定失败，降级为启发式判定：", err)
+    }
     return isNodeGoalReached(node, nodeTimelineEvents, maxRounds, currentRound)
   }
 }
@@ -652,7 +667,7 @@ async function runNodeRoundsPhase(params: {
 
     // f. 检查节点目标是否达成
     const goalReached = await isNodeGoalReachedWithEmbedding(
-      node, nodeTimelineEvents, maxRounds, round, llmConfig,
+      node, nodeTimelineEvents, maxRounds, round, llmConfig, signal,
     )
     if (goalReached) break
   }

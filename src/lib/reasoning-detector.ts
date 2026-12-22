@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Utility functions for detecting and extracting reasoning content from AI model responses.
  * Some models stream chain-of-thought separately from final answers.
- * MIT licensed implementation.
  */
 
 /**

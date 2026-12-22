@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Activity tracking store for background operations (ingest, lint, query).
 
 import { create } from "zustand"

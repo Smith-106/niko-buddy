@@ -103,10 +103,19 @@ describe("Decision Gates Priority Property Tests: Consistency(P0) > Anti-AI(P1) 
                 continue
               }
 
-              // Invariant 5: P2 Quality error blocks adoption
+              // Invariant 5: P2 Quality error does NOT block adoption by default (P0 > P1 > P2);
+              // only explicit strictQualityBlocking=true blocks adoption.
               if (p2 === "error") {
                 expect(gates.quality.status).toBe("failed")
-                expect(adoption).toBe("blocked")
+                expect(adoption).toBe("passed")
+                expect(
+                  decideDraftAdoptionGate(gates, {
+                    reviewed: true,
+                    manualReviewRequired: manualReview,
+                    partial,
+                    strictQualityBlocking: true,
+                  }),
+                ).toBe("blocked")
                 expect(isNonBlockingQualityUpgrade(gates)).toBe(false)
                 continue
               }
@@ -179,11 +188,20 @@ describe("Decision Gates Priority Property Tests: Consistency(P0) > Anti-AI(P1) 
         expect(collectBlockingIssues(gates).length).toBeGreaterThan(0)
       }
 
-      // Invariant C: Quality error ALWAYS prevents adoption === "passed"
+      // Invariant C: Quality error only blocks adoption when explicit strictQualityBlocking=true;
+      // default policy keeps P2 advisory so it never blocks adoption when P0 & P1 passed.
       if (gates.quality.findings.some((f) => f.severity === "error")) {
         expect(gates.quality.status).toBe("failed")
-        expect(adoption).not.toBe("passed")
         expect(isNonBlockingQualityUpgrade(gates)).toBe(false)
+        const strictAdoption = decideDraftAdoptionGate(gates, {
+          reviewed,
+          manualReviewRequired,
+          partial,
+          sixDimStatus,
+          sixDimCoreFailed,
+          strictQualityBlocking: true,
+        })
+        expect(strictAdoption).not.toBe("passed")
       }
 
       // Invariant D: Quality warning-only upgrade NEVER marks P0 or P1 as passed when they failed,

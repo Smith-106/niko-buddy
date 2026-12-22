@@ -13,11 +13,23 @@ import type { ContextPack } from "../context/context-engine"
 import { runBookRulesMechanicalPreflight } from "../planning/book-rules"
 import type { WorldSampleEntry } from "../memory/asset-library"
 import { loadAssetLibraryArtifact } from "../memory/asset-library-store"
-import { combinePacks, runRuleStack, type RuleFinding, type RulePackDefinition } from "../governance/rule-stack"
+import {
+  combinePacks,
+  runRuleStack,
+  type RuleFinding,
+  type RulePackDefinition,
+  type StackRunResult,
+} from "../governance/rule-stack"
 import { loadAcceptedTrainingRulePackFromProposals } from "./accept-draft-with-ingest"
 import { buildWorldBlueprintAxiomPack, buildWorldConstraintPack } from "../canon/world-constraint-gate"
 import { loadWorldBlueprint } from "../planning/world-blueprint"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "../review/review-adapter"
+import { resolveReviewGateKey } from "../review/review-prompt-assembly"
+import {
+  evaluatePostReviewWithCorePacks,
+  summarizeRuleStackEvaluation,
+  type RuleStackEvalSummary,
+} from "../review/review-pack-bridge"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "../review/dimension-review-adapter"
 import type { SixDimStatus } from "./deep-chapter-decision-gates"
 import { recordAntiAiShadowTelemetry } from "../de-ai/anti-ai-shadow-telemetry"
@@ -199,6 +211,59 @@ function mergeSixDimReviewOutcome(
   return { reviewResults, dimensionResults, sixDimStatus, sixDimCoreFailed }
 }
 
+function isMechanicalAntiAiFinding(finding: NovelReviewResult): boolean {
+  if (resolveReviewGateKey(finding.type) !== "anti_ai") return false
+  const evidence = finding.evidence ?? ""
+  return (
+    evidence.startsWith("anti-ai-mech-pack:") ||
+    evidence.startsWith("anti-ai-mech-pack ") ||
+    evidence.includes("机械正则检测") ||
+    evidence.includes("零 LLM") ||
+    evidence.startsWith("角色行为模式检测:")
+  )
+}
+
+function evaluateCoreRuleStackPostSixDim(params: {
+  chapterContent: string
+  reviewResults: readonly NovelReviewResult[]
+  dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  capturedStackResult?: StackRunResult
+  isFinale?: boolean
+  onRuleStackResult?: (stackResult: StackRunResult) => void
+}): {
+  ruleStackSummary: RuleStackEvalSummary
+  qualityDiagnostics: NovelReviewResult[]
+} {
+  const hasSixDim = Object.keys(params.dimensionResults).length > 0
+  const hasCapturedDiagnostics = Boolean(
+    params.capturedStackResult?.allFindings.some(
+      (f) => f.ruleId === "six-dim.structure-stats" || f.ruleId.startsWith("quality-feature."),
+    ),
+  )
+  const needsPostEval =
+    hasSixDim ||
+    !params.capturedStackResult ||
+    (!params.capturedStackResult.shortCircuited && !hasCapturedDiagnostics)
+  const llmFindings = params.reviewResults.filter((r) => !isMechanicalAntiAiFinding(r))
+  const postEval = needsPostEval
+    ? evaluatePostReviewWithCorePacks({
+        chapterContent: params.chapterContent,
+        combinedFindings: params.reviewResults,
+        gateOverrides: params.reviewResults.map(() => undefined),
+        llmFindings,
+        sixDimResults: params.dimensionResults,
+        isFinale: params.isFinale,
+      })
+    : null
+  const finalStackResult = postEval?.stackResult ?? params.capturedStackResult!
+  params.onRuleStackResult?.(finalStackResult)
+  const { summary: ruleStackSummary, qualityDiagnostics } = summarizeRuleStackEvaluation(
+    finalStackResult,
+    postEval?.diagnosticFindings,
+  )
+  return { ruleStackSummary, qualityDiagnostics }
+}
+
 function buildCircuitBreakerReviewOptions(
   callbacks: DeepChapterGenerationCallbacks,
   contextPack: ContextPack,
@@ -207,7 +272,17 @@ function buildCircuitBreakerReviewOptions(
   preflightWorldConstraints: NovelReviewResult[],
   preflightFactCheck: { reviewResults: NovelReviewResult[] },
   genre?: string,
-  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string },
+  runtimeConfig?: {
+    novelConfig?: NovelConfig
+    llmConfig?: LlmConfig
+    traceRunId?: string
+    isFinale?: boolean
+    onRuleStackResult?: (stackResult: StackRunResult) => void
+  },
+  extra?: {
+    onSemanticReviewCompleted?: () => void
+    onRuleStackResult?: (stackResult: StackRunResult) => void
+  },
 ): Record<string, unknown> {
   return {
     onThinking: callbacks.onThinking,
@@ -220,6 +295,9 @@ function buildCircuitBreakerReviewOptions(
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
     ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
+    ...(runtimeConfig?.isFinale !== undefined ? { isFinale: runtimeConfig.isFinale } : {}),
+    ...(extra?.onSemanticReviewCompleted ? { onSemanticReviewCompleted: extra.onSemanticReviewCompleted } : {}),
+    ...(extra?.onRuleStackResult ? { onRuleStackResult: extra.onRuleStackResult } : {}),
   }
 }
 
@@ -239,7 +317,14 @@ async function runCircuitBreakerReviewBranch(params: {
   callbacks: DeepChapterGenerationCallbacks
   priorMechanicalResults: NovelReviewResult[]
   reviewOptions: Record<string, unknown>
-  runtimeConfig: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string; circuitBreaker?: ReviewCircuitBreakerOptions }
+  runtimeConfig: {
+    novelConfig?: NovelConfig
+    llmConfig?: LlmConfig
+    traceRunId?: string
+    isFinale?: boolean
+    onRuleStackResult?: (stackResult: StackRunResult) => void
+    circuitBreaker?: ReviewCircuitBreakerOptions
+  }
   mergeSixDim: (
     outcome: SixDimOutcome,
     baseReviewResults: NovelReviewResult[],
@@ -250,6 +335,7 @@ async function runCircuitBreakerReviewBranch(params: {
     sixDimCoreFailed: boolean
   }
 }) {
+  let capturedReviewStack: StackRunResult | undefined
   const result = await runReviewWithCircuitBreaker({
     content: params.content,
     chapterNumber: params.chapterNumber,
@@ -258,7 +344,12 @@ async function runCircuitBreakerReviewBranch(params: {
     signal: params.signal,
     contextPack: params.contextPack,
     priorMechanicalResults: params.priorMechanicalResults,
-    reviewOptions: params.reviewOptions,
+    reviewOptions: {
+      ...params.reviewOptions,
+      onRuleStackResult: (sr: StackRunResult) => {
+        capturedReviewStack = sr
+      },
+    },
     runtimeConfig: params.runtimeConfig,
     onSemanticReviewCompleted: () => {},
     onParseError: () => {
@@ -272,7 +363,140 @@ async function runCircuitBreakerReviewBranch(params: {
   if (!result.reviewTelemetry.breakerTripped) {
     emitShadowTelemetryAsync(params.content, params.chapterNumber)
   }
-  return result
+  if (result.reviewParseFailed) return result
+  const { ruleStackSummary, qualityDiagnostics } = evaluateCoreRuleStackPostSixDim({
+    chapterContent: params.content,
+    reviewResults: result.reviewResults,
+    dimensionResults: result.dimensionResults,
+    capturedStackResult: capturedReviewStack,
+    isFinale: params.runtimeConfig.isFinale,
+    onRuleStackResult: params.runtimeConfig.onRuleStackResult,
+  })
+  return { ...result, ruleStackSummary, qualityDiagnostics }
+}
+
+function launchSixDimReviewPromise(params: {
+  runSixDim: DeepChapterGenerationDeps["runSixDimensionReview"]
+  projectPath: string
+  content: string
+  chapterNumber: number | undefined
+  sixDimSignal: AbortSignal | undefined
+  priorMechanicalResults: NovelReviewResult[]
+  contextPack: ContextPack
+  runtimeConfig?: {
+    novelConfig?: NovelConfig
+    llmConfig?: LlmConfig
+    traceRunId?: string
+  }
+}): Promise<SixDimOutcome> {
+  if (!params.runSixDim) return Promise.resolve({ kind: "skipped" as const })
+  return params.runSixDim({
+    projectPath: params.projectPath,
+    chapterContent: params.content,
+    chapterNumber: params.chapterNumber,
+    signal: params.sixDimSignal,
+    priorReviewResults: params.priorMechanicalResults,
+    contextPack: params.contextPack,
+    ...(params.runtimeConfig?.novelConfig ? { novelConfig: params.runtimeConfig.novelConfig } : {}),
+    ...(params.runtimeConfig?.llmConfig ? { llmConfig: params.runtimeConfig.llmConfig } : {}),
+    ...(params.runtimeConfig?.traceRunId ? { traceRunId: params.runtimeConfig.traceRunId } : {}),
+  })
+    .then((res) => ({
+      kind: "success" as const,
+      results: res as Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>,
+    }))
+    .catch((err: unknown) => {
+      // 非阻塞：记录脱敏告警并返回 failure outcome，保持 6-dim 非阻塞契约
+      logger.warn("Deep Chapter", "runSixDim rejected (non-blocking)", { error: toErrorMessage(err) })
+      return { kind: "failure" as const, error: err }
+    })
+}
+
+function buildParseFailureReviewOutput(
+  priorMechanicalResults: NovelReviewResult[],
+  parseMessage: string,
+  callbacks: DeepChapterGenerationCallbacks,
+) {
+  callbacks.onThinking?.(formatStageThinking(
+    "阶段4：审稿解析失败保护",
+    "重试耗尽，审查输出不可解析。禁止基于不可信审计自动返修正文，转人工处理。",
+  ))
+  return {
+    reviewResults: [
+      ...priorMechanicalResults,
+      {
+        severity: "warning" as const,
+        type: "review_parse_failed",
+        message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
+        evidence: parseMessage,
+        relatedMemory: "review-adapter",
+        suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
+      },
+    ],
+    dimensionResults: {},
+    reviewParseFailed: true,
+    semanticReviewCompleted: false,
+    sixDimStatus: "skipped" as const,
+    sixDimCoreFailed: false,
+  }
+}
+
+function finalizePostSixDimReview(params: {
+  content: string
+  chapterNumber: number | undefined
+  baseReviewResults: NovelReviewResult[]
+  sixDimOutcome: SixDimOutcome
+  semanticReviewCompleted: boolean
+  capturedReviewStack: StackRunResult | undefined
+  runtimeConfig?: {
+    isFinale?: boolean
+    onRuleStackResult?: (stackResult: StackRunResult) => void
+  }
+}) {
+  const mergedSixDim = mergeSixDimReviewOutcome(
+    params.sixDimOutcome,
+    params.content,
+    params.chapterNumber,
+    params.baseReviewResults,
+  )
+  const { reviewResults, dimensionResults, sixDimStatus, sixDimCoreFailed } = mergedSixDim
+  // ISS-20260719-002 (option C1 真接线已激活): 机械预检在 sixDimP 启动前先跑
+  // (见上方 preflightContinuity), 结果注入 6-dim 的 priorReviewResults 激活
+  // continuity 维度短路 (dimension-review-adapter.ts:404-422), 命中 consistency_mechanical
+  // findings 时 6-dim continuity 维度产 pass 占位跳 LLM。此处仅记短路激活频次信号
+  // (CWE-532 脱敏, 只记 count 不引用 findings 正文), 供未来 plan session 评估短路收益
+  // (省了多少 continuity LLM token)。短路未命中 (mechanical=0 或 6-dim 仍跑 continuity)
+  // 不记。守 logger 双参 scope='Deep Chapter'。
+  const mechanicalContinuityCount = reviewResults.filter(
+    (r) => r.type === "consistency_mechanical",
+  ).length
+  if (mechanicalContinuityCount > 0 && dimensionResults.continuity) {
+    logger.warn("Deep Chapter", "ISS-20260719-002 continuity 短路接线运行信号", {
+      mechanical_findings: mechanicalContinuityCount,
+      six_dim_continuity_status: dimensionResults.continuity.status,
+    })
+  }
+  const { ruleStackSummary, qualityDiagnostics } = evaluateCoreRuleStackPostSixDim({
+    chapterContent: params.content,
+    reviewResults,
+    dimensionResults,
+    capturedStackResult: params.capturedReviewStack,
+    isFinale: params.runtimeConfig?.isFinale,
+    onRuleStackResult: params.runtimeConfig?.onRuleStackResult,
+  })
+  // T24-01 影子遥测接线（#34 ≥200 章累积钟）：跑 mech 四因子仅供 sink 记录，
+  // 不并入 reviewResults/gate（门裁语义零变更）。fire-and-forget，永不阻塞主评审。
+  // 语料降级：生产无 corpus 则 n-gram/标点因子中性，PL/熵正常算。
+  emitShadowTelemetryAsync(params.content, params.chapterNumber)
+  return {
+    reviewResults,
+    dimensionResults,
+    semanticReviewCompleted: params.semanticReviewCompleted,
+    sixDimStatus,
+    sixDimCoreFailed,
+    ruleStackSummary,
+    qualityDiagnostics,
+  }
 }
 
 export async function runFullReviewWithSixDim(
@@ -284,7 +508,14 @@ export async function runFullReviewWithSixDim(
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   genre?: string,
-  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string; circuitBreaker?: ReviewCircuitBreakerOptions },
+  runtimeConfig?: {
+    novelConfig?: NovelConfig
+    llmConfig?: LlmConfig
+    traceRunId?: string
+    isFinale?: boolean
+    onRuleStackResult?: (stackResult: StackRunResult) => void
+    circuitBreaker?: ReviewCircuitBreakerOptions
+  },
 ): Promise<{
   reviewResults: NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
@@ -296,6 +527,10 @@ export async function runFullReviewWithSixDim(
   sixDimStatus?: SixDimStatus
   /** DEF-032: 核心一致性/连续性维度（consistency/continuity）是否发生执行失败。 */
   sixDimCoreFailed?: boolean
+  /** T24 核心规则栈评估摘要（含 6-dim 后评估与 reviewChapter 回调结果）。 */
+  ruleStackSummary?: RuleStackEvalSummary
+  /** T24 Quality 9 条零 LLM 特征诊断（全部 info 非阻断，独立于阻断门 findings 暴露）。 */
+  qualityDiagnostics?: NovelReviewResult[]
 }> {
   // (a) reviewChapter — signal-aware ternary (both branches must stay or
   // non-signal callers break). Matches the original stage-4 call shape.
@@ -330,106 +565,48 @@ export async function runFullReviewWithSixDim(
       mergeSixDim: (outcome, base) => mergeSixDimReviewOutcome(outcome, content, chapterNumber, base),
     })
   }
-  const sixDimP: Promise<SixDimOutcome> = runSixDim
-    ? runSixDim({
-        projectPath,
-        chapterContent: content,
-        chapterNumber,
-        signal: sixDimSignal,
-        priorReviewResults: priorMechanicalResults,
-        contextPack,
-        ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
-        ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
-        ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
-      })
-        .then((res) => ({
-          kind: "success" as const,
-          results: res as Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>,
-        }))
-        .catch((err: unknown) => {
-          // 非阻塞：记录脱敏告警并返回 failure outcome，保持 6-dim 非阻塞契约
-          logger.warn("Deep Chapter", "runSixDim rejected (non-blocking)", { error: toErrorMessage(err) })
-          return { kind: "failure" as const, error: err }
-        })
-    : Promise.resolve({ kind: "skipped" as const })
-  let semanticReviewCompleted = false
-  const reviewOptions = {
-    onThinking: callbacks.onThinking,
+  const sixDimP = launchSixDimReviewPromise({
+    runSixDim,
+    projectPath,
+    content,
+    chapterNumber,
+    sixDimSignal,
+    priorMechanicalResults,
     contextPack,
-    injectedContinuityResults: preflightContinuity,
-    injectedBookRulesResults: preflightBookRules.reviewResults,
-    injectedWorldConstraintResults: preflightWorldConstraints,
-    ...(preflightFactCheck.reviewResults.length > 0
-      ? { injectedFactCheckResults: preflightFactCheck.reviewResults }
-      : {}),
-    ...(genre ? { genre } : {}),
-    ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
-    ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
-    ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
-    onSemanticReviewCompleted: () => { semanticReviewCompleted = true },
-  }
+    runtimeConfig,
+  })
+  let semanticReviewCompleted = false
+  let capturedReviewStack: StackRunResult | undefined
+  const reviewOptions = buildCircuitBreakerReviewOptions(
+    callbacks,
+    contextPack,
+    preflightContinuity,
+    preflightBookRules,
+    preflightWorldConstraints,
+    preflightFactCheck,
+    genre,
+    runtimeConfig,
+    {
+      onSemanticReviewCompleted: () => { semanticReviewCompleted = true },
+      onRuleStackResult: (sr) => { capturedReviewStack = sr },
+    },
+  )
   try {
     reviewResults = signal
       ? await deps.reviewChapter(projectPath, content, chapterNumber, reviewOptions, signal)
       : await deps.reviewChapter(projectPath, content, chapterNumber, reviewOptions)
   } catch (err) {
-    // (b) log + rethrow (matches the original stage-4 ~1042-1044 pattern).
-    // The 3 call sites previously each had their own try/catch with slightly
-    // different log messages; consolidating into the helper eliminates that
-    // copy-paste drift along with the 6-dim block.
-    // F-16 (CWE-532): log only the message, not the full error object — streamChat
-    // errors may carry provider request details (URL/headers) that should not
-    // reach the app's stderr. Matches the :778 six-dim error-message extraction.
+    // F-16 (CWE-532): 仅记录脱敏错误消息，不泄露请求头/URL。
     logger.error("Deep Chapter", "Review failed", { error: toErrorMessage(err) })
-    // F-1 (orphan 6-dim process): when reviewChapter throws, the `await
-    // sixDimP` at the coalesce step below is unreachable, so the 6-dim review
-    // launched in parallel would keep running as an orphan background LLM
-    // stream (up to 6 dimensions × stream timeout). ISS-20260709-049: now
-    // that runSixDimensionReview accepts an AbortSignal, abort the local
-    // sixDimController to cascade-cancel the in-flight 6-dim LLM streams,
-    // reclaiming the orphaned token/quota. sixDimP already normalizes rejections
-    // to { kind: "failure" } (non-blocking) above so the abort surfaces as a
-    // failure outcome (discarded: the coalesce step is unreachable on this path, and reviewChapter's failure
-    // already fails the whole review). Attach a terminal .catch so the orphan
-    // is explicitly owned (never becomes an unhandled rejection if the .catch
-    // above is ever changed). The external signal is NOT aborted — only the
-    // local controller, so the caller's cancel semantics are untouched.
+    // F-1 / ISS-20260709-049: reviewChapter 失败时级联取消并行 6-dim 流，避免孤儿后台请求。
     if (runSixDim) {
       sixDimController.abort()
       await sixDimP
       logger.warn("Deep Chapter", "6-dimension review aborted after reviewChapter failure (ISS-20260709-049 cascade-cancel).")
     }
-    // 48号报告 §六-⑥ parseFailed 防误修订: 审查输出不可解析 (ReviewParseError,
-    // 重试耗尽后) ⇒ 禁止基于不可信审计触发 LLM 自动返修正文 (对齐 inkos
-    // chapter-review-cycle parseFailed → skip auto-revise 语义)。不 re-throw
-    // 触发 watchdog paused, 而是返回 warning finding + reviewParseFailed=true
-    // 让编排层走 manualHandoff 转人工。守 IC-02 "从不静默降级" 纪律。
+    // 48号报告 §六-⑥ parseFailed 防误修订：解析失败转人工，禁止自动返修正文。
     if (isReviewParseError(err)) {
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段4：审稿解析失败保护",
-        "重试耗尽，审查输出不可解析。禁止基于不可信审计自动返修正文，转人工处理。",
-      ))
-      return {
-        reviewResults: [
-          ...preflightContinuity,
-          ...preflightBookRules.reviewResults,
-          ...preflightWorldConstraints,
-          ...preflightFactCheck.reviewResults,
-          {
-            severity: "warning" as const,
-            type: "review_parse_failed",
-            message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
-            evidence: err.parseMessage,
-            relatedMemory: "review-adapter",
-            suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
-          },
-        ],
-        dimensionResults: {},
-        reviewParseFailed: true,
-        semanticReviewCompleted: false,
-        sixDimStatus: "skipped",
-        sixDimCoreFailed: false,
-      }
+      return buildParseFailureReviewOutput(priorMechanicalResults, err.parseMessage, callbacks)
     }
     throw err
   }
@@ -437,28 +614,13 @@ export async function runFullReviewWithSixDim(
   reviewResults = [...(reviewResults || [])]
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
-  const mergedSixDim = mergeSixDimReviewOutcome(await sixDimP, content, chapterNumber, reviewResults)
-  reviewResults = mergedSixDim.reviewResults
-  const { dimensionResults, sixDimStatus, sixDimCoreFailed } = mergedSixDim
-  // ISS-20260719-002 (option C1 真接线已激活): 机械预检在 sixDimP 启动前先跑
-  // (见上方 preflightContinuity), 结果注入 6-dim 的 priorReviewResults 激活
-  // continuity 维度短路 (dimension-review-adapter.ts:404-422), 命中 consistency_mechanical
-  // findings 时 6-dim continuity 维度产 pass 占位跳 LLM。此处仅记短路激活频次信号
-  // (CWE-532 脱敏, 只记 count 不引用 findings 正文), 供未来 plan session 评估短路收益
-  // (省了多少 continuity LLM token)。短路未命中 (mechanical=0 或 6-dim 仍跑 continuity)
-  // 不记。守 logger 双参 scope='Deep Chapter'。
-  const mechanicalContinuityCount = reviewResults.filter(
-    (r) => r.type === "consistency_mechanical",
-  ).length
-  if (mechanicalContinuityCount > 0 && dimensionResults.continuity) {
-    logger.warn("Deep Chapter", "ISS-20260719-002 continuity 短路接线运行信号", {
-      mechanical_findings: mechanicalContinuityCount,
-      six_dim_continuity_status: dimensionResults.continuity.status,
-    })
-  }
-  // T24-01 影子遥测接线（#34 ≥200 章累积钟）：跑 mech 四因子仅供 sink 记录，
-  // 不并入 reviewResults/gate（门裁语义零变更）。fire-and-forget，永不阻塞主评审。
-  // 语料降级：生产无 corpus 则 n-gram/标点因子中性，PL/熵正常算。
-  emitShadowTelemetryAsync(content, chapterNumber)
-  return { reviewResults, dimensionResults, semanticReviewCompleted, sixDimStatus, sixDimCoreFailed }
+  return finalizePostSixDimReview({
+    content,
+    chapterNumber,
+    baseReviewResults: reviewResults,
+    sixDimOutcome: await sixDimP,
+    semanticReviewCompleted,
+    capturedReviewStack,
+    runtimeConfig,
+  })
 }

@@ -32,7 +32,6 @@ import {
   type ContinuityFindingType,
   type ContinuityInput,
   type ContinuityOverrideStore,
-  type ReadonlyStore,
 } from "../review/deterministic-continuity-engine"
 import type { AuditDimensionId } from "../review/audit-taxonomy"
 import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../governance/rule-stack"
@@ -45,6 +44,11 @@ import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity }
 export interface ContinuityPackInput extends ContinuityInput {
   readonly config?: ContinuityEngineConfig
   readonly overrides?: ContinuityOverrideStore
+  /**
+   * 可选：上游已完成 `checkContinuity` 求值的 findings 复用快照（零重复计算）；
+   * 缺省时由本工厂内部单次调用 `checkContinuity(store, config, overrideStore)`。
+   */
+  readonly precomputedFindings?: readonly ContinuityFinding[]
 }
 
 /** continuity-pack 唯一包 id（经 combinePacks 后进入栈 id 字典序拼接）。 */
@@ -104,10 +108,11 @@ export function createContinuityPack(input: ContinuityPackInput): RulePackDefini
   const overrideStore =
     input.overrides && input.overrides.overrides.length > 0 ? input.overrides : undefined
 
-  // 共享预计算（consistency 域）: 复用 buildReadonlyStoreFromInput 完整透传 6 物理切片，单次求值。
-  const store: ReadonlyStore = buildReadonlyStoreFromInput(input)
+  // 共享预计算（consistency 域）: 优先复用上游已求值的 findings，否则经 buildReadonlyStoreFromInput 单次求值。
   const sharedFindings: readonly ContinuityFinding[] = Object.freeze(
-    checkContinuity(store, config, overrideStore),
+    input.precomputedFindings
+      ? [...input.precomputedFindings]
+      : checkContinuity(buildReadonlyStoreFromInput(input), config, overrideStore),
   )
 
   const rules: RuleDefinition[] = BUCKET_KEYS.map((bucket) => ({

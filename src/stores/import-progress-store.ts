@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Import progress tracker store for chapter and outline ingestion workflows.
 
 import { create } from "zustand"

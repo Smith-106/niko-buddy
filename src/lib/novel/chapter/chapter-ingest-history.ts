@@ -86,7 +86,7 @@ export function materializeRestoredCurrentSnapshot(
 ): ChapterSnapshot {
   const archived = ensureSnapshotIdentity(archivedSnapshot, { isHistorical: true })
   const current = currentSnapshot ? ensureSnapshotIdentity(currentSnapshot) : null
-  /* v8 ignore start */
+  /* v8 ignore start -- defensive revision fallback for legacy archived/current entries */
   const nextRevision = Math.max(archived.revision ?? 1, current?.revision ?? 0) + 1
   /* v8 ignore stop */
   return ensureSnapshotIdentity(archived, {

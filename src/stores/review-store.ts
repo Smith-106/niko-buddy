@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Review centre store for contradiction, duplicate, suggestion items and novel review entries.
 
 import { create } from "zustand"

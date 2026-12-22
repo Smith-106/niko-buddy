@@ -189,16 +189,28 @@ export interface CorePackInputs {
   /** 章节正文（共享特征预计算的唯一扫描对象；缺省时各文本类包走各自的空态）。 */
   readonly chapterContent?: string
   /**
+   * 可选：调用方已预计算的 SharedTextFeatures（同一审查周期内跨预检/后评估复用，
+   * 避免对同一章正文重复执行 precomputeTextFeatures）。
+   */
+  readonly precomputedFeatures?: SharedTextFeatures
+  /** 可选：书目角色名列表，透传给 anti-ai-mech-pack 用于行为重复检测。 */
+  readonly characterNames?: readonly string[]
+  /** 可选：反 AI 模式（"block" | "warn" | "off"，缺省 "block"）。 */
+  readonly antiAiMode?: "block" | "warn" | "off"
+  /** 可选：透传给 anti-ai-mech-pack 的多因子协同阻断开关。 */
+  readonly escalateCompositeToError?: boolean
+  /**
    * 文本来源声明（20260823 #34 前置埋点；调用方声明，不可判定时缺省）。
    * 纯元数据透传至 anti-ai mech 包报告打标，不影响任何门控结果。
    */
   readonly origin?: AntiAiTextOrigin
   /** #34 sink 报告暴露钩子（透传给 mech 包 onPoolReport；详见 anti-ai-mech-pack.ts）*/
   readonly onPoolReport?: (report: import("../de-ai/anti-ai-candidate-pool").AntiAiAnalysisReport | null) => void
-  /** 连续性引擎入参（checkContinuity 的 ReadonlyStore 同构 + 可选 config/override）。 */
+  /** 连续性引擎入参（checkContinuity 的 ReadonlyStore 同构 + 可选 config/override/precomputedFindings）。 */
   readonly continuity?: ContinuityInput & {
     readonly config?: ContinuityEngineConfig
     readonly overrides?: ContinuityOverrideStore
+    readonly precomputedFindings?: readonly import("../review/deterministic-continuity-engine").ContinuityFinding[]
   }
   /** T19 候选池实例（可注入 stub；缺省惰性构造默认池，保留 DI 覆盖）。 */
   readonly pool?: AntiAiPoolLike
@@ -223,10 +235,16 @@ export interface CorePackInputs {
  */
 export function composeCoreRulePacks(inputs: CorePackInputs): RulePackDefinition[] {
   const features =
-    inputs.chapterContent !== undefined ? precomputeTextFeatures(inputs.chapterContent) : undefined
+    inputs.precomputedFeatures ??
+    (inputs.chapterContent !== undefined ? precomputeTextFeatures(inputs.chapterContent) : undefined)
 
   const continuityPack = inputs.continuity
-    ? createContinuityPack({ ...inputs.continuity })
+    ? createContinuityPack({
+        ...inputs.continuity,
+        ...(inputs.continuity.chapterText === undefined && inputs.chapterContent !== undefined
+          ? { chapterText: inputs.chapterContent }
+          : {}),
+      })
     : createContinuityPack(EMPTY_CONTINUITY_INPUT)
 
   // 生产池装配：调用方未注入 pool 时惰性构造默认池实例（保留 DI 覆盖，
@@ -243,6 +261,11 @@ export function composeCoreRulePacks(inputs: CorePackInputs): RulePackDefinition
     ...(pool ? { pool } : {}),
     ...(inputs.origin ? { origin: inputs.origin } : {}),
     ...(inputs.onPoolReport ? { onPoolReport: inputs.onPoolReport } : {}),
+    ...(inputs.characterNames ? { characterNames: inputs.characterNames } : {}),
+    ...(inputs.antiAiMode ? { antiAiMode: inputs.antiAiMode } : {}),
+    ...(inputs.escalateCompositeToError !== undefined
+      ? { escalateCompositeToError: inputs.escalateCompositeToError }
+      : {}),
   })
 
   const antiAiLlmPack = createAntiAiLlmPack({

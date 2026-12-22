@@ -3,19 +3,6 @@ import { extractSimpleProfiles, extractSingleProfile } from "./simple-extraction
 import type { RecognizedCharacter } from "./types"
 import type { LlmConfig } from "@/stores/wiki-store"
 
-const defaultLlmCallMock = vi.hoisted(() =>
-  vi.fn(async () => JSON.stringify([]))
-)
-
-vi.mock("@/lib/llm-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
-  return {
-    ...actual,
-      defaultLlmCall: (...args: Parameters<typeof defaultLlmCallMock>) => defaultLlmCallMock(...args),
-    
-  }
-})
-
 const stubLlmConfig: LlmConfig = {
   provider: "openai",
   apiKey: "x",
@@ -146,16 +133,14 @@ describe("extractSimpleProfiles", () => {
     expect(result.profiles[0].profile).toEqual(empty())
   })
 
-  it("未注入 _llmCall 时回退 defaultLlmCall (mock)", async () => {
-    defaultLlmCallMock.mockClear()
+  it("未注入 _llmCall 时返回显式注入缺失错误", async () => {
     const result = await extractSimpleProfiles({
       candidates: [candidates[0]],
       chapterSamples: "x",
       llmConfig: stubLlmConfig,
     })
-    expect(defaultLlmCallMock).toHaveBeenCalledTimes(1)
     expect(result.profiles[0].profile).toEqual(empty())
-    expect(result.error).toBeUndefined()
+    expect(result.error).toBe("extractSimpleProfiles requires _llmCall injection")
   })
 })
 
@@ -281,13 +266,12 @@ describe("extractSingleProfile", () => {
     expect(result.errorKind).toBe("unknown")
   })
 
-  it("未注入 _llmCall 时回退 defaultLlmCall (mock)", async () => {
-    defaultLlmCallMock.mockClear()
+  it("未注入 _llmCall 时返回显式注入缺失错误", async () => {
     const result = await extractSingleProfile({
       character, chapterSamples: "x", llmConfig: stubLlmConfig,
     })
-    expect(defaultLlmCallMock).toHaveBeenCalledTimes(1)
-    expect(result.errorKind).toBe("missing")
+    expect(result.error).toBe("extractSingleProfile requires _llmCall injection")
+    expect(result.errorKind).toBe("unknown")
   })
 
   it("非 Error 抛错 → msg=unknown error, errorKind=unknown", async () => {

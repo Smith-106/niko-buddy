@@ -681,7 +681,7 @@ describe("loadPendingQueue（JSONL 容错解析）", () => {
     const deps = depsWith(okOutcome(), okOutcome())
     const real = await import("node:fs/promises")
     const content = await real.readFile(
-      new URL("../canon-pending.jsonl", import.meta.url),
+      new URL("../__fixtures__/canon-pending.jsonl", import.meta.url),
       "utf-8",
     )
     deps.queueRead = async () => content

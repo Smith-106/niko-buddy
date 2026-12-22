@@ -1,32 +1,17 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { fetchEmbedding } from "@/lib/embedding"
+import { resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import { cosineSimilarity } from "@/lib/embedding-client"
 import { isNodeGoalReachedWithEmbedding } from "@/lib/novel/story-simulation/simulation-engine"
 import type { StoryNode, TimelineEvent } from "@/lib/novel/story-simulation/types"
 import type { LlmConfig } from "@/stores/wiki-store"
 
-vi.mock("@/lib/embedding-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/embedding-client")>()
-  return {
-    ...actual,
-      cosineSimilarity: vi.fn((a: number[], b: number[]) => {
-        if (a.length === 0 || b.length === 0) return 0
-        let dot = 0
-        let normA = 0
-        let normB = 0
-        for (let i = 0; i < a.length; i++) {
-          dot += a[i] * b[i]
-          normA += a[i] * a[i]
-          normB += b[i] * b[i]
-        }
-        if (normA === 0 || normB === 0) return 0
-        return dot / (Math.sqrt(normA) * Math.sqrt(normB))
-      }),
-      embed: vi.fn(),
-    
-  }
-})
+vi.mock("@/lib/embedding", () => ({
+  fetchEmbedding: vi.fn(),
+  getLastEmbeddingError: vi.fn(() => null),
+}))
 
-import { embed } from "@/lib/embedding-client"
+const fetchEmbeddingMock = vi.mocked(fetchEmbedding)
 
 function makeNode(expectedOutcome: string): StoryNode {
   return {
@@ -56,7 +41,7 @@ function makeTimelineEvent(content: string, actionType: TimelineEvent["actionTyp
   }
 }
 
-function makeLlmConfig(): LlmConfig {
+function makeLlmConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
     provider: "openai",
     apiKey: "test-key",
@@ -64,6 +49,7 @@ function makeLlmConfig(): LlmConfig {
     ollamaUrl: "",
     customEndpoint: "",
     maxContextSize: 2048,
+    ...overrides,
   }
 }
 
@@ -92,40 +78,88 @@ describe("cosineSimilarity", () => {
   })
 })
 
-describe("isNodeGoalReachedWithEmbedding", () => {
-  it("相似度 >= 0.75 时返回 true", async () => {
+describe("isNodeGoalReachedWithEmbedding（真实 embedding-client 接线）", () => {
+  beforeEach(() => {
+    fetchEmbeddingMock.mockReset()
+    resetNovelHostPortsForTest()
+  })
+
+  afterEach(() => {
+    resetNovelHostPortsForTest()
+  })
+
+  it("有效配置下走真实 embedding 通道：相似度 >= 0.75 时返回 true", async () => {
     const node = makeNode("主角发现了真相")
     const events = [makeTimelineEvent("主角终于发现了隐藏的真相")]
 
-    vi.mocked(embed).mockResolvedValueOnce([1, 0, 0])
-    vi.mocked(embed).mockResolvedValueOnce([0.8, 0.6, 0])
+    fetchEmbeddingMock.mockResolvedValueOnce([1, 0, 0])
+    fetchEmbeddingMock.mockResolvedValueOnce([0.8, 0.6, 0])
 
     const result = await isNodeGoalReachedWithEmbedding(node, events, 5, 0, makeLlmConfig())
     expect(result).toBe(true)
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(2)
+    expect(fetchEmbeddingMock.mock.calls[0]?.[0]).toBe("主角发现了真相")
+    expect(fetchEmbeddingMock.mock.calls[1]?.[0]).toBe("甲：主角终于发现了隐藏的真相")
   })
 
-  it("相似度 < 0.75 时返回 false", async () => {
+  it("有效配置下走真实 embedding 通道：相似度 < 0.75 时返回 false", async () => {
     const node = makeNode("主角发现了真相")
     const events = [makeTimelineEvent("主角在喝茶聊天")]
 
-    vi.mocked(embed).mockResolvedValueOnce([1, 0, 0])
-    vi.mocked(embed).mockResolvedValueOnce([0.5, 0.866, 0])
+    fetchEmbeddingMock.mockResolvedValueOnce([1, 0, 0])
+    fetchEmbeddingMock.mockResolvedValueOnce([0.5, 0.866, 0])
 
     const result = await isNodeGoalReachedWithEmbedding(node, events, 5, 0, makeLlmConfig())
     expect(result).toBe(false)
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(2)
   })
 
-  it("embedding 失败时降级为旧启发式", async () => {
+  it("无可用 embedding 配置时抛 EmbeddingUnavailableError 并优雅降级为启发式", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const node = makeNode("主角发现了真相")
+      const twoPushPlots = [
+        makeTimelineEvent("事件1", "pushPlot"),
+        makeTimelineEvent("事件2", "pushPlot"),
+      ]
+      const singleSpeak = [makeTimelineEvent("普通寒暄", "speak")]
+      const unavailableCfg = makeLlmConfig({ provider: "anthropic", apiKey: "ant-key" })
+
+      await expect(isNodeGoalReachedWithEmbedding(node, twoPushPlots, 5, 0, unavailableCfg)).resolves.toBe(true)
+      await expect(isNodeGoalReachedWithEmbedding(node, singleSpeak, 5, 0, unavailableCfg)).resolves.toBe(false)
+      expect(fetchEmbeddingMock).not.toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("embedding 端点返回失败时降级为启发式", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const node = makeNode("主角发现了真相")
+      const events = [
+        makeTimelineEvent("事件1", "pushPlot"),
+        makeTimelineEvent("事件2", "pushPlot"),
+      ]
+
+      fetchEmbeddingMock.mockResolvedValueOnce(null)
+
+      const result = await isNodeGoalReachedWithEmbedding(node, events, 5, 0, makeLlmConfig())
+      expect(result).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("signal 已中止时返回 false 且不调用 embedding", async () => {
+    const ac = new AbortController()
+    ac.abort()
     const node = makeNode("主角发现了真相")
-    const events = [
-      makeTimelineEvent("事件1", "pushPlot"),
-      makeTimelineEvent("事件2", "pushPlot"),
-    ]
+    const events = [makeTimelineEvent("事件1", "pushPlot"), makeTimelineEvent("事件2", "pushPlot")]
 
-    vi.mocked(embed).mockRejectedValueOnce(new Error("API error"))
-
-    const result = await isNodeGoalReachedWithEmbedding(node, events, 5, 0, makeLlmConfig())
-    expect(result).toBe(true)
+    await expect(isNodeGoalReachedWithEmbedding(node, events, 5, 0, makeLlmConfig(), ac.signal)).resolves.toBe(false)
+    expect(fetchEmbeddingMock).not.toHaveBeenCalled()
   })
 
   it("maxRounds 兜底仍保留", async () => {

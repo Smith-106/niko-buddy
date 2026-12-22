@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 
 /**
  * offline-replay-t36-ab-pair.spec.ts — T36 精品模式 A/B 验收 机械证据 (TASK-P6-36 / 三硬门之三·终端)。

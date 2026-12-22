@@ -25,8 +25,14 @@
 
 import { ANTI_AI_BLOCK_THRESHOLDS } from "../anti-ai-thresholds.generated"
 import { classifySlop, normalizeText, slopScore } from "../de-ai/mechanical-slop-detector"
+import {
+  ANTI_AI_FINE_DIMENSION_IDS,
+  detectAntiAiDimensionSignals,
+  type AntiAiDimensionSignal,
+  type AntiAiMechDimensionId,
+} from "../de-ai/mechanical-slop-dimensions"
 import type { AntiAiAnalysisReport, AntiAiTextOrigin } from "../de-ai/anti-ai-candidate-pool"
-import type { RawRuleFinding, RuleDefinition, RulePackDefinition } from "../governance/rule-stack"
+import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../governance/rule-stack"
 
 // ============================================================================
 // 类型
@@ -66,6 +72,15 @@ export interface AntiAiMechPackInput {
    * 同时命中时升格为 P1 error；默认 false 时仅在「核心统计双因子 + 机械 slop TIER3 跨模态协同命中」时升格。
    */
   readonly escalateCompositeToError?: boolean
+  /** 可选书目角色名列表：供 behavioral_repetition 细粒度微动作重复检测归因。 */
+  readonly characterNames?: readonly string[]
+  /**
+   * 可选反 AI 门控模式（缺省 "block" 保持向后兼容）：
+   * - "off": 跳过全部机械反 AI 规则（空产出）；
+   * - "warn": 阻断级 error 降级为 warning（保留告警但不短路）；
+   * - "block": 保持既有 error 阻断语义。
+   */
+  readonly antiAiMode?: "block" | "warn" | "off"
 }
 
 /** anti-ai-mech-pack 唯一包 id。 */
@@ -132,24 +147,32 @@ function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
   }
 }
 
+function resolveBlockSeverity(mode: AntiAiMechPackInput["antiAiMode"]): RuleSeverity {
+  return mode === "warn" ? "warning" : "error"
+}
+
 function evaluateSlopTier3Rule(
   input: AntiAiMechPackInput,
   text: string,
   hasText: boolean,
   getPoolReport: () => AntiAiAnalysisReport | null,
 ): readonly RawRuleFinding[] {
-  if (!hasText) return []
+  if (!hasText || input.antiAiMode === "off") return []
+  const blockSeverity = resolveBlockSeverity(input.antiAiMode)
   // 共享预计算复用：调用方已预计算 features 时直接消费规范化文本
   // （省一次全文 normalizeText 扫描；幂等重入安全，结果与传原文一致）；
   // 未提供时回退原文，与 review-adapter 现行调用完全同口径。
   const scanText = input.features?.normalizedText ?? text
   const report = slopScore(scanText)
+  const tier1Len = report.tier1Hits?.length ?? 0
+  const tier2Len = report.tier2Hits?.length ?? 0
+  const tier3Hits = report.tier3Hits ?? []
   if (classifySlop(report) === "block") {
     const bypass = input.features?.bypassCount ?? report.bypassCount ?? 0
     return [{
       dimensionId: "slop_mechanical",
-      severity: "error",
-      message: `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${report.tier1Hits.length} tier2:${report.tier2Hits.length} tier3:${report.tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
+      severity: blockSeverity,
+      message: `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${tier1Len} tier2:${tier2Len} tier3:${tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
     }]
   }
   const {
@@ -162,26 +185,26 @@ function evaluateSlopTier3Rule(
     selfRepExtremeThreshold,
   } = computeAntiAiStatSignals(getPoolReport())
 
-  if (report.tier3Hits.length === 0) {
+  if (tier3Hits.length === 0) {
     if (hasDualBlockHit) {
       const detail = blockHits.map((h) => `${h.factor}=${h.value.toFixed(2)}>=${h.threshold}`).join(", ")
       return [{
         dimensionId: "slop_mechanical",
-        severity: "error",
+        severity: blockSeverity,
         message: `反AI 统计标定 block 阈值协同阻断 (${detail})`,
       }]
     }
     if (extremeSelfRepValue !== null) {
       return [{
         dimensionId: "slop_mechanical",
-        severity: "error",
+        severity: blockSeverity,
         message: `反AI 极端自复读单因子阻断 (selfRepetition=${extremeSelfRepValue.toFixed(2)}>=${selfRepExtremeThreshold.toFixed(2)})`,
       }]
     }
     if (input.escalateCompositeToError && hasCoreDual && warnedFactors.length >= 3) {
       return [{
         dimensionId: "slop_mechanical",
-        severity: "error",
+        severity: blockSeverity,
         message: `反AI 统计多因子协同阻断: ${warnedFactors.length} 项统计因子同时触发 (${warnedFactors.map((f) => f.factor).join(" + ")})`,
       }]
     }
@@ -190,15 +213,26 @@ function evaluateSlopTier3Rule(
   if (hasCoreDual || hasAnyBlockHit) {
     return [{
       dimensionId: "slop_mechanical",
-      severity: "error",
-      message: `反AI 跨模态协同阻断 (统计${hasCoreDual ? "双因子" : "block阈值"} + 机械句式 TIER3 ${report.tier3Hits.length} 类): ${report.tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+      severity: blockSeverity,
+      message: `反AI 跨模态协同阻断 (统计${hasCoreDual ? "双因子" : "block阈值"} + 机械句式 TIER3 ${tier3Hits.length} 类): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
     }]
   }
   return [{
     dimensionId: "slop_mechanical",
     severity: "warning",
-    message: `机械句式 TIER3 命中 ${report.tier3Hits.length} 类 (共 ${report.tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${report.tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+    message: `机械句式 TIER3 命中 ${tier3Hits.length} 类 (共 ${tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
   }]
+}
+
+const FINE_DIM_RULE_ID: Readonly<Record<AntiAiMechDimensionId, string>> = {
+  slop_explanation: "anti-ai-mech.slop-explanation",
+  slop_summary: "anti-ai-mech.slop-summary",
+  slop_emotion_abstract: "anti-ai-mech.slop-emotion-abstract",
+  de_ai_residual: "anti-ai-mech.de-ai-residual",
+  behavioral_repetition: "anti-ai-mech.behavioral-repetition",
+  formulaic_transition: "anti-ai-mech.formulaic-transition",
+  generic_description: "anti-ai-mech.generic-description",
+  translationese: "anti-ai-mech.translationese",
 }
 
 /**
@@ -217,7 +251,7 @@ export function createAntiAiMechPack(input: AntiAiMechPackInput): RulePackDefini
   let poolReport: AntiAiAnalysisReport | null = null
   let poolReportComputed = false
   const getPoolReport = (): AntiAiAnalysisReport | null => {
-    if (!input.pool || !hasText) return null
+    if (!input.pool || !hasText || input.antiAiMode === "off") return null
     if (!poolReportComputed) {
       const baseNormalized = input.features?.normalizedText ?? normalizeText(text).text
       // 剥离软连字符 U+00AD 及不可见格式控制符，阻断对 CJK n-gram 切分与句/段长统计的绕过（保留全角中文标点）
@@ -249,6 +283,34 @@ export function createAntiAiMechPack(input: AntiAiMechPackInput): RulePackDefini
       message: `[T19 ${factor}] ${hit.description}`,
     }]
   }
+
+  // 细粒度 8 维机械反 AI 扫描 memo（单次扫描，8 条规则复用同一结果）
+  let fineSignals: readonly AntiAiDimensionSignal[] | null = null
+  const getFineSignals = (): readonly AntiAiDimensionSignal[] => {
+    if (!hasText || input.antiAiMode === "off") return []
+    if (fineSignals === null) {
+      const scanText = input.features?.normalizedText ?? text
+      fineSignals = detectAntiAiDimensionSignals(scanText, {
+        normalizedText: input.features?.normalizedText,
+        characterNames: input.characterNames,
+      })
+    }
+    return fineSignals
+  }
+
+  const fineRules: RuleDefinition[] = ANTI_AI_FINE_DIMENSION_IDS.map((dimId) => ({
+    id: FINE_DIM_RULE_ID[dimId],
+    gate: "anti_ai",
+    dimensionId: dimId,
+    run: (): readonly RawRuleFinding[] =>
+      getFineSignals()
+        .filter((s) => s.dimensionId === dimId)
+        .map((s) => ({
+          dimensionId: s.dimensionId,
+          severity: s.severity,
+          message: s.message,
+        })),
+  }))
 
   const rules: RuleDefinition[] = [
     {
@@ -292,6 +354,7 @@ export function createAntiAiMechPack(input: AntiAiMechPackInput): RulePackDefini
       dimensionId: "slop_mechanical",
       run: (): readonly RawRuleFinding[] => evaluateSlopTier3Rule(input, text, hasText, getPoolReport),
     },
+    ...fineRules,
   ]
 
   return { id: ANTI_AI_MECH_PACK_ID, rules }

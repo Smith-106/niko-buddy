@@ -63,6 +63,7 @@ vi.mock("@/lib/novel/skills", async (importOriginal) => {
 })
 
 import { useFavoriteSkillStore } from "./favorite-skill-store"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
 import { DEFAULT_SKILL_PRIORITY } from "@/lib/novel/skills"
 import type { DeAiSkill } from "@/lib/novel/de-ai"
@@ -72,8 +73,10 @@ function resetStore() {
   useFavoriteSkillStore.setState({
     favorites: [],
     currentProjectPath: "",
+    attemptedProjectPath: "",
     loaded: false,
     loading: false,
+    loadError: null,
   })
 }
 
@@ -141,8 +144,10 @@ describe("load", () => {
     expect(novelMocks.loadFavorites).toHaveBeenCalledWith("/P")
     expect(state.favorites).toEqual(stored)
     expect(state.currentProjectPath).toBe("/P")
+    expect(state.attemptedProjectPath).toBe("/P")
     expect(state.loaded).toBe(true)
     expect(state.loading).toBe(false)
+    expect(state.loadError).toBeNull()
   })
 
   it("ignores the result when the wiki project no longer matches", async () => {
@@ -163,13 +168,94 @@ describe("load", () => {
     expect(useFavoriteSkillStore.getState().loaded).toBe(false)
   })
 
-  it("toasts and keeps state when loading fails", async () => {
-    novelMocks.loadFavorites.mockRejectedValue(new Error("disk down"))
+  it("toasts and records loadError and attemptedProjectPath when loading fails", async () => {
+    novelMocks.loadFavorites.mockRejectedValueOnce(new Error("disk down"))
     await useFavoriteSkillStore.getState().load("/P")
     expect(toastMocks.error).toHaveBeenCalledWith("收藏加载失败")
     const state = useFavoriteSkillStore.getState()
     expect(state.loaded).toBe(false)
     expect(state.loading).toBe(false)
+    expect(state.attemptedProjectPath).toBe("/P")
+    expect(state.loadError).toBe("disk down")
+
+    // 重试成功后清空 loadError
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: [] })
+    await useFavoriteSkillStore.getState().load("/P")
+    expect(useFavoriteSkillStore.getState().loaded).toBe(true)
+    expect(useFavoriteSkillStore.getState().loadError).toBeNull()
+  })
+
+  it("clears project A favorites immediately when switching directly to project B and load fails", async () => {
+    const projectAFavs = [
+      {
+        favoriteId: "fav-a",
+        library: "writing",
+        skillId: "skill:a",
+        originProjectPath: "/A",
+        source: "uploaded",
+        snapshot: { name: "项目A收藏" },
+        favoritedAt: 1,
+      },
+    ]
+    wikiMocks.project = { path: "/A" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: projectAFavs })
+    await useFavoriteSkillStore.getState().load("/A")
+    expect(useFavoriteSkillStore.getState().favorites).toEqual(projectAFavs)
+    expect(useFavoriteSkillStore.getState().loaded).toBe(true)
+
+    // 未经全局 reset 直接切换到项目 B 且读取失败：旧项目 A 收藏必须立即清空
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockRejectedValueOnce(new Error("project B disk error"))
+    await useFavoriteSkillStore.getState().load("/B")
+    const state = useFavoriteSkillStore.getState()
+    expect(state.favorites).toEqual([])
+    expect(state.currentProjectPath).toBe("")
+    expect(state.attemptedProjectPath).toBe("/B")
+    expect(state.loaded).toBe(false)
+    expect(state.loading).toBe(false)
+    expect(state.loadError).toBe("project B disk error")
+  })
+
+  it("resets store state via registered project reset callback before switching to project B", async () => {
+    const projectAFavs = [
+      {
+        favoriteId: "fav-a",
+        library: "writing",
+        skillId: "skill:a",
+        originProjectPath: "/A",
+        source: "uploaded",
+        snapshot: { name: "项目A收藏" },
+        favoritedAt: 1,
+      },
+    ]
+    wikiMocks.project = { path: "/A" }
+    novelMocks.loadFavorites.mockResolvedValueOnce({ version: 1, favorites: projectAFavs })
+    await useFavoriteSkillStore.getState().load("/A")
+    expect(useFavoriteSkillStore.getState().favorites).toHaveLength(1)
+
+    // 全局 resetAllProjectState 触发已注册同步回调
+    runRegisteredProjectResetCallbacks()
+    expect(useFavoriteSkillStore.getState()).toMatchObject({
+      favorites: [],
+      currentProjectPath: "",
+      attemptedProjectPath: "",
+      loaded: false,
+      loading: false,
+      loadError: null,
+    })
+
+    // 切到项目 B 且加载失败：保持无项目 A 残留并暴露错误态
+    wikiMocks.project = { path: "/B" }
+    novelMocks.loadFavorites.mockRejectedValueOnce(new Error("project B unavailable"))
+    await useFavoriteSkillStore.getState().load("/B")
+    expect(useFavoriteSkillStore.getState()).toMatchObject({
+      favorites: [],
+      currentProjectPath: "",
+      attemptedProjectPath: "/B",
+      loaded: false,
+      loading: false,
+      loadError: "project B unavailable",
+    })
   })
 })
 

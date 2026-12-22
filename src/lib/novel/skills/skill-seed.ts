@@ -318,3 +318,91 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
 export function getBuiltinSkillIds(): Set<string> {
   return new Set(DEFAULT_BUILTIN_WRITING_SKILLS.map((s) => s.id))
 }
+
+const BUILTIN_WRITING_ID_PREFIX = "builtin:"
+
+const DEFAULT_BUILTIN_WRITING_NAME_BY_ID = new Map<string, string>(
+  DEFAULT_BUILTIN_WRITING_SKILLS
+    .filter((skill) => skill.id.startsWith(BUILTIN_WRITING_ID_PREFIX))
+    .map((skill) => [skill.id, skill.name]),
+)
+
+const BUILTIN_TAG_SLUG_BY_ZH: Readonly<Record<string, string>> = {
+  衔接: "transition-link",
+  承接: "continuity",
+  计划: "plan",
+  大纲: "outline",
+  主线: "mainline",
+  检查: "check",
+  人物: "character",
+  动机: "motivation",
+  OOC检查: "ooc-check",
+  冲突: "conflict",
+  张力: "tension",
+  节奏: "pacing",
+  伏笔: "foreshadowing",
+  线索: "clue",
+  回收: "payoff",
+  钩子: "hook",
+  结尾: "ending",
+  悬念: "suspense",
+  自检: "self-check",
+  综合检查: "comprehensive-check",
+  输出: "output",
+  格式: "format",
+  出场: "entrance",
+  第一印象: "first-impression",
+  世界观: "worldbuilding",
+  设定: "setting",
+  信息: "information",
+  规则: "rules",
+  能力体系: "power-system",
+  势力: "faction",
+  组织: "organization",
+  阵营: "camp",
+  地图: "map",
+  换地图: "map-switch",
+  场景: "scene",
+  描写: "description",
+  氛围: "atmosphere",
+  对话: "dialogue",
+  潜台词: "subtext",
+  转场: "scene-transition",
+  情绪: "emotion",
+  共情: "empathy",
+  金句: "quotable-line",
+  台词: "lines",
+  记忆点: "memorable-moment",
+}
+
+type BuiltinSkillTranslateFn = (key: string, options?: { defaultValue?: string }) => string
+
+/** 解析内置写作技能的本地化展示名（若已被用户改名或非内置种子则保留原名）。 */
+export function resolveBuiltinWritingSkillDisplayName(
+  skill: Pick<UserSkill, "id" | "name" | "source">,
+  t: BuiltinSkillTranslateFn,
+): string {
+  if (skill.source !== "built-in" || !skill.id.startsWith(BUILTIN_WRITING_ID_PREFIX)) {
+    return skill.name
+  }
+  const defaultName = DEFAULT_BUILTIN_WRITING_NAME_BY_ID.get(skill.id)
+  if (!defaultName || skill.name !== defaultName) {
+    return skill.name
+  }
+  const slug = skill.id.slice(BUILTIN_WRITING_ID_PREFIX.length)
+  const key = `components.novelFinal.runtimeLabels.skillMeta.builtInWriting.${slug}`
+  const translated = t(key, { defaultValue: skill.name })
+  return !translated || translated === key ? skill.name : translated
+}
+
+/** 解析内置写作技能标签的本地化展示文案（未知/自定义标签原样保留）。 */
+export function resolveBuiltinSkillTagDisplayLabel(
+  tag: string,
+  t: BuiltinSkillTranslateFn,
+): string {
+  const slug = BUILTIN_TAG_SLUG_BY_ZH[tag]
+  if (!slug) return tag
+  const key = `components.novelFinal.runtimeLabels.skillMeta.builtInTags.${slug}`
+  const translated = t(key, { defaultValue: tag })
+  return !translated || translated === key ? tag : translated
+}

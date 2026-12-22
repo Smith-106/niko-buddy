@@ -14,6 +14,7 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 import { readChapterOutlineContent } from "../context/context-engine-outline"
 import { loadNovelSessionStatus } from "../novel-session-status"
@@ -57,7 +58,10 @@ export function parseOutlinePositionBullets(outline: string): {
 export async function loadStyleRadarInput(projectPath: string): Promise<StyleRadarInput | null> {
   if (!projectPath) return null
 
-  const status = await loadNovelSessionStatus(projectPath).catch(() => null)
+  const status = await loadNovelSessionStatus(projectPath).catch((err) => {
+    logger.warn("StyleRadarLoader", "loadNovelSessionStatus failed", { error: toErrorMessage(err) })
+    return null
+  })
   // 章号真源：status.json 的 current_task.chapter_number（deep-chapter 断点同源）。
   const rawNumber = status?.current_task?.chapter_number
   const chapterNumber =
@@ -66,11 +70,21 @@ export async function loadStyleRadarInput(projectPath: string): Promise<StyleRad
 
   const text = await readFile(chapterDraftPath(projectPath, chapterNumber))
     .then((raw) => raw)
-    .catch(() => "")
+    .catch((err) => {
+      logger.warn("StyleRadarLoader", "readFile chapter draft failed", {
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+      return ""
+    })
 
-  const outline = await readChapterOutlineContent(normalizePath(projectPath), chapterNumber).catch(
-    () => "",
-  )
+  const outline = await readChapterOutlineContent(normalizePath(projectPath), chapterNumber).catch((err) => {
+    logger.warn("StyleRadarLoader", "readChapterOutlineContent failed", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return ""
+  })
   const position = parseOutlinePositionBullets(outline)
 
   return {

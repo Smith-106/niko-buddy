@@ -17,11 +17,26 @@
 import { create } from "zustand"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
+import type { ConfirmedPlanSource, MainControlResult, MainControlStep, TraceEntry } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
+export type MainControlPlanBlueprintNotice = {
+  chapter: number
+  source: ConfirmedPlanSource
+  savedAt: string
+}
+
 function normalizeProjectKey(projectPath: string): string {
   return projectPath ? normalizePath(projectPath).replace(/\/+$/, "") : ""
+}
+
+function upsertMainStepList(prev: MainControlStep[], next: MainControlStep): MainControlStep[] {
+  const index = prev.findIndex((step) => step.callId === next.callId)
+  if (index === -1) return [...prev, next]
+  const copy = [...prev]
+  copy[index] = next
+  return copy
 }
 
 export type MainControlLaunchDialog = "campaign" | "incubator"
@@ -43,8 +58,75 @@ export interface MainControlRuntimeState {
   /** 由外部入口（如 Ctrl+K 命令面板）请求在主控挂载后立即打开的自治弹窗（纯内存）。 */
   pendingLaunchDialog: MainControlLaunchDialog | null
 
+  // 常规主控运行态（与深章一致：同项目切页保活，换项目立即 abort 并清零）
+  runRunning: boolean
+  runAbortController: AbortController | null
+  runStartAt: number | null
+  runGoal: string
+  runSteps: MainControlStep[]
+  runResult: MainControlResult | null
+  runResultProjectPath: string | null
+  runTrace: TraceEntry[]
+  runError: string | null
+  runCancelledAt: number | null
+  runPlanBlueprintNotice: MainControlPlanBlueprintNotice | null
+  runExtraActivities: AgentActivityEvent[]
+
   /** 同步当前项目路径；路径变更时立即中止旧任务并清零运行态。 */
   syncProject: (projectPath: string) => void
+  /** 启动一次常规主控任务，绑定本次运行的 AbortController。 */
+  beginMainRun: (input: {
+    projectPath: string
+    goal: string
+    controller: AbortController
+    preserveBaseGoal?: boolean
+    startedAt?: number
+  }) => void
+  /** 判断给定常规运行句柄是否仍为当前项目的活跃任务（不依赖视图挂载态）。 */
+  isMainRunActive: (controller: AbortController, projectPath: string) => boolean
+  /** 记录本次常规运行加载到的计划蓝图标识（仅当 controller 仍活跃时生效）。 */
+  setMainRunPlanBlueprintNotice: (controller: AbortController, notice: MainControlPlanBlueprintNotice | null) => void
+  /** 更新常规运行步骤（仅当 controller 仍活跃时生效）。 */
+  upsertMainRunStep: (controller: AbortController, step: MainControlStep) => void
+  /** 记录常规运行结果产出（仅当 controller 仍活跃时生效）。 */
+  finishMainRunSuccess: (
+    controller: AbortController,
+    input: {
+      result: MainControlResult
+      steps: MainControlStep[]
+      trace: TraceEntry[]
+      projectPath: string
+      error?: string | null
+      cancelledAt?: number | null
+    },
+  ) => void
+  /** 记录常规运行取消（仅当 controller 仍活跃时生效）。 */
+  finishMainRunCancelled: (controller: AbortController, cancelledAt?: number) => void
+  /** 记录常规运行异常（仅当 controller 仍活跃时生效）。 */
+  finishMainRunError: (controller: AbortController, errorMessage: string) => void
+  /** 清理已结束但尚未释放句柄的常规运行态（用于 early return 收尾）。 */
+  finishMainRunCleanup: (controller: AbortController) => void
+  /** 主动中止当前常规主控任务。 */
+  abortMainRun: (cancelledAt?: number) => void
+  /** 更新常规主控展示字段（审批/拒绝/回放/额外活动等）。 */
+  patchMainRunState: (
+    patch: Partial<
+      Pick<
+        MainControlRuntimeState,
+        | "runRunning"
+        | "runStartAt"
+        | "runGoal"
+        | "runSteps"
+        | "runResult"
+        | "runResultProjectPath"
+        | "runTrace"
+        | "runError"
+        | "runCancelledAt"
+        | "runPlanBlueprintNotice"
+        | "runExtraActivities"
+      >
+    >,
+  ) => void
   /** 启动一次新的深章任务，绑定本次运行的 AbortController。 */
   beginDeepRun: (input: {
     projectPath: string
@@ -90,9 +172,25 @@ const INITIAL_DEEP_STATE = {
   pendingLaunchDialog: null as MainControlLaunchDialog | null,
 }
 
+const INITIAL_MAIN_RUN_STATE = {
+  runRunning: false,
+  runAbortController: null as AbortController | null,
+  runStartAt: null as number | null,
+  runGoal: "",
+  runSteps: [] as MainControlStep[],
+  runResult: null as MainControlResult | null,
+  runResultProjectPath: null as string | null,
+  runTrace: [] as TraceEntry[],
+  runError: null as string | null,
+  runCancelledAt: null as number | null,
+  runPlanBlueprintNotice: null as MainControlPlanBlueprintNotice | null,
+  runExtraActivities: [] as AgentActivityEvent[],
+}
+
 export const useMainControlRuntimeStore = create<MainControlRuntimeState>((set, get) => ({
   projectPath: "",
   ...INITIAL_DEEP_STATE,
+  ...INITIAL_MAIN_RUN_STATE,
 
   syncProject: (nextProjectPath) => {
     const normalized = normalizeProjectKey(nextProjectPath)
@@ -100,11 +198,118 @@ export const useMainControlRuntimeStore = create<MainControlRuntimeState>((set, 
     if (normalized === current.projectPath) return
     const isColdStartBind = current.projectPath === "" && normalized !== ""
     current.deepAbortController?.abort()
+    current.runAbortController?.abort()
     set({
       projectPath: normalized,
       ...INITIAL_DEEP_STATE,
+      ...INITIAL_MAIN_RUN_STATE,
       pendingLaunchDialog: isColdStartBind ? current.pendingLaunchDialog : null,
     })
+  },
+
+  beginMainRun: ({ projectPath, goal, controller, preserveBaseGoal, startedAt }) => {
+    const normalized = normalizeProjectKey(projectPath)
+    const current = get()
+    if (current.runAbortController && current.runAbortController !== controller) {
+      current.runAbortController.abort()
+    }
+    const nextGoal = preserveBaseGoal && current.runGoal.trim() ? current.runGoal : goal
+    set({
+      projectPath: normalized,
+      runRunning: true,
+      runAbortController: controller,
+      runStartAt: startedAt ?? Date.now(),
+      runGoal: nextGoal,
+      runSteps: [],
+      runResult: null,
+      runResultProjectPath: projectPath,
+      runTrace: [],
+      runError: null,
+      runCancelledAt: null,
+      runPlanBlueprintNotice: null,
+      runExtraActivities: [],
+    })
+  },
+
+  isMainRunActive: (controller, projectPath) => {
+    const state = get()
+    return state.runAbortController === controller && state.projectPath === normalizeProjectKey(projectPath)
+  },
+
+  setMainRunPlanBlueprintNotice: (controller, notice) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return { runPlanBlueprintNotice: notice }
+    })
+  },
+
+  upsertMainRunStep: (controller, step) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return { runSteps: upsertMainStepList(state.runSteps, step) }
+    })
+  },
+
+  finishMainRunSuccess: (controller, input) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return {
+        runRunning: false,
+        runAbortController: null,
+        runResult: input.result,
+        runSteps: input.steps,
+        runTrace: input.trace,
+        runResultProjectPath: input.projectPath,
+        runError: input.error ?? null,
+        runCancelledAt: input.cancelledAt ?? null,
+      }
+    })
+  },
+
+  finishMainRunCancelled: (controller, cancelledAt) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return {
+        runRunning: false,
+        runAbortController: null,
+        runCancelledAt: cancelledAt ?? Date.now(),
+      }
+    })
+  },
+
+  finishMainRunError: (controller, errorMessage) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return {
+        runRunning: false,
+        runAbortController: null,
+        runError: errorMessage,
+      }
+    })
+  },
+
+  finishMainRunCleanup: (controller) => {
+    set((state) => {
+      if (state.runAbortController !== controller) return state
+      return {
+        runRunning: false,
+        runAbortController: null,
+      }
+    })
+  },
+
+  abortMainRun: (cancelledAt) => {
+    const current = get()
+    current.runAbortController?.abort()
+    set({
+      runRunning: false,
+      runAbortController: null,
+      runCancelledAt: cancelledAt ?? Date.now(),
+    })
+  },
+
+  patchMainRunState: (patch) => {
+    set((state) => ({ ...state, ...patch }))
   },
 
   beginDeepRun: ({ projectPath, chapterNumber, controller, startedAt }) => {
@@ -223,12 +428,14 @@ export const useMainControlRuntimeStore = create<MainControlRuntimeState>((set, 
   },
 
   reset: () => {
-    const controller = get().deepAbortController
+    const { deepAbortController, runAbortController } = get()
     set({
       projectPath: "",
       ...INITIAL_DEEP_STATE,
+      ...INITIAL_MAIN_RUN_STATE,
     })
-    controller?.abort()
+    deepAbortController?.abort()
+    runAbortController?.abort()
   },
 }))
 

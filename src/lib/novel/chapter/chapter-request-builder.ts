@@ -17,6 +17,7 @@ import {
 } from "../story-simulation/event-pool-generator"
 import { readSoulDoc } from "../tools/soul-doc"
 import { loadWorldBlueprint } from "../planning/world-blueprint"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 
 /** 四阶段中文映射：起/承/转/合 + 各段文案 */
@@ -138,8 +139,18 @@ export async function enrichWithEventPool(input: EventPoolEnrichInput): Promise<
   const { request, projectPath, llmConfig, characters, chapterNumber, totalChapters } = input
   try {
     const [soulDoc, blueprint] = await Promise.all([
-      readSoulDoc(projectPath).catch(() => ""),
-      loadWorldBlueprint(projectPath).catch(() => null),
+      readSoulDoc(projectPath).catch((err) => {
+        logger.warn("ChapterRequestBuilder", "readSoulDoc failed during event pool enrich", {
+          error: toErrorMessage(err),
+        })
+        return ""
+      }),
+      loadWorldBlueprint(projectPath).catch((err) => {
+        logger.warn("ChapterRequestBuilder", "loadWorldBlueprint failed during event pool enrich", {
+          error: toErrorMessage(err),
+        })
+        return null
+      }),
     ])
     const worldRules = [soulDoc.slice(0, 800), blueprint ? JSON.stringify(blueprint).slice(0, 800) : ""]
       .filter((s) => s.trim().length > 0)
@@ -155,7 +166,10 @@ export async function enrichWithEventPool(input: EventPoolEnrichInput): Promise<
     const candidate = formatEventCandidate(picked.text)
     if (candidate.length === 0) return request
     return `${request}\n\n${candidate}`
-  } catch {
+  } catch (err) {
+    logger.warn("ChapterRequestBuilder", "enrichWithEventPool degraded to base request", {
+      error: toErrorMessage(err),
+    })
     return request
   }
 }

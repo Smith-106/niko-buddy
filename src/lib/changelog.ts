@@ -15,20 +15,20 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
-    // 2.49.0（2026-12-22）：十维工程架构升级、路线 B 八项回流与 51 篇网文技法库接入、Rust 三维覆盖率双平台 98%+ 及 agy 1.6.1 / 实机联测 / 推理审稿链路修复正式版。
+    // 2.49.0（2026-12-22）：十维工程架构升级、路线 B 八项回流与 51 篇网文技法库接入、Rust 三维覆盖率（Linux >= 98%，Windows 97.89% / 98.83% / 97.36%）及 agy 1.6.1 / 实机联测 / 推理审稿链路修复版本。
     version: "2.49.0",
     date: "2026-12-22",
     highlights: {
       en: [
-        "Promoted the v2.49.0 milestone to stable Windows x64 signed release, delivering domain-modularized src/lib/novel/, Rust-to-TS IPC contract generation, default dual-KB routing with local Rust hybrid rerank, SSRF/CSP/Ed25519 hardening, CycloneDX 1.5 SBOM, and SLSA provenance.",
+        "Consolidated the v2.49.0 Windows x64 release milestone with domain-modularized src/lib/novel/, Rust-to-TS IPC contract generation, default dual-KB routing with local Rust hybrid rerank, SSRF/CSP/Ed25519 hardening, CycloneDX 1.5 SBOM, and SLSA provenance.",
         "Completed 8 selective Track B backports (ACP lexer, pure Rust DOCX, fs_scope guards, Milkdown/Mermaid, and deep-chapter/Worker hardening), integrated 51 web-novel-craft guides into the runtime skill library and read-only MCP search, and aligned @tauri-apps/plugin-updater to ~2.14.1 with JS/Rust parity gates.",
-        "Raised the dual-platform Rust 3D coverage baseline above 98% across Waves 1 to 3 with unified blocking-command guards, zero-closure error context infrastructure, and deterministic test isolation.",
+        "Unified Rust blocking-command guards and zero-closure error context infrastructure across Waves 1 to 3, eliminating test races and lifting Rust 3D coverage to Linux >= 98% and Windows 97.89% / 98.83% / 97.36%.",
         "Fixed agy 1.6.1 underscore MCP tool name compatibility, TUN proxy interception / model routing / MCP / UI defects found in live desktop testing, and reasoning-model review budget truncation, cross-chapter ordinal false positives, and proper-noun conservation false rollbacks.",
       ],
       zh: [
-        "正式发布 v2.49.0 纯 Windows x64 签名稳定版，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。",
+        "收敛 v2.49.0 纯 Windows x64 发布主干，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。",
         "完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。",
-        "统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，将双平台 Rust 三维覆盖率防回退基线上调至 98%+。",
+        "统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，Rust 三维覆盖率实测达 Linux >= 98%、Windows 97.89% / 98.83% / 97.36%。",
         "修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。",
       ],
     },
@@ -914,7 +914,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Changed: the app name is no longer duplicated. With the frameless window the TitleBar is the only window frame and already shows the app name plus the project name, so the sidebar brand block no longer repeats Niko Buddy. The button keeps the logo as the chapter-list collapse toggle and gained an aria-label so it stays identifiable without visible text.",
-        "Changed: the total word count is easier to read. It went from 12px low-contrast grey text to a distinct stat block - 13px, font-medium, tabular-nums, text-foreground/80 with a bg-muted background - and the header row now aligns with items-center to fit it. The counting logic and the 总字数:N字 label are unchanged.",
+        "Changed: the total word count is easier to read. It went from 12px low-contrast grey text to a distinct stat block - 13px, font-medium, tabular-nums, text-foreground/80 with a bg-muted background - and the header row now aligns with items-center to fit it. The counting logic and localized total word count label format are unchanged.",
       ],
       zh: [
         "变更：去掉应用名重复。无边框改造后顶栏是唯一窗口外框、已显示「Niko Buddy · 项目名」，侧栏顶部的品牌块不再重复该文字；按钮保留 logo 作为「章节列表」折叠开关，并补 aria-label 让无可见文字时仍可被读屏识别。",
@@ -1101,7 +1101,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Fixed: De-AI drafts no longer collide with chapter numbers; draft detection is unified under flattenMdFilesBase so chapter index, search and export exclude drafts automatically.",
-        "Fixed: chapter titles without punctuation separators (e.g. 第一章测试) now parse chapter numbers correctly while preserving RV-106 entity guards.",
+        "Fixed: chapter titles without punctuation separators (e.g. unseparated Chinese chapter headings) now parse chapter numbers correctly while preserving RV-106 entity guards.",
         "Fixed: 13 long-standing E2E failures eliminated across Windows and Ubuntu; expandNavGroups helper now expands secondary navigation tier.",
         "Improved: updater verification path validated via Windows native UI automation (check update -> available version -> download action).",
         "Release semantics: stable (elevated to Latest on 2026-10-31 per user approval to enable in-app auto-update from v2.22.2).",
@@ -1274,8 +1274,8 @@ export const ENTRIES: ChangelogEntry[] = [
     date: "2026-10-19",
     highlights: {
       en: [
-        "Fixed: chapter-outline template placeholders (`- 压力级：1-5`) were parsed as real values, so the style radar showed a target rhythm nobody wrote. Ranges are now rejected in both the bullet parser and the position table.",
-        "Fixed: the coverage check could whitewash a line — one matched description cleared the whole line, a description split by a comma looked uncovered even when its text was present verbatim, and a single-character endpoint (`王` inside `王府`) produced a hard verdict. All three now resolve to covered / not-covered / N/A honestly.",
+        "Fixed: chapter-outline template placeholders (e.g. `- Pressure level: 1-5`) were parsed as real values, so the style radar showed a target rhythm nobody wrote. Ranges are now rejected in both the bullet parser and the position table.",
+        "Fixed: the coverage check could whitewash a line — one matched description cleared the whole line, a description split by a comma looked uncovered even when its text was present verbatim, and a single-character endpoint inside a compound place name produced a hard verdict. All three now resolve to covered / not-covered / N/A honestly.",
         "Fixed: single-character character names no longer create phantom extraction gaps, relationship candidates are capped and distance-ordered (co-occurrence stays a candidate, never a conclusion), and the agent capability matrix takes its requirements from the writing pipeline instead of the skills themselves.",
         "Fixed: an unloaded skill library no longer renders `0` coverage or `N/A (no match)` — the whole section reads N/A. Radar background rings also align to the real axis angles when an axis is missing.",
       ],
@@ -1597,7 +1597,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Writing-chain capability batch (#88/#89/#90/#91/#98): chapter contracts + review-evidence hard gates + verdict decoupling; compass + completion checklist + context compression; style_stats rollup + recentCast + minimal rework set + four-dimension re-review; three-branch single-chapter orchestration with repair-loop + DEBT-90a repaid; DEBT-89b transitional contract self-declaration closed.",
-        "Export closed loop (#43): PDF export confirm gate + export-history gates; sourceMissing marking when source assets are deleted. Agent/session/LLM: confirm approval-execution channel (J09); interrupted state in status.json (J10-02); skip-LLM local writing path + six-state LLM接入 (J05 F-010); credential-failure recovery (J05-05); onboarding vertical slice (J01).",
+        "Export closed loop (#43): PDF export confirm gate + export-history gates; sourceMissing marking when source assets are deleted. Agent/session/LLM: confirm approval-execution channel (J09); interrupted state in status.json (J10-02); skip-LLM local writing path + six-state LLM integration (J05 F-010); credential-failure recovery (J05-05); onboarding vertical slice (J01).",
         "Acceptance gates hardened (#103/#108/#112/#118/#119): R1R2/R3R4/R567 + negprobe 51 positive controls + wrapper fail-closed default-deny; unified 60s subprocess timeout; F16 double-layer anchor assertions. Verified: tsc --build 0 errors; npm run lint 0; mocks 890/13331 + comp 176/2980 + graph 75/75 all green.",
       ],
       zh: [
@@ -2332,7 +2332,7 @@ export const ENTRIES: ChangelogEntry[] = [
     date: "2026-08-21",
     highlights: {
       en: [
-        "CI hygiene: typecheck口径统一为 npm run typecheck (T00 step 6, A-31); committed the test helper component-test-utils.tsx that was wrongly gitignored, restoring green typecheck on CI (291x TS2307 + chained matcher errors eliminated).",
+        "CI hygiene: typecheck command unified to npm run typecheck (T00 step 6, A-31); committed the test helper component-test-utils.tsx that was wrongly gitignored, restoring green typecheck on CI (291x TS2307 + chained matcher errors eliminated).",
         "Docs site deployment chain fix: deploy-docs workflow trigger branch moved from release-b51ab03 back to master — the GitHub Pages site had been stuck at v2.4.4 while the source already said v2.5.0.",
         "CHANGELOG backfill: the missing [2.5.0] entry (Wave 1-5 narrative) is now recorded in CHANGELOG.md, previously only present in the in-app changelog; version bumped to 2.5.1 across package.json/tauri.conf.json/Cargo.toml.",
         "Notes-only release: installer assets stay v2.5.0; source tip semantics apply until the next asset rebuild.",
@@ -2459,7 +2459,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Docs cleanup release: README version badge and install note aligned to 2.4.6 (tip vs installer clarified), docs-site download/build pages updated to 2.4.6 asset names and highlights.",
-        "Repo hygiene: removed accidental tracked junk (tr master, remote-changelog.ts, 验证修复.js, 去AI味Skill规则.md, PHASE_2.4_PROGRESS_REPORT.md); local-only cleanup for dist/, *.tsbuildinfo and hub one-off scripts.",
+        "Repo hygiene: removed accidental tracked junk (tr master, remote-changelog.ts, temporary verification scripts and de-AI rule notes, PHASE_2.4_PROGRESS_REPORT.md); local-only cleanup for dist/, *.tsbuildinfo and hub one-off scripts.",
         "Installer assets remain v2.4.6; residual source tip may advance without a new tag until the next asset rebuild.",
         "Product remote remains smith-only (Smith-106/niko-buddy).",
       ],
@@ -2623,7 +2623,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Fixed critical regression: the 6-dimension review (thrill/pacing/character/continuity/pull) now fires at all three review points in deep chapter generation — stage-4 initial, stage-5.5 resume, and stage-5 post-repair — not just stage-4. Repaired chapters no longer re-review with dimension findings silently dropped.",
-        "Restored the fold_rebuildable contract: fullwidth-colon changes (新增：/角色名：) now parse identically on the live ingest and rebuild paths; validUntil supersession/negation is monotonic and order-independent; temporal consistency check matches alias-mapped subjects against active facts.",
+        "Restored the fold_rebuildable contract: fullwidth-colon field entries (add/character-name fields) now parse identically on the live ingest and rebuild paths; validUntil supersession/negation is monotonic and order-independent; temporal consistency check matches alias-mapped subjects against active facts.",
         "Fixed subplot_board projection category: reclassified from fold_rebuildable to single_snapshot_idempotent to reflect the empty-store commit (no snapshot field wired yet).",
         "Context engine hardening: deduplicated the ~500-snapshot reload on repeated context builds via an mtime-keyed cache; fixed a Set mutation during graph candidate iteration; deleted 11 dead @ts-expect-error read helpers.",
         "Wired computeContextBudget adaptive scaling onto the read path — chapter 500 context builds now compress index/page budgets per the chapter-adaptive curve (was dead code); added a MIN_INDEX_FLOOR so tiny context windows still list page titles.",
@@ -2826,7 +2826,7 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "Fixed the Dismantling Library character picker not appearing after chapter analysis when some models return Chinese field names.",
-        "Character recognition now accepts Chinese keys such as 角色名, 重要度, 类别, 章节索引, and 别名 while keeping the existing English JSON format.",
+        "Character recognition now accepts localized Chinese metadata keys (character name, importance, category, chapter index, and alias) while keeping the existing English JSON format.",
         "Added regression coverage for Chinese-key character recognition responses.",
       ],
       zh: [
@@ -2957,7 +2957,7 @@ export const ENTRIES: ChangelogEntry[] = [
     date: "2026-06-11",
     highlights: {
       en: [
-        "Fixed continue-next-chapter regenerating chapter 1: incidental 开篇/第一章 wording inside prompts no longer hijacks the target chapter.",
+        "Fixed continue-next-chapter regenerating chapter 1: incidental opening/chapter-1 wording inside prompts no longer hijacks the target chapter.",
         "Continue-next-chapter now remembers the chapter just generated in this conversation, so an empty chapter library no longer resets the target back to chapter 1.",
         "Fixed AI chapter editing failing with \"missing frontmatter, write-back stopped\": the original chapter frontmatter is reattached automatically, and fenced output or missing headings are tolerated.",
         "Added a per-chapter target character setting: chapter drafting, expansion thresholds, and the continue-next-chapter prompt all follow the configured target.",

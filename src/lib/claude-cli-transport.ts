@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
@@ -403,7 +403,7 @@ function createAttemptLineBuffers(cap: number) {
     captureStdoutDiagnostic(message: string) {
       if (stdoutDiagnosticSize >= cap) return
       const trimmed = message.trim()
-      /* v8 ignore next */
+      /* v8 ignore next -- skip blank stdout lines when collecting CLI diagnostics */
       if (trimmed.length === 0) return
       stdoutDiagnostics.push(trimmed)
       stdoutDiagnosticSize += trimmed.length + 1
@@ -439,7 +439,7 @@ function createAttemptWatchdog(
     inactivityTimeoutId = setTimeout(failForInactivity, timeouts.inactivityMs)
   }
   const scheduleMidConversationHeartbeat = () => {
-    /* v8 ignore next */
+    /* v8 ignore next -- disabled heartbeat timer guard when timeout <= 0 */
     if (timeouts.midConversationHeartbeatMs <= 0) return
     midConversationHeartbeatTimeoutId = clearTimer(midConversationHeartbeatTimeoutId)
     midConversationHeartbeatTimeoutId = setTimeout(failForInactivity, timeouts.midConversationHeartbeatMs)

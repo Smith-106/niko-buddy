@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Web search abstraction supporting Tavily, SerpApi, and SearXNG providers.
  */
 import type {
@@ -124,10 +123,8 @@ export async function webSearch(
     case "tavily":
       return tavilySearch(query, resolved.apiKey, maxResults)
     case "serpapi":
-      /* v8 ignore next */
       return serpApiSearch(query, resolved.apiKey, maxResults, resolved.serpApiEngine ?? "google")
     case "searxng":
-      /* v8 ignore next */
       return searxngSearch(query, resolved.searXngUrl ?? "", maxResults, resolved.searXngCategories ?? ["general"])
     default:
       throw new Error(`Unknown search provider: ${resolved.provider}`)

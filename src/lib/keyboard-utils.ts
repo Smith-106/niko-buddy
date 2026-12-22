@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Utility for detecting IME (Input Method Editor) composition state.
  * Prevents premature form submission when users are typing in CJK languages.
- * MIT licensed implementation.
  */
 
 /**

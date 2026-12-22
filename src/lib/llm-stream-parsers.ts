@@ -1,12 +1,10 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 
 /**
  * llm-stream-parsers.ts — SSE 流式解析内聚块（M10-1 自 llm-providers.ts 剥离）。
  *
  * OpenAI chat.completions / Responses / Anthropic 三条 wire 的文本增量、
  * 工具调用增量与用量解析。纯函数 + 闭包工厂，无外部依赖、无新依赖。
- *
- * @license MIT © Niko Buddy
  */
 
 /** 流式响应里的原生工具调用增量（与 agent 的 ToolCallDelta 同构）。 */

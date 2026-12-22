@@ -3,6 +3,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+vi.unmock("react-i18next")
 import { ToastProvider, setToastApi, toast, useToast } from "./toast"
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -51,9 +52,11 @@ describe("useToast outside provider", () => {
     render(<Probe />)
     api!.success("s")
     api!.error("e")
+    api!.warning("w")
     api!.info("i")
     expect(info).toHaveBeenCalledWith("[toast:success] s")
     expect(warn).toHaveBeenCalledWith("[toast:error] e")
+    expect(warn).toHaveBeenCalledWith("[toast:warning] w")
     expect(info).toHaveBeenCalledWith("[toast:info] i")
   })
 })
@@ -64,9 +67,11 @@ describe("global toast without provider", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     toast.success("s")
     toast.error("e")
+    toast.warning("w")
     toast.info("i")
     expect(info).toHaveBeenCalledWith("[toast:success] s")
     expect(warn).toHaveBeenCalledWith("[toast:error] e")
+    expect(warn).toHaveBeenCalledWith("[toast:warning] w")
     expect(info).toHaveBeenCalledWith("[toast:info] i")
   })
 })
@@ -94,6 +99,7 @@ describe("ToastProvider", () => {
         <button onClick={() => {
           toast.success("ok")
           toast.error("bad")
+          toast.warning("careful")
           toast.info("note")
         }}>go</button>
       </ToastProvider>,
@@ -104,9 +110,10 @@ describe("ToastProvider", () => {
     const text = document.body.textContent ?? ""
     expect(text).toContain("ok")
     expect(text).toContain("bad")
+    expect(text).toContain("careful")
     expect(text).toContain("note")
-    // two status cards (success/info) + one alert card (error)
-    expect(document.querySelectorAll('[role="status"]').length).toBe(2)
+    // three status cards (success/warning/info) + one alert card (error)
+    expect(document.querySelectorAll('[role="status"]').length).toBe(3)
     expect(document.querySelectorAll('[role="alert"]').length).toBe(1)
   })
 
@@ -203,6 +210,31 @@ describe("ToastProvider", () => {
     expect(document.body.textContent).not.toContain("手动关闭")
   })
 
+  it("updates the close button aria-label live when switching locale to English", async () => {
+    vi.useRealTimers()
+    const { default: i18n } = await import("@/i18n")
+    const prevLang = i18n.language
+    try {
+      render(
+        <ToastProvider>
+          <button onClick={() => toast.info("Locale check")}>go</button>
+        </ToastProvider>,
+      )
+      act(() => {
+        document.querySelector("button")!.click()
+      })
+      expect(document.querySelector("button[aria-label]")?.getAttribute("aria-label")).toBe("关闭提示")
+      await act(async () => {
+        await i18n.changeLanguage("en")
+      })
+      expect(document.querySelector("button[aria-label]")?.getAttribute("aria-label")).toBe("Dismiss")
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage(prevLang)
+      })
+    }
+  })
+
   it("clears pending timers when the provider unmounts", () => {
     const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout")
     render(
@@ -250,14 +282,17 @@ describe("ToastProvider", () => {
     const fakeApi = {
       success: vi.fn(),
       error: vi.fn(),
+      warning: vi.fn(),
       info: vi.fn(),
     }
     setToastApi(fakeApi)
     toast.success("a")
     toast.error("b")
+    toast.warning("w")
     toast.info("c")
     expect(fakeApi.success).toHaveBeenCalledWith("a", undefined)
     expect(fakeApi.error).toHaveBeenCalledWith("b", undefined)
+    expect(fakeApi.warning).toHaveBeenCalledWith("w", undefined)
     expect(fakeApi.info).toHaveBeenCalledWith("c", undefined)
   })
 })

@@ -122,7 +122,7 @@ async function runAuraModelPrompt(
   ]
   // ISS-20260724-004 (ROOT-C): merge caller signal with timeout signal to prevent
   // orphaned LLM requests when the caller aborts before the timeout fires.
-  /* v8 ignore start */
+  /* v8 ignore start -- combine caller AbortSignal with default request timeout */
   const combinedSignal = signal
     ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
   /* v8 ignore stop */
@@ -202,7 +202,7 @@ function buildAuraStageMaterial(
 
 function ensureResearchMarkdownShape(markdown: string, stage: AuraWorkflowStage, name: string): string {
   const trimmed = markdown.trim()
-  /* v8 ignore next */
+  /* v8 ignore next -- fallback stage output when LLM returns empty aura research text */
   if (!trimmed) return buildAuraResearchStageFallback(stage, {
     name,
     category: "",

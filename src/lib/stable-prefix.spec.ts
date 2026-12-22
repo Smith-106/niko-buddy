@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 import { describe, expect, it } from "vitest"
 import {
   CHAT_BASE_FIELD_ORDER,

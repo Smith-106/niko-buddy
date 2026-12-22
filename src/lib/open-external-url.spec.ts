@@ -61,7 +61,22 @@ describe("openExternalUrl", () => {
       "_blank",
       "noopener,noreferrer",
     )
-    expect(warn).toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(
+      "[openExternalUrl] Tauri opener failed, falling back to window.open:",
+      { name: "Error", message: "plugin missing" },
+    )
+    warn.mockRestore()
+  })
+
+  it("sanitizes non-Error rejections when Tauri opener fails", async () => {
+    isTauriMock.mockReturnValue(true)
+    openUrlMock.mockRejectedValue("opener-unavailable")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    await openExternalUrl("https://example.com")
+    expect(warn).toHaveBeenCalledWith(
+      "[openExternalUrl] Tauri opener failed, falling back to window.open:",
+      "opener-unavailable",
+    )
     warn.mockRestore()
   })
 

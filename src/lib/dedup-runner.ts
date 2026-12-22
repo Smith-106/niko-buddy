@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * I/O wrapper connecting the pure dedup algorithm (dedup.ts) to the
  * project filesystem and LLM.  The UI layer calls these functions;
  * the algorithm core stays testable without filesystem or LLM mocks.
@@ -165,7 +164,7 @@ export async function executeMerge(
   const pathBySlug = new Map<string, string>()
   for (const p of allPages) {
     const base = p.path.split("/").pop()!
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: wiki file paths in index always end with .md */
     if (base.endsWith(".md")) pathBySlug.set(base.slice(0, -3), p.path)
   }
 

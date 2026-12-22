@@ -140,7 +140,7 @@ async function sendAnalytics(
   uuid: string,
   expectedEpoch: number,
 ): Promise<void> {
-  /* v8 ignore next */
+  /* v8 ignore next -- async telemetry epoch staleness guard */
   if (!isEpochActive(expectedEpoch)) return
   try {
     // Tauri 环境使用 plugin-http（避免 CORS 问题）
@@ -177,7 +177,7 @@ export async function initAnalytics(): Promise<void> {
   const epoch = ++initEpoch
   try {
     const enabled = await isAnalyticsEnabled()
-    /* v8 ignore next */
+    /* v8 ignore next -- async telemetry disabled/epoch staleness guard */
     if (!enabled || epoch !== initEpoch) return
 
     const uuid = await getDeviceUUID()
@@ -189,7 +189,7 @@ export async function initAnalytics(): Promise<void> {
     await sendAnalytics("/open", uuid, epoch)
     if (epoch !== initEpoch) return
     await sendAnalytics("/heartbeat", uuid, epoch)
-    /* v8 ignore next */
+    /* v8 ignore next -- async telemetry epoch staleness guard */
     if (epoch !== initEpoch) return
 
     // 注册关闭事件

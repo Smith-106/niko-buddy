@@ -7,8 +7,14 @@ import { buildContextPack, type ContextPack } from "../context/context-engine"
 import { buildCharacterAuraContext } from "../character/character-aura"
 import { resolveNovelModel } from "../tools/model-resolver"
 import { slopScore, classifySlop, slopReportToText, detectCharacterActions, characterActionsToText } from "../de-ai/mechanical-slop-detector"
-import { createAntiAiMechPack, type AntiAiPoolLike } from "../packs/anti-ai-mech-pack"
+import type { AntiAiPoolLike } from "../packs/anti-ai-mech-pack"
+import type { SharedTextFeatures } from "../packs/shared-text-features"
 import { getBuiltInAntiAiPool } from "../de-ai/anti-ai-shadow-telemetry"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+import {
+  evaluatePostReviewWithCorePacks,
+  evaluatePreflightWithCorePacks,
+} from "./review-pack-bridge"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 // TASK-008 (GRL-011 Decision 4.3): deterministic-continuity-engine 是纯函数零 IO 零 LLM
 // 引擎, 由审查层薄包装调用产 ContinuityFinding[], 映射 NovelReviewResult type
@@ -184,6 +190,8 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
   isFinale?: boolean
   /** 可选：接收 rule-stack 门控评估快照。 */
   onRuleStackResult?: (stackResult: StackRunResult) => void
+  /** 可选：上游六维评审结果，接入 T24 quality-six-dim-pack 参与 post-eval 规则栈输出。 */
+  sixDimResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
 }
 
 // 审计三口诀与 stage runner 主体分别位于 ./review-audit-triad 和 ./review-stage-runner
@@ -259,6 +267,7 @@ async function collectContinuityPreflightInput(
   const continuityInput: ContinuityInput = mergedSlices
     ? {
         ...baseInput,
+        ...(chapterText?.trim() ? { chapterText } : {}),
         ...(mergedSlices.timelineEvents.length > 0 ? { timelineEvents: mergedSlices.timelineEvents } : {}),
         ...(mergedSlices.barrierEvents.length > 0 ? { barrierEvents: mergedSlices.barrierEvents } : {}),
         ...(mergedSlices.presenceEvents.length > 0 ? { presenceEvents: mergedSlices.presenceEvents } : {}),
@@ -266,7 +275,10 @@ async function collectContinuityPreflightInput(
         ...(mergedSlices.setCountSnapshots.length > 0 ? { setCountSnapshots: mergedSlices.setCountSnapshots } : {}),
         ...(mergedSlices.characterClaims.length > 0 ? { characterClaims: mergedSlices.characterClaims } : {}),
       }
-    : baseInput
+    : {
+        ...baseInput,
+        ...(chapterText?.trim() ? { chapterText } : {}),
+      }
   return { foreshadowingStore, characterStateStore, continuityInput, overrideStore }
 }
 
@@ -333,21 +345,19 @@ async function recordContinuityPreflightObservability(
  * 引擎异常 catch 产单一 consistency_mechanical severity:'error' engine_error finding
  * 按 P0 Fail-Closed 阻断审查，禁止 LLM 覆盖连续性引擎崩溃。logger 双参 scope='continuity-engine'。
  */
-export async function runContinuityMechanicalPreflight(
+async function runContinuityMechanicalPreflightDetailed(
   projectPath: string,
   chapterNumber?: number,
   options?: {
     chapterText?: string
-    /** 只读模式：跳过 continuity metric 与 audit findings 的磁盘写入。 */
     readOnly?: boolean
-    /** 透传至 runAuditTriadPreflight.includeNonBlocking，返回非阻断过程库发现。 */
     includeNonBlockingAudit?: boolean
-    /** 可选预取结构化 store，避免上游已读盘的 tracker/board/character-states 二次读盘。 */
     prefetchedSources?: ContinuityPreflightPrefetchedSources
   },
-): Promise<NovelReviewResult[]> {
-  // chapterNumber 缺失无法算 gap, 跳过引擎 (不阻断)
-  if (chapterNumber === undefined || chapterNumber < 1) return []
+): Promise<{ reviewResults: NovelReviewResult[]; rawFindings: ContinuityFinding[] }> {
+  if (chapterNumber === undefined || chapterNumber < 1) {
+    return { reviewResults: [], rawFindings: [] }
+  }
   const startMs = Date.now()
   try {
     const { foreshadowingStore, characterStateStore, continuityInput, overrideStore } =
@@ -370,7 +380,10 @@ export async function runContinuityMechanicalPreflight(
       readOnly: options?.readOnly,
       includeNonBlocking: options?.includeNonBlockingAudit,
     })
-    return [...toConsistencyReviewResult(findings), ...auditResults]
+    return {
+      reviewResults: [...toConsistencyReviewResult(findings), ...auditResults],
+      rawFindings: findings,
+    }
   } catch (err) {
     // P0 Fail-Closed: 连续性引擎崩溃时直接产出 error 级阻断，禁止由 LLM 静默覆盖。
     logger.error("continuity-engine", `engine degraded: ${toErrorMessage(err)}`)
@@ -388,20 +401,41 @@ export async function runContinuityMechanicalPreflight(
         timestamp: new Date().toISOString(),
       })
     }
-    return [{
-      severity: "error",
-      type: "consistency_mechanical",
-      message: "连续性引擎执行异常（已按 P0 Fail-Closed 阻断，请修复 store 完整性后重试）",
-      evidence: "engine_error",
-      relatedMemory: "",
-      suggestion: "检查 .novel 角色状态/伏笔/支线 store 文件完整性后重新审查。",
-    }]
+    return {
+      rawFindings: [],
+      reviewResults: [{
+        severity: "error",
+        type: "consistency_mechanical",
+        message: "连续性引擎执行异常（已按 P0 Fail-Closed 阻断，请修复 store 完整性后重试）",
+        evidence: "engine_error",
+        relatedMemory: "",
+        suggestion: "检查 .novel 角色状态/伏笔/支线 store 文件完整性后重新审查。",
+      }],
+    }
   }
+}
+
+export async function runContinuityMechanicalPreflight(
+  projectPath: string,
+  chapterNumber?: number,
+  options?: {
+    chapterText?: string
+    /** 只读模式：跳过 continuity metric 与 audit findings 的磁盘写入。 */
+    readOnly?: boolean
+    /** 透传至 runAuditTriadPreflight.includeNonBlocking，返回非阻断过程库发现。 */
+    includeNonBlockingAudit?: boolean
+    /** 可选预取结构化 store，避免上游已读盘的 tracker/board/character-states 二次读盘。 */
+    prefetchedSources?: ContinuityPreflightPrefetchedSources
+  },
+): Promise<NovelReviewResult[]> {
+  const { reviewResults } = await runContinuityMechanicalPreflightDetailed(projectPath, chapterNumber, options)
+  return reviewResults
 }
 
 export interface RuleStackReviewEvaluation {
   stackResult: StackRunResult
   orderedFindings: NovelReviewResult[]
+  diagnosticFindings?: NovelReviewResult[]
   escalatedCount: number
 }
 
@@ -461,6 +495,8 @@ async function runMechanicalReviewPreflightBundle(
   p0Results: NovelReviewResult[]
   slopBlocking: NovelReviewResult[]
   behaviorReview: NovelReviewResult[]
+  extraAntiAiFindings: NovelReviewResult[]
+  sharedFeatures: SharedTextFeatures
   preEval: RuleStackReviewEvaluation
 }> {
   let behaviorCharacterNames: readonly string[]
@@ -479,10 +515,10 @@ async function runMechanicalReviewPreflightBundle(
     }
   }
 
-  const [continuityResults, bookRulesResults] = await Promise.all([
+  const [continuityOutcome, bookRulesResults] = await Promise.all([
     options.injectedContinuityResults !== undefined
-      ? Promise.resolve(options.injectedContinuityResults)
-      : runContinuityMechanicalPreflight(projectPath, chapterNumber, {
+      ? Promise.resolve({ reviewResults: options.injectedContinuityResults, rawFindings: [] as ContinuityFinding[] })
+      : runContinuityMechanicalPreflightDetailed(projectPath, chapterNumber, {
           chapterText: chapterContent,
           ...(loadedCharStore ? { prefetchedSources: { characterStates: loadedCharStore } } : {}),
         }).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined)),
@@ -494,19 +530,22 @@ async function runMechanicalReviewPreflightBundle(
         }).then((res) => res.reviewResults),
   ])
   const p0Results: NovelReviewResult[] = [
-    ...continuityResults,
+    ...continuityOutcome.reviewResults,
     ...bookRulesResults,
     ...(options.injectedWorldConstraintResults ?? []),
     ...(options.injectedFactCheckResults ?? []),
   ]
 
-  const antiAiMode = options.novelConfig?.antiAiMode ?? "warn"
+  const rawAntiAiMode = options.novelConfig?.antiAiMode ?? "warn"
+  const antiAiMode: "block" | "warn" | "off" =
+    rawAntiAiMode === "block" ? "block" : rawAntiAiMode === "off" ? "off" : "warn"
   const antiAiSeverity: "error" | "warning" = antiAiMode === "block" ? "error" : "warning"
   const slopReport = slopScore(chapterContent)
   const slopBlocking: NovelReviewResult[] = antiAiMode !== "off" && classifySlop(slopReport) === "block"
     ? [{
         severity: antiAiSeverity,
         type: "anti_ai",
+        dimensionId: "slop_mechanical",
         message: `机械 slop ${antiAiMode === "block" ? "阻断" : "告警"}: ${slopReportToText(slopReport)}`,
         evidence: `penalty ${slopReport.slopPenalty.toFixed(1)}/10 (机械正则检测, 零 LLM)`,
         relatedMemory: "",
@@ -514,26 +553,9 @@ async function runMechanicalReviewPreflightBundle(
       }]
     : []
 
-  if (slopBlocking.length === 0 && antiAiMode !== "off") {
-    const antiAiPool = (await getBuiltInAntiAiPool()) as AntiAiPoolLike | null
-    const antiAiPack = createAntiAiMechPack({
-      text: chapterContent,
-      ...(antiAiPool ? { pool: antiAiPool } : {}),
-      escalateCompositeToError: true,
-    })
-    const packStack = runRuleStack(combinePacks([antiAiPack]), { isFinale: options.isFinale === true })
-    const compositeErrors = packStack.allFindings.filter((f) => f.severity === "error")
-    for (const finding of compositeErrors) {
-      slopBlocking.push({
-        severity: antiAiSeverity,
-        type: "anti_ai",
-        message: finding.message,
-        evidence: "anti-ai-mech-pack 跨模态协同门控（零 LLM）",
-        relatedMemory: "",
-        suggestion: "消除统计特征与机械句式叠加：调整句长分布、删减套话并增强具体场景细节",
-      })
-    }
-  }
+  const antiAiPool = antiAiMode !== "off"
+    ? ((await getBuiltInAntiAiPool()) as AntiAiPoolLike | null)
+    : null
 
   const actionHits = detectCharacterActions(chapterContent, behaviorCharacterNames)
   const actionText = characterActionsToText(actionHits)
@@ -541,6 +563,7 @@ async function runMechanicalReviewPreflightBundle(
     ? [{
         severity: "warning" as const,
         type: "character_behavior",
+        dimensionId: "behavioral_repetition",
         message: `角色行为模式: ${actionHits.filter(h => h.totalCount >= 3).map(h => `"${h.action}"×${h.totalCount}`).join(", ")}`,
         evidence: actionText,
         relatedMemory: "",
@@ -548,17 +571,27 @@ async function runMechanicalReviewPreflightBundle(
       }]
     : []
 
-  const preMechanical = [...p0Results, ...slopBlocking, ...behaviorReview]
-  const gateOverrides: GateKey[] = [
-    ...p0Results.map(() => "consistency" as const),
-    ...slopBlocking.map(() => "anti_ai" as const),
-    ...behaviorReview.map(() => "anti_ai" as const),
-  ]
-  const preEval = evaluateReviewFindingsThroughRuleStack(preMechanical, {
+  // T24 真接线：预检阶段单次 precomputeTextFeatures，通过 composeCoreRulePacks 跑通
+  // continuity-pack + anti-ai-mech-pack 并经 runRuleStack 完成 P0>P1 短路裁剪。
+  const bridge = evaluatePreflightWithCorePacks({
+    chapterContent,
+    p0Results,
+    slopBlocking,
+    behaviorReview,
+    rawContinuityFindings: continuityOutcome.rawFindings,
+    antiAiMode,
+    antiAiPool,
+    characterNames: behaviorCharacterNames,
     isFinale: options.isFinale,
-    gateOverrides,
   })
-  return { p0Results, slopBlocking, behaviorReview, preEval }
+  return {
+    p0Results,
+    slopBlocking,
+    behaviorReview,
+    extraAntiAiFindings: bridge.extraAntiAiFindings,
+    sharedFeatures: bridge.sharedFeatures,
+    preEval: bridge.evaluation,
+  }
 }
 
 async function resolveReviewContextWithDraftAuras(
@@ -676,15 +709,16 @@ export async function reviewChapter(
   if (!novelMode) return []
 
   // W1-03 门控优先级守恒（Consistency P0 > Anti-AI P1 > Quality P2）：经 rule-stack 短路与归位。
-  const { p0Results, slopBlocking, behaviorReview, preEval } = await runMechanicalReviewPreflightBundle(
-    projectPath,
-    chapterContent,
-    chapterNumber,
-    options,
-  )
+  const { p0Results, slopBlocking, behaviorReview, extraAntiAiFindings, sharedFeatures, preEval } =
+    await runMechanicalReviewPreflightBundle(
+      projectPath,
+      chapterContent,
+      chapterNumber,
+      options,
+    )
   if (preEval.stackResult.shortCircuited) {
     options.onRuleStackResult?.(preEval.stackResult)
-    return [...p0Results, ...slopBlocking, ...behaviorReview]
+    return preEval.orderedFindings
   }
 
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
@@ -731,16 +765,22 @@ ${langReminder}`,
 
     if (chapterContent.trim() && chunks.join("") === chapterContent && chunkResults.every((chunk) => chunk.fullChunk)) options.onSemanticReviewCompleted?.()
     const llmFindings = chunkResults.flatMap((chunk) => chunk.findings)
-    const combinedFindings = [...p0Results, ...slopBlocking, ...behaviorReview, ...llmFindings]
+    const combinedFindings = [...p0Results, ...slopBlocking, ...behaviorReview, ...extraAntiAiFindings, ...llmFindings]
     const combinedGates: Array<GateKey | undefined> = [
       ...p0Results.map(() => "consistency" as const),
       ...slopBlocking.map(() => "anti_ai" as const),
       ...behaviorReview.map(() => "anti_ai" as const),
+      ...extraAntiAiFindings.map(() => "anti_ai" as const),
       ...llmFindings.map(() => undefined),
     ]
-    const postEval = evaluateReviewFindingsThroughRuleStack(combinedFindings, {
-      isFinale: options.isFinale,
+    const postEval = evaluatePostReviewWithCorePacks({
+      chapterContent,
+      sharedFeatures,
+      combinedFindings,
       gateOverrides: combinedGates,
+      llmFindings,
+      sixDimResults: options.sixDimResults,
+      isFinale: options.isFinale,
     })
     options.onRuleStackResult?.(postEval.stackResult)
     return postEval.orderedFindings

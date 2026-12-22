@@ -14,28 +14,34 @@
  * name so a user who can't read the native form still recognizes
  * the language.
  */
-export const OUTPUT_LANGUAGE_OPTIONS = [
+export interface OutputLanguageOption {
+  readonly value: string
+  readonly label: string
+  readonly lang?: string
+}
+
+export const OUTPUT_LANGUAGE_OPTIONS: readonly OutputLanguageOption[] = [
   { value: "auto", label: "Auto (detect from input/source)" },
-  { value: "English", label: "English" },
-  { value: "Chinese", label: "简体中文 (Simplified Chinese)" },
-  { value: "Traditional Chinese", label: "繁體中文 (Traditional Chinese)" },
-  { value: "Japanese", label: "日本語 (Japanese)" },
-  { value: "Korean", label: "한국어 (Korean)" },
-  { value: "Vietnamese", label: "Tiếng Việt (Vietnamese)" },
-  { value: "French", label: "Français (French)" },
-  { value: "German", label: "Deutsch (German)" },
-  { value: "Spanish", label: "Español (Spanish)" },
-  { value: "Portuguese", label: "Português (Portuguese)" },
-  { value: "Italian", label: "Italiano (Italian)" },
-  { value: "Russian", label: "Русский (Russian)" },
-  { value: "Arabic", label: "العربية (Arabic)" },
-  { value: "Persian", label: "فارسی (Persian / Farsi)" },
-  { value: "Hindi", label: "हिन्दी (Hindi)" },
-  { value: "Turkish", label: "Türkçe (Turkish)" },
-  { value: "Dutch", label: "Nederlands (Dutch)" },
-  { value: "Polish", label: "Polski (Polish)" },
-  { value: "Swedish", label: "Svenska (Swedish)" },
-  { value: "Indonesian", label: "Bahasa Indonesia (Indonesian)" },
-  { value: "Thai", label: "ไทย (Thai)" },
-  { value: "Ukrainian", label: "Українська (Ukrainian)" },
+  { value: "English", label: "English", lang: "en" },
+  { value: "Chinese", label: "简体中文 (Simplified Chinese)", lang: "zh-Hans" },
+  { value: "Traditional Chinese", label: "繁體中文 (Traditional Chinese)", lang: "zh-Hant" },
+  { value: "Japanese", label: "日本語 (Japanese)", lang: "ja" },
+  { value: "Korean", label: "한국어 (Korean)", lang: "ko" },
+  { value: "Vietnamese", label: "Tiếng Việt (Vietnamese)", lang: "vi" },
+  { value: "French", label: "Français (French)", lang: "fr" },
+  { value: "German", label: "Deutsch (German)", lang: "de" },
+  { value: "Spanish", label: "Español (Spanish)", lang: "es" },
+  { value: "Portuguese", label: "Português (Portuguese)", lang: "pt" },
+  { value: "Italian", label: "Italiano (Italian)", lang: "it" },
+  { value: "Russian", label: "Русский (Russian)", lang: "ru" },
+  { value: "Arabic", label: "العربية (Arabic)", lang: "ar" },
+  { value: "Persian", label: "فارسی (Persian / Farsi)", lang: "fa" },
+  { value: "Hindi", label: "हिन्दी (Hindi)", lang: "hi" },
+  { value: "Turkish", label: "Türkçe (Turkish)", lang: "tr" },
+  { value: "Dutch", label: "Nederlands (Dutch)", lang: "nl" },
+  { value: "Polish", label: "Polski (Polish)", lang: "pl" },
+  { value: "Swedish", label: "Svenska (Swedish)", lang: "sv" },
+  { value: "Indonesian", label: "Bahasa Indonesia (Indonesian)", lang: "id" },
+  { value: "Thai", label: "ไทย (Thai)", lang: "th" },
+  { value: "Ukrainian", label: "Українська (Ukrainian)", lang: "uk" },
 ] as const

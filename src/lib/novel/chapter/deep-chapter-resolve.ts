@@ -29,10 +29,8 @@ export function resolveWritingConfig(llmConfig: LlmConfig): LlmConfig {
  * 折叠回与原字符串逐字节一致的内容，不影响其自动前缀缓存。
  */
 export function applyCachePrefix(messages: ChatMessage[], cachePrefix?: string): ChatMessage[] {
-  /* v8 ignore next */
   if (!cachePrefix) return messages
   return messages.map((message) => {
-    /* v8 ignore next */
     if (
       message.role === "user" &&
       typeof message.content === "string" &&

@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Language detection based on Unicode script ranges and Latin-script
  * diacritic / keyword heuristics.  Covers 20+ major writing systems.
  */

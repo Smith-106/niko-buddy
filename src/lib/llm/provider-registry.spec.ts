@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 
 /**
  * provider-registry.spec.ts — T33 provider-registry / model-resolver 联合测试

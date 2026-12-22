@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import type { AzureModelFamily } from "@/stores/wiki-store"
 import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
@@ -495,7 +494,7 @@ export function matchPreset(params: {
     if (provider === "custom") {
       if (!preset.baseUrl) continue
       if (norm(preset.baseUrl) !== norm(customEndpoint)) continue
-      /* v8 ignore next */
+      /* v8 ignore next -- defensive guard: preset apiMode mismatch filter */
       if ((preset.apiMode ?? "chat_completions") !== (apiMode ?? "chat_completions"))
         continue
       return preset

@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 import { sha256Text } from "@/lib/context-hub/fingerprint"
 import { estimateTokens } from "@/lib/token-estimator"
 

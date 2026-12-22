@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Central application store — project state, LLM config, UI preferences and task lifecycle.
 
 import { create } from "zustand"

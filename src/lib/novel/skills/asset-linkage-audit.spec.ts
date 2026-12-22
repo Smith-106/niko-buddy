@@ -82,6 +82,7 @@ describe("②产物陈旧：恰好一条 drift（不返回修好的新产物）"
       "conflicts",
       "derivedEdgeCount",
       "na",
+      "naItems",
     ])
   })
 

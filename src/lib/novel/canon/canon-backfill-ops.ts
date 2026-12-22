@@ -399,14 +399,43 @@ export function applySupersedeOutcomesToActiveEdges(
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// P1-5/F-006 源感知合并硬保证 —— 设计评估工件（评估，不承诺实现）
+// 事实语义键对齐（消除 fact 槽位索引漂移假阳性与多事实盲配）
+// ──────────────────────────────────────────────────────────────────────────
+
+const SEMANTIC_PUNCT_RE = /[\s,.;:!?'"`~()[\]{}<>《》【】（）「」『』、，。；：！？—\-]+/g
+
+function normalizeSemanticToken(raw: string): string {
+  return raw.trim().replace(SEMANTIC_PUNCT_RE, "").toLowerCase()
+}
+
+/**
+ * 为正史事实计算确定性语义对齐键：
+ * - 结构化三元组（`predicate !== "world_fact"`）：`triple:<norm(sourceId)>::<norm(predicate)>`，
+ *   使同一主体同一属性/关系的值变更（如「林澈持有铁剑」→「林澈持有玄剑」）自然配对；
+ * - 非结构化陈述：回退 `text:<norm(factText)>` 内容指纹，避免将无关自由文本错误归并。
+ */
+export function computeFactSemanticKey(factText: string, chapterId: string): string | null {
+  const trimmed = factText.trim()
+  if (!trimmed) return null
+  const { sourceId, predicate } = parseCanonFactTriple(trimmed, chapterId)
+  const normPred = normalizeSemanticToken(predicate)
+  const normSource = normalizeSemanticToken(sourceId)
+  if (normPred && normPred !== "world_fact" && normSource) {
+    return `triple:${normSource}::${normPred}`
+  }
+  const normText = normalizeSemanticToken(trimmed)
+  return normText ? `text:${normText}` : null
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// P1-5/F-006 源感知合并硬保证 —— 设计评估与已落地保障
 // ──────────────────────────────────────────────────────────────────────────
 
 /**
- * 源感知合并硬保证的设计评估结论（蓝图 T30b 增强注记，2026-08-19）。
+ * 源感知合并硬保证的设计评估与已落地保障清单（蓝图 T30b，语义键对齐已补齐）。
  *
- * `evaluatedDesignOnly: true` 表明本任务**不承诺**新的源感知合并实现；
- * 保证由 `mechanismsInPlace` 所列的三个已在位机制结构性成立。
+ * 保证由 `mechanismsInPlace` 所列的四个已在位机制结构性成立；
+ * 曾遗留的「fact 槽位位置索引漂移」已通过 content-digest 集合差 + 语义键对齐消除。
  */
 export const SOURCE_AWARE_MERGE_EVALUATION = {
   requirementRefs: ["P1-5", "F-006"],
@@ -414,21 +443,20 @@ export const SOURCE_AWARE_MERGE_EVALUATION = {
   evaluatedDesignOnly: true,
   mechanismsInPlace: [
     "store 幂等去重：canon_store ingest 按 (chapter_number, digest) 去重（T11/T13），同一事实重放/回填不复制也不覆盖",
-    "append-only 回填：本模块只发 episode 摄取，绝不对既有边/事实发 supersede/invalidate；事实文本变更 → 新 digest → 新行追加，旧行保留",
+    "append-only 回填：episode 摄取仅追加新 digest；分歧检测产出 supersede_by_digest 封顶旧边而不覆写手工记录",
     "wiki 写面隔离：回填只经 shadowWriteCanon（canon + legacy 影子负载），不触达 graph-adapter 的 mergeExistingPage / writePatchFieldsToWiki（F-006 用户编辑保护面）——结构上不可达即不可破坏",
+    "fact 语义键对齐与移位免疫：detectSupersedeDivergences 统一按 digest 集合差豁免重排/插删保留事实，并通过 computeFactSemanticKey（归一化主语+谓词/内容指纹）精准配对失效旧事实与新增事实",
   ],
-  designedNotImplemented: [
-    "fact槽位位置索引漂移：同一事实在 chapters 间插入/删除导致 fact[i] 语义漂移时，槽位 i 对应的旧行与新行可能不是同一事实。本轮文档化限制不修 schema——后续需按事实语义匹配（而非槽位索引）检测分歧",
-  ],
-  /** DEBT-20260621-30b 偿还注记：supersede 路由已实现（2026-08-21）。
+  designedNotImplemented: [] as readonly string[],
+  /** DEBT-20260621-30b 偿还注记：supersede 路由 + 语义键对齐均已实现。
    *  detectSupersedeDivergences 在 buildBackfillOps 后查询已存 episodes，
-   *  按 (chapter, slot) 比较 digest；分歧时生成 supersede_by_digest op
+   *  按 digest 集合差排除插删移位假阳性，并按语义键精准配对旧/新 digest 生成 supersede_by_digest op
    *  （digest={chapter,slot,oldDigest,newDigest}），经 shadowWriteCanon
    *  封顶旧边（先写新 episode 再封旧边，避免事实暂时消失）。 */
   debtRepaid: {
     debtId: "DEBT-20260621-30b",
-    repaidAt: "2026-08-21",
-    summary: "supersede 路由已实现：分歧检测 → supersede_by_digest 封顶旧边",
+    repaidAt: "2026-12-22",
+    summary: "supersede 路由与 fact 语义键对齐均已实现：digest 集合差免移位误报 + 主语/谓词语义键精准配对 → supersede_by_digest 封顶旧边",
   },
 } as const
 

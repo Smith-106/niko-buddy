@@ -1,8 +1,11 @@
 import { isTauri } from "@/lib/platform"
 import type { Update } from "@tauri-apps/plugin-updater"
 import { toErrorMessage } from "@/lib/utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
+import { toast } from "@/lib/toast"
+import i18n from "@/i18n"
 
-/** 对话框选项（@tauri-apps/plugin-dialog 的选项接口未导出，按实际使用面建模）。 */
+/** 更新流程弹窗与通知选项（映射到应用主题化确认框与 Toast）。 */
 export interface UpdaterDialogOptions {
   title?: string
   kind?: "info" | "warning" | "error"
@@ -14,7 +17,7 @@ type UpdaterBindings = {
   isTauri: boolean
   check: () => Promise<Update | null>
   confirm: (message: string, options?: string | UpdaterDialogOptions) => Promise<boolean>
-  message: (message: string, options?: string | UpdaterDialogOptions) => Promise<unknown>
+  message: (message: string, options?: string | UpdaterDialogOptions) => Promise<unknown> | void
 }
 
 export interface AppUpdateStatusEvent {
@@ -56,14 +59,17 @@ export async function runAppUpdateFlow(
     return { status: "update_available", prompted: false, version: update.version }
   }
 
-  const notes = update.body?.trim() ? `\n\n更新说明：\n${update.body.trim()}` : ""
+  const trimmedBody = update.body?.trim()
+  const notes = trimmedBody
+    ? `\n\n${i18n.t("updater.releaseNotesHeader")}\n${trimmedBody}`
+    : ""
   const confirmed = await bindings.confirm(
-    `检测到新版本 ${update.version}。是否立即下载并安装？${notes}`,
+    `${i18n.t("updater.availableMessage", { version: update.version })}${notes}`,
     {
-      title: "发现新版本",
+      title: i18n.t("updater.availableTitle"),
       kind: "info",
-      okLabel: "立即更新",
-      cancelLabel: "稍后再说",
+      okLabel: i18n.t("updater.updateNow"),
+      cancelLabel: i18n.t("updater.later"),
     },
   )
   if (!confirmed) {
@@ -79,11 +85,11 @@ export async function runAppUpdateFlow(
     const errMsg = toErrorMessage(error)
     options.onStatus?.({ phase: "error", version: update.version, detail: errMsg })
     await bindings.message(
-      `下载更新失败：${errMsg}\n\n请稍后重试或前往 GitHub 手动下载安装包。`,
+      i18n.t("updater.downloadFailedMessage", { error: errMsg }),
       {
-        title: "下载失败",
+        title: i18n.t("updater.downloadFailedTitle"),
         kind: "error",
-        okLabel: "知道了",
+        okLabel: i18n.t("updater.gotIt"),
       },
     )
     return { status: "declined", prompted: true, version: update.version }
@@ -91,12 +97,12 @@ export async function runAppUpdateFlow(
 
   // 下载完成后，提示用户即将退出并安装
   const installConfirmed = await bindings.confirm(
-    "更新已下载完成。点击「立即安装」将关闭软件并开始安装，请确保已保存编辑内容。",
+    i18n.t("updater.readyToInstallMessage"),
     {
-      title: "准备安装",
+      title: i18n.t("updater.readyToInstallTitle"),
       kind: "info",
-      okLabel: "立即安装",
-      cancelLabel: "稍后安装",
+      okLabel: i18n.t("updater.installNow"),
+      cancelLabel: i18n.t("updater.installLater"),
     },
   )
   if (!installConfirmed) {
@@ -129,11 +135,11 @@ export async function runAppUpdateFlow(
     console.error("安装更新失败：", error)
     try {
       await bindings.message(
-        `安装更新失败：${msg}\n\n请稍后重试或前往 GitHub 手动下载安装包。`,
+        i18n.t("updater.installFailedMessage", { error: msg }),
         {
-          title: "安装失败",
+          title: i18n.t("updater.installFailedTitle"),
           kind: "error",
-          okLabel: "知道了",
+          okLabel: i18n.t("updater.gotIt"),
         },
       )
     } catch {
@@ -143,20 +149,41 @@ export async function runAppUpdateFlow(
   }
 }
 
+function showThemedUpdaterMessage(
+  text: string,
+  dialogOpts?: string | UpdaterDialogOptions,
+): void {
+  const opts = typeof dialogOpts === "string" ? { title: dialogOpts } : dialogOpts
+  const fullText = opts?.title ? `${opts.title}\n${text}` : text
+  if (opts?.kind === "error") {
+    toast.error(fullText)
+  } else if (opts?.kind === "warning") {
+    toast.warning(fullText)
+  } else {
+    toast.info(fullText)
+  }
+}
+
 export async function checkForAppUpdate(options: AppUpdateFlowOptions = {}) {
   if (!isTauri() || updateCheckStarted) return
 
   updateCheckStarted = true
   try {
-    const [{ check }, { confirm, message }] = await Promise.all([
-      import("@tauri-apps/plugin-updater"),
-      import("@tauri-apps/plugin-dialog"),
-    ])
+    const { check } = await import("@tauri-apps/plugin-updater")
     await runAppUpdateFlow({
       isTauri: true,
       check,
-      confirm,
-      message,
+      confirm: (text, dialogOpts) => {
+        const opts = typeof dialogOpts === "string" ? { title: dialogOpts } : dialogOpts
+        return requestConfirm({
+          title: opts?.title,
+          message: text,
+          confirmLabel: opts?.okLabel,
+          cancelLabel: opts?.cancelLabel,
+          variant: opts?.kind === "error" ? "destructive" : "default",
+        })
+      },
+      message: showThemedUpdaterMessage,
     }, options)
   } catch (error) {
     console.warn("检查应用更新失败：", error)

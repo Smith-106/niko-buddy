@@ -102,7 +102,7 @@ export function buildMustDo(chapterGoal: string, previousChapterEnding: string, 
   }
   if (foreshadowingStates.trim()) {
     const firstForeshadowing = foreshadowingStates.split("\n").find(Boolean)
-    /* v8 ignore next */
+    /* v8 ignore next -- optional must-do foreshadowing item when candidate exists */
     if (firstForeshadowing) {
       items.push(i18n.t("novel.contextPack.mustDo.foreshadowing", { value: firstForeshadowing.trim() }))
     }
@@ -142,7 +142,7 @@ export function buildNextChapterAdvice(input: NextChapterAdviceInput): string {
   }
   if (input.foreshadowingStates.trim()) {
     const firstForeshadowing = input.foreshadowingStates.split("\n").find(Boolean)
-    /* v8 ignore next */
+    /* v8 ignore next -- optional next-chapter foreshadowing advice when candidate exists */
     if (firstForeshadowing) {
       advice.push(i18n.t("novel.contextPack.nextChapterAdvice.foreshadowing", { value: firstForeshadowing.trim() }))
     }

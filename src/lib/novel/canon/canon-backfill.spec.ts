@@ -511,14 +511,14 @@ describe("buildBackfillOps", () => {
 // ──────────────────────────────────────────────────────────────────────────
 
 describe("SOURCE_AWARE_MERGE_EVALUATION / classifyBackfillMerge", () => {
-  it("评估常量声明 P1-5/F-006 引用、仅评估不承诺实现、三机制在位、supersede 路由为 designed-not-implemented", () => {
+  it("评估常量声明 P1-5/F-006 引用、四机制在位且 designedNotImplemented 已清零", () => {
     expect(SOURCE_AWARE_MERGE_EVALUATION.requirementRefs).toContain("P1-5")
     expect(SOURCE_AWARE_MERGE_EVALUATION.requirementRefs).toContain("F-006")
     expect(SOURCE_AWARE_MERGE_EVALUATION.evaluatedDesignOnly).toBe(true)
     expect(SOURCE_AWARE_MERGE_EVALUATION.hardGuarantee).toContain("用户手工编辑永不覆盖")
-    expect(SOURCE_AWARE_MERGE_EVALUATION.mechanismsInPlace).toHaveLength(3)
-    expect(SOURCE_AWARE_MERGE_EVALUATION.designedNotImplemented).toHaveLength(1)
-    expect(SOURCE_AWARE_MERGE_EVALUATION.designedNotImplemented[0]).toContain("fact槽位")
+    expect(SOURCE_AWARE_MERGE_EVALUATION.mechanismsInPlace).toHaveLength(4)
+    expect(SOURCE_AWARE_MERGE_EVALUATION.designedNotImplemented).toEqual([])
+    expect(SOURCE_AWARE_MERGE_EVALUATION.debtRepaid.summary).toContain("语义键对齐")
   })
 
   it("已存在 digest → skip-existing，且 userEditsPreserved 恒 true", () => {
@@ -822,6 +822,44 @@ describe("detectSupersedeDivergences (T1-T3 分歧三分类)", () => {
     })
     expect(await detectSupersedeDivergences(PROJECT, 1, ops)).toEqual([
       { slot: 0, oldDigest: "legacy-old", newDigest: ops[0]!.digest },
+    ])
+  })
+
+  it("语义键对齐：旧格式 ch1-fact0/1 插入导致索引移位时零误报，多事实反转顺序按主语+谓词精准配对", async () => {
+    const dHoldOld = await computeCheckpointDigestOf({ chapter: 1, fact: "林澈持有铁剑" })
+    const dLocOld = await computeCheckpointDigestOf({ chapter: 1, fact: "苏晚位于青云宗" })
+
+    // 1) 旧格式 ch1-fact{i} 在头部插入新事实导致旧槽位全部后移 -> 保留事实均零误报
+    const insertedOps = await buildBackfillOps(
+      mkSnapshotForTest(1, ["新事件爆发", "林澈持有铁剑", "苏晚位于青云宗"]),
+    )
+    vi.mocked(CanonGraphClient.queryEpisodesByChapter).mockResolvedValueOnce({
+      episodes: [
+        { id: "ch1-fact0", chapter_number: 1, entity_id: "x", summary: "林澈持有铁剑", digest: dHoldOld },
+        { id: "ch1-fact1", chapter_number: 1, entity_id: "x", summary: "苏晚位于青云宗", digest: dLocOld },
+      ],
+      total: 2,
+      max_revision: 2,
+    })
+    expect(await detectSupersedeDivergences(PROJECT, 1, insertedOps)).toEqual([])
+
+    // 2) 多事实同时改写且顺序反转 -> 按归一化 (subject, predicate) 语义键精准配对新旧 digest
+    const reorderedEditedOps = await buildBackfillOps(
+      mkSnapshotForTest(1, ["苏晚位于黑曜阁", "林澈持有玄剑"]),
+    )
+    const dLocNew = reorderedEditedOps[0]!.digest!
+    const dHoldNew = reorderedEditedOps[1]!.digest!
+    vi.mocked(CanonGraphClient.queryEpisodesByChapter).mockResolvedValueOnce({
+      episodes: [
+        { id: `ch1-ep-${dHoldOld.slice(0, 12)}`, chapter_number: 1, entity_id: "x", summary: "林澈持有铁剑", digest: dHoldOld },
+        { id: `ch1-ep-${dLocOld.slice(0, 12)}`, chapter_number: 1, entity_id: "x", summary: "苏晚位于青云宗", digest: dLocOld },
+      ],
+      total: 2,
+      max_revision: 2,
+    })
+    expect(await detectSupersedeDivergences(PROJECT, 1, reorderedEditedOps)).toEqual([
+      { slot: 0, oldDigest: dHoldOld, newDigest: dHoldNew },
+      { slot: 1, oldDigest: dLocOld, newDigest: dLocNew },
     ])
   })
 

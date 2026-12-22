@@ -323,4 +323,73 @@ describe("novel-session-status w30 coverage branches", () => {
     expect(rejDefDraft?.draft_status).toBe("rejected")
     expect(rejDefDraft?.review_results).toEqual([])
   })
+
+  it("覆盖 canReuseDecisionSession / resolveDecisionBaseStatus：sessionId 匹配、不匹配、缺省与无既有状态分支", async () => {
+    const seedDraft = async (conversationId: string, chapterNumber: number) => {
+      await registerManagedCampaignDraft({
+        projectPath: PROJECT,
+        conversationId,
+        userRequest: `写第${chapterNumber}章`,
+        chapterNumber,
+        finalContent: `第${chapterNumber}章正文内容。`,
+        finalConsistencyReviewed: true,
+      })
+    }
+
+    // 1) 无既有 status.json + 显式 sessionId -> resolveDecisionBaseStatus 直接使用 input.sessionId
+    await seedDraft("conv-decision-1", 1)
+    fsState.fileMap.delete(STATUS_PATH)
+    const freshWithId = await rejectDeepChapterDraft({
+      projectPath: PROJECT,
+      conversationId: "conv-decision-1",
+      userRequest: "写第1章",
+      chapterNumber: 1,
+      sessionId: "sess-explicit-1",
+    })
+    expect(freshWithId.session_id).toBe("sess-explicit-1")
+
+    // 2) 已有状态 + 匹配 sessionId -> canReuseDecisionSession 命中 session_id === input.sessionId (true)
+    await seedDraft("conv-decision-1", 1)
+    const reusedById = await rejectDeepChapterDraft({
+      projectPath: PROJECT,
+      conversationId: "conv-decision-1",
+      userRequest: "写第1章",
+      chapterNumber: 1,
+      sessionId: "sess-explicit-1",
+    })
+    expect(reusedById.session_id).toBe("sess-explicit-1")
+
+    // 3) 已有状态 + 不匹配 sessionId -> canReuseDecisionSession 返回 false，使用新 sessionId 重建基线
+    await seedDraft("conv-decision-1", 1)
+    const switchedById = await rejectDeepChapterDraft({
+      projectPath: PROJECT,
+      conversationId: "conv-decision-1",
+      userRequest: "写第1章",
+      chapterNumber: 1,
+      sessionId: "sess-explicit-2",
+    })
+    expect(switchedById.session_id).toBe("sess-explicit-2")
+
+    // 4) 已有状态 + 未传 sessionId -> 沿用 draft.session_id 复用既有状态
+    await seedDraft("conv-decision-1", 1)
+    const reusedByDraft = await rejectDeepChapterDraft({
+      projectPath: PROJECT,
+      conversationId: "conv-decision-1",
+      userRequest: "写第1章",
+      chapterNumber: 1,
+    })
+    expect(reusedByDraft.session_id).toBe("sess-explicit-2")
+
+    // 5) 无既有 status.json + 未传 sessionId -> 沿用 draft.session_id 重建基线
+    fsState.fileMap.delete(STATUS_PATH)
+    await seedDraft("conv-decision-2", 2)
+    fsState.fileMap.delete(STATUS_PATH)
+    const freshFromDraft = await rejectDeepChapterDraft({
+      projectPath: PROJECT,
+      conversationId: "conv-decision-2",
+      userRequest: "写第2章",
+      chapterNumber: 2,
+    })
+    expect(freshFromDraft.session_id).toMatch(/^novel-/)
+  })
 })

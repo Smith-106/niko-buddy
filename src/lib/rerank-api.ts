@@ -56,7 +56,7 @@ export async function requestDirectRerank(
   if (!isRerankCapableEndpoint(config)) {
     throw new Error("当前配置不是直连重排接口。")
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: isRerankCapableEndpoint already validates non-empty endpoint */
   if (!endpoint) {
     throw new Error("请先填写重排接口地址后再测试。")
   }

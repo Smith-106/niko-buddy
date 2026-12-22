@@ -993,4 +993,165 @@ describe("deep-chapter-review.ts", () => {
       ),
     ).toBe(true)
   })
+
+  it("Wave 5B-2: runFullReviewWithSixDim 接线 onRuleStackResult 与 sixDimResults 后评估并透传 ruleStackSummary + 9 条 qualityDiagnostics", async () => {
+    const observedStacks: import("../governance/rule-stack").StackRunResult[] = []
+    let reviewChapterReceivedCallback = false
+    const reviewChapter = vi.fn(async (_pp, _c, _ch, options) => {
+      reviewChapterReceivedCallback = typeof options?.onRuleStackResult === "function"
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async () => ({
+      thrill: {
+        dimensionKey: "thrill" as const,
+        score: 8.9,
+        status: "pass" as const,
+        summary: "冲突钩子到位",
+        thinking: "",
+        issues: [],
+      },
+      pacing: {
+        dimensionKey: "pacing" as const,
+        score: 8.5,
+        status: "pass" as const,
+        summary: "张弛有度",
+        thinking: "",
+        issues: [],
+      },
+      pull: {
+        dimensionKey: "pull" as const,
+        score: 8.7,
+        status: "pass" as const,
+        summary: "章末留钩自然",
+        thinking: "",
+        issues: [],
+      },
+    }))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const chapterText = [
+      "主角推开门，祠堂檐下滴着冷雨，青石阶上泛着铁锈腥气与微光。",
+      "「令牌还在暗桩手里？」他攥紧铁剑，指节发冷，声音嘶哑。",
+      "窗外夜色沉沉，炉火只剩一点余温，案前账册与官印静静摆在阴影里。",
+    ].join("\n\n")
+
+    const out = await runFullReviewWithSixDim(
+      chapterText,
+      9,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第9章" } as unknown as ContextPack,
+      {},
+      undefined,
+      {
+        onRuleStackResult: (sr) => {
+          observedStacks.push(sr)
+        },
+      },
+    )
+
+    expect(reviewChapterReceivedCallback).toBe(true)
+    expect(observedStacks).toHaveLength(1)
+    expect(
+      observedStacks[0]!.allFindings.some((f) => f.ruleId === "six-dim.thrill" && f.dimensionId === "thrill_density"),
+    ).toBe(true)
+    expect(
+      observedStacks[0]!.allFindings.some((f) => f.ruleId === "six-dim.pacing" && f.dimensionId === "pacing_tension"),
+    ).toBe(true)
+    expect(
+      observedStacks[0]!.allFindings.some((f) => f.ruleId === "six-dim.pull" && f.dimensionId === "reading_power"),
+    ).toBe(true)
+    expect(out.ruleStackSummary).toBeDefined()
+    expect(out.ruleStackSummary!.shortCircuited).toBe(false)
+    expect(out.ruleStackSummary!.verdicts.quality).toBe("pass")
+    expect(out.ruleStackSummary!.qualityDiagnosticCount).toBe(9)
+    expect(out.qualityDiagnostics).toHaveLength(9)
+    expect(out.qualityDiagnostics!.every((d) => d.severity === "info")).toBe(true)
+  })
+
+  it("Wave 5D-1: evaluateCoreRuleStackPostSixDim 过滤机械 anti_ai findings 不重复投影到 pack.anti-ai-llm，但保留 LLM anti_ai 投影与既有裁决", async () => {
+    const observedStacks: import("../governance/rule-stack").StackRunResult[] = []
+    const reviewChapter = vi.fn(async (_pp, _c, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [
+        {
+          severity: "error" as const,
+          type: "slop_explanation",
+          dimensionId: "slop_explanation" as const,
+          message: "机械规则命中解说腔",
+          evidence: "anti-ai-mech-pack:anti-ai-mech.slop-explanation（零 LLM）",
+          relatedMemory: "",
+          suggestion: "删除解说腔",
+        },
+        {
+          severity: "warning" as const,
+          type: "anti_ai",
+          dimensionId: "slop_mechanical" as const,
+          message: "机械正则命中套话",
+          evidence: "penalty 7.5/10 (机械正则检测, 零 LLM)",
+          relatedMemory: "",
+          suggestion: "改写套话",
+        },
+        {
+          severity: "warning" as const,
+          type: "character_behavior",
+          dimensionId: "behavioral_repetition" as const,
+          message: "角色行为模式: 频繁冷笑",
+          evidence: "角色行为模式检测: 冷笑 5 次",
+          relatedMemory: "",
+          suggestion: "换微动作",
+        },
+        {
+          severity: "warning" as const,
+          type: "translationese",
+          dimensionId: "translationese" as const,
+          message: "LLM 发现翻译腔表达",
+          evidence: "他做出了一个艰难的决定",
+          relatedMemory: "",
+          suggestion: "改用自然中文叙事",
+        },
+      ]
+    })
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "他推门走进庭院，青石板上落满细雨。",
+      10,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第10章" } as unknown as ContextPack,
+      {},
+      undefined,
+      {
+        onRuleStackResult: (sr) => {
+          observedStacks.push(sr)
+        },
+      },
+    )
+
+    expect(observedStacks).toHaveLength(1)
+    const antiAiLlmFindings = observedStacks[0]!.allFindings.filter(
+      (f) => f.ruleId === "anti-ai-llm.projection",
+    )
+    // 仅 genuine LLM anti_ai finding 投影到 pack.anti-ai-llm，3 条机械 finding 不重复计数
+    expect(antiAiLlmFindings).toHaveLength(1)
+    expect(antiAiLlmFindings[0]!.message).toContain("LLM 发现翻译腔表达")
+    // combinedFindings 与 verdicts 保持完整一致（机械 error 仍在 combinedFindings 中使 anti_ai 判 fail）
+    expect(out.reviewResults).toHaveLength(4)
+    expect(out.ruleStackSummary?.verdicts.anti_ai).toBe("fail")
+  })
 })

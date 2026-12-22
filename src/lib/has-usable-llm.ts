@@ -1,9 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Single source of truth for LLM configuration usability checks.
  * Determines whether the user's LLM settings are sufficient to
  * make API calls, replacing ad-hoc provider/key checks scattered
  * across ingest, sweep, lint, chat, and clip-watcher.
- * MIT License — independently implemented.
  */
 
 import type { LlmConfig } from "@/stores/wiki-store"

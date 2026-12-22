@@ -602,7 +602,7 @@ async function syncSnapshotToMemoryUnlocked(
     { ...snapshot, memorySyncedAt },
     { chapterId: snapshot.chapterId, chapterNumber: snapshot.chapterNumber },
   )
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: normalizeChapterSnapshot always returns an object for valid ChapterSnapshot spread */
   if (!normalizedSnapshot) {
     throw new Error("Invalid snapshot data.")
   }
@@ -772,7 +772,6 @@ function parseAndNormalizeOutlineSnapshot(
   try {
     parsed = JSON.parse(jsonText)
   } catch (error) {
-    /* v8 ignore next */
     if (error instanceof SyntaxError) {
       logger.error("Outline Ingest", "Malformed outline JSON", { outline: outlineName, error: error.message })
       return null
@@ -788,7 +787,7 @@ function parseAndNormalizeOutlineSnapshot(
     entityIsNew: {},
     validationWarnings: [],
   }, { chapterId, chapterNumber: outlineNumber })
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: outlineNumber and chapterId are guaranteed non-empty so normalizeChapterSnapshot returns non-null */
   if (!snapshot) {
     logger.error("Outline Ingest", "normalizeChapterSnapshot returned null: parsed payload is not a valid snapshot object", { outline: outlineName })
     return null

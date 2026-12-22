@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Soft-delete trash system: move files to `.trash/`, restore them,
  * and periodically purge expired items.
  */

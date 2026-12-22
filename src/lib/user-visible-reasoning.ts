@@ -1,6 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Utilities for determining which reasoning configuration should be shown to users.
- * MIT licensed implementation.
  */
 
 import type { ReasoningConfig } from "@/stores/wiki-store"

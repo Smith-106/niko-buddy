@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 
 /**
  * provider-registry.ts — T33/D3.4 可替换 LLM Provider 注册表

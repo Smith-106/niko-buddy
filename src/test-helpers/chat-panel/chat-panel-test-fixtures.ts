@@ -21,6 +21,15 @@ export function lookupZhChatPanel(key: string): string | undefined {
   return typeof o === "string" ? o : undefined
 }
 
+export function translateChatPanel(key: string, opts?: Record<string, unknown>): string {
+  const base = lookupZhChatPanel(key) ?? key
+  if (!opts) return base
+  if (typeof opts.message === "string" && opts.message) return `${base}::${opts.message}`
+  return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
+    opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
+  )
+}
+
 // ── 测试侧构造器（真实类型，与原文件逐字一致）─────────────────────────────────
 export const EMPTY_DECISION_GATES: DeepChapterDecisionGates = {
   consistency: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
@@ -144,10 +153,9 @@ export function resetChatPanelStates(chatState: any, wikiState: any): void {
 
 // ── mock 默认行为（原 `resetMockDefaults` 本体，`mocks` 经参数注入）─────────────
 export function applyChatPanelMockDefaults(m: any): void {
-  m.t.mockImplementation((key: string, opts?: { message?: string }) => {
-    const base = lookupZhChatPanel(key) ?? key
-    return opts?.message ? `${base}::${opts.message}` : base
-  })
+  m.t.mockImplementation((key: string, opts?: Record<string, unknown>) =>
+    translateChatPanel(key, opts),
+  )
   m.streamChat.mockImplementation(async (_config: any, _messages: any, handlers: any) => {
     handlers?.onDone?.()
   })

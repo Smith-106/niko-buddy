@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 
 // M13-1 slice of lib/llm-client.ts: LLM + continuity metrics buffering.
 // Pure logic (buffer/collect/flush); re-exported verbatim from llm-client

@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 /**
  * 多章 × TTL × 模型时间感知缓存命中与成本加权模拟 harness。
  *

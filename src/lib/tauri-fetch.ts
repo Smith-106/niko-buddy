@@ -1,14 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * Shared HTTP helpers routed through Tauri's HTTP plugin.
+ * Shared HTTP helpers routed through the Rust `safe_http_fetch` IPC command.
  *
  * Third-party LLM/search/embedding endpoints often lack browser-friendly
- * CORS headers. Routing requests through Tauri's Rust-backed plugin
- * sidesteps these restrictions on every desktop platform.
+ * CORS headers. Routing requests through the Rust-backed `safe_http_fetch`
+ * client sidesteps these restrictions on every desktop platform while
+ * enforcing DNS-pinned SSRF and egress guards.
  *
  * In non-Tauri environments (vitest, SSR, Storybook) the module falls
  * back to `globalThis.fetch` so imports never crash at load time.
- *
- * MIT License — independently implemented.
  */
 
 let cachedFetchPromise: Promise<typeof globalThis.fetch> | null = null
@@ -318,8 +318,10 @@ export function createRustSafeHttpFetch(): typeof globalThis.fetch {
 //     explicit local endpoints (LL-1): loopback, RFC 1918 private networks
 //     and mDNS *.local hosts used by Ollama / LM Studio / cursor-cli proxy
 //   - private / link-local / reserved addresses over https://
-// The Tauri capability URL scope (src-tauri/capabilities/default.json) is
-// kept in sync as a second lock; this runtime guard is the primary boundary.
+// The Rust `safe_http_fetch` DNS-pinned SSRF guard enforces the same egress
+// policy natively (`tauri-plugin-http` is intentionally removed from
+// `src-tauri/capabilities/default.json`); this runtime guard is the frontend
+// pre-check boundary.
 // ---------------------------------------------------------------------------
 
 const RESERVED_DOMAIN_PATTERNS = [
@@ -522,10 +524,9 @@ export function isPrivateOrReservedHostname(hostname: string): boolean {
  * plain-http endpoints (LL-1). Public http:// must stay blocked.
  *
  * LL-1 工程取舍说明：Ollama、LM Studio 及局域网自建网关普遍未配置 TLS 证书，
- * 故 `src-tauri/capabilities/default.json` 对 `http:default` 保留环回与 RFC1918 /
- * `*.local` 原文匹配；作为第二道边界，`assertSafeUrl` 与重定向守卫严禁从公网
- * `https://` Origin 借由 3xx 跳转至任何内网/环回 HTTP 地址，并继续封锁一切 `https://`
- * 私网/链路本地/云元数据端点。
+ * 故前端 `assertSafeUrl` 与 Rust `safe_http_fetch` 对环回及 RFC1918 / `*.local`
+ * 保留显式本地明文 HTTP 放行；同时重定向守卫严禁从公网 `https://` Origin 借由
+ * 3xx 跳转至任何内网/环回 HTTP 地址，并继续封锁一切 `https://` 私网/链路本地/云元数据端点。
  */
 const LOCAL_HTTP_HOST_PATTERNS = [
   /^localhost$/i,
@@ -743,11 +744,10 @@ export function withUrlGuard(
 }
 
 /**
- * Obtain a `fetch` function that routes through Tauri's HTTP plugin
- * when available, falling back to the platform's native fetch.
+ * Obtain a `fetch` function that routes through the Rust `safe_http_fetch`
+ * IPC client when available, falling back to the guarded native fetch.
  *
- * The dynamic import is cached so repeated calls don't re-resolve
- * the plugin module.
+ * The resolved wrapper promise is cached across repeated calls.
  *
  * All outbound requests are guarded by SEC-02 URL validation
  * (public traffic HTTPS-only + private address rejection; explicit local
@@ -829,7 +829,7 @@ export function isFetchNetworkError(err: unknown): boolean {
   if (message === "Load failed") return true
   // Chromium mid-stream drop
   if (message === "Failed to fetch") return true
-  // Tauri plugin-http / Rust reqwest send-stage failure
+  // Rust safe_http_fetch / reqwest send-stage failure
   if (/error sending request for url/i.test(message)) return true
   if (/network error/i.test(message)) return true
   return false

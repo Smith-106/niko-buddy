@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 //
 // v2.8 P1-2：canon_query_episodes 分页 + query_batch 筛选构造器（buildCanonEdgeFilter）。
 // 纯函数/契约测试：不 invoke 真实 Tauri 命令，只验证参数构造与类型契约。

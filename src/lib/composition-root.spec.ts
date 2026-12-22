@@ -228,8 +228,8 @@ vi.mock("@/lib/novel/canon/canon-backfill", async (importOriginal) => {
 vi.mock("@/lib/novel/canon", () => ({
   activateCanonDualMigration: mocks.activateCanonDualMigration,
 }))
-vi.mock("@/lib/llm-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
+vi.mock("@/lib/llm-metrics", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm-metrics")>()
   return {
     ...actual,
       setMetricsFilePath: mocks.setMetricsFilePath,

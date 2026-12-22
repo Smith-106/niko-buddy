@@ -673,7 +673,7 @@ export async function runOutlineRefinementTask(taskId: string, llmConfig: LlmCon
         },
         abortController.signal,
       )
-      /* v8 ignore next */
+      /* v8 ignore next -- defensive guard: refine pipeline without primary outline path */
       if (!result.primaryPath) {
         throw new Error(i18n.t("novel.outlineGenerator.refineEmpty"))
       }

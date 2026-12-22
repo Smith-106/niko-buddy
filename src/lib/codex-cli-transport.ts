@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Codex CLI subprocess transport for streaming chat completions.
  *
@@ -6,8 +7,6 @@
  * - Reconstructs multi-turn conversation into single prompt
  * - Listens for streamed agent messages and error events
  * - Handles abort, timeout, and retry scenarios gracefully
- *
- * @license MIT © Niko Buddy
  */
 
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
@@ -218,7 +217,7 @@ export async function streamCodexCli(
   let finished = false
   let aborted = signal?.aborted ?? false
   let emittedAgentMessage = false
-  /* v8 ignore next */
+  /* v8 ignore next -- placeholder initializer overwritten synchronously in Promise executor */
   let resolveCompletion: () => void = () => {}
   const completion = new Promise<void>((resolve) => {
     resolveCompletion = resolve

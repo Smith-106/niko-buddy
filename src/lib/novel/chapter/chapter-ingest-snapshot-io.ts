@@ -131,7 +131,7 @@ export async function saveSnapshot(projectPath: string, snapshot: ChapterSnapsho
     chapterId: snapshot.chapterId,
     chapterNumber: snapshot.chapterNumber,
   })
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: reject snapshot that fails post-normalization */
   if (!normalizedSnapshot) {
     throw new Error("Invalid snapshot data.")
   }

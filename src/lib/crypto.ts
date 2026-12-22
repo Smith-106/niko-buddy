@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * API key encryption utilities using device-bound cryptography.
  *
@@ -6,8 +7,6 @@
  * - Encryption: AES-256-GCM with random nonce and authentication tag
  * - Storage format: `enc::v1::<base64(nonce || ciphertext || tag)>`
  * - Fallback: Random localStorage-based fingerprint for non-Tauri environments
- *
- * @license MIT © Niko Buddy
  */
 
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
@@ -28,14 +27,17 @@ let ephemeralWebFingerprint: string | null = null
 let ephemeralWebSalt: string | null = null
 
 /**
- * Retrieve device fingerprint bound to this hardware/user combination.
- * 
+ * Retrieve device fingerprint bound to this hardware/user combination (internal key-derivation helper).
+ *
+ * Security boundary (see `src/lib/device-id.ts`): NEVER re-export or reuse for telemetry/analytics,
+ * because the raw fingerprint serves as legacy AES-256 key material.
+ *
  * In Tauri environment: invokes Rust command for cryptographically secure fingerprint.
- * In browser-only environment: falls back to localStorage-stored random UUID.
- * 
+ * In browser-only environment: falls back to localStorage-stored random hex.
+ *
  * Note: Fallback fingerprint is not cached to allow re-attempt when Tauri becomes available.
  */
-export async function getDeviceFingerprint(): Promise<string> {
+async function getDeviceFingerprint(): Promise<string> {
   // Attempt Tauri-backed fingerprint in desktop environment
   if (isTauri()) {
     if (cachedFingerprint) return cachedFingerprint
@@ -47,7 +49,10 @@ export async function getDeviceFingerprint(): Promise<string> {
       }
       console.warn("[crypto] Device fingerprint too short, expected ≥64 chars, got:", fp?.length)
     } catch (e) {
-      console.warn("[crypto] Failed to get device fingerprint, using fallback:", e)
+      console.warn(
+        "[crypto] Failed to get device fingerprint, using fallback:",
+        e instanceof Error ? { name: e.name, message: e.message } : toErrorMessage(e),
+      )
     }
   }
 
@@ -259,7 +264,10 @@ export async function safeDecryptApiKey(ciphertext: string): Promise<string> {
   try {
     return await decryptString(ciphertext)
   } catch (e) {
-    console.warn("[crypto] Decryption failed, keys may be mismatched:", e)
+    console.warn(
+      "[crypto] Decryption failed, keys may be mismatched:",
+      e instanceof Error ? { name: e.name, message: e.message } : toErrorMessage(e),
+    )
     // Decryption failed, possibly different device, return empty for re-entry
     return ""
   }

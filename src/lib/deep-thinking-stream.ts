@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Streaming renderer for deep-thinking AI responses.
  * Manages named thinking stages that update in-place and renders them
  * as `<think>` blocks followed by the final response body.
- * MIT License — independently implemented.
  */
 
 /** Public interface for the deep-thinking stream renderer. */

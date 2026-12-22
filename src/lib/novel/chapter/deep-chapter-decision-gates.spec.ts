@@ -131,7 +131,7 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
     expect(collectRepairIssues(gates, "   ")).toHaveLength(3)
   })
 
-  it("P0/P1 failed 或 P2 含真实 error finding 时必须返回 blocked", () => {
+  it("P0/P1 failed 必须返回 blocked；P2 quality error 默认不阻断采纳，仅显式 strictQualityBlocking=true 时拦截", () => {
     // P0 consistency error
     const p0Fail = buildDecisionGates([makeFinding("error", "consistency")], 0, false, "悬疑", true)
     expect(isNonBlockingQualityUpgrade(p0Fail)).toBe(false)
@@ -142,7 +142,7 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
     expect(isNonBlockingQualityUpgrade(p1Fail)).toBe(false)
     expect(decideDraftAdoptionGate(p1Fail, { reviewed: true })).toBe("blocked")
 
-    // P2 quality real error（即使混杂 warning）
+    // P2 quality real error（即使混杂 warning）：默认策略仅提示不阻断采纳（对齐 rule-stack P2 永不挡）
     const p2RealError = buildDecisionGates(
       [makeFinding("warning", "quality", "告警"), makeFinding("error", "quality", "硬错误")],
       0,
@@ -154,9 +154,12 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
     expect(p2RealError.anti_ai.status).toBe("passed")
     expect(p2RealError.quality.status).toBe("failed")
     expect(isNonBlockingQualityUpgrade(p2RealError)).toBe(false)
-    expect(decideDraftAdoptionGate(p2RealError, { reviewed: true })).toBe("blocked")
+    expect(decideDraftAdoptionGate(p2RealError, { reviewed: true })).toBe("passed")
+    expect(decideDraftAdoptionGate(p2RealError, { reviewed: true, strictQualityBlocking: false })).toBe("passed")
+    // 显式开启 strictQualityBlocking=true 策略时拦截
+    expect(decideDraftAdoptionGate(p2RealError, { reviewed: true, strictQualityBlocking: true })).toBe("blocked")
 
-    // 伪造 overall="warning" 但 quality 含真实 error → 仍由 hasBlockingQualityError 兜底 blocked
+    // 伪造 overall="warning" 但 quality 含真实 error → 默认放行，strictQualityBlocking=true 时兜底 blocked
     const forgedWarningWithQualityError: DeepChapterDecisionGates = {
       consistency: makeGate({ status: "passed", verdict: "pass" }),
       anti_ai: makeGate({ status: "passed", verdict: "pass" }),
@@ -167,7 +170,10 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
       }),
       overall: "warning",
     }
-    expect(decideDraftAdoptionGate(forgedWarningWithQualityError, { reviewed: true })).toBe("blocked")
+    expect(decideDraftAdoptionGate(forgedWarningWithQualityError, { reviewed: true })).toBe("passed")
+    expect(
+      decideDraftAdoptionGate(forgedWarningWithQualityError, { reviewed: true, strictQualityBlocking: true }),
+    ).toBe("blocked")
   })
 
   it("P0/P1 pending + Quality upgradedToFail 或伪造 overall=fail → fail-closed 返回 blocked", () => {

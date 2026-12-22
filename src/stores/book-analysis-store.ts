@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 // Book analysis task lifecycle store — manages ingestion, character extraction and recognition.
 
 import { create } from "zustand"

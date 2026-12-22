@@ -123,7 +123,7 @@ export function parseMemoryMarkdownPreview(
 
   const flushGroup = () => {
     if (!currentSection || !currentGroup) return
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: flushGroup only called on non-empty groups */
     if (currentGroup.title.trim() || currentGroup.items.length > 0) {
       currentSection.groups.push(currentGroup)
     }

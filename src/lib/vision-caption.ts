@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Vision-caption helper — sends an image plus a factual prompt to a
  * vision-capable LLM and returns the model's plain-text description.
  *

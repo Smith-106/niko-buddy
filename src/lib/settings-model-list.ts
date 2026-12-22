@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Model list fetching for the settings panel.
  * Supports LLM, embedding, and rerank model discovery across
  * OpenAI-compatible, Google, Azure, and local CLI providers.
- * MIT License — independently implemented.
  */
 
 import { getProviderConfig, withCustomOriginHeader } from "@/lib/llm-providers"
@@ -110,7 +110,7 @@ function buildModelsRequest(config: LlmConfig): { url: string; headers: Record<s
     }
   }
 
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: CLI providers are intercepted before buildModelsRequest */
   if (config.provider === "claude-code" || config.provider === "codex-cli") {
     return { url: "", headers: {} }
   }
@@ -128,7 +128,7 @@ function buildModelsRequest(config: LlmConfig): { url: string; headers: Record<s
       break
     }
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- fallback /models append when endpoint URL has no known API suffix */
   if (!matched) {
     modelsUrl = `${url.replace(/\/+$/, "")}/models`
   }

@@ -10,6 +10,7 @@
  */
 
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import type { AuditDimensionId } from "./audit-taxonomy"
 import type {
   BarrierStateEvent,
   ContainerStateEvent,
@@ -859,6 +860,16 @@ export function reconcileCharacterClaims(
   }
 }
 
+function resolveClaimConflictDimId(c: CharacterClaimConflict): AuditDimensionId {
+  if (c.category === "ability") return "ability_consistency"
+  if (c.category === "location") return "location_consistency"
+  if (c.category === "knowledge") {
+    return c.key.startsWith("秘密:") ? "secret_guarding" : "knowledge_boundary"
+  }
+  if (c.category === "identity") return "canon_alignment"
+  return "character_consistency"
+}
+
 export function characterClaimConflictsToFindings(
   conflicts: readonly CharacterClaimConflict[],
 ): ContinuityFinding[] {
@@ -868,14 +879,16 @@ export function characterClaimConflictsToFindings(
         ? "dead_character_state"
         : c.category === "knowledge"
           ? "knowledge_boundary"
-          : "timeline_drift",
+          : c.category === "location"
+            ? "presence_path"
+            : "timeline_drift",
     subtype: "consistency_mechanical",
     severity: c.severity,
     ref: c.ref,
     message: c.message,
     chapter: c.conflictChapter,
     evidence: c.evidence,
-    taxonomyDimId: "character_consistency",
+    taxonomyDimId: resolveClaimConflictDimId(c),
     canonicalFamily: "character_state",
   }))
 }

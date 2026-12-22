@@ -105,6 +105,20 @@ describe("extractAndSaveSourceImages", () => {
     invokeMock.mockRejectedValue(new Error("extraction crashed"))
     await expect(extractAndSaveSourceImages("/P", "/P/raw/sources/deck.pdf")).resolves.toEqual([])
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("extraction failed"), "extraction crashed")
+    expect(warnSpy).toHaveBeenCalledWith("[toast:error] 图片提取失败（deck.pdf）：extraction crashed")
+  })
+
+  it("localizes the extraction failure toast in English mode", async () => {
+    const { default: i18n } = await import("@/i18n")
+    const prevLang = i18n.language
+    try {
+      await i18n.changeLanguage("en")
+      invokeMock.mockRejectedValue(new Error("corrupt pdf"))
+      await expect(extractAndSaveSourceImages("/P", "/P/raw/sources/deck.pdf")).resolves.toEqual([])
+      expect(warnSpy).toHaveBeenCalledWith("[toast:error] Image extraction failed (deck.pdf): corrupt pdf")
+    } finally {
+      await i18n.changeLanguage(prevLang)
+    }
   })
 
   it("returns [] and logs a warning when the Rust command throws a non-Error", async () => {

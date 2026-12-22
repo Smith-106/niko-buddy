@@ -2,7 +2,6 @@ import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
 import type { RecognizedCharacter, CharacterCategory } from "./types"
 import { fingerprintText } from "./content-fingerprint"
-import { defaultLlmCall } from "@/lib/llm-client"
 
 /**
  * 生成稳定 id：基于 name + sourceBook 哈希
@@ -162,8 +161,10 @@ export async function llmScoreCharacters(
 
   if (signal?.aborted) throw new Error("aborted")
 
-  const llmFn = _llmCall ?? defaultLlmCall
-  const raw = await llmFn(prompt)
+  if (!_llmCall) {
+    throw new Error("llmScoreCharacters requires _llmCall injection")
+  }
+  const raw = await _llmCall(prompt)
   if (signal?.aborted) throw new Error("aborted")
   const parsed = parseLlmJsonArray(raw) as Array<{
     name: string
@@ -203,7 +204,7 @@ export interface RecognizeCharactersInput {
   sourceBook: string
   llmConfig?: LlmConfig
   signal?: AbortSignal
-  /** 测试注入用 LLM 调用（可选，默认走 defaultLlmCall） */
+  /** 测试注入用 LLM 调用（可选，未传入时调用 LLM 评分将抛错） */
   _llmCall?: (prompt: string) => Promise<string>
 }
 

@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Project file-system synchronisation — watches for external file
  * changes, processes raw-source ingest, and cascades wiki-page cleanup
  * on external deletions.

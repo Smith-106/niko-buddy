@@ -136,7 +136,7 @@ export function applyReviewRewriteEditsToMarkdown(markdown: string, edits: Revie
     const { rawBlock, body: markdownBody } = parseFrontmatter(currentMarkdown)
     const { heading, body } = splitChapterHeading(markdownBody)
     const replaced = replaceChapterBodySelection(body, anchor.selection, edit.replacementText)
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: anchor was just verified against currentMarkdown */
     if (!replaced.ok) {
       failed.push(edit)
       continue

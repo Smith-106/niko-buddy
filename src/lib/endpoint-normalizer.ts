@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Clean up user-entered LLM endpoint URLs.
  *
@@ -8,8 +9,6 @@
  *      We flag it as a hint but never block saving.
  *
  * Auto-fixes are deterministic; warnings explain what changed.
- *
- * MIT License — independently implemented.
  */
 
 export type EndpointMode = "chat_completions" | "responses" | "anthropic_messages" | "azure"
@@ -85,7 +84,7 @@ export function normalizeEndpoint(raw: string, mode: EndpointMode): NormalizedEn
         const n = Number(o)
         return Number.isInteger(n) && n >= 0 && n <= 255
       })
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: invalid IPv4 octet note after URL parse */
     if (!validIpv4) {
       notes.push(
         `主机地址 "${host}" 看起来像 IPv4，但包含 ${octets.length} 段；正确 IPv4 应为 4 段，且每段在 0-255 之间。`,

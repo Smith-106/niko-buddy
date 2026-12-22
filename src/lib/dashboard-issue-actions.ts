@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Dashboard issue state persistence, evidence matching, and
  * rewrite/insert operations for the novel quality dashboard.
  */
@@ -13,6 +12,7 @@ import {
 } from "@/lib/chapter-selection"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface DashboardIssueAnchor {
   evidence: string
@@ -62,14 +62,21 @@ export async function loadDashboardIssueState(projectPath: string): Promise<Dash
     const raw = await readFile(getDashboardIssueStorePath(projectPath))
     const parsed = JSON.parse(raw) as Partial<DashboardIssueState>
     return { ignored: normaliseIgnored(parsed.ignored), rewrites: normaliseRewrites(parsed.rewrites) }
-  } catch {
+  } catch (err) {
+    logger.warn("DashboardIssueActions", "loadDashboardIssueState failed, returning empty state", {
+      error: toErrorMessage(err),
+    })
     return createEmptyDashboardIssueState()
   }
 }
 
 export async function saveDashboardIssueState(projectPath: string, state: DashboardIssueState): Promise<void> {
   const pp = normalizePath(projectPath)
-  await createDirectory(`${pp}/.niko-buddy`).catch(() => {})
+  await createDirectory(`${pp}/.niko-buddy`).catch((err) => {
+    logger.warn("DashboardIssueActions", "createDirectory .niko-buddy failed (may already exist)", {
+      error: toErrorMessage(err),
+    })
+  })
   await writeFileAtomic(
     getDashboardIssueStorePath(pp),
     JSON.stringify({ ignored: normaliseIgnored(state.ignored), rewrites: normaliseRewrites(state.rewrites) }, null, 2),
@@ -176,7 +183,10 @@ export function parseFactCheckInsertPlan(raw: string): DashboardFactCheckInsertP
     const insertText = String(parsed.insertText || parsed.insert_text || "").trim()
     if (!anchorText || !insertText) return null
     return { anchorText, insertText }
-  } catch {
+  } catch (err) {
+    logger.warn("DashboardIssueActions", "parseFactCheckInsertPlan JSON parse failed", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }
@@ -219,7 +229,7 @@ export function restoreDashboardRewriteInMarkdown(
   const anchor = findChapterSelectionByEvidence(markdown, [backup.evidence, backup.originalText])
   if (!anchor) return null
   const result = replaceChapterBodySelection(body, anchor.selection, backup.originalText)
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: selection replacement failure after anchor verification */
   if (!result.ok) return null
   return rawBlock + rebuildChapterBody(heading, result.body)
 }

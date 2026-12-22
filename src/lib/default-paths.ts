@@ -1,6 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Default directory path constants and utilities.
- * MIT licensed implementation.
  */
 
 const FALLBACK_INSTALL_DRIVE = "D" as const

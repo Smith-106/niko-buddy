@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Persistent storage for chat history and review items.
  * Writes verified JSON snapshots to `.niko-buddy/` with per-conversation
  * message files and backward-compatible legacy format migration.
- * MIT License — independently implemented.
  */
 
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"

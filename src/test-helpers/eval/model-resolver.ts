@@ -1,4 +1,5 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
 
 /**
  * model-resolver.ts — T33 角色化绑定 + fallback 链解析（offline-eval / scheduling-gate / T36 判官池契约辅助模块）

@@ -1,6 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * 小说项目元数据持久化模块。
- * MIT licensed implementation.
  *
  * 管理 NovelProject 的完整元数据：标题、题材、目标字数等。
  */
@@ -10,7 +10,6 @@ import { normalizePath } from "@/lib/path-utils"
 
 /**
  * Novel 项目元数据接口。
- * MIT licensed implementation.
  */
 export interface NovelProjectMeta {
   id: string

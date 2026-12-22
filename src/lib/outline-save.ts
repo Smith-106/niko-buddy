@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Prepares outline drafts for saving: extracts a title from the
  * outline body, sanitizes it, and ensures uniqueness against
  * existing titles in the outline library.
- * MIT License — independently implemented.
  */
 
 import { parseFrontmatter } from "./frontmatter"

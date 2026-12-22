@@ -934,27 +934,16 @@ async function pauseOrBlockDeepChapterSessionWithinLock(
   return next
 }
 
-function canReuseDecisionSession(
-  existing: NovelSessionStatus | null,
-  input: DraftDecisionInput,
-): existing is NovelSessionStatus {
-  if (!existing) return false
-  /* v8 ignore next */
-  if (input.sessionId) return existing.session_id === input.sessionId
-  /* v8 ignore next */
-  return canReuseExistingSession(existing, input)
-}
-
 function resolveDecisionBaseStatus(
   existing: NovelSessionStatus | null,
   input: DraftDecisionInput,
+  sessionId: string,
   now: string,
 ): NovelSessionStatus {
-  if (canReuseDecisionSession(existing, input)) return existing
+  if (existing && existing.session_id === sessionId) return existing
   return createBaseStatus(
     input,
-    /* v8 ignore next */
-    input.sessionId ?? createNovelSessionId(new Date(now)),
+    sessionId,
     now,
     novelDraftArtifactPath(input.projectPath, input.conversationId),
     existing,
@@ -982,11 +971,13 @@ async function acceptDeepChapterDraftWithinLock(
   const draft = assertManagedDeepChapterDraft(baseline.draft, input.conversationId, "accept")
   const chapterNumber = await validateManagedAcceptPreconditions(input, draft)
   const now = new Date().toISOString()
+  // assertManagedDeepChapterDraft 已保证 draft.session_id 非空
+  const sessionId: string = input.sessionId || (draft.session_id as string)
   const decisionInput = {
     ...input,
-    sessionId: input.sessionId ?? draft.session_id,
+    sessionId,
   }
-  const base = resolveDecisionBaseStatus(existing, decisionInput, now)
+  const base = resolveDecisionBaseStatus(existing, decisionInput, sessionId, now)
   const baseCheckpoint = base.current_task.conversation_id === draft.conversation_id ? base.resume_checkpoint : undefined
   const checkpoint = draft.checkpoint
     ?? (baseCheckpoint?.chapterNumber === undefined || baseCheckpoint.chapterNumber === chapterNumber ? baseCheckpoint : undefined)
@@ -1049,11 +1040,13 @@ async function rejectDeepChapterDraftWithinLock(
   const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
   const draft = assertManagedDeepChapterDraft(baseline.draft, input.conversationId, "reject")
   const now = new Date().toISOString()
+  // assertManagedDeepChapterDraft 已保证 draft.session_id 非空
+  const sessionId: string = input.sessionId || (draft.session_id as string)
   const decisionInput = {
     ...input,
-    sessionId: input.sessionId ?? draft.session_id,
+    sessionId,
   }
-  const base = resolveDecisionBaseStatus(existing, decisionInput, now)
+  const base = resolveDecisionBaseStatus(existing, decisionInput, sessionId, now)
   const checkpoint = draft?.checkpoint ?? base.resume_checkpoint ?? input.resumeCheckpoint
   const chapterNumber = draft?.chapter_number ?? checkpoint?.chapterNumber ?? base.current_task.chapter_number ?? input.chapterNumber
   const reviewResults = draft?.review_results ?? checkpoint?.reviewResults ?? []

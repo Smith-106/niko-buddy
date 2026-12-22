@@ -63,10 +63,6 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
         return controller.signal
       },
       DEFAULT_LLM_REQUEST_TIMEOUT_MS: 30 * 60 * 1000,
-      defaultLlmCall: async (_prompt: string): Promise<string> => {
-        throw new Error("defaultLlmCall not implemented in this context")
-      },
-    
   }
 })
 

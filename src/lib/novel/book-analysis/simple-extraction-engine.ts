@@ -2,7 +2,6 @@ import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
 import type { RecognizedCharacter, PersonalityProfile } from "./types"
 import { buildSimpleExtractionPrompt } from "./simple-extraction-prompts"
-import { defaultLlmCall } from "@/lib/llm-client"
 
 export interface SimpleExtractionInput {
   candidates: RecognizedCharacter[]
@@ -34,8 +33,10 @@ export async function extractSimpleProfiles(
   })
 
   try {
-    const llmFn = _llmCall ?? defaultLlmCall
-    const raw = await llmFn(prompt)
+    if (!_llmCall) {
+      throw new Error("extractSimpleProfiles requires _llmCall injection")
+    }
+    const raw = await _llmCall(prompt)
     if (signal?.aborted) throw new Error("aborted")
 
     // 剥离 markdown 代码块包裹（```json ... ``` 或 ``` ... ```）
@@ -108,8 +109,10 @@ export async function extractSingleProfile(
       chapterSamples,
     })
 
-    const llmFn = _llmCall ?? defaultLlmCall
-    const raw = await llmFn(prompt)
+    if (!_llmCall) {
+      throw new Error("extractSingleProfile requires _llmCall injection")
+    }
+    const raw = await _llmCall(prompt)
     if (signal?.aborted) throw new Error("aborted")
 
     // 剥离 markdown 代码块包裹（```json ... ``` 或 ``` ... ```）

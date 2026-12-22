@@ -191,7 +191,7 @@ async function runSnapshotProjectionSuite(
   state: IngestProjectionRunState,
 ): Promise<void> {
   const { pp, snapshot, options, exportStructuredMemoryToWiki, syncSnapshotToMemory } = params
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: alias-map projection requires non-null snapshot */
   if (snapshot) {
     // PERF-NEW-05: compute alias maps once for this snapshot and reuse across
     // all projection closures (was recomputed 4x — character/cognition/
@@ -230,7 +230,7 @@ async function runSnapshotProjectionSuite(
     })
   }
 
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: memory sync projection requires non-null snapshot */
   if (snapshot) {
     await executeTrackedProjection(state, "sync_snapshot_to_memory", async reportFailure => {
       const res = await syncSnapshotToMemory(pp, snapshot)

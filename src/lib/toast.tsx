@@ -14,8 +14,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { CheckCircle2, AlertTriangle, Info, X } from "lucide-react"
+import { useTranslation } from "react-i18next"
+import "@/i18n"
 
-export type ToastKind = "success" | "error" | "info"
+export type ToastKind = "success" | "error" | "warning" | "info"
 
 /** 可选的操作按钮：携带在 toast 上，例如「现在处理」。带 action 的 toast 不会自动消失。 */
 export interface ToastAction {
@@ -35,6 +37,7 @@ interface ToastItem {
 interface ToastApi {
   success: (message: string, action?: ToastAction) => void
   error: (message: string, action?: ToastAction) => void
+  warning: (message: string, action?: ToastAction) => void
   info: (message: string, action?: ToastAction) => void
 }
 
@@ -121,6 +124,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       success: (message, action) => push("success", message, action),
       error: (message, action) => push("error", message, action),
+      warning: (message, action) => push("warning", message, action),
       info: (message, action) => push("info", message, action),
     }),
     [push],
@@ -167,6 +171,7 @@ function ToastCard({
   onPause: () => void
   onResume: () => void
 }) {
+  const { t } = useTranslation()
   const config = KIND_STYLES[item.kind]
   const Icon = config.icon
   const isError = item.kind === "error"
@@ -202,7 +207,7 @@ function ToastCard({
         type="button"
         onClick={onDismiss}
         className="ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        aria-label="关闭提示"
+        aria-label={t("common.dismiss")}
       >
         <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
@@ -221,6 +226,11 @@ const KIND_STYLES: Record<ToastKind, { container: string; icon: typeof CheckCirc
     icon: AlertTriangle,
     iconClass: "text-destructive",
   },
+  warning: {
+    container: "border-warning/40",
+    icon: AlertTriangle,
+    iconClass: "text-warning-foreground",
+  },
   info: {
     container: "border-border",
     icon: Info,
@@ -235,6 +245,7 @@ export function useToast(): ToastApi {
     return {
       success: (m) => console.info(`[toast:success] ${m}`),
       error: (m) => console.warn(`[toast:error] ${m}`),
+      warning: (m) => console.warn(`[toast:warning] ${m}`),
       info: (m) => console.info(`[toast:info] ${m}`),
     }
   }
@@ -257,6 +268,8 @@ export const toast: ToastApi = {
     externalApi ? externalApi.success(message, action) : console.info(`[toast:success] ${message}`),
   error: (message, action) =>
     externalApi ? externalApi.error(message, action) : console.warn(`[toast:error] ${message}`),
+  warning: (message, action) =>
+    externalApi ? externalApi.warning(message, action) : console.warn(`[toast:warning] ${message}`),
   info: (message, action) =>
     externalApi ? externalApi.info(message, action) : console.info(`[toast:info] ${message}`),
 }

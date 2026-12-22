@@ -1,6 +1,8 @@
 import { create } from "zustand"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { toast } from "@/lib/toast"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadDeAiSkillConfig, saveDeAiSkillConfig, BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
 import { loadUserSkillConfig, saveUserSkillConfig, loadLinkedSkillContent, DEFAULT_SKILL_PRIORITY, loadFavorites, saveFavorites, buildWritingSnapshot, buildDeAiSnapshot } from "@/lib/novel/skills"
@@ -17,8 +19,10 @@ interface ToggleFavoriteParams {
 interface FavoriteSkillState {
   favorites: FavoriteSkillEntry[]
   currentProjectPath: string
+  attemptedProjectPath: string
   loaded: boolean
   loading: boolean
+  loadError: string | null
 
   load: (projectPath: string) => Promise<void>
   toggleFavorite: (params: ToggleFavoriteParams) => Promise<void>
@@ -33,19 +37,37 @@ interface FavoriteSkillState {
 export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
   favorites: [],
   currentProjectPath: "",
+  attemptedProjectPath: "",
   loaded: false,
   loading: false,
+  loadError: null,
 
   load: async (projectPath) => {
-    set({ loading: true })
+    const prevProjectPath = get().currentProjectPath
+    const isDifferentProject =
+      prevProjectPath !== projectPath &&
+      (!prevProjectPath || !projectPath || normalizePath(projectPath) !== normalizePath(prevProjectPath))
+    if (isDifferentProject) {
+      set({
+        favorites: [],
+        currentProjectPath: "",
+        loaded: false,
+        loading: true,
+        loadError: null,
+        attemptedProjectPath: projectPath,
+      })
+    } else {
+      set({ loading: true, loadError: null, attemptedProjectPath: projectPath })
+    }
     try {
       // G7 (39 号修复): 收藏分轨后读路径必须传 projectPath，否则项目收藏能写不能读
       const config = await loadFavorites(projectPath)
       // v5 R4：守卫必须用 normalizePath，与 App.tsx isCurrentProject 一致
       const current = useWikiStore.getState().project
       if (!current || normalizePath(current.path) !== normalizePath(projectPath)) return
-      set({ favorites: config.favorites, currentProjectPath: projectPath, loaded: true })
-    } catch {
+      set({ favorites: config.favorites, currentProjectPath: projectPath, loaded: true, loadError: null })
+    } catch (err) {
+      set({ loadError: toErrorMessage(err) })
       toast.error("收藏加载失败")
     } finally {
       set({ loading: false })
@@ -229,3 +251,14 @@ export const useFavoriteSkillStore = create<FavoriteSkillState>((set, get) => ({
     return { ok: true }
   },
 }))
+
+registerProjectResetCallback("stores:favorite-skill", () => {
+  useFavoriteSkillStore.setState({
+    favorites: [],
+    currentProjectPath: "",
+    attemptedProjectPath: "",
+    loaded: false,
+    loading: false,
+    loadError: null,
+  })
+})

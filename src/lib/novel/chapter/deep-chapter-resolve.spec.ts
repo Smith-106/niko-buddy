@@ -65,4 +65,29 @@ describe("relocateCanonPoolToSystem (热池 B 搬迁不复制)", () => {
     expect(res.messages).toBe(orig)
     expect(res.cachePrefix).toBe("总大纲\n上下文：\n角色状态")
   })
+
+  it("applyCachePrefix 缺省前缀原样返回，命中前缀拆分为带 cacheControl 的文本块，不匹配/非 user 消息保持原样", () => {
+    const msgs = [
+      { role: "system" as const, content: "系统提示" },
+      { role: "user" as const, content: "前缀A余下正文" },
+      { role: "user" as const, content: "其他内容" },
+    ]
+    expect(applyCachePrefix(msgs)).toBe(msgs)
+    expect(applyCachePrefix(msgs, "")).toBe(msgs)
+    const applied = applyCachePrefix(msgs, "前缀A")
+    expect(applied[0]).toBe(msgs[0])
+    expect(applied[1]).toEqual({
+      role: "user",
+      content: [
+        { type: "text", text: "前缀A", cacheControl: true },
+        { type: "text", text: "余下正文" },
+      ],
+    })
+    expect(applied[2]).toBe(msgs[2])
+    const exactMatch = applyCachePrefix([{ role: "user", content: "前缀A" }], "前缀A")
+    expect(exactMatch[0]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "前缀A", cacheControl: true }],
+    })
+  })
 })

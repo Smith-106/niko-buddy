@@ -49,8 +49,8 @@ type NovelApi = typeof import("@/lib/novel/control-plane") & typeof import("@/li
 type ManagedDraftArtifact = Awaited<ReturnType<NovelApi["requireManagedDeepChapterDraft"]>>
 import {
   applyChatPanelMockDefaults,
-  lookupZhChatPanel,
   resetChatPanelStates,
+  translateChatPanel,
 } from "./chat-panel-test-fixtures"
 export {
   EMPTY_DECISION_GATES,
@@ -360,10 +360,7 @@ const mocks = vi.hoisted(() => {
     }
   })
 
-  const t = vi.fn((key: string, opts?: { message?: string }) => {
-    const base = lookupZhChatPanel(key) ?? key
-    return opts?.message ? `${base}::${opts.message}` : base
-  })
+  const t = vi.fn((key: string, opts?: Record<string, unknown>) => translateChatPanel(key, opts))
 
   return {
     chatState,

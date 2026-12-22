@@ -115,3 +115,23 @@ export function filterSkillsForSkillRoutes(skills: UserSkill[], routes: SkillRou
     return route ? allowed.has(route) : false
   })
 }
+
+const DEFAULT_ROUTE_CATEGORY_NAME_BY_ID = new Map<string, string>(
+  DEFAULT_SKILL_ROUTE_CATEGORIES.map((category) => [category.id, category.name]),
+)
+
+type SkillTranslateFn = (key: string, options?: { defaultValue?: string }) => string
+
+/** 解析内置路由分类的本地化展示名（用户重命名或非默认分类保持原名）。 */
+export function resolveRouteCategoryDisplayName(
+  category: Pick<SkillCategory, "id" | "name">,
+  t: SkillTranslateFn,
+): string {
+  const route = CATEGORY_ID_TO_ROUTE.get(category.id)
+  if (!route) return category.name
+  const defaultName = DEFAULT_ROUTE_CATEGORY_NAME_BY_ID.get(category.id)
+  if (defaultName && category.name !== defaultName) return category.name
+  const key = `components.novelFinal.runtimeLabels.skillMeta.routeCategories.${route}`
+  const translated = t(key, { defaultValue: category.name })
+  return !translated || translated === key ? category.name : translated
+}

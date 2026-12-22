@@ -15,7 +15,6 @@ import {
   MCP_TOOL_PROFILES,
   authenticateAntigravityAcp,
   cancelAntigravityAcpTurn,
-  cancelAntigravitySubagent,
   connectAntigravityAcp,
   createAntigravityAcpSession,
   disconnectAntigravityAcp,
@@ -811,14 +810,36 @@ describe("antigravity-acp-client", () => {
     })
   })
 
-  it("invokes antigravity_subagent_cancel via cancelAntigravitySubagent and guards blank runId", async () => {
-    expect(await cancelAntigravitySubagent("   ")).toBe(false)
-    expect(invokeMock).not.toHaveBeenCalled()
+  it("invokes antigravity_subagent_cancel with trimmed explicit runId on abort and falls back to generated runId when blank", async () => {
+    const controllerA = new AbortController()
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "antigravity_subagent_run") return new Promise(() => {})
+      if (cmd === "antigravity_subagent_cancel") return Promise.resolve(true)
+      return Promise.resolve(null)
+    })
 
-    invokeMock.mockResolvedValueOnce(true)
-    expect(await cancelAntigravitySubagent("run-sub-1")).toBe(true)
+    const pendingA = runAntigravitySubagent(
+      { task: "Cancel explicit runId", runId: "  run-sub-1  " },
+      { signal: controllerA.signal },
+    )
+    controllerA.abort()
+    await expect(pendingA).rejects.toThrow("操作已取消")
     expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
       runId: "run-sub-1",
+    })
+
+    invokeMock.mockClear()
+    const controllerB = new AbortController()
+    const pendingB = runAntigravitySubagent(
+      { task: "Cancel blank runId", runId: "   " },
+      { signal: controllerB.signal },
+    )
+    const generatedRunId = (invokeMock.mock.calls[0]?.[1] as { runId?: string })?.runId ?? ""
+    expect(generatedRunId).toMatch(/^subagent-/)
+    controllerB.abort()
+    await expect(pendingB).rejects.toThrow("操作已取消")
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
+      runId: generatedRunId,
     })
   })
 

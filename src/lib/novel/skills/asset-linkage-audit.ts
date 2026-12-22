@@ -72,10 +72,18 @@ export interface AssetLinkageAuditInput {
   readonly snapshotGraphEdgeKeys?: readonly string[]
 }
 
+interface LocalizedNaEntry {
+  readonly key: string
+  readonly params?: Record<string, string | number>
+  readonly fallback: string
+}
+
 export interface AssetLinkageAuditResult {
   readonly conflicts: readonly LinkageConflict[]
   /** 非冲突的「本面不适用」说明。 */
   readonly na: readonly string[]
+  /** 可选 i18n 结构化 N/A 条目（UI 优先渲染）。 */
+  readonly naItems?: readonly LocalizedNaEntry[]
   /** 推导出的关系边条数；`null` = 角色状态未装载（不写 0）。 */
   readonly derivedEdgeCount: number | null
   /** 产物里的边条数；缺产物 = null（不写 0）。 */
@@ -194,17 +202,16 @@ function judgeCoverage(
 export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAuditResult {
   const conflicts: LinkageConflict[] = []
   const na: string[] = []
+  const naItems: LocalizedNaEntry[] = []
+  const pushNa = (key: string, fallback: string, params?: Record<string, string | number>) => {
+    na.push(fallback)
+    naItems.push({ key: `components.novelFinal.runtimeLabels.assetLinkage.${key}`, ...(params ? { params } : {}), fallback })
+  }
 
   // ── 1. relationship 产物漂移 ────────────────────────────────────────────
   if (input.charactersLoaded === false) {
-    return {
-      conflicts: [],
-      na: [
-        "角色状态尚未装载：比对面整段 N/A（不按空集判漂移，避免把「加载中」显示成「不一致」）。",
-      ],
-      derivedEdgeCount: null,
-      artifactEdgeCount: input.relationshipArtifact?.entryCount ?? null,
-    }
+    pushNa("naCharactersUnloaded", "角色状态尚未装载：比对面整段 N/A（不按空集判漂移，避免把「加载中」显示成「不一致」）。")
+    return { conflicts: [], na, naItems, derivedEdgeCount: null, artifactEdgeCount: input.relationshipArtifact?.entryCount ?? null }
   }
 
   const derivedEdges = derivedEdgesFor(input.characters)
@@ -213,9 +220,7 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
 
   if (input.relationshipArtifact === null) {
     artifactEdgeCount = null
-    na.push(
-      "角色关系产物：尚未迁移到资产库（属提取缺口，并非漂移；不在此报一致性失败）",
-    )
+    pushNa("naArtifactUnmigrated", "角色关系产物：尚未迁移到资产库（属提取缺口，并非漂移；不在此报一致性失败）")
   } else {
     artifactEdgeCount = input.relationshipArtifact.entryCount
     const rebuilt = buildLibraryArtifact({
@@ -267,23 +272,19 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
     })
   }
   if (undecidable > 0) {
-    na.push(
-      `有 ${undecidable} 条快照关系事实无法判定（描述过短，有效字符 < ${MIN_DECISIVE_NOTE_LENGTH}；或端点含单字名、空行），记 N/A，不计入冲突。`,
-    )
+    pushNa("naUndecidable", `有 ${undecidable} 条快照关系事实无法判定（描述过短，有效字符 < ${MIN_DECISIVE_NOTE_LENGTH}；或端点含单字名、空行），记 N/A，不计入冲突。`, { count: undecidable, minLen: MIN_DECISIVE_NOTE_LENGTH })
   }
   if (input.snapshotRelationLines === undefined) {
-    na.push("快照关系事实：本页未装载快照，这一面暂未检查（不是「没有关系变更」）")
+    pushNa("naSnapshotNotLoaded", "快照关系事实：本页未装载快照，这一面暂未检查（不是「没有关系变更」）")
   } else if (snapshotLines.length === 0) {
-    na.push("快照关系事实：已装载快照，但暂无关系变更记录，本面不适用")
+    pushNa("naSnapshotEmpty", "快照关系事实：已装载快照，但暂无关系变更记录，本面不适用")
   }
 
   // ── 3. 图谱边对账（可选面）────────────────────────────────────────────
   const graphEdges = input.graphEdgeKeys
   const snapshotGraphEdges = input.snapshotGraphEdgeKeys
   if (graphEdges === undefined || snapshotGraphEdges === undefined) {
-    na.push(
-      "图谱边：未同时提供「当前图谱边」与「快照应有边」，本面 N/A（纯函数不内部读 wiki）",
-    )
+    pushNa("naGraphEdgesMissing", "图谱边：未同时提供「当前图谱边」与「快照应有边」，本面 N/A（纯函数不内部读 wiki）")
   } else {
     const current = new Set(graphEdges)
     const expected = new Set(snapshotGraphEdges)
@@ -314,15 +315,11 @@ export function auditAssetLinkage(input: AssetLinkageAuditInput): AssetLinkageAu
   }
 
   // ── 4. 永远不报的面 ──────────────────────────────────────────────────
-  na.push(
-    "关系语义：既有条目统一标记为未分类（unknown），自由文本不构成冲突，不自动猜测语义种类。",
-  )
-  na.push(
-    "角色状态字段与设定投影：由既有设定投影与状态校验负责，本诊断不重复输出第二套结论。",
-  )
+  pushNa("naRelationSemantics", "关系语义：既有条目统一标记为未分类（unknown），自由文本不构成冲突，不自动猜测语义种类。")
+  pushNa("naStateProjection", "角色状态字段与设定投影：由既有设定投影与状态校验负责，本诊断不重复输出第二套结论。")
   if (uncovered === 0 && snapshotLines.length > 0) {
-    na.push("没有发现「快照有关系、状态没回填」的条目。")
+    pushNa("naNoUncovered", "没有发现「快照有关系、状态没回填」的条目。")
   }
 
-  return { conflicts, na, derivedEdgeCount, artifactEdgeCount }
+  return { conflicts, na, naItems, derivedEdgeCount, artifactEdgeCount }
 }

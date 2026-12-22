@@ -63,11 +63,25 @@ export const ANTI_AI_LLM_PACK_ID = "pack.anti-ai-llm"
  * 未列出的 type 一律 undefined（跨维通用），不做静默猜测归维。
  */
 export const ANTI_AI_LLM_TYPE_TO_DIM: Readonly<Record<string, AuditDimensionId | undefined>> = {
+  // 全部 10 个规范 Anti-AI 37 维直映
+  slop_explanation: "slop_explanation",
+  slop_summary: "slop_summary",
+  slop_mechanical: "slop_mechanical",
+  slop_emotion_abstract: "slop_emotion_abstract",
+  statistical_ai_signature: "statistical_ai_signature",
+  de_ai_residual: "de_ai_residual",
+  behavioral_repetition: "behavioral_repetition",
+  formulaic_transition: "formulaic_transition",
+  generic_description: "generic_description",
+  translationese: "translationese",
+  // 兼容 legacy 反 AI 审查分类别名
   anti_ai: "slop_mechanical",
   slop: "slop_mechanical",
+  mechanical_slop: "slop_mechanical",
   de_ai: "de_ai_residual",
-  translationese: "translationese",
-  generic_description: "generic_description",
+  ai_trace: "statistical_ai_signature",
+  character_behavior: "behavioral_repetition",
+  // 文风类无专属 anti_ai 37 维槽位 → 跨维通用（禁止越门归 consistency_of_voice）
   style: undefined,
 }
 

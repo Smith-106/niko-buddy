@@ -417,7 +417,7 @@ export function applyForeshadowingChangesToStore(existingForeshadows: Foreshadow
         // ISS-20260708-003：经 appendFoldNote 公共合一（语义等价）。
         matched.notes = appendFoldNote(matched.notes, snapshot.chapterNumber, "推进", parsed.desc)
       }
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: parsed foreshadowing directive is either add or resolve */
     } else if (parsed.kind === "resolve") {
       const matched = existingForeshadows.items.find(
         f => foreshadowNamesMatch(f.name, parsed.name)

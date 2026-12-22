@@ -142,39 +142,8 @@ function createInquireEvent(
   }
 }
 
-export function createSimAgentTools(
-  agent: NovelAgent,
-  blackboard: SimulationBlackboard,
-): ToolRegistry {
-  const registry = new ToolRegistry()
-
-  const recallTool: Tool = {
-    name: "recall",
-    description: "回忆历史上你亲眼所见的事件，帮助理解当前局势。",
-    category: "read",
-    parameters: {
-      limit: {
-        type: "integer",
-        description: "最多回忆多少条事件（默认20条）",
-        required: false,
-      },
-    },
-    execute: async (params) => {
-      const limit = clampRecallLimit(params.limit)
-      const events = getBlackboardVisibleEvents(blackboard, agent.characterId, limit)
-      return formatEventsText(events)
-    },
-  }
-
-  const observeTool: Tool = {
-    name: "observe",
-    description: "观察当前轮次其他角色的公开行为和言论。",
-    category: "read",
-    parameters: {},
-    execute: async () => formatEventsText(collectCurrentRoundPublicEvents(blackboard, agent.characterId)),
-  }
-
-  const inquireTool: Tool = {
+function createInquireTool(agent: NovelAgent, blackboard: SimulationBlackboard): Tool {
+  return {
     name: "inquire",
     description: "向另一个角色提出问题，对方下一轮可以看到你的问题并可能回应。",
     category: "write",
@@ -206,18 +175,10 @@ export function createSimAgentTools(
       return `已向 ${targetDisplayName} 提出问题：${question}`
     },
   }
+}
 
-  const introspectTool: Tool = {
-    name: "introspect",
-    description: "审视自己的内心状态：情绪、目标、性格、说话风格、对他人的情感等。",
-    category: "read",
-    parameters: {},
-    execute: async () => {
-      return buildIntrospectText(agent, blackboard)
-    },
-  }
-
-  const investigateTool: Tool = {
+function createInvestigateTool(agent: NovelAgent, blackboard: SimulationBlackboard): Tool {
+  return {
     name: "investigate",
     description: "调查验证你听到的某条传闻的真伪。传入传闻的内容描述。",
     category: "write",
@@ -242,8 +203,10 @@ export function createSimAgentTools(
       return verifyRumor(blackboard, agent.characterId, matchedRumor.id, result)
     },
   }
+}
 
-  const spreadRumorTool: Tool = {
+function createSpreadRumorTool(agent: NovelAgent, blackboard: SimulationBlackboard): Tool {
+  return {
     name: "spread_rumor",
     description: "把一条你知道的传闻告诉另一个角色。可以加上你自己的描述和评价。注意选择你信任的角色来传播。",
     category: "write",
@@ -284,13 +247,56 @@ export function createSimAgentTools(
       }
     },
   }
+}
+
+export function createSimAgentTools(
+  agent: NovelAgent,
+  blackboard: SimulationBlackboard,
+): ToolRegistry {
+  const registry = new ToolRegistry()
+
+  const recallTool: Tool = {
+    name: "recall",
+    description: "回忆历史上你亲眼所见的事件，帮助理解当前局势。",
+    category: "read",
+    parameters: {
+      limit: {
+        type: "integer",
+        description: "最多回忆多少条事件（默认20条）",
+        required: false,
+      },
+    },
+    execute: async (params) => {
+      const limit = clampRecallLimit(params.limit)
+      const events = getBlackboardVisibleEvents(blackboard, agent.characterId, limit)
+      return formatEventsText(events)
+    },
+  }
+
+  const observeTool: Tool = {
+    name: "observe",
+    description: "观察当前轮次其他角色的公开行为和言论。",
+    category: "read",
+    parameters: {},
+    execute: async () => formatEventsText(collectCurrentRoundPublicEvents(blackboard, agent.characterId)),
+  }
+
+  const introspectTool: Tool = {
+    name: "introspect",
+    description: "审视自己的内心状态：情绪、目标、性格、说话风格、对他人的情感等。",
+    category: "read",
+    parameters: {},
+    execute: async () => {
+      return buildIntrospectText(agent, blackboard)
+    },
+  }
 
   registry.register(recallTool)
   registry.register(observeTool)
-  registry.register(inquireTool)
+  registry.register(createInquireTool(agent, blackboard))
   registry.register(introspectTool)
-  registry.register(investigateTool)
-  registry.register(spreadRumorTool)
+  registry.register(createInvestigateTool(agent, blackboard))
+  registry.register(createSpreadRumorTool(agent, blackboard))
 
   return registry
 }

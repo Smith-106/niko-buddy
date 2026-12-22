@@ -704,11 +704,10 @@ ${itemsText}`
     try {
       verdicts = JSON.parse(jsonMatch[0])
     } catch (error) {
-      /* v8 ignore next */
       logger.error("FactCheck LLM", "Verdict JSON parse failed", { error: toErrorMessage(error) })
       return results
     }
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: regex matched JSON array span */
     if (!Array.isArray(verdicts)) return results
 
     for (const verdict of verdicts) {

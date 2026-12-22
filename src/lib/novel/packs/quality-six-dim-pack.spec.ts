@@ -52,7 +52,7 @@ function issue(over: Partial<DimensionReviewIssue> = {}): DimensionReviewIssue {
 }
 
 describe("quality-six-dim-pack 包结构", () => {
-  it("包 id 固定 + 7 条规则，门归属与 DIM_TO_GATE_TYPE 三门口径一致", () => {
+  it("包 id 固定 + 15 条规则（6 维投影 + 9 条共享特征诊断），门归属与 DIM_TO_GATE_TYPE 三门口径一致", () => {
     const pack = createQualitySixDimPack({ results: {} })
     expect(pack.id).toBe(QUALITY_SIX_DIM_PACK_ID)
     expect(pack.rules.map((r) => r.id)).toEqual([
@@ -63,6 +63,14 @@ describe("quality-six-dim-pack 包结构", () => {
       "six-dim.consistency",
       "six-dim.continuity",
       "six-dim.structure-stats",
+      "quality-feature.dialogue-quality",
+      "quality-feature.description-vividness",
+      "quality-feature.emotional-impact",
+      "quality-feature.narrative-innovation",
+      "quality-feature.consistency-of-voice",
+      "quality-feature.scene-craft",
+      "quality-feature.tension-curve",
+      "quality-feature.worldbuilding-immersion",
     ])
     for (const rule of pack.rules) {
       expect(rule.gate).toBe(SIX_DIM_KEY_GATE[rule.id.replace("six-dim.", "") as keyof typeof SIX_DIM_KEY_GATE] ?? rule.gate)
@@ -105,15 +113,17 @@ describe("六维结果投影", () => {
     expect(contFinding?.message).toContain("score")
   })
 
-  it("缺维 → 对应规则空产出；features 注入 → 结构统计 info 规则产出共享预计算数据", () => {
+  it("缺维 → 对应规则空产出；features 注入 → 产出全部 9 条共享特征 info 诊断（含结构统计）且永不阻断", () => {
     const features = precomputeTextFeatures("第一句很短。\n\n第二句稍微长一点点，带一点画面。\n\n第三句又变短了。")
     const pack = createQualitySixDimPack({ results: {}, features })
     const result = runRuleStack(combinePacks([pack]), { isFinale: false })
-    expect(result.allFindings).toHaveLength(1)
-    expect(result.allFindings[0]!.ruleId).toBe("six-dim.structure-stats")
-    expect(result.allFindings[0]!.severity).toBe("info")
-    expect(result.allFindings[0]!.message).toContain("[共享特征预计算]")
-    // 无 features 时该规则空产出
+    expect(result.allFindings).toHaveLength(9)
+    expect(result.allFindings.every((f) => f.severity === "info" && f.gate === "quality")).toBe(true)
+    const structureFinding = result.allFindings.find((f) => f.ruleId === "six-dim.structure-stats")
+    expect(structureFinding).toBeDefined()
+    expect(structureFinding!.severity).toBe("info")
+    expect(structureFinding!.message).toContain("[共享特征预计算]")
+    // 无 features 时所有特征规则空产出
     const bare = runRuleStack(combinePacks([createQualitySixDimPack({ results: {} })]), { isFinale: false })
     expect(bare.allFindings).toEqual([])
   })

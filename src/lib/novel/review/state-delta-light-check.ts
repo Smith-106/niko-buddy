@@ -303,7 +303,7 @@ function dedupeIssues(issues: LightIssue[]): LightIssue[] {
   const seen = new Set<string>()
   const out: LightIssue[] = []
   for (const i of issues) {
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive fallback when light-check issue has no bound entity name */
     const k = `${i.code}|${i.entity ?? ""}|${i.message}`
     if (seen.has(k)) continue
     seen.add(k)

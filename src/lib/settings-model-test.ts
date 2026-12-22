@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Settings model connectivity tests — LLM, embedding, and rerank
  * model endpoints are exercised with minimal requests to verify
  * that the configured credentials and endpoints are functional.

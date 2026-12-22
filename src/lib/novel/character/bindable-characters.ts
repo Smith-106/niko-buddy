@@ -58,9 +58,7 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-function extractEntityTags(fm: Record<string, FrontmatterValue> | null): string[] {
-  /* v8 ignore next */
-  if (!fm) return []
+function extractEntityTags(fm: Record<string, FrontmatterValue>): string[] {
   const tags = fm.tags
   if (!tags) return []
   if (Array.isArray(tags)) return tags.map((t) => String(t).trim().toLowerCase())
@@ -152,12 +150,12 @@ function extractCharacterNamesFromOutline(content: string): string[] {
   const addName = (value: string) => {
     const trimmed = value.trim()
     if (!trimmed || trimmed.length > 40) return
-    /* v8 ignore next */
+    /* v8 ignore next -- skip blocklisted generic headings when collecting bindable characters */
     if (IGNORE_BINDABLE_CHARACTER_NAMES.has(trimmed)) return
     names.add(trimmed)
   }
 
-  /* v8 ignore next */
+  /* v8 ignore next -- markdown heading extraction for character section fallback */
   const headingMatches = [...content.matchAll(/^(#{2,6})\s+(.+)$/gm)].map((match) => ({
     level: match[1].length,
     title: match[2].replace(/[：:].*$/, "").trim(),

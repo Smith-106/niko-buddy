@@ -788,8 +788,6 @@ export async function selectActiveEntities(
       : null
 
   const matchSource = (entityName: string): boolean => {
-    /* v8 ignore next */
-    if (!entityName || entityName.length < 1) return false
     if (normalizedChapterEntitySet) {
       if (normalizedChapterEntitySet.has(normalizeEntityName(entityName))) return true
     } else if (outlineText.includes(entityName)) {

@@ -135,7 +135,7 @@ function bandFromMedianAndGate(
   samples: number = 5,
 ): { residualBand: ResidualL9Band; l9Disposition: L9OverallMedianDisposition } {
   const l9Disposition = classifyL9OverallMedian(median, samples)
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard when sample count falls below L9 minimum threshold */
   if (l9Disposition === "insufficient_samples") {
     return {
       residualBand:

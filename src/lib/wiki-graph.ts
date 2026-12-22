@@ -49,7 +49,7 @@ function detectCommunities(
     g.addNode(node.id)
   }
   for (const edge of edges) {
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: skip dangling edges referencing absent graph nodes */
     if (g.hasNode(edge.source) && g.hasNode(edge.target)) {
       const key = `${edge.source}->${edge.target}`
       if (!g.hasEdge(key) && !g.hasEdge(`${edge.target}->${edge.source}`)) {
@@ -346,81 +346,8 @@ export async function buildWikiGraph(
     }
   }
 
-  // Count link references
-  const linkCounts = new Map<string, number>()
-  for (const [id] of nodeMap) {
-    linkCounts.set(id, 0)
-  }
-
-  const rawEdges: GraphEdge[] = []
-
-  for (const [sourceId, nodeData] of nodeMap) {
-    const relationLinksByTarget = new Map<string, string[]>()
-    for (const link of nodeData.relationLinks) {
-      relationLinksByTarget.set(link.target, [...(relationLinksByTarget.get(link.target) ?? []), link.relation])
-    }
-
-    for (const link of nodeData.relationLinks) {
-      const targetId = resolveTarget(link.target, nodeMap)
-      if (targetId === null) continue
-      if (targetId === sourceId) continue
-
-      rawEdges.push({
-        source: sourceId,
-        target: targetId,
-        weight: 1,
-        relation: link.relation,
-        sources: nodeData.sources,
-      })
-
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
-    }
-
-    for (const targetRaw of nodeData.links) {
-      if (relationLinksByTarget.has(targetRaw)) continue
-      const targetId = resolveTarget(targetRaw, nodeMap)
-      if (targetId === null) continue
-      if (targetId === sourceId) continue
-
-      rawEdges.push({
-        source: sourceId,
-        target: targetId,
-        weight: 1,
-        sources: nodeData.sources,
-      })
-
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
-    }
-  }
-
-  for (const [sourceId, nodeData] of nodeMap) {
-    if (!NOVEL_ENTITY_TYPES.has(nodeData.type)) continue
-    if (!nodeData.snapshotId) continue
-    if ((linkCounts.get(sourceId) ?? 0) > 0) continue
-
-    const chapterIds = Array.from(nodeMap.values())
-      .filter((node) => node.id !== sourceId && node.type === "chapter" && node.snapshotId === nodeData.snapshotId)
-      .map((node) => node.id)
-
-    for (const targetId of chapterIds) {
-      rawEdges.push({ source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources })
-      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
-      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
-    }
-  }
-
-  // Deduplicate edges
-  const seenEdges = new Set<string>()
-  const dedupedEdges: GraphEdge[] = []
-  for (const edge of rawEdges) {
-    const key = `${edge.source}:::${edge.target}:::${edge.relation ?? ""}`
-    if (!seenEdges.has(key)) {
-      seenEdges.add(key)
-      dedupedEdges.push(edge)
-    }
-  }
+  // Count link references and assemble deduplicated graph edges
+  const { linkCounts, dedupedEdges } = collectWikiGraphEdges(nodeMap)
 
   // Calculate relevance weights using the retrieval graph
   let retrievalGraph: Awaited<ReturnType<typeof buildRetrievalGraph>> | null = null
@@ -462,6 +389,77 @@ export async function buildWikiGraph(
   }))
 
   return { nodes, edges, communities }
+}
+
+function collectWikiGraphEdges(
+  nodeMap: Map<
+    string,
+    {
+      id: string
+      label: string
+      type: string
+      path: string
+      links: string[]
+      relationLinks: Array<{ target: string; relation: string }>
+      aliases: string[]
+      sources: string[]
+      snapshotId: string | null
+    }
+  >,
+): { linkCounts: Map<string, number>; dedupedEdges: GraphEdge[] } {
+  const linkCounts = new Map<string, number>()
+  for (const [id] of nodeMap) {
+    linkCounts.set(id, 0)
+  }
+
+  const rawEdges: GraphEdge[] = []
+
+  for (const [sourceId, nodeData] of nodeMap) {
+    const relationLinksByTarget = new Map<string, string[]>()
+    for (const link of nodeData.relationLinks) {
+      relationLinksByTarget.set(link.target, [...(relationLinksByTarget.get(link.target) ?? []), link.relation])
+    }
+
+    for (const link of nodeData.relationLinks) {
+      const targetId = resolveTarget(link.target, nodeMap)
+      if (targetId === null || targetId === sourceId) continue
+      rawEdges.push({ source: sourceId, target: targetId, weight: 1, relation: link.relation, sources: nodeData.sources })
+      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
+      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
+    }
+
+    for (const targetRaw of nodeData.links) {
+      if (relationLinksByTarget.has(targetRaw)) continue
+      const targetId = resolveTarget(targetRaw, nodeMap)
+      if (targetId === null || targetId === sourceId) continue
+      rawEdges.push({ source: sourceId, target: targetId, weight: 1, sources: nodeData.sources })
+      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
+      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
+    }
+  }
+
+  for (const [sourceId, nodeData] of nodeMap) {
+    if (!NOVEL_ENTITY_TYPES.has(nodeData.type) || !nodeData.snapshotId || (linkCounts.get(sourceId) ?? 0) > 0) continue
+    const chapterIds = Array.from(nodeMap.values())
+      .filter((node) => node.id !== sourceId && node.type === "chapter" && node.snapshotId === nodeData.snapshotId)
+      .map((node) => node.id)
+    for (const targetId of chapterIds) {
+      rawEdges.push({ source: sourceId, target: targetId, weight: 0.5, relation: "APPEARS_IN", confidence: 0.5, sources: nodeData.sources })
+      linkCounts.set(sourceId, (linkCounts.get(sourceId) ?? 0) + 1)
+      linkCounts.set(targetId, (linkCounts.get(targetId) ?? 0) + 1)
+    }
+  }
+
+  const seenEdges = new Set<string>()
+  const dedupedEdges: GraphEdge[] = []
+  for (const edge of rawEdges) {
+    const key = `${edge.source}:::${edge.target}:::${edge.relation ?? ""}`
+    if (!seenEdges.has(key)) {
+      seenEdges.add(key)
+      dedupedEdges.push(edge)
+    }
+  }
+  return { linkCounts, dedupedEdges }
 }
 
 /**

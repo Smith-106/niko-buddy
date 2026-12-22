@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * UI layout helpers for the workspace sidebar, chat panel,
  * chapter toolbar, and conversation list.
- * MIT License — independently implemented.
  */
 
 import type { Conversation } from "@/stores/chat-store"

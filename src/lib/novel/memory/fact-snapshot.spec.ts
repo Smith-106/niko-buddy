@@ -832,5 +832,15 @@ describe("verifyFactCheckLlm", () => {
     const out = await verifyFactCheckLlm(results, {}, "p", { llmConfig: fakeLlmConfig, novelConfig: fakeNovelConfig })
     expect(out).toBe(results)
   })
+
+  it("degrades gracefully when verdict JSON array is malformed", async () => {
+    llmMocks.streamChat.mockImplementation(async (_cfg, _msgs, handlers: { onToken: (t: string) => void; onDone: () => void }) => {
+      handlers.onToken("[{ malformed json }]")
+      handlers.onDone()
+    })
+    const results = llmPendingResults()
+    const out = await verifyFactCheckLlm(results, {}, "p", { llmConfig: fakeLlmConfig, novelConfig: fakeNovelConfig })
+    expect(out).toBe(results)
+  })
 })
 

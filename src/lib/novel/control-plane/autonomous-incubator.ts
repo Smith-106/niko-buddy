@@ -66,6 +66,30 @@ import {
   type DirectorIdeaInput,
 } from "../planning/director-pipeline-store"
 
+export interface IncubatorPlannedFile {
+  path: string
+  kind:
+    | "soul"
+    | "world"
+    | "character"
+    | "outline"
+    | "volume-plan"
+    | "chapter-skeleton"
+    | "framework-binding"
+    | "director-state"
+  label: string
+}
+
+export interface IncubatorWriteAuditSummary {
+  mode: "formal" | "draft-preview"
+  confirmedByUser: boolean
+  timestamp: string
+  plannedCount: number
+  writtenFiles: string[]
+  auditRecordPath: string
+  previewDraftPath?: string
+}
+
 export interface NovelIncubatorOptions {
   projectPath: string
   /** 核心灵感或构思点子 */
@@ -78,6 +102,15 @@ export interface NovelIncubatorOptions {
   targetChapters?: number
   llmConfig: LlmConfig
   novelConfig?: NovelConfig
+  /**
+   * Draft-first 正式落盘显式确认：
+   * - `false`：仅在 `.novel/drafts/incubation-preview.json` 生成草稿预览并返回 `plannedFiles`，零正式目录写入；
+   * - `true`：经用户显式确认，执行正式骨架落盘并记录写盘审计摘要至 `.novel/incubator-write-audit.json`；
+   * - 未传入时按兼容模式放行（除非 `enforceFormalWriteConfirmation: true`）。
+   */
+  confirmFormalWrite?: boolean
+  /** 严格确认闸门：开启后若未显式传入 `confirmFormalWrite: true` 则 fail-closed 拒绝直写正式层。 */
+  enforceFormalWriteConfirmation?: boolean
   /** 进度回调 */
   onProgress?: (info: { stage: string; current: number; total: number; message: string }) => void
   signal?: AbortSignal
@@ -100,6 +133,61 @@ export interface NovelIncubatorResult {
   outlineContent: string
   unpackedSkeletons: UnpackOutlineResult
   activeBinding: FrameworkBinding
+  /** 本次孵化写入模式：`formal`（已确认正式落盘）或 `draft-preview`（Draft-first 草稿预览） */
+  writeMode: "formal" | "draft-preview"
+  /** 计划写入（或已写入）的正式目录文件清单 */
+  plannedFiles: IncubatorPlannedFile[]
+  /** 写盘审计与回滚追踪摘要 */
+  auditSummary: IncubatorWriteAuditSummary
+}
+
+/**
+ * 预计算自主孵化器拟写入的正式文件清单（纯函数，零磁盘 IO），
+ * 供 UI 弹窗在人工确认前展示影响范围，及草稿预览/正式落盘审计记录复用。
+ */
+export function planIncubatorFormalFiles(
+  projectPath: string,
+  targetChapters = 10,
+  characters?: readonly IncubatedCharacter[],
+  chapterFiles?: readonly string[],
+): IncubatorPlannedFile[] {
+  const pp = normalizePath(projectPath)
+  const safeChapters = Math.max(1, Number.isFinite(targetChapters) ? Math.floor(targetChapters) : 10)
+  const planned: IncubatorPlannedFile[] = [
+    { path: `${pp}/wiki/soul.md`, kind: "soul", label: "灵魂文档 (SoulDoc)" },
+    { path: `${pp}/wiki/world/world-blueprint.json`, kind: "world", label: "五层世界观蓝图" },
+  ]
+  if (characters && characters.length > 0) {
+    for (const c of characters) {
+      planned.push({ path: c.filePath, kind: "character", label: `角色档案：${c.name}` })
+    }
+  } else {
+    planned.push({ path: `${pp}/wiki/entities/characters/*.md`, kind: "character", label: "核心角色档案" })
+  }
+  planned.push(
+    { path: `${pp}/wiki/outlines/story-outline.md`, kind: "outline", label: "宏观总纲" },
+    { path: `${pp}/wiki/outlines/volume-plan.md`, kind: "volume-plan", label: "分卷规划" },
+  )
+  if (chapterFiles && chapterFiles.length > 0) {
+    for (const filePath of chapterFiles) {
+      planned.push({ path: filePath, kind: "chapter-skeleton", label: "章节骨架" })
+    }
+  } else {
+    planned.push({
+      path: `${pp}/wiki/chapters/chapter-001.md .. chapter-${String(safeChapters).padStart(3, "0")}.md`,
+      kind: "chapter-skeleton",
+      label: `章节骨架 (${safeChapters} 章)`,
+    })
+  }
+  planned.push(
+    {
+      path: `${pp}/.niko-buddy/simulations/bindings/active-binding.json`,
+      kind: "framework-binding",
+      label: "起承转合框架绑定",
+    },
+    { path: `${pp}/.novel/director-pipeline.json`, kind: "director-state", label: "导演管线进度状态" },
+  )
+  return planned
 }
 
 const REQUIRED_STORY_PHASES: readonly StoryNode["phase"][] = ["起", "承", "转", "合"]
@@ -412,6 +500,7 @@ async function generateCoreCharacters(
   worldBlueprint: WorldBlueprint,
   llmConfig: LlmConfig,
   signal?: AbortSignal,
+  writeToDisk = true,
 ): Promise<IncubatedCharacter[]> {
   const stageLabel = "阶段3:characters"
   const worldSummary = [
@@ -468,9 +557,11 @@ ${worldSummary}
     })
   }
 
-  await createDirectory(charDir)
-  for (const c of characters) {
-    await writeFileAtomic(c.filePath, c.profile)
+  if (writeToDisk) {
+    await createDirectory(charDir)
+    for (const c of characters) {
+      await writeFileAtomic(c.filePath, c.profile)
+    }
   }
 
   return characters
@@ -587,6 +678,7 @@ async function deriveAndBindFramework(
   outlineContent: string,
   llmConfig: LlmConfig,
   signal?: AbortSignal,
+  writeToDisk = true,
 ): Promise<FrameworkBinding> {
   const stageLabel = "阶段6:framework-binding"
   const characterNames = characters.map((c) => c.name)
@@ -666,6 +758,16 @@ ${outlineContent.slice(0, 4000)}
     sourceChapters: targetChapters,
     nodes,
     createdAt: new Date().toISOString(),
+  }
+
+  if (!writeToDisk) {
+    return {
+      frameworkId: framework.id,
+      frameworkTitle: framework.title,
+      targetChapterCount: targetChapters,
+      chapterAllocation: [],
+      boundAt: framework.createdAt,
+    }
   }
 
   // 保存绑定并生成各章节起承转合节拍分配
@@ -852,6 +954,94 @@ async function persistIncubatedDirectorState(
   }
 }
 
+async function persistIncubatorAuditRecord(
+  pp: string,
+  auditSummary: IncubatorWriteAuditSummary,
+  plannedFiles: readonly IncubatorPlannedFile[],
+): Promise<void> {
+  try {
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(
+      auditSummary.auditRecordPath,
+      JSON.stringify({ ...auditSummary, plannedFiles }, null, 2),
+    )
+  } catch (err) {
+    logger.warn("autonomous-incubator", "persist incubator-write-audit.json failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+async function persistIncubatorPreviewDraft(
+  pp: string,
+  previewDraftPath: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  await createDirectory(`${pp}/.novel/drafts`)
+  await writeFileAtomic(previewDraftPath, JSON.stringify(payload, null, 2))
+}
+
+async function finalizeIncubatorPersistence(params: {
+  pp: string
+  title: string
+  genre: string
+  idea: string
+  targetChapters: number
+  writeFormal: boolean
+  confirmedByUser: boolean
+  soulDoc: string
+  worldBlueprint: WorldBlueprint
+  characters: IncubatedCharacter[]
+  outlineContent: string
+  volumePlanContent: string
+  unpackedSkeletons: UnpackOutlineResult
+  activeBinding: FrameworkBinding
+}): Promise<{ plannedFiles: IncubatorPlannedFile[]; auditSummary: IncubatorWriteAuditSummary }> {
+  const { pp, title, genre, idea, targetChapters, writeFormal, confirmedByUser, soulDoc, worldBlueprint, characters, outlineContent, volumePlanContent, unpackedSkeletons, activeBinding } = params
+  const plannedFiles = planIncubatorFormalFiles(pp, targetChapters, characters, unpackedSkeletons.createdFiles)
+  const auditRecordPath = `${pp}/.novel/incubator-write-audit.json`
+  const previewDraftPath = `${pp}/.novel/drafts/incubation-preview.json`
+  const timestamp = new Date().toISOString()
+
+  let auditSummary: IncubatorWriteAuditSummary
+  if (writeFormal) {
+    await persistIncubatedDirectorState(pp, title, genre, idea, worldBlueprint, characters)
+    auditSummary = {
+      mode: "formal",
+      confirmedByUser,
+      timestamp,
+      plannedCount: plannedFiles.length,
+      writtenFiles: plannedFiles.map((item) => item.path),
+      auditRecordPath,
+    }
+  } else {
+    await persistIncubatorPreviewDraft(pp, previewDraftPath, {
+      title,
+      genre,
+      targetChapters,
+      generatedAt: timestamp,
+      plannedFiles,
+      soulDoc,
+      worldBlueprint,
+      characters,
+      outlineContent,
+      volumePlanContent,
+      activeBinding,
+    })
+    auditSummary = {
+      mode: "draft-preview",
+      confirmedByUser: false,
+      timestamp,
+      plannedCount: plannedFiles.length,
+      writtenFiles: [],
+      auditRecordPath,
+      previewDraftPath,
+    }
+  }
+  await persistIncubatorAuditRecord(pp, auditSummary, plannedFiles)
+  return { plannedFiles, auditSummary }
+}
+
 export async function runAutonomousNovelIncubator(
   options: NovelIncubatorOptions,
 ): Promise<NovelIncubatorResult> {
@@ -862,143 +1052,88 @@ export async function runAutonomousNovelIncubator(
     genre: rawGenre,
     targetChapters = 10,
     llmConfig,
+    confirmFormalWrite,
+    enforceFormalWriteConfirmation = false,
     onProgress,
     signal,
   } = options
 
+  if (enforceFormalWriteConfirmation && confirmFormalWrite !== true) {
+    throw new Error(
+      "[incubator] Draft-first 安全边界：正式写入骨架目录前必须获人工显式确认（confirmFormalWrite: true）",
+    )
+  }
+
+  const writeFormal = confirmFormalWrite !== false
   const pp = normalizePath(projectPath)
   const { title, genre } = deriveTitleAndGenre(idea, rawTitle, rawGenre)
 
-  // 1/6 灵魂文档
-  onProgress?.({
-    stage: "soul-doc",
-    current: 1,
-    total: 6,
-    message: `[1/6] 正在自主孵化《${title}》灵魂文档 (SoulDoc)...`,
-  })
+  onProgress?.({ stage: "soul-doc", current: 1, total: 6, message: `[1/6] 正在自主孵化《${title}》灵魂文档 (SoulDoc)...` })
   const t0SoulDoc = Date.now()
   const soulDoc = await generateSoulDocContent(title, genre, idea, llmConfig, signal)
-  await writeSoulDoc(pp, soulDoc)
-  // R3：孵化 1/6 遥测（诊断近似，非计费；appendStageMetric 非致命，失败不阻断主链）
+  if (writeFormal) await writeSoulDoc(pp, soulDoc)
   await appendStageMetric(pp, { stage: "incubator:soul-doc", tokenCost: incubatorTokenCost(soulDoc), latencyMs: stageLatencyMs(t0SoulDoc), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/tools/soul-doc.ts", at: Date.now(), ok: true, detail: `孵化 1/6 灵魂文档 ${title}` })
 
-  // 2/6 世界观蓝图
-  onProgress?.({
-    stage: "world-blueprint",
-    current: 2,
-    total: 6,
-    message: `[2/6] 正在构建《${title}》世界观五大分层骨架蓝图...`,
-  })
+  onProgress?.({ stage: "world-blueprint", current: 2, total: 6, message: `[2/6] 正在构建《${title}》世界观五大分层骨架蓝图...` })
   const t0WorldBlueprint = Date.now()
   const worldBlueprint = await generateWorldBlueprintData(title, genre, idea, soulDoc, llmConfig, signal)
-  await saveWorldBlueprint(pp, worldBlueprint)
-  // R3：孵化 2/6 遥测（诊断近似，非计费）
+  if (writeFormal) await saveWorldBlueprint(pp, worldBlueprint)
   await appendStageMetric(pp, { stage: "incubator:world-blueprint", tokenCost: incubatorTokenCost(worldBlueprint), latencyMs: stageLatencyMs(t0WorldBlueprint), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/planning/world-blueprint.ts", at: Date.now(), ok: true, detail: `孵化 2/6 世界观蓝图 ${title}` })
 
-  // 3/6 核心人物卡
-  onProgress?.({
-    stage: "characters",
-    current: 3,
-    total: 6,
-    message: `[3/6] 正在塑造《${title}》主角、主要对抗者与核心盟友档案...`,
-  })
+  onProgress?.({ stage: "characters", current: 3, total: 6, message: `[3/6] 正在塑造《${title}》主角、主要对抗者与核心盟友档案...` })
   const t0Characters = Date.now()
-  const characters = await generateCoreCharacters(pp, title, genre, idea, soulDoc, worldBlueprint, llmConfig, signal)
-  // R3：孵化 3/6 遥测（characters 取各 profile 累加）
+  const characters = await generateCoreCharacters(pp, title, genre, idea, soulDoc, worldBlueprint, llmConfig, signal, writeFormal)
   await appendStageMetric(pp, { stage: "incubator:characters", tokenCost: incubatorTokenCost(characters), latencyMs: stageLatencyMs(t0Characters), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/control-plane/autonomous-incubator.ts", at: Date.now(), ok: true, detail: `孵化 3/6 核心角色 ${title}` })
 
-  // 4/6 宏观总纲推演（B2：`novelConfig.enableMultiAgentOutline === true` 走多智能体编排并失败回退，缺省走单智能体）
   onProgress?.(buildOutlineStageProgress(options.novelConfig?.enableMultiAgentOutline))
   const t0Outline = Date.now()
   const { outlineContent, partial: outlinePartial } = await resolveMacroOutline({
-    projectPath: pp,
-    title,
-    genre,
-    idea,
-    targetChapters,
-    soulDoc,
-    worldBlueprint,
-    characters,
-    llmConfig,
-    novelConfig: options.novelConfig,
-    signal,
+    projectPath: pp, title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters, llmConfig, novelConfig: options.novelConfig, signal,
   })
-  const outlineDir = `${pp}/wiki/outlines`
-  await createDirectory(outlineDir)
-  await writeFileAtomic(`${outlineDir}/story-outline.md`, outlineContent)
-  const volumePlanContent = buildDeterministicVolumePlanMarkdown(
-    title,
-    genre,
-    targetChapters,
-    outlineContent,
-  )
-  await writeFileAtomic(`${outlineDir}/volume-plan.md`, volumePlanContent)
-  // R3：孵化 4/6 遥测
+  const volumePlanContent = buildDeterministicVolumePlanMarkdown(title, genre, targetChapters, outlineContent)
+  if (writeFormal) {
+    const outlineDir = `${pp}/wiki/outlines`
+    await createDirectory(outlineDir)
+    await writeFileAtomic(`${outlineDir}/story-outline.md`, outlineContent)
+    await writeFileAtomic(`${outlineDir}/volume-plan.md`, volumePlanContent)
+  }
   await appendStageMetric(pp, { stage: "incubator:outline", tokenCost: incubatorTokenCost(outlineContent), latencyMs: stageLatencyMs(t0Outline), partial: outlinePartial, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/control-plane/autonomous-incubator.ts", at: Date.now(), ok: true, detail: `孵化 4/6 大纲推演 ${title}` })
 
-  // 5/6 章节骨架零人工自动铺排
-  onProgress?.({
-    stage: "unpack-chapters",
-    current: 5,
-    total: 6,
-    message: `[5/6] 正在自动解构并铺排章节骨架文件树...`,
-  })
+  onProgress?.({ stage: "unpack-chapters", current: 5, total: 6, message: `[5/6] 正在自动解构并铺排章节骨架文件树...` })
   const t0Unpack = Date.now()
-  const unpackedSkeletons = await unpackOutlineToChapterFiles({
-    projectPath: pp,
-    outlineContent,
-    overwriteExisting: false,
-  })
-  // R3：孵化 5/6 遥测
+  const unpackedSkeletons: UnpackOutlineResult = writeFormal
+    ? await unpackOutlineToChapterFiles({ projectPath: pp, outlineContent, overwriteExisting: false })
+    : { totalParsed: targetChapters, createdCount: 0, skippedCount: 0, createdFiles: [], chapters: [] }
   await appendStageMetric(pp, { stage: "incubator:unpack-chapters", tokenCost: incubatorTokenCost(unpackedSkeletons), latencyMs: stageLatencyMs(t0Unpack), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/planning/outline-chapter-unpack.ts", at: Date.now(), ok: true, detail: `孵化 5/6 章节骨架铺排 ${title}` })
 
-  // 6/6 起承转合故事模拟框架提取与绑定
-  onProgress?.({
-    stage: "framework-binding",
-    current: 6,
-    total: 6,
-    message: `[6/6] 正在提取起承转合 4 节点故事模拟框架并写入全局激活绑定...`,
-  })
+  onProgress?.({ stage: "framework-binding", current: 6, total: 6, message: `[6/6] 正在提取起承转合 4 节点故事模拟框架并写入全局激活绑定...` })
   const t0Binding = Date.now()
-  const activeBinding = await deriveAndBindFramework(
-    pp,
-    title,
-    genre,
-    idea,
-    targetChapters,
-    characters,
-    outlineContent,
-    llmConfig,
-    signal,
-  )
-  // R3：孵化 6/6 遥测
+  const activeBinding = await deriveAndBindFramework(pp, title, genre, idea, targetChapters, characters, outlineContent, llmConfig, signal, writeFormal)
   await appendStageMetric(pp, { stage: "incubator:framework-binding", tokenCost: incubatorTokenCost(activeBinding), latencyMs: stageLatencyMs(t0Binding), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/story-simulation/framework-binding.ts", at: Date.now(), ok: true, detail: `孵化 6/6 框架绑定 ${title}` })
 
-  await persistIncubatedDirectorState(pp, title, genre, idea, worldBlueprint, characters)
+  const { plannedFiles, auditSummary } = await finalizeIncubatorPersistence({
+    pp, title, genre, idea, targetChapters, writeFormal, confirmedByUser: confirmFormalWrite === true,
+    soulDoc, worldBlueprint, characters, outlineContent, volumePlanContent, unpackedSkeletons, activeBinding,
+  })
 
   onProgress?.({
     stage: "complete",
     current: 6,
     total: 6,
-    message: `全自动孵化完成！《${title}》基础架构、骨架树与故事模拟已全面就绪。`,
+    message: writeFormal
+      ? `全自动孵化完成！《${title}》基础架构、骨架树与故事模拟已全面就绪。`
+      : `草稿预览已生成！《${title}》预览包已写入 .novel/drafts/incubation-preview.json（零正式目录写入）。`,
   })
 
   return {
-    projectPath: pp,
-    title,
-    genre,
-    soulDoc,
-    worldBlueprint,
-    characters,
-    outlineContent,
-    unpackedSkeletons,
-    activeBinding,
+    projectPath: pp, title, genre, soulDoc, worldBlueprint, characters, outlineContent,
+    unpackedSkeletons, activeBinding, writeMode: writeFormal ? "formal" : "draft-preview", plannedFiles, auditSummary,
   }
 }
 
@@ -1023,8 +1158,8 @@ export async function runEndToEndAutonomousNovelProduction(
   const incubation = await runAutonomousNovelIncubator(incubatorOptions)
 
   let campaign: CampaignReport | undefined
-  // 步骤 2：若开启了巡航推进，立即衔接长程战役全自动起草
-  if (autoStartCruise) {
+  // 步骤 2：仅在已确认正式骨架落盘且开启巡航时衔接长程战役起草（草稿预览模式不自动巡航）
+  if (autoStartCruise && incubation.writeMode === "formal") {
     campaign = await runAutonomousDraftCampaign({
       projectPath: options.projectPath,
       startChapter: 1,

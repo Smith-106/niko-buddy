@@ -186,4 +186,20 @@ describe("retrieval-source-pipeline", () => {
     expect(cleanFirst[1]?.relevance).toBe(taintedFirst[1]?.relevance)
     expect(cleanFirst[1]?.dirtySources).toEqual(["canon:sword"])
   })
+
+  it("覆盖融合排序平局拆解（bestTypePriority 与 title localeCompare）及同路径优选比较", () => {
+    const fused = deduplicateResults([
+      { ...item("keyword", "/proj/wiki/a.md", 0.5, "乙"), sourceRank: 0 },
+      { ...item("keyword", "/proj/wiki/b.md", 0.5, "甲"), sourceRank: 0 },
+      { ...item("vector", "/proj/wiki/c.md", 0.5, "丙"), sourceRank: 0 },
+      // 同路径同分同秩不同类型：触发 shouldReplaceBest 末行 SOURCE_TIE_PRIORITY 比较
+      { ...item("graph", "/proj/wiki/d.md", 0.5, "丁-图谱"), sourceRank: 0 },
+      { ...item("keyword", "/proj/wiki/d.md", 0.5, "丁-关键词"), sourceRank: 0 },
+    ])
+    expect(fused.map((r) => r.path)).toContain("/proj/wiki/a.md")
+    expect(fused.map((r) => r.path)).toContain("/proj/wiki/b.md")
+    expect(fused.map((r) => r.path)).toContain("/proj/wiki/c.md")
+    const mergedD = fused.find((r) => r.path === "/proj/wiki/d.md")
+    expect(mergedD?.title).toBe("丁-关键词")
+  })
 })

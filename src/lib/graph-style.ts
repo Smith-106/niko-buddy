@@ -52,7 +52,6 @@ export function shouldRenderEdgeLabels(edgeCount: number, focusActive: boolean):
 }
 
 export function nodeColor(type: string): string {
-  /* v8 ignore next */
   return NODE_TYPE_COLORS[type] ?? NODE_TYPE_COLORS.other
 }
 
@@ -87,7 +86,6 @@ export function getReadableAccentColor(hex: string, isDarkTheme: boolean): strin
 }
 
 export function nodeSize(linkCount: number, maxLinks: number, visualSettings: GraphVisualTier): number {
-  /* v8 ignore next */
   if (maxLinks === 0) return visualSettings.baseNodeSize
   const ratio = linkCount / maxLinks
   return visualSettings.baseNodeSize + Math.sqrt(ratio) * (visualSettings.maxNodeSize - visualSettings.baseNodeSize)
@@ -119,7 +117,7 @@ export function shouldShowNodeLabel(node: GraphNode, maxLinks: number, mode: Gra
     return node.linkCount >= Math.max(2, Math.ceil(maxLinks * 0.35))
   }
   const preset = GRAPH_MODE_PRESETS[mode]
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive branch for future GraphMode preset with labelVisibility='all' */
   if (preset.labelVisibility === "all") return true
   if (preset.labelVisibility === "minimal") {
     return node.linkCount >= Math.max(2, Math.ceil(maxLinks * 0.35))

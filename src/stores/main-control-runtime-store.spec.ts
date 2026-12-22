@@ -238,4 +238,65 @@ describe("useMainControlRuntimeStore（纯内存保活与项目切换清理）",
     expect(useMainControlRuntimeStore.getState().deepActivities).toEqual([])
     expect(useMainControlRuntimeStore.getState().deepOutput).toBeNull()
   })
+
+  it("Wave 3A：常规主控运行同项目切页保活、切换项目立即 abort 并阻断迟到回调、支持主动中止", () => {
+    const store = useMainControlRuntimeStore.getState()
+    const controller = new AbortController()
+    store.beginMainRun({
+      projectPath: "C:\\BookA\\",
+      goal: "写第 4 章草稿",
+      controller,
+      startedAt: 7000,
+    })
+    store.upsertMainRunStep(controller, {
+      callId: "step-1",
+      name: "read_outline",
+      params: {},
+      status: "running",
+      at: 7010,
+    })
+    expect(store.isMainRunActive(controller, "C:/BookA")).toBe(true)
+
+    // 同项目再次 syncProject 保留常规运行态
+    store.syncProject("C:/BookA")
+    const mid = useMainControlRuntimeStore.getState()
+    expect(mid.runRunning).toBe(true)
+    expect(mid.runGoal).toBe("写第 4 章草稿")
+    expect(mid.runSteps).toHaveLength(1)
+    expect(controller.signal.aborted).toBe(false)
+
+    // 更新同 callId 步骤应原地替换
+    store.upsertMainRunStep(controller, {
+      callId: "step-1",
+      name: "read_outline",
+      params: {},
+      status: "done",
+      at: 7020,
+    })
+    expect(useMainControlRuntimeStore.getState().runSteps[0]?.status).toBe("done")
+
+    // 切换项目立即 abort 并清零，迟到回调不得污染新项目
+    store.syncProject("/proj-b")
+    expect(controller.signal.aborted).toBe(true)
+    expect(useMainControlRuntimeStore.getState().runRunning).toBe(false)
+    expect(useMainControlRuntimeStore.getState().runSteps).toEqual([])
+    store.upsertMainRunStep(controller, {
+      callId: "stale-step",
+      name: "late_tool",
+      params: {},
+      status: "done",
+      at: 7030,
+    })
+    store.finishMainRunError(controller, "迟到错误")
+    expect(useMainControlRuntimeStore.getState().runSteps).toEqual([])
+    expect(useMainControlRuntimeStore.getState().runError).toBeNull()
+
+    // 新项目中主动中止
+    const controller2 = new AbortController()
+    store.beginMainRun({ projectPath: "/proj-b", goal: "审查人物", controller: controller2, startedAt: 8000 })
+    store.abortMainRun(8123)
+    expect(controller2.signal.aborted).toBe(true)
+    expect(useMainControlRuntimeStore.getState().runRunning).toBe(false)
+    expect(useMainControlRuntimeStore.getState().runCancelledAt).toBe(8123)
+  })
 })

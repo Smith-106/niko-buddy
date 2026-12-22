@@ -74,7 +74,7 @@ export async function collectCustomAuraWebSearch(
   const searchApiConfig = injectedConfig.searchApiConfig ?? getWikiStorePort().getState().searchApiConfig
   const failedSearchUrls: string[] = []
   const importedSearchDocuments: SearchDocumentImportResult[] = []
-  /* v8 ignore next */
+  /* v8 ignore next -- early return when aura research yields zero search queries */
   if (searchQueries.length === 0) {
     return { searchQueries, webSearchResults, importedSearchDocuments, failedSearchUrls, generationNotes }
   }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
 import type { LlmConfig } from "@/stores/wiki-store"
 import {
+  planIncubatorFormalFiles,
   runAutonomousNovelIncubator,
   runEndToEndAutonomousNovelProduction,
 } from "./autonomous-incubator"
@@ -875,5 +876,82 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
     expect(mocks.streamChatWithFailover).toHaveBeenCalled()
     expect(statuses.length).toBeGreaterThan(0)
     expect(mocks.streamChat).not.toHaveBeenCalled()
+  })
+
+  it("Draft-first 闸门：enforceFormalWriteConfirmation=true 且未确认时 fail-closed 拒绝直写正式层", async () => {
+    installStageAwareMockLlm()
+    await expect(
+      runAutonomousNovelIncubator({
+        projectPath: "/test/project",
+        idea: "记忆修复师",
+        title: "断层",
+        genre: "科幻",
+        targetChapters: 3,
+        llmConfig: mockLlmConfig,
+        enforceFormalWriteConfirmation: true,
+      }),
+    ).rejects.toThrow("Draft-first 安全边界")
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.writeSoulDoc).not.toHaveBeenCalled()
+    expect(mocks.saveWorldBlueprint).not.toHaveBeenCalled()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("Draft-first 草稿预览：confirmFormalWrite=false 零正式目录写入，落盘预览包并产出 plannedFiles 与审计摘要", async () => {
+    installStageAwareMockLlm()
+    const res = await runEndToEndAutonomousNovelProduction({
+      projectPath: "/test/project",
+      idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+      title: "断层记忆",
+      genre: "科幻未来",
+      targetChapters: 3,
+      llmConfig: mockLlmConfig,
+      confirmFormalWrite: false,
+      autoStartCruise: true,
+    })
+
+    expect(res.incubation.writeMode).toBe("draft-preview")
+    expect(res.incubation.plannedFiles.length).toBeGreaterThanOrEqual(7)
+    expect(res.incubation.auditSummary.mode).toBe("draft-preview")
+    expect(res.incubation.auditSummary.writtenFiles).toEqual([])
+    expect(res.incubation.auditSummary.previewDraftPath).toBe("/test/project/.novel/drafts/incubation-preview.json")
+    expect(res.campaign).toBeUndefined()
+    expect(mocks.writeSoulDoc).not.toHaveBeenCalled()
+    expect(mocks.saveWorldBlueprint).not.toHaveBeenCalled()
+    expect(mocks.unpackOutlineToChapterFiles).not.toHaveBeenCalled()
+    expect(mocks.saveBinding).not.toHaveBeenCalled()
+    expect(mocks.runAutonomousDraftCampaign).not.toHaveBeenCalled()
+    expect(mocks.createDirectory).toHaveBeenCalledWith("/test/project/.novel/drafts")
+    const writtenPaths = mocks.writeFileAtomic.mock.calls.map(([p]) => String(p))
+    expect(writtenPaths.some((p) => p.includes("/wiki/"))).toBe(false)
+    expect(writtenPaths).toContain("/test/project/.novel/drafts/incubation-preview.json")
+    expect(writtenPaths).toContain("/test/project/.novel/incubator-write-audit.json")
+  })
+
+  it("Draft-first 显式确认：confirmFormalWrite=true 执行正式落盘并记录 confirmedByUser=true 写盘审计", async () => {
+    installStageAwareMockLlm()
+    const prePlanned = planIncubatorFormalFiles("/test/project", 3)
+    expect(prePlanned.some((item) => item.kind === "soul")).toBe(true)
+
+    const res = await runAutonomousNovelIncubator({
+      projectPath: "/test/project",
+      idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+      title: "断层记忆",
+      genre: "科幻未来",
+      targetChapters: 3,
+      llmConfig: mockLlmConfig,
+      confirmFormalWrite: true,
+      enforceFormalWriteConfirmation: true,
+    })
+
+    expect(res.writeMode).toBe("formal")
+    expect(res.auditSummary.mode).toBe("formal")
+    expect(res.auditSummary.confirmedByUser).toBe(true)
+    expect(res.auditSummary.writtenFiles.length).toBe(res.plannedFiles.length)
+    expect(mocks.writeSoulDoc).toHaveBeenCalledTimes(1)
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "/test/project/.novel/incubator-write-audit.json",
+      expect.stringContaining('"confirmedByUser": true'),
+    )
   })
 })

@@ -65,6 +65,7 @@ import {
   reconcileCharacterClaims,
   type CharacterClaim,
 } from "./physical-continuity-extractor"
+import { runExtendedContinuityDetectors } from "./deterministic-continuity-extended-detectors"
 export { type CharacterClaim, type CharacterClaimCategory, type CharacterClaimConflict, type CharacterClaimGrade, type CharacterClaimReconciliationResult } from "./physical-continuity-extractor"
 
 // ============================================================================
@@ -240,6 +241,8 @@ export interface ReadonlyStore {
   readonly setCountSnapshots?: readonly SetCountSnapshot[]
   /** MOD-01 分级角色 Claim 对账切片 (additive, 可选)。 */
   readonly characterClaims?: readonly CharacterClaim[]
+  /** 可选章节正文（additive，供能力/设定/秘密守卫确定性检测消费）。 */
+  readonly chapterText?: string
 }
 
 /**
@@ -285,6 +288,7 @@ export interface ContinuityInput {
   containerEvents?: readonly ContainerStateEvent[]
   setCountSnapshots?: readonly SetCountSnapshot[]
   characterClaims?: readonly CharacterClaim[]
+  chapterText?: string
 }
 
 // ============================================================================
@@ -467,6 +471,7 @@ function detectBarrierState(store: ReadonlyStore): ContinuityFinding[] {
         message: `屏障 ${e.ref} 在第 ${e.chapter} 章处于关闭状态，但记录显示第 ${e.crossedChapter} 章有角色穿越 (屏障状态违反)。`,
         chapter: e.crossedChapter,
         evidence: `barrier=${e.ref}; closedAtCh${e.chapter}; crossedAtCh${e.crossedChapter}`,
+        taxonomyDimId: "location_consistency",
       })
     }
   }
@@ -501,6 +506,7 @@ function detectPresencePath(store: ReadonlyStore): ContinuityFinding[] {
         message: `${ref} 在第 ${chapter} 章同时出现在 ${locs.size} 个不同地点 (在场路径矛盾)。`,
         chapter,
         evidence: `entity=${ref}; ch${chapter}; locations=${[...locs].join(",")}`,
+        taxonomyDimId: "location_consistency",
       })
     }
   }
@@ -526,6 +532,7 @@ function detectContainerState(store: ReadonlyStore): ContinuityFinding[] {
         message: `容器 ${e.ref} 在第 ${e.chapter} 章处于关闭状态，但记录显示取出物品「${e.takenOutItem}」 (容器状态违反)。`,
         chapter: e.chapter,
         evidence: `container=${e.ref}; closedAtCh${e.chapter}; item=${e.takenOutItem}`,
+        taxonomyDimId: "causal_chain",
       })
     }
   }
@@ -561,6 +568,7 @@ function detectSetCountDrift(store: ReadonlyStore): ContinuityFinding[] {
           message: `${curr.ref} 计数从第 ${prev.chapter} 章 (${prev.count}) 变为第 ${curr.chapter} 章 (${curr.count})，无对应增减事件 (集合基数漂移)。`,
           chapter: curr.chapter,
           evidence: `set=${curr.ref}; ch${prev.chapter}=${prev.count}; ch${curr.chapter}=${curr.count}`,
+          taxonomyDimId: "canon_alignment",
         })
       }
     }
@@ -690,7 +698,7 @@ export function summarizeContinuityFindings(
   for (const f of findings) {
     if (f.severity === "critical") summary.critical++
     else if (f.severity === "warning") summary.warning++
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive exhaustive branch for info-level continuity findings */
     else if (f.severity === "info") summary.info++
     if (f.type === "data_gap") summary.data_gap++
   }
@@ -861,8 +869,9 @@ export function checkContinuity(
     detectPresencePath,
     detectContainerState,
     detectSetCountDrift,
-    // MOD-01 分级角色 Claim 对账 (additive, 缺失返回 [])
+    // MOD-01 分级角色 Claim 对账 + 37 维扩展一致性检测器 (additive, 缺失返回 [])
     detectCharacterClaimsForStore,
+    runExtendedContinuityDetectors,
   ]
   const rawFindings = detectors.flatMap((d) => d(store, config))
   // 53 号报告 P0-1: 三段式去噪链 (detect → merge → suppress, 镜像 pagegod
@@ -894,6 +903,7 @@ export function buildReadonlyStoreFromInput(input: ContinuityInput): ReadonlySto
     ...(input.containerEvents !== undefined ? { containerEvents: input.containerEvents } : {}),
     ...(input.setCountSnapshots !== undefined ? { setCountSnapshots: input.setCountSnapshots } : {}),
     ...(input.characterClaims !== undefined ? { characterClaims: input.characterClaims } : {}),
+    ...(input.chapterText !== undefined ? { chapterText: input.chapterText } : {}),
   }
 }
 
@@ -986,6 +996,7 @@ export function detectKnowledgeLeak(input: KnowledgeLeakInput): ContinuityFindin
           message: `角色 ${character} 在正文中表现出对「${fact}」的知晓，但认知台账标记其不知道（P0 信息边界泄露）`,
           chapter: input.chapter,
           evidence: `doesNotKnow:${fact}`,
+          taxonomyDimId: "knowledge_boundary",
         })
       } else {
         // E-04 (验收⑤): 台账有 doesNotKnow 但本章无表现证据 (或无证据通道) →
@@ -1059,6 +1070,7 @@ export function detectLostItem(input: LostItemInput): ContinuityFinding[] {
         message: `物品「${item}」上章无主，本章被引用但无归属记录（孤儿引用）`,
         chapter: input.chapter,
         evidence: `previousHolder:unowned`,
+        taxonomyDimId: "setting_consistency",
       })
     }
   }
@@ -1081,6 +1093,7 @@ export function detectLostItem(input: LostItemInput): ContinuityFinding[] {
           message: `角色 ${character} 的粒子「${particle}」账本状态为「${state}」，本章正文却再次引用（粒子连续性矛盾）`,
           chapter: input.chapter,
           evidence: `particleState:${state}`,
+          taxonomyDimId: "setting_consistency",
         })
       }
     }
@@ -1173,6 +1186,7 @@ export function detectForeshadowingConfiscation(
           : `伏笔「${item.name}」陈化未收（第${item.plantedChapter}章埋设，已 ${chaptersSincePlanted} 章未推进）`,
         chapter: input.currentChapter,
         evidence: confiscated ? `confiscated:${item.id}` : `stale:${item.id}`,
+        taxonomyDimId: "foreshadowing_integrity",
       })
     }
   }

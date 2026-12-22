@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 
 import type { LlmConfig } from "@/stores/wiki-store"
 import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
@@ -134,7 +134,6 @@ export function makeRequestCancelledError(): Error {
 }
 
 function classifyLlmError(err: unknown): string {
-  /* v8 ignore next */
   if (err instanceof Error) {
     if (err.name === "AbortError") return "abort"
     if (err.name === NETWORK_OFFLINE_ERROR_NAME) return "offline"
@@ -318,12 +317,7 @@ export function isTransportInactivityError(error: Error): boolean {
   )
 }
 
-export async function defaultLlmCall(_prompt: string): Promise<string> {
-  throw new Error("defaultLlmCall not implemented in this context")
-}
-
 function waitForRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
-  /* v8 ignore next */
   if (signal?.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
     const onAbort = () => {
@@ -1019,8 +1013,7 @@ function createTotalTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: nu
     }, timeoutMs)
     if (signal) {
       onSignalAbort = () => {
-        /* v8 ignore next */
-        if (timeoutId !== undefined) clearTimeout(timeoutId)
+        clearTimeout(timeoutId)
         timeoutController?.abort()
       }
       if (signal.aborted) onSignalAbort()

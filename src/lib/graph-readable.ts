@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Graph document rendering — node grouping, filtering, risk tracking,
  * mind-map generation, and human-readable document export.
  */
@@ -249,7 +248,7 @@ export function buildGraphRiskReport(nodes: GraphNode[], riskStateOverrides: Rec
 
   for (const node of riskNodes) {
     const state = riskStateOverrides[node.id] ?? getGraphNodeRiskStateLabel(node.type)
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive fallback label when node risk state is undefined */
     lines.push(`## ${node.label}`, "", `- 类型：${getGraphNodeTypeLabel(node.type)}`, "", `- 状态：${state ?? "未知"}`, "")
     const defaultState = getGraphNodeRiskStateLabel(node.type)
     if (riskStateOverrides[node.id] !== undefined && defaultState !== state) {

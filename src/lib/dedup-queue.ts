@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Persistent serial queue for duplicate merge operations.
  *
@@ -8,8 +9,6 @@
  *
  * Architecture mirrors ingest-queue.ts with identical lifecycle, persistence format,
  * retry policy (up to 3 attempts), and registry-based path resolution.
- *
- * @license MIT © Niko Buddy
  */
 
 import { readFile, writeFileAtomic } from "@/commands/fs"

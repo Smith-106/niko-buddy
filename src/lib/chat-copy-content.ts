@@ -1,9 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Extracts copyable assistant content from chat messages.
  * When the assistant generated chapter edits, returns the cleaned
  * chapter body. Otherwise returns the visible text with thinking
  * blocks and HTML comments stripped.
- * MIT License — independently implemented.
  */
 
 import { parseAgentResponse } from "@/lib/novel/agent"
@@ -28,7 +28,6 @@ function stripHiddenAssistantBlocks(content: string): string {
   const closeIdx = result.search(/<\/think(?:ing)?>/i)
   if (closeIdx >= 0) {
     const prefix = result.slice(0, closeIdx)
-    /* v8 ignore next */
     if (!/<think(?:ing)?>/i.test(prefix)) {
       result = result.replace(/^[\s\S]*?<\/think(?:ing)?>\s*/i, "")
     }

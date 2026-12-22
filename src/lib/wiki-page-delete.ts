@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Cascade delete for wiki pages — removes the page from disk, drops
  * its vector embeddings, cleans media directories for source pages,
  * and sweeps surviving wiki files to remove stale references
@@ -46,7 +45,11 @@ export async function cascadeDeleteWikiPage(
   // Source pages own an image directory at wiki/media/<slug>/
   if (isSourcePage(pagePath) && slug.length > 0 && !slug.startsWith(".")) {
     const pp = normalizePath(projectPath)
-    try { await deleteFile(`${pp}/wiki/media/${slug}`) } catch { /* absent is fine */ }
+    try {
+      await deleteFile(`${pp}/wiki/media/${slug}`)
+    } catch (err) {
+      console.warn(`[wiki-delete] failed to delete media dir for ${slug}:`, err)
+    }
   }
 }
 
@@ -86,7 +89,9 @@ export async function cascadeDeleteWikiPagesWithRefs(
     try {
       const content = await readFile(pagePath)
       title = extractFrontmatterTitle(content)
-    } catch { /* slug alone suffices */ }
+    } catch (err) {
+      console.warn(`[wiki-delete] failed to read title for ${pagePath}:`, err)
+    }
     const slug = getFileStem(pagePath)
     if (slug.length > 0) infos.push({ slug, title })
   }
@@ -112,7 +117,12 @@ export async function cascadeDeleteWikiPagesWithRefs(
   for (const file of allMd) {
     if (result.deletedPaths.includes(file.path)) continue
     let content: string
-    try { content = await readFile(file.path) } catch { continue }
+    try {
+      content = await readFile(file.path)
+    } catch (err) {
+      console.warn(`[wiki-delete] failed to read ${file.path} during ref sweep:`, err)
+      continue
+    }
 
     let updated = content
     if (file.path === indexAbs || file.name === "index.md") {

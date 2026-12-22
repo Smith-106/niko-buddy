@@ -233,14 +233,14 @@ describe("llmScoreCharacters 更多分支", () => {
     expect(result.scored[0].aliases).toEqual(["原别名"])
   })
 
-  it("未注入 _llmCall → 回退 defaultLlmCall 并传播错误（DEF-W2-081）", async () => {
+  it("未注入 _llmCall → 显式抛错并传播（DEF-W2-081）", async () => {
     await expect(
       llmScoreCharacters({
         candidates: [mid("许七安")],
         chapters: [{ index: 0, content: "x" }],
         llmConfig: stubLlmConfig,
       }),
-    ).rejects.toThrow("defaultLlmCall not implemented")
+    ).rejects.toThrow("llmScoreCharacters requires _llmCall injection")
   })
 
   it("signal 已中止 → 传播 aborted 错误（DEF-W2-081）", async () => {

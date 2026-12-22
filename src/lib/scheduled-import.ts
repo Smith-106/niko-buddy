@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Scheduled import — periodic file-system scan that copies new or
  * changed files from a watched directory into the project's source
  * tree and enqueues them for LLM ingestion.

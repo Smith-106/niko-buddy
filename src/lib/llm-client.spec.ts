@@ -110,7 +110,6 @@ import {
   collectContinuityMetric,
   collectLLMMetric,
   combineAbortSignals,
-  defaultLlmCall,
   defaultModelHealthRegistry,
   EndpointUnreachableError,
   extractJsonArraySpan,
@@ -556,10 +555,6 @@ describe("streaming helpers", () => {
     expect(isTransportInactivityError(new Error("never produced assistant text or StructuredOutput before stalling"))).toBe(true)
     expect(isTransportInactivityError(new Error("kept emitting progress heartbeats"))).toBe(true)
     expect(isTransportInactivityError(new Error("plain error"))).toBe(false)
-  })
-
-  it("defaultLlmCall always throws in this context", async () => {
-    await expect(defaultLlmCall("prompt")).rejects.toThrow("not implemented")
   })
 })
 
@@ -3539,5 +3534,29 @@ describe("llm-client: BUG-16 思考审稿 utilityRole 预算叠加思考余量",
     )
     // Anthropic 基础 critique=2048 + buildAnthropicRequestBody 内部 8192 budget = 10240（无双重叠加）
     expect(captured[1]!.max_tokens).toBe(2048 + 8192)
+  })
+})
+
+describe("llm-client: classifyLlmError non-Error & pre-aborted waitForRetry coverage", () => {
+  it("非 Error 抛出经 classifyLlmError 归类为 unknown，且重试前 signal 已 abort 时直接中止重试", async () => {
+    // 1) 非 Error 原始值抛出 -> 命中 classifyLlmError(err) 的 !(err instanceof Error) 分支
+    setupHttpFetch((async () => {
+      throw "non-error-string-failure"
+    }) as typeof fetch)
+    const cb1 = makeCallbacks()
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb1)
+    expect(cb1.onError).toHaveBeenCalledTimes(1)
+    expect(cb1.onError.mock.calls[0]?.[0]?.message).toContain("non-error-string-failure")
+
+    // 2) 可重试网络错误（TypeError: Failed to fetch）发生时外部 signal 已 abort -> waitForRetry 首行 signal.aborted 立即返回 false
+    const ac = new AbortController()
+    setupHttpFetch((async () => {
+      ac.abort()
+      throw new TypeError("Failed to fetch")
+    }) as typeof fetch)
+    const cb2 = makeCallbacks()
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb2, ac.signal)
+    expect(cb2.onError).toHaveBeenCalledTimes(1)
+    expect(cb2.onError.mock.calls[0]?.[0]?.name).toBe("AbortError")
   })
 })

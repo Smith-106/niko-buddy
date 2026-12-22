@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Application state persistence.
  * Desktop uses the Tauri store; a plain browser keeps the same key-value
  * contract in localStorage so startup and settings do not crash.
- * MIT licensed implementation.
  */
 import { isTauri } from "@/lib/platform"
 

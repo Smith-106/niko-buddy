@@ -55,7 +55,7 @@ function stubPool(result: AntiAiAnalysisReport): AntiAiPoolLike & { calls: () =>
 const SLOP_BLOCK_TEXT = "显然这一切事实上毫无疑问。其实说白了换句话说简单来说。综上所述总而言之不难发现值得一提的是。众所周知不可否认显而易见不言而喻毋庸置疑。值得注意的是需要指出的是在某种程度上多维度深层次。"
 
 describe("anti-ai-mech-pack 包结构", () => {
-  it("包 id 固定 + 6 条规则全属 anti_ai 门", () => {
+  it("包 id 固定 + 14 条规则（T19 五因子 + TIER3 + 8 细粒度维）全属 anti_ai 门", () => {
     const pack = createAntiAiMechPack({ text: "正文" })
     expect(pack.id).toBe(ANTI_AI_MECH_PACK_ID)
     expect(pack.rules.map((r) => r.id)).toEqual([
@@ -65,6 +65,14 @@ describe("anti-ai-mech-pack 包结构", () => {
       "anti-ai-mech.t19-paragraph-distribution",
       "anti-ai-mech.t19-self-repetition",
       "anti-ai-mech.slop-tier3",
+      "anti-ai-mech.slop-explanation",
+      "anti-ai-mech.slop-summary",
+      "anti-ai-mech.slop-emotion-abstract",
+      "anti-ai-mech.de-ai-residual",
+      "anti-ai-mech.behavioral-repetition",
+      "anti-ai-mech.formulaic-transition",
+      "anti-ai-mech.generic-description",
+      "anti-ai-mech.translationese",
     ])
     for (const rule of pack.rules) {
       expect(rule.gate).toBe("anti_ai")

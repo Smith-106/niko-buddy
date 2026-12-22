@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * @license MIT © Niko Buddy
- *
  * Retrieval graph — builds an in-memory graph from wiki pages and
  * computes relevance scores for context retrieval.
  */
@@ -527,7 +526,7 @@ export function getRelatedNodes(
     }
     const relScore = relWeight * W.relationTypeMatch
     const rel = direct + sourceScore + neighborScore + typeScore + relScore
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: exclude zero-relevance nodes from scored list */
     if (rel > 0) scored.push({ node, relevance: rel })
   }
 

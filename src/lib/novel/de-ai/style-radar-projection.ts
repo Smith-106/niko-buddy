@@ -75,10 +75,11 @@ export interface StyleRadarProjection {
   /** 目标节奏（不同量纲）。 */
   readonly target: StyleRadarTarget
   /** 目标风格文本维度（无数值，不进半径）。 */
-  readonly targetStyleText: readonly { readonly label: string; readonly value: string }[]
+  readonly targetStyleText: readonly { readonly key?: string; readonly label: string; readonly value: string }[]
   /** 机械层均分（0–100）；无正文 → null。 */
   readonly overall: number | null
   readonly missingSources: readonly string[]
+  readonly missingSourceKeys?: readonly string[]
   readonly notApplicable: readonly { readonly id: string; readonly label: string; readonly reason: string }[]
 }
 
@@ -156,6 +157,7 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
   const hasText = text.trim().length > 0
 
   const missingSources: string[] = []
+  const missingSourceKeys: string[] = []
   let axes: StyleRadarAxis[] = DIMENSION_KEYS.map((key) => ({
     key,
     label: DIMENSION_LABELS[key],
@@ -176,8 +178,10 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
     missingSources.push(
       "LLM 评估器未注入 → 仅机械代理层（degraded）。这是设计如此，不是失败；面板不会把它写成「已评审」。",
     )
+    missingSourceKeys.push("components.novelFinal.runtimeLabels.styleRadar.missing.llmDegraded")
   } else {
     missingSources.push("章节正文（没有正文就无法计算任何代理指标；不画 0 分雷达）")
+    missingSourceKeys.push("components.novelFinal.runtimeLabels.styleRadar.missing.chapterTextMissing")
   }
 
   const target: StyleRadarTarget = {
@@ -191,20 +195,22 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
   }
   if (target.pressureLevel === null && target.emotionIntensity === null) {
     missingSources.push("章纲定位子弹（压力级 / 情绪强度）—— 未读到目标节奏，本面 N/A")
+    missingSourceKeys.push("components.novelFinal.runtimeLabels.styleRadar.missing.targetPacingMissing")
   }
 
-  const targetStyleText: { label: string; value: string }[] = []
+  const targetStyleText: { key: string; label: string; value: string }[] = []
   const style = input.targetStyle
   if (style) {
     for (const key of TARGET_STYLE_KEYS) {
       const raw = style[key]
       if (typeof raw === "string" && raw.trim()) {
-        targetStyleText.push({ label: TARGET_STYLE_LABELS[key] ?? key, value: raw.trim() })
+        targetStyleText.push({ key, label: TARGET_STYLE_LABELS[key] ?? key, value: raw.trim() })
       }
     }
   }
   if (targetStyleText.length === 0) {
     missingSources.push("目标风格文本（作品库风格画像未选定）")
+    missingSourceKeys.push("components.novelFinal.runtimeLabels.styleRadar.missing.targetStyleMissing")
   }
 
   return {
@@ -214,6 +220,7 @@ export function projectStyleRadar(input: StyleRadarInput = {}): StyleRadarProjec
     targetStyleText,
     overall,
     missingSources,
+    missingSourceKeys,
     notApplicable: STYLE_RADAR_NOT_APPLICABLE.map((item) => ({ ...item })),
   }
 }

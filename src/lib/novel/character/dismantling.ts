@@ -253,7 +253,7 @@ function splitDismantlingChapterSegment(raw: string, fallbackNumber: number): { 
 function splitInlineDismantlingChapter(raw: string, fallbackNumber: number): { title: string; content: string } {
   const cleaned = cleanDismantlingChapterTitle(raw)
   const markerMatch = cleaned.match(/^(.*?(?:第\s*(?:\d+|[零〇一二三四五六七八九十百千万两]+)\s*[章节回]|chapter\s*\d+))/i)
-  /* v8 ignore next */
+  /* v8 ignore next -- fallback chapter marker label when regex capture group is empty */
   const marker = markerMatch?.[1]?.trim() || `第${fallbackNumber}章`
   const afterMarker = cleaned.slice(marker.length).trim()
   const beforePunctuation = afterMarker.split(/[。！？!?]/)[0].trim()
@@ -287,7 +287,7 @@ function parseChineseNumber(value: string): number | null {
       continue
     }
     const unit = units[char]
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: skip empty normalized character unit */
     if (!unit) return null
     seen = true
     if (unit === 10000) {
