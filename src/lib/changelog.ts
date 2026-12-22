@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.1（2026-12-22）：fix-forward 发布补丁，修复跨平台 .ps1 安全拦截、大纲评估模块拆分与死导出门禁、懒加载弹窗单测竞态与桌面冒烟冷启超时。
+    version: "2.50.1",
+    date: "2026-12-22",
+    highlights: {
+      en: [
+        "Enforced PowerShell .ps1 script and symlink rejection across all platforms in build_safe_cli_command, fixing cross-platform CLI safety tests on Linux.",
+        "Extracted the outline thrill checkpoint evaluator into outline-thrill-eval.ts with bounded complexity so clean-checkout dead-export checks stay green.",
+        "Stabilized lazy-loaded dialog assertions in App tests and hardened Windows desktop smoke startup window wait and Architect slot switching.",
+      ],
+      zh: [
+        "将 build_safe_cli_command 的 PowerShell .ps1 脚本与符号链接拒绝守卫提升至全平台生效，修复 Linux 下的跨平台 CLI 安全单测。",
+        "将大纲爽点评估核心逻辑拆分至 outline-thrill-eval.ts 并压低圈复杂度，确保干净检出环境下的死导出门禁完全闭合。",
+        "修复懒加载模型配置弹窗在高负载覆盖率模式下的单测时序竞态，并加固 Windows 桌面冒烟的 WebView2 冷启等待与 Architect 槽位切换稳定性。",
+      ],
+    },
+  },
+  {
     // 2.50.0（2026-12-22）：Track L9 有界多轮自动抬分闭环、反 AI 真实语料嵌入式索引 block 档标定与默认硬挡、Rust MCP Web Clipper 与 Bearer 扩展、37 维审阅与全站中英双语/GPLv3 声明、纯 Windows x64 未签名开源发行策略与 SPDX 许可头门禁。
     version: "2.50.0",
     date: "2026-12-22",

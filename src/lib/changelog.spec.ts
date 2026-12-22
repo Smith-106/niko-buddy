@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.50.0", "2.49.0", "2.49.0-rc.5", "2.49.0-rc.4", "2.49.0-rc.3", "2.49.0-rc.2", "2.49.0-rc.1", "2.48.2", "2.48.1", "2.48.0",
+      "2.50.1", "2.50.0", "2.49.0", "2.49.0-rc.5", "2.49.0-rc.4", "2.49.0-rc.3", "2.49.0-rc.2", "2.49.0-rc.1", "2.48.2", "2.48.1",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -662,6 +662,19 @@ describe("changelog", () => {
     expect(zh).toContain("AbortSignal")
     expect(en).not.toContain("`")
     expect(zh).not.toContain("`")
+  })
+
+  it("returns the 2.50.1 changelog entry with balanced zh/en highlights and zero backticks", () => {
+    const entries = currentVersionChangelog("2.50.1")
+    expect(entries).toHaveLength(1)
+
+    const release = entries[0]!
+    expect(release.version).toBe("2.50.1")
+    expect(release.highlights.en.length).toBeGreaterThanOrEqual(3)
+    expect(release.highlights.zh.length).toBe(release.highlights.en.length)
+    for (const line of [...release.highlights.en, ...release.highlights.zh]) {
+      expect(line).not.toContain("`")
+    }
   })
 
   it("returns the 2.50.0 changelog entry with balanced zh/en highlights and zero backticks", () => {

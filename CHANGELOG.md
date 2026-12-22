@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.1] - 2026-12-22
+
+> 面向 `v2.50.0` 纯 Windows x64 开源发行的修复跟进版本（fix-forward）：修复跨平台 `.ps1` 安全拦截、大纲评估纯函数模块边界、`React.lazy` 弹窗测试竞态与 Windows 桌面冒烟冷启等待窗口超时，确保全套 CI 门禁与 Windows x64 安装包流水线绿灯交付。
+
+### Fixed
+
+- **跨平台 `.ps1` CLI 拒绝守卫**：将 `build_safe_cli_command` 中的 PowerShell `.ps1` 脚本（含符号链接目标）拒绝逻辑提升至全平台生效，修复 Linux 覆盖率测试下 4 项 `p1_2_*` 安全单测误触发 `Permission denied`。
+- **大纲评估纯模块拆分与干净检出死导出闭环**：将 `evaluateOutlineThrillCheckpoints` 与阈值/标签定义抽离至 `outline-thrill-eval.ts` 并拆分复杂度辅助函数，消除本地忽略脚本掩盖导致的 CI `dead-exports` 门禁偏差。
+- **懒加载弹窗单测与桌面冒烟稳定性**：在 `App.spec.tsx` 中等待 `React.lazy` 弹窗完成挂载以消除高负载覆盖率模式竞态，同时放宽 `tauri-desktop-smoke` 的 WebView2 冷启窗口等待上限并修复切换 Architect 槽位时的 DOM 竞态。
+
 ## [2.50.0] - 2026-12-22
 
 > Track L9 有界多轮自动抬分闭环、反 AI 真实语料嵌入式索引 `block` 档硬挡、Rust MCP Web Clipper、37 维审阅与全站中英双语/GPLv3 声明及纯 Windows x64 未签名开源发行正式版：在 `v2.49.0` 基础上推进写作质量闭环（Track L9 自动抬分 + 反 AI `block` 档标定 + 37 维审阅接线）、生态采集（Rust MCP Web Clipper + Bearer 鉴权扩展）、全站双语与许可证合规门禁，并落地阶段性未签名纯 Windows x64 开源发行流水线。
