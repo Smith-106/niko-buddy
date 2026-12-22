@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.3] - 2026-12-23
+
+> 面向 `v2.50.2` 的全绿 CI 发行收口补丁（fix-forward）：补齐 Rust 跨平台项目/安全 HTTP/时光机快照边界单测与 TypeScript 全量四维覆盖率棘轮单测（不放松任何基线），完成纯 Windows x64 未签名开源正式 Release 交付。
+
+### Fixed
+
+- **Rust 跨平台覆盖率棘轮闭环**：在 `project_tests.rs`、`safe_http_tests.rs` 与 `snapshot_timemachine_tests.rs` 增补跨平台路径、安全 HTTP 与时光机快照边界用例，在不改动生产代码与覆盖率基线的前提下稳定超过 Linux `rust-coverage` 门禁。
+- **TypeScript 全量四维覆盖率棘轮闭环**：为 Track L9 抬分、整书质量优化断点续传、审校桥接、编辑器撤销历史、备份导出生命周期、设置页与主控运行态等模块补齐 35 份单测（含 5 份新增测试文件），四维覆盖率均高于严格棘轮基线。
+- **发行清单与模块图谱同步**：统一更新 10 处版本单源清单与 `module-atlas.generated.json`，全套静态门禁与生成物检查零偏差。
+
 ## [2.50.2] - 2026-12-23
 
 > 面向 `v2.50.1` 的全绿 CI 发行收口补丁（fix-forward）：补齐 `coverage-gate` 完整 Git 历史拉取以闭合 SPDX 许可头守卫、消除草稿确认面板切换竞态、补全 Rust Web Clipper / 代理 / `fs_scope` 边界单测并重同步模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。

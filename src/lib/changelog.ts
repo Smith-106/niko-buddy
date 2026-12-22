@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.3（2026-12-23）：fix-forward 全绿 CI 收口补丁，在不放松任何基线的前提下补齐 Rust 跨平台与 TS 全量四维覆盖率棘轮单测并同步发行清单与模块图谱。
+    version: "2.50.3",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Expanded cross-platform Rust unit tests across project commands, safe_http checks, and Time Machine snapshot edge cases to pass the Linux rust-coverage ratchet without loosening baselines.",
+        "Added and strengthened 35 TypeScript unit test suites across Track L9 lifting, book-optimization resume, editor undo history, backup export lifecycle, and settings views to clear all four coverage ratchet dimensions.",
+        "Synchronized all release version manifests, bilingual download documentation, and the generated module atlas for the Windows x64 open-source release.",
+      ],
+      zh: [
+        "在项目命令、safe_http 安全校验与时光机快照模块补齐跨平台 Rust 边界单测，在不放松基线的前提下稳定通过 Linux rust-coverage 门禁。",
+        "围绕 Track L9 自动抬分、整书优化断点续传、编辑器撤销历史、备份导出生命周期与设置页等模块增补 35 份 TypeScript 单测，四维覆盖率全面超过棘轮基线。",
+        "统一同步全部版本清单、下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。",
+      ],
+    },
+  },
+  {
     // 2.50.2（2026-12-23）：fix-forward 全绿 CI 收口补丁，补齐 coverage-gate 完整历史检出、消除草稿确认面板切换竞态、补全 Rust clipper/代理/fs_scope 覆盖率单测并同步模块图谱生成产物。
     version: "2.50.2",
     date: "2026-12-23",

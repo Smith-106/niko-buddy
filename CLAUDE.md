@@ -171,7 +171,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.50.2`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md`、`CLAUDE.md`、`CONTRIBUTING.md` 10 处保持单源一致，由 `npm run consistency` 机械校验）。
+- **当前主干版本**：`v2.50.3`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md`、`CLAUDE.md`、`CONTRIBUTING.md` 10 处保持单源一致，由 `npm run consistency` 机械校验）。
 - 近期版本演进：`v2.42.0`–`v2.49.0`（世界引擎六大面板、NMem 风格知识图谱、10 波性能与工具调用提速、主控总管家六大工具域、全站 48 视图空态与 `130%` 缩放原语升级、MCP/ACP 安全纵深与 Writer 默认锁定、离线不可逆反 AI 校准索引、开箱写作预设与架构清债冻结基线）详见 `CHANGELOG.md` 与 `README.md`；`v2.29.0`–`v2.41.0` 与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据
