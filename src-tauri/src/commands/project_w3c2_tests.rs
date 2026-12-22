@@ -143,7 +143,11 @@ fn w3c2_validate_wiki_project_root_and_open_targets() {
     let md_only = tmp.path.join("md-only");
     fs::create_dir_all(&md_only).expect("mkdir md-only");
     fs::write(md_only.join("notes.md"), b"# Notes").expect("write notes.md");
-    validate_wiki_project_root(&md_only).expect("md-only accepted");
+    assert!(validate_wiki_project_root(&md_only)
+        .expect_err("unapproved md-only must be rejected")
+        .contains("FS_SCOPE_DENIED"));
+    crate::fs_scope::grant_dir_subtree(&md_only).expect("grant md-only");
+    validate_wiki_project_root(&md_only).expect("authorized md-only accepted");
     assert!(md_only.join("schema.md").is_file());
     assert!(md_only.join(KNOWLEDGE_DIR).is_dir());
 

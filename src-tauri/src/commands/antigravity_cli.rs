@@ -27,7 +27,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::process::Command;
 
-use super::cli_resolver::{child_path_env, find_cli_command};
+use super::cli_resolver::{build_safe_cli_command, child_path_env, find_cli_command};
 use super::local_cli_config::apply_local_cli_environment;
 
 const VERSION_TIMEOUT_SECS: u64 = 5;
@@ -49,8 +49,6 @@ pub struct DetectResult {
 pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         _cmd.creation_flags(CREATE_NO_WINDOW);
     }
@@ -109,14 +107,14 @@ async fn probe_agy_version_with_timeout(
     path: &Path,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
-    let mut cmd = Command::new(path);
+    let args = ["--version".to_string()];
+    let mut cmd = build_safe_cli_command(path, &args, None)?;
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
-    cmd.arg("--version")
-        .stdout(std::process::Stdio::piped())
+    cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let output = tokio::time::timeout(timeout, cmd.output()).await;
@@ -269,14 +267,18 @@ async fn probe_agy_acp_supported_with_timeout(
     path: &Path,
     timeout: Duration,
 ) -> (bool, Option<String>) {
-    let mut cmd = Command::new(path);
+    let args = ["acp".to_string(), "--help".to_string()];
+    let mut cmd = match build_safe_cli_command(path, &args, None) {
+        Ok(cmd) => cmd,
+        Err(err) => return (false, Some(err)),
+    };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
     cmd.kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, cmd.args(["acp", "--help"]).output()).await;
+    let output = tokio::time::timeout(timeout, cmd.output()).await;
     classify_acp_probe_result(output, timeout)
 }
 

@@ -747,23 +747,36 @@ impl AtomicRestoreTracker {
         let backup = parent.join(format!(".nb-snap-{pid}-{seq}.bak"));
 
         let body = std::fs::read(source).ctx("read snapshot file failed")?;
+        let mut created_backup: Option<PathBuf> = None;
         if target_is_regular {
             let existing_bytes = std::fs::read(target).ctx("read existing target failed")?;
             if let Err(e) = write_unique_file_synced(&backup, &existing_bytes) {
                 let _ = std::fs::remove_file(&backup);
                 return Err(format!("backup failed: {e}"));
             }
-            self.staged.push((target.to_path_buf(), backup));
+            created_backup = Some(backup);
         }
         if let Err(e) = write_unique_file_synced(&tmp, &body) {
             let _ = std::fs::remove_file(&tmp);
+            if let Some(bak) = &created_backup {
+                let _ = std::fs::remove_file(bak);
+            }
             return Err(format!("stage failed: {e}"));
         }
         self.created_tmps.push(tmp.clone());
 
         crate::commands::file_sync::mark_app_write_path(target);
-        std::fs::rename(&tmp, target).ctx("rename failed")?;
-        if !target_is_regular {
+        if let Err(e) = std::fs::rename(&tmp, target) {
+            let _ = std::fs::remove_file(&tmp);
+            if let Some(bak) = &created_backup {
+                // 目标尚未被覆盖，清理本次未生效的临时备份，避免回滚对未改动的只读目标重复 rename。
+                let _ = std::fs::remove_file(bak);
+            }
+            return Err(format!("rename failed: {e}"));
+        }
+        if let Some(bak) = created_backup {
+            self.staged.push((target.to_path_buf(), bak));
+        } else {
             self.created_targets.push(target.to_path_buf());
         }
         crate::commands::file_sync::mark_app_write_path(target);

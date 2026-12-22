@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Application entry point for Niko Buddy desktop client.
 

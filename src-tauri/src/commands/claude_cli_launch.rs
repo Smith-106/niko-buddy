@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Claude CLI launch-preparation pure layer — M7-2 sliced from `claude_cli.rs`
 //! (S4 single-round convergence, file_sync_watch pattern).
@@ -332,9 +331,6 @@ pub(crate) fn prefer_direct_claude_exe(path: std::path::PathBuf) -> std::path::P
 pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
-
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         _cmd.creation_flags(CREATE_NO_WINDOW);
     }

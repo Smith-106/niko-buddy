@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! PDFium 绑定与 PDF 文本提取，从 `fs.rs` verbatim 下沉（S5 拆分，与
 //! `fs_archive.rs` / `fs_office.rs` 同惯例）。

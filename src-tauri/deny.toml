@@ -27,8 +27,11 @@ version = 2
 confidence-threshold = 0.8
 # Explicitly allow audited GPL-3.0-compatible permissive licenses, file-level weak-copyleft
 # MPL-2.0, and GPL-3.0-compatible copyleft licenses (including the workspace root crate's own
-# GPL-3.0-only declaration). GPL-3.0-incompatible licenses (AGPL-3.0, GPL-2.0-only, EPL-1.0/2.0,
-# CDDL, CPL, SSPL, proprietary) remain strictly denied.
+# GPL-3.0-only declaration). Note: `ring 0.17.14` declares `Apache-2.0 AND ISC` in Cargo metadata
+# (covered by `Apache-2.0` + `ISC` below; legacy upstream LICENSE references BoringSSL/OpenSSL
+# provenance without requiring a standalone `OpenSSL` allowlist entry). GPL-3.0-incompatible
+# licenses (AGPL-3.0, GPL-2.0-only, EPL-1.0/2.0, CDDL, CPL, OpenSSL, SSPL, proprietary) remain
+# strictly denied.
 allow = [
     "MIT",
     "MIT-0",

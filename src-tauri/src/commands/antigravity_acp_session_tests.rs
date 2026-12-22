@@ -16,6 +16,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use tokio::io::{AsyncBufReadExt, DuplexStream};
+use tokio::process::Command;
 
 struct TempDirGuard {
     path: PathBuf,
@@ -1776,4 +1777,37 @@ async fn w3c4_missing_binary_logical_cfg_and_whitespace_stderr() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(sink.lock().expect("sink").is_empty());
     assert!(ring.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn p1_2_spawn_acp_child_process_rejects_ps1_and_unsafe_cmd_args() {
+    let tmp = TempDirGuard::new("p1-2-safe-cli");
+    let ps1 = tmp.path.join("agy.ps1");
+    std::fs::write(&ps1, "Write-Output 'blocked'\n").expect("write ps1");
+
+    let err_ps1 = spawn_acp_child_process(&ps1, &["acp".to_string()], &tmp.path, false)
+        .await
+        .expect_err("spawn_acp_child_process must reject .ps1");
+    assert!(
+        err_ps1.contains(".ps1") || err_ps1.contains("PowerShell"),
+        "unexpected err: {err_ps1}"
+    );
+
+    #[cfg(windows)]
+    {
+        let cmd = tmp.path.join("raw-agy.cmd");
+        std::fs::write(&cmd, "@echo off\r\necho hi\r\n").expect("write cmd");
+        let err_meta = spawn_acp_child_process(
+            &cmd,
+            &["acp".to_string(), "evil&calc".to_string()],
+            &tmp.path,
+            false,
+        )
+        .await
+        .expect_err("non-npm .cmd with metachars must be rejected");
+        assert!(
+            err_meta.contains("安全拒绝") || err_meta.contains("批处理"),
+            "unexpected err: {err_meta}"
+        );
+    }
 }

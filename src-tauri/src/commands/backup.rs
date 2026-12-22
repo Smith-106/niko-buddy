@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Backup / restore subsystem (zip export/import, Zip Slip protection, plugin-store sync).
 

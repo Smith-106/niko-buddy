@@ -38,8 +38,31 @@ pub(crate) fn validate_cli_model_name(model: &str) -> Result<Option<String>, Str
     Ok(Some(trimmed.to_string()))
 }
 
+#[cfg(windows)]
+fn is_forbidden_windows_cli_shell(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if super::mcp_stdio_windows::is_forbidden_windows_shell(&raw) {
+        return true;
+    }
+    let clean = super::mcp_stdio_windows::normalized_windows_leaf_name(&raw);
+    matches!(
+        clean.as_str(),
+        "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+    )
+}
+
 /// AUD-S05: Build a `tokio::process::Command` for spawning external CLIs safely.
-/// On Windows, rejects `.ps1` scripts and unwraps npm `.cmd`/`.bat` shims directly to
+/// On Windows, rejects forbidden shells/script hosts and `.ps1` scripts (including after
+/// canonicalization against symlink bypasses), and unwraps npm `.cmd`/`.bat` shims directly to
 /// `node.exe <script.js>` (falling back to strict batch metacharacter rejection if non-npm).
 pub(crate) fn build_safe_cli_command(
     program: &Path,
@@ -48,6 +71,12 @@ pub(crate) fn build_safe_cli_command(
 ) -> Result<tokio::process::Command, String> {
     #[cfg(windows)]
     {
+        if is_forbidden_windows_cli_shell(program) {
+            return Err(format!(
+                "Refusing to execute forbidden Windows shell/script host CLI directly: '{}'",
+                program.display()
+            ));
+        }
         let clean =
             super::mcp_stdio_windows::normalized_windows_leaf_name(&program.to_string_lossy());
         if clean.ends_with(".ps1") {
@@ -56,11 +85,40 @@ pub(crate) fn build_safe_cli_command(
                 program.display()
             ));
         }
-        if super::mcp_stdio_windows::is_batch_extension(program) {
+
+        let canonical_program = std::fs::canonicalize(program).ok();
+        if let Some(canon) = canonical_program.as_deref() {
+            if is_forbidden_windows_cli_shell(canon) {
+                return Err(format!(
+                    "Refusing to execute CLI resolving to forbidden Windows shell/script host: '{}' -> '{}'",
+                    program.display(),
+                    canon.display()
+                ));
+            }
+            let canon_clean =
+                super::mcp_stdio_windows::normalized_windows_leaf_name(&canon.to_string_lossy());
+            if canon_clean.ends_with(".ps1") {
+                return Err(format!(
+                    "Refusing to execute CLI resolving to PowerShell script: '{}' -> '{}'",
+                    program.display(),
+                    canon.display()
+                ));
+            }
+        }
+
+        let effective_batch_path: Option<&Path> =
+            if super::mcp_stdio_windows::is_batch_extension(program) {
+                Some(program)
+            } else {
+                canonical_program
+                    .as_deref()
+                    .filter(|canon| super::mcp_stdio_windows::is_batch_extension(canon))
+            };
+        if let Some(batch_path) = effective_batch_path {
             let search_paths = super::mcp_stdio_windows::build_windows_search_paths();
             let effective_cwd = cwd.unwrap_or_else(|| Path::new("."));
             if let Some(unpacked) = super::mcp_stdio_windows::try_unpack_windows_npm_shim(
-                program,
+                batch_path,
                 args,
                 search_paths.as_deref(),
                 effective_cwd,
@@ -73,6 +131,14 @@ pub(crate) fn build_safe_cli_command(
                 &program.to_string_lossy(),
                 "CLI 批处理路径",
             )?;
+            if batch_path != program {
+                let batch_clean =
+                    crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(batch_path);
+                super::mcp_stdio_windows::reject_windows_batch_metachars(
+                    &batch_clean.to_string_lossy(),
+                    "CLI 规范批处理路径",
+                )?;
+            }
             for (idx, arg) in args.iter().enumerate() {
                 super::mcp_stdio_windows::reject_windows_batch_metachars(
                     arg,
@@ -172,11 +238,12 @@ fn cache_command(command: String, path: PathBuf) {
     }
 }
 
-#[cfg_attr(not(windows), allow(unused_variables))]
 fn find_cli_command_uncached(
     command: &str,
     windows_candidates: &[String],
 ) -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    let _ = windows_candidates;
     #[cfg(windows)]
     {
         for candidate in windows_candidates
@@ -591,6 +658,49 @@ mod windows_tests {
             None,
         );
         assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn wave5b_windows_build_safe_cli_rejects_forbidden_shells_and_batch_symlinks() {
+        for forbidden in [
+            r"C:\Windows\System32\cmd.exe",
+            "cmd",
+            "command.com",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "pwsh.exe",
+            "wscript.exe",
+            "cscript.exe",
+            "mshta.exe",
+        ] {
+            let err = super::build_safe_cli_command(
+                std::path::Path::new(forbidden),
+                &["/c".to_string(), "echo".to_string()],
+                None,
+            )
+            .expect_err("forbidden Windows shell must be rejected");
+            assert!(
+                err.contains("forbidden Windows shell"),
+                "unexpected err for {forbidden}: {err}"
+            );
+        }
+
+        // 若当前进程具备创建文件符号链接权限，验证无 .cmd 后缀符号链接指向 .cmd 时仍触发批处理元字符拦截。
+        let root = tempdir_for_test();
+        let target_cmd = root.join("real-tool.cmd");
+        std::fs::write(&target_cmd, "@echo off\r\necho hi\r\n").unwrap();
+        let link_exe = root.join("disguised-tool.exe");
+        if std::os::windows::fs::symlink_file(&target_cmd, &link_exe).is_ok() {
+            assert!(
+                super::build_safe_cli_command(
+                    &link_exe,
+                    &["--model".to_string(), "gpt-5&calc".to_string()],
+                    Some(&root),
+                )
+                .is_err(),
+                "symlink to .cmd must still trigger batch metachar rejection"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn tempdir_for_test() -> PathBuf {

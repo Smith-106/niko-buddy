@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 use std::borrow::Cow;
 use std::fs;
@@ -29,7 +28,6 @@ pub use super::fs_wiki_related::do_find_related_wiki_pages;
 // `fs_pdf.rs`（S5 拆分）。此处重导出保持既有调用路径不变。
 #[cfg(test)]
 pub use super::fs_pdf::pdfium_dynamic_library_present;
-#[allow(unused_imports)]
 pub use super::fs_pdf::set_resource_dir_hint;
 pub(crate) use super::fs_pdf::{extract_pdf_text, lock_pdfium, pdfium, RESOURCE_DIR_HINT};
 

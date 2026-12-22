@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! 原子文件写与批量补偿原语（从 `commands/fs.rs` 拆分）。
 

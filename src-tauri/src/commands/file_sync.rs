@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

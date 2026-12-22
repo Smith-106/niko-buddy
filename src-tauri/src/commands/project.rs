@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Niko Buddy Contributors
 
 //! Project management IPC commands.
@@ -552,31 +552,44 @@ pub fn validate_wiki_project_root(root: &Path) -> Result<(), String> {
     let has_wiki = qm_meta.as_ref().is_some_and(fs::Metadata::is_dir)
         || legacy_wiki_meta.as_ref().is_some_and(fs::Metadata::is_dir);
     let has_novel = novel_meta.as_ref().is_some_and(fs::Metadata::is_dir);
-    let has_md_files = fs::read_dir(root)
-        .map(|mut entries| {
-            entries.any(|entry| {
-                entry
-                    .ok()
-                    .and_then(|e| {
-                        let path = e.path();
-                        let meta = fs::symlink_metadata(&path).ok()?;
-                        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
-                            || !meta.is_file()
-                        {
-                            return None;
-                        }
-                        Some(path.extension().is_some_and(|ext| ext == "md"))
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_project_marker = has_schema || has_wiki || has_novel;
+    if !has_project_marker {
+        // P1-1 安全门禁：缺乏明确项目标识（schema.md / QM / wiki / .novel）的普通目录
+        // 必须先校验显式授权再探测目录内容（消除存在性预言机），绝不允许在未经过原生目录选择器授权
+        // 或受信任工作区登记的情况下静默探测/初始化并扩权至 fs_scope。
+        if !crate::fs_scope::is_directory_explicitly_authorized(root) {
+            return Err(format!(
+                "FS_SCOPE_DENIED: 目录 '{}' 缺少项目标识（schema.md、QM/ 或 .novel/），请先通过系统目录选择器显式授权后再作为项目打开",
+                root.display()
+            ));
+        }
 
-    if !has_schema && !has_wiki && !has_novel && !has_md_files {
-        return Err(format!(
-            "不是有效的项目文件夹（未找到 schema.md、wiki 目录或 Markdown 文件）：'{}'",
-            root.display()
-        ));
+        let has_md_files = fs::read_dir(root)
+            .map(|mut entries| {
+                entries.any(|entry| {
+                    entry
+                        .ok()
+                        .and_then(|e| {
+                            let path = e.path();
+                            let meta = fs::symlink_metadata(&path).ok()?;
+                            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                                || !meta.is_file()
+                            {
+                                return None;
+                            }
+                            Some(path.extension().is_some_and(|ext| ext == "md"))
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+
+        if !has_md_files {
+            return Err(format!(
+                "不是有效的项目文件夹（未找到 schema.md、wiki 目录或 Markdown 文件）：'{}'",
+                root.display()
+            ));
+        }
     }
 
     // Auto-create schema.md if it does not exist yet.

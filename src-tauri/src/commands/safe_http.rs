@@ -118,21 +118,75 @@ pub(crate) struct ValidatedOutboundUrl {
     pub port: u16,
 }
 
-fn is_local_http_hostname(host: &str) -> bool {
+/// 判断主机名或 IP 字面量是否为云元数据服务或 IPv6 链路本地地址（无论直连或代理模式均无条件拦截）。
+fn is_cloud_metadata_host(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if trimmed == "localhost"
-        || trimmed == "[::1]"
-        || trimmed == "::1"
-        || trimmed.ends_with(".local")
+    if matches!(
+        trimmed.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) || trimmed.ends_with(".metadata.google.internal")
+        || trimmed.ends_with(".metadata.goog")
     {
         return true;
     }
+    if let Some(ip) = parse_host_ip(&trimmed) {
+        return match ip {
+            IpAddr::V4(v4) => {
+                let [o0, o1, o2, o3] = v4.octets();
+                v4.is_link_local()
+                    || (o0 == 100 && o1 == 100 && o2 == 100 && o3 == 200)
+                    || (o0 == 192 && o1 == 0 && o2 == 0 && o3 == 192)
+            }
+            IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                    let [o0, o1, o2, o3] = mapped.octets();
+                    return mapped.is_link_local()
+                        || (o0 == 100 && o1 == 100 && o2 == 100 && o3 == 200)
+                        || (o0 == 192 && o1 == 0 && o2 == 0 && o3 == 192);
+                }
+                let segs = v6.segments();
+                (segs[0] & 0xffc0) == 0xfe80 || segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+            }
+        };
+    }
+    false
+}
+
+/// 判断主机名或 IP 字面量是否为严格本地回环地址（`localhost` / `127.0.0.0/8` / `[::1]`）。
+fn is_loopback_http_hostname(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed == "localhost" || trimmed == "[::1]" || trimmed == "::1" {
+        return true;
+    }
+    if let Some(ip) = parse_host_ip(&trimmed) {
+        return ip.is_loopback();
+    }
+    false
+}
+
+fn is_local_http_hostname(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() || is_cloud_metadata_host(&trimmed) {
+        return false;
+    }
+    if is_loopback_http_hostname(&trimmed) {
+        return true;
+    }
+    if let Some(prefix) = trimmed.strip_suffix(".local") {
+        return !prefix.is_empty()
+            && !prefix.starts_with('.')
+            && !prefix.ends_with('.')
+            && prefix != "metadata"
+            && !prefix.ends_with(".metadata");
+    }
     if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
         let [o0, o1, _, _] = v4.octets();
-        return o0 == 127
-            || o0 == 10
-            || (o0 == 172 && (16..=31).contains(&o1))
-            || (o0 == 192 && o1 == 168);
+        return o0 == 10 || (o0 == 172 && (16..=31).contains(&o1)) || (o0 == 192 && o1 == 168);
     }
     false
 }
@@ -163,6 +217,7 @@ fn is_allowed_local_http_ip(ip: IpAddr) -> bool {
 fn is_reserved_https_hostname(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
     trimmed.is_empty()
+        || is_cloud_metadata_host(&trimmed)
         || trimmed == "localhost"
         || trimmed.ends_with(".localhost")
         || trimmed.ends_with(".local")
@@ -207,6 +262,12 @@ pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboun
     let port = url
         .port_or_known_default()
         .ok_or_msg("[SEC-02] Unable to determine target port.")?;
+
+    if is_cloud_metadata_host(raw_host) {
+        return Err(format!(
+            "[SEC-02] Blocked request to cloud metadata/link-local address: {raw_host}. SSRF prevention."
+        ));
+    }
 
     let is_local_http = url.scheme() == "http" && is_local_http_hostname(raw_host);
     if is_local_http {
@@ -260,6 +321,34 @@ pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboun
     })
 }
 
+/// 代理模式下的 SSRF 边界校验：绝不放任云元数据主机/IP 或非回环 RFC1918 / `.local` 内网目标借道代理绕过。
+pub(crate) fn validate_proxy_hop_policy(validated: &ValidatedOutboundUrl) -> Result<(), String> {
+    let raw_host = validated
+        .url
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "[SEC-02] URL missing hostname.".to_string())?;
+    if is_cloud_metadata_host(raw_host) {
+        return Err(format!(
+            "[SEC-02] Blocked proxied request to cloud metadata/link-local address: {raw_host}. SSRF prevention."
+        ));
+    }
+    if validated.is_local_http && !is_loopback_http_hostname(raw_host) {
+        return Err(format!(
+            "[SEC-02] Blocked proxied request to non-loopback private/LAN address: {raw_host}. SSRF prevention."
+        ));
+    }
+    if let Some(ip) = parse_host_ip(raw_host) {
+        if is_blocked_ip(ip) && !is_loopback_http_hostname(raw_host) {
+            return Err(format!(
+                "[SEC-02] Blocked proxied request to private/reserved address: {raw_host}. SSRF prevention."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
     let vars: &[&str] = if scheme == "https" {
         &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
@@ -268,6 +357,18 @@ fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
     };
     vars.iter()
         .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// 回环主机（`localhost` / `127.0.0.0/8` / `[::1]`）始终走直连/DNS Pinning 分支，不依赖外部 `NO_PROXY`。
+fn should_use_proxy_for_url(validated: &ValidatedOutboundUrl) -> bool {
+    if validated
+        .url
+        .host_str()
+        .is_some_and(is_loopback_http_hostname)
+    {
+        return false;
+    }
+    has_configured_proxy_for_scheme(validated.url.scheme())
 }
 
 type BoxedDnsFuture = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, String>> + Send>>;
@@ -372,7 +473,7 @@ fn build_hop_client(
     }
 
     // Pin validated DNS addresses when direct-connecting so reqwest never re-resolves a rebinding record.
-    if !has_configured_proxy_for_scheme(validated.url.scheme()) {
+    if !should_use_proxy_for_url(validated) {
         builder = builder.no_proxy();
         if let (Some(domain), Some(pinned)) = (validated.domain.as_ref(), pinned_addrs) {
             builder = builder.resolve_to_addrs(domain, pinned);
@@ -448,8 +549,9 @@ async fn execute_safe_http_request_dyn(
     };
 
     for hop in 0..=MAX_REDIRECT_HOPS {
-        let use_proxy = has_configured_proxy_for_scheme(current_validated.url.scheme());
+        let use_proxy = should_use_proxy_for_url(&current_validated);
         let pinned = if use_proxy {
+            validate_proxy_hop_policy(&current_validated)?;
             None
         } else {
             resolve_and_validate_addrs_dyn(&current_validated, resolver).await?

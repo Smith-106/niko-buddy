@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Engine-agnostic Tauri IPC command façade for Wiki vector storage (D3.4).
 //!

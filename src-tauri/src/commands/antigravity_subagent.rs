@@ -40,7 +40,7 @@ use crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore;
 use super::antigravity_acp::{merge_loopback_no_proxy, redact_sensitive_text};
 use super::antigravity_cli::{find_agy_command, suppress_windows_console};
 pub(crate) use super::antigravity_subagent_path::resolve_subagent_cwd;
-use super::cli_resolver::child_path_env;
+use super::cli_resolver::{build_safe_cli_command, child_path_env};
 use super::local_cli_config::apply_local_cli_environment;
 use super::process_tree;
 
@@ -930,7 +930,7 @@ async fn do_antigravity_subagent_run_inner(
         clean_effort,
     );
 
-    let mut cmd = Command::new(&bin);
+    let mut cmd = build_safe_cli_command(&bin, &args, Some(&effective_cwd))?;
     suppress_windows_console(&mut cmd);
     let env_info = apply_local_cli_environment(&mut cmd);
     // MUST run AFTER `apply_local_cli_environment`, which otherwise overwrites or clears NO_PROXY.
@@ -940,7 +940,6 @@ async fn do_antigravity_subagent_run_inner(
     if let Some(path_env) = run_cancellable(child_path_env(), registration.as_mut()).await? {
         cmd.env("PATH", path_env);
     }
-    cmd.current_dir(&effective_cwd).args(&args);
 
     let hard_timeout = Duration::from_secs(effective_timeout_secs + HARD_KILL_GRACE_SECS);
     let output = execute_monitored_child(

@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! `file_sync` 快照/队列持久化、MD5 元数据读取、项目队列锁与应用自写抑制子模块。
 //! 自 `file_sync.rs` 剥离以保持单文件体积低于棘轮上限。

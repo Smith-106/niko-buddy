@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Office / legacy-doc / EPUB 纯文本提取层——M14-1 自 `fs.rs` 增量剥离（S4 单轮收敛，file_sync_watch.rs 模式）。
 //!

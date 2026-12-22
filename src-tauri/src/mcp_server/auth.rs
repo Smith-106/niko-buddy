@@ -208,18 +208,17 @@ pub fn parse_bearer(header: Option<&str>) -> Option<&str> {
     }
 }
 
-/// 定长比较：不因首个不同字节提前返回。
+/// 常量时间令牌比对：先通过 SHA-256 规约到定长 32 字节摘要，再用 `subtle::ConstantTimeEq`
+/// 同时比对摘要与长度，避免任意长度差异导致的早退时间侧信道。
 pub fn tokens_match(provided: &str, expected: &str) -> bool {
-    let a = provided.as_bytes();
-    let b = expected.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+
+    let digest_a = Sha256::digest(provided.as_bytes());
+    let digest_b = Sha256::digest(expected.as_bytes());
+    let digest_eq = digest_a.as_slice().ct_eq(digest_b.as_slice());
+    let len_eq = (provided.len() as u64).ct_eq(&(expected.len() as u64));
+    bool::from(digest_eq & len_eq)
 }
 
 /// 校验 `Authorization` 头是否通过。空白 `expected` 一律拒绝（fail-closed）。

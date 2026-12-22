@@ -123,9 +123,12 @@ fn map_project_command_error(err: String) -> ToolError {
         || err.contains("不能为空")
         || err.contains("不包含")
         || err.contains("不是有效")
+        || err.contains("缺少项目标识")
         || err.contains("无法读取")
     {
         ToolError::invalid_params(err)
+    } else if err.contains("FS_SCOPE_DENIED") {
+        ToolError::permission(err)
     } else {
         ToolError::internal(err)
     }

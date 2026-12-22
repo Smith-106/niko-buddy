@@ -121,10 +121,13 @@ impl RateLimiter {
 }
 
 fn parse_strict_port(port_str: &str) -> Option<u16> {
-    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+    if port_str.is_empty()
+        || port_str.starts_with('0')
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    port_str.parse::<u16>().ok()
+    port_str.parse::<u16>().ok().filter(|&p| p > 0)
 }
 
 /// 解析回环 authority（`127.0.0.1` / `localhost` / `[::1]`，可选 `:port`）。
@@ -177,7 +180,7 @@ pub(super) fn is_allowed_host(headers: &HeaderMap, expected_port: u16) -> bool {
 }
 
 /// 校验 `Origin` 头防跨站 CSRF：缺失放行（非浏览器客户端），存在时仅允许回环与 Tauri WebView 源。
-fn is_allowed_origin(headers: &HeaderMap) -> bool {
+pub(super) fn is_allowed_origin(headers: &HeaderMap) -> bool {
     let mut all = headers.get_all(axum::http::header::ORIGIN).iter();
     let Some(first) = all.next() else {
         return true;
@@ -210,7 +213,7 @@ fn is_allowed_origin(headers: &HeaderMap) -> bool {
     false
 }
 
-fn rate_limited_response(error: &str, retry_after_secs: u64) -> Response {
+pub(super) fn rate_limited_response(error: &str, retry_after_secs: u64) -> Response {
     let mut resp = (
         StatusCode::TOO_MANY_REQUESTS,
         axum::Json(json!({

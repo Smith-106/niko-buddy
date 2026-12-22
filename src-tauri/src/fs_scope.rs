@@ -425,17 +425,22 @@ fn resolve_user_assets(raw: &Path) -> Option<ResolvedUserAssets> {
 fn build_scope_snapshot(
     app_dirs: &AppDirs,
     state: &ScopeState,
-    #[allow(unused_variables)] include_temp_dir: bool,
+    include_temp_dir: bool,
 ) -> ResolvedScopeSnapshot {
-    #[allow(unused_mut)]
-    let mut project_roots = state.project_roots.clone();
-    // 仅在 #[cfg(test)] 单元测试编译下临时放行 std::env::temp_dir()；非测试构建绝不全局放行。
+    #[cfg(not(test))]
+    let _ = include_temp_dir;
+    #[cfg(not(test))]
+    let project_roots = state.project_roots.clone();
     #[cfg(test)]
-    if include_temp_dir {
-        if let Some(temp_comps) = normalize_scope_entry(&std::env::temp_dir()) {
-            project_roots.push(temp_comps);
+    let project_roots = {
+        let mut roots = state.project_roots.clone();
+        if include_temp_dir {
+            if let Some(temp_comps) = normalize_scope_entry(&std::env::temp_dir()) {
+                roots.push(temp_comps);
+            }
         }
-    }
+        roots
+    };
 
     let mut deny_roots = Vec::new();
     for dir in [
@@ -782,6 +787,26 @@ pub(crate) fn grant_dir_subtree(dir: &Path) -> Result<(), String> {
         let _ = publish_global_snapshot_locked(&state);
     }
     Ok(())
+}
+
+/// 校验目录是否已获显式授权（原生选择器 `DirSubtree`、已登记 `project_roots` 或受信任工作区），不回退测试 `temp_dir`。
+pub(crate) fn is_directory_explicitly_authorized(dir: &Path) -> bool {
+    let Some(comps) = normalize_scope_entry(dir) else {
+        return false;
+    };
+    let trusted = rwlock_read_recover(&GLOBAL_TRUSTED_STORE)
+        .as_ref()
+        .is_some_and(|s| s.is_path_trusted_or_child(dir).unwrap_or(false));
+    if trusted {
+        return true;
+    }
+    let s = lock_scope_state();
+    s.project_roots
+        .iter()
+        .any(|r| is_components_prefix(r, &comps))
+        || s.grants
+            .iter()
+            .any(|g| matches!(g, ResolvedGrant::DirSubtree(r) if is_components_prefix(r, &comps)))
 }
 
 fn home_dir_candidates() -> Vec<PathBuf> {

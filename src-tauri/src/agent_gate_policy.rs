@@ -864,8 +864,10 @@ fn dispatch_async_audit(
     tx: &SyncSender<AuditWriterCmd>,
     root: &Path,
     payload: String,
-    #[cfg_attr(not(test), allow(unused_variables))] auto_flush_async: bool,
+    auto_flush_async: bool,
 ) {
+    #[cfg(not(test))]
+    let _ = auto_flush_async;
     match tx.try_send(AuditWriterCmd::Append {
         root: root.to_path_buf(),
         payload,

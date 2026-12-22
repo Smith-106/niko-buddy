@@ -30,8 +30,6 @@ use crate::mcp_server::{LocalMcpBinding, ToolProfile};
 pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         _cmd.creation_flags(CREATE_NO_WINDOW);
     }

@@ -76,10 +76,10 @@ fn reinforce_window_focus(_window: &tauri::WebviewWindow) {}
 
 /// Apply a proxy configuration to the process env immediately, so the
 /// next outbound HTTP request picks it up without needing the user to
-/// restart the app. tauri-plugin-http builds a fresh
-/// `reqwest::ClientBuilder` per fetch and reqwest's `auto_sys_proxy`
-/// re-reads HTTP_PROXY / HTTPS_PROXY / NO_PROXY each time, so updating
-/// these env vars is sufficient to flip the proxy on/off live.
+/// restart the app. `safe_http_fetch` builds a fresh
+/// `reqwest::ClientBuilder` per request and reqwest's system proxy
+/// detection re-reads HTTP_PROXY / HTTPS_PROXY / NO_PROXY each time, so
+/// updating these env vars is sufficient to flip the proxy on/off live.
 ///
 /// Returns the same human-readable summary `apply_proxy_env` produces
 /// for logging.
@@ -224,9 +224,9 @@ fn setup_app_inner<R: tauri::Runtime>(
     apply_resource_dir_hint(resolved_paths.resource_dir.as_deref());
     // Apply user-configured global HTTP proxy by setting
     // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
-    // any HTTP request is made. tauri-plugin-http's reqwest
-    // client reads these on first construction. Lives next
-    // to the resource-dir hint so the proxy applies to
+    // any HTTP request is made. Rust `safe_http_fetch` (and
+    // updater / MCP reqwest clients) read these on construction.
+    // Lives next to the resource-dir hint so the proxy applies to
     // everything: LLM, embedding, update check, deep
     // research, captioning. See src-tauri/src/proxy.rs.
     init_proxy_from_app_data_dir(
@@ -349,7 +349,7 @@ fn show_startup_error_box(msg: &str) {
 #[cfg(not(windows))]
 fn show_startup_error_box(_msg: &str) {}
 
-/// 注册桌面端核心 Tauri 插件（日志、窗口状态、对话框、HTTP 代理与更新器）。
+/// 注册桌面端核心 Tauri 插件（日志、窗口状态、对话框、存储与更新器）。
 fn parse_log_level_filter(raw: &str) -> Option<log::LevelFilter> {
     // Support bare levels ("debug", "warn") or RUST_LOG directives ("foo=info,debug").
     for part in raw.split(',').rev() {
@@ -472,7 +472,7 @@ fn register_runtime_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         // D4.3: All outbound HTTP is routed exclusively through DNS-pinned Rust
-        // `safe_http_request`; tauri-plugin-http is intentionally NOT loaded.
+        // `safe_http_fetch`; tauri-plugin-http is intentionally NOT loaded.
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 

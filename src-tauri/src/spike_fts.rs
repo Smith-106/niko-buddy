@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// Copyright (c) 2026 Niko Buddy Contributors
 //! T04 LanceDB 0.27 FTS spike — 独立实验文件（**不进 mod.rs**）。
 //!
 //! 目标（蓝图 §6 T04 / A-01.5）：

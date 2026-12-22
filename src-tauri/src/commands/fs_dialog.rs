@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! 系统原生文件/目录选择对话框及 `FsScope` 精确授权辅助逻辑（从 `commands/fs.rs` 拆分）。
 

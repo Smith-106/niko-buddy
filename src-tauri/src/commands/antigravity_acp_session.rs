@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::BufReader;
-use tokio::process::{Child, ChildStderr, Command};
+use tokio::process::{Child, ChildStderr};
 use tokio::sync::Mutex;
 
 use super::antigravity_acp_demux::{
@@ -44,7 +44,7 @@ use super::antigravity_acp_types::{
     MAX_STDERR_LINE_BYTES, SESSION_OP_TIMEOUT_SECS, STDERR_RING_CAPACITY,
 };
 use super::antigravity_cli::find_agy_command;
-use super::cli_resolver::child_path_env;
+use super::cli_resolver::{build_safe_cli_command, child_path_env};
 use super::local_cli_config::apply_local_cli_environment;
 use super::process_tree;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -55,7 +55,7 @@ async fn spawn_acp_child_process(
     effective_cwd: &Path,
     http_mcp: bool,
 ) -> Result<Child, String> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = build_safe_cli_command(bin, args, Some(effective_cwd))?;
     suppress_windows_console(&mut cmd);
     let env_info = apply_local_cli_environment(&mut cmd);
     // MUST run AFTER `apply_local_cli_environment` (which otherwise overwrites or clears NO_PROXY).
@@ -67,9 +67,7 @@ async fn spawn_acp_child_process(
     if let Some(path_env) = child_path_env().await {
         cmd.env("PATH", path_env);
     }
-    cmd.current_dir(effective_cwd);
-    cmd.args(args)
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

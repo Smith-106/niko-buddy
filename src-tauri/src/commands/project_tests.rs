@@ -268,13 +268,28 @@ fn create_validate_write_and_bootstrap_cover_remaining_branches() {
 
     let empty_dir = tmp.path().join("empty-dir");
     fs::create_dir_all(&empty_dir).expect("mkdir empty");
-    let err_empty = validate_wiki_project_root(&empty_dir).expect_err("empty dir must fail");
+    let err_empty_unauth = validate_wiki_project_root(&empty_dir)
+        .expect_err("unauthorized empty dir must fail with FS_SCOPE_DENIED before probing .md");
+    assert!(
+        err_empty_unauth.contains("FS_SCOPE_DENIED"),
+        "expected FS_SCOPE_DENIED without existence oracle, got: {err_empty_unauth}"
+    );
+    crate::fs_scope::grant_dir_subtree(&empty_dir).expect("grant empty dir");
+    let err_empty =
+        validate_wiki_project_root(&empty_dir).expect_err("authorized empty dir must still fail");
     assert!(err_empty.contains("不是有效的项目文件夹"));
 
     let md_only = tmp.path().join("md-only");
     fs::create_dir_all(&md_only).expect("mkdir md_only");
     fs::write(md_only.join("draft.md"), "# draft").expect("write md");
-    validate_wiki_project_root(&md_only).expect("md-only dir should auto-bootstrap");
+    let err_unauth_md =
+        validate_wiki_project_root(&md_only).expect_err("unauthorized md-only dir must be denied");
+    assert!(err_unauth_md.contains("FS_SCOPE_DENIED"), "{err_unauth_md}");
+    assert!(!md_only.join("schema.md").exists());
+    assert!(!md_only.join(KNOWLEDGE_DIR).exists());
+
+    crate::fs_scope::grant_dir_subtree(&md_only).expect("grant md-only subtree");
+    validate_wiki_project_root(&md_only).expect("authorized md-only dir should auto-bootstrap");
     assert!(md_only.join("schema.md").is_file());
     assert!(md_only.join(KNOWLEDGE_DIR).is_dir());
 
@@ -1413,5 +1428,80 @@ mod migration_tests {
                 remove_dir_link(&sym_target);
             }
         }
+    }
+
+    #[test]
+    fn p1_1_open_project_blocks_unapproved_plain_md_dir_and_allows_marked_or_authorized_dirs() {
+        let _serial = global_test_serial();
+        let tmp = TempProjectDir::new("p1-1-open-guard");
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+
+        // 1) 未授权的普通目录即使含 README.md 也必须被拒绝，且绝不创建 schema.md / QM/ 或扩权 fs_scope。
+        let plain_desktop_like = tmp.path().join("plain-desktop");
+        fs::create_dir_all(&plain_desktop_like).expect("mkdir plain-desktop");
+        fs::write(plain_desktop_like.join("README.md"), "# readme").expect("write readme");
+
+        let err = prepare_project_open(&plain_desktop_like.to_string_lossy())
+            .expect_err("unapproved plain md dir must be rejected");
+        assert!(err.contains("FS_SCOPE_DENIED"), "unexpected err: {err}");
+        assert!(
+            !plain_desktop_like.join("schema.md").exists(),
+            "must not silently create schema.md"
+        );
+        assert!(
+            !plain_desktop_like.join(KNOWLEDGE_DIR).exists(),
+            "must not silently create QM/"
+        );
+        assert!(
+            !crate::fs_scope::is_directory_explicitly_authorized(&plain_desktop_like),
+            "rejected dir must not be registered in fs_scope"
+        );
+
+        // 2) 具备规范项目标识（schema.md / QM/ / .novel/）的既有项目允许直接打开（兼容最近列表与自动重开）。
+        for (folder, setup) in [
+            ("marked-schema", "schema"),
+            ("marked-qm", "qm"),
+            ("marked-novel", "novel"),
+        ] {
+            let dir = tmp.path().join(folder);
+            fs::create_dir_all(&dir).expect("mkdir marked");
+            match setup {
+                "schema" => fs::write(dir.join("schema.md"), "# schema").expect("write schema"),
+                "qm" => fs::create_dir_all(dir.join(KNOWLEDGE_DIR)).expect("mkdir QM"),
+                "novel" => fs::create_dir_all(dir.join(".novel")).expect("mkdir .novel"),
+                _ => unreachable!(),
+            }
+            let proj = prepare_project_open(&dir.to_string_lossy())
+                .unwrap_or_else(|e| panic!("marked project {folder} should open directly: {e}"));
+            assert_eq!(proj.name, folder);
+            assert!(crate::fs_scope::is_directory_explicitly_authorized(&dir));
+        }
+
+        // 3) 经原生目录选择器（grant_dir_subtree）显式授权后的普通 .md 目录允许初始化并打开。
+        crate::fs_scope::grant_dir_subtree(&plain_desktop_like).expect("grant subtree");
+        let opened = prepare_project_open(&plain_desktop_like.to_string_lossy())
+            .expect("explicitly granted md-only dir should open");
+        assert_eq!(opened.name, "plain-desktop");
+        assert!(plain_desktop_like.join("schema.md").is_file());
+        assert!(plain_desktop_like.join(KNOWLEDGE_DIR).is_dir());
+
+        // 4) 位于全局 TrustedWorkspacesStore 内的普通 .md 目录允许初始化并打开。
+        let trusted_parent = tmp.path().join("trusted-root");
+        let trusted_md = trusted_parent.join("book-md");
+        fs::create_dir_all(&trusted_md).expect("mkdir trusted_md");
+        fs::write(trusted_md.join("ch1.md"), "# ch1").expect("write ch1");
+
+        let store = std::sync::Arc::new(
+            crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+        );
+        store
+            .add_root(&trusted_parent.to_string_lossy())
+            .expect("trust parent");
+        let prev = crate::fs_scope::swap_global_trusted_store_for_test(Some(store));
+        let trusted_res = prepare_project_open(&trusted_md.to_string_lossy());
+        crate::fs_scope::swap_global_trusted_store_for_test(prev);
+        let trusted_proj = trusted_res.expect("trusted workspace md-only dir should open");
+        assert_eq!(trusted_proj.name, "book-md");
+        assert!(trusted_md.join("schema.md").is_file());
     }
 }

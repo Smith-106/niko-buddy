@@ -79,6 +79,8 @@ fn w3b_rate_limiter_window_backoff_expiry_and_poison_recovery() {
 #[test]
 fn w3b_host_origin_audit_and_sanitize_edge_cases() {
     assert_eq!(parse_strict_port(""), None);
+    assert_eq!(parse_strict_port("0"), None);
+    assert_eq!(parse_strict_port("0080"), None);
     assert_eq!(parse_strict_port("80a"), None);
     assert_eq!(parse_strict_port("99999"), None);
     assert_eq!(parse_strict_port("45871"), Some(45871));
@@ -127,6 +129,11 @@ fn w3b_host_origin_audit_and_sanitize_edge_cases() {
         &[0xFF][..],
         b"not-an-origin",
         b"http://localhost/path",
+        b"http://localhost:0",
+        b"http://127.0.0.1:0080",
+        b"http://tauri.localhost:8080",
+        b"http://user@127.0.0.1:8080",
+        b"null",
         b"ftp://localhost",
         b"tauri://evil.example",
     ] {

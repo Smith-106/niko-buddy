@@ -17,7 +17,8 @@
 
 use niko_buddy_lib::agent_gate::{self, Decision};
 use niko_buddy_lib::batch_replace::{self, ApplyReport, ReplaceRule};
-use niko_buddy_lib::snapshot_timemachine::snapshot;
+use niko_buddy_lib::commands::fs::register_fs_scope_project_root_for_test;
+use niko_buddy_lib::snapshot_timemachine;
 use std::path::{Path, PathBuf};
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -78,6 +79,7 @@ fn request_id_from(error: &str) -> String {
 #[ignore = "真机冒烟：走注册命令 + 真实确认门 + 真实文件事务"]
 async fn bf007_batch_replace_through_registered_command_with_real_gate() {
     let root = temp_root("bf007");
+    register_fs_scope_project_root_for_test(&root).expect("register fs_scope project root");
     write(&root, "book/c1.md", "林舟推开门。\n林舟看着窗外。\n");
     write(&root, "book/c2.md", "夜色里，林舟笑了。\n");
     // 不在 files 名单内的文件：整批事务不得碰它。
@@ -250,6 +252,7 @@ async fn bf007_batch_replace_through_registered_command_with_real_gate() {
         .is_err(),
         "路径穿越必须被拒"
     );
+    let _ = std::fs::remove_dir_all(&root);
     println!("[7] B-F-007 真机冒烟 PASS：注册命令 + 真门 + 确认 + 事务 + 投影刷新 + 隔离");
 }
 
@@ -257,10 +260,11 @@ async fn bf007_batch_replace_through_registered_command_with_real_gate() {
 
 const STATUS: &str = ".novel/status.json";
 
-#[test]
-#[ignore = "真机冒烟：真实项目目录上的原子恢复 + 回滚"]
-fn bf002_snapshot_restore_real_project() {
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "真机冒烟：顶层 Tauri 命令 + fs_scope + 一次性确认令牌 + 原子恢复与回滚"]
+async fn bf002_snapshot_restore_real_project() {
     let root = temp_root("bf002");
+    let project_path = root.to_string_lossy().to_string();
     // 当前（已漂移）状态。
     write(&root, STATUS, "{\"chapter\":9,\"words\":9999}\n");
     write(&root, ".novel/entities.json", "{\"林舟\":\"已漂移\"}\n");
@@ -281,19 +285,47 @@ fn bf002_snapshot_restore_real_project() {
         "{\"沈舟\":\"T1\"}\n",
     );
 
-    // [1] 链与预览（只读）。
-    let chain = snapshot::snapshot_list_chain(&root, 0, 50);
+    // [0] 未注册 fs_scope 作用域时，顶层 #[tauri::command] 入口必须被硬拒且零副作用。
+    let unauth_err = snapshot_timemachine::snapshot_restore_atomic(
+        project_path.clone(),
+        "t1".to_string(),
+        "unregistered-token".to_string(),
+    )
+    .await
+    .expect_err("未注册 fs_scope 作用域的顶层 snapshot_restore_atomic 必须被拒绝");
+    println!("[0] 未注册作用域 -> {unauth_err}");
+    assert!(
+        unauth_err.contains("FS_SCOPE_DENIED"),
+        "应返回 FS_SCOPE_DENIED，实际：{unauth_err}"
+    );
+    assert_eq!(
+        read(&root, STATUS),
+        "{\"chapter\":9,\"words\":9999}\n",
+        "未授权拒绝后不得改盘"
+    );
+
+    // 注册项目根到 fs_scope，进入真实顶层命令链路。
+    register_fs_scope_project_root_for_test(&root).expect("register fs_scope project root");
+
+    // [1] 链与预览（顶层命令，只读 + 签发一次性 confirm_token）。
+    let chain = snapshot_timemachine::snapshot_list_chain(project_path.clone(), Some(0), Some(50))
+        .await
+        .expect("顶层 snapshot_list_chain 应成功");
     println!(
         "[1] 快照链 {} 个点，total={}",
         chain.points.len(),
         chain.total
     );
     assert!(chain.points.iter().any(|p| p.id == "t1"));
-    let preview = snapshot::snapshot_preview_point(&root, "t1");
+    let preview =
+        snapshot_timemachine::snapshot_preview_point(project_path.clone(), "t1".to_string())
+            .await
+            .expect("顶层 snapshot_preview_point 应成功");
     println!(
-        "[2] 预览 status_diff={} world_state_diffs={}",
+        "[2] 预览 status_diff={} world_state_diffs={} has_token={}",
         preview.status_diff.len(),
-        preview.world_state_diffs.len()
+        preview.world_state_diffs.len(),
+        preview.confirm_token.is_some()
     );
     assert!(!preview.status_diff.is_empty(), "预览应显示状态差异");
     assert_eq!(
@@ -301,24 +333,45 @@ fn bf002_snapshot_restore_real_project() {
         "{\"chapter\":9,\"words\":9999}\n",
         "预览不得改盘"
     );
+    let confirm_token = preview
+        .confirm_token
+        .expect("合法快照预览必须签发一次性 confirm_token");
 
     // [3] 无令牌 / 未知快照：必须被拒。
     assert!(
-        snapshot::snapshot_restore_atomic(&root, "t1", "   ").is_err(),
+        snapshot_timemachine::snapshot_restore_atomic(
+            project_path.clone(),
+            "t1".to_string(),
+            "   ".to_string(),
+        )
+        .await
+        .is_err(),
         "空确认令牌必须被拒"
     );
     assert!(
-        snapshot::snapshot_restore_atomic(&root, "not-a-snapshot", "ok").is_err(),
+        snapshot_timemachine::snapshot_restore_atomic(
+            project_path.clone(),
+            "not-a-snapshot".to_string(),
+            "ok".to_string(),
+        )
+        .await
+        .is_err(),
         "未知快照必须被拒"
     );
 
-    // [4] 正常恢复：门主体是 User + 目标是受保护区（status.json）——本轮修门后必须仍放行。
-    let outcome = snapshot::snapshot_restore_atomic(&root, "t1", "smoke-confirm")
-        .expect("人工发起的恢复应成功");
+    // [4] 正常恢复：使用真实 preview.confirm_token 走顶层入口与 GateActor::User 放行路径。
+    let outcome = snapshot_timemachine::snapshot_restore_atomic(
+        project_path.clone(),
+        "t1".to_string(),
+        confirm_token.clone(),
+    )
+    .await
+    .expect("持有效一次性 confirm_token 的人工发起恢复应直接放行成功");
     println!(
-        "[4] 恢复 restored={:?} rolled_back={} gate={}",
-        outcome.restored, outcome.rolled_back, outcome.gate_decision
+        "[4] 恢复 restored={:?} rolled_back={} gate={} verify={:?}",
+        outcome.restored, outcome.rolled_back, outcome.gate_decision, outcome.verify
     );
+    assert_eq!(outcome.gate_decision, "allowed");
     assert!(!outcome.rolled_back);
     assert!(
         outcome.restored.iter().any(|p| p.contains("status.json")),
@@ -326,8 +379,8 @@ fn bf002_snapshot_restore_real_project() {
         outcome.restored
     );
     assert!(
-        outcome.verify.is_none(),
-        "同步入口不做异步复验（命令层才有）"
+        outcome.verify.is_some(),
+        "顶层 #[tauri::command] 入口必须执行异步 verify_after_restore"
     );
     assert_eq!(read(&root, STATUS), "{\"chapter\":3,\"words\":3000}\n");
     assert_eq!(read(&root, ".novel/entities.json"), "{\"林舟\":\"T1\"}\n");
@@ -338,7 +391,28 @@ fn bf002_snapshot_restore_real_project() {
         residue(&root)
     );
 
-    // [5] 回滚路径：让第 2 个目标不可替换 → 已写文件必须逆序还原，且不留残留。
+    // [4.5] 重放已消费旧 token：必须降级为 GateActor::Agent 并被确认门拦截，零副作用。
+    let drifted_replay = "{\"chapter\":8,\"words\":8888}\n";
+    write(&root, STATUS, drifted_replay);
+    let replay_err = snapshot_timemachine::snapshot_restore_atomic(
+        project_path.clone(),
+        "t1".to_string(),
+        confirm_token,
+    )
+    .await
+    .expect_err("重放已消费的 confirm_token 必须降级并被确认门拦截");
+    println!("[4.5] 重放旧令牌 -> {replay_err}");
+    assert!(
+        replay_err.contains("GATE_REQUIRE_CONFIRM:"),
+        "重放旧令牌应降级触发确认门拦截，实际：{replay_err}"
+    );
+    assert_eq!(
+        read(&root, STATUS),
+        drifted_replay,
+        "重放被拦截后不得改动磁盘状态"
+    );
+
+    // [5] 回滚路径：让第 2 个目标不可替换 → 已写文件必须逆序还原，且不留 .tmp/.bak 残留。
     let drifted = "{\"chapter\":9,\"words\":9999}\n";
     write(&root, STATUS, drifted);
     let projection = root.join(".novel/projection-status.json");
@@ -352,18 +426,48 @@ fn bf002_snapshot_restore_real_project() {
         ".novel/snapshots/t1/projection-status.json",
         "{\"state\":\"T1\"}\n",
     );
+    let rollback_token =
+        snapshot_timemachine::snapshot_preview_point(project_path.clone(), "t1".to_string())
+            .await
+            .expect("回滚测试预览应成功")
+            .confirm_token
+            .expect("回滚测试预览应签发新 confirm_token");
+
+    struct RestorePerms(PathBuf, std::fs::Permissions);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
     let orig_perms = std::fs::metadata(&projection).expect("meta").permissions();
     let mut ro_perms = orig_perms.clone();
     ro_perms.set_readonly(true);
     std::fs::set_permissions(&projection, ro_perms).expect("set readonly");
-    let rolled = snapshot::snapshot_restore_atomic(&root, "t1", "smoke-confirm-2");
+    let restore_guard = RestorePerms(projection.clone(), orig_perms);
+
+    let rolled = snapshot_timemachine::snapshot_restore_atomic(
+        project_path,
+        "t1".to_string(),
+        rollback_token,
+    )
+    .await;
     println!("[5] 只读目标下的恢复 -> {:?}", rolled.as_ref().err());
-    std::fs::set_permissions(&projection, orig_perms).expect("restore perms");
-    assert!(rolled.is_err(), "目标不可替换时恢复必须失败");
+    drop(restore_guard);
+
+    let rolled_err = rolled.expect_err("目标不可替换时恢复必须失败");
+    assert!(
+        rolled_err.contains("rolled back"),
+        "失败信息应标明已回滚：{rolled_err}"
+    );
     assert_eq!(
         read(&root, STATUS),
         drifted,
         "失败必须逆序回滚，把已覆盖的真源还原为恢复前内容"
+    );
+    assert_eq!(
+        read(&root, ".novel/projection-status.json"),
+        "{\"state\":\"drifted\"}\n",
+        "只读目标文件本身应保持原状"
     );
     assert!(
         residue(&root).is_empty(),
@@ -372,5 +476,7 @@ fn bf002_snapshot_restore_real_project() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
-    println!("[6] B-F-002 真机冒烟 PASS：预览只读 / 拒绝非法请求 / 原子恢复 / 失败逆序回滚");
+    println!(
+        "[6] B-F-002 真机冒烟 PASS：未注册拒收 / 顶层命令 / 令牌放行 / 重放降级 / 只读失败逆序回滚"
+    );
 }

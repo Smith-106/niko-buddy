@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! 进程内文件写互斥屏障与 64 槽规范化路径分片锁（自 `fs.rs` 拆分）。
 

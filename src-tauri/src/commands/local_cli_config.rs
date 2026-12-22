@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Local CLI configuration: TOML/JSON config parsing and environment variable
 //! bridging for spawning external CLI processes from the desktop app.

@@ -459,3 +459,16 @@ fn w3c7_auth_validation_and_selective_vault_read_errors() {
         );
     }
 }
+
+#[test]
+fn p2_tokens_match_constant_time_handles_equal_mismatch_and_varying_lengths() {
+    assert!(tokens_match("", ""));
+    assert!(tokens_match("tok-alpha-1234", "tok-alpha-1234"));
+    assert!(tokens_match("令牌-utf8-✓", "令牌-utf8-✓"));
+
+    assert!(!tokens_match("tok-alpha-1234", "tok-alpha-1235"));
+    assert!(!tokens_match("tok-alpha-1234", "tok-alpha-123"));
+    assert!(!tokens_match("tok-alpha-123", "tok-alpha-1234"));
+    assert!(!tokens_match("", "non-empty"));
+    assert!(!tokens_match("non-empty", ""));
+}

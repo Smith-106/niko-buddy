@@ -5,7 +5,7 @@
     "windows": {
       "signCommand": "node ../scripts/sign-windows-binary.mjs \"%1\"",
       "webviewInstallMode": {
-        "type": "skip"
+        "type": "downloadBootstrapper"
       },
       "nsis": {
         "template": "windows/_tauri-installer-template.nsi",

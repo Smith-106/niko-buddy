@@ -1,11 +1,10 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Niko Studio Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Niko Buddy Contributors
 //! Global outbound HTTP proxy plumbing.
 //!
 //! Reads user-configured proxy settings from the on-disk `app-state.json`
 //! and translates them into HTTP_PROXY / HTTPS_PROXY / NO_PROXY environment
-//! variables that reqwest (via tauri-plugin-http) honours at client
-//! construction time.
+//! variables that reqwest honours at client construction time.
 
 use std::path::Path;
 
@@ -173,15 +172,64 @@ pub fn apply_proxy_env_from_store(store_path: &Path) -> Result<String, String> {
     Ok(apply_proxy_env(&config))
 }
 
+/// 判断代理目标主机是否为云元数据服务或 IPv6 链路本地地址（禁止将代理指向元数据端点）。
+fn is_forbidden_proxy_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        trimmed.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) || trimmed.ends_with(".metadata.google.internal")
+        || trimmed.ends_with(".metadata.goog")
+    {
+        return true;
+    }
+    let ip_candidate = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .map(|s| s.split('%').next().unwrap_or(s))
+        .unwrap_or(trimmed.as_str());
+    if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let [o0, o1, o2, o3] = v4.octets();
+                v4.is_link_local()
+                    || (o0 == 100 && o1 == 100 && o2 == 100 && o3 == 200)
+                    || (o0 == 192 && o1 == 0 && o2 == 0 && o3 == 192)
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                    let [o0, o1, o2, o3] = mapped.octets();
+                    return mapped.is_link_local()
+                        || (o0 == 100 && o1 == 100 && o2 == 100 && o3 == 200)
+                        || (o0 == 192 && o1 == 0 && o2 == 0 && o3 == 192);
+                }
+                let segs = v6.segments();
+                (segs[0] & 0xffc0) == 0xfe80 || segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+            }
+        };
+    }
+    false
+}
+
 /// Validates a proxy URL strictly: requires `http://` or `https://`,
-/// rejects control/whitespace characters, requires a non-empty host authority,
-/// and verifies parseability via `reqwest::Url::parse`.
+/// rejects control/whitespace characters, percent-encoded CRLF/NUL,
+/// ambiguous `@` credential injection, path/query/fragment smuggling,
+/// port 0, cloud metadata endpoints, and verifies parseability via `reqwest::Url::parse`.
 fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     if raw.is_empty() {
         return Err("empty url");
     }
     if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("invalid characters in url");
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("%00") || lower.contains("%0a") || lower.contains("%0d") {
+        return Err("encoded control characters in url");
     }
     let Some((scheme, after_scheme)) = raw.split_once("://") else {
         return Err("unsupported scheme");
@@ -196,14 +244,29 @@ fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     if authority.is_empty() {
         return Err("missing host");
     }
+    if authority.matches('@').count() > 1 {
+        return Err("invalid credentials in url");
+    }
     let parsed = reqwest::Url::parse(raw).map_err(|_| "malformed url")?;
-    if parsed
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("unsupported scheme");
+    }
+    if (!parsed.path().is_empty() && parsed.path() != "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("unexpected path or query in proxy url");
+    }
+    if parsed.port() == Some(0) {
+        return Err("invalid port");
+    }
+    let host = parsed
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .is_none()
-    {
-        return Err("missing host");
+        .ok_or("missing host")?;
+    if is_forbidden_proxy_host(host) {
+        return Err("forbidden metadata host");
     }
     Ok(())
 }
@@ -754,6 +817,42 @@ mod tests {
         assert!(read_proxy_config_from_store(&null_field_path)
             .expect("null proxyConfig is Ok(None)")
             .is_none());
+    }
+
+    #[test]
+    fn p1_3_validate_proxy_url_rejects_dangerous_and_malformed_urls() {
+        with_isolated_env(|| {
+            for bad in [
+                "http://127.0.0.1:7890/path",
+                "http://127.0.0.1:7890?k=v",
+                "http://127.0.0.1:7890#frag",
+                "http://127.0.0.1:0",
+                "http://user%0d%0aX-Injected:1@127.0.0.1:7890",
+                "http://user%00@127.0.0.1:7890",
+                "http://a@evil.com@127.0.0.1:7890",
+                "http://169.254.169.254:80",
+                "http://metadata.google.internal:80",
+                "http://metadata.goog:80",
+                "http://100.100.100.200:80",
+                "http://[fe80::1]:8080",
+                "http://[fd00:ec2::254]:80",
+                "socks5h://127.0.0.1:1080",
+            ] {
+                let summary = apply_proxy_env(&ProxyConfig {
+                    enabled: true,
+                    url: bad.into(),
+                    bypass_local: true,
+                });
+                assert!(
+                    summary.starts_with("disabled"),
+                    "dangerous/malformed proxy URL must be rejected: {bad} -> {summary}"
+                );
+                assert!(
+                    std::env::var("HTTP_PROXY").is_err(),
+                    "HTTP_PROXY must stay unset for {bad}"
+                );
+            }
+        });
     }
 
     /// Creates a unique temporary directory for test file I/O.

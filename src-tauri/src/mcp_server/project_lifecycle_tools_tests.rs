@@ -425,7 +425,18 @@ fn coverage_project_lifecycle_validation_and_error_mapping() {
         PERMISSION_DENIED
     );
     assert_eq!(
+        map_project_command_error("FS_SCOPE_DENIED: 禁止打开系统根目录".to_string()).code,
+        PERMISSION_DENIED
+    );
+    assert_eq!(
         map_project_command_error("目标目录已存在".to_string()).code,
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        map_project_command_error(
+            "FS_SCOPE_DENIED: 目录 'x' 缺少项目标识（schema.md、QM/ 或 .novel/）".to_string()
+        )
+        .code,
         INVALID_PARAMS
     );
     assert_eq!(

@@ -872,3 +872,60 @@ fn w3c_snapshot_deep_measure_rollback_and_verify_errors() {
         let _ = std::fs::remove_dir(&backups_dir);
     }
 }
+
+/// Windows 只读目标文件回归单测：只读目标触发 `rename` 失败时必须返回 `rolled back`、
+/// 逆序无损还原前置已写文件，且清理本次 `.tmp`/`.bak` 零孤儿残留（POSIX `rename(2)` 不受文件只读位阻断）。
+#[cfg(windows)]
+#[test]
+fn restore_rolls_back_cleanly_when_readonly_target_rename_fails() {
+    struct RestoreReadonly(PathBuf, std::fs::Permissions);
+    impl Drop for RestoreReadonly {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("rollback-readonly");
+    let token = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token");
+
+    let original_status = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("read status");
+    let original_proj =
+        std::fs::read_to_string(abs(&t.root, PROJECTION_STATUS_FILE)).expect("read projection");
+
+    let readonly_target = abs(&t.root, PROJECTION_STATUS_FILE);
+    let orig_perms = std::fs::metadata(&readonly_target)
+        .expect("meta")
+        .permissions();
+    let mut ro_perms = orig_perms.clone();
+    ro_perms.set_readonly(true);
+    std::fs::set_permissions(&readonly_target, ro_perms).expect("set readonly");
+    let _restore = RestoreReadonly(readonly_target, orig_perms);
+
+    let err = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token)
+        .expect_err("readonly target rename failure must abort and roll back");
+    assert!(err.contains("rolled back"), "unexpected error: {err}");
+
+    let status_after =
+        std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("read status after rollback");
+    assert_eq!(
+        status_after, original_status,
+        "前置已覆盖的 status.json 必须无损还原"
+    );
+    let proj_after = std::fs::read_to_string(abs(&t.root, PROJECTION_STATUS_FILE))
+        .expect("read projection after rollback");
+    assert_eq!(proj_after, original_proj, "只读目标文件本身不得被部分改写");
+
+    let leftover: Vec<String> = std::fs::read_dir(abs(&t.root, ".novel"))
+        .expect("read .novel")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(TMP_SUFFIX) || n.ends_with(".bak"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "回滚后不得遗留任何 .tmp / .bak 孤儿文件：{leftover:?}"
+    );
+}

@@ -17,7 +17,7 @@ use tokio::process::{Child, Command};
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_resolver::{child_path_env, find_cli_command};
+use super::cli_resolver::{build_safe_cli_command, child_path_env, find_cli_command};
 use super::local_cli_config::{
     apply_local_cli_environment, ensure_cli_workspace_dir, resolve_home_dir,
 };
@@ -81,9 +81,6 @@ pub struct ProxyStatus {
 fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
-
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         _cmd.creation_flags(CREATE_NO_WINDOW);
     }
@@ -349,7 +346,19 @@ async fn do_cursor_cli_detect_from(
     };
 
     let path_str = path.to_string_lossy().to_string();
-    let mut cmd = Command::new(&path);
+    let version_args = ["--version".to_string()];
+    let mut cmd = match build_safe_cli_command(&path, &version_args, None) {
+        Ok(cmd) => cmd,
+        Err(error) => {
+            return DetectResult {
+                installed: false,
+                version: None,
+                path: Some(path_str),
+                model: None,
+                error: Some(error),
+            };
+        }
+    };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     if let Some(path_env) = child_path_env().await {
@@ -357,7 +366,7 @@ async fn do_cursor_cli_detect_from(
     }
     cmd.kill_on_drop(true);
 
-    let output = tokio::time::timeout(timeout, cmd.arg("--version").output()).await;
+    let output = tokio::time::timeout(timeout, cmd.output()).await;
 
     match output {
         Ok(Ok(out)) if out.status.success() => {
@@ -686,7 +695,7 @@ async fn spawn_proxy_process_with_launcher(
 
     #[cfg(windows)]
     {
-        let mut cmd = Command::new(&launcher);
+        let mut cmd = build_safe_cli_command(&launcher, &extra_args, Some(&workspace))?;
         suppress_windows_console(&mut cmd);
         apply_local_cli_environment(&mut cmd);
         if let Some(path_env) = path_env {
@@ -696,8 +705,6 @@ async fn spawn_proxy_process_with_launcher(
         cmd.env("CURSOR_BRIDGE_HOST", "127.0.0.1");
         cmd.env("CURSOR_BRIDGE_PORT", port.to_string());
         apply_cursor_proxy_chat_only_env(&mut cmd);
-        cmd.current_dir(&workspace);
-        cmd.args(&extra_args);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

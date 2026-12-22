@@ -21,6 +21,7 @@
 pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
+pub mod clipper;
 mod handle;
 mod http_guards;
 pub mod project_lifecycle_tools;
@@ -660,6 +661,7 @@ async fn handle_mcp_delete(
 pub fn router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/mcp", post(handle_mcp).delete(handle_mcp_delete))
+        .merge(clipper::routes())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }

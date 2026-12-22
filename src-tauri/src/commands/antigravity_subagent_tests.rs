@@ -1230,3 +1230,92 @@ async fn w3c_unix_parity_subagent_exec_success_stderr_overflow_cancel_timeout() 
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn p1_2_subagent_safe_cli_rejects_ps1_non_npm_cmd_and_unpacks_npm_shim() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-p1-2-subagent-safe-cli-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir temp dir");
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+    store
+        .add_root(&dir.to_string_lossy())
+        .expect("trust temp workspace");
+    let state = AntigravitySubagentState::default();
+
+    let make_input = |run_id: &str| AntigravitySubagentRunInput {
+        task: "Check line 1 & line 2 | %PATH%".to_string(),
+        role: Some("reviewer".to_string()),
+        workspace_path: Some(dir.to_string_lossy().into_owned()),
+        context_excerpt: Some("multi\nline\ncontext".to_string()),
+        model: None,
+        effort: None,
+        sandbox: Some(true),
+        timeout_secs: Some(20),
+        run_id: Some(run_id.to_string()),
+        state: &state,
+        trusted_workspaces: Some(Arc::clone(&store)),
+        active_project_root: Some(&dir),
+    };
+
+    // 1) `.ps1` 脚本必须被 build_safe_cli_command 明确拒绝。
+    let ps1 = dir.join("agy.ps1");
+    std::fs::write(&ps1, "Write-Output 'ok'\n").expect("write ps1");
+    let err_ps1 = do_antigravity_subagent_run_inner(make_input("p1-2-ps1"), Some(&ps1))
+        .await
+        .expect_err(".ps1 must be rejected");
+    assert!(
+        err_ps1.contains(".ps1") || err_ps1.contains("PowerShell"),
+        "unexpected ps1 error: {err_ps1}"
+    );
+
+    // 2) 非 npm 结构的普通 `.cmd` 批处理在携带多行 delegated_prompt 时，在 Windows 上必须安全拒绝（防批处理元字符注入）。
+    #[cfg(windows)]
+    {
+        let plain_cmd = dir.join("plain-agy.cmd");
+        std::fs::write(&plain_cmd, "@echo off\r\necho should-not-run\r\n")
+            .expect("write plain cmd");
+        let err_cmd =
+            do_antigravity_subagent_run_inner(make_input("p1-2-plain-cmd"), Some(&plain_cmd))
+                .await
+                .expect_err("non-npm .cmd with multiline prompt must be rejected");
+        assert!(
+            err_cmd.contains("安全拒绝") || err_cmd.contains("批处理"),
+            "unexpected plain .cmd error: {err_cmd}"
+        );
+
+        // 3) 合法 npm `.cmd` shim 应被解包为 `node.exe <script.js>`，原生安全传递含换行与元字符的 `-p` 参数。
+        if which::which("node.exe").is_ok() || which::which("node").is_ok() {
+            let bin_dir = dir.join("npm-bin");
+            let pkg_dir = bin_dir.join("node_modules").join("fake-agy");
+            std::fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
+            let script_js = pkg_dir.join("cli.js");
+            std::fs::write(
+                &script_js,
+                "const pIdx = process.argv.indexOf('-p');\n\
+                 const prompt = pIdx >= 0 ? process.argv[pIdx + 1] : '';\n\
+                 const hasNewline = prompt.includes('\\n');\n\
+                 const hasMeta = prompt.includes('&') && prompt.includes('|');\n\
+                 console.log(JSON.stringify({ status: 'success', response: hasNewline && hasMeta ? 'unpacked-ok' : 'bad-prompt' }));\n",
+            )
+            .expect("write cli.js");
+            let shim_cmd = bin_dir.join("agy.cmd");
+            std::fs::write(
+                &shim_cmd,
+                "@ECHO off\r\n\"node\" \"%dp0%\\node_modules\\fake-agy\\cli.js\" %*\r\n",
+            )
+            .expect("write npm shim cmd");
+
+            let res =
+                do_antigravity_subagent_run_inner(make_input("p1-2-npm-shim"), Some(&shim_cmd))
+                    .await
+                    .expect("unpacked npm .cmd shim must succeed with multiline prompt");
+            assert!(res.ok, "expected ok result: {res:?}");
+            assert_eq!(res.response, "unpacked-ok");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

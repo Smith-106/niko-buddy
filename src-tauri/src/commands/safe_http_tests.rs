@@ -1086,3 +1086,126 @@ async fn bug00_tun_fake_ip_allowed_for_public_https_domain_and_blocked_for_ip_li
         );
     }
 }
+
+#[tokio::test]
+async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // 1) 云元数据与 IPv6 link-local / IMDSv2 地址在直连与代理策略层一律拦截。
+    for meta_url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "http://metadata.goog/computeMetadata/v1/",
+        "https://metadata.goog/computeMetadata/v1/",
+        "http://100.100.100.200/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "http://[fe80::1]/",
+        "https://[fe80::1]/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "http://metadata.local/secret",
+        "http://.local/secret",
+    ] {
+        assert!(
+            validate_outbound_url_policy(meta_url).is_err(),
+            "metadata/link-local URL must be blocked: {meta_url}"
+        );
+    }
+
+    // 2) 启用代理后，非回环 RFC1918 私网 IP 字面量与 .local 主机绝不允许借道代理绕过校验。
+    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7890");
+    for lan_url in [
+        "http://10.0.0.5:8080/v1",
+        "http://172.16.0.10:8080/v1",
+        "http://192.168.1.20:11434/api/tags",
+        "http://ollama.local:11434/api/tags",
+    ] {
+        let validated = validate_outbound_url_policy(lan_url).expect("direct LAN http policy");
+        let hop_err = validate_proxy_hop_policy(&validated)
+            .expect_err("proxied non-loopback private/LAN request must be rejected");
+        assert!(
+            hop_err.contains("non-loopback private/LAN"),
+            "unexpected err for {lan_url}: {hop_err}"
+        );
+
+        let exec_err = execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "p1-3-proxy-lan".into(),
+                url: lan_url.into(),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(1_000),
+            },
+            |_, _| async { Err("resolver must not be called".into()) },
+            |_| Ok(()),
+        )
+        .await
+        .expect_err("execute_safe_http_request must reject proxied LAN target");
+        assert!(exec_err.contains("[SEC-02]"), "got: {exec_err}");
+    }
+
+    // 3) 本地回环地址（localhost / 127.0.0.1 / [::1]）在代理模式下显式走直连/Pinning 分支，不依赖 NO_PROXY。
+    for loopback_url in [
+        "http://127.0.0.1:11434/api/tags",
+        "http://localhost:11434/api/tags",
+        "http://[::1]:11434/api/tags",
+    ] {
+        let validated = validate_outbound_url_policy(loopback_url).expect("loopback ok");
+        assert!(
+            validate_proxy_hop_policy(&validated).is_ok(),
+            "loopback should pass proxy hop policy: {loopback_url}"
+        );
+        assert!(
+            !should_use_proxy_for_url(&validated),
+            "loopback host must bypass proxy without relying on NO_PROXY: {loopback_url}"
+        );
+    }
+
+    // 4) 端到端实测：HTTP_PROXY 指向不可达黑洞端口且未设 NO_PROXY 时，回环请求仍直连成功。
+    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+    });
+    for target in [
+        format!("http://127.0.0.1:{port}/ping"),
+        format!("http://localhost:{port}/ping"),
+    ] {
+        let mut events = Vec::new();
+        execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "p2-loopback-direct".into(),
+                url: target.clone(),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(5_000),
+            },
+            |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
+            |ev| {
+                events.push(ev);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("loopback {target} must bypass HTTP_PROXY directly: {e}"));
+        assert!(matches!(
+            events.first(),
+            Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+        ));
+    }
+    srv.await.unwrap();
+    std::env::remove_var("HTTP_PROXY");
+}

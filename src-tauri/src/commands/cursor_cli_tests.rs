@@ -1290,3 +1290,63 @@ async fn w3c_cursor_proxy_auth_cache_hit_refresh_and_unhealthy_restart() {
     .expect("unhealthy managed child must fall through to spawn_fn");
     assert_eq!(err, "restart-triggered");
 }
+
+#[tokio::test]
+async fn p1_2_cursor_cli_detect_and_windows_proxy_launcher_enforce_safe_cli() {
+    let tmp = TempDirGuard::new("p1-2-safe-cli");
+    let ps1 = tmp.path.join("agent.ps1");
+    std::fs::write(&ps1, "Write-Output 'agent 1.0'\n").expect("write ps1");
+
+    let det = do_cursor_cli_detect_from(Ok(ps1.clone()), Duration::from_secs(2)).await;
+    assert!(!det.installed);
+    assert!(
+        det.error
+            .as_deref()
+            .is_some_and(|e| e.contains(".ps1") || e.contains("PowerShell")),
+        "unexpected detect error: {:?}",
+        det.error
+    );
+
+    #[cfg(windows)]
+    {
+        let err_proxy_ps1 = spawn_proxy_process_with_launcher(
+            ps1,
+            vec!["--version".to_string()],
+            8765,
+            tmp.path.clone(),
+            CursorAuthEnvValues {
+                api_key: None,
+                store: "file".to_string(),
+                auth_token: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("Windows proxy launcher must reject .ps1");
+        assert!(
+            err_proxy_ps1.contains(".ps1") || err_proxy_ps1.contains("PowerShell"),
+            "unexpected proxy ps1 err: {err_proxy_ps1}"
+        );
+
+        let raw_cmd = tmp.path.join("proxy.cmd");
+        std::fs::write(&raw_cmd, "@echo off\r\necho hi\r\n").expect("write cmd");
+        let err_proxy_meta = spawn_proxy_process_with_launcher(
+            raw_cmd,
+            vec!["arg&whoami".to_string()],
+            8765,
+            tmp.path.clone(),
+            CursorAuthEnvValues {
+                api_key: None,
+                store: "file".to_string(),
+                auth_token: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("Windows proxy launcher must reject batch metachars on non-npm .cmd");
+        assert!(
+            err_proxy_meta.contains("安全拒绝") || err_proxy_meta.contains("批处理"),
+            "unexpected proxy meta err: {err_proxy_meta}"
+        );
+    }
+}

@@ -262,3 +262,35 @@ async fn wave2b_probe_version_acp_and_detect_cover_all_branches() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn p1_2_antigravity_cli_probes_reject_ps1_binary() {
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-agy-cli-p1-2-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+    let ps1 = tmp.join("agy.ps1");
+    std::fs::write(&ps1, "Write-Output 'agy 9.9.9'\n").expect("write ps1");
+
+    let ver_err = probe_agy_version_with_timeout(&ps1, Duration::from_secs(2))
+        .await
+        .expect_err("probe_agy_version_with_timeout must reject .ps1");
+    assert!(
+        ver_err.contains(".ps1") || ver_err.contains("PowerShell"),
+        "unexpected ver err: {ver_err}"
+    );
+
+    let (acp_ok, acp_err) =
+        probe_agy_acp_supported_with_timeout(&ps1, Duration::from_secs(2)).await;
+    assert!(!acp_ok);
+    assert!(
+        acp_err
+            .as_deref()
+            .is_some_and(|m| m.contains(".ps1") || m.contains("PowerShell")),
+        "unexpected acp err: {acp_err:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
