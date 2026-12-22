@@ -302,6 +302,20 @@ async function flushAsync(): Promise<void> {
   })
 }
 
+async function waitForSelector(
+  container: HTMLElement,
+  selector: string,
+  timeoutMs = 3000,
+): Promise<Element | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const found = container.querySelector(selector)
+    if (found) return found
+    await flushAsync()
+  }
+  return container.querySelector(selector)
+}
+
 function clickAndFlush(element: Element | null): Promise<void> {
   expect(element).not.toBeNull()
   act(() => {
@@ -490,13 +504,14 @@ describe("App 组件树渲染与初始化流程", () => {
     await flushAsync()
 
     await clickAndFlush(container.querySelector('[data-testid="welcome-create"]'))
+    await waitForSelector(container, '[data-testid="dialog-configure-llm"]')
     expect(container.textContent).toContain("dialog-open:true")
     expect(container.querySelector('[data-testid="llm-config-dialog"]')).toBeNull()
 
     await clickAndFlush(container.querySelector('[data-testid="dialog-close"]'))
     await clickAndFlush(container.querySelector('[data-testid="dialog-configure-llm"]'))
 
-    expect(container.querySelector('[data-testid="llm-config-dialog"]')).not.toBeNull()
+    expect(await waitForSelector(container, '[data-testid="llm-config-dialog"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="llm-config-title"]')?.textContent).toContain("settings.sections.llm.title")
     expect(container.querySelector('[data-testid="llm-config-desc"]')?.textContent).toContain("settings.sections.llm.description")
     expect(container.querySelector('[data-testid="llm-provider-section"]')).not.toBeNull()
@@ -512,7 +527,7 @@ describe("App 组件树渲染与初始化流程", () => {
     await flushAsync()
 
     await clickAndFlush(container.querySelector('[data-testid="welcome-configure-llm"]'))
-    expect(container.querySelector('[data-testid="llm-config-dialog"]')).not.toBeNull()
+    expect(await waitForSelector(container, '[data-testid="llm-config-dialog"]')).not.toBeNull()
 
     await clickAndFlush(container.querySelector('[data-testid="llm-config-dialog-close"]'))
     expect(container.querySelector('[data-testid="llm-config-dialog"]')).toBeNull()
@@ -528,10 +543,10 @@ describe("App 组件树渲染与初始化流程", () => {
     await clickAndFlush(container.querySelector('[data-testid="welcome-create"]'))
     expect(container.textContent).toContain("app-layout")
 
-    const configBtn = container.querySelector('[data-testid="dialog-configure-llm"]')
+    const configBtn = await waitForSelector(container, '[data-testid="dialog-configure-llm"]')
     expect(configBtn).not.toBeNull()
     await clickAndFlush(configBtn)
-    expect(container.querySelector('[data-testid="llm-config-dialog"]')).not.toBeNull()
+    expect(await waitForSelector(container, '[data-testid="llm-config-dialog"]')).not.toBeNull()
 
     await clickAndFlush(container.querySelector('[data-testid="llm-config-dialog-close"]'))
     expect(container.querySelector('[data-testid="llm-config-dialog"]')).toBeNull()

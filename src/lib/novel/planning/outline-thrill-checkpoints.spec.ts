@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { evaluateOutlineThrillCheckpoints } from "./outline-thrill-eval"
 import {
-  evaluateOutlineThrillCheckpoints,
   formatThrillSoftGateThinking,
   getOutlineThrillSoftGateRuntimeStatus,
   runOutlineThrillSoftGate,
@@ -221,7 +221,7 @@ describe("thril soft-gate acknowledge helpers", () => {
   })
 
   it("thrillResultsToReviewResults maps unknown status with default chapter 0", async () => {
-    const { evaluateOutlineThrillCheckpoints, thrillResultsToReviewResults } = await import("./outline-thrill-checkpoints")
+    const { thrillResultsToReviewResults } = await import("./outline-thrill-checkpoints")
     const r = evaluateOutlineThrillCheckpoints("短")
     const reviews = thrillResultsToReviewResults(r)
     expect(reviews.length).toBe(4) // four structural unknowns (fix1 passes)
@@ -259,7 +259,7 @@ describe("thril 大纲层改造：提示块与评估同口径", () => {
   })
 
   it("提示块要求的内容写进大纲后能通过软门结构检查", async () => {
-    const { buildThrillChapterOutlinePromptBlock, evaluateOutlineThrillCheckpoints } = await import("./outline-thrill-checkpoints")
+    const { buildThrillChapterOutlinePromptBlock } = await import("./outline-thrill-checkpoints")
     // 提示块本身是要求而非正文；此处验证它点名的四项在合规大纲里都被识别。
     expect(buildThrillChapterOutlinePromptBlock(1)).toContain("章末钩")
     const r = evaluateOutlineThrillCheckpoints(STRONG_OUTLINE)

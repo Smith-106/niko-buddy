@@ -1919,15 +1919,23 @@ async function main() {
     const ui = createWebviewDriver(callBridge)
 
     // 1. Poll until main WebView2 window is registered and inspect its geometry
+    // WebView2 cold initialization with an isolated user-data dir on busy Windows CI runners
+    // can occasionally exceed 20s after mcp-bridge WebSocket comes up during plugin setup.
     let windows = []
-    const winDeadline = Date.now() + 20000
+    let lastWindowsInfo = null
+    const winDeadline = Date.now() + 60000
     while (Date.now() < winDeadline) {
       const windowsInfo = await callBridge("list_windows")
+      lastWindowsInfo = windowsInfo
       windows = Array.isArray(windowsInfo) ? windowsInfo : windowsInfo?.windows ?? []
       if (windows.length >= 1) break
       await sleep(250)
     }
-    assert.ok(windows.length >= 1, "Timed out waiting for >= 1 open Tauri window")
+    const recentBootLogs = childState.logs.slice(-1500)
+    assert.ok(
+      windows.length >= 1,
+      `Timed out waiting for >= 1 open Tauri window (lastWindowsInfo=${JSON.stringify(lastWindowsInfo)})${recentBootLogs ? `\nRecent logs:\n${recentBootLogs}` : ""}`,
+    )
     const winInfo = await callBridge("get_window_info", { windowLabel: "main" })
     assert.match(String(winInfo?.title ?? ""), /Niko Buddy/i, `Unexpected window title: ${JSON.stringify(winInfo)}`)
     assert.ok(Number(winInfo?.width) > 0 && Number(winInfo?.height) > 0, `Invalid window size: ${JSON.stringify(winInfo)}`)
@@ -2717,9 +2725,10 @@ async function main() {
     await ui.clickSelector('[data-testid="acp-slot-tab-architect"]', "acp-slot-tab-architect")
     const architectLockDom = await waitUntil(async () => {
       return ui.evalJs(`
+        const tab = document.querySelector('[data-testid="acp-slot-tab-architect"]');
         const sel = document.querySelector("#acp-mcp-profile-select");
         const hint = document.querySelector('[data-testid="acp-architect-profile-locked-hint"]');
-        if (!sel) return false;
+        if (!tab || tab.getAttribute("aria-selected") !== "true" || !sel || !hint) return false;
         return { disabled: Boolean(sel.disabled), value: sel.value, hasHint: Boolean(hint) };
       `)
     }, "Architect #acp-mcp-profile-select disabled state")

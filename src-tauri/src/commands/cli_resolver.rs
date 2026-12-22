@@ -60,15 +60,55 @@ fn is_forbidden_windows_cli_shell(path: &Path) -> bool {
     )
 }
 
+/// 判断路径末段是否为 PowerShell `.ps1` 脚本（跨平台生效，防止直接执行或符号链接绕过）。
+fn is_powershell_script_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        super::mcp_stdio_windows::normalized_windows_leaf_name(&path.to_string_lossy())
+            .ends_with(".ps1")
+    }
+    #[cfg(not(windows))]
+    {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| {
+                name.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '.')
+                    .to_ascii_lowercase()
+                    .ends_with(".ps1")
+            })
+            .unwrap_or(false)
+    }
+}
+
 /// AUD-S05: Build a `tokio::process::Command` for spawning external CLIs safely.
-/// On Windows, rejects forbidden shells/script hosts and `.ps1` scripts (including after
-/// canonicalization against symlink bypasses), and unwraps npm `.cmd`/`.bat` shims directly to
-/// `node.exe <script.js>` (falling back to strict batch metacharacter rejection if non-npm).
+/// Rejects `.ps1` scripts (including after canonicalization against symlink bypasses) across all
+/// platforms. On Windows, also rejects forbidden shells/script hosts and unwraps npm `.cmd`/`.bat`
+/// shims directly to `node.exe <script.js>` (falling back to strict batch metacharacter rejection
+/// if non-npm).
 pub(crate) fn build_safe_cli_command(
     program: &Path,
     args: &[String],
     cwd: Option<&Path>,
 ) -> Result<tokio::process::Command, String> {
+    if is_powershell_script_path(program) {
+        return Err(format!(
+            "Refusing to execute PowerShell script CLI directly: '{}'",
+            program.display()
+        ));
+    }
+    let canonical_program = std::fs::canonicalize(program).ok();
+    if let Some(canon) = canonical_program.as_deref() {
+        if is_powershell_script_path(canon) {
+            return Err(format!(
+                "Refusing to execute CLI resolving to PowerShell script: '{}' -> '{}'",
+                program.display(),
+                canon.display()
+            ));
+        }
+    }
+
     #[cfg(windows)]
     {
         if is_forbidden_windows_cli_shell(program) {
@@ -77,29 +117,10 @@ pub(crate) fn build_safe_cli_command(
                 program.display()
             ));
         }
-        let clean =
-            super::mcp_stdio_windows::normalized_windows_leaf_name(&program.to_string_lossy());
-        if clean.ends_with(".ps1") {
-            return Err(format!(
-                "Refusing to execute PowerShell script CLI directly: '{}'",
-                program.display()
-            ));
-        }
-
-        let canonical_program = std::fs::canonicalize(program).ok();
         if let Some(canon) = canonical_program.as_deref() {
             if is_forbidden_windows_cli_shell(canon) {
                 return Err(format!(
                     "Refusing to execute CLI resolving to forbidden Windows shell/script host: '{}' -> '{}'",
-                    program.display(),
-                    canon.display()
-                ));
-            }
-            let canon_clean =
-                super::mcp_stdio_windows::normalized_windows_leaf_name(&canon.to_string_lossy());
-            if canon_clean.ends_with(".ps1") {
-                return Err(format!(
-                    "Refusing to execute CLI resolving to PowerShell script: '{}' -> '{}'",
                     program.display(),
                     canon.display()
                 ));
@@ -443,6 +464,33 @@ mod tests {
             cmd.as_std().get_program(),
             std::ffi::OsStr::new("/bin/echo")
         );
+
+        let ps1_err = build_safe_cli_command(
+            std::path::Path::new("/tmp/fake-cli.ps1"),
+            &["--version".to_string()],
+            None,
+        )
+        .expect_err("unix build_safe_cli_command must reject .ps1");
+        assert!(ps1_err.contains("PowerShell"), "unexpected err: {ps1_err}");
+
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!(
+                "niko-ps1-symlink-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let real_ps1 = dir.join("real.ps1");
+            std::fs::write(&real_ps1, "Write-Output 'hi'\n").expect("write real ps1");
+            let link = dir.join("disguised-bin");
+            if std::os::unix::fs::symlink(&real_ps1, &link).is_ok() {
+                let sym_err = build_safe_cli_command(&link, &["--version".to_string()], None)
+                    .expect_err("symlink resolving to .ps1 must be rejected");
+                assert!(sym_err.contains("PowerShell"), "unexpected err: {sym_err}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
