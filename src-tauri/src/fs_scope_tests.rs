@@ -1174,3 +1174,19 @@ fn w3c_fs_scope_unix_symlinks_and_trailing_dot_security_name() {
     let snap = build_scope_snapshot(&dirs, &ScopeState::default(), false);
     assert!(check_with_snapshot(&ua.join("trusted-publishers.json."), Access::Read, &snap).is_ok());
 }
+
+#[test]
+fn is_directory_explicitly_authorized_covers_relative_unregistered_and_granted_paths() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    assert!(!is_directory_explicitly_authorized(Path::new(
+        "relative/dir"
+    )));
+    let tmp = TempDir::new("explicit-auth-check");
+    let unauth = tmp.path().join("unauth-book");
+    let granted = tmp.path().join("granted-book");
+    fs::create_dir_all(&unauth).expect("mkdir unauth");
+    fs::create_dir_all(&granted).expect("mkdir granted");
+    assert!(!is_directory_explicitly_authorized(&unauth));
+    grant_dir_subtree(&granted).expect("grant dir subtree");
+    assert!(is_directory_explicitly_authorized(&granted));
+}

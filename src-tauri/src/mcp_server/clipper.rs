@@ -271,26 +271,33 @@ fn normalized_dedup_key(path: &Path) -> String {
     }
 }
 
+fn forbidden_err(msg: String) -> (StatusCode, String) {
+    (StatusCode::FORBIDDEN, msg)
+}
+
+fn bad_request_err(msg: String) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, msg)
+}
+
+fn internal_err(msg: String) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, msg)
+}
+
 fn validate_registered_project_dir(
     state: &ServerState,
     raw_project_path: &str,
 ) -> Result<PathBuf, (StatusCode, String)> {
     let trimmed = raw_project_path.trim();
     if trimmed.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "projectPath must not be empty".into(),
-        ));
+        return Err(bad_request_err("projectPath must not be empty".into()));
     }
     if trimmed.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err((
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request_err(
             "projectPath contains forbidden control characters".into(),
         ));
     }
     if trimmed.replace('\\', "/").split('/').any(|s| s == "..") {
-        return Err((
-            StatusCode::FORBIDDEN,
+        return Err(forbidden_err(
             "path traversal ('..') is forbidden in projectPath".into(),
         ));
     }
@@ -300,42 +307,35 @@ fn validate_registered_project_dir(
             .components()
             .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err((
-            StatusCode::FORBIDDEN,
+        return Err(forbidden_err(
             "projectPath must be a clean absolute path".into(),
         ));
     }
-    fs_scope::validate_project_root(raw_path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
+    fs_scope::validate_project_root(raw_path).map_err(forbidden_err)?;
 
-    let meta = fs::symlink_metadata(raw_path).map_err(|_| {
-        (
-            StatusCode::FORBIDDEN,
+    let Ok(meta) = fs::symlink_metadata(raw_path) else {
+        return Err(forbidden_err(
             "projectPath does not exist or is not accessible".into(),
-        )
-    })?;
+        ));
+    };
     if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
-        return Err((
-            StatusCode::FORBIDDEN,
+        return Err(forbidden_err(
             "projectPath must be a real registered directory".into(),
         ));
     }
 
-    let canon = fs::canonicalize(raw_path).map_err(|_| {
-        (
-            StatusCode::FORBIDDEN,
-            "failed to resolve projectPath".into(),
-        )
-    })?;
+    let Ok(canon) = fs::canonicalize(raw_path) else {
+        return Err(forbidden_err("failed to resolve projectPath".into()));
+    };
     let display_root = strip_verbatim_prefix(&canon);
-    fs_scope::validate_project_root(&display_root).map_err(|e| (StatusCode::FORBIDDEN, e))?;
+    fs_scope::validate_project_root(&display_root).map_err(forbidden_err)?;
 
     let in_trusted = state
         .trusted_workspaces
         .is_path_trusted_or_child(&display_root)
         .unwrap_or(false);
     if !in_trusted && !fs_scope::is_directory_explicitly_authorized(&display_root) {
-        return Err((
-            StatusCode::FORBIDDEN,
+        return Err(forbidden_err(
             "projectPath is not a registered or trusted project directory".into(),
         ));
     }
@@ -537,17 +537,12 @@ fn write_clip_file(
     let clipped_dir = project_root.join("sources").join("clipped");
 
     assert_no_symlink_or_reparse_in_scope(&clipped_dir, Some(&project_root))
-        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
-    fs_scope::assert_path(&clipped_dir, fs_scope::Access::Write)
-        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
-    fs::create_dir_all(&clipped_dir).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to create sources/clipped directory: {e}"),
-        )
-    })?;
+        .map_err(forbidden_err)?;
+    fs_scope::assert_path(&clipped_dir, fs_scope::Access::Write).map_err(forbidden_err)?;
+    fs::create_dir_all(&clipped_dir)
+        .map_err(|e| internal_err(format!("failed to create sources/clipped directory: {e}")))?;
     assert_no_symlink_or_reparse_in_scope(&clipped_dir, Some(&project_root))
-        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
+        .map_err(forbidden_err)?;
 
     let now = Utc::now();
     let stamp = now.format("%Y%m%d-%H%M%S").to_string();
@@ -562,19 +557,16 @@ fn write_clip_file(
         chosen_name = format!("{stamp}-{slug}-{suffix}.md");
     }
 
-    validate_safe_single_segment(&chosen_name, "fileName")
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    validate_safe_single_segment(&chosen_name, "fileName").map_err(bad_request_err)?;
     let target_path = clipped_dir.join(&chosen_name);
     if target_path.parent() != Some(clipped_dir.as_path()) {
-        return Err((
-            StatusCode::FORBIDDEN,
+        return Err(forbidden_err(
             "resolved clip target escaped sources/clipped directory".into(),
         ));
     }
     assert_no_symlink_or_reparse_in_scope(&target_path, Some(&project_root))
-        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
-    fs_scope::assert_path(&target_path, fs_scope::Access::Write)
-        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
+        .map_err(forbidden_err)?;
+    fs_scope::assert_path(&target_path, fs_scope::Access::Write).map_err(forbidden_err)?;
 
     let markdown =
         render_clipped_markdown(&payload.title, &payload.url, &clipped_at, &payload.content);
@@ -585,8 +577,7 @@ fn write_clip_file(
             "rendered markdown exceeds 2 MiB limit".into(),
         ));
     }
-    write_atomic_physical_bytes(&target_path, bytes)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    write_atomic_physical_bytes(&target_path, bytes).map_err(internal_err)?;
 
     Ok(ClipSuccessResponse {
         ok: true,

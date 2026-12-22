@@ -378,6 +378,8 @@ fn sanitize_clip_filename_slug_strips_traversal_controls_and_reserved_names() {
     );
     assert_eq!(sanitize_clip_filename_slug("CON"), "clip-CON");
     assert_eq!(sanitize_clip_filename_slug("nul"), "clip-nul");
+    assert_eq!(sanitize_clip_filename_slug("COM1"), "clip-COM1");
+    assert_eq!(sanitize_clip_filename_slug("LPT9"), "clip-LPT9");
     assert_eq!(
         sanitize_clip_filename_slug("   \x00\x1f...///\\\\   "),
         "untitled-clip"
@@ -386,4 +388,540 @@ fn sanitize_clip_filename_slug_strips_traversal_controls_and_reserved_names() {
         sanitize_clip_filename_slug("古风建筑：斗拱与飞檐"),
         "古风建筑：斗拱与飞檐"
     );
+    let long_title = "a".repeat(MAX_FILENAME_SLUG_CHARS + 32);
+    assert_eq!(
+        sanitize_clip_filename_slug(&long_title).chars().count(),
+        MAX_FILENAME_SLUG_CHARS
+    );
+}
+
+#[test]
+fn clipper_origin_yaml_markdown_and_dir_helpers_cover_edge_branches() {
+    // 1. is_browser_extension_origin 分支覆盖
+    assert!(!is_browser_extension_origin("no-scheme-origin"));
+    assert!(!is_browser_extension_origin("https://example.com"));
+    assert!(is_browser_extension_origin(
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ));
+    assert!(is_browser_extension_origin(
+        "moz-extension://12345678-1234-1234-1234-1234567890ab"
+    ));
+    assert!(is_browser_extension_origin(
+        "safari-web-extension://ABCDEF1234567890"
+    ));
+    assert!(!is_browser_extension_origin("chrome-extension://short"));
+    assert!(!is_browser_extension_origin(
+        "chrome-extension://aaaaaaaaaaaaaaaaa/bad"
+    ));
+
+    // 2. validated_clipper_origin：空头、合法回环、重复 Origin、非 UTF-8、非法外部 Origin
+    let empty_headers = HeaderMap::new();
+    assert_eq!(validated_clipper_origin(&empty_headers), Ok(None));
+
+    let mut loopback_headers = HeaderMap::new();
+    loopback_headers.insert(ORIGIN, HeaderValue::from_static("http://127.0.0.1:1420"));
+    assert_eq!(
+        validated_clipper_origin(&loopback_headers),
+        Ok(Some("http://127.0.0.1:1420".to_string()))
+    );
+
+    let mut dup_headers = HeaderMap::new();
+    dup_headers.append(
+        ORIGIN,
+        HeaderValue::from_static("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    dup_headers.append(
+        ORIGIN,
+        HeaderValue::from_static("chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    );
+    assert_eq!(validated_clipper_origin(&dup_headers), Err(()));
+
+    let mut non_utf8_headers = HeaderMap::new();
+    non_utf8_headers.insert(ORIGIN, HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+    assert_eq!(validated_clipper_origin(&non_utf8_headers), Err(()));
+
+    // 3. yaml_double_quoted 与 render_clipped_markdown 边界分支
+    assert_eq!(
+        yaml_double_quoted("a\\b\"c\nd\re\tf\x07"),
+        "\"a\\\\b\\\"c\\nd\\re\\tf\""
+    );
+    let rendered = render_clipped_markdown(
+        "   ",
+        "javascript:alert(1)",
+        "2026-12-22T00:00:00Z",
+        "第一行\r\n第二行",
+    );
+    assert!(rendered.contains("title: \"Untitled Clip\"\n"));
+    assert!(rendered.contains("source_url: \"\"\n"));
+    assert!(rendered.contains("\n\n第一行\n第二行\n"));
+
+    // 4. extract_dir_name 与 normalized_dedup_key
+    let root_name = extract_dir_name(Path::new("/"));
+    assert!(root_name == "/" || root_name == "\\", "got: {root_name}");
+    let key = normalized_dedup_key(Path::new("/tmp/DemoBook"));
+    assert!(!key.is_empty());
+}
+
+async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipperServer {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind loopback ephemeral port");
+    let port = listener.local_addr().expect("local addr").port();
+    let patched_state = Arc::new(ServerState {
+        tokens: state.tokens.clone(),
+        port,
+        registry: Arc::clone(&state.registry),
+        ctx: Arc::clone(&state.ctx),
+        sessions: Arc::clone(&state.sessions),
+        trusted_workspaces: Arc::clone(&state.trusted_workspaces),
+        granted_scope: state.granted_scope,
+        revoked: std::sync::atomic::AtomicBool::new(
+            state.revoked.load(std::sync::atomic::Ordering::Acquire),
+        ),
+        rate_limiter: RateLimiter::default_policy(),
+    });
+    let app = router(patched_state);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback reqwest client");
+    TestClipperServer {
+        base_url: format!("http://127.0.0.1:{port}"),
+        client,
+        handle,
+    }
+}
+
+#[tokio::test]
+async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_backoff() {
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+
+    // 1. 直接验证 verify_clipper_guards 的 Host 拒绝、撤销令牌、速率限制与认证退避
+    let state_limited = ServerState {
+        tokens: test_tokens("guard-tok"),
+        port: 18444,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 1),
+    };
+
+    let mut bad_host = HeaderMap::new();
+    bad_host.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("evil.example:18444"),
+    );
+    let err_host = verify_clipper_guards(&state_limited, &bad_host, 1).unwrap_err();
+    assert_eq!(err_host.status(), StatusCode::FORBIDDEN);
+
+    let mut ok_headers = HeaderMap::new();
+    ok_headers.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18444"),
+    );
+    ok_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer guard-tok"));
+    assert!(verify_clipper_guards(&state_limited, &ok_headers, 2).is_ok());
+    // 超过单窗口 1 次配额 → 429 rate_limited
+    let err_rl = verify_clipper_guards(&state_limited, &ok_headers, 3).unwrap_err();
+    assert_eq!(err_rl.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 2. 令牌撤销 → 401 auth_revoked
+    let state_revoked = ServerState {
+        tokens: test_tokens("guard-tok"),
+        port: 18444,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(true),
+        rate_limiter: RateLimiter::default_policy(),
+    };
+    let err_revoked = verify_clipper_guards(&state_revoked, &ok_headers, 4).unwrap_err();
+    assert_eq!(err_revoked.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. 连续认证失败触发 429 auth_backoff
+    let state_backoff = ServerState {
+        tokens: test_tokens("guard-tok"),
+        port: 18444,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 100),
+    };
+    let mut bad_auth = HeaderMap::new();
+    bad_auth.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18444"),
+    );
+    bad_auth.insert(AUTHORIZATION, HeaderValue::from_static("Bearer nope"));
+    let mut saw_backoff = false;
+    for i in 0..20u64 {
+        let resp = verify_clipper_guards(&state_backoff, &bad_auth, 10 + i).unwrap_err();
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            saw_backoff = true;
+            break;
+        }
+    }
+    assert!(
+        saw_backoff,
+        "repeated auth failures must trigger 429 auth_backoff"
+    );
+
+    // 4. OPTIONS 端点：非法 Host(403)、非法 Origin(403)、无 Origin(204)
+    let state_arc = Arc::new(state_backoff);
+    let resp_opt_host = handle_clipper_options(State(Arc::clone(&state_arc)), bad_host).await;
+    assert_eq!(resp_opt_host.status(), StatusCode::FORBIDDEN);
+
+    let mut bad_origin_headers = HeaderMap::new();
+    bad_origin_headers.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18444"),
+    );
+    bad_origin_headers.insert(ORIGIN, HeaderValue::from_static("https://evil.example"));
+    let resp_opt_origin =
+        handle_clipper_options(State(Arc::clone(&state_arc)), bad_origin_headers).await;
+    assert_eq!(resp_opt_origin.status(), StatusCode::FORBIDDEN);
+
+    let mut plain_host = HeaderMap::new();
+    plain_host.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18444"),
+    );
+    let resp_opt_plain = handle_clipper_options(State(Arc::clone(&state_arc)), plain_host).await;
+    assert_eq!(resp_opt_plain.status(), StatusCode::NO_CONTENT);
+
+    // 5. GET /clipper/projects 与 POST /clipper/clip 鉴权失败 + 非法 JSON 400
+    let srv = spawn_clipper_server("clip-edge-token", trusted).await;
+    let resp_proj_unauth = srv
+        .client
+        .get(format!("{}/clipper/projects", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_proj_unauth.status().as_u16(), 401);
+
+    let resp_clip_unauth = srv
+        .client
+        .post(format!("{}/clipper/clip", srv.base_url))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_clip_unauth.status().as_u16(), 401);
+
+    let resp_bad_json = srv
+        .client
+        .post(format!("{}/clipper/clip", srv.base_url))
+        .header("Authorization", "Bearer clip-edge-token")
+        .header("Content-Type", "application/json")
+        .body("{not valid json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_bad_json.status().as_u16(), 400);
+}
+
+#[tokio::test]
+async fn clipper_projects_merges_active_bridge_project_and_dedups_trusted_roots() {
+    let active_dir = make_temp_project("active-bridge");
+    let second_dir = make_temp_project("second-trusted");
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted
+        .add_root(&active_dir.to_string_lossy())
+        .expect("register active");
+    trusted
+        .add_root(&second_dir.to_string_lossy())
+        .expect("register second");
+
+    let mut ctx = ToolContext::for_test();
+    let bridge_clone = ctx.bridge.clone();
+    let active_path_str = active_dir.to_string_lossy().to_string();
+    ctx.emit_event = Some(Arc::new(move |_event, payload| {
+        if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
+            bridge_clone.resolve(
+                id,
+                crate::mcp_server::state_bridge::BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({
+                        "projectPath": active_path_str,
+                        "projectName": "当前在写小说",
+                    })),
+                    error: None,
+                },
+            );
+        }
+        Ok(())
+    }));
+
+    let state = Arc::new(ServerState {
+        tokens: test_tokens("bridge-tok"),
+        port: 0,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ctx),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: trusted,
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    });
+    let srv = spawn_clipper_server_with_state(state).await;
+
+    let resp = srv
+        .client
+        .get(format!("{}/clipper/projects", srv.base_url))
+        .header("Authorization", "Bearer bridge-tok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    let projects = body["projects"].as_array().expect("projects array");
+    assert_eq!(
+        projects.len(),
+        2,
+        "active project must be deduplicated against trusted roots"
+    );
+    assert_eq!(projects[0]["current"], json!(true));
+    assert_eq!(projects[0]["name"], json!("当前在写小说"));
+    assert_eq!(projects[1]["current"], json!(false));
+
+    let _ = fs::remove_dir_all(&active_dir);
+    let _ = fs::remove_dir_all(&second_dir);
+
+    // 验证状态桥回退键名 ("path" / 缺省名称) 分支
+    let fallback_dir = make_temp_project("bridge-fallback-key");
+    let trusted2 = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted2
+        .add_root(&fallback_dir.to_string_lossy())
+        .expect("register fallback");
+    let mut ctx2 = ToolContext::for_test();
+    let bridge2 = ctx2.bridge.clone();
+    let fallback_path_str = fallback_dir.to_string_lossy().to_string();
+    ctx2.emit_event = Some(Arc::new(move |_event, payload| {
+        if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
+            bridge2.resolve(
+                id,
+                crate::mcp_server::state_bridge::BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({
+                        "path": fallback_path_str,
+                        "name": "   ",
+                    })),
+                    error: None,
+                },
+            );
+        }
+        Ok(())
+    }));
+    let state2 = Arc::new(ServerState {
+        tokens: test_tokens("bridge-tok-2"),
+        port: 0,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ctx2),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: trusted2,
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    });
+    let entries2 = collect_registered_projects(&state2).await;
+    assert_eq!(entries2.len(), 1);
+    assert!(entries2[0].current);
+    assert_eq!(
+        entries2[0].name,
+        fallback_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+    );
+    let _ = fs::remove_dir_all(&fallback_dir);
+}
+
+#[test]
+fn clipper_write_and_validate_cover_validation_collision_size_and_symlink_errors() {
+    let proj_dir = make_temp_project("write-edges");
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted
+        .add_root(&proj_dir.to_string_lossy())
+        .expect("register trusted workspace");
+    let state = ServerState {
+        tokens: test_tokens("write-edge-tok"),
+        port: 18445,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: trusted,
+        granted_scope: SessionScope::Read,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    };
+
+    // 1. validate_registered_project_dir 错误分支
+    assert_eq!(
+        validate_registered_project_dir(&state, "   ")
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        validate_registered_project_dir(&state, "/tmp/bad\0path")
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        validate_registered_project_dir(&state, "relative/book")
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        validate_registered_project_dir(&state, "/").unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
+    let explicit_dir = make_temp_project("explicit-grant");
+    fs_scope::grant_dir_subtree(&explicit_dir).expect("grant explicit dir");
+    assert!(validate_registered_project_dir(&state, &explicit_dir.to_string_lossy()).is_ok());
+    let _ = fs::remove_dir_all(&explicit_dir);
+    let missing_dir = proj_dir.join("does-not-exist-subdir");
+    assert_eq!(
+        validate_registered_project_dir(&state, &missing_dir.to_string_lossy())
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let regular_file = proj_dir.join("not-a-dir.txt");
+    fs::write(&regular_file, b"hi").unwrap();
+    assert_eq!(
+        validate_registered_project_dir(&state, &regular_file.to_string_lossy())
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. 空正文 → 400
+    let empty_payload = ClipPayload {
+        title: "Empty".into(),
+        url: String::new(),
+        content: "   \n\t  ".into(),
+        project_path: proj_dir.to_string_lossy().to_string(),
+    };
+    assert_eq!(
+        write_clip_file(&state, &empty_payload).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 3. 连续写入同标题触发同名冲突后缀 -1.md
+    let ok_payload = ClipPayload {
+        title: "Same Title".into(),
+        url: "https://example.com/same".into(),
+        content: "body".into(),
+        project_path: proj_dir.to_string_lossy().to_string(),
+    };
+    let r1 = write_clip_file(&state, &ok_payload).expect("first clip");
+    let r2 = write_clip_file(&state, &ok_payload).expect("second clip");
+    assert_ne!(r1.file_name, r2.file_name);
+
+    // 4. 渲染后 Markdown 超 2 MiB → 413
+    let near_limit = ClipPayload {
+        title: "Overflow Render".into(),
+        url: "https://example.com/big".into(),
+        content: "x".repeat(CLIPPER_MAX_BODY_BYTES),
+        project_path: proj_dir.to_string_lossy().to_string(),
+    };
+    assert_eq!(
+        write_clip_file(&state, &near_limit).unwrap_err().0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // 5. sources/clipped 位置被普通文件占据 → create_dir_all 失败 500
+    let blocked_proj = make_temp_project("blocked-clipped");
+    state
+        .trusted_workspaces
+        .add_root(&blocked_proj.to_string_lossy())
+        .expect("register blocked proj");
+    fs::create_dir_all(blocked_proj.join("sources")).unwrap();
+    fs::write(blocked_proj.join("sources").join("clipped"), b"file").unwrap();
+    let blocked_payload = ClipPayload {
+        title: "Blocked".into(),
+        url: String::new(),
+        content: "body".into(),
+        project_path: blocked_proj.to_string_lossy().to_string(),
+    };
+    assert_eq!(
+        write_clip_file(&state, &blocked_payload).unwrap_err().0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    // 6. Unix 下验证 symlink 项目根目录与 symlink sources/clipped 拦截 → 403
+    #[cfg(unix)]
+    {
+        let link_proj = std::env::temp_dir().join(format!(
+            "niko-clipper-symlink-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::os::unix::fs::symlink(&proj_dir, &link_proj).unwrap();
+        assert_eq!(
+            validate_registered_project_dir(&state, &link_proj.to_string_lossy())
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let _ = fs::remove_file(&link_proj);
+
+        let sym_proj = make_temp_project("sym-clipped");
+        state
+            .trusted_workspaces
+            .add_root(&sym_proj.to_string_lossy())
+            .expect("register sym proj");
+        fs::create_dir_all(sym_proj.join("sources")).unwrap();
+        std::os::unix::fs::symlink(&proj_dir, sym_proj.join("sources").join("clipped")).unwrap();
+        let sym_payload = ClipPayload {
+            title: "Symlink".into(),
+            url: String::new(),
+            content: "body".into(),
+            project_path: sym_proj.to_string_lossy().to_string(),
+        };
+        assert_eq!(
+            write_clip_file(&state, &sym_payload).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        let _ = fs::remove_dir_all(&sym_proj);
+
+        // 只读 sources/clipped 触发原子落盘 500 错误分支（非 root 运行器有效）
+        use std::os::unix::fs::PermissionsExt;
+        let ro_proj = make_temp_project("ro-clipped");
+        state
+            .trusted_workspaces
+            .add_root(&ro_proj.to_string_lossy())
+            .expect("register ro proj");
+        let ro_clipped = ro_proj.join("sources").join("clipped");
+        fs::create_dir_all(&ro_clipped).unwrap();
+        let _ = fs::set_permissions(&ro_clipped, fs::Permissions::from_mode(0o555));
+        let ro_payload = ClipPayload {
+            title: "Readonly".into(),
+            url: String::new(),
+            content: "body".into(),
+            project_path: ro_proj.to_string_lossy().to_string(),
+        };
+        let ro_res = write_clip_file(&state, &ro_payload);
+        let _ = fs::set_permissions(&ro_clipped, fs::Permissions::from_mode(0o755));
+        if ro_res.is_err() {
+            assert_eq!(ro_res.unwrap_err().0, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let _ = fs::remove_dir_all(&ro_proj);
+    }
+
+    let _ = fs::remove_dir_all(&proj_dir);
+    let _ = fs::remove_dir_all(&blocked_proj);
 }

@@ -836,6 +836,13 @@ mod tests {
                 "http://100.100.100.200:80",
                 "http://[fe80::1]:8080",
                 "http://[fd00:ec2::254]:80",
+                "http://[::ffff:169.254.169.254]:80",
+                "http://[::ffff:100.100.100.200]:80",
+                "http://[::ffff:192.0.0.192]:80",
+                "http://192.0.0.192:80",
+                "http://sub.metadata.google.internal:80",
+                "http://sub.metadata.goog:80",
+                "http://:7890",
                 "socks5h://127.0.0.1:1080",
             ] {
                 let summary = apply_proxy_env(&ProxyConfig {

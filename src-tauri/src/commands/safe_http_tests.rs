@@ -1208,4 +1208,33 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
     }
     srv.await.unwrap();
     std::env::remove_var("HTTP_PROXY");
+
+    // 5) 补齐 validate_proxy_hop_policy 与 HTTPS 代理模式判定分支（云元数据 / 非回环私有 IP / HTTPS_PROXY）
+    let meta_validated = ValidatedOutboundUrl {
+        url: reqwest::Url::parse("https://169.254.169.254/latest/meta-data/").unwrap(),
+        is_local_http: false,
+        domain: None,
+        port: 443,
+    };
+    assert!(validate_proxy_hop_policy(&meta_validated)
+        .unwrap_err()
+        .contains("cloud metadata/link-local"));
+
+    let private_https = ValidatedOutboundUrl {
+        url: reqwest::Url::parse("https://10.0.0.8/v1").unwrap(),
+        is_local_http: false,
+        domain: None,
+        port: 443,
+    };
+    assert!(validate_proxy_hop_policy(&private_https)
+        .unwrap_err()
+        .contains("private/reserved"));
+
+    let public_https = validate_outbound_url_policy("https://api.example.com/v1").unwrap();
+    assert!(!should_use_proxy_for_url(&public_https));
+    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:7890");
+    assert!(has_configured_proxy_for_scheme("https"));
+    assert!(should_use_proxy_for_url(&public_https));
+    assert!(build_hop_client(&public_https, None, Some(1_000)).is_ok());
+    std::env::remove_var("HTTPS_PROXY");
 }

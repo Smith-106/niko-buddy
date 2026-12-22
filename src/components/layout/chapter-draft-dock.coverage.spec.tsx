@@ -736,9 +736,13 @@ describe("ChapterDraftDock coverage", () => {
 
     // 2) 再次点击 dA 进入确认态，再切换到 dB（触发 cancelDraftConfirmation for previous draft 失败分支）
     fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-a"))
-    await screen.findByTestId("chapter-draft-confirm")
+    await waitFor(() => {
+      expect(screen.getByTestId("chapter-draft-confirm").textContent).toContain("第01章")
+    })
     fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-b"))
-    await screen.findByTestId("chapter-draft-confirm")
+    await waitFor(() => {
+      expect(screen.getByTestId("chapter-draft-confirm").textContent).toContain("第02章")
+    })
 
     // 3) 点击取消按钮（触发 persistLifecycle 清理）
     fireEvent.click(screen.getByTestId("chapter-draft-confirm-cancel"))
