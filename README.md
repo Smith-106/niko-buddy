@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-rc.5-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.49.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,14 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0-rc.5（2026-12-20 发布，当前主干版本）
+## v2.49.0（2026-12-22 发布，当前主干版本）
 
-**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.5_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-22 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0_windows_X64.exe` / 便携版 `niko-buddy_2.49.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。
-- 在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。
-- 承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。
-- 将 @tauri-apps/plugin-updater 同步升级至 ~2.14.1 以匹配 Rust tauri-plugin-updater 2.14.1，并在 check-consistency.mjs 新增 JS↔Rust Tauri 插件版本对齐门禁。
+- 正式发布 v2.49.0 纯 Windows x64 签名稳定版，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
+- 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。
+- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，将双平台 Rust 三维覆盖率防回退基线上调至 98%+。
+- 修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7790,
-  "loc": 476950
+  "edges": 7791,
+  "loc": 477483
  },
  "modules": [
   {
@@ -545,7 +545,7 @@
   {
    "p": "src/components/chat/chat-model-selector.tsx",
    "s": 16,
-   "l": 350,
+   "l": 362,
    "r": true,
    "o": false,
    "x": false,
@@ -725,7 +725,7 @@
   {
    "p": "src/components/chat/chat-panel-llm-config.ts",
    "s": 16,
-   "l": 77,
+   "l": 70,
    "r": true,
    "o": false,
    "x": false,
@@ -2351,7 +2351,7 @@
   {
    "p": "src/components/layout/command-palette.tsx",
    "s": 16,
-   "l": 554,
+   "l": 562,
    "r": true,
    "o": false,
    "x": false,
@@ -4250,7 +4250,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view.tsx",
    "s": 16,
-   "l": 1168,
+   "l": 1172,
    "r": true,
    "o": false,
    "x": false,
@@ -4434,7 +4434,7 @@
   {
    "p": "src/components/novel/backup-export-view.tsx",
    "s": 16,
-   "l": 1103,
+   "l": 1123,
    "r": true,
    "o": false,
    "x": false,
@@ -5590,7 +5590,7 @@
   {
    "p": "src/components/novel/director-view.tsx",
    "s": 16,
-   "l": 703,
+   "l": 776,
    "r": true,
    "o": false,
    "x": false,
@@ -5610,6 +5610,7 @@
     1033,
     1133,
     1317,
+    1375,
     1388,
     1426
    ],
@@ -9391,7 +9392,7 @@
   {
    "p": "src/components/settings/sections/custom-provider-cards.tsx",
    "s": 16,
-   "l": 977,
+   "l": 998,
    "r": true,
    "o": false,
    "x": false,
@@ -9446,7 +9447,7 @@
   {
    "p": "src/components/settings/sections/embedding-section.tsx",
    "s": 16,
-   "l": 587,
+   "l": 592,
    "r": true,
    "o": false,
    "x": false,
@@ -9623,7 +9624,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-section.tsx",
    "s": 16,
-   "l": 331,
+   "l": 342,
    "r": true,
    "o": false,
    "x": false,
@@ -9652,7 +9653,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-widgets.tsx",
    "s": 16,
-   "l": 1102,
+   "l": 1111,
    "r": true,
    "o": false,
    "x": false,
@@ -9966,7 +9967,7 @@
   {
    "p": "src/components/settings/sections/saved-models-manager.tsx",
    "s": 16,
-   "l": 307,
+   "l": 309,
    "r": true,
    "o": false,
    "x": false,
@@ -10709,7 +10710,7 @@
   {
    "p": "src/components/timemachine/SnapshotTimeline.tsx",
    "s": 16,
-   "l": 365,
+   "l": 369,
    "r": true,
    "o": false,
    "x": false,
@@ -11799,7 +11800,7 @@
   {
    "p": "src/lib/antigravity-acp-client.ts",
    "s": 18,
-   "l": 1144,
+   "l": 1152,
    "r": true,
    "o": false,
    "x": false,
@@ -11954,7 +11955,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3326,
+   "l": 3345,
    "r": true,
    "o": false,
    "x": false,
@@ -12508,7 +12509,7 @@
   {
    "p": "src/lib/embedding.ts",
    "s": 18,
-   "l": 1199,
+   "l": 1198,
    "r": true,
    "o": false,
    "x": false,
@@ -13137,7 +13138,7 @@
   {
    "p": "src/lib/llm-client.ts",
    "s": 18,
-   "l": 1156,
+   "l": 1193,
    "r": true,
    "o": false,
    "x": false,
@@ -13275,7 +13276,7 @@
   {
    "p": "src/lib/llm-providers-openai.ts",
    "s": 18,
-   "l": 408,
+   "l": 409,
    "r": true,
    "o": false,
    "x": false,
@@ -13355,7 +13356,7 @@
   {
    "p": "src/lib/llm-resilience.ts",
    "s": 18,
-   "l": 482,
+   "l": 509,
    "r": true,
    "o": false,
    "x": false,
@@ -15526,7 +15527,7 @@
   {
    "p": "src/lib/novel/canon/numeric-fact-checker.ts",
    "s": 9,
-   "l": 744,
+   "l": 798,
    "r": true,
    "o": false,
    "x": false,
@@ -16477,7 +16478,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-pareto-selector.ts",
    "s": 18,
-   "l": 364,
+   "l": 366,
    "r": true,
    "o": false,
    "x": false,
@@ -16545,7 +16546,7 @@
   {
    "p": "src/lib/novel/chapter/deep-chapter-review-repair-helpers.ts",
    "s": 10,
-   "l": 967,
+   "l": 969,
    "r": true,
    "o": false,
    "x": false,
@@ -19608,7 +19609,7 @@
   {
    "p": "src/lib/novel/de-ai/mechanical-slop-core.ts",
    "s": 18,
-   "l": 535,
+   "l": 575,
    "r": true,
    "o": false,
    "x": false,
@@ -19620,7 +19621,7 @@
   {
    "p": "src/lib/novel/de-ai/mechanical-slop-detector.ts",
    "s": 18,
-   "l": 821,
+   "l": 822,
    "r": true,
    "o": false,
    "x": false,
@@ -22480,7 +22481,7 @@
   {
    "p": "src/lib/novel/review/dimension-review-adapter.ts",
    "s": 10,
-   "l": 1024,
+   "l": 1036,
    "r": true,
    "o": false,
    "x": false,
@@ -22861,7 +22862,7 @@
   {
    "p": "src/lib/novel/review/review-stage-runner.ts",
    "s": 10,
-   "l": 271,
+   "l": 279,
    "r": true,
    "o": false,
    "x": false,
@@ -24046,7 +24047,7 @@
   {
    "p": "src/lib/novel/tools/model-resolver.ts",
    "s": 18,
-   "l": 192,
+   "l": 203,
    "r": true,
    "o": false,
    "x": false,
@@ -24544,7 +24545,7 @@
   {
    "p": "src/lib/reasoning-retry.ts",
    "s": 18,
-   "l": 43,
+   "l": 157,
    "r": true,
    "o": false,
    "x": false,
@@ -24641,7 +24642,7 @@
   {
    "p": "src/lib/rerank-api.ts",
    "s": 18,
-   "l": 117,
+   "l": 124,
    "r": true,
    "o": false,
    "x": false,
@@ -24654,7 +24655,7 @@
   {
    "p": "src/lib/rerank.ts",
    "s": 18,
-   "l": 498,
+   "l": 513,
    "r": true,
    "o": false,
    "x": false,
@@ -24805,7 +24806,7 @@
   {
    "p": "src/lib/settings-model-test.ts",
    "s": 18,
-   "l": 209,
+   "l": 221,
    "r": true,
    "o": false,
    "x": false,
@@ -25497,7 +25498,7 @@
   {
    "p": "src/stores/antigravity-acp-store-helpers.ts",
    "s": 17,
-   "l": 756,
+   "l": 758,
    "r": true,
    "o": false,
    "x": false,

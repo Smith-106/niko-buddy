@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0（2026-12-22）：十维工程架构升级、路线 B 八项回流与 51 篇网文技法库接入、Rust 三维覆盖率双平台 98%+ 及 agy 1.6.1 / 实机联测 / 推理审稿链路修复正式版。
+    version: "2.49.0",
+    date: "2026-12-22",
+    highlights: {
+      en: [
+        "Promoted the v2.49.0 milestone to stable Windows x64 signed release, delivering domain-modularized src/lib/novel/, Rust-to-TS IPC contract generation, default dual-KB routing with local Rust hybrid rerank, SSRF/CSP/Ed25519 hardening, CycloneDX 1.5 SBOM, and SLSA provenance.",
+        "Completed 8 selective Track B backports (ACP lexer, pure Rust DOCX, fs_scope guards, Milkdown/Mermaid, and deep-chapter/Worker hardening), integrated 51 web-novel-craft guides into the runtime skill library and read-only MCP search, and aligned @tauri-apps/plugin-updater to ~2.14.1 with JS/Rust parity gates.",
+        "Raised the dual-platform Rust 3D coverage baseline above 98% across Waves 1 to 3 with unified blocking-command guards, zero-closure error context infrastructure, and deterministic test isolation.",
+        "Fixed agy 1.6.1 underscore MCP tool name compatibility, TUN proxy interception / model routing / MCP / UI defects found in live desktop testing, and reasoning-model review budget truncation, cross-chapter ordinal false positives, and proper-noun conservation false rollbacks.",
+      ],
+      zh: [
+        "正式发布 v2.49.0 纯 Windows x64 签名稳定版，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。",
+        "完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。",
+        "统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，将双平台 Rust 三维覆盖率防回退基线上调至 98%+。",
+        "修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。",
+      ],
+    },
+  },
+  {
     // 2.49.0-rc.5（2026-12-20）：修复 Windows 发布作业 Check release cadence 步骤在默认 PowerShell 下无法展开 bash 环境变量 $GITHUB_REF_NAME 的问题，完成纯 Windows x64 签名打包与 prerelease 交付。
     version: "2.49.0-rc.5",
     date: "2026-12-20",

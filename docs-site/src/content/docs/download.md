@@ -8,19 +8,19 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.49.0-rc.5**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
+**v2.49.0**（2026-12-22 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.49.0-rc.5](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.5) 获取构建资产（Windows x64）：
-  - Windows x64 安装包：`niko-buddy_2.49.0-rc.5_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.5_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.5_sbom.cdx.json`
+- 前往 [GitHub Releases v2.49.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0) 获取构建资产（Windows x64）：
+  - Windows x64 安装包：`niko-buddy_2.49.0_windows_X64.exe`（配签名 `niko-buddy_2.49.0_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.49.0_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0_sbom.cdx.json`
 
-### v2.49.0-rc.5 更新要点
+### v2.49.0 更新要点
 
-- 为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。
-- 在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。
-- 承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。
-- 将 @tauri-apps/plugin-updater 同步升级至 ~2.14.1 以匹配 Rust tauri-plugin-updater 2.14.1，并在 check-consistency.mjs 新增 JS↔Rust Tauri 插件版本对齐门禁。
+- 正式发布 v2.49.0 纯 Windows x64 签名稳定版，完整交付 src/lib/novel/ 域模块化重构、Rust↔TS IPC 强类型契约生成、默认开启双库路由与 Rust 本地混合重排、SSRF/CSP/Ed25519 纵深安全加固，以及 CycloneDX 1.5 SBOM 与 SLSA 构建溯源。
+- 完成路线 B 八项选择性回流（ACP 词法、纯 Rust DOCX、fs_scope 守卫、Milkdown/Mermaid 与深章/Worker 加固），接入 51 篇 web-novel-craft 写作手册至运行时技能库与只读 MCP 检索，并将 @tauri-apps/plugin-updater 对齐至 ~2.14.1 配套 JS↔Rust 一致性门禁。
+- 统一 Rust 阻塞命令守护与零闭包错误上下文底座，完成 Wave 1–3 全域单测与竞态清零，将双平台 Rust 三维覆盖率防回退基线上调至 98%+。
+- 修复 agy 1.6.1 下划线 MCP 工具名兼容、实机联测暴露的 TUN 代理拦截/模型路由/MCP 协议/交互视觉缺陷，以及推理模型审稿预算与六维补全截断、跨章序数误报与专名守恒误回滚。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -484,13 +484,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.49.0-rc.5**（2026-12-20 发布）。
+当前版本为 **v2.49.0**（2026-12-22 发布）。
 
-下载 [`niko-buddy_2.49.0-rc.5_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.5/niko-buddy_2.49.0-rc.5_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.49.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.5/niko-buddy_2.49.0-rc.5_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.49.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

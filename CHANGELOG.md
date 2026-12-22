@@ -7,6 +7,25 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0] - 2026-12-22
+
+> 十维工程架构升级、51 篇网文技法库、98%+ Rust 双平台覆盖率与纯 Windows x64 签名发布正式版（自 `v2.48.2` / `v2.49.0-rc.5` 正式晋升）：完整承接 `v2.49.0-rc.1`–`rc.5` 的域模块化重构、IPC 强类型契约生成、双库路由与本地混合重排、SSRF/CSP/ACL/Ed25519 纵深安全加固与 Windows x64 签名供应链流水线，并合入路线 B 八项选择性回流、51 篇 `web-novel-craft` 写作手册接入、Rust 三维覆盖率双平台 98%+ 达标以及实机联测与推理模型审稿链路三项定向修复。
+
+### Added
+
+- **路线 B 八项选择性回流与 51 篇网文技法手册接入**：回流 ACP 词法分析、纯 Rust DOCX 导出、`fs_scope` 边界守卫、Milkdown/Mermaid 编辑与深章/Worker 加固；将 51 篇 `web-novel-craft` 写作手册完整接入运行时技能库与只读 MCP 检索。
+- **插件一致性门禁与 SemVer 分级发布节奏**：将 `@tauri-apps/plugin-updater` 同步升级至 `~2.14.1` 并新增 JS↔Rust Tauri 插件版本一致性校验，按 SemVer 分级修订发布节奏规则并收敛至纯 Windows x64 签名交付。
+
+### Changed
+
+- **Rust 后端三维覆盖率双平台基线上调至 98%+**：统一 Rust 阻塞命令守护与零闭包错误上下文基础设施，推进 Wave 1–3 全域 Rust 单测与跨平台覆盖率补强并消除多处并发端口、全局缓存与临时目录清理竞态。
+
+### Fixed
+
+- **兼容 agy 1.6.1 下划线 MCP 工具名与最新协议**：更新 `mcp_server` 与 `antigravity-acp` 协议及工具注册/路由适配，保障外部 Agent 控制面稳定互联。
+- **修复实机联测暴露的代理、路由、协议与交互视觉缺陷**：解决 TUN 代理拦截、模型路由偏差、MCP 协议边界与前端交互视觉问题。
+- **修复推理模型审稿与一致性守卫边界误判**：修正推理模型审稿预算与六维补全截断，消除跨章序数误报与专名守恒误回滚。
+
 ## [2.49.0-rc.5] - 2026-12-20
 
 > 纯 Windows x64 签名构建 `Check release cadence` Shell 修复候选版（prerelease 渠道验证）：修复 `build-windows` 在 `windows-latest` 默认 `pwsh` 下无法展开 `"$GITHUB_REF_NAME"` 的阻断，承接 14/14 全绿 Release CI Gate 完成纯 Windows x64 签名发版。
