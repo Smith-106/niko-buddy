@@ -432,4 +432,58 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         detect_tool_naming_style(None, Some("claude-code"), &empty_hdr),
         session::ToolNamingStyle::Dot
     );
+
+    // Additional query/header edge cases for resolve_requested_tool_naming & detect_tool_naming_style
+    assert_eq!(
+        resolve_requested_tool_naming(Some("&flagonly&tool_names=dot"), &empty_hdr).unwrap(),
+        Some(session::ToolNamingStyle::Dot)
+    );
+    assert!(resolve_requested_tool_naming(Some("tool_names"), &empty_hdr).is_err());
+
+    let mut dup_naming_hdr = HeaderMap::new();
+    dup_naming_hdr.append("x-niko-tool-names", HeaderValue::from_static("dot"));
+    dup_naming_hdr.append("x-niko-tool-names", HeaderValue::from_static("underscore"));
+    assert!(resolve_requested_tool_naming(None, &dup_naming_hdr).is_err());
+
+    let mut non_utf8_naming_hdr = HeaderMap::new();
+    non_utf8_naming_hdr.insert(
+        "x-niko-tool-names",
+        HeaderValue::from_bytes(&[0xFF]).unwrap(),
+    );
+    assert!(resolve_requested_tool_naming(None, &non_utf8_naming_hdr).is_err());
+
+    let mut bad_val_naming_hdr = HeaderMap::new();
+    bad_val_naming_hdr.insert("x-niko-tool-names", HeaderValue::from_static("kebab"));
+    let bad_hdr_err = resolve_requested_tool_naming(None, &bad_val_naming_hdr).unwrap_err();
+    assert!(bad_hdr_err.contains("kebab"), "got: {bad_hdr_err}");
+
+    let mut ok_under_hdr = HeaderMap::new();
+    ok_under_hdr.insert("x-niko-tool-names", HeaderValue::from_static("underscore"));
+    assert_eq!(
+        resolve_requested_tool_naming(None, &ok_under_hdr).unwrap(),
+        Some(session::ToolNamingStyle::Underscore)
+    );
+    assert_eq!(
+        resolve_requested_tool_naming(Some("tool_names=underscore"), &ok_under_hdr).unwrap(),
+        Some(session::ToolNamingStyle::Underscore)
+    );
+
+    let mut agy_short_ua = HeaderMap::new();
+    agy_short_ua.insert(
+        axum::http::header::USER_AGENT,
+        HeaderValue::from_static("Antigravity/1.6.1"),
+    );
+    assert_eq!(
+        detect_tool_naming_style(None, None, &agy_short_ua),
+        session::ToolNamingStyle::Underscore
+    );
+    let mut other_ua = HeaderMap::new();
+    other_ua.insert(
+        axum::http::header::USER_AGENT,
+        HeaderValue::from_static("curl/8.0"),
+    );
+    assert_eq!(
+        detect_tool_naming_style(None, None, &other_ua),
+        session::ToolNamingStyle::Dot
+    );
 }

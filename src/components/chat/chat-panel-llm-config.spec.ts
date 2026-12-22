@@ -210,4 +210,14 @@ describe("resolveEffectiveChatLlmConfig", () => {
       model: "deepseek-v4.1-flash",
     })
   })
+
+  it("自带斜杠模型与当前 llmConfig.model 完全一致且无 provider 命中时原样返回 llmConfig", () => {
+    const slashBase: LlmConfig = { ...BASE_CONFIG, model: "org/model-v1" }
+    const out = resolveEffectiveChatLlmConfig({
+      aiChatModel: "org/model-v1",
+      llmConfig: slashBase,
+      providerConfigs: {},
+    })
+    expect(out).toBe(slashBase)
+  })
 })

@@ -244,6 +244,141 @@ mod unix_w3c5 {
         )
         .await;
     }
+
+    #[tokio::test]
+    async fn w3c9_unix_session_close_on_reset_and_skip_same_session_load() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-acp-sess-w3c9-close-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let close_log = tmp.join("closed.log");
+
+        let script = tmp.join("mock-close-session.sh");
+        let script_body = format!(
+            "#!/bin/sh\n\
+             new_idx=0\n\
+             while IFS= read -r line; do\n\
+               req_id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+               case \"$line\" in\n\
+                 *'\"initialize\"'*)\n\
+                   printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"mock\",\"version\":\"1.6.1\"}},\"agentCapabilities\":{{\"mcpCapabilities\":{{\"http\":true}},\"sessionCapabilities\":{{\"load\":{{}},\"close\":{{}}}}}}}}}}\\n' \"$req_id\"\n\
+                   ;;\n\
+                 *'\"session/new\"'*)\n\
+                   new_idx=$((new_idx + 1))\n\
+                   printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"sess-new-%d\"}}}}\\n' \"$req_id\" \"$new_idx\"\n\
+                   ;;\n\
+                 *'\"session/load\"'*)\n\
+                   printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$req_id\"\n\
+                   ;;\n\
+                 *'\"session/close\"'*)\n\
+                   closed_sid=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"sessionId\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                   printf '%s\\n' \"$closed_sid\" >> '{}'\n\
+                   printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$req_id\"\n\
+                   ;;\n\
+                 *) : ;;\n\
+               esac\n\
+             done\n",
+            close_log.display()
+        );
+        std::fs::write(&script, script_body).expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+
+        let state = AntigravityAcpState::default();
+        let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
+        spawn_and_initialize_slot_connection_with_bin(
+            &target,
+            &state,
+            AcpRoleSlot::Writer,
+            &tmp,
+            true,
+            &script,
+        )
+        .await
+        .expect("init ok");
+
+        let container = state.slot_container(AcpRoleSlot::Writer);
+        let tmp_str = tmp.to_string_lossy().into_owned();
+
+        // 1. Create initial session (`sess-new-1`): no prior session to close.
+        let s1 = new_session_on_container(
+            &state,
+            container,
+            &NoopMcpSource,
+            &target,
+            tmp_str.clone(),
+            Some(false),
+            ToolProfile::WriterSub,
+            false,
+            None,
+        )
+        .await
+        .expect("new session 1");
+        assert_eq!(s1.session_id, "sess-new-1");
+        assert!(!close_log.exists(), "no prior session should be closed yet");
+
+        // 2. Loading the SAME session id skips `session/close` (`Some(old) == skip_close_session_id`).
+        let loaded_same = load_session_on_container(
+            &state,
+            container,
+            &NoopMcpSource,
+            &target,
+            "sess-new-1".to_string(),
+            tmp_str.clone(),
+            Some(false),
+            None,
+            false,
+        )
+        .await
+        .expect("reload same session");
+        assert_eq!(loaded_same.session_id, "sess-new-1");
+        assert!(
+            !close_log.exists(),
+            "reloading the same sessionId must skip session/close"
+        );
+
+        // 3. Loading a DIFFERENT session id sends `session/close` for `sess-new-1`.
+        let loaded_other = load_session_on_container(
+            &state,
+            container,
+            &NoopMcpSource,
+            &target,
+            "sess-other".to_string(),
+            tmp_str.clone(),
+            Some(false),
+            None,
+            false,
+        )
+        .await
+        .expect("load different session");
+        assert_eq!(loaded_other.session_id, "sess-other");
+
+        // 4. Creating a brand-new session via `prepare_slot_session_reset` sends `session/close` for `sess-other`.
+        let s2 = new_session_on_container(
+            &state,
+            container,
+            &NoopMcpSource,
+            &target,
+            tmp_str,
+            Some(false),
+            ToolProfile::WriterSub,
+            false,
+            None,
+        )
+        .await
+        .expect("new session 2");
+        assert_eq!(s2.session_id, "sess-new-2");
+
+        let closed_text = std::fs::read_to_string(&close_log).expect("read closed.log");
+        let closed_lines: Vec<&str> = closed_text.lines().collect();
+        assert_eq!(closed_lines, vec!["sess-new-1", "sess-other"]);
+
+        state.stop_sync();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 #[tokio::test]

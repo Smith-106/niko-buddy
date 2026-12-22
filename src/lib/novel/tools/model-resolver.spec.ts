@@ -519,5 +519,26 @@ describe("model-resolver", () => {
         resolveOptionalRoleModel(seatConfig, configuredNovel, "canon_audit", { providerConfigs: {} }).model,
       ).toBe("canon-m")
     })
+
+    it("covers slash-preserving baseConfig identity, undefined novelConfig fields, and consensus store fallback", () => {
+      const slashBase: LlmConfig = { ...baseConfig, model: "org/model-v1" }
+      expect(resolveModelConfig("org/model-v1", slashBase, {})).toBe(slashBase)
+
+      const sparseNovel = {} as NovelConfig
+      expect(resolveNovelModel(baseConfig, sparseNovel, "writing", { providerConfigs: {}, aiChatModel: "", defaultLlmModel: "" })).toBe(
+        baseConfig,
+      )
+      expect(resolveOptionalRoleModel(baseConfig, sparseNovel, "planner")).toBe(baseConfig)
+      expect(resolveOptionalRoleModel(baseConfig, sparseNovel, "polish")).toBe(baseConfig)
+
+      mocks.getState.mockReturnValue({ providerConfigs: { anthropic: overrideWithSaved } })
+      const withoutSnapshot = resolveConsensusModels(["anthropic/claude-sonnet-4"], baseConfig, sparseNovel)
+      expect(withoutSnapshot).toHaveLength(1)
+      expect(withoutSnapshot[0]!.model).toBe("claude-sonnet-4")
+
+      const partialSnapshot = resolveConsensusModels(["anthropic/claude-opus-4"], baseConfig, sparseNovel, {})
+      expect(partialSnapshot).toHaveLength(1)
+      expect(partialSnapshot[0]!.model).toBe("claude-opus-4")
+    })
   })
 })

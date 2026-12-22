@@ -68,6 +68,7 @@
   },
   "overrides": {
     "handlebars": "^4.7.10",
+    "parse5": "^8.1.1",
     "@milkdown/ctx": "^7.22.3",
     "@milkdown/core": "^7.22.3",
     "@milkdown/plugin-math": {

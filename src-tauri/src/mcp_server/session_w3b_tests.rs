@@ -96,3 +96,61 @@ fn session_registry_recovers_from_poisoned_mutex() {
     assert!(reg.remove(&sid));
     assert!(reg.is_empty());
 }
+
+#[test]
+fn session_tool_naming_style_and_legacy_create_wrapper() {
+    assert_eq!(ToolNamingStyle::parse("dot"), Some(ToolNamingStyle::Dot));
+    assert_eq!(
+        ToolNamingStyle::parse("underscore"),
+        Some(ToolNamingStyle::Underscore)
+    );
+    assert_eq!(ToolNamingStyle::parse("unknown"), None);
+    assert_eq!(ToolNamingStyle::Dot.as_str(), "dot");
+    assert_eq!(ToolNamingStyle::Underscore.as_str(), "underscore");
+    assert_eq!(
+        ToolNamingStyle::Dot.format_tool_name("project.state"),
+        "project.state"
+    );
+    assert_eq!(
+        ToolNamingStyle::Underscore.format_tool_name("project.state"),
+        "project_state"
+    );
+
+    let reg = SessionRegistry::new();
+    let sid_dot = reg.create_with_client_profile_and_token(
+        SessionScope::Project,
+        Some("legacy-client".to_string()),
+        Some("1.0".to_string()),
+        ToolProfile::WriterSub,
+        ToolProfile::FullLegacy,
+    );
+    assert_eq!(
+        reg.validate_and_touch(
+            &sid_dot,
+            ToolProfile::FullLegacy,
+            Some(ToolProfile::WriterSub)
+        ),
+        ValidateSessionOutcome::Valid {
+            scope: SessionScope::Project,
+            profile: ToolProfile::WriterSub,
+            tool_naming: ToolNamingStyle::Dot,
+        }
+    );
+
+    let sid_under = reg.create_with_client_profile_token_and_naming(
+        SessionScope::Read,
+        Some("antigravity-client".to_string()),
+        Some("1.6.1".to_string()),
+        ToolProfile::Reviewer,
+        ToolProfile::Reviewer,
+        ToolNamingStyle::Underscore,
+    );
+    assert_eq!(
+        reg.validate_and_touch(&sid_under, ToolProfile::Reviewer, None),
+        ValidateSessionOutcome::Valid {
+            scope: SessionScope::Read,
+            profile: ToolProfile::Reviewer,
+            tool_naming: ToolNamingStyle::Underscore,
+        }
+    );
+}

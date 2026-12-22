@@ -3918,3 +3918,187 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
 
     server.stop();
 }
+
+#[tokio::test]
+async fn underscore_naming_rewrites_text_results_errors_and_rejects_bad_http_param() {
+    let srv_state = state("t");
+    let reg = &srv_state.registry;
+
+    // 1. format_tool_names_in_text: Dot early return, no-dot early return, trailing dots,
+    //    unknown dot tokens, plain words, and non-ASCII UTF-8 characters.
+    assert_eq!(
+        format_tool_names_in_text("call project.state.", reg, session::ToolNamingStyle::Dot),
+        "call project.state."
+    );
+    assert_eq!(
+        format_tool_names_in_text("no dots here", reg, session::ToolNamingStyle::Underscore),
+        "no dots here"
+    );
+    let formatted = format_tool_names_in_text(
+        "请改用 project.state.. 或 draft.list.，不要调用 foo.bar、v2.49.0、plain 或 a.！",
+        reg,
+        session::ToolNamingStyle::Underscore,
+    );
+    assert_eq!(
+        formatted,
+        "请改用 project_state.. 或 draft_list.，不要调用 foo.bar、v2.49.0、plain 或 a.！"
+    );
+
+    // 2. rewrite_tool_result_names: Dot no-op, Underscore across objects, arrays, nested containers, primitives.
+    let original = json!({
+        "recommendedTools": ["project.state", "not.registered", 42],
+        "replacementTools": ["chapter.write", "app.ping"],
+        "workflowHint": "next call project.state.",
+        "nextStep": "run draft.list",
+        "hint": "see rules.get",
+        "note": "check director.check",
+        "message": "done with outline.read.",
+        "nested": {
+            "hint": "use gate.check_mechanical."
+        },
+        "steps": [
+            { "nextStep": "call app.ping." },
+            "raw-string"
+        ],
+        "count": 3
+    });
+    let mut dot_val = original.clone();
+    rewrite_tool_result_names(&mut dot_val, reg, session::ToolNamingStyle::Dot);
+    assert_eq!(dot_val, original);
+
+    let mut under_val = original.clone();
+    rewrite_tool_result_names(&mut under_val, reg, session::ToolNamingStyle::Underscore);
+    assert_eq!(
+        under_val["recommendedTools"],
+        json!(["project_state", "not.registered", 42])
+    );
+    assert_eq!(
+        under_val["replacementTools"],
+        json!(["chapter_write", "app_ping"])
+    );
+    assert_eq!(under_val["workflowHint"], json!("next call project_state."));
+    assert_eq!(under_val["nextStep"], json!("run draft_list"));
+    assert_eq!(under_val["hint"], json!("see rules_get"));
+    assert_eq!(under_val["note"], json!("check director_check"));
+    assert_eq!(under_val["message"], json!("done with outline_read."));
+    assert_eq!(
+        under_val["nested"]["hint"],
+        json!("use gate_check_mechanical.")
+    );
+    assert_eq!(under_val["steps"][0]["nextStep"], json!("call app_ping."));
+    assert_eq!(under_val["steps"][1], json!("raw-string"));
+
+    let mut top_arr = json!([{ "hint": "call app.ping." }, 99]);
+    rewrite_tool_result_names(&mut top_arr, reg, session::ToolNamingStyle::Underscore);
+    assert_eq!(top_arr[0]["hint"], json!("call app_ping."));
+
+    let mut top_null = Value::Null;
+    rewrite_tool_result_names(&mut top_null, reg, session::ToolNamingStyle::Underscore);
+    assert!(top_null.is_null());
+
+    // 3. dispatch_as_with_session_and_naming: unknown tool, insufficient scope, INVALID_PARAMS, business error.
+    let unknown = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "no_such_tool", "arguments": {} })),
+        ),
+        session::SessionScope::Project,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Underscore,
+    )
+    .await
+    .expect("unknown response");
+    assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
+
+    let denied = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "chapter_write", "arguments": {} })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Underscore,
+    )
+    .await
+    .expect("scope denied response");
+    assert_eq!(denied["result"]["isError"], json!(true));
+    let denied_text = denied["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(denied_text.contains("chapter_write"), "{denied_text}");
+    assert!(!denied_text.contains("chapter.write"), "{denied_text}");
+
+    let invalid_params = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "director_check", "arguments": { "unexpected": true } })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Underscore,
+    )
+    .await
+    .expect("invalid params response");
+    assert_eq!(
+        invalid_params["error"]["code"],
+        json!(protocol::INVALID_PARAMS)
+    );
+
+    let biz_err = dispatch_as_with_session_and_naming(
+        &srv_state,
+        &req(
+            "tools/call",
+            Some(json!({ "name": "draft_list", "arguments": {} })),
+        ),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+        None,
+        session::ToolNamingStyle::Underscore,
+    )
+    .await
+    .expect("business error response");
+    assert_eq!(biz_err["result"]["isError"], json!(true));
+
+    // 4. HTTP POST /mcp rejects invalid tool_names with 400 and invalid JSON / jsonrpc version with JSON-RPC errors.
+    let server = start_test_server().await;
+    let client = reqwest::Client::new();
+    let bad_query = client
+        .post(format!(
+            "http://127.0.0.1:{}/mcp?tool_names=bogus",
+            server.port
+        ))
+        .bearer_auth("secret-token")
+        .body("{}")
+        .send()
+        .await
+        .expect("bad tool_names query");
+    assert_eq!(bad_query.status(), 400);
+
+    let bad_json = client
+        .post(format!("http://127.0.0.1:{}/mcp", server.port))
+        .bearer_auth("secret-token")
+        .body("not-json")
+        .send()
+        .await
+        .expect("bad json");
+    assert_eq!(bad_json.status(), 200);
+    let bad_json_body: Value = bad_json.json().await.expect("parse_error json");
+    assert_eq!(bad_json_body["error"]["code"], json!(PARSE_ERROR));
+
+    let bad_ver = client
+        .post(format!("http://127.0.0.1:{}/mcp", server.port))
+        .bearer_auth("secret-token")
+        .json(&json!({ "jsonrpc": "1.0", "id": 7, "method": "ping" }))
+        .send()
+        .await
+        .expect("bad jsonrpc version");
+    assert_eq!(bad_ver.status(), 200);
+    let bad_ver_body: Value = bad_ver.json().await.expect("invalid_request json");
+    assert_eq!(bad_ver_body["error"]["code"], json!(INVALID_REQUEST));
+
+    server.stop();
+}

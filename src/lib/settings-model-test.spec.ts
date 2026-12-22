@@ -3,6 +3,7 @@ import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-sto
 
 const mocks = vi.hoisted(() => ({
   fetchEmbedding: vi.fn(),
+  getLastEmbeddingError: vi.fn(),
   streamChat: vi.fn(),
   isDirectRerankEndpoint: vi.fn(),
   isRerankCapableEndpoint: vi.fn(),
@@ -14,8 +15,8 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/embedding")>()
   return {
     ...actual,
-      fetchEmbedding: mocks.fetchEmbedding,
-    
+    fetchEmbedding: mocks.fetchEmbedding,
+    getLastEmbeddingError: mocks.getLastEmbeddingError,
   }
 })
 
@@ -68,6 +69,7 @@ const rerankConfig: RerankConfig = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.getLastEmbeddingError.mockReturnValue(null)
   mocks.isDirectRerankEndpoint.mockReturnValue(false)
   mocks.isRerankCapableEndpoint.mockReturnValue(false)
 })
@@ -300,5 +302,27 @@ describe("testSettingsRerankModel", () => {
     expect(mocks.streamChat).toHaveBeenCalledTimes(1)
     expect(mocks.streamChat.mock.calls[0]?.[4]).toMatchObject({ reasoning: { mode: "off" } })
     expect(res.usedMainLlm).toBe(true)
+  })
+
+  it("includes detailed last embedding error when fetchEmbedding returns null", async () => {
+    mocks.fetchEmbedding.mockResolvedValueOnce(null)
+    mocks.getLastEmbeddingError.mockReturnValueOnce("HTTP 401 unauthorized")
+    await expect(
+      testSettingsEmbeddingModel({
+        enabled: true,
+        endpoint: "https://api.example.com/v1/embeddings",
+        apiKey: "k",
+        model: "text-embedding-3-small",
+      } as EmbeddingConfig),
+    ).rejects.toThrow("嵌入模型没有返回有效向量：HTTP 401 unauthorized")
+  })
+
+  it("normalizes both Error and non-Error rejections from requestDirectRerank", async () => {
+    mocks.isRerankCapableEndpoint.mockReturnValue(true)
+    mocks.requestDirectRerank.mockRejectedValueOnce(new Error("HTTP 401 unauthorized"))
+    await expect(testSettingsRerankModel(baseConfig, rerankConfig)).rejects.toThrow("凭据无效或已过期")
+
+    mocks.requestDirectRerank.mockRejectedValueOnce("insufficient account balance")
+    await expect(testSettingsRerankModel(baseConfig, rerankConfig)).rejects.toThrow("账户余额不足")
   })
 })

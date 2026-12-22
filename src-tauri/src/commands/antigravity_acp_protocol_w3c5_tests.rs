@@ -157,3 +157,28 @@ async fn w3c7_protocol_flush_error_raw_input_variants_and_resolve_cwd() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c9_parse_agent_capabilities_session_capabilities_variants() {
+    let v1 = parse_agent_capabilities(&serde_json::json!({
+        "agentCapabilities": {
+            "mcpCapabilities": { "http": true },
+            "sessionCapabilities": { "load": {}, "close": {} }
+        }
+    }));
+    assert_eq!(v1.supports_http_mcp, Some(true));
+    assert_eq!(v1.supports_load_session, Some(true));
+    assert_eq!(v1.supports_close_session, Some(true));
+
+    let snake = parse_agent_capabilities(&serde_json::json!({
+        "agent_capabilities": {
+            "session_capabilities": { "load": true, "close": false }
+        }
+    }));
+    assert_eq!(snake.supports_http_mcp, Some(false));
+    assert_eq!(snake.supports_load_session, Some(true));
+    assert_eq!(snake.supports_close_session, Some(false));
+
+    let empty = parse_agent_capabilities(&serde_json::json!({}));
+    assert_eq!(empty.supports_close_session, None);
+}

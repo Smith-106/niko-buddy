@@ -98,5 +98,12 @@ describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
       ["陈屿"],
     )
     expect(hasSevereProperNounViolation(vanished)).toBe(true)
+
+    // 3+ 字专名在提供 residualBefore 时走词干频次对比，且从未出现过的专名静默跳过
+    expect(isNearMatchAlteration("黑石镇", "他回到了黑石城。", "黑石镇外有黑石城。")).toBe(false)
+    expect(isNearMatchAlteration("黑石镇", "他回到了黑石城，走进黑石城。", "黑石镇外有黑石城。")).toBe(true)
+    const unseen = verifyProperNounInvariance("林渊走过石桥。", "林渊走过石桥。", ["林渊", "从未出现的专名"])
+    expect(unseen.invariant).toBe(true)
+    expect(unseen.preserved).toEqual(["林渊"])
   })
 })

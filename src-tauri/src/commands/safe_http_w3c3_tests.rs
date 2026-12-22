@@ -321,3 +321,12 @@ fn w3c7_safe_http_fetch_happy_path_unlocked() {
     });
     assert!(ended.load(std::sync::atomic::Ordering::Acquire));
 }
+
+#[test]
+fn w3c9_is_tun_fake_ip_v4_handles_v4_and_v6() {
+    assert!(is_tun_fake_ip_v4("198.18.0.1".parse().unwrap()));
+    assert!(is_tun_fake_ip_v4("198.19.255.254".parse().unwrap()));
+    assert!(!is_tun_fake_ip_v4("198.20.0.1".parse().unwrap()));
+    assert!(!is_tun_fake_ip_v4("10.0.0.1".parse().unwrap()));
+    assert!(!is_tun_fake_ip_v4("::1".parse().unwrap()));
+}

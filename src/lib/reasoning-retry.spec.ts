@@ -171,5 +171,35 @@ describe("tryBuildUnsupportedReasoningEffortFallbackBody", () => {
     expect(tryBuildUnsupportedReasoningEffortFallbackBody("not-json", 400, "reasoning_effort invalid")).toBeNull()
     expect(tryBuildUnsupportedReasoningEffortFallbackBody(JSON.stringify({ model: "m" }), 400, "reasoning_effort invalid")).toBeNull()
     expect(tryBuildUnsupportedReasoningEffortFallbackBody(null, 400, "reasoning_effort invalid")).toBeNull()
+    expect(tryBuildUnsupportedReasoningEffortFallbackBody(JSON.stringify([1, 2]), 400, "reasoning_effort invalid")).toBeNull()
+  })
+
+  it("合法列表无已知档位或无字母 token 时降级为剥离；未知当前档位直接选首位；升级到 max 也保底 12288", () => {
+    const raw = JSON.stringify({ model: "m", reasoning_effort: "medium" })
+    expect(
+      tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, "reasoning_effort invalid, valid levels: ???")?.action,
+    ).toBe("stripped")
+    expect(
+      tryBuildUnsupportedReasoningEffortFallbackBody(raw, 400, "reasoning_effort invalid, valid levels: foo, bar")?.action,
+    ).toBe("stripped")
+
+    const rawMin = JSON.stringify({ model: "m", reasoning_effort: "minimal" })
+    const minRes = tryBuildUnsupportedReasoningEffortFallbackBody(
+      rawMin,
+      400,
+      `level "minimal" not supported, valid levels: high, max`,
+    )
+    expect(minRes?.action).toBe("adjusted")
+    expect(minRes?.nextEffort).toBe("high")
+
+    const rawHigh = JSON.stringify({ model: "m", reasoning_effort: "high", max_tokens: 4096 })
+    const maxRes = tryBuildUnsupportedReasoningEffortFallbackBody(
+      rawHigh,
+      400,
+      `level "high" not supported, valid levels: max`,
+    )
+    expect(maxRes?.action).toBe("adjusted")
+    expect(maxRes?.nextEffort).toBe("max")
+    expect(JSON.parse(maxRes!.nextBody).max_tokens).toBe(12288)
   })
 })

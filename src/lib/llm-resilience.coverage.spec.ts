@@ -8,9 +8,11 @@ import {
   ModelHealthRegistry,
   assertSalvageAllowedForGate,
   computePromptLimitBackoff,
+  isOutputTruncatedError,
   isPromptOverflowOrOomError,
   parseInputLengthLimit,
   resolveEffectivePromptLimit,
+  resolveUtilityReasoningHeadroom,
   salvageTruncatedJson,
   stripResilienceOverrides,
 } from "./llm-resilience"
@@ -125,5 +127,10 @@ describe("llm-resilience coverage branches", () => {
     const freshRegistry = new ModelHealthRegistry({ ttlMs: 60_000 })
     freshRegistry.recordOomPromptLimit("openai", "gpt-4o", 4096)
     expect(resolveEffectivePromptLimit("openai", "gpt-4o", -10, freshRegistry)).toBe(4096)
+
+    expect(resolveUtilityReasoningHeadroom({ mode: "unknown_mode" })).toBe(0)
+    expect(isOutputTruncatedError("not-an-error")).toBe(false)
+    expect(isOutputTruncatedError(new Error("response hit max_tokens limit"))).toBe(true)
+    expect(isOutputTruncatedError(new Error("plain failure"))).toBe(false)
   })
 })
