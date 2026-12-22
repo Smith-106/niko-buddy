@@ -41,20 +41,20 @@ export function TrashPreview({
         <div className="flex items-center gap-2">
           <div className="flex min-w-0 flex-1">
             <div className="flex flex-col min-w-0 flex-1">
-              <div className="text-sm font-medium text-warning-foreground">要留下这条，点恢复</div>
+              <div className="text-sm font-medium text-warning-foreground">{t("components.layout.trashPreview.restoreBanner")}</div>
               <div className="text-sm font-medium truncate min-w-0 text-foreground">{item.name}</div>
               <div className="text-xs text-muted-foreground truncate min-w-0">
-                {t("trash.deletedItem", { defaultValue: "已删除项目" })} ·{" "}
+                {t("trash.deletedItem")} ·{" "}
                 {item.kind === "chapter"
-                  ? t("trash.kindChapter", { defaultValue: "章节" })
+                  ? t("trash.kindChapter")
                   : item.kind === "outline"
-                    ? t("trash.kindOutline", { defaultValue: "大纲" })
+                    ? t("trash.kindOutline")
                     : item.kind === "history"
-                      ? t("trash.kindHistory", { defaultValue: "历史记录" })
-                      : t("trash.kindPage", { defaultValue: "页面" })}
+                      ? t("trash.kindHistory")
+                      : t("trash.kindPage")}
               </div>
               <div className="text-xs text-muted-foreground truncate min-w-0">
-                {t("trash.originalPath", { defaultValue: "原路径" })}: {item.originalPath}
+                {t("trash.originalPath")}: {item.originalPath}
               </div>
             </div>
           </div>
@@ -64,14 +64,14 @@ export function TrashPreview({
             disabled={restoring || !canRestore}
             className="shrink-0 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {restoring ? "正在恢复" : "恢复"}
+            {restoring ? t("components.layout.trashPreview.restoring") : t("components.layout.trashPreview.restore")}
           </button>
           <button
             type="button"
             onClick={onClose}
-            aria-label={t("preview.close", { defaultValue: "关闭预览" })}
+            aria-label={t("preview.close")}
             className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            title={t("preview.close", { defaultValue: "关闭预览" })}
+            title={t("preview.close")}
           >
             <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>

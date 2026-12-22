@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { buildGoldenThreeChapterDirective } from "@/lib/novel/canon"
 import { buildQmQuaiSystemPrompt, resolveUnifiedDeAiRuntime } from "@/lib/novel/de-ai"
 import { buildTaskDirective } from "@/lib/novel/pipeline"
@@ -61,6 +61,7 @@ function getAbortedResult(): AssembleChatContextResult {
 }
 
 const PAGE_PREFETCH_CONCURRENCY = 6
+const BOOK_RULES_HEADER_RE = /## 书籍治理规则|【书籍治理规则】/
 
 interface CandidatePage {
   title: string
@@ -86,7 +87,7 @@ function trimIndexByRelevance(rawIndex: string, text: string, indexBudget: numbe
     }
   }
   let index = keptLines.join("\n")
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive truncation marker when wiki index exceeds char budget */
   if (index.length < rawIndex.length) {
     index += "\n\n[...index trimmed to relevant entries...]"
   }
@@ -401,10 +402,8 @@ async function resolveNovelContextPreambleForChat(opts: {
     const runtimeDiagnostics = {
       ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
       bookRulesActive: Boolean(
-        contextPack.canonRulesBase?.includes("## 书籍治理规则") ||
-        contextPack.canonRulesBase?.includes("【书籍治理规则】") ||
-        contextPack.canonRules?.includes("## 书籍治理规则") ||
-        contextPack.canonRules?.includes("【书籍治理规则】"),
+        BOOK_RULES_HEADER_RE.test(contextPack.canonRulesBase ?? "") ||
+        BOOK_RULES_HEADER_RE.test(contextPack.canonRules ?? ""),
       ),
       ...(deAiDiag
         ? {
@@ -457,12 +456,12 @@ async function appendEditIntentAgentSuffixIfNeeded(
   const filesWithContent = await readScopeFileContents(pp, "chapters")
   if (signal?.aborted) return true
   const fileContentStr = filesWithContent.length > 0
-    ? `\n\n## 当前章节文件内容（供修改定位）\n${filesWithContent.map((f) => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
-    : "\n\n## 当前章节文件列表\n(暂无章节文件)"
+    ? `\n\n${i18n.t("components.chat.contextAssembly.currentChapterContentsHeading")}\n${filesWithContent.map((f) => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
+    : `\n\n${i18n.t("components.chat.contextAssembly.emptyChapterList")}`
   const suffix = buildAgentSystemSuffix("chapters") + fileContentStr
   if (typeof lastSys.content === "string") {
     lastSys.content += suffix
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive branch: multimodal content-part array system prompt */
   } else if (Array.isArray(lastSys.content)) {
     lastSys.content.push({ type: "text", text: suffix })
   }
@@ -492,11 +491,11 @@ export async function assembleChatContext(
     systemMessages.push({
       role: "system",
       content: [
-        `你是项目「${project.name}」的资料库问答助手。`,
-        "用户只是打了一个招呼，请用一两句话自然简短地回应。",
-        "不要编造资料库内容，也不要假装已经检索过页面。如果用户想查询资料，请引导用户提出一个具体问题。",
+        i18n.t("components.chat.contextAssembly.greetingRole", { projectName: project.name }),
+        i18n.t("components.chat.contextAssembly.greetingShortReply"),
+        i18n.t("components.chat.contextAssembly.greetingNoFabrication"),
         "",
-        `请使用 ${outLang} 回复。`,
+        i18n.t("components.chat.contextAssembly.replyInLanguage", { language: outLang }),
       ].join("\n"),
     })
   } else if (project) {
@@ -513,7 +512,7 @@ export async function assembleChatContext(
     const [rawIndex, purpose, searchResults, graphResult] = await Promise.all([
       readFile(`${pp}/wiki/index.md`).catch((err) => { logger.warn("ChatPanel", "read wiki index.md failed, continuing without index", { error: toErrorMessage(err) }); return "" }),
       readFile(`${pp}/purpose.md`).catch((err) => { logger.warn("ChatPanel", "read purpose.md failed, continuing without purpose", { error: toErrorMessage(err) }); return "" }),
-      searchWiki(pp, text, { rerank: true, topK: 10, rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。" }),
+      searchWiki(pp, text, { rerank: true, topK: 10, rerankPurpose: i18n.t("components.chat.contextAssembly.rerankPurpose") }),
       import("@/lib/graph-relevance").then(async ({ buildRetrievalGraph, getRelatedNodes }) => ({
         graph: await buildRetrievalGraph(pp, dataVersion),
         getRelatedNodes,
@@ -555,19 +554,19 @@ export async function assembleChatContext(
       novelMode, skillPrompt: qmQuaiSystemPrompt, canonRulesBase: stableCanonRulesBase, runtimeSkills: stableRuntimeSkills,
     })
     const dynamicParts = [
-      purpose ? `## 资料库目标\n${purpose}` : "",
-      index ? `## 资料库索引\n${index}` : "",
-      relevantPages.length > 0 ? `## 页面列表\n${pageList}` : "",
-      `## 资料页面\n\n${pagesContext}`,
+      purpose ? `${i18n.t("components.chat.contextAssembly.wikiPurposeHeading")}\n${purpose}` : "",
+      index ? `${i18n.t("components.chat.contextAssembly.wikiIndexHeading")}\n${index}` : "",
+      relevantPages.length > 0 ? `${i18n.t("components.chat.contextAssembly.pageListHeading")}\n${pageList}` : "",
+      `${i18n.t("components.chat.contextAssembly.wikiPagesHeading")}\n\n${pagesContext}`,
       novelContextPreamble ? `\n${novelContextPreamble}` : "",
       dismantlingDirective ? `\n${dismantlingDirective}` : "",
       "", "---", "",
-      `## ⚠️ 强制输出语言：${outLang}`, "",
-      `你的整段回复必须使用 **${outLang}**。`,
-      "即使上方资料内容使用其他语言，也不能影响你的回复语言。",
-      `请忽略资料原文语言，只使用 ${outLang} 回复。`,
-      `必要时，专有名词也应使用 ${outLang} 的常见译法或音译。`,
-      "不要使用任何其他语言。本规则优先于其他所有指令。",
+      i18n.t("components.chat.contextAssembly.forceOutputLangHeading", { language: outLang }), "",
+      i18n.t("components.chat.contextAssembly.forceOutputLangBody", { language: outLang }),
+      i18n.t("components.chat.contextAssembly.forceOutputLangIgnoreSource"),
+      i18n.t("components.chat.contextAssembly.forceOutputLangOnly", { language: outLang }),
+      i18n.t("components.chat.contextAssembly.forceOutputLangProperNouns", { language: outLang }),
+      i18n.t("components.chat.contextAssembly.forceOutputLangPriority"),
     ].filter(Boolean)
 
     systemMessages.push({

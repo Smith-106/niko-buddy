@@ -431,7 +431,7 @@ function TimelineChainToolbar({
                 aria-pressed={sortBy === key}
                 data-testid={`timeline-sort-${key}`}
                 onClick={() => onSortChange(key)}
-                className={`rounded-full px-2 py-0.5 text-[11px] transition-colors ${
+                className={`min-h-6 rounded-full px-2.5 py-1 text-[11px] transition-colors ${
                   sortBy === key
                     ? "bg-card font-semibold text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"

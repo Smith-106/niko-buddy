@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useState } from "react"
 import { useTranslation } from "react-i18next"

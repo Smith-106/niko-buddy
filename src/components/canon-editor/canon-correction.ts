@@ -1,4 +1,5 @@
 import type { CanonSupersedeRequestDto, CanonSupersedeResponse, RawCanonEdge } from "@/lib/novel/canon"
+import i18n from "@/i18n"
 import { fnv1aHex } from "@/lib/utils"
 
 // ============================================================================
@@ -100,18 +101,18 @@ export function validateKnownByCorrection(
   for (const raw of nextKnownBy) {
     const pov = typeof raw === "string" ? raw.trim() : ""
     if (!pov) {
-      violations.push({ code: "empty_pov", message: "知晓角色里有空白条目，请删掉或填入角色" })
+      violations.push({ code: "empty_pov", message: i18n.t("components.canon.canonCorrection.emptyPov") })
       continue
     }
     if (seen.has(pov)) {
-      violations.push({ code: "duplicate_pov", message: `知晓角色重复：${pov}` })
+      violations.push({ code: "duplicate_pov", message: i18n.t("components.canon.canonCorrection.duplicatePov", { pov }) })
       continue
     }
     seen.add(pov)
     if (!allowlist.includes(pov)) {
       violations.push({
         code: "not_in_allowlist",
-        message: `「${pov}」不在项目角色白名单内，只能添加白名单中的角色`,
+        message: i18n.t("components.canon.canonCorrection.notInAllowlist", { pov }),
       })
     }
   }
@@ -134,17 +135,17 @@ export function validateRevealedAtCorrection(
     if (!Number.isInteger(revealedAt) || revealedAt < 1) {
       violations.push({
         code: "invalid_revealed_at",
-        message: "揭晓章节必须是 ≥1 的整数（留空表示尚未揭晓）",
+        message: i18n.t("components.canon.canonCorrection.invalidRevealedAt"),
       })
     } else if (validAt != null && revealedAt < validAt) {
       violations.push({
         code: "revealed_before_valid",
-        message: `揭晓章节（第${revealedAt}章）早于生效章节（第${validAt}章）：揭示不能早于事实生效`,
+        message: i18n.t("components.canon.canonCorrection.revealedBeforeValid", { revealedAt, validAt }),
       })
     } else if (knownByCount === 0) {
       violations.push({
         code: "revealed_without_known_by",
-        message: "已填写揭晓章节，但知晓角色为空：没人知道的事实无法被揭示",
+        message: i18n.t("components.canon.canonCorrection.revealedWithoutKnownBy"),
       })
     }
   }

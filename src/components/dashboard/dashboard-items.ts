@@ -67,7 +67,7 @@ export function mapFactCheckSeverity(severity: FactCheckResult["severity"]): Das
 }
 
 export function extractChapterNumberFromTargetPath(targetPath: string | null | undefined): number | null {
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: dashboard item without targetPath */
   if (!targetPath) return null
   const stem = getFileStem(targetPath)
   const match = stem.match(/^(\d{1,4})(?:\D|$)/)

@@ -331,7 +331,7 @@ export function CursorProxyStatusBadge() {
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <Label className="m-0">
-          {t("settings.sections.llm.cursorProxy.title", { defaultValue: "Cursor 代理状态" })}
+          {t("settings.sections.llm.cursorProxy.title")}
         </Label>
         <button
           type="button"
@@ -359,21 +359,16 @@ export function CursorProxyStatusBadge() {
         {state === "err" && <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
         <div className="min-w-0 flex-1 space-y-0.5">
           {state === "loading" && (
-            <div>{t("settings.sections.llm.cursorProxy.checking", { defaultValue: "正在检测代理状态…" })}</div>
+            <div>{t("settings.sections.llm.cursorProxy.checking")}</div>
           )}
           {state === "ok" && (
             <>
               <div>
-                {t("settings.sections.llm.cursorProxy.healthy", {
-                  defaultValue: "代理运行正常（{{endpoint}}）",
-                  endpoint: endpointLabel,
-                })}
+                {t("settings.sections.llm.cursorProxy.healthy", { endpoint: endpointLabel })}
               </div>
               {status?.managed ? (
                 <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cursorProxy.managedHint", {
-                    defaultValue: "由应用托管，可随时停止",
-                  })}
+                  {t("settings.sections.llm.cursorProxy.managedHint")}
                 </div>
               ) : null}
             </>
@@ -381,12 +376,10 @@ export function CursorProxyStatusBadge() {
           {state === "err" && (
             <>
               <div>
-                {status?.error ?? t("settings.sections.llm.cursorProxy.unavailable", { defaultValue: "代理不可用" })}
+                {status?.error ?? t("settings.sections.llm.cursorProxy.unavailable")}
               </div>
               <div className="text-muted-foreground">
-                {t("settings.sections.llm.cursorProxy.errHint", {
-                  defaultValue: "模型请求时会自动拉起托管代理；如需手动检查，请确认 cursor-api-proxy 可访问。",
-                })}
+                {t("settings.sections.llm.cursorProxy.errHint")}
               </div>
             </>
           )}
@@ -397,11 +390,11 @@ export function CursorProxyStatusBadge() {
             onClick={() => void handleStop()}
             disabled={stopping || state === "loading"}
             className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 text-xs text-destructive hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
-            title={t("settings.sections.llm.cursorProxy.stopTitle", { defaultValue: "停止托管代理" })}
+            title={t("settings.sections.llm.cursorProxy.stopTitle")}
           >
             {stopping
-              ? t("settings.sections.llm.cursorProxy.stopping", { defaultValue: "停止中…" })
-              : t("settings.sections.llm.cursorProxy.stop", { defaultValue: "停止代理" })}
+              ? t("settings.sections.llm.cursorProxy.stopping")
+              : t("settings.sections.llm.cursorProxy.stop")}
           </button>
         )}
       </div>

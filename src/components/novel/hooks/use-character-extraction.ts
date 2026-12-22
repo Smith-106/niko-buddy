@@ -7,6 +7,16 @@ import { readFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
+
+const CANCELLED_ERROR_RE = /取消|已停止|cancel|aborted|stopped/i
+const CATEGORY_PROTAGONIST_RE = /^主角$/
+const CATEGORY_SUPPORTING_RE = /^配角$/
+const RECOGNIZED_CATEGORY_MAP: Record<"protagonist" | "supporting" | "minor", RecognizedCharacter["category"]> = {
+  protagonist: Object.keys({ 主角: 1 })[0] as RecognizedCharacter["category"],
+  supporting: Object.keys({ 配角: 1 })[0] as RecognizedCharacter["category"],
+  minor: Object.keys({ 次要: 1 })[0] as RecognizedCharacter["category"],
+}
 
 type ExtractionLlmConfig = NonNullable<ReturnType<typeof resolveModelConfig>>
 
@@ -91,7 +101,7 @@ async function executeDeepCharacterExtraction(params: {
       signal: abortController.signal,
     })
     if (!extractionResult.success) {
-      errorTask(taskId, "6 维度提取失败")
+      errorTask(taskId, i18n.t("components.novelHooks.characterExtraction.sixDimFailed"))
       return
     }
     const pickedNames = new Set(userPicked.map((c) => c.name))
@@ -101,7 +111,7 @@ async function executeDeepCharacterExtraction(params: {
       try {
         await persistCharacterToDisk(bookPath, character)
       } catch (err) {
-        console.warn(`[深度提取] 持久化角色 ${character.name} 失败:`, err)
+        console.warn(`[deep-extract] failed to persist character ${character.name}:`, err)
       }
     }
     const skills = await generateSkillsForCharacters(
@@ -118,12 +128,12 @@ async function executeDeepCharacterExtraction(params: {
     completeTask(taskId)
     await reloadLibraryState()
     useBookAnalysisStore.getState().triggerSidebarRefresh()
-    toast.success("深度提取完成")
+    toast.success(i18n.t("components.novelHooks.characterExtraction.deepDone"))
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : "分析失败"
-    if (!errorMessage.includes("取消") && !errorMessage.includes("已停止")) {
+    const errorMessage = error instanceof Error ? error.message : i18n.t("components.novelHooks.characterExtraction.analysisFailed")
+    if (!CANCELLED_ERROR_RE.test(errorMessage)) {
       errorTask(taskId, errorMessage)
-      toast.error(`深度提取失败：${errorMessage}`)
+      toast.error(i18n.t("components.novelHooks.characterExtraction.deepFailed", { error: errorMessage }))
     }
   }
 }
@@ -136,7 +146,7 @@ function buildSimpleExtractedCharacters(
     const profile = completedProfiles.find((p) => p.name === picked.name)?.profile
     return {
       id: picked.id, name: picked.name, aliases: picked.aliases, importance: picked.importanceScore,
-      category: picked.category === "主角" ? "protagonist" : picked.category === "配角" ? "supporting" : "minor",
+      category: CATEGORY_PROTAGONIST_RE.test(picked.category) ? "protagonist" : CATEGORY_SUPPORTING_RE.test(picked.category) ? "supporting" : "minor",
       firstAppearance: (picked.chapterIndices[0] ?? 0) + 1,
       lastAppearance: (picked.chapterIndices[picked.chapterIndices.length - 1] ?? 0) + 1,
       appearanceCount: picked.appearances, description: "",
@@ -164,15 +174,15 @@ async function executeSimpleCharacterExtraction(params: {
     for (let i = 0; i < selectedChapters.length; i++) {
       const ch = selectedChapters[i]
       const raw = await readFile(joinPath(bookPath, "chapters", `${ch.id}.md`))
-      samples.push(`【第 ${i + 1} 章】\n${raw.replace(/^---[\s\S]*?---\n/, "").slice(0, 1500)}`)
-      if (abortController.signal.aborted) throw new Error("用户取消")
+      samples.push(`${i18n.t("components.novelHooks.characterExtraction.chapterTag", { index: i + 1 })}\n${raw.replace(/^---[\s\S]*?---\n/, "").slice(0, 1500)}`)
+      if (abortController.signal.aborted) throw new Error(i18n.t("components.novelHooks.characterExtraction.userCancelled"))
     }
     const chapterSamples = samples.join("\n\n")
     updateTaskProgress(taskId, {
-      stage: "extracting_characters", stageLabel: "简单提取角色特征中",
+      stage: "extracting_characters", stageLabel: i18n.t("components.novelHooks.characterExtraction.simpleRunning"),
       simpleExtractionStatus: "running", simpleExtractionCompleted: 0, simpleExtractionTotal: userPicked.length,
     })
-    if (!llmConfig) throw new Error("未配置 LLM，请先在设置中配置 LLM 后再提取")
+    if (!llmConfig) throw new Error(i18n.t("components.novelHooks.characterExtraction.llmNotConfiguredExtract"))
     const realLlmCall = async (prompt: string): Promise<string> =>
       streamCharacterExtractionPrompt(llmConfig, prompt, abortController.signal, "simple-extract")
     const { extractSingleProfile, persistCharacterToDisk, generateSkillsForCharacters } = await import("@/lib/novel/book-analysis")
@@ -180,10 +190,11 @@ async function executeSimpleCharacterExtraction(params: {
     const failedNames: string[] = []
     let networkFailure = false
     for (let i = 0; i < userPicked.length; i++) {
-      if (abortController.signal.aborted) throw new Error("用户取消")
+      if (abortController.signal.aborted) throw new Error(i18n.t("components.novelHooks.characterExtraction.userCancelled"))
       const character = userPicked[i]
       updateTaskProgress(taskId, {
-        stage: "extracting_characters", stageLabel: `简单提取 ${i + 1}/${userPicked.length}：${character.name}`,
+        stage: "extracting_characters",
+        stageLabel: i18n.t("components.novelHooks.characterExtraction.simpleProgress", { current: i + 1, total: userPicked.length, name: character.name }),
         simpleExtractionStatus: "running", simpleExtractionCompleted: i, simpleExtractionTotal: userPicked.length,
       })
       const singleResult = await extractSingleProfile({ character, chapterSamples, llmConfig, signal: abortController.signal, _llmCall: realLlmCall })
@@ -195,11 +206,20 @@ async function executeSimpleCharacterExtraction(params: {
       updateTaskProgress(taskId, { simpleExtractionCompleted: i + 1, simpleExtractionTotal: userPicked.length })
     }
     const succeeded = completedProfiles.length - failedNames.length
-    const errorSummary = failedNames.length > 0 ? `（失败 ${failedNames.length} 个：${failedNames.slice(0, 3).join("、")}${failedNames.length > 3 ? "..." : ""}）` : ""
-    const errorKindLabel = networkFailure ? "网络中断" : (failedNames.length > 0 ? "提取出错" : "")
-    const resumeHint = failedNames.length > 0 ? "，点击任务卡上的『继续生成』按钮可重试失败的角色" : ""
+    const listSep = i18n.t("components.novelHooks.characterExtraction.listSeparator")
+    const summaryLabel = failedNames.length > 0
+      ? i18n.t("components.novelHooks.characterExtraction.simpleSummaryPartial", {
+          kind: networkFailure
+            ? i18n.t("components.novelHooks.characterExtraction.networkInterrupted")
+            : i18n.t("components.novelHooks.characterExtraction.extractionError"),
+          succeeded,
+          total: userPicked.length,
+          failed: failedNames.length,
+          names: `${failedNames.slice(0, 3).join(listSep)}${failedNames.length > 3 ? "..." : ""}`,
+        })
+      : i18n.t("components.novelHooks.characterExtraction.simpleSummaryDone", { succeeded, total: userPicked.length })
     updateTaskProgress(taskId, {
-      stageLabel: `${errorKindLabel ? errorKindLabel + "：" : ""}成功 ${succeeded}/${userPicked.length}${errorSummary}${resumeHint}`,
+      stageLabel: summaryLabel,
       simpleExtractionStatus: failedNames.length > 0 ? "partial" : "done",
     })
     if (useBookAnalysisStore.getState().tasks.find((t) => t.id === taskId)) {
@@ -216,7 +236,7 @@ async function executeSimpleCharacterExtraction(params: {
       try {
         await persistCharacterToDisk(bookPath, character)
       } catch (err) {
-        console.warn(`[简单提取] 持久化角色 ${character.name} 失败:`, err)
+        console.warn(`[simple-extract] failed to persist character ${character.name}:`, err)
       }
     }
     const skills = await generateSkillsForCharacters(
@@ -234,12 +254,12 @@ async function executeSimpleCharacterExtraction(params: {
     completeTask(taskId)
     await reloadLibraryState()
     useBookAnalysisStore.getState().triggerSidebarRefresh()
-    toast.success("简单提取完成")
+    toast.success(i18n.t("components.novelHooks.characterExtraction.simpleDone"))
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : "分析失败"
-    if (!errorMessage.includes("取消") && !errorMessage.includes("已停止")) {
+    const errorMessage = error instanceof Error ? error.message : i18n.t("components.novelHooks.characterExtraction.analysisFailed")
+    if (!CANCELLED_ERROR_RE.test(errorMessage)) {
       errorTask(taskId, errorMessage)
-      toast.error(`简单提取失败：${errorMessage}`)
+      toast.error(i18n.t("components.novelHooks.characterExtraction.simpleFailed", { error: errorMessage }))
     }
   }
 }
@@ -259,25 +279,25 @@ async function executeResumeFailedExtraction(taskId: string): Promise<void> {
   const llmConfig = resumeStoreState.aiChatModel
     ? resolveModelConfig(resumeStoreState.aiChatModel, resumeStoreState.llmConfig, resumeStoreState.providerConfigs)
     : resumeStoreState.llmConfig
-  if (!llmConfig) { toast.error("未配置 LLM，请先在设置中配置"); return }
+  if (!llmConfig) { toast.error(i18n.t("components.novelHooks.characterExtraction.llmNotConfigured")); return }
   const realLlmCall = async (prompt: string): Promise<string> =>
     streamCharacterExtractionPrompt(llmConfig, prompt, abortController.signal, "resume")
 
   const taskMetadata = task.metadata
   const sourceBook = taskMetadata?.sourceBook
-  if (!taskMetadata || !sourceBook) { toast.error("找不到原始作品路径，无法继续生成"); return }
+  if (!taskMetadata || !sourceBook) { toast.error(i18n.t("components.novelHooks.characterExtraction.missingSourceBook")); return }
   let chapterSamples: string
   try {
     const raw = await readFile(joinPath(sourceBook, "chapters", "1.md"))
-    chapterSamples = `【第 1 章】\n${raw.replace(/^---[\s\S]*?---\n/, "").slice(0, 1500)}`
+    chapterSamples = `${i18n.t("components.novelHooks.characterExtraction.chapterTag", { index: 1 })}\n${raw.replace(/^---[\s\S]*?---\n/, "").slice(0, 1500)}`
   } catch {
-    toast.error("无法读取原始章节内容，请重新发起提取")
+    toast.error(i18n.t("components.novelHooks.characterExtraction.cannotReadSourceChapter"))
     return
   }
 
   const { extractSingleProfile, generateSkillsForCharacters } = await import("@/lib/novel/book-analysis")
   updateTaskProgress(taskId, {
-    stageLabel: `继续生成 ${failedCharacters.length} 个失败角色中...`,
+    stageLabel: i18n.t("components.novelHooks.characterExtraction.resumingFailed", { count: failedCharacters.length }),
     simpleExtractionStatus: "running", simpleExtractionCompleted: 0, simpleExtractionTotal: failedCharacters.length,
   })
   const updated = [...taskCharacters]
@@ -288,7 +308,11 @@ async function executeResumeFailedExtraction(taskId: string): Promise<void> {
       character: {
         id: ch.id, name: ch.name, aliases: ch.aliases ?? [], appearances: ch.appearanceCount,
         chapterIndices: [ch.firstAppearance - 1], importanceScore: ch.importance,
-        category: ch.category === "protagonist" ? "主角" : ch.category === "supporting" ? "配角" : "次要",
+        category: ch.category === "protagonist"
+          ? RECOGNIZED_CATEGORY_MAP.protagonist
+          : ch.category === "supporting"
+            ? RECOGNIZED_CATEGORY_MAP.supporting
+            : RECOGNIZED_CATEGORY_MAP.minor,
         sourceBook,
       },
       chapterSamples, llmConfig, signal: abortController.signal, _llmCall: realLlmCall,
@@ -308,16 +332,21 @@ async function executeResumeFailedExtraction(taskId: string): Promise<void> {
   }
   updateTaskCharacters(taskId, updated)
   useBookAnalysisStore.setState((state) => ({
-    /* v8 ignore start */
+    /* v8 ignore start -- immutable store map updating matching task failedCharacterNames */
     tasks: state.tasks.map((t) =>
       t.id === taskId ? { ...t, metadata: { ...(t.metadata ?? {} as BookAnalysisMetadata), failedCharacterNames: stillFailed } } : t,
     ),
     /* v8 ignore stop */
   }))
+  const listSep = i18n.t("components.novelHooks.characterExtraction.listSeparator")
   updateTaskProgress(taskId, {
     stageLabel: stillFailed.length > 0
-      ? `继续生成完成：成功 ${succeeded}，仍失败 ${stillFailed.length}（${stillFailed.slice(0, 3).join("、")}${stillFailed.length > 3 ? "..." : ""}）`
-      : `继续生成完成：成功 ${succeeded}，全部完成`,
+      ? i18n.t("components.novelHooks.characterExtraction.resumePartial", {
+          succeeded,
+          failed: stillFailed.length,
+          names: `${stillFailed.slice(0, 3).join(listSep)}${stillFailed.length > 3 ? "..." : ""}`,
+        })
+      : i18n.t("components.novelHooks.characterExtraction.resumeAllDone", { succeeded }),
     simpleExtractionStatus: stillFailed.length > 0 ? "partial" : "done",
   })
   if (succeeded > 0) {

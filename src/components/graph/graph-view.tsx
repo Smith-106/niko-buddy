@@ -102,7 +102,7 @@ function computeEffectiveGraphFilters(
   for (const hiddenType of dashboardHiddenTypes) {
     combinedHiddenTypes.add(hiddenType)
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- optional GraphMode preset hiddenNodeTypes filter */
   if (modePreset.hiddenNodeTypes) {
     for (const hiddenType of modePreset.hiddenNodeTypes) {
       combinedHiddenTypes.add(hiddenType)
@@ -286,14 +286,14 @@ function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
           </div>
         )
       })()}
-      <button type="button" data-testid="graph-jump-to-editor" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.jumpToEditor", { defaultValue: "跳到正文" })} onClick={() => props.onJumpToEditor(contextNode.id)}>
-        <ArrowRight className="h-3.5 w-3.5 shrink-0" />{t("graph.jumpToEditor", { defaultValue: "跳到正文" })}
+      <button type="button" data-testid="graph-jump-to-editor" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.jumpToEditor")} onClick={() => props.onJumpToEditor(contextNode.id)}>
+        <ArrowRight className="h-3.5 w-3.5 shrink-0" />{t("graph.jumpToEditor")}
       </button>
       <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" onClick={() => props.onOpenProfilePage(contextNode)}>
         <FileText className="h-3.5 w-3.5 shrink-0" />{t("graph.editRealProfilePage")}
       </button>
-      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.setAsFocusHint", { defaultValue: "之后点击任意节点也会切换焦点" })} onClick={() => props.onSetFocus(contextNode.id)}>
-        <Crosshair className="h-3.5 w-3.5 shrink-0" />{t("graph.setAsFocus", { defaultValue: "设为焦点" })}
+      <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent" title={t("graph.setAsFocusHint")} onClick={() => props.onSetFocus(contextNode.id)}>
+        <Crosshair className="h-3.5 w-3.5 shrink-0" />{t("graph.setAsFocus")}
       </button>
       <button type="button" data-testid="graph-batch-extract" className="flex w-full items-center gap-2 border-t px-3 py-2 text-left hover:bg-accent" title={t("extract.batchEntry")} onClick={() => props.onBatchExtract(parseChapterNumber(contextNode))}>
         <Network className="h-3.5 w-3.5 shrink-0" />{t("extract.batchEntry")}
@@ -814,7 +814,7 @@ export function GraphView() {
           onClose={() => { ui.setShowInsights(false); nav.setHighlightedNodes(new Set()) }}
           onDismissInsight={(key, wasActive) => {
             ui.setDismissedInsights((prev) => new Set([...prev, key]))
-            /* v8 ignore next */
+            /* v8 ignore next -- UI toggle: clear highlighted nodes when deactivating active filter */
             if (wasActive) nav.setHighlightedNodes(new Set())
           }}
           onHighlightNodes={nav.setHighlightedNodes}

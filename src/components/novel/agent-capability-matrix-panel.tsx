@@ -6,6 +6,7 @@
  */
 
 import { useMemo, type ReactNode } from "react"
+import { useTranslation } from "react-i18next"
 import { Users } from "lucide-react"
 
 import { projectAgentCapabilityMatrix, type AgentCapabilityMatrixInput, type AgentCapabilityMatrixProjection } from "@/lib/novel/tools"
@@ -25,8 +26,11 @@ const EMPTY_INPUT: AgentCapabilityMatrixInput = { skills: [], roles: [], skillsL
  */
 const NAME_LIMIT = 3
 
-function summarizeNames(names: readonly string[]): { text: ReactNode; title: string } {
-  if (names.length === 0) return { text: "不适用（没有对应技能）", title: "" }
+type TranslateFn = ReturnType<typeof useTranslation>["t"]
+
+function summarizeNames(names: readonly string[], t: TranslateFn): { text: ReactNode; title: string } {
+  const sep = t("components.novelA.agentCapabilityMatrixPanel.listSeparator")
+  if (names.length === 0) return { text: t("components.novelA.agentCapabilityMatrixPanel.notApplicableNoSkills"), title: "" }
   if (names.length <= NAME_LIMIT)
     return {
       text: (
@@ -41,7 +45,7 @@ function summarizeNames(names: readonly string[]): { text: ReactNode; title: str
           ))}
         </span>
       ),
-      title: names.join("、"),
+      title: names.join(sep),
     }
   return {
     text: (
@@ -54,10 +58,12 @@ function summarizeNames(names: readonly string[]): { text: ReactNode; title: str
             {n}
           </span>
         ))}
-        <span className="text-xs text-muted-foreground">等 {names.length} 项</span>
+        <span className="text-xs text-muted-foreground">
+          {t("components.novelA.agentCapabilityMatrixPanel.andMoreTotal", { count: names.length })}
+        </span>
       </span>
     ),
-    title: names.join("、"),
+    title: names.join(sep),
   }
 }
 
@@ -65,6 +71,7 @@ export function AgentCapabilityMatrixPanel({
   projection,
   input,
 }: AgentCapabilityMatrixPanelProps) {
+  const { t } = useTranslation()
   const resolved = useMemo<AgentCapabilityMatrixProjection>(
     () => projection ?? projectAgentCapabilityMatrix(input ?? EMPTY_INPUT),
     [input, projection],
@@ -80,26 +87,30 @@ export function AgentCapabilityMatrixPanel({
       <header className="space-y-1">
         <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
           <Users className="h-4 w-4" />
-          Agent 能力矩阵（角色 × 技能）
+          {t("components.novelA.agentCapabilityMatrixPanel.title")}
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="agent-capability-scope">
-          能力 = 角色声明的类型/阶段标记 ∩ 技能声明的标记（复用技能库既有 kinds/stages）。
-          本面板不生成技能、不改技能库、不决定模型路由。
+          {t("components.novelA.agentCapabilityMatrixPanel.scope")}
         </p>
       </header>
 
       <p className="text-xs text-muted-foreground" data-testid="agent-capability-summary">
         {resolved.skillsLoaded ? (
           <>
-            角色：<b className="text-foreground">{counts.roles}</b> · 技能：
-            <b className="text-foreground">{counts.skills}</b> · 被覆盖角色：
-            <b className="text-foreground">{counts.coveredRoles}</b> · 无人覆盖能力：
-            <b className="text-foreground">{resolved.missingCapabilities.length}</b> · 无人需要技能：
+            {t("components.novelA.agentCapabilityMatrixPanel.summaryRolesLabel")}
+            <b className="text-foreground">{counts.roles}</b>
+            {t("components.novelA.agentCapabilityMatrixPanel.summarySkillsLabel")}
+            <b className="text-foreground">{counts.skills}</b>
+            {t("components.novelA.agentCapabilityMatrixPanel.summaryCoveredRolesLabel")}
+            <b className="text-foreground">{counts.coveredRoles}</b>
+            {t("components.novelA.agentCapabilityMatrixPanel.summaryMissingCapabilitiesLabel")}
+            <b className="text-foreground">{resolved.missingCapabilities.length}</b>
+            {t("components.novelA.agentCapabilityMatrixPanel.summaryUnusedSkillsLabel")}
             <b className="text-foreground">{resolved.unusedSkills.length}</b>
           </>
         ) : (
           <>
-            技能库未装载：覆盖结论整段不适用（不显示 0，避免把「没读到」读成「零覆盖」）。
+            {t("components.novelA.agentCapabilityMatrixPanel.skillsUnloadedSummary")}
             <span className="sr-only">N/A</span>
           </>
         )}
@@ -107,7 +118,7 @@ export function AgentCapabilityMatrixPanel({
 
       {resolved.rows.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="agent-capability-empty">
-          没有角色定义（不是「不需要技能」，见下方不适用说明）。
+          {t("components.novelA.agentCapabilityMatrixPanel.emptyRoles")}
         </p>
       ) : (
         <ul className="space-y-1" data-testid="agent-capability-rows">
@@ -124,15 +135,15 @@ export function AgentCapabilityMatrixPanel({
               <b>{row.label}</b>
               <div
                 className="text-xs text-muted-foreground"
-                title={summarizeNames(row.matchedSkills).title}
+                title={summarizeNames(row.matchedSkills, t).title}
               >
-                可用技能：
+                {t("components.novelA.agentCapabilityMatrixPanel.availableSkillsLabel")}
                 {resolved.skillsLoaded ? (
-                  summarizeNames(row.matchedSkills).text
+                  summarizeNames(row.matchedSkills, t).text
                 ) : (
                   <>
-                    不适用（技能库未装载）
-                    <span className="sr-only">N/A（技能库未装载）</span>
+                    {t("components.novelA.agentCapabilityMatrixPanel.notApplicableUnloaded")}
+                    <span className="sr-only">{t("components.novelA.agentCapabilityMatrixPanel.srNotApplicableUnloaded")}</span>
                   </>
                 )}
               </div>
@@ -141,7 +152,7 @@ export function AgentCapabilityMatrixPanel({
                   className="text-xs text-warning-foreground"
                   data-testid={`agent-capability-missing-${row.roleId}`}
                 >
-                  缺口：
+                  {t("components.novelA.agentCapabilityMatrixPanel.gapLabel")}
                   <span className="inline-flex flex-wrap items-center gap-1">
                     {row.missingCapabilities?.map((m, i) => (
                       <span
@@ -164,7 +175,7 @@ export function AgentCapabilityMatrixPanel({
           className="text-xs text-warning-foreground"
           data-testid="agent-capability-global-missing"
         >
-          全角色合起来仍无人覆盖：
+          {t("components.novelA.agentCapabilityMatrixPanel.globalMissingLabel")}
           <span className="inline-flex flex-wrap items-center gap-1">
             {resolved.missingCapabilities?.map((m, i) => (
               <span
@@ -182,17 +193,19 @@ export function AgentCapabilityMatrixPanel({
         <p
           className="text-xs text-muted-foreground"
           data-testid="agent-capability-unused"
-          title={summarizeNames(resolved.unusedSkills).title}
+          title={summarizeNames(resolved.unusedSkills, t).title}
         >
-          有技能但无角色声明需要（冗余候选，不是错误）：{summarizeNames(resolved.unusedSkills).text}
+          {t("components.novelA.agentCapabilityMatrixPanel.unusedSkillsLabel")}
+          {summarizeNames(resolved.unusedSkills, t).text}
         </p>
       ) : null}
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="agent-capability-na">
         <li className="font-medium text-foreground">
-          不适用说明<span className="sr-only">N/A</span>
+          {t("components.novelA.agentCapabilityMatrixPanel.naHeading")}
+          <span className="sr-only">N/A</span>
         </li>
-        {resolved.na.length === 0 ? <li>无</li> : null}
+        {resolved.na.length === 0 ? <li>{t("components.novelA.agentCapabilityMatrixPanel.none")}</li> : null}
         {resolved.na.map((line) => (
           <li key={line}>{line}</li>
         ))}

@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { fileExists } from "@/commands/fs"
@@ -84,9 +85,9 @@ export async function coordinateChapterRelocation<T = void>(params: {
 }
 
 export function getRelocationFailureMessage(status: "fenced" | "relocated"): string {
-  return status === "relocated"
-    ? "该章节已发生重命名或移动，请刷新后重试"
-    : "该章节正在被保存或采纳，请稍后重试"
+  return i18n.t(status === "relocated"
+    ? "components.layout.knowledgeTreeHelpers.chapterRelocated"
+    : "components.layout.knowledgeTreeHelpers.chapterBusy")
 }
 
 /**
@@ -243,9 +244,9 @@ export function parseChineseNumber(input: string): number | null {
   }
 
   if (/^\d+$/.test(input)) return Number.parseInt(input, 10)
-  if (input === "十") return 10
+  if (/^十$/.test(input)) return 10
 
-  const tenIndex = input.indexOf("十")
+  const tenIndex = input.search(/十/)
   if (tenIndex >= 0) {
     const left = input.slice(0, tenIndex)
     const right = input.slice(tenIndex + 1)

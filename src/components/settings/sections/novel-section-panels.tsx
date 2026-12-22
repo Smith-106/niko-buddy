@@ -6,7 +6,7 @@
  * novel-section / novel-base-settings-section 只做数据编排，行的 a11y 细节集中在这里：
  * 可见标签用 htmlFor/useId 关联控件，开关用 aria-labelledby 指向可见标签。
  */
-import { useId, type ReactNode } from "react"
+import { useId, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { ChevronRight, Info } from "lucide-react"
 import { Label } from "@/components/ui/label"
@@ -223,5 +223,78 @@ export function NovelExperimentalDetails({ children }: { children: ReactNode }) 
       </summary>
       <div className="space-y-3 border-t p-3">{children}</div>
     </details>
+  )
+}
+
+/**
+ * 渐进披露折叠分组：高级/低频配置默认折叠，通过标准语义按钮（aria-expanded + aria-controls）
+ * 按需挂载内容，满足 ARIA 1.2 与 WCAG 2.1 AA（最小触控高度 >= 40px），避免设置页首屏控件过载。
+ */
+export function NovelCollapsibleSection({
+  title,
+  description,
+  badge,
+  tooltip,
+  defaultOpen = false,
+  testId,
+  children,
+}: {
+  title: string
+  description?: string
+  badge?: ReactNode
+  tooltip?: ReactNode
+  defaultOpen?: boolean
+  testId: string
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  const baseId = useId()
+  const headingId = `${baseId}-heading`
+  const panelId = `${baseId}-panel`
+  return (
+    <section className="rounded-lg border" data-testid={testId}>
+      <div className="flex items-center gap-1.5 px-3 py-1">
+        <h3 id={headingId} className="min-w-0 flex-1">
+          <button
+            type="button"
+            data-settings-disclosure="true"
+            data-testid={`${testId}-toggle`}
+            aria-expanded={open}
+            aria-controls={panelId}
+            onClick={() => setOpen((prev) => !prev)}
+            className="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <ChevronRight
+                className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+                aria-hidden="true"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm leading-5 font-medium text-foreground">
+                  {title}
+                </span>
+                {description ? (
+                  <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
+                    {description}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+            {badge ? <span className="shrink-0">{badge}</span> : null}
+          </button>
+        </h3>
+        {tooltip ? <div className="shrink-0">{tooltip}</div> : null}
+      </div>
+      {open ? (
+        <div
+          id={panelId}
+          role="region"
+          aria-labelledby={headingId}
+          className="space-y-3 border-t p-4"
+        >
+          {children}
+        </div>
+      ) : null}
+    </section>
   )
 }

@@ -4,6 +4,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { HealthReport } from "@/lib/diagnostics/health-check"
 import type { DiagnosticBundle, DiagnosticBundlePreview } from "@/lib/diagnostics/diagnostic-bundle"
 import type { ExportHistoryViewEntry } from "@/lib/export/export-history-view"
+import zhLocale from "@/i18n/zh.json"
+
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
 
 const diagMocks = vi.hoisted(() => ({
   project: { id: "p1", name: "Book", path: "C:/proj-a" } as { id: string; name: string; path: string } | null,
@@ -23,13 +33,17 @@ const diagMocks = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      typeof opts?.defaultValue === "string" ? opts.defaultValue : key,
+    t: (key: string, opts?: Record<string, unknown>) => {
+      const raw = lookupZhLocale(key) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : key)
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+        opts && opts[name] !== undefined ? String(opts[name]) : "",
+      )
+    },
   }),
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: diagMocks.ask,
+vi.mock("@/lib/confirm-dialog", () => ({
+  requestConfirm: diagMocks.ask,
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {

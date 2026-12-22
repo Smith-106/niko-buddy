@@ -83,7 +83,7 @@ function CardHeaderActions({
           type="button"
           onClick={() => onDeleteChapter(card.chapterNumber)}
           disabled={busyChapter === card.chapterNumber}
-          title={t("novel.corkboard.confirmDelete", { defaultValue: "确认删除" })}
+          title={t("novel.corkboard.confirmDelete")}
           className="rounded bg-destructive p-1 text-destructive-foreground hover:opacity-90 disabled:opacity-50"
         >
           <Check className="h-3.5 w-3.5" />
@@ -91,7 +91,7 @@ function CardHeaderActions({
         <button
           type="button"
           onClick={() => onSetPendingDelete(null)}
-          title={t("novel.corkboard.cancelDelete", { defaultValue: "取消" })}
+          title={t("novel.corkboard.cancelDelete")}
           className="rounded bg-muted p-1 text-foreground hover:opacity-80"
         >
           <X className="h-3.5 w-3.5" />
@@ -104,7 +104,7 @@ function CardHeaderActions({
       <button
         type="button"
         onClick={() => onOpenChapter(card.chapterNumber)}
-        title={t("novel.corkboard.openChapter", { defaultValue: "打开章节" })}
+        title={t("novel.corkboard.openChapter")}
         className="rounded bg-muted p-1 text-foreground hover:bg-accent hover:text-foreground"
       >
         <FileText className="h-3.5 w-3.5" />
@@ -112,7 +112,7 @@ function CardHeaderActions({
       <button
         type="button"
         onClick={() => onSetPendingDelete(card.chapterNumber)}
-        title={t("novel.corkboard.deleteChapter", { defaultValue: "删除" })}
+        title={t("novel.corkboard.deleteChapter")}
         className="rounded bg-muted p-1 text-foreground hover:bg-destructive/20 hover:text-destructive"
       >
         <Trash2 className="h-3.5 w-3.5" />
@@ -197,7 +197,7 @@ function SortableCorkboardCard({
       <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
         <button
           type="button"
-          aria-label={t("novel.corkboard.dragCard", { num: card.chapterNumber, defaultValue: `拖拽第${card.chapterNumber}章` })}
+          aria-label={t("novel.corkboard.dragCard", { num: card.chapterNumber })}
           className="cursor-grab rounded bg-muted p-1 text-muted-foreground hover:text-foreground"
           {...attributes}
           {...listeners}
@@ -211,7 +211,7 @@ function SortableCorkboardCard({
               data-testid={`corkboard-move-up-${card.chapterNumber}`}
               disabled={index === 0}
               onClick={() => onMoveByOffset(card.chapterNumber, -1)}
-              title={t("novel.corkboard.moveUp", { defaultValue: "前移草案序位" })}
+              title={t("novel.corkboard.moveUp")}
               className="rounded bg-muted p-1 text-foreground hover:bg-accent disabled:opacity-40"
             >
               <ArrowUp className="h-3.5 w-3.5" />
@@ -221,7 +221,7 @@ function SortableCorkboardCard({
               data-testid={`corkboard-move-down-${card.chapterNumber}`}
               disabled={index === total - 1}
               onClick={() => onMoveByOffset(card.chapterNumber, 1)}
-              title={t("novel.corkboard.moveDown", { defaultValue: "后移草案序位" })}
+              title={t("novel.corkboard.moveDown")}
               className="rounded bg-muted p-1 text-foreground hover:bg-accent disabled:opacity-40"
             >
               <ArrowDown className="h-3.5 w-3.5" />
@@ -269,7 +269,7 @@ function Draggable2DCorkboardCard({
         <button
           type="button"
           data-testid={`corkboard-2d-drag-${card.chapterNumber}`}
-          aria-label={t("novel.corkboard.move2d", { num: card.chapterNumber, defaultValue: `移动第${card.chapterNumber}章坐标` })}
+          aria-label={t("novel.corkboard.move2d", { num: card.chapterNumber })}
           className="cursor-grab rounded bg-muted p-1 text-muted-foreground hover:text-foreground"
           {...attributes}
           {...listeners}
@@ -280,7 +280,7 @@ function Draggable2DCorkboardCard({
           type="button"
           data-testid={`corkboard-2d-nudge-${card.chapterNumber}`}
           onClick={() => onNudgePosition(card.chapterNumber, 40, 24)}
-          title={t("novel.corkboard.nudge2d", { defaultValue: "偏移卡片位置" })}
+          title={t("novel.corkboard.nudge2d")}
           className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground hover:bg-accent"
         >
           +XY
@@ -312,13 +312,12 @@ function CorkboardDraftPreviewBanner({
     >
       <div className="space-y-0.5">
         <p className="font-medium text-foreground">
-          {t("novel.corkboard.draftTitle", { defaultValue: "章节重排草案预览（Draft-first · 未改动正式正文）" })}
+          {t("novel.corkboard.draftTitle")}
         </p>
         <p className="font-mono text-[11px] text-muted-foreground">
           {t("novel.corkboard.draftCompare", {
             before: draft.originalOrder.join(" → "),
             after: draft.draftOrder.join(" → "),
-            defaultValue: `重排前：${draft.originalOrder.join(" → ")} ｜ 重排后：${draft.draftOrder.join(" → ")}`,
           })}
         </p>
       </div>
@@ -329,7 +328,7 @@ function CorkboardDraftPreviewBanner({
           onClick={onApplyDraft}
           className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
         >
-          {t("novel.corkboard.applyDraft", { defaultValue: "应用排序草案" })}
+          {t("novel.corkboard.applyDraft")}
         </button>
         <button
           type="button"
@@ -337,7 +336,7 @@ function CorkboardDraftPreviewBanner({
           onClick={onDiscardDraft}
           className="rounded border bg-background px-2.5 py-1 text-xs text-foreground hover:bg-accent"
         >
-          {t("novel.corkboard.discardDraft", { defaultValue: "放弃草案" })}
+          {t("novel.corkboard.discardDraft")}
         </button>
       </div>
     </div>

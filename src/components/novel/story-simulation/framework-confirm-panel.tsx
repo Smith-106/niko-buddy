@@ -182,8 +182,8 @@ export function FrameworkConfirmPanel({
                 variant="ghost"
                 className="h-8 w-8 p-0"
                 onClick={saveTitle}
-                title={t("common.save", { defaultValue: "保存" })}
-                aria-label={t("common.save", { defaultValue: "保存" })}
+                title={t("common.save")}
+                aria-label={t("common.save")}
               >
                 <Check className="h-4 w-4 text-success" />
               </Button>
@@ -192,8 +192,8 @@ export function FrameworkConfirmPanel({
                 variant="ghost"
                 className="h-8 w-8 p-0"
                 onClick={cancelEditTitle}
-                title={t("common.cancel", { defaultValue: "取消" })}
-                aria-label={t("common.cancel", { defaultValue: "取消" })}
+                title={t("common.cancel")}
+                aria-label={t("common.cancel")}
               >
                 <X className="h-4 w-4 text-muted-foreground" />
               </Button>
@@ -246,7 +246,7 @@ export function FrameworkConfirmPanel({
               variant={frameworkEmpty ? "outline" : "default"}
               onClick={onConfirm}
               disabled={frameworkEmpty}
-              title={frameworkEmpty ? t("storySimulation.emptyFrameworkHint", { defaultValue: "框架没有任何节点，请先重新生成" }) : undefined}
+              title={frameworkEmpty ? t("storySimulation.emptyFrameworkHint") : undefined}
             >
               {t("storySimulation.confirmFramework")}
             </Button>
@@ -255,7 +255,7 @@ export function FrameworkConfirmPanel({
       </div>
       {frameworkEmpty ? (
         <p className="text-xs text-warning-foreground" data-testid="framework-empty-hint" role="status">
-          {t("storySimulation.emptyFrameworkHint", { defaultValue: "框架没有任何节点，请先重新生成" })}
+          {t("storySimulation.emptyFrameworkHint")}
         </p>
       ) : null}
 
@@ -469,8 +469,8 @@ function FrameworkNodeCard({
               variant="ghost"
               className="h-7 w-7 p-0"
               onClick={save}
-              title={t("common.save", { defaultValue: "保存" })}
-              aria-label={t("common.save", { defaultValue: "保存" })}
+              title={t("common.save")}
+              aria-label={t("common.save")}
             >
               <Check className="h-4 w-4 text-success" />
             </Button>
@@ -479,8 +479,8 @@ function FrameworkNodeCard({
               variant="ghost"
               className="h-7 w-7 p-0"
               onClick={cancel}
-              title={t("common.cancel", { defaultValue: "取消" })}
-              aria-label={t("common.cancel", { defaultValue: "取消" })}
+              title={t("common.cancel")}
+              aria-label={t("common.cancel")}
             >
               <X className="h-4 w-4 text-muted-foreground" />
             </Button>

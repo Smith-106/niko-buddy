@@ -55,7 +55,10 @@ const mocks = vi.hoisted(() => {
   return {
     t: vi.fn((key: string, opts?: Record<string, unknown>) => {
       const base = lookupZhLocale(key) ?? key
-      return opts ? `${base}::${JSON.stringify(opts)}` : base
+      if (!opts) return base
+      return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
+        opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
+      )
     }),
     wikiState,
     importState,
@@ -318,7 +321,10 @@ beforeEach(() => {
   setupDomGlobals()
   mocks.t.mockImplementation((key: string, opts?: Record<string, unknown>) => {
     const base = lookupZhLocale(key) ?? key
-    return opts ? `${base}::${JSON.stringify(opts)}` : base
+    if (!opts) return base
+    return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
+      opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
+    )
   })
   mocks.wikiState.project = { id: "p1", name: "MyBook", path: PROJ }
   mocks.wikiState.fileTree = defaultFileTree()
@@ -372,13 +378,13 @@ describe("KnowledgeTree", () => {
   it("空文件树显示空态提示（chapter/outline 两个变体）", async () => {
     mocks.wikiState.fileTree = []
     const view = renderTree()
-    await waitFor(() => expect(screen.getByText('暂无{{label}}，点击 + 创建::{"label":"章节"}')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("暂无章节，点击 + 创建")).toBeInTheDocument())
     expect(screen.getByText("章节")).toBeInTheDocument()
     view.unmount()
 
     mocks.wikiState.fileTree = []
     const view2 = render(<KnowledgeTree filterType="outline" />)
-    await waitFor(() => expect(screen.getByText('暂无{{label}}，点击 + 创建::{"label":"大纲"}')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("暂无大纲，点击 + 创建")).toBeInTheDocument())
     expect(screen.getByText("大纲")).toBeInTheDocument()
     view2.unmount()
   })
@@ -585,7 +591,7 @@ describe("KnowledgeTree", () => {
     fireEvent.contextMenu(screen.getByText("卷1"))
     expect(screen.getByText("删除卷")).toBeInTheDocument()
     fireEvent.click(screen.getByText("删除卷"))
-    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith('确认将「{{name}}」及其下 {{count}} 个文件移入回收站吗？::{"name":"卷1","count":1}'))
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith("确认将「卷1」及其下 1 个文件移入回收站吗？"))
     await flush()
     expect(mocks.moveFileToTrash).toHaveBeenCalledWith(PROJ, `${CHAPTERS}/卷1/第一章-开端.md`, "chapter")
     expect(mocks.deleteNovelSourceMemory).toHaveBeenCalled()
@@ -600,7 +606,7 @@ describe("KnowledgeTree", () => {
     await screen.findByText("空文件夹")
     fireEvent.contextMenu(screen.getByText("空文件夹"))
     fireEvent.click(screen.getByText("删除文件夹"))
-    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith('确认删除空文件夹「{{name}}」吗？::{"name":"空文件夹"}'))
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith("确认删除空文件夹「空文件夹」吗？"))
     await flush()
     expect(mocks.deleteFile).toHaveBeenCalledWith(`${OUTLINES}/空文件夹`)
     view.unmount()
@@ -630,7 +636,7 @@ describe("KnowledgeTree", () => {
     fireEvent.contextMenu(screen.getByText("卷1"))
     fireEvent.click(screen.getByText("删除卷"))
     await flush()
-    expect(mocks.toastError).toHaveBeenCalledWith('文件夹「{{name}}」中仍有未移入回收站的其他文件，已保留文件夹本身。::{"name":"卷1"}')
+    expect(mocks.toastError).toHaveBeenCalledWith("文件夹「卷1」中仍有未移入回收站的其他文件，已保留文件夹本身。")
     expect(mocks.deleteFile).not.toHaveBeenCalledWith(`${CHAPTERS}/卷1`)
     view.unmount()
   })
@@ -1413,7 +1419,7 @@ describe("KnowledgeTree", () => {
     fireEvent.click(screen.getByText("删除卷"))
     await flush()
     // 递归展平后仍有文件 → 阻止删除目录
-    expect(mocks.toastError).toHaveBeenCalledWith('文件夹「{{name}}」中仍有未移入回收站的其他文件，已保留文件夹本身。::{"name":"卷1"}')
+    expect(mocks.toastError).toHaveBeenCalledWith("文件夹「卷1」中仍有未移入回收站的其他文件，已保留文件夹本身。")
     expect(mocks.deleteFile).not.toHaveBeenCalledWith(`${CHAPTERS}/卷1`)
     view.unmount()
   })
@@ -2103,7 +2109,7 @@ describe("BatchExtractScopeDialog 草稿保留/丢弃回归", () => {
 
     fireEvent.change(startInput, { target: { value: "2" } })
     fireEvent.change(endInput, { target: { value: "3" } })
-    expect(screen.getByText(/将提取.*::\{"count":2,"skipped":0\}/)).toBeInTheDocument()
+    expect(screen.getByText("将提取 2 章，超预算记账跳过 0 章")).toBeInTheDocument()
 
     // 起始 > 结束 → 渲染 role="alert" 且可提取数为 0
     fireEvent.change(startInput, { target: { value: "5" } })

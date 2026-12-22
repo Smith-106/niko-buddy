@@ -13,6 +13,7 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { BookCheck, BookOpen, Compass, Database, FileEdit, GitBranch, SearchCheck, Sparkles } from "lucide-react"
+import i18nInstance from "@/i18n"
 import { Button } from "@/components/ui/button"
 import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 import type { FileNode } from "@/types/wiki"
@@ -168,37 +169,105 @@ export function inferChapterContext(
   }
 }
 
-function buildArcPlanPrompt(nextChapter: number, isZh: boolean): string {
+function tLang(
+  lang: string,
+  key: string,
+  enFallback: string,
+  params?: Record<string, unknown>,
+): string {
+  const isZh = lang.toLowerCase().startsWith("zh")
   if (isZh) {
-    return [
-      `请协助规划从第 ${nextChapter} 章起的中段卷纲、剧情弧线与伏笔回收节奏：`,
-      `1. 先调用 outline.read、planning.list_storylines、planning.list_scene_beats、foreshadowing.list 与 rules.get({ sections: ["bookRules"], compact: true })（可按需调用 reference.search_pack 查询叙事节奏技法）盘点已有故事线与临期伏笔。`,
-      `2. 给出未来 5–10 章的分章目标、冲突升级节点、人物弧光推进与伏笔埋设/回收表。`,
-      `3. 若需落盘规划，仅通过 outline.write / planning.upsert_storyline / planning.upsert_scene_beat 写入规划区，切勿改动已定稿正文。`,
-    ].join("\n")
+    return i18nInstance.t(key, { ...(params ?? {}), lng: "zh" })
   }
+  return i18nInstance.t(key, {
+    ...(params ?? {}),
+    lng: "en",
+    fallbackLng: false,
+    defaultValue: enFallback,
+  })
+}
+
+function buildArcPlanPrompt(nextChapter: number, lang: string): string {
   return [
-    `Please plan the upcoming arc outline, storyline beats, and foreshadowing payoffs starting at Chapter ${nextChapter}:`,
-    `1. First call outline.read, planning.list_storylines, planning.list_scene_beats, foreshadowing.list, and rules.get({ sections: ["bookRules"], compact: true }) (optionally reference.search_pack for narrative craft references) to inspect active arcs and due foreshadowing.`,
-    `2. Propose a 5-10 chapter beat plan covering escalation milestones, character arc progression, and foreshadowing plant/payoff schedule.`,
-    `3. Save planning artifacts ONLY via outline.write / planning.upsert_storyline / planning.upsert_scene_beat without modifying formal chapters.`,
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.arcPlanHead",
+      "Please plan the upcoming arc outline, storyline beats, and foreshadowing payoffs starting at Chapter {{nextChapter}}:",
+      { nextChapter },
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.arcPlanStep1",
+      '1. First call outline.read, planning.list_storylines, planning.list_scene_beats, foreshadowing.list, and rules.get({ sections: ["bookRules"], compact: true }) (optionally reference.search_pack for narrative craft references) to inspect active arcs and due foreshadowing.',
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.arcPlanStep2",
+      "2. Propose a 5-10 chapter beat plan covering escalation milestones, character arc progression, and foreshadowing plant/payoff schedule.",
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.arcPlanStep3",
+      "3. Save planning artifacts ONLY via outline.write / planning.upsert_storyline / planning.upsert_scene_beat without modifying formal chapters.",
+    ),
   ].join("\n")
 }
 
-function buildExtractSnapshotPrompt(targetCh: number, isZh: boolean): string {
-  if (isZh) {
-    return [
-      `请以只读方式提取第 ${targetCh} 章的结构化章节快照 JSON（ChapterSnapshot，纯订阅零 API Key 入库用，严禁写入任何文件）：`,
-      `1. 仅用 chapter.read 或 draft.read（或基于已附带正文）读取第 ${targetCh} 章正文，并参照 project.state / character.read 对齐规范角色名。`,
-      `2. 严格输出一个 \`\`\`json 代码块，包含字段：chapterNumber (${targetCh})、summary、characters（name/status/location/changes）、events、foreshadowings（planted/resolved）、worldFacts。`,
-      `3. 输出完成后不要调用任何写入工具，用户将在面板中点击「加载快照预览」一键确认入库记忆中心。`,
-    ].join("\n")
-  }
+function buildExtractSnapshotPrompt(targetCh: number, lang: string): string {
   return [
-    `Please extract a structured ChapterSnapshot JSON for Chapter ${targetCh} (read-only for pure-subscription Memory Center ingestion — zero write calls):`,
-    `1. Read Chapter ${targetCh} via chapter.read or draft.read (or the attached context) and align canonical character names via project.state / character.read.`,
-    `2. Output a single \`\`\`json fenced block with keys: chapterNumber (${targetCh}), summary, characters (name/status/location/changes), events, foreshadowings (planted/resolved), and worldFacts.`,
-    `3. Do NOT call any write tools; the user will click "Load Snapshot Preview" to inspect and commit into Memory Center.`,
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.extractSnapHead",
+      "Please extract a structured ChapterSnapshot JSON for Chapter {{targetCh}} (read-only for pure-subscription Memory Center ingestion — zero write calls):",
+      { targetCh },
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.extractSnapStep1",
+      "1. Read Chapter {{targetCh}} via chapter.read or draft.read (or the attached context) and align canonical character names via project.state / character.read.",
+      { targetCh },
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.extractSnapStep2",
+      "2. Output a single ```json fenced block with keys: chapterNumber ({{targetCh}}), summary, characters (name/status/location/changes), events, foreshadowings (planted/resolved), and worldFacts.",
+      { targetCh },
+    ),
+    tLang(
+      lang,
+      "components.novelA.antigravityAcpQuickActions.extractSnapStep3",
+      '3. Do NOT call any write tools; the user will click "Load Snapshot Preview" to inspect and commit into Memory Center.',
+    ),
+  ].join("\n")
+}
+
+function buildDraftNextPrompt(ctx: InferredChapterContext, lang: string): string {
+  const prevHint =
+    ctx.latestChapter !== null
+      ? tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextPrevHintWithLatest", "and call chapter.read on Chapter {{latestChapter}} for continuity if needed", { latestChapter: ctx.latestChapter })
+      : tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextPrevHintDefault", "and call chapter.read on any prior chapter for continuity if needed")
+  return [
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextHead", "Please draft Chapter {{nextChapter}} into the Draft area:", { nextChapter: ctx.nextChapter }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep1", '1. Optionally check workflow.next first, then call context.prepare_write({ targetChapter: {{nextChapter}}, retrievalMode: "local_only" }) and rules.get({ sections: ["bookRules"], compact: true }) (keep the returned prepareId for downstream review reuse; optionally call foreshadowing.list / character.read / outline.read / style.exemplars / project.state / canon.query / skills.list / skills.get) to assemble the writing context, rules, and canon facts, {{prevHint}}.', { nextChapter: ctx.nextChapter, prevHint }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep2", "2. Strictly obey the Draft-first safety boundary: write Chapter {{nextChapter}} ONLY via chapter.write to the pending draft area (never overwrite formal chapters or formal memory directly).", { nextChapter: ctx.nextChapter }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.draftNextStep3", '3. Immediately run gate.check_mechanical({ draftId: "<draftId returned by chapter.write>", detailLevel: "compact" }) on the new draft and summarize findings prioritized as Consistency(P0) > Anti-AI(P1) > Quality(P2).'),
+  ].join("\n")
+}
+
+function buildReviewCurrentPrompt(ctx: InferredChapterContext, lang: string): string {
+  const targetLabel =
+    ctx.currentChapter !== null
+      ? tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewTargetChapter", "Chapter {{chapter}}", { chapter: ctx.currentChapter })
+      : tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewTargetLatest", "the latest chapter or draft")
+  const formalChapterArg =
+    ctx.currentChapter !== null
+      ? `"${ctx.currentChapter}"`
+      : tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewChapterArgPlaceholder", '"<chapterNumber>"')
+  return [
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewHead", "Please review {{targetLabel}} thoroughly:", { targetLabel }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep1", '1. Call draft.list to locate pending drafts, reuse prepareId from context.prepare_write if available, read text via draft.read or chapter.read, and cross-check rules.get({ sections: ["bookRules"], compact: true }), canon.query, and atomic read tools (foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search; optionally skills.list / skills.get for review rubrics).'),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep2", '2. Run mechanical gates by target type: for a pending draft call gate.check_mechanical({ draftId: "<draftId from draft.list>", detailLevel: "compact" }); for a formal chapter call gate.check_mechanical({ chapter: {{formalChapterArg}}, detailLevel: "compact" }) (chapter must be a quoted string). Strictly prioritize findings as Consistency(P0) > Anti-AI(P1) > Quality(P2) (Quality scores must never override Consistency failures).', { formalChapterArg }),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.reviewStep3", "3. Output a prioritized, structured review verdict and actionable revision checklist: in the reviewer (Project scope) profile, call draft.record_review directly to persist the verdict; in strict Read scope, output only the structured verdict for the author or a reviewer (Project scope) session to record; never directly modify or adopt formal chapters."),
   ].join("\n")
 }
 
@@ -211,131 +280,40 @@ export function buildWriterQuickActionPrompt(
   ctx: InferredChapterContext,
   lang: string,
 ): string {
-  const isZh = lang.toLowerCase().startsWith("zh")
-
   if (actionId === "workflow_next") {
-    if (isZh) {
-      return [
-        `请执行只读的「下一步写作指引」（严禁调用任何写入工具）：`,
-        `1. 仅调用只读工具 workflow.next、project.state、draft.list 与 foreshadowing.list（可按需只读调用 skills.list / skills.get 查阅写作与审校清单），核查当前写作阶段、待审草稿积压与临期伏笔债务。`,
-        `2. 结合门控优先级（Consistency(P0) > Anti-AI(P1) > Quality(P2)）给出当下最优先的单一执行步骤与推荐 MCP 档位。`,
-        `3. 仅输出建议与核查清单，不要写入任何草稿、大纲或正式章节。`,
-      ].join("\n")
-    }
     return [
-      `Please run a read-only Next-Step Workflow Guide (zero write calls):`,
-      `1. Call ONLY read-only tools: workflow.next, project.state, draft.list, and foreshadowing.list (optionally skills.list / skills.get to inspect writing and review rubrics) to inspect current stage, pending draft queue, and due foreshadowing debts.`,
-      `2. Recommend the single highest-priority next action and matching MCP profile respecting Consistency(P0) > Anti-AI(P1) > Quality(P2).`,
-      `3. Output guidance and checklist only — do NOT call any write tools.`,
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextHead", "Please run a read-only Next-Step Workflow Guide (zero write calls):"),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep1", "1. Call ONLY read-only tools: workflow.next, project.state, draft.list, and foreshadowing.list (optionally skills.list / skills.get to inspect writing and review rubrics) to inspect current stage, pending draft queue, and due foreshadowing debts."),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep2", "2. Recommend the single highest-priority next action and matching MCP profile respecting Consistency(P0) > Anti-AI(P1) > Quality(P2)."),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.workflowNextStep3", "3. Output guidance and checklist only — do NOT call any write tools."),
     ].join("\n")
   }
-
-  if (actionId === "draft_next") {
-    if (isZh) {
-      const prevHint =
-        ctx.latestChapter !== null
-          ? `并按需调用 chapter.read 读取第 ${ctx.latestChapter} 章衔接上下文`
-          : "若已有前文请按需用 chapter.read 读取衔接"
-      return [
-        `请协助起草第 ${ctx.nextChapter} 章草稿：`,
-        `1. 可先用 workflow.next 核对当前步骤，再调用 context.prepare_write({ targetChapter: ${ctx.nextChapter}, retrievalMode: "local_only" }) 与 rules.get({ sections: ["bookRules"], compact: true })（记录返回的 prepareId 供后续审校复用，并按需辅以 foreshadowing.list / character.read / outline.read / style.exemplars / project.state / canon.query / skills.list / skills.get）打包本章上下文、写作规则与正典设定，${prevHint}。`,
-        `2. 严格遵守 Draft-first 安全边界：仅通过 chapter.write 将第 ${ctx.nextChapter} 章写入待审草稿区，切勿直接覆盖正式章节或正式记忆。`,
-        `3. 写完草稿后立即调用 gate.check_mechanical({ draftId: "<chapter.write 返回的 draftId>", detailLevel: "compact" }) 对新草稿做机械门控自检，按 Consistency(P0) > Anti-AI(P1) > Quality(P2) 优先级汇报问题与改进建议。`,
-      ].join("\n")
-    }
-    const prevHint =
-      ctx.latestChapter !== null
-        ? `and call chapter.read on Chapter ${ctx.latestChapter} for continuity if needed`
-        : "and call chapter.read on any prior chapter for continuity if needed"
-    return [
-      `Please draft Chapter ${ctx.nextChapter} into the Draft area:`,
-      `1. Optionally check workflow.next first, then call context.prepare_write({ targetChapter: ${ctx.nextChapter}, retrievalMode: "local_only" }) and rules.get({ sections: ["bookRules"], compact: true }) (keep the returned prepareId for downstream review reuse; optionally call foreshadowing.list / character.read / outline.read / style.exemplars / project.state / canon.query / skills.list / skills.get) to assemble the writing context, rules, and canon facts, ${prevHint}.`,
-      `2. Strictly obey the Draft-first safety boundary: write Chapter ${ctx.nextChapter} ONLY via chapter.write to the pending draft area (never overwrite formal chapters or formal memory directly).`,
-      `3. Immediately run gate.check_mechanical({ draftId: "<draftId returned by chapter.write>", detailLevel: "compact" }) on the new draft and summarize findings prioritized as Consistency(P0) > Anti-AI(P1) > Quality(P2).`,
-    ].join("\n")
-  }
-
+  if (actionId === "draft_next") return buildDraftNextPrompt(ctx, lang)
   if (actionId === "book_setup") {
-    if (isZh) {
-      return [
-        `请协助完成新书建档与卷章大纲起草：`,
-        `1. 先调用 workflow.next、director.check、outline.read 与 rules.get({ sections: ["bookRules"], compact: true })（可辅以 project.state / character.read）核查当前项目建档进度、阶段门禁、既有大纲与书稿规则。`,
-        `2. 基于当前已有设定与缺口，梳理核心卖点、主角弧光、世界观硬规则与开篇分章大纲。`,
-        `3. 严格遵守 Draft-first 安全边界：仅通过 outline.write（及按需 character.upsert）将整理好的大纲写入规划区，并列出进入第 ${ctx.nextChapter} 章起草前需要作者确认的设定项。`,
-      ].join("\n")
-    }
     return [
-      `Please help set up the book dossier and draft the outline:`,
-      `1. First call workflow.next, director.check, outline.read, and rules.get({ sections: ["bookRules"], compact: true }) (optionally project.state / character.read) to inspect setup readiness, phase gates, existing outline, and writing rules.`,
-      `2. Review existing canon notes and missing gaps to propose the core premise, protagonist arc, world rules, and opening chapter beats.`,
-      `3. Strictly obey the Draft-first safety boundary: save the drafted outline via outline.write (and character.upsert if needed) and list canon decisions needing author confirmation before drafting Chapter ${ctx.nextChapter}.`,
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupHead", "Please help set up the book dossier and draft the outline:"),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep1", '1. First call workflow.next, director.check, outline.read, and rules.get({ sections: ["bookRules"], compact: true }) (optionally project.state / character.read) to inspect setup readiness, phase gates, existing outline, and writing rules.'),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep2", "2. Review existing canon notes and missing gaps to propose the core premise, protagonist arc, world rules, and opening chapter beats."),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.bookSetupStep3", "3. Strictly obey the Draft-first safety boundary: save the drafted outline via outline.write (and character.upsert if needed) and list canon decisions needing author confirmation before drafting Chapter {{nextChapter}}.", { nextChapter: ctx.nextChapter }),
     ].join("\n")
   }
-
-  if (actionId === "review_current") {
-    const targetLabelZh =
-      ctx.currentChapter !== null ? `第 ${ctx.currentChapter} 章` : "当前最新章节/草稿"
-    const targetLabelEn =
-      ctx.currentChapter !== null ? `Chapter ${ctx.currentChapter}` : "the latest chapter or draft"
-    const formalChapterArgZh =
-      ctx.currentChapter !== null ? `"${ctx.currentChapter}"` : `"<章号>"`
-    const formalChapterArgEn =
-      ctx.currentChapter !== null ? `"${ctx.currentChapter}"` : `"<chapterNumber>"`
-    if (isZh) {
-      return [
-        `请对${targetLabelZh}执行深度审稿：`,
-        `1. 先调用 draft.list 检查待审草稿，复用此前 context.prepare_write 返回的 prepareId 或按需使用 draft.read / chapter.read 读取正文，再调用 rules.get({ sections: ["bookRules"], compact: true })、canon.query 及原子只读工具（foreshadowing.list、character.read、outline.read、style.exemplars、chapter.search，按需结合 skills.list / skills.get 查阅审校细则）核对设定规则、伏笔与文风。`,
-        `2. 机械门控检查请区分来源：待审草稿调用 gate.check_mechanical({ draftId: "<draft.list 返回的 draftId>", detailLevel: "compact" })；已入库正式章调用 gate.check_mechanical({ chapter: ${formalChapterArgZh}, detailLevel: "compact" })（chapter 须为带引号的字符串）。严格遵循门控优先级：Consistency(P0) > Anti-AI(P1) > Quality(P2)（文学分不得覆盖一致性失败）。`,
-        `3. 输出分优先级的结构化审稿结论与段落返修清单：若当前处于 reviewer（Project scope）档位，请直接调用 draft.record_review 持久化结论；若处于严格 Read scope，请仅输出结构化审稿 verdict 供作者或 reviewer（Project scope）写回；本次审查绝不直接修改或采纳正式正文。`,
-      ].join("\n")
-    }
-    return [
-      `Please review ${targetLabelEn} thoroughly:`,
-      `1. Call draft.list to locate pending drafts, reuse prepareId from context.prepare_write if available, read text via draft.read or chapter.read, and cross-check rules.get({ sections: ["bookRules"], compact: true }), canon.query, and atomic read tools (foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search; optionally skills.list / skills.get for review rubrics).`,
-      `2. Run mechanical gates by target type: for a pending draft call gate.check_mechanical({ draftId: "<draftId from draft.list>", detailLevel: "compact" }); for a formal chapter call gate.check_mechanical({ chapter: ${formalChapterArgEn}, detailLevel: "compact" }) (chapter must be a quoted string). Strictly prioritize findings as Consistency(P0) > Anti-AI(P1) > Quality(P2) (Quality scores must never override Consistency failures).`,
-      `3. Output a prioritized, structured review verdict and actionable revision checklist: in the reviewer (Project scope) profile, call draft.record_review directly to persist the verdict; in strict Read scope, output only the structured verdict for the author or a reviewer (Project scope) session to record; never directly modify or adopt formal chapters.`,
-    ].join("\n")
-  }
-
+  if (actionId === "review_current") return buildReviewCurrentPrompt(ctx, lang)
   if (actionId === "polish_draft") {
-    if (isZh) {
-      return [
-        `请精修当前待审草稿区中的最新草稿：`,
-        `1. 调用 draft.list 与 draft.read 读取待审草稿，再调用 rules.get({ sections: ["bookRules"], compact: true })（可辅以 style.exemplars 参考文风范例）与 gate.check_mechanical({ draftId: "<待审草稿的 draftId>", detailLevel: "compact" }) 定位当前机械问题、AI 腔与节奏瑕疵。`,
-        `2. 在严格保持正典事实一致性的前提下完成定向精修：局部修补优先使用 draft.patch（务必携带 expectedSha256 并遵守 HARD_FUSE_LIMIT = 5 熔断上限）；仅在整章大幅重写时回退调用 chapter.write。`,
-        `3. 严禁直写正式章节；修改后再次调用 gate.check_mechanical({ draftId: "<更新后的 draftId>", detailLevel: "compact" }) 复检确认通过，随后交接独立 niko-buddy-reviewer（reviewer 档位）执行复核与 draft.record_review 写回。`,
-      ].join("\n")
-    }
     return [
-      `Please polish the latest pending draft:`,
-      `1. Call draft.list and draft.read to inspect the pending draft, then call rules.get({ sections: ["bookRules"], compact: true }) (optionally style.exemplars for voice anchors) and gate.check_mechanical({ draftId: "<pending draftId>", detailLevel: "compact" }) to identify mechanical, Anti-AI, and pacing issues.`,
-      `2. Revise the draft while preserving all canon facts: prefer surgical edits via draft.patch (always pass expectedSha256 and respect HARD_FUSE_LIMIT = 5 per pass), falling back to chapter.write only for full chapter rewrites.`,
-      `3. Never overwrite formal chapters directly; re-run gate.check_mechanical({ draftId: "<updated draftId>", detailLevel: "compact" }) to verify PASS, then hand off to independent niko-buddy-reviewer (reviewer profile) for review and draft.record_review persistence.`,
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishHead", "Please polish the latest pending draft:"),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep1", '1. Call draft.list and draft.read to inspect the pending draft, then call rules.get({ sections: ["bookRules"], compact: true }) (optionally style.exemplars for voice anchors) and gate.check_mechanical({ draftId: "<pending draftId>", detailLevel: "compact" }) to identify mechanical, Anti-AI, and pacing issues.'),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep2", "2. Revise the draft while preserving all canon facts: prefer surgical edits via draft.patch (always pass expectedSha256 and respect HARD_FUSE_LIMIT = 5 per pass), falling back to chapter.write only for full chapter rewrites."),
+      tLang(lang, "components.novelA.antigravityAcpQuickActions.polishStep3", '3. Never overwrite formal chapters directly; re-run gate.check_mechanical({ draftId: "<updated draftId>", detailLevel: "compact" }) to verify PASS, then hand off to independent niko-buddy-reviewer (reviewer profile) for review and draft.record_review persistence.'),
     ].join("\n")
   }
-
-  if (actionId === "arc_plan") {
-    return buildArcPlanPrompt(ctx.nextChapter, isZh)
-  }
-
-  if (actionId === "extract_snapshot") {
-    return buildExtractSnapshotPrompt(ctx.currentChapter ?? ctx.nextChapter, isZh)
-  }
-
+  if (actionId === "arc_plan") return buildArcPlanPrompt(ctx.nextChapter, lang)
+  if (actionId === "extract_snapshot") return buildExtractSnapshotPrompt(ctx.currentChapter ?? ctx.nextChapter, lang)
   // canon_audit — strictly read-only, works in `read` scope
-  if (isZh) {
-    return [
-      `请执行只读的「设定与伏笔体检」（严禁调用任何写入工具，read 权限域即可运行）：`,
-      `1. 仅使用只读工具 project.state、canon.query、rules.get({ sections: ["bookRules"], compact: true })、foreshadowing.list、character.read、outline.read、chapter.search 梳理当前作品的人物状态、世界观硬规则、大纲脉络与未回收伏笔。`,
-      `2. 标注潜在的设定冲突、战力/时间线矛盾及临近回收节点的伏笔清单。`,
-      `3. 仅输出体检报告与后续写作提醒，不要执行任何文件或草稿写入。`,
-    ].join("\n")
-  }
   return [
-    `Please run a read-only Canon & Foreshadowing Audit (zero write calls — works in read scope):`,
-    `1. Use only read-only tools: project.state, canon.query, rules.get({ sections: ["bookRules"], compact: true }), foreshadowing.list, character.read, outline.read, and chapter.search to inspect character states, world rules, outline continuity, and unresolved foreshadowing threads.`,
-    `2. Flag any canon contradictions, timeline/power-scale mismatches, and foreshadowing threads due for payoff.`,
-    `3. Output the audit report and recommendations only — do NOT call any write tools.`,
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditHead", "Please run a read-only Canon & Foreshadowing Audit (zero write calls — works in read scope):"),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep1", '1. Use only read-only tools: project.state, canon.query, rules.get({ sections: ["bookRules"], compact: true }), foreshadowing.list, character.read, outline.read, and chapter.search to inspect character states, world rules, outline continuity, and unresolved foreshadowing threads.'),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep2", "2. Flag any canon contradictions, timeline/power-scale mismatches, and foreshadowing threads due for payoff."),
+    tLang(lang, "components.novelA.antigravityAcpQuickActions.canonAuditStep3", "3. Output the audit report and recommendations only — do NOT call any write tools."),
   ].join("\n")
 }
 

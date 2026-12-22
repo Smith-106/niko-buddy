@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import "@/i18n"
 import { LlmCacheStatsCard } from "./llm-cache-stats-card"
 import type { LlmRequestTraceSnapshot } from "@/lib/llm-client"
 import { acquireEndpointSlot } from "@/lib/llm-endpoint-slot"
@@ -16,15 +17,6 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
     getLlmRequestTraceSnapshot: mocks.getLlmRequestTraceSnapshot,
   }
 })
-
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) => {
-      const dv = typeof opts?.defaultValue === "string" ? opts.defaultValue : key
-      return dv.replace(/\{\{(\w+)\}\}/g, (_m, name: string) => String(opts?.[name] ?? ""))
-    },
-  }),
-}))
 
 describe("LlmCacheStatsCard", () => {
   beforeEach(() => {
@@ -188,7 +180,7 @@ describe("LlmCacheStatsCard", () => {
 
     const revRow = screen.getByTestId("llm-cache-workspace-review")
     expect(revRow.textContent).toContain("pool_b")
-    expect(revRow.textContent).toContain("dynamic_leak: 1")
+    expect(revRow.textContent).toContain("动态渗入: 1")
     expect(screen.getByTestId("llm-cache-workspace-health-review").textContent).toBe("告警")
 
     expect(screen.getByTestId("llm-cache-omitted-note").textContent).toContain("128")

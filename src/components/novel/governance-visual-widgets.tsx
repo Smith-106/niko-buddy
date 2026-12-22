@@ -111,7 +111,9 @@ export function GatePipelineTrack({
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className={`rounded-full px-2 py-0.5 font-medium ${style.badge}`}>
-                    {card.label}
+                    {t(`components.novelFinal.runtimeLabels.governanceDisplay.${card.display}`, {
+                      defaultValue: card.label,
+                    })}
                   </span>
                   {card.score !== null ? (
                     <span className="tabular-nums text-muted-foreground">
@@ -263,7 +265,9 @@ export function CreativeHubVisualCockpit({
             {report.findings.map((finding) => {
               const isOk = finding.severity === "ok"
               const isError = finding.severity === "error"
-              const label = findingPlainLabels[finding.id]?.title ?? finding.name
+              const label =
+                findingPlainLabels[finding.id]?.title ??
+                (finding.nameKey ? t(finding.nameKey) : finding.name)
               const dotClass = isOk ? "bg-success" : isError ? "bg-destructive" : "bg-warning"
               const tileClass = isOk
                 ? "border-border/65 bg-background/55 text-muted-foreground"

@@ -2,18 +2,19 @@
  * U1 — review_job status strip (presentation only; never blocks write).
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { formatReviewJobStatusLine, getReviewJobUiModel } from "@/lib/novel/review"
 import type { ReviewJobUiModel } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store"
 import { cn } from "@/lib/utils"
 
-const PHASE_PLAIN: Record<string, string> = {
-  idle: "审稿空闲",
-  queued: "审稿排队",
-  running: "审稿进行中",
-  done: "审稿完成",
-  failed: "审稿失败",
+const PHASE_PLAIN_KEY: Record<string, string> = {
+  idle: "components.novelD.reviewJobStatusStrip.phaseIdle",
+  queued: "components.novelD.reviewJobStatusStrip.phaseQueued",
+  running: "components.novelD.reviewJobStatusStrip.phaseRunning",
+  done: "components.novelD.reviewJobStatusStrip.phaseDone",
+  failed: "components.novelD.reviewJobStatusStrip.phaseFailed",
 }
 
 export function ReviewJobStatusStrip({
@@ -25,6 +26,7 @@ export function ReviewJobStatusStrip({
   /** Bump to re-read status.json */
   refreshKey?: string | number
 }) {
+  const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path)
   const [model, setModel] = useState<ReviewJobUiModel | null>(null)
 
@@ -32,7 +34,7 @@ export function ReviewJobStatusStrip({
     let cancelled = false
     ;(async () => {
       if (!projectPath) {
-        /* v8 ignore next */
+        /* v8 ignore next -- async effect unmount cancellation guard */
         if (!cancelled) setModel(null)
         return
       }
@@ -81,20 +83,20 @@ export function ReviewJobStatusStrip({
         className,
       )}
       data-testid="review-job-status-strip"
-      title="审稿不挡住写作"
+      title={t("components.novelD.reviewJobStatusStrip.titleTooltip")}
     >
       <span className="font-medium text-foreground">
-        {PHASE_PLAIN[model.phase] ?? "审稿"}
+        {t(PHASE_PLAIN_KEY[model.phase] ?? "components.novelD.reviewJobStatusStrip.phaseFallback")}
         <span className="sr-only">{model.phaseLabel}</span>
       </span>
       {model.chapterNumber != null && (
         <span className="ml-1.5">
-          第 {model.chapterNumber} 章
+          {t("components.novelD.reviewJobStatusStrip.chapterBadge", { chapter: model.chapterNumber })}
           <span className="sr-only">ch={model.chapterNumber}</span>
         </span>
       )}
       <span className="ml-1.5 opacity-80">
-        · 写作没有被挡住
+        {t("components.novelD.reviewJobStatusStrip.writeUnblocked")}
         <span className="sr-only">write unblocked</span>
       </span>
       <div className="sr-only">

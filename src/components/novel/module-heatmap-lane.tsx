@@ -149,7 +149,7 @@ export function ModuleHeatmapLane({
               type="button"
               onClick={() => onToggleExpand(stageId)}
               aria-expanded={false}
-              className="rounded border border-border/70 px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
+              className="min-h-6 rounded border border-border/70 px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted"
               data-testid={`heatmap-hidden-${stageId}`}
               title={t("heatmap.laneHiddenHint", { count: hiddenCount })}
             >
@@ -160,7 +160,7 @@ export function ModuleHeatmapLane({
               type="button"
               onClick={() => onToggleExpand(stageId)}
               aria-expanded={true}
-              className="rounded border border-border/70 px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted"
+              className="min-h-6 rounded border border-border/70 px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted"
               data-testid={`heatmap-collapse-${stageId}`}
             >
               {t("heatmap.laneCollapse")}
@@ -171,7 +171,7 @@ export function ModuleHeatmapLane({
               type="button"
               onClick={() => onJumpToPipeline(targetPipelineStage, stageId)}
               data-testid={`heatmap-lane-jump-${stageId}`}
-              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex min-h-6 items-center gap-0.5 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               aria-label={t("heatmap.jumpToPipelineAria", {
                 stage: stageLabel,
               })}
@@ -200,7 +200,7 @@ export function ModuleHeatmapLane({
               data-testid={`heatmap-node-${moduleLabel(entry.p)}`}
               data-unwired={unwiredFlag ? "true" : "false"}
               className={cn(
-                "flex max-w-[240px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition-colors",
+                "flex min-h-6 max-w-[240px] items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
                 unwiredFlag ? "border-dashed border-muted-foreground/40 text-muted-foreground" : "border-border",
                 moduleHeat ? "text-foreground" : "text-muted-foreground",
                 selectedPath === entry.p ? "ring-1 ring-primary" : "",

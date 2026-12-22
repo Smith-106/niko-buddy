@@ -6,6 +6,7 @@
  */
 
 import { useMemo } from "react"
+import { useTranslation } from "react-i18next"
 import { FileSearch } from "lucide-react"
 
 import { detectAssetExtractionGaps } from "@/lib/novel/skills"
@@ -27,12 +28,13 @@ const EMPTY_INPUT: ExtractionGapInput = {
   wikiLoaded: false,
 }
 
-const GAP_CODE_LABEL = {
-  character_not_in_state: "人物未入库",
-  relationship_not_in_state: "关系未入库",
+const GAP_CODE_LABEL_KEY = {
+  character_not_in_state: "components.novelA.assetExtractionGapPanel.gapCharacterNotInState",
+  relationship_not_in_state: "components.novelA.assetExtractionGapPanel.gapRelationshipNotInState",
 } as const
 
 export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGapPanelProps) {
+  const { t } = useTranslation()
   const resolved = useMemo<ExtractionGapProjection>(
     () => projection ?? detectAssetExtractionGaps(input ?? EMPTY_INPUT),
     [input, projection],
@@ -48,24 +50,29 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
       <header className="space-y-1">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
           <FileSearch className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          资产提取缺口（只读诊断）
+          {t("components.novelA.assetExtractionGapPanel.title")}
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="asset-extraction-gap-scope">
-          只列缺口并提供草稿建议：本面板不新建实体、不改写资产。世界构建与场景暂未结构化，默认标记为不适用，不猜测实体以免污染资产库。
+          {t("components.novelA.assetExtractionGapPanel.scope")}
         </p>
       </header>
 
       <p className="text-xs text-muted-foreground" data-testid="asset-extraction-gap-summary">
-        正文识别到人物：<b className="text-foreground">{resolved.counts.mentionedCharacters}</b> 人 · wiki 人物实体：
-        <b className="text-foreground">{resolved.counts.wikiCharacters}</b> · 角色状态：
-        <b className="text-foreground">{resolved.counts.stateCharacters}</b> 人 · 缺口：
+        {t("components.novelA.assetExtractionGapPanel.summaryMentionedLabel")}
+        <b className="text-foreground">{resolved.counts.mentionedCharacters}</b>
+        {t("components.novelA.assetExtractionGapPanel.summaryWikiLabel")}
+        <b className="text-foreground">{resolved.counts.wikiCharacters}</b>
+        {t("components.novelA.assetExtractionGapPanel.summaryStateLabel")}
+        <b className="text-foreground">{resolved.counts.stateCharacters}</b>
+        {t("components.novelA.assetExtractionGapPanel.summaryGapsLabel")}
         {resolved.checked ? (
           <>
-            <b className="text-foreground">{gapCount}</b> 条
+            <b className="text-foreground">{gapCount}</b>
+            {t("components.novelA.assetExtractionGapPanel.summaryGapUnit")}
           </>
         ) : (
           <>
-            暂未检查（未装载或无正文，不显示 0）
+            {t("components.novelA.assetExtractionGapPanel.summaryUnchecked")}
             <span className="sr-only">N/A</span>
           </>
         )}
@@ -76,9 +83,11 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
           className="text-xs text-muted-foreground"
           data-testid="asset-extraction-gap-empty"
         >
-          暂无可判定的缺口（若上方提示未装载或无正文，这行
-          <strong className="font-semibold text-foreground">不代表</strong>
-          资产已齐）。
+          {t("components.novelA.assetExtractionGapPanel.emptyPrefix")}
+          <strong className="font-semibold text-foreground">
+            {t("components.novelA.assetExtractionGapPanel.emptyStrong")}
+          </strong>
+          {t("components.novelA.assetExtractionGapPanel.emptySuffix")}
         </p>
       ) : (
         <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2" data-testid="asset-extraction-gap-list">
@@ -91,10 +100,13 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
               }`}
               className="rounded border border-info/40 bg-info/10 p-2.5 text-xs text-info-foreground"
             >
-              <b>{GAP_CODE_LABEL[gap.code]}</b>
+              <b>{t(GAP_CODE_LABEL_KEY[gap.code])}</b>
               <span className="sr-only">{gap.code}</span> · {gap.subject}
               <div className="mt-0.5 text-xs text-muted-foreground">{gap.detail}</div>
-              <div className="text-xs text-muted-foreground">证据：{gap.evidence}</div>
+              <div className="text-xs text-muted-foreground">
+                {t("components.novelA.assetExtractionGapPanel.evidenceLabel")}
+                {gap.evidence}
+              </div>
             </li>
           ))}
         </ul>
@@ -103,8 +115,11 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
       {resolved.proposals.length > 0 ? (
         <details className="text-xs text-muted-foreground" data-testid="asset-extraction-gap-proposals">
           <summary className="cursor-pointer font-medium text-foreground">
-            补充建议（{resolved.proposals.length} 条，贴入草稿区并确认采纳后生效
-            <span className="sr-only">accept</span>）
+            {t("components.novelA.assetExtractionGapPanel.proposalsSummaryPrefix", {
+              count: resolved.proposals.length,
+            })}
+            <span className="sr-only">accept</span>
+            {t("components.novelA.assetExtractionGapPanel.proposalsSummarySuffix")}
           </summary>
           <ul className="mt-1.5 space-y-1.5">
             {resolved.proposals.map((proposal, index) => (
@@ -122,11 +137,14 @@ export function AssetExtractionGapPanel({ projection, input }: AssetExtractionGa
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="asset-extraction-gap-na">
         <li className="font-medium text-foreground">
-          不适用说明<span className="sr-only">N/A</span>
+          {t("components.novelA.assetExtractionGapPanel.naHeading")}
+          <span className="sr-only">N/A</span>
         </li>
-        {resolved.na.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
+        {resolved.naItems
+          ? resolved.naItems.map((item, index) => (
+              <li key={`${item.key}-${index}`}>{t(item.key, { ...item.params, defaultValue: item.fallback })}</li>
+            ))
+          : resolved.na.map((line) => <li key={line}>{line}</li>)}
       </ul>
     </section>
   )

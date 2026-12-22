@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useState, useMemo } from "react"
+import { useTranslation } from "react-i18next"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { Users, GitMerge, ShieldAlert, Sparkles, Copy, Check, EyeOff, BookOpen, Layers } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -11,6 +12,8 @@ import { toErrorMessage } from "@/lib/utils"
 import { createMultiPovMesh, detectPovIntersections, generateConvergencePack, sliceContextForPov } from "@/lib/novel/director"
 import { verifyPovEpistemicIntegrityWithSlm } from "@/lib/novel/tools"
 import type { MultiPovMesh, PovThread, UpcomingSceneDescriptor, PovIntersection, NovelAgent, TimelineEvent } from "@/lib/novel/director"
+
+const LOCATION_TARGET_PREFIX_RE = /^地点:/
 
 interface MultiPovMeshPanelProps {
   agents: Map<string, NovelAgent>
@@ -27,25 +30,34 @@ function PovThreadsSidebar({
   activeThreadId: string | null
   onSelect: (id: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="col-span-3 flex flex-col border-r bg-muted/20">
-      <div className="border-b px-3 py-2 text-xs font-semibold text-muted-foreground">视点角色列表 (POV Threads)</div>
+      <div className="border-b px-3 py-2 text-xs font-semibold text-muted-foreground">
+        {t("components.storySim.multiPovMesh.sidebarTitle")}
+      </div>
       <div className="flex-1 space-y-1 overflow-y-auto p-2">
-        {threads.map((t) => {
-          const isSelected = activeThreadId === t.id
+        {threads.map((thread) => {
+          const isSelected = activeThreadId === thread.id
           return (
             <button
-              key={t.id} type="button" onClick={() => onSelect(t.id)}
+              key={thread.id} type="button" onClick={() => onSelect(thread.id)}
               className={`w-full rounded-md p-2.5 text-left transition-colors ${isSelected ? "bg-primary text-primary-foreground elevation-1" : "hover:bg-accent hover:text-accent-foreground"}`}
             >
               <div className="flex items-center justify-between">
-                <span className="font-medium text-sm">{t.characterName}</span>
-                <span className={`rounded px-1.5 py-0.5 text-xs ${isSelected ? "bg-primary-foreground/20 text-primary-foreground" : "bg-muted text-muted-foreground"}`}>{t.role}</span>
+                <span className="font-medium text-sm">{thread.characterName}</span>
+                <span className={`rounded px-1.5 py-0.5 text-xs ${isSelected ? "bg-primary-foreground/20 text-primary-foreground" : "bg-muted text-muted-foreground"}`}>{thread.role}</span>
               </div>
-              <div className={`mt-1 line-clamp-1 text-xs ${isSelected ? "text-primary-foreground/80" : "text-muted-foreground"}`}>{t.arcTheme}</div>
+              <div className={`mt-1 line-clamp-1 text-xs ${isSelected ? "text-primary-foreground/80" : "text-muted-foreground"}`}>{thread.arcTheme}</div>
               <div className="mt-2 flex items-center gap-2 text-xs">
-                <span className="flex items-center gap-0.5"><BookOpen className="h-3 w-3" />知晓 {t.epistemicScope.knows.length}</span>
-                <span className="flex items-center gap-0.5 text-destructive"><EyeOff className="h-3 w-3" />隐秘 {t.epistemicScope.doesNotKnow.length}</span>
+                <span className="flex items-center gap-0.5">
+                  <BookOpen className="h-3 w-3" />
+                  {t("components.storySim.multiPovMesh.knowsCount", { count: thread.epistemicScope.knows.length })}
+                </span>
+                <span className="flex items-center gap-0.5 text-destructive">
+                  <EyeOff className="h-3 w-3" />
+                  {t("components.storySim.multiPovMesh.secretsCount", { count: thread.epistemicScope.doesNotKnow.length })}
+                </span>
               </div>
             </button>
           )
@@ -69,6 +81,7 @@ function PovSliceDetailColumn({
   onCopy: (text: string, id: string) => void
   onSlmTest: (thread: PovThread) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="col-span-5 flex flex-col border-r overflow-y-auto p-4 space-y-4">
       {activeThread ? (
@@ -76,45 +89,50 @@ function PovSliceDetailColumn({
           <div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                <Users className="h-4 w-4 text-primary" />当前视点：{activeThread.characterName} 的独立切片视窗
+                <Users className="h-4 w-4 text-primary" />
+                {t("components.storySim.multiPovMesh.currentPovTitle", { name: activeThread.characterName })}
               </h3>
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => onCopy(sliceDirective, "directive")}>
                 {copiedId === "directive" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                复制 Prompt 承接包
+                {t("components.storySim.multiPovMesh.copyDirectivePack")}
               </Button>
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">已实施物理隔离：杜绝其他角色隐私剧情泄露，强制注入【禁止描写】认知铁律。</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t("components.storySim.multiPovMesh.isolationHint")}</p>
           </div>
           <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-warning-foreground">
-              <ShieldAlert className="h-4 w-4" />防穿帮铁律 (Epistemic Constraints)
+              <ShieldAlert className="h-4 w-4" />
+              {t("components.storySim.multiPovMesh.epistemicConstraintsTitle")}
             </div>
             {activeThread.epistemicScope.doesNotKnow.length > 0 ? (
               <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
                 {activeThread.epistemicScope.doesNotKnow.map((fact, idx) => (
-                  <li key={`${fact}-${idx}`}>【禁止描写】：{activeThread.characterName}此时绝对不知晓【{fact}】</li>
+                  <li key={`${fact}-${idx}`}>
+                    {t("components.storySim.multiPovMesh.doNotDepictFact", { name: activeThread.characterName, fact })}
+                  </li>
                 ))}
               </ul>
             ) : (
-              <div className="text-muted-foreground">暂无显式被隐瞒的情报，视点全知本线既有事件。</div>
+              <div className="text-muted-foreground">{t("components.storySim.multiPovMesh.noHiddenFacts")}</div>
             )}
           </div>
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">生成的视点注入指令包：</div>
+            <div className="text-xs font-medium text-muted-foreground">{t("components.storySim.multiPovMesh.generatedDirectiveLabel")}</div>
             <div className="max-h-60 overflow-y-auto rounded-md bg-muted p-3"><WikiReader body={sliceDirective} /></div>
           </div>
           <div className="rounded-lg border p-3 bg-muted/10 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-primary" />本地小模型 (SLM) 穿帮极速初筛
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                {t("components.storySim.multiPovMesh.slmCheckTitle")}
               </span>
               <Button size="sm" className="h-6 text-xs px-2" onClick={() => onSlmTest(activeThread)} disabled={slmChecking}>
-                {slmChecking ? "检测中..." : "极速自检"}
+                {slmChecking ? t("components.storySim.multiPovMesh.checking") : t("components.storySim.multiPovMesh.quickCheck")}
               </Button>
             </div>
             <textarea
               value={testDraft} onChange={(e) => setTestDraft(e.target.value)}
-              placeholder={`输入测试段落，检测是否让 ${activeThread.characterName} 违规获知了其不知晓的事实...`}
+              placeholder={t("components.storySim.multiPovMesh.testDraftPlaceholder", { name: activeThread.characterName })}
               className="w-full h-20 text-xs rounded-md border p-2 bg-background focus:outline-none focus:ring-1 focus:ring-primary"
             />
             {slmResult && (
@@ -125,7 +143,9 @@ function PovSliceDetailColumn({
           </div>
         </>
       ) : (
-        <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">请从左侧选择一个视点角色</div>
+        <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+          {t("components.storySim.multiPovMesh.selectPovPrompt")}
+        </div>
       )}
     </div>
   )
@@ -140,17 +160,19 @@ function PovIntersectionsColumn({
   copiedId: string | null
   onCopy: (text: string, id: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="col-span-4 flex flex-col overflow-y-auto p-4 space-y-3 bg-muted/10">
       <div className="flex items-center justify-between border-b pb-2">
         <h3 className="text-sm font-semibold flex items-center gap-1.5">
-          <GitMerge className="h-4 w-4 text-primary" />支线交汇检测看板 ({mesh.intersections.length})
+          <GitMerge className="h-4 w-4 text-primary" />
+          {t("components.storySim.multiPovMesh.intersectionsBoardTitle", { count: mesh.intersections.length })}
         </h3>
       </div>
       {mesh.intersections.length === 0 ? (
         <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground text-center py-12">
-          暂未探测到支线交汇点。<br />
-          当多个主角在同一章节同场景出现、争夺同一关键物或相近章节经过同一地点时，系统将自动对撞并生成对齐包。
+          {t("components.storySim.multiPovMesh.noIntersectionsTitle")}<br />
+          {t("components.storySim.multiPovMesh.noIntersectionsDesc")}
         </div>
       ) : (
         mesh.intersections.map((inter: PovIntersection) => {
@@ -158,14 +180,22 @@ function PovIntersectionsColumn({
           return (
             <div key={inter.id} className="rounded-lg border bg-background p-3 elevation-1 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="rounded bg-primary/10 text-primary px-1.5 py-0.5 text-xs font-semibold">第 {inter.chapterNumber} 章交汇</span>
+                <span className="rounded bg-primary/10 text-primary px-1.5 py-0.5 text-xs font-semibold">
+                  {t("components.storySim.multiPovMesh.chapterIntersectionBadge", { chapter: inter.chapterNumber })}
+                </span>
                 <span className="text-xs text-muted-foreground uppercase">{inter.intersectionType}</span>
               </div>
               <div className="text-xs text-foreground font-medium">{inter.description}</div>
-              <div className="text-xs text-muted-foreground">发生地点：{inter.location || "剧情场景"} | 目标：{inter.targetItemOrGoal || "剧情推进"}</div>
+              <div className="text-xs text-muted-foreground">
+                {t("components.storySim.multiPovMesh.intersectionMeta", {
+                  location: inter.location || t("components.storySim.multiPovMesh.defaultLocation"),
+                  target: inter.targetItemOrGoal || t("components.storySim.multiPovMesh.defaultTarget"),
+                })}
+              </div>
               <div className="flex justify-end pt-1">
                 <Button size="sm" variant="ghost" className="h-6 text-xs gap-1" onClick={() => onCopy(packText, inter.id)}>
-                  {copiedId === inter.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}复制对齐约束包
+                  {copiedId === inter.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  {t("components.storySim.multiPovMesh.copyAlignmentPack")}
                 </Button>
               </div>
             </div>
@@ -177,6 +207,7 @@ function PovIntersectionsColumn({
 }
 
 export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMeshPanelProps) {
+  const { t } = useTranslation()
   const [selectedPovId, setSelectedPovId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [testDraft, setTestDraft] = useState("")
@@ -186,26 +217,29 @@ export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMe
   const agentList = useMemo(() => Array.from(agents.values()), [agents])
   const mesh: MultiPovMesh = useMemo(() => {
     const characters = agentList.map((a) => ({
-      id: a.characterId, name: a.name, role: a.profile || "主角", arcTheme: `${a.name}的破局叙事线`,
+      id: a.characterId,
+      name: a.name,
+      role: a.profile || t("components.storySim.multiPovMesh.defaultRole"),
+      arcTheme: t("components.storySim.multiPovMesh.defaultArcTheme", { name: a.name }),
       knows: a.cognition?.knows ? [...a.cognition.knows] : (a.knownFacts ? Array.from(a.knownFacts) : []),
       doesNotKnow: a.cognition?.doesNotKnow ? [...a.cognition.doesNotKnow] : [],
     }))
-    const initialMesh = createMultiPovMesh({ title: "当前推演多视点并行织网", characters })
+    const initialMesh = createMultiPovMesh({ title: t("components.storySim.multiPovMesh.meshTitle"), characters })
     const plannedScenes: UpcomingSceneDescriptor[] = events.map((e) => {
-      const isLocationTarget = e.targetName?.startsWith("地点:")
+      const isLocationTarget = Boolean(e.targetName && LOCATION_TARGET_PREFIX_RE.test(e.targetName))
       return {
         chapterNumber: e.nodeIndex + 1, povId: `pov-${e.actorId}`,
-        location: isLocationTarget ? e.targetName?.slice(3) : undefined,
+        location: isLocationTarget ? e.targetName?.replace(LOCATION_TARGET_PREFIX_RE, "") : undefined,
         targetItemOrGoal: isLocationTarget ? undefined : e.targetName, eventSummary: e.content,
       }
     })
     detectPovIntersections(initialMesh, plannedScenes)
     return initialMesh
-  }, [agentList, events])
+  }, [agentList, events, t])
 
   const activeThread = useMemo(() => {
     if (!selectedPovId && mesh.threads.length > 0) return mesh.threads[0]
-    return mesh.threads.find((t) => t.id === selectedPovId) || null
+    return mesh.threads.find((thread) => thread.id === selectedPovId) || null
   }, [mesh, selectedPovId])
 
   const sliceDirective = useMemo(() => (activeThread ? sliceContextForPov(mesh, activeThread.id, 999, []).directive : ""), [mesh, activeThread])
@@ -213,7 +247,7 @@ export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMe
   const handleCopy = (text: string, id: string) => {
     void navigator.clipboard.writeText(text)
     setCopiedId(id)
-    toast.success("已复制到剪贴板")
+    toast.success(t("components.storySim.multiPovMesh.copiedToClipboard"))
     setTimeout(() => setCopiedId(null), 2000)
   }
 
@@ -226,10 +260,10 @@ export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMe
         draftText: testDraft, characterName: thread.characterName, doesNotKnowFacts: thread.epistemicScope.doesNotKnow,
       })
       setSlmResult(res.passed
-        ? { passed: true, message: `【${res.checkedBy.toUpperCase()} 审查通过】：未发现全知穿帮，符合 ${thread.characterName} 的认知视窗。` }
-        : { passed: false, message: `【${res.checkedBy.toUpperCase()} 拦截到穿帮】：${res.leakedFacts.join("；")}` })
+        ? { passed: true, message: t("components.storySim.multiPovMesh.slmPassed", { checker: res.checkedBy.toUpperCase(), name: thread.characterName }) }
+        : { passed: false, message: t("components.storySim.multiPovMesh.slmFailed", { checker: res.checkedBy.toUpperCase(), facts: res.leakedFacts.join(t("components.storySim.multiPovMesh.factSeparator")) }) })
     } catch (e) {
-      setSlmResult({ passed: false, message: `自检异常：${toErrorMessage(e)}` })
+      setSlmResult({ passed: false, message: t("components.storySim.multiPovMesh.slmError", { error: toErrorMessage(e) }) })
     } finally {
       setSlmChecking(false)
     }
@@ -240,19 +274,19 @@ export function MultiPovMeshPanel({ agents, events, className = "" }: MultiPovMe
       <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
         <div className="flex items-center gap-2">
           <Layers className="h-5 w-5 text-primary" />
-          <h2 className="text-base font-semibold">多主角并行织网视图 (Multi-POV Mesh)</h2>
+          <h2 className="text-base font-semibold">{t("components.storySim.multiPovMesh.headerTitle")}</h2>
           <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
-            {mesh.threads.length} 视点 / {mesh.intersections.length} 交汇点
+            {t("components.storySim.multiPovMesh.headerStats", { threads: mesh.threads.length, intersections: mesh.intersections.length })}
           </span>
         </div>
-        <div className="text-xs text-muted-foreground">独立前情切片 · 认知边界硬隔离 · 时空交汇探测</div>
+        <div className="text-xs text-muted-foreground">{t("components.storySim.multiPovMesh.headerSubtitle")}</div>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-12 gap-0 overflow-hidden">
         <PovThreadsSidebar threads={mesh.threads} activeThreadId={activeThread?.id ?? null} onSelect={setSelectedPovId} />
         <PovSliceDetailColumn
           activeThread={activeThread} sliceDirective={sliceDirective} copiedId={copiedId}
           testDraft={testDraft} setTestDraft={setTestDraft} slmChecking={slmChecking}
-          slmResult={slmResult} onCopy={handleCopy} onSlmTest={(t) => void handleSlmTest(t)}
+          slmResult={slmResult} onCopy={handleCopy} onSlmTest={(thread) => void handleSlmTest(thread)}
         />
         <PovIntersectionsColumn mesh={mesh} copiedId={copiedId} onCopy={handleCopy} />
       </div>

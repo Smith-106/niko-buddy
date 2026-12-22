@@ -45,14 +45,6 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({
-    t: (_key: string, fallback: string, opts?: Record<string, unknown>) =>
-      fallback.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(opts?.[k] ?? "")),
-  }),
-}))
-
 function fullSnapshot(overrides: Partial<InspectorSnapshot> = {}): InspectorSnapshot {
   return {
     cognitionState: {
@@ -323,7 +315,7 @@ describe("InspectorPanel — 分块渲染", () => {
     expectBodyText("状态：ready")
     expectBodyText("路径：/P/.novel/drafts/conv-1.json")
     expectBodyText("更新：2026-07-10T01:00:00.000Z")
-    const summary = screen.getByText("预览（前 4 字）")
+    const summary = screen.getByText("预览（4 字）")
     expect(summary.tagName).toBe("SUMMARY")
     expect(screen.getByText("预览正文")).toBeTruthy()
   })
@@ -335,7 +327,7 @@ describe("InspectorPanel — 分块渲染", () => {
     expectBodyText("草稿ID：—")
     expectBodyText("路径：—")
     expectBodyText("更新：—")
-    expect(screen.queryByText(/预览（前/)).toBeNull()
+    expect(screen.queryByText(/预览（/)).toBeNull()
   })
 
   it("contextPack：角色数>0 显示摘要；=0 显示无角色认知", async () => {

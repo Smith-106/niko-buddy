@@ -20,6 +20,7 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { BookOpen, Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -41,10 +42,10 @@ export interface BookshelfViewProps {
   readonly projectPath: string
 }
 
-const STATUS_LABEL: Record<BookshelfEntry["status"], string> = {
-  completed: "已完成",
-  partial: "部分完成",
-  error: "失败",
+const STATUS_LABEL_KEY: Record<BookshelfEntry["status"], string> = {
+  completed: "components.novelB.bookshelfView.statusCompleted",
+  partial: "components.novelB.bookshelfView.statusPartial",
+  error: "components.novelB.bookshelfView.statusError",
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -87,6 +88,7 @@ export async function loadBookshelfEntries(projectPath: string): Promise<Bookshe
 }
 
 export function BookshelfView({ projectPath }: BookshelfViewProps) {
+  const { t } = useTranslation()
   const [entries, setEntries] = useState<readonly BookshelfEntry[] | null>(null)
   const selectedBookId = useBookAnalysisStore((state) => state.selectedLibraryBookId)
   const setSelectedLibraryBookId = useBookAnalysisStore((state) => state.setSelectedLibraryBookId)
@@ -115,12 +117,12 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
   return (
     <ReportPage
       testId="bookshelf-view"
-      title="书架"
-      description="已导入的拆书作品。先选一本，再打开拆书分析。"
+      title={t("components.novelB.bookshelfView.title")}
+      description={t("components.novelB.bookshelfView.description")}
       actions={
         <div className="flex items-center gap-2">
           {entries !== null && entries.length > 0 ? (
-            <span className="text-xs text-muted-foreground">共 {entries.length} 本拆书作品</span>
+            <span className="text-xs text-muted-foreground">{t("components.novelB.bookshelfView.totalWorks", { count: entries.length })}</span>
           ) : null}
           <button
             type="button"
@@ -128,7 +130,7 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
             onClick={() => setActiveView("bookAnalysis")}
             className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            前往拆文库视图
+            {t("components.novelB.bookshelfView.openLibraryView")}
           </button>
         </div>
       }
@@ -137,25 +139,25 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
         <EditorialEmptyState
           className="flex-1"
           icon={<Loader2 className="h-5 w-5 animate-spin" />}
-          title="正在读取书架…"
+          title={t("components.novelB.bookshelfView.loading")}
         />
       ) : entries.length === 0 ? (
         <EditorialEmptyState
           testId="bookshelf-empty"
           className="flex-1"
           icon={<BookOpen className="h-5 w-5" />}
-          title="暂无拆文作品"
-          description="先去「拆文库」导入一本小说，即可在这里选择并打开拆书分析。"
+          title={t("components.novelB.bookshelfView.emptyTitle")}
+          description={t("components.novelB.bookshelfView.emptyDescription")}
           primaryAction={{
-            label: "去拆文库",
+            label: t("components.novelB.bookshelfView.emptyAction"),
             onClick: () => setActiveView("bookAnalysis"),
             testId: "bookshelf-empty-cta",
           }}
         />
       ) : (
         <>
-        <ReportSection title="下一步">
-          <p className="text-base font-semibold">点一本，打开拆书分析。</p>
+        <ReportSection title={t("components.novelB.bookshelfView.nextStepTitle")}>
+          <p className="text-base font-semibold">{t("components.novelB.bookshelfView.nextStepHint")}</p>
         </ReportSection>
         <ul data-testid="bookshelf-list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {entries.map((entry) => {
@@ -177,7 +179,7 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
                 >
                   <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
                     {entry.title}
-                    {selected ? <span className="text-xs text-primary">已选中</span> : null}
+                    {selected ? <span className="text-xs text-primary">{t("components.novelB.bookshelfView.selectedBadge")}</span> : null}
                   </span>
                   {entry.author ? (
                     <span className="mt-0.5 block truncate text-xs text-muted-foreground">
@@ -185,7 +187,11 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
                     </span>
                   ) : null}
                   <span className="mt-1 block text-xs tabular-nums text-muted-foreground">
-                    {entry.totalChapters} 章 · {entry.totalWords} 字 · {STATUS_LABEL[entry.status]}
+                    {t("components.novelB.bookshelfView.cardStats", {
+                      chapters: entry.totalChapters,
+                      words: entry.totalWords,
+                      status: t(STATUS_LABEL_KEY[entry.status]),
+                    })}
                   </span>
                 </button>
                 <span className="mt-3 flex gap-2">
@@ -195,7 +201,7 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
                     onClick={() => openInAnalysis(entry.bookId)}
                     className="rounded-full border border-border/75 bg-background px-3 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    打开拆书分析
+                    {t("components.novelB.bookshelfView.openAnalysis")}
                   </button>
                 </span>
               </li>

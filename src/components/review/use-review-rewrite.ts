@@ -57,6 +57,42 @@ type GenerateRewriteEditsFn = (
   targetOriginalText?: string,
 ) => Promise<ReviewRewriteEdit[]>
 
+async function executeReviewViewRewrite(params: {
+  projectPath: string
+  itemId: string
+  rewrites: DashboardIssueState["rewrites"]
+  createCancelCheck: (projectPath: string) => () => boolean
+  showAiRewriteAlert: (message: string) => void
+  t: TranslateFn
+  setSelectedFile: WikiState["setSelectedFile"]
+  setFileContent: WikiState["setFileContent"]
+  setActiveView: WikiState["setActiveView"]
+  setPendingEditorHighlight: WikiState["setPendingEditorHighlight"]
+}) {
+  const backupEntries = Object.entries(params.rewrites)
+    .filter(([key]) => key === params.itemId || key.startsWith(`${params.itemId}:`))
+    .map(([, backup]) => backup)
+  const firstBackup = backupEntries[0]
+  if (!firstBackup) return
+  if (!isAllowedFindingTargetPath(params.projectPath, firstBackup.targetPath)) {
+    logger.warn("UseReviewRewrite", "viewRewrite rejected disallowed target path", {
+      projectPath: params.projectPath, targetPath: firstBackup.targetPath,
+    })
+    params.showAiRewriteAlert(params.t("review.rewriteReadTargetFailed"))
+    return
+  }
+  const isCancelled = params.createCancelCheck(params.projectPath)
+  const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before viewRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
+  if (isCancelled() || !latestMarkdown) return
+  const highlightText = backupEntries
+    .map((backup) => backup.replacementText)
+    .find((text) => text && latestMarkdown.includes(text)) || firstBackup.replacementText
+  params.setSelectedFile(firstBackup.targetPath)
+  params.setFileContent(latestMarkdown)
+  params.setActiveView("wiki")
+  params.setPendingEditorHighlight({ path: firstBackup.targetPath, text: highlightText, nonce: Date.now() })
+}
+
 function collectActiveRewriteEdits(edits: ReviewRewriteEditState[]) {
   return edits
     .filter((edit) => edit.status !== "ignored" && edit.replacementText.trim())
@@ -451,28 +487,11 @@ export function useReviewRewrite({
 
   const handleViewRewrite = useCallback(async (item: NovelReviewActionItem) => {
     if (!project) return
-    const backupEntries = Object.entries(issueState.rewrites)
-      .filter(([key]) => key === item.id || key.startsWith(`${item.id}:`))
-      .map(([, backup]) => backup)
-    const firstBackup = backupEntries[0]
-    if (!firstBackup) return
-    if (!isAllowedFindingTargetPath(project.path, firstBackup.targetPath)) {
-      logger.warn("UseReviewRewrite", "viewRewrite rejected disallowed target path", {
-        projectPath: project.path, targetPath: firstBackup.targetPath,
-      })
-      showAiRewriteAlert(t("review.rewriteReadTargetFailed"))
-      return
-    }
-    const isCancelled = guard.createCancelCheck(project.path)
-    const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before viewRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
-    if (isCancelled() || !latestMarkdown) return
-    const highlightText = backupEntries
-      .map((backup) => backup.replacementText)
-      .find((text) => text && latestMarkdown.includes(text)) || firstBackup.replacementText
-    setSelectedFile(firstBackup.targetPath)
-    setFileContent(latestMarkdown)
-    setActiveView("wiki")
-    setPendingEditorHighlight({ path: firstBackup.targetPath, text: highlightText, nonce: Date.now() })
+    await executeReviewViewRewrite({
+      projectPath: project.path, itemId: item.id, rewrites: issueState.rewrites,
+      createCancelCheck: guard.createCancelCheck, showAiRewriteAlert, t,
+      setSelectedFile, setFileContent, setActiveView, setPendingEditorHighlight,
+    })
   }, [guard, issueState.rewrites, project, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile, showAiRewriteAlert, t])
 
   const handleRewriteEditReplacementChange = useCallback((editId: string, replacementText: string) => {

@@ -1,8 +1,9 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
 import { SigmaContainer, useSetSettings } from "@react-sigma/core"
 import type { Settings } from "sigma/settings"
-import { Crosshair, Download, FileText, Network, Pause, Play, Upload } from "lucide-react"
+import { Download, FileText, Network, Pause, Play, Upload } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -47,13 +48,13 @@ async function openProjectFromGraph() {
     const claim = await claimProjectOwnership(proj.path)
     if (!claim.ok && claim.conflict && claim.occupant) {
       const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
-      const proceed = await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`)
+      const proceed = await requestConfirm(i18n.t("components.graph.graphViewStage.projectOccupiedConfirm", { app: claim.occupant.app, started }))
       if (!proceed) return
     }
     const { hydrateProjectOnOpen } = await import("@/lib/composition-root")
     await hydrateProjectOnOpen(proj)
   } catch (err) {
-    toast.error(`打开项目失败：${err}`)
+    toast.error(i18n.t("components.graph.graphViewStage.openProjectFailed", { error: String(err) }))
   }
 }
 
@@ -76,7 +77,7 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
         className="editorial-studio-canvas h-full min-h-full flex-1"
         icon={<Network className="h-5 w-5" />}
         title={t("graph.openProject")}
-        primaryAction={{ label: "打开项目", onClick: openProjectFromGraph }}
+        primaryAction={{ label: t("components.graph.graphViewStage.openProjectAction"), onClick: openProjectFromGraph }}
       >
         <h1 className="sr-only">{t("novel.graph.title")}</h1>
       </EditorialEmptyState>
@@ -115,7 +116,7 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
       icon={<Network className="h-5 w-5" />}
       title={t("graph.noPages")}
       description={t(props.novelMode ? "novel.graph.importSourcesHint" : "graph.importSourcesHint")}
-      primaryAction={{ label: "去导入资料", onClick: props.onGoToSources }}
+      primaryAction={{ label: t("components.graph.graphViewStage.goToSourcesAction"), onClick: props.onGoToSources }}
     >
       <h1 className="sr-only">{t("novel.graph.title")}</h1>
     </EditorialEmptyState>
@@ -148,10 +149,10 @@ export function GraphCanvasInteropBar({
         <span className="text-muted-foreground">{t("graph.jsonCanvasBadge", { defaultValue: "JSON Canvas 1.0 (.canvas)" })}</span>
         <div className="flex items-center gap-1.5">
           <Button type="button" variant="outline" size="sm" data-testid="graph-export-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onExportCanvas}>
-            <Download className="h-3 w-3" />{t("graph.exportCanvas", { defaultValue: "导出 .canvas" })}
+            <Download className="h-3 w-3" />{t("graph.exportCanvas")}
           </Button>
           <Button type="button" variant={importOpen ? "secondary" : "outline"} size="sm" data-testid="graph-import-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onToggleImport}>
-            <Upload className="h-3 w-3" />{t("graph.importCanvas", { defaultValue: "导入 .canvas" })}
+            <Upload className="h-3 w-3" />{t("graph.importCanvas")}
           </Button>
         </div>
       </div>
@@ -159,77 +160,27 @@ export function GraphCanvasInteropBar({
         <div data-testid="graph-canvas-import-panel" className="mt-2 space-y-2 rounded-md border bg-muted/20 p-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" data-testid="graph-import-canvas-pick-btn" className="h-7 text-xs" onClick={onPickImportFile}>
-              {t("graph.pickCanvasFile", { defaultValue: "选择 .canvas 文件" })}
+              {t("graph.pickCanvasFile")}
             </Button>
             <input type="file" accept=".canvas,.json" data-testid="graph-import-canvas-file" className="text-xs text-muted-foreground" onChange={(e) => {
               const file = e.target.files?.[0]
               if (file) void file.text().then((c) => { onChangeImportText(c); onParsePreview(c) })
             }} />
           </div>
-          <textarea data-testid="graph-import-canvas-textarea" value={importText} onChange={(e) => onChangeImportText(e.target.value)} placeholder={t("graph.pasteCanvasPlaceholder", { defaultValue: "或直接粘贴 JSON Canvas 1.0 内容进行校验预览…" })} rows={3} className="w-full rounded border bg-background p-2 font-mono text-xs" />
+          <textarea data-testid="graph-import-canvas-textarea" value={importText} onChange={(e) => onChangeImportText(e.target.value)} placeholder={t("graph.pasteCanvasPlaceholder")} rows={3} className="w-full rounded border bg-background p-2 font-mono text-xs" />
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="outline" data-testid="graph-import-canvas-parse-btn" className="h-7 text-xs" onClick={() => onParsePreview(importText)}>{t("graph.previewCanvasImport", { defaultValue: "解析预览" })}</Button>
+            <Button type="button" size="sm" variant="outline" data-testid="graph-import-canvas-parse-btn" className="h-7 text-xs" onClick={() => onParsePreview(importText)}>{t("graph.previewCanvasImport")}</Button>
             <Button type="button" size="sm" variant="ghost" data-testid="graph-canvas-cancel-import" className="h-7 text-xs" onClick={onCancelImport}>{t("graph.cancel")}</Button>
           </div>
           {importError && <p data-testid="graph-canvas-import-error" role="alert" className="text-xs text-destructive">{importError}</p>}
           {importPreview && (
             <div data-testid="graph-canvas-import-preview" className="flex flex-wrap items-center justify-between gap-2 rounded border border-primary/30 bg-primary/5 px-2.5 py-1.5">
-              <span>{t("graph.canvasImportSummary", { addedNodes: importPreview.addedNodes.length, updatedNodes: importPreview.updatedNodes.length, addedEdges: importPreview.addedEdges.length, groups: importPreview.groups.length, defaultValue: `新增节点 +${importPreview.addedNodes.length} · 更新节点 ~${importPreview.updatedNodes.length} · 新增连线 +${importPreview.addedEdges.length} · 分组 ${importPreview.groups.length}` })}</span>
-              <Button type="button" size="sm" data-testid="graph-canvas-confirm-merge" className="h-7 text-xs" onClick={onConfirmMerge}>{t("graph.confirmCanvasMerge", { defaultValue: "确认合并到视图" })}</Button>
+              <span>{t("graph.canvasImportSummary", { addedNodes: importPreview.addedNodes.length, updatedNodes: importPreview.updatedNodes.length, addedEdges: importPreview.addedEdges.length, groups: importPreview.groups.length })}</span>
+              <Button type="button" size="sm" data-testid="graph-canvas-confirm-merge" className="h-7 text-xs" onClick={onConfirmMerge}>{t("graph.confirmCanvasMerge")}</Button>
             </div>
           )}
         </div>
       )}
-    </div>
-  )
-}
-
-export interface GraphFocusStatusBarProps {
-  focusActive: boolean
-  focusNode: GraphNode | null
-  hasNeighborhood: boolean
-  displayNodeCount: number
-  timelineNodeCount: number
-  focusDepth: 1 | 2
-  onEnableFocus: () => void
-  onSelectDepth: (d: 1 | 2) => void
-  onShowFullGraph: () => void
-}
-
-export function GraphFocusStatusBar(props: GraphFocusStatusBarProps) {
-  const { t } = useTranslation()
-  return (
-    <div className="absolute top-3 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 py-1 pl-3 pr-1.5 text-xs elevation-3 backdrop-blur-sm">
-      <Crosshair className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      {!props.focusActive ? (
-        <button type="button" className="inline-flex min-h-6 items-center rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onEnableFocus}>
-          {t("graph.enableFocus", { defaultValue: "聚焦模式" })}
-        </button>
-      ) : props.hasNeighborhood && props.focusNode ? (
-        <>
-          <span className="max-w-40 truncate font-medium text-foreground" title={`${props.focusNode.label} · ${t("graph.focusHint", { defaultValue: "点击任意节点切换焦点" })}`}>
-            {t("graph.focus", { defaultValue: "焦点" })}：{props.focusNode.label}
-          </span>
-          <span className="shrink-0 text-muted-foreground">{props.displayNodeCount}/{props.timelineNodeCount}</span>
-          <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-muted p-0.5">
-            {([1, 2] as const).map((d) => (
-              <button
-                key={d}
-                type="button"
-                data-testid={`graph-focus-depth-${d}`}
-                className={`inline-flex min-h-6 items-center rounded-full px-2 py-0.5 ${props.focusDepth === d ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
-                onClick={() => props.onSelectDepth(d)}
-                aria-label={d === 1 ? t("graph.oneHop", { defaultValue: "1跳" }) : t("graph.twoHops", { defaultValue: "2跳" })}
-              >
-                {d === 1 ? t("graph.oneHop", { defaultValue: "1跳" }) : t("graph.twoHops", { defaultValue: "2跳" })}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="inline-flex min-h-6 items-center shrink-0 rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onShowFullGraph}>
-            {t("graph.showFullGraph", { defaultValue: "全图" })}
-          </button>
-        </>
-      ) : null}
     </div>
   )
 }
@@ -294,7 +245,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
       </button>
       <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 tabular-nums text-muted-foreground">
-        {t("graph.chapterUpTo", { current: chapterRange.current, max: chapterRange.max, defaultValue: `看到第 ${chapterRange.current} 章 / 共 ${chapterRange.max} 章` })}
+        {t("graph.chapterUpTo", { current: chapterRange.current, max: chapterRange.max })}
       </span>
       <input
         type="range"
@@ -302,7 +253,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
         max={chapterRange.max}
         step={1}
         value={chapterRange.current}
-        aria-label={t("graph.chapterTimeline", { defaultValue: "章节时间轴" })}
+        aria-label={t("graph.chapterTimeline")}
         data-testid="graph-chapter-timeline-slider"
         className="h-6 w-36 cursor-pointer accent-primary"
         onChange={(e) => {
@@ -321,7 +272,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
             onChangeMaxChapter(null)
           }}
         >
-          {t("graph.reset", { defaultValue: "重置" })}
+          {t("graph.reset")}
         </button>
       )}
     </div>

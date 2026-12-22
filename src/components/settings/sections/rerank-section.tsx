@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useEffect, useId, useMemo, useState } from "react"
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight } from "lucide-react"

@@ -10,6 +10,7 @@
  * @license MIT © Niko Buddy
  */
 import type { Edge, Node } from "@xyflow/react"
+import i18n from "@/i18n"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { exportInteractiveInk, validateInteractiveGraph, type InkDiagnostic, type InkNodeKind, type InteractiveStoryGraph } from "@/lib/novel/export-kit"
 import { BUILTIN_WORKFLOW_HOOK_IDS, WORKFLOW_SKILL_STAGES } from "@/lib/novel/pipeline"
@@ -80,10 +81,10 @@ export interface InteractiveFilmFlowResult {
 }
 
 const STAGE_META: Readonly<
-  Record<NovelSkillStage, { title: string; subtitle: string; inputs: readonly string[]; outputs: readonly string[]; col: number; row: number }>
+  Record<NovelSkillStage, { titleKey: string; subtitle: string; inputs: readonly string[]; outputs: readonly string[]; col: number; row: number }>
 > = {
   pre_outline_soft_gate: {
-    title: "大纲前软门控",
+    titleKey: "components.novelE.workflowCanvasHelpers.stagePreOutlineSoftGate",
     subtitle: "pre_outline_soft_gate",
     inputs: ["outlineSlice", "volumeExtraInstructions"],
     outputs: ["softGateNotes"],
@@ -91,7 +92,7 @@ const STAGE_META: Readonly<
     row: 0,
   },
   pre_write_prompt: {
-    title: "正文前提示注入",
+    titleKey: "components.novelE.workflowCanvasHelpers.stagePreWritePrompt",
     subtitle: "pre_write_prompt",
     inputs: ["contextPack", "chapterExtraInstructions", "customChapterSections"],
     outputs: ["promptFragments", "taskBrief"],
@@ -99,7 +100,7 @@ const STAGE_META: Readonly<
     row: 1,
   },
   post_draft_light_check: {
-    title: "成稿后轻量检查",
+    titleKey: "components.novelE.workflowCanvasHelpers.stagePostDraftLightCheck",
     subtitle: "post_draft_light_check",
     inputs: ["draftContent"],
     outputs: ["stateDeltaNotes", "lightCheckFindings"],
@@ -107,7 +108,7 @@ const STAGE_META: Readonly<
     row: 0,
   },
   pre_six_dim_review: {
-    title: "六维审查前",
+    titleKey: "components.novelE.workflowCanvasHelpers.stagePreSixDimReview",
     subtitle: "pre_six_dim_review",
     inputs: ["draftContent", "consistencyVerdict", "enabledHooks"],
     outputs: ["reviewContextFragments"],
@@ -115,7 +116,7 @@ const STAGE_META: Readonly<
     row: 1,
   },
   post_gate_literary_polish: {
-    title: "门控后文学润色",
+    titleKey: "components.novelE.workflowCanvasHelpers.stagePostGateLiteraryPolish",
     subtitle: "post_gate_literary_polish",
     inputs: ["draftContent", "dimensionResults", "literaryPolishAfterGate"],
     outputs: ["polishedContent"],
@@ -135,13 +136,13 @@ function buildFixedWorkflowStageSpecs(draft: WorkflowDraftForm): StageNodeSpec[]
   return [
     {
       id: "context-pack",
-      title: "上下文构建 (ContextPack)",
-      subtitle: "fixed · 确定性图谱与档案聚合",
+      title: i18n.t("components.novelE.workflowCanvasHelpers.fixedContextPackTitle"),
+      subtitle: i18n.t("components.novelE.workflowCanvasHelpers.fixedContextPackSubtitle"),
       group: "fixed",
       inputs: ["projectPath", "userRequest", "chapterNumber"],
       outputs: ["contextPack", "canonFacts", "outlineSlice"],
       locked: true,
-      lockReason: "核心上下文构建为必经前置节点",
+      lockReason: i18n.t("components.novelE.workflowCanvasHelpers.fixedContextPackLockReason"),
       toggled: false,
       enabled: true,
       badgeText: `mode:${modeLabel}`,
@@ -150,58 +151,63 @@ function buildFixedWorkflowStageSpecs(draft: WorkflowDraftForm): StageNodeSpec[]
     },
     {
       id: "draft-write",
-      title: "章节初稿生成",
+      title: i18n.t("components.novelE.workflowCanvasHelpers.fixedDraftWriteTitle"),
       subtitle: `fixed · consensus=${draft.consensusEnabled}`,
       group: "fixed",
       inputs: ["taskBrief", "promptFragments", "workflowModeOverride"],
       outputs: ["draftContent"],
       locked: true,
-      lockReason: "主生成节点不可移除，仅可切换加厚阶段",
+      lockReason: i18n.t("components.novelE.workflowCanvasHelpers.fixedDraftWriteLockReason"),
       toggled: false,
       enabled: true,
-      badgeText: draft.consensusEnabled === "enabled" ? "共识开启" : draft.consensusEnabled === "disabled" ? "单模型" : "继承共识",
+      badgeText:
+        draft.consensusEnabled === "enabled"
+          ? i18n.t("components.novelE.workflowCanvasHelpers.badgeConsensusEnabled")
+          : draft.consensusEnabled === "disabled"
+            ? i18n.t("components.novelE.workflowCanvasHelpers.badgeConsensusDisabled")
+            : i18n.t("components.novelE.workflowCanvasHelpers.badgeConsensusInherit"),
       col: 2,
       row: 0.5,
     },
     {
       id: "p0-consistency-gate",
-      title: "P0 一致性硬门",
-      subtitle: "Track A · 不可关闭硬门控",
+      title: i18n.t("components.novelE.workflowCanvasHelpers.fixedP0Title"),
+      subtitle: i18n.t("components.novelE.workflowCanvasHelpers.fixedP0Subtitle"),
       group: "fixed",
       inputs: ["draftContent", "canonFacts", "foreshadowings", "characterStates"],
       outputs: ["consistencyVerdict", "gateFindings"],
       locked: true,
-      lockReason: "P0 一致性硬门强制锁定开启，任何配置或档位均不可禁用或跳过",
+      lockReason: i18n.t("components.novelE.workflowCanvasHelpers.fixedP0LockReason"),
       toggled: false,
       enabled: true,
-      badgeText: "P0 锁定启用",
+      badgeText: i18n.t("components.novelE.workflowCanvasHelpers.fixedP0Badge"),
       col: 3,
       row: 1,
     },
     {
       id: "anti-ai-p1-gate",
-      title: "P1 反 AI 与六维审查",
-      subtitle: "Track A > P1 > P2 优先级链",
+      title: i18n.t("components.novelE.workflowCanvasHelpers.fixedP1Title"),
+      subtitle: i18n.t("components.novelE.workflowCanvasHelpers.fixedP1Subtitle"),
       group: "fixed",
       inputs: ["draftContent", "consistencyVerdict", "reviewContextFragments"],
       outputs: ["antiAiVerdict", "dimensionResults"],
       locked: true,
-      lockReason: "门控优先级 P0 > P1 > P2 不可颠倒或跳过",
+      lockReason: i18n.t("components.novelE.workflowCanvasHelpers.fixedP1LockReason"),
       toggled: false,
       enabled: true,
-      badgeText: "P1/P2 硬链",
+      badgeText: i18n.t("components.novelE.workflowCanvasHelpers.fixedP1Badge"),
       col: 5,
       row: 0,
     },
     {
       id: "draft-first-pending",
-      title: "Draft-first 待采纳草稿",
-      subtitle: "fixed · 采纳前不回填正式正文",
+      title: i18n.t("components.novelE.workflowCanvasHelpers.fixedDraftFirstTitle"),
+      subtitle: i18n.t("components.novelE.workflowCanvasHelpers.fixedDraftFirstSubtitle"),
       group: "fixed",
       inputs: ["polishedContent", "consistencyVerdict", "antiAiVerdict"],
       outputs: ["pendingDraft", "runEvents"],
       locked: true,
-      lockReason: "Draft-first 安全边界强制启用",
+      lockReason: i18n.t("components.novelE.workflowCanvasHelpers.fixedDraftFirstLockReason"),
       toggled: false,
       enabled: true,
       badgeText: "Draft-first",
@@ -227,7 +233,7 @@ export function buildWorkflowDagGraph(draft: WorkflowDraftForm): WorkflowDagGrap
     const isSixDim = stage === "pre_six_dim_review"
     return {
       id: stage,
-      title: meta.title,
+      title: i18n.t(meta.titleKey),
       subtitle: meta.subtitle,
       group: "free",
       stageKey: stage,
@@ -236,7 +242,9 @@ export function buildWorkflowDagGraph(draft: WorkflowDraftForm): WorkflowDagGrap
       locked: false,
       toggled: true,
       enabled,
-      badgeText: enabled ? "Free · 启用" : "Free · 已禁用",
+      badgeText: enabled
+        ? i18n.t("components.novelE.workflowCanvasHelpers.badgeFreeEnabled")
+        : i18n.t("components.novelE.workflowCanvasHelpers.badgeFreeDisabled"),
       ...(isSixDim ? { activeHookCount: activeBuiltinHooks, disabledHookCount: totalDisabledHooks } : {}),
       col: meta.col,
       row: meta.row,
@@ -299,54 +307,68 @@ export function buildWorkflowDagGraph(draft: WorkflowDraftForm): WorkflowDagGrap
   return { nodes, edges }
 }
 
+function buildDefaultInteractiveFilmSample(): InteractiveStoryGraph {
+  return {
+    version: 1,
+    startId: "start",
+    sourceChapter: 1,
+    nodes: [
+      {
+        id: "start",
+        kind: "knot",
+        title: i18n.t("components.novelE.workflowCanvasHelpers.sampleStartTitle"),
+        text: i18n.t("components.novelE.workflowCanvasHelpers.sampleStartText"),
+        emotionTag: i18n.t("components.novelE.workflowCanvasHelpers.sampleStartEmotion"),
+      },
+      {
+        id: "scene_archive",
+        kind: "stitch",
+        title: i18n.t("components.novelE.workflowCanvasHelpers.sampleArchiveTitle"),
+        text: i18n.t("components.novelE.workflowCanvasHelpers.sampleArchiveText"),
+        emotionTag: i18n.t("components.novelE.workflowCanvasHelpers.sampleArchiveEmotion"),
+      },
+      {
+        id: "branch_choice",
+        kind: "choice",
+        title: i18n.t("components.novelE.workflowCanvasHelpers.sampleChoiceTitle"),
+        text: i18n.t("components.novelE.workflowCanvasHelpers.sampleChoiceText"),
+        emotionTag: i18n.t("components.novelE.workflowCanvasHelpers.sampleChoiceEmotion"),
+      },
+      {
+        id: "ending_confront",
+        kind: "end",
+        title: i18n.t("components.novelE.workflowCanvasHelpers.sampleConfrontTitle"),
+        text: i18n.t("components.novelE.workflowCanvasHelpers.sampleConfrontText"),
+        emotionTag: i18n.t("components.novelE.workflowCanvasHelpers.sampleConfrontEmotion"),
+      },
+      {
+        id: "ending_retreat",
+        kind: "end",
+        title: i18n.t("components.novelE.workflowCanvasHelpers.sampleRetreatTitle"),
+        text: i18n.t("components.novelE.workflowCanvasHelpers.sampleRetreatText"),
+        emotionTag: i18n.t("components.novelE.workflowCanvasHelpers.sampleRetreatEmotion"),
+      },
+    ],
+    edges: [
+      { from: "start", to: "scene_archive", choiceLabel: i18n.t("components.novelE.workflowCanvasHelpers.sampleEdgeArchive") },
+      { from: "scene_archive", to: "branch_choice", choiceLabel: i18n.t("components.novelE.workflowCanvasHelpers.sampleEdgeChoice") },
+      { from: "branch_choice", to: "ending_confront", choiceLabel: i18n.t("components.novelE.workflowCanvasHelpers.sampleEdgeConfront") },
+      { from: "branch_choice", to: "ending_retreat", choiceLabel: i18n.t("components.novelE.workflowCanvasHelpers.sampleEdgeRetreat") },
+    ],
+  }
+}
+
 /** 内置可切换示例互动影游分支拓扑（start -> scene -> choice -> ending）。 */
 export const DEFAULT_INTERACTIVE_FILM_SAMPLE: InteractiveStoryGraph = {
   version: 1,
   startId: "start",
   sourceChapter: 1,
-  nodes: [
-    {
-      id: "start",
-      kind: "knot",
-      title: "雨夜序幕",
-      text: "暴雨倾盆，旧档案室的灯突然熄灭，门锁传来轻响。",
-      emotionTag: "惊",
-    },
-    {
-      id: "scene_archive",
-      kind: "stitch",
-      title: "残页线索",
-      text: "你在湿透的桌角发现半张焚毁的名单，上面写着熟人的代号。",
-      emotionTag: "惑",
-    },
-    {
-      id: "branch_choice",
-      kind: "choice",
-      title: "抉择时刻",
-      text: "门外脚步声停在门前，你决定如何行动？",
-      emotionTag: "决意",
-    },
-    {
-      id: "ending_confront",
-      kind: "end",
-      title: "正面交锋结局",
-      text: "你推开门举起残页质问来人，揭开尘封十年的真相。",
-      emotionTag: "怒",
-    },
-    {
-      id: "ending_retreat",
-      kind: "end",
-      title: "潜伏撤离结局",
-      text: "你收起残页翻窗隐入夜色，保留证据等待下次反击。",
-      emotionTag: "惧",
-    },
-  ],
-  edges: [
-    { from: "start", to: "scene_archive", choiceLabel: "查看桌角" },
-    { from: "scene_archive", to: "branch_choice", choiceLabel: "听门外动静" },
-    { from: "branch_choice", to: "ending_confront", choiceLabel: "推门亮出残页" },
-    { from: "branch_choice", to: "ending_retreat", choiceLabel: "翻窗潜入夜色" },
-  ],
+  get nodes() {
+    return buildDefaultInteractiveFilmSample().nodes
+  },
+  get edges() {
+    return buildDefaultInteractiveFilmSample().edges
+  },
 }
 
 /** 将 InteractiveStoryGraph 映射为 ReactFlow 影游分支画布拓扑并附带确定性校验与 .ink 预览。 */
@@ -354,7 +376,7 @@ export function buildInteractiveFilmFlowGraph(
   storyGraph?: InteractiveStoryGraph | null,
 ): InteractiveFilmFlowResult {
   const usingSample = !storyGraph
-  const graph = storyGraph ?? DEFAULT_INTERACTIVE_FILM_SAMPLE
+  const graph = storyGraph ?? buildDefaultInteractiveFilmSample()
   const diagnostics = validateInteractiveGraph(graph)
   const inkPreview = exportInteractiveInk(graph)
   const diagNodeIds = new Set(diagnostics.map((d) => d.nodeId).filter((id): id is string => Boolean(id)))

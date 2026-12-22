@@ -127,10 +127,10 @@ export function CoverPromptWorkbench({
     const genreTrim = genre.trim()
     if (!titleTrim && !genreTrim) return ""
     const brief = buildCoverBrief({
-      title: titleTrim || "未命名",
-      genre: genreTrim || "未标注",
+      title: titleTrim || t("components.novelC.coverPromptWorkbench.untitled"),
+      genre: genreTrim || t("components.novelC.coverPromptWorkbench.untagged"),
       protagonistBrief: "",
-      tone: genreTrim || "中性",
+      tone: genreTrim || t("components.novelC.coverPromptWorkbench.neutralTone"),
       keyImagery: keywords
         .split(/[，,、\s]+/)
         .map((k) => k.trim())
@@ -138,9 +138,9 @@ export function CoverPromptWorkbench({
         .slice(0, 6),
     })
     const validation = validateCoverBrief(brief)
-    const warning = validation.verdict === "valid" ? "" : `\n\n[契约提示] ${validation.errors.join("; ")}`
-    return `${coverBriefToPrompt(brief, titleTrim || "未命名")}${warning}`
-  }, [title, genre, keywords])
+    const warning = validation.verdict === "valid" ? "" : `\n\n${t("components.novelC.coverPromptWorkbench.contractHint", { errors: validation.errors.join("; ") })}`
+    return `${coverBriefToPrompt(brief, titleTrim || t("components.novelC.coverPromptWorkbench.untitled"))}${warning}`
+  }, [title, genre, keywords, t])
 
   // 波3-A 视觉血缘接线：校验视觉面工件（appliesTo=module:visual）并构建只读预览血缘；
   // 非法工件仅记为非致命告警，禁止在 React render 阶段直接抛错崩溃。

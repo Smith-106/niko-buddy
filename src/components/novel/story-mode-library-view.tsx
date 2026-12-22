@@ -27,6 +27,8 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { AlertTriangle, BookOpen, CheckCircle2, Loader2, Lock } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -40,20 +42,21 @@ import { toErrorMessage } from "@/lib/utils"
  * 门中文名（本视图刻意展示变体：设定一致性/反 AI 味/文学质量，spec 锁定；
  * 键空间与 audit-taxonomy GateKey 一致，未知键回退原文。MINOR-5 定案）。
  */
-const GATE_LABEL: Record<string, string> = {
-  consistency: "设定一致性",
-  anti_ai: "反 AI 味",
-  quality: "文学质量",
+const GATE_LABEL_KEYS: Record<string, string> = {
+  consistency: "components.novelE.storyModeLibraryView.gateConsistency",
+  anti_ai: "components.novelE.storyModeLibraryView.gateAntiAi",
+  quality: "components.novelE.storyModeLibraryView.gateQuality",
 }
 
-/** 门列表：可见中文名，英文键只留给读屏；未知键回退原文。 */
-function gateText(gates: readonly string[]) {
-  if (gates.length === 0) return "无"
+/** 门列表：可见本地化名，英文键只留给读屏；未知键回退原文。 */
+function gateText(gates: readonly string[], t: TFunction) {
+  if (gates.length === 0) return t("components.novelE.storyModeLibraryView.none")
   return gates.map((gate, index) => {
-    const label = GATE_LABEL[gate]
+    const labelKey = GATE_LABEL_KEYS[gate]
+    const label = labelKey ? t(labelKey) : undefined
     return (
       <span key={`${gate}:${index}`}>
-        {index > 0 ? "、" : null}
+        {index > 0 ? t("components.novelE.storyModeLibraryView.gateSeparator") : null}
         {label ?? gate}
         {label ? <span className="sr-only">{gate}</span> : null}
       </span>
@@ -65,10 +68,15 @@ export interface StoryModeLibraryViewProps {
   readonly projectPath: string
 }
 
+interface InvalidModeEntry {
+  readonly index: number
+  readonly error: string
+}
+
 interface StoryModeLibraryState {
   readonly snapshot: AssetLibrarySnapshot | null
   readonly modes: readonly AdvanceMode[]
-  readonly invalidEntries: readonly string[]
+  readonly invalidEntries: readonly InvalidModeEntry[]
 }
 
 function emptyState(): StoryModeLibraryState {
@@ -86,6 +94,7 @@ function StoryModeSnapshotBanner({
   present: boolean
   error: string | undefined
 }) {
+  const { t } = useTranslation()
   return (
     <div
       data-testid="story-mode-snapshot"
@@ -93,37 +102,40 @@ function StoryModeSnapshotBanner({
     >
       <span className="flex items-center gap-1.5 font-semibold text-foreground">
         <Lock className="h-3.5 w-3.5 text-muted-foreground" />
-        本项目的推进模式：
+        {t("components.novelE.storyModeLibraryView.snapshotLabel")}
         <span className="sr-only">pacing_pattern.json</span>
       </span>
       <div className="flex flex-wrap items-center gap-2">
         {loading ? (
           <span className="flex items-center gap-1 text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" />
-            正在读取快照…
+            {t("components.novelE.storyModeLibraryView.readingSnapshot")}
           </span>
         ) : present && snapshot !== null ? (
           <>
             <span className="rounded-full bg-secondary px-2 py-0.5 tabular-nums text-foreground">
-              已生成 {snapshot.entryCount} 个模式
+              {t("components.novelE.storyModeLibraryView.generatedCount", { count: snapshot.entryCount })}
             </span>
             {snapshot.conserved ? (
               <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-success-foreground">
                 <CheckCircle2 className="h-3 w-3" />
-                守恒校验通过
+                {t("components.novelE.storyModeLibraryView.conservationPassed")}
               </span>
             ) : (
               <span className="flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-destructive">
                 <AlertTriangle className="h-3 w-3" />
-                守恒失配（疑似手工篡改）
+                {t("components.novelE.storyModeLibraryView.conservationMismatch")}
               </span>
             )}
           </>
         ) : error ? (
-          <span className="text-destructive">读取失败：{error}</span>
+          <span className="text-destructive">
+            {t("components.novelE.storyModeLibraryView.readFailed", { error })}
+          </span>
         ) : (
           <span className="rounded-full bg-secondary px-2 py-0.5 text-muted-foreground">
-            未生成<span className="sr-only">（pacing_pattern.json 缺失）</span>
+            {t("components.novelE.storyModeLibraryView.notGenerated")}
+            <span className="sr-only">{t("components.novelE.storyModeLibraryView.missingSnapshotSr")}</span>
           </span>
         )}
       </div>
@@ -138,8 +150,9 @@ function StoryModeListSection({
 }: {
   modes: readonly AdvanceMode[]
   present: boolean
-  invalidEntries: readonly string[]
+  invalidEntries: readonly InvalidModeEntry[]
 }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-1 flex-col gap-3">
       <ul
@@ -168,11 +181,19 @@ function StoryModeListSection({
                   className="rounded-xl bg-secondary/45 px-3 py-2 text-xs leading-5 text-muted-foreground"
                 >
                   <span className="font-semibold text-foreground">
-                    阶段{phaseIndex + 1}：{phase.name}
+                    {t("components.novelE.storyModeLibraryView.phaseTitle", {
+                      index: phaseIndex + 1,
+                      name: phase.name,
+                    })}
                   </span>
-                  <span className="sr-only">（{phase.key}）</span>
+                  <span className="sr-only">
+                    {t("components.novelE.storyModeLibraryView.phaseKeySr", { key: phase.key })}
+                  </span>
                   <span className="block">
-                    入场门：{gateText(phase.entryGates)}；出场门：{gateText(phase.exitGates)}
+                    {t("components.novelE.storyModeLibraryView.entryGatesLabel")}
+                    {gateText(phase.entryGates, t)}
+                    {t("components.novelE.storyModeLibraryView.exitGatesLabel")}
+                    {gateText(phase.exitGates, t)}
                   </span>
                 </li>
               ))}
@@ -185,14 +206,20 @@ function StoryModeListSection({
           testId="story-mode-empty"
           className="flex-1"
           icon={<BookOpen className="h-5 w-5" />}
-          title={present ? "暂无可展示的推进模式" : "本项目尚未生成节奏模式"}
+          title={
+            present
+              ? t("components.novelE.storyModeLibraryView.emptyTitlePresent")
+              : t("components.novelE.storyModeLibraryView.emptyTitleMissing")
+          }
           description={
             present
-              ? "暂无可展示的推进模式（条目缺失或校验未通过，见快照状态）"
-              : "生成节奏模式资产后，各个阶段与三门裁定条件会展示在这里。"
+              ? t("components.novelE.storyModeLibraryView.emptyDescPresent")
+              : t("components.novelE.storyModeLibraryView.emptyDescMissing")
           }
         >
-          {present ? null : <span className="sr-only">（pacing_pattern 未生成）</span>}
+          {present ? null : (
+            <span className="sr-only">{t("components.novelE.storyModeLibraryView.emptyMissingSr")}</span>
+          )}
         </EditorialEmptyState>
       ) : null}
       {invalidEntries.length > 0 ? (
@@ -200,8 +227,13 @@ function StoryModeListSection({
           data-testid="story-mode-invalid"
           className="list-disc rounded-xl border border-destructive/30 bg-destructive/10 py-3 pl-8 pr-4 text-xs text-destructive"
         >
-          {invalidEntries.map((reason) => (
-            <li key={reason}>{reason}</li>
+          {invalidEntries.map((entry) => (
+            <li key={`${entry.index}:${entry.error}`}>
+              {t("components.novelE.storyModeLibraryView.invalidEntry", {
+                index: entry.index,
+                error: entry.error,
+              })}
+            </li>
           ))}
         </ul>
       ) : null}
@@ -210,6 +242,7 @@ function StoryModeListSection({
 }
 
 export function StoryModeLibraryView({ projectPath }: StoryModeLibraryViewProps) {
+  const { t } = useTranslation()
   const [state, setState] = useState<StoryModeLibraryState>(() => emptyState())
   const [loading, setLoading] = useState(true)
 
@@ -226,15 +259,13 @@ export function StoryModeLibraryView({ projectPath }: StoryModeLibraryViewProps)
         const snapshot = await loadAssetLibrarySnapshot(projectPath, "pacing_pattern")
         const artifact = await loadAssetLibraryArtifact(projectPath, "pacing_pattern")
         const modes: AdvanceMode[] = []
-        const invalidEntries: string[] = []
+        const invalidEntries: InvalidModeEntry[] = []
         if (artifact !== null) {
           for (let index = 0; index < artifact.entries.length; index += 1) {
             try {
               modes.push(normalizeAdvanceMode(artifact.entries[index]))
             } catch (err) {
-              invalidEntries.push(
-                `条目[${index}]契约违反：${toErrorMessage(err)}`,
-              )
+              invalidEntries.push({ index, error: toErrorMessage(err) })
             }
           }
         }
@@ -258,25 +289,27 @@ export function StoryModeLibraryView({ projectPath }: StoryModeLibraryViewProps)
   return (
     <ReportPage
       testId="story-mode-library-view"
-      title="推进模式库"
-      description="往下看模式和阶段。阶段进出仍由三门裁定，这里不能手改。"
+      title={t("components.novelE.storyModeLibraryView.pageTitle")}
+      description={t("components.novelE.storyModeLibraryView.pageDescription")}
       actions={
         <span data-testid="story-mode-summary" className="text-xs text-muted-foreground">
-          {loading ? "读取中…" : `共 ${state.modes.length} 个推进模式`}
+          {loading
+            ? t("components.novelE.storyModeLibraryView.loadingShort")
+            : t("components.novelE.storyModeLibraryView.summaryCount", { count: state.modes.length })}
         </span>
       }
     >
-      <ReportSection title="下一步">
+      <ReportSection title={t("components.novelE.storyModeLibraryView.nextStepTitle")}>
         <p className="text-base font-medium">
           {loading
-            ? "正在读取本项目的推进模式。"
+            ? t("components.novelE.storyModeLibraryView.nextLoading")
             : error
-              ? "推进模式读失败。下面不编造模式。"
+              ? t("components.novelE.storyModeLibraryView.nextError")
               : present && snapshot !== null && !snapshot.conserved
-                ? "先核对守恒。这份记录可能被改过，不要当成可用模式。"
+                ? t("components.novelE.storyModeLibraryView.nextNotConserved")
                 : present
-                  ? "往下看推进模式。这里只浏览，不能手改阶段。"
-                  : "本项目还没有节奏模式。生成之后才会出现在这里。"}
+                  ? t("components.novelE.storyModeLibraryView.nextPresent")
+                  : t("components.novelE.storyModeLibraryView.nextEmpty")}
         </p>
       </ReportSection>
       <StoryModeSnapshotBanner loading={loading} snapshot={snapshot} present={present} error={error} />
@@ -284,7 +317,7 @@ export function StoryModeLibraryView({ projectPath }: StoryModeLibraryViewProps)
         <EditorialEmptyState
           className="flex-1"
           icon={<Loader2 className="h-5 w-5 animate-spin" />}
-          title="正在读取推进模式…"
+          title={t("components.novelE.storyModeLibraryView.loadingTitle")}
         />
       ) : (
         <StoryModeListSection modes={state.modes} present={present} invalidEntries={state.invalidEntries} />

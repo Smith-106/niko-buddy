@@ -1,5 +1,7 @@
 import { useState } from "react"
+import { useTranslation } from "react-i18next"
 import { pickOpen, readFile } from "@/commands/fs"
+import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import { createBlankProjectDeAiSkill, loadDeAiSkillConfig, normalizeDeAiSkillConfig, saveDeAiSkillConfig } from "@/lib/novel/de-ai"
 import { createBlankWritingSkill, importSkillFromJson, importWritingSkill, loadUserSkillConfig, normalizeUserSkillConfig, saveUserSkillConfig } from "@/lib/novel/skills"
@@ -12,13 +14,13 @@ import { logger, toErrorMessage } from "@/lib/utils"
 export { UnifiedSkillLibrarySidebarPanel } from "./unified-skill-library-sidebar-panel"
 
 const skillLibraryTabs = [
-  { view: "skillLibrary" as const, label: "去AI味技能" },
-  { view: "writingSkillLibrary" as const, label: "写作技能" },
-  { view: "skillFavorites" as const, label: "收藏" },
+  { view: "skillLibrary" as const, labelKey: "components.skillLibrary.unifiedView.tabDeAi" },
+  { view: "writingSkillLibrary" as const, labelKey: "components.skillLibrary.unifiedView.tabWriting" },
+  { view: "skillFavorites" as const, labelKey: "components.skillLibrary.unifiedView.tabFavorites" },
 ]
 
 function fileBaseName(path: string): string {
-  return path.split(/[\\/]/).pop() || "未命名技能"
+  return path.split(/[\\/]/).pop() || i18n.t("components.skillLibrary.unifiedView.untitledSkill")
 }
 
 function stripSkillFileExtension(name: string): string {
@@ -68,7 +70,7 @@ function importedDeAiSkillFromContent(path: string, content: string): DeAiSkill 
   if (!body) return null
   return {
     id: `project:${now}`,
-    name: parsed.name || nameFromPath || "未命名去AI味技能",
+    name: parsed.name || nameFromPath || i18n.t("components.skillLibrary.unifiedView.untitledDeAiSkill"),
     description: parsed.description || "",
     templateId: "custom",
     content: body,
@@ -79,6 +81,7 @@ function importedDeAiSkillFromContent(path: string, content: string): DeAiSkill 
 }
 
 function SkillLibraryHeader({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation()
   const activeView = useWikiStore((s) => s.activeView)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const activeTab = activeView === "writingSkillLibrary"
@@ -102,7 +105,7 @@ function SkillLibraryHeader({ compact = false }: { compact?: boolean }) {
                 : "text-muted-foreground hover:bg-accent hover:text-foreground"
             }`}
           >
-            {tab.label}
+            {t(tab.labelKey)}
           </button>
         ))}
       </div>
@@ -112,6 +115,7 @@ function SkillLibraryHeader({ compact = false }: { compact?: boolean }) {
 }
 
 function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | "writingSkillLibrary" | "skillFavorites" }) {
+  const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -127,9 +131,9 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       if (nextSkillId) setSelectedWritingSkillId(nextSkillId)
       setActiveView("writingSkillLibrary")
       bumpDataVersion()
-      setMessage("写作技能已保存")
+      setMessage(t("components.skillLibrary.unifiedView.writingSaved"))
     } catch (err) {
-      logger.warn("UnifiedSkillLibrary", "saveUserSkillConfig failed", { error: toErrorMessage(err) }); setMessage("写作技能保存失败")
+      logger.warn("UnifiedSkillLibrary", "saveUserSkillConfig failed", { error: toErrorMessage(err) }); setMessage(t("components.skillLibrary.unifiedView.writingSaveFailed"))
     } finally {
       setSaving(false)
     }
@@ -142,9 +146,9 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       setSelectedSkillId(nextSkillId)
       setActiveView("skillLibrary")
       bumpDataVersion()
-      setMessage("去AI味技能已保存")
+      setMessage(t("components.skillLibrary.unifiedView.deAiSaved"))
     } catch (err) {
-      logger.warn("UnifiedSkillLibrary", "saveDeAiSkillConfig failed", { error: toErrorMessage(err) }); setMessage("去AI味技能保存失败")
+      logger.warn("UnifiedSkillLibrary", "saveDeAiSkillConfig failed", { error: toErrorMessage(err) }); setMessage(t("components.skillLibrary.unifiedView.deAiSaveFailed"))
     } finally {
       setSaving(false)
     }
@@ -163,13 +167,13 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     try {
       const selected = await pickOpen({
         multiple: false,
-        filters: [{ name: "去AI味技能文件", extensions: ["json", "md", "txt"] }],
+        filters: [{ name: t("components.skillLibrary.unifiedView.deAiSkillFileFilter"), extensions: ["json", "md", "txt"] }],
       })
       if (!selected || typeof selected !== "string") return
       const content = await readFile(selected)
       const imported = importedDeAiSkillFromContent(selected, content)
       if (!imported) {
-        setMessage("导入失败：文件内容不是有效的去AI味技能")
+        setMessage(t("components.skillLibrary.unifiedView.importDeAiInvalid"))
         return
       }
       const config = await loadDeAiSkillConfig(projectPath)
@@ -180,7 +184,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       })
       await persistDeAiConfig(projectPath, next, imported.id)
     } catch (err) {
-      logger.warn("UnifiedSkillLibrary", "import de-ai skill file failed", { error: toErrorMessage(err) }); setMessage("导入去AI味技能失败")
+      logger.warn("UnifiedSkillLibrary", "import de-ai skill file failed", { error: toErrorMessage(err) }); setMessage(t("components.skillLibrary.unifiedView.importDeAiFailed"))
     }
   }
 
@@ -196,7 +200,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     try {
       const selected = await pickOpen({
         multiple: false,
-        filters: [{ name: "技能文件", extensions: ["json", "md", "txt"] }],
+        filters: [{ name: t("components.skillLibrary.unifiedView.skillFileFilter"), extensions: ["json", "md", "txt"] }],
       })
       if (!selected || typeof selected !== "string") return
       const content = await readFile(selected)
@@ -218,12 +222,12 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
           })
 
       if (!next) {
-        setMessage("JSON 文件格式不正确，导入失败")
+        setMessage(t("components.skillLibrary.unifiedView.importJsonInvalid"))
         return
       }
       await persistWritingConfig(projectPath, next, next.selectedSkillId)
     } catch (err) {
-      logger.warn("UnifiedSkillLibrary", "import writing skill file failed", { error: toErrorMessage(err) }); setMessage("导入失败")
+      logger.warn("UnifiedSkillLibrary", "import writing skill file failed", { error: toErrorMessage(err) }); setMessage(t("components.skillLibrary.unifiedView.importFailed"))
     }
   }
 
@@ -260,25 +264,26 @@ function SkillLibraryHeaderButtons({
   onCreateWriting,
   onImportWriting,
 }: SkillLibraryHeaderButtonsProps) {
+  const { t } = useTranslation()
   const buttonClass = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
   return (
     <div data-testid="skill-library-header-actions" className="flex flex-wrap items-center justify-end gap-2">
       {activeTab === "skillLibrary" ? (
         <>
           <button type="button" onClick={onCreateDeAi} disabled={disabled} className={buttonClass}>
-            新建技能
+            {t("components.skillLibrary.unifiedView.newSkill")}
           </button>
           <button type="button" onClick={onImportDeAi} disabled={disabled} className={buttonClass}>
-            导入
+            {t("components.skillLibrary.unifiedView.import")}
           </button>
         </>
       ) : activeTab === "writingSkillLibrary" ? (
         <>
           <button type="button" onClick={onCreateWriting} disabled={disabled} className={buttonClass}>
-            新建写作技能
+            {t("components.skillLibrary.unifiedView.newWritingSkill")}
           </button>
           <button type="button" onClick={onImportWriting} disabled={disabled} className={buttonClass}>
-            导入
+            {t("components.skillLibrary.unifiedView.import")}
           </button>
         </>
       ) : null}

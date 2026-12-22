@@ -161,7 +161,10 @@ vi.mock("@/lib/raw-source-resolver", () => ({
   imageUrlToAbsolute: mocks.imageUrlToAbsolute,
 }))
 vi.mock("@/lib/keyboard-utils", () => ({ isImeComposing: mocks.isImeComposing }))
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }))
+vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
+  useTranslation: () => ({ t: mocks.t }),
+}))
 
 const PROJECT: ProjectLike = { id: "p1", name: "MyBook", path: "/p/mybook" }
 
@@ -222,14 +225,14 @@ describe("SearchView 空态与挂载", () => {
   it("无项目时渲染 pressEnter 占位且不渲染关闭按钮", () => {
     render(<SearchView />)
     expect(screen.getByText("search.pressEnter")).toBeInTheDocument()
-    expect(screen.queryByText("关闭")).not.toBeInTheDocument()
+    expect(screen.queryByText("common.close")).not.toBeInTheDocument()
     expect(mocks.state.setSearchHistory).not.toHaveBeenCalled()
   })
 
   it("传入 onClose 时渲染关闭按钮并可点击", () => {
     const onClose = vi.fn()
     render(<SearchView onClose={onClose} />)
-    fireEvent.click(screen.getByText("关闭"))
+    fireEvent.click(screen.getByText("common.close"))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 

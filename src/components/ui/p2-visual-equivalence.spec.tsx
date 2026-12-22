@@ -10,39 +10,27 @@ import { render, screen, fireEvent, waitFor } from "@/test-helpers/component-tes
 import * as fs from "node:fs"
 import * as path from "node:path"
 
+import "@/i18n"
 import { buttonVariants, Button } from "@/components/ui/button"
 import { StatusChip } from "@/components/ui/status-visuals"
-
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({
-    t: (key: string, fallbackOrOpts?: string | Record<string, unknown>, opts?: Record<string, unknown>) => {
-      if (typeof fallbackOrOpts === "string") {
-        let out = fallbackOrOpts
-        const o = (opts ?? {}) as Record<string, unknown>
-        for (const [k, v] of Object.entries(o)) out = out.replace(`{{${k}}}`, String(v))
-        return out
-      }
-      if (fallbackOrOpts && typeof fallbackOrOpts === "object" && "defaultValue" in fallbackOrOpts) {
-        let out = String((fallbackOrOpts as Record<string, unknown>).defaultValue ?? key)
-        const o = (opts ?? {}) as Record<string, unknown>
-        // t(key, { defaultValue, ...params }) 形态：params 在同一对象内
-        for (const [k, v] of Object.entries(fallbackOrOpts as Record<string, unknown>)) {
-          if (k === "defaultValue") continue
-          out = out.replace(`{{${k}}}`, String(v))
-        }
-        for (const [k, v] of Object.entries(o)) out = out.replace(`{{${k}}}`, String(v))
-        return out
-      }
-      return key
-    },
-  }),
-}))
 
 const SRC = process.cwd()
 
 function readSrc(rel: string): string {
   return fs.readFileSync(path.join(SRC, rel), "utf-8")
+}
+
+function readZhLocale(): Record<string, unknown> {
+  return JSON.parse(readSrc("src/i18n/zh.json")) as Record<string, unknown>
+}
+
+function getZhValue(locale: Record<string, unknown>, keyPath: string): unknown {
+  return keyPath.split(".").reduce<unknown>((acc, seg) => {
+    if (acc && typeof acc === "object" && seg in (acc as Record<string, unknown>)) {
+      return (acc as Record<string, unknown>)[seg]
+    }
+    return undefined
+  }, locale)
 }
 
 function* sourceFiles(dir = path.join(SRC, "src")): Generator<string> {
@@ -159,7 +147,9 @@ describe("P2-3 草稿接受轻量庆祝", () => {
 
   it("成功文案语义不变且庆祝类存在", () => {
     const src = readSrc("src/components/layout/chapter-draft-dock.tsx")
-    expect(src).toContain("已写入正式章。")
+    const zh = readZhLocale()
+    expect(src).toContain('t("workspace.draftDock.adoptedFormal")')
+    expect(getZhValue(zh, "workspace.draftDock.adoptedFormal")).toBe("已写入正式章。")
     expect(src).toContain("draft-celebrate")
     expect(src).toContain('role="status"')
     expect(src).toContain('aria-live="polite"')
@@ -252,8 +242,11 @@ describe("P2-8 window.alert 迁移应用内 toast", () => {
   it("迁移目标文件均走 toast 且文案不变", () => {
     // 导入/toast 逻辑已随 REFACTOR_AUDIT §二 拆分下沉至 sidebar-panel-import.ts（R3 已 i18n 化）。
     const sidebar = readSrc("src/components/layout/sidebar-panel-import.ts")
-    expect(sidebar).toContain('toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))')
-    expect(sidebar).toContain('toast.error(t("novel.outlineImport.importFailed", { message, defaultValue: `导入失败：${message}` }))')
+    const zh = readZhLocale()
+    expect(sidebar).toContain('toast.info(t("sidebar.noImportableChapters"))')
+    expect(getZhValue(zh, "sidebar.noImportableChapters")).toBe("没有找到可导入的章节文档。")
+    expect(sidebar).toContain('toast.error(t("novel.outlineImport.importFailed", { message }))')
+    expect(getZhValue(zh, "novel.outlineImport.importFailed")).toBe("导入失败：{{message}}")
     const welcome = readSrc("src/components/project/welcome-screen.tsx")
     expect(welcome).toContain('toast.success(t("welcome.restoreSuccessSummary"')
     expect(welcome).toContain('toast.error(t("welcome.restoreFailedWithError"')

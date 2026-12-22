@@ -362,9 +362,9 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
         testId="dashboard-no-project"
         className="h-full"
         icon={<BarChart3 className="h-5 w-5" />}
-        title={t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+        title={t("novel.statusDashboard.title")}
         titleAs="h1"
-        description={t("novel.statusDashboard.noProject", { defaultValue: "未打开项目。" })}
+        description={t("novel.statusDashboard.noProject")}
       />
     )
   }
@@ -374,22 +374,22 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
       <EditorialEmptyState
         className="h-full"
         icon={<Loader2 className="h-5 w-5 animate-spin" />}
-        title={t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+        title={t("novel.statusDashboard.title")}
         titleAs="h1"
-        description={<span role="status">{t("novel.statusDashboard.loading", { defaultValue: "加载中..." })}</span>}
+        description={<span role="status">{t("novel.statusDashboard.loading")}</span>}
       />
     )
   }
 
-  const caliberFull = t("novel.statusDashboard.caliber.fullGraph", { defaultValue: "全图口径" })
-  const caliberSecondary = t("novel.statusDashboard.caliber.viewFiltered", { defaultValue: "当前视图（次行）" })
-  const emptyText = t("novel.statusDashboard.empty", { defaultValue: "暂无数据。" })
+  const caliberFull = t("novel.statusDashboard.caliber.fullGraph")
+  const caliberSecondary = t("novel.statusDashboard.caliber.viewFiltered")
+  const emptyText = t("novel.statusDashboard.empty")
 
   return (
     <div className="subtle-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/65 pb-3">
         <h1 className="text-lg font-semibold tracking-tight text-foreground">
-          {t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+          {t("novel.statusDashboard.title")}
         </h1>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span data-testid="caliber-full-graph" className="rounded-full border border-border/75 bg-card px-2.5 py-0.5">
@@ -397,8 +397,8 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
           </span>
           <span data-testid="dashboard-time-anchor" className="rounded-full border border-border/75 bg-card px-2.5 py-0.5 tabular-nums">
             {anchor !== null
-              ? t("novel.statusDashboard.timeAnchor", { defaultValue: "时间锚：第 {{chapter}} 章", chapter: anchor })
-              : t("novel.statusDashboard.timeAnchorUnknown", { defaultValue: "时间锚：—" })}
+              ? t("novel.statusDashboard.timeAnchor", { chapter: anchor })
+              : t("novel.statusDashboard.timeAnchorUnknown")}
           </span>
           {viewFiltered && (
             <span data-testid="caliber-view-filtered" className="rounded-full border border-border/75 bg-muted/50 px-2.5 py-0.5 tabular-nums">

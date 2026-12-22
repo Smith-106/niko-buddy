@@ -1283,7 +1283,7 @@ describe("WikiEditor coverage", () => {
     const onSave = vi.fn()
     // 组合 1：无 project、无 selectedFile
     const { rerender } = render(
-      <WikiEditor content={"---\ntitle: 测试\n---\n\n\\begin{align}\nx=1\n\\end{align}"} onSave={onSave} />,
+      <WikiEditor content={"---\ntitle: 测试\n---\n\n\\begin{align}\nx=1\n\\end{align}"} onSave={onSave} defaultMode="read" />,
     )
     expect(screen.getByTestId("chapter-gating-progress")).toBeInTheDocument()
     expect(screen.getByTestId("frontmatter-panel")).toBeInTheDocument()
@@ -1324,7 +1324,7 @@ describe("WikiEditor coverage", () => {
     expect(screen.getByTestId("backlinks-panel-toggle")).toBeInTheDocument()
   })
 
-  it("沉浸写作：自动聚焦、快速重排路径、execCommand 成功/抛错/降级插入缩进与 IME 忽略", async () => {
+  it("沉浸写作：自动聚焦、快速重排路径、setRangeText 缩进插入、Ctrl+Z/Y 撤销重做与 IME 忽略", async () => {
     const onSave = vi.fn()
     mocks.storeState.focusMode = true
     const { container } = render(
@@ -1376,38 +1376,120 @@ describe("WikiEditor coverage", () => {
     fireEvent.keyDown(textarea, { key: "a" })
     expect(textarea.value).toBe(beforeIme)
 
-    // execCommand 成功修改 value 分支
-    const origExecCommand = (document as Document & { execCommand?: unknown }).execCommand
-    ;(document as Document & { execCommand?: (cmd: string, ui?: boolean, val?: string) => boolean }).execCommand =
-      vi.fn((_cmd: string, _ui?: boolean, val?: string) => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set
-        setter?.call(textarea, `${textarea.value}${val ?? ""}`)
-        return true
-      })
-    try {
-      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
-      fireEvent.keyDown(textarea, { key: "Enter" })
-      await act(async () => {
-        await nextFrame()
-      })
-      expect(textarea.value).toContain("\n　　")
+    // setRangeText 成功修改 value 分支 + Ctrl+Z / Ctrl+Y 撤销重做
+    const beforeEnter = textarea.value
+    const setRangeSpy = vi.spyOn(textarea, "setRangeText")
+    textarea.setSelectionRange(beforeEnter.length, beforeEnter.length)
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(setRangeSpy).toHaveBeenCalledWith("\n　　", beforeEnter.length, beforeEnter.length, "end")
+    expect(textarea.value).toBe(`${beforeEnter}\n　　`)
 
-      // execCommand 抛错 → logger.warn + 降级手动插入
-      ;(document as Document & { execCommand?: () => boolean }).execCommand = vi.fn(() => {
-        throw new Error("execCommand denied")
-      })
-      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+    // Ctrl+Z 撤销回到 Enter 前文本，Ctrl+Y 重做恢复
+    fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe(beforeEnter)
+    fireEvent.keyDown(textarea, { key: "y", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe(`${beforeEnter}\n　　`)
+    setRangeSpy.mockRestore()
+
+    // setRangeText 抛错 → logger.warn + 降级手动插入
+    const failingSpy = vi.spyOn(textarea, "setRangeText").mockImplementation(() => {
+      throw new Error("setRangeText denied")
+    })
+    try {
+      const valueBeforeFallback = textarea.value
+      textarea.setSelectionRange(valueBeforeFallback.length, valueBeforeFallback.length)
       fireEvent.keyDown(textarea, { key: "Enter" })
       await act(async () => {
         await nextFrame()
       })
+      expect(textarea.value).toBe(`${valueBeforeFallback}\n　　`)
       expect(mocks.warn).toHaveBeenCalledWith(
         "wiki-editor",
-        "execCommand insertText failed",
-        expect.objectContaining({ error: "execCommand denied" }),
+        "setRangeText insertText failed",
+        expect.objectContaining({ error: "setRangeText denied" }),
       )
     } finally {
-      ;(document as Document & { execCommand?: unknown }).execCommand = origExecCommand
+      failingSpy.mockRestore()
+    }
+  })
+
+  it("沉浸写作：快速 Enter 后立即输入 / 字符，延迟 rAF 不把光标倒退回 / 前面；同帧连击 Enter 撤销快照不漂移", async () => {
+    const queuedRafs = new Map<number, FrameRequestCallback>()
+    let rafSeq = 1
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = ++rafSeq
+      queuedRafs.set(id, cb)
+      return id
+    })
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      queuedRafs.delete(id)
+    })
+    const flushQueuedRafs = () => {
+      const pending = Array.from(queuedRafs.values())
+      queuedRafs.clear()
+      act(() => {
+        for (const cb of pending) cb(performance.now())
+      })
+    }
+
+    try {
+      const { container } = render(
+        <WikiEditor content={"# 第1章\n\n第一段"} onSave={vi.fn()} immersiveWriting />,
+      )
+      flushQueuedRafs()
+
+      const textarea = queryTextarea(container)
+      textarea.focus()
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+
+      // 1. 按 Enter 插入缩进换行（rAF 尚未触发）
+      fireEvent.keyDown(textarea, { key: "Enter" })
+      expect(textarea.value).toBe("第一段\n　　")
+      expect(queuedRafs.size).toBeGreaterThan(0)
+
+      // 2. 在 rAF 执行前紧接着输入 "/" 字符，光标位于 "/" 之后（偏移 7）
+      const afterSlash = `${textarea.value}/`
+      act(() => {
+        textarea.setRangeText("/", textarea.value.length, textarea.value.length, "end")
+        textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(textarea.value).toBe(afterSlash)
+      expect(textarea.selectionStart).toBe(afterSlash.length)
+
+      // 3. rAF 执行时目标文本已变更为含 "/" 的内容，光标不应被拉回 "/" 前面
+      flushQueuedRafs()
+      expect(textarea.value).toBe(afterSlash)
+      expect(textarea.selectionStart).toBe(afterSlash.length)
+      expect(textarea.selectionEnd).toBe(afterSlash.length)
+
+      // 4. 关闭斜杠命令菜单后，同帧连击两次 Enter（React 尚未 re-render）再逐次 Ctrl+Z 应精确回退每一步
+      fireEvent.keyDown(textarea, { key: "Escape" })
+      const beforeDoubleEnter = textarea.value
+      act(() => {
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+      })
+      expect(textarea.value).toBe(`${beforeDoubleEnter}\n　　\n　　`)
+
+      fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+      flushQueuedRafs()
+      expect(textarea.value).toBe(`${beforeDoubleEnter}\n　　`)
+
+      fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+      flushQueuedRafs()
+      expect(textarea.value).toBe(beforeDoubleEnter)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
     }
   })
 

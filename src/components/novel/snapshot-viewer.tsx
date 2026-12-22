@@ -123,7 +123,7 @@ function EditablePovSection({ value, onChange }: { value: string; onChange: (val
         className="w-full rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
       />
       <p className="mt-1 text-xs text-muted-foreground">
-        声明后，上下文装配与正史审查将按该角色的已知信息过滤；请使用角色页主名以便正确匹配。留空则保持世界层视角。
+        {t("components.novelD.snapshotViewer.povHelpText")}
       </p>
     </div>
   )
@@ -151,7 +151,7 @@ export function HistoryEntryRow({ entry, disabled, restoring, onCompare, onResto
           title={t("novel.snapshot.compareHint")}
           className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
         >
-          对比当前版本
+          {t("novel.snapshot.compareCurrent")}
         </button>
         <button
           type="button"
@@ -159,7 +159,9 @@ export function HistoryEntryRow({ entry, disabled, restoring, onCompare, onResto
           disabled={disabled}
           className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {restoring ? "恢复中" : "恢复"}
+          {restoring
+            ? t("components.novelD.snapshotViewer.restoring")
+            : t("components.novelD.snapshotViewer.restore")}
         </button>
       </div>
     </div>
@@ -266,7 +268,7 @@ function SnapshotReadOnlyBody({ data }: { data: ChapterSnapshot }) {
       <Section title={t("novel.snapshot.timelineEvents")} items={data.timelineEvents} />
       <Section title={t("novel.snapshot.conflicts")} items={data.conflicts} />
       <TextSection title={t("novel.snapshot.endingHook")} content={data.endingHook} />
-      <Section title="图谱节点" items={data.graphNodes} />
+      <Section title={t("novel.snapshot.graphNodes")} items={data.graphNodes} />
       <Section title={t("novel.snapshot.graphRelationEdges")} items={data.graphEdges} />
     </div>
   )
@@ -297,7 +299,7 @@ function SnapshotEditorBody({
       <EditableListSection title={t("novel.snapshot.timelineEvents")} value={data.timelineEvents} onChange={(value) => patchDraft((c) => updateListField(c, "timelineEvents", value))} />
       <EditableListSection title={t("novel.snapshot.conflicts")} value={data.conflicts} onChange={(value) => patchDraft((c) => updateListField(c, "conflicts", value))} />
       <EditableTextSection title={t("novel.snapshot.endingHook")} value={data.endingHook} onChange={(value) => patchDraft((c) => updateTextField(c, "endingHook", value))} />
-      <EditableListSection title="图谱节点" value={data.graphNodes} onChange={(value) => patchDraft((c) => updateListField(c, "graphNodes", value))} />
+      <EditableListSection title={t("novel.snapshot.graphNodes")} value={data.graphNodes} onChange={(value) => patchDraft((c) => updateListField(c, "graphNodes", value))} />
       <EditableListSection title={t("novel.snapshot.graphRelationEdges")} value={data.graphEdges} onChange={(value) => patchDraft((c) => updateListField(c, "graphEdges", value))} />
     </div>
   )
@@ -328,7 +330,7 @@ function SnapshotViewerHeader({
         <DialogTitle asChild>
           <h3 className="text-lg font-semibold text-foreground">
             {chapterNumber < 0 && snapshot?.chapterTitle
-              ? `${snapshot.chapterTitle}快照`
+              ? t("components.novelD.snapshotViewer.titleWithName", { title: snapshot.chapterTitle })
               : t("novel.snapshot.title", { number: chapterNumber })}
           </h3>
         </DialogTitle>
@@ -348,7 +350,7 @@ function SnapshotViewerHeader({
             title={t("novel.snapshot.historyHint")}
             className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
-            历史版本
+            {t("novel.snapshot.history")}
           </button>
         ) : null}
         {snapshot && !loading ? (
@@ -358,13 +360,15 @@ function SnapshotViewerHeader({
                 type="button" onClick={() => onSave(draft)} disabled={saving}
                 className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {saving ? "保存中" : "保存"}
+                {saving
+                  ? t("components.novelD.snapshotViewer.saving")
+                  : t("components.novelD.snapshotViewer.save")}
               </button>
               <button
                 type="button" onClick={onCancelEdit} disabled={saving}
                 className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               >
-                取消
+                {t("components.novelD.snapshotViewer.cancel")}
               </button>
             </>
           ) : (
@@ -372,7 +376,7 @@ function SnapshotViewerHeader({
               type="button" onClick={() => onStartEdit(snapshot)}
               className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
             >
-              编辑
+              {t("components.novelD.snapshotViewer.edit")}
             </button>
           )
         ) : null}
@@ -467,19 +471,19 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       const successMessage = t("novel.snapshot.syncMemorySuccess", { count: result.writtenEntityPaths.length })
       setSaveMessage(
         driftSuspected.length > 0
-          ? `${successMessage} ${driftSuspected.length} 类记忆未同步，建议执行全量重建`
+          ? t("components.novelD.snapshotViewer.syncDriftWarning", { message: successMessage, count: driftSuspected.length })
           : successMessage,
       )
       if (driftSuspected.length > 0) void triggerTruthFoldDriftAlarm(projectPath)
     } catch (err) {
-      setSaveMessage(`保存失败：${toErrorMessage(err)}`)
+      setSaveMessage(t("components.novelD.snapshotViewer.saveFailed", { message: toErrorMessage(err) }))
     } finally {
       setSaving(false)
     }
   }
 
   const restoreHistory = async (entry: SnapshotHistoryEntry) => {
-    if (!(await requestConfirm("恢复历史快照会恢复快照内容，并自动重建小说记忆。是否继续？"))) return
+    if (!(await requestConfirm(t("components.novelD.snapshotViewer.restoreConfirm")))) return
     setRestoring(true)
     setSaveMessage("")
     try {
@@ -488,12 +492,10 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       setDraft(restored)
       setEditing(false)
       await refreshHistory()
-      setSaveMessage("已恢复历史快照，并自动重建小说记忆。")
+      setSaveMessage(t("components.novelD.snapshotViewer.restoreSuccess"))
     } catch (err) {
-      setSaveMessage(`恢复失败：${toErrorMessage(err)}`)
-    } finally {
-      setRestoring(false)
-    }
+      setSaveMessage(t("components.novelD.snapshotViewer.restoreFailed", { message: toErrorMessage(err) }))
+    } finally { setRestoring(false) }
   }
 
   const compareHistory = async (entry: SnapshotHistoryEntry) => {
@@ -502,7 +504,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       const raw = await readFile(entry.path)
       setDiffState({ open: true, original: JSON.stringify(JSON.parse(raw), null, 2) })
     } catch (err) {
-      setSaveMessage(`对比失败：${toErrorMessage(err)}`)
+      setSaveMessage(t("components.novelD.snapshotViewer.compareFailed", { message: toErrorMessage(err) }))
     }
   }
 
@@ -532,7 +534,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
               ) : (
                 <>
                   <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
-                    这些内容会加入小说记忆与后续上下文。AI 生成新章节时会依托这些摘要、人物状态、角色认知、伏笔和时间线进行续写。如果这里有错误，可能会影响后续剧情连贯性，请在保存前检查并修正。保存后会影响后续上下文中读取的快照内容，但不会自动重建实体页、角色认知、伏笔追踪等衍生记忆。
+                    {t("components.novelD.snapshotViewer.memoryWarningBanner")}
                   </div>
                   {showHistory ? (
                     <SnapshotHistorySection

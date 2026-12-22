@@ -20,8 +20,8 @@ export interface WriterStudiosDrawerProps {
 }
 
 /**
- * 作家模式下的「创作工作室（6）」折叠抽屉（P1-1）：
- * 展开后直接列出工作台与 6 大独立创作工作室，满足默认导航下 <= 2 步直达。
+ * 作家模式下的「创作工作室（7）」折叠抽屉（P1-1）：
+ * 展开后列出 7 项独立创作工作台与工作室（与 WRITER_STUDIO_VIEWS.length 一致），满足默认导航下 <= 2 步直达。
  */
 export function WriterStudiosDrawer({ activeView, onSelectView }: WriterStudiosDrawerProps) {
   const { t } = useTranslation()

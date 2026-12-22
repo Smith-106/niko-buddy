@@ -120,6 +120,7 @@ export function HeatmapFilterToolbar({
         type="search"
         value={query}
         onChange={(e) => onQueryChange(e.target.value)}
+        aria-label={t("heatmap.searchPlaceholder")}
         placeholder={t("heatmap.searchPlaceholder")}
         data-testid="heatmap-search"
         className="h-7 w-64 rounded-md border bg-background px-2 text-xs"

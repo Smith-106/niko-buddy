@@ -6,6 +6,21 @@ import Graph from "graphology"
 import type { CommunityInfo, GraphEdge, GraphNode } from "@/lib/wiki-graph"
 import type { ForeshadowingStore } from "@/lib/novel/memory"
 import { getGraphVisualSettings } from "@/lib/graph-layout"
+import zhLocale from "@/i18n/zh.json"
+
+const RESOLVED_ZH_KEYS = new Set([
+  "graph.jumpToEditor",
+  "graph.setAsFocus",
+])
+
+function lookupZhLocale(key: string): string | undefined {
+  let o: unknown = zhLocale
+  for (const p of key.split(".")) {
+    if (o == null || typeof o !== "object") return undefined
+    o = (o as Record<string, unknown>)[p]
+  }
+  return typeof o === "string" ? o : undefined
+}
 
 configure({ asyncUtilTimeout: 10000 })
 vi.setConfig({ testTimeout: 30_000 })
@@ -110,6 +125,7 @@ const mocks = vi.hoisted(() => {
     toastInfo: vi.fn(),
     t: vi.fn((key: string, opts?: Record<string, unknown>) => {
       if (opts && typeof opts.defaultValue === "string") return opts.defaultValue
+      if (RESOLVED_ZH_KEYS.has(key)) return lookupZhLocale(key) ?? key
       return key
     }),
   }

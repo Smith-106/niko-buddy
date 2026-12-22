@@ -1,7 +1,8 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useCallback, useMemo, useRef, useState } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
@@ -179,7 +180,7 @@ function injectLangAndDeAiReminders(params: {
   const { llmMessages, historyCount, langReminder, deAiMode } = params
   const lastIdx = llmMessages.length - 1
   const last = llmMessages[lastIdx]
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: last message is always a string user message here */
   if (!last || last.role !== "user" || typeof last.content !== "string") return llmMessages
   let content = last.content
   if (langReminder && historyCount > 0) {
@@ -312,7 +313,7 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     addMessage("user", text)
     addMessage(
       "assistant",
-      "还不能开始写作：没有可用的模型服务。请先打开设置，填写模型名和 API 地址或密钥；本地模型则填写服务地址。配好后再发送这条内容。",
+      i18n.t("components.chat.chatPanel.noUsableLlm"),
     )
     return
   }
@@ -335,7 +336,7 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
       sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId
     ) {
       sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
-        finalizeStream("已停止生成。", [], capturedConvId)
+        finalizeStream(i18n.t("chat.generationStopped"), [], capturedConvId)
         if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
           delete sharedActiveStreamSessionsRef.current[capturedConvId]
         }
@@ -408,7 +409,7 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
       sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId
     ) {
       sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
-        finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
+        finalizeStream(i18n.t("components.chat.chatPanel.errorPrefix", { message: sanitizeStreamErrorMessage(err) }), undefined, capturedConvId)
         if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
           delete sharedActiveStreamSessionsRef.current[capturedConvId]
         }
@@ -511,7 +512,7 @@ function ChatPanelFooterControls(props: ChatPanelFooterControlsProps) {
                 >
                   <Bookmark className="h-4 w-4 shrink-0" aria-hidden="true" />
                   {exemplarCount > 0 ? (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold leading-none text-primary-foreground" aria-label={`已标记 ${exemplarCount} 条范例`}>{exemplarCount}</span>
+                    <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold leading-none text-primary-foreground" aria-label={t("components.chat.chatPanel.markedExemplarsAria", { count: exemplarCount })}>{exemplarCount}</span>
                   ) : null}
                 </TooltipTrigger>
                 <TooltipContent side="top">{t("chat.markExemplarUserAnchor")}</TooltipContent>
@@ -525,10 +526,10 @@ function ChatPanelFooterControls(props: ChatPanelFooterControlsProps) {
                 onClick={onToggleDeepChapter}
                 title={
                   deepChapterEnabled
-                    ? "深章模式已激活（自动三级门控自愈与事实双写，点击关闭）"
-                    : "开启深章模式（开启三级门控自愈、大纲细纲约束与沙箱草稿管理）"
+                    ? t("components.chat.chatPanel.deepChapterActiveTitle")
+                    : t("components.chat.chatPanel.deepChapterInactiveTitle")
                 }
-                aria-label={deepChapterEnabled ? "关闭深度模式" : "开启深度模式"}
+                aria-label={deepChapterEnabled ? t("components.chat.chatPanel.disableDeepMode") : t("components.chat.chatPanel.enableDeepMode")}
               >
                 <Brain className="h-4 w-4 shrink-0" />
               </Button>
@@ -539,8 +540,8 @@ function ChatPanelFooterControls(props: ChatPanelFooterControlsProps) {
                 aria-pressed={planningOpen}
                 className={getDeepChapterToggleButtonClass(planningOpen)}
                 onClick={onTogglePlanning}
-                title={planningOpen ? "关闭计划面板" : "打开计划面板"}
-                aria-label={planningOpen ? "关闭计划面板" : "打开计划面板"}
+                title={planningOpen ? t("components.chat.chatPanel.closePlanningPanel") : t("components.chat.chatPanel.openPlanningPanel")}
+                aria-label={planningOpen ? t("components.chat.chatPanel.closePlanningPanel") : t("components.chat.chatPanel.openPlanningPanel")}
               >
                 <ClipboardList className="h-4 w-4 shrink-0" />
               </Button>
@@ -554,8 +555,8 @@ function ChatPanelFooterControls(props: ChatPanelFooterControlsProps) {
                       aria-pressed={chatEditModeEnabled}
                       className={getDeepChapterToggleButtonClass(chatEditModeEnabled)}
                       onClick={onToggleChatEditMode}
-                      title={t("chat.editChapter", "编辑章节")}
-                      aria-label={t("chat.editChapter", "编辑章节")}
+                      title={t("chat.editChapter")}
+                      aria-label={t("chat.editChapter")}
                     />
                   )}
                 >
@@ -585,7 +586,7 @@ interface ChatPanelConfirmDialogsProps {
 }
 
 function dismissDialogOnClose(close: (accepted: boolean) => void) {
-  /* v8 ignore next */
+  /* v8 ignore next -- Radix Dialog onOpenChange(false) dismiss callback */
   return (open: boolean) => { if (!open) close(false) }
 }
 
@@ -598,7 +599,7 @@ function ChatPanelConfirmDialogs(props: ChatPanelConfirmDialogsProps) {
           <DialogHeader>
             <DialogTitle>{t("chat.soulInjectTitle")}</DialogTitle>
             <DialogDescription>
-              下列内容会进入本次写作上下文包。角色灵魂会增强人物气质、语言倾向和判断方式，但仍服从大纲、人物小传与当前剧情。
+              {t("components.chat.chatPanel.soulInjectDescription")}
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-72 overflow-y-auto rounded-md border bg-muted/20 p-3 text-xs leading-6 text-muted-foreground whitespace-pre-wrap">
@@ -701,7 +702,7 @@ function ChatPanelInputAndDialogs(props: ChatPanelInputAndDialogsProps) {
             mode === "ingest"
               ? t(novelMode ? "novel.chat.ingestPlaceholder" : "chat.ingestPlaceholder")
               : novelMode && deepChapterEnabled
-                ? "输入章节写作指令（深章模式已激活，全自动门控自愈与沙箱管理）..."
+                ? t("components.chat.chatPanel.deepChapterPlaceholder")
                 : t(novelMode ? "novel.chat.typeAMessage" : "chat.typeAMessage")
           }
         />
@@ -832,8 +833,13 @@ export function ChatPanel() {
     if (isStreaming) return
     const target = resolveChapterLengthSpec(useWikiStore.getState().novelConfig?.chapterTargetChars).targetChars
     createConversation()
-    void handleSend(`请根据当前小说上下文、记忆库、最新章节结尾、下一章推进建议和章纲，继续生成下一章正文。只输出可直接保存到章节库的小说正文，不要解释，不要列提纲。正文必须是完整章节，目标约 ${target} 字，建议 ${target - 200}-${target + 300} 字，低于 ${target - 400} 字视为未完成。`)
-  }, [createConversation, handleSend, isStreaming])
+    void handleSend(t("components.chat.chatPanel.continueNextChapterPrompt", {
+      target,
+      minSuggested: target - 200,
+      maxSuggested: target + 300,
+      minComplete: target - 400,
+    }))
+  }, [createConversation, handleSend, isStreaming, t])
 
   const handleContinueUnfinished = useCallback(async (assistantMessage: DisplayMessage) => {
     const effectiveChatLlmConfig = resolveEffectiveChatLlmConfig({ aiChatModel, llmConfig, providerConfigs })
@@ -852,8 +858,11 @@ export function ChatPanel() {
     if (!res || !res.success) return
     const target = resolveChapterLengthSpec(useWikiStore.getState().novelConfig?.chapterTargetChars).targetChars
     createConversation()
-    void handleSend(`请根据前情线索、人物认知、时间线与世界观设定，直接撰写第 ${res.chapterNumber + 1} 章正文。保持人物性格连贯与伏笔呼应，目标字数约 ${target} 字。`)
-  }, [createConversation, executeSaveDraftAsChapter, handleSend])
+    void handleSend(t("components.chat.chatPanel.acceptAndContinuePrompt", {
+      chapter: res.chapterNumber + 1,
+      target,
+    }))
+  }, [createConversation, executeSaveDraftAsChapter, handleSend, t])
 
   const renderMessageItem = useChatMessageRenderer({
     activeMessages, isStreaming, novelMode, projectPath: project?.path ?? null,
@@ -893,7 +902,7 @@ export function ChatPanel() {
             <details className="mx-3 mb-2 shrink-0 overflow-hidden rounded-lg border bg-background text-sm" data-testid="context-pack-replay-collapsible">
               <summary className="cursor-pointer select-none list-none px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted/40">
                 <span className="flex items-center gap-2">
-                  ContextPack 决策回放（最近一次装配）
+                  {t("components.chat.chatPanel.contextPackReplaySummary")}
                   <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5">{t("chat.expandHint")}</span>
                 </span>
               </summary>

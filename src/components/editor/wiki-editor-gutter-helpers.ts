@@ -8,6 +8,8 @@
  * 2. 角色口吻一致性（同段视角切换、古今语域冲突、引号混用、连续对白标签稀疏）
  */
 
+import i18n from "@/i18n"
+
 export type InlineHintKind = "show-tell" | "voice"
 
 export interface InlineHintDiagnostic {
@@ -102,8 +104,8 @@ function detectShowTellInLine(
         endOffset,
         kind: "show-tell",
         excerpt: match[0],
-        message: `抽象心理/状态直白告知（“${match[0]}”），可能削弱场景代入感`,
-        suggestion: "建议改用人物动作、生理反应、视线停顿或环境细节来“展示”情绪。",
+        message: i18n.t("components.editor.gutterHelpers.zhTellMessage", { excerpt: match[0] }),
+        suggestion: i18n.t("components.editor.gutterHelpers.zhTellSuggestion"),
       })
     }
   }
@@ -119,8 +121,8 @@ function detectShowTellInLine(
       endOffset,
       kind: "show-tell",
       excerpt: enMatch[0],
-      message: `英文过滤词直白告知（"${enMatch[0]}"），建议改为感官展示`,
-      suggestion: "可删去过滤词，直接描写动作、声响、触感或对话反应。",
+      message: i18n.t("components.editor.gutterHelpers.enFilterMessage", { excerpt: enMatch[0] }),
+      suggestion: i18n.t("components.editor.gutterHelpers.enFilterSuggestion"),
     })
   }
 
@@ -135,8 +137,8 @@ function detectShowTellInLine(
       endOffset: line.startOffset + idx + second[0].length,
       kind: "show-tell",
       excerpt: second[0],
-      message: `同段连续出现多个英文过滤词（"${second[0]}"）`,
-      suggestion: "建议合并或改写为直接的客观细节描写，减少叙事隔层。",
+      message: i18n.t("components.editor.gutterHelpers.enFilterClusterMessage", { excerpt: second[0] }),
+      suggestion: i18n.t("components.editor.gutterHelpers.enFilterClusterSuggestion"),
     })
   }
 }
@@ -159,8 +161,8 @@ function detectVoiceConsistencyInLine(
       endOffset: startOffset + zhThird[0].length,
       kind: "voice",
       excerpt,
-      message: "同段出现第一人称与第三人称内心视角切换",
-      suggestion: "建议统一叙事焦点，将他人心理改写为外显动作或微表情观察。",
+      message: i18n.t("components.editor.gutterHelpers.zhPovShiftMessage"),
+      suggestion: i18n.t("components.editor.gutterHelpers.zhPovShiftSuggestion"),
     })
   }
 
@@ -175,8 +177,8 @@ function detectVoiceConsistencyInLine(
       endOffset: startOffset + enThird[0].length,
       kind: "voice",
       excerpt,
-      message: "同段出现英文第一/第三人称内心视角混切",
-      suggestion: "建议锁定单一 POV 人物，避免上帝视角越界窥探另一角色心理。",
+      message: i18n.t("components.editor.gutterHelpers.enPovShiftMessage"),
+      suggestion: i18n.t("components.editor.gutterHelpers.enPovShiftSuggestion"),
     })
   }
 
@@ -190,8 +192,8 @@ function detectVoiceConsistencyInLine(
       endOffset: startOffset + modern[0].length,
       kind: "voice",
       excerpt: modern[0],
-      message: `同段混用古风/仙侠语域（“${classical[0]}”）与现代词汇（“${modern[0]}”）`,
-      suggestion: "请确认是否符合世界观与人物口吻；如非刻意反差，建议替换为同语域词汇。",
+      message: i18n.t("components.editor.gutterHelpers.registerClashMessage", { classical: classical[0], modern: modern[0] }),
+      suggestion: i18n.t("components.editor.gutterHelpers.registerClashSuggestion"),
     })
   }
 
@@ -205,8 +207,8 @@ function detectVoiceConsistencyInLine(
       endOffset: startOffset + casualSelf[0].length,
       kind: "voice",
       excerpt: casualSelf[0],
-      message: `同段人物自称口吻冲突（“${archaicSelf[0]}” 与 “${casualSelf[0]}”）`,
-      suggestion: "建议保持角色自称与身份、性格口癖前后一致。",
+      message: i18n.t("components.editor.gutterHelpers.selfRefClashMessage", { archaic: archaicSelf[0], casual: casualSelf[0] }),
+      suggestion: i18n.t("components.editor.gutterHelpers.selfRefClashSuggestion"),
     })
   }
 }
@@ -245,8 +247,8 @@ function detectDialogueConsistency(
           endOffset: startOffset + excerpt.length,
           kind: "voice",
           excerpt,
-          message: "连续多行对白缺少说话人动作或神态提示（对话标签稀疏）",
-          suggestion: "建议穿插简短的动作节拍或说话人标记，避免读者混淆发言角色。",
+          message: i18n.t("components.editor.gutterHelpers.sparseDialogueMessage"),
+          suggestion: i18n.t("components.editor.gutterHelpers.sparseDialogueSuggestion"),
         })
       }
     } else {
@@ -265,8 +267,8 @@ function detectDialogueConsistency(
         endOffset: startOffset + match[0].length,
         kind: "voice",
         excerpt: match[0],
-        message: "同一章节出现对话引号风格混用（“…” 与 「…」）",
-        suggestion: "建议统一全章对话标点风格，保持排版与口吻呈现一致。",
+        message: i18n.t("components.editor.gutterHelpers.mixedQuotesMessage"),
+        suggestion: i18n.t("components.editor.gutterHelpers.mixedQuotesSuggestion"),
       })
     }
   }
@@ -308,6 +310,6 @@ export function groupDiagnosticsByLine(
 
 /** 将一条审校提示格式化为 Draft-first 建议笔记正文。 */
 export function formatHintAsDraftNote(diagnostic: InlineHintDiagnostic): string {
-  const tag = diagnostic.kind === "show-tell" ? "Show/Tell" : "角色口吻"
+  const tag = diagnostic.kind === "show-tell" ? "Show/Tell" : i18n.t("components.editor.gutterHelpers.voiceTag")
   return `[L${diagnostic.line} · ${tag}] 「${diagnostic.excerpt}」— ${diagnostic.suggestion}`
 }

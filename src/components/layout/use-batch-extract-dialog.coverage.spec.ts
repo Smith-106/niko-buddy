@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import type { TFunction } from "i18next"
+import zhLocale from "@/i18n/zh.json"
 import type {
   BatchBudgetLedger,
   BatchExtractBudgetPlan,
@@ -115,7 +116,31 @@ vi.mock("@/stores/wiki-store", () => ({
   },
 }))
 
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
 const fakeT = ((key: string, opts?: Record<string, unknown> | string) => {
+  if (key.startsWith("components.")) {
+    const raw =
+      lookupZhLocale(key) ??
+      (typeof opts === "string"
+        ? opts
+        : typeof opts?.defaultValue === "string"
+          ? opts.defaultValue
+          : key)
+    if (opts && typeof opts === "object") {
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+        opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+      )
+    }
+    return raw
+  }
   if (typeof opts === "string") return `${key}:${opts}`
   return opts ? `${key}:${JSON.stringify(opts)}` : key
 }) as unknown as TFunction

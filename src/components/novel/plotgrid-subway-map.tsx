@@ -30,42 +30,36 @@ export type StoryThreadSixState =
 const STORY_THREAD_SIX_STATE_META: Readonly<
   Record<
     StoryThreadSixState,
-    { readonly key: string; readonly defaultLabel: string; readonly color: string; readonly badgeClass: string }
+    { readonly key: string; readonly color: string; readonly badgeClass: string }
   >
 > = {
   planted: {
     key: "novel.plotgrid.threadState.planted",
-    defaultLabel: "埋设",
     color: "#d97706",
     badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
   },
   foreshadowed: {
     key: "novel.plotgrid.threadState.foreshadowed",
-    defaultLabel: "暗伏",
     color: "#7c3aed",
     badgeClass: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
   },
   advanced: {
     key: "novel.plotgrid.threadState.advanced",
-    defaultLabel: "推进",
     color: "#0284c7",
     badgeClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
   },
   active: {
     key: "novel.plotgrid.threadState.active",
-    defaultLabel: "活跃",
     color: "#059669",
     badgeClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   },
   cliffhanger: {
     key: "novel.plotgrid.threadState.cliffhanger",
-    defaultLabel: "悬念",
     color: "#e11d48",
     badgeClass: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
   },
   resolved: {
     key: "novel.plotgrid.threadState.resolved",
-    defaultLabel: "回收",
     color: "#16a34a",
     badgeClass: "bg-green-500/15 text-green-700 dark:text-green-300",
   },
@@ -175,7 +169,7 @@ function SubwayLaneTrack({
             data-thread-state={sixState}
             className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${stateMeta.badgeClass}`}
           >
-            {t(stateMeta.key, { defaultValue: stateMeta.defaultLabel })}
+            {t(stateMeta.key)}
           </span>
         </div>
       </foreignObject>
@@ -197,7 +191,7 @@ function SubwayLaneTrack({
       {stations.map((st, idx) => {
         const markState: StoryThreadSixState = st.mark === "resolved" ? "resolved" : st.mark === "advanced" ? "advanced" : "planted"
         const markColor = STORY_THREAD_SIX_STATE_META[markState].color
-        const label = `${row.name} · ${t("novel.plotgrid.openChapter", { num: st.chapterNumber, defaultValue: `打开第${st.chapterNumber}章` })}`
+        const label = `${row.name} · ${t("novel.plotgrid.openChapter", { num: st.chapterNumber })}`
         return (
           <g
             key={`st-${row.id}-${st.chapterNumber}-${idx}`}
@@ -266,7 +260,7 @@ export function PlotgridSubwayMap({ rows, chapters, onOpenChapter }: PlotgridSub
     <div data-testid="plotgrid-subway-map" className="space-y-3">
       <div data-testid="plotgrid-subway-legend" className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
         <span className="font-medium text-muted-foreground">
-          {t("novel.plotgrid.subwayLegendTitle", { defaultValue: "Story Threads 六态：" })}
+          {t("novel.plotgrid.subwayLegendTitle")}
         </span>
         {STORY_THREAD_SIX_STATES.map((state) => {
           const meta = STORY_THREAD_SIX_STATE_META[state]
@@ -277,7 +271,7 @@ export function PlotgridSubwayMap({ rows, chapters, onOpenChapter }: PlotgridSub
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${meta.badgeClass}`}
             >
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: meta.color }} aria-hidden="true" />
-              {t(meta.key, { defaultValue: meta.defaultLabel })}
+              {t(meta.key)}
             </span>
           )
         })}

@@ -12,6 +12,7 @@ import type {
   MainControlStep,
 } from "@/lib/novel/control-plane"
 import type { WikiState } from "@/stores/wiki-store"
+import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import {
   useMainControlRunActions,
   type UseMainControlRunActionsParams,
@@ -27,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   loadTraceSnapshot: vi.fn(async () => ({ status: "missing" as const })),
   saveTraceSnapshot: vi.fn(async () => {}),
   runMainControlAgent: vi.fn(),
-  abortDeepRun: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -37,12 +37,6 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     fileExists: mocks.fileExists,
   }
 })
-
-vi.mock("@/stores/main-control-runtime-store", () => ({
-  useMainControlRuntimeStore: {
-    getState: () => ({ abortDeepRun: mocks.abortDeepRun }),
-  },
-}))
 
 vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
@@ -161,6 +155,7 @@ function makeParams(
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useMainControlRuntimeStore.getState().reset()
   mocks.resolveWikiPath.mockImplementation(async (p) => `${p}/wiki`)
   mocks.loadConfirmedPlanRecord.mockResolvedValue(undefined)
   mocks.loadTraceSnapshot.mockResolvedValue({ status: "missing" })
@@ -197,10 +192,9 @@ describe("useMainControlRunActions branch coverage", () => {
         capturedGateIntent = opts.gateIntent
         capturedUserMcp = opts.enableUserMcpTools
         capturedFallback = opts.getFallbackParams()
-        // 触发 L313：projectPathRef 暂时变化后调用 onStep 早退
-        projectPathRef.current = "/other"
+        // 切换项目后 onStep 早退，不污染新项目运行态
+        useMainControlRuntimeStore.getState().syncProject("/other")
         opts.onStep(makeStep({ callId: "stale-step", status: "running" }))
-        projectPathRef.current = ""
         return makeResult({ ok: true, steps: [] })
       },
     )
@@ -214,35 +208,50 @@ describe("useMainControlRunActions branch coverage", () => {
     expect(capturedGateIntent).toBe("write_chapter")
     expect(capturedUserMcp).toBe(true)
     expect(capturedFallback).toEqual({})
-    // runStartProjectPath 为空字符串 -> persistSnapshot 命中 L126 早退，不写盘
+    // runStartProjectPath 为空字符串 -> persistSnapshot 命中早退，不写盘
     expect(mocks.saveTraceSnapshot).not.toHaveBeenCalled()
-    expect(setSteps).toHaveBeenLastCalledWith([])
+    expect(useMainControlRuntimeStore.getState().runSteps).toEqual([])
 
-    // L277-283：resolveWikiPath 期间卸载 -> 直接 return，不调 runMainControlAgent
-    const paramsUnmountBeforeRun = makeParams({ projectPath: "/proj" })
+    // resolveWikiPath 期间切换项目 -> 立即中止并不调 runMainControlAgent
+    const paramsSwitchBeforeRun = makeParams({ projectPath: "/proj" })
     mocks.resolveWikiPath.mockImplementationOnce(async () => {
-      paramsUnmountBeforeRun.mountedRef.current = false
+      useMainControlRuntimeStore.getState().syncProject("/other-proj")
       return "/proj/wiki"
     })
-    const h2 = renderHook(() => useMainControlRunActions(paramsUnmountBeforeRun))
+    const h2 = renderHook(() => useMainControlRunActions(paramsSwitchBeforeRun))
     mocks.runMainControlAgent.mockClear()
     await act(async () => {
       await h2.result.current.start()
     })
     expect(mocks.runMainControlAgent).not.toHaveBeenCalled()
 
-    // L369-370：runMainControlAgent 抛错且已卸载 -> catch 早退，不调 setError
-    const paramsThrowUnmounted = makeParams({ projectPath: "/proj" })
-    mocks.runMainControlAgent.mockImplementationOnce(async () => {
-      paramsThrowUnmounted.mountedRef.current = false
-      throw new Error("boom after unmount")
+    // 同项目卸载（mountedRef=false）期间常规任务继续推进并写入 runtime store（切页保活）
+    useMainControlRuntimeStore.getState().reset()
+    const paramsKeepAlive = makeParams({ projectPath: "/proj" })
+    mocks.runMainControlAgent.mockImplementationOnce(async (opts: { onStep: (s: MainControlStep) => void }) => {
+      paramsKeepAlive.mountedRef.current = false
+      opts.onStep(makeStep({ callId: "bg-step-1", status: "done" }))
+      return makeResult({ ok: true, finalText: "后台保活完成", steps: [makeStep({ callId: "bg-step-1", status: "done" })] })
     })
-    const h3 = renderHook(() => useMainControlRunActions(paramsThrowUnmounted))
+    const hKeep = renderHook(() => useMainControlRunActions(paramsKeepAlive))
+    await act(async () => {
+      await hKeep.result.current.start()
+    })
+    expect(useMainControlRuntimeStore.getState().runResult?.finalText).toBe("后台保活完成")
+    expect(useMainControlRuntimeStore.getState().runSteps).toHaveLength(1)
+
+    // runMainControlAgent 抛错且已切换项目 -> catch 早退，不污染新项目错误状态
+    useMainControlRuntimeStore.getState().reset()
+    const paramsThrowSwitched = makeParams({ projectPath: "/proj" })
+    mocks.runMainControlAgent.mockImplementationOnce(async () => {
+      useMainControlRuntimeStore.getState().syncProject("/proj-new")
+      throw new Error("boom after switch")
+    })
+    const h3 = renderHook(() => useMainControlRunActions(paramsThrowSwitched))
     await act(async () => {
       await h3.result.current.start()
     })
-    expect(paramsThrowUnmounted.setError).toHaveBeenCalledWith(null)
-    expect(paramsThrowUnmounted.setError).toHaveBeenCalledTimes(1)
+    expect(useMainControlRuntimeStore.getState().runError).toBeNull()
   })
 
   it("covers handleApproveStep guards, errors, continuationError, abort, controller replacement, and activity fallbacks", async () => {
@@ -495,12 +504,14 @@ describe("useMainControlRunActions branch coverage", () => {
       extraActivities: [evt2],
       deepRunning: true,
     })
+    const abortDeepSpy = vi.spyOn(useMainControlRuntimeStore.getState(), "abortDeepRun")
     const hStopRes = renderHook(() => useMainControlRunActions(paramsStopRes))
     act(() => {
       hStopRes.result.current.stop()
     })
-    expect(mocks.abortDeepRun).toHaveBeenCalled()
+    expect(abortDeepSpy).toHaveBeenCalled()
     expect(paramsStopRes.setResult).toHaveBeenCalled()
+    abortDeepSpy.mockRestore()
   })
 
   it("K-03: 超轮续跑 continueFromMaxRounds 锁定首次启动的 gateIntent，不清空导致 toolMask 漂移", async () => {

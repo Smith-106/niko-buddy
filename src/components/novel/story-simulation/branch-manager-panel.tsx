@@ -92,7 +92,9 @@ function BranchListItemCard({
               {t("storySimulation.scorePoints", { score: branch.overallScore.toFixed(1) })}
             </span>
             <span className={`rounded px-1.5 py-0.5 ${modeInfo?.color || "bg-muted text-muted-foreground"}`}>
-              {modeInfo?.name || branch.mode}
+              {modeInfo
+                ? t(`components.novelFinal.runtimeLabels.storySimulationModes.${branch.mode}.name`)
+                : branch.mode}
             </span>
             <span>{formatBranchDate(branch.createdAt)}</span>
           </div>

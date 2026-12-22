@@ -15,6 +15,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { Activity, RefreshCw } from "lucide-react"
 
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
@@ -26,46 +28,47 @@ import { toErrorMessage } from "@/lib/utils"
 /** 默认刷新周期（毫秒）：够"看得见在动"，又不至于一直拉盘。 */
 const WORK_HEATMAP_DEFAULT_REFRESH_MS = 5000
 
-const STAGE_PLAIN: Readonly<Record<string, string>> = {
-  write_llm: "模型写作",
-  six_dim: "六维审阅",
-  pack: "资料装包",
-  ingest: "资料入库",
-  scene_breakdown: "场景拆分",
-  pre_outline_soft_gate: "大纲前检查",
-  pre_write_prompt: "写前提示",
-  post_draft_light_check: "草稿轻检",
-  pre_six_dim_review: "六维审前",
-  post_gate_literary_polish: "过门后润色",
-  simulation_agent_run: "多智能体推演",
-  simulation_report: "推演报告分析",
+const STAGE_PLAIN_KEYS: Readonly<Record<string, string>> = {
+  write_llm: "components.novelE.workHeatmapPanel.stageWriteLlm",
+  six_dim: "components.novelE.workHeatmapPanel.stageSixDim",
+  pack: "components.novelE.workHeatmapPanel.stagePack",
+  ingest: "components.novelE.workHeatmapPanel.stageIngest",
+  scene_breakdown: "components.novelE.workHeatmapPanel.stageSceneBreakdown",
+  pre_outline_soft_gate: "components.novelE.workHeatmapPanel.stagePreOutlineSoftGate",
+  pre_write_prompt: "components.novelE.workHeatmapPanel.stagePreWritePrompt",
+  post_draft_light_check: "components.novelE.workHeatmapPanel.stagePostDraftLightCheck",
+  pre_six_dim_review: "components.novelE.workHeatmapPanel.stagePreSixDimReview",
+  post_gate_literary_polish: "components.novelE.workHeatmapPanel.stagePostGateLiteraryPolish",
+  simulation_agent_run: "components.novelE.workHeatmapPanel.stageSimulationAgentRun",
+  simulation_report: "components.novelE.workHeatmapPanel.stageSimulationReport",
 }
 
-function stagePlain(stage: string): string {
-  return STAGE_PLAIN[stage] ?? "阶段"
+function stagePlain(stage: string, t: TFunction): string {
+  const key = STAGE_PLAIN_KEYS[stage]
+  return key ? t(key) : t("components.novelE.workHeatmapPanel.stageFallback")
 }
 
-function statusPlain(status: string | null): string {
-  if (!status) return "无"
-  if (status === "idle") return "空闲"
-  if (status === "running" || status === "writing") return "进行中"
-  if (status === "paused") return "已暂停"
-  if (status === "failed" || status === "error") return "失败"
-  if (status === "done" || status === "completed") return "完成"
-  return "已记录"
+function statusPlain(status: string | null, t: TFunction): string {
+  if (!status) return t("components.novelE.workHeatmapPanel.none")
+  if (status === "idle") return t("components.novelE.workHeatmapPanel.statusIdle")
+  if (status === "running" || status === "writing") return t("components.novelE.workHeatmapPanel.statusRunning")
+  if (status === "paused") return t("components.novelE.workHeatmapPanel.statusPaused")
+  if (status === "failed" || status === "error") return t("components.novelE.workHeatmapPanel.statusFailed")
+  if (status === "done" || status === "completed") return t("components.novelE.workHeatmapPanel.statusDone")
+  return t("components.novelE.workHeatmapPanel.statusRecorded")
 }
 
-function naPlain(id: string): string {
-  if (id === "chapter-axis") return "阶段记录里的章节号多数不写，所以不按章画热力。"
-  if (id === "live-stream") return "这里只有汇总后的阶段指标，按刷新重读，不是实时事件流。"
-  if (id === "quality-score") return "记录里只有字数消耗、耗时和是否未完成，没有质量分。"
-  return "不适用"
+function naPlain(id: string, t: TFunction): string {
+  if (id === "chapter-axis") return t("components.novelE.workHeatmapPanel.naChapterAxis")
+  if (id === "live-stream") return t("components.novelE.workHeatmapPanel.naLiveStream")
+  if (id === "quality-score") return t("components.novelE.workHeatmapPanel.naQualityScore")
+  return t("components.novelE.workHeatmapPanel.naFallback")
 }
 
-function missingPlain(line: string): string {
-  if (line.includes("timestamp")) return "有阶段记录，但没有可解析的时间，画不出时间轴。"
-  if (line.includes("stage_metrics")) return "还没有阶段记录：要么还没跑过，要么状态里没写入。"
-  return "缺资料"
+function missingPlain(line: string, t: TFunction): string {
+  if (line.includes("timestamp")) return t("components.novelE.workHeatmapPanel.missingTimestamp")
+  if (line.includes("stage_metrics")) return t("components.novelE.workHeatmapPanel.missingStageMetrics")
+  return t("components.novelE.workHeatmapPanel.missingFallback")
 }
 
 export interface WorkHeatmapPanelProps {
@@ -93,15 +96,86 @@ function formatNumber(value: number | null): string {
   return value === null ? "—" : String(Math.round(value))
 }
 
+type HeatmapErrorState = { kind: "missing" } | { kind: "refresh"; message: string } | null
+
+function WorkHeatmapTable({ resolved }: { readonly resolved: WorkHeatmapProjection }) {
+  const { t } = useTranslation()
+  return (
+    <div className="overflow-x-auto" data-testid="work-heatmap-grid">
+      <table className="min-w-full border-separate border-spacing-0.5 text-xs">
+        <thead>
+          <tr>
+            <th className="sticky left-0 bg-background px-1 text-left font-medium text-muted-foreground">
+              {t("components.novelE.workHeatmapPanel.colStageBucket")}
+            </th>
+            {resolved.buckets.map((bucket) => (
+              <th key={bucket.start} className="px-1 font-mono font-normal text-muted-foreground">
+                {bucket.label}
+              </th>
+            ))}
+            <th className="px-1 text-right font-medium text-muted-foreground">
+              {t("components.novelE.workHeatmapPanel.colTotal")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {resolved.rows.map((row) => (
+            <tr key={row.stage} data-testid={`work-heatmap-row-${row.stage}`}>
+              <th className="sticky left-0 bg-background px-1 text-left font-normal text-foreground">
+                {stagePlain(row.stage, t)}
+                <span className="sr-only">{row.stage}</span>
+              </th>
+              {row.cells.map((cell) => (
+                <td
+                  key={`${row.stage}-${cell.bucketIndex}`}
+                  data-testid={`work-heatmap-cell-${row.stage}-${cell.bucketIndex}`}
+                  data-count={cell.count}
+                  title={
+                    cell.count === 0
+                      ? t("components.novelE.workHeatmapPanel.cellEmptyTitle")
+                      : t("components.novelE.workHeatmapPanel.cellTitle", {
+                          count: cell.count,
+                          tokens: formatNumber(cell.tokenCost),
+                          latency: formatNumber(cell.latencyMs),
+                          partial: cell.partialCount,
+                        })
+                  }
+                  className={`h-5 w-5 rounded-sm text-center align-middle ${cellClass(cell.count, resolved.maxCount)}`}
+                >
+                  {cell.count === 0 ? "" : cell.count}
+                </td>
+              ))}
+              <td className="px-1 text-right text-foreground">
+                {t("components.novelE.workHeatmapPanel.rowTotalSummary", {
+                  count: row.count,
+                  tokens: formatNumber(row.tokenCost),
+                  latency: formatNumber(row.latencyMs),
+                })}
+                {row.partialCount > 0 ? (
+                  <>
+                    {t("components.novelE.workHeatmapPanel.rowPartial", { count: row.partialCount })}
+                    <span className="sr-only">{`partial ${row.partialCount}`}</span>
+                  </>
+                ) : ""}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export function WorkHeatmapPanel({
   projection,
   input,
   loader,
   refreshMs = WORK_HEATMAP_DEFAULT_REFRESH_MS,
 }: WorkHeatmapPanelProps) {
+  const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path ?? null)
   const [live, setLive] = useState<WorkHeatmapInput | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<HeatmapErrorState>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null)
   const mounted = useRef(true)
@@ -121,12 +195,12 @@ export function WorkHeatmapPanel({
       const next = await read()
       if (!mounted.current || seq !== readSeq.current) return
       setLive(next)
-      setError(next === null ? "读不到写作状态（项目未初始化，或还没写入）" : null)
+      setErrorState(next === null ? { kind: "missing" } : null)
       setLastLoadedAt(new Date().toISOString())
     } catch (e) {
       if (!mounted.current || seq !== readSeq.current) return
       // 失败不覆盖上次数据；只把错误态摆出来。
-      setError(`刷新失败：${toErrorMessage(e)}`)
+      setErrorState({ kind: "refresh", message: toErrorMessage(e) })
     } finally {
       if (mounted.current) setRefreshing(false)
     }
@@ -167,13 +241,14 @@ export function WorkHeatmapPanel({
     projectWorkHeatmap(input ?? live ?? {})
 
   const hasData = resolved.rows.length > 0 && resolved.buckets.length > 0
+  const noneLabel = t("components.novelE.workHeatmapPanel.none")
 
   return (
     <section data-testid="work-heatmap-panel" className="space-y-3 rounded-md border border-border p-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
           <Activity className="h-4 w-4" />
-          动态工作热力图（只读 · 阶段 × 时间）
+          {t("components.novelE.workHeatmapPanel.panelTitle")}
         </h3>
         <button
           type="button"
@@ -183,119 +258,86 @@ export function WorkHeatmapPanel({
           className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs text-foreground hover:bg-accent disabled:opacity-50"
         >
           <RefreshCw className="h-3 w-3" />
-          {refreshing ? "刷新中…" : "立即刷新"}
+          {refreshing ? t("components.novelE.workHeatmapPanel.refreshing") : t("components.novelE.workHeatmapPanel.refreshNow")}
         </button>
       </header>
 
       <p className="text-xs text-muted-foreground" data-testid="work-heatmap-scope">
-        数据来自写作状态里的阶段记录。
+        {t("components.novelE.workHeatmapPanel.scopePrefix")}
         <span className="sr-only">.novel/status.json stage_metrics stage tokenCost latencyMs partial timestamp</span>
-        每 {Math.round(Math.max(refreshMs, 0) / 1000)} 秒重读一次快照 —— 这是轮询快照，不是事件流；
-        页面隐藏时暂停。
+        {t("components.novelE.workHeatmapPanel.scopeSuffix", {
+          seconds: Math.round(Math.max(refreshMs, 0) / 1000),
+        })}
       </p>
 
       <div className="flex flex-wrap gap-3 text-xs text-muted-foreground" data-testid="work-heatmap-progress">
         <span>
-          状态 <b className="text-foreground">{statusPlain(resolved.progress.status)}</b>
+          {t("components.novelE.workHeatmapPanel.labelStatus")}
+          <b className="text-foreground">{statusPlain(resolved.progress.status, t)}</b>
           {resolved.progress.status ? <span className="sr-only">{resolved.progress.status}</span> : null}
         </span>
         <span>
-          步骤 <b className="text-foreground">{resolved.progress.activeStepIndex ?? "无"}</b>
+          {t("components.novelE.workHeatmapPanel.labelStep")}
+          <b className="text-foreground">{resolved.progress.activeStepIndex ?? noneLabel}</b>
         </span>
         <span>
-          当前章 <b className="text-foreground">{resolved.progress.currentChapterNumber ?? "无"}</b>
+          {t("components.novelE.workHeatmapPanel.labelCurrentChapter")}
+          <b className="text-foreground">{resolved.progress.currentChapterNumber ?? noneLabel}</b>
         </span>
         <span>
-          更新于 <b className="text-foreground">{resolved.progress.updatedAt ?? "无"}</b>
+          {t("components.novelE.workHeatmapPanel.labelUpdatedAt")}
+          <b className="text-foreground">{resolved.progress.updatedAt ?? noneLabel}</b>
         </span>
         <span>
-          阶段指标 <b className="text-foreground">{resolved.totals.entries}</b> 条 · 阶段{" "}
-          <b className="text-foreground">{resolved.totals.stages}</b> 个 · 时间桶{" "}
-          <b className="text-foreground">{resolved.totals.buckets}</b> 个
+          {t("components.novelE.workHeatmapPanel.totalsStageMetricsPrefix")}
+          <b className="text-foreground">{resolved.totals.entries}</b>
+          {t("components.novelE.workHeatmapPanel.totalsStagesLabel")}
+          <b className="text-foreground">{resolved.totals.stages}</b>
+          {t("components.novelE.workHeatmapPanel.totalsBucketsLabel")}
+          <b className="text-foreground">{resolved.totals.buckets}</b>
+          {t("components.novelE.workHeatmapPanel.totalsBucketsSuffix")}
         </span>
-        {lastLoadedAt ? <span>上次刷新 {lastLoadedAt}</span> : null}
+        {lastLoadedAt ? <span>{t("components.novelE.workHeatmapPanel.lastRefreshed", { time: lastLoadedAt })}</span> : null}
       </div>
 
-      {error ? (
+      {errorState ? (
         <p className="text-xs text-warning-foreground" data-testid="work-heatmap-error">
-          {error}
-          {error.startsWith("读不到写作状态") ? <span className="sr-only">.novel/status.json</span> : null}
+          {errorState.kind === "missing"
+            ? t("components.novelE.workHeatmapPanel.errorMissingStatus")
+            : t("components.novelE.workHeatmapPanel.errorRefreshFailed", { error: errorState.message })}
+          {errorState.kind === "missing" ? <span className="sr-only">.novel/status.json</span> : null}
         </p>
       ) : null}
 
       {hasData ? (
-        <div className="overflow-x-auto" data-testid="work-heatmap-grid">
-          <table className="min-w-full border-separate border-spacing-0.5 text-xs">
-            <thead>
-              <tr>
-                <th className="sticky left-0 bg-background px-1 text-left font-medium text-muted-foreground">
-                  阶段 \ 时间桶
-                </th>
-                {resolved.buckets.map((bucket) => (
-                  <th key={bucket.start} className="px-1 font-mono font-normal text-muted-foreground">
-                    {bucket.label}
-                  </th>
-                ))}
-                <th className="px-1 text-right font-medium text-muted-foreground">合计</th>
-              </tr>
-            </thead>
-            <tbody>
-              {resolved.rows.map((row) => (
-                <tr key={row.stage} data-testid={`work-heatmap-row-${row.stage}`}>
-                  <th className="sticky left-0 bg-background px-1 text-left font-normal text-foreground">
-                    {stagePlain(row.stage)}
-                    <span className="sr-only">{row.stage}</span>
-                  </th>
-                  {row.cells.map((cell) => (
-                    <td
-                      key={`${row.stage}-${cell.bucketIndex}`}
-                      data-testid={`work-heatmap-cell-${row.stage}-${cell.bucketIndex}`}
-                      data-count={cell.count}
-                      title={
-                        cell.count === 0
-                          ? "该时间桶没有条目"
-                          : `${cell.count} 条 · 字数消耗 ${formatNumber(cell.tokenCost)} · 耗时 ${formatNumber(cell.latencyMs)} 毫秒 · 未完成 ${cell.partialCount}`
-                      }
-                      className={`h-5 w-5 rounded-sm text-center align-middle ${cellClass(cell.count, resolved.maxCount)}`}
-                    >
-                      {cell.count === 0 ? "" : cell.count}
-                    </td>
-                  ))}
-                  <td className="px-1 text-right text-foreground">
-                    {row.count} · {formatNumber(row.tokenCost)} 字 · {formatNumber(row.latencyMs)} 毫秒
-                    {row.partialCount > 0 ? (
-                      <>
-                        {` · 未完成 ${row.partialCount}`}
-                        <span className="sr-only">{`partial ${row.partialCount}`}</span>
-                      </>
-                    ) : ""}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <WorkHeatmapTable resolved={resolved} />
       ) : (
         <p className="text-xs text-muted-foreground" data-testid="work-heatmap-empty">
           {resolved.foldedCount + resolved.foldedNewerCount > 0
-            ? `没有落在窗口内的条目：${resolved.foldedCount} 条早于窗口、${resolved.foldedNewerCount} 条晚于锚点（见下方说明）。这不是「缺时间戳」。`
-            : "没有可画的数据：阶段记录是空的，或全部条目没有可解析的时间。这里不画空格子，避免看起来像已经跑过。"}
+            ? t("components.novelE.workHeatmapPanel.emptyFolded", {
+                older: resolved.foldedCount,
+                newer: resolved.foldedNewerCount,
+              })
+            : t("components.novelE.workHeatmapPanel.emptyNoData")}
         </p>
       )}
 
       {resolved.undated.length > 0 ? (
         <div className="text-xs text-muted-foreground" data-testid="work-heatmap-undated">
-          无时间戳条目（不进时间轴，单列）：
-          {resolved.undated.map((u) => `${stagePlain(u.stage)} ${u.count} 条`).join(" · ")}
+          {t("components.novelE.workHeatmapPanel.undatedPrefix")}
+          {resolved.undated
+            .map((u) => t("components.novelE.workHeatmapPanel.undatedItem", { stage: stagePlain(u.stage, t), count: u.count }))
+            .join(" · ")}
           <span className="sr-only">{resolved.undated.map((u) => `${u.stage}×${u.count}`).join(" · ")}</span>
         </div>
       ) : null}
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="work-heatmap-na">
-        <li className="font-medium text-foreground">明确不适用（不是缺失，是没有真源/无意义）</li>
+        <li className="font-medium text-foreground">{t("components.novelE.workHeatmapPanel.notApplicableHeading")}</li>
         {resolved.notApplicable.map((item) => (
           <li key={item.id} data-testid={`work-heatmap-na-${item.id}`}>
-            {item.label}：{naPlain(item.id)}
+            {t("components.novelE.workHeatmapPanel.naItemPrefix", { label: item.label })}
+            {naPlain(item.id, t)}
             <span className="sr-only">{item.reason}</span>
           </li>
         ))}
@@ -305,7 +347,7 @@ export function WorkHeatmapPanel({
         <ul className="space-y-0.5 text-xs text-warning-foreground" data-testid="work-heatmap-missing">
           {resolved.missingSources.map((line) => (
             <li key={line}>
-              {missingPlain(line)}
+              {missingPlain(line, t)}
               <span className="sr-only">{line}</span>
             </li>
           ))}

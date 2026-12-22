@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { findChapterFileByNumber, normalizeChapterEditFile, readSelectedChapterNumberForFile, writeDraft } from "@/lib/novel/chapter"
 import { resolveChatEditTarget, validateStructuredChapterEditResult } from "@/lib/novel/control-plane"
 import { readFile } from "@/commands/fs"
@@ -14,6 +14,7 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import { streamChat, streamChatWithFailover } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { logger, toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import type { MessageReference } from "@/stores/chat-store"
 import type { StreamSessionGuard } from "./stream-session"
@@ -96,6 +97,25 @@ async function streamChatEditDraft(opts: {
   return { editResult, editError }
 }
 
+function buildChatEditPrompt(
+  text: string,
+  chapterPayloads: readonly { chapterNumber: number; content: string }[],
+): string {
+  return [
+    i18n.t("components.chat.editMode.promptInstructions"),
+    "",
+    i18n.t("components.chat.editMode.promptUserRequest", { request: text }),
+    "",
+    i18n.t("components.chat.editMode.promptChaptersHeader"),
+    ...chapterPayloads.map((item) =>
+      i18n.t("components.chat.editMode.promptChapterOriginal", {
+        chapter: item.chapterNumber,
+        content: item.content,
+      }),
+    ),
+  ].join("\n")
+}
+
 export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
   const {
     text,
@@ -171,29 +191,12 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
     if (!isStillActive()) return
 
     if (chapterPayloads.some((item) => !item.chapterPath)) {
-      const missing = chapterPayloads.filter((item) => !item.chapterPath).map((item) => item.chapterNumber).join("、")
-      finishWithMessage(`未找到以下章节，暂时无法执行修改：第${missing}章`)
+      const missing = chapterPayloads.filter((item) => !item.chapterPath).map((item) => item.chapterNumber).join(i18n.t("components.chat.editMode.chapterListSeparator"))
+      finishWithMessage(i18n.t("components.chat.editMode.missingChapters", { chapters: missing }))
       return
     }
 
-    const editPrompt = [
-      "你正在执行小说章节修改任务。",
-      "请严格按照用户要求修改指定章节内容。",
-      "如果是多章修改，必须逐章返回完整修改稿。",
-      "输出格式必须严格如下：",
-      "【第11章】",
-      "修改后的完整正文",
-      "",
-      "【第12章】",
-      "修改后的完整正文",
-      "",
-      "不要解释，不要补充说明。",
-      "",
-      `用户要求：${text}`,
-      "",
-      "待修改章节如下：",
-      ...chapterPayloads.map((item) => `【第${item.chapterNumber}章原文】\n${item.content}`),
-    ].join("\n")
+    const editPrompt = buildChatEditPrompt(text, chapterPayloads)
 
     const { editResult, editError } = await streamChatEditDraft({
       config: effectiveChatLlmConfig,
@@ -210,7 +213,7 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
 
     if (editError) {
       const editErrorMessage = String(editError)
-      finishWithMessage(`修改失败：${editErrorMessage}`)
+      finishWithMessage(i18n.t("components.chat.editMode.editFailed", { message: editErrorMessage }))
       return
     }
 
@@ -237,7 +240,7 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
       const chapterPath = chapter.chapterPath!
       const rawResult = validatedEdits.files.find((item) => item.chapterNumber === chapter.chapterNumber)?.content
       if (!rawResult) {
-        finishWithMessage(`第${chapter.chapterNumber}章缺少修改结果，已停止写回。`)
+        finishWithMessage(i18n.t("components.chat.editMode.missingEditResult", { chapter: chapter.chapterNumber }))
         return
       }
       const normalizedResult = normalizeChapterEditFile({
@@ -254,10 +257,10 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
         ? parsedNormalized.body.replace(/^(?:\r?\n)+/, "")
         : normalizedResult.content
       if (!draftBody.trim()) {
-        finishWithMessage(`第${chapter.chapterNumber}章修改结果正文为空，已停止生成草稿。`)
+        finishWithMessage(i18n.t("components.chat.editMode.emptyEditResult", { chapter: chapter.chapterNumber }))
         return
       }
-      const chapterName = getFileStem(chapterPath).trim() || `第${chapter.chapterNumber}章`
+      const chapterName = getFileStem(chapterPath).trim() || i18n.t("components.chat.editMode.chapterFallbackName", { chapter: chapter.chapterNumber })
       if (!isStillActive()) return
       const admission = coordinator.admitMutation(chapter.writeIntent!, [chapterPath], async () => {
         if (!isStillActive()) return
@@ -266,14 +269,14 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
         })
       })
       if (admission.kind === "fenced") {
-        finishWithMessage(`第${chapter.chapterNumber}章正在被保存或采纳，已停止生成修改草稿，请稍后重试。`)
+        finishWithMessage(i18n.t("components.chat.editMode.chapterBusy", { chapter: chapter.chapterNumber }))
         return
       }
       try {
         await admission.result
       } catch (err) {
         if (err instanceof ChapterAdoptionUnavailableError && err.reason === "relocated") {
-          finishWithMessage(`第${chapter.chapterNumber}章路径已发生变更，已停止生成修改草稿，请刷新后重试。`)
+          finishWithMessage(i18n.t("components.chat.editMode.chapterRelocated", { chapter: chapter.chapterNumber }))
           return
         }
         throw err
@@ -283,25 +286,25 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
 
     await refreshProjectState(pp)
     if (!isStillActive()) return
-    /* v8 ignore next */
+    /* v8 ignore next -- UI convenience: select first created chapter path when present */
     if (chapterPayloads[0]?.chapterPath) {
       useWikiStore.getState().setSelectedFile(chapterPayloads[0].chapterPath)
     }
     finishWithMessage(
       resolvedTarget.target.mode === "single"
-        ? `已完成第${resolvedTarget.target.chapterNumbers[0]}章修改并存入待审草稿箱，请在草稿箱审阅并采纳后再写入正式章节。`
-        : `已完成 ${resolvedTarget.target.chapterNumbers.length} 个章节的批量修改并存入待审草稿箱，请在草稿箱审阅并采纳后再写入正式章节。`,
+        ? i18n.t("components.chat.editMode.singleEditDone", { chapter: resolvedTarget.target.chapterNumbers[0] })
+        : i18n.t("components.chat.editMode.batchEditDone", { count: resolvedTarget.target.chapterNumbers.length }),
     )
   } catch (err) {
     if (isStillActive()) {
-      finishWithMessage(`修改失败：${toErrorMessage(err)}`)
+      finishWithMessage(i18n.t("components.chat.editMode.editFailed", { message: toErrorMessage(err) }))
     }
   } finally {
     if (!finalized) {
       finalized = true
       streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
         if (!controller.signal.aborted) {
-          finalizeStream("已停止生成。", [], capturedConvId)
+          finalizeStream(i18n.t("chat.generationStopped"), [], capturedConvId)
         }
         if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
           delete activeStreamSessionsRef.current[capturedConvId]

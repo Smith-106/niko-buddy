@@ -51,7 +51,11 @@ function PackCard({ pack, defaultExpanded = false }: PackCardProps) {
             </code>
           </div>
           <div className="mt-0.5 text-xs text-muted-foreground">
-            {pack.canonFieldTargets.length} 个 canon 字段 · {pack.promptBlocks.length} 条提示词块 · {Object.keys(pack.params).length} 个参数
+            {t("components.novelCraft.techniquePanel.packSummary", {
+              fields: pack.canonFieldTargets.length,
+              blocks: pack.promptBlocks.length,
+              params: Object.keys(pack.params).length,
+            })}
           </div>
         </div>
       </button>
@@ -63,7 +67,7 @@ function PackCard({ pack, defaultExpanded = false }: PackCardProps) {
           <div>
             <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <Table2 className="h-3 w-3" aria-hidden="true" />
-              Canon 字段目标
+              {t("components.novelCraft.techniquePanel.canonFieldTargets")}
             </div>
             <div className="mt-1 flex flex-wrap gap-1">
               {pack.canonFieldTargets.map((target) => (
@@ -98,7 +102,7 @@ function PackCard({ pack, defaultExpanded = false }: PackCardProps) {
           <div>
             <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <BookOpen className="h-3 w-3" aria-hidden="true" />
-              提示词块 ({pack.promptBlocks.length})
+              {t("components.novelCraft.techniquePanel.promptBlocksCount", { count: pack.promptBlocks.length })}
             </div>
             <div className="mt-1 space-y-2">
               {pack.promptBlocks.map((block) => (
@@ -122,7 +126,10 @@ function PackCard({ pack, defaultExpanded = false }: PackCardProps) {
 
           {/* 溯源 */}
           <div className="text-xs text-muted-foreground">
-            快照版本: {pack.sourceSnapshotVersion} · 记忆源: {pack.sourceMemoryIds.join(", ")}
+            {t("components.novelCraft.techniquePanel.provenance", {
+              version: pack.sourceSnapshotVersion,
+              sources: pack.sourceMemoryIds.join(", "),
+            })}
           </div>
         </div>
       )}
@@ -139,10 +146,11 @@ interface HookTypeTableProps {
 }
 
 function HookTypeTable({ entries }: HookTypeTableProps) {
+  const { t } = useTranslation()
   if (entries.length === 0) {
     return (
       <div className="flex h-16 items-center justify-center text-xs text-muted-foreground">
-        暂无钩子类型注册
+        {t("components.novelCraft.techniquePanel.noHookTypes")}
       </div>
     )
   }
@@ -156,14 +164,14 @@ function HookTypeTable({ entries }: HookTypeTableProps) {
       {edges.length > 0 && (
         <div>
           <div className="mb-1.5 text-xs font-medium text-muted-foreground">
-            开端钩子 (edges.hook_type, {edges.length} 型)
+            {t("components.novelCraft.techniquePanel.openingHooks", { count: edges.length })}
           </div>
           <div className="flex flex-wrap gap-1">
             {edges.map((entry) => (
               <span
                 key={entry.hookType}
                 className="rounded border border-border/50 bg-muted/20 px-2 py-0.5 text-xs text-foreground"
-                title={`溯源: ${entry.sourceMemoryId}`}
+                title={t("components.novelCraft.techniquePanel.sourceMemoryTitle", { id: entry.sourceMemoryId })}
               >
                 {entry.labelZh}
               </span>
@@ -176,14 +184,14 @@ function HookTypeTable({ entries }: HookTypeTableProps) {
       {episodes.length > 0 && (
         <div>
           <div className="mb-1.5 text-xs font-medium text-muted-foreground">
-            章末钩子 (episodes.hook_type, {episodes.length} 型)
+            {t("components.novelCraft.techniquePanel.endingHooks", { count: episodes.length })}
           </div>
           <div className="flex flex-wrap gap-1">
             {episodes.map((entry) => (
               <span
                 key={entry.hookType}
                 className="rounded border border-border/50 bg-muted/20 px-2 py-0.5 text-xs text-foreground"
-                title={`溯源: ${entry.sourceMemoryId}`}
+                title={t("components.novelCraft.techniquePanel.sourceMemoryTitle", { id: entry.sourceMemoryId })}
               >
                 {entry.labelZh}
               </span>
@@ -222,7 +230,7 @@ export function TechniquePanel({ registry }: TechniquePanelProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground">
         <Puzzle className="mb-2 h-8 w-8 opacity-40" aria-hidden="true" />
-        <p>{t("craft.techniquePanel.noData", "暂无技法数据，请先编译技法规则包")}</p>
+        <p>{t("craft.techniquePanel.noData")}</p>
       </div>
     )
   }
@@ -230,22 +238,22 @@ export function TechniquePanel({ registry }: TechniquePanelProps) {
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" role="region" aria-labelledby={headingId}>
       <h3 id={headingId} className="text-sm font-semibold text-foreground">
-        {t("craft.techniquePanel.title", "技法面板")}
+        {t("craft.techniquePanel.title")}
       </h3>
 
       {/* 概览统计 */}
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-lg border bg-card p-2.5 text-center">
           <div className="text-lg font-bold text-foreground">{registry.packs.length}</div>
-          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statPacks", "规则包")}</div>
+          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statPacks")}</div>
         </div>
         <div className="rounded-lg border bg-card p-2.5 text-center">
           <div className="text-lg font-bold text-foreground">{registry.hookTypeRegistry.length}</div>
-          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statHookTypes", "钩子类型")}</div>
+          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statHookTypes")}</div>
         </div>
         <div className="rounded-lg border bg-card p-2.5 text-center">
           <div className="text-lg font-bold text-foreground">v{registry.snapshotVersion}</div>
-          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statSnapshotVersion", "快照版本")}</div>
+          <div className="text-xs text-muted-foreground">{t("craft.techniquePanel.statSnapshotVersion")}</div>
         </div>
       </div>
 
@@ -253,7 +261,7 @@ export function TechniquePanel({ registry }: TechniquePanelProps) {
       <div className="rounded-lg border bg-card p-2.5">
         <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("craft.techniquePanel.hookRegistry", "钩子类型注册表")}
+          {t("craft.techniquePanel.hookRegistry")}
         </div>
         <HookTypeTable entries={registry.hookTypeRegistry} />
       </div>
@@ -261,7 +269,7 @@ export function TechniquePanel({ registry }: TechniquePanelProps) {
       {/* 规则包列表 */}
       <div>
         <div className="mb-2 text-xs font-medium text-muted-foreground">
-          {t("craft.techniquePanel.packDetails", { n: sortedPacks.length, defaultValue: "规则包详情 ({{n}} 包)" })}
+          {t("craft.techniquePanel.packDetails", { n: sortedPacks.length })}
         </div>
         <div className="space-y-2">
           {sortedPacks.map((pack) => (

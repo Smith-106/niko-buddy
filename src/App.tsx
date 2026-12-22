@@ -8,18 +8,9 @@ import { setupAutoSave } from "@/lib/auto-save"
 import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
 import { logger, safeStorageGet, toErrorMessage } from "@/lib/utils"
-import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
 import { ErrorBoundary } from "@/components/error-boundary"
-import { requestConfirm } from "@/lib/confirm-dialog"
-import { WelcomeScreen } from "@/components/project/welcome-screen"
+import { requestConfirm, subscribeConfirmDialog } from "@/lib/confirm-dialog"
 import { advanceProjectGeneration, armColdStartResetSkip } from "@/lib/project-reset-registry"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { formatAppTitle } from "@/lib/app-title"
 import { resetProjectState } from "@/lib/reset-project-state"
 import { toast } from "@/lib/toast"
@@ -40,16 +31,70 @@ const CreateProjectDialog = lazy(() =>
 const GateHost = lazy(() =>
   import("@/components/gate/GateHost").then((m) => ({ default: m.GateHost })),
 )
-const LlmProviderSection = lazy(() =>
-  import("@/components/settings/sections/llm-provider-section").then((m) => ({
-    default: m.LlmProviderSection,
+const LlmConfigDialog = lazy(() =>
+  import("@/components/project/llm-config-dialog").then((m) => ({
+    default: m.LlmConfigDialog,
+  })),
+)
+const WelcomeScreen = lazy(() =>
+  import("@/components/project/welcome-screen").then((m) => ({
+    default: m.WelcomeScreen,
+  })),
+)
+const LazyConfirmDialogHost = lazy(() =>
+  import("@/components/ui/confirm-dialog-host").then((m) => ({
+    default: m.ConfirmDialogHost,
   })),
 )
 
+function DeferredConfirmDialogHost() {
+  const [shouldMount, setShouldMount] = useState(false)
+
+  useEffect(() => {
+    return subscribeConfirmDialog((active) => {
+      if (active) setShouldMount(true)
+    })
+  }, [])
+
+  if (!shouldMount) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyConfirmDialogHost />
+    </Suspense>
+  )
+}
+
 function WorkspaceLoadingFallback() {
   return (
-    <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
-      {i18n.t("common.loading")}
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="workspace-loading-skeleton"
+      className="flex h-screen flex-col bg-background text-muted-foreground"
+    >
+      <span className="sr-only">{i18n.t("common.loading")}</span>
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border/60 bg-muted/30 px-4">
+        <div className="h-4 w-28 animate-pulse rounded bg-muted/70" />
+        <div className="h-5 w-44 animate-pulse rounded-lg bg-muted/60" />
+        <div className="flex items-center gap-2">
+          <div className="h-5 w-5 animate-pulse rounded-md bg-muted/60" />
+          <div className="h-5 w-5 animate-pulse rounded-md bg-muted/60" />
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 gap-4 p-6">
+        <div className="hidden w-52 shrink-0 flex-col gap-3 rounded-xl border border-border/40 bg-muted/25 p-4 md:flex">
+          <div className="h-4 w-24 animate-pulse rounded bg-muted/70" />
+          <div className="h-3.5 w-full animate-pulse rounded bg-muted/55" />
+          <div className="h-3.5 w-5/6 animate-pulse rounded bg-muted/55" />
+          <div className="h-3.5 w-4/6 animate-pulse rounded bg-muted/55" />
+        </div>
+        <div className="flex flex-1 flex-col gap-4 rounded-xl border border-border/40 bg-muted/20 p-6">
+          <div className="h-6 w-56 animate-pulse rounded-lg bg-muted/70" />
+          <div className="h-3.5 w-full animate-pulse rounded bg-muted/55" />
+          <div className="h-3.5 w-11/12 animate-pulse rounded bg-muted/55" />
+          <div className="h-3.5 w-3/4 animate-pulse rounded bg-muted/55" />
+        </div>
+      </div>
     </div>
   )
 }
@@ -83,6 +128,7 @@ function AppWorkspaceShell() {
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [hasOpenedCreateDialog, setHasOpenedCreateDialog] = useState(false)
   const [showLlmConfigDialog, setShowLlmConfigDialog] = useState(false)
+  const [hasOpenedLlmConfigDialog, setHasOpenedLlmConfigDialog] = useState(false)
   // 记录是否从新建项目弹窗跳转去配置模型，关闭模型配置后自动回到建项弹窗并保留草稿。
   const returnToCreateAfterLlmRef = useRef(false)
   const openCreateDialog = () => { setHasOpenedCreateDialog(true); setShowCreateDialog(true) }
@@ -158,11 +204,13 @@ function AppWorkspaceShell() {
 
   function handleConfigureLlmFromWelcome() {
     returnToCreateAfterLlmRef.current = false
+    setHasOpenedLlmConfigDialog(true)
     setShowLlmConfigDialog(true)
   }
 
   function handleConfigureLlmFromCreate() {
     returnToCreateAfterLlmRef.current = true
+    setHasOpenedLlmConfigDialog(true)
     setShowLlmConfigDialog(true)
   }
 
@@ -177,12 +225,14 @@ function AppWorkspaceShell() {
   return (
     <>
       {!project ? (
-        <WelcomeScreen
-          onCreateProject={openCreateDialog}
-          onOpenProject={handleOpenProject}
-          onSelectProject={handleSelectRecent}
-          onConfigureLlm={handleConfigureLlmFromWelcome}
-        />
+        <Suspense fallback={<WorkspaceLoadingFallback />}>
+          <WelcomeScreen
+            onCreateProject={openCreateDialog}
+            onOpenProject={handleOpenProject}
+            onSelectProject={handleSelectRecent}
+            onConfigureLlm={handleConfigureLlmFromWelcome}
+          />
+        </Suspense>
       ) : (
         <Suspense fallback={<WorkspaceLoadingFallback />}>
           <AppLayout onSwitchProject={handleSwitchProject} />
@@ -199,18 +249,14 @@ function AppWorkspaceShell() {
         </Suspense>
       ) : null}
       {/* P0-02：独立模型配置框在无项目欢迎屏与已开项目建项弹窗中统一可用，关闭后按来源回到建项弹窗 */}
-      <Dialog open={showLlmConfigDialog} onOpenChange={handleLlmConfigOpenChange}>
-        <DialogContent
-          className="max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-2xl"
-          closeLabel={i18n.t("common.close")}
-        >
-          <DialogHeader>
-            <DialogTitle>{i18n.t("settings.sections.llm.title")}</DialogTitle>
-            <DialogDescription>{i18n.t("settings.sections.llm.description")}</DialogDescription>
-          </DialogHeader>
-          {showLlmConfigDialog ? <Suspense fallback={null}><LlmProviderSection hideHeader /></Suspense> : null}
-        </DialogContent>
-      </Dialog>
+      {hasOpenedLlmConfigDialog ? (
+        <Suspense fallback={null}>
+          <LlmConfigDialog
+            open={showLlmConfigDialog}
+            onOpenChange={handleLlmConfigOpenChange}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 }
@@ -297,9 +343,7 @@ function App() {
   return (
     <>
       {!lockReady || loading ? (
-        <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
-          {i18n.t("common.loading")}
-        </div>
+        <WorkspaceLoadingFallback />
       ) : (
         <AppWorkspaceShell />
       )}
@@ -312,7 +356,7 @@ function App() {
           </Suspense>
         </ErrorBoundary>
       ) : null}
-      <ConfirmDialogHost />
+      <DeferredConfirmDialogHost />
     </>
   )
 }

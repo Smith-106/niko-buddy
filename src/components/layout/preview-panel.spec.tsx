@@ -113,8 +113,8 @@ const mocks = vi.hoisted(() => {
     confirmError: vi.fn(),
     acceptSettled: vi.fn(),
     acceptChapterDraft: vi.fn(),
-    t: vi.fn<(key: string, opts?: { defaultValue?: string } | string) => string | number>((key, opts) =>
-      lookupZhLocale(key) ?? (typeof opts === "string" ? opts : opts?.defaultValue) ?? key
+    t: vi.fn<(key: string, opts?: Record<string, unknown> | string) => string | number>((key, opts) =>
+      translatePreviewLocale(key, opts)
     ),
     readFile: vi.fn(),
     writeFileAtomic: vi.fn(),
@@ -584,6 +584,15 @@ function lookupZhLocale(key: string): string | undefined {
   return typeof o === "string" ? o : undefined
 }
 
+function translatePreviewLocale(key: string, opts?: Record<string, unknown> | string): string {
+  const fallback = typeof opts === "string" ? opts : typeof opts?.defaultValue === "string" ? opts.defaultValue : undefined
+  const base = lookupZhLocale(key) ?? fallback ?? key
+  if (!opts || typeof opts !== "object") return base
+  return base.replace(/\{\{(\w+)\}\}/g, (match, k: string) =>
+    opts[k] !== undefined && opts[k] !== null ? String(opts[k]) : match,
+  )
+}
+
 async function flushAsync(ms = 0): Promise<void> {
   await act(async () => {
     await new Promise((r) => setTimeout(r, ms))
@@ -720,16 +729,25 @@ describe("PreviewPanel 空态与加载态", () => {
     cleanup()
   })
 
-  it("非章节 markdown 读取成功 → WikiEditor(read 模式) + 非章节保存走原样写入", async () => {
+  it("非章节设定 markdown 读取成功 → WikiEditor(edit 模式) + 非章节保存走原样写入", async () => {
     mocks.state.selectedFile = "/proj/wiki/notes.md"
     mocks.readFile.mockResolvedValue("# 笔记\n\n内容")
     const { cleanup } = await renderPanel()
     expect(screen.getByTestId("wiki-editor")).toBeInTheDocument()
-    expect(screen.getByTestId("editor-mode").textContent).toBe("read")
+    expect(screen.getByTestId("editor-mode").textContent).toBe("edit")
     expect(screen.getByTestId("editor-content").textContent).toBe("# 笔记\n\n内容")
     fireEvent.click(screen.getByTestId("editor-save"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("/proj/wiki/notes.md", "用户改动的内容"), { timeout: 3000 })
     expect(mocks.state.bumpDataVersion).toHaveBeenCalled()
+    cleanup()
+  })
+
+  it("自动生成审稿/报告路径仍默认以 WikiEditor(read 模式) 打开", async () => {
+    mocks.state.selectedFile = "/proj/QM/reviews/ch001-review.md"
+    mocks.readFile.mockResolvedValue("# 审稿报告\n\n内容")
+    const { cleanup } = await renderPanel()
+    expect(screen.getByTestId("wiki-editor")).toBeInTheDocument()
+    expect(screen.getByTestId("editor-mode").textContent).toBe("read")
     cleanup()
   })
 
@@ -2665,7 +2683,7 @@ describe("PreviewPanel 回收站预览", () => {
     mocks.state.fileContent = "binary"
     const { cleanup } = await renderPanel()
     expect(screen.getByTestId("file-preview")).toBeInTheDocument()
-    expect(mocks.t).toHaveBeenCalledWith("trash.kindOutline", expect.anything())
+    expect(mocks.t).toHaveBeenCalledWith("trash.kindOutline")
     cleanup()
   })
 
@@ -2676,7 +2694,7 @@ describe("PreviewPanel 回收站预览", () => {
     }
     mocks.state.fileContent = "---\n---\n\nx"
     const { cleanup } = await renderPanel()
-    expect(mocks.t).toHaveBeenCalledWith("trash.kindHistory", expect.anything())
+    expect(mocks.t).toHaveBeenCalledWith("trash.kindHistory")
 
     mocks.state.selectedTrashItem = {
       id: "t4", name: "p.md", originalPath: "/proj/pages/p.md",
@@ -2685,7 +2703,7 @@ describe("PreviewPanel 回收站预览", () => {
     mocks.state.fileContent = "---\n---\n\nx"
     const view2 = render(<PreviewPanel />)
     await flushAsync(10)
-    expect(mocks.t).toHaveBeenCalledWith("trash.kindPage", expect.anything())
+    expect(mocks.t).toHaveBeenCalledWith("trash.kindPage")
     view2.unmount()
     cleanup()
   })
@@ -3289,8 +3307,8 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     const { cleanup } = await renderPanel()
     // R4: phaseLabelMap 改为存键（原先存译文 ⇒ 二次翻译且 params 无法插值）
     expect(mocks.t).toHaveBeenCalledWith("novel.chapter.reviewBlockedWithErrors", { count: 2, warnings: 1 })
-    mocks.t.mockImplementation((key: string, opts?: { defaultValue?: string } | string) =>
-      (typeof opts === "string" ? opts : opts?.defaultValue) ?? lookupZhLocale(key) ?? key
+    mocks.t.mockImplementation((key: string, opts?: Record<string, unknown> | string) =>
+      translatePreviewLocale(key, opts)
     )
     cleanup()
   })
@@ -5329,7 +5347,7 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
           setIsSavingFinal: setIsSavingFinalMock,
           setSaveStatus: setSaveStatusMock,
           setTitleInput: vi.fn(),
-          t: ((k: string) => k) as never,
+          t: mocks.t as never,
           writeCoordinator: {
             captureIntent: vi.fn(() => ({ kind: "format", path: CHAPTER_PATH, seq: 1 })),
             peekRecovery: vi.fn(),
@@ -5351,7 +5369,7 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
 
       commitOutcome = { status: "failed", error: new Error("commit disk fail") }
       await captured.handleSaveAsFinal()
-      expect(setSaveStatusMock).toHaveBeenCalledWith("chat.saveFailed")
+      expect(setSaveStatusMock).toHaveBeenCalledWith("保存失败：commit disk fail")
 
       runVerify = true
       mocks.readFile.mockResolvedValueOnce(CHAPTER_MD)
@@ -5368,7 +5386,7 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
       currentFm = { type: "chapter", title: "第一章", chapter_number: 1, chapter_status: "draft" }
       rerender(<ActionHarness />)
       await captured.handleReingest()
-      expect(setSaveStatusMock).toHaveBeenCalledWith("novel.chapter.reingestNotFinal")
+      expect(setSaveStatusMock).toHaveBeenCalledWith("只有正式章节可以重新提取记忆")
 
       // 3) handleReingest: chapterNumber === null -> reingest_unverified；invalid_chapter_number；空 failReason；抛错
       currentFm = { type: "chapter", title: "第一章", chapter_number: 1, chapter_status: "final" }

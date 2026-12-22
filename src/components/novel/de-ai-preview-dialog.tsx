@@ -74,7 +74,7 @@ function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDe
       {repeatedOpenings.length > 0 && (
         <div className="flex flex-col gap-0.5" data-testid="de-ai-repeated-openings">
           <div className="font-semibold text-muted-foreground">
-            {t("novel.deai.repeatedOpeningsTitle", { defaultValue: "同章段首重复" })}
+            {t("novel.deai.repeatedOpeningsTitle")}
           </div>
           {repeatedOpenings.map((item) => (
             <div key={item.opening} className="text-muted-foreground">
@@ -82,7 +82,6 @@ function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDe
                 opening: item.opening,
                 count: item.count,
                 paragraphs: item.paragraphs.join("、"),
-                defaultValue: `「${item.opening}」×${item.count}（第 ${item.paragraphs.join("、")} 段）`,
               })}
             </div>
           ))}
@@ -91,7 +90,7 @@ function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDe
       {distanceRepetitions.length > 0 && (
         <div className="flex flex-col gap-0.5" data-testid="de-ai-distance-repetitions">
           <div className="font-semibold text-muted-foreground">
-            {t("novel.deai.distanceRepetitionsTitle", { defaultValue: "跨段远距句式重复" })}
+            {t("novel.deai.distanceRepetitionsTitle")}
           </div>
           {distanceRepetitions.map((item) => (
             <div key={item.phrase} className="text-muted-foreground">
@@ -99,7 +98,6 @@ function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDe
                 phrase: item.phrase,
                 count: item.count,
                 gap: item.maxParaGap,
-                defaultValue: `「${item.phrase}」×${item.count}（跨 ${item.maxParaGap} 段）`,
               })}
             </div>
           ))}
@@ -365,13 +363,13 @@ export function DeAiPreviewDialog({
               {t("novel.deai.detectNoWriteNotice")}
             </span>
             <Button variant="outline" onClick={onClose} data-testid="de-ai-close">
-              {t("common.close", "关闭")}
+              {t("common.close")}
             </Button>
           </DialogFooter>
         ) : (
           <DialogFooter>
             <Button variant="outline" onClick={onClose} data-testid="de-ai-cancel">
-              {t("common.cancel", "取消")}
+              {t("common.cancel")}
             </Button>
             <Button
               variant="outline"

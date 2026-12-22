@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
+import i18n from "@/i18n"
 import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 import { BookAnalysisLibraryLayout } from "./book-analysis-library-layout"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
@@ -99,8 +100,8 @@ async function runBookAnalysisSplitTask(params: BookAnalysisSplitParams) {
     }
   } catch (error) {
     const errorTaskFn = useBookAnalysisStore.getState().errorTask
-    const errorMessage = error instanceof Error ? error.message : "分析失败"
-    if (!errorMessage.includes("取消") && !errorMessage.includes("已停止")) {
+    const errorMessage = error instanceof Error ? error.message : i18n.t("components.novelB.bookAnalysisView.analysisFailed")
+    if (!/取消|已停止/.test(errorMessage)) {
       errorTaskFn(taskId, errorMessage)
     }
   }
@@ -117,12 +118,13 @@ function buildFallbackRecognizedCharacters(
     appearances: c.appearanceCount,
     chapterIndices: [c.firstAppearance - 1],
     importanceScore: c.importance,
-    category:
+    category: (
       c.category === "protagonist"
-        ? "主角"
+        ? i18n.t("components.novelB.bookAnalysisView.categoryProtagonist", { lng: "zh" })
         : c.category === "supporting"
-        ? "配角"
-        : "次要",
+        ? i18n.t("components.novelB.bookAnalysisView.categorySupporting", { lng: "zh" })
+        : i18n.t("components.novelB.bookAnalysisView.categoryMinor", { lng: "zh" })
+    ) as RecognizedCharacter["category"],
     sourceBook,
   }))
 }
@@ -288,7 +290,7 @@ function useBookAnalysisSyncEffects(params: {
     const task = tasks.find((t) => t.id === pendingRecognitionTaskId)
     useBookAnalysisStore.getState().consumeReopenRequest()
     if (!task || !task.bookPath || !task.metadata || !task.chapters || task.chapters.length === 0) {
-      console.warn("[现在处理] 任务数据不完整，无法恢复面板", task?.id)
+      console.warn(i18n.t("components.novelB.bookAnalysisView.incompleteTaskDataWarn"), task?.id)
       return
     }
     setChapterSelectionData({
@@ -399,7 +401,7 @@ export function BookAnalysisView() {
 
   const handleStartAnalysis = async (config: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }) => {
     if (!currentProject?.path) {
-      console.error("没有打开的项目")
+      console.error(i18n.t("components.novelB.bookAnalysisView.noOpenProject"))
       return
     }
     await runBookAnalysisSplitTask({
@@ -414,7 +416,7 @@ export function BookAnalysisView() {
   }
 
   const handleChapterSelectionCancel = () => {
-    /* v8 ignore next */
+    /* v8 ignore next -- UI guard: cancel chapter selection task only if dialog data is active */
     if (chapterSelectionData) {
       cancelTask(chapterSelectionData.taskId)
       setChapterSelectionData(null)
@@ -422,9 +424,9 @@ export function BookAnalysisView() {
   }
 
   const handleChapterSelectionBackground = () => {
-    /* v8 ignore next */
+    /* v8 ignore next -- UI guard: background toast requires active chapterSelectionData */
     if (!chapterSelectionData) return
-    toast.info("任务已在后台运行，完成后会自动刷新")
+    toast.info(i18n.t("components.novelB.bookAnalysisView.runningInBackground"))
     setChapterSelectionData(null)
   }
 
@@ -440,7 +442,7 @@ export function BookAnalysisView() {
     const bookId = chapterSelectionData.bookPath.split(/[/\\]/).pop() ?? ""
     const book = libraryState.books.find((b) => b.id === bookId || b.path === chapterSelectionData.bookPath)
     if (!book || (book.recognizedCharacters.length === 0 && book.characters.length === 0)) {
-      toast.info("没有已提取的角色")
+      toast.info(i18n.t("components.novelB.bookAnalysisView.noExtractedCharacters"))
       return
     }
     const existingCharacters =
@@ -450,10 +452,10 @@ export function BookAnalysisView() {
     setChapterSelectionData({ ...chapterSelectionData, selectedChapterIds })
     setRecognizedCharacters(existingCharacters)
     setSelectedCharacterIds(
-      existingCharacters.filter((c) => c.category === "主角" || c.category === "配角").map((c) => c.id),
+      existingCharacters.filter((c) => /^主角$|^配角$/.test(c.category)).map((c) => c.id),
     )
     setRecognitionStatus("done")
-    toast.info(`已加载 ${existingCharacters.length} 个已提取的角色，可直接选择进行提取`)
+    toast.info(i18n.t("components.novelB.bookAnalysisView.loadedExtractedCharacters", { count: existingCharacters.length }))
   }
 
   const handleSaveDismantlingLibrary = async (next: DismantlingLibrary) => {
@@ -463,7 +465,7 @@ export function BookAnalysisView() {
     try {
       await saveDismantlingLibrary(currentProject.path, normalized)
     } catch (err) {
-      toast.error(`保存拆文结构记忆失败: ${toErrorMessage(err)}`)
+      toast.error(i18n.t("components.novelB.bookAnalysisView.saveDismantlingFailed", { error: toErrorMessage(err) }))
     }
   }
 

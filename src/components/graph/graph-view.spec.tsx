@@ -111,7 +111,11 @@ const mocks = vi.hoisted(() => {
       toastSuccess: vi.fn(),
       toastInfo: vi.fn(),
     },
-    t: vi.fn((key: string) => lookupZhLocale(key) ?? key),
+    t: vi.fn((key: string, params?: Record<string, unknown>) => {
+      const raw = lookupZhLocale(key) ?? key
+      if (!params) return raw
+      return raw.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => (params[k] !== undefined ? String(params[k]) : `{{${k}}}`))
+    }),
     fa2: { inferSettings: vi.fn(() => ({})), assign: vi.fn() },
   }
 })

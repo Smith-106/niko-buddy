@@ -13,6 +13,7 @@
 
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Ban, Check, CheckCircle2, Lightbulb, Pencil, Trash2, X } from "lucide-react"
 import { ABANDONABLE_STATUSES } from "@/lib/novel/memory"
 import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
@@ -421,8 +422,10 @@ export function ForeshadowingGanttChart({ items }: ForeshadowingGanttChartProps)
   return (
     <div data-testid="foreshadowing-gantt" className="rounded-md border bg-muted/20 p-2">
       <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{t("novel.foreshadowing.gantt", { defaultValue: "埋设→回收" })}</span>
-        <span className="shrink-0 tabular-nums">第{win.min}章 → 第{win.max}章</span>
+        <span className="truncate">{t("novel.foreshadowing.gantt")}</span>
+        <span className="shrink-0 tabular-nums">
+          {t("components.novelC.foreshadowingWidgets.chapterRange", { min: win.min, max: win.max })}
+        </span>
       </div>
       <div className="space-y-1">
         {safeRows?.map((f) => {
@@ -474,7 +477,9 @@ export function ForeshadowingGanttChart({ items }: ForeshadowingGanttChartProps)
       </div>
       {list.length > FORESHADOWING_GANTT_MAX_ROWS && (
         <p className="mt-1 text-xs text-muted-foreground">
-          …还有{list.length - FORESHADOWING_GANTT_MAX_ROWS}条
+          {i18n.t("components.novelC.foreshadowingWidgets.moreItems", {
+            count: list.length - FORESHADOWING_GANTT_MAX_ROWS,
+          })}
         </p>
       )}
     </div>
@@ -763,7 +768,9 @@ export function ForeshadowingStatusSection({
                   typeof group.chapter === "number"
                     ? t(openChapterKey, {
                         num: group.chapter,
-                        defaultValue: `打开第${group.chapter}章`,
+                        defaultValue: t("components.novelC.foreshadowingWidgets.openChapterFallback", {
+                          num: group.chapter,
+                        }),
                       })
                     : undefined
                 }

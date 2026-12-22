@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"

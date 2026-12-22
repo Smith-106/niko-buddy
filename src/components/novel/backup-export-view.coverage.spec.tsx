@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
     if (opts && typeof opts.components === "string") {
       return `${key}|${opts.components}`
     }
+    if (opts && typeof opts.message === "string") {
+      return `${key}|${opts.message}`
+    }
     return key
   }),
   invoke: vi.fn(),
@@ -39,8 +42,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: mocks.ask,
+vi.mock("@/lib/confirm-dialog", () => ({
+  requestConfirm: mocks.ask,
 }))
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -239,8 +242,10 @@ describe("BackupExportView coverage", () => {
     fireEvent.click(screen.getByText("novel.backupExport.restoreButton"))
     await waitFor(() => {
       expect(mocks.ask).toHaveBeenLastCalledWith(
-        expect.stringContaining("novel.backupExport.restoreComponentWiki"),
-        expect.objectContaining({ kind: "warning" }),
+        expect.objectContaining({
+          message: expect.stringContaining("novel.backupExport.restoreComponentWiki"),
+          variant: "destructive",
+        }),
       )
     })
 
@@ -262,8 +267,10 @@ describe("BackupExportView coverage", () => {
     fireEvent.click(screen.getByText("novel.backupExport.restoreButton"))
     await waitFor(() => {
       expect(mocks.ask).toHaveBeenLastCalledWith(
-        expect.stringContaining("novel.backupExport.scopeEmpty"),
-        expect.objectContaining({ kind: "warning" }),
+        expect.objectContaining({
+          message: expect.stringContaining("novel.backupExport.scopeEmpty"),
+          variant: "destructive",
+        }),
       )
     })
 
@@ -272,8 +279,10 @@ describe("BackupExportView coverage", () => {
     fireEvent.click(screen.getByText("novel.backupExport.restoreButton"))
     await waitFor(() => {
       expect(mocks.ask).toHaveBeenLastCalledWith(
-        "novel.backupExport.restoreConfirmV1Warning",
-        expect.objectContaining({ kind: "warning" }),
+        expect.objectContaining({
+          message: "novel.backupExport.restoreConfirmV1Warning",
+          variant: "destructive",
+        }),
       )
     })
 
@@ -299,7 +308,9 @@ describe("BackupExportView coverage", () => {
     // Progress is still null -> cancel error creates fallback progress object
     fireEvent.click(cancelBtn)
     await waitFor(() => {
-      expect(screen.getByTestId("backup-progress-area").textContent).toContain("取消失败：Error: cancel err")
+      expect(screen.getByTestId("backup-progress-area").textContent).toContain(
+        "novel.backupExport.cancelFailed|Error: cancel err",
+      )
     })
 
     // Emit progress event with current=0 and total=10 -> exercises `(progress.current || 0)` falsy branch

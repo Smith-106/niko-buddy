@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react"

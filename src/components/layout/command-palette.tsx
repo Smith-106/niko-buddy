@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Compass, CornerDownLeft, FileText, Palette, Search, SlidersHorizontal, Zap } from "lucide-react"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { isImeComposing } from "@/lib/keyboard-utils"
@@ -89,10 +90,10 @@ function renderEntryIcon(kind: PaletteEntryKind) {
 }
 
 /** 关键视图的双语检索别名补充，确保中英文自然词均可一步命中。 */
-const NAV_EXTRA_KEYWORDS: Partial<Record<NavView, string>> = {
-  worldLibrary: "世界蓝图 世界样本库 世界观 五层蓝图 world blueprint worldLibrary",
-  knowledgeLibrary: "资产库 知识资料库 知识库 素材库 asset library knowledge library knowledgeLibrary",
-  marketRadar: "市场雷达 题材雷达 热点趋势 公开榜单 market radar marketRadar",
+const NAV_EXTRA_KEYWORD_KEYS: Partial<Record<NavView, string>> = {
+  worldLibrary: "components.layout.commandPalette.navKeywordsWorldLibrary",
+  knowledgeLibrary: "components.layout.commandPalette.navKeywordsKnowledgeLibrary",
+  marketRadar: "components.layout.commandPalette.navKeywordsMarketRadar",
 }
 
 function isChapterFile(node: FileNode): boolean {
@@ -135,7 +136,7 @@ export function buildChapterKeywords(title: string, path: string): string {
   const n = Number.parseInt(match[1], 10)
   if (!Number.isSafeInteger(n) || n <= 0) return path
   const pad3 = String(n).padStart(3, "0")
-  return `第${n}章 第${pad3}章 chapter${n} ch${n} ${path}`
+  return `${i18n.t("components.layout.commandPalette.chapterKeywords", { n, pad3 })} ${path}`
 }
 
 const EMPTY_FILE_TREE: FileNode[] = []
@@ -184,8 +185,8 @@ function buildSettingAndThemeEntries(params: {
   setTheme?: (theme: ThemeMode) => void
 }): PaletteEntry[] {
   const { t, setActiveView, setActiveSettingsCategory, setTheme } = params
-  const kindSetting = t("commandPalette.kindSetting", { defaultValue: "设置" })
-  const kindTheme = t("commandPalette.kindTheme", { defaultValue: "主题" })
+  const kindSetting = t("commandPalette.kindSetting")
+  const kindTheme = t("commandPalette.kindTheme")
   const settingEntries: PaletteEntry[] = SETTINGS_NAV_GROUPS.flatMap((group) =>
     group.categories.map((categoryId) => {
       const labelKey = SETTINGS_CATEGORY_LABEL_KEYS[categoryId]
@@ -242,9 +243,9 @@ function buildPaletteEntries(params: {
     setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
   } = params
   const mod = isMac ? "⌘" : "Ctrl+"
-  const kindAction = t("commandPalette.kindAction", { defaultValue: "操作" })
-  const kindView = t("commandPalette.kindView", { defaultValue: "视图" })
-  const kindChapter = t("commandPalette.kindChapter", { defaultValue: "章节" })
+  const kindAction = t("commandPalette.kindAction")
+  const kindView = t("commandPalette.kindView")
+  const kindChapter = t("commandPalette.kindChapter")
 
   const actionEntries: PaletteEntry[] = [
     {
@@ -258,10 +259,10 @@ function buildPaletteEntries(params: {
     },
     {
       id: "action:launch-campaign",
-      label: t("commandPalette.launchCampaign", { defaultValue: "启动长程战役" }),
+      label: t("commandPalette.launchCampaign"),
       hint: kindAction,
       kind: "action",
-      keywords: `campaign batch cruise 长程战役 批量写作 自主战役 自动写章 ${t("commandPalette.launchCampaign", { defaultValue: "启动长程战役" })} ${t("commandPalette.launchCampaign", { lng: "en", defaultValue: "Launch Autonomous Campaign" })}`,
+      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsCampaign")} ${t("commandPalette.launchCampaign")} ${t("commandPalette.launchCampaign", { lng: "en", defaultValue: "Launch Autonomous Campaign" })}`,
       run: () => {
         useMainControlRuntimeStore.getState().requestLaunchDialog("campaign")
         setActiveView("mainControl")
@@ -269,10 +270,10 @@ function buildPaletteEntries(params: {
     },
     {
       id: "action:launch-incubator",
-      label: t("commandPalette.launchIncubator", { defaultValue: "冷启动孵化新书" }),
+      label: t("commandPalette.launchIncubator"),
       hint: kindAction,
       kind: "action",
-      keywords: `incubator coldstart bootstrap 冷启动 孵化新书 一键开书 自动孵化 ${t("commandPalette.launchIncubator", { defaultValue: "冷启动孵化新书" })} ${t("commandPalette.launchIncubator", { lng: "en", defaultValue: "Launch Novel Incubator" })}`,
+      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsIncubator")} ${t("commandPalette.launchIncubator")} ${t("commandPalette.launchIncubator", { lng: "en", defaultValue: "Launch Novel Incubator" })}`,
       run: () => {
         useMainControlRuntimeStore.getState().requestLaunchDialog("incubator")
         setActiveView("mainControl")
@@ -283,16 +284,16 @@ function buildPaletteEntries(params: {
       label: navMode === "writer" ? t("novel.nav.switchToAdvanced") : t("novel.nav.switchToWriter"),
       hint: kindAction,
       kind: "action",
-      keywords: `writer advanced expert mode nav 作家模式 高级模式 专家模式 精简视图 核心视图 ${t("novel.nav.writerMode")} ${t("novel.nav.advancedMode")} ${t("novel.nav.switchToAdvanced")} ${t("novel.nav.switchToWriter")}`,
+      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsNavMode")} ${t("novel.nav.writerMode")} ${t("novel.nav.advancedMode")} ${t("novel.nav.switchToAdvanced")} ${t("novel.nav.switchToWriter")}`,
       run: toggleNavMode,
     },
     {
       id: "action:toggle-chat",
-      label: t("commandPalette.toggleChat", { defaultValue: "展开 / 收起 AI 对话栏" }),
+      label: t("commandPalette.toggleChat"),
       hint: kindAction,
       kind: "action",
       shortcut: `${mod}J`,
-      keywords: "chat ai panel dock 对话 聊天 助手 侧栏",
+      keywords: i18n.t("components.layout.commandPalette.actionKeywordsToggleChat"),
       run: () => {
         const state = useWikiStore.getState()
         if (state.focusMode) {
@@ -310,7 +311,7 @@ function buildPaletteEntries(params: {
       label: t(item.labelKey),
       hint: kindView,
       kind: "view" as const,
-      keywords: `${item.view} ${t(item.labelKey)} ${t(item.labelKey, { lng: "en" })} ${NAV_EXTRA_KEYWORDS[item.view] ?? ""}`,
+      keywords: `${item.view} ${t(item.labelKey)} ${t(item.labelKey, { lng: "en" })} ${NAV_EXTRA_KEYWORD_KEYS[item.view] ? i18n.t(NAV_EXTRA_KEYWORD_KEYS[item.view]!) : ""}`,
       run: () => setActiveView(item.view),
     })),
     {
@@ -500,12 +501,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        closeLabel={t("common.close", { defaultValue: "关闭" })}
+        closeLabel={t("common.close")}
         data-testid="command-palette"
         className="top-[18%] max-w-xl translate-y-0 gap-0 overflow-hidden p-0"
       >
         <DialogTitle className="sr-only">
-          {t("commandPalette.title", { defaultValue: "命令面板" })}
+          {t("commandPalette.title")}
         </DialogTitle>
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -518,8 +519,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             aria-expanded
             aria-controls="command-palette-list"
             aria-activedescendant={filtered[activeIndex] ? `command-palette-${filtered[activeIndex].id}` : undefined}
-            aria-label={t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}
-            placeholder={t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}
+            aria-label={t("commandPalette.placeholder")}
+            placeholder={t("commandPalette.placeholder")}
             className="h-8 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           <kbd className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
@@ -530,7 +531,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           ref={listRef}
           id="command-palette-list"
           role="listbox"
-          aria-label={t("commandPalette.title", { defaultValue: "命令面板" })}
+          aria-label={t("commandPalette.title")}
           onMouseMove={() => {
             ignoreHoverUntilPointerMoveRef.current = false
           }}
@@ -538,7 +539,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         >
           {filtered.length === 0 ? (
             <div className="px-3 py-6 text-center text-sm text-muted-foreground">
-              {t("commandPalette.empty", { defaultValue: "没有匹配的章节或功能" })}
+              {t("commandPalette.empty")}
             </div>
           ) : (
             filtered.map((entry, index) => (

@@ -41,8 +41,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: mocks.ask,
+vi.mock("@/lib/confirm-dialog", () => ({
+  requestConfirm: mocks.ask,
 }))
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -291,8 +291,10 @@ describe("BackupExportView", () => {
       })
     })
     expect(mocks.ask).toHaveBeenCalledWith(
-      "novel.backupExport.restoreConfirmV2Summary",
-      expect.objectContaining({ kind: "warning" }),
+      expect.objectContaining({
+        message: "novel.backupExport.restoreConfirmV2Summary",
+        variant: "destructive",
+      }),
     )
     await waitFor(() => {
       expect(screen.getByText(/novel\.backupExport\.restoreSuccess/)).toBeInTheDocument()
@@ -360,8 +362,10 @@ describe("BackupExportView", () => {
     fireEvent.click(screen.getByText("novel.backupExport.restoreButton"))
     await waitFor(() => {
       expect(mocks.ask).toHaveBeenCalledWith(
-        "novel.backupExport.restoreConfirmV1Warning",
-        expect.objectContaining({ kind: "warning" }),
+        expect.objectContaining({
+          message: "novel.backupExport.restoreConfirmV1Warning",
+          variant: "destructive",
+        }),
       )
     })
     await waitFor(() => {
@@ -743,7 +747,7 @@ describe("增补：backup-progress 订阅与取消", () => {
     const cancelBtn = await screen.findByText("novel.backupExport.cancelButton")
     fireEvent.click(cancelBtn)
     await waitFor(() => {
-      expect(screen.getByText(/取消失败/)).toBeInTheDocument()
+      expect(screen.getByText(/novel\.backupExport\.cancelFailed/)).toBeInTheDocument()
     })
     expect(screen.getByTestId("backup-progress-area")).toBeInTheDocument()
   })

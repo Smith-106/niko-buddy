@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import type { LlmConfig, ProviderConfigs } from "@/stores/wiki-store"

@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Activity, Loader2 } from "lucide-react"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -61,13 +62,15 @@ function LiveExecutionBody({
   recentEvents: readonly RunEvent[]
   loadedEntries: readonly TraceEntry[]
 }) {
+  const { t } = useTranslation()
+
   if (!ready) {
     return (
       <EditorialEmptyState
         testId="live-view-loading"
         className="flex-1"
         icon={<Loader2 className="h-5 w-5 animate-spin" />}
-        title="实况装载中…"
+        title={t("components.novelD.liveExecutionView.loading")}
       />
     )
   }
@@ -79,8 +82,8 @@ function LiveExecutionBody({
         testId="live-empty"
         className="flex-1"
         icon={<Activity className="h-5 w-5" />}
-        title="暂无运行中的活动、事件与轨迹"
-        description="现在没有正在跑的事。有运行之后，活动、事件和轨迹会出现在这里。"
+        title={t("components.novelD.liveExecutionView.emptyTitle")}
+        description={t("components.novelD.liveExecutionView.emptyDescription")}
       />
     )
   }
@@ -92,7 +95,11 @@ function LiveExecutionBody({
 
   const eventsSection =
     recentEvents.length > 0 ? (
-      <ReportSection testId="live-events" title="最近事件" className={hasEventsAndTrace ? "h-full" : undefined}>
+      <ReportSection
+        testId="live-events"
+        title={t("components.novelD.liveExecutionView.recentEventsTitle")}
+        className={hasEventsAndTrace ? "h-full" : undefined}
+      >
         <ul className={itemGridClass}>
           {recentEvents.map((event) => (
             <li key={event.eventId} data-testid="live-event-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
@@ -106,14 +113,20 @@ function LiveExecutionBody({
 
   const traceSection =
     loadedEntries.length > 0 ? (
-      <ReportSection testId="live-trace" title="轨迹" className={hasEventsAndTrace ? "h-full" : undefined}>
+      <ReportSection
+        testId="live-trace"
+        title={t("components.novelD.liveExecutionView.traceTitle")}
+        className={hasEventsAndTrace ? "h-full" : undefined}
+      >
         <ul className={itemGridClass}>
           {loadedEntries.map((entry) => (
             <li key={entry.callId} data-testid="live-trace-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
               <span className="font-semibold text-foreground">{entry.name}</span>
               <span className="text-muted-foreground">
                 {" "}/ {entry.status}
-                {entry.durationMs !== undefined ? ` / ${entry.durationMs}ms` : " / 进行中"}
+                {entry.durationMs !== undefined
+                  ? ` / ${entry.durationMs}ms`
+                  : t("components.novelD.liveExecutionView.inProgress")}
               </span>
               {entry.error ? <span className="text-destructive">：{entry.error}</span> : null}
             </li>
@@ -124,13 +137,15 @@ function LiveExecutionBody({
 
   return (
     <>
-      <ReportSection title="下一步">
+      <ReportSection title={t("components.novelD.liveExecutionView.nextStepTitle")}>
         <p className="text-base font-semibold text-foreground">
-          {running.length > 0 ? `${running.length} 个活动正在运行。先看运行中的，再看最近事件。` : "当前没有正在运行的活动。下面只留已经发生的事件和轨迹。"}
+          {running.length > 0
+            ? t("components.novelD.liveExecutionView.runningSummary", { count: running.length })
+            : t("components.novelD.liveExecutionView.idleSummary")}
         </p>
       </ReportSection>
       {running.length > 0 ? (
-        <ReportSection testId="live-running" title="运行中活动">
+        <ReportSection testId="live-running" title={t("components.novelD.liveExecutionView.runningActivitiesTitle")}>
           <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
             {running.map((item) => (
               <li key={item.id} data-testid="live-running-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
@@ -165,6 +180,7 @@ export function LiveExecutionView({
   deps,
   pollMs = DEFAULT_POLL_MS,
 }: LiveExecutionViewProps) {
+  const { t } = useTranslation()
   const [events, setEvents] = useState<readonly RunEvent[] | null>(ledgerEvents ?? null)
   const [entries, setEntries] = useState<readonly TraceEntry[] | null>(traceEntries ?? null)
   const [ready, setReady] = useState(false)
@@ -252,14 +268,14 @@ export function LiveExecutionView({
   return (
     <ReportPage
       testId="live-execution-view"
-      title="AI 实况"
-      description="只读显示运行中的活动、最近事件和轨迹。没有这些记录时保持空态，不编造运行状态。"
+      title={t("components.novelD.liveExecutionView.title")}
+      description={t("components.novelD.liveExecutionView.description")}
     >
       {/* 管线动态拓扑（只读投影，零事件时显示空态） */}
       <PipelineMotionPanel input={{ events: loadedEvents, traceEntries: loadedEntries }} />
       {loadError ? (
         <ReportCallout testId="live-load-error" tone="error">
-          实况装载失败（保留上次数据）：{loadError}
+          {t("components.novelD.liveExecutionView.loadErrorPrefix")}{loadError}
         </ReportCallout>
       ) : null}
       <LiveExecutionBody

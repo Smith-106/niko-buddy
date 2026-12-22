@@ -266,7 +266,7 @@ export function ChronicleWorldTrackSection({
         <button
           type="button"
           onClick={onOpenWorldLibrary}
-          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+          className="inline-flex min-h-6 items-center gap-1 py-1 text-xs font-medium text-primary hover:underline"
         >
           <ExternalLink className="h-3 w-3" aria-hidden="true" />
           <span>{t("visualStudio.chronicle.openWorldLibrary")}</span>

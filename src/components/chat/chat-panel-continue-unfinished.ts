@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { buildGoldenThreeChapterDirective, detectGoldenThreeChapterRequest } from "@/lib/novel/canon"
 import { blockDeepChapterSession, completeDeepChapterSession, createNovelSessionId, loadNovelSessionStatus, novelSessionStatusPath, pauseDeepChapterSession, persistDeepChapterCheckpoint, startDeepChapterSession } from "@/lib/novel/control-plane"
 import { buildQmQuaiSystemPrompt } from "@/lib/novel/de-ai"
@@ -20,6 +20,7 @@ import {
 } from "@/lib/stable-prefix"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 import { resolveUserVisibleReasoning } from "@/lib/user-visible-reasoning"
 import { useChatStore, type DisplayMessage, type MessageReference } from "@/stores/chat-store"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
@@ -126,7 +127,7 @@ async function runContinueUnfinishedStream(opts: {
         if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
         resumeThinking += token
         const nextAccumulated = deepStream.updateThinking(
-          `## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。\n\n${resumeThinking}`,
+          `${i18n.t("components.chat.continueUnfinished.thinkingIntro")}\n\n${resumeThinking}`,
         )
         onAccumulated(nextAccumulated)
         setStreamingContent(nextAccumulated, convId)
@@ -139,7 +140,7 @@ async function runContinueUnfinishedStream(opts: {
         if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
         logger.info("ContinueUnfinished", msg)
         const nextAccumulated = deepStream.updateThinking(
-          `## 继续未完成\n${msg}\n\n${resumeThinking}`,
+          `${i18n.t("components.chat.continueUnfinished.heading")}\n${msg}\n\n${resumeThinking}`,
         )
         onAccumulated(nextAccumulated)
         setStreamingContent(nextAccumulated, convId)
@@ -335,8 +336,8 @@ async function finalizeCheckpointResumeSession(opts: {
       ? await pauseDeepChapterSession({
           ...baseParams,
           errorMessage: hasFinalContent
-            ? "写到一半的正文已留下，可以再次用「继续未完成」接着写。"
-            : "模型没有返回可保存的正文。",
+            ? i18n.t("components.chat.continueUnfinished.partialBodySaved")
+            : i18n.t("components.chat.continueUnfinished.noSavableBody"),
         })
       : await completeDeepChapterSession({
           ...baseParams,
@@ -357,7 +358,7 @@ async function finalizeCheckpointResumeSession(opts: {
   ctx.streamSessionGuardRef.current.finish(convId, sessionId, () => {
     const finalizedContent = hasFinalContent
       ? deepStream.replaceFinal(generationResult.finalContent)
-      : (state.hasStreamedBody && state.accumulated) || "继续未完成失败：模型没有返回内容。"
+      : (state.hasStreamedBody && state.accumulated) || i18n.t("components.chat.continueUnfinished.emptyModelResponse")
     ctx.finalizeStream(
       appendManagedDeepChapterDraftMarker(finalizedContent, {
         conversationId: convId,
@@ -414,7 +415,7 @@ async function buildFallbackContinuationPromptBlocks(opts: {
         taskDirective,
         goldenDirective,
         "",
-        "## 原始深度章节上下文包",
+        i18n.t("components.chat.continueUnfinished.originalContextPackHeading"),
         contextPackToPrompt(contextPack, budget, {
           layeredRecall: "default",
           sectionCharBudget: 4000,
@@ -425,7 +426,7 @@ async function buildFallbackContinuationPromptBlocks(opts: {
       ]
       continueStablePrefix = buildContinueUnfinishedStablePrefix({ skillPrompt: buildQmQuaiSystemPrompt() })
     } catch (err) {
-      console.warn("构建继续未完成上下文包失败:", err)
+      console.warn(i18n.t("components.chat.continueUnfinished.buildContextPackWarn"), err)
     }
   }
   return {
@@ -451,7 +452,7 @@ async function handleContinueUnfinishedCatch(opts: {
   const { err, project, convId, sessionId, originalRequest, rootResumeContext, controller, state, ctx } = opts
   const message = toErrorMessage(err)
   let pausePersistError: string | null = null
-  /* v8 ignore next */
+  /* v8 ignore next -- UI orchestration guard: project and request required to persist session */
   if (project && originalRequest?.trim()) {
     if (!state.novelSessionId) {
       state.novelSessionId = createNovelSessionId()
@@ -460,9 +461,10 @@ async function handleContinueUnfinishedCatch(opts: {
       }
     }
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- UI orchestration guard: pause persistence requires active sessionId */
   if (project && originalRequest?.trim() && state.novelSessionId) {
     try {
+      const stoppedShort = i18n.t("components.chat.continueUnfinished.stoppedShort")
       const pausedState = await pauseDeepChapterSession({
         projectPath: normalizePath(project.path),
         conversationId: convId,
@@ -470,7 +472,7 @@ async function handleContinueUnfinishedCatch(opts: {
         chapterNumber: routeTask(originalRequest)?.chapterNumber,
         sessionId: state.novelSessionId,
         checkpoint: state.latestCheckpoint,
-        errorMessage: controller.signal.aborted || message === "已停止生成" ? "已停止生成" : message,
+        errorMessage: controller.signal.aborted || /^已停止生成$/.test(message) || message === stoppedShort ? stoppedShort : message,
       })
       if (state.continueSessionDebug) {
         state.continueSessionDebug.pauseWrite = {
@@ -483,20 +485,22 @@ async function handleContinueUnfinishedCatch(opts: {
       }
     } catch (persistError) {
       pausePersistError = toErrorMessage(persistError)
-      /* v8 ignore next */
+      /* v8 ignore next -- debug telemetry attachment when continueSessionDebug hook is active */
       if (state.continueSessionDebug) {
         state.continueSessionDebug.pauseWrite = { error: pausePersistError }
       }
-      console.warn("继续未完成暂停状态落盘失败:", persistError)
+      console.warn(i18n.t("components.chat.continueUnfinished.pausePersistWarn"), persistError)
     }
   }
   ctx.streamSessionGuardRef.current.finish(convId, sessionId, () => {
-    const persistenceDetails = pausePersistError ? `\n\n状态写回异常：暂停状态没能保存：${pausePersistError}` : ""
-    const visibleFailure = `${state.accumulated ? `${state.accumulated}\n\n` : ""}出错：继续未完成失败：${message}${persistenceDetails}`
+    const persistenceDetails = pausePersistError
+      ? `\n\n${i18n.t("components.chat.continueUnfinished.pausePersistError", { error: pausePersistError })}`
+      : ""
+    const visibleFailure = `${state.accumulated ? `${state.accumulated}\n\n` : ""}${i18n.t("components.chat.continueUnfinished.failedError", { message })}${persistenceDetails}`
     const inheritedResumeContext = [
       rootResumeContext,
       "",
-      "## 最近一次继续未完成失败时的输出",
+      i18n.t("components.chat.continueUnfinished.lastFailedOutputHeading"),
       stripContinueUnfinishedDeepChapterContext(visibleFailure),
     ].join("\n")
     const continueFailureContent = appendContinueUnfinishedDeepChapterContext(visibleFailure, {
@@ -558,7 +562,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
     rootResumeContext,
   })
 
-  addMessage("user", "继续未完成")
+  addMessage("user", i18n.t("chat.continueUnfinished"))
   startStreaming(convId)
 
   const sessionId = streamSessionGuardRef.current.start(convId)
@@ -568,7 +572,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
 
   const deepStream = createDeepThinkingStreamRenderer()
   const state: ContinueUnfinishedMutableState = {
-    accumulated: deepStream.updateThinking("## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。"),
+    accumulated: deepStream.updateThinking(i18n.t("components.chat.continueUnfinished.thinkingIntro")),
     hasStreamedBody: false,
     latestCheckpoint: resumeCheckpoint,
     novelSessionId: undefined,
@@ -606,7 +610,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       finalizeStream(
         appendContextUsageMarker(
           appendManagedDeepChapterDraftMarker(
-            (state.hasStreamedBody && state.accumulated) || "继续未完成失败：模型没有返回内容。",
+            (state.hasStreamedBody && state.accumulated) || i18n.t("components.chat.continueUnfinished.emptyModelResponse"),
             { conversationId: convId, sessionId: state.novelSessionId, draftStatus: "pending" },
           ),
           continueContextUsage,

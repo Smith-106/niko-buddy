@@ -45,10 +45,14 @@ describe("TemplatePicker", () => {
     expect(screen.getByText("✍️")).toBeInTheDocument()
   })
 
-  it("marks the selected template with the selected styles", () => {
-    render(<TemplatePicker selected="novel" onSelect={vi.fn()} />)
+  it("marks the selected template with the selected styles and exposes group semantics", () => {
+    render(<TemplatePicker selected="novel" onSelect={vi.fn()} ariaLabelledBy="project-template-label" />)
+    const group = screen.getByRole("group")
+    expect(group).toHaveAttribute("aria-labelledby", "project-template-label")
     const novelBtn = screen.getByText("T(Novel Studio)").closest("button") as HTMLElement
     const basicBtn = screen.getByText("T(Basic Wiki)").closest("button") as HTMLElement
+    expect(novelBtn).toHaveAttribute("aria-pressed", "true")
+    expect(basicBtn).toHaveAttribute("aria-pressed", "false")
     expect(novelBtn.className).toContain("border-primary")
     expect(novelBtn.className).toContain("ring-1")
     expect(basicBtn.className).not.toContain("border-primary")

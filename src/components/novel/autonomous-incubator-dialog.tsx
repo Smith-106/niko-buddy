@@ -14,6 +14,7 @@ import {
   Compass,
   Layers,
   Flame,
+  ShieldCheck,
   Settings as SettingsIcon,
 } from "lucide-react"
 import {
@@ -32,7 +33,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import { runEndToEndAutonomousNovelProduction } from "@/lib/novel/control-plane"
+import { planIncubatorFormalFiles, runEndToEndAutonomousNovelProduction } from "@/lib/novel/control-plane"
 import type { NovelIncubatorResult, CampaignReport } from "@/lib/novel/control-plane"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -44,12 +45,12 @@ interface AutonomousIncubatorDialogProps {
 }
 
 const STAGES = [
-  { key: "soul-doc", labelKey: "novel.incubator.stageSoulDoc", fallback: "故事灵魂设定（核心创意+基调）", icon: BookOpen },
-  { key: "world-blueprint", labelKey: "novel.incubator.stageWorldBlueprint", fallback: "世界观设定（五层蓝图）", icon: Compass },
-  { key: "characters", labelKey: "novel.incubator.stageCharacters", fallback: "核心角色档案", icon: Users },
-  { key: "outline", labelKey: "novel.incubator.stageOutline", fallback: "大纲多智能体推演", icon: Sparkles },
-  { key: "unpack-chapters", labelKey: "novel.incubator.stageUnpackChapters", fallback: "章节骨架自动铺排", icon: Layers },
-  { key: "framework-binding", labelKey: "novel.incubator.stageFrameworkBinding", fallback: "起承转合框架绑定", icon: Compass },
+  { key: "soul-doc", labelKey: "novel.incubator.stageSoulDoc", icon: BookOpen },
+  { key: "world-blueprint", labelKey: "novel.incubator.stageWorldBlueprint", icon: Compass },
+  { key: "characters", labelKey: "novel.incubator.stageCharacters", icon: Users },
+  { key: "outline", labelKey: "novel.incubator.stageOutline", icon: Sparkles },
+  { key: "unpack-chapters", labelKey: "novel.incubator.stageUnpackChapters", icon: Layers },
+  { key: "framework-binding", labelKey: "novel.incubator.stageFrameworkBinding", icon: Compass },
 ]
 
 function IncubatorLlmGuardAlert({
@@ -91,7 +92,7 @@ function IncubatorLlmGuardAlert({
             onClick={onConfigureLlm}
           >
             <SettingsIcon className="mr-1 h-3.5 w-3.5" />
-            {t("novel.incubator.configureLlm", "前往配置模型服务")}
+            {t("novel.incubator.configureLlm")}
           </Button>
           <Button
             type="button"
@@ -100,7 +101,7 @@ function IncubatorLlmGuardAlert({
             data-testid="incubator-use-acp"
             onClick={onUseAcp}
           >
-            {t("novel.incubator.useAntigravityAcp", "使用 Antigravity (ACP)")}
+            {t("novel.incubator.useAntigravityAcp")}
           </Button>
         </div>
       )}
@@ -146,11 +147,52 @@ function IncubatorProgressPanel({
               ) : (
                 <Icon className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="truncate">{t(st.labelKey, st.fallback)}</span>
+              <span className="truncate">{t(st.labelKey)}</span>
             </div>
           )
         })}
       </div>
+    </div>
+  )
+}
+
+function IncubatorFormalWriteNotice(props: {
+  confirmFormalWrite: boolean
+  setConfirmFormalWrite: (val: boolean) => void
+  targetChapters: number
+  isBusy: boolean
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const plannedFiles = planIncubatorFormalFiles("", props.targetChapters)
+  return (
+    <div
+      data-testid="incubator-draft-first-notice"
+      data-planned-count={plannedFiles.length}
+      className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/20 p-3 text-xs"
+    >
+      <label className="flex items-start gap-2 cursor-pointer">
+        <input
+          type="checkbox"
+          data-testid="incubator-confirm-formal-write"
+          checked={props.confirmFormalWrite}
+          disabled={props.isBusy}
+          onChange={(e) => props.setConfirmFormalWrite(e.target.checked)}
+          className="mt-0.5 rounded border-border text-primary focus:ring-primary"
+        />
+        <span className="font-medium text-foreground flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-primary shrink-0" />
+          {props.t("novel.incubator.confirmFormalWriteLabel")}
+        </span>
+      </label>
+      <p className="text-muted-foreground pl-5">
+        {props.confirmFormalWrite
+          ? props.t("novel.incubator.confirmFormalWriteHint", {
+              chapters: props.targetChapters,
+            })
+          : props.t(
+              "novel.incubator.previewModeHint",
+            )}
+      </p>
     </div>
   )
 }
@@ -168,6 +210,8 @@ function IncubatorFormBody(props: {
   setAutoCruise: (val: boolean) => void
   cruiseCount: number
   setCruiseCount: (val: number) => void
+  confirmFormalWrite: boolean
+  setConfirmFormalWrite: (val: boolean) => void
   isBusy: boolean
   isRunning: boolean
   currentStage: string
@@ -193,7 +237,7 @@ function IncubatorFormBody(props: {
       )}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="incubator-idea" className="text-xs font-semibold">
-          {props.t("novel.incubator.ideaLabel", "核心创意 / 灵感点子")} <span className="text-destructive">*</span>
+          {props.t("novel.incubator.ideaLabel")} <span className="text-destructive">*</span>
         </Label>
         <Textarea
           id="incubator-idea"
@@ -201,35 +245,35 @@ function IncubatorFormBody(props: {
           disabled={props.isBusy}
           value={props.idea}
           onChange={(e) => props.setIdea(e.target.value)}
-          placeholder={props.t("novel.incubator.ideaPlaceholder", "例如：赛博朋克都市中一名被遗忘的机械记忆修复师，在一次日常维修中意外唤醒了来自旧纪元的神明源代码，从此被巨企神权追杀...")}
+          placeholder={props.t("novel.incubator.ideaPlaceholder")}
           className="text-xs resize-none"
         />
       </div>
       <div className="grid grid-cols-3 gap-3 p-3 rounded-lg border bg-muted/20 text-xs">
         <div className="flex flex-col gap-1">
-          <Label htmlFor="incubator-title" className="text-xs text-muted-foreground">{props.t("novel.incubator.bookTitleLabel", "作品书名 (可选)")}</Label>
+          <Label htmlFor="incubator-title" className="text-xs text-muted-foreground">{props.t("novel.incubator.bookTitleLabel")}</Label>
           <Input
             id="incubator-title"
             disabled={props.isBusy}
             value={props.title}
             onChange={(e) => props.setTitle(e.target.value)}
-            placeholder={props.t("novel.incubator.bookTitlePlaceholder", "未填写则自动推导")}
+            placeholder={props.t("novel.incubator.bookTitlePlaceholder")}
             className="h-8 text-xs"
           />
         </div>
         <div className="flex flex-col gap-1">
-          <Label htmlFor="incubator-genre" className="text-xs text-muted-foreground">{props.t("novel.incubator.genreLabel", "题材流派 (可选)")}</Label>
+          <Label htmlFor="incubator-genre" className="text-xs text-muted-foreground">{props.t("novel.incubator.genreLabel")}</Label>
           <Input
             id="incubator-genre"
             disabled={props.isBusy}
             value={props.genre}
             onChange={(e) => props.setGenre(e.target.value)}
-            placeholder={props.t("novel.incubator.genrePlaceholder", "科幻 / 玄幻 / 悬疑等")}
+            placeholder={props.t("novel.incubator.genrePlaceholder")}
             className="h-8 text-xs"
           />
         </div>
         <div className="flex flex-col gap-1">
-          <Label htmlFor="incubator-target-chapters" className="text-xs text-muted-foreground">{props.t("novel.incubator.targetChaptersLabel", "目标篇幅 (章)")}</Label>
+          <Label htmlFor="incubator-target-chapters" className="text-xs text-muted-foreground">{props.t("novel.incubator.targetChaptersLabel")}</Label>
           <Input
             id="incubator-target-chapters"
             type="number"
@@ -246,30 +290,37 @@ function IncubatorFormBody(props: {
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
-            checked={props.autoCruise}
-            disabled={props.isBusy}
+            checked={props.autoCruise && props.confirmFormalWrite}
+            disabled={props.isBusy || !props.confirmFormalWrite}
             onChange={(e) => props.setAutoCruise(e.target.checked)}
             className="rounded border-border text-primary focus:ring-primary"
           />
-          <span className="font-medium text-foreground">{props.t("novel.incubator.autoCruiseLabel", "孵化后直接启动全自动巡航推进（连写正文）")}</span>
+          <span className="font-medium text-foreground">{props.t("novel.incubator.autoCruiseLabel")}</span>
         </label>
-        {props.autoCruise && (
+        {props.autoCruise && props.confirmFormalWrite && (
           <div className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">{props.t("novel.incubator.cruisePrefix", "连写")}</span>
+            <span className="text-muted-foreground">{props.t("novel.incubator.cruisePrefix")}</span>
             <Input
               type="number"
               min={1}
               max={10}
-              aria-label={props.t("novel.incubator.cruiseAriaLabel", "巡航连写章数")}
+              aria-label={props.t("novel.incubator.cruiseAriaLabel")}
               disabled={props.isBusy}
               value={props.cruiseCount}
               onChange={(e) => props.setCruiseCount(Math.max(1, Number.parseInt(e.target.value, 10) || 3))}
               className="w-16 h-7 text-xs"
             />
-            <span className="text-muted-foreground">{props.t("novel.incubator.cruiseUnit", "章")}</span>
+            <span className="text-muted-foreground">{props.t("novel.incubator.cruiseUnit")}</span>
           </div>
         )}
       </div>
+      <IncubatorFormalWriteNotice
+        confirmFormalWrite={props.confirmFormalWrite}
+        setConfirmFormalWrite={props.setConfirmFormalWrite}
+        targetChapters={props.targetChapters}
+        isBusy={props.isBusy}
+        t={props.t}
+      />
       {props.isRunning && (
         <IncubatorProgressPanel currentStage={props.currentStage} progressMessage={props.progressMessage} t={props.t} />
       )}
@@ -289,24 +340,24 @@ function IncubatorResultReport({
       <div className="flex items-center gap-2 p-3 bg-success/10 text-success-foreground rounded border border-success/40">
         <CheckCircle2 className="h-5 w-5 text-success shrink-0" />
         <div>
-          <p className="font-semibold text-sm">{t("novel.incubator.resultTitle", { title: result.incubation.title, defaultValue: `《${result.incubation.title}》全自动孵化大获成功！` })}</p>
-          <p className="text-xs text-muted-foreground mt-0.5">{t("novel.incubator.resultSubtitle", "全书基底已完全构建，章节骨架与故事模拟推演已实时注入系统。")}</p>
+          <p className="font-semibold text-sm">{t("novel.incubator.resultTitle", { title: result.incubation.title })}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{t("novel.incubator.resultSubtitle")}</p>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div className="p-3 rounded border bg-card flex flex-col gap-1.5">
           <span className="font-semibold text-foreground flex items-center gap-1.5">
-            <Compass className="h-4 w-4 text-primary" /> {t("novel.incubator.resultWorldTitle", "世界观与题材")}
+            <Compass className="h-4 w-4 text-primary" /> {t("novel.incubator.resultWorldTitle")}
           </span>
-          <p className="text-muted-foreground">{t("novel.incubator.resultGenre", { genre: result.incubation.genre, defaultValue: `题材：${result.incubation.genre}` })}</p>
-          <p className="text-muted-foreground">{t("novel.incubator.resultAxioms", "公理法则与分层：5 大必填层 100% 完备通过")}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultGenre", { genre: result.incubation.genre })}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultAxioms")}</p>
         </div>
         <div className="p-3 rounded border bg-card flex flex-col gap-1.5">
           <span className="font-semibold text-foreground flex items-center gap-1.5">
-            <Users className="h-4 w-4 text-primary" /> {t("novel.incubator.resultCharactersTitle", "核心角色卡片")}
+            <Users className="h-4 w-4 text-primary" /> {t("novel.incubator.resultCharactersTitle")}
           </span>
           <p className="text-muted-foreground">
-            {t("novel.incubator.resultCharactersCount", { count: result.incubation.characters.length, defaultValue: `已塑造 ${result.incubation.characters.length} 位角色：` })}
+            {t("novel.incubator.resultCharactersCount", { count: result.incubation.characters.length })}
             <span className="inline-flex flex-wrap items-center gap-1">
               {result.incubation.characters?.map((c, i) => (
                 <span
@@ -318,30 +369,54 @@ function IncubatorResultReport({
               ))}
             </span>
           </p>
-          <p className="text-muted-foreground">{t("novel.incubator.resultCharactersArchived", "人设卡片已归档至 wiki/entities/characters/")}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultCharactersArchived")}</p>
         </div>
         <div className="p-3 rounded border bg-card flex flex-col gap-1.5">
           <span className="font-semibold text-foreground flex items-center gap-1.5">
-            <Layers className="h-4 w-4 text-primary" /> {t("novel.incubator.resultSkeletonTitle", "章节骨架铺排")}
+            <Layers className="h-4 w-4 text-primary" /> {t("novel.incubator.resultSkeletonTitle")}
           </span>
-          <p className="text-muted-foreground">{t("novel.incubator.resultSkeletonCount", { count: result.incubation.unpackedSkeletons.createdCount, defaultValue: `已自动铺排 ${result.incubation.unpackedSkeletons.createdCount} 个章节预定文件` })}</p>
-          <p className="text-muted-foreground">{t("novel.incubator.resultSkeletonStatus", "状态：待写大纲，后续起草自动提取细纲")}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultSkeletonCount", { count: result.incubation.unpackedSkeletons.createdCount })}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultSkeletonStatus")}</p>
         </div>
         <div className="p-3 rounded border bg-card flex flex-col gap-1.5">
           <span className="font-semibold text-foreground flex items-center gap-1.5">
-            <Sparkles className="h-4 w-4 text-primary" /> {t("novel.incubator.resultSimulationTitle", "故事模拟起承转合")}
+            <Sparkles className="h-4 w-4 text-primary" /> {t("novel.incubator.resultSimulationTitle")}
           </span>
-          <p className="text-muted-foreground">{t("novel.incubator.resultSimulationBeats", "已提取 4 阶段节拍并全局激活绑定")}</p>
-          <p className="text-muted-foreground">{t("novel.incubator.resultSimulationContext", "正文生成上下文已自动挂接推演指引")}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultSimulationBeats")}</p>
+          <p className="text-muted-foreground">{t("novel.incubator.resultSimulationContext")}</p>
         </div>
       </div>
+      {result.incubation.auditSummary && (
+        <div
+          data-testid="incubator-audit-summary"
+          className="p-3 rounded border bg-muted/20 text-muted-foreground flex flex-col gap-1"
+        >
+          <span className="font-semibold text-foreground flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+            {result.incubation.auditSummary.mode === "draft-preview"
+              ? t("novel.incubator.auditModePreview")
+              : t("novel.incubator.auditModeFormal")}
+          </span>
+          <span>
+            {result.incubation.auditSummary.mode === "draft-preview"
+              ? t("novel.incubator.auditPreviewSummary", {
+                  count: result.incubation.auditSummary.plannedCount,
+                  path: result.incubation.auditSummary.previewDraftPath ?? ".novel/drafts/incubation-preview.json",
+                })
+              : t("novel.incubator.auditFormalSummary", {
+                  count: result.incubation.auditSummary.writtenFiles.length,
+                  path: result.incubation.auditSummary.auditRecordPath,
+                })}
+          </span>
+        </div>
+      )}
       {result.campaign && (
         <div className="p-3 rounded border bg-kind-orange/10 border-kind-orange/20 text-kind-orange flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Flame className="h-4 w-4 text-kind-orange" />
-            <span>{t("novel.incubator.resultCampaignDone", { count: result.campaign.completedChapters, defaultValue: `战役全自动巡航已完成第 1 至 ${result.campaign.completedChapters} 章正文起草并写入设定记忆库` })}</span>
+            <span>{t("novel.incubator.resultCampaignDone", { count: result.campaign.completedChapters })}</span>
           </div>
-          <span className="font-mono font-semibold">{t("novel.incubator.resultCampaignWords", { words: result.campaign.totalWords.toLocaleString(), defaultValue: `${result.campaign.totalWords.toLocaleString()} 字` })}</span>
+          <span className="font-mono font-semibold">{t("novel.incubator.resultCampaignWords", { words: result.campaign.totalWords.toLocaleString() })}</span>
         </div>
       )}
     </div>
@@ -370,7 +445,7 @@ function formatLocalizedStageProgress(
   const idx = STAGES.findIndex((s) => s.key === stage)
   if (idx >= 0) {
     const st = STAGES[idx]!
-    const stageName = t(st.labelKey, st.fallback)
+    const stageName = t(st.labelKey)
     return t("novel.incubator.progressStageRunning", {
       step: idx + 1,
       total: STAGES.length,
@@ -382,6 +457,85 @@ function formatLocalizedStageProgress(
     return t("novel.incubator.progressComplete", "Autonomous incubation completed")
   }
   return t("novel.incubator.progressCampaignRunning", "Running autonomous chapter cruise...")
+}
+
+function buildIncubatorSuccessToast(
+  t: ReturnType<typeof useTranslation>["t"],
+  res: { incubation: NovelIncubatorResult; campaign?: CampaignReport },
+  autoCruise: boolean,
+): string {
+  if (res.incubation.writeMode === "draft-preview") {
+    return t("novel.incubator.toastPreviewSuccess", {
+      title: res.incubation.title,
+    })
+  }
+  if (autoCruise && res.campaign) {
+    return t("novel.incubator.toastCruiseSuccess", {
+      title: res.incubation.title,
+      count: res.campaign.completedChapters,
+    })
+  }
+  return t("novel.incubator.toastSuccess", {
+    title: res.incubation.title,
+    count: res.incubation.unpackedSkeletons.createdCount,
+  })
+}
+
+function IncubatorDialogFooter({
+  hasResult,
+  isBusy,
+  isRunning,
+  isCancelling,
+  canStart,
+  confirmFormalWrite,
+  onCancel,
+  onClose,
+  onStart,
+  onFinish,
+  t,
+}: {
+  hasResult: boolean
+  isBusy: boolean
+  isRunning: boolean
+  isCancelling: boolean
+  canStart: boolean
+  confirmFormalWrite: boolean
+  onCancel: () => void
+  onClose: () => void
+  onStart: () => void
+  onFinish: () => void
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  return (
+    <DialogFooter className="flex items-center justify-between gap-2 pt-2 border-t">
+      {!hasResult ? (
+        <>
+          <Button variant="outline" size="sm" disabled={isCancelling} onClick={() => (isRunning ? onCancel() : onClose())}>
+            {isCancelling ? t("novel.incubator.cancelling") : isRunning ? t("novel.incubator.abortBtn") : t("novel.incubator.cancelBtn")}
+          </Button>
+          <Button size="sm" disabled={isBusy || !canStart} onClick={onStart} className="gap-1.5">
+            {isRunning ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {t("novel.incubator.runningBtn")}
+              </>
+            ) : (
+              <>
+                <Wand2 className="h-3.5 w-3.5" />
+                {confirmFormalWrite
+                  ? t("novel.incubator.startBtn")
+                  : t("novel.incubator.previewBtn")}
+              </>
+            )}
+          </Button>
+        </>
+      ) : (
+        <Button size="sm" onClick={onFinish} className="ml-auto">
+          {t("novel.incubator.finishBtn")}
+        </Button>
+      )}
+    </DialogFooter>
+  )
 }
 
 export function AutonomousIncubatorDialog({
@@ -404,6 +558,7 @@ export function AutonomousIncubatorDialog({
   const [targetChapters, setTargetChapters] = useState(10)
   const [autoCruise, setAutoCruise] = useState(false)
   const [cruiseCount, setCruiseCount] = useState(3)
+  const [confirmFormalWrite, setConfirmFormalWrite] = useState(true)
   const [isRunning, setIsRunning] = useState(false)
   const [isCancelling, setIsCancelling] = useState(false)
   const [currentStage, setCurrentStage] = useState<string>("")
@@ -437,7 +592,7 @@ export function AutonomousIncubatorDialog({
     setError(null)
     setResult(null)
     setCurrentStage("soul-doc")
-    setProgressMessage(t("novel.incubator.progressStarting", "正在启动全自动孵化引擎..."))
+    setProgressMessage(t("novel.incubator.progressStarting"))
     try {
       const res = await runEndToEndAutonomousNovelProduction({
         projectPath: project.path,
@@ -447,7 +602,8 @@ export function AutonomousIncubatorDialog({
         targetChapters,
         llmConfig,
         novelConfig,
-        autoStartCruise: autoCruise,
+        confirmFormalWrite,
+        autoStartCruise: confirmFormalWrite && autoCruise,
         cruiseChapterCount: cruiseCount,
         onProgress: (info) => {
           setCurrentStage(info.stage)
@@ -460,19 +616,15 @@ export function AutonomousIncubatorDialog({
       try {
         setFileTree(await listDirectory(normalizePath(project.path)))
       } catch (e) {
-        console.warn("孵化后刷新文件树失败:", e)
+        console.warn(t("components.novelA.autonomousIncubatorDialog.refreshTreeFailedLog"), e)
       }
       useWikiStore.getState?.()?.bumpDataVersion?.()
-      toast.success(
-        autoCruise && res.campaign
-          ? t("novel.incubator.toastCruiseSuccess", { title: res.incubation.title, count: res.campaign.completedChapters, defaultValue: `全自动孵化与巡航完成！《${res.incubation.title}》已生成骨架并巡航完成 ${res.campaign.completedChapters} 章！` })
-          : t("novel.incubator.toastSuccess", { title: res.incubation.title, count: res.incubation.unpackedSkeletons.createdCount, defaultValue: `《${res.incubation.title}》全自动孵化完成！设定、角色与 ${res.incubation.unpackedSkeletons.createdCount} 个章节骨架已全部就绪。` }),
-      )
+      toast.success(buildIncubatorSuccessToast(t, res, autoCruise))
     } catch (err) {
       if (controller.signal.aborted) {
-        toast.info(t("novel.incubator.toastAborted", "全自动孵化已被中止"))
+        toast.info(t("novel.incubator.toastAborted"))
       } else {
-        const msg = formatOperationError(t, err, t("novel.incubator.failedPrefix", "全自动孵化失败"))
+        const msg = formatOperationError(t, err, t("novel.incubator.failedPrefix"))
         setError(msg)
         toast.error(msg)
       }
@@ -496,10 +648,10 @@ export function AutonomousIncubatorDialog({
         <DialogHeader>
           <div className="flex items-center gap-2">
             <Wand2 className="h-5 w-5 text-kind-purple" />
-            <DialogTitle>{t("novel.incubator.title", "全自动小说冷启动孵化器")}</DialogTitle>
+            <DialogTitle>{t("novel.incubator.title")}</DialogTitle>
           </div>
           <DialogDescription>
-            {t("novel.incubator.description", "只需一句构思灵感，全自动链式推演灵魂文档、世界观蓝图、角色档案、大纲细纲骨架与起承转合框架。")}
+            {t("novel.incubator.description")}
           </DialogDescription>
         </DialogHeader>
 
@@ -517,6 +669,8 @@ export function AutonomousIncubatorDialog({
             setAutoCruise={setAutoCruise}
             cruiseCount={cruiseCount}
             setCruiseCount={setCruiseCount}
+            confirmFormalWrite={confirmFormalWrite}
+            setConfirmFormalWrite={setConfirmFormalWrite}
             isBusy={isBusy}
             isRunning={isRunning}
             currentStage={currentStage}
@@ -538,44 +692,22 @@ export function AutonomousIncubatorDialog({
           <IncubatorResultReport result={result} t={t} />
         )}
 
-        <DialogFooter className="flex items-center justify-between gap-2 pt-2 border-t">
-          {!result ? (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={isCancelling}
-                onClick={() => (isRunning ? handleCancel() : handleDialogOpenChange(false))}
-              >
-                {isCancelling ? t("novel.incubator.cancelling", "正在中止...") : isRunning ? t("novel.incubator.abortBtn", "中止孵化") : t("novel.incubator.cancelBtn", "取消")}
-              </Button>
-              <Button size="sm" disabled={isBusy || !idea.trim()} onClick={handleStart} className="gap-1.5">
-                {isRunning ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    {t("novel.incubator.runningBtn", "正在链式自主孵化...")}
-                  </>
-                ) : (
-                  <>
-                    <Wand2 className="h-3.5 w-3.5" />
-                    {t("novel.incubator.startBtn", "一键启动全自动孵化")}
-                  </>
-                )}
-              </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              onClick={() => {
-                handleDialogOpenChange(false)
-                setResult(null)
-              }}
-              className="ml-auto"
-            >
-              {t("novel.incubator.finishBtn", "完成并开启创作")}
-            </Button>
-          )}
-        </DialogFooter>
+        <IncubatorDialogFooter
+          hasResult={Boolean(result)}
+          isBusy={isBusy}
+          isRunning={isRunning}
+          isCancelling={isCancelling}
+          canStart={Boolean(idea.trim())}
+          confirmFormalWrite={confirmFormalWrite}
+          onCancel={handleCancel}
+          onClose={() => handleDialogOpenChange(false)}
+          onStart={handleStart}
+          onFinish={() => {
+            handleDialogOpenChange(false)
+            setResult(null)
+          }}
+          t={t}
+        />
       </DialogContent>
     </Dialog>
   )

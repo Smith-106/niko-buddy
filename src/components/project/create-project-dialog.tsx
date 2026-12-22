@@ -73,8 +73,8 @@ interface CreateProjectDialogProps {
 /** J01-T03 (F-003)：空名项目的无冲突暂名生成。
  * 首个空名用本地化「未命名项目 / Untitled Project」；父目录已存在同名则追加序号「… 2/3/…」。
  * 列目录失败（如目录刚创建为空/权限）按无冲突处理，直接返回基础名。 */
-async function resolveUntitledName(parentDir: string, baseName = "未命名项目"): Promise<string> {
-  const base = baseName.trim() || "未命名项目"
+async function resolveUntitledName(parentDir: string, baseName: string): Promise<string> {
+  const base = baseName.trim() || "Untitled Project"
   let existingNames: Set<string>
   try {
     const nodes = await listDirectory(parentDir)
@@ -99,8 +99,12 @@ async function resolveDefaultParentDir(): Promise<string> {
   return defaultPath
 }
 
+function resolveDefaultOutputLanguage(language?: string): OutputLanguage {
+  return language?.toLowerCase().startsWith("en") ? "English" : "Chinese"
+}
+
 export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onConfigureLlm }: CreateProjectDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [name, setName] = useState("")
   const [path, setPath] = useState("")
   const [error, setError] = useState("")
@@ -132,10 +136,10 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const hasPath = path.trim().length > 0
   const currentStep = !hasName ? 0 : !hasPath ? 1 : llmHealth.canWrite || creating ? 3 : 2
   const STEPS = [
-    t("project.stepName", { defaultValue: "名称" }),
-    t("project.stepPath", { defaultValue: "目录" }),
-    t("project.stepLlm", { defaultValue: "模型服务" }),
-    t("project.stepCreate", { defaultValue: "创建" }),
+    t("project.stepName"),
+    t("project.stepPath"),
+    t("project.stepLlm"),
+    t("project.stepCreate"),
   ]
 
   useEffect(() => {
@@ -156,7 +160,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
     const initializePath = async () => {
       const defaultPath = await resolveDefaultParentDir()
 
-      /* v8 ignore next */
+      /* v8 ignore next -- async effect unmount cancellation guard for default path resolution */
       if (!cancelled) {
         setPath((currentPath) => (currentPath.trim() ? currentPath : defaultPath))
       }
@@ -187,17 +191,14 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
     setCreating(true)
     setError("")
     if (!isTauri()) {
-      setError(t(
-        "project.desktopRequired",
-        "创建小说需要桌面版 Niko Buddy，浏览器页面不能写入本地小说目录",
-      ))
+      setError(t("project.desktopRequired"))
       setCreating(false)
       return
     }
     try {
       const parentDir = normalizePath(path.trim() || await resolveDefaultParentDir())
       if (!parentDir.trim()) {
-        setError(t("project.errorParentDirRequired", "请先选择项目父目录"))
+        setError(t("project.errorParentDirRequired"))
         return
       }
 
@@ -205,7 +206,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
 
       // J01-T03 (F-003)：空名→生成不冲突暂名「未命名项目 N」，后续可改名/题目工坊回填。
       // 冲突检测以父目录现有条目为准；序号从 2 起（首个直接「未命名项目」）。
-      const finalName = rawName || await resolveUntitledName(parentDir, t("project.untitledName", { defaultValue: "未命名项目" }))
+      const finalName = rawName || await resolveUntitledName(parentDir, t("project.untitledName"))
       const project = await createProject(finalName, parentDir)
       recordOnboardingMilestone("firstProjectCreatedAt")
       const pp = normalizePath(project.path)
@@ -220,7 +221,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
         ...(template.seedFiles ?? []).map((seed) => writeFileAtomic(`${pp}/${seed.path}`, seed.content)),
       ])
 
-      const lang: OutputLanguage = "Chinese"
+      const lang: OutputLanguage = resolveDefaultOutputLanguage(i18n?.language)
       setOutputLanguage(lang)
       await saveOutputLanguage(lang, project.id)
 
@@ -254,7 +255,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(88dvh,760px)] flex-col overflow-hidden sm:max-w-lg">
+      <DialogContent className="flex max-h-[min(88dvh,760px)] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader className="shrink-0">
           <DialogTitle>{t("project.createTitle")}</DialogTitle>
           {/* J01-T06：步骤进度指示（逻辑分区，非分页） */}
@@ -288,14 +289,34 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
             }
           }}
         >
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-4 pr-1 subtle-scroll">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="name">{t("project.name")}</Label>
-              <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("project.namePlaceholder")} />
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3 pr-1 subtle-scroll">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="name">{t("project.name")}</Label>
+                <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("project.namePlaceholder")} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="path">{t("project.parentDir")}</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="path"
+                    value={path}
+                    onChange={(e) => { pathTouchedRef.current = true; setPath(e.target.value) }}
+                    placeholder={t("project.parentDirPlaceholder")}
+                    className="flex-1"
+                  />
+                  <Button variant="outline" size="icon" onClick={handleBrowse} type="button" title={t("project.browseParentDir")} aria-label={t("project.browseParentDir")}>
+                    <FolderOpen className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
             </div>
-            <div className="flex flex-col gap-2">
-              <Label>{t("project.templateLabel", { defaultValue: "项目模板" })}</Label>
+            <div className="flex flex-col gap-1.5">
+              <span id="project-template-label" className="text-sm font-medium leading-none">
+                {t("project.templateLabel")}
+              </span>
               <TemplatePicker
+                ariaLabelledBy="project-template-label"
                 selected={selectedTemplateId}
                 onSelect={(id) => {
                   templateTouchedRef.current = true
@@ -319,31 +340,6 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                 onSelectDepthProfile={outOfBox.selectDepthProfile}
               />
             ) : null}
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="path">{t("project.parentDir")}</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="path"
-                  value={path}
-                  onChange={(e) => {
-                    pathTouchedRef.current = true
-                    setPath(e.target.value)
-                  }}
-                  placeholder={t("project.parentDirPlaceholder")}
-                  className="flex-1"
-                />
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={handleBrowse}
-                  type="button"
-                  title={t("project.browseParentDir", "浏览目录")}
-                  aria-label={t("project.browseParentDir", "浏览目录")}
-                >
-                  <FolderOpen className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
             {/* J01-T01：模型服务状态——可展开，不阻塞创建，但明示跳过后果 */}
             <CreateProjectLlmServiceSection
               llmHealth={llmHealth}
@@ -374,10 +370,10 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                   }
                 }}
               >
-                {t("project.createAndOpenAcp", "零 Key 创建并打开 Antigravity (ACP)")}
+                {t("project.createAndOpenAcp")}
               </Button>
             )}
-            <Button type="submit" disabled={creating}>{creating ? t("project.creating") : t("project.create")}</Button>
+            <Button type="submit" disabled={creating}>{creating ? t("project.creating") : t("project.createSubmit")}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -4,8 +4,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
+import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import "@/i18n"
+import * as localCliConfig from "@/lib/local-cli-config"
 import {
   WELCOME_WIZARD_DEPTH_PROFILE_KEY,
   WELCOME_WIZARD_DISMISSED_KEY,
@@ -222,5 +223,33 @@ describe("WelcomeWizard", () => {
     const statusBadge = screen.getByTestId("welcome-wizard-llm-status")
     expect(statusBadge.textContent).toContain("gpt-4o")
     expect(readOnboardingFunnelMetrics()?.llmConfiguredAt).toBeTruthy()
+  })
+
+  it("Step 2 Antigravity (ACP) 卡片支持一键检测本机 agy 并展示就绪态或缺失提示", async () => {
+    const detectSpy = vi
+      .spyOn(localCliConfig, "detectLocalCliConfig")
+      .mockResolvedValueOnce({
+        installed: true,
+        version: "1.6.2",
+        path: "C:/bin/agy.exe",
+        error: null,
+      })
+      .mockRejectedValueOnce(new Error("spawn ENOENT"))
+
+    render(<WelcomeWizard onCreateProject={vi.fn()} onOpenProject={vi.fn()} />)
+    fireEvent.click(screen.getByTestId("welcome-wizard-next"))
+
+    const detectBtn = screen.getByTestId("welcome-wizard-detect-acp-btn")
+    fireEvent.click(detectBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId("welcome-wizard-acp-status").textContent).toContain("1.6.2")
+    })
+    expect(detectSpy).toHaveBeenCalledWith("antigravity-cli", { forceRefresh: true })
+
+    // 二次检测失败时展示缺失提示而不崩溃
+    fireEvent.click(detectBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId("welcome-wizard-acp-status").textContent).toContain("agy")
+    })
   })
 })

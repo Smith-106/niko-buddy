@@ -108,7 +108,12 @@ const mocks = vi.hoisted(() => {
 })
 
 function setupDefaults(): void {
-  mocks.t.mockImplementation((key: string) => key)
+  mocks.t.mockImplementation((key: string, opts?: { selected?: number; total?: number }) => {
+    if (opts && typeof opts.selected === "number" && typeof opts.total === "number") {
+      return `${key}:${opts.selected}/${opts.total}`
+    }
+    return key
+  })
   mocks.listDirectory.mockImplementation(async () => [] as FileNode[])
   mocks.readFile.mockImplementation(async () => "file content")
   mocks.buildOutlineGenerationPrompt.mockImplementation(async () => "built-prompt")
@@ -863,19 +868,19 @@ describe("OutlineGeneratorDialog", () => {
 
       // toggle one on
       await userEvent.click(outlineChecks[0])
-      expect(screen.getByText("已选中 1 / 2")).toBeInTheDocument()
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:1/2")).toBeInTheDocument()
 
       // 全选
-      await userEvent.click(screen.getAllByRole("button", { name: "全选" })[0])
-      expect(screen.getByText("已选中 2 / 2")).toBeInTheDocument()
+      await userEvent.click(screen.getAllByRole("button", { name: "components.sources.outlineGeneratorDialog.selectAll" })[0])
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:2/2")).toBeInTheDocument()
 
       // toggle one off (checkbox delete branch)
       await userEvent.click(outlineChecks[0])
-      expect(screen.getByText("已选中 1 / 2")).toBeInTheDocument()
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:1/2")).toBeInTheDocument()
 
       // 清空
-      await userEvent.click(screen.getAllByRole("button", { name: "清空" })[0])
-      expect(screen.queryByText(/已选中/)).not.toBeInTheDocument()
+      await userEvent.click(screen.getAllByRole("button", { name: "common.clear" })[0])
+      expect(screen.queryByText(/components\.sources\.outlineGeneratorDialog\.selectedCount/)).not.toBeInTheDocument()
     })
 
     it("builds refine request with selected outline file content (with user request)", async () => {
@@ -1142,19 +1147,19 @@ describe("OutlineGeneratorDialog", () => {
 
       // toggle one on
       await userEvent.click(chapterChecks[0])
-      expect(screen.getByText("已选中 1 / 2")).toBeInTheDocument()
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:1/2")).toBeInTheDocument()
 
       // 全选（章节区）
-      await userEvent.click(screen.getAllByRole("button", { name: "全选" })[0])
-      expect(screen.getByText("已选中 2 / 2")).toBeInTheDocument()
+      await userEvent.click(screen.getAllByRole("button", { name: "components.sources.outlineGeneratorDialog.selectAll" })[0])
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:2/2")).toBeInTheDocument()
 
       // toggle one off
       await userEvent.click(chapterChecks[0])
-      expect(screen.getByText("已选中 1 / 2")).toBeInTheDocument()
+      expect(screen.getByText("components.sources.outlineGeneratorDialog.selectedCount:1/2")).toBeInTheDocument()
 
       // 清空
-      await userEvent.click(screen.getAllByRole("button", { name: "清空" })[0])
-      expect(screen.queryByText(/已选中/)).not.toBeInTheDocument()
+      await userEvent.click(screen.getAllByRole("button", { name: "common.clear" })[0])
+      expect(screen.queryByText(/components\.sources\.outlineGeneratorDialog\.selectedCount/)).not.toBeInTheDocument()
     })
 
     it("falls back to （读取失败） when a selected chapter file cannot be read", async () => {
@@ -1250,7 +1255,7 @@ describe("OutlineGeneratorDialog", () => {
     it("clears file lists when project is null", async () => {
       renderDialog("refine")
       await waitFor(() =>
-        expect(screen.queryByText("选中大纲文件")).not.toBeInTheDocument(),
+        expect(screen.queryByText("novel.outlineGenerator.selectedOutline")).not.toBeInTheDocument(),
       )
       expect(screen.getByText("novel.outlineGenerator.refineMissingOutline")).toBeInTheDocument()
     })
@@ -1261,9 +1266,9 @@ describe("OutlineGeneratorDialog", () => {
       renderDialog("refine")
 
       await waitFor(() =>
-        expect(screen.queryByText("选中大纲文件")).not.toBeInTheDocument(),
+        expect(screen.queryByText("novel.outlineGenerator.selectedOutline")).not.toBeInTheDocument(),
       )
-      expect(screen.queryByText("选中章节（最近10章）")).not.toBeInTheDocument()
+      expect(screen.queryByText("novel.outlineGenerator.selectedChapters")).not.toBeInTheDocument()
     })
 
     it("ignores file-list results after unmount", async () => {

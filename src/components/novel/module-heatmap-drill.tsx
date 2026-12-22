@@ -6,6 +6,7 @@ import {
   STAGE_TO_PIPELINE_STAGE,
   formatClock,
   formatLatencySummary,
+  resolveHeatmapStageLabel,
 } from "./module-heatmap-helpers"
 
 export interface ModuleHeatmapDrillProps {
@@ -104,7 +105,7 @@ export function ModuleHeatmapDrill({
             data-testid="heatmap-drill-jump"
           >
             <ArrowUpRight className="h-3 w-3" />
-            <span>{stage?.label ?? stageId}</span>
+            <span>{resolveHeatmapStageLabel(stageId, stage?.label ?? stageId, t)}</span>
           </button>
         ) : null}
       </div>

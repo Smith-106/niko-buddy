@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -214,7 +213,7 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
   }
 
   function handleSave() {
-    /* v8 ignore next */
+    /* v8 ignore next -- UI submit guard: add button disabled when name or model is blank */
     if (!formData.name.trim() || !formData.model.trim()) return
     const newModel: SavedModel = {
       id: editingId || `model-${Date.now()}`,
@@ -240,7 +239,7 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
     try {
       const endpoint = formData.customEndpoint.trim()
       const apiKey = formData.apiKey.trim() || ""
-      /* v8 ignore start */
+      /* v8 ignore start -- UI validation toast when custom endpoint is blank */
       if (!endpoint) { toast.error(t("settings.sections.llm.savedModels.endpointRequired")); return }
       /* v8 ignore stop */
       const count = await fetchModelCountViaHttp(endpoint, apiKey)
@@ -294,7 +293,7 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
         formData={formData} setFormData={setFormData} fetchingModels={fetchingModels} testingModel={testingModel}
         onFetchModels={() => void handleFetchModels()} onSave={handleSave}
         onTestTempModel={() => {
-          /* v8 ignore next */
+          /* v8 ignore next -- UI guard: trigger model test only when model id is non-empty */
           if (formData.model.trim()) {
             void handleTestModel({
               id: "temp", name: formData.name, model: formData.model,

@@ -134,7 +134,7 @@ export function CreateContextMenu({
           onClick={() => {
             const targetFolderPath = menu.targetFolderPath
             onClose(false)
-            /* v8 ignore next */
+            /* v8 ignore next -- UI menu guard: delete action only enabled when targetFolderPath is set */
             if (targetFolderPath) {
               onDeleteFolder(targetFolderPath)
             }
@@ -289,7 +289,7 @@ export function PageContextMenu({
                     className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent focus:bg-accent focus:outline-none ${isCurrentVolume ? "cursor-not-allowed opacity-50" : ""}`}
                     disabled={isCurrentVolume}
                     onClick={() => {
-                      /* v8 ignore next */
+                      /* v8 ignore next -- UI menu guard: skip move when target volume is already current volume */
                       if (!isCurrentVolume) {
                         onMoveToVolume(menu.path, vol.path)
                       }
@@ -351,7 +351,7 @@ export function BatchDuplicateConflictCard({
     <div
       data-testid="batch-duplicate-conflict-card"
       role="region"
-      aria-label={t("extract.batchDuplicateTitle", { defaultValue: "同号正式章冲突排查" })}
+      aria-label={t("extract.batchDuplicateTitle")}
       className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs"
     >
       <div className="flex items-start gap-1.5 text-warning-foreground">
@@ -360,13 +360,10 @@ export function BatchDuplicateConflictCard({
           <div className="font-medium">
             {t("extract.batchDuplicateHeading", {
               count: duplicateChapters.length,
-              defaultValue: `发现 ${duplicateChapters.length} 组同号正式章冲突（已自动跳过）`,
             })}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            {t("extract.batchDuplicateHint", {
-              defaultValue: "可点击定位检查正文，或将副本一键顺延到末尾新章号后自动重新扫描。",
-            })}
+            {t("extract.batchDuplicateHint")}
           </p>
         </div>
       </div>
@@ -380,7 +377,6 @@ export function BatchDuplicateConflictCard({
                 {t("extract.batchDuplicateChapterLabel", {
                   chapter: chapterNumber,
                   count: paths.length,
-                  defaultValue: paths.length > 0 ? `第 ${chapterNumber} 章（${paths.length} 个正式章文件）` : `第 ${chapterNumber} 章`,
                 })}
               </div>
               {paths.length > 0 ? (
@@ -403,7 +399,7 @@ export function BatchDuplicateConflictCard({
                             onClick={() => onLocateFile(filePath)}
                           >
                             <ExternalLink className="mr-0.5 h-3 w-3" />
-                            {t("extract.batchDuplicateLocate", { defaultValue: "打开定位" })}
+                            {t("extract.batchDuplicateLocate")}
                           </Button>
                           {index > 0 ? (
                             <Button
@@ -417,8 +413,8 @@ export function BatchDuplicateConflictCard({
                             >
                               <ArrowRight className="mr-0.5 h-3 w-3" />
                               {isRelocating
-                                ? t("extract.batchDuplicateRelocating", { defaultValue: "顺延中…" })
-                                : t("extract.batchDuplicateRelocate", { defaultValue: "一键顺延章号" })}
+                                ? t("extract.batchDuplicateRelocating")
+                                : t("extract.batchDuplicateRelocate")}
                             </Button>
                           ) : null}
                         </div>
@@ -428,9 +424,7 @@ export function BatchDuplicateConflictCard({
                 </ul>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
-                  {t("extract.batchDuplicateMissingPaths", {
-                    defaultValue: "请在左侧章节列表中检查同号章节文件并调整章号。",
-                  })}
+                  {t("extract.batchDuplicateMissingPaths")}
                 </p>
               )}
             </div>

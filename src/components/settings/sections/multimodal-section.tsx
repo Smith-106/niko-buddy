@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
@@ -209,7 +208,7 @@ export function MultimodalSection({ draft, setDraft }: Props) {
               value={draft.multimodalConcurrency}
               onChange={(e) => {
                 const n = Number(e.target.value)
-                /* v8 ignore next */
+                /* v8 ignore next -- defensive NaN fallback to default concurrency 4 on number input */
                 setDraft("multimodalConcurrency", Number.isFinite(n) ? n : 4)
               }}
             />

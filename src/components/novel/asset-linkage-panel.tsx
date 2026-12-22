@@ -7,6 +7,7 @@
  */
 
 import { useMemo } from "react"
+import { useTranslation } from "react-i18next"
 import { Link2 } from "lucide-react"
 
 import { auditAssetLinkage } from "@/lib/novel/skills"
@@ -19,14 +20,15 @@ export interface AssetLinkagePanelProps {
   readonly input?: AssetLinkageAuditInput
 }
 
-const CONFLICT_CODE_LABEL = {
-  relationship_edge_drift: "产物已陈旧",
-  snapshot_relation_not_in_state: "快照关系未回填",
-  graph_edge_missing: "图谱缺失关系边",
-  graph_edge_unbacked: "图谱存在未登记边",
+const CONFLICT_CODE_LABEL_KEY = {
+  relationship_edge_drift: "components.novelA.assetLinkagePanel.conflictEdgeDrift",
+  snapshot_relation_not_in_state: "components.novelA.assetLinkagePanel.conflictSnapshotNotInState",
+  graph_edge_missing: "components.novelA.assetLinkagePanel.conflictGraphEdgeMissing",
+  graph_edge_unbacked: "components.novelA.assetLinkagePanel.conflictGraphEdgeUnbacked",
 } as const
 
 export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
+  const { t } = useTranslation()
   const resolved = useMemo<AssetLinkageAuditResult>(
     () =>
       result ??
@@ -48,43 +50,49 @@ export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
       <header className="space-y-1">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
           <Link2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          资产联动一致性（只读诊断）
+          {t("components.novelA.assetLinkagePanel.title")}
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="asset-linkage-scope">
-          只比对、不改写：资产产物为带内容指纹的不可变快照，如需重建请使用上方迁移入口；关系语义统一标记为「未分类」，不自动猜测种类。
+          {t("components.novelA.assetLinkagePanel.scope")}
           <span className="sr-only">contentHash unknown</span>
         </p>
       </header>
 
       <p className="text-xs text-muted-foreground" data-testid="asset-linkage-summary">
-        角色状态关系边：
+        {t("components.novelA.assetLinkagePanel.summaryDerivedLabel")}
         <b className="text-foreground">
           {resolved.derivedEdgeCount === null ? (
             <>
-              不适用（未装载）
-              <span className="sr-only">N/A（未装载）</span>
+              {t("components.novelA.assetLinkagePanel.notApplicableUnloaded")}
+              <span className="sr-only">{t("components.novelA.assetLinkagePanel.srNotApplicableUnloaded")}</span>
             </>
-          ) : `${resolved.derivedEdgeCount} 条`}
-        </b>{" "}
-        · 已存产物：
+          ) : (
+            t("components.novelA.assetLinkagePanel.edgeCount", { count: resolved.derivedEdgeCount })
+          )}
+        </b>
+        {t("components.novelA.assetLinkagePanel.summaryArtifactLabel")}
         <b className="text-foreground">
           {resolved.artifactEdgeCount === null ? (
             <>
-              不适用（未迁移）
-              <span className="sr-only">N/A（未迁移）</span>
+              {t("components.novelA.assetLinkagePanel.notApplicableUnmigrated")}
+              <span className="sr-only">{t("components.novelA.assetLinkagePanel.srNotApplicableUnmigrated")}</span>
             </>
-          ) : `${resolved.artifactEdgeCount} 条`}
-        </b>{" "}
-        · 冲突：<b className="text-foreground">{conflictCount}</b> 条
+          ) : (
+            t("components.novelA.assetLinkagePanel.edgeCount", { count: resolved.artifactEdgeCount })
+          )}
+        </b>
+        {t("components.novelA.assetLinkagePanel.summaryConflictsLabel")}
+        <b className="text-foreground">{conflictCount}</b>
+        {t("components.novelA.assetLinkagePanel.summaryConflictsUnit")}
       </p>
 
       {unloaded ? (
         <p className="text-xs text-muted-foreground" data-testid="asset-linkage-unloaded">
-          角色状态尚未装载：比对面整段不适用，不能当成「暂无不一致」。
+          {t("components.novelA.assetLinkagePanel.unloadedNotice")}
         </p>
       ) : conflictCount === 0 ? (
         <p className="text-xs text-success-foreground" data-testid="asset-linkage-clean">
-          暂未发现联动不一致（缺失面见下方不适用说明，不要当成「全部一致」）。
+          {t("components.novelA.assetLinkagePanel.cleanNotice")}
         </p>
       ) : (
         <ul className="space-y-1.5" data-testid="asset-linkage-conflicts">
@@ -94,7 +102,7 @@ export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
               data-testid={`asset-linkage-conflict-${conflict.code}-${index}`}
               className="rounded border border-warning/40 bg-warning/5 p-2 text-xs text-warning-foreground"
             >
-              <b>{CONFLICT_CODE_LABEL[conflict.code]}</b>
+              <b>{t(CONFLICT_CODE_LABEL_KEY[conflict.code])}</b>
               <span className="sr-only">{conflict.code}</span> · {conflict.left}
               {conflict.right ? ` → ${conflict.right}` : ""}
               <div className="mt-0.5 text-xs text-muted-foreground">{conflict.detail}</div>
@@ -105,11 +113,14 @@ export function AssetLinkagePanel({ result, input }: AssetLinkagePanelProps) {
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="asset-linkage-na">
         <li className="font-medium text-foreground">
-          不适用与非冲突说明<span className="sr-only">N/A</span>
+          {t("components.novelA.assetLinkagePanel.naHeading")}
+          <span className="sr-only">N/A</span>
         </li>
-        {resolved.na.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
+        {resolved.naItems
+          ? resolved.naItems.map((item, index) => (
+              <li key={`${item.key}-${index}`}>{t(item.key, { ...item.params, defaultValue: item.fallback })}</li>
+            ))
+          : resolved.na.map((line) => <li key={line}>{line}</li>)}
       </ul>
     </section>
   )

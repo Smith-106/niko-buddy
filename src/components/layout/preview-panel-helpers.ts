@@ -1,3 +1,4 @@
+import i18n from "@/i18n"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { parseChapterMeta } from "@/lib/novel/chapter"
@@ -6,16 +7,24 @@ import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { makeChapterFileName } from "@/lib/wiki-filename"
 import type { FileNode } from "@/types/wiki"
 
+const READ_ONLY_AUTO_GENERATED_SEGMENTS = [
+  "/reviews/",
+  "/reports/",
+  "/snapshots/",
+  "/.novel/",
+  "/.niko-buddy/",
+] as const
+
 export function inferEditorMode(path: string): "read" | "edit" {
-  const normalized = path.replace(/\\/g, "/")
-  // QM 为当前知识根，wiki 为 legacy——两者都进编辑模式
-  if (
-    normalized.includes("/QM/chapters/") || normalized.includes("/wiki/chapters/") ||
-    normalized.includes("/QM/outlines/") || normalized.includes("/wiki/outlines/")
-  ) {
-    return "edit"
+  const normalized = path.trim().replace(/\\/g, "/")
+  if (!normalized) return "read"
+  const wrapped = normalized.startsWith("/") ? normalized : `/${normalized}`
+  // wikilink-markdown-codec 已提供无损双链编解码：所有章节/大纲/设定/角色/世界观 .md 默认进入编辑态，
+  // 仅明确只读的自动生成审稿/报告/快照及内部元数据目录保持阅读态。
+  if (READ_ONLY_AUTO_GENERATED_SEGMENTS.some((segment) => wrapped.includes(segment))) {
+    return "read"
   }
-  return "read"
+  return "edit"
 }
 
 // 选中文本去AI味/AI润色入口：组件级 deadline（统一约束 HTTP 与 Claude-CLI 通道，
@@ -25,9 +34,9 @@ export const DE_AI_SELECTION_TIMEOUT_MS = 90_000
 // 区分「模型全程零输出（疑似网络黑洞/冷启动失败）」与「部分生成后超时」的中文报错。
 export function selectionTimeoutMessage(label: string, gotAnyToken: boolean): string {
   if (gotAnyToken) {
-    return `${label}生成超时：已收到部分内容但 90 秒内未完成。请缩短选中文本或更换更快的模型后重试。`
+    return i18n.t("components.layout.previewPanelHelpers.selectionPartialTimeout", { label })
   }
-  return `${label}超时：模型在 90 秒内未返回任何内容，可能网络不通或代理不可达（本地代理 127.0.0.1:8756 未响应）、模型服务不可用或冷启动失败。请检查网络与模型设置后重试。`
+  return i18n.t("components.layout.previewPanelHelpers.selectionNoTokenTimeout", { label })
 }
 
 export function isChapterPath(path: string): boolean {
@@ -250,9 +259,9 @@ export interface ChapterAdoptionBegin {
 /** 仅内部编排错误，不新增 novel/draft/ingest 状态。 */
 export class ChapterAdoptionUnavailableError extends Error {
   constructor(readonly reason: "cancelled" | "relocated", readonly relocation: ChapterTargetRelocation | null = null) {
-    super(reason === "relocated"
-      ? "已确认章节在等待旧写入时发生路径迁移，请重新确认采纳目标"
-      : "编辑区已离开：本次采纳尚未写入，请重新确认后再试")
+    super(i18n.t(reason === "relocated"
+      ? "components.layout.previewPanelHelpers.adoptionRelocated"
+      : "components.layout.previewPanelHelpers.adoptionCancelled"))
   }
 }
 
@@ -609,7 +618,7 @@ export function settleChapterAdoptionRecoveryAfterRead(coordinator: ChapterWrite
       ...recovery,
       buffer: undefined,
       adoptionCommitted: false,
-      message: "章节采纳已读回；未提交标题已保留，请检查后继续编辑或保存。",
+      message: i18n.t("components.layout.previewPanelHelpers.adoptionReadBackRetainedTitle"),
     })
   } else coordinator.dropRecovery(path)
 }
@@ -630,7 +639,7 @@ export function settleChapterRecoveryBodyWrite(
       ...recovery,
       buffer: undefined,
       adoptionCommitted: false,
-      message: "正文已保存；未提交标题已保留，请继续编辑或确认标题。",
+      message: i18n.t("components.layout.previewPanelHelpers.bodySavedRetainedTitle"),
     })
   } else coordinator.dropRecovery(path)
 }

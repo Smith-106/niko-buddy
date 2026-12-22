@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react"
+import { useTranslation } from "react-i18next"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { bindCharacterAura, listBindableNovelCharacters, listCharacterAuras } from "@/lib/novel/character"
@@ -12,6 +13,14 @@ import { toast } from "@/lib/toast"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import type { ChapterSelectionData } from "./use-character-extraction"
 import { logger, toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
+
+const STYLE_PROGRESS_RULES: ReadonlyArray<readonly [RegExp, number]> = [
+  [/读取章节列表…/, 10],
+  [/读取/, 25],
+  [/正在分析作品文风…/, 50],
+  [/保存文风画像…/, 90],
+]
 
 export interface UseLibraryOperationsParams {
   currentProjectPath: string | null
@@ -62,36 +71,36 @@ async function runExtractStyleOperation(
   }, abortController)
   useBookAnalysisStore.getState().updateTaskBookData(taskId, selectedLibraryBook.id, [])
   useBookAnalysisStore.getState().updateTaskProgress(taskId, {
-    stage: "extracting_style", stageLabel: "提取文风", percentage: 0,
+    stage: "extracting_style", stageLabel: i18n.t("components.novelHooks.libraryOperations.extractingStyle"), percentage: 0,
   })
   try {
-    const progressMap: Record<string, number> = {
-      "读取章节列表…": 10, "读取": 25, "正在分析作品文风…": 50, "保存文风画像…": 90,
-    }
     const profile = await analyzeWritingStyle(selectedLibraryBook.path, llmConfig, {
       signal: abortController.signal,
       onProgress: (msg) => {
-        const pct = Object.entries(progressMap).find(([k]) => msg.includes(k))?.[1]
+        const pct = STYLE_PROGRESS_RULES.find(([pattern]) => pattern.test(msg))?.[1]
         if (pct !== undefined) {
           useBookAnalysisStore.getState().updateTaskProgress(taskId, {
-            stage: "extracting_style", stageLabel: "提取文风", percentage: pct, currentItem: msg,
+            stage: "extracting_style", stageLabel: i18n.t("components.novelHooks.libraryOperations.extractingStyle"), percentage: pct, currentItem: msg,
           })
         }
       },
     })
     useBookAnalysisStore.getState().updateTaskStyleProfile(taskId, profile)
     useBookAnalysisStore.getState().updateTaskProgress(taskId, {
-      stage: "extracting_style", stageLabel: "提取文风", percentage: 100, currentItem: "完成",
+      stage: "extracting_style",
+      stageLabel: i18n.t("components.novelHooks.libraryOperations.extractingStyle"),
+      percentage: 100,
+      currentItem: i18n.t("components.novelHooks.libraryOperations.done"),
     })
     useBookAnalysisStore.getState().completeTask(taskId)
-    toast.success("已提取作品文风。")
+    toast.success(i18n.t("components.novelHooks.libraryOperations.styleExtracted"))
     await reloadLibraryState()
     useBookAnalysisStore.getState().triggerSidebarRefresh()
   } catch (err) {
     const msg = toErrorMessage(err)
-    console.error("[文风提取失败]", msg)
+    console.error("[style-extraction-failed]", msg)
     useBookAnalysisStore.getState().errorTask(taskId, msg)
-    toast.error(`提取文风失败：${msg}`)
+    toast.error(i18n.t("components.novelHooks.libraryOperations.extractStyleFailed", { error: msg }))
   }
 }
 
@@ -105,26 +114,29 @@ async function runToggleStyleOperation(
   try {
     if (enabled) {
       await setEnabledWritingStyle(currentProjectPath, null)
-      toast.success("已取消启用该文风。")
+      toast.success(i18n.t("components.novelHooks.libraryOperations.styleDisabled"))
     } else {
       if (enabledStyle && enabledStyle.sourceBook !== selectedLibraryBook.metadata.title) {
         const confirmed = await requestConfirm(
-          `当前已启用《${enabledStyle.sourceBook}》的文风。启用《${selectedLibraryBook.metadata.title}》的文风后，AI 会话将改用新的文风约束。是否继续？`,
+          i18n.t("components.novelHooks.libraryOperations.switchStyleConfirm", {
+            current: enabledStyle.sourceBook,
+            next: selectedLibraryBook.metadata.title,
+          }),
         )
         if (!confirmed) return
       }
       const preset = await upsertWritingStylePreset(currentProjectPath, {
-        name: `${selectedLibraryBook.metadata.title} · 文风`,
+        name: i18n.t("components.novelHooks.libraryOperations.stylePresetName", { title: selectedLibraryBook.metadata.title }),
         sourceBook: selectedLibraryBook.metadata.title,
         profile: selectedLibraryBook.styleProfile!,
       })
       await setEnabledWritingStyle(currentProjectPath, preset.id)
-      toast.success("已启用该文风，生成时会按此文风写作。")
+      toast.success(i18n.t("components.novelHooks.libraryOperations.styleEnabled"))
     }
     useWikiStore.getState().bumpDataVersion()
     await reloadLibraryState()
   } catch (err) {
-    toast.error(`操作失败：${toErrorMessage(err)}`)
+    toast.error(i18n.t("components.novelHooks.libraryOperations.operationFailed", { error: toErrorMessage(err) }))
   }
 }
 
@@ -157,21 +169,21 @@ async function runAddSkillsToSoulOperation(
     ? selectedLibraryBook.characters.find((item) => item.id === selectedSkill.characterId || item.name === selectedSkill.characterName)
     : null
   if (!selectedSkill || !selectedCharacter) {
-    toast.info("未找到当前角色的 Skill，请重新提取角色。")
+    toast.info(i18n.t("components.novelHooks.libraryOperations.skillNotFound"))
     return
   }
   if (selectedLibraryBook.addedAuraCharacterIds.includes(selectedCharacter.id)) {
-    toast.info(`「${selectedCharacter.name}」已加入自定义灵魂库，无需重复加入。`)
+    toast.info(i18n.t("components.novelHooks.libraryOperations.alreadyInSoulLibrary", { name: selectedCharacter.name }))
     return
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- UI guard: toast when selected book has no extracted character skills */
   if (selectedLibraryBook.skills.length === 0) {
-    toast.info("当前作品还没有可加入的角色 Skill，请先提取角色。")
+    toast.info(i18n.t("components.novelHooks.libraryOperations.noSkillsAvailable"))
     return
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- UI guard: toast when selected book has no extracted characters */
   if (selectedLibraryBook.characters.length === 0) {
-    toast.info("当前作品没有角色数据，请先提取角色。")
+    toast.info(i18n.t("components.novelHooks.libraryOperations.noCharactersData"))
     return
   }
   setAddingToSoul(true)
@@ -180,17 +192,17 @@ async function runAddSkillsToSoulOperation(
       currentProjectPath, selectedLibraryBook.metadata, selectedLibraryBook.characters, selectedLibraryBook.skills, [skillId],
     )
     if (imported.length === 0) {
-      toast.info(`「${selectedCharacter.name}」已加入自定义灵魂库，无需重复加入。`)
+      toast.info(i18n.t("components.novelHooks.libraryOperations.alreadyInSoulLibrary", { name: selectedCharacter.name }))
     } else {
       recordImportedAuraIds(imported, selectedLibraryBook.id, selectedCharacter, importedAuraIdByCharacter)
       await refreshProjectState(currentProjectPath)
-      toast.success(`已将「${imported[0]?.characterName ?? selectedCharacter.name}」加入自定义灵魂库。`)
+      toast.success(i18n.t("components.novelHooks.libraryOperations.addedToSoulLibrary", { name: imported[0]?.characterName ?? selectedCharacter.name }))
     }
     await reloadLibraryState()
   } catch (err) {
     const msg = toErrorMessage(err)
-    console.error("[加入灵魂库失败]", msg)
-    toast.error(`添加失败：${msg}`)
+    console.error("[add-to-soul-library-failed]", msg)
+    toast.error(i18n.t("components.novelHooks.libraryOperations.addFailed", { error: msg }))
   } finally {
     setAddingToSoul(false)
   }
@@ -212,7 +224,7 @@ async function runBindCharacterOperation(
     const nextBindableCharacters = await listBindableNovelCharacters(currentProjectPath)
     setBindableCharacters(nextBindableCharacters)
     if (nextBindableCharacters.length === 0) {
-      toast.info("请先在大纲中添加人物小传或人物设定，再绑定角色技能。")
+      toast.info(i18n.t("components.novelHooks.libraryOperations.addCharactersInOutlineFirst"))
       return
     }
     const cacheKey = `${selectedLibraryBook.id}:${character.id}`
@@ -227,7 +239,7 @@ async function runBindCharacterOperation(
         ?? customMatches[0]?.id
     }
     if (!resolvedAuraId) {
-      toast.info("请先将该角色技能加入自定义灵魂库，再绑定到小说人物。")
+      toast.info(i18n.t("components.novelHooks.libraryOperations.addToSoulFirst"))
       return
     }
     const targetName = targetCharacterName && nextBindableCharacters.includes(targetCharacterName)
@@ -235,10 +247,10 @@ async function runBindCharacterOperation(
       : nextBindableCharacters[0]
     await bindCharacterAura(currentProjectPath, { characterName: targetName, auraId: resolvedAuraId })
     await refreshProjectState(currentProjectPath)
-    toast.success(`已将「${character.name}」绑定到小说人物「${targetName}」。`)
+    toast.success(i18n.t("components.novelHooks.libraryOperations.characterBound", { source: character.name, target: targetName }))
     await reloadLibraryState()
   } catch (err) {
-    toast.error(`绑定失败：${toErrorMessage(err)}`)
+    toast.error(i18n.t("components.novelHooks.libraryOperations.bindFailed", { error: toErrorMessage(err) }))
   }
 }
 
@@ -251,7 +263,7 @@ async function runDeleteBookOperation(
   reloadLibraryState: () => Promise<void>,
 ): Promise<void> {
   const confirmed = await requestConfirm(
-    `确认删除作品"${book.metadata.title}"吗？\n\n这将删除：\n- 所有角色信息\n- 所有生成的 Skills\n- 分析元数据\n\n此操作无法撤销。`,
+    i18n.t("components.novelHooks.libraryOperations.deleteBookConfirm", { title: book.metadata.title }),
   )
   if (!confirmed) return
   try {
@@ -261,11 +273,15 @@ async function runDeleteBookOperation(
       setSelectedBookId(null)
       setSelectedCharacterId(null)
     }
-    toast.success(cleaned > 0 ? `已删除作品「${book.metadata.title}」，并清理了 ${cleaned} 个孤儿灵魂` : `已删除作品「${book.metadata.title}」`)
+    toast.success(
+      cleaned > 0
+        ? i18n.t("components.novelHooks.libraryOperations.bookDeletedWithOrphans", { title: book.metadata.title, count: cleaned })
+        : i18n.t("components.novelHooks.libraryOperations.bookDeleted", { title: book.metadata.title }),
+    )
     await reloadLibraryState()
   } catch (err) {
     console.error("Failed to delete book:", err)
-    toast.error("删除作品失败，请稍后重试")
+    toast.error(i18n.t("components.novelHooks.libraryOperations.deleteBookFailed"))
   }
 }
 
@@ -283,7 +299,7 @@ async function runReextractCharactersOperation(
     )
   ).sort((a, b) => a.id.localeCompare(b.id))
   if (chapters.length === 0) {
-    toast.error("未找到章节文件，无法重新提取。")
+    toast.error(i18n.t("components.novelHooks.libraryOperations.noChapterFilesForReextract"))
     return
   }
   const abortController = new AbortController()
@@ -309,6 +325,7 @@ export function useLibraryOperations({
   currentProjectPath, selectedLibraryBook, libraryState, setLibraryState,
   setSelectedBookId, setSelectedCharacterId, setChapterSelectionData, llmConfig, startTask,
 }: UseLibraryOperationsParams) {
+  const { t } = useTranslation()
   const [styleExtracting, setStyleExtracting] = useState(false)
   const [addingToSoul, setAddingToSoul] = useState(false)
   const [bindingCharacter, setBindingCharacter] = useState(false)
@@ -347,14 +364,14 @@ export function useLibraryOperations({
 
   const handleLibraryExtractStyle = useCallback(async () => {
     if (!currentProjectPath || !selectedLibraryBook || styleExtracting) return
-    if (!llmConfig?.apiKey) { toast.error("未配置可用模型，请先在设置中配置 LLM。"); return }
+    if (!llmConfig?.apiKey) { toast.error(t("components.novelHooks.libraryOperations.llmNotConfigured")); return }
     setStyleExtracting(true)
     try {
       await runExtractStyleOperation(currentProjectPath, selectedLibraryBook, llmConfig, reloadLibraryState)
     } finally {
       setStyleExtracting(false)
     }
-  }, [currentProjectPath, selectedLibraryBook, styleExtracting, llmConfig, reloadLibraryState])
+  }, [currentProjectPath, selectedLibraryBook, styleExtracting, llmConfig, reloadLibraryState, t])
 
   const handleLibraryToggleStyle = useCallback(async () => {
     if (!currentProjectPath || !selectedLibraryBook?.styleProfile) return
@@ -391,9 +408,9 @@ export function useLibraryOperations({
 
   const handleLibraryReextractCharacters = useCallback(async () => {
     if (!currentProjectPath || !selectedLibraryBook) return
-    if (!llmConfig) { toast.error("未配置可用模型，请先在设置中配置 LLM。"); return }
+    if (!llmConfig) { toast.error(t("components.novelHooks.libraryOperations.llmNotConfigured")); return }
     await runReextractCharactersOperation(currentProjectPath, selectedLibraryBook, startTask, setChapterSelectionData)
-  }, [currentProjectPath, selectedLibraryBook, llmConfig, startTask, setChapterSelectionData])
+  }, [currentProjectPath, selectedLibraryBook, llmConfig, startTask, setChapterSelectionData, t])
 
   return {
     styleExtracting, addingToSoul, bindingCharacter, bindableCharacters,

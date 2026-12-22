@@ -437,10 +437,10 @@ export function BookAnalysisLibraryLayout({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-muted/20 lg:flex-row">
-      <div role="region" aria-label="拆文库" className="flex min-w-0 flex-1 flex-col">
+      <div role="region" aria-label={t("components.novelB.bookAnalysisLibraryLayout.title")} className="flex min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-5 py-3">
           <div>
-            <h1 className="text-xl font-semibold">拆文库</h1>
+            <h1 className="text-xl font-semibold">{t("components.novelB.bookAnalysisLibraryLayout.title")}</h1>
             <p className="mt-1 text-xs text-muted-foreground">{t("bookAnalysis.libraryManageHint")}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -458,17 +458,17 @@ export function BookAnalysisLibraryLayout({
               <>
                 <Button variant="outline" size="sm" onClick={onReextractCharacters} disabled={extractingCharacters}>
                   <Users className="mr-1.5 h-3.5 w-3.5" />
-                  {extractingCharacters ? "提取中..." : "重新提取角色"}
+                  {extractingCharacters ? t("components.novelB.bookAnalysisLibraryLayout.extracting") : t("components.novelB.bookAnalysisLibraryLayout.reextractCharacters")}
                 </Button>
                 <Button variant="outline" size="sm" onClick={onExtractStyle} disabled={extractingStyle}>
                   <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${extractingStyle ? "animate-spin" : ""}`} />
-                  {extractingStyle ? "提取中..." : "重新提取文风"}
+                  {extractingStyle ? t("components.novelB.bookAnalysisLibraryLayout.extracting") : t("components.novelB.bookAnalysisLibraryLayout.reextractStyle")}
                 </Button>
               </>
             )}
             <Button variant={selectedBook ? "default" : "outline"} onClick={onImportNovel}>
               <Plus className="mr-2 h-4 w-4" />
-              导入小说
+              {t("components.novelB.bookAnalysisLibraryLayout.importNovel")}
             </Button>
           </div>
         </header>
@@ -491,7 +491,10 @@ export function BookAnalysisLibraryLayout({
               <div>
                 <h3 className="text-lg font-semibold">{selectedBook.metadata.title}</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {selectedBook.metadata.totalChapters} 章 · {selectedBook.metadata.totalWords.toLocaleString()} 字
+                  {t("components.novelB.bookAnalysisLibraryLayout.bookStats", {
+                    chapters: selectedBook.metadata.totalChapters,
+                    words: selectedBook.metadata.totalWords.toLocaleString(),
+                  })}
                 </p>
               </div>
               <BookAnalysisStyleCard

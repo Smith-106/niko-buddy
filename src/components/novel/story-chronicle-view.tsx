@@ -447,7 +447,7 @@ function ChronicleFilterToolbar({
             value={rangeFrom}
             onChange={(e) => onRangeFromChange(e.target.value)}
             placeholder="1"
-            className="w-14 rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-foreground"
+            className="min-h-6 w-14 rounded-md border border-border bg-background px-1.5 py-1 text-xs text-foreground"
           />
           <span>-</span>
           <input
@@ -458,7 +458,7 @@ function ChronicleFilterToolbar({
             value={rangeTo}
             onChange={(e) => onRangeToChange(e.target.value)}
             placeholder="∞"
-            className="w-14 rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-foreground"
+            className="min-h-6 w-14 rounded-md border border-border bg-background px-1.5 py-1 text-xs text-foreground"
           />
         </div>
       </div>

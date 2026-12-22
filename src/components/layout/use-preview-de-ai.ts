@@ -262,7 +262,7 @@ async function executeDeAiSaveDraftFlow(opts: {
     opts.setDeAiPreviewOpen(false)
   })
   if (admission.kind === "fenced") {
-    opts.setSaveStatus("去AI味草稿未另存：目标路径正在写入，请稍后重试")
+    opts.setSaveStatus(opts.t("components.layout.usePreviewDeAi.saveDraftFenced"))
     return
   }
   try {
@@ -271,7 +271,7 @@ async function executeDeAiSaveDraftFlow(opts: {
     if (opts.mountedRef.current && opts.selectedFileRef.current !== null && normalizePath(opts.selectedFileRef.current) === normalizePath(opts.selectedFile)) {
       opts.setSaveStatus(formatOperationError(opts.t, err))
     }
-    console.error("另存去AI味草稿失败:", toErrorMessage(err))
+    console.error(opts.t("components.layout.usePreviewDeAi.saveDraftFailedLog"), toErrorMessage(err))
   }
 }
 
@@ -312,7 +312,7 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
     const failDeAi = (error: unknown) => {
       if (!mountedRef.current || isStale() || selectedFileRef.current !== sourceFile) return
       deAiAbortRef.current = null
-      console.error("去AI味处理失败:", toErrorMessage(error))
+      console.error(t("components.layout.usePreviewDeAi.processFailedLog"), toErrorMessage(error))
       setSaveStatus(formatDeAiFailedStatusText(t, error))
       setDeAiProcessing(false)
     }
@@ -339,7 +339,7 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
       let loadUnifiedDeAiSkillPrompt: typeof import("@/lib/novel/de-ai").loadUnifiedDeAiSkillPrompt
       ;({ loadUnifiedDeAiSkillPrompt, buildDeAiEditMessages, parseDeAiEditPlanChecked, applyDeAiSpanEdits, extractDeAiChapterBody } = await import("@/lib/novel/de-ai"))
       if (isStale() || selectedFileRef.current !== sourceFile) return
-      customDeAiSkill = await loadUnifiedDeAiSkillPrompt(project?.path ?? null, "去AI味润色", undefined)
+      customDeAiSkill = await loadUnifiedDeAiSkillPrompt(project?.path ?? null, t("components.layout.usePreviewDeAi.deAiPolishPrompt"), undefined)
     } catch (err) { failDeAi(err); return }
     if (isStale() || selectedFileRef.current !== sourceFile) return
 
@@ -371,7 +371,7 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
         source: deAiSourceContent || fileContent, projectPath: project?.path ?? null, openPreview: false, isCancelled,
         onError: (err) => {
           if (isCancelled()) return
-          console.error("去AI味处理失败:", toErrorMessage(err))
+          console.error(t("components.layout.usePreviewDeAi.processFailedLog"), toErrorMessage(err))
           setSaveStatus(formatDeAiFailedStatusText(t, err))
           setDeAiProcessing(false)
         },
@@ -394,11 +394,11 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
   const handleDeAiBatchStart = useCallback(async () => {
     if (!project || batchRunning || deAiBatchActionBusyRef.current) return
     const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
-    if (!hasUsableLlm(llmConfig)) { setSaveStatus("未配置可用的 AI 模型，无法批量去AI味"); return }
+    if (!hasUsableLlm(llmConfig)) { setSaveStatus(t("components.layout.usePreviewDeAi.batchNoModel")); return }
     const sourceFile = selectedFileRef.current
     const controller = new AbortController()
     batchAbortRef.current = controller
-    setBatchRunning(true); setBatchProgress(null); setBatchSummary(null); setBatchDialogOpen(true); setSaveStatus("批量去AI味处理中...")
+    setBatchRunning(true); setBatchProgress(null); setBatchSummary(null); setBatchDialogOpen(true); setSaveStatus(t("components.layout.usePreviewDeAi.batchRunning"))
     try {
       const summary = await runDeAiBatch(project.path, { llmConfig, onProgress: (p) => { if (mountedRef.current) setBatchProgress(p) }, signal: controller.signal })
       if (!mountedRef.current) return
@@ -406,8 +406,8 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
       await refreshBatchChapters()
       if (mountedRef.current && selectedFileRef.current === sourceFile) {
         setSaveStatus(summary.phase === "paused"
-          ? `批量去AI味已中止（完成 ${summary.processed} 章）`
-          : `批量去AI味完成：${summary.processed} 章成功，${summary.failed.length} 章失败，${summary.skipped} 章跳过`)
+          ? t("components.layout.usePreviewDeAi.batchPaused", { processed: summary.processed })
+          : t("components.layout.usePreviewDeAi.batchCompleted", { processed: summary.processed, failed: summary.failed.length, skipped: summary.skipped }))
       }
     } catch (error) {
       if (mountedRef.current && selectedFileRef.current === sourceFile) setSaveStatus(formatOperationError(t, error))
@@ -424,7 +424,7 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
       project, batchRunning, deAiBatchActionBusyRef, selectedFileRef, mountedRef, setDeAiBatchActionBusy, setSaveStatus, refreshBatchChapters, bumpDataVersion, t,
       action: async (pp) => {
         const result = await acceptAllDeAiBatchDrafts(pp)
-        return `批量回填完成：${result.accepted} 章已写回，${result.skipped} 章跳过`
+        return t("components.layout.usePreviewDeAi.batchAcceptAllDone", { accepted: result.accepted, skipped: result.skipped })
       },
     })
   }, [batchRunning, bumpDataVersion, deAiBatchActionBusyRef, mountedRef, project, refreshBatchChapters, selectedFileRef, setDeAiBatchActionBusy, setSaveStatus, t])
@@ -432,14 +432,14 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
   const handleDeAiBatchAcceptChapter = useCallback(async (chapterNumber: number) => {
     await runDeAiGuardedBatchMutation({
       project, batchRunning, deAiBatchActionBusyRef, selectedFileRef, mountedRef, setDeAiBatchActionBusy, setSaveStatus, refreshBatchChapters, bumpDataVersion, t,
-      action: async (pp) => (await acceptDeAiBatchDraft(pp, chapterNumber)) ? `第 ${chapterNumber} 章已回填` : `第 ${chapterNumber} 章回填失败`,
+      action: async (pp) => t((await acceptDeAiBatchDraft(pp, chapterNumber)) ? "components.layout.usePreviewDeAi.batchChapterAccepted" : "components.layout.usePreviewDeAi.batchChapterAcceptFailed", { chapter: chapterNumber }),
     })
   }, [batchRunning, bumpDataVersion, deAiBatchActionBusyRef, mountedRef, project, refreshBatchChapters, selectedFileRef, setDeAiBatchActionBusy, setSaveStatus, t])
 
   const handleDeAiBatchRejectChapter = useCallback(async (chapterNumber: number) => {
     await runDeAiGuardedBatchMutation({
       project, batchRunning, deAiBatchActionBusyRef, selectedFileRef, mountedRef, setDeAiBatchActionBusy, setSaveStatus, refreshBatchChapters, t,
-      action: async (pp) => (await rejectDeAiBatchDraft(pp, chapterNumber)) ? `第 ${chapterNumber} 章已拒绝` : `第 ${chapterNumber} 章拒绝失败`,
+      action: async (pp) => t((await rejectDeAiBatchDraft(pp, chapterNumber)) ? "components.layout.usePreviewDeAi.batchChapterRejected" : "components.layout.usePreviewDeAi.batchChapterRejectFailed", { chapter: chapterNumber }),
     })
   }, [batchRunning, deAiBatchActionBusyRef, mountedRef, project, refreshBatchChapters, selectedFileRef, setDeAiBatchActionBusy, setSaveStatus, t])
 

@@ -4,12 +4,13 @@
 import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Star } from "lucide-react"
+import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { AgentCapabilityMatrixPanel } from "@/components/novel/agent-capability-matrix-panel"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { getAllDeAiSkills, loadDeAiSkillConfig, type DeAiSkill } from "@/lib/novel/de-ai"
-import { loadUserSkillConfig, SKILL_KIND_LABELS, type SkillKind, type UserSkill } from "@/lib/novel/skills"
+import { loadUserSkillConfig, resolveBuiltinWritingSkillDisplayName, SKILL_KIND_LABELS, type SkillKind, type UserSkill } from "@/lib/novel/skills"
 import { WRITING_PIPELINE_ROLES } from "@/lib/novel/tools"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -27,9 +28,9 @@ interface UnifiedSkillEntry {
   rawSkill: UserSkill | DeAiSkill
 }
 
-const unifiedSkillCategories: { id: UnifiedSkillCategory; label: string }[] = [
-  { id: "all", label: "全部" },
-  ...(Object.entries(SKILL_KIND_LABELS) as [SkillKind, string][]).map(([id, label]) => ({ id, label })),
+const unifiedSkillCategoryIds: UnifiedSkillCategory[] = [
+  "all",
+  ...(Object.keys(SKILL_KIND_LABELS) as SkillKind[]),
 ]
 
 function deAiSkillToEntry(skill: DeAiSkill): UnifiedSkillEntry {
@@ -71,6 +72,22 @@ function UnifiedSkillEntryCard({
   onSelect: (entry: UnifiedSkillEntry) => void
   onToggleFavorite: (entry: UnifiedSkillEntry) => void
 }) {
+  const { t } = useTranslation()
+  const rawDeAi = entry.type === "de-ai" ? (entry.rawSkill as DeAiSkill) : null
+  const builtInTemplateId =
+    rawDeAi && rawDeAi.source === "built-in" && !rawDeAi.updatedAt ? rawDeAi.templateId : undefined
+  const displayName = builtInTemplateId
+    ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${builtInTemplateId}.name`, {
+        defaultValue: entry.name,
+      })
+    : entry.type === "writing"
+      ? resolveBuiltinWritingSkillDisplayName(entry.rawSkill as UserSkill, t)
+      : entry.name
+  const displayDescription = builtInTemplateId
+    ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${builtInTemplateId}.description`, {
+        defaultValue: entry.description,
+      })
+    : entry.description
   return (
     <div
       data-testid={`unified-skill-entry-${entry.id}`}
@@ -84,14 +101,20 @@ function UnifiedSkillEntryCard({
         onClick={() => onSelect(entry)}
         className="w-full min-w-0 cursor-pointer pr-7 text-left"
       >
-        <span className="block truncate text-sm font-medium text-foreground">{entry.name}</span>
+        <span className="block truncate text-sm font-medium text-foreground">{displayName}</span>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-            {entry.kinds.map((kind) => SKILL_KIND_LABELS[kind]).join(" / ") || "未分类"}
+            {entry.kinds
+              .map((kind) =>
+                t(`components.novelFinal.runtimeLabels.skillMeta.kinds.${kind}`, {
+                  defaultValue: SKILL_KIND_LABELS[kind],
+                }),
+              )
+              .join(" / ") || t("skillLibrary.uncategorized")}
           </span>
         </div>
         <div className="mt-1 truncate text-xs text-muted-foreground">
-          {entry.description || "未填写说明"}
+          {displayDescription || t("components.skillLibrary.unifiedSidebar.noDescription")}
         </div>
       </button>
       <button
@@ -101,8 +124,8 @@ function UnifiedSkillEntryCard({
             ? "text-warning-foreground hover:text-warning-foreground"
             : "text-muted-foreground hover:text-foreground"
         }`}
-        aria-label={favorited ? "取消收藏" : "收藏"}
-        title={favorited ? "取消收藏" : "收藏"}
+        aria-label={favorited ? t("components.skillLibrary.unifiedSidebar.unfavorite") : t("components.skillLibrary.unifiedSidebar.favorite")}
+        title={favorited ? t("components.skillLibrary.unifiedSidebar.unfavorite") : t("components.skillLibrary.unifiedSidebar.favorite")}
         onClick={() => onToggleFavorite(entry)}
       >
         <Star
@@ -127,6 +150,7 @@ function UnifiedSkillFilterBar({
   onCategoryChange: (value: UnifiedSkillCategory) => void
   searchPlaceholder: string
 }) {
+  const { t } = useTranslation()
   return (
     <div className="shrink-0 border-b px-3 py-2">
       <input
@@ -138,19 +162,23 @@ function UnifiedSkillFilterBar({
         className="w-full rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {unifiedSkillCategories.map((item) => (
+        {unifiedSkillCategoryIds.map((id) => (
           <button
-            key={item.id}
+            key={id}
             type="button"
-            aria-pressed={category === item.id}
-            onClick={() => onCategoryChange(item.id)}
+            aria-pressed={category === id}
+            onClick={() => onCategoryChange(id)}
             className={`rounded-md border px-2 py-1 text-xs transition-colors ${
-              category === item.id
+              category === id
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border text-muted-foreground hover:bg-accent hover:text-foreground"
             }`}
           >
-            {item.label}
+            {id === "all"
+              ? t("components.skillLibrary.unifiedSidebar.all")
+              : t(`components.novelFinal.runtimeLabels.skillMeta.kinds.${id}`, {
+                  defaultValue: SKILL_KIND_LABELS[id],
+                })}
           </button>
         ))}
       </div>
@@ -211,7 +239,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
         if (cancelled) return
         setEntries([])
         setSkillsLoaded(false)
-        setLoadError("技能库加载失败")
+        setLoadError(i18n.t("components.skillLibrary.unifiedSidebar.loadFailed"))
       })
     return () => { cancelled = true }
   }, [dataVersion, project?.path])
@@ -275,7 +303,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
   return (
     <div data-testid="unified-skill-library-sidebar" className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-3 py-2">
-        <h2 className="text-sm font-semibold">技能库</h2>
+        <h2 className="text-sm font-semibold">{t("components.skillLibrary.unifiedSidebar.title")}</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">{t("skillLibrary.unifiedHint")}</p>
       </div>
       <UnifiedSkillFilterBar
@@ -290,7 +318,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
       ) : null}
       <details className="shrink-0 border-b px-3 py-2" data-testid="unified-skill-capability">
         <summary className="cursor-pointer text-xs text-muted-foreground">
-          Agent 能力矩阵（角色 × 技能）
+          {t("components.skillLibrary.unifiedSidebar.agentCapabilityMatrix")}
         </summary>
         <div className="mt-2">
           <AgentCapabilityMatrixPanel input={capabilityInput} />
@@ -299,7 +327,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filteredEntries.length === 0 ? (
           <div className="rounded-md border border-dashed p-3 text-xs leading-5 text-muted-foreground">
-            没有匹配的技能。
+            {t("components.skillLibrary.unifiedSidebar.noMatchingSkills")}
           </div>
         ) : null}
         {visibleSkillEntries.map((entry) => (

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
+import "@/i18n"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
 import type { CraftPresetDefinition, CraftPresetJournalEntry } from "@/lib/novel/skills/craft-preset-applier"
 import type { UserSkill } from "@/lib/novel/skills/skill-library"
@@ -67,22 +68,9 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, opts?: { defaultValue?: string; count?: number; id?: string; used?: number; budget?: number; name?: string }) => {
-      let text = opts?.defaultValue ?? _key
-      if (opts?.count !== undefined) text = text.replace("{{count}}", String(opts.count))
-      if (opts?.id !== undefined) text = text.replace("{{id}}", opts.id)
-      if (opts?.used !== undefined) text = text.replace("{{used}}", String(opts.used))
-      if (opts?.budget !== undefined) text = text.replace("{{budget}}", String(opts.budget))
-      if (opts?.name !== undefined) text = text.replace("{{name}}", opts.name)
-      return text
-    },
-  }),
-}))
-
 vi.mock("@/lib/novel/skills", () => ({
   BUILT_IN_CRAFT_PRESETS: [mocks.builtinPreset, mocks.secondPreset],
+  DEFAULT_BUILTIN_WRITING_SKILLS: [],
   applyCraftPresetToProject: mocks.applyCraftPresetToProject,
   computeMissingPresetSkills: mocks.computeMissingPresetSkills,
   computeRuntimeSkillBudgetTokens: mocks.computeRuntimeSkillBudgetTokens,
@@ -90,6 +78,8 @@ vi.mock("@/lib/novel/skills", () => ({
   loadCustomCraftPresets: mocks.loadCustomCraftPresets,
   loadUserSkillConfig: mocks.loadUserSkillConfig,
   parseCustomCraftPresetsJson: mocks.parseCustomCraftPresetsJson,
+  resolveBuiltinSkillTagDisplayLabel: (tag: string) => tag,
+  resolveBuiltinWritingSkillDisplayName: (skill: { name: string }) => skill.name,
   resolveEnabledWritingSkills: mocks.resolveEnabledWritingSkills,
   rollbackLastCraftPreset: mocks.rollbackLastCraftPreset,
   saveCustomCraftPresets: mocks.saveCustomCraftPresets,

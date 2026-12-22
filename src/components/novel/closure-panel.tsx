@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react"
+import type { TFunction } from "i18next"
+import { useTranslation } from "react-i18next"
 import { Network } from "lucide-react"
 
 import { normalizePath } from "@/lib/path-utils"
@@ -24,22 +26,24 @@ export interface ClosurePanelProps {
   readonly loader?: ClosureProjectionLoader
 }
 
-function storyTimeLabel(value: string): string {
+function storyTimeLabel(value: string, t: TFunction): string {
   const chapter = /^ch(\d+)$/i.exec(value)
-  return chapter ? `第 ${chapter[1]} 章` : "已记录"
+  return chapter
+    ? t("components.novelB.closurePanel.chapterNumber", { chapter: chapter[1] })
+    : t("components.novelB.closurePanel.recorded")
 }
 
-function modalityLabel(value: string): string {
-  if (value === "fact") return "事实"
-  if (value === "belief") return "看法"
-  if (value === "hypothesis") return "猜想"
-  return "已记录"
+function modalityLabel(value: string, t: TFunction): string {
+  if (value === "fact") return t("components.novelB.closurePanel.modalityFact")
+  if (value === "belief") return t("components.novelB.closurePanel.modalityBelief")
+  if (value === "hypothesis") return t("components.novelB.closurePanel.modalityHypothesis")
+  return t("components.novelB.closurePanel.recorded")
 }
 
-const KIND_LABEL: Record<ClosureKind, string> = {
-  "info-gap": "信息差",
-  "world-event": "世界事件",
-  ripple: "涟漪",
+const KIND_LABEL_KEY: Record<ClosureKind, string> = {
+  "info-gap": "components.novelB.closurePanel.kindInfoGap",
+  "world-event": "components.novelB.closurePanel.kindWorldEvent",
+  ripple: "components.novelB.closurePanel.kindRipple",
 }
 
 /** 结构面区块（内部组件，不导出：公开面只留 ClosurePanel）。 */
@@ -47,15 +51,17 @@ function ClosureSection({
   kind,
   rows,
   emptyText,
+  t,
 }: {
   readonly kind: ClosureKind
   readonly rows: readonly ClosureRow[]
   readonly emptyText: string
+  readonly t: TFunction
 }) {
   return (
     <div data-testid={`closure-panel-section-${kind}`} className="flex flex-col gap-1">
       <p className="text-xs font-medium text-muted-foreground">
-        {`${KIND_LABEL[kind]} · ${rows.length} 行`}
+        {t("components.novelB.closurePanel.sectionHeader", { kind: t(KIND_LABEL_KEY[kind]), count: rows.length })}
       </p>
       {rows.length === 0 ? (
         <p data-testid={`closure-panel-empty-${kind}`} className="text-xs text-muted-foreground">
@@ -74,8 +80,8 @@ function ClosureSection({
                 <li data-testid={`closure-na-detail-${row.id}`}>
                   {row.detail === null ? (
                     <>
-                      不适用：这一条没有详情，不编造。
-                      <span className="sr-only">N/A：详情（该真源无详情文本，不编造）</span>
+                      {t("components.novelB.closurePanel.naDetailVisible")}
+                      <span className="sr-only">{t("components.novelB.closurePanel.naDetailSr")}</span>
                     </>
                   ) : (
                     row.detail
@@ -84,51 +90,62 @@ function ClosureSection({
                 <li data-testid={`closure-na-chapter-${row.id}`}>
                   {row.chapterNumber === null ? (
                     <>
-                      不适用：这一条没有章号，不写成第 0 章。
-                      <span className="sr-only">N/A：章号（该真源不含章号字段，不写 0）</span>
+                      {t("components.novelB.closurePanel.naChapterVisible")}
+                      <span className="sr-only">{t("components.novelB.closurePanel.naChapterSr")}</span>
                     </>
                   ) : (
-                    `第 ${row.chapterNumber} 章`
+                    t("components.novelB.closurePanel.chapterNumber", { chapter: row.chapterNumber })
                   )}
                 </li>
                 <li data-testid={`closure-na-storytime-${row.id}`}>
                   {row.storyTime === null ? (
                     <>
-                      不适用：这一条没有故事时间。
-                      <span className="sr-only">N/A：故事时间（该真源不含故事时间字段）</span>
+                      {t("components.novelB.closurePanel.naStoryTimeVisible")}
+                      <span className="sr-only">{t("components.novelB.closurePanel.naStoryTimeSr")}</span>
                     </>
                   ) : (
                     <>
-                      {`故事时间 ${storyTimeLabel(row.storyTime)}`}
-                      <span className="sr-only">{`故事时间 ${row.storyTime}`}</span>
+                      {t("components.novelB.closurePanel.storyTimeValue", { value: storyTimeLabel(row.storyTime, t) })}
+                      <span className="sr-only">{t("components.novelB.closurePanel.storyTimeValue", { value: row.storyTime })}</span>
                     </>
                   )}
                 </li>
                 <li data-testid={`closure-na-modality-${row.id}`}>
                   {row.modality === null ? (
                     <>
-                      不适用：这一条没有事实、看法或猜想。
-                      <span className="sr-only">N/A：模态（该真源不含 fact/belief/hypothesis）</span>
+                      {t("components.novelB.closurePanel.naModalityVisible")}
+                      <span className="sr-only">{t("components.novelB.closurePanel.naModalitySr")}</span>
                     </>
                   ) : (
                     <>
-                      {`模态 ${modalityLabel(row.modality)}`}
-                      <span className="sr-only">{`模态 ${row.modality}`}</span>
+                      {t("components.novelB.closurePanel.modalityValue", { value: modalityLabel(row.modality, t) })}
+                      <span className="sr-only">{t("components.novelB.closurePanel.modalityValue", { value: row.modality })}</span>
                     </>
                   )}
                 </li>
                 <li>
-                  来源
+                  {t("components.novelB.closurePanel.sourceLabel")}
                   <span className="sr-only">{` ${row.source}`}</span>
                 </li>
                 {row.knownCount !== null && row.unknownCount !== null ? (
-                  <li>{`已知 ${row.knownCount} 人 · 未知 ${row.unknownCount} 人 · 关联 ${row.relatedIds.length} 条`}</li>
+                  <li>
+                    {t("components.novelB.closurePanel.infoGapCounts", {
+                      known: row.knownCount,
+                      unknown: row.unknownCount,
+                      related: row.relatedIds.length,
+                    })}
+                  </li>
                 ) : null}
                 {row.consequenceCount !== null ? (
                   <li>
-                    {`下游 ${row.consequenceCount} 个事件${
-                      row.relatedIds.length > 0 ? `：${row.relatedIds.join(" ")}` : ""
-                    }`}
+                    {row.relatedIds.length > 0
+                      ? t("components.novelB.closurePanel.rippleDownstreamWithIds", {
+                          count: row.consequenceCount,
+                          ids: row.relatedIds.join(" "),
+                        })
+                      : t("components.novelB.closurePanel.rippleDownstream", {
+                          count: row.consequenceCount,
+                        })}
                   </li>
                 ) : null}
               </ul>
@@ -141,6 +158,7 @@ function ClosureSection({
 }
 
 export function ClosurePanel({ projection, loader = loadClosureProjection }: ClosurePanelProps) {
+  const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const [loaded, setLoaded] = useState<ClosureProjection | null>(null)
@@ -188,69 +206,79 @@ export function ClosurePanel({ projection, loader = loadClosureProjection }: Clo
     <section data-testid="closure-panel" className="flex flex-col gap-2">
       <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
         <Network className="h-4 w-4" />
-        叙事结构（只读）
+        {t("components.novelB.closurePanel.title")}
       </h3>
       <p className="text-xs text-muted-foreground" data-testid="closure-panel-scope">
-        {`信息差 ${resolved.infoGaps.length} 行 · 世界事件 ${resolved.worldEvents.length} 行 · 涟漪 ${resolved.ripples.length} 行 · 合计 ${total} 行`}
+        {t("components.novelB.closurePanel.scopeSummary", {
+          infoGaps: resolved.infoGaps.length,
+          worldEvents: resolved.worldEvents.length,
+          ripples: resolved.ripples.length,
+          total,
+        })}
       </p>
       <p className="text-xs text-muted-foreground" data-testid="closure-panel-boundary">
-        只读叙事状态和事件时间线，不写盘、不造字段。涟漪只看直接因果，不把整条链都算进来。缺资料处写「不适用」。
+        {t("components.novelB.closurePanel.boundaryHint")}
         <span className="sr-only">.novel/narrative-state.json .novel/timeline.json causedBy N/A</span>
       </p>
 
       {!projection && project === null ? (
         <p className="text-xs text-muted-foreground" data-testid="closure-panel-no-project">
-          当前没有打开的项目：按空资料显示（计数为 0，缺的项逐条写不适用）。
+          {t("components.novelB.closurePanel.noProjectHint")}
         </p>
       ) : null}
 
       {error !== null ? (
         <p className="text-xs text-destructive" data-testid="closure-panel-error">
-          {`读取真源失败：${error}（按空真源渲染，不伪装成有数据）`}
+          {t("components.novelB.closurePanel.loadError", { error })}
         </p>
       ) : null}
 
       {pending ? (
         <p className="text-xs text-muted-foreground" data-testid="closure-panel-loading">
-          正在读取真源…（未拿到数据前不预填 0 行）
+          {t("components.novelB.closurePanel.loading")}
         </p>
       ) : (
         <>
           {total === 0 ? (
             <p className="text-xs text-muted-foreground" data-testid="closure-panel-empty">
-              三个结构面都没有行：真源为空或无数据（不造 0 行假装统计过）。
+              {t("components.novelB.closurePanel.allEmpty")}
             </p>
           ) : null}
 
           <ClosureSection
             kind="info-gap"
             rows={resolved.infoGaps}
-            emptyText="没有信息差行：叙事状态里没有任何「谁知道什么」的声明。"
+            emptyText={t("components.novelB.closurePanel.emptyInfoGap")}
+            t={t}
           />
           <ClosureSection
             kind="world-event"
             rows={resolved.worldEvents}
-            emptyText="没有世界事件行：时间线和叙事状态里都没有事件。"
+            emptyText={t("components.novelB.closurePanel.emptyWorldEvent")}
+            t={t}
           />
           <ClosureSection
             kind="ripple"
             rows={resolved.ripples}
-            emptyText="没有涟漪行：事件里没有因果链，所以没有下游后果。"
+            emptyText={t("components.novelB.closurePanel.emptyRipple")}
+            t={t}
           />
 
           <div className="flex flex-col gap-0.5">
             <p className="text-xs font-medium text-muted-foreground">
-              以下资料缺失或没有数据，所以标成不适用：
+              {t("components.novelB.closurePanel.missingSourcesHeading")}
             </p>
             {resolved.missingSources.length === 0 ? (
               <p className="text-xs text-muted-foreground" data-testid="closure-na-source-none">
-                无缺失真源：三个结构面都有真源。
+                {t("components.novelB.closurePanel.noMissingSources")}
               </p>
             ) : (
               <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
                 {resolved.missingSources.map((reason, index) => (
                   <li key={reason} data-testid={`closure-na-source-${index}`}>
-                    {`不适用：${reason.split("：")[0] || "缺资料"}`}
+                    {t("components.novelB.closurePanel.naSourceItem", {
+                      reason: reason.split("：")[0] || t("components.novelB.closurePanel.missingDataFallback"),
+                    })}
                     <span className="sr-only">{`N/A：${reason}`}</span>
                   </li>
                 ))}

@@ -24,6 +24,10 @@ import {
   type MilkdownRichHandle,
 } from "./milkdown-prosemirror-surface"
 import { MilkdownSlashPopover } from "./milkdown-slash-popover"
+import {
+  decodeWikilinksFromMilkdown,
+  encodeWikilinksForMilkdown,
+} from "./wikilink-markdown-codec"
 
 export interface MilkdownWysiwygEditorProps {
   content: string
@@ -590,9 +594,7 @@ export function MilkdownWysiwygEditor({
   defaultSurfaceMode = "wysiwyg",
 }: MilkdownWysiwygEditorProps) {
   useTranslation()
-  useEffect(() => {
-    ensureMilkdownNordLayerStyles()
-  }, [])
+  useEffect(() => { ensureMilkdownNordLayerStyles() }, [])
 
   const [draft, setDraft] = useState<string>(content)
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>(defaultSurfaceMode)
@@ -605,6 +607,7 @@ export function MilkdownWysiwygEditor({
   const richHandleRef = useRef<MilkdownRichHandle | null>(null)
   const prePreviewModeRef = useRef<"wysiwyg" | "source">(surfaceMode === "wysiwyg" ? "wysiwyg" : "source")
   const draftRef = useRef<string>(content)
+  const lastRichEncodedRef = useRef<{ decoded: string; encoded: string } | null>(null)
   const onSaveRef = useRef(onSave)
   const mountedRef = useRef(true)
   onSaveRef.current = onSave
@@ -612,15 +615,13 @@ export function MilkdownWysiwygEditor({
   useEffect(() => {
     setDraft(content)
     draftRef.current = content
+    lastRichEncodedRef.current = null
     setDirty(false)
     setSlashState(createClosedSlashMenuState())
   }, [content])
 
   const handleRichHandleReady = useCallback((h: MilkdownRichHandle | null) => { richHandleRef.current = h }, [])
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const commitSave = useCallback(() => {
     if (!mountedRef.current || readOnly) return
@@ -631,19 +632,28 @@ export function MilkdownWysiwygEditor({
   useTextareaSaveShortcut(textareaRef, commitSave)
 
   const handleTextChange = useCallback((next: string, cursorPos?: number) => {
+    lastRichEncodedRef.current = null
     setDraft(next); draftRef.current = next; setDirty(next !== content); onChange?.(next)
     if (typeof cursorPos === "number" && !readOnly) {
       setSlashState((prev) => computeSlashMenuState(next, cursorPos, prev.activeCategory))
     }
   }, [content, onChange, readOnly])
 
-  const handleRichSave = useCallback((next: string) => {
+  const handleRichSave = useCallback((encodedNext: string) => {
+    const next = decodeWikilinksFromMilkdown(encodedNext)
+    lastRichEncodedRef.current = { decoded: next, encoded: encodedNext }
     setDraft(next); draftRef.current = next; setDirty(false); onSaveRef.current(next)
   }, [])
 
-  const handleRichChange = useCallback((next: string) => {
+  const handleRichChange = useCallback((encodedNext: string) => {
+    const next = decodeWikilinksFromMilkdown(encodedNext)
+    lastRichEncodedRef.current = { decoded: next, encoded: encodedNext }
     setDraft(next); draftRef.current = next; onChange?.(next)
   }, [onChange])
+
+  const richDraft = lastRichEncodedRef.current?.decoded === draft
+    ? lastRichEncodedRef.current.encoded
+    : encodeWikilinksForMilkdown(draft)
 
   const openSlashMenuAtEnd = useCallback(() => {
     if (readOnly) return
@@ -656,7 +666,7 @@ export function MilkdownWysiwygEditor({
   const handleSelectSlashCommand = (cmd: ResolvedSlashCommand) => {
     setSlashState(createClosedSlashMenuState())
     if (wysiwygMode) {
-      if (!(richHandleRef.current?.insertMarkdown(cmd.snippet) ?? false)) {
+      if (!(richHandleRef.current?.insertMarkdown(encodeWikilinksForMilkdown(cmd.snippet)) ?? false)) {
         const prefix = draftRef.current.length > 0 && !draftRef.current.endsWith("\n") ? "\n" : ""
         handleTextChange(`${draftRef.current}${prefix}${cmd.snippet}`)
       }
@@ -702,7 +712,7 @@ export function MilkdownWysiwygEditor({
         <div className="flex-1 overflow-auto"><SafeMarkdownPreview markdown={draft} /></div>
       ) : wysiwygMode ? (
         <MilkdownRichEditorSlot
-          draft={draft} readOnly={readOnly} slashState={slashState} setSlashState={setSlashState}
+          draft={richDraft} readOnly={readOnly} slashState={slashState} setSlashState={setSlashState}
           onRichSave={handleRichSave} onRichChange={handleRichChange} onSaveShortcut={commitSave}
           onHandleReady={handleRichHandleReady} onSlashKey={openSlashMenuAtEnd}
           onSelectSlashCommand={handleSelectSlashCommand} onSlashCategoryChange={handleSlashCategoryChange}

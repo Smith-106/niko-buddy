@@ -14,6 +14,24 @@ import type { KnowledgeGap, SurprisingConnection } from "@/lib/graph-insights"
 import type { PageRankResult, ShortestPathResult } from "@/lib/graph-algorithms"
 import type { JsonCanvasImportPreview } from "@/lib/novel/export-kit"
 import type { GraphHoverChannel } from "./graph-hover-card"
+import zhLocale from "@/i18n/zh.json"
+
+const RESOLVED_ZH_KEYS = new Set([
+  "components.graph.graphViewStage.openProjectAction",
+  "components.graph.graphViewStage.goToSourcesAction",
+  "graph.nodeTypeDefault",
+  "graph.inspectorNoRelations",
+  "graph.inspectorOpenWiki",
+])
+
+function lookupZhLocale(key: string): string | undefined {
+  let o: unknown = zhLocale
+  for (const p of key.split(".")) {
+    if (o == null || typeof o !== "object") return undefined
+    o = (o as Record<string, unknown>)[p]
+  }
+  return typeof o === "string" ? o : undefined
+}
 
 const stageMocks = vi.hoisted(() => ({
   pickDirectory: vi.fn<() => Promise<string | null>>(),
@@ -36,8 +54,11 @@ const stageMocks = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      typeof opts?.defaultValue === "string" ? opts.defaultValue : key,
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (typeof opts?.defaultValue === "string") return opts.defaultValue
+      if (RESOLVED_ZH_KEYS.has(key)) return lookupZhLocale(key) ?? key
+      return key
+    },
   }),
 }))
 
@@ -164,7 +185,6 @@ import {
   GraphCanvasStage,
   GraphChapterTimelineBar,
   GraphEmptyStateView,
-  GraphFocusStatusBar,
   type GraphCanvasStageProps,
 } from "./graph-view-stage"
 import { GraphAlgoPanel, type GraphAlgoPanelProps } from "./graph-algo-panel"
@@ -502,66 +522,7 @@ describe("graph-view-stage — 空态/项目打开、Canvas 互操作、焦点�
     })
   })
 
-  it("GraphFocusStatusBar 与 GraphChapterTimelineBar 覆盖聚焦切换、深度选择、定时播放/暂停/重置与边界停止", () => {
-    const onEnableFocus = vi.fn()
-    const onSelectDepth = vi.fn()
-    const onShowFullGraph = vi.fn()
-
-    const { rerender } = render(
-      <GraphFocusStatusBar
-        focusActive={false}
-        focusNode={null}
-        hasNeighborhood={false}
-        displayNodeCount={3}
-        timelineNodeCount={10}
-        focusDepth={1}
-        onEnableFocus={onEnableFocus}
-        onSelectDepth={onSelectDepth}
-        onShowFullGraph={onShowFullGraph}
-      />,
-    )
-    fireEvent.click(screen.getByRole("button", { name: "聚焦模式" }))
-    expect(onEnableFocus).toHaveBeenCalledTimes(1)
-
-    // focusActive=true 但无 neighborhood -> 不渲染内容
-    rerender(
-      <GraphFocusStatusBar
-        focusActive
-        focusNode={null}
-        hasNeighborhood={false}
-        displayNodeCount={3}
-        timelineNodeCount={10}
-        focusDepth={1}
-        onEnableFocus={onEnableFocus}
-        onSelectDepth={onSelectDepth}
-        onShowFullGraph={onShowFullGraph}
-      />,
-    )
-    expect(screen.queryByTestId("graph-focus-depth-1")).toBeNull()
-
-    // 正常聚焦态：1跳/2跳切换与全图按钮
-    rerender(
-      <GraphFocusStatusBar
-        focusActive
-        focusNode={NODES[0]}
-        hasNeighborhood
-        displayNodeCount={3}
-        timelineNodeCount={10}
-        focusDepth={2}
-        onEnableFocus={onEnableFocus}
-        onSelectDepth={onSelectDepth}
-        onShowFullGraph={onShowFullGraph}
-      />,
-    )
-    fireEvent.click(screen.getByTestId("graph-focus-depth-1"))
-    fireEvent.click(screen.getByTestId("graph-focus-depth-2"))
-    fireEvent.click(screen.getByRole("button", { name: "全图" }))
-    expect(onSelectDepth).toHaveBeenCalledWith(1)
-    expect(onSelectDepth).toHaveBeenCalledWith(2)
-    expect(onShowFullGraph).toHaveBeenCalledTimes(1)
-
-    cleanup()
-
+  it("GraphChapterTimelineBar 覆盖定时播放/暂停/滑块拖动/重置与边界停止", () => {
     // GraphChapterTimelineBar 定时器播放、暂停、滑块拖动、重置与退化区间停播
     vi.useFakeTimers()
     const onChangeMaxChapter = vi.fn()

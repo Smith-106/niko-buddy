@@ -49,6 +49,16 @@ function CharacterSelectionRow({
   checked: boolean
   onToggle: (id: string) => void
 }) {
+  const { t } = useTranslation()
+  const isProtagonist = /^主角$/.test(c.category)
+  const isSupporting = /^配角$/.test(c.category)
+  const categoryLabel = isProtagonist
+    ? t("components.novelB.characterSelectionPanel.categoryProtagonist")
+    : isSupporting
+    ? t("components.novelB.characterSelectionPanel.categorySupporting")
+    : /^次要$/.test(c.category)
+    ? t("components.novelB.characterSelectionPanel.categoryMinor")
+    : c.category
   return (
     <li
       tabIndex={0}
@@ -76,17 +86,17 @@ function CharacterSelectionRow({
       <span className="font-medium">{c.name}</span>
       <span
         className={`text-xs px-2 py-0.5 rounded ${
-          c.category === "主角"
+          isProtagonist
             ? "bg-primary text-primary-foreground"
-            : c.category === "配角"
+            : isSupporting
             ? "bg-secondary text-secondary-foreground"
             : "bg-muted text-muted-foreground"
         }`}
       >
-        {c.category}
+        {categoryLabel}
       </span>
       <span className="text-xs text-muted-foreground ml-auto">
-        {c.appearances} 章 · 重要度 {c.importanceScore}
+        {t("components.novelB.characterSelectionPanel.rowStats", { appearances: c.appearances, score: c.importanceScore })}
       </span>
     </li>
   )
@@ -145,7 +155,7 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
     >
       <DialogContent className="max-w-2xl max-h-[80vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>识别出 {characters.length} 个角色，请选择</DialogTitle>
+          <DialogTitle>{t("components.novelB.characterSelectionPanel.dialogTitle", { count: characters.length })}</DialogTitle>
         </DialogHeader>
 
         <div className="flex items-center gap-2 mb-3">
@@ -167,10 +177,10 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
             <option value="appearances">{t("novel.sortByAppearances")}</option>
           </select>
           <Button variant="outline" size="sm" onClick={onSelectAllMain}>
-            全选主角配角
+            {t("components.novelB.characterSelectionPanel.selectAllMain")}
           </Button>
           <Button variant="ghost" size="sm" onClick={onClear}>
-            清空
+            {t("components.novelB.characterSelectionPanel.clearSelection")}
           </Button>
         </div>
 
@@ -192,7 +202,7 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
         </div>
 
         <div className="mt-2 text-sm text-muted-foreground">
-          已选 {selectedCount} 个角色
+          {t("components.novelB.characterSelectionPanel.selectedSummary", { count: selectedCount })}
         </div>
 
         <DialogFooter className="gap-2">
@@ -202,7 +212,7 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
             onClick={onDeepExtract}
             variant="default"
           >
-            🎯 深度 6 维提取 {selectedCount} 个角色
+            {t("components.novelB.characterSelectionPanel.deepExtractButton", { count: selectedCount })}
           </Button>
           <Button
             disabled={!canExtract}
@@ -210,7 +220,7 @@ export function CharacterSelectionPanel(props: CharacterSelectionPanelProps) {
             variant="outline"
             className="border-warning/50 bg-warning/15 text-warning-foreground hover:bg-warning/25"
           >
-            ⚡ 简单提取 {selectedCount} 个角色
+            {t("components.novelB.characterSelectionPanel.simpleExtractButton", { count: selectedCount })}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -28,6 +28,7 @@ import type {
   WriterDepthProfileId,
 } from "@/lib/novel/skills"
 import type { WikiProject } from "@/types/wiki"
+import zhLocale from "@/i18n/zh.json"
 
 const mocks = vi.hoisted(() => {
   const wikiState: {
@@ -50,7 +51,10 @@ const mocks = vi.hoisted(() => {
   return {
     wikiState,
     template,
-    t: vi.fn((key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key),
+    t: vi.fn((key: string, opts?: { defaultValue?: string }) =>
+      key === "project.untitledName" ? zhLocale.project.untitledName : opts?.defaultValue ?? key,
+    ),
+    language: undefined as string | undefined,
     createProject: vi.fn(async () => ({ id: "proj-1", name: "Novel", path: "C:\\books\\novel" })),
     writeFileAtomic: vi.fn(async () => {}),
     createDirectory: vi.fn(async () => {}),
@@ -82,7 +86,14 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: mocks.t }),
+  useTranslation: () => ({
+    t: mocks.t,
+    i18n: {
+      get language() {
+        return mocks.language
+      },
+    },
+  }),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -836,5 +847,42 @@ describe("CreateProjectDialog", () => {
       "deep_craft",
       expect.any(Object),
     )
+  })
+
+  it("Wave 3A：新建项目默认输出语言跟随当前 UI 语言（en→English，zh→Chinese）", async () => {
+    mocks.language = "en-US"
+    try {
+      const view = renderDialog(true)
+      await flushAsync()
+      fireEvent.change(nameInput(), { target: { value: "EnglishBook" } })
+      fireEvent.submit(formOf())
+      await flushAsync()
+      expect(mocks.wikiState.setOutputLanguage).toHaveBeenLastCalledWith("English")
+      expect(mocks.saveOutputLanguage).toHaveBeenLastCalledWith("English", "proj-1")
+      view.unmount()
+
+      mocks.language = "zh-CN"
+      const viewZh = renderDialog(true)
+      await flushAsync()
+      fireEvent.change(nameInput(), { target: { value: "中文书" } })
+      fireEvent.submit(formOf())
+      await flushAsync()
+      expect(mocks.wikiState.setOutputLanguage).toHaveBeenLastCalledWith("Chinese")
+      expect(mocks.saveOutputLanguage).toHaveBeenLastCalledWith("Chinese", "proj-1")
+      viewZh.unmount()
+    } finally {
+      mocks.language = undefined
+    }
+  })
+
+  it("模板选择器标题不为孤儿 label，通过 aria-labelledby 关联 group", async () => {
+    renderDialog(true)
+    await flushAsync()
+    const heading = document.getElementById("project-template-label")
+    expect(heading).toBeTruthy()
+    expect(heading?.tagName).toBe("SPAN")
+    expect(heading?.textContent).toBe("project.templateLabel")
+    const group = screen.getByRole("group", { name: "project.templateLabel" })
+    expect(group).toHaveAttribute("aria-labelledby", "project-template-label")
   })
 })

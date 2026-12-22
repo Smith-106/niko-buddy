@@ -55,25 +55,23 @@ function InlineHintsPopover({
     <div
       data-testid="inline-hints-popover"
       role="region"
-      aria-label={t("editor.inlineHints.popoverTitle", { defaultValue: "Tidy Scan 本地内联审校（零 LLM）" })}
+      aria-label={t("editor.inlineHints.popoverTitle")}
       className="mt-1.5 rounded-lg border border-border/80 bg-background/95 p-3 text-xs elevation-2 backdrop-blur"
     >
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="font-medium text-foreground">
-            {t("editor.inlineHints.popoverTitle", { defaultValue: "Tidy Scan 本地内联审校（零 LLM）" })}
+            {t("editor.inlineHints.popoverTitle")}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {t("editor.inlineHints.popoverSubtitle", {
-              defaultValue: "点击条目可高亮定位段落；采纳仅存入建议笔记，绝不自动改写正文。",
-            })}
+            {t("editor.inlineHints.popoverSubtitle")}
           </p>
         </div>
         <button
           type="button"
           data-testid="inline-hints-popover-close"
           onClick={onClose}
-          aria-label={t("editor.inlineHints.closePopover", { defaultValue: "收起审校列表" })}
+          aria-label={t("editor.inlineHints.closePopover")}
           className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" />
@@ -82,7 +80,7 @@ function InlineHintsPopover({
 
       {hints.length === 0 ? (
         <div data-testid="inline-hints-empty" className="mt-2 rounded border border-dashed px-2.5 py-2 text-muted-foreground">
-          {t("editor.inlineHints.emptyHint", { defaultValue: "当前段落未检测到明显抽象告知词或口吻违和信号。" })}
+          {t("editor.inlineHints.emptyHint")}
         </div>
       ) : (
         <ul className="mt-2 max-h-56 space-y-2 overflow-auto">
@@ -99,10 +97,10 @@ function InlineHintsPopover({
                   >
                     {hint.kind === "show-tell"
                       ? t("editor.inlineHints.kindShowTell", { defaultValue: "Show / Tell" })
-                      : t("editor.inlineHints.kindVoice", { defaultValue: "角色口吻" })}
+                      : t("editor.inlineHints.kindVoice")}
                   </span>
                   <span className="text-xs tabular-nums text-muted-foreground">
-                    {t("editor.inlineHints.lineLabel", { line: hint.line, defaultValue: `第 ${hint.line} 行` })}
+                    {t("editor.inlineHints.lineLabel", { line: hint.line })}
                   </span>
                   <span
                     data-testid="inline-hint-wavy-excerpt"
@@ -121,7 +119,7 @@ function InlineHintsPopover({
                     className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs hover:bg-accent"
                   >
                     <MapPin className="h-3 w-3" />
-                    {t("editor.inlineHints.locate", { defaultValue: "定位" })}
+                    {t("editor.inlineHints.locate")}
                   </button>
                   <button
                     type="button"
@@ -130,7 +128,7 @@ function InlineHintsPopover({
                     className="inline-flex min-h-6 items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-primary/20"
                   >
                     <BookmarkPlus className="h-3 w-3" />
-                    {t("editor.inlineHints.adoptNote", { defaultValue: "采纳为建议笔记" })}
+                    {t("editor.inlineHints.adoptNote")}
                   </button>
                   <button
                     type="button"
@@ -138,7 +136,7 @@ function InlineHintsPopover({
                     onClick={() => onDismiss(hint.id)}
                     className="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
-                    {t("editor.inlineHints.dismiss", { defaultValue: "忽略本条" })}
+                    {t("editor.inlineHints.dismiss")}
                   </button>
                 </div>
               </div>
@@ -152,7 +150,7 @@ function InlineHintsPopover({
       {notes.length > 0 && (
         <div data-testid="inline-hint-notes-list" className="mt-2.5 border-t pt-2">
           <div className="mb-1.5 text-xs font-medium text-foreground">
-            {t("editor.inlineHints.notesSectionTitle", { defaultValue: "已采纳建议笔记（Draft-first · 未改写正文）" })}
+            {t("editor.inlineHints.notesSectionTitle")}
           </div>
           <ul className="space-y-1">
             {notes.map((note) => (
@@ -161,7 +159,7 @@ function InlineHintsPopover({
                 <button
                   type="button"
                   data-testid={`inline-hint-note-remove-${note.id}`}
-                  aria-label={t("editor.inlineHints.removeNote", { defaultValue: "移除笔记" })}
+                  aria-label={t("editor.inlineHints.removeNote")}
                   onClick={() => onRemoveNote(note.id)}
                   className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
@@ -324,9 +322,7 @@ export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
           role="switch"
           aria-checked={enabled}
           data-testid="tidy-scan-toggle"
-          title={t("editor.inlineHints.toggleTooltip", {
-            defaultValue: "开启或关闭本地确定性 Show/Tell 与口吻一致性提示（零 LLM 调用）",
-          })}
+          title={t("editor.inlineHints.toggleTooltip")}
           onClick={() => setEnabled((prev) => !prev)}
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition-colors ${
             enabled
@@ -335,7 +331,7 @@ export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
           }`}
         >
           <ScanText className="h-3.5 w-3.5" />
-          <span>{t("editor.inlineHints.toggleLabel", { defaultValue: "内联审校" })}</span>
+          <span>{t("editor.inlineHints.toggleLabel")}</span>
         </button>
 
         {enabled && (
@@ -354,9 +350,8 @@ export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
               {visibleHints.length > 0
                 ? t("editor.inlineHints.statusCount", {
                     count: visibleHints.length,
-                    defaultValue: `${visibleHints.length} 条提示`,
                   })
-                : t("editor.inlineHints.statusClean", { defaultValue: "无待提醒项" })}
+                : t("editor.inlineHints.statusClean")}
             </span>
             {popoverOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
@@ -369,7 +364,6 @@ export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
           >
             {t("editor.inlineHints.notesCount", {
               count: notes.length,
-              defaultValue: `${notes.length} 条建议笔记`,
             })}
           </span>
         )}

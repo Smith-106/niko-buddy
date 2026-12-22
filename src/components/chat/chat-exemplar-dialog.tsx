@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import type { StyleExemplarMarkType, StyleExemplarRecord } from "@/commands/exemplar"
@@ -37,20 +37,18 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
     onDeleteRequest, onDeleteCancel, onDeleteConfirm, onABScore, onSubmit,
   } = props
   const markTypeLabel = (kind: StyleExemplarMarkType): string => {
-    if (kind === "voice") return t("chat.exemplarVoice", { defaultValue: "人物口吻与对话" })
-    if (kind === "pacing") return t("chat.exemplarPacing", { defaultValue: "节奏与氛围" })
-    return t("chat.exemplarStyle", { defaultValue: "文风与描写" })
+    if (kind === "voice") return t("chat.exemplarVoice")
+    if (kind === "pacing") return t("chat.exemplarPacing")
+    return t("chat.exemplarStyle")
   }
   return (
     /* EPIC-001 / TASK-005 / ADR-29: exemplar 标记 UI（C-001 Draft-first 例外，用户标记锚点非自动生成） */
-    <Dialog open={dialog.open} onOpenChange={/* v8 ignore next */ (open) => { if (!open) onClose() }}>
+    <Dialog open={dialog.open} onOpenChange={/* v8 ignore next -- Radix Dialog only fires onOpenChange(false) on external dismiss */ (open) => { if (!open) onClose() }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("chat.markExemplar")}</DialogTitle>
           <DialogDescription>
-            {t("chat.exemplar.description", {
-              defaultValue: "后续 AI 写作会自动参考你收藏的好段落，仅记录你手动挑选的范例，不会自动改写正文。",
-            })}
+            {t("chat.exemplar.description")}
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-48 overflow-y-auto rounded-md border bg-muted/20 p-3 text-xs leading-6 text-foreground whitespace-pre-wrap">
@@ -59,7 +57,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
         <div className="flex flex-col gap-2 text-xs">
           <label className="flex items-center gap-2">
             <span className="w-20 text-muted-foreground">
-              {t("chat.exemplar.categoryLabel", { defaultValue: "偏好标记" })}
+              {t("chat.exemplar.categoryLabel")}
             </span>
             <select
               className="rounded border bg-background px-2 py-1 text-xs"
@@ -82,10 +80,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
             />
           </label>
           <div className="text-muted-foreground">
-            {t("chat.exemplar.savedCount", {
-              count,
-              defaultValue: `当前项目已收藏文风范例：${count} 条`,
-            })}
+            {t("chat.exemplar.savedCount", { count })}
           </div>
           {/* ③-6 审计修复：范例列表 + 删除按钮（二次确认） */}
           {list.length > 0 ? (
@@ -135,10 +130,10 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
         <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="self-center text-xs text-muted-foreground">
-              {t("chat.exemplar.feedbackLabel", { defaultValue: "效果反馈：" })}
+              {t("chat.exemplar.feedbackLabel")}
             </span>
             <span className="text-[11px] text-muted-foreground">
-              {t("chat.exemplar.feedbackEnabled", { defaultValue: "开启参考时" })}
+              {t("chat.exemplar.feedbackEnabled")}
             </span>
             {[1, 2, 3, 4, 5].map((s) => (
               <Button
@@ -153,7 +148,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
               </Button>
             ))}
             <span className="ml-1 text-[11px] text-muted-foreground">
-              {t("chat.exemplar.feedbackDisabled", { defaultValue: "关闭参考时" })}
+              {t("chat.exemplar.feedbackDisabled")}
             </span>
             {[1, 2, 3, 4, 5].map((s) => (
               <Button
@@ -170,7 +165,7 @@ export function ExemplarMarkDialog(props: ExemplarMarkDialogProps) {
           </div>
           <div className="flex gap-2">
             <Button variant="outline" onClick={onClose}>
-              {t("common.cancel", { defaultValue: "取消" })}
+              {t("common.cancel")}
             </Button>
             <Button onClick={onSubmit}>{t("chat.markAnchor")}</Button>
           </div>

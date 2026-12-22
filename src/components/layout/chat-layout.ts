@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import type { ChatDockPosition } from "@/stores/wiki-store"
 

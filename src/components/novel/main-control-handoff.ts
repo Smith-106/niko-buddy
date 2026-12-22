@@ -3,6 +3,7 @@
 
 // 章节页 → 主控的目标交接（UX 审计批次二·8）：章节页「生成本章草稿」只预填主控目标并跳转，
 // 不自动执行；用户在主控点「开始执行」才真正调模型。仅内存，不落盘、不进 status.json。
+import i18n from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { getProjectGeneration, registerProjectResetCallback } from "@/lib/project-reset-registry"
 
@@ -76,5 +77,7 @@ export function clearMainControlTabHandoff(projectPath?: string): void {
 /** 章节页默认目标文案：按章节标题生成一句作者语言的目标。 */
 export function buildChapterDraftGoal(chapterTitle: string): string {
   const title = chapterTitle.trim()
-  return title ? `为「${title}」生成本章草稿` : "生成下一章草稿"
+  return title
+    ? i18n.t("components.novelD.mainControlHandoff.chapterGoalWithTitle", { title })
+    : i18n.t("components.novelD.mainControlHandoff.nextChapterGoal")
 }

@@ -37,8 +37,8 @@ function getWorkflowStageGroupLabel(
   group: "fixed" | "free",
 ): string {
   return group === "fixed"
-    ? t("novel.workflowEditor.dagGroupFixed", { defaultValue: "固定 Fixed" })
-    : t("novel.workflowEditor.dagGroupFree", { defaultValue: "自由 Free" })
+    ? t("novel.workflowEditor.dagGroupFixed")
+    : t("novel.workflowEditor.dagGroupFree")
 }
 
 const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
@@ -212,8 +212,8 @@ function WorkflowTopologyList({
                       onClick={() => onToggleSkillStage(d.stageKey!)}
                     >
                       {d.enabled
-                        ? t("novel.workflowEditor.dagDisableStage", { defaultValue: "禁用阶段" })
-                        : t("novel.workflowEditor.dagEnableStage", { defaultValue: "启用阶段" })}
+                        ? t("novel.workflowEditor.dagDisableStage")
+                        : t("novel.workflowEditor.dagEnableStage")}
                     </Button>
                   )}
                 </>
@@ -249,29 +249,27 @@ function WorkflowDagInspector({
       </div>
       <p className="mt-1 text-muted-foreground">
         {d.lockReason ??
-          t("novel.workflowEditor.dagInspectorHint", {
-            defaultValue: "阶段变量作用域展示输入上下文与输出产物，可结合表单保存策略。",
-          })}
+          t("novel.workflowEditor.dagInspectorHint")}
       </p>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <div>
           <span className="font-medium text-foreground">
-            {t("novel.workflowEditor.dagInboundLabel", { defaultValue: "上游依赖" })}：
+            {t("novel.workflowEditor.dagInboundLabel")}：
           </span>
           <span className="text-muted-foreground">
             {inbound.length > 0
               ? inbound.join(" → ")
-              : t("novel.workflowEditor.dagEntryNode", { defaultValue: "入口节点" })}
+              : t("novel.workflowEditor.dagEntryNode")}
           </span>
         </div>
         <div>
           <span className="font-medium text-foreground">
-            {t("novel.workflowEditor.dagOutboundLabel", { defaultValue: "下游去向" })}：
+            {t("novel.workflowEditor.dagOutboundLabel")}：
           </span>
           <span className="text-muted-foreground">
             {outbound.length > 0
               ? outbound.join(" → ")
-              : t("novel.workflowEditor.dagTerminalNode", { defaultValue: "终态输出" })}
+              : t("novel.workflowEditor.dagTerminalNode")}
           </span>
         </div>
       </div>
@@ -292,13 +290,14 @@ function InteractiveFilmCanvasView({
 }: {
   readonly storyGraph?: InteractiveStoryGraph | null
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [selectedFilmId, setSelectedFilmId] = useState<string | null>(null)
   const [forceSample, setForceSample] = useState(false)
-  const film = useMemo(
-    () => buildInteractiveFilmFlowGraph(forceSample ? null : storyGraph),
-    [forceSample, storyGraph],
-  )
+  const lang = i18n?.language
+  const film = useMemo(() => {
+    void lang
+    return buildInteractiveFilmFlowGraph(forceSample ? null : storyGraph)
+  }, [forceSample, storyGraph, lang])
   const canMountReactFlow = typeof globalThis.ResizeObserver === "function"
   const filmEdges = highlightAdjacentEdges(film.edges, selectedFilmId)
   const activeFilmNode = film.nodes.find((n) => n.id === selectedFilmId) ?? film.nodes[0] ?? null
@@ -309,12 +308,12 @@ function InteractiveFilmCanvasView({
         <div className="flex items-center gap-2">
           <GitBranch className="h-4 w-4 text-primary" />
           <span className="font-medium text-foreground">
-            {t("novel.workflowEditor.filmTitle", { defaultValue: "互动影游分支画布" })}
+            {t("novel.workflowEditor.filmTitle")}
           </span>
           <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
             {film.usingSample
-              ? t("novel.workflowEditor.filmSampleBadge", { defaultValue: "内置示例拓扑" })
-              : t("novel.workflowEditor.filmProjectBadge", { defaultValue: "项目 .novel/interactive-graph.json" })}
+              ? t("novel.workflowEditor.filmSampleBadge")
+              : t("novel.workflowEditor.filmProjectBadge")}
           </span>
         </div>
         {storyGraph && (
@@ -328,8 +327,8 @@ function InteractiveFilmCanvasView({
           >
             <RefreshCw className="h-3 w-3" />
             {forceSample
-              ? t("novel.workflowEditor.filmUseProject", { defaultValue: "切回项目影游图" })
-              : t("novel.workflowEditor.filmUseSample", { defaultValue: "预览内置示例分支" })}
+              ? t("novel.workflowEditor.filmUseProject")
+              : t("novel.workflowEditor.filmUseSample")}
           </Button>
         )}
       </div>
@@ -350,7 +349,7 @@ function InteractiveFilmCanvasView({
           </ReactFlow>
         ) : (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-            {t("novel.workflowEditor.canvasFallback", { defaultValue: "画布拓扑预览已就绪（无 ResizeObserver 环境降级）" })}
+            {t("novel.workflowEditor.canvasFallback")}
           </div>
         )}
       </div>
@@ -363,7 +362,6 @@ function InteractiveFilmCanvasView({
               <span>
                 {t("novel.workflowEditor.filmDiagOk", {
                   count: film.nodes.length,
-                  defaultValue: `分支校验通过（共 ${film.nodes.length} 个叙事节点，0 项告警）`,
                 })}
               </span>
             </>
@@ -373,7 +371,6 @@ function InteractiveFilmCanvasView({
               <span>
                 {t("novel.workflowEditor.filmDiagWarn", {
                   count: film.diagnostics.length,
-                  defaultValue: `检测到 ${film.diagnostics.length} 项图校验告警`,
                 })}
               </span>
             </>
@@ -422,9 +419,13 @@ export function WorkflowDagCanvas({
   onToggleSkillStage,
   onSelectStageFocus,
 }: WorkflowDagCanvasProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>("p0-consistency-gate")
-  const dag = useMemo(() => buildWorkflowDagGraph(draft), [draft])
+  const lang = i18n?.language
+  const dag = useMemo(() => {
+    void lang
+    return buildWorkflowDagGraph(draft)
+  }, [draft, lang])
   const canMountReactFlow = typeof globalThis.ResizeObserver === "function"
 
   if (mode === "film") {
@@ -444,13 +445,11 @@ export function WorkflowDagCanvas({
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-primary" />
           <span className="font-medium text-foreground">
-            {t("novel.workflowEditor.dagTitle", { defaultValue: "深章生成 DAG 拓扑与变量作用域" })}
+            {t("novel.workflowEditor.dagTitle")}
           </span>
         </div>
         <span className="text-muted-foreground">
-          {t("novel.workflowEditor.dagHint", {
-            defaultValue: "点击节点高亮上下游连线并切换焦点；P0 一致性硬门强制锁定不可禁用",
-          })}
+          {t("novel.workflowEditor.dagHint")}
         </span>
       </div>
 
@@ -470,7 +469,7 @@ export function WorkflowDagCanvas({
           </ReactFlow>
         ) : (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-            {t("novel.workflowEditor.canvasFallback", { defaultValue: "画布拓扑预览已就绪（无 ResizeObserver 环境降级）" })}
+            {t("novel.workflowEditor.canvasFallback")}
           </div>
         )}
       </div>

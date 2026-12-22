@@ -4,28 +4,31 @@
 import { useEffect, useMemo, useState } from "react"
 import { BookOpen, Check, ChevronDown, ChevronRight, Clock, Loader2, MinusCircle, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { Button } from "@/components/ui/button"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useImportProgressStore, type ImportProgressTask } from "@/stores/import-progress-store"
 
-function resolveTaskKindLabel(task: ImportProgressTask, batchLabel: string): string {
+function resolveTaskKindLabel(task: ImportProgressTask, batchLabel: string, t: TFunction): string {
   if (task.kind === "batch_extraction") return batchLabel
-  if (task.kind === "outline") return "AI 大纲"
-  if (task.kind === "outline_generation") return "生成大纲"
-  if (task.kind === "outline_refinement") return "细化生成"
-  return "章节"
+  if (task.kind === "outline") return t("components.layout.rawSourcesSection.kindOutline")
+  if (task.kind === "outline_generation") return t("components.layout.rawSourcesSection.kindOutlineGeneration")
+  if (task.kind === "outline_refinement") return t("components.layout.rawSourcesSection.kindOutlineRefinement")
+  return t("components.layout.rawSourcesSection.kindChapter")
 }
 
-function resolveTaskStatusText(task: ImportProgressTask, kindLabel: string): string {
+function resolveTaskStatusText(task: ImportProgressTask, kindLabel: string, t: TFunction): string {
   if (task.status === "running") {
-    return task.cancelling ? `正在取消${kindLabel}提取...` : task.currentTitle || `${kindLabel}提取中`
+    return task.cancelling
+      ? t("components.layout.rawSourcesSection.statusCancelling", { kind: kindLabel })
+      : task.currentTitle || t("components.layout.rawSourcesSection.statusRunning", { kind: kindLabel })
   }
-  if (task.status === "done") return `${kindLabel}提取完成`
-  if (task.status === "error") return task.message || `${kindLabel}提取失败`
-  if (task.status === "cancelled") return `${kindLabel}提取已取消`
-  if (task.status === "pending") return task.message || `${kindLabel}待处理`
-  if (task.status === "skipped") return task.message || `${kindLabel}已跳过`
+  if (task.status === "done") return t("components.layout.rawSourcesSection.statusDone", { kind: kindLabel })
+  if (task.status === "error") return task.message || t("components.layout.rawSourcesSection.statusError", { kind: kindLabel })
+  if (task.status === "cancelled") return t("components.layout.rawSourcesSection.statusCancelled", { kind: kindLabel })
+  if (task.status === "pending") return task.message || t("components.layout.rawSourcesSection.statusPending", { kind: kindLabel })
+  if (task.status === "skipped") return task.message || t("components.layout.rawSourcesSection.statusSkipped", { kind: kindLabel })
   return task.message ?? ""
 }
 
@@ -45,10 +48,11 @@ interface RawSourceTaskItemProps {
 }
 
 function RawSourceTaskItem({ task, batchLabel }: RawSourceTaskItemProps) {
-  const kindLabel = resolveTaskKindLabel(task, batchLabel)
+  const { t } = useTranslation()
+  const kindLabel = resolveTaskKindLabel(task, batchLabel, t)
   const progressPercent = task.total > 0 ? Math.round((task.completed / task.total) * 100) : 0
   const isRunning = task.status === "running"
-  const statusText = resolveTaskStatusText(task, kindLabel)
+  const statusText = resolveTaskStatusText(task, kindLabel, t)
 
   return (
     <div className="space-y-1 rounded-md bg-muted/30 px-2 py-1.5">
@@ -73,7 +77,7 @@ function RawSourceTaskItem({ task, batchLabel }: RawSourceTaskItemProps) {
                 }}
                 disabled={task.cancelling}
               >
-                停止
+                {t("components.layout.rawSourcesSection.stop")}
               </Button>
             </>
           )}
@@ -134,7 +138,7 @@ export function RawSourcesSection() {
         <BookOpen className="h-3.5 w-3.5 shrink-0 text-warning" />
         <span className="flex-1 text-left font-medium text-muted-foreground">{t("knowledgeTree.extracting")}</span>
         {hasRunning ? (
-          <span className="text-xs text-primary">{runningTasks.length} 个任务运行中</span>
+          <span className="text-xs text-primary">{t("components.layout.rawSourcesSection.runningCount", { count: runningTasks.length })}</span>
         ) : null}
       </button>
       {expanded && (

@@ -362,8 +362,8 @@ describe("story-simulation-view 渲染分支增补", () => {
     })
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("framework-confirming"), { timeout: 6000 })
     expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.simulationCancelled")
     await waitFor(() => expect(novelMocks.saveSimulationResult).toHaveBeenCalled())
@@ -482,7 +482,7 @@ describe("story-simulation-view 渲染分支增补", () => {
       timelineEvents: [makeEvent()],
     })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("时间线"))
+    fireEvent.click(screen.getByText("components.storySim.phaseViews.tabTimeline"))
     await waitFor(() => expect(screen.getByTestId("sim-extract-conflicts")).toBeTruthy())
     fireEvent.click(screen.getByTestId("sim-extract-conflicts"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("draft-viewing"))
@@ -567,8 +567,8 @@ describe("story-simulation-view 渲染分支增补", () => {
     })
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("framework-confirming"), { timeout: 6000 })
     const partialCall = novelMocks.saveSimulationResult.mock.calls.find((c) => {
       const opts = c[8] as { status?: string } | undefined

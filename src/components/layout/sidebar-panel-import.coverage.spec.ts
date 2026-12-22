@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ImportedChapter, IngestResult } from "@/lib/novel/chapter"
+import zhLocale from "@/i18n/zh.json"
 import type { ChapterImportDecision, ImportMemoryDecision } from "./sidebar-helpers"
 import {
   acceptBatchExtractionDrafts,
@@ -44,16 +45,37 @@ const mocks = vi.hoisted(() => ({
   verifyRebuildOutcome: vi.fn(),
 }))
 
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
 vi.mock("react-i18next", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-i18next")>()
   return {
     ...actual,
     useTranslation: () => ({
-      t: (key: string, opts?: { defaultValue?: string }) => {
+      t: (key: string, opts?: Record<string, unknown> | string) => {
         if (mocks.emptySummaryToast && key === "novel.outlineImport.extractSummaryToast") {
           return ""
         }
-        return opts?.defaultValue ?? key
+        const raw =
+          lookupZhLocale(key) ??
+          (typeof opts === "string"
+            ? opts
+            : typeof opts?.defaultValue === "string"
+              ? opts.defaultValue
+              : key)
+        if (opts && typeof opts === "object") {
+          return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+            opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+          )
+        }
+        return raw
       },
     }),
   }

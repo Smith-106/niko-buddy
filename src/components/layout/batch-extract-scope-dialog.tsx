@@ -89,26 +89,26 @@ function BatchScopeRangeFields({
   return (
     <div className="space-y-1.5">
       <div className="text-xs font-medium text-foreground">
-        {t("extract.batchRangeLabel", { defaultValue: "章节范围（可选，留空表示不限）" })}
+        {t("extract.batchRangeLabel")}
       </div>
       <div className="flex items-center gap-2">
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span>{t("extract.batchRangeStart", { defaultValue: "起始章" })}</span>
+          <span>{t("extract.batchRangeStart")}</span>
           <input
             type="number" data-testid="batch-range-start" min={1} disabled={busy}
-            aria-label={t("extract.batchRangeStart", { defaultValue: "起始章" })}
-            placeholder={t("extract.batchRangePlaceholder", { defaultValue: "不限" })}
+            aria-label={t("extract.batchRangeStart")}
+            placeholder={t("extract.batchRangePlaceholder")}
             className="w-20 rounded border bg-background px-2 py-1 text-xs text-foreground"
             value={startChapterInput} onChange={(event) => setStartChapterInput(event.target.value)}
           />
         </label>
         <span className="text-xs text-muted-foreground">—</span>
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span>{t("extract.batchRangeEnd", { defaultValue: "结束章" })}</span>
+          <span>{t("extract.batchRangeEnd")}</span>
           <input
             type="number" data-testid="batch-range-end" min={1} disabled={busy}
-            aria-label={t("extract.batchRangeEnd", { defaultValue: "结束章" })}
-            placeholder={t("extract.batchRangePlaceholder", { defaultValue: "不限" })}
+            aria-label={t("extract.batchRangeEnd")}
+            placeholder={t("extract.batchRangePlaceholder")}
             className="w-20 rounded border bg-background px-2 py-1 text-xs text-foreground"
             value={endChapterInput} onChange={(event) => setEndChapterInput(event.target.value)}
           />
@@ -116,7 +116,7 @@ function BatchScopeRangeFields({
       </div>
       {rangeInvalid ? (
         <p role="alert" className="text-xs text-destructive">
-          {t("extract.batchRangeInvalid", { defaultValue: "起始章号不能大于结束章号" })}
+          {t("extract.batchRangeInvalid")}
         </p>
       ) : null}
     </div>
@@ -346,7 +346,6 @@ function BatchExtractProgressBar({ batchTask, preview, queue, running }: BatchEx
             completed: progressCompleted,
             total: progressTotal,
             failed: progressFailed,
-            defaultValue: `正在提取 ${progressCompleted}/${progressTotal}（失败 ${progressFailed}）`,
           })}
           {batchTask?.currentTitle ? ` · ${batchTask.currentTitle}` : ""}
         </span>
@@ -361,8 +360,8 @@ function BatchExtractProgressBar({ batchTask, preview, queue, running }: BatchEx
             onClick={() => useImportProgressStore.getState().cancelTask(batchTask.id)}
           >
             {cancelling
-              ? t("extract.batchCancelling", { defaultValue: "正在取消…" })
-              : t("extract.batchCancel", { defaultValue: "取消" })}
+              ? t("extract.batchCancelling")
+              : t("extract.batchCancel")}
           </Button>
         ) : null}
       </div>

@@ -217,7 +217,7 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
         >
           {p.chapterHeader ? (
             <CompactMenuItem
-              label={p.chatExpanded ? t("preview.closeChatSession", { defaultValue: "关闭会话栏" }) : t("preview.openChatSession", { defaultValue: "打开会话栏" })}
+              label={p.chatExpanded ? t("preview.closeChatSession") : t("preview.openChatSession")}
               onSelect={runAndClose(p.onToggleChat)}
             />
           ) : null}
@@ -243,7 +243,7 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
             <CompactMenuItem label={reingestLabel} ariaLabel={reingestLabel} disabled={p.isFinalChapterSaving} onSelect={runAndClose(p.onReingest)} />
           ) : null}
           {p.canFormatWriting ? (
-            <CompactMenuItem label={t("preview.formatWriting", { defaultValue: "一键排版" })} onSelect={runAndClose(p.onFormatWriting)} />
+            <CompactMenuItem label={t("preview.formatWriting")} onSelect={runAndClose(p.onFormatWriting)} />
           ) : null}
           {p.canViewSnapshot ? (
             <CompactMenuItem label={t("novel.snapshot.viewButton")} onSelect={runAndClose(p.onShowSnapshot)} />

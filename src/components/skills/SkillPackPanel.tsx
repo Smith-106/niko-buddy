@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { NBSKILL_PACK_EXTENSION, buildPack, importNbskillPack, serializePack } from "@/lib/novel/export-kit"
 import { TRUST_LEVELS, mayEnterCanonTruth } from "@/lib/novel/governance"
-import { SKILL_BUNDLE_TRUST_REVIEWED, canExportDeclarativeSkillMd, exportDeclarativeSkillMd, listInstalledSkillBundles, setSkillBundleReviewStatus } from "@/lib/novel/skills"
+import { SKILL_BUNDLE_TRUST_REVIEWED, canExportDeclarativeSkillMd, exportDeclarativeSkillMd, listInstalledSkillBundles, resolveBuiltinWritingSkillDisplayName, setSkillBundleReviewStatus } from "@/lib/novel/skills"
 import type { ImportResult, PackExportWarning, PackValidationCode } from "@/lib/novel/export-kit"
 import type { TrustLevel } from "@/lib/novel/governance"
 import type { SkillBundleInstalledEntry, TrustedPublisherKey, UserSkill } from "@/lib/novel/skills"
@@ -584,26 +584,26 @@ function SkillPackToolbar(props: {
         <button
           type="button"
           data-testid="skillpack-scope-all"
-          className={`rounded border px-2 py-0.5 ${exportScope === "all" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+          className={`min-h-6 rounded border px-2 py-1 ${exportScope === "all" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           onClick={() => onChangeScope("all")}
         >
-          全部 ({totalCount})
+          {t("components.skills.skillPackPanel.scopeAll", { count: totalCount })}
         </button>
         <button
           type="button"
           data-testid="skillpack-scope-custom"
-          className={`rounded border px-2 py-0.5 ${exportScope === "custom" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+          className={`min-h-6 rounded border px-2 py-1 ${exportScope === "custom" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           onClick={() => onChangeScope("custom")}
         >
-          仅自定义 ({customCount})
+          {t("components.skills.skillPackPanel.scopeCustom", { count: customCount })}
         </button>
         <button
           type="button"
           data-testid="skillpack-scope-selected"
-          className={`rounded border px-2 py-0.5 ${exportScope === "selected" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+          className={`min-h-6 rounded border px-2 py-1 ${exportScope === "selected" ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           onClick={() => onChangeScope("selected")}
         >
-          已勾选 ({selectedCount})
+          {t("components.skills.skillPackPanel.scopeSelected", { count: selectedCount })}
         </button>
       </div>
       <input
@@ -743,16 +743,19 @@ export function SkillPackPanel({
             : exportScope === "custom"
               ? skill.source !== "built-in"
               : selectedIds.has(skill.id);
+          const displayName = resolveBuiltinWritingSkillDisplayName(skill, t);
           return (
-            <li key={skill.id} className="flex items-center gap-1.5 font-mono">
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => toggleSkillSelection(skill.id)}
-                aria-label={`选择导出 ${skill.name}`}
-                className="h-3.5 w-3.5 accent-primary"
-              />
-              <span>{skill.name}</span>
+            <li key={skill.id} className="font-mono">
+              <label className="flex min-h-6 cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleSkillSelection(skill.id)}
+                  aria-label={t("components.skills.skillPackPanel.selectExportAria", { name: displayName })}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                <span>{displayName}</span>
+              </label>
             </li>
           );
         })}

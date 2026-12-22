@@ -1,9 +1,9 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
+import i18n from "@/i18n"
 import { PreviewPanel, type PreviewPanelAdoptionStart, type PreviewPanelWriteGate } from "./preview-panel"
 import { ChapterAdoptionUnavailableError, getChapterWriteCoordinator } from "./preview-panel-helpers"
 import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
@@ -212,7 +212,7 @@ async function runWorkspaceInlineGenerateDraft(params: {
 }): Promise<{ ok: boolean; message: string }> {
   const { projectPath, t } = params
   if (!projectPath) {
-    return { ok: false, message: t("workspace.draftDock.openBookFirst", { defaultValue: "先打开一本书，才能采纳草稿。" }) }
+    return { ok: false, message: t("workspace.draftDock.openBookFirst") }
   }
   const goal = params.customGoal.trim() || buildChapterDraftGoal(params.selectedFile ? params.getChapterTitle() : "")
   params.inlineGenerateAbortRef.current?.abort()
@@ -224,7 +224,7 @@ async function runWorkspaceInlineGenerateDraft(params: {
   const controller = new AbortController()
   params.inlineGenerateAbortRef.current = controller
   const isStale = () => controller.signal.aborted || params.activeProjectPathRef.current !== projectPath
-  const blockedMsg = () => t("workspace.draftDock.inlineGenerateBlocked", { defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。" })
+  const blockedMsg = () => t("workspace.draftDock.inlineGenerateBlocked")
 
   try {
     const wikiPath = await resolveWikiPath(projectPath, fileExists)
@@ -247,15 +247,15 @@ async function runWorkspaceInlineGenerateDraft(params: {
     params.setPendingApprovals(approvalSteps)
     params.onReloadDrafts()
     if (out.ok && out.drafts.length > 0 && approvalSteps.length === 0) {
-      return { ok: true, message: t("workspace.draftDock.inlineGenerateSuccess", { defaultValue: "草稿已生成，请在下方确认门控后采纳。" }) }
+      return { ok: true, message: t("workspace.draftDock.inlineGenerateSuccess") }
     }
     if (approvalSteps.length > 0) {
-      return { ok: false, message: t("workspace.draftDock.pendingApprovalGeneratedHint", { count: approvalSteps.length, defaultValue: "主控已生成 {{count}} 项待确认写入操作，请先确认或拒绝后再继续。" }) }
+      return { ok: false, message: t("workspace.draftDock.pendingApprovalGeneratedHint", { count: approvalSteps.length }) }
     }
     return { ok: false, message: out.error?.trim() || out.finalText.trim() || blockedMsg() }
   } catch (err) {
     if (isStale()) return { ok: false, message: blockedMsg() }
-    return { ok: false, message: formatOperationError(t, err, t("workspace.draftDock.inlineGenerateFailedPrefix", { defaultValue: "生成草稿失败" })) }
+    return { ok: false, message: formatOperationError(t, err, t("workspace.draftDock.inlineGenerateFailedPrefix")) }
   } finally {
     if (params.inlineGenerateAbortRef.current === controller) params.inlineGenerateAbortRef.current = null
   }
@@ -274,7 +274,7 @@ async function runWorkspaceInlineApproveWrite(params: {
 }): Promise<{ ok: boolean; message: string }> {
   const { projectPath, step, t } = params
   const handlers = params.pendingApprovalHandlersRef.current
-  const unavailable = () => t("workspace.draftDock.pendingApprovalUnavailable", { defaultValue: "当前待确认操作已失效，请重新触发生成。" })
+  const unavailable = () => t("workspace.draftDock.pendingApprovalUnavailable")
   if (!projectPath || !handlers || handlers.projectPath !== projectPath || !handlers.approveToolCall) {
     return { ok: false, message: unavailable() }
   }
@@ -289,15 +289,15 @@ async function runWorkspaceInlineApproveWrite(params: {
     if (outcome.approved) {
       params.setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
       params.onReloadDrafts()
-      return { ok: true, message: t("workspace.draftDock.pendingApprovalApproved", { defaultValue: "已确认并写入目标文件。" }) }
+      return { ok: true, message: t("workspace.draftDock.pendingApprovalApproved") }
     }
     if (outcome.step && outcome.step.status !== "approval_required") {
       params.setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
     }
-    return { ok: false, message: outcome.error?.trim() || t("workspace.draftDock.pendingApprovalFailed", { defaultValue: "确认写入未完成，请重试或前往主控查看。" }) }
+    return { ok: false, message: outcome.error?.trim() || t("workspace.draftDock.pendingApprovalFailed") }
   } catch (err) {
     if (isInvalid()) return { ok: false, message: unavailable() }
-    return { ok: false, message: formatOperationError(t, err, t("workspace.draftDock.pendingApprovalFailedPrefix", { defaultValue: "确认写入失败" })) }
+    return { ok: false, message: formatOperationError(t, err, t("workspace.draftDock.pendingApprovalFailedPrefix")) }
   } finally {
     if (params.inlineApproveAbortRef.current === controller) params.inlineApproveAbortRef.current = null
     if (params.activeProjectPathRef.current === handlers.projectPath) params.setBusyApprovalCallId((curr) => (curr === step.callId ? null : curr))
@@ -315,7 +315,7 @@ function runWorkspaceInlineRejectWrite(params: {
 }): Promise<{ ok: boolean; message: string }> {
   const { projectPath, step, t } = params
   const handlers = params.pendingApprovalHandlersRef.current
-  const unavailable = () => t("workspace.draftDock.pendingApprovalUnavailable", { defaultValue: "当前待确认操作已失效，请重新触发生成。" })
+  const unavailable = () => t("workspace.draftDock.pendingApprovalUnavailable")
   if (!projectPath || !handlers || handlers.projectPath !== projectPath || !handlers.rejectToolCall) {
     return Promise.resolve({ ok: false, message: unavailable() })
   }
@@ -327,9 +327,9 @@ function runWorkspaceInlineRejectWrite(params: {
     }
     params.setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
     if (!rejected) return Promise.resolve({ ok: false, message: unavailable() })
-    return Promise.resolve({ ok: true, message: t("workspace.draftDock.pendingApprovalRejected", { defaultValue: "已拒绝该写入操作，未修改任何文件。" }) })
+    return Promise.resolve({ ok: true, message: t("workspace.draftDock.pendingApprovalRejected") })
   } catch (err) {
-    return Promise.resolve({ ok: false, message: formatOperationError(t, err, t("workspace.draftDock.pendingApprovalRejectFailedPrefix", { defaultValue: "拒绝操作失败" })) })
+    return Promise.resolve({ ok: false, message: formatOperationError(t, err, t("workspace.draftDock.pendingApprovalRejectFailedPrefix")) })
   } finally {
     if (params.activeProjectPathRef.current === handlers.projectPath) params.setBusyApprovalCallId((curr) => (curr === step.callId ? null : curr))
   }
@@ -347,13 +347,13 @@ async function runWorkspaceInlineGateReview(params: {
 }): Promise<{ passed: boolean; status: DraftGateStatus; summary: string }> {
   const { projectPath, targetDraft, t } = params
   if (!projectPath) {
-    return { passed: false, status: "manual_review", summary: t("workspace.draftDock.openBookFirst", { defaultValue: "先打开一本书，才能采纳草稿。" }) }
+    return { passed: false, status: "manual_review", summary: t("workspace.draftDock.openBookFirst") }
   }
   params.inlineGateAbortRef.current?.abort()
   const controller = new AbortController()
   params.inlineGateAbortRef.current = controller
   const isStale = () => controller.signal.aborted || params.activeProjectPathRef.current !== projectPath
-  const blocked = () => t("workspace.draftDock.inlineGateBlocked", { defaultValue: "门控未通过，请先根据问题提示修订草稿后再试。" })
+  const blocked = () => t("workspace.draftDock.inlineGateBlocked")
   try {
     const outcome = await rerunMainControlGates({
       projectPath, draftId: targetDraft.id, goal: targetDraft.chapterName,
@@ -366,11 +366,11 @@ async function runWorkspaceInlineGateReview(params: {
     return {
       passed,
       status,
-      summary: passed ? t("workspace.draftDock.inlineGatePassed", { defaultValue: "三门复核通过，现在可以直接采纳写入正式章。" }) : blocked(),
+      summary: passed ? t("workspace.draftDock.inlineGatePassed") : blocked(),
     }
   } catch (err) {
     if (isStale()) return { passed: false, status: "manual_review", summary: blocked() }
-    return { passed: false, status: "manual_review", summary: formatOperationError(t, err, t("workspace.draftDock.inlineGateFailedPrefix", { defaultValue: "门控复核失败" })) }
+    return { passed: false, status: "manual_review", summary: formatOperationError(t, err, t("workspace.draftDock.inlineGateFailedPrefix")) }
   } finally {
     if (params.inlineGateAbortRef.current === controller) params.inlineGateAbortRef.current = null
   }
@@ -400,13 +400,13 @@ async function executeWorkspaceDraftAdoption(params: {
       const gate = params.previewWriteGateRef.current
       const start: PreviewPanelAdoptionStart = gate ? await gate.begin(formalChapterPath, adoptionOwnerRef.current) : { status: "idle", lease: null }
       if (start.status === "blocked") {
-        if (start.reason === "busy") throw new Error("该章节还有一次采纳正在落盘，请稍后重试")
+        if (start.reason === "busy") throw new Error(i18n.t("components.layout.writingWorkspace.adoptionBusy"))
         throw new ChapterAdoptionUnavailableError(start.reason, start.relocation ?? null)
       }
       let lease = start.lease
       if (!lease) {
         const begin = adoptionCoordinator.beginAdoption(formalChapterPath, adoptionOwnerRef.current)
-        if (!begin.ok) throw new Error("该章节还有一次采纳正在落盘，请稍后重试")
+        if (!begin.ok) throw new Error(i18n.t("components.layout.writingWorkspace.adoptionBusy"))
         lease = begin.lease!
         await begin.admittedTail
       }
@@ -537,7 +537,7 @@ function WorkspaceToolsTargetStatus({ projectPath, selectedFile, snapshotMtime }
   const { chapterTitle, fileName, wordCountLabel, saveLabel } = useWorkspaceChapterMeta(projectPath, selectedFile)
   return (
     <span className="hidden min-w-0 max-w-full truncate text-xs tabular-nums text-muted-foreground sm:inline" data-testid="workspace-tools-target">
-      {selectedFile ? `${chapterTitle} · ${fileName}${wordCountLabel ? ` · ${wordCountLabel}` : ""}${saveLabel ? ` · ${saveLabel}` : ""}${snapshotMtime ? ` · 本地快照 ${new Date(snapshotMtime).toLocaleString()}` : ""}` : t("workspace.tools.noFile")}
+      {selectedFile ? `${chapterTitle} · ${fileName}${wordCountLabel ? ` · ${wordCountLabel}` : ""}${saveLabel ? ` · ${saveLabel}` : ""}${snapshotMtime ? ` · ${t("components.layout.writingWorkspace.localSnapshot", { time: new Date(snapshotMtime).toLocaleString() })}` : ""}` : t("workspace.tools.noFile")}
     </span>
   )
 }
@@ -589,30 +589,30 @@ function WorkspaceToolsBar(props: {
       <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-1.5 px-3 py-1.5">
         <button
           type="button" data-testid="workspace-zen-toggle" aria-pressed={focusMode}
-          title={t("layout.focusMode.label", { defaultValue: "专注模式 (Zen)" })}
+          title={t("layout.focusMode.label")}
           className="rounded-full border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent/60 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => props.setFocusMode?.(!focusMode)}
         >
-          {focusMode ? t("layout.focusMode.exit", { defaultValue: "退出专注" }) : t("layout.focusMode.enter", { defaultValue: "专注" })}
+          {focusMode ? t("layout.focusMode.exit") : t("layout.focusMode.enter")}
         </button>
         {!focusMode && <><GenerateDraftButton hasSelectedFile={Boolean(selectedFile)} onClick={props.onGenerateDraft} />
         <DraftsToggleButton pressed={deskTab === "drafts"} pendingCount={props.pendingDraftCount} onClick={() => props.setDeskTab((current) => (current === "drafts" ? null : "drafts"))} />
         <button type="button" data-testid="workspace-desk-outline" aria-pressed={deskTab === "outline"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "outline" ? null : "outline"))}>
-          {t("workspace.tools.outline", { defaultValue: "大纲" })}
+          {t("workspace.tools.outline")}
         </button>
         <button type="button" data-testid="workspace-desk-search" aria-pressed={deskTab === "search"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "search" ? null : "search"))}>
-          {t("workspace.tools.search", { defaultValue: "搜索" })}
+          {t("workspace.tools.search")}
         </button>
         <button type="button" data-testid="workspace-desk-foreshadow" aria-pressed={deskTab === "foreshadow"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "foreshadow" ? null : "foreshadow"))}>
-          {t("workspace.tools.foreshadow", { defaultValue: "本章伏笔" })}
+          {t("workspace.tools.foreshadow")}
         </button>
         <button type="button" data-testid="workspace-desk-links" aria-pressed={deskTab === "links"} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setDeskTab((current) => (current === "links" ? null : "links"))}>
           <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t("workspace.tools.links", { defaultValue: "双链" })}</span>
+          <span>{t("workspace.tools.links")}</span>
         </button>
         <button type="button" data-testid="workspace-storyboard-toggle" aria-pressed={props.storyboardOpen} className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => props.setStoryboardOpen((open) => !open)}>
           <Clapperboard className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t("workspace.tools.storyboard", { defaultValue: "故事板" })}</span>
+          <span>{t("workspace.tools.storyboard")}</span>
         </button>
         <WorkspaceMoreTools active={toolsPanel !== null}>
         <button type="button" data-testid="workspace-tools-toggle-pdf" aria-pressed={toolsPanel === "pdf"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "pdf" ? null : "pdf"))}>
@@ -626,17 +626,17 @@ function WorkspaceToolsBar(props: {
         </button>
         <button type="button" data-testid="workspace-tools-toggle-campaign" className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenCampaign}>
           <Flame className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-          <span>{t("workspace.tools.campaign", { defaultValue: "长程战役调度" })}</span>
+          <span>{t("workspace.tools.campaign")}</span>
         </button>
         </WorkspaceMoreTools></>}
         <WorkspaceToolsTargetStatus projectPath={projectPath} selectedFile={selectedFile} snapshotMtime={props.snapshotMtime} />
         {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
           <button
-            type="button" data-testid="workspace-foreshadow-alert" title="打开伏笔面板查看逾期明细"
+            type="button" data-testid="workspace-foreshadow-alert" title={t("components.layout.writingWorkspace.foreshadowOverdueTooltip")}
             onClick={() => props.setDeskTab("foreshadow")}
             className="shrink-0 rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning-foreground hover:bg-warning/20"
           >
-            {`伏笔逾期 ${foreshadowOverdue.critical + foreshadowOverdue.warning}（严重${foreshadowOverdue.critical}）`}
+            {t("components.layout.writingWorkspace.foreshadowOverdueBadge", { total: foreshadowOverdue.critical + foreshadowOverdue.warning, critical: foreshadowOverdue.critical })}
           </button>
         ) : null}
       </div>
@@ -645,7 +645,7 @@ function WorkspaceToolsBar(props: {
       ) : null}
       {!focusMode && toolsPanel === "batch" ? (
         <div className="max-h-[40dvh] overflow-auto border-t" data-testid="batch-replace-section">
-          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading", { defaultValue: "加载中..." })}</div>}>
+          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading")}</div>}>
             <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
           </Suspense>
         </div>
@@ -676,6 +676,7 @@ function WorkspaceChapterDock(props: {
   onRejectPendingWrite: (step: MainControlStep) => Promise<{ ok: boolean; message: string }>
   adoptAndIngest: ChapterDraftDockAdoptAndIngest
 }) {
+  const { t } = useTranslation()
   const { deskTab, foreshadowOverdue, overlayMode = false } = props
   if (!deskTab) return null
   return (
@@ -698,10 +699,10 @@ function WorkspaceChapterDock(props: {
         {foreshadowOverdue && foreshadowOverdue.critical + foreshadowOverdue.warning > 0 ? (
           <div className="flex items-center gap-2 border-b px-2 py-1.5 text-xs" data-testid="workspace-dock-continuity-dot" data-severity={foreshadowOverdue.critical > 0 ? "critical" : "warning"}>
             <span aria-hidden="true" className={foreshadowOverdue.critical > 0 ? "h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive" : "h-2 w-2 shrink-0 rounded-full bg-warning"} />
-            <span className="min-w-0 truncate text-muted-foreground">{`连续性告警 严重${foreshadowOverdue.critical} · 提示${foreshadowOverdue.warning}`}</span>
+            <span className="min-w-0 truncate text-muted-foreground">{t("workspace.draftDock.continuityAlert", { critical: foreshadowOverdue.critical, warning: foreshadowOverdue.warning })}</span>
           </div>
         ) : null}
-        <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">加载中...</div>}>
+        <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading")}</div>}>
           {deskTab === "outline" ? (
             <WorkspaceOutlineDock
               onOpenSourcesView={() => {
@@ -977,10 +978,11 @@ function WorkspaceMainStage({
   chapterAdoptionRefresh: { token: number; path: string }
   previewWriteGateRef: MutableRefObject<PreviewPanelWriteGate | null>
 }) {
+  const { t } = useTranslation()
   if (storyboardOpen && !focusMode && !isTrashView) {
     return (
       <div className="min-w-0 flex-1 overflow-hidden">
-        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">加载中...</div>}>
+        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("common.loading")}</div>}>
           <StoryboardStudioView
             onClose={onCloseStoryboard}
             onChapterOpened={onCloseStoryboard}
@@ -1060,7 +1062,7 @@ export function WritingWorkspace() {
   const isOverlayDock = containerWidth > 0 && containerWidth < 1024
   const showBottomChat = !isTrashView && (focusMode ? focusAiOpen : shouldShowWritingChat(chatExpanded, chatDockPosition))
   const showRightChat = !isTrashView && !focusMode && shouldShowRightDockChat(chatExpanded, chatDockPosition) && !(isNarrowWorkspace && deskTab !== null)
-  const chatLoadingText = t("common.loading", { defaultValue: "加载中..." })
+  const chatLoadingText = t("common.loading")
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
@@ -1085,7 +1087,7 @@ export function WritingWorkspace() {
         {showRightChat && (
           <WorkspaceChatPane
             orientation="vertical" value={chatWidth} min={280} max={520}
-            ariaLabel={t("workspace.resizeRightChat", { defaultValue: "调整右侧对话栏宽度" })}
+            ariaLabel={t("workspace.resizeRightChat")}
             resolveDragValue={resolveRightChatWidth} onChange={setChatWidth} loadingText={chatLoadingText}
           />
         )}
@@ -1102,17 +1104,17 @@ export function WritingWorkspace() {
         <WorkspaceFocusAiStrip
           focusAiOpen={focusAiOpen} focusPeekOpen={focusPeekOpen} focusPeekTriggerRef={focusPeekTriggerRef}
           projectPath={projectPath} selectedFile={selectedFile}
-          statusText={t("layout.focusMode.status", { defaultValue: "专注中，侧栏与工具已收起" })}
-          toggleText={t(focusAiOpen ? "layout.focusMode.hideAi" : "layout.focusMode.showAi", { defaultValue: focusAiOpen ? "收起 AI" : "AI 上下文" })}
+          statusText={t("layout.focusMode.status")}
+          toggleText={t(focusAiOpen ? "layout.focusMode.hideAi" : "layout.focusMode.showAi")}
           peekText={t("layout.focusMode.contextPeek")} peekTitle={t("layout.focusMode.contextPeekShortcutHint")}
-          exitFocusText={t("layout.focusMode.exit", { defaultValue: "退出专注" })}
+          exitFocusText={t("layout.focusMode.exit")}
           onExitFocus={handleExitFocus} onTogglePeek={handleTogglePeek} onToggle={handleToggleFocusAi}
         />
       )}
       {showBottomChat && (
         <WorkspaceChatPane
           orientation="horizontal" value={effectiveChatHeight} min={180} max={effectiveChatMaxHeight}
-          ariaLabel={t("workspace.resizeBottomChat", { defaultValue: "调整底部对话区高度" })}
+          ariaLabel={t("workspace.resizeBottomChat")}
           resolveDragValue={resolveBottomChatHeight} onChange={setChatHeight} loadingText={chatLoadingText}
         />
       )}

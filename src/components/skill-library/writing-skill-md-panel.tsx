@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
-import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS, WRITING_SKILL_KIND_OPTIONS, WRITING_SKILL_MODE_OPTIONS, WRITING_SKILL_STAGE_OPTIONS } from "@/lib/novel/skills"
+import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS, WRITING_SKILL_KIND_OPTIONS, WRITING_SKILL_MODE_OPTIONS, WRITING_SKILL_STAGE_OPTIONS, resolveBuiltinSkillTagDisplayLabel } from "@/lib/novel/skills"
 import type { SkillKind, SkillMode, SkillStage } from "@/lib/novel/skills"
 import { OptionCheckbox } from "./writing-skill-widgets"
 
@@ -219,7 +219,9 @@ export function SkillClassificationFields({
           {WRITING_SKILL_KIND_OPTIONS.map((kind) => (
             <OptionCheckbox
               key={kind}
-              label={SKILL_KIND_LABELS[kind]}
+              label={t(`components.novelFinal.runtimeLabels.skillMeta.kinds.${kind}`, {
+                defaultValue: SKILL_KIND_LABELS[kind],
+              })}
               checked={draftKind.includes(kind)}
               testId={`writing-skill-kind-${kind}`}
               onToggle={() => onToggleKind(kind)}
@@ -233,7 +235,9 @@ export function SkillClassificationFields({
           {WRITING_SKILL_STAGE_OPTIONS.map((stage) => (
             <OptionCheckbox
               key={stage}
-              label={SKILL_STAGE_LABELS[stage]}
+              label={t(`components.novelFinal.runtimeLabels.skillMeta.stages.${stage}`, {
+                defaultValue: SKILL_STAGE_LABELS[stage],
+              })}
               checked={draftStages.includes(stage)}
               testId={`writing-skill-stage-${stage}`}
               onToggle={() => onToggleStage(stage)}
@@ -247,7 +251,9 @@ export function SkillClassificationFields({
           {WRITING_SKILL_MODE_OPTIONS.map((mode) => (
             <OptionCheckbox
               key={mode}
-              label={SKILL_MODE_LABELS[mode]}
+              label={t(`components.novelFinal.runtimeLabels.skillMeta.modes.${mode}`, {
+                defaultValue: SKILL_MODE_LABELS[mode],
+              })}
               checked={draftModes.includes(mode)}
               testId={`writing-skill-mode-${mode}`}
               onToggle={() => onToggleMode(mode)}
@@ -291,24 +297,28 @@ export function SkillTagEditorField({
     <div className="grid gap-2 text-sm">
       <span className="font-medium">{t("skillLibrary.tagsLabel")}</span>
       <div className="flex flex-wrap items-center gap-2">
-        {tags.map((tag) => (
-          <span
-            key={tag}
-            className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs"
-          >
-            {tag}
-            <button
-              type="button"
-              onClick={() => onChangeTags(tags.filter((item) => item !== tag))}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={`${t("common.delete")} ${tag}`}
+        {tags.map((tag) => {
+          const displayTag = resolveBuiltinSkillTagDisplayLabel(tag, t)
+          return (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs"
             >
-              ×
-            </button>
-          </span>
-        ))}
+              {displayTag}
+              <button
+                type="button"
+                onClick={() => onChangeTags(tags.filter((item) => item !== tag))}
+                className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
+                aria-label={`${t("common.delete")} ${displayTag}`}
+              >
+                ×
+              </button>
+            </span>
+          )
+        })}
         <input
           type="text"
+          aria-label={t("skillLibrary.tagsLabel")}
           value={tagInput}
           onChange={(event) => setTagInput(event.target.value)}
           onKeyDown={handleKeyDown}

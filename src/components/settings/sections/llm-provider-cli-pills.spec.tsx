@@ -183,13 +183,13 @@ describe("CursorProxyStatusBadge", () => {
     mocks.getCursorProxyStatus.mockResolvedValue(healthy)
     render(<CursorProxyStatusBadge />)
     await waitFor(() => {
-      expect(screen.getByText(/代理运行正常/, { exact: false })).toBeTruthy()
+      expect(screen.getByText(/settings\.sections\.llm\.cursorProxy\.healthy\[endpoint=/)).toBeTruthy()
     })
     expect(screen.getByText(/127\.0\.0\.1:8765/)).toBeTruthy()
     expect(screen.getByText(/cursorProxy\.managedHint/)).toBeTruthy()
     // 停止托管代理：调 stop 后刷新状态。
     mocks.getCursorProxyStatus.mockResolvedValueOnce({ ...healthy })
-    fireEvent.click(screen.getByText(/cursorProxy\.stop\[/))
+    fireEvent.click(screen.getByText("settings.sections.llm.cursorProxy.stop"))
     await waitFor(() => {
       expect(mocks.stopCursorProxy).toHaveBeenCalledTimes(1)
     })
@@ -202,10 +202,10 @@ describe("CursorProxyStatusBadge", () => {
     mocks.getCursorProxyStatus.mockResolvedValue({ ...healthy, managed: false })
     render(<CursorProxyStatusBadge />)
     await waitFor(() => {
-      expect(screen.getByText(/代理运行正常/, { exact: false })).toBeTruthy()
+      expect(screen.getByText(/settings\.sections\.llm\.cursorProxy\.healthy\[endpoint=/)).toBeTruthy()
     })
     expect(screen.queryByText(/cursorProxy\.managedHint/)).toBeNull()
-    expect(screen.queryByText(/cursorProxy\.stop\[/)).toBeNull()
+    expect(screen.queryByText("settings.sections.llm.cursorProxy.stop")).toBeNull()
   })
 
   it("非健康：展示服务端错误 + errHint", async () => {
@@ -262,9 +262,9 @@ describe("CursorProxyStatusBadge", () => {
     )
     render(<CursorProxyStatusBadge />)
     await waitFor(() => {
-      expect(screen.getByText(/cursorProxy\.stop\[/)).toBeTruthy()
+      expect(screen.getByText("settings.sections.llm.cursorProxy.stop")).toBeTruthy()
     })
-    fireEvent.click(screen.getByText(/cursorProxy\.stop\[/))
+    fireEvent.click(screen.getByText("settings.sections.llm.cursorProxy.stop"))
     await waitFor(() => {
       expect(screen.getByText(/cursorProxy\.stopping/)).toBeTruthy()
     })
@@ -278,7 +278,7 @@ describe("CursorProxyStatusBadge", () => {
     mocks.getCursorProxyStatus.mockResolvedValue({ ...healthy, managed: false })
     render(<CursorProxyStatusBadge />)
     await waitFor(() => {
-      expect(screen.getByText(/代理运行正常/, { exact: false })).toBeTruthy()
+      expect(screen.getByText(/settings\.sections\.llm\.cursorProxy\.healthy\[endpoint=/)).toBeTruthy()
     })
     fireEvent.click(screen.getByRole("button", { name: "settings.sections.llm.cliStatus.recheck" }))
     await waitFor(() => {
@@ -299,7 +299,7 @@ describe("CursorProxyStatusBadge", () => {
     })
     resolveStatus(healthy)
     await waitFor(() => {
-      expect(screen.getByText(/代理运行正常/, { exact: false })).toBeTruthy()
+      expect(screen.getByText(/settings\.sections\.llm\.cursorProxy\.healthy\[endpoint=/)).toBeTruthy()
     })
   })
 })

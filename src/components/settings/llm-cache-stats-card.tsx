@@ -29,13 +29,6 @@ const HEALTH_BADGE_CLASS: Record<CacheHealthLevel, string> = {
   no_data: "border-border/60 bg-muted/40 text-muted-foreground",
 }
 
-const HEALTH_DEFAULT_LABEL: Record<CacheHealthLevel, string> = {
-  healthy: "健康",
-  warn: "预警",
-  critical: "告警",
-  no_data: "无数据",
-}
-
 const DRIFT_REASONS: readonly LlmPrefixDriftReason[] = [
   "dynamic_leak",
   "tools_changed",
@@ -77,18 +70,11 @@ function WorkspaceDiagnosticsRow({
           className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${HEALTH_BADGE_CLASS[health]}`}
           data-testid={`llm-cache-workspace-health-${role}`}
         >
-          {t(`settings.llmCacheStats.health.${health}`, {
-            defaultValue: HEALTH_DEFAULT_LABEL[health],
-          })}
+          {t(`settings.llmCacheStats.health.${health}`)}
         </span>
       </div>
       <div className="tabular-nums text-muted-foreground">
-        {t("settings.llmCacheStats.workspaceSummary", {
-          defaultValue: "命中 {{hitRate}}% · 写浪费 {{wasteRate}}% · 非预期漂移 {{drift}} 次",
-          hitRate: diag.cacheHitRate.toFixed(1),
-          wasteRate: diag.cacheWriteWasteRate.toFixed(1),
-          drift: diag.unexpectedDriftCount,
-        })}
+        {t("settings.llmCacheStats.workspaceSummary", { hitRate: diag.cacheHitRate.toFixed(1), wasteRate: diag.cacheWriteWasteRate.toFixed(1), drift: diag.unexpectedDriftCount })}
       </div>
       {nonZeroDrifts.length > 0 && (
         <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
@@ -114,7 +100,7 @@ function ProviderStatsList({
   return (
     <div className="space-y-1.5">
       <div className="text-xs font-medium text-muted-foreground">
-        {t("settings.llmCacheStats.byProvider", { defaultValue: "按通道明细" })}
+        {t("settings.llmCacheStats.byProvider")}
       </div>
       <ul className="space-y-1">
         {entries.map(([provider, stats]) => (
@@ -125,13 +111,7 @@ function ProviderStatsList({
           >
             <span className="font-medium">{provider}</span>
             <span className="tabular-nums text-muted-foreground">
-              {t("settings.llmCacheStats.providerSummary", {
-                defaultValue: "{{hits}}/{{requests}} 命中 · {{hitRate}}% · 省 {{saved}} tokens",
-                hits: stats.hits,
-                requests: stats.requests,
-                hitRate: stats.hitRatePct.toFixed(1),
-                saved: stats.savedTokens.toLocaleString(),
-              })}
+              {t("settings.llmCacheStats.providerSummary", { hits: stats.hits, requests: stats.requests, hitRate: stats.hitRatePct.toFixed(1), saved: stats.savedTokens.toLocaleString() })}
             </span>
           </li>
         ))}
@@ -153,15 +133,10 @@ function PoolBCrossModelBanner({
       data-testid="llm-cache-pool-b-cross-model-warning"
     >
       <div className="font-medium">
-        {t("settings.llmCacheStats.poolBCrossModelTitle", {
-          defaultValue: "热池 B 跨模型分裂：正典共享缓存与六维 1+5 预热将失效",
-        })}
+        {t("settings.llmCacheStats.poolBCrossModelTitle")}
       </div>
       <div className="mt-0.5 text-[11px] opacity-90">
-        {t("settings.llmCacheStats.poolBCrossModelDetail", {
-          defaultValue: "检测到写作/审校/改稿使用了多个模型（{{models}}）；若希望最大化跨区复用并降本，可在模型路由中统一热池 B 模型。",
-          models: models.join(" / "),
-        })}
+        {t("settings.llmCacheStats.poolBCrossModelDetail", { models: models.join(" / ") })}
       </div>
     </div>
   )
@@ -178,38 +153,31 @@ function CacheSummaryGrid({
     <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
       <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
         <div className="text-xs text-muted-foreground">
-          {t("settings.llmCacheStats.hitRate", { defaultValue: "命中率" })}
+          {t("settings.llmCacheStats.hitRate")}
         </div>
         <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-hit-rate">
           {summary.hitRatePct.toFixed(1)}%
         </div>
         <div className="text-xs text-muted-foreground">
-          {t("settings.llmCacheStats.hitsRatio", {
-            defaultValue: "{{hits}} / {{requests}} 次命中",
-            hits: summary.hits,
-            requests: summary.requests,
-          })}
+          {t("settings.llmCacheStats.hitsRatio", { hits: summary.hits, requests: summary.requests })}
         </div>
       </div>
 
       <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
         <div className="text-xs text-muted-foreground">
-          {t("settings.llmCacheStats.savedTokens", { defaultValue: "节省输入" })}
+          {t("settings.llmCacheStats.savedTokens")}
         </div>
         <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-saved-tokens">
           {summary.savedTokens.toLocaleString()}
         </div>
         <div className="text-xs text-muted-foreground">
-          {t("settings.llmCacheStats.savedPct", {
-            defaultValue: "占总输入 {{pct}}%",
-            pct: summary.savedInputPct.toFixed(1),
-          })}
+          {t("settings.llmCacheStats.savedPct", { pct: summary.savedInputPct.toFixed(1) })}
         </div>
       </div>
 
       <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
         <div className="text-xs text-muted-foreground">
-          {t("settings.llmCacheStats.totalInput", { defaultValue: "累计输入" })}
+          {t("settings.llmCacheStats.totalInput")}
         </div>
         <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-total-input">
           {summary.inputTokens.toLocaleString()}
@@ -316,12 +284,10 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5">
           <h3 className="text-sm font-semibold">
-            {t("settings.llmCacheStats.title", { defaultValue: "Prompt 缓存命中诊断" })}
+            {t("settings.llmCacheStats.title")}
           </h3>
           <p className="text-xs text-muted-foreground">
-            {t("settings.llmCacheStats.description", {
-              defaultValue: "统计当前会话内已收到用量回传的 LLM 请求前缀缓存命中情况。",
-            })}
+            {t("settings.llmCacheStats.description")}
           </p>
         </div>
         {!controlledSnapshot && (
@@ -333,16 +299,14 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
             data-testid="llm-cache-stats-refresh"
           >
             <RefreshCw aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />
-            {t("settings.llmCacheStats.refresh", { defaultValue: "刷新" })}
+            {t("settings.llmCacheStats.refresh")}
           </Button>
         )}
       </div>
 
       {snapshot.requests.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="llm-cache-stats-empty">
-          {t("settings.llmCacheStats.empty", {
-            defaultValue: "暂无缓存命中采样数据，发送对话或写作请求后将在此显示。",
-          })}
+          {t("settings.llmCacheStats.empty")}
         </p>
       ) : (
         <div className="space-y-3">
@@ -357,7 +321,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
           {workspaceEntries.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">
-                {t("settings.llmCacheStats.byWorkspace", { defaultValue: "按工作区诊断" })}
+                {t("settings.llmCacheStats.byWorkspace")}
               </div>
               <ul className="space-y-1">
                 {workspaceEntries.map(([role, diag]) => (
@@ -369,10 +333,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
 
           {snapshot.omittedRequestCount > 0 && (
             <p className="text-[11px] text-muted-foreground" data-testid="llm-cache-omitted-note">
-              {t("settings.llmCacheStats.omitted", {
-                defaultValue: "缓冲上限 128 条，已滚动淘汰 {{count}} 条较早记录。",
-                count: snapshot.omittedRequestCount,
-              })}
+              {t("settings.llmCacheStats.omitted", { count: snapshot.omittedRequestCount })}
             </p>
           )}
         </div>

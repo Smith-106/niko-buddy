@@ -117,7 +117,7 @@ export function canOperateOnDeepChapterDraft(message: DisplayMessage): boolean {
  */
 function isLlmEnglishThinking(text: string): boolean {
   const trimmed = text.trim()
-  /* v8 ignore next */
+  /* v8 ignore next -- defensive guard: caller already filters empty content */
   if (!trimmed) return false
 
   // 统计中文字符数
@@ -254,7 +254,7 @@ export function separateThinking(text: string): { thinking: string | null; answe
   const firstCloseIndex = answer.search(/<\/think(?:ing)?>/i)
   if (firstCloseIndex >= 0) {
     const beforeClose = answer.slice(0, firstCloseIndex)
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive fallback: unclosed think tag without matching opener */
     if (!/<think(?:ing)?>/i.test(beforeClose)) {
       const thinkingContent = beforeClose.trim()
       if (thinkingContent) {

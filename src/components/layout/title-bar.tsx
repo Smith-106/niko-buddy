@@ -1,8 +1,9 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ArrowLeft, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
+import { ArrowLeft, Copy, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform"
@@ -56,14 +57,14 @@ function TitleBarQuickActions() {
         onClick={() => setFocusMode(!focusMode)}
         data-testid="focus-mode-toggle"
         aria-pressed={focusMode ?? false}
-        title={`${t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })} (${t("layout.focusMode.shortcut", { defaultValue: "Ctrl+\\" })})`}
-        aria-label={t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter", { defaultValue: focusMode ? "退出专注模式" : "进入专注模式" })}
+        title={`${t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter")} (${t("layout.focusMode.shortcut")})`}
+        aria-label={t(focusMode ? "layout.focusMode.exit" : "layout.focusMode.enter")}
         className={`soft-button flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs hover:bg-accent/60 hover:text-foreground ${
           focusMode ? "bg-accent text-foreground" : "text-muted-foreground"
         }`}
       >
         {focusMode ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
-        <span className="hidden lg:inline">{t("layout.focusMode.label", { defaultValue: "专注" })}</span>
+        <span className="hidden lg:inline">{t("layout.focusMode.label")}</span>
       </button>
       <ThemePickerPopover variant="icon" />
       <div className="hidden items-center gap-1 md:flex">
@@ -72,8 +73,8 @@ function TitleBarQuickActions() {
           onClick={() => bumpFont(-0.05)}
           disabled={uiFontSizeScale <= 0.85}
           className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
-          aria-label={t("titleBar.decreaseFont", { defaultValue: "减小字号" })}
+          title={t("titleBar.decreaseFont")}
+          aria-label={t("titleBar.decreaseFont")}
         >
           <Type className="h-3.5 w-3.5" />
           <span className="text-xs">−</span>
@@ -95,8 +96,8 @@ function TitleBarQuickActions() {
           onClick={() => bumpFont(0.05)}
           disabled={uiFontSizeScale >= 1.3}
           className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          title={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
-          aria-label={t("titleBar.increaseFont", { defaultValue: "增大字号" })}
+          title={t("titleBar.increaseFont")}
+          aria-label={t("titleBar.increaseFont")}
         >
           <Type className="h-3.5 w-3.5" />
           <span className="text-xs">＋</span>
@@ -106,19 +107,79 @@ function TitleBarQuickActions() {
   )
 }
 
+function resolveMaximizeActionLabel(rawToggleLabel: string, maximized: boolean): string {
+  const parts = rawToggleLabel.split("/").map((part) => part.trim()).filter(Boolean)
+  if (parts.length >= 2) {
+    return maximized ? parts[1] : parts[0]
+  }
+  return rawToggleLabel
+}
+
 function WindowControlButtons() {
   const { t } = useTranslation()
+  const [maximized, setMaximized] = useState(false)
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let unlistenResize: (() => void) | null = null
+
+    const syncMaximized = async () => {
+      try {
+        const w = getCurrentWindow()
+        if (typeof w.isMaximized !== "function") return
+        const next = Boolean(await w.isMaximized())
+        if (!cancelled) setMaximized(next)
+      } catch (err) {
+        logger.warn("TitleBar", "isMaximized query failed", { error: toErrorMessage(err) })
+      }
+    }
+
+    void syncMaximized()
+    try {
+      const w = getCurrentWindow()
+      if (typeof w.onResized === "function") {
+        void Promise.resolve(w.onResized(() => { void syncMaximized() }))
+          .then((unlisten) => {
+            if (cancelled) unlisten()
+            else unlistenResize = unlisten
+          })
+          .catch((err: unknown) => {
+            logger.warn("TitleBar", "onResized subscribe failed", { error: toErrorMessage(err) })
+          })
+      }
+    } catch (err) {
+      logger.warn("TitleBar", "getCurrentWindow onResized failed", { error: toErrorMessage(err) })
+    }
+
+    return () => {
+      cancelled = true
+      unlistenResize?.()
+    }
+  }, [])
+
   const win = async (op: "min" | "max" | "close") => {
     if (!isTauri()) return
     try {
       const w = getCurrentWindow()
       if (op === "min") await w.minimize()
-      else if (op === "max") await w.toggleMaximize()
-      else await w.close()
-    } catch {
-      /* 窗口控制失败静默：不阻塞顶栏其余功能 */
+      else if (op === "max") {
+        await w.toggleMaximize()
+        if (typeof w.isMaximized === "function") {
+          setMaximized(Boolean(await w.isMaximized()))
+        } else {
+          setMaximized((prev) => !prev)
+        }
+      } else await w.close()
+    } catch (err) {
+      logger.warn("TitleBar", "window control failed", { op, error: toErrorMessage(err) })
     }
   }
+
+  const maximizeLabel = resolveMaximizeActionLabel(
+    t("titleBar.toggleMaximize"),
+    maximized,
+  )
 
   return (
     <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
@@ -126,26 +187,28 @@ function WindowControlButtons() {
         type="button"
         onClick={() => win("min")}
         className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:w-9"
-        title={t("titleBar.minimize", { defaultValue: "最小化" })}
-        aria-label={t("titleBar.minimize", { defaultValue: "最小化" })}
+        title={t("titleBar.minimize")}
+        aria-label={t("titleBar.minimize")}
       >
         <Minus className="h-4 w-4" />
       </button>
       <button
         type="button"
+        data-testid="titlebar-maximize-btn"
+        aria-pressed={maximized}
         onClick={() => win("max")}
         className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:w-9"
-        title={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
-        aria-label={t("titleBar.toggleMaximize", { defaultValue: "最大化/还原" })}
+        title={maximizeLabel}
+        aria-label={maximizeLabel}
       >
-        <Square className="h-3.5 w-3.5" />
+        {maximized ? <Copy className="h-3.5 w-3.5" aria-hidden="true" /> : <Square className="h-3.5 w-3.5" aria-hidden="true" />}
       </button>
       <button
         type="button"
         onClick={() => win("close")}
         className="soft-button flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground sm:w-9"
-        title={t("common.close", { defaultValue: "关闭" })}
-        aria-label={t("common.close", { defaultValue: "关闭" })}
+        title={t("common.close")}
+        aria-label={t("common.close")}
       >
         <X className="h-4 w-4" />
       </button>
@@ -256,11 +319,11 @@ export function TitleBar({
         type="button"
         onClick={() => onOpenCommandPalette?.()}
         data-testid="command-palette-trigger"
-        title={t("commandPalette.hint", { defaultValue: "Ctrl/⌘+K 打开命令面板" })}
+        title={t("commandPalette.hint")}
         className="soft-button flex h-7 shrink-0 items-center gap-2 rounded-xl border border-border/70 px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground lg:px-2.5"
       >
         <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="sr-only text-xs lg:not-sr-only">{t("commandPalette.placeholder", { defaultValue: "搜索章节与功能" })}</span>
+        <span className="sr-only text-xs lg:not-sr-only">{t("commandPalette.placeholder")}</span>
         <kbd className="hidden shrink-0 rounded border border-border px-1 text-xs lg:inline">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
       </button>
       <div className="hidden flex-1 sm:block" />

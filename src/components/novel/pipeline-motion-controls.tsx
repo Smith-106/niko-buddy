@@ -107,22 +107,22 @@ export function PipelineMotionControls({
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold tracking-widest text-foreground">
-            NIKO-BUDDY · 完整写作管线 · 目标 → 定稿 → 回流
+            {t("components.novelD.pipelineMotionControls.headerTitle")}
           </h3>
           <ModeBadge mode={mode} />
 
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
             <select
-              aria-label={t("pipelineMotion.chapterFilterLabel", { defaultValue: "按章节筛选" })}
+              aria-label={t("pipelineMotion.chapterFilterLabel")}
               data-testid="motion-chapter-select"
               value={chapterId === null ? "" : String(chapterId)}
               onChange={(e) => onChapterChange(e.target.value ? Number(e.target.value) : null)}
               className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
             >
-              <option value="">{t("pipelineMotion.allChapters", { defaultValue: "全部章节" })}</option>
+              <option value="">{t("pipelineMotion.allChapters")}</option>
               {chapterIds.map((ch) => (
                 <option key={ch} value={String(ch)}>
-                  {t("pipelineMotion.chapterOption", { chapter: ch, defaultValue: `第 ${ch} 章` })}
+                  {t("pipelineMotion.chapterOption", { chapter: ch })}
                 </option>
               ))}
             </select>
@@ -139,7 +139,7 @@ export function PipelineMotionControls({
                   : "border-border text-muted-foreground hover:bg-muted",
               )}
             >
-              {t("pipelineMotion.authoritativeOnly", { defaultValue: "仅看权威门" })}
+              {t("pipelineMotion.authoritativeOnly")}
             </button>
 
             {onRefresh ? (
@@ -147,11 +147,11 @@ export function PipelineMotionControls({
                 type="button"
                 data-testid="motion-refresh"
                 onClick={onRefresh}
-                aria-label={t("pipelineMotion.refresh", { defaultValue: "刷新事件" })}
+                aria-label={t("pipelineMotion.refresh")}
                 className="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <RefreshCw className="h-3 w-3" />
-                <span>{t("pipelineMotion.refreshShort", { defaultValue: "刷新" })}</span>
+                <span>{t("pipelineMotion.refreshShort")}</span>
               </button>
             ) : null}
 
@@ -161,14 +161,18 @@ export function PipelineMotionControls({
               onClick={onToggleReplay}
               className="h-7 rounded border border-border px-2 text-xs text-foreground hover:bg-muted"
             >
-              {finished ? "↻ 重新回放 / 退出" : replaying ? "■ 停止回放" : "▶ 流程回放 / 步进演示"}
+              {finished
+                ? t("components.novelD.pipelineMotionControls.replayFinished")
+                : replaying
+                  ? t("components.novelD.pipelineMotionControls.replayStop")
+                  : t("components.novelD.pipelineMotionControls.replayStart")}
             </button>
           </div>
         </div>
 
         {showingDemo ? (
           <p data-testid="motion-demo-note" className="text-center text-xs text-warning-foreground">
-            演示模式：内置示例事件流（取证→生成→审稿门返修→v2通过→入库→回流），退出恢复原状
+            {t("components.novelD.pipelineMotionControls.demoNote")}
           </p>
         ) : null}
 
@@ -176,33 +180,33 @@ export function PipelineMotionControls({
           data-testid="motion-legend"
           className="flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground"
         >
-          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-info" />当前路径</span>
-          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-warning" />外部依赖</span>
-          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-destructive" />↩ 返工循环</span>
-          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-success" />记忆回流</span>
-          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-muted-foreground" />○ 其余环节（● 已走过）</span>
+          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-info" />{t("components.novelD.pipelineMotionControls.legendActivePath")}</span>
+          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-warning" />{t("components.novelD.pipelineMotionControls.legendExternalDep")}</span>
+          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-destructive" />{t("components.novelD.pipelineMotionControls.legendReworkLoop")}</span>
+          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-success" />{t("components.novelD.pipelineMotionControls.legendMemoryReflow")}</span>
+          <span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-muted-foreground" />{t("components.novelD.pipelineMotionControls.legendOtherStages")}</span>
         </div>
 
         <div data-testid="motion-kpis" className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
-          <KpiCard label="事件" value={counts.events} tone="var(--info, #38bdf8)" max={maxCount} />
-          <KpiCard label="取证" value={counts.evidence} tone="var(--info, #38bdf8)" max={maxCount} />
-          <KpiCard label="生成" value={counts.generated} tone="var(--info, #38bdf8)" max={maxCount} />
-          <KpiCard label="门禁" value={counts.gates} tone="var(--kind-violet, #a78bfa)" max={maxCount} />
-          <KpiCard label="通过" value={counts.passed} tone="var(--success, #34d399)" max={maxCount} />
-          <KpiCard label="返工" value={counts.reworks} tone="var(--destructive, #f87171)" max={maxCount} />
-          <KpiCard label="入库章节" value={counts.chapters} tone="var(--success, #34d399)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiEvents")} value={counts.events} tone="var(--info, #38bdf8)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiEvidence")} value={counts.evidence} tone="var(--info, #38bdf8)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiGenerated")} value={counts.generated} tone="var(--info, #38bdf8)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiGates")} value={counts.gates} tone="var(--kind-violet, #a78bfa)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiPassed")} value={counts.passed} tone="var(--success, #34d399)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiReworks")} value={counts.reworks} tone="var(--destructive, #f87171)" max={maxCount} />
+          <KpiCard label={t("components.novelD.pipelineMotionControls.kpiChapters")} value={counts.chapters} tone="var(--success, #34d399)" max={maxCount} />
         </div>
 
         <p data-testid="motion-stats" className="text-center text-xs text-muted-foreground">
-          事件 <b className="text-foreground">{counts.events}</b>
-          {" · "}取证 <b className="text-foreground">{counts.evidence}</b>
-          {" · "}生成 <b className="text-foreground">{counts.generated}</b>
-          {" · "}门运行 <b className="text-foreground">{counts.gates}</b>
-          {" · "}通过 <b className="text-foreground">{counts.passed}</b>
-          {" · "}返工 <b className="text-destructive">{counts.reworks}</b>
-          {" · "}接收 <b className="text-foreground">{counts.accepts}</b>
-          {" · "}错误 <b className="text-destructive">{counts.errors}</b>
-          {" · "}章节 <b className="text-foreground">{counts.chapters}</b>
+          {t("components.novelD.pipelineMotionControls.kpiEvents")} <b className="text-foreground">{counts.events}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.kpiEvidence")} <b className="text-foreground">{counts.evidence}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.kpiGenerated")} <b className="text-foreground">{counts.generated}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.statGatesRun")} <b className="text-foreground">{counts.gates}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.kpiPassed")} <b className="text-foreground">{counts.passed}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.kpiReworks")} <b className="text-destructive">{counts.reworks}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.statAccepts")} <b className="text-foreground">{counts.accepts}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.statErrors")} <b className="text-destructive">{counts.errors}</b>
+          {" · "}{t("components.novelD.pipelineMotionControls.statChapters")} <b className="text-foreground">{counts.chapters}</b>
         </p>
       </header>
 
@@ -242,8 +246,8 @@ function RouteAndMorphSelectors({
               onClick={() => onRouteChange(id)}
               className={
                 route === id
-                  ? "rounded border border-info/60 bg-info/12 px-2 py-0.5 text-xs text-info-foreground"
-                  : "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
+                  ? "min-h-6 rounded border border-info/60 bg-info/12 px-2 py-1 text-xs text-info-foreground"
+                  : "min-h-6 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
               }
             >
               {t(`pipelineMotion.route${id}`)}
@@ -272,8 +276,8 @@ function RouteAndMorphSelectors({
               onClick={() => onMorphChange(branch.id)}
               className={
                 morph === branch.id
-                  ? "rounded border border-info/60 bg-info/12 px-2 py-0.5 text-xs text-info-foreground"
-                  : "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
+                  ? "min-h-6 rounded border border-info/60 bg-info/12 px-2 py-1 text-xs text-info-foreground"
+                  : "min-h-6 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
               }
             >
               {t(branch.i18nKey)}

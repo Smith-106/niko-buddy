@@ -165,7 +165,7 @@ function useDeAiTieredState(
   const [searchTerm, setSearchTerm] = useState("")
   const [newTerm, setNewTerm] = useState("")
   const [newTier, setNewTier] = useState<TieredDeAiTier>("1A")
-  const [newCategory, setNewCategory] = useState<string>("AI特征词")
+  const [newCategory, setNewCategory] = useState<string>(() => t("novel.deai.category.aiSignatureWord"))
   const [newWeight, setNewWeight] = useState<number>(0.9)
   const [newSuggestion, setNewSuggestion] = useState("")
 
@@ -216,11 +216,11 @@ function useDeAiTieredState(
   function handleAddCustomTerm() {
     const term = newTerm.trim()
     if (!term) {
-      flashMessage(t("novel.deai.termRequired", { defaultValue: "请输入要新增的禁用词/短语" }), 2000)
+      flashMessage(t("novel.deai.termRequired"), 2000)
       return
     }
     if (entries.some((e) => e.term === term)) {
-      flashMessage(t("novel.deai.termDuplicate", { term, defaultValue: "词条「{{term}}」已存在" }), 2000)
+      flashMessage(t("novel.deai.termDuplicate", { term }), 2000)
       return
     }
     const clampedWeight = Math.round(Math.max(0, Math.min(1, newWeight)) * 100) / 100
@@ -228,9 +228,9 @@ function useDeAiTieredState(
       index: entries.length,
       term,
       tier: newTier,
-      category: newCategory.trim() || "AI特征词",
+      category: newCategory.trim() || t("novel.deai.category.aiSignatureWord"),
       weight: clampedWeight,
-      suggestion: newSuggestion.trim() || "删掉或改写为具体动作与感官描写",
+      suggestion: newSuggestion.trim() || t("components.novelC.deAiSkillEditor.defaultSuggestion"),
       dirty: true,
       disabled: false,
       isCustom: true,
@@ -238,7 +238,7 @@ function useDeAiTieredState(
     setEntries((prev) => [nextEntry, ...prev].map((e, idx) => ({ ...e, index: idx })))
     setNewTerm("")
     setNewSuggestion("")
-    flashMessage(t("novel.deai.termAddedPendingSave", { term, defaultValue: "已添加词条「{{term}}」，点击保存后生效" }), 2500)
+    flashMessage(t("novel.deai.termAddedPendingSave", { term }), 2500)
   }
 
   async function handleSaveTable() {
@@ -247,10 +247,10 @@ function useDeAiTieredState(
     try {
       await saveDeAiTieredOverrides(projectPath, buildTieredOverridesPayload(entries))
       setEntries((prev) => prev.map((e) => ({ ...e, dirty: false })))
-      flashMessage(t("novel.deai.tieredSaveSuccess", { defaultValue: "分级表覆盖已保存并生效" }), 2500)
+      flashMessage(t("novel.deai.tieredSaveSuccess"), 2500)
     } catch (err) {
       logger.warn("de-ai-skill-editor", "saveDeAiTieredOverrides failed", { error: toErrorMessage(err) })
-      flashMessage(t("novel.deai.tieredSaveFailed", { defaultValue: "分级表保存失败，请稍后重试" }), 2500)
+      flashMessage(t("novel.deai.tieredSaveFailed"), 2500)
     } finally {
       setSaving(false)
     }
@@ -263,7 +263,7 @@ function useDeAiTieredState(
         logger.warn("de-ai-skill-editor", "reset saveDeAiTieredOverrides failed", { error: toErrorMessage(err) })
       })
     }
-    flashMessage("已重置分级表为默认", 2000)
+    flashMessage(t("novel.deai.tieredResetSuccess"), 2000)
   }
 
   return {
@@ -315,7 +315,7 @@ export function DeAiSkillEditor() {
   const tiered = useDeAiTieredState(projectPath, setSaving, flashMessage)
 
   async function loadSkill() {
-    /* v8 ignore next */
+    /* v8 ignore next -- UI guard: save action requires an open project */
     if (!project) return
     try {
       const skillPath = await join(project.path, "de-ai-skill.txt")
@@ -349,11 +349,11 @@ export function DeAiSkillEditor() {
     try {
       const skillPath = await join(project.path, "de-ai-skill.txt")
       await writeFileAtomic(skillPath, content)
-      setMessage("保存成功")
+      setMessage(t("components.novelC.deAiSkillEditor.saveSuccess"))
       setIsDefault(false)
     } catch (err) {
       logger.warn("de-ai-skill-editor", "save custom de-ai skill failed", { error: toErrorMessage(err) })
-      setMessage("保存失败，请稍后重试")
+      setMessage(t("components.novelC.deAiSkillEditor.saveFailed"))
     } finally {
       setSaving(false)
       setTimeout(() => setMessage(""), 2000)
@@ -362,7 +362,7 @@ export function DeAiSkillEditor() {
 
   async function handleReset() {
     setContent(DEFAULT_DE_AI_SKILL)
-    flashMessage("已重置为默认规则", 2000)
+    flashMessage(t("components.novelC.deAiSkillEditor.resetSuccess"), 2000)
   }
 
   return (
@@ -370,11 +370,11 @@ export function DeAiSkillEditor() {
       <div className="shrink-0">
         <h1 className="text-base font-semibold text-foreground">{t("novel.soul.deaiSkill")}</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          自定义去AI味规则，将应用到全局所有去AI味功能（章节去AI味、选中文本去AI味、AI会话深度思考阶段6）
+          {t("components.novelC.deAiSkillEditor.description")}
         </p>
         {isDefault && activeTab === "free-text" && (
           <p className="text-xs text-warning-foreground mt-2">
-            当前使用系统默认skill（de-AI-writing - 12项硬门槛 + 24项AI痕迹检测）。保存后将创建项目自定义规则文件，优先级最高。
+            {t("components.novelC.deAiSkillEditor.defaultSkillNotice")}
           </p>
         )}
       </div>
@@ -390,7 +390,7 @@ export function DeAiSkillEditor() {
           }`}
           onClick={() => setActiveTab("free-text")}
         >
-          自由文本
+          {t("components.novelC.deAiSkillEditor.tabFreeText")}
         </button>
         <button
           type="button"
@@ -401,9 +401,11 @@ export function DeAiSkillEditor() {
           }`}
           onClick={() => setActiveTab("tiered")}
         >
-          结构化分级
+          {t("components.novelC.deAiSkillEditor.tabTiered")}
           {tiered.dirtyCount > 0 && (
-            <span className="ml-2 text-xs text-warning-foreground">({tiered.dirtyCount}改)</span>
+            <span className="ml-2 text-xs text-warning-foreground">
+              {t("components.novelC.deAiSkillEditor.dirtyCountBadge", { count: tiered.dirtyCount })}
+            </span>
           )}
         </button>
       </div>
@@ -447,10 +449,10 @@ function DeAiFreeTextTab(props: {
       />
       <div className="flex shrink-0 items-center gap-2">
         <Button onClick={onSave} disabled={saving || content.trim() === ""}>
-          {saving ? "保存中..." : "保存"}
+          {saving ? t("novel.deai.saving") : t("common.save")}
         </Button>
         <Button onClick={onReset} variant="outline" disabled={saving}>
-          重置为默认
+          {t("components.novelC.deAiSkillEditor.resetToDefault")}
         </Button>
         {message && <span className="text-sm text-muted-foreground">{message}</span>}
       </div>
@@ -487,7 +489,9 @@ function DeAiTieredEntryRow(props: {
       <td className={`px-2 py-1.5 font-mono ${entry.disabled ? "line-through" : ""}`}>
         {entry.term}
         {entry.isCustom ? (
-          <span className="ml-1 rounded bg-primary/10 px-1 text-[10px] text-primary">自定义</span>
+          <span className="ml-1 rounded bg-primary/10 px-1 text-[10px] text-primary">
+            {t("components.novelC.deAiSkillEditor.customBadge")}
+          </span>
         ) : null}
       </td>
       <td className="px-2 py-1.5">
@@ -543,8 +547,8 @@ function DeAiTieredEntryRow(props: {
             onClick={() => onToggleDisabled(entry.index)}
           >
             {entry.disabled
-              ? t("novel.deai.restoreTerm", { defaultValue: "恢复" })
-              : t("novel.deai.exemptTerm", { defaultValue: "豁免" })}
+              ? t("novel.deai.restoreTerm")
+              : t("novel.deai.exemptTerm")}
           </button>
           {entry.isCustom ? (
             <button
@@ -553,7 +557,7 @@ function DeAiTieredEntryRow(props: {
               className="shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive"
               onClick={() => onRemoveCustom(entry.index)}
             >
-              {t("novel.deai.deleteTerm", { defaultValue: "删" })}
+              {t("novel.deai.deleteTerm")}
             </button>
           ) : null}
         </div>
@@ -575,7 +579,7 @@ function DeAiAddTermForm(props: {
       <Input
         data-testid="deai-new-term-input"
         className="h-8 w-36 text-xs"
-        placeholder={t("novel.deai.addTermPlaceholder", { defaultValue: "新增禁词/短语..." })}
+        placeholder={t("novel.deai.addTermPlaceholder")}
         value={tiered.newTerm}
         onChange={(e) => tiered.setNewTerm(e.target.value)}
       />
@@ -591,7 +595,7 @@ function DeAiAddTermForm(props: {
       </select>
       <Input
         className="h-8 w-24 text-xs"
-        placeholder={t("novel.deai.categoryPlaceholder", { defaultValue: "分类" })}
+        placeholder={t("novel.deai.categoryPlaceholder")}
         value={tiered.newCategory}
         onChange={(e) => tiered.setNewCategory(e.target.value)}
       />
@@ -607,7 +611,7 @@ function DeAiAddTermForm(props: {
       <Input
         data-testid="deai-new-suggestion-input"
         className="h-8 min-w-[160px] flex-1 text-xs"
-        placeholder={t("novel.deai.addSuggestionPlaceholder", { defaultValue: "改写建议（可选）" })}
+        placeholder={t("novel.deai.addSuggestionPlaceholder")}
         value={tiered.newSuggestion}
         onChange={(e) => tiered.setNewSuggestion(e.target.value)}
       />
@@ -618,7 +622,7 @@ function DeAiAddTermForm(props: {
         data-testid="deai-add-term-btn"
         onClick={tiered.handleAddCustomTerm}
       >
-        {t("novel.deai.addTermButton", { defaultValue: "+ 新增禁词" })}
+        {t("novel.deai.addTermButton")}
       </Button>
     </div>
   )
@@ -637,13 +641,13 @@ function DeAiTieredTab(props: {
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* 统计概览 */}
       <div className="flex shrink-0 flex-wrap items-center gap-4 text-xs text-muted-foreground">
-        <span>共 {activeStats.totalEntries} 词</span>
-        <span>1A 高 {activeStats.tierCounts["1A"]}</span>
-        <span>1B 低 {activeStats.tierCounts["1B"]}</span>
-        <span>3 弱 {activeStats.tierCounts["3"]}</span>
-        {activeStats.customCount > 0 ? <span>自定义 +{activeStats.customCount}</span> : null}
-        {activeStats.disabledCount > 0 ? <span>已豁免 {activeStats.disabledCount}</span> : null}
-        <span>权重范围 {activeStats.weightRange.min}-{activeStats.weightRange.max}</span>
+        <span>{t("components.novelC.deAiSkillEditor.statTotal", { count: activeStats.totalEntries })}</span>
+        <span>{t("components.novelC.deAiSkillEditor.statTier1A", { count: activeStats.tierCounts["1A"] })}</span>
+        <span>{t("components.novelC.deAiSkillEditor.statTier1B", { count: activeStats.tierCounts["1B"] })}</span>
+        <span>{t("components.novelC.deAiSkillEditor.statTier3", { count: activeStats.tierCounts["3"] })}</span>
+        {activeStats.customCount > 0 ? <span>{t("components.novelC.deAiSkillEditor.statCustom", { count: activeStats.customCount })}</span> : null}
+        {activeStats.disabledCount > 0 ? <span>{t("components.novelC.deAiSkillEditor.statDisabled", { count: activeStats.disabledCount })}</span> : null}
+        <span>{t("components.novelC.deAiSkillEditor.statWeightRange", { min: activeStats.weightRange.min, max: activeStats.weightRange.max })}</span>
         <span className="text-warning-foreground">{t("novel.deai.signalWarning")}</span>
       </div>
 
@@ -666,7 +670,10 @@ function DeAiTieredTab(props: {
           onChange={(e) => tiered.setSearchTerm(e.target.value)}
         />
         <span className="text-xs text-muted-foreground">
-          显示 {tiered.filteredEntries.length}/{tiered.entries.length} 条
+          {t("components.novelC.deAiSkillEditor.showingCount", {
+            shown: tiered.filteredEntries.length,
+            total: tiered.entries.length,
+          })}
         </span>
       </div>
 
@@ -677,7 +684,7 @@ function DeAiTieredTab(props: {
             <tr className="border-b">
               <th className="px-2 py-1.5 text-left font-medium w-28">{t("novel.deai.term")}</th>
               <th className="px-2 py-1.5 text-left font-medium w-16">{t("novel.deai.grade")}</th>
-              <th className="px-2 py-1.5 text-left font-medium w-20">分类</th>
+              <th className="px-2 py-1.5 text-left font-medium w-20">{t("components.novelC.deAiSkillEditor.colCategory")}</th>
               <th className="px-2 py-1.5 text-left font-medium w-16">{t("graph.weight")}</th>
               <th className="px-2 py-1.5 text-left font-medium">{t("novel.deai.rewriteSuggestion")}</th>
             </tr>
@@ -703,11 +710,11 @@ function DeAiTieredTab(props: {
       <div className="flex shrink-0 items-center gap-2">
         <Button size="sm" data-testid="deai-save-table-btn" onClick={() => void tiered.handleSaveTable()} disabled={saving || !hasProject}>
           {saving
-            ? t("novel.deai.saving", { defaultValue: "保存中..." })
-            : t("novel.deai.saveTieredOverrides", { defaultValue: "保存分级覆盖" })}
+            ? t("novel.deai.saving")
+            : t("novel.deai.saveTieredOverrides")}
         </Button>
         <Button variant="outline" size="sm" onClick={tiered.handleResetTable} disabled={saving}>
-          重置分级表
+          {t("novel.deai.resetTieredTable")}
         </Button>
         {message && <span className="text-sm text-muted-foreground">{message}</span>}
       </div>
@@ -716,16 +723,19 @@ function DeAiTieredTab(props: {
         <div className="font-medium mb-2">{t("novel.deai.gradeNote")}</div>
         <ul className="space-y-1 list-disc list-inside">
           <li>
-            <span className="text-destructive font-medium">{t("novel.deai.grade1A")}</span> — 强 AI 信号（总结腔/解释腔/模板句首/机械公式），共 {activeStats.tierCounts["1A"]} 词
+            <span className="text-destructive font-medium">{t("novel.deai.grade1A")}</span>
+            {t("components.novelC.deAiSkillEditor.grade1ADesc", { count: activeStats.tierCounts["1A"] })}
           </li>
           <li>
-            <span className="text-warning-foreground font-medium">{t("novel.deai.grade1B")}</span> — 弱 AI 信号（装饰副词/模糊限制/机械过渡），仅轻提示不升压，共 {activeStats.tierCounts["1B"]} 词
+            <span className="text-warning-foreground font-medium">{t("novel.deai.grade1B")}</span>
+            {t("components.novelC.deAiSkillEditor.grade1BDesc", { count: activeStats.tierCounts["1B"] })}
           </li>
           <li>
-            <span className="text-info font-medium">{t("novel.deai.grade3")}</span> — 边缘信号（轻度 AI 腔/弱解释），仅参考不断，共 {activeStats.tierCounts["3"]} 词
+            <span className="text-info font-medium">{t("novel.deai.grade3")}</span>
+            {t("components.novelC.deAiSkillEditor.grade3Desc", { count: activeStats.tierCounts["3"] })}
           </li>
           <li className="text-warning-foreground">
-            保持「信号非证据」立场，误报率 &gt;60%，1B 不升级为 Anti-AI(P1) 硬门控
+            {t("components.novelC.deAiSkillEditor.signalPrinciple")}
           </li>
           <li>{t("novel.deai.fallbackNote")}</li>
         </ul>

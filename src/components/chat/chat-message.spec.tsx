@@ -355,7 +355,7 @@ describe("deep chapter unfinished continuation action", () => {
     expect(source).toContain("appendContinueUnfinishedDeepChapterContext")
     expect(source).toContain("extractContinueUnfinishedDeepChapterContext")
     expect(source).toContain("contextPackToPrompt")
-    expect(source).toContain('addMessage("user", "继续未完成")')
+    expect(source).toContain('addMessage("user", i18n.t("chat.continueUnfinished"))')
     expect(source).toContain("resolveNovelModel")
     expect(source).toContain("onContinueUnfinished={isLastAssistant ? handleContinueLastUnfinished : undefined}")
   })
@@ -375,20 +375,36 @@ describe("deep chapter unfinished continuation action", () => {
 
   it("keeps the ai chat footer labels as readable Chinese text", () => {
     const source = readFileSync(resolve(__dirname, "chat-panel.tsx"), "utf8")
+    const continueSource = readFileSync(resolve(__dirname, "chat-panel-continue-unfinished.ts"), "utf8")
+    const zh = JSON.parse(readFileSync(resolve(__dirname, "../../i18n/zh.json"), "utf8")) as {
+      chat: { editChapter: string; continueUnfinished: string }
+      components: { chat: { chatPanel: { enableDeepMode: string; disableDeepMode: string } } }
+    }
 
-    expect(source).toContain("深度模式")
-    expect(source).toContain("编辑章节")
-    expect(source).toContain("继续未完成")
+    expect(source).toContain('t("components.chat.chatPanel.enableDeepMode")')
+    expect(source).toContain('t("components.chat.chatPanel.disableDeepMode")')
+    expect(source).toContain('t("chat.editChapter")')
+    expect(continueSource).toContain('i18n.t("chat.continueUnfinished")')
+    expect(zh.components.chat.chatPanel.enableDeepMode).toContain("深度模式")
+    expect(zh.components.chat.chatPanel.disableDeepMode).toContain("深度模式")
+    expect(zh.chat.editChapter).toBe("编辑章节")
+    expect(zh.chat.continueUnfinished).toBe("继续未完成")
   })
 
   it("starts continue-next-chapter in a fresh conversation before sending", () => {
     const source = readFileSync(resolve(__dirname, "chat-panel.tsx"), "utf8")
+    const zh = JSON.parse(readFileSync(resolve(__dirname, "../../i18n/zh.json"), "utf8")) as {
+      components: { chat: { chatPanel: { continueNextChapterPrompt: string } } }
+    }
     const start = source.indexOf("const handleContinueNextChapter = useCallback(() => {")
     const end = source.indexOf("const handleContinueUnfinished = useCallback", start)
     const snippet = source.slice(start, end)
 
     expect(snippet).toContain("createConversation()")
-    expect(snippet).toContain("handleSend(`请根据当前小说上下文、记忆库、最新章节结尾、下一章推进建议和章纲，继续生成下一章正文。")
+    expect(snippet).toContain('handleSend(t("components.chat.chatPanel.continueNextChapterPrompt",')
+    expect(zh.components.chat.chatPanel.continueNextChapterPrompt).toContain(
+      "请根据当前小说上下文、记忆库、最新章节结尾、下一章推进建议和章纲，继续生成下一章正文。",
+    )
   })
 })
 

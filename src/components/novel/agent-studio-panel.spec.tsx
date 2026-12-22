@@ -15,7 +15,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import {
-  AgentStudioPanel,
+  AgentStudioPanelMounted,
   type AgentStudioPanelProjection,
   type AgentStudioPanelRow,
 } from "./agent-studio-panel"
@@ -58,7 +58,7 @@ function projectionOf(rows: readonly AgentStudioPanelRow[]): AgentStudioPanelPro
 describe("AgentStudioPanel", () => {
   it("渲染根 testid 与四类计数汇总", () => {
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([
           row({ id: "llm.model" }),
           row({ id: "novel.reviewModel", status: "duplicated", duplicatedIn: ["src/a.ts:1"] }),
@@ -76,7 +76,7 @@ describe("AgentStudioPanel", () => {
 
   it("每一行都渲染 agent-studio-row-<id>", () => {
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([row({ id: "llm.model" }), row({ id: "store.aiChatModel" })])}
       />,
     )
@@ -92,7 +92,7 @@ describe("AgentStudioPanel", () => {
       "src/lib/llm-config/preset-resolver.ts:74",
     ]
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([
           row({ id: "llm.apiMode", status: "duplicated", duplicatedIn, sourceFile: "src/stores/wiki-store.ts:128" }),
         ])}
@@ -108,14 +108,14 @@ describe("AgentStudioPanel", () => {
   })
 
   it("无副本的 ok 行不得渲染重复标记", () => {
-    render(<AgentStudioPanel projection={projectionOf([row({ id: "llm.model" })])} />)
+    render(<AgentStudioPanelMounted projection={projectionOf([row({ id: "llm.model" })])} />)
 
     expect(screen.queryByTestId("agent-studio-duplicate-llm.model")).toBeNull()
   })
 
   it("缺失真源：行内给出缺失语义，且 missingSources 汇总列出路径", () => {
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([
           row({
             id: "modelRoutes.view",
@@ -140,7 +140,7 @@ describe("AgentStudioPanel", () => {
   })
 
   it("无不适用项之外的 N/A 渲染 agent-studio-na-<id> 并给出原因", () => {
-    render(<AgentStudioPanel projection={projectionOf([row({ id: "llm.model" })])} />)
+    render(<AgentStudioPanelMounted projection={projectionOf([row({ id: "llm.model" })])} />)
 
     const na = screen.getByTestId("agent-studio-na-llm.apiMode.nonCustom")
     expect(na.textContent).toContain("apiMode（非 custom）")
@@ -148,7 +148,7 @@ describe("AgentStudioPanel", () => {
   })
 
   it("空投影：诚实空态 + 无缺失真源，不伪造行", () => {
-    render(<AgentStudioPanel projection={projectionOf([])} />)
+    render(<AgentStudioPanelMounted projection={projectionOf([])} />)
 
     expect(screen.getByTestId("agent-studio-empty")).toBeTruthy()
     expect(screen.queryByTestId(/^agent-studio-row-/)).toBeNull()
@@ -157,7 +157,7 @@ describe("AgentStudioPanel", () => {
 
   it("只读面板：不渲染任何可交互控件", () => {
     const { container } = render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([
           row({ id: "llm.model" }),
           row({ id: "novel.reviewModel", status: "duplicated", duplicatedIn: ["src/a.ts:1"] }),
@@ -171,7 +171,7 @@ describe("AgentStudioPanel", () => {
 
   it("默认值存在时展示字面量，无默认值时明示不伪造", () => {
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         projection={projectionOf([
           row({ id: "llm.maxContextSize" }),
           row({ id: "judge.judgePool", hasDefault: false }),
@@ -189,7 +189,7 @@ describe("静态声明模式（审查回归）：不假装探测过磁盘", () =
 
   it("staticDeclarationOnly → 范围说明 + 计数与缺失汇总都是 N/A 口径", () => {
     render(
-      <AgentStudioPanel
+      <AgentStudioPanelMounted
         staticDeclarationOnly
         projection={{
           rows: [
@@ -242,5 +242,12 @@ describe("静态声明模式（审查回归）：不假装探测过磁盘", () =
     const missing = screen.getByTestId("agent-studio-missing-sources").textContent ?? ""
     expect(missing).toContain("N/A")
     expect(missing).not.toContain("无缺失真源")
+  })
+
+  it("无参挂载 AgentStudioPanelMounted → 默认渲染静态 catalog 声明表", () => {
+    render(<AgentStudioPanelMounted />)
+    expect(screen.getByTestId("agent-studio-panel")).toBeTruthy()
+    expect(screen.getByTestId("agent-studio-static-scope")).toBeTruthy()
+    expect(screen.getByTestId("agent-studio-totals").textContent).toContain("缺失判定 N/A")
   })
 })

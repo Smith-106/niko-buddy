@@ -22,14 +22,13 @@ import type { ThrillQuantifierResult, TensionSample, QuantifiedHit, SixReviewDim
 const SIX_DIM_META: ReadonlyArray<{
   key: SixReviewDimensionKey
   i18nKey: string
-  fallback: string
 }> = [
-  { key: "thrill", i18nKey: "reviewCenter.dimension.thrill", fallback: "爽感密度" },
-  { key: "consistency", i18nKey: "reviewCenter.dimension.consistency", fallback: "设定自治" },
-  { key: "pacing", i18nKey: "reviewCenter.dimension.pacing", fallback: "节奏张力" },
-  { key: "character", i18nKey: "reviewCenter.dimension.character", fallback: "人设一致" },
-  { key: "continuity", i18nKey: "reviewCenter.dimension.continuity", fallback: "叙事衔接" },
-  { key: "pull", i18nKey: "reviewCenter.dimension.pull", fallback: "追读引力" },
+  { key: "thrill", i18nKey: "reviewCenter.dimension.thrill" },
+  { key: "consistency", i18nKey: "reviewCenter.dimension.consistency" },
+  { key: "pacing", i18nKey: "reviewCenter.dimension.pacing" },
+  { key: "character", i18nKey: "reviewCenter.dimension.character" },
+  { key: "continuity", i18nKey: "reviewCenter.dimension.continuity" },
+  { key: "pull", i18nKey: "reviewCenter.dimension.pull" },
 ]
 
 function SixDimScoreBreakdown({
@@ -40,14 +39,14 @@ function SixDimScoreBreakdown({
   const { t } = useTranslation()
   return (
     <ul className="divide-y divide-border/65">
-      {SIX_DIM_META.map(({ key, i18nKey, fallback }) => {
+      {SIX_DIM_META.map(({ key, i18nKey }) => {
         const raw = scores[key]
         const value = typeof raw === "number" && Number.isFinite(raw) ? raw : null
         const pct = value !== null ? Math.max(0, Math.min(100, value * 10)) : 0
         return (
           <li key={key} className="flex items-center gap-3 py-2 text-xs">
             <span className="w-20 shrink-0 font-medium text-foreground">
-              {t(i18nKey, fallback)}
+              {t(i18nKey)}
             </span>
             <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
               <div
@@ -73,24 +72,25 @@ const ThrillECharts = lazy(() =>
       hits: readonly QuantifiedHit[]
       sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
     }) {
+      const { t } = useTranslation()
       return (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="rounded-lg border bg-card p-2">
-            <div className="mb-1 px-1 text-sm font-semibold text-foreground" title="Raw=该位置爽点原始叠加强度；Smoothed=滑动平均后的阅读体感节奏；取值 0–1">
-              张力曲线（Raw 原始叠加 / Smoothed 阅读体感，0–1）
+            <div className="mb-1 px-1 text-sm font-semibold text-foreground" title={t("components.novelCraft.thrillDashboard.tensionCurveTooltip")}>
+              {t("components.novelCraft.thrillDashboard.tensionCurveHeading")}
             </div>
             <m.TensionCurveChart tensionCurve={props.tensionCurve} />
           </div>
           <div className="rounded-lg border bg-card p-2">
-            <div className="mb-1 px-1 text-sm font-semibold text-foreground" title="加权强度 = 原始强度 × 闭环权重，>1 为高光">
-              Beat 强度（绿=已闭环疏解 / 黄=开放延宕；数值=加权强度）
+            <div className="mb-1 px-1 text-sm font-semibold text-foreground" title={t("components.novelCraft.thrillDashboard.weightedIntensityTooltip")}>
+              {t("components.novelCraft.thrillDashboard.beatIntensityHeading")}
             </div>
             <m.BeatIntensityChart hits={props.hits} />
           </div>
           {props.sixDimScores && (
             <div className="rounded-lg border bg-card p-3 md:col-span-2">
-              <div className="mb-2 px-1 text-sm font-semibold text-foreground" title="六维评分 0–10 分，越高越好">
-                六维雷达（0–10 分，越高越好）
+              <div className="mb-2 px-1 text-sm font-semibold text-foreground" title={t("components.novelCraft.thrillDashboard.sixDimRadarTooltip")}>
+                {t("components.novelCraft.thrillDashboard.sixDimRadarHeading")}
               </div>
               <div className="grid grid-cols-1 items-center gap-4 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
                 <div className="min-w-0">
@@ -131,19 +131,19 @@ function TensionRelaxRatio({ hits }: TensionRelaxRatioProps) {
 
   return (
     <div className="grid grid-cols-2 gap-2 rounded-lg border bg-card p-3 sm:grid-cols-4">
-      <div className="text-center" title="爽点总数 = 已闭环 + 开放">
+      <div className="text-center" title={t("components.novelCraft.thrillDashboard.totalPayoffsTooltip")}>
         <div className="text-xl font-extrabold tabular-nums text-foreground">{stats.total}</div>
         <div className="text-xs text-muted-foreground">{t("craft.thrillDashboard.totalPayoffs")}</div>
       </div>
-      <div className="text-center" title="开放 = 延宕未疏解的爽点">
+      <div className="text-center" title={t("components.novelCraft.thrillDashboard.openTooltip")}>
         <div className="text-xl font-extrabold tabular-nums text-warning-foreground">{stats.open}</div>
         <div className="text-xs text-muted-foreground">{t("craft.thrillDashboard.open")}</div>
       </div>
-      <div className="text-center" title="已闭环 = 已疏解的爽点">
+      <div className="text-center" title={t("components.novelCraft.thrillDashboard.closedTooltip")}>
         <div className="text-xl font-extrabold tabular-nums text-success-foreground">{stats.closed}</div>
         <div className="text-xs text-muted-foreground">{t("craft.thrillDashboard.closed")}</div>
       </div>
-      <div className="text-center" title="张弛比 = 开放 / 已闭环；>3 偏紧，>1.5 偏悬念，≤1.5 偏舒缓">
+      <div className="text-center" title={t("components.novelCraft.thrillDashboard.tensionRatioTooltip")}>
         <div className={`text-xl font-extrabold tabular-nums ${stats.ratio > 3 ? "text-destructive" : stats.ratio > 1.5 ? "text-warning-foreground" : "text-success-foreground"}`}>
           {stats.ratio === Infinity ? "∞" : stats.ratio.toFixed(2)}
         </div>
@@ -167,7 +167,7 @@ function HitsTable({ hits }: HitsTableProps) {
   if (!hits || hits.length === 0) {
     return (
       <div className="flex h-24 items-center justify-center text-xs text-muted-foreground">
-        暂无量化数据
+        {t("components.novelCraft.thrillDashboard.noQuantifiedData")}
       </div>
     )
   }
@@ -178,9 +178,9 @@ function HitsTable({ hits }: HitsTableProps) {
         <thead>
           <tr className="border-b bg-muted/30">
             <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground">{t("craft.thrillDashboard.beatType")}</th>
-            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title="原始强度：该 beat 自身强度">{t("craft.thrillDashboard.rawIntensity")}</th>
-            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title="加权强度 = 原始强度 × 闭环权重，>1 为高光">{t("craft.thrillDashboard.weightedIntensity")}</th>
-            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title="该 beat 在全书中的相对位置">{t("craft.thrillDashboard.position")}</th>
+            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title={t("components.novelCraft.thrillDashboard.rawIntensityTooltip")}>{t("craft.thrillDashboard.rawIntensity")}</th>
+            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title={t("components.novelCraft.thrillDashboard.weightedIntensityTooltip")}>{t("craft.thrillDashboard.weightedIntensity")}</th>
+            <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground" title={t("components.novelCraft.thrillDashboard.positionTooltip")}>{t("craft.thrillDashboard.position")}</th>
             <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground">{t("craft.thrillDashboard.closeLoop")}</th>
             <th className="px-2.5 py-2 text-left text-xs font-medium text-muted-foreground">{t("craft.thrillDashboard.arcId")}</th>
           </tr>
@@ -208,7 +208,9 @@ function HitsTable({ hits }: HitsTableProps) {
                     ? "bg-success/10 text-success-foreground"
                     : "bg-warning/10 text-warning-foreground"
                 }`}>
-                  {h.closureState === "closed" ? "已闭环" : "开放"}
+                  {h.closureState === "closed"
+                    ? t("components.novelCraft.thrillDashboard.statusClosed")
+                    : t("components.novelCraft.thrillDashboard.statusOpen")}
                 </span>
               </td>
               <td className="px-2.5 py-1.5">
@@ -257,7 +259,7 @@ class ChartErrorBoundary extends Component<
   }
 
   override componentDidCatch(error: unknown): void {
-    console.error("[ThrillDashboard] 图表渲染失败:", error)
+    console.error("[ThrillDashboard] chart render failed:", error)
     this.props.onError()
   }
 
@@ -278,10 +280,10 @@ export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDa
       <EditorialEmptyState
         className="min-h-full flex-1"
         icon={<BarChart3 className="h-5 w-5" />}
-        title={t("craft.thrillDashboard.noData", "暂无爽点量化数据，请先运行爽点量化")}
-        description="先写出第一章正文或导入拆书，再回来生成张力曲线与爽点明细。"
-        primaryAction={{ label: "去写第一章", onClick: goWrite }}
-        secondaryAction={{ label: "导入拆书", onClick: goImport }}
+        title={t("craft.thrillDashboard.noData")}
+        description={t("components.novelCraft.thrillDashboard.emptyDescription")}
+        primaryAction={{ label: t("components.novelCraft.thrillDashboard.goWrite"), onClick: goWrite }}
+        secondaryAction={{ label: t("components.novelCraft.thrillDashboard.goImport"), onClick: goImport }}
       />
     )
   }
@@ -290,8 +292,8 @@ export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDa
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" role="region" aria-labelledby={headingId}>
       <h3 id={headingId} className="text-sm font-semibold text-foreground">
         {chapterTitle
-          ? t("craft.thrillDashboard.titleWithChapter", { title: chapterTitle, defaultValue: `爽点仪表盘 — ${chapterTitle}` })
-          : t("craft.thrillDashboard.title", "爽点仪表盘")}
+          ? t("craft.thrillDashboard.titleWithChapter", { title: chapterTitle })
+          : t("craft.thrillDashboard.title")}
       </h3>
 
       {/* 张弛比指标卡片 */}
@@ -316,14 +318,14 @@ export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDa
         </ChartErrorBoundary>
       ) : (
         <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-          {t("craft.thrillDashboard.chartFailed", "图表加载失败，请确认 echarts 依赖已安装")}
+          {t("craft.thrillDashboard.chartFailed")}
         </div>
       )}
 
       {/* 量化表格 */}
       <div>
         <div className="mb-2 text-xs font-medium text-muted-foreground">
-          爽点量化明细 ({result.hits.length} 条)
+          {t("components.novelCraft.thrillDashboard.hitsTableTitle", { count: result.hits.length })}
         </div>
         <HitsTable hits={result.hits} />
       </div>

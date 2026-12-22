@@ -95,6 +95,7 @@ export function MainControlSettingsBlock() {
             min={500}
             max={20000}
             step={100}
+            aria-label={t("mainControl.settingsChapterTargetChars")}
             data-testid="main-control-settings-chapter-target"
             value={chapterTargetDraft ?? String(view.chapterTargetChars)}
             onChange={(e) => setChapterTargetDraft(e.target.value)}
@@ -223,6 +224,7 @@ function MainControlStewardSettings({
             min={MAIN_CONTROL_MAX_ROUNDS_MIN}
             max={MAIN_CONTROL_MAX_ROUNDS_MAX}
             step={1}
+            aria-label={t("mainControl.settingsMaxRounds")}
             data-testid="main-control-settings-max-rounds"
             value={maxRoundsDraft ?? String(view.mainControlMaxRounds)}
             onChange={(e) => setMaxRoundsDraft(e.target.value)}
@@ -298,7 +300,7 @@ function MainControlPreWriteAndToggles({
       </div>
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 md:col-span-2">
-        <label className="flex items-center gap-2 text-xs">
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 text-xs">
           <input
             type="checkbox"
             data-testid="main-control-settings-scene-breakdown"
@@ -308,7 +310,7 @@ function MainControlPreWriteAndToggles({
           />
           <span>{t("mainControl.settingsSceneBreakdown")}</span>
         </label>
-        <label className="flex items-center gap-2 text-xs">
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 text-xs">
           <input
             type="checkbox"
             data-testid="main-control-settings-literary-polish"

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "@testing-library/jest-dom/vitest"
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
-import "@/i18n"
+import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 import type { FileNode } from "@/types/wiki"
@@ -336,7 +336,7 @@ describe("workbench-status-projection ratchet coverage", () => {
 
 describe("usePreviewSelectionTransform ratchet coverage", () => {
   const originalClipboard = navigator.clipboard
-  const t = ((key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key) as unknown as TFunction
+  const t = i18n.t.bind(i18n) as unknown as TFunction
 
   beforeEach(() => {
     vi.clearAllMocks()

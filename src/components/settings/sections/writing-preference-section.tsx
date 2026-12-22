@@ -14,6 +14,7 @@ import {
   deletePreferenceForProject,
 } from "@/lib/user-memory/session"
 import type { UserPreference } from "@/lib/user-memory/types"
+import { DE_AI_CATEGORIES } from "@/lib/novel/kernel"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
@@ -27,13 +28,13 @@ const PREFERENCE_PRESETS: Array<{ labelKey: string; key: string; category: UserP
   { labelKey: "settings.sections.novel.writingPreference.presets.pacingWeight", key: "dim:pacing", category: "review", hintKey: "settings.sections.novel.writingPreference.presets.pacingWeightHint" },
   { labelKey: "settings.sections.novel.writingPreference.presets.continuityWeight", key: "dim:continuity", category: "review", hintKey: "settings.sections.novel.writingPreference.presets.continuityWeightHint" },
   { labelKey: "settings.sections.novel.writingPreference.presets.pullWeight", key: "dim:pull", category: "review", hintKey: "settings.sections.novel.writingPreference.presets.pullWeightHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.vocabBoost", key: "deai_boost:词汇", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.sentenceBoost", key: "deai_boost:句式", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.narrativeBoost", key: "deai_boost:叙事", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.rhythmBoost", key: "deai_boost:节奏", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.dialogBoost", key: "deai_boost:对白", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.psychBoost", key: "deai_boost:心理", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
-  { labelKey: "settings.sections.novel.writingPreference.presets.sceneBoost", key: "deai_boost:场景", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.vocabBoost", key: `deai_boost:${DE_AI_CATEGORIES[0]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.sentenceBoost", key: `deai_boost:${DE_AI_CATEGORIES[1]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.narrativeBoost", key: `deai_boost:${DE_AI_CATEGORIES[2]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.rhythmBoost", key: `deai_boost:${DE_AI_CATEGORIES[6]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.dialogBoost", key: `deai_boost:${DE_AI_CATEGORIES[3]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.psychBoost", key: `deai_boost:${DE_AI_CATEGORIES[4]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
+  { labelKey: "settings.sections.novel.writingPreference.presets.sceneBoost", key: `deai_boost:${DE_AI_CATEGORIES[5]}`, category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.boostHint" },
   { labelKey: "settings.sections.novel.writingPreference.presets.avoidWords", key: "avoid_words", category: "vocabulary", hintKey: "settings.sections.novel.writingPreference.presets.avoidWordsHint" },
 ]
 
@@ -65,7 +66,7 @@ function WritingPreferenceCard({
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-40 flex-1 space-y-1">
           <Label htmlFor="writing-preference-preset" className="text-xs">
-            {t("settings.sections.novel.writingPreference.preset", { defaultValue: "偏好类型" })}
+            {t("settings.sections.novel.writingPreference.preset")}
           </Label>
           <select
             id="writing-preference-preset"
@@ -81,7 +82,7 @@ function WritingPreferenceCard({
         </div>
         <div className="min-w-40 flex-1 space-y-1">
           <Label htmlFor="writing-preference-value" className="text-xs">
-            {t("settings.sections.novel.writingPreference.value", { defaultValue: "取值" })}
+            {t("settings.sections.novel.writingPreference.value")}
           </Label>
           <Input
             id="writing-preference-value"
@@ -90,19 +91,19 @@ function WritingPreferenceCard({
             placeholder={
               preset.category === "review"
                 ? "0.3"
-                : t("settings.sections.novel.writingPreference.wordsPlaceholder", { defaultValue: "仿佛、不禁" })
+                : t("settings.sections.novel.writingPreference.wordsPlaceholder")
             }
           />
         </div>
         <Button type="button" size="sm" onClick={onAdd} disabled={busy || !value.trim()}>
           <Plus className="mr-1 h-4 w-4" />
-          {t("settings.sections.novel.writingPreference.add", { defaultValue: "添加" })}
+          {t("settings.sections.novel.writingPreference.add")}
         </Button>
       </div>
 
       {prefs.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          {t("settings.sections.novel.writingPreference.empty", { defaultValue: "暂无写作偏好，添加一条开始个性化。" })}
+          {t("settings.sections.novel.writingPreference.empty")}
         </p>
       ) : (
         <ul className="divide-y rounded-md border">
@@ -119,7 +120,7 @@ function WritingPreferenceCard({
                 className="h-7 w-7"
                 disabled={busy}
                 onClick={() => onDelete(p.id)}
-                aria-label={t("settings.sections.novel.writingPreference.delete", { defaultValue: "删除" })}
+                aria-label={t("settings.sections.novel.writingPreference.delete")}
               >
                 <Trash2 className="h-4 w-4" />
               </Button>
@@ -132,7 +133,7 @@ function WritingPreferenceCard({
 }
 
 /** 写作偏好区块：平铺列表 + 新增/删除（编辑降级为删后重建，GLM Q2 最小形态）。 */
-export function WritingPreferenceSection() {
+export function WritingPreferenceSection({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const [prefs, setPrefs] = useState<UserPreference[]>([])
@@ -221,16 +222,18 @@ export function WritingPreferenceSection() {
 
   return (
     <div className="space-y-2">
-      <div>
-        <h3 className="text-sm leading-none font-medium">
-          {t("settings.sections.novel.writingPreference.title", { defaultValue: "写作偏好" })}
-        </h3>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.novel.writingPreference.description", {
-            defaultValue: "Manually configure personalized review scoring weights and de-AI writing preferences for this project.",
-          })}
-        </p>
-      </div>
+      {hideHeader ? null : (
+        <div>
+          <h3 className="text-sm leading-none font-medium">
+            {t("settings.sections.novel.writingPreference.title")}
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.sections.novel.writingPreference.description", {
+              defaultValue: "Manually configure personalized review scoring weights and de-AI writing preferences for this project.",
+            })}
+          </p>
+        </div>
+      )}
 
       <WritingPreferenceCard
         t={t}

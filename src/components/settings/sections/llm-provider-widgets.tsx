@@ -175,10 +175,26 @@ interface PresetRowSummaryProps {
   onToggleEnabled: () => void
 }
 
+const LOCALIZED_PRESET_LABEL_KEYS: Readonly<Record<string, string>> = {
+  custom: "components.novelFinal.runtimeLabels.llmPresets.custom",
+  "kimi-cn": "components.novelFinal.runtimeLabels.llmPresets.kimi-cn",
+  zhipu: "components.novelFinal.runtimeLabels.llmPresets.zhipu",
+  "minimax-cn": "components.novelFinal.runtimeLabels.llmPresets.minimax-cn",
+  "bailian-coding": "components.novelFinal.runtimeLabels.llmPresets.bailian-coding",
+  "xiaomi-mimo": "components.novelFinal.runtimeLabels.llmPresets.xiaomi-mimo",
+  "volcengine-ark": "components.novelFinal.runtimeLabels.llmPresets.volcengine-ark",
+}
+
 function PresetRowSummary({
   preset, panelId, isEnabled, isExpanded, hasConfig, savedModelsCount, savedHere, onToggleExpand, onToggleEnabled,
 }: PresetRowSummaryProps) {
   const { t } = useTranslation()
+  const labelKey = LOCALIZED_PRESET_LABEL_KEYS[preset.id]
+  const displayLabel = labelKey ? t(labelKey) : preset.label
+  const displayHint =
+    preset.id === "custom"
+      ? t("components.novelFinal.runtimeLabels.llmPresets.customHint")
+      : preset.hint
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
       {/* 单一展开按钮：chevron 只是装饰图标，不再单独占一个 Tab 停靠点 */}
@@ -195,7 +211,7 @@ function PresetRowSummary({
         </span>
         <span className="block min-w-0 flex-1">
           <span className="flex items-center gap-2 min-w-0">
-            <span className="truncate text-sm font-medium min-w-0">{preset.label}</span>
+            <span className="truncate text-sm font-medium min-w-0">{displayLabel}</span>
             {hasConfig && !isEnabled && (
               <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                 {t("settings.sections.llm.configuredBadge")}
@@ -203,7 +219,7 @@ function PresetRowSummary({
             )}
             {isEnabled && savedModelsCount > 0 && (
               <span className="shrink-0 rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary">
-                { /* v8 ignore start */ }
+                { /* v8 ignore start -- enabled saved-models count badge JSX */ }
                 {t("settings.sections.llm.enabledBadge", { count: savedModelsCount })}
                 { /* v8 ignore stop */ }
               </span>
@@ -212,9 +228,9 @@ function PresetRowSummary({
               <span className="shrink-0 text-xs text-success-foreground">{t("settings.sections.llm.savedBadge")}</span>
             )}
           </span>
-          {preset.hint && (
+          {displayHint && (
             <span className="mt-0.5 block truncate text-xs text-muted-foreground min-w-0">
-              {preset.hint}
+              {displayHint}
             </span>
           )}
         </span>
@@ -224,7 +240,7 @@ function PresetRowSummary({
       <SettingsSwitch
         checked={isEnabled}
         onCheckedChange={() => onToggleEnabled()}
-        label={t("settings.sections.llm.enableProvider", { name: preset.label })}
+        label={t("settings.sections.llm.enableProvider", { name: displayLabel })}
         title={isEnabled ? t("settings.sections.llm.toggleOff") : t("settings.sections.llm.toggleOn")}
       />
     </div>

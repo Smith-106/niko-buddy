@@ -258,7 +258,7 @@ function useChapterDraftDockState(
       .catch((err) => {
         void err
         if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
-          setNote(t("workspace.draftDock.loadFailed", { defaultValue: "草稿读不出来。" }))
+          setNote(t("workspace.draftDock.loadFailed"))
         }
       })
     return () => { cancelled = true }
@@ -324,7 +324,7 @@ async function executeDraftConfirmAdopt(params: {
       })
       if (isStale()) return
       state.setPending(null); state.setSettled(true); state.setNoteTone("success")
-      state.setNote(t("workspace.draftDock.adoptedFormal", { defaultValue: "已写入正式章。" }))
+      state.setNote(t("workspace.draftDock.adoptedFormal"))
       state.setLastIngestStatus(null)
       state.setReloadKey((k) => k + 1); bumpDataVersion?.(); onAdopted?.(result.formalChapterPath)
     }
@@ -343,7 +343,7 @@ async function executeDraftConfirmAdopt(params: {
         })
       })
       state.setSettled(false); state.setNoteTone("error"); state.setLastIngestStatus(null)
-      state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.notAdopted", { defaultValue: "没有写入正式章" }))
+      state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.notAdopted"))
     }
   } finally {
     if (!isStale()) state.setBusy(false)
@@ -368,7 +368,7 @@ async function askAdoptDraftAction(
   } catch (error) {
     if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
     state.setNoteTone("error"); state.setLastIngestStatus(null)
-    state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.resolveTargetFailed", { defaultValue: "不能确定正式章位置" }))
+    state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.resolveTargetFailed"))
     return
   }
   if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
@@ -390,7 +390,7 @@ async function askAdoptDraftAction(
       if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
       state.setPending(null)
       state.setNoteTone("error")
-      state.setNote(t("workspace.draftDock.confirmPersistFailed", { defaultValue: "无法持久化草稿确认态，请重试" }))
+      state.setNote(t("workspace.draftDock.confirmPersistFailed"))
       return
     }
     if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
@@ -564,18 +564,18 @@ function DraftDockInlineGenerateBox({
         value={inlineGoal}
         disabled={generating}
         onChange={(e) => onGoalChange(e.target.value)}
-        placeholder={t("workspace.draftDock.inlineGoalPlaceholder", { defaultValue: "输入本章节拍或剧情目标（留空按当前章续写）…" })}
-        aria-label={t("workspace.draftDock.inlineGoalPlaceholder", { defaultValue: "输入本章节拍或剧情目标（留空按当前章续写）…" })}
+        placeholder={t("workspace.draftDock.inlineGoalPlaceholder")}
+        aria-label={t("workspace.draftDock.inlineGoalPlaceholder")}
         data-testid="chapter-draft-inline-goal"
         className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
       />
       <div className="flex flex-wrap items-center gap-1.5">
         <button type="button" disabled={generating} onClick={onGenerate} data-testid="chapter-draft-inline-generate-btn" className="rounded bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-          {generating ? t("workspace.draftDock.inlineGenerating", { defaultValue: "正在生成草稿…" }) : t("workspace.draftDock.inlineGenerateBtn", { defaultValue: "原地生成草稿" })}
+          {generating ? t("workspace.draftDock.inlineGenerating") : t("workspace.draftDock.inlineGenerateBtn")}
         </button>
         {onOpenWorkspaceGenerate ? (
           <button type="button" className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent" data-testid="chapter-draft-open-workspace-generate" onClick={onOpenWorkspaceGenerate}>
-            {t("workspace.draftDock.openWorkspaceGenerate", { defaultValue: "去主控生成" })}
+            {t("workspace.draftDock.openWorkspaceGenerate")}
           </button>
         ) : null}
       </div>
@@ -612,7 +612,7 @@ function DraftDockListItem({
         </span>
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-muted-foreground">
-        <span>{draft.status === "saved" ? t("workspace.draftDock.statusSaved", { defaultValue: "已写入正式章" }) : t("workspace.draftDock.statusPending", { defaultValue: "尚未写入正式章" })}</span>
+        <span>{draft.status === "saved" ? t("workspace.draftDock.statusSaved") : t("workspace.draftDock.statusPending")}</span>
         <span data-testid={`chapter-draft-words-${draft.id}`}>{t("mainControl.draftWords", { count: wordCount })}</span>
         {createdLabel ? <span data-testid={`chapter-draft-time-${draft.id}`}>{createdLabel}</span> : null}
       </div>
@@ -637,7 +637,7 @@ function DraftDockListItem({
         ) : null}
         {draft.status !== "saved" && !draftNeedsGateReview(draft) ? (
           <button type="button" className="rounded border px-2 py-1" data-testid={`chapter-draft-adopt-${draft.id}`} onClick={() => onAdopt(draft)}>
-            {t("workspace.draftDock.adoptBtn", { defaultValue: "采纳" })}
+            {t("workspace.draftDock.adoptBtn")}
           </button>
         ) : null}
       </div>
@@ -647,7 +647,7 @@ function DraftDockListItem({
           <div className="flex flex-wrap items-center gap-1">
             {hasInlineGate ? (
               <button type="button" disabled={gatingId !== null} className="rounded border border-primary/60 bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-40" data-testid={`chapter-draft-inline-gate-${draft.id}`} onClick={() => onInlineGate(draft)}>
-                {gatingId === draft.id ? t("workspace.draftDock.inlineGateRunning", { defaultValue: "复核中…" }) : t("workspace.draftDock.inlineGateBtn", { defaultValue: "原地复核门控" })}
+                {gatingId === draft.id ? t("workspace.draftDock.inlineGateRunning") : t("workspace.draftDock.inlineGateBtn")}
               </button>
             ) : null}
             {hasOpenGateRerun && onOpenGateRerun ? (
@@ -705,34 +705,28 @@ function DraftDockConfirmPanel({
       data-testid="chapter-draft-confirm"
     >
       <p id={titleId} className="sr-only">
-        {t("workspace.draftDock.confirmDialogTitle", { defaultValue: "确认采纳章节草稿" })}
+        {t("workspace.draftDock.confirmDialogTitle")}
       </p>
       <p id={descId}>
-        {t("workspace.draftDock.confirmTargetPrompt", {
-          chapter: pending.draft.chapterName,
-          target: pending.target,
-          defaultValue: "确认后才把「{{chapter}}」写入 {{target}}。",
-        })}
+        {t("workspace.draftDock.confirmTargetPrompt", { chapter: pending.draft.chapterName, target: pending.target })}
         {pending.occupied
-          ? t("workspace.draftDock.confirmOccupiedHint", { defaultValue: "这个文件已存在，会覆盖。" })
-          : t("workspace.draftDock.confirmSafeHint", { defaultValue: "确认前不会写入。" })}
+          ? t("workspace.draftDock.confirmOccupiedHint")
+          : t("workspace.draftDock.confirmSafeHint")}
       </p>
       {pending.draft.partial ? (
         <p className="mt-1 text-warning-foreground" data-testid="chapter-draft-confirm-partial">
-          {t("workspace.draftDock.confirmPartialHint", {
-            defaultValue: "这份草稿是截断稿，正文可能不完整；采纳会把不完整正文写进正式章。",
-          })}
+          {t("workspace.draftDock.confirmPartialHint")}
         </p>
       ) : null}
       <div className="mt-1 flex flex-wrap gap-1">
         <button type="button" className="rounded border px-2 py-1 disabled:opacity-40" data-testid="chapter-draft-confirm-accept" disabled={busy || draftNeedsGateReview(pending.draft)} onClick={onConfirm}>
-          {t("workspace.draftDock.confirmAcceptBtn", { defaultValue: "确认采纳" })}
+          {t("workspace.draftDock.confirmAcceptBtn")}
         </button>
         <button type="button" className="rounded border border-border px-2 py-1 hover:bg-accent" data-testid="chapter-draft-confirm-diff" onClick={onCompareDiff}>
           {t("mainControl.draftCompareDiff")}
         </button>
         <button ref={cancelBtnRef} type="button" className="rounded border px-2 py-1" data-testid="chapter-draft-confirm-cancel" onClick={onCancel}>
-          {t("common.cancel", { defaultValue: "取消" })}
+          {t("common.cancel")}
         </button>
       </div>
     </div>
@@ -757,7 +751,7 @@ function DraftDockNoteBlock({
       <span>{note}</span>
       {noteTone === "success" && onOpenMemory ? (
         <button type="button" className="ml-auto shrink-0 underline underline-offset-2 hover:no-underline" data-testid="chapter-draft-open-memory" onClick={onOpenMemory}>
-          {t("workspace.draftDock.openMemoryUpdates", { defaultValue: "查看记忆更新" })}
+          {t("workspace.draftDock.openMemoryUpdates")}
         </button>
       ) : null}
     </p>
@@ -786,7 +780,7 @@ export function ChapterDraftDock({
   if (!projectPath) {
     return (
       <p className="p-2 text-xs text-muted-foreground">
-        {t("workspace.draftDock.openBookFirst", { defaultValue: "先打开一本书，才能采纳草稿。" })}
+        {t("workspace.draftDock.openBookFirst")}
       </p>
     )
   }
@@ -795,10 +789,10 @@ export function ChapterDraftDock({
     <div className="space-y-2 p-2 text-xs" data-testid="chapter-draft-dock">
       {alerts && alerts.critical + alerts.warning > 0 ? (
         <p className={alerts.critical > 0 ? "rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-destructive" : "rounded border border-warning/40 bg-warning/10 px-2 py-1 text-warning-foreground"} data-testid="chapter-draft-continuity-alert">
-          {t("workspace.draftDock.continuityAlert", { critical: alerts.critical, warning: alerts.warning, defaultValue: `连续性告警 严重${alerts.critical} · 提示${alerts.warning}` })}
+          {t("workspace.draftDock.continuityAlert", { critical: alerts.critical, warning: alerts.warning })}
         </p>
       ) : null}
-      <p className="font-medium">{t("workspace.draftDock.title", { defaultValue: "本章草稿" })}</p>
+      <p className="font-medium">{t("workspace.draftDock.title")}</p>
       {onRunInlineGenerate ? (
         <DraftDockInlineGenerateBox
           t={t} inlineGoal={state.inlineGoal} generating={state.generating}
@@ -814,11 +808,11 @@ export function ChapterDraftDock({
       <ChapterDraftPendingApproval steps={pendingApprovals} busyCallId={effectiveBusyApprovalCallId} onApprove={inlineActions.handleApprovePending} onReject={inlineActions.handleRejectPending} />
       {state.drafts.length === 0 ? (
         <div className="space-y-1.5 rounded border border-dashed px-2 py-2 text-muted-foreground" data-testid="chapter-draft-empty">
-          <p>{t("workspace.draftDock.emptyTitle", { defaultValue: "没有待采纳的章节草稿。" })}</p>
-          <p>{t("workspace.draftDock.emptyHint", { defaultValue: "AI 写的章节会先放在这里，你点「采纳」后才写入正文并更新记忆。可以在主控或 AI 会话里让它写一章。" })}</p>
+          <p>{t("workspace.draftDock.emptyTitle")}</p>
+          <p>{t("workspace.draftDock.emptyHint")}</p>
           {!onRunInlineGenerate && onGenerateDraft ? (
             <button type="button" className="rounded bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90" data-testid="chapter-draft-empty-generate" onClick={onGenerateDraft}>
-              {t("workspace.draftDock.openWorkspaceGenerate", { defaultValue: "去主控生成" })}
+              {t("workspace.draftDock.openWorkspaceGenerate")}
             </button>
           ) : null}
         </div>

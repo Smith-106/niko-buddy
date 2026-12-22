@@ -17,6 +17,7 @@
 import { useMemo, useState } from "react"
 import { Search } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -34,62 +35,53 @@ export interface HelpSection {
   readonly items: readonly HelpItem[]
 }
 
-export const HELP_SECTIONS: readonly HelpSection[] = [
-  {
-    id: "nav",
-    title: "功能导航",
-    items: [
-      {
-        q: "各视图是什么关系？",
-        a: "左侧面板在各功能视图间切换：题材基底库/写法引擎等为只读浏览或受控操作；备份导出负责项目备份包，导出中心负责书稿导出（TXT / Word / EPUB / PDF），两者不要混用。",
-      },
-      {
-        q: "只读视图会改我的文稿吗？",
-        a: "不会。标注「只读」的视图只展示磁盘与配置现状，不写盘、不调模型；凡涉及写盘的操作都有明确按钮与二次确认。",
-      },
-      {
-        q: "「工作流编排台」里哪些能改、哪些只读？",
-        a: "工作流编排台（WorkflowEditorView）支持编辑当前项目的工作流规则与阶段覆写（如工作流强度、多模型共识、门控后润色等，写入 .novel/workflow-config.json）；仅内置工作流模板清单与 .novel/run-events.jsonl 运行事件账本保持只读，不会改写你的正文文稿。",
-      },
-    ],
-  },
-  {
-    id: "ops",
-    title: "操作说明",
-    items: [
-      {
-        q: "如何导出书稿？",
-        a: "打开导出中心：确认已有已定稿章节（或按需勾选包含草稿用于审阅），选择导出 TXT、Word、EPUB 或整本 PDF，也可挑选单章进行精细 PDF 排版；导出记录会自动持久保存，可随时查看并一键打开所在文件夹。",
-      },
-      {
-        q: "MCP 服务如何启停？",
-        a: "打开 MCP 服务管理：开关立即落盘到全局配置；状态列只反映配置开关，不代表服务进程存活，增删与改命令请走设置页 MCP 分区。",
-      },
-      {
-        q: "操作以按钮为准还是快捷键为准？",
-        a: `所有核心功能都提供界面按钮与菜单入口，同时也支持高频快捷键：${formatShortcutsSummaryZh(KEYBOARD_SHORTCUTS)}。`,
-      },
-    ],
-  },
-  {
-    id: "faq",
-    title: "常见问题",
-    items: [
-      {
-        q: "页面显示「未指定项目路径」怎么办？",
-        a: "先在应用内打开一个项目再进入该视图；项目级视图需要项目路径才能装载磁盘数据。",
-      },
-      {
-        q: "页面显示「暂无」「未生成」「数据未接入」是故障吗？",
-        a: "不是故障，是诚实空态：对应数据在磁盘或配置中确实缺失，本应用不编造占位数据。按文案指引先完成上游步骤（如先生成题材基底、接入数据源）。",
-      },
-      {
-        q: "页面显示「读取失败」怎么办？",
-        a: "先检查项目文件权限与磁盘空间后重试；记录文件读取失败时会展示具体错误行，便于定位到损坏文件。",
-      },
-    ],
-  },
-]
+const HELP_SECTION_SPECS = [
+  { id: "nav", count: 3 },
+  { id: "ops", count: 3 },
+  { id: "faq", count: 3 },
+] as const
+
+function formatLocalizedShortcuts(
+  translate: (key: string, opts?: Record<string, unknown>) => string,
+  lang?: string,
+): string {
+  if (lang && /^zh\b/i.test(lang)) {
+    return formatShortcutsSummaryZh(KEYBOARD_SHORTCUTS)
+  }
+  const sep = translate("helpView.shortcutsSeparator")
+  return KEYBOARD_SHORTCUTS
+    .map((item) => `${item.keys} ${translate(item.labelKey, { defaultValue: item.zhLabel })}`)
+    .join(sep)
+}
+
+function createHelpItem(secId: string, n: number): HelpItem {
+  return {
+    get q() {
+      return i18n.t(`helpView.sections.${secId}.q${n}`)
+    },
+    get a() {
+      if (secId === "ops" && n === 3) {
+        return i18n.t("helpView.sections.ops.a3", {
+          shortcuts: formatLocalizedShortcuts((key, opts) => i18n.t(key, opts) as string, i18n.resolvedLanguage ?? i18n.language),
+        })
+      }
+      return i18n.t(`helpView.sections.${secId}.a${n}`)
+    },
+  }
+}
+
+export const HELP_SECTIONS: readonly HelpSection[] = HELP_SECTION_SPECS.map((sec) => {
+  const items: readonly HelpItem[] = Array.from({ length: sec.count }, (_, idx) =>
+    createHelpItem(sec.id, idx + 1),
+  )
+  return {
+    id: sec.id,
+    get title() {
+      return i18n.t(`helpView.sections.${sec.id}.title`)
+    },
+    items,
+  }
+})
 
 /** 纯函数：关键词过滤（标题/问/答包含即保留；空关键词返回全量）。 */
 export function filterHelpSections(
@@ -126,19 +118,16 @@ export function HelpView({ projectPath }: HelpViewProps) {
   const setActiveView = useWikiStore((s) => s.setActiveView)
 
   const localizedSections = useMemo<readonly HelpSection[]>(() => {
-    const sep = t("helpView.shortcutsSeparator", { defaultValue: "、" })
-    const shortcutsSummary = KEYBOARD_SHORTCUTS
-      .map((item) => `${item.keys} ${t(item.labelKey, { defaultValue: item.zhLabel })}`)
-      .join(sep)
-    return HELP_SECTIONS.map((sec) => ({
+    const shortcutsSummary = formatLocalizedShortcuts((key, opts) => t(key, opts), i18n.resolvedLanguage ?? i18n.language)
+    return HELP_SECTION_SPECS.map((sec) => ({
       id: sec.id,
-      title: t(`helpView.sections.${sec.id}.title`, { defaultValue: sec.title }),
-      items: sec.items.map((item, idx) => {
+      title: t(`helpView.sections.${sec.id}.title`),
+      items: Array.from({ length: sec.count }, (_, idx) => {
         const n = idx + 1
-        const q = t(`helpView.sections.${sec.id}.q${n}`, { defaultValue: item.q })
+        const q = t(`helpView.sections.${sec.id}.q${n}`)
         const a = sec.id === "ops" && n === 3
-          ? t(`helpView.sections.ops.a3`, { defaultValue: item.a, shortcuts: shortcutsSummary })
-          : t(`helpView.sections.${sec.id}.a${n}`, { defaultValue: item.a })
+          ? t("helpView.sections.ops.a3", { shortcuts: shortcutsSummary })
+          : t(`helpView.sections.${sec.id}.a${n}`)
         return { q, a }
       }),
     }))
@@ -149,8 +138,8 @@ export function HelpView({ projectPath }: HelpViewProps) {
   return (
     <ReportPage
       testId="help-view"
-      title={t("helpView.title", { defaultValue: "帮助" })}
-      description={t("helpView.description", { defaultValue: "先搜索，再看对应说明。" })}
+      title={t("helpView.title")}
+      description={t("helpView.description")}
       actions={
         <Button
           type="button"
@@ -162,17 +151,17 @@ export function HelpView({ projectPath }: HelpViewProps) {
             setActiveView("settings")
           }}
         >
-          {t("helpView.openUsageGuide", { defaultValue: "打开使用说明与快捷键" })}
+          {t("helpView.openUsageGuide")}
         </Button>
       }
     >
-      <ReportSection title={t("helpView.nextStepTitle", { defaultValue: "下一步" })}>
+      <ReportSection title={t("helpView.nextStepTitle")}>
         <p className="text-base font-semibold">
-          {t("helpView.nextStepLead", { defaultValue: "在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。" })}
+          {t("helpView.nextStepLead")}
         </p>
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <label htmlFor="help-search" className="shrink-0 text-xs text-muted-foreground">
-            {t("helpView.searchLabel", { defaultValue: "搜索帮助" })}
+            {t("helpView.searchLabel")}
           </label>
           <div className="min-w-0 flex-1 max-w-md">
             <input
@@ -181,7 +170,7 @@ export function HelpView({ projectPath }: HelpViewProps) {
               type="search"
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
-              placeholder={t("helpView.searchPlaceholder", { defaultValue: "输入关键词过滤，如：导出" })}
+              placeholder={t("helpView.searchPlaceholder")}
               className="w-full max-w-md rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
@@ -193,13 +182,10 @@ export function HelpView({ projectPath }: HelpViewProps) {
           testId="help-no-match"
           className="flex-1"
           icon={<Search className="h-5 w-5" />}
-          title={t("helpView.noMatchTitle", { defaultValue: "无匹配的帮助条目" })}
-          description={t("helpView.noMatchDesc", {
-            defaultValue: "当前关键词「{{keyword}}」没有命中帮助内容，请换个关键词再试。",
-            keyword: keyword.trim(),
-          })}
+          title={t("helpView.noMatchTitle")}
+          description={t("helpView.noMatchDesc", { keyword: keyword.trim() })}
           primaryAction={{
-            label: t("helpView.clearKeyword", { defaultValue: "清空关键词" }),
+            label: t("helpView.clearKeyword"),
             onClick: () => setKeyword(""),
           }}
         />
@@ -221,10 +207,10 @@ export function HelpView({ projectPath }: HelpViewProps) {
                 {section.items.map((item) => (
                   <div key={item.q} data-testid="help-item">
                     <dt className="text-xs font-semibold text-foreground">
-                      {t("helpView.qPrefix", { defaultValue: "问：" })}{item.q}
+                      {t("helpView.qPrefix")}{item.q}
                     </dt>
                     <dd className="mt-1 text-xs leading-5 text-muted-foreground">
-                      {t("helpView.aPrefix", { defaultValue: "答：" })}{item.a}
+                      {t("helpView.aPrefix")}{item.a}
                     </dd>
                   </div>
                 ))}

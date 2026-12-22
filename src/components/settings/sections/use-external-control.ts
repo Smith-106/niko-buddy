@@ -75,7 +75,7 @@ export const ANTIGRAVITY_PROFILE_META: Record<
     toolCount: 83,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 83 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference pack tools reference.inspect_pack / reference.search_pack, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 83 tools — includes project.create / project.open / project.switch, workflow.next, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference pack tools reference.inspect_pack / reference.search_pack, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
   },
   reviewer: {
     toolCount: 59,
@@ -87,7 +87,7 @@ export const ANTIGRAVITY_PROFILE_META: Record<
     toolCount: 74,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (74 tools) — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs (reference.inspect_pack / reference.search_pack), foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (74 tools) — includes project.create / project.open / project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs (reference.inspect_pack / reference.search_pack), foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 

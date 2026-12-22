@@ -15,6 +15,7 @@ import {
   filterAndSortLaneModules,
   groupAtlasByLane,
   resolveAtlasFocusStage,
+  resolveHeatmapStageLabel,
   type HeatmapStatusFilter,
 } from "./module-heatmap-helpers"
 import { ModuleHeatmapDrill, ModuleHeatmapUnwired } from "./module-heatmap-drill"
@@ -100,9 +101,13 @@ export function ModuleHeatmapView(props: ModuleHeatmapViewProps = {}) {
     () => computeActiveLanes(hits, index, MODULE_ATLAS.stages, activeCutoff),
     [hits, index, activeCutoff],
   )
+  const resolveStageLabel = useCallback(
+    (stageId: string, fallback: string) => resolveHeatmapStageLabel(stageId, fallback, t),
+    [t],
+  )
   const nowStep = useMemo(
-    () => computeNowStepInfo(hits, index, MODULE_ATLAS.stages, t("heatmap.nowStepOrigin")),
-    [hits, index, t],
+    () => computeNowStepInfo(hits, index, MODULE_ATLAS.stages, t("heatmap.nowStepOrigin"), resolveStageLabel),
+    [hits, index, t, resolveStageLabel],
   )
 
   const nodeLimit = showSupport ? EXPANDED_NODE_LIMIT : MAIN_NODE_LIMIT
@@ -119,8 +124,8 @@ export function ModuleHeatmapView(props: ModuleHeatmapViewProps = {}) {
 
   const toBuckets = useCallback(
     (ids: readonly string[]): RenderedLaneBucket[] =>
-      buildHeatmapLaneBuckets(ids, modulesByLane, heat, query, statusFilter, activeCutoff),
-    [modulesByLane, heat, query, statusFilter, activeCutoff],
+      buildHeatmapLaneBuckets(ids, modulesByLane, heat, query, statusFilter, activeCutoff, resolveStageLabel),
+    [modulesByLane, heat, query, statusFilter, activeCutoff, resolveStageLabel],
   )
 
   const renderedMainLanes = useMemo(() => toBuckets(MAIN_LANES), [toBuckets])
@@ -193,6 +198,7 @@ function buildHeatmapLaneBuckets(
   query: string,
   statusFilter: HeatmapStatusFilter,
   activeCutoff: number,
+  resolveStageLabel: (stageId: string, fallback: string) => string,
 ): RenderedLaneBucket[] {
   return ids.flatMap((stageId) => {
     const stage = MODULE_ATLAS.stages.find((s) => s.id === stageId)
@@ -204,7 +210,9 @@ function buildHeatmapLaneBuckets(
       statusFilter,
       activeCutoff,
     )
-    return candidates.length > 0 ? [{ stageId, stageLabel: stage.label, candidates }] : []
+    return candidates.length > 0
+      ? [{ stageId, stageLabel: resolveStageLabel(stageId, stage.label), candidates }]
+      : []
   })
 }
 

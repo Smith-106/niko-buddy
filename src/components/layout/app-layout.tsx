@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -550,7 +549,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
   // 命令面板（Ctrl/⌘+K）：findings-1 F-12 / findings-4 ROI #1 — 键盘直达全部视图与章节
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [usageGuidePromptDismissed, setUsageGuidePromptDismissed] = useState(() => {
-    /* v8 ignore next */
+    /* v8 ignore next -- SSR/non-browser guard when localStorage is unavailable */
     if (typeof localStorage === "undefined") return false
     return localStorage.getItem(USAGE_GUIDE_PROMPT_DISMISSED_KEY) === "1"
   })

@@ -5,7 +5,8 @@ import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { invalidateChapterCache } from "@/lib/novel/chapter"
 import { buildTraceEntries, persistNovelConfigPatch, resolveMainControlProviderCapabilityGap, type MainControlResult, type MainControlStep, type MainControlTraceActivity, type TraceEntry } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
-import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
+import { useMainControlRuntimeStore, type MainControlRuntimeState } from "@/stores/main-control-runtime-store"
+import { useShallow } from "zustand/react/shallow"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { normalizePath } from "@/lib/path-utils"
@@ -173,109 +174,107 @@ function useMainControlStoreBindings(props: MainControlViewProps) {
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  // P0-04：深章运行态/产出/阶段活动放纯内存 Store，同项目切页保活，换项目立即 abort 并清零。
-  const deepRunning = useMainControlRuntimeStore((s) => s.deepRunning)
-  const deepOutput = useMainControlRuntimeStore((s) => s.deepOutput)
-  const deepChapterNumber = useMainControlRuntimeStore((s) => s.deepChapterNumber)
-  const deepStartAt = useMainControlRuntimeStore((s) => s.deepStartAt)
-  const deepError = useMainControlRuntimeStore((s) => s.deepError)
-  const deepCancelledAt = useMainControlRuntimeStore((s) => s.deepCancelledAt)
-  const deepActivities = useMainControlRuntimeStore((s) => s.deepActivities)
-  const deepSavedDraftId = useMainControlRuntimeStore((s) => s.deepSavedDraftId)
-  const deepAutoSaveError = useMainControlRuntimeStore((s) => s.deepAutoSaveError)
+  // P0-04 / Wave 3A：深章与常规主控运行态均放纯内存 Store，同项目切页保活，换项目立即 abort 并清零。
+  const runtime = useMainControlRuntimeStore(
+    useShallow((s) => ({
+      deepRunning: s.deepRunning, deepOutput: s.deepOutput, deepChapterNumber: s.deepChapterNumber,
+      deepStartAt: s.deepStartAt, deepError: s.deepError, deepCancelledAt: s.deepCancelledAt,
+      deepActivities: s.deepActivities, deepSavedDraftId: s.deepSavedDraftId, deepAutoSaveError: s.deepAutoSaveError,
+      runRunning: s.runRunning, runStartAt: s.runStartAt, runGoal: s.runGoal, runSteps: s.runSteps,
+      runResult: s.runResult, runResultProjectPath: s.runResultProjectPath, runTrace: s.runTrace,
+      runError: s.runError, runCancelledAt: s.runCancelledAt,
+      runPlanBlueprintNotice: s.runPlanBlueprintNotice, runExtraActivities: s.runExtraActivities,
+    })),
+  )
 
   return {
-    projectPath,
-    llmConfig,
-    novelConfig,
-    ...optInFlags,
-    novelMode,
-    offlineMode,
-    selectedFile,
-    fileTree,
-    aiWorkflowMode,
-    setActiveView,
-    setActiveSettingsCategory,
-    setSelectedFile,
-    setFileTree,
-    bumpDataVersion,
-    deepRunning,
-    deepOutput,
-    deepChapterNumber,
-    deepStartAt,
-    deepError,
-    deepCancelledAt,
-    deepActivities,
-    deepSavedDraftId,
-    deepAutoSaveError,
+    projectPath, llmConfig, novelConfig, ...optInFlags, novelMode, offlineMode,
+    selectedFile, fileTree, aiWorkflowMode, setActiveView, setActiveSettingsCategory,
+    setSelectedFile, setFileTree, bumpDataVersion, ...runtime,
   }
 }
 
-function useMainControlLocalState(projectPath: string) {
+type MainRunSetterKey =
+  | "runSteps" | "runResult" | "runRunning" | "runError" | "runCancelledAt"
+  | "runStartAt" | "runTrace" | "runPlanBlueprintNotice" | "runExtraActivities"
+
+function makeMainRunSetter<K extends MainRunSetterKey>(
+  key: K,
+  syncRef?: MutableRefObject<MainControlRuntimeState[K]>,
+) {
+  return (next: MainControlRuntimeState[K] | ((prev: MainControlRuntimeState[K]) => MainControlRuntimeState[K])) => {
+    const rt = useMainControlRuntimeStore.getState()
+    const resolved =
+      typeof next === "function"
+        ? (next as (prev: MainControlRuntimeState[K]) => MainControlRuntimeState[K])(rt[key])
+        : next
+    if (syncRef) syncRef.current = resolved
+    rt.patchMainRunState({ [key]: resolved })
+  }
+}
+
+function useMainControlLocalState(store: ReturnType<typeof useMainControlStoreBindings>) {
+  const { projectPath } = store
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
   const [deepSavingDraft, setDeepSavingDraft] = useState(false)
   const [deepSaveNote, setDeepSaveNote] = useState<{ text: string; isError: boolean } | null>(null)
   const [deepCopyNote, setDeepCopyNote] = useState<string | null>(null)
   const [deepGatesOpen, setDeepGatesOpen] = useState(false)
   // 章节页「生成本章草稿」交接的目标只预填，不自动执行（批次二·8）。
-  // 将 goal 文本输入状态隔离在子组件内，仅保留 ref + 同步回调，打字不重渲染步骤列表与拓扑图。
-  const goalInitRef = useRef<string | null>(null)
+  // 同项目切回主控时若后台常规运行已有目标，也保留该目标回显。
+  const goalInitRef = useRef<{ value: string; fromHandoff: boolean } | null>(null)
   if (goalInitRef.current === null) {
-    goalInitRef.current = peekMainControlGoalHandoff(projectPath) ?? ""
+    const handoff = peekMainControlGoalHandoff(projectPath)
+    if (handoff) {
+      goalInitRef.current = { value: handoff, fromHandoff: true }
+    } else {
+      const rt = useMainControlRuntimeStore.getState()
+      const normalized = projectPath ? normalizePath(projectPath).replace(/\/+$/, "") : ""
+      const preservedGoal = rt.projectPath === normalized && rt.runGoal ? rt.runGoal : ""
+      goalInitRef.current = { value: preservedGoal, fromHandoff: false }
+    }
   }
-  const goalRef = useRef<string>(goalInitRef.current)
+  const goalRef = useRef<string>(goalInitRef.current.value)
   const goalSyncRef = useRef<((value: string) => void) | null>(null)
-  /**
-   * 目标来源（结构化信号，RV-10 装配用；RV-12 的可识别性靠它）。
-   *
-   * 只认「交接那一刻的客观事实」：挂载时 `peekMainControlGoalHandoff()` 有值 = 章节页草稿
-   * 交接；其余（含用户手输、回放回填）= user-input。绝不用文本正则推断意图。
-   */
   const [goalSource, setGoalSource] = useState<"chapter-draft-handoff" | "user-input">(() =>
-    goalRef.current ? "chapter-draft-handoff" : "user-input",
+    goalInitRef.current?.fromHandoff ? "chapter-draft-handoff" : "user-input",
   )
-  // RV-12：目标是从「上次运行快照」回填的（不是用户这次输入的）。
   const [goalFromReplay, setGoalFromReplay] = useState(false)
-  // RV-12：以回填目标执行必须二次确认（误点「开始执行」= 重跑旧目标）。
   const [confirmReplayGoal, setConfirmReplayGoal] = useState(false)
   const applyGoal = useCallback((value: string) => {
     goalRef.current = value
     goalSyncRef.current?.(value)
   }, [])
-  const [steps, setSteps] = useState<MainControlStep[]>([])
-  const stepsRef = useRef<MainControlStep[]>([])
-  const [result, setResult] = useState<MainControlResult | null>(null)
-  const resultRef = useRef<MainControlResult | null>(null)
-  const resultProjectPathRef = useRef<string | null>(null)
-  const runGoalRef = useRef("")
-  const [running, setRunning] = useState(false)
+
+  const stepsRef = useRef<MainControlStep[]>(store.runSteps)
+  stepsRef.current = store.runSteps
+  const resultRef = useRef<MainControlResult | null>(store.runResult)
+  resultRef.current = store.runResult
+  const resultProjectPathRef = useRef<string | null>(store.runResultProjectPath)
+  resultProjectPathRef.current = store.runResultProjectPath
+  const runGoalRef = useRef(store.runGoal)
+  runGoalRef.current = store.runGoal
+
+  const storeSetters = useMemo(
+    () => ({
+      setSteps: makeMainRunSetter("runSteps", stepsRef),
+      setResult: makeMainRunSetter("runResult", resultRef),
+      setRunning: makeMainRunSetter("runRunning"),
+      setError: makeMainRunSetter("runError"),
+      setCancelledAt: makeMainRunSetter("runCancelledAt"),
+      setRunStartAt: makeMainRunSetter("runStartAt"),
+      setTrace: makeMainRunSetter("runTrace"),
+      setPlanBlueprintNotice: makeMainRunSetter("runPlanBlueprintNotice"),
+      setExtraActivities: makeMainRunSetter("runExtraActivities"),
+    }),
+    [],
+  )
+
   const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [cancelledAt, setCancelledAt] = useState<number | null>(null)
-  // 页内分层（IA：跑流程 / 收草稿 / 本章上下文分开，不再上下堆一屏；只切换展示，不碰执行语义）。
-  // 批次三·12：AI 实况并入主控，作为第四个页签（独立页路由保留给旧深链）。
   const [tab, setTab] = useState<MainControlTab>(() => peekMainControlTabHandoff(projectPath) ?? "run")
-  // 管线动态：默认展开实况拓扑，开始运行自动展开，无需等磁盘轮询。
   const [motionOpen, setMotionOpen] = useState(true)
-  // 运行起点（已运行秒数与卡住检测在顶部控制卡子组件内按 10s 心跳独立刷新，不重渲染步骤列表）。
-  const [runStartAt, setRunStartAt] = useState<number | null>(null)
-  const [trace, setTrace] = useState<TraceEntry[]>([])
   const [expanded, setExpanded] = useState<string[]>([])
-  // 回放：上次运行的轨迹快照（读回端唯一真源，字段见 TraceReplay）。
   const [replay, setReplay] = useState<TraceReplay>({ status: "idle" })
-  /**
-   * RVF-08 + RVF-01③：本次运行「带了计划吗」的中性标识（null = 不展示任何提示）。
-   *
-   * 旧实现把「有章号但没有计划文件」渲染成一条带警告图标的灰字——而任何一章**第一次**
-   * 运行必然没有计划文件，于是正常态被呈现成异常；反过来，计划真被注入时 UI 零提示。
-   * 现在按事实只保留一种展示：
-   *   - 没有历史计划 → 不提示（首跑是正常态，不是异常）；
-   *   - 读到计划 → 一条中性标识（`data-testid="main-control-plan-blueprint-notice"`），
-   *     措辞由记录里的 source 决定：model（模型自拟）绝不说「已确认」。
-   */
-  const [planBlueprintNotice, setPlanBlueprintNotice] = useState<PlanBlueprintNotice | null>(null)
-  // RV-002 ②：运行结束后才发生的观测（记忆回填）也要进同一个 activities 列表。
-  const [extraActivities, setExtraActivities] = useState<AgentActivityEvent[]>([])
 
   return {
     snapshotIngestOpen, setSnapshotIngestOpen,
@@ -287,21 +286,22 @@ function useMainControlLocalState(projectPath: string) {
     goalSource, setGoalSource,
     goalFromReplay, setGoalFromReplay,
     confirmReplayGoal, setConfirmReplayGoal,
-    steps, setSteps, stepsRef,
-    result, setResult, resultRef,
+    steps: store.runSteps, stepsRef,
+    result: store.runResult, resultRef,
     resultProjectPathRef, runGoalRef,
-    running, setRunning,
+    running: store.runRunning,
     busyApprovalCallId, setBusyApprovalCallId,
-    error, setError,
-    cancelledAt, setCancelledAt,
+    error: store.runError,
+    cancelledAt: store.runCancelledAt,
     tab, setTab,
     motionOpen, setMotionOpen,
-    runStartAt, setRunStartAt,
-    trace, setTrace,
+    runStartAt: store.runStartAt,
+    trace: store.runTrace,
     expanded, setExpanded,
     replay, setReplay,
-    planBlueprintNotice, setPlanBlueprintNotice,
-    extraActivities, setExtraActivities,
+    planBlueprintNotice: store.runPlanBlueprintNotice,
+    extraActivities: store.runExtraActivities,
+    ...storeSetters,
   }
 }
 
@@ -320,18 +320,17 @@ function useMainControlLifecycleSync(
   projectPathRef.current = projectPath
 
   const {
-    applyGoal, setBusyApprovalCallId, setCancelledAt, setConfirmReplayGoal,
+    applyGoal, setBusyApprovalCallId, setConfirmReplayGoal,
     setDeepCopyNote, setDeepGatesOpen, setDeepSaveNote, setDeepSavingDraft,
-    setError, setExpanded, setExtraActivities, setGoalFromReplay, setGoalSource,
-    setPlanBlueprintNotice, setReplay, setResult, setRunStartAt, setRunning,
-    setSnapshotIngestOpen, setSteps, setTrace,
-    stepsRef, resultRef, resultProjectPathRef, runGoalRef,
+    setExpanded, setGoalFromReplay, setGoalSource, setReplay,
+    setSnapshotIngestOpen, stepsRef, resultRef, resultProjectPathRef, runGoalRef,
   } = state
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      // 仅中止未落定的审批调用；常规主控任务托管在 useMainControlRuntimeStore 跨页保活。
       abortRef.current?.abort()
     }
   }, [abortRef, mountedRef])
@@ -361,22 +360,13 @@ function useMainControlLifecycleSync(
     if (!isProjectSwitchApproval) {
       abortRef.current?.abort()
       abortRef.current = null
-      setRunning(false)
       setBusyApprovalCallId(null)
-      setRunStartAt(null)
     }
     stepsRef.current = []
     resultRef.current = null
     resultProjectPathRef.current = null
     runGoalRef.current = ""
-    setSteps([])
-    setResult(null)
-    setTrace([])
     setReplay({ status: "idle" })
-    setExtraActivities([])
-    setError(null)
-    setCancelledAt(null)
-    setPlanBlueprintNotice(null)
     setExpanded([])
     setDeepSavingDraft(false)
     setDeepSaveNote(null)
@@ -390,11 +380,9 @@ function useMainControlLifecycleSync(
     }
   }, [
     abortRef, activeApprovalToolRef, applyGoal, projectPath, resultProjectPathRef,
-    resultRef, runGoalRef, setBusyApprovalCallId, setCancelledAt, setConfirmReplayGoal,
-    setDeepCopyNote, setDeepGatesOpen, setDeepSaveNote, setDeepSavingDraft, setError,
-    setExpanded, setExtraActivities, setGoalFromReplay, setGoalSource, setPlanBlueprintNotice,
-    setReplay, setResult, setRunStartAt, setRunning, setSnapshotIngestOpen, setSteps,
-    setTrace, stepsRef,
+    resultRef, runGoalRef, setBusyApprovalCallId, setConfirmReplayGoal,
+    setDeepCopyNote, setDeepGatesOpen, setDeepSaveNote, setDeepSavingDraft,
+    setExpanded, setGoalFromReplay, setGoalSource, setReplay, setSnapshotIngestOpen, stepsRef,
   ])
 }
 
@@ -655,7 +643,7 @@ function useMainControlActionsBundle(params: {
 export function MainControlView(props: MainControlViewProps = {}) {
   const { t } = useTranslation()
   const store = useMainControlStoreBindings(props)
-  const local = useMainControlLocalState(store.projectPath)
+  const local = useMainControlLocalState(store)
   const [engineMode, setEngineMode] = useState<MainControlEngineMode>(loadMainControlEngineMode)
   const handleEngineModeChange = useCallback(
     (next: MainControlEngineMode) => {
@@ -1019,7 +1007,7 @@ const MainControlMotionCard = memo(function MainControlMotionCard({
         data-testid="main-control-motion-toggle"
         aria-expanded={motionOpen}
         aria-controls={motionPanelId}
-        className="flex w-full items-center gap-2 text-left text-xs font-semibold"
+        className="flex min-h-6 w-full items-center gap-2 py-1 text-left text-xs font-semibold"
       >
         <span>{motionOpen ? "▾" : "▸"}</span>
         {t("mainControl.motionTitle")}

@@ -7,7 +7,8 @@
  *
  * 定位：
  *   EPIC「代理工作室设置规范化」步骤① 的展示面。它**只渲染**传入的投影，
- *   不读 store、不读文件、不写任何配置，也不挂载到 activeView。
+ *   不读 store、不读文件、不写任何配置；经 `AgentStudioPanelMounted` 挂载于诊断中心
+ *   （`diagnostics-center.tsx`）只读审计区，不独立占用 activeView。
  *
  * 为什么投影走 props 而不是在组件内计算：
  *   novel 领域受 eslint-plugin-boundaries 硬门约束（eslint.config.js
@@ -25,6 +26,7 @@
  * @license MIT © Niko Buddy
  */
 
+import { useTranslation } from "react-i18next"
 import { AGENT_STUDIO_SETTING_CATALOG, projectAgentStudioSettings } from "@/lib/novel/control-plane"
 
 // ── 投影的结构化镜像（barrel 已追加导出；镜像类型保留以便面板不依赖领域类型） ─────
@@ -64,7 +66,7 @@ export interface AgentStudioPanelProjection {
   }
 }
 
-export interface AgentStudioPanelProps {
+interface AgentStudioPanelProps {
   /** 由 `projectAgentStudioSettings` 产出的只读投影。 */
   readonly projection: AgentStudioPanelProjection
   /** true = 静态声明表（运行时未探测文件是否仍存在）。 */
@@ -73,19 +75,19 @@ export interface AgentStudioPanelProps {
 
 // ── 文案（中文直写，不走 i18n） ───────────────────────────────────────────────────
 
-const STATUS_LABEL: Record<AgentStudioPanelStatus, string> = {
-  ok: "一致",
-  duplicated: "重复真源",
-  missing: "缺失",
+const STATUS_LABEL_KEY: Record<AgentStudioPanelStatus, string> = {
+  ok: "components.novelA.agentStudioPanel.statusOk",
+  duplicated: "components.novelA.agentStudioPanel.statusDuplicated",
+  missing: "components.novelA.agentStudioPanel.statusMissing",
 }
 
 /**
  * 静态声明模式下的徽章：不探测磁盘就不许说「一致」（那是在声称"文件还在、符号还在"）。
  */
-const STATIC_STATUS_LABEL: Record<AgentStudioPanelStatus, string> = {
-  ok: "已登记",
-  duplicated: "重复声明",
-  missing: "缺失（未探测）",
+const STATIC_STATUS_LABEL_KEY: Record<AgentStudioPanelStatus, string> = {
+  ok: "components.novelA.agentStudioPanel.staticStatusOk",
+  duplicated: "components.novelA.agentStudioPanel.staticStatusDuplicated",
+  missing: "components.novelA.agentStudioPanel.staticStatusMissing",
 }
 
 const STATUS_CLASS: Record<AgentStudioPanelStatus, string> = {
@@ -95,6 +97,69 @@ const STATUS_CLASS: Record<AgentStudioPanelStatus, string> = {
 }
 
 // ── 组件 ─────────────────────────────────────────────────────────────────────────
+
+function AgentStudioRowItem({
+  row,
+  defaultValue,
+  staticDeclarationOnly,
+}: {
+  row: AgentStudioPanelRow
+  defaultValue: string | undefined
+  staticDeclarationOnly: boolean
+}) {
+  const { t } = useTranslation()
+  const statusLabel = t(
+    staticDeclarationOnly ? STATIC_STATUS_LABEL_KEY[row.status] : STATUS_LABEL_KEY[row.status],
+  )
+  return (
+    <li
+      data-testid={`agent-studio-row-${row.id}`}
+      data-status={row.status}
+      className="space-y-1 rounded-md border p-3"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium">{row.label}</span>
+        <code className="text-xs text-muted-foreground">{row.id}</code>
+        <span data-badge={statusLabel} className={`rounded border px-1.5 py-0.5 text-xs ${STATUS_CLASS[row.status]}`}>
+          {statusLabel}
+        </span>
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">
+        {t("components.novelA.agentStudioPanel.sourceLabel")}
+        <code>{row.sourceFile}</code>
+      </p>
+      <p className="text-xs leading-5 text-muted-foreground">
+        {row.hasDefault
+          ? defaultValue === undefined
+            ? t("components.novelA.agentStudioPanel.hasDefault")
+            : t("components.novelA.agentStudioPanel.defaultValue", { value: defaultValue })
+          : t("components.novelA.agentStudioPanel.noDefault")}
+      </p>
+      {row.duplicatedIn.length > 0 ? (
+        <div
+          data-testid={`agent-studio-duplicate-${row.id}`}
+          className="rounded border border-warning/40 bg-warning/5 p-2"
+        >
+          <p className="text-xs font-medium text-warning-foreground">
+            {t("components.novelA.agentStudioPanel.duplicatedNotice", { count: row.duplicatedIn.length })}
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            {row.duplicatedIn.map((ref) => (
+              <li key={ref} className="text-xs text-muted-foreground">
+                <code>{ref}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {row.status === "missing" ? (
+        <p className="text-xs leading-5 text-destructive">
+          {t("components.novelA.agentStudioPanel.missingSourceNotice")}
+        </p>
+      ) : null}
+    </li>
+  )
+}
 
 /**
  * 代理工作室设置只读面板。
@@ -106,110 +171,65 @@ const STATUS_CLASS: Record<AgentStudioPanelStatus, string> = {
  *   - 不适用项：`agent-studio-na-<id>`
  *   - 缺失真源汇总：`agent-studio-missing-sources`
  */
-export function AgentStudioPanel({ projection, staticDeclarationOnly = false }: AgentStudioPanelProps) {
+function AgentStudioPanel({ projection, staticDeclarationOnly = false }: AgentStudioPanelProps) {
+  const { t } = useTranslation()
   const { rows, missingSources, notApplicable, defaultsById, totals } = projection
 
   return (
     <section data-testid="agent-studio-panel" className="space-y-4">
       {staticDeclarationOnly ? (
         <p className="text-xs text-muted-foreground" data-testid="agent-studio-static-scope">
-          静态声明表：位置来自代码内 catalog 的 <code>file:line</code>；运行时<b>未</b>探测文件是否仍存在、行内是否仍是该符号，文件被删或挪行本面板不会变红。因此下面只统计「已登记 / 重复声明」，不判断「缺失」。
+          {t("components.novelA.agentStudioPanel.staticScopePrefix")}
+          <code>file:line</code>
+          {t("components.novelA.agentStudioPanel.staticScopeMid")}
+          <b>{t("components.novelA.agentStudioPanel.staticScopeNot")}</b>
+          {t("components.novelA.agentStudioPanel.staticScopeSuffix")}
         </p>
       ) : null}
       <header className="space-y-1">
-        <h3 className="text-base font-semibold">代理工作室设置规范化（只读）</h3>
+        <h3 className="text-base font-semibold">{t("components.novelA.agentStudioPanel.title")}</h3>
         <p className="text-xs leading-5 text-muted-foreground" data-testid="agent-studio-subtitle">
           {staticDeclarationOnly
-            ? "本面板只负责展示：不写入任何配置，也不改变任何模型路由。重复声明已登记；文件是否仍存在未探测（见上方范围说明）。"
-            : "本面板只负责展示：不写入任何配置，也不改变任何模型路由。重复来源与缺失来源一律显式列出。"}
+            ? t("components.novelA.agentStudioPanel.subtitleStatic")
+            : t("components.novelA.agentStudioPanel.subtitleDynamic")}
         </p>
         <p className="text-xs leading-5 text-muted-foreground" data-testid="agent-studio-totals">
           {staticDeclarationOnly
-            ? `共 ${totals.total} 项 · 已登记 ${totals.ok} · 重复声明 ${totals.duplicated} · 缺失判定 N/A（未探测磁盘）`
-            : `共 ${totals.total} 项 · 一致 ${totals.ok} · 重复真源 ${totals.duplicated} · 缺失 ${totals.missing}`}
+            ? t("components.novelA.agentStudioPanel.totalsStatic", { total: totals.total, ok: totals.ok, duplicated: totals.duplicated })
+            : t("components.novelA.agentStudioPanel.totalsDynamic", { total: totals.total, ok: totals.ok, duplicated: totals.duplicated, missing: totals.missing })}
         </p>
       </header>
 
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="agent-studio-empty">
-          没有可展示的设置项。完成相关设置后，这里会显示汇总。
+          {t("components.novelA.agentStudioPanel.empty")}
         </p>
       ) : (
         <ul className="space-y-2">
-          {rows.map((row) => {
-            const defaultValue = defaultsById[row.id]
-            return (
-              <li
-                key={row.id}
-                data-testid={`agent-studio-row-${row.id}`}
-                data-status={row.status}
-                className="space-y-1 rounded-md border p-3"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium">{row.label}</span>
-                  <code className="text-xs text-muted-foreground">{row.id}</code>
-                  <span
-                    data-badge={
-                      staticDeclarationOnly ? STATIC_STATUS_LABEL[row.status] : STATUS_LABEL[row.status]
-                    }
-                    className={`rounded border px-1.5 py-0.5 text-xs ${STATUS_CLASS[row.status]}`}
-                  >
-                    {staticDeclarationOnly ? STATIC_STATUS_LABEL[row.status] : STATUS_LABEL[row.status]}
-                  </span>
-                </div>
-
-                <p className="text-xs leading-5 text-muted-foreground">
-                  真源：<code>{row.sourceFile}</code>
-                </p>
-
-                <p className="text-xs leading-5 text-muted-foreground">
-                  {row.hasDefault
-                    ? defaultValue === undefined
-                      ? "有默认值"
-                      : `默认值：${defaultValue}`
-                    : "无默认值（未配置即未配置，不伪造）"}
-                </p>
-
-                {row.duplicatedIn.length > 0 ? (
-                  <div
-                    data-testid={`agent-studio-duplicate-${row.id}`}
-                    className="rounded border border-warning/40 bg-warning/5 p-2"
-                  >
-                    <p className="text-xs font-medium text-warning-foreground">
-                      同一口径在 {row.duplicatedIn.length} 处被重复声明（口径漂移风险）：
-                    </p>
-                    <ul className="mt-1 space-y-0.5">
-                      {row.duplicatedIn.map((ref) => (
-                        <li key={ref} className="text-xs text-muted-foreground">
-                          <code>{ref}</code>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-
-                {row.status === "missing" ? (
-                  <p className="text-xs leading-5 text-destructive">
-                    真源文件不存在，该设置目前没有落点。
-                  </p>
-                ) : null}
-              </li>
-            )
-          })}
+          {rows.map((row) => (
+            <AgentStudioRowItem
+              key={row.id}
+              row={row}
+              defaultValue={defaultsById[row.id]}
+              staticDeclarationOnly={staticDeclarationOnly}
+            />
+          ))}
         </ul>
       )}
 
       <div className="space-y-1 rounded-md border p-3">
         <h4 className="text-sm font-medium">
-          {staticDeclarationOnly ? "缺失真源汇总（静态模式下不适用）" : "缺失真源汇总"}
+          {staticDeclarationOnly
+            ? t("components.novelA.agentStudioPanel.missingSourcesTitleStatic")
+            : t("components.novelA.agentStudioPanel.missingSourcesTitle")}
         </h4>
         {staticDeclarationOnly ? (
           <p className="text-xs leading-5 text-muted-foreground" data-testid="agent-studio-missing-sources">
-            N/A：静态声明表不做磁盘探测，因此不给出「有/无缺失」的结论。
+            {t("components.novelA.agentStudioPanel.missingSourcesStaticNote")}
           </p>
         ) : missingSources.length === 0 ? (
           <p className="text-xs leading-5 text-muted-foreground" data-testid="agent-studio-missing-sources">
-            无缺失真源。
+            {t("components.novelA.agentStudioPanel.missingSourcesEmpty")}
           </p>
         ) : (
           <ul className="space-y-0.5" data-testid="agent-studio-missing-sources">
@@ -223,9 +243,11 @@ export function AgentStudioPanel({ projection, staticDeclarationOnly = false }: 
       </div>
 
       <div className="space-y-1 rounded-md border p-3">
-        <h4 className="text-sm font-medium">不适用项（N/A）</h4>
+        <h4 className="text-sm font-medium">{t("components.novelA.agentStudioPanel.notApplicableTitle")}</h4>
         {notApplicable.length === 0 ? (
-          <p className="text-xs leading-5 text-muted-foreground">无不适用项。</p>
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t("components.novelA.agentStudioPanel.notApplicableEmpty")}
+          </p>
         ) : (
           <ul className="space-y-2">
             {notApplicable.map((item) => (
@@ -255,11 +277,22 @@ export function AgentStudioPanel({ projection, staticDeclarationOnly = false }: 
  * 因此这里只把 catalog 当成**静态声明表**渲染，并在范围说明里写清「运行时未探测」，
  * 文件改名/挪行不会自动更新（属已知限制，不是"通过"）。
  */
-export function AgentStudioPanelMounted() {
-  const projection = projectAgentStudioSettings({
+interface AgentStudioPanelMountedProps {
+  /** 可选自定义投影；缺省时由静态 catalog 生成只读声明表。 */
+  readonly projection?: AgentStudioPanelProjection
+  /** true = 静态声明表（运行时未探测文件是否仍存在）；缺省时未传 `projection` 为 true，传入为 false。 */
+  readonly staticDeclarationOnly?: boolean
+}
+
+export function AgentStudioPanelMounted({
+  projection: customProjection,
+  staticDeclarationOnly,
+}: AgentStudioPanelMountedProps = {}) {
+  const projection = customProjection ?? projectAgentStudioSettings({
     existingFiles: AGENT_STUDIO_SETTING_CATALOG.map((entry) =>
       entry.sourceFile.replace(/:\d+(?:-\d+)?$/, ""),
     ),
   })
-  return <AgentStudioPanel projection={projection} staticDeclarationOnly />
+  const isStaticDeclarationOnly = staticDeclarationOnly ?? (customProjection === undefined)
+  return <AgentStudioPanel projection={projection} staticDeclarationOnly={isStaticDeclarationOnly} />
 }

@@ -4,7 +4,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
-import { SkillLibrarySidebarPanel, SkillLibraryView } from "./skill-library-view"
+import { SkillLibraryView } from "./skill-library-view"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -40,22 +40,6 @@ async function renderView() {
   const root = createRoot(container)
   await act(async () => {
     root.render(<SkillLibraryView />)
-  })
-  await flushEffects()
-  return { container, root }
-}
-
-async function renderLibrary() {
-  const container = document.createElement("div")
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  await act(async () => {
-    root.render(
-      <>
-        <SkillLibrarySidebarPanel />
-        <SkillLibraryView />
-      </>,
-    )
   })
   await flushEffects()
   return { container, root }
@@ -137,40 +121,6 @@ describe("SkillLibraryView", () => {
     cleanup(root, container)
   })
 
-  it("creates a blank project skill from the sidebar and hides the copy action", async () => {
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1234)
-    const { container, root } = await renderLibrary()
-
-    expect(container.querySelector('[data-testid="skill-copy-button"]')).toBeNull()
-
-    const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((button) => button.textContent?.trim() === "新建技能")
-    expect(createButton).not.toBeUndefined()
-
-    await act(async () => {
-      createButton?.click()
-    })
-    await flushEffects()
-
-    const saved = JSON.parse(savedConfigContent)
-    expect(saved.projectSkills[0]).toMatchObject({
-      id: "project:1234",
-      name: "新建去AI味技能",
-      description: "",
-      templateId: "custom",
-      source: "project",
-    })
-    expect(saved.projectSkills[0].content).toContain("在这里填写这个技能")
-    expect(saved.projectSkills[0].content).not.toContain("综合去AI味规则")
-    expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("新建去AI味技能")
-    expect(container.querySelector<HTMLTextAreaElement>('[data-testid="skill-content-input"]')?.value).toContain(
-      "在这里填写这个技能",
-    )
-
-    nowSpy.mockRestore()
-    cleanup(root, container)
-  })
-
   it("allows editing a built-in skill and restoring its default content", async () => {
     const { container, root } = await renderView()
     const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
@@ -217,31 +167,6 @@ describe("SkillLibraryView", () => {
     expect(confirmSpy).toHaveBeenCalledWith(
       "确定将「综合去AI味-项目版」恢复为内置默认内容吗？当前项目对此技能的修改会被清除。",
     )
-
-    cleanup(root, container)
-  })
-
-  it("warns before switching skills when the current draft is unsaved", async () => {
-    const { container, root } = await renderLibrary()
-    const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
-    expect(nameInput).not.toBeNull()
-
-    await setInputValue(nameInput!, "未保存的技能草稿")
-    expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
-
-    const confirmSpy = vi.fn((_msg?: string) => false)
-    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
-    const reduceExplanationCard = container.querySelector<HTMLElement>('[data-skill-id="built-in:reduce-explanation"]')
-    expect(reduceExplanationCard).not.toBeUndefined()
-
-    await act(async () => {
-      reduceExplanationCard?.querySelector<HTMLButtonElement>('button')?.click()
-    })
-    await flushEffects()
-
-    expect(confirmSpy).toHaveBeenCalledWith("当前技能还有未保存修改，确定放弃修改吗？")
-    expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
-    expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe("built-in:comprehensive")
 
     cleanup(root, container)
   })
@@ -321,7 +246,7 @@ describe("SkillLibraryView", () => {
   })
 
   it("does not show modified badges after saving skill changes", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
     const contentInput = container.querySelector<HTMLTextAreaElement>('[data-testid="skill-content-input"]')
     expect(nameInput).not.toBeNull()
@@ -358,32 +283,6 @@ describe("SkillLibraryView", () => {
     cleanup(root, container)
   })
 
-  it("does not toggle a skill from the sidebar when the current draft is unsaved and discard is cancelled", async () => {
-    const { container, root } = await renderLibrary()
-    const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
-    expect(nameInput).not.toBeNull()
-
-    await setInputValue(nameInput!, "未保存的技能草稿")
-    expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
-
-    const confirmSpy = vi.fn((_msg?: string) => false)
-    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
-    const checkbox = container.querySelector<HTMLInputElement>('[data-skill-id="built-in:reduce-explanation"] input')
-    expect(checkbox).not.toBeNull()
-
-    await act(async () => {
-      checkbox?.click()
-    })
-    await flushEffects()
-
-    expect(confirmSpy).toHaveBeenCalledWith("当前技能还有未保存修改，确定放弃修改吗？")
-    expect(writeFileMock).not.toHaveBeenCalled()
-    expect(checkbox?.checked).toBe(true)
-    expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
-
-    cleanup(root, container)
-  })
-
   it("does not pretend to save when no project is open", async () => {
     useWikiStore.getState().setProject(null)
     const { container, root } = await renderView()
@@ -402,8 +301,19 @@ describe("SkillLibraryView", () => {
     cleanup(root, container)
   })
 
-  it("loads the skill config once when sidebar and detail render together", async () => {
-    const { container, root } = await renderLibrary()
+  it("loads the skill config once when multiple detail views render together", async () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <>
+          <SkillLibraryView />
+          <SkillLibraryView />
+        </>,
+      )
+    })
+    await flushEffects()
 
     expect(container.textContent).toContain("综合去AI味")
     expect(readFileMock).toHaveBeenCalledTimes(3)
@@ -525,70 +435,11 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     cleanup(root, container)
   })
 
-  it("toggles a sidebar skill off and persists the disabled id list", async () => {
-    const { container, root } = await renderLibrary()
-    const checkbox = container.querySelector<HTMLInputElement>(
-      '[data-skill-id="built-in:comprehensive"] input[type="checkbox"]',
-    )
-    expect(checkbox).not.toBeNull()
-    expect(checkbox?.checked).toBe(true)
-
-    await act(async () => {
-      checkbox?.click()
-    })
-    await flushEffects()
-
-    const saved = JSON.parse(savedConfigContent)
-    expect(saved.disabledSkillIds).toEqual(["built-in:comprehensive"])
-    expect(container.textContent).toContain("已保存")
-
-    cleanup(root, container)
-  })
-
-  it("does not toggle a sidebar skill when no project is open, but saves once a project is set", async () => {
-    const { container, root } = await renderLibrary()
-    useWikiStore.getState().setProject(null)
-    await flushEffects()
-    writeFileAtomicMock.mockClear()
-
-    const checkbox = container.querySelector<HTMLInputElement>(
-      '[data-skill-id="built-in:comprehensive"] input[type="checkbox"]',
-    )
-    await dispatchClick(checkbox)
-
-    // 无项目时守卫直接返回：同一点击机制在有项目时可落盘（见下），故此处未写盘只能是守卫所致
-    expect(writeFileAtomicMock).not.toHaveBeenCalled()
-
-    useWikiStore.getState().setProject({ id: "p1", name: "测试项目", path: "C:/project" })
-    await flushEffects()
-    await dispatchClick(container.querySelector('[data-skill-id="built-in:comprehensive"] input[type="checkbox"]'))
-    expect(writeFileAtomicMock).toHaveBeenCalled()
-
-    cleanup(root, container)
-  })
-
-  it("surfaces sidebar save failure when disk write fails", async () => {
-    writeFileAtomicMock.mockRejectedValueOnce(new Error("disk full"))
-    const { container, root } = await renderLibrary()
-
-    const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "新建技能",
-    )
-    await dispatchClick(createButton ?? null)
-
-    expect(container.textContent).toContain("技能库保存失败")
-
-    cleanup(root, container)
-  })
-
   it("sets another skill as default from the detail view", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
 
     await act(async () => {
-      container
-        .querySelector<HTMLElement>('[data-skill-id="built-in:reduce-explanation"]')
-        ?.querySelector<HTMLButtonElement>("button")
-        ?.click()
+      useWikiStore.getState().setSelectedSkillLibrarySkillId("built-in:reduce-explanation")
     })
     await flushEffects()
 
@@ -607,7 +458,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
   })
 
   it("blocks default persistence without a project (disabled button cannot activate the handler)", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     useWikiStore.getState().setProject(null)
     await flushEffects()
     writeFileAtomicMock.mockClear()
@@ -701,7 +552,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       builtInSkillOverrides: [],
     })
     setConfirmDialogHandler(() => true)
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
 
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("项目技能")
     const deleteButton = container.querySelector<HTMLButtonElement>('[data-testid="skill-delete-button"]')
@@ -740,7 +591,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       builtInSkillOverrides: [],
     })
     setConfirmDialogHandler(() => false)
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     writeFileAtomicMock.mockClear()
 
     await act(async () => {
@@ -847,83 +698,8 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(savedConfigContent).toBe("")
   })
 
-  it("cancelling a dirty create keeps the draft", async () => {
-    const { container, root } = await renderLibrary()
-    const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
-    expect(nameInput).not.toBeNull()
-
-    await setInputValue(nameInput!, "未保存的技能草稿")
-    setConfirmDialogHandler(() => false)
-    const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((button) => button.textContent?.trim() === "新建技能")
-
-    await dispatchClick(createButton ?? null)
-
-    expect(savedConfigContent).toBe("")
-    expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
-    expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
-
-    cleanup(root, container)
-  })
-
-  it("confirming a dirty create clears the draft and adds a skill", async () => {
-    const { container, root } = await renderLibrary()
-    const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
-    expect(nameInput).not.toBeNull()
-
-    await setInputValue(nameInput!, "未保存的技能草稿")
-    setConfirmDialogHandler(() => true)
-    const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((button) => button.textContent?.trim() === "新建技能")
-
-    await dispatchClick(createButton ?? null)
-
-    const saved = JSON.parse(savedConfigContent)
-    expect(saved.projectSkills).toHaveLength(1)
-    expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
-
-    cleanup(root, container)
-  })
-
-  it("confirming a dirty toggle persists and clears the draft", async () => {
-    const { container, root } = await renderLibrary()
-    const nameInput = container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')
-    expect(nameInput).not.toBeNull()
-
-    await setInputValue(nameInput!, "未保存的技能草稿")
-    setConfirmDialogHandler(() => true)
-
-    await act(async () => {
-      container.querySelector<HTMLInputElement>('[data-skill-id="built-in:comprehensive"] input[type="checkbox"]')?.click()
-    })
-    await flushEffects()
-
-    const saved = JSON.parse(savedConfigContent)
-    expect(saved.disabledSkillIds).toEqual(["built-in:comprehensive"])
-    expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
-
-    cleanup(root, container)
-  })
-
-  it("toggles a skill while nothing is selected via the default fallback", async () => {
-    const { container, root } = await renderLibrary()
-    useWikiStore.getState().setSelectedSkillLibrarySkillId(null)
-    await flushEffects()
-
-    await act(async () => {
-      container.querySelector<HTMLInputElement>('[data-skill-id="built-in:reduce-explanation"] input[type="checkbox"]')?.click()
-    })
-    await flushEffects()
-
-    const saved = JSON.parse(savedConfigContent)
-    expect(saved.disabledSkillIds).toEqual(["built-in:reduce-explanation"])
-    expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe(saved.defaultSkillId)
-
-    cleanup(root, container)
-  })
-
   it("saves while nothing is selected via the empty-selection fallback", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     useWikiStore.getState().setSelectedSkillLibrarySkillId(null)
     await flushEffects()
 
@@ -944,10 +720,9 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
   })
 
   it("cancelling a dirty set-default keeps the default", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-skill-id="built-in:reduce-explanation"]')
-        ?.querySelector<HTMLButtonElement>("button")?.click()
+      useWikiStore.getState().setSelectedSkillLibrarySkillId("built-in:reduce-explanation")
     })
     await flushEffects()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
@@ -967,10 +742,9 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
   })
 
   it("confirming a dirty set-default persists and clears the draft", async () => {
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-skill-id="built-in:reduce-explanation"]')
-        ?.querySelector<HTMLButtonElement>("button")?.click()
+      useWikiStore.getState().setSelectedSkillLibrarySkillId("built-in:reduce-explanation")
     })
     await flushEffects()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
@@ -1005,7 +779,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       }],
       builtInSkillOverrides: [],
     })
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
     setConfirmDialogHandler(() => false)
@@ -1037,7 +811,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       }],
       builtInSkillOverrides: [],
     })
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
     setConfirmDialogHandler(() => true)
@@ -1164,7 +938,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     // persist 内部的 !project 守卫（268-269）在 UI 上不可达：全部调用方或前置检查 project、
     // 或位于 disabled={!project} 按钮之后（React 19 对禁用按钮连合成 click 也不派发 onClick，
     // 实测 dispatchEvent 触发 0 次）。本用例锁定真正生效的拒绝机制：按钮禁用 + 不写盘 + 提示。
-    const { container, root } = await renderLibrary()
+    const { container, root } = await renderView()
     useWikiStore.getState().setProject(null)
     await flushEffects()
     await flushEffects()

@@ -15,7 +15,7 @@ vi.mock("@/lib/graph-relation-writer", () => connectWriterMock)
 
 import { GraphTopSearchBar, GraphFrostedCanvasBar } from "./graph-top-toolbar"
 import { GraphRightWorkbench } from "./graph-right-workbench"
-import { GraphHoverCard, GraphHoverCardLive, createGraphHoverChannel } from "./graph-hover-card"
+import { GraphHoverCardLive, createGraphHoverChannel } from "./graph-hover-card"
 
 const NODES: GraphNode[] = [
   { id: "a", label: "林渊", path: "wiki/characters/a.md", type: "character", community: 0, linkCount: 5 },
@@ -339,17 +339,37 @@ describe("nmem Knowledge Graph Workbench UI", () => {
     })
   })
 
-  it("renders GraphHoverCard with PageRank High Impact and hop metadata", () => {
+  it("renders GraphHoverCardLive with PageRank High Impact and hop metadata", () => {
+    const channel = createGraphHoverChannel()
+    const customPageRank = {
+      entries: new Map([
+        ["a", { nodeId: "a", rawScore: 0.42, normalizedScore: 1, percent: 100, isHighImpact: true }],
+      ]),
+      ranked: [{ nodeId: "a", rawScore: 0.42, normalizedScore: 1, percent: 100, isHighImpact: true }],
+    }
+    const fiveEdges: GraphEdge[] = [
+      ...EDGES,
+      { source: "a", target: "c", relation: "COOPERATES", weight: 1 },
+      { source: "c", target: "a", relation: "HOSTILE", weight: 1 },
+      { source: "a", target: "b", relation: "RIVAL", weight: 1 },
+      { source: "b", target: "a", relation: "ALLY", weight: 1 },
+    ]
     render(
-      <GraphHoverCard
-        node={NODES[0]}
+      <GraphHoverCardLive
+        channel={channel}
+        suppressed={false}
+        displayNodes={NODES}
+        allEdges={fiveEdges}
         nodeTypeLabels={TYPE_LABELS}
-        community={COMMUNITIES[0]}
-        pageRank={{ nodeId: "a", rawScore: 0.42, normalizedScore: 1, percent: 100, isHighImpact: true }}
-        hopsFromFocus={2}
-        relationCount={5}
+        communities={COMMUNITIES}
+        pageRankResult={customPageRank}
+        focusActive
+        hopsMap={new Map([["a", 2]])}
       />,
     )
+    act(() => {
+      channel.emit("a")
+    })
     const card = screen.getByTestId("graph-hover-card")
     expect(card).toBeTruthy()
     expect(card.getAttribute("aria-live")).toBeNull()

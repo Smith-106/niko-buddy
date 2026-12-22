@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 interface TemplatePickerProps {
   selected: string
   onSelect: (id: string) => void
+  ariaLabelledBy?: string
 }
 
 /**
@@ -19,26 +20,32 @@ function loadTemplates(): WikiTemplate[] {
   }
 }
 
-export function TemplatePicker({ selected, onSelect }: TemplatePickerProps) {
+export function TemplatePicker({ selected, onSelect, ariaLabelledBy }: TemplatePickerProps) {
   const { t } = useTranslation()
   const available = loadTemplates()
 
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <div
+      role="group"
+      aria-labelledby={ariaLabelledBy}
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3"
+    >
       {available.map((template) => {
         const name = t(`templates.${template.id}.name`, { defaultValue: template.name })
         const description = t(`templates.${template.id}.description`, {
           defaultValue: template.description,
         })
+        const isSelected = selected === template.id
 
         return (
           <button
             key={template.id}
             type="button"
+            aria-pressed={isSelected}
             onClick={() => onSelect(template.id)}
             className={cn(
               "flex flex-col gap-1 rounded-md border p-3 text-left transition-colors hover:bg-accent",
-              selected === template.id
+              isSelected
                 ? "border-primary bg-accent ring-1 ring-primary"
                 : "border-border bg-background",
             )}

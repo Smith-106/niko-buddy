@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Plus, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useStudioTabs, type StudioTabProps } from "@/components/ui/studio-tabs"
@@ -20,11 +21,17 @@ function formatDate(timestamp: number): string {
   return d.toLocaleDateString([], { month: "short", day: "numeric" })
 }
 
+const CONTINUE_UNFINISHED_ZH_RE = /^继续未完成$/
+
 export function findPreviousUserRequest(messages: DisplayMessage[], assistantMessageId: string): string | undefined {
   const assistantIndex = messages.findIndex((message) => message.id === assistantMessageId)
   const searchRange = assistantIndex >= 0 ? messages.slice(0, assistantIndex) : messages
   const userMessages = [...searchRange].reverse().filter((message) => message.role === "user")
-  return userMessages.find((message) => message.content.trim() !== "继续未完成")?.content ?? userMessages[0]?.content
+  const continueLabel = i18n.t("chat.continueUnfinished")
+  return userMessages.find((message) => {
+    const trimmed = message.content.trim()
+    return trimmed !== continueLabel && !CONTINUE_UNFINISHED_ZH_RE.test(trimmed)
+  })?.content ?? userMessages[0]?.content
 }
 
 export async function loadEnabledDismantlingDirective(projectPath: string): Promise<string> {
@@ -268,6 +275,7 @@ const ConversationTabItem = memo(function ConversationTabItem({
   onArmDelete,
   onBlurDelete,
 }: ConversationTabItemProps) {
+  const { t } = useTranslation()
   const visible = isHovered || isActive || armed
   return (
     <div
@@ -311,8 +319,8 @@ const ConversationTabItem = memo(function ConversationTabItem({
       <span className="hidden text-xs tabular-nums text-muted-foreground @md:inline">{formatDate(conv.updatedAt)}</span>
       <button
         type="button"
-        aria-label={armed ? "确认删除该会话" : "删除该会话"}
-        title={armed ? "再次点击确认删除" : "删除该会话"}
+        aria-label={armed ? t("components.chat.widgets.confirmDeleteConversationAria") : t("components.chat.widgets.deleteConversation")}
+        title={armed ? t("components.chat.widgets.clickAgainToDelete") : t("components.chat.widgets.deleteConversation")}
         className={`shrink-0 rounded p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${visible ? "opacity-100" : "pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"} ${
           armed
             ? "bg-destructive/10 px-1.5 text-destructive"

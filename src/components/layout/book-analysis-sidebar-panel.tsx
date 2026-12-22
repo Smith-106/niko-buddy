@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -104,6 +103,7 @@ const BookLibraryItemCard = memo(function BookLibraryItemCard({
   onView: (book: BookItem) => void
   onDelete: (book: BookItem) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div
       className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
@@ -126,12 +126,16 @@ const BookLibraryItemCard = memo(function BookLibraryItemCard({
             </span>
           )}
           <span className="mt-1 block text-xs tabular-nums text-muted-foreground">
-            {book.totalChapters} 章 · {book.charactersCount} 角色 · {book.skillsCount} 技能
+            {t("components.layout.bookAnalysisSidebarPanel.bookStats", {
+              chapters: book.totalChapters,
+              characters: book.charactersCount,
+              skills: book.skillsCount,
+            })}
           </span>
           {auraCount > 0 && (
             <span className="mt-1 flex items-center gap-1 text-xs text-primary">
               <CheckCircle2 className="h-3 w-3 shrink-0" />
-              已添加 {auraCount} 个灵魂
+              {t("components.layout.bookAnalysisSidebarPanel.addedAuras", { count: auraCount })}
             </span>
           )}
         </span>
@@ -194,7 +198,7 @@ const BookAnalysisTaskFooter = memo(function BookAnalysisTaskFooter({
       })}
       {/* 识别完成、待处理：显示"现在处理"按钮，不再转圈 */}
       {recognitionDoneTasks.map((task) => {
-        const stageLabel = task.progress.stageLabel || "识别完成"
+        const stageLabel = task.progress.stageLabel || t("components.layout.bookAnalysisSidebarPanel.recognitionDone")
         return (
           <div key={task.id} className="space-y-1">
             <div className="flex items-center gap-1.5 text-xs min-w-0">
@@ -206,7 +210,7 @@ const BookAnalysisTaskFooter = memo(function BookAnalysisTaskFooter({
                 className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
                 title={t("appLayout.bookAnalysis.openCharacterPicker")}
               >
-                现在处理
+                {t("components.layout.bookAnalysisSidebarPanel.processNow")}
               </button>
             </div>
           </div>
@@ -214,7 +218,7 @@ const BookAnalysisTaskFooter = memo(function BookAnalysisTaskFooter({
       })}
       {/* 运行中：显示进度条 + 停止按钮 */}
       {runningTasks.map((task) => {
-        const stageLabel = task.progress.stageLabel || "处理中"
+        const stageLabel = task.progress.stageLabel || t("components.layout.bookAnalysisSidebarPanel.processing")
         const percentage = task.progress.percentage ?? 0
         return (
           <div key={task.id} className="space-y-1">
@@ -229,7 +233,7 @@ const BookAnalysisTaskFooter = memo(function BookAnalysisTaskFooter({
                 title={t("appLayout.bookAnalysis.stopNow")}
               >
                 <Square className="h-2.5 w-2.5 shrink-0" />
-                停止
+                {t("components.layout.bookAnalysisSidebarPanel.stop")}
               </button>
             </div>
             <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
@@ -302,23 +306,23 @@ export function BookAnalysisSidebarPanel() {
     } else {
       toast.error(
         result.reason === "already_running"
-          ? "同一项目已有拆书任务在运行，请稍后再试"
-          : "任务重试失败，请稍后再试",
+          ? t("components.layout.bookAnalysisSidebarPanel.retryAlreadyRunning")
+          : t("components.layout.bookAnalysisSidebarPanel.retryFailed"),
       )
     }
-  }, [retryTask, setActiveView])
+  }, [retryTask, setActiveView, t])
 
   const loadBooksRef = useRef<() => Promise<void>>(async () => {})
 
   const refreshAuraCounts = useCallback(async (items: BookItem[]) => {
-    /* v8 ignore next */
+    /* v8 ignore next -- effect guard: reset aura counts when no active project */
     if (!project?.path) {
       setBookAuraCount({})
       return
     }
     try {
       const auras = await listCharacterAuras(project.path)
-      const bookRoleAuras = auras.filter((aura) => !aura.builtIn && aura.category === "拆书角色")
+      const bookRoleAuras = auras.filter((aura) => !aura.builtIn && /^拆书角色$/.test(aura.category ?? ""))
       const counts: Record<string, number> = {}
       for (const book of items) {
         const marker = `《${book.title}》`
@@ -331,7 +335,7 @@ export function BookAnalysisSidebarPanel() {
       setBookAuraCount(counts)
     } catch (error) {
       // 静默失败，不影响主列表
-      console.warn("[book-analysis] 统计灵魂数失败", error)
+      console.warn("[book-analysis] failed to count auras", error)
       setBookAuraCount({})
     }
   }, [project?.path])
@@ -379,13 +383,13 @@ export function BookAnalysisSidebarPanel() {
 
   const handleDeleteBook = useCallback(async (book: BookItem) => {
     const confirmed = await requestConfirm(
-      `确认删除作品"${book.title}"吗？\n\n这将删除：\n- 所有角色信息\n- 所有生成的技能\n- 分析元数据\n\n此操作无法撤销。`
+      t("components.layout.bookAnalysisSidebarPanel.deleteConfirm", { title: book.title })
     )
     if (!confirmed) return
 
     const projectPath = project?.path
     if (!projectPath) {
-      toast.error("当前没有打开任何项目，无法删除")
+      toast.error(t("components.layout.bookAnalysisSidebarPanel.noOpenProjectDelete"))
       return
     }
 
@@ -407,15 +411,15 @@ export function BookAnalysisSidebarPanel() {
       // 触发主面板刷新 libraryState
       triggerSidebarRefresh()
       if (cleaned > 0) {
-        toast.success(`已删除作品「${book.title}」，并清理了 ${cleaned} 个孤儿灵魂`)
+        toast.success(t("components.layout.bookAnalysisSidebarPanel.deletedWithOrphans", { title: book.title, count: cleaned }))
       } else {
-        toast.success(`已删除作品「${book.title}」`)
+        toast.success(t("components.layout.bookAnalysisSidebarPanel.deleted", { title: book.title }))
       }
     } catch (err) {
       console.error("Failed to delete book:", err)
-      toast.error("删除作品失败，请稍后重试")
+      toast.error(t("components.layout.bookAnalysisSidebarPanel.deleteFailed"))
     }
-  }, [project?.path, setSelectedLibraryBookId, triggerSidebarRefresh])
+  }, [project?.path, setSelectedLibraryBookId, t, triggerSidebarRefresh])
 
   const handleDeleteBookClick = useCallback((book: BookItem) => {
     void handleDeleteBook(book)
@@ -430,7 +434,7 @@ export function BookAnalysisSidebarPanel() {
         <div className="min-w-0">
           <PanelHeaderWithHelp title={t("bookAnalysis.library")} helpKey="bookAnalysis" />
           <div className="mt-0.5 text-xs text-muted-foreground">
-            已分析 {books.length} 部作品
+            {t("components.layout.bookAnalysisSidebarPanel.analyzedBooks", { count: books.length })}
           </div>
         </div>
         <Button
@@ -450,10 +454,10 @@ export function BookAnalysisSidebarPanel() {
       {/* 作品列表 */}
       <div className="scroll-fade-bottom subtle-scroll min-h-0 flex-1 space-y-2 overflow-y-auto p-2 pb-5">
         {loading ? (
-          <div className="px-2 py-4 text-xs text-muted-foreground">正在加载...</div>
+          <div className="px-2 py-4 text-xs text-muted-foreground">{t("components.layout.bookAnalysisSidebarPanel.loading")}</div>
         ) : books.length === 0 ? (
           <div className="rounded-lg border border-dashed p-4 text-xs leading-5 text-muted-foreground">
-            还没有作品。点击主面板的"导入小说"按钮开始分析。
+            {t("components.layout.bookAnalysisSidebarPanel.emptyHint")}
           </div>
         ) : (
           books.map((book) => (

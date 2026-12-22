@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import type { CustomApiMode } from "@/lib/llm-config/llm-presets"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"

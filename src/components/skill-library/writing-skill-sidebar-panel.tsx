@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { pickOpen, readFile } from "@/commands/fs"
-import { createBlankWritingSkill, createSkillCategory, deleteSkillCategory, importSkillFromJson, importWritingSkill, loadAllLinkedSkillsContent, loadUserSkillConfig, moveSkillToCategory, normalizeUserSkillConfig, renameSkillCategory, reorderSkillCategories, saveUserSkillConfig, setWritingSkillEnabled, touchSkillUsage } from "@/lib/novel/skills"
+import i18n from "@/i18n"
+import { createBlankWritingSkill, createSkillCategory, deleteSkillCategory, importSkillFromJson, importWritingSkill, loadAllLinkedSkillsContent, loadUserSkillConfig, moveSkillToCategory, normalizeUserSkillConfig, renameSkillCategory, reorderSkillCategories, resolveBuiltinWritingSkillDisplayName, saveUserSkillConfig, setWritingSkillEnabled, touchSkillUsage } from "@/lib/novel/skills"
 import type { UserSkillConfig, SkillCategory, UserSkill } from "@/lib/novel/skills"
 import { resolveInitialSkillId } from "./writing-skill-helpers"
 import { SortableCategoryItem } from "./writing-skill-widgets"
@@ -55,7 +56,7 @@ export function useWritingSkillConfig() {
       .catch((err) => {
         logger.warn("WritingSkillSidebarPanel", "loadUserSkillConfig failed", { error: toErrorMessage(err) }); if (cancelled) return
         setConfig(null)
-        setLoadError("写作技能加载失败")
+        setLoadError(i18n.t("components.skillLibrary.writingSidebar.loadFailed"))
       })
     return () => {
       cancelled = true
@@ -117,7 +118,7 @@ function WritingSkillCategorySection({
   return (
     <div className="shrink-0 border-b px-2 py-1">
       <button type="button" onClick={() => onSelectCategory("all")} className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent ${selectedCategoryId === "all" ? "bg-accent/60" : ""}`}>
-        <span className="flex-1 min-w-0 truncate">全部</span>
+        <span className="flex-1 min-w-0 truncate">{t("components.skillLibrary.writingSidebar.all")}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{config?.skills.length ?? 0}</span>
       </button>
       {recentSkills.length > 0 ? (
@@ -171,7 +172,7 @@ function WritingSkillCategorySection({
         </div>
       ) : (
         <button type="button" onClick={() => { onShowNewCategoryInput(true); onNewCategoryNameChange("") }} className="mt-1 w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-          + 新建分类
+          {t("components.skillLibrary.writingSidebar.newCategory")}
         </button>
       )}
     </div>
@@ -200,7 +201,7 @@ function WritingSkillListSection({
     <div className="min-h-0 flex-1 overflow-y-auto p-2">
       {config && filteredSkills.length === 0 ? (
         <div className="rounded-md border border-dashed p-3 text-xs leading-5 text-muted-foreground">
-          还没有写作技能。可以新建“三翻四抖”“章节计划”“伏笔检查”等规则。
+          {t("components.skillLibrary.writingSidebar.emptyHint")}
         </div>
       ) : null}
       {filteredSkills.map((skill) => {
@@ -209,16 +210,16 @@ function WritingSkillListSection({
         return (
           <div key={skill.id} className={`mb-2 rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent ${active ? "border-primary bg-accent/60" : "border-border"}`}>
             <button type="button" onClick={() => onSelectSkill(skill.id)} className="w-full min-w-0 cursor-pointer text-left">
-              <span className="block truncate text-sm font-medium text-foreground">{skill.name}</span>
+              <span className="block truncate text-sm font-medium text-foreground">{resolveBuiltinWritingSkillDisplayName(skill, t)}</span>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{t("skillLibrary.writing")}</span>
-                {skill.source === "linked" ? <span className="shrink-0 rounded bg-info/15 px-1.5 py-0.5 text-xs text-info">引用</span> : null}
+                {skill.source === "linked" ? <span className="shrink-0 rounded bg-info/15 px-1.5 py-0.5 text-xs text-info">{t("components.skillLibrary.writingSidebar.linkedBadge")}</span> : null}
               </div>
-              <div className="mt-1 min-w-0 truncate text-xs text-muted-foreground">{skill.description || "未填写说明"}</div>
+              <div className="mt-1 min-w-0 truncate text-xs text-muted-foreground">{skill.description || t("components.skillLibrary.writingSidebar.noDescription")}</div>
             </button>
             <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
               <input type="checkbox" checked={enabled} onChange={(event) => onToggleSkill(skill, event.target.checked)} className="h-3.5 w-3.5 accent-primary" disabled={saving} />
-              参与 AI 会话
+              {t("components.skillLibrary.writingSidebar.participateAiChat")}
             </label>
           </div>
         )
@@ -228,14 +229,14 @@ function WritingSkillListSection({
 }
 
 async function importWritingSkillFile(activeConfig: UserSkillConfig, selectedCategoryId: string): Promise<{ next?: UserSkillConfig; error?: string }> {
-  const selected = await pickOpen({ multiple: false, filters: [{ name: "技能文件", extensions: ["json", "md", "txt"] }] })
+  const selected = await pickOpen({ multiple: false, filters: [{ name: i18n.t("components.skillLibrary.writingSidebar.skillFileFilter"), extensions: ["json", "md", "txt"] }] })
   if (!selected || typeof selected !== "string") return {}
   const content = await readFile(selected)
-  const fileName = selected.split(/[\\/]/).pop() || "未命名技能"
+  const fileName = selected.split(/[\\/]/).pop() || i18n.t("components.skillLibrary.writingSidebar.untitledSkill")
   let next: UserSkillConfig
   if (/\.json$/i.test(fileName)) {
     const imported = importSkillFromJson(content)
-    if (!imported) return { error: "JSON 文件格式不正确，导入失败" }
+    if (!imported) return { error: i18n.t("components.skillLibrary.writingSidebar.importJsonInvalid") }
     next = normalizeUserSkillConfig({ ...activeConfig, selectedSkillId: imported.id, skills: [imported, ...activeConfig.skills] })
   } else {
     next = importWritingSkill(activeConfig, { name: fileName.replace(/\.(md|txt)$/i, ""), content })
@@ -285,11 +286,11 @@ export function WritingSkillLibrarySidebarPanel() {
       await saveUserSkillConfig(project!.path, nextConfig)
       setConfig(nextConfig)
       setSelectedSkillId(nextSelectedSkillId)
-      setMessage("已保存")
+      setMessage(t("components.skillLibrary.writingSidebar.saved"))
       bumpDataVersion()
     } catch (err) {
       logger.warn("WritingSkillSidebarPanel", "saveUserSkillConfig failed", { error: toErrorMessage(err) })
-      setMessage("写作技能保存失败")
+      setMessage(t("components.skillLibrary.writingSidebar.saveFailed"))
     } finally {
       setSaving(false)
     }
@@ -332,7 +333,7 @@ export function WritingSkillLibrarySidebarPanel() {
       else if (res.next) await persist(res.next, res.next.selectedSkillId)
     } catch (err) {
       logger.warn("WritingSkillSidebarPanel", "import writing skill failed", { error: toErrorMessage(err) })
-      setMessage("导入失败")
+      setMessage(t("components.skillLibrary.writingSidebar.importFailed"))
     }
   }
 
@@ -362,7 +363,7 @@ export function WritingSkillLibrarySidebarPanel() {
 
   async function handleDeleteCategory(categoryId: string, categoryName: string) {
     if (!config || !project || saving) return
-    if (!(await requestConfirm(`确定删除分类「${categoryName}」吗？删除分类后，分类下的技能将变为未分类。`))) return
+    if (!(await requestConfirm(t("components.skillLibrary.writingSidebar.confirmDeleteCategory", { name: categoryName })))) return
     if (selectedCategoryId === categoryId) setSelectedCategoryId("all")
     await persist(deleteSkillCategory(config, categoryId), selectedSkillId)
   }
@@ -374,7 +375,7 @@ export function WritingSkillLibrarySidebarPanel() {
         <p className="mt-0.5 text-xs text-muted-foreground">{t("skillLibrary.writingManageHint")}</p>
       </div>
       <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
-        <div className="text-sm font-medium">分类</div>
+        <div className="text-sm font-medium">{t("components.skillLibrary.writingSidebar.categories")}</div>
       </div>
       <WritingSkillCategorySection
         config={config}
@@ -402,8 +403,8 @@ export function WritingSkillLibrarySidebarPanel() {
       <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
         <div className="text-sm font-medium">{t("skillLibrary.writingSkill")}</div>
         <div className="flex gap-2">
-          <button type="button" onClick={() => void handleImportSkill()} disabled={!config || !project || saving} className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">导入</button>
-          <button type="button" onClick={() => void handleCreateSkill()} disabled={!config || !project || saving} className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">新建技能</button>
+          <button type="button" onClick={() => void handleImportSkill()} disabled={!config || !project || saving} className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">{t("components.skillLibrary.writingSidebar.import")}</button>
+          <button type="button" onClick={() => void handleCreateSkill()} disabled={!config || !project || saving} className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">{t("components.skillLibrary.writingSidebar.newSkill")}</button>
         </div>
       </div>
       {loadError || message ? <div className="border-b px-3 py-2 text-xs text-muted-foreground">{loadError || message}</div> : null}

@@ -307,13 +307,10 @@ export function MaintenanceSection() {
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold">
-          {t("settings.sections.maintenance.title", { defaultValue: "维护工具" })}
+          {t("settings.sections.maintenance.title")}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.maintenance.description", {
-            defaultValue:
-              "用于清理资料库的工具：检测并合并那些在多次重新摄取后被大模型以不同名称创建出来的重复实体或概念。",
-          })}
+          {t("settings.sections.maintenance.description")}
         </p>
       </div>
 
@@ -327,16 +324,11 @@ export function MaintenanceSection() {
         <div className="flex items-center gap-2">
           <Wrench className="h-4 w-4 shrink-0 text-muted-foreground" />
           <h3 className="text-sm font-semibold">
-            {t("settings.sections.maintenance.dedup.title", {
-              defaultValue: "检测重复实体 / 概念",
-            })}
+            {t("settings.sections.maintenance.dedup.title")}
           </h3>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {t("settings.sections.maintenance.dedup.description", {
-            defaultValue:
-              "让大模型扫描全部实体 / 概念页面，并把那些很可能只是名称不同、实则指向同一主题的条目分组出来（例如中英文名称、单复数、简称与全称）。每组都需要你确认后才会合并。合并任务会进入队列并逐个执行，以保持交叉引用一致。",
-          })}
+          {t("settings.sections.maintenance.dedup.description")}
         </p>
 
         {/* 小说写作场景详细说明 */}
@@ -347,16 +339,12 @@ export function MaintenanceSection() {
 
         {!projectReady && (
           <p className="text-xs text-warning-foreground">
-            {t("settings.sections.maintenance.noProject", {
-              defaultValue: "请先打开一个项目。",
-            })}
+            {t("settings.sections.maintenance.noProject")}
           </p>
         )}
         {projectReady && !llmReady && (
           <p className="text-xs text-warning-foreground">
-            {t("settings.sections.maintenance.noLlm", {
-              defaultValue: "请先配置大模型提供方。",
-            })}
+            {t("settings.sections.maintenance.noLlm")}
           </p>
         )}
 
@@ -367,14 +355,10 @@ export function MaintenanceSection() {
           {scanning ? (
             <>
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              {t("settings.sections.maintenance.dedup.scanning", {
-                defaultValue: "扫描中...",
-              })}
+              {t("settings.sections.maintenance.dedup.scanning")}
             </>
           ) : (
-            t("settings.sections.maintenance.dedup.scanButton", {
-              defaultValue: "开始扫描重复项",
-            })
+            t("settings.sections.maintenance.dedup.scanButton")
           )}
         </Button>
 
@@ -389,9 +373,7 @@ export function MaintenanceSection() {
           <div className="flex items-start gap-1.5 rounded border border-success/40 bg-success/5 px-2 py-1.5 text-xs text-success-foreground">
             <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div>
-              {t("settings.sections.maintenance.dedup.noneFound", {
-                defaultValue: "未发现重复分组，当前资料库很干净。",
-              })}
+              {t("settings.sections.maintenance.dedup.noneFound")}
             </div>
           </div>
         )}
@@ -468,16 +450,11 @@ const QueueOrphanList = memo(function QueueOrphanList({
       <div className="flex items-center gap-2">
         <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
         <h3 className="text-sm font-semibold">
-          {t("settings.sections.maintenance.dedup.queueTitle", {
-            defaultValue: "进行中的合并任务",
-          })}
+          {t("settings.sections.maintenance.dedup.queueTitle")}
         </h3>
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("settings.sections.maintenance.dedup.queueDescription", {
-          defaultValue:
-            "这里显示上一次扫描后仍未完成的任务。合并会逐个排队执行。",
-        })}
+        {t("settings.sections.maintenance.dedup.queueDescription")}
       </p>
       {orphans.map((task) => (
         <div
@@ -501,16 +478,12 @@ const QueueOrphanList = memo(function QueueOrphanList({
                 onClick={() => onRetry(task.id)}
               >
                 <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                {t("settings.sections.maintenance.dedup.retry", {
-                  defaultValue: "重试",
-                })}
+                {t("settings.sections.maintenance.dedup.retry")}
               </Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => onCancel(task.id)}>
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              {t("settings.sections.maintenance.dedup.delete", {
-                defaultValue: "删除",
-              })}
+              {t("settings.sections.maintenance.dedup.delete")}
             </Button>
           </span>
           {task.error && task.status === "failed" && (
@@ -535,9 +508,7 @@ const TaskStatusChip = memo(function TaskStatusChip({ task, pendingPosition }: C
     return (
       <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-semibold uppercase text-warning-foreground">
         <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-        {t("settings.sections.maintenance.dedup.merging", {
-          defaultValue: "合并中...",
-        })}
+        {t("settings.sections.maintenance.dedup.merging")}
       </span>
     )
   }
@@ -545,18 +516,13 @@ const TaskStatusChip = memo(function TaskStatusChip({ task, pendingPosition }: C
     if (pendingPosition === 0) {
       return (
         <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-semibold uppercase text-muted-foreground">
-          {t("settings.sections.maintenance.dedup.queued", {
-            defaultValue: "已排队",
-          })}
+          {t("settings.sections.maintenance.dedup.queued")}
         </span>
       )
     }
     return (
       <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-semibold uppercase text-muted-foreground">
-        {t("settings.sections.maintenance.dedup.queuedAhead", {
-          defaultValue: "已排队（前方还有 {{n}} 项）",
-          n: pendingPosition,
-        })}
+        {t("settings.sections.maintenance.dedup.queuedAhead", { n: pendingPosition })}
       </span>
     )
   }
@@ -564,10 +530,7 @@ const TaskStatusChip = memo(function TaskStatusChip({ task, pendingPosition }: C
     return (
       <span className="inline-flex items-center gap-1 rounded bg-destructive/15 px-1.5 py-0.5 text-xs font-semibold uppercase text-destructive">
         <AlertTriangle className="h-3 w-3 shrink-0" />
-        {t("settings.sections.maintenance.dedup.failed", {
-          defaultValue: "失败（{{retries}}/3）",
-          retries: task.retryCount,
-        })}
+        {t("settings.sections.maintenance.dedup.failed", { retries: task.retryCount })}
       </span>
     )
   }
@@ -625,20 +588,17 @@ const DuplicateGroupCard = memo(function DuplicateGroupCard({
           {group.confidence}
         </span>
         <span className="text-xs text-muted-foreground">
-          {t("settings.sections.maintenance.dedup.candidates", {
-            defaultValue: "{{n}} 个候选",
-            n: group.slugs.length,
-          })}
+          {t("settings.sections.maintenance.dedup.candidates", { n: group.slugs.length })}
         </span>
         {merged && (
           <span className="ml-auto inline-flex items-center gap-1 text-xs text-success-foreground">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            {t("settings.sections.maintenance.dedup.merged", { defaultValue: "已合并" })}
+            {t("settings.sections.maintenance.dedup.merged")}
           </span>
         )}
         {skipped && (
           <span className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
-            {t("settings.sections.maintenance.dedup.skipped", { defaultValue: "已标记为不重复" })}
+            {t("settings.sections.maintenance.dedup.skipped")}
           </span>
         )}
         {task && !finished && (
@@ -656,9 +616,7 @@ const DuplicateGroupCard = memo(function DuplicateGroupCard({
         <>
           <div role="radiogroup" aria-labelledby={canonicalLabelId} className="space-y-1.5">
             <span id={canonicalLabelId} className="block text-xs leading-none font-medium">
-              {t("settings.sections.maintenance.dedup.canonicalLabel", {
-                defaultValue: "保留以下 slug 作为主条目：",
-              })}
+              {t("settings.sections.maintenance.dedup.canonicalLabel")}
             </span>
             {group.slugs.map((slug) => (
               <label
@@ -681,39 +639,28 @@ const DuplicateGroupCard = memo(function DuplicateGroupCard({
             {!task && (
               <>
                 <Button size="sm" onClick={() => onEnqueue(entry)}>
-                  {t("settings.sections.maintenance.dedup.mergeButton", {
-                    defaultValue: "合并到 {{slug}}",
-                    slug: canonicalSlug,
-                  })}
+                  {t("settings.sections.maintenance.dedup.mergeButton", { slug: canonicalSlug })}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => onNotDuplicate(index)}>
-                  {t("settings.sections.maintenance.dedup.notDuplicates", {
-                    defaultValue: "不是重复",
-                  })}
+                  {t("settings.sections.maintenance.dedup.notDuplicates")}
                 </Button>
               </>
             )}
             {inFlight && task && (
               <Button size="sm" variant="ghost" onClick={() => onCancel(task.id)}>
                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                {t("settings.sections.maintenance.dedup.cancel", {
-                  defaultValue: "取消",
-                })}
+                {t("settings.sections.maintenance.dedup.cancel")}
               </Button>
             )}
             {failed && task && (
               <>
                 <Button size="sm" onClick={() => onRetry(task.id)}>
                   <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                  {t("settings.sections.maintenance.dedup.retry", {
-                    defaultValue: "重试",
-                  })}
+                  {t("settings.sections.maintenance.dedup.retry")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => onCancel(task.id)}>
                   <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                  {t("settings.sections.maintenance.dedup.delete", {
-                    defaultValue: "删除",
-                  })}
+                  {t("settings.sections.maintenance.dedup.delete")}
                 </Button>
               </>
             )}
@@ -766,9 +713,7 @@ const DivergenceTraceViewer = memo(function DivergenceTraceViewer() {
       >
         <Clock className="h-3.5 w-3.5 shrink-0" />
         <span className="flex-1">
-          {t("settings.sections.maintenance.divergenceTraceTitle", {
-            defaultValue: "双写一致性差异留痕 (divergence trace)",
-          })}
+          {t("settings.sections.maintenance.divergenceTraceTitle")}
         </span>
         {open ? (
           <ChevronUp className="h-3.5 w-3.5 shrink-0" />
@@ -786,9 +731,7 @@ const DivergenceTraceViewer = memo(function DivergenceTraceViewer() {
             </pre>
           ) : (
             <p className="text-xs text-muted-foreground">
-              {t("settings.sections.maintenance.divergenceTraceEmpty", {
-                defaultValue: "暂无差异留痕（未发生过双写不一致，或尚未生成）。",
-              })}
+              {t("settings.sections.maintenance.divergenceTraceEmpty")}
             </p>
           )}
         </div>
@@ -813,9 +756,7 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
       >
         <HelpCircle className="h-3.5 w-3.5 shrink-0" />
         <span className="flex-1">
-          {t("settings.sections.maintenance.dedup.novelHelpTitle", {
-            defaultValue: "写小说的话，这个功能有什么用？",
-          })}
+          {t("settings.sections.maintenance.dedup.novelHelpTitle")}
         </span>
         {open ? (
           <ChevronUp className="h-3.5 w-3.5 shrink-0" />
@@ -826,10 +767,7 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
       {open && (
         <div className="space-y-3 border-t border-border/40 px-3 py-3 text-xs leading-relaxed text-muted-foreground">
           <p>
-            {t("settings.sections.maintenance.dedup.novelHelpIntro", {
-              defaultValue:
-                "简单说：当你的角色库、设定库里出现了「同一个人/同一个东西有好几个页面」的情况，这个工具能帮你找出来并合并成一个。",
-            })}
+            {t("settings.sections.maintenance.dedup.novelHelpIntro")}
           </p>
 
           <div className="space-y-2">
@@ -837,15 +775,10 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
               <Users className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
               <div>
                 <div className="font-medium text-foreground">
-                  {t("settings.sections.maintenance.dedup.novelHelpExample1Title", {
-                    defaultValue: "角色重复（最常见）",
-                  })}
+                  {t("settings.sections.maintenance.dedup.novelHelpExample1Title")}
                 </div>
                 <p>
-                  {t("settings.sections.maintenance.dedup.novelHelpExample1", {
-                    defaultValue:
-                      "比如 AI 一会儿叫「张三」、一会儿叫「张小三」、一会儿又叫「男主」，其实是同一个人。每出现一个新名字，就会多出一个角色页面。",
-                  })}
+                  {t("settings.sections.maintenance.dedup.novelHelpExample1")}
                 </p>
               </div>
             </div>
@@ -854,15 +787,10 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
               <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
               <div>
                 <div className="font-medium text-foreground">
-                  {t("settings.sections.maintenance.dedup.novelHelpExample2Title", {
-                    defaultValue: "设定/功法/地名重复",
-                  })}
+                  {t("settings.sections.maintenance.dedup.novelHelpExample2Title")}
                 </div>
                 <p>
-                  {t("settings.sections.maintenance.dedup.novelHelpExample2", {
-                    defaultValue:
-                      "比如「九阳神功」和「九阳真经」、「青云宗」和「青云派」，名字略有不同但说的是一回事，资料库会越攒越乱。",
-                  })}
+                  {t("settings.sections.maintenance.dedup.novelHelpExample2")}
                 </p>
               </div>
             </div>
@@ -871,25 +799,17 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
               <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
               <div>
                 <div className="font-medium text-foreground">
-                  {t("settings.sections.maintenance.dedup.novelHelpHowTitle", {
-                    defaultValue: "合并之后会怎样？",
-                  })}
+                  {t("settings.sections.maintenance.dedup.novelHelpHowTitle")}
                 </div>
                 <ul className="list-disc space-y-0.5 pl-4">
                   <li>
-                    {t("settings.sections.maintenance.dedup.novelHelpHow1", {
-                      defaultValue: "两个页面的内容会合二为一，不会丢信息",
-                    })}
+                    {t("settings.sections.maintenance.dedup.novelHelpHow1")}
                   </li>
                   <li>
-                    {t("settings.sections.maintenance.dedup.novelHelpHow2", {
-                      defaultValue: "所有章节里引用了旧名字的地方，会自动改成新名字，不会有死链",
-                    })}
+                    {t("settings.sections.maintenance.dedup.novelHelpHow2")}
                   </li>
                   <li>
-                    {t("settings.sections.maintenance.dedup.novelHelpHow3", {
-                      defaultValue: "合并前会自动备份，合并错了也能恢复",
-                    })}
+                    {t("settings.sections.maintenance.dedup.novelHelpHow3")}
                   </li>
                 </ul>
               </div>
@@ -897,10 +817,7 @@ const NovelScenarioHelp = memo(function NovelScenarioHelp() {
           </div>
 
           <p className="pt-1 text-xs text-muted-foreground">
-            {t("settings.sections.maintenance.dedup.novelHelpTip", {
-              defaultValue:
-                "💡 小提示：扫描结果只是 AI 的猜测，需要你确认后才会真正合并。觉得不是重复的可以点「不是重复」，下次扫描就不会再出现了。",
-            })}
+            {t("settings.sections.maintenance.dedup.novelHelpTip")}
           </p>
         </div>
       )}

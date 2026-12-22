@@ -111,7 +111,6 @@ export interface BackupHistoryEntry {
 export type BackupBusyMode = "export" | "restore" | "verify" | "auto" | null
 export type BackupTranslateFn = (
   key: string,
-  defaultValue: string,
   params?: Record<string, string | number>,
 ) => string
 

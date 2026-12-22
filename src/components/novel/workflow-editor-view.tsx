@@ -29,26 +29,26 @@ import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import type { StageToggleValue, WorkflowDraftForm } from "./workflow-canvas-helpers"
 import { WorkflowDagCanvas } from "./workflow-dag-canvas"
 
-const EVENT_KIND_LABEL: Record<string, string> = {
-  "gate-run": "门控运行",
-  retrieval: "检索",
-  generate: "生成",
-  accept: "接受",
-  retry: "重试",
-  quota: "配额",
-  "kb-rebuild": "重建资料",
-  error: "出错",
-  stage: "阶段",
+const EVENT_KIND_LABEL_KEYS: Record<string, string> = {
+  "gate-run": "components.novelE.workflowEditorView.eventKindGateRun",
+  retrieval: "components.novelE.workflowEditorView.eventKindRetrieval",
+  generate: "components.novelE.workflowEditorView.eventKindGenerate",
+  accept: "components.novelE.workflowEditorView.eventKindAccept",
+  retry: "components.novelE.workflowEditorView.eventKindRetry",
+  quota: "components.novelE.workflowEditorView.eventKindQuota",
+  "kb-rebuild": "components.novelE.workflowEditorView.eventKindKbRebuild",
+  error: "components.novelE.workflowEditorView.eventKindError",
+  stage: "components.novelE.workflowEditorView.eventKindStage",
 }
 
-const EVENT_ACTOR_LABEL: Record<string, string> = {
-  system: "系统",
-  writer: "写手",
-  critic: "审稿",
-  reviser: "修订",
-  arbiter: "仲裁",
-  judge: "裁决",
-  user: "用户",
+const EVENT_ACTOR_LABEL_KEYS: Record<string, string> = {
+  system: "components.novelE.workflowEditorView.eventActorSystem",
+  writer: "components.novelE.workflowEditorView.eventActorWriter",
+  critic: "components.novelE.workflowEditorView.eventActorCritic",
+  reviser: "components.novelE.workflowEditorView.eventActorReviser",
+  arbiter: "components.novelE.workflowEditorView.eventActorArbiter",
+  judge: "components.novelE.workflowEditorView.eventActorJudge",
+  user: "components.novelE.workflowEditorView.eventActorUser",
 }
 
 const STAGE_LABEL_KEYS: Record<NovelSkillStage, string> = {
@@ -65,9 +65,9 @@ type WorkflowViewTab = "form" | "dag" | "film"
 
 const WORKFLOW_VIEW_TABS: readonly WorkflowViewTab[] = ["form", "dag", "film"]
 const WORKFLOW_TAB_ITEMS = [
-  { id: "form", testId: "workflow-tab-form", icon: SlidersHorizontal, labelKey: "novel.workflowEditor.tabForm", defaultValue: "表单配置" },
-  { id: "dag", testId: "workflow-tab-dag", icon: Network, labelKey: "novel.workflowEditor.tabDag", defaultValue: "DAG 拓扑" },
-  { id: "film", testId: "workflow-tab-film", icon: GitBranch, labelKey: "novel.workflowEditor.tabFilm", defaultValue: "互动影游画布" },
+  { id: "form", testId: "workflow-tab-form", icon: SlidersHorizontal, labelKey: "novel.workflowEditor.tabForm" },
+  { id: "dag", testId: "workflow-tab-dag", icon: Network, labelKey: "novel.workflowEditor.tabDag" },
+  { id: "film", testId: "workflow-tab-film", icon: GitBranch, labelKey: "novel.workflowEditor.tabFilm" },
 ] as const
 
 export type { StageToggleValue, WorkflowDraftForm }
@@ -230,15 +230,17 @@ function WorkflowConfigFormSection({
           </p>
           <p className="text-xs text-muted-foreground">{t("novel.workflowEditor.p0LockedDesc")}</p>
         </div>
-        <input
-          type="checkbox"
-          data-testid="workflow-p0-consistency-checkbox"
-          aria-label={t("novel.workflowEditor.p0LockedTitle")}
-          checked
-          disabled
-          readOnly
-          className="mt-1 h-4 w-4 cursor-not-allowed accent-primary"
-        />
+        <label className="inline-flex min-h-6 min-w-6 items-center justify-center">
+          <input
+            type="checkbox"
+            data-testid="workflow-p0-consistency-checkbox"
+            aria-label={t("novel.workflowEditor.p0LockedTitle")}
+            checked
+            disabled
+            readOnly
+            className="h-4 w-4 cursor-not-allowed accent-primary"
+          />
+        </label>
       </div>
 
       <div className="grid gap-3 pt-1 md:grid-cols-3">
@@ -420,7 +422,7 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
       ) : (
         <>
           <div {...workflowTabs.getTabListProps(t("novel.workflowEditor.title"))} className="flex flex-wrap items-center gap-1.5 border-b border-border pb-2">
-            {WORKFLOW_TAB_ITEMS.map(({ id, testId, icon: Icon, labelKey, defaultValue }) => (
+            {WORKFLOW_TAB_ITEMS.map(({ id, testId, icon: Icon, labelKey }) => (
               <Button
                 key={id}
                 {...workflowTabs.getTabProps(id)}
@@ -430,7 +432,7 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
                 className="h-7 gap-1.5 text-xs"
               >
                 <Icon className="h-3.5 w-3.5" />
-                {t(labelKey, { defaultValue })}
+                {t(labelKey)}
               </Button>
             ))}
           </div>
@@ -620,25 +622,26 @@ function WorkflowStageHooksFields({
 }
 
 function WorkflowReadOnlyLedgerSection({ snapshot }: { readonly snapshot: WorkflowSnapshot }) {
+  const { t } = useTranslation()
   return (
     <>
-      <ReportSection title="说明">
+      <ReportSection title={t("components.novelE.workflowEditorView.notesSectionTitle")}>
         <p className="text-base font-medium">
           {snapshot.ledgerError !== null
-            ? "运行记录读取失败，上方工作流配置与下方内置模板仍可正常使用。"
+            ? t("components.novelE.workflowEditorView.notesLedgerError")
             : snapshot.ledgerEventCount === 0
-              ? "下方为系统内置写作模板；本项目目前还没有运行记录。"
-              : "下方展示内置模板与最近的生成、审稿运行记录（严格只读）。"}
+              ? t("components.novelE.workflowEditorView.notesNoEvents")
+              : t("components.novelE.workflowEditorView.notesWithEvents")}
         </p>
       </ReportSection>
 
       <div data-testid="workflow-templates" className="rounded-md border border-border bg-background px-3 py-2">
         <p className="text-sm font-medium text-foreground">
-          内置模板清单（共 {snapshot.templates.length} 项）
+          {t("components.novelE.workflowEditorView.templatesHeading", { count: snapshot.templates.length })}
         </p>
         {snapshot.groups.length === 0 ? (
           <p data-testid="workflow-templates-empty" className="mt-1 text-xs text-muted-foreground">
-            暂无模板登记
+            {t("components.novelE.workflowEditorView.templatesEmpty")}
           </p>
         ) : (
           <ul className="mt-1 flex flex-col gap-2">
@@ -646,30 +649,51 @@ function WorkflowReadOnlyLedgerSection({ snapshot }: { readonly snapshot: Workfl
               <li key={group.kind} data-testid={`workflow-group-${group.kind}`}>
                 <p className="text-xs font-medium text-foreground">
                   {group.kind === "chapter"
-                    ? "章节"
+                    ? t("components.novelE.workflowEditorView.groupChapter")
                     : group.kind === "volume"
-                      ? "卷"
+                      ? t("components.novelE.workflowEditorView.groupVolume")
                       : group.kind === "skill-stage"
-                        ? "技能阶段"
+                        ? t("components.novelE.workflowEditorView.groupSkillStage")
                         : group.kind === "enum"
-                          ? "分类项"
+                          ? t("components.novelE.workflowEditorView.groupEnum")
                           : group.kind}
-                  （{group.entries.length} 项）
+                  {t("components.novelE.workflowEditorView.groupCountSuffix", { count: group.entries.length })}
                   <span className="sr-only">{group.kind}</span>
                 </p>
                 <ul className="mt-0.5 flex flex-wrap gap-1.5">
                   {group.entries.map((entry, index) => {
-                    const visible = entry.title.split("（")[0].replace(/stage：.*/, "").trim() || "模板"
-                    const repeated = visible === "技能挂点" && index > 0
+                    const isSkillStage = entry.kind === "skill-stage"
+                    const stageId = entry.id.startsWith("skill-stage-")
+                      ? entry.id.slice("skill-stage-".length).split("-").join("_")
+                      : entry.id
+                    const fullTitle = isSkillStage
+                      ? t("components.novelFinal.runtimeLabels.workflowTemplates.skillStageFull", {
+                          stage: stageId,
+                          defaultValue: entry.title,
+                        })
+                      : t(`components.novelFinal.runtimeLabels.workflowTemplates.${entry.id}-full`, {
+                          defaultValue: entry.title,
+                        })
+                    const fallbackVisible =
+                      entry.title.split("(")[0].trim() ||
+                      t("components.novelE.workflowEditorView.templateFallback")
+                    const visible = isSkillStage
+                      ? t("components.novelFinal.runtimeLabels.workflowTemplates.skillStageShort", {
+                          defaultValue: fallbackVisible,
+                        })
+                      : t(`components.novelFinal.runtimeLabels.workflowTemplates.${entry.id}`, {
+                          defaultValue: fallbackVisible,
+                        })
+                    const repeated = isSkillStage && index > 0
                     return (
                       <li
                         key={entry.id}
                         data-testid={`workflow-template-${entry.id}`}
-                        title={entry.title}
+                        title={fullTitle}
                         className={repeated ? "sr-only" : "rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"}
                       >
                         {repeated ? null : visible}
-                        <span className="sr-only">{entry.title}</span>
+                        <span className="sr-only">{fullTitle}</span>
                       </li>
                     )
                   })}
@@ -683,20 +707,23 @@ function WorkflowReadOnlyLedgerSection({ snapshot }: { readonly snapshot: Workfl
       <div data-testid="workflow-ledger" className="rounded-md border border-border bg-background px-3 py-2">
         <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
           <ScrollText className="h-3.5 w-3.5" />
-          运行记录（只读）
+          {t("components.novelE.workflowEditorView.ledgerTitle")}
         </div>
         {snapshot.ledgerError !== null ? (
           <p data-testid="workflow-ledger-error" role="alert" className="mt-1 text-xs text-destructive">
-            运行记录读取失败：{snapshot.ledgerError}
+            {t("components.novelE.workflowEditorView.ledgerReadFailed", { error: snapshot.ledgerError })}
           </p>
         ) : snapshot.ledgerEventCount === 0 ? (
           <p data-testid="workflow-ledger-empty" className="mt-1 text-xs text-muted-foreground">
-            暂无运行记录（共 0 条）
+            {t("components.novelE.workflowEditorView.ledgerEmpty")}
           </p>
         ) : (
           <>
             <p data-testid="workflow-ledger-count" className="mt-1 text-xs text-muted-foreground">
-              共 {snapshot.ledgerEventCount} 条记录（仅展示最近 {snapshot.recentEvents.length} 条）
+              {t("components.novelE.workflowEditorView.ledgerCountSummary", {
+                total: snapshot.ledgerEventCount,
+                recent: snapshot.recentEvents.length,
+              })}
             </p>
             <ul className="mt-1.5 grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
               {snapshot.recentEvents.map((event) => (
@@ -706,9 +733,17 @@ function WorkflowReadOnlyLedgerSection({ snapshot }: { readonly snapshot: Workfl
                   className="flex flex-wrap gap-x-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1 font-mono text-xs text-muted-foreground"
                 >
                   <span>#{event.seq}</span>
-                  <span>{EVENT_KIND_LABEL[event.kind] ?? "事件"}</span>
+                  <span>
+                    {EVENT_KIND_LABEL_KEYS[event.kind]
+                      ? t(EVENT_KIND_LABEL_KEYS[event.kind])
+                      : t("components.novelE.workflowEditorView.eventKindFallback")}
+                  </span>
                   <span className="sr-only">{event.kind}</span>
-                  <span>{EVENT_ACTOR_LABEL[event.actor] ?? "执行角色"}</span>
+                  <span>
+                    {EVENT_ACTOR_LABEL_KEYS[event.actor]
+                      ? t(EVENT_ACTOR_LABEL_KEYS[event.actor])
+                      : t("components.novelE.workflowEditorView.eventActorFallback")}
+                  </span>
                   <span className="sr-only">{event.actor}</span>
                   <span>{event.ts}</span>
                 </li>

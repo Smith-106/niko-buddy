@@ -334,6 +334,13 @@ describe("NovelSection ratchet coverage", () => {
 
     render(<NovelSection draft={draft} setDraft={setDraft} />)
 
+    // 展开渐进披露折叠分组，使流派预设与任务技能芯片进入 DOM
+    for (const toggle of document.querySelectorAll<HTMLButtonElement>('[data-settings-disclosure="true"]')) {
+      if (toggle.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(toggle)
+      }
+    }
+
     // 1) TaskSkillChipPicker onChange 回调
     const firstTaskKey = TASK_PROMPT_KEYS[0]
     fireEvent.click(screen.getByTestId(`mock-skill-chip-${firstTaskKey}`))

@@ -48,15 +48,11 @@ export function VectorHealthCard() {
       // 删除 legacy 表不可恢复：沿用数据管理页的二次确认（两次 confirm 都通过才执行）
       if (kind === "drop") {
         const first = await requestConfirm(
-          t("settings.sections.dataManagement.vectorCleanConfirm", {
-            defaultValue: "确定清理遗留（legacy）向量表？此操作不可恢复。",
-          }),
+          t("settings.sections.dataManagement.vectorCleanConfirm"),
         )
         if (!first) return
         const second = await requestConfirm(
-          t("settings.sections.dataManagement.vectorCleanConfirm2", {
-            defaultValue: "再次确认：将删除 legacy 向量行并触发重建，继续吗？",
-          }),
+          t("settings.sections.dataManagement.vectorCleanConfirm2"),
         )
         if (!second) return
       }
@@ -67,12 +63,12 @@ export function VectorHealthCard() {
           const r = await triggerIdleCompaction(activeProject.path)
           setNote(
             r
-              ? t(`${K}.compactionDoneCount`, { defaultValue: "压缩完成，已合并 {{count}} 个 chunk", count: r.chunks_compacted })
-              : t(`${K}.compactionDone`, { defaultValue: "压缩完成" }),
+              ? t(`${K}.compactionDoneCount`, { count: r.chunks_compacted })
+              : t(`${K}.compactionDone`),
           )
         } else if (kind === "drop") {
           await dropLegacyVectorTable(activeProject.path)
-          setNote(t(`${K}.dropDone`, { defaultValue: "旧版残留已清理" }))
+          setNote(t(`${K}.dropDone`))
         } else {
           const expectedPageIds = await listExpectedVectorPageIds(activeProject.path)
           const report = await vectorReconcilePages(activeProject.path, expectedPageIds, { pruneStale: true })
@@ -80,14 +76,13 @@ export function VectorHealthCard() {
           const missingCount = report.missing_pages?.length ?? 0
           setNote(
             report?.skipped === true
-              ? t(`${K}.reconcileSkipped`, { defaultValue: "已跳过（无预置索引清单，请先触发索引构建）" })
+              ? t(`${K}.reconcileSkipped`)
               : deletedCount > 0 || missingCount > 0
                 ? t(`${K}.reconcileDoneStats`, {
-                    defaultValue: "对账完成（清理 {{deleted}} 页，缺失 {{missing}} 页）",
                     deleted: deletedCount,
                     missing: missingCount,
                   })
-                : t(`${K}.reconcileDone`, { defaultValue: "对账完成" }),
+                : t(`${K}.reconcileDone`),
           )
         }
         await refresh()
@@ -102,10 +97,9 @@ export function VectorHealthCard() {
 
   return (
     <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-4" data-testid="vector-health-card">
-      <h3 className="text-sm font-semibold">{t(`${K}.title`, { defaultValue: "向量库健康" })}</h3>
+      <h3 className="text-sm font-semibold">{t(`${K}.title`)}</h3>
       <p className="text-xs text-muted-foreground">
         {t(`${K}.summary`, {
-          defaultValue: "Chunk总数 {{chunks}} · 旧表残留 {{legacy}}",
           chunks: chunks ?? "—",
           legacy: legacy ?? "—",
         })}
@@ -113,13 +107,13 @@ export function VectorHealthCard() {
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={!project || busy !== null} onClick={() => void run("compaction")}>
           {busy === "compaction"
-            ? t(`${K}.compacting`, { defaultValue: "压缩中…" })
-            : t(`${K}.compact`, { defaultValue: "立即压缩" })}
+            ? t(`${K}.compacting`)
+            : t(`${K}.compact`)}
         </Button>
         <Button size="sm" variant="outline" disabled={!project || busy !== null} onClick={() => void run("reconcile")}>
           {busy === "reconcile"
-            ? t(`${K}.reconciling`, { defaultValue: "对账中…" })
-            : t(`${K}.reconcile`, { defaultValue: "对账校验" })}
+            ? t(`${K}.reconciling`)
+            : t(`${K}.reconcile`)}
         </Button>
         <Button
           size="sm"
@@ -129,11 +123,11 @@ export function VectorHealthCard() {
           data-testid="vector-health-drop-legacy"
         >
           {busy === "drop"
-            ? t(`${K}.dropping`, { defaultValue: "清理中…" })
-            : t(`${K}.drop`, { defaultValue: "清理旧版残留" })}
+            ? t(`${K}.dropping`)
+            : t(`${K}.drop`)}
         </Button>
         <Button size="sm" variant="ghost" disabled={!project || busy !== null} onClick={() => void refresh()}>
-          {t(`${K}.refresh`, { defaultValue: "刷新" })}
+          {t(`${K}.refresh`)}
         </Button>
       </div>
       {note ? <p role="status" className="text-xs text-muted-foreground">{note}</p> : null}

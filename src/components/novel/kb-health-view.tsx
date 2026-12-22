@@ -41,16 +41,43 @@ export interface KbHealthViewProps {
 /** 6 行指标渲染配置（kind：rate=0~1 比例按百分比渲染；count=计数直读）。 */
 const METRIC_ROWS: ReadonlyArray<{
   key: keyof KbMetrics
-  label: string
-  target: string
+  labelKey: string
+  targetKey?: string
   kind: "rate" | "count"
 }> = [
-  { key: "canon_violation_rate", label: "正史违反率", target: "目标 <1%", kind: "rate" },
-  { key: "obligation_coverage", label: "义务覆盖率", target: "目标 >95%", kind: "rate" },
-  { key: "hard_injection_budget_usage", label: "硬注入预算占用", target: "", kind: "rate" },
-  { key: "promotion_replay_success", label: "晋升重放成功率", target: "", kind: "rate" },
-  { key: "truth_fold_drift", label: "真相文件漂移", target: "目标 =0", kind: "count" },
-  { key: "gap_report_rate", label: "检索缺口报告数", target: "", kind: "count" },
+  {
+    key: "canon_violation_rate",
+    labelKey: "components.novelC.kbHealthView.metricCanonViolationRate",
+    targetKey: "components.novelC.kbHealthView.targetLt1Pct",
+    kind: "rate",
+  },
+  {
+    key: "obligation_coverage",
+    labelKey: "components.novelC.kbHealthView.metricObligationCoverage",
+    targetKey: "components.novelC.kbHealthView.targetGt95Pct",
+    kind: "rate",
+  },
+  {
+    key: "hard_injection_budget_usage",
+    labelKey: "components.novelC.kbHealthView.metricHardInjectionBudget",
+    kind: "rate",
+  },
+  {
+    key: "promotion_replay_success",
+    labelKey: "components.novelC.kbHealthView.metricPromotionReplaySuccess",
+    kind: "rate",
+  },
+  {
+    key: "truth_fold_drift",
+    labelKey: "components.novelC.kbHealthView.metricTruthFoldDrift",
+    targetKey: "components.novelC.kbHealthView.targetEq0",
+    kind: "count",
+  },
+  {
+    key: "gap_report_rate",
+    labelKey: "components.novelC.kbHealthView.metricGapReportRate",
+    kind: "count",
+  },
 ]
 
 function formatMetricValue(kind: "rate" | "count", value: number): string {
@@ -85,7 +112,7 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
         <span className="shrink-0 text-xs text-muted-foreground">
           {hasMeasuredMetric || driftAlarmed || selfHealed
             ? t("novel.kbHealthMetrics")
-            : `${t("novel.kbHealthMetrics")} · 暂无采样`}
+            : t("components.novelC.kbHealthView.metricsNoSamples", { metrics: t("novel.kbHealthMetrics") })}
         </span>
       </summary>
       <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -106,8 +133,8 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
             >
               <div className="min-w-0">
                 <div className="text-sm text-foreground">
-                  {row.label}
-                  {row.target ? <span className="ml-1 text-xs text-muted-foreground">（{row.target}）</span> : null}
+                  {t(row.labelKey)}
+                  {row.targetKey ? <span className="ml-1 text-xs text-muted-foreground">（{t(row.targetKey)}）</span> : null}
                 </div>
                 {/* 缺源原因是开发口径（seed-missing 等），作者只需知道「暂无数据」；原文收进技术详情（批次三·13） */}
                 {isNa && sample.unavailableReason ? (
@@ -119,7 +146,9 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
                       />
                       <span>{t("novel.kbMetricNoData")}</span>
                     </summary>
-                    <span className="mt-1 block rounded bg-muted/50 px-2 py-1 font-mono text-foreground/90">{sample.unavailableReason}</span>
+                    <span className="mt-1 block rounded bg-muted/50 px-2 py-1 font-mono text-foreground/90">
+                      {sample.unavailableReasonKey ? t(sample.unavailableReasonKey) : sample.unavailableReason}
+                    </span>
                   </details>
                 ) : null}
               </div>
@@ -155,7 +184,9 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
             title={t("novel.kbRebuild")}
             className="shrink-0 rounded border border-border bg-background px-2 py-1 text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {rebuilding ? "重建中…" : "建议重建"}
+            {rebuilding
+              ? t("components.novelC.kbHealthView.rebuilding")
+              : t("components.novelC.kbHealthView.suggestRebuild")}
           </button>
         </div>
       ) : null}
@@ -165,7 +196,7 @@ export function KbHealthView({ metrics, onRebuild, rebuilding = false, selfHeale
           className="mt-2 rounded-md border border-success/45 bg-success/15 px-3 py-2"
         >
           <p className="text-sm text-success-foreground">
-            漂移已自动修复：{selfHealedFiles!.length} 类真相文件经投影注册表重建，复测 drift=0。
+            {t("components.novelC.kbHealthView.driftSelfHealed", { count: selfHealedFiles!.length })}
           </p>
         </div>
       ) : null}

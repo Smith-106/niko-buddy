@@ -2,6 +2,7 @@
 /** 真实行为测试：src/components/skill-library/favorite-list-view.tsx（替代 C4 空壳） */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import "@/i18n"
 import { FavoriteListView } from "./favorite-list-view"
 import type { FavoriteSkillEntry } from "@/lib/novel/skills"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
@@ -9,7 +10,12 @@ import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confi
 const mocks = vi.hoisted(() => ({
   favorites: [] as FavoriteSkillEntry[],
   loaded: false,
+  loading: false,
+  loadError: null as string | null,
+  currentProjectPath: "",
+  attemptedProjectPath: "",
   project: null as { path: string } | null,
+  load: vi.fn(async (_projectPath: string) => {}),
   setActiveView: vi.fn(),
   removeFavorite: vi.fn(async (_id: string) => {}),
   copyToCurrentProject: vi.fn(
@@ -18,11 +24,6 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   confirmResult: true,
-}))
-
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: (k: string) => k }),
 }))
 
 vi.mock("@/stores/favorite-skill-store", async (importOriginal) => {
@@ -92,6 +93,10 @@ const NEWER = entry({ favoriteId: "fav-newer", snapshot: { ...entry().snapshot, 
 function seed(favorites: FavoriteSkillEntry[], loaded = true, project: { path: string } | null = { path: "/proj/book" }) {
   mocks.favorites = favorites
   mocks.loaded = loaded
+  mocks.loading = false
+  mocks.loadError = null
+  mocks.currentProjectPath = loaded && project ? project.path : ""
+  mocks.attemptedProjectPath = loaded && project ? project.path : ""
   mocks.project = project
 }
 
@@ -117,8 +122,8 @@ describe("FavoriteListView", () => {
   it("空收藏时显示空态，按钮跳转技能库", () => {
     seed([], true, null)
     render(<FavoriteListView />)
-    expect(screen.getByText("skillLibrary.noFavorites")).toBeTruthy()
-    expect(screen.getByText("skillLibrary.favoriteHint")).toBeTruthy()
+    expect(screen.getByText("暂无收藏的技能")).toBeTruthy()
+    expect(screen.getByText("点击技能卡片上的星标按钮即可收藏")).toBeTruthy()
     fireEvent.click(screen.getByText("去技能库挑一个"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("skillLibrary")
   })
@@ -152,7 +157,7 @@ describe("FavoriteListView", () => {
   it("搜索按名称与描述过滤，无匹配时显示空结果", () => {
     seed([OLDER, NEWER])
     render(<FavoriteListView />)
-    const input = screen.getByPlaceholderText("skillLibrary.searchFavorites")
+    const input = screen.getByPlaceholderText("搜索收藏的技能...")
     fireEvent.change(input, { target: { value: "不存在的技能xyz" } })
     expect(screen.getByText("没有匹配的收藏")).toBeTruthy()
     expect(screen.queryByText("新条目")).toBeNull()
@@ -242,5 +247,66 @@ describe("FavoriteListView", () => {
     render(<FavoriteListView />)
     const btn = screen.getByText("复制到当前项目")
     expect((btn as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it("首次挂载在已有项目且未加载时自动触发 load(project.path)", async () => {
+    seed([], false, { path: "/proj/book" })
+    render(<FavoriteListView />)
+    await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(1))
+    expect(mocks.load).toHaveBeenCalledWith("/proj/book")
+  })
+
+  it("加载失败时仅触发 1 次不死循环，展示错误态与重试按钮，点击重试再调 1 次", async () => {
+    seed([], false, { path: "/proj/book" })
+    mocks.load.mockImplementation(async (projectPath: string) => {
+      mocks.attemptedProjectPath = projectPath
+      mocks.loading = false
+      mocks.loaded = false
+      mocks.loadError = "disk down"
+    })
+
+    const { rerender } = render(<FavoriteListView />)
+    await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(1))
+
+    // 模拟 store 失败回写后重新渲染：attemptedProjectPath === targetPath 阻断自动重入
+    rerender(<FavoriteListView />)
+    rerender(<FavoriteListView />)
+    expect(mocks.load).toHaveBeenCalledTimes(1)
+    expect(screen.getByText("操作失败")).toBeTruthy()
+    expect(screen.getByText("disk down")).toBeTruthy()
+
+    const retryBtn = screen.getByRole("button", { name: "重试" })
+    fireEvent.click(retryBtn)
+    await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2))
+    expect(mocks.load).toHaveBeenLastCalledWith("/proj/book")
+  })
+
+  it("项目 A 已加载后切换到项目 B 且加载失败：不展示项目 A 旧收藏，渲染失败态与重试按钮", async () => {
+    seed([NEWER], true, { path: "/proj/A" })
+    const { rerender } = render(<FavoriteListView />)
+    expect(screen.getByText("新条目")).toBeTruthy()
+
+    // 切到项目 B，模拟 store 在入口立即清空旧项目 A 收藏并回写失败态
+    mocks.project = { path: "/proj/B" }
+    mocks.load.mockImplementationOnce(async (projectPath: string) => {
+      mocks.favorites = []
+      mocks.currentProjectPath = ""
+      mocks.attemptedProjectPath = projectPath
+      mocks.loaded = false
+      mocks.loading = false
+      mocks.loadError = "project B read failed"
+    })
+    rerender(<FavoriteListView />)
+    await waitFor(() => expect(mocks.load).toHaveBeenCalledWith("/proj/B"))
+
+    rerender(<FavoriteListView />)
+    expect(screen.queryByText("新条目")).toBeNull()
+    expect(screen.getByText("操作失败")).toBeTruthy()
+    expect(screen.getByText("project B read failed")).toBeTruthy()
+
+    const retryBtn = screen.getByRole("button", { name: "重试" })
+    fireEvent.click(retryBtn)
+    await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2))
+    expect(mocks.load).toHaveBeenLastCalledWith("/proj/B")
   })
 })

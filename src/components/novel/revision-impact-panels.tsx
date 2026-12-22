@@ -57,7 +57,7 @@ export function RevisionImpactKpiBar({
       className="grid grid-cols-2 gap-2.5 @[640px]/studio:grid-cols-3 @[1120px]/studio:grid-cols-5"
     >
       <div className={`rounded-xl border px-3 py-2.5 ${RISK_STYLE[report.riskLevel]}`}>
-        <span className="text-[11px] opacity-85">{t("visualStudio.revisionImpact.kpiRisk")}</span>
+        <span className="text-[11px]">{t("visualStudio.revisionImpact.kpiRisk")}</span>
         <p className="mt-0.5 flex items-center gap-1.5 text-base font-semibold">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{t(riskKey)}</span>

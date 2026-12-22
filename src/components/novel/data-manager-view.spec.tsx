@@ -6,6 +6,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@/test-helpers/
 import { cleanup } from "@testing-library/react"
 import type { ComponentType } from "react"
 import type { TrashEntry } from "@/lib/novel/export-kit"
+import {
+  resetConfirmDialogForTests,
+  setConfirmDialogHandler,
+  type ConfirmDialogOptions,
+} from "@/lib/confirm-dialog"
 
 const mocks = vi.hoisted(() => ({
   project: { path: "/p/book", name: "book" },
@@ -17,8 +22,9 @@ const mocks = vi.hoisted(() => ({
   moveAllToTrash: vi.fn(async () => "s"),
   purgeTrashStamp: vi.fn(async () => {}),
   restoreDomainFromTrash: vi.fn(async () => {}),
-  ask: vi.fn(async () => true),
+  confirmHandler: vi.fn<(options: ConfirmDialogOptions) => boolean | Promise<boolean>>(async () => true),
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -43,12 +49,8 @@ vi.mock("@/lib/novel/export-kit", async (importOriginal) => {
   }
 })
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: mocks.ask,
-}))
-
 vi.mock("@/lib/toast", () => ({
-  toast: { error: mocks.toastError, info: vi.fn(), success: vi.fn() },
+  toast: { error: mocks.toastError, warning: mocks.toastWarning, info: vi.fn(), success: vi.fn() },
 }))
 
 vi.mock("react-i18next", () => ({
@@ -61,10 +63,12 @@ describe("data-manager-view.tsx smoke", () => {
     mocks.project = { path: "/p/book", name: "book" }
     mocks.statAllDomains.mockResolvedValue([])
     mocks.listTrash.mockResolvedValue([])
-    mocks.ask.mockResolvedValue(true)
+    mocks.confirmHandler.mockReset().mockResolvedValue(true)
+    setConfirmDialogHandler(mocks.confirmHandler)
   })
 
   afterEach(() => {
+    resetConfirmDialogForTests()
     cleanup()
   })
 
@@ -102,15 +106,18 @@ describe("data-manager-view.tsx 行为加深", () => {
     // 防止 smoke 组遗留的 mockRejectedValueOnce 污染本组断言。
     mocks.statAllDomains.mockReset().mockResolvedValue([])
     mocks.listTrash.mockReset().mockResolvedValue([])
-    mocks.ask.mockReset().mockResolvedValue(true)
+    mocks.confirmHandler.mockReset().mockResolvedValue(true)
+    setConfirmDialogHandler(mocks.confirmHandler)
     mocks.moveDomainToTrash.mockReset().mockResolvedValue(true as never)
     mocks.moveAllToTrash.mockReset().mockResolvedValue("s")
     mocks.purgeTrashStamp.mockReset().mockResolvedValue(undefined)
     mocks.restoreDomainFromTrash.mockReset().mockResolvedValue(undefined)
     mocks.toastError.mockReset()
+    mocks.toastWarning.mockReset()
   })
 
   afterEach(() => {
+    resetConfirmDialogForTests()
     cleanup()
   })
 
@@ -189,7 +196,7 @@ describe("data-manager-view.tsx 行为加深", () => {
     expect(screen.getAllByText("…")).toHaveLength(10)
   })
 
-  it("用户域未输入确认 id：只弹 typed-confirm，不删除", async () => {
+  it("用户域未输入确认 id：仅 toast.warning 提示，不弹确认也不删除", async () => {
     mocks.statAllDomains.mockResolvedValue([
       { domainId: "chapter-snapshots", totalBytes: 100, presentPaths: 2 },
     ])
@@ -197,9 +204,10 @@ describe("data-manager-view.tsx 行为加深", () => {
     await screen.findByText("dataManager.stat")
     fireEvent.click(clearButton("chapter-snapshots"))
     await waitFor(() =>
-      expect(mocks.ask).toHaveBeenCalledWith("dataManager.confirm.typeToConfirm", expect.anything()),
+      expect(mocks.toastWarning).toHaveBeenCalledWith("dataManager.confirm.typeToConfirm"),
     )
     await act(async () => {})
+    expect(mocks.confirmHandler).not.toHaveBeenCalled()
     expect(mocks.moveDomainToTrash).not.toHaveBeenCalled()
   })
 
@@ -213,7 +221,11 @@ describe("data-manager-view.tsx 行为加深", () => {
     expect(confirmInput().value).toBe("chapter-snapshots")
     fireEvent.click(clearButton("chapter-snapshots"))
     await waitFor(() => expect(mocks.moveDomainToTrash).toHaveBeenCalled())
-    expect(mocks.ask).toHaveBeenCalledWith("dataManager.confirm.moveToTrash", expect.anything())
+    expect(mocks.confirmHandler).toHaveBeenCalledWith({
+      title: "dataManager.confirm.title",
+      message: "dataManager.confirm.moveToTrash",
+      variant: "destructive",
+    })
     const [, domainArg, stampArg] = mocks.moveDomainToTrash.mock.calls[0] as unknown[]
     expect((domainArg as { id: string }).id).toBe("chapter-snapshots")
     expect(stampArg).toMatch(STAMP_RE)
@@ -222,12 +234,12 @@ describe("data-manager-view.tsx 行为加深", () => {
   })
 
   it("二次确认取消：不删除", async () => {
-    mocks.ask.mockResolvedValueOnce(false)
+    mocks.confirmHandler.mockResolvedValueOnce(false)
     mocks.statAllDomains.mockResolvedValue([{ domainId: "caches", totalBytes: 10, presentPaths: 2 }])
     render(<DataManagerView />)
     await screen.findByText("dataManager.stat")
     fireEvent.click(clearButton("caches"))
-    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.confirmHandler).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(mocks.moveDomainToTrash).not.toHaveBeenCalled()
     expect(mocks.statAllDomains).toHaveBeenCalledTimes(1)
@@ -276,14 +288,15 @@ describe("data-manager-view.tsx 行为加深", () => {
     await waitFor(() => expect(mocks.statAllDomains).toHaveBeenCalledTimes(2))
   })
 
-  it("整项目重置未输入 RESET：只弹 typeReset，不执行", async () => {
+  it("整项目重置未输入 RESET：仅 toast.warning 提示，不弹确认也不执行", async () => {
     render(<DataManagerView />)
     await screen.findByTestId("data-domain-caches")
     fireEvent.click(resetAllButton())
     await waitFor(() =>
-      expect(mocks.ask).toHaveBeenCalledWith("dataManager.confirm.typeReset", expect.anything()),
+      expect(mocks.toastWarning).toHaveBeenCalledWith("dataManager.confirm.typeReset"),
     )
     await act(async () => {})
+    expect(mocks.confirmHandler).not.toHaveBeenCalled()
     expect(mocks.moveAllToTrash).not.toHaveBeenCalled()
   })
 
@@ -293,6 +306,11 @@ describe("data-manager-view.tsx 行为加深", () => {
     fireEvent.change(confirmInput(), { target: { value: "RESET" } })
     fireEvent.click(resetAllButton())
     await waitFor(() => expect(mocks.moveAllToTrash).toHaveBeenCalled())
+    expect(mocks.confirmHandler).toHaveBeenCalledWith({
+      title: "dataManager.confirm.title",
+      message: "dataManager.confirm.resetAll",
+      variant: "destructive",
+    })
     const [projArg, stampArg] = mocks.moveAllToTrash.mock.calls[0] as unknown[]
     expect(projArg).toBe("/p/book")
     expect(stampArg).toMatch(STAMP_RE)
@@ -300,12 +318,12 @@ describe("data-manager-view.tsx 行为加深", () => {
   })
 
   it("整项目重置二次确认取消：不执行", async () => {
-    mocks.ask.mockResolvedValueOnce(false)
+    mocks.confirmHandler.mockResolvedValueOnce(false)
     render(<DataManagerView />)
     await screen.findByTestId("data-domain-caches")
     fireEvent.change(confirmInput(), { target: { value: "RESET" } })
     fireEvent.click(resetAllButton())
-    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.confirmHandler).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(mocks.moveAllToTrash).not.toHaveBeenCalled()
   })
@@ -360,16 +378,21 @@ describe("data-manager-view.tsx 行为加深", () => {
     await waitFor(() =>
       expect(mocks.purgeTrashStamp).toHaveBeenCalledWith("/p/book", "2026-01-02_00-00-00"),
     )
+    expect(mocks.confirmHandler).toHaveBeenCalledWith({
+      title: "dataManager.confirm.title",
+      message: "dataManager.confirm.purge",
+      variant: "destructive",
+    })
     await waitFor(() => expect(mocks.statAllDomains).toHaveBeenCalledTimes(2))
   })
 
   it("purge 取消：不删除", async () => {
-    mocks.ask.mockResolvedValueOnce(false)
+    mocks.confirmHandler.mockResolvedValueOnce(false)
     mocks.listTrash.mockResolvedValue(TRASH)
     render(<DataManagerView />)
     await screen.findByText("2026-01-02_00-00-00")
     fireEvent.click(purgeButton())
-    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.confirmHandler).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(mocks.purgeTrashStamp).not.toHaveBeenCalled()
   })

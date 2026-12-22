@@ -44,38 +44,40 @@ function graphNodeLabel(nodes: GraphNode[], id: string): string {
   return nodes.find((node) => node.id === id)?.label ?? id
 }
 
+const DANGER_RISK_STATE_RE = /^(?:疑似冲突|疑似矛盾)$/
+
 function isDangerRiskStateLabel(label: string | null | undefined): boolean {
-  return label === "疑似冲突" || label === "疑似矛盾"
+  return label ? DANGER_RISK_STATE_RE.test(label) : false
 }
 
 function buildDocumentGraphLabels(t: TFunction): DocumentGraphLabels {
   return {
-    riskStatsTitle: "当前分类风险统计",
-    formatRiskPendingTotal: (count) => `（共 ${count} 项待处理）`,
-    clearFilterBtn: "清除筛选",
-    exportReportBtn: "导出报告",
-    nodeTypeLabel: "节点类型",
-    stateLabel: "状态",
-    sortByLabel: "排序方式",
-    hideUnrelatedLabel: "隐藏无关系节点",
-    formatVisibleCount: (visible, total) => `当前显示 ${visible} / ${total} 个节点`,
-    formatIsolatedCount: (count) => `孤立节点 ${count} 个`,
-    expandAllBtn: "全部展开",
-    collapseAllBtn: "全部收起",
-    onlyIsolatedBtn: "只看孤立节点",
-    emptyIsolatedHint: "当前分类暂无孤立节点。",
-    emptyFilteredHint: "当前筛选下暂无节点。",
-    adjustFilterHint: "可调整上方的筛选条件。",
-    collapseBtn: t("chat.collapse", { defaultValue: "收起" }),
-    expandBtn: t("chat.expand", { defaultValue: "展开" }),
-    nodeTypePrefix: "节点类型：",
-    linkCountPrefix: "关联数量：",
-    sourcePathPrefix: "来源路径：",
-    noneFallback: "暂无",
-    relationColumn: "关系",
-    directionOutgoing: "指向对方",
-    directionIncoming: "来自对方",
-    colon: "：",
+    riskStatsTitle: t("components.graph.documentGraphView.riskStatsTitle"),
+    formatRiskPendingTotal: (count) => t("components.graph.documentGraphView.riskPendingTotal", { count }),
+    clearFilterBtn: t("components.graph.documentGraphView.clearFilterBtn"),
+    exportReportBtn: t("components.graph.documentGraphView.exportReportBtn"),
+    nodeTypeLabel: t("components.graph.documentGraphView.nodeTypeLabel"),
+    stateLabel: t("components.graph.documentGraphView.stateLabel"),
+    sortByLabel: t("components.graph.documentGraphView.sortByLabel"),
+    hideUnrelatedLabel: t("components.graph.documentGraphView.hideUnrelatedLabel"),
+    formatVisibleCount: (visible, total) => t("components.graph.documentGraphView.visibleCount", { visible, total }),
+    formatIsolatedCount: (count) => t("components.graph.documentGraphView.isolatedCount", { count }),
+    expandAllBtn: t("components.graph.documentGraphView.expandAllBtn"),
+    collapseAllBtn: t("components.graph.documentGraphView.collapseAllBtn"),
+    onlyIsolatedBtn: t("components.graph.documentGraphView.onlyIsolatedBtn"),
+    emptyIsolatedHint: t("components.graph.documentGraphView.emptyIsolatedHint"),
+    emptyFilteredHint: t("components.graph.documentGraphView.emptyFilteredHint"),
+    adjustFilterHint: t("components.graph.documentGraphView.adjustFilterHint"),
+    collapseBtn: t("chat.collapse"),
+    expandBtn: t("chat.expand"),
+    nodeTypePrefix: t("components.graph.documentGraphView.nodeTypePrefix"),
+    linkCountPrefix: t("components.graph.documentGraphView.linkCountPrefix"),
+    sourcePathPrefix: t("components.graph.documentGraphView.sourcePathPrefix"),
+    noneFallback: t("components.graph.documentGraphView.noneFallback"),
+    relationColumn: t("components.graph.documentGraphView.relationColumn"),
+    directionOutgoing: t("components.graph.documentGraphView.directionOutgoing"),
+    directionIncoming: t("components.graph.documentGraphView.directionIncoming"),
+    colon: t("components.graph.documentGraphView.colon"),
   }
 }
 
@@ -192,7 +194,7 @@ async function exportGraphRiskReport(
   const reportPath = normalizePath(`${projectPath}/wiki/risk-report.md`)
   try {
     await writeFileAtomic(reportPath, buildGraphRiskReport(nodes, riskStateOverrides))
-    setRiskReportStatus({ kind: "ok", text: `风险报告已导出：${reportPath}` })
+    setRiskReportStatus({ kind: "ok", text: t("components.graph.documentGraphView.riskReportExported", { path: reportPath }) })
   } catch (err) {
     setRiskReportStatus({ kind: "error", text: formatOperationError(t, err) })
   }
@@ -359,7 +361,7 @@ export function DocumentGraphView(props: DocumentGraphViewProps) {
   const cycleRiskStateLabel = useCallback((node: GraphNode) => {
     const currentLabel = riskStateOverrides[node.id] ?? getGraphNodeRiskStateLabel(node.type)
     const nextLabel = getNextGraphNodeRiskStateLabel(node.type, currentLabel)
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: risk state transition without resolved target label */
     if (!nextLabel) return
     setRiskStateHistory((history) => [...history, { nodeId: node.id, from: currentLabel, to: nextLabel, timestamp: Date.now() }])
     setRiskStateOverrides((current) => ({ ...current, [node.id]: nextLabel }))

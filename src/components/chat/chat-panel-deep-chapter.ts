@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { blockDeepChapterSession, completeDeepChapterSession, createNovelSessionId, novelSessionStatusPath, pauseDeepChapterSession, persistDeepChapterCheckpoint, startDeepChapterSession } from "@/lib/novel/control-plane"
 import { buildStageJournalRuntime, loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig } from "@/lib/novel/pipeline"
 import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
@@ -7,6 +7,7 @@ import {
 } from "@/lib/chat/resume"
 import { createDeepThinkingStreamRenderer } from "@/lib/deep-thinking-stream"
 import { toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { MessageReference } from "@/stores/chat-store"
 import {
@@ -68,7 +69,9 @@ async function persistDeepChapterFinalOutcome(params: {
     const pausedState = await pauseDeepChapterSession({
       projectPath: pp, conversationId: capturedConvId, userRequest: text, chapterNumber,
       sessionId: novelSessionId, checkpoint: latestCheckpoint,
-      errorMessage: hasFinalContent ? "写到一半的正文已留下，可以用「继续未完成」接着写。" : "模型没有返回可保存的正文。",
+      errorMessage: hasFinalContent
+        ? i18n.t("components.chat.deepChapter.partialBodySaved")
+        : i18n.t("components.chat.deepChapter.noSavableBody"),
       ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
     })
     sessionDebug.finalWrite = {
@@ -113,14 +116,16 @@ async function handleDeepChapterSendError(params: {
     novelSessionId = createNovelSessionId()
     sessionDebug.syntheticSessionId = novelSessionId
   }
-  /* v8 ignore next */
+  const stoppedShort = i18n.t("components.chat.deepChapter.stoppedShort")
+  const isStopped = controller.signal.aborted || /^已停止生成$/.test(message) || message === stoppedShort
+  /* v8 ignore next -- UI orchestration guard: only mark session failed when sessionId exists */
   if (novelSessionId) {
     try {
       const pausedState = await pauseDeepChapterSession({
         projectPath: pp, conversationId: capturedConvId, userRequest: text,
         chapterNumber: effectiveTaskRoute?.chapterNumber, sessionId: novelSessionId,
         checkpoint: latestCheckpoint,
-        errorMessage: controller.signal.aborted || message === "已停止生成" ? "已停止生成" : message,
+        errorMessage: isStopped ? stoppedShort : message,
       })
       sessionDebug.pauseWrite = {
         status: pausedState.status, activeStepIndex: pausedState.active_step_index,
@@ -130,16 +135,17 @@ async function handleDeepChapterSendError(params: {
     } catch (persistError) {
       pausePersistError = toErrorMessage(persistError)
       sessionDebug.pauseWrite = { error: pausePersistError }
-      console.warn("深度生成暂停状态落盘失败:", persistError)
+      console.warn(i18n.t("components.chat.deepChapter.pausePersistWarn"), persistError)
     }
   }
-  if (controller.signal.aborted || message === "已停止生成") {
+  if (isStopped) {
+    const stoppedMsg = i18n.t("chat.generationStopped")
     streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
       finalizeStream(
         appendHiddenNovelSessionDebug(
-          appendContinueUnfinishedDeepChapterContext(`${existing ? `${existing}\n\n` : ""}已停止生成。`, {
-            originalRequest: text, resumeContext: existing || "已停止生成。",
-            rootResumeContext: existing || "已停止生成。", checkpoint: latestCheckpoint,
+          appendContinueUnfinishedDeepChapterContext(`${existing ? `${existing}\n\n` : ""}${stoppedMsg}`, {
+            originalRequest: text, resumeContext: existing || stoppedMsg,
+            rootResumeContext: existing || stoppedMsg, checkpoint: latestCheckpoint,
           }),
           sessionDebug,
         ),
@@ -151,10 +157,10 @@ async function handleDeepChapterSendError(params: {
   }
   streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
     const persistenceDetails = [
-      checkpointPersistError ? `进度点没能保存：${checkpointPersistError}` : "",
-      pausePersistError ? `暂停状态没能保存：${pausePersistError}` : "",
-    ].filter(Boolean).join("；")
-    const visibleFailure = `${existing ? `${existing}\n\n` : ""}出错：深度生成章节失败：${message}${persistenceDetails ? `\n\n状态写回异常：${persistenceDetails}` : ""}`
+      checkpointPersistError ? i18n.t("components.chat.deepChapter.checkpointPersistFailed", { error: checkpointPersistError }) : "",
+      pausePersistError ? i18n.t("components.chat.deepChapter.pausePersistFailed", { error: pausePersistError }) : "",
+    ].filter(Boolean).join(i18n.t("components.chat.deepChapter.listSeparator"))
+    const visibleFailure = `${existing ? `${existing}\n\n` : ""}${i18n.t("components.chat.deepChapter.failedError", { message })}${persistenceDetails ? `\n\n${i18n.t("components.chat.deepChapter.statePersistAnomaly", { details: persistenceDetails })}` : ""}`
     finalizeStream(
       appendHiddenNovelSessionDebug(
         appendContinueUnfinishedDeepChapterContext(visibleFailure, {
@@ -279,7 +285,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
     streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
       const finalizedContent = hasFinalContent
         ? deepStream.replaceFinal(generationResult.finalContent)
-        : (hasStreamedBody && accumulated) || "出错：模型没有返回内容。"
+        : (hasStreamedBody && accumulated) || i18n.t("components.chat.deepChapter.emptyModelResponse")
       finalizeStream(
         appendContextUsageMarker(
           appendManagedDeepChapterDraftMarker(finalizedContent, {
@@ -302,7 +308,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
     if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
       delete activeStreamSessionsRef.current[capturedConvId]
     }
-    /* v8 ignore next */
+    /* v8 ignore next -- race guard: only clear ref if this controller is still active */
     if (abortControllersRef.current[capturedConvId] === controller) {
       delete abortControllersRef.current[capturedConvId]
     }

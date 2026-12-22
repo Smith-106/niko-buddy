@@ -118,7 +118,7 @@ async function loadOptionalPlanRecord(
   }
 }
 
-function isRunContextActive(
+function isApprovalContextActive(
   params: Pick<UseMainControlRunActionsParams, "mountedRef" | "projectPathRef" | "abortRef">,
   expectedProjectPath: string,
   controller: AbortController,
@@ -130,35 +130,34 @@ function isRunContextActive(
   )
 }
 
+function isMainRunContextActive(expectedProjectPath: string, controller: AbortController): boolean {
+  return useMainControlRuntimeStore.getState().isMainRunActive(controller, expectedProjectPath)
+}
+
 function resetStateForRunStart(
   params: UseMainControlRunActionsParams,
   trimmedGoal: string,
   runStartProjectPath: string,
   preserveBaseGoal = false,
 ): AbortController {
-  params.setError(null)
-  params.setCancelledAt(null)
-  // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
-  params.setPlanBlueprintNotice(null)
+  const controller = new AbortController()
+  useMainControlRuntimeStore.getState().beginMainRun({
+    projectPath: runStartProjectPath,
+    goal: trimmedGoal,
+    controller,
+    preserveBaseGoal,
+  })
   if (!preserveBaseGoal || !params.runGoalRef.current.trim()) {
     params.runGoalRef.current = trimmedGoal
   }
   params.resultRef.current = null
   params.resultProjectPathRef.current = runStartProjectPath
   params.stepsRef.current = []
-  params.setResult(null)
-  params.setSteps([])
-  params.setTrace([])
   params.setReplay({ status: "idle" })
-  params.setExtraActivities([])
   params.setMotionOpen(true)
-  params.setRunStartAt(Date.now())
-  params.setRunning(true)
   // 已确认过回填目标：标记与确认面板一并收掉（这一次运行的目标已由用户明示认可）。
   params.setGoalFromReplay(false)
   params.setConfirmReplayGoal(false)
-  const controller = new AbortController()
-  params.abortRef.current = controller
   return controller
 }
 
@@ -168,16 +167,26 @@ function applyMainControlRunOutcome(
   out: MainControlResult,
   runStartProjectPath: string,
   trimmedGoal: string,
-  signal: AbortSignal,
+  controller: AbortController,
 ) {
   const normalizedOut = hasPendingControlSteps(out.steps) ? { ...out, ok: false } : out
-  params.stepsRef.current = normalizedOut.steps
-  params.resultRef.current = normalizedOut
-  params.resultProjectPathRef.current = runStartProjectPath
-  params.setSteps(normalizedOut.steps)
-  params.setResult(normalizedOut)
-  params.setTrace(buildTraceEntries(normalizedOut.steps))
-  params.setReplay({ status: "idle" })
+  const nextTrace = buildTraceEntries(normalizedOut.steps)
+  const nextCancelledAt = out.error && controller.signal.aborted ? Date.now() : null
+  const nextError = out.error && !controller.signal.aborted ? out.error : null
+  useMainControlRuntimeStore.getState().finishMainRunSuccess(controller, {
+    result: normalizedOut,
+    steps: normalizedOut.steps,
+    trace: nextTrace,
+    projectPath: runStartProjectPath,
+    error: nextError,
+    cancelledAt: nextCancelledAt,
+  })
+  if (params.mountedRef.current) {
+    params.stepsRef.current = normalizedOut.steps
+    params.resultRef.current = normalizedOut
+    params.resultProjectPathRef.current = runStartProjectPath
+    params.setReplay({ status: "idle" })
+  }
   if (normalizedOut.drafts.length > 0) {
     params.bumpDataVersion?.()
   }
@@ -191,11 +200,6 @@ function applyMainControlRunOutcome(
     steps: normalizedOut.steps,
     activities: normalizedOut.activities ?? [],
   })
-  if (out.error) {
-    // 用户亲手点的中止走成功分支回来（runner resolve + error)：以 signal 为准判取消，不进红字失败。
-    if (signal.aborted) params.setCancelledAt(Date.now())
-    else params.setError(out.error)
-  }
 }
 
 /**
@@ -240,11 +244,12 @@ async function executeMainControlStart(
       params.novelConfig.stageJournalEnabled,
       params.novelConfig.journalTtlMs,
     )
-    if (!isRunContextActive(params, runStartProjectPath, controller) || controller.signal.aborted) {
+    if (!isMainRunContextActive(runStartProjectPath, controller) || controller.signal.aborted) {
       return
     }
     const planBlueprint = planRecord?.plan
-    params.setPlanBlueprintNotice(
+    useMainControlRuntimeStore.getState().setMainRunPlanBlueprintNotice(
+      controller,
       planRecord && planChapterNumber !== undefined
         ? { chapter: planChapterNumber, source: planRecord.source, savedAt: planRecord.savedAt }
         : null,
@@ -281,10 +286,11 @@ async function executeMainControlStart(
       stageJournal,
       signal: controller.signal,
       onStep: (step) => {
-        if (!isRunContextActive(params, runStartProjectPath, controller)) return
-        const nextSteps = upsertStep(params.stepsRef.current, step)
-        params.stepsRef.current = nextSteps
-        params.setSteps(nextSteps)
+        if (!isMainRunContextActive(runStartProjectPath, controller)) return
+        useMainControlRuntimeStore.getState().upsertMainRunStep(controller, step)
+        if (params.mountedRef.current) {
+          params.stepsRef.current = useMainControlRuntimeStore.getState().runSteps
+        }
       },
       gateIntent,
       novelMode: params.novelMode,
@@ -295,19 +301,20 @@ async function executeMainControlStart(
         ...(planBlueprint ? { planBlueprint } : {}),
       }),
     })
-    if (!isRunContextActive(params, runStartProjectPath, controller)) return
+    if (!isMainRunContextActive(runStartProjectPath, controller)) return
     if (!options.isContinuation && options.lastGateIntentRef && out.resolvedIntent) {
       options.lastGateIntentRef.current = out.resolvedIntent
     }
-    applyMainControlRunOutcome(params, persistSnapshot, out, runStartProjectPath, trimmed, controller.signal)
+    applyMainControlRunOutcome(params, persistSnapshot, out, runStartProjectPath, trimmed, controller)
   } catch (err) {
-    if (!isRunContextActive(params, runStartProjectPath, controller)) return
-    if (controller.signal.aborted) params.setCancelledAt(Date.now())
-    else params.setError(toErrorMessage(err))
+    if (!isMainRunContextActive(runStartProjectPath, controller)) return
+    if (controller.signal.aborted) {
+      useMainControlRuntimeStore.getState().finishMainRunCancelled(controller)
+    } else {
+      useMainControlRuntimeStore.getState().finishMainRunError(controller, toErrorMessage(err))
+    }
   } finally {
-    const isCurrentController = params.abortRef.current === controller
-    if (isCurrentController) params.abortRef.current = null
-    if (params.mountedRef.current && isCurrentController) params.setRunning(false)
+    useMainControlRuntimeStore.getState().finishMainRunCleanup(controller)
   }
 }
 
@@ -427,7 +434,7 @@ async function executeApproveStep(
     }
   } catch (err) {
     if (
-      isRunContextActive(params, approvalStartProjectPath, approveController) &&
+      isApprovalContextActive(params, approvalStartProjectPath, approveController) &&
       !approveController.signal.aborted
     ) {
       params.setError(toErrorMessage(err))
@@ -497,10 +504,14 @@ function executeStopRun(
   persistSnapshot: PersistSnapshotFn,
 ) {
   params.abortRef.current?.abort()
-  // 深章入口与主控 Agent 共用同一个「中止」出口（两条都在跑时一起停）。
+  // 常规运行与深章入口共用同一个「中止」出口（都在跑时一并停）。
   const now = Date.now()
+  const runtime = useMainControlRuntimeStore.getState()
+  if (runtime.runAbortController || runtime.runRunning) {
+    runtime.abortMainRun(now)
+  }
   if (params.deepRunning) {
-    useMainControlRuntimeStore.getState().abortDeepRun(now)
+    runtime.abortDeepRun(now)
   }
   if (params.resultProjectPathRef.current === params.projectPathRef.current) {
     const cancelReason = params.t("mainControl.stepCancelledReason")
@@ -575,11 +586,18 @@ function useTraceSnapshotLifecycle(params: UseMainControlRunActionsParams): Pers
   }, [liveActivities, extraActivities, goal, goalRef, params.runGoalRef, persistSnapshot, projectPath, result, resultProjectPathRef])
 
   // 回放：进面板时载入上一次运行的轨迹快照（缺失 / 损坏 / 可用 三态各自成态）。
+  // 若当前项目已有后台保活中的常规运行或刚完成的内存结果，切回面板时绝不用旧快照覆盖实时轨迹。
   useEffect(() => {
     if (!projectPath) return
+    const runtimeSnapshot = useMainControlRuntimeStore.getState()
+    if (runtimeSnapshot.runRunning || runtimeSnapshot.runResult || runtimeSnapshot.runSteps.length > 0) {
+      return
+    }
     let cancelled = false
     void loadTraceSnapshot(projectPath).then((loaded) => {
       if (cancelled) return
+      const liveRuntime = useMainControlRuntimeStore.getState()
+      if (liveRuntime.runRunning || liveRuntime.runResult || liveRuntime.runSteps.length > 0) return
       const next = normalizeTraceReplay(loaded)
       if (next.status !== "ready") {
         setReplay(next)

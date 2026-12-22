@@ -19,6 +19,16 @@ import { getChapterWriteCoordinator, resetChapterWriteCoordinator } from "./prev
 import { clearMainControlTabHandoff, peekMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { ForeshadowingStore } from "@/lib/novel/memory"
+import zhLocale from "@/i18n/zh.json"
+
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
 
 const mocks = vi.hoisted(() => {
   const wikiState: {
@@ -72,7 +82,24 @@ const mocks = vi.hoisted(() => {
   }
   return {
     wikiState,
-    t: vi.fn((key: string) => key),
+    t: vi.fn((key: string, opts?: Record<string, unknown> | string) => {
+      if (key === "novel.chapter.savingAsFinal" || key === "novel.chapter.savedAsFinal") {
+        return key
+      }
+      const raw =
+        lookupZhLocale(key) ??
+        (typeof opts === "string"
+          ? opts
+          : typeof opts?.defaultValue === "string"
+            ? opts.defaultValue
+            : key)
+      if (opts && typeof opts === "object") {
+        return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+          opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+        )
+      }
+      return raw
+    }),
   }
 })
 

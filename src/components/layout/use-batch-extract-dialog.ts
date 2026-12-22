@@ -116,7 +116,7 @@ export async function relocateDuplicateChapter(params: RelocateDuplicateChapterP
 
     if (scopeAtStart !== scanScopeRef.current) return
     if (outcome.status !== "committed") {
-      toast.error(outcome.status === "relocated" ? "该章节已发生重命名或移动，请刷新后重试" : "该章节正在被保存或采纳，请稍后重试")
+      toast.error(t(outcome.status === "relocated" ? "components.layout.knowledgeTreeHelpers.chapterRelocated" : "components.layout.knowledgeTreeHelpers.chapterBusy"))
       return
     }
 
@@ -132,7 +132,6 @@ export async function relocateDuplicateChapter(params: RelocateDuplicateChapterP
     const msg = t("extract.batchDuplicateRelocated", {
       from: currentChapter,
       to: nextChapterNumber,
-      defaultValue: `已将第 ${currentChapter} 章副本顺延为第 ${nextChapterNumber} 章，正在重新扫描…`,
     })
     setStatusMessage(msg)
     toast.success(msg)
@@ -141,7 +140,6 @@ export async function relocateDuplicateChapter(params: RelocateDuplicateChapterP
     if (scopeAtStart === scanScopeRef.current) {
       const msg = t("extract.batchDuplicateRelocateFailed", {
         message: toErrorMessage(error),
-        defaultValue: `顺延章号失败：${toErrorMessage(error)}`,
       })
       setStatusMessage(msg)
       toast.error(msg)

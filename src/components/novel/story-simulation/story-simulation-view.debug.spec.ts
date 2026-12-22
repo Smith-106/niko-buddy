@@ -40,10 +40,35 @@ describe("story simulation debug process view wiring", () => {
       "utf8",
     )
 
-    expect(source).toContain("时间线")
-    expect(source).toContain("概览")
+    const zh = JSON.parse(
+      readFileSync(resolve(process.cwd(), "src/i18n/zh.json"), "utf8"),
+    ) as {
+      components: {
+        storySim: {
+          debugPanels: {
+            tabTimeline: string
+            blackboardVisibleEvents: string
+            agentVisibleEventCount: string
+          }
+          phaseViews: {
+            tabTimeline: string
+            tabOverview: string
+          }
+        }
+      }
+    }
+
+    expect(source).toContain("components.storySim.debugPanels.tabTimeline")
+    expect(source).toContain("components.storySim.phaseViews.tabTimeline")
+    expect(source).toContain("components.storySim.phaseViews.tabOverview")
     expect(source).toContain("ProcessDebugPanel")
-    expect(source).toContain("Blackboard")
-    expect(source).toContain("可见事件")
+    expect(source).toContain("components.storySim.debugPanels.blackboardVisibleEvents")
+    expect(source).toContain("components.storySim.debugPanels.agentVisibleEventCount")
+    expect(zh.components.storySim.debugPanels.tabTimeline).toBe("时间线")
+    expect(zh.components.storySim.phaseViews.tabTimeline).toBe("时间线")
+    expect(zh.components.storySim.phaseViews.tabOverview).toBe("概览")
+    expect(zh.components.storySim.debugPanels.blackboardVisibleEvents).toContain("Blackboard")
+    expect(zh.components.storySim.debugPanels.blackboardVisibleEvents).toContain("可见事件")
+    expect(zh.components.storySim.debugPanels.agentVisibleEventCount).toContain("可见事件")
   })
 })

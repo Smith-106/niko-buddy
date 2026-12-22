@@ -274,14 +274,14 @@ export function StudioFilterBar({
               aria-pressed={active}
               data-testid={`studio-status-${tab.id}`}
               onClick={() => onStatusFilterChange(tab.id)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+              className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                 active
-                  ? "border-primary/55 bg-primary/12 font-semibold text-primary"
+                  ? "border-primary/55 bg-primary/12 font-semibold text-foreground"
                   : "border-border/75 bg-background/70 text-muted-foreground hover:text-foreground"
               }`}
             >
               <span>{t(`visualStudio.foreshadowingStudio.statusFilter.${tab.id}`)}</span>
-              <span className="tabular-nums opacity-80">({tab.count})</span>
+              <span className="tabular-nums">({tab.count})</span>
             </button>
           )
         })}

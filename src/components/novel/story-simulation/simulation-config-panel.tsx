@@ -31,6 +31,8 @@ const WORD_LABEL_KEYS: Record<number, string> = {
   50000: "storySimulation.words50k",
 }
 
+const MODE_FEATURE_KEYS = ["feature0", "feature1", "feature2", "feature3"] as const
+
 interface SimulationConfigPanelProps {
   onStart: () => void
 }
@@ -64,6 +66,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           {MODES.map((m) => {
             const info = MODE_VISUAL_INFO[m.mode]
             const isSelected = mode === m.mode
+            const modePrefix = `components.novelFinal.runtimeLabels.storySimulationModes.${m.mode}`
             return (
               <button
                 key={m.mode}
@@ -78,12 +81,12 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
                 )}
               >
                 <div className="flex w-full items-center justify-between">
-                  <span className="text-sm font-medium">{info.name}</span>
+                  <span className="text-sm font-medium">{t(`${modePrefix}.name`)}</span>
                   <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", info.color)}>
-                    {info.freedomLabel}
+                    {t(`${modePrefix}.freedomLabel`)}
                   </span>
                 </div>
-                <span className="text-xs leading-relaxed text-muted-foreground">{info.shortDesc}</span>
+                <span className="text-xs leading-relaxed text-muted-foreground">{t(`${modePrefix}.shortDesc`)}</span>
               </button>
             )
           })}
@@ -91,43 +94,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
 
         {/* 选中模式的详细说明 */}
         {selectedModeInfo && (
-          <div className="rounded-lg border bg-muted/30 p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <span className="font-medium">{t("storySimulation.modeTitle", { name: selectedModeInfo.name })}</span>
-              <span className={cn("ml-auto rounded-full px-2 py-0.5 text-xs", selectedModeInfo.color)}>
-                {t("storySimulation.recommended")}
-              </span>
-            </div>
-            <div className="mb-3 grid grid-cols-3 gap-2 text-center text-xs">
-              <div className="rounded-md bg-background p-2">
-                <div className="text-muted-foreground">{t("storySimulation.statRounds")}</div>
-                <div className="mt-0.5 font-medium">{selectedModeInfo.roundsLabel}</div>
-              </div>
-              <div className="rounded-md bg-background p-2">
-                <div className="text-muted-foreground">{t("storySimulation.statRandomness")}</div>
-                <div className="mt-0.5 font-medium">{selectedModeInfo.randomnessLabel}</div>
-              </div>
-              <div className="rounded-md bg-background p-2">
-                <div className="text-muted-foreground">{t("storySimulation.statFreedom")}</div>
-                <div className="mt-0.5 font-medium">{selectedModeInfo.freedomLabel}</div>
-              </div>
-            </div>
-            <div className="mb-2">
-              <p className="mb-1.5 text-xs font-medium text-muted-foreground">{t("storySimulation.modeFeatures")}</p>
-              <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {selectedModeInfo.features.map((feature, i) => (
-                  <li key={`feature-${feature.slice(0, 32)}-${i}`} className="flex items-start gap-1.5 text-xs">
-                    <span className="text-primary">•</span>
-                    <span>{feature}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="rounded-md bg-primary/5 p-2 text-xs">
-              <span className="font-medium text-primary">{t("storySimulation.bestFor")}</span>
-              <span className="text-foreground"> {selectedModeInfo.bestFor}</span>
-            </div>
-          </div>
+          <SelectedModeDetailCard mode={mode} color={selectedModeInfo.color} />
         )}
       </section>
       <div className="grid grid-cols-1 gap-6 @[960px]/sim:grid-cols-2">
@@ -235,6 +202,48 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
       {/* 7. 开始按钮（粘底可见） */}
       <div className="sticky bottom-0 -mx-6 flex justify-end border-t bg-background px-6 py-3 elevation-1">
         <Button onClick={onStart} size="lg">{t("storySimulation.startExtract")}</Button>
+      </div>
+    </div>
+  )
+}
+
+function SelectedModeDetailCard({ mode, color }: { mode: SimulationMode; color: string }) {
+  const { t } = useTranslation()
+  const prefix = `components.novelFinal.runtimeLabels.storySimulationModes.${mode}`
+  return (
+    <div className="rounded-lg border bg-muted/30 p-4">
+      <div className="mb-3 flex items-center gap-2">
+        <span className="font-medium">{t("storySimulation.modeTitle", { name: t(`${prefix}.name`) })}</span>
+        <span className={cn("ml-auto rounded-full px-2 py-0.5 text-xs", color)}>{t("storySimulation.recommended")}</span>
+      </div>
+      <div className="mb-3 grid grid-cols-3 gap-2 text-center text-xs">
+        <div className="rounded-md bg-background p-2">
+          <div className="text-muted-foreground">{t("storySimulation.statRounds")}</div>
+          <div className="mt-0.5 font-medium">{t(`${prefix}.roundsLabel`)}</div>
+        </div>
+        <div className="rounded-md bg-background p-2">
+          <div className="text-muted-foreground">{t("storySimulation.statRandomness")}</div>
+          <div className="mt-0.5 font-medium">{t(`${prefix}.randomnessLabel`)}</div>
+        </div>
+        <div className="rounded-md bg-background p-2">
+          <div className="text-muted-foreground">{t("storySimulation.statFreedom")}</div>
+          <div className="mt-0.5 font-medium">{t(`${prefix}.freedomLabel`)}</div>
+        </div>
+      </div>
+      <div className="mb-2">
+        <p className="mb-1.5 text-xs font-medium text-muted-foreground">{t("storySimulation.modeFeatures")}</p>
+        <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {MODE_FEATURE_KEYS.map((featureKey) => (
+            <li key={featureKey} className="flex items-start gap-1.5 text-xs">
+              <span className="text-primary">•</span>
+              <span>{t(`${prefix}.${featureKey}`)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="rounded-md bg-primary/5 p-2 text-xs">
+        <span className="font-medium text-primary">{t("storySimulation.bestFor")}</span>
+        <span className="text-foreground"> {t(`${prefix}.bestFor`)}</span>
       </div>
     </div>
   )

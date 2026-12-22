@@ -541,4 +541,42 @@ describe("MilkdownWysiwygEditor (three-mode UI, toolbar, preview & slash)", () =
     expect(onChangeEmpty).toHaveBeenCalledWith(expect.not.stringMatching(/^\n/))
     v2.unmount()
   })
+
+  it("WYSIWYG 与源码模式往返切换并保存时，[[wikilink]] 与 [[target|alias]] 100% 无损保留", async () => {
+    const onSave = vi.fn()
+    const initial = "主角 [[林渊]] 来到 [[world/sect|青云宗]]，并查阅 `[[code]]` 笔记。"
+    const view = render(<MilkdownWysiwygEditor content={initial} onSave={onSave} />)
+
+    await waitFor(() => {
+      expect(captured.editor).not.toBeNull()
+      expect(captured.editor?.status).toBe("Created")
+    })
+
+    // 在 WYSIWYG 模式下追加正文并失焦触发保存
+    act(() => {
+      insertTextIntoMilkdown(captured.editor!, "新增一句")
+    })
+    act(() => {
+      captured.editor!.action((ctx) => {
+        const { listeners } = ctx.get(listenerCtx)
+        for (const fn of listeners.blur) fn(ctx)
+      })
+    })
+
+    expect(onSave).toHaveBeenCalledTimes(1)
+    const saved = onSave.mock.calls[0]?.[0] ?? ""
+    expect(saved).toContain("[[林渊]]")
+    expect(saved).toContain("[[world/sect|青云宗]]")
+    expect(saved).toContain("`[[code]]`")
+    expect(saved).not.toContain("#qmai-wikilink:")
+
+    // 切回 Markdown 源码模式应直接展示还原后的原始双链语法
+    fireEvent.click(screen.getByTestId("milkdown-toggle-wysiwyg"))
+    const textarea = screen.getByTestId("milkdown-editor-textarea") as HTMLTextAreaElement
+    expect(textarea.value).toContain("[[林渊]]")
+    expect(textarea.value).toContain("[[world/sect|青云宗]]")
+    expect(textarea.value).not.toContain("#qmai-wikilink:")
+
+    view.unmount()
+  })
 })

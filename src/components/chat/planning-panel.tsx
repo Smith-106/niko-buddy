@@ -67,7 +67,7 @@ function DimensionSection<TItem>({
       <h4 className="mb-1 text-xs font-medium text-muted-foreground">{title}</h4>
       {slice.status === "degraded" ? (
         <p className="text-xs text-warning-foreground">
-          {t("novel.planning.degraded", { defaultValue: "数据源不可用" })}
+          {t("novel.planning.degraded")}
           {slice.reason ? `（${slice.reason}）` : ""}
         </p>
       ) : slice.items.length === 0 ? (
@@ -88,12 +88,12 @@ function DimensionSection<TItem>({
               onClick={() => setExpanded(true)}
               aria-expanded={false}
             >
-              {t("novel.planning.showMore", { defaultValue: `展开其余 ${slice.items.length - VIRTUALIZE_THRESHOLD} 项` })}
+              {t("components.chat.planningPanel.showMoreRemaining", { count: slice.items.length - VIRTUALIZE_THRESHOLD })}
             </button>
           )}
           {slice.truncated && (
             <p className="mt-1 text-xs text-muted-foreground">
-              {t("novel.planning.dimensionTruncated", { defaultValue: "已按逐维预算截断" })}
+              {t("novel.planning.dimensionTruncated")}
             </p>
           )}
         </>
@@ -109,10 +109,10 @@ function PlanningForeshadowingSection({ plan, t }: { plan: LoadedPlan; t: Planni
   return (
     <section>
       <h4 className="mb-1 text-xs font-medium text-muted-foreground">
-        {t("novel.planning.foreshadowing", { defaultValue: "伏笔债务" })}
+        {t("novel.planning.foreshadowing")}
       </h4>
       {plan.foreshadowing.status === "degraded" ? (
-        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
+        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded")}</p>
       ) : plan.foreshadowing.report && plan.foreshadowing.report.items.length > 0 ? (
         <ul className="space-y-1">
           {plan.foreshadowing.report.items.slice(0, 5).map((item) => (
@@ -122,13 +122,13 @@ function PlanningForeshadowingSection({ plan, t }: { plan: LoadedPlan; t: Planni
               </span>
               <span className="min-w-0 truncate">{item.name}</span>
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                {t("novel.planning.chaptersSince", { defaultValue: "已 {{n}} 章未推进", n: item.chaptersSincePlanted })}
+                {t("novel.planning.chaptersSince", { n: item.chaptersSincePlanted })}
               </span>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyForeshadow", { defaultValue: "无未回收伏笔" })}</p>
+        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyForeshadow")}</p>
       )}
     </section>
   )
@@ -138,10 +138,10 @@ function PlanningCharactersSection({ plan, t }: { plan: LoadedPlan; t: PlanningT
   return (
     <section>
       <h4 className="mb-1 text-xs font-medium text-muted-foreground">
-        {t("novel.planning.characters", { defaultValue: "角色出场" })}
+        {t("novel.planning.characters")}
       </h4>
       {plan.characters.status === "degraded" ? (
-        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
+        <p className="text-xs text-warning-foreground">{t("novel.planning.degraded")}</p>
       ) : plan.characters.items.length > 0 ? (
         <ul className="space-y-1">
           {plan.characters.items.slice(0, 6).map((c) => (
@@ -149,24 +149,24 @@ function PlanningCharactersSection({ plan, t }: { plan: LoadedPlan; t: PlanningT
               <span className="min-w-0 truncate">{c.name}</span>
               {c.inCurrentOutline && (
                 <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-xs text-primary">
-                  {t("novel.planning.inOutline", { defaultValue: "本章出场" })}
+                  {t("novel.planning.inOutline")}
                 </span>
               )}
               {c.isAlive === false && (
                 <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
-                  {t("novel.planning.dead", { defaultValue: "已退场" })}
+                  {t("novel.planning.dead")}
                 </span>
               )}
               {c.chaptersSinceSeen !== undefined && c.chaptersSinceSeen >= 10 && !c.inCurrentOutline && (
                 <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-xs text-warning-foreground">
-                  {t("novel.planning.dormant", { defaultValue: "已 {{n}} 章未出场", n: c.chaptersSinceSeen })}
+                  {t("novel.planning.dormant", { n: c.chaptersSinceSeen })}
                 </span>
               )}
             </li>
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyCharacters", { defaultValue: "无角色数据" })}</p>
+        <p className="text-xs text-muted-foreground">{t("novel.planning.emptyCharacters")}</p>
       )}
     </section>
   )
@@ -180,13 +180,13 @@ export function PlanningPanel({ plan, loading, error, onRefresh, onStartWriting,
     <div className="rounded-lg border bg-background p-3 sm:p-4">
       <div className="mb-2 flex items-center justify-between">
         <h3 className="text-sm font-semibold">
-          {t("novel.planning.title", { defaultValue: "本章确定性范围" })}
+          {t("novel.planning.title")}
         </h3>
         <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onRefresh} aria-label={t("novel.planning.refresh", { defaultValue: "刷新" })}>
+          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onRefresh} aria-label={t("novel.planning.refresh")}>
             <RefreshCw className="h-3.5 w-3.5 shrink-0" />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onClose} aria-label={t("novel.planning.close", { defaultValue: "关闭" })}>
+          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onClose} aria-label={t("novel.planning.close")}>
             <X className="h-3.5 w-3.5 shrink-0" />
           </Button>
         </div>
@@ -208,10 +208,10 @@ export function PlanningPanel({ plan, loading, error, onRefresh, onStartWriting,
           {/* 支线推进 */}
           <section>
             <h4 className="mb-1 text-xs font-medium text-muted-foreground">
-              {t("novel.planning.threads", { defaultValue: "支线推进" })}
+              {t("novel.planning.threads")}
             </h4>
             {plan.threads.status === "degraded" ? (
-              <p className="text-xs text-warning-foreground">{t("novel.planning.degraded", { defaultValue: "数据源不可用" })}</p>
+              <p className="text-xs text-warning-foreground">{t("novel.planning.degraded")}</p>
             ) : plan.threads.items.length > 0 ? (
               <ul className="space-y-1">
                 {plan.threads.items.slice(0, 5).map((thread) => (
@@ -227,48 +227,43 @@ export function PlanningPanel({ plan, loading, error, onRefresh, onStartWriting,
                 ))}
               </ul>
             ) : (
-              <p className="text-xs text-muted-foreground">{t("novel.planning.emptySubplots", { defaultValue: "无支线数据" })}</p>
+              <p className="text-xs text-muted-foreground">{t("novel.planning.emptySubplots")}</p>
             )}
           </section>
 
           {/* P2-IMP-11 四新维：认知盲区 / 近章状态变更 / 见面边界 / 粒子持有 */}
           <DimensionSection
-            title={t("novel.planning.cognition", { defaultValue: "认知盲区" }) + (plan.povCharacter ? `（视角：${plan.povCharacter}）` : "")}
+            title={t("novel.planning.cognition") + (plan.povCharacter ? t("components.chat.planningPanel.povSuffix", { pov: plan.povCharacter }) : "")}
             slice={plan.cognition}
-            emptyText={t("novel.planning.cognitionEmpty", { defaultValue: "无认知盲区记录" })}
-            renderItem={(fact) => `不知道：${fact}`}
+            emptyText={t("novel.planning.cognitionEmpty")}
+            renderItem={(fact) => t("components.chat.planningPanel.doesNotKnow", { fact })}
           />
           <DimensionSection
-            title={t("novel.planning.stateDeltas", { defaultValue: "近章状态变更" })}
+            title={t("novel.planning.stateDeltas")}
             slice={plan.recentStateDeltas}
-            emptyText={t("novel.planning.stateDeltasEmpty", { defaultValue: "近章无状态变更" })}
-            renderItem={(d: StateDeltaPlanItem) => `第${d.chapter}章 [${d.kind}] ${d.entity}：${d.change}`}
+            emptyText={t("novel.planning.stateDeltasEmpty")}
+            renderItem={(d: StateDeltaPlanItem) => t("components.chat.planningPanel.stateDeltaItem", { chapter: d.chapter, kind: d.kind, entity: d.entity, change: d.change })}
           />
           <DimensionSection
-            title={t("novel.planning.encounter", { defaultValue: "见面边界" }) + (plan.povCharacter ? `（视角：${plan.povCharacter}）` : "")}
+            title={t("novel.planning.encounter") + (plan.povCharacter ? t("components.chat.planningPanel.povSuffix", { pov: plan.povCharacter }) : "")}
             slice={plan.encounter}
-            emptyText={t("novel.planning.encounterEmpty", { defaultValue: "无已见面记录" })}
-            renderItem={(name) => `已见过：${name}`}
+            emptyText={t("novel.planning.encounterEmpty")}
+            renderItem={(name) => t("components.chat.planningPanel.hasMet", { name })}
           />
           <DimensionSection
-            title={t("novel.planning.particles", { defaultValue: "粒子持有" }) + (plan.povCharacter ? `（视角：${plan.povCharacter}）` : "")}
+            title={t("novel.planning.particles") + (plan.povCharacter ? t("components.chat.planningPanel.povSuffix", { pov: plan.povCharacter }) : "")}
             slice={plan.particles}
-            emptyText={t("novel.planning.particlesEmpty", { defaultValue: "无粒子账本" })}
+            emptyText={t("novel.planning.particlesEmpty")}
             renderItem={(p: ParticlePlanItem) => `${p.kind}：${p.name} → ${p.state}`}
           />
 
           <div className="flex items-center justify-between border-t pt-2">
             <p className="text-xs text-muted-foreground">
-              {t("novel.planning.summary", {
-                defaultValue: "债务 {{debt}} · 开放支线 {{threads}} · 逾期角色 {{due}}",
-                debt: plan.summary.debtScore,
-                threads: plan.summary.openThreads,
-                due: plan.summary.charactersDue,
-              })}
+              {t("novel.planning.summary", { debt: plan.summary.debtScore, threads: plan.summary.openThreads, due: plan.summary.charactersDue })}
             </p>
             <Button type="button" size="sm" onClick={() => onStartWriting(plan)}>
               <Play className="mr-1 h-3.5 w-3.5 shrink-0" />
-              {t("novel.planning.startWriting", { defaultValue: "以此计划开写" })}
+              {t("novel.planning.startWriting")}
             </Button>
           </div>
         </div>

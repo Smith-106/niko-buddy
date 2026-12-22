@@ -42,9 +42,9 @@ async function copyTransformText(text: string, t: TFunction): Promise<void> {
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(t("chat.copied", { defaultValue: "已复制" }))
+    toast.success(t("chat.copied"))
   } catch {
-    toast.error(t("chat.copyFailed", { defaultValue: "复制失败" }))
+    toast.error(t("chat.copyFailed"))
   }
 }
 
@@ -100,23 +100,23 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     if (selectionActionInFlightRef.current) return
     const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
     if (!hasUsableLlm(llmConfig)) {
-      setSaveStatus("未配置可用的 AI 模型，无法处理选中文本")
+      setSaveStatus(t("components.layout.usePreviewSelectionTransform.noModel"))
       return
     }
 
     const actionFile = selectedFileRef.current
-    const actionLabel = action === "polish" ? "AI润色" : "去AI味"
+    const actionLabel = t(action === "polish" ? "components.layout.usePreviewSelectionTransform.actionPolish" : "components.layout.usePreviewSelectionTransform.actionDeAi")
 
     selectionActionInFlightRef.current = true
     setSelectionActionPending(true)
-    setSaveStatus(`正在调用模型，${actionLabel}中…`)
+    setSaveStatus(t("components.layout.usePreviewSelectionTransform.invokingModel", { action: actionLabel }))
 
     let customDeAiSkill: string | null = null
     try {
       const { loadUnifiedDeAiSkillPrompt } = await import("@/lib/novel/de-ai")
       customDeAiSkill = await loadUnifiedDeAiSkillPrompt(
         project?.path ?? null,
-        action === "de-ai" ? "去AI味" : "润色",
+        t(action === "de-ai" ? "components.layout.usePreviewSelectionTransform.skillPromptDeAi" : "components.layout.usePreviewSelectionTransform.skillPromptPolish"),
         undefined
       )
     } catch (err) {
@@ -149,7 +149,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
             result += token
             if (!selectionActionFirstTokenRef.current) {
               selectionActionFirstTokenRef.current = true
-              setSaveStatus(`正在生成${actionLabel}结果…`)
+              setSaveStatus(t("components.layout.usePreviewSelectionTransform.generating", { action: actionLabel }))
             }
           },
           onDone: () => {
@@ -159,7 +159,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
               setSaveStatus(
                 selectionActionTimedOutRef.current
                   ? selectionTimeoutMessage(actionLabel, selectionActionFirstTokenRef.current)
-                  : `${actionLabel}已取消`,
+                  : t("components.layout.usePreviewSelectionTransform.cancelled", { action: actionLabel }),
               )
               return
             }
@@ -180,9 +180,9 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
             // (Twin of ingest.ts activity sites; PAT-G2 console-sanitized but UI-twin
             // missed — both onError and catch paths now strip.)
             const raw = toErrorMessage(error)
-            console.error(`${actionLabel}失败:`, raw)
+            console.error(t("components.layout.usePreviewSelectionTransform.failedLog", { action: actionLabel }), raw)
             const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-            setSaveStatus(`${actionLabel}失败：${safe}`)
+            setSaveStatus(t("components.layout.usePreviewSelectionTransform.failedStatus", { action: actionLabel, detail: safe }))
           },
         }, controller.signal, undefined, { source: "PreviewSelectionTransform" })
     } catch (err) {
@@ -191,8 +191,8 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
       const message = toErrorMessage(err)
       const safe = message.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
       if (!mountedRef.current || selectedFileRef.current !== actionFile) return
-      console.error(`${actionLabel}失败:`, message)
-      setSaveStatus(`${actionLabel}失败：${safe}`)
+      console.error(t("components.layout.usePreviewSelectionTransform.failedLog", { action: actionLabel }), message)
+      setSaveStatus(t("components.layout.usePreviewSelectionTransform.failedStatus", { action: actionLabel, detail: safe }))
     } finally {
       clearTimeout(deadline)
       selectionActionAbortRef.current = null
@@ -212,8 +212,8 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     const { heading, body: currentBody } = splitChapterHeading(body)
     const replaced = relocateAndReplaceSelection(currentBody, selectionTransformSelection, selectionTransformCandidateContent)
     if (!replaced.ok) {
-      setSelectionTransformConflict?.("正文内容已变化，未能自动定位原片段；已保留下方改写结果，可直接编辑或一键复制后粘贴。")
-      setSaveStatus("正文内容已变化，请重新选中文本后再试")
+      setSelectionTransformConflict?.(t("components.layout.usePreviewSelectionTransform.conflictKeepCandidate"))
+      setSaveStatus(t("components.layout.usePreviewSelectionTransform.conflictRetry"))
       return
     }
     handleSave(rawBlock + rebuildChapterBody(heading, replaced.body))
@@ -228,7 +228,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     fileContent, handleSave, selectionTransformCandidateContent, selectionTransformSelection,
     setSaveStatus, setSelectionTransformAction, setSelectionTransformCandidateContent,
     setSelectionTransformConflict, setSelectionTransformOpen, setSelectionTransformSelection,
-    setSelectionTransformSourceContent,
+    setSelectionTransformSourceContent, t,
   ])
 
   const handleCopySelectionTransform = useCallback(

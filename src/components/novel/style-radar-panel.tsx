@@ -14,6 +14,7 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Radar } from "lucide-react"
 
 import { toErrorMessage } from "@/lib/utils"
@@ -58,6 +59,7 @@ function StyleRadarChart({
   plottedIndexes: readonly number[]
   polygon: string
 }) {
+  const { t } = useTranslation()
   return (
     <svg
       data-testid="style-radar-svg"
@@ -65,7 +67,7 @@ function StyleRadarChart({
       width={SIZE}
       height={SIZE}
       role="img"
-      aria-label="风格与节奏机械代理指标雷达图"
+      aria-label={t("components.novelE.styleRadarPanel.chartAriaLabel")}
     >
       {[0.25, 0.5, 0.75, 1].map((ratio) => (
         <polygon
@@ -114,7 +116,9 @@ function StyleRadarChart({
             dominantBaseline="middle"
             className="fill-muted-foreground text-xs"
           >
-            {axis.label}
+            {t(`components.novelFinal.runtimeLabels.styleRadar.axes.${axis.key}`, {
+              defaultValue: axis.label,
+            })}
           </text>
         )
       })}
@@ -129,25 +133,43 @@ function StyleRadarTargetCards({
   target: StyleRadarProjection["target"]
   targetStyleText: StyleRadarProjection["targetStyleText"]
 }) {
+  const { t } = useTranslation()
+  const unavailable = t("components.novelE.styleRadarPanel.unavailable")
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       <div className="rounded border border-border p-2" data-testid="style-radar-target">
-        <p className="text-xs font-medium text-foreground">目标节奏（章纲定位 · 不同量纲）</p>
+        <p className="text-xs font-medium text-foreground">
+          {t("components.novelE.styleRadarPanel.targetPacingTitle")}
+        </p>
         <p className="text-xs text-muted-foreground">
-          章节：<b className="text-foreground">{target.chapterLabel ?? "暂无"}</b> · 压力级：
-          <b className="text-foreground">{target.pressureLevel ?? "暂无"}</b> · 情绪强度：
-          <b className="text-foreground">{target.emotionIntensity ?? "暂无"}</b>
+          {t("components.novelE.styleRadarPanel.chapterLabel")}
+          <b className="text-foreground">{target.chapterLabel ?? unavailable}</b>
+          {t("components.novelE.styleRadarPanel.pressureLevelLabel")}
+          <b className="text-foreground">{target.pressureLevel ?? unavailable}</b>
+          {t("components.novelE.styleRadarPanel.emotionIntensityLabel")}
+          <b className="text-foreground">{target.emotionIntensity ?? unavailable}</b>
         </p>
       </div>
       <div className="rounded border border-border p-2" data-testid="style-radar-target-style">
-        <p className="text-xs font-medium text-foreground">目标风格（无数值，不进半径）</p>
+        <p className="text-xs font-medium text-foreground">
+          {t("components.novelE.styleRadarPanel.targetStyleTitle")}
+        </p>
         {targetStyleText.length === 0 ? (
-          <p className="text-xs text-muted-foreground">暂无：未选定作品库风格画像</p>
+          <p className="text-xs text-muted-foreground">
+            {t("components.novelE.styleRadarPanel.targetStyleEmpty")}
+          </p>
         ) : (
           <ul className="text-xs text-muted-foreground">
             {targetStyleText.map((item) => (
               <li key={item.label}>
-                {item.label}：{item.value}
+                {t("components.novelE.styleRadarPanel.labelValuePair", {
+                  label: item.key
+                    ? t(`components.novelFinal.runtimeLabels.styleRadar.targetStyle.${item.key}`, {
+                        defaultValue: item.label,
+                      })
+                    : item.label,
+                  value: item.value,
+                })}
               </li>
             ))}
           </ul>
@@ -158,8 +180,9 @@ function StyleRadarTargetCards({
 }
 
 export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelProps) {
+  const { t } = useTranslation()
   const [loaded, setLoaded] = useState<StyleRadarInput | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
 
   useEffect(() => {
     if (projection !== undefined || input !== undefined || !loader) return
@@ -169,7 +192,7 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
         if (!cancelled) setLoaded(next)
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(`装载失败：${toErrorMessage(e)}`)
+        if (!cancelled) setErrorDetail(toErrorMessage(e))
       })
     return () => {
       cancelled = true
@@ -186,23 +209,31 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
   const plottedIndexes = resolved.axes
     .map((axis, index) => (axis.value === null ? -1 : index))
     .filter((index) => index >= 0)
+  const unavailable = t("components.novelE.styleRadarPanel.unavailable")
 
   return (
     <section data-testid="style-radar-panel" className="editorial-paper-sheet space-y-3 p-4">
       <header className="space-y-1 border-b border-border/60 pb-2.5">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
           <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
-          风格 / 节奏雷达（只读）
+          {t("components.novelE.styleRadarPanel.panelTitle")}
         </h3>
         <p className="text-xs text-muted-foreground" data-testid="style-radar-scope">
-          半径 = 6 项<strong className="font-medium text-foreground">机械代理指标</strong>（正文抽样统计，0–100），不是文学评分。目标风格（自由文本）与目标节奏
-          （压力级 1–5 / 情绪 1–10）<strong className="font-medium text-foreground">不同量纲</strong>，都不叠进这张图。
+          {t("components.novelE.styleRadarPanel.scopePrefix")}
+          <strong className="font-medium text-foreground">
+            {t("components.novelE.styleRadarPanel.scopeProxyBold")}
+          </strong>
+          {t("components.novelE.styleRadarPanel.scopeMiddle")}
+          <strong className="font-medium text-foreground">
+            {t("components.novelE.styleRadarPanel.scopeScaleBold")}
+          </strong>
+          {t("components.novelE.styleRadarPanel.scopeSuffix")}
         </p>
       </header>
 
-      {error ? (
+      {errorDetail ? (
         <p className="text-xs text-warning-foreground" data-testid="style-radar-error">
-          {error}
+          {t("components.novelE.styleRadarPanel.loadFailed", { error: errorDetail })}
         </p>
       ) : null}
 
@@ -222,8 +253,12 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
               <li key={axis.key} data-testid={`style-radar-axis-${axis.key}`} className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span>
-                    {axis.label}：
-                    <b className="tabular-nums text-foreground">{axis.value === null ? "暂无" : axis.value.toFixed(1)}</b>
+                    {t("components.novelE.styleRadarPanel.axisLabelPrefix", {
+                      label: t(`components.novelFinal.runtimeLabels.styleRadar.axes.${axis.key}`, {
+                        defaultValue: axis.label,
+                      }),
+                    })}
+                    <b className="tabular-nums text-foreground">{axis.value === null ? unavailable : axis.value.toFixed(1)}</b>
                   </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/65">
@@ -235,32 +270,43 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
               </li>
             ))}
             <li className="border-t border-border/60 pt-2 sm:col-span-2">
-              机械层均分：<b className="tabular-nums text-foreground">{resolved.overall === null ? "暂无" : resolved.overall.toFixed(1)}</b>
+              {t("components.novelE.styleRadarPanel.mechanicalAverageLabel")}
+              <b className="tabular-nums text-foreground">{resolved.overall === null ? unavailable : resolved.overall.toFixed(1)}</b>
             </li>
           </ul>
         </div>
       ) : (
         <p className="text-xs text-muted-foreground" data-testid="style-radar-empty">
-          没有可画的轴：缺少章节正文（或轴数 &lt; 3）→ 不画 0 分雷达。
+          {t("components.novelE.styleRadarPanel.emptyChart")}
         </p>
       )}
 
       <StyleRadarTargetCards target={resolved.target} targetStyleText={resolved.targetStyleText} />
 
       <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-na">
-        <li className="font-medium text-foreground">明确不适用（防造假）</li>
+        <li className="font-medium text-foreground">
+          {t("components.novelE.styleRadarPanel.notApplicableHeading")}
+        </li>
         {resolved.notApplicable.map((item) => (
           <li key={item.id} data-testid={`style-radar-na-${item.id}`}>
-            {item.label}：{item.reason}
+            {t("components.novelE.styleRadarPanel.labelValuePair", {
+              label: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.label`, {
+                defaultValue: item.label,
+              }),
+              value: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.reason`, {
+                defaultValue: item.reason,
+              }),
+            })}
           </li>
         ))}
       </ul>
 
       {resolved.missingSources.length > 0 ? (
         <ul className="space-y-0.5 text-xs text-warning-foreground" data-testid="style-radar-missing">
-          {resolved.missingSources.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
+          {resolved.missingSources.map((line, index) => {
+            const key = resolved.missingSourceKeys?.[index]
+            return <li key={line}>{key ? t(key, { defaultValue: line }) : line}</li>
+          })}
         </ul>
       ) : null}
     </section>

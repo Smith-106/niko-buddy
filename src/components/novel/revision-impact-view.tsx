@@ -279,10 +279,11 @@ function ImpactSimulatorControls({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <label className="text-xs font-medium text-foreground">
+        <label htmlFor="revision-impact-terms-input" className="text-xs font-medium text-foreground">
           {t("visualStudio.revisionImpact.termsLabel")}
         </label>
         <input
+          id="revision-impact-terms-input"
           type="text"
           data-testid="revision-impact-terms-input"
           value={termsInput}
@@ -303,10 +304,11 @@ function ImpactSimulatorControls({
 
       {mode === "chapter_edit" ? (
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-foreground">
+          <label htmlFor="revision-impact-draft-textarea" className="text-xs font-medium text-foreground">
             {t("visualStudio.revisionImpact.draftEditorLabel")}
           </label>
           <textarea
+            id="revision-impact-draft-textarea"
             data-testid="revision-impact-draft-textarea"
             rows={4}
             value={editedDraftText}

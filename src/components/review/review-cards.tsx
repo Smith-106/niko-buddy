@@ -40,14 +40,14 @@ export interface ReviewRewriteEditState extends ReviewRewriteEdit {
 }
 
 export function actionLooksLikeCreate(action: string): boolean {
-  return action.startsWith("create:") || action.startsWith("new:") || action.includes("创建") || action.includes("新增")
+  return action.startsWith("create:") || action.startsWith("new:") || /创建|新增/.test(action)
 }
 
 export function detectPageType(action: string, itemType: string): "query" | "entity" | "concept" {
-  if (action.includes("query") || action.includes("问题")) return "query"
-  if (action.includes("entity") || action.includes("人物") || action.includes("地点") || action.includes("组织")) return "entity"
-  if (action.includes("concept") || action.includes("设定") || action.includes("概念")) return "concept"
-  /* v8 ignore next */
+  if (action.includes("query") || /问题/.test(action)) return "query"
+  if (action.includes("entity") || /人物|地点|组织/.test(action)) return "entity"
+  if (action.includes("concept") || /设定|概念/.test(action)) return "concept"
+  /* v8 ignore next -- entity badge type classification fallback */
   if (itemType === "character" || itemType === "location" || itemType === "organization") return "entity"
   return "query"
 }

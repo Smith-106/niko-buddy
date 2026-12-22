@@ -223,16 +223,16 @@ function CorkboardToolbarHeader({
           <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
             <button type="button" data-testid="corkboard-mode-grid" onClick={() => onSetViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
               <LayoutGrid className="h-3 w-3" />
-              {t("novel.corkboard.modeGrid", { defaultValue: "排序网格" })}
+              {t("novel.corkboard.modeGrid")}
             </button>
             <button type="button" data-testid="corkboard-mode-canvas" onClick={() => onSetViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
               <Move className="h-3 w-3" />
-              {t("novel.corkboard.modeCanvas", { defaultValue: "自由 2D 画布" })}
+              {t("novel.corkboard.modeCanvas")}
             </button>
           </div>
-          <button type="button" onClick={onCreateScene} disabled={busyChapter === -1} title={t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })} className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
+          <button type="button" onClick={onCreateScene} disabled={busyChapter === -1} title={t("novel.corkboard.createScene")} className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
             <Plus className="h-3 w-3" />
-            {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
+            {t("novel.corkboard.createScene")}
           </button>
         </div>
       </div>
@@ -299,14 +299,14 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
     try {
       const next = await getNextChapterNumber(projectPath)
       const chapterPath = `${projectPath}/wiki/chapters/chapter-${String(next).padStart(3, "0")}.md`
-      const title = t("novel.corkboard.newSceneTitle", { num: next, defaultValue: `第${next}章` })
+      const title = t("novel.corkboard.newSceneTitle", { num: next })
       const content = ["---", "type: chapter", `title: "${title}"`, `chapter_number: ${next}`, "chapter_status: draft", "---", "", `# ${title}`, ""].join("\n")
       await writeFileAtomic(chapterPath, content)
       invalidateChapterCache(projectPath)
-      setNotice(t("novel.corkboard.created", { num: next, defaultValue: `已创建 ${title}` }))
+      setNotice(t("novel.corkboard.created", { num: next }))
       refresh()
     } catch (err) {
-      setNotice(t("novel.corkboard.createFailed", { defaultValue: "新建场景卡片失败" }))
+      setNotice(t("novel.corkboard.createFailed"))
       console.error("[corkboard] create scene failed", err)
     } finally {
       setBusyChapter(null)
@@ -320,16 +320,16 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
     try {
       const path = await findChapterFileByNumber(projectPath, chapterNumber)
       if (!path) {
-        setNotice(t("novel.corkboard.chapterNotFound", { num: chapterNumber, defaultValue: `未找到第${chapterNumber}章文件` }))
+        setNotice(t("novel.corkboard.chapterNotFound", { num: chapterNumber }))
         return
       }
       await deleteFile(path)
       invalidateChapterCache(projectPath)
-      setNotice(t("novel.corkboard.deleted", { num: chapterNumber, defaultValue: `已删除第${chapterNumber}章文件` }))
+      setNotice(t("novel.corkboard.deleted", { num: chapterNumber }))
       setPendingDelete(null)
       refresh()
     } catch (err) {
-      setNotice(t("novel.corkboard.deleteFailed", { num: chapterNumber, defaultValue: `删除第${chapterNumber}章失败` }))
+      setNotice(t("novel.corkboard.deleteFailed", { num: chapterNumber }))
       console.error("[corkboard] delete chapter failed", err)
     } finally {
       setBusyChapter(null)
@@ -367,15 +367,15 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
     try {
       await saveCorkboardDraft(project!.path, saved)
       setReorderDraft(saved)
-      setNotice(t("novel.corkboard.draftSaved", { defaultValue: "已保存排序草案至 .niko-buddy/corkboard-draft.json（正式章节未改写）" }))
+      setNotice(t("novel.corkboard.draftSaved"))
     } catch (err) {
-      logger.warn("CorkboardView", "saveCorkboardDraft failed", { error: toErrorMessage(err) }); setNotice(t("novel.corkboard.draftSaveFailed", { defaultValue: "保存排序草案失败" }))
+      logger.warn("CorkboardView", "saveCorkboardDraft failed", { error: toErrorMessage(err) }); setNotice(t("novel.corkboard.draftSaveFailed"))
     }
   }, [project, reorderDraft, t])
 
   const handleDiscardDraft = useCallback(() => {
     setReorderDraft(null)
-    setNotice(t("novel.corkboard.draftDiscarded", { defaultValue: "已放弃排序草案，恢复原始章节序位" }))
+    setNotice(t("novel.corkboard.draftDiscarded"))
   }, [t])
 
   if (!project) return null
@@ -401,7 +401,7 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
             title={t("novel.corkboard.noData")}
             description={t("novel.corkboard.noDataHint")}
             primaryAction={{
-              label: t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" }),
+              label: t("novel.corkboard.createScene"),
               onClick: () => void handleCreateScene(),
               disabled: busyChapter === -1,
               icon: <Plus className="h-3.5 w-3.5" />,

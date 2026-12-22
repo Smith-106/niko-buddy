@@ -254,7 +254,7 @@ function useChapterSaveCallbacks(
   } = params
 
   const flushChapterBeforeLeave = useCallback(async (path: string | null, markdown: string) => {
-    /* v8 ignore next */
+    /* v8 ignore next -- lifecycle guard: ignore non-chapter paths on preview cleanup */
     if (!path || !isChapterPath(path)) return
     clearPendingSaveTimer(saveTimerRef)
     const observedSeq = observedSeqFor(path)
@@ -272,7 +272,7 @@ function useChapterSaveCallbacks(
   }, [commitChapter, finalChapterSave, lastLoadedRef, loadedFilePathRef, observedSeqFor, recoveredInputRef, saveTimerRef, writeCoordinator])
 
   const handleSave = useCallback((markdown: string, explicitSave = false) => {
-    /* v8 ignore next */
+    /* v8 ignore next -- async unmount/selection race guard before committing chapter input */
     if (!selectedFile || !mountedRef.current || useWikiStore.getState().selectedFile !== selectedFile
       || committedInputPathRef.current !== selectedFile) return
     const observedSeq = observedSeqFor(selectedFile)

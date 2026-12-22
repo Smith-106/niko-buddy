@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -174,9 +173,9 @@ export function SoulSidebarPanel() {
       })
       await refreshProjectBindings()
       bumpDataVersion()
-      setMessage(`已将「${binding.characterName}」改绑到「${auraNameById.get(auraId)!}」`)
+      setMessage(t("components.layout.soulSidebarPanel.reboundMessage", { character: binding.characterName, aura: auraNameById.get(auraId)! }))
     } catch (error) {
-      setMessage(error instanceof Error && error.message ? error.message : "修改角色灵魂绑定失败，请稍后重试")
+      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.rebindFailed"))
     }
   }
 
@@ -186,9 +185,9 @@ export function SoulSidebarPanel() {
       await unbindCharacterAura(project.path, binding.characterName, binding.auraId)
       await refreshProjectBindings()
       bumpDataVersion()
-      setMessage(`已取消「${binding.characterName}」的人物绑定`)
+      setMessage(t("components.layout.soulSidebarPanel.unboundMessage", { character: binding.characterName }))
     } catch (error) {
-      setMessage(error instanceof Error && error.message ? error.message : "取消绑定失败，请稍后重试")
+      setMessage(error instanceof Error && error.message ? error.message : t("components.layout.soulSidebarPanel.unbindFailed"))
     }
   }
 
@@ -279,7 +278,7 @@ export function SoulSidebarPanel() {
                           className="shrink-0 px-2 text-xs text-muted-foreground"
                           onClick={() => void handleUnbind(binding)}
                         >
-                          取消绑定
+                          {t("components.layout.soulSidebarPanel.unbind")}
                         </Button>
                       </div>
                     </div>

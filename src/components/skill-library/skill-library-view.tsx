@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { Sparkles } from "lucide-react"
+import i18n from "@/i18n"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import { createBlankProjectDeAiSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill, deAiSkillToUserSkill } from "@/lib/novel/de-ai"
+import { deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDefaultDeAiSkill, updateDeAiSkill, deAiSkillToUserSkill } from "@/lib/novel/de-ai"
 import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS } from "@/lib/novel/skills"
 import type { DeAiSkill, DeAiSkillConfig } from "@/lib/novel/de-ai"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-function sourceLabel(skill: DeAiSkill): string {
-  if (skill.source === "built-in") return "内置"
-  if (skill.source === "legacy") return "旧版"
-  return "项目"
+function sourceLabel(skill: DeAiSkill, t: TFunction): string {
+  if (skill.source === "built-in") return t("components.skillLibrary.skillLibraryView.sourceBuiltIn")
+  if (skill.source === "legacy") return t("components.skillLibrary.skillLibraryView.sourceLegacy")
+  return t("components.skillLibrary.skillLibraryView.sourceProject")
 }
 
 function resolveInitialSkillId(config: DeAiSkillConfig, requested: string | null): string {
@@ -68,7 +70,11 @@ function useSkillLibraryConfig(
       .catch((error) => {
         logger.warn("SkillLibraryView", "loadSharedDeAiSkillConfig failed", { error: toErrorMessage(error) }); if (cancelled) return
         setConfig(null)
-        setLoadError(isDeAiSkillConfigCorruptError(error) ? "技能库配置文件损坏" : "技能库加载失败")
+        setLoadError(
+          isDeAiSkillConfigCorruptError(error)
+            ? i18n.t("components.skillLibrary.skillLibraryView.configCorrupt")
+            : i18n.t("components.skillLibrary.skillLibraryView.loadFailed"),
+        )
       })
     return () => {
       cancelled = true
@@ -76,127 +82,6 @@ function useSkillLibraryConfig(
   }, [dataVersion, projectPath, setSelectedSkillId])
 
   return { config, setConfig, loadError, setLoadError }
-}
-
-export function SkillLibrarySidebarPanel() {
-  const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  const selectedSkillId = useWikiStore((s) => s.selectedSkillLibrarySkillId)
-  const setSelectedSkillId = useWikiStore((s) => s.setSelectedSkillLibrarySkillId)
-  const draftDirty = useWikiStore((s) => s.skillLibraryDraftDirty)
-  const setDraftDirty = useWikiStore((s) => s.setSkillLibraryDraftDirty)
-
-  const { config, setConfig, loadError } = useSkillLibraryConfig(
-    project?.path,
-    dataVersion,
-    selectedSkillId,
-    setSelectedSkillId,
-  )
-  const [message, setMessage] = useState("")
-  const [saving, setSaving] = useState(false)
-
-  const allSkills = useMemo(() => config ? getAllDeAiSkills(config) : [], [config])
-  const disabledSkillIds = new Set(config?.disabledSkillIds ?? [])
-
-  async function persist(projectPath: string, nextConfig: DeAiSkillConfig, nextSelectedSkillId: string) {
-    setSaving(true)
-    try {
-      await saveDeAiSkillConfig(projectPath, nextConfig)
-      bumpDataVersion()
-      setConfig(nextConfig)
-      setSelectedSkillId(nextSelectedSkillId)
-      setMessage("已保存")
-    } catch (err) {
-      logger.warn("SkillLibraryView", "saveDeAiSkillConfig sidebar failed", { error: toErrorMessage(err) }); setMessage("技能库保存失败")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function handleCreateSkill() {
-    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
-    if (draftDirty) setDraftDirty(false)
-    const now = Date.now()
-    const next = createBlankProjectDeAiSkill(config!, now)
-    await persist(project!.path, next, `project:${now}`)
-  }
-
-  async function handleToggleSkill(skill: DeAiSkill, enabled: boolean) {
-    if (!config || !project || saving) return
-    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
-    if (draftDirty) setDraftDirty(false)
-    const next = setDeAiSkillEnabled(config, skill.id, enabled)
-    await persist(project.path, next, selectedSkillId ?? next.defaultSkillId)
-  }
-
-  return (
-    <div data-testid="skill-library-sidebar" className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 border-b px-3 py-2">
-        <h2 className="text-sm font-semibold">技能库</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">{t("skillLibrary.manageHint")}</p>
-      </div>
-
-      <div className="flex shrink-0 items-center justify-between border-b px-3 py-2">
-        <div className="text-sm font-medium">{t("skillLibrary.deaiSkill")}</div>
-        <button
-          type="button"
-          onClick={() => void handleCreateSkill()}
-          className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-          disabled={!config || !project || saving}
-        >
-          新建技能
-        </button>
-      </div>
-
-      {loadError || message ? (
-        <div className="border-b px-3 py-2 text-xs text-muted-foreground">{loadError || message}</div>
-      ) : null}
-
-      <div data-testid="skill-list" className="min-h-0 flex-1 overflow-y-auto p-2">
-        {allSkills.map((skill) => {
-          const active = skill.id === selectedSkillId
-          const enabled = !disabledSkillIds.has(skill.id)
-          return (
-            <div
-              key={skill.id}
-              data-skill-id={skill.id}
-              className={`mb-2 w-full rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent ${
-                active ? "border-primary bg-accent/60" : "border-border"
-              }`}
-            >
-              <button type="button"
-                onClick={() => setSelectedSkillId(skill.id)}
-                className="w-full min-w-0 cursor-pointer text-left"
-              >
-                <span className="block truncate text-sm font-medium text-foreground">{skill.name}</span>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {sourceLabel(skill)}
-                  </span>
-                  {config?.defaultSkillId === skill.id ? (
-                    <span className="rounded bg-primary px-1.5 py-0.5 text-xs text-primary-foreground">{t("skillLibrary.default")}</span>
-                  ) : null}
-                </div>
-                <div className="mt-1 truncate text-xs text-muted-foreground">{skill.description}</div>
-              </button>
-              <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  onChange={(event) => void handleToggleSkill(skill, event.target.checked)}
-                  className="h-3.5 w-3.5 accent-primary"
-                  disabled={saving}
-                />
-                显示在调用入口
-              </label>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
 }
 
 function useSkillLibrarySaveShortcut(canSaveDraft: boolean, onSave: () => Promise<void>) {
@@ -239,11 +124,12 @@ function SkillLibraryErrorPanel({
   onRestoreBackup: () => void
   onRecreateConfig: () => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="w-full min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
       <div className="text-sm font-medium text-foreground">{loadError}</div>
       <p className="mt-2 text-sm text-muted-foreground">
-        当前项目的技能库配置无法读取。你可以先尝试从备份恢复；如果没有可用备份，再重新创建默认配置。
+        {t("components.skillLibrary.skillLibraryView.errorDescription")}
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <button
@@ -253,7 +139,7 @@ function SkillLibraryErrorPanel({
           disabled={!hasProject || saving}
           className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
         >
-          使用备份恢复
+          {t("components.skillLibrary.skillLibraryView.restoreBackup")}
         </button>
         <button
           data-testid="skill-recreate-config-button"
@@ -262,7 +148,7 @@ function SkillLibraryErrorPanel({
           disabled={!hasProject || saving}
           className="rounded-md border border-destructive/50 bg-background px-3 py-1.5 text-sm font-medium text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
         >
-          重新创建配置
+          {t("components.skillLibrary.skillLibraryView.recreateConfig")}
         </button>
         {message ? <span className="text-sm text-muted-foreground">{message}</span> : null}
       </div>
@@ -271,31 +157,38 @@ function SkillLibraryErrorPanel({
 }
 
 function SkillMetadataBadges({ skill }: { skill: DeAiSkill }) {
+  const { t } = useTranslation()
   const generic = deAiSkillToUserSkill(skill)
   if (!generic) return null
   return (
     <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
       <span className="inline-flex flex-wrap items-center gap-1 rounded bg-muted px-2 py-0.5">
-        类型：
+        {t("components.skillLibrary.skillLibraryView.kindPrefix")}
         {generic.kind.map((kind) => (
           <span key={kind} className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5">
-            {SKILL_KIND_LABELS[kind]}
+            {t(`components.novelFinal.runtimeLabels.skillMeta.kinds.${kind}`, {
+              defaultValue: SKILL_KIND_LABELS[kind],
+            })}
           </span>
         ))}
       </span>
       <span className="inline-flex flex-wrap items-center gap-1 rounded bg-muted px-2 py-0.5">
-        阶段：
+        {t("components.skillLibrary.skillLibraryView.stagePrefix")}
         {generic.stages.map((stage) => (
           <span key={stage} className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5">
-            {SKILL_STAGE_LABELS[stage]}
+            {t(`components.novelFinal.runtimeLabels.skillMeta.stages.${stage}`, {
+              defaultValue: SKILL_STAGE_LABELS[stage],
+            })}
           </span>
         ))}
       </span>
       <span className="inline-flex flex-wrap items-center gap-1 rounded bg-muted px-2 py-0.5">
-        模式：
+        {t("components.skillLibrary.skillLibraryView.modePrefix")}
         {generic.modes.map((mode) => (
           <span key={mode} className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5">
-            {SKILL_MODE_LABELS[mode]}
+            {t(`components.novelFinal.runtimeLabels.skillMeta.modes.${mode}`, {
+              defaultValue: SKILL_MODE_LABELS[mode],
+            })}
           </span>
         ))}
       </span>
@@ -330,13 +223,21 @@ function SkillLibraryEditorPanel(props: {
 }) {
   const { t } = useTranslation()
   const { selectedSkill } = props
+  const displaySkillName =
+    selectedSkill.source === "built-in" && !props.selectedHasBuiltInOverride && selectedSkill.templateId
+      ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${selectedSkill.templateId}.name`, {
+          defaultValue: selectedSkill.name,
+        })
+      : selectedSkill.name
   return (
     <div className="flex w-full min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-sm text-muted-foreground">{sourceLabel(selectedSkill)}技能</div>
+          <div className="text-sm text-muted-foreground">
+            {t("components.skillLibrary.skillLibraryView.sourceSkillBadge", { source: sourceLabel(selectedSkill, t) })}
+          </div>
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-xl font-semibold">{selectedSkill.name}</h2>
+            <h2 className="truncate text-xl font-semibold">{displaySkillName}</h2>
           </div>
           <SkillMetadataBadges skill={selectedSkill} />
         </div>
@@ -348,7 +249,7 @@ function SkillLibraryEditorPanel(props: {
             className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent"
             disabled={!props.hasProject || props.saving || !props.selectedEnabled || props.config?.defaultSkillId === selectedSkill.id}
           >
-            设为默认
+            {t("components.skillLibrary.skillLibraryView.setAsDefault")}
           </button>
           {props.selectedIsBuiltIn ? (
             <button
@@ -358,7 +259,7 @@ function SkillLibraryEditorPanel(props: {
               className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
               disabled={!props.hasProject || props.saving || !props.selectedHasBuiltInOverride}
             >
-              恢复默认
+              {t("components.skillLibrary.skillLibraryView.resetToDefault")}
             </button>
           ) : (
             <button
@@ -368,7 +269,7 @@ function SkillLibraryEditorPanel(props: {
               className="rounded-md border px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10"
               disabled={!props.hasProject || props.saving}
             >
-              删除
+              {t("common.delete")}
             </button>
           )}
         </div>
@@ -416,7 +317,7 @@ function SkillLibraryEditorPanel(props: {
           disabled={!props.canSaveDraft}
           className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {props.saving ? "保存中..." : "保存"}
+          {props.saving ? t("components.skillLibrary.skillLibraryView.saving") : t("common.save")}
         </button>
         <button
           data-testid="skill-discard-button"
@@ -425,7 +326,7 @@ function SkillLibraryEditorPanel(props: {
           disabled={!props.draftChanged || props.saving}
           className="rounded-md border px-4 py-2 text-sm hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
         >
-          放弃修改
+          {t("components.skillLibrary.skillLibraryView.discardChanges")}
         </button>
         {props.message ? (
           <span className="text-sm text-muted-foreground">{props.message}</span>
@@ -462,6 +363,7 @@ function useSkillLibraryMutations(params: {
   setDraftDirty: (d: boolean) => void
   bumpDataVersion: () => void
 }) {
+  const { t } = useTranslation()
   const { projectPath, config, selectedSkill, selectedSkillId, draftDirty } = params
 
   async function persist(nextConfig: DeAiSkillConfig, nextSelectedSkillId = selectedSkillId ?? "") {
@@ -472,10 +374,10 @@ function useSkillLibraryMutations(params: {
       params.setConfig(nextConfig)
       params.setDraftDirty(false)
       params.setSelectedSkillId(nextSelectedSkillId)
-      params.setMessage("已保存")
+      params.setMessage(t("components.skillLibrary.skillLibraryView.saved"))
     } catch (err) {
       logger.warn("SkillLibraryView", "saveDeAiSkillConfig view failed", { error: toErrorMessage(err) })
-      params.setMessage("技能库保存失败")
+      params.setMessage(t("components.skillLibrary.skillLibraryView.saveFailed"))
     } finally {
       params.setSaving(false)
     }
@@ -485,8 +387,8 @@ function useSkillLibraryMutations(params: {
     const name = normalizeDraftText(params.draftName)
     const description = normalizeDraftText(params.draftDescription)
     const content = normalizeDraftText(params.draftContent)
-    if (!name) { params.setMessage("技能名称不能为空"); return }
-    if (!content) { params.setMessage("技能规则不能为空"); return }
+    if (!name) { params.setMessage(t("components.skillLibrary.skillLibraryView.nameRequired")); return }
+    if (!content) { params.setMessage(t("components.skillLibrary.skillLibraryView.contentRequired")); return }
     await persist(updateDeAiSkill(config!, selectedSkill!.id, { name, description, content }))
   }
 
@@ -496,7 +398,7 @@ function useSkillLibraryMutations(params: {
     params.setDraftDescription(activeSkill.description)
     params.setDraftContent(activeSkill.content)
     params.setDraftDirty(false)
-    params.setMessage("已放弃未保存修改")
+    params.setMessage(t("components.skillLibrary.skillLibraryView.discardedChanges"))
   }
 
   async function handleSetDefault() {
@@ -509,7 +411,7 @@ function useSkillLibraryMutations(params: {
     const activeSkill = selectedSkill!
     if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) params.setDraftDirty(false)
-    if (!(await requestConfirm(`确定删除「${activeSkill.name}」吗？`))) return
+    if (!(await requestConfirm(t("components.skillLibrary.skillLibraryView.confirmDelete", { name: activeSkill.name })))) return
     const next = deleteProjectDeAiSkill(config!, activeSkill.id)
     await persist(next, next.defaultSkillId || getAllDeAiSkills(next)[0]?.id || "")
   }
@@ -518,7 +420,7 @@ function useSkillLibraryMutations(params: {
     const activeSkill = selectedSkill!
     if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) params.setDraftDirty(false)
-    if (!(await requestConfirm(`确定将「${activeSkill.name}」恢复为内置默认内容吗？当前项目对此技能的修改会被清除。`))) return
+    if (!(await requestConfirm(t("components.skillLibrary.skillLibraryView.confirmResetBuiltIn", { name: activeSkill.name })))) return
     await persist(resetBuiltInDeAiSkill(config!, activeSkill.id), activeSkill.id)
   }
 
@@ -541,12 +443,22 @@ function useSkillLibraryMutations(params: {
   }
 
   async function handleRestoreBackup() {
-    await runRecovery(restoreDeAiSkillConfigFromBackup, "已从备份恢复", "备份恢复失败", "restoreDeAiSkillConfigFromBackup")
+    await runRecovery(
+      restoreDeAiSkillConfigFromBackup,
+      t("components.skillLibrary.skillLibraryView.restoredFromBackup"),
+      t("components.skillLibrary.skillLibraryView.restoreBackupFailed"),
+      "restoreDeAiSkillConfigFromBackup",
+    )
   }
 
   async function handleRecreateConfig() {
-    if (!(await requestConfirm("确定重新创建技能库配置吗？这会用默认内置 Skill 覆盖当前损坏的配置文件。"))) return
-    await runRecovery(recreateDeAiSkillConfig, "已重新创建技能库配置", "重新创建技能库配置失败", "recreateDeAiSkillConfig")
+    if (!(await requestConfirm(t("components.skillLibrary.skillLibraryView.confirmRecreateConfig")))) return
+    await runRecovery(
+      recreateDeAiSkillConfig,
+      t("components.skillLibrary.skillLibraryView.recreatedConfig"),
+      t("components.skillLibrary.skillLibraryView.recreateConfigFailed"),
+      "recreateDeAiSkillConfig",
+    )
   }
 
   return { handleSaveSkill, handleDiscardDraft, handleSetDefault, handleDeleteSkill, handleResetBuiltInSkill, handleRestoreBackup, handleRecreateConfig }
@@ -611,9 +523,9 @@ export function SkillLibraryView() {
   return (
     <div data-testid="skill-library-view" className="flex h-full flex-col overflow-hidden">
       <div className="shrink-0 border-b px-5 py-4">
-        <h1 className="text-lg font-semibold">技能库</h1>
+        <h1 className="text-lg font-semibold">{t("components.skillLibrary.skillLibraryView.title")}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{t("skillLibrary.editHint")}</p>
-        {!project ? <p className="mt-1 text-sm text-destructive">请先打开项目</p> : null}
+        {!project ? <p className="mt-1 text-sm text-destructive">{t("components.skillLibrary.skillLibraryView.openProjectFirst")}</p> : null}
       </div>
       <div role="region" aria-label={t("skillLibrary.deaiSkill")} className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
         {loadError ? (

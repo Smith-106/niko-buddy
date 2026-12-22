@@ -38,11 +38,11 @@ const AUTO_MARK_ITEMS = [
 
 const RUNLOG_LEVELS = ["all", "info", "success", "error"] as const
 
-const RUNLOG_LEVEL_KEYS: Record<RunLogLevel, { key: string; fallback: string }> = {
-  all: { key: "directorPanel.runlogLevelAll", fallback: "全部" },
-  info: { key: "directorPanel.runlogLevelInfo", fallback: "信息" },
-  success: { key: "directorPanel.runlogLevelSuccess", fallback: "成功" },
-  error: { key: "directorPanel.runlogLevelError", fallback: "失败" },
+const RUNLOG_LEVEL_KEYS: Record<RunLogLevel, string> = {
+  all: "directorPanel.runlogLevelAll",
+  info: "directorPanel.runlogLevelInfo",
+  success: "directorPanel.runlogLevelSuccess",
+  error: "directorPanel.runlogLevelError",
 }
 
 async function createNextLocalChapter(
@@ -184,7 +184,7 @@ function useDirectorAdvance({
       const missing = missingIdeaFields(active.ideaInput, t)
       if (missing.length > 0) {
         const sep = t("directorPanel.fieldSeparator", { defaultValue: "、" })
-        const msg = t("directorPanel.ideaMissing", { defaultValue: "请先填写：{{fields}}", fields: missing.join(sep) })
+        const msg = t("directorPanel.ideaMissing", { fields: missing.join(sep) })
         appendLog("info", msg)
         setGap(msg)
         return
@@ -195,7 +195,7 @@ function useDirectorAdvance({
     setBusy(true)
     setGap(null)
     setProgress({ status: "generating", artifacts, error: null })
-    appendLog("info", t("directorPanel.logAdvanceStart", { defaultValue: "开始推进当前阶段" }))
+    appendLog("info", t("directorPanel.logAdvanceStart"))
     try {
       const journal = buildStageJournalRuntime(projectId, true)
       const outcome = await advanceDirectorAutomatically(projectId, active.state, active.ideaInput, {
@@ -213,26 +213,26 @@ function useDirectorAdvance({
         ...(outcome.drafts ? { drafts: outcome.drafts } : {}),
       })
       if (outcome.advanced) {
-        appendLog("success", t("directorPanel.logAdvanceSuccess", { defaultValue: "推进成功，进入下一阶段" }))
+        appendLog("success", t("directorPanel.logAdvanceSuccess"))
       } else {
         const reason = outcome.error ?? outcome.blockedReason ?? outcome.gap ?? null
-        const unknownReason = t("directorPanel.logUnknownReason", { defaultValue: "原因未知" })
+        const unknownReason = t("directorPanel.logUnknownReason")
         appendLog(
           outcome.error ? "error" : "info",
           outcome.error
-            ? t("directorPanel.logAdvanceFailed", { defaultValue: "推进失败：{{reason}}", reason: reason ?? unknownReason })
-            : t("directorPanel.logGateBlocked", { defaultValue: "未过门：{{reason}}", reason: reason ?? unknownReason }),
+            ? t("directorPanel.logAdvanceFailed", { reason: reason ?? unknownReason })
+            : t("directorPanel.logGateBlocked", { reason: reason ?? unknownReason }),
         )
         setGap(reason)
       }
     } catch (e) {
       if (ctl.signal.aborted) {
-        appendLog("info", t("directorPanel.logTerminated", { defaultValue: "已终止本次推进" }))
-        setGap(t("directorPanel.terminated", { defaultValue: "已终止本次推进，管线状态保持不变。" }))
+        appendLog("info", t("directorPanel.logTerminated"))
+        setGap(t("directorPanel.terminated"))
         setProgress({ status: "idle", artifacts, error: null })
       } else {
         const msg = e instanceof Error ? e.message : String(e)
-        appendLog("error", t("directorPanel.logAdvanceError", { defaultValue: "推进异常：{{error}}", error: msg }))
+        appendLog("error", t("directorPanel.logAdvanceError", { error: msg }))
         setGap(msg)
         setProgress({ status: "failed", artifacts, error: msg })
       }
@@ -267,14 +267,14 @@ function DirectorLlmBlockedActions({
     <div className={containerClassName}>
       <Button size="sm" variant="default" data-testid={`director-local-write${testIdSuffix}`} disabled={busy} onClick={onLocalWrite}>
         <PenLine className={iconClassName} />
-        {t("directorPanel.localWrite", { defaultValue: "继续本地写作" })}
+        {t("directorPanel.localWrite")}
       </Button>
       <Button size="sm" variant="outline" data-testid={`director-use-antigravity-acp${testIdSuffix}`} onClick={onUseAntigravityAcp}>
-        {t("directorPanel.useAntigravityAcp", { defaultValue: "使用 Antigravity (ACP)" })}
+        {t("directorPanel.useAntigravityAcp")}
       </Button>
       <Button size="sm" variant="outline" data-testid={`director-configure-llm${testIdSuffix}`} onClick={onConfigureLlm}>
         <SettingsIcon className={iconClassName} />
-        {t("directorPanel.configureLlm", { defaultValue: "立即配置模型" })}
+        {t("directorPanel.configureLlm")}
       </Button>
     </div>
   )
@@ -314,7 +314,7 @@ function DirectorHeroView({
             <div className="w-full space-y-1 rounded-xl bg-warning/10 px-5 py-4">
               <p className="text-sm font-medium text-warning-foreground">{llmHealthLabel}</p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {t("directorPanel.llmBlockedHint", { defaultValue: "AI 开书管线需要模型服务。你仍然可以跳过 AI、直接创建第一章手工写作。" })}
+                {t("directorPanel.llmBlockedHint")}
               </p>
             </div>
             <DirectorLlmBlockedActions
@@ -438,7 +438,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
   // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
   const runlogPanelId = useId()
   const filteredLog = runLog.filter((e) => logLevel === "all" || e.level === logLevel)
-  const title = t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })
+  const title = t("directorPanel.runlogTitle")
 
   return (
     <div className="editorial-paper-sheet flex flex-col gap-2 p-4" data-testid="director-runlog">
@@ -457,7 +457,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
           <div
             className="ml-auto flex items-center gap-1"
             role="group"
-            aria-label={t("directorPanel.runlogFilterAria", { defaultValue: "级别筛选" })}
+            aria-label={t("directorPanel.runlogFilterAria")}
           >
             {RUNLOG_LEVELS.map((lv) => (
               <button
@@ -468,7 +468,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
                 onClick={() => setLogLevel(lv)}
                 className={logLevel === lv ? "rounded border border-primary px-2 py-0.5 text-xs font-medium" : "rounded border px-2 py-0.5 text-xs text-muted-foreground"}
               >
-                {t(RUNLOG_LEVEL_KEYS[lv].key, { defaultValue: RUNLOG_LEVEL_KEYS[lv].fallback })}
+                {t(RUNLOG_LEVEL_KEYS[lv])}
               </button>
             ))}
           </div>
@@ -478,7 +478,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
         <div id={runlogPanelId} role="region" aria-label={title}>
           {filteredLog.length === 0 ? (
             <p className="text-xs text-muted-foreground" data-testid="director-runlog-empty">
-              {t("directorPanel.runlogEmpty", { defaultValue: "暂无运行记录" })}
+              {t("directorPanel.runlogEmpty")}
             </p>
           ) : (
             <ol className="flex flex-col gap-1">
@@ -518,7 +518,7 @@ function DirectorLlmBlockedBanner({
         <span className="text-warning-foreground">●</span>
         <span className="font-medium">{llmHealthLabel}</span>
         <span className="text-xs text-muted-foreground">
-          {t("directorPanel.llmBlockedBanner", { defaultValue: "AI 开书与章节生成受限，本地写作仍可用" })}
+          {t("directorPanel.llmBlockedBanner")}
         </span>
       </div>
       <DirectorLlmBlockedActions
@@ -541,10 +541,10 @@ function DirectorNextStepBar({ onGotoWriting, onGotoMainControl }: { onGotoWriti
       <span className="text-xs text-muted-foreground">{t("directorPanel.nextStep")}</span>
       <div className="flex items-center gap-2">
         <Button size="sm" variant="default" data-testid="director-goto-writing" onClick={onGotoWriting}>
-          {t("directorPanel.gotoWriting", { defaultValue: "前往写作工作区" })}
+          {t("directorPanel.gotoWriting")}
         </Button>
         <Button size="sm" variant="outline" data-testid="director-goto-main-control" onClick={onGotoMainControl}>
-          {t("directorPanel.gotoMainControl", { defaultValue: "前往主控台" })}
+          {t("directorPanel.gotoMainControl")}
         </Button>
       </div>
     </div>
@@ -615,7 +615,7 @@ function useDirectorQuickActions({
     const active = persisted!
     setBusy(true)
     setGap(null)
-    appendLog("info", t("directorPanel.logRetry", { defaultValue: "重试当前阶段" }))
+    appendLog("info", t("directorPanel.logRetry"))
     try {
       const file = { ...active, state: retryDirector(active.state) }
       await saveDirectorPersisted(projectId, file)
@@ -640,11 +640,11 @@ function useDirectorQuickActions({
       await refreshSnapshot()
       const total = Object.values(bp.layers).reduce((n, arr) => n + (arr?.length ?? 0), 0)
       if (total === 0) {
-        appendLog("info", t("directorPanel.logBlueprintEmpty", { defaultValue: "世界骨架为空：未检测到项目实体" }))
-        setGap(t("directorPanel.blueprintEmpty", { defaultValue: "未检测到项目实体——世界骨架暂为空。请先写作或建立角色/地点/组织等实体后再生成。" }))
+        appendLog("info", t("directorPanel.logBlueprintEmpty"))
+        setGap(t("directorPanel.blueprintEmpty"))
       } else {
-        appendLog("success", t("directorPanel.logBlueprintDone", { defaultValue: "已根据实体生成世界骨架草稿" }))
-        setGap(t("directorPanel.blueprintDone", { defaultValue: "已根据实体生成世界骨架草稿。" }))
+        appendLog("success", t("directorPanel.logBlueprintDone"))
+        setGap(t("directorPanel.blueprintDone"))
       }
     } catch (err) {
       const msg = toErrorMessage(err)
@@ -663,7 +663,7 @@ function useDirectorQuickActions({
     try {
       const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
       const chapterPath = await createNextLocalChapter(pp, ideaTitle, (num) =>
-        t("directorPanel.defaultChapterTitle", { defaultValue: "第{{num}}章", num }),
+        t("directorPanel.defaultChapterTitle", { num }),
       )
       try {
         setFileTree(await listDirectory(pp))

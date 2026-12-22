@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { Suspense, lazy } from "react"
 import { useTranslation } from "react-i18next"
@@ -218,8 +217,28 @@ const StoryChronicleView = lazy(async () => {
 function LoadingView() {
   const { t } = useTranslation()
   return (
-    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-      <span>{t("common.loading")}</span>
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="view-loading-skeleton"
+      className="flex h-full w-full flex-col gap-5 p-6"
+    >
+      <span className="sr-only">{t("common.loading")}</span>
+      <div className="flex items-center justify-between gap-4">
+        <div className="h-6 w-48 animate-pulse rounded-lg bg-muted/70" />
+        <div className="h-7 w-24 animate-pulse rounded-lg bg-muted/60" />
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="h-24 animate-pulse rounded-xl border border-border/40 bg-muted/45" />
+        <div className="h-24 animate-pulse rounded-xl border border-border/40 bg-muted/45" />
+        <div className="h-24 animate-pulse rounded-xl border border-border/40 bg-muted/45" />
+      </div>
+      <div className="flex flex-1 flex-col gap-3 rounded-xl border border-border/40 bg-muted/30 p-5">
+        <div className="h-4 w-2/5 animate-pulse rounded bg-muted/70" />
+        <div className="h-3.5 w-full animate-pulse rounded bg-muted/55" />
+        <div className="h-3.5 w-11/12 animate-pulse rounded bg-muted/55" />
+        <div className="h-3.5 w-4/5 animate-pulse rounded bg-muted/55" />
+      </div>
     </div>
   )
 }

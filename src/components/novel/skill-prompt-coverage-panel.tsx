@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { useTranslation } from "react-i18next"
 import { Table2 } from "lucide-react"
 
 import { buildSkillPromptCoverage } from "@/lib/novel/skills"
@@ -23,9 +24,12 @@ export interface SkillPromptCoveragePanelProps {
 }
 
 function SkillCoverageList({ skills }: { skills: SkillPromptCoverage["skills"] }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs font-medium text-foreground">{`技能（${skills.length}）`}</p>
+      <p className="text-xs font-medium text-foreground">
+        {t("components.novelE.skillPromptCoveragePanel.skillsHeading", { count: skills.length })}
+      </p>
       <ul className="flex flex-col gap-1">
         {skills.map((row) => (
           <li
@@ -34,14 +38,14 @@ function SkillCoverageList({ skills }: { skills: SkillPromptCoverage["skills"] }
             className="rounded border border-border px-2 py-1"
           >
             <p className="text-xs text-foreground">
-              {`${row.name} · ${row.builtIn ? "内建" : "项目"}`}
+              {`${row.name} · ${row.builtIn ? t("components.novelE.skillPromptCoveragePanel.originBuiltIn") : t("components.novelE.skillPromptCoveragePanel.originProject")}`}
               <span className="sr-only">{row.id}</span>
-              {row.enabled ? "" : " · 已停用"}
-              {row.isDefault ? " · 当前默认" : ""}
-              {row.isFactoryDefault ? " · 出厂默认" : ""}
+              {row.enabled ? "" : t("components.novelE.skillPromptCoveragePanel.tagDisabled")}
+              {row.isDefault ? t("components.novelE.skillPromptCoveragePanel.tagCurrentDefault") : ""}
+              {row.isFactoryDefault ? t("components.novelE.skillPromptCoveragePanel.tagFactoryDefault") : ""}
             </p>
             <p className="text-xs text-muted-foreground">
-              {`声明阶段 ${row.coveredStageCount} 个`}
+              {t("components.novelE.skillPromptCoveragePanel.declaredStagesCount", { count: row.coveredStageCount })}
               <span className="sr-only">{`stage ${row.declaredStages.join(" ")}`}</span>
             </p>
             <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
@@ -55,11 +59,11 @@ function SkillCoverageList({ skills }: { skills: SkillPromptCoverage["skills"] }
                 {row.promptKeyCount === null
                   ? (
                     <>
-                      不适用：没有关联的提示词键，不猜测。
-                      <span className="sr-only">N/A：关联的提示词键数量（DeAiSkill 无 prompt 键字段，无关联真源，不猜测）</span>
+                      {t("components.novelE.skillPromptCoveragePanel.promptKeysNa")}
+                      <span className="sr-only">{t("components.novelE.skillPromptCoveragePanel.skillPromptKeysNaSr")}</span>
                     </>
                   )
-                  : `关联提示词键 ${row.promptKeyCount} 个`}
+                  : t("components.novelE.skillPromptCoveragePanel.associatedPromptKeysCount", { count: row.promptKeyCount })}
               </li>
             </ul>
           </li>
@@ -70,19 +74,28 @@ function SkillCoverageList({ skills }: { skills: SkillPromptCoverage["skills"] }
 }
 
 function PromptKeyCoverageList({ resolved }: { resolved: SkillPromptCoverage }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-1">
       <p className="text-xs font-medium text-foreground">
-        {`提示词键（${resolved.promptKeys.length}）：${resolved.associationSourceDeclared ? `未覆盖 ${resolved.uncoveredPromptKeys.length} · 有覆盖 ${resolved.coveredPromptKeyCount}` : "未覆盖和有覆盖都不适用（没有关联记录）"}`}
+        {resolved.associationSourceDeclared
+          ? t("components.novelE.skillPromptCoveragePanel.promptKeysHeadingDeclared", {
+              total: resolved.promptKeys.length,
+              uncovered: resolved.uncoveredPromptKeys.length,
+              covered: resolved.coveredPromptKeyCount,
+            })
+          : t("components.novelE.skillPromptCoveragePanel.promptKeysHeadingNa", {
+              total: resolved.promptKeys.length,
+            })}
         <span className="sr-only">
           {resolved.associationSourceDeclared
             ? `uncovered ${resolved.uncoveredPromptKeys.length}`
-            : "uncovered/有覆盖 N/A（无关联真源）"}
+            : t("components.novelE.skillPromptCoveragePanel.promptKeysHeadingNaSr")}
         </span>
       </p>
       {resolved.promptKeys.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="skill-prompt-keys-empty">
-          提示词键全集为空：没有可展示的行（不造行假装统计过）。
+          {t("components.novelE.skillPromptCoveragePanel.promptKeysEmpty")}
         </p>
       ) : (
         <ul className="flex flex-col gap-0.5">
@@ -104,18 +117,23 @@ function PromptKeyCoverageList({ resolved }: { resolved: SkillPromptCoverage }) 
               >
                 {!resolved.associationSourceDeclared ? (
                   <>
-                    {" · 覆盖状态不适用（没有关联记录，不逐条判断）"}
-                    <span className="sr-only"> · 覆盖状态 N/A（无关联真源，不逐条断言 uncovered）</span>
+                    {t("components.novelE.skillPromptCoveragePanel.coverageStateNa")}
+                    <span className="sr-only">{t("components.novelE.skillPromptCoveragePanel.coverageStateNaSr")}</span>
                   </>
                 ) : row.uncovered ? (
                   <>
-                    {" · 未覆盖（没有技能或钩子关联）"}
+                    {t("components.novelE.skillPromptCoveragePanel.coverageStateUncovered")}
                     <span className="sr-only"> uncovered</span>
                   </>
                 ) : (
                   <>
-                    {" · 已覆盖"}
-                    <span className="sr-only">{` covered（skill：${row.associatedSkillIds.join(" ") || "无"} · hook：${row.associatedHookIds.join(" ") || "无"}）`}</span>
+                    {t("components.novelE.skillPromptCoveragePanel.coverageStateCovered")}
+                    <span className="sr-only">
+                      {t("components.novelE.skillPromptCoveragePanel.coverageStateCoveredSr", {
+                        skills: row.associatedSkillIds.join(" ") || t("components.novelE.skillPromptCoveragePanel.none"),
+                        hooks: row.associatedHookIds.join(" ") || t("components.novelE.skillPromptCoveragePanel.none"),
+                      })}
+                    </span>
                   </>
                 )}
               </span>
@@ -128,12 +146,15 @@ function PromptKeyCoverageList({ resolved }: { resolved: SkillPromptCoverage }) 
 }
 
 function HookCoverageList({ hooks }: { hooks: SkillPromptCoverage["hooks"] }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs font-medium text-foreground">{`钩子（${hooks.length}）`}</p>
+      <p className="text-xs font-medium text-foreground">
+        {t("components.novelE.skillPromptCoveragePanel.hooksHeading", { count: hooks.length })}
+      </p>
       {hooks.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="skill-prompt-hooks-empty">
-          当前钩子注册表没有声明任何钩子（默认注册表为空，不造行假装统计过）。
+          {t("components.novelE.skillPromptCoveragePanel.hooksEmpty")}
         </p>
       ) : (
         <ul className="flex flex-col gap-1">
@@ -146,10 +167,10 @@ function HookCoverageList({ hooks }: { hooks: SkillPromptCoverage["hooks"] }) {
               <p className="text-xs text-foreground">
                 {hook.title}
                 <span className="sr-only">{hook.id}</span>
-                {hook.enabled ? "" : " · 未启用"}
+                {hook.enabled ? "" : t("components.novelE.skillPromptCoveragePanel.tagNotEnabled")}
               </p>
               <p className="text-xs text-muted-foreground">
-                {`声明阶段 ${hook.stages.length} 个`}
+                {t("components.novelE.skillPromptCoveragePanel.declaredStagesCount", { count: hook.stages.length })}
                 <span className="sr-only">{`stage ${hook.stages.join(" ")}`}</span>
               </p>
               <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
@@ -163,11 +184,11 @@ function HookCoverageList({ hooks }: { hooks: SkillPromptCoverage["hooks"] }) {
                   {hook.promptKeyCount === null
                     ? (
                       <>
-                        不适用：没有关联的提示词键，不猜测。
-                        <span className="sr-only">N/A：关联的提示词键数量（NovelSkillHook 无 prompt 键字段，无关联真源，不猜测）</span>
+                        {t("components.novelE.skillPromptCoveragePanel.promptKeysNa")}
+                        <span className="sr-only">{t("components.novelE.skillPromptCoveragePanel.hookPromptKeysNaSr")}</span>
                       </>
                     )
-                    : `关联提示词键 ${hook.promptKeyCount} 个`}
+                    : t("components.novelE.skillPromptCoveragePanel.associatedPromptKeysCount", { count: hook.promptKeyCount })}
                 </li>
               </ul>
             </li>
@@ -179,22 +200,49 @@ function HookCoverageList({ hooks }: { hooks: SkillPromptCoverage["hooks"] }) {
 }
 
 export function SkillPromptCoveragePanel({ coverage }: SkillPromptCoveragePanelProps) {
+  const { t } = useTranslation()
   const resolved = useMemo(() => coverage ?? buildSkillPromptCoverage(), [coverage])
 
   return (
     <section data-testid="skill-prompt-coverage-panel" className="flex flex-col gap-2">
       <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
         <Table2 className="h-4 w-4" />
-        技能与提示词覆盖（只读）
+        {t("components.novelE.skillPromptCoveragePanel.panelTitle")}
       </h3>
       <p className="text-xs text-muted-foreground" data-testid="skill-prompt-coverage-scope">
-        {`技能 ${resolved.skills.length} 个（内建 ${resolved.builtInSkillCount} · 项目 ${resolved.projectSkillCount} · 停用 ${resolved.disabledSkillCount}）· 钩子 ${resolved.hooks.length} 个 · 提示词键 ${resolved.promptKeys.length} 个 · 有覆盖 ${resolved.associationSourceDeclared ? `${resolved.coveredPromptKeyCount} 个` : "不适用（没有关联记录）"} · 未覆盖 ${resolved.associationSourceDeclared ? `${resolved.uncoveredPromptKeys.length} 个` : "不适用（没有关联记录）"}`}
+        {t("components.novelE.skillPromptCoveragePanel.scopeSummary", {
+          skills: resolved.skills.length,
+          builtIn: resolved.builtInSkillCount,
+          project: resolved.projectSkillCount,
+          disabled: resolved.disabledSkillCount,
+          hooks: resolved.hooks.length,
+          promptKeys: resolved.promptKeys.length,
+          covered: resolved.associationSourceDeclared
+            ? t("components.novelE.skillPromptCoveragePanel.countUnit", { count: resolved.coveredPromptKeyCount })
+            : t("components.novelE.skillPromptCoveragePanel.naNoRecords"),
+          uncovered: resolved.associationSourceDeclared
+            ? t("components.novelE.skillPromptCoveragePanel.countUnit", { count: resolved.uncoveredPromptKeys.length })
+            : t("components.novelE.skillPromptCoveragePanel.naNoRecords"),
+        })}
         <span className="sr-only">
-          {`skill ${resolved.skills.length} 个（内建 ${resolved.builtInSkillCount} · 项目 ${resolved.projectSkillCount} · 停用 ${resolved.disabledSkillCount}）· 钩子 ${resolved.hooks.length} 个 · 提示词键 ${resolved.promptKeys.length} 个 · 有覆盖 ${resolved.associationSourceDeclared ? `${resolved.coveredPromptKeyCount} 个` : "N/A（无关联真源）"} · uncovered ${resolved.associationSourceDeclared ? `${resolved.uncoveredPromptKeys.length} 个` : "N/A（无关联真源）"}`}
+          {t("components.novelE.skillPromptCoveragePanel.scopeSummarySr", {
+            skills: resolved.skills.length,
+            builtIn: resolved.builtInSkillCount,
+            project: resolved.projectSkillCount,
+            disabled: resolved.disabledSkillCount,
+            hooks: resolved.hooks.length,
+            promptKeys: resolved.promptKeys.length,
+            covered: resolved.associationSourceDeclared
+              ? t("components.novelE.skillPromptCoveragePanel.countUnit", { count: resolved.coveredPromptKeyCount })
+              : t("components.novelE.skillPromptCoveragePanel.naNoSource"),
+            uncovered: resolved.associationSourceDeclared
+              ? t("components.novelE.skillPromptCoveragePanel.countUnit", { count: resolved.uncoveredPromptKeys.length })
+              : t("components.novelE.skillPromptCoveragePanel.naNoSource"),
+          })}
         </span>
       </p>
       <p className="text-xs text-muted-foreground" data-testid="skill-prompt-coverage-boundary">
-        只列出已经登记的内容：不按关键词猜测技能和提示词的关联、不读盘、不执行钩子；缺资料的格子写不适用。
+        {t("components.novelE.skillPromptCoveragePanel.boundaryNote")}
       </p>
 
       <SkillCoverageList skills={resolved.skills} />
@@ -202,12 +250,16 @@ export function SkillPromptCoveragePanel({ coverage }: SkillPromptCoveragePanelP
       <HookCoverageList hooks={resolved.hooks} />
 
       <div className="flex flex-col gap-0.5">
-        <p className="text-xs font-medium text-muted-foreground">以下真源不存在，故显式 N/A：</p>
+        <p className="text-xs font-medium text-muted-foreground">
+          {t("components.novelE.skillPromptCoveragePanel.missingSourcesHeading")}
+        </p>
         <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
           {resolved.missingSources.map((reason, index) => (
             <li key={reason} data-testid={`skill-prompt-na-source-${index}`}>
-              不适用
-              <span className="sr-only">{`N/A：${reason}`}</span>
+              {t("components.novelE.skillPromptCoveragePanel.naShort")}
+              <span className="sr-only">
+                {t("components.novelE.skillPromptCoveragePanel.naReasonSr", { reason })}
+              </span>
             </li>
           ))}
         </ul>

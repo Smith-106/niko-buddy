@@ -94,9 +94,9 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
   const { t } = useTranslation()
   return (
     <>
-      <Section title={t("novel.inspector.cognitionState", "认知状态")}>
+      <Section title={t("novel.inspector.cognitionState")}>
         {snapshot.cognitionState.characters.length === 0 ? (
-          <div className="text-muted-foreground">{t("novel.inspector.noCognition", "无角色认知")}</div>
+          <div className="text-muted-foreground">{t("novel.inspector.noCognition")}</div>
         ) : (
           <ul className="space-y-1">
             {snapshot.cognitionState.characters.map((c) => (
@@ -104,7 +104,7 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
                 <span className="font-medium">{c.name}</span>
                 {c.knows.length > 0 && (
                   <div className="pl-2 text-success-foreground">
-                    {t("novel.inspector.knows", "知道：")}
+                    {t("novel.inspector.knows")}
                     {c.knows?.map((item, i) => (
                       <span key={`${item}-${i}`} className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-muted text-muted-foreground mr-1 mb-1">{item}</span>
                     ))}
@@ -112,7 +112,7 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
                 )}
                 {c.doesNotKnow.length > 0 && (
                   <div className="pl-2 text-destructive">
-                    {t("novel.inspector.doesNotKnow", "不知道：")}
+                    {t("novel.inspector.doesNotKnow")}
                     {c.doesNotKnow?.map((item, i) => (
                       <span key={`${item}-${i}`} className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-muted text-muted-foreground mr-1 mb-1">{item}</span>
                     ))}
@@ -124,7 +124,7 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
         )}
         {snapshot.cognitionState.readerKnows.length > 0 && (
           <div className="mt-1">
-            {t("novel.inspector.readerKnows", "读者知道：")}
+            {t("novel.inspector.readerKnows")}
             {snapshot.cognitionState.readerKnows?.map((item, i) => (
               <span key={`${item}-${i}`} className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-muted text-muted-foreground mr-1 mb-1">{item}</span>
             ))}
@@ -132,22 +132,22 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
         )}
         {snapshot.cognitionState.lastUpdatedChapter !== null && (
           <div className="mt-1 text-muted-foreground">
-            {t("novel.inspector.lastUpdatedChapter", "最后更新章：")}{snapshot.cognitionState.lastUpdatedChapter}
+            {t("novel.inspector.lastUpdatedChapter")}{snapshot.cognitionState.lastUpdatedChapter}
           </div>
         )}
       </Section>
 
-      <Section title={t("novel.inspector.draft", "草稿")} defaultOpen>
-        <div>{t("novel.inspector.draftId", "草稿ID：")}{snapshot.draft.draftId || "—"}</div>
-        <div>{t("novel.inspector.status", "状态：")}<StatusBadge status={snapshot.draft.draftStatus} /></div>
+      <Section title={t("novel.inspector.draft")} defaultOpen>
+        <div>{t("novel.inspector.draftId")}{snapshot.draft.draftId || "—"}</div>
+        <div>{t("novel.inspector.status")}<StatusBadge status={snapshot.draft.draftStatus} /></div>
         <div className="truncate" title={snapshot.draft.filePath || undefined}>
-          {t("novel.inspector.filePath", "路径：")}{snapshot.draft.filePath || "—"}
+          {t("novel.inspector.filePath")}{snapshot.draft.filePath || "—"}
         </div>
-        <div>{t("novel.inspector.updated", "更新：")}{snapshot.draft.updatedAt || "—"}</div>
+        <div>{t("novel.inspector.updated")}{snapshot.draft.updatedAt || "—"}</div>
         {snapshot.draft.contentPreview && (
           <details className="mt-1">
             <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-              {t("novel.inspector.preview", "预览（前 {{n}} 字）", { n: snapshot.draft.contentPreview.length })}
+              {t("novel.inspector.preview", { n: snapshot.draft.contentPreview.length })}
             </summary>
             <div className="mt-1 max-h-60 overflow-auto break-words rounded bg-muted/40 p-1">
               <WikiReader body={snapshot.draft.contentPreview} />
@@ -156,18 +156,18 @@ function InspectorCognitionAndContextSections({ snapshot }: { snapshot: Inspecto
         )}
       </Section>
 
-      <Section title={t("novel.inspector.contextPack", "上下文包")}>
+      <Section title={t("novel.inspector.contextPack")}>
         {snapshot.contextPack.characterCount === 0 ? (
-          <div className="text-muted-foreground">{t("novel.inspector.noCognition", "无角色认知")}</div>
+          <div className="text-muted-foreground">{t("novel.inspector.noCognition")}</div>
         ) : (
           <div>{snapshot.contextPack.cognitionSummary}</div>
         )}
-        <div>{t("novel.inspector.characterCount", "角色数：")}{snapshot.contextPack.characterCount}</div>
-        <div>{t("novel.inspector.readerKnowsCount", "读者已知：")}{snapshot.contextPack.readerKnowsCount}</div>
+        <div>{t("novel.inspector.characterCount")}{snapshot.contextPack.characterCount}</div>
+        <div>{t("novel.inspector.readerKnowsCount")}{snapshot.contextPack.readerKnowsCount}</div>
       </Section>
 
-      <Section title={t("novel.inspector.scene", "场景")}>
-        <div>{t("novel.inspector.sceneCount", "场景数：")}{snapshot.scene.sceneCount}</div>
+      <Section title={t("novel.inspector.scene")}>
+        <div>{t("novel.inspector.sceneCount")}{snapshot.scene.sceneCount}</div>
         {snapshot.scene.sceneTitles.length > 0 && (
           <ul className="mt-1 list-disc pl-4">
             {snapshot.scene.sceneTitles.map((title, idx) => (
@@ -184,9 +184,9 @@ function InspectorReviewAndDecisionSections({ snapshot }: { snapshot: InspectorS
   const { t } = useTranslation()
   return (
     <>
-      <Section title={t("novel.inspector.review", "审查")}>
+      <Section title={t("novel.inspector.review")}>
         {snapshot.review.findings.length === 0 ? (
-          <div className="text-muted-foreground">{t("novel.inspector.noReviewFindings", "无缓存审查发现")}</div>
+          <div className="text-muted-foreground">{t("novel.inspector.noReviewFindings")}</div>
         ) : (
           <ul className="space-y-1">
             {snapshot.review.findings.map((f) => (
@@ -204,7 +204,7 @@ function InspectorReviewAndDecisionSections({ snapshot }: { snapshot: InspectorS
                     ))}
                     {f.messages.length > 5 && (
                       <li className="text-xs text-muted-foreground">
-                        {t("novel.inspector.moreMessages", "…另有 {{n}} 条", { n: f.messages.length - 5 })}
+                        {t("novel.inspector.moreMessages", { n: f.messages.length - 5 })}
                       </li>
                     )}
                   </ul>
@@ -214,31 +214,31 @@ function InspectorReviewAndDecisionSections({ snapshot }: { snapshot: InspectorS
           </ul>
         )}
         {snapshot.review.reviewedAt && (
-          <div className="mt-1 text-muted-foreground">{t("novel.inspector.cachedAt", "缓存于：")}{snapshot.review.reviewedAt}</div>
+          <div className="mt-1 text-muted-foreground">{t("novel.inspector.cachedAt")}{snapshot.review.reviewedAt}</div>
         )}
         {snapshot.deAiSlopHits.length > 0 ? (
           <div className="mt-1">
-            <div className="font-medium">{t("novel.inspector.deAiSlopHits", "静态 de-ai slop 命中：")}</div>
+            <div className="font-medium">{t("novel.inspector.deAiSlopHits")}</div>
             <ul className="pl-4 list-disc">
               {snapshot.deAiSlopHits.slice(0, 10).map((hit) => (
                 <li key={hit.word} className="text-xs">{hit.word} ×{hit.count}</li>
               ))}
               {snapshot.deAiSlopHits.length > 10 && (
                 <li className="text-xs text-muted-foreground">
-                  {t("novel.inspector.moreSlop", "…及其余 {{n}} 项", { n: snapshot.deAiSlopHits.length - 10 })}
+                  {t("novel.inspector.moreSlop", { n: snapshot.deAiSlopHits.length - 10 })}
                 </li>
               )}
             </ul>
           </div>
         ) : (
-          <div className="mt-1 text-success-foreground">{t("novel.inspector.noSlop", "无静态 slop 命中")}</div>
+          <div className="mt-1 text-success-foreground">{t("novel.inspector.noSlop")}</div>
         )}
       </Section>
 
-      <Section title={t("novel.inspector.decision", "门控")}>
+      <Section title={t("novel.inspector.decision")}>
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1">
-            {t("novel.inspector.consistency", "一致性：")}<StatusBadge status={snapshot.decision.consistency.status} />
+            {t("novel.inspector.consistency")}<StatusBadge status={snapshot.decision.consistency.status} />
             <span className="text-muted-foreground">/</span>
             <StatusBadge status={snapshot.decision.consistency.verdict} />
           </div>
@@ -248,12 +248,12 @@ function InspectorReviewAndDecisionSections({ snapshot }: { snapshot: InspectorS
             <StatusBadge status={snapshot.decision.anti_ai.verdict} />
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            {t("novel.inspector.quality", "质量：")}<StatusBadge status={snapshot.decision.quality.status} />
+            {t("novel.inspector.quality")}<StatusBadge status={snapshot.decision.quality.status} />
             <span className="text-muted-foreground">/</span>
             <StatusBadge status={snapshot.decision.quality.verdict} />
           </div>
           <div className="mt-1 flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5 font-medium">
-            {t("novel.inspector.overall", "总览：")}<StatusBadge status={snapshot.decision.overall} />
+            {t("novel.inspector.overall")}<StatusBadge status={snapshot.decision.overall} />
           </div>
         </div>
       </Section>
@@ -296,9 +296,9 @@ export function InspectorPanel({ projectPath, chapterId, refreshKey }: Inspector
   if (collapsed) {
     return (
       <div className="inspector-panel-collapsed flex items-center gap-1 border-b border-border/40 px-2 py-1">
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setCollapsed(false)} aria-expanded={false} aria-label={t("novel.inspector.expand", "展开本章体检")}>
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setCollapsed(false)} aria-expanded={false} aria-label={t("novel.inspector.expand")}>
           <PanelRightOpen className="h-3 w-3 mr-1" />
-          {t("novel.inspector.title", "本章体检")}
+          {t("novel.inspector.title")}
         </Button>
       </div>
     )
@@ -314,43 +314,43 @@ export function InspectorPanel({ projectPath, chapterId, refreshKey }: Inspector
       data-refreshing={isRefreshing ? "true" : "false"}
     >
       <div className="flex items-center justify-between mb-2">
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs font-medium" onClick={() => setCollapsed(true)} aria-expanded={true} aria-label={t("novel.inspector.collapse", "收起本章体检")}>
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs font-medium" onClick={() => setCollapsed(true)} aria-expanded={true} aria-label={t("novel.inspector.collapse")}>
           <PanelRightOpen className="h-3 w-3 mr-1 rotate-180" />
-          {t("novel.inspector.title", "本章体检")}
+          {t("novel.inspector.title")}
         </Button>
-        <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => void fetchSnapshot()} disabled={loading} aria-label={t("novel.inspector.refresh", "刷新")}>
+        <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => void fetchSnapshot()} disabled={loading} aria-label={t("novel.inspector.refresh")}>
           <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
         </Button>
       </div>
       {isRefreshing && (
         <div role="status" aria-live="polite" data-testid="inspector-refreshing" className="mb-2 flex items-center gap-1 rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
           <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
-          <span>{t("novel.inspector.refreshing", "刷新中…")}</span>
+          <span>{t("novel.inspector.refreshing")}</span>
         </div>
       )}
       {isStale && (
         <div role="status" aria-live="polite" className="mb-2 flex items-center gap-1 rounded bg-warning/10 px-2 py-1 text-xs text-warning-foreground">
           <Wrench className="h-3 w-3" />
-          <span>{t("novel.inspector.staleHint", "草稿已变更，审查缓存可能过期")}</span>
+          <span>{t("novel.inspector.staleHint")}</span>
         </div>
       )}
       {error && (
         <div role="alert" className="mb-2 flex items-center justify-between gap-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
           <span>{error}</span>
-          <Button variant="ghost" size="sm" className="h-5 px-1 text-xs text-destructive hover:text-destructive" onClick={() => void fetchSnapshot()} disabled={loading} aria-label={t("novel.inspector.retry", "重试")}>
+          <Button variant="ghost" size="sm" className="h-5 px-1 text-xs text-destructive hover:text-destructive" onClick={() => void fetchSnapshot()} disabled={loading} aria-label={t("novel.inspector.retry")}>
             <RefreshCw className="h-3 w-3" />
           </Button>
         </div>
       )}
       {!snapshot && !loading && !error && (
-        <div className="text-xs text-muted-foreground py-2">{t("novel.inspector.noData", "本章还没有体检数据")}</div>
+        <div className="text-xs text-muted-foreground py-2">{t("novel.inspector.noData")}</div>
       )}
       {!snapshot && loading && (
         <div className="space-y-2 py-2" aria-hidden="true">
           <div className="h-3 w-full animate-pulse rounded bg-muted/60" />
           <div className="h-3 w-3/4 animate-pulse rounded bg-muted/60" />
           <div className="h-3 w-5/6 animate-pulse rounded bg-muted/60" />
-          <span className="sr-only" role="status" aria-live="polite">{t("novel.inspector.loading", "加载中…")}</span>
+          <span className="sr-only" role="status" aria-live="polite">{t("novel.inspector.loading")}</span>
         </div>
       )}
       {snapshot && (

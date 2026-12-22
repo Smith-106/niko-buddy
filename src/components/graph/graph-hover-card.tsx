@@ -35,7 +35,7 @@ export function createGraphHoverChannel(): GraphHoverChannel {
   }
 }
 
-export interface GraphHoverCardProps {
+interface GraphHoverCardProps {
   readonly node: GraphNode | null
   readonly nodeTypeLabels: Readonly<Record<string, string>>
   readonly community: CommunityInfo | null
@@ -45,7 +45,7 @@ export interface GraphHoverCardProps {
   readonly isDarkTheme?: boolean
 }
 
-export function GraphHoverCard({
+function GraphHoverCard({
   node,
   nodeTypeLabels,
   community,

@@ -16,10 +16,20 @@ import { DiagnosticsCenter } from "./diagnostics-center"
 import type { HealthReport } from "@/lib/diagnostics/health-check"
 import type { DiagnosticBundlePreview } from "@/lib/diagnostics/diagnostic-bundle"
 import type { ExportHistoryViewEntry } from "@/lib/export/export-history-view"
+import zhLocale from "@/i18n/zh.json"
+
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
 
 const i18nStubs = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => {
-    const raw = (opts?.defaultValue as string) ?? key
+    const raw = lookupZhLocale(key) ?? (opts?.defaultValue as string) ?? key
     return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
       opts && opts[name] !== undefined ? String(opts[name]) : "",
     )
@@ -31,8 +41,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: i18nStubs.t }),
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: vi.fn(),
+vi.mock("@/lib/confirm-dialog", () => ({
+  requestConfirm: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => ({
@@ -322,7 +332,7 @@ describe("信息架构：健康结论在审计之前（审查回归 2）", () =>
 // busy/空动作分支、Bundle 稀疏预览、提示条/加载态、kbMetrics 面板、
 // DiagnosticsCenterView 容器（刷新/恢复确认/取消/失败/预览导出）全链路。
 import { waitFor } from "@testing-library/react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { requestConfirm as ask } from "@/lib/confirm-dialog"
 import { pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { DiagnosticsCenterView } from "./diagnostics-center"
 import type { HealthItem } from "@/lib/diagnostics/health-check"
@@ -783,7 +793,9 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
       "diagnostics.confirmActionPrompt",
       expect.objectContaining({ label: "执行迁移" }),
     )
-    expect(vi.mocked(ask)).toHaveBeenCalledWith("执行「执行迁移」？", expect.objectContaining({ kind: "warning" }))
+    expect(vi.mocked(ask)).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "执行「执行迁移」？", variant: "destructive" }),
+    )
     expect(run).not.toHaveBeenCalled()
     // 确认后执行
     vi.mocked(ask).mockResolvedValueOnce(true)

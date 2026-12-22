@@ -8,11 +8,11 @@ import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ReportPage, ReportSection } from "./report-page"
 
-const SEVERITY_LABEL: Record<string, string> = {
-  critical: "严重",
-  high: "高",
-  medium: "中",
-  low: "低",
+const SEVERITY_LABEL_KEY: Record<string, string> = {
+  critical: "components.novelA.antiAiRulesView.severityCritical",
+  high: "components.novelA.antiAiRulesView.severityHigh",
+  medium: "components.novelA.antiAiRulesView.severityMedium",
+  low: "components.novelA.antiAiRulesView.severityLow",
 }
 
 const SEVERITY_CLASS: Record<string, string> = {
@@ -44,8 +44,8 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
   const { t } = useTranslation()
   const [config, setConfig] = useState<DeAiSkillConfig | null>(null)
   const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ kind: "noProject" } | { kind: "failed"; message: string } | null>(null)
+  const [saveError, setSaveError] = useState<{ name: string; message: string } | null>(null)
   const [savingId, setSavingId] = useState<string | null>(null)
 
   // 7 类顺序：从结构化规则按首次出现派生（barrel 未导出 DE_AI_CATEGORIES 的替代）。
@@ -74,7 +74,7 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
     if (!projectPath) {
       setConfig(null)
       setLoading(false)
-      setLoadError("未选择项目路径")
+      setLoadError({ kind: "noProject" })
       return
     }
     let cancelled = false
@@ -92,7 +92,7 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
         if (!cancelled) {
           const message = toErrorMessage(error)
           setConfig(null)
-          setLoadError(`加载失败：${message}`)
+          setLoadError({ kind: "failed", message })
           setLoading(false)
         }
       })
@@ -101,18 +101,9 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
     }
   }, [projectPath])
 
-  const skills: readonly DeAiSkill[] = useMemo(
-    () => (config ? getAllDeAiSkills(config) : []),
-    [config],
-  )
-  const disabledIds = useMemo(
-    () => new Set(config?.disabledSkillIds ?? []),
-    [config],
-  )
-  const enabledCount = useMemo(
-    () => skills.filter((skill) => !disabledIds.has(skill.id)).length,
-    [skills, disabledIds],
-  )
+  const skills: readonly DeAiSkill[] = useMemo(() => (config ? getAllDeAiSkills(config) : []), [config])
+  const disabledIds = useMemo(() => new Set(config?.disabledSkillIds ?? []), [config])
+  const enabledCount = useMemo(() => skills.filter((skill) => !disabledIds.has(skill.id)).length, [skills, disabledIds])
   const disabledCount = skills.length - enabledCount
 
   async function handleToggle(skill: DeAiSkill, enabled: boolean): Promise<void> {
@@ -124,8 +115,7 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
       useWikiStore.getState().bumpDataVersion()
       setConfig(next)
     } catch (error: unknown) {
-      const message = toErrorMessage(error)
-      setSaveError(`保存失败：${skill.name}切换失败，请重试（${message}）`)
+      setSaveError({ name: skill.name, message: toErrorMessage(error) })
     } finally {
       setSavingId(null)
     }
@@ -134,8 +124,8 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
   return (
     <ReportPage
       testId="anti-ai-rules-view"
-      title="反AI规则"
-      description="先拨技能开关。规则说明在下面，只读。"
+      title={t("components.novelA.antiAiRulesView.title")}
+      description={t("components.novelA.antiAiRulesView.description")}
       actions={
         <Button
           type="button"
@@ -148,42 +138,38 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
         </Button>
       }
     >
-      <ReportSection title="下一步">
-        <p className="text-base font-medium">先看技能开关。要收紧或放开某一项，直接点启用或禁用。规则分类只是说明。</p>
+      <ReportSection title={t("components.novelA.antiAiRulesView.nextStepTitle")}>
+        <p className="text-base font-medium">{t("components.novelA.antiAiRulesView.nextStepBody")}</p>
       </ReportSection>
 
       <div className="flex w-full flex-col gap-2 rounded-2xl border border-border/75 bg-card px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p data-testid="anti-ai-preview" className="text-sm font-semibold text-foreground">
             {loading
-              ? "正在统计生效技能…"
-              : `当前启用 ${enabledCount} 个技能，禁用 ${disabledCount} 个，共 ${skills.length} 个`}
+              ? t("components.novelA.antiAiRulesView.countingSkills")
+              : t("components.novelA.antiAiRulesView.previewSummary", { enabled: enabledCount, disabled: disabledCount, total: skills.length })}
           </p>
           <span className="text-xs tabular-nums text-muted-foreground">
-            规则分类 {categories.length} 类 · 只读
+            {t("components.novelA.antiAiRulesView.categoriesSummaryBadge", { count: categories.length })}
           </span>
         </div>
         {loadError ? (
           <p data-testid="anti-ai-load-error" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {loadError}
+            {loadError.kind === "noProject"
+              ? t("components.novelA.antiAiRulesView.noProjectPath")
+              : t("components.novelA.antiAiRulesView.loadFailed", { message: loadError.message })}
           </p>
         ) : null}
         {saveError ? (
           <p data-testid="anti-ai-save-error" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {saveError}
+            {t("components.novelA.antiAiRulesView.saveFailed", { name: saveError.name, message: saveError.message })}
           </p>
         ) : null}
       </div>
 
       <div className="flex flex-1 flex-col gap-4">
         <AntiAiCategoriesGrid categories={categories} rulesByCategory={rulesByCategory} />
-        <AntiAiSkillsGrid
-          loading={loading}
-          skills={skills}
-          disabledIds={disabledIds}
-          savingId={savingId}
-          onToggle={handleToggle}
-        />
+        <AntiAiSkillsGrid loading={loading} skills={skills} disabledIds={disabledIds} savingId={savingId} onToggle={handleToggle} />
       </div>
     </ReportPage>
   )
@@ -196,9 +182,12 @@ function AntiAiCategoriesGrid({
   categories: readonly string[]
   rulesByCategory: ReadonlyMap<string, typeof DE_AI_STRUCTURED_RULES>
 }) {
+  const { t } = useTranslation()
   return (
     <div data-testid="anti-ai-categories" className="order-2 flex flex-1 flex-col gap-2.5">
-      <h3 className="text-sm font-semibold text-foreground">规则分类（{categories.length} 类 · 只读）</h3>
+      <h3 className="text-sm font-semibold text-foreground">
+        {t("components.novelA.antiAiRulesView.categoriesHeading", { count: categories.length })}
+      </h3>
       <ul className="columns-1 gap-3 md:columns-2 xl:columns-3">
         {categories.map((category) => {
           const rules = rulesByCategory.get(category) ?? []
@@ -211,18 +200,21 @@ function AntiAiCategoriesGrid({
               <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
                 <span className="text-[15px] font-semibold text-foreground">{category}</span>
                 <span className="rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-                  {rules.length} 条
+                  {t("components.novelA.antiAiRulesView.ruleCount", { count: rules.length })}
                 </span>
               </div>
               <ul className="mt-2.5 space-y-2 text-sm leading-6 text-foreground">
-                {rules.map((item, index) => (
-                  <li key={`${category}-${index}`} className="flex items-start gap-2">
-                    <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-xs leading-4 ${SEVERITY_CLASS[item.severity] ?? "bg-muted text-foreground"}`}>
-                      {SEVERITY_LABEL[item.severity] ?? item.severity}
-                    </span>
-                    <span className="min-w-0">{item.rule}</span>
-                  </li>
-                ))}
+                {rules.map((item, index) => {
+                  const severityKey = SEVERITY_LABEL_KEY[item.severity]
+                  return (
+                    <li key={`${category}-${index}`} className="flex items-start gap-2">
+                      <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-xs leading-4 ${SEVERITY_CLASS[item.severity] ?? "bg-muted text-foreground"}`}>
+                        {severityKey ? t(severityKey) : item.severity}
+                      </span>
+                      <span className="min-w-0">{item.rule}</span>
+                    </li>
+                  )
+                })}
               </ul>
             </li>
           )
@@ -245,15 +237,18 @@ function AntiAiSkillsGrid({
   savingId: string | null
   onToggle: (skill: DeAiSkill, enabled: boolean) => Promise<void>
 }) {
+  const { t } = useTranslation()
   return (
     <div data-testid="anti-ai-skills" className="order-1 flex flex-col gap-3 rounded-2xl border border-border/75 bg-card p-4 sm:p-5">
-      <h3 className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">技能开关</h3>
+      <h3 className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+        {t("components.novelA.antiAiRulesView.skillsHeading")}
+      </h3>
       {loading ? (
         <EditorialEmptyState
           surface="plain"
           className="min-h-[140px] p-4 sm:p-5"
           icon={<Loader2 className="h-4 w-4 animate-spin" />}
-          title="正在读取技能配置…"
+          title={t("components.novelA.antiAiRulesView.loadingSkills")}
         />
       ) : skills.length === 0 ? (
         <EditorialEmptyState
@@ -261,14 +256,26 @@ function AntiAiSkillsGrid({
           testId="anti-ai-empty"
           className="min-h-[140px] p-4 sm:p-5"
           icon={<SlidersHorizontal className="h-4 w-4" />}
-          title="暂无可用技能"
-          description="暂无可用技能（当前版本未内置可切换项）"
+          title={t("components.novelA.antiAiRulesView.emptySkillsTitle")}
+          description={t("components.novelA.antiAiRulesView.emptySkillsDesc")}
         />
       ) : (
         <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
           {skills.map((skill) => {
             const enabled = !disabledIds.has(skill.id)
             const saving = savingId === skill.id
+            const builtInKey =
+              skill.source === "built-in" && !skill.updatedAt ? skill.templateId : undefined
+            const displayName = builtInKey
+              ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${builtInKey}.name`, {
+                  defaultValue: skill.name,
+                })
+              : skill.name
+            const displayDescription = builtInKey
+              ? t(`components.novelFinal.runtimeLabels.skillMeta.builtInDeAi.${builtInKey}.description`, {
+                  defaultValue: skill.description,
+                })
+              : skill.description
             return (
               <li
                 key={skill.id}
@@ -276,27 +283,37 @@ function AntiAiSkillsGrid({
                 className="flex items-center justify-between gap-3 rounded-xl bg-secondary/45 px-3.5 py-2.5"
               >
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="truncate text-sm font-semibold text-foreground">{skill.name}</span>
-                  {skill.description ? (
-                    <span className="text-xs text-muted-foreground">{skill.description}</span>
+                  <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+                  {displayDescription ? (
+                    <span className="text-xs text-muted-foreground">{displayDescription}</span>
                   ) : null}
                   <span className="sr-only">{skill.id}</span>
                   <span
                     data-testid={`anti-ai-skill-status-${skill.id}`}
                     className={`text-xs ${enabled ? "text-success-foreground" : "text-muted-foreground"}`}
                   >
-                    {enabled ? "已启用" : "已禁用"}
+                    {enabled
+                      ? t("components.novelA.antiAiRulesView.statusEnabled")
+                      : t("components.novelA.antiAiRulesView.statusDisabled")}
                   </span>
                 </div>
                 <button
                   type="button"
                   data-testid={`anti-ai-toggle-${skill.id}`}
-                  aria-label={enabled ? `禁用 ${skill.name}` : `启用 ${skill.name}`}
+                  aria-label={
+                    enabled
+                      ? t("components.novelA.antiAiRulesView.disableSkillAria", { name: displayName })
+                      : t("components.novelA.antiAiRulesView.enableSkillAria", { name: displayName })
+                  }
                   disabled={savingId !== null}
                   onClick={() => void onToggle(skill, enabled)}
                   className="shrink-0 rounded-full border border-border/75 bg-card px-3 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                 >
-                  {saving ? "保存中…" : enabled ? "禁用" : "启用"}
+                  {saving
+                    ? t("components.novelA.antiAiRulesView.saving")
+                    : enabled
+                      ? t("components.novelA.antiAiRulesView.disable")
+                      : t("components.novelA.antiAiRulesView.enable")}
                 </button>
               </li>
             )

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Image, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -71,11 +72,11 @@ export function CoverGenerateCard({
     try {
       const task = buildCoverImageTask(activeMeta, {
         subject: activeMeta.protagonistBrief || activeMeta.keyImagery.join("、") || activeMeta.title,
-        composition: "竖版人物居中",
-        palette: "主题色",
+        composition: t("components.novelB.coverGenerateCard.defaultComposition"),
+        palette: t("components.novelB.coverGenerateCard.defaultPalette"),
         moodKeywords: [activeMeta.tone],
         titlePlacement: "center",
-        constraints: ["无真实人脸特写"],
+        constraints: [t("components.novelB.coverGenerateCard.defaultConstraint")],
       }, aspect)
       if (promptOverride) task.prompt = promptOverride
       const resolvedArtifact: PromptArtifact = promptArtifact ?? {
@@ -138,7 +139,7 @@ export function CoverGenerateCard({
       }
       setNotice(`${result.reason ?? "done"}：${result.message ?? ""}`)
     } catch (err) {
-      setNotice(`${t("novel.coverGen.failed") ?? "封面生成失败"}：${toErrorMessage(err)}`)
+      setNotice(`${t("novel.coverGen.failed") ?? i18n.t("novel.coverGen.failed")}：${toErrorMessage(err)}`)
     } finally {
       setRunning(false)
     }
@@ -165,10 +166,10 @@ export function CoverGenerateCard({
           {visualLineageEvidenceRefs(lastLineage).join(" · ")}
         </p>
       )}
-      {!port && <p className="text-xs text-warning-foreground">{t("novel.coverGen.noPort") ?? "未注入图像端口"}</p>}
+      {!port && <p className="text-xs text-warning-foreground">{t("novel.coverGen.noPort") ?? i18n.t("novel.coverGen.noPort")}</p>}
       <Button size="sm" onClick={run} disabled={!port || !projectPath || !meta || running}>
         {running ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Image className="mr-1 h-3 w-3" />}
-        {t("novel.coverGen.generate") ?? "生成封面图"}
+        {t("novel.coverGen.generate") ?? i18n.t("novel.coverGen.generate")}
       </Button>
     </div>
   )

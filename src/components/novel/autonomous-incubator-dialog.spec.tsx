@@ -469,4 +469,52 @@ describe("AutonomousIncubatorDialog (全自动小说冷启动孵化器组件)", 
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/)
     expect(document.body.textContent).not.toContain("：")
   })
+
+  it("Draft-first 确认闸门：取消勾选正式落盘后切换为草稿预览模式，透传 confirmFormalWrite=false 且展示审计摘要", async () => {
+    mocks.runEndToEndAutonomousNovelProduction.mockResolvedValueOnce({
+      incubation: {
+        projectPath: "/mock/project",
+        title: "赛博纪元",
+        genre: "科幻未来",
+        soulDoc: "soul",
+        worldBlueprint: { version: "1.0", worldType: "科幻", layers: {} },
+        characters: [],
+        outlineContent: "outline",
+        unpackedSkeletons: { totalParsed: 5, createdCount: 0, skippedCount: 0, createdFiles: [], chapters: [] },
+        activeBinding: { frameworkId: "fw-1", frameworkTitle: "t", targetChapterCount: 5, chapterAllocation: [], boundAt: "" },
+        writeMode: "draft-preview",
+        plannedFiles: [],
+        auditSummary: {
+          mode: "draft-preview",
+          confirmedByUser: false,
+          timestamp: "2026-12-22T00:00:00.000Z",
+          plannedCount: 8,
+          writtenFiles: [],
+          auditRecordPath: "/mock/project/.novel/incubator-write-audit.json",
+          previewDraftPath: "/mock/project/.novel/drafts/incubation-preview.json",
+        },
+      },
+    })
+    render(<AutonomousIncubatorDialog open={true} onOpenChange={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText(/赛博朋克都市中一名被遗忘的机械记忆修复师/), {
+      target: { value: "先生成草稿预览" },
+    })
+    const confirmCheckbox = screen.getByTestId("incubator-confirm-formal-write") as HTMLInputElement
+    expect(confirmCheckbox.checked).toBe(true)
+    fireEvent.click(confirmCheckbox)
+    expect(confirmCheckbox.checked).toBe(false)
+
+    fireEvent.click(screen.getByText("生成草稿预览（不写正式目录）"))
+    await waitFor(() => {
+      expect(mocks.runEndToEndAutonomousNovelProduction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          confirmFormalWrite: false,
+          autoStartCruise: false,
+        }),
+      )
+    })
+    expect(await screen.findByTestId("incubator-audit-summary")).toBeTruthy()
+    expect(screen.getByTestId("incubator-audit-summary").textContent).toContain("零正式目录写入")
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining("草稿预览已生成"))
+  })
 })

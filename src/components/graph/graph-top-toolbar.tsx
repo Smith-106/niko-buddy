@@ -110,9 +110,9 @@ export function GraphTopSearchBar({
                 const isActive = focusActive && focusDepth === d
                 const hopLabel =
                   d === 1
-                    ? t("graph.oneHop", { defaultValue: "1跳" })
+                    ? t("graph.oneHop")
                     : d === 2
-                      ? t("graph.twoHops", { defaultValue: "2跳" })
+                      ? t("graph.twoHops")
                       : t("graph.nmem.depthHopAria", { count: d })
                 return (
                   <button
@@ -148,8 +148,8 @@ export function GraphTopSearchBar({
                 }`}
               >
                 {focusActive
-                  ? t("graph.showFullGraph", { defaultValue: "全图" })
-                  : t("graph.enableFocus", { defaultValue: "聚焦模式" })}
+                  ? t("graph.showFullGraph")
+                  : t("graph.enableFocus")}
               </button>
             </div>
           )}
@@ -366,7 +366,7 @@ export function GraphFrostedCanvasBar({
             className="max-w-44 truncate text-[11px] font-medium text-foreground"
             title={focusNode.label}
           >
-            {t("graph.focus", { defaultValue: "焦点" })}: {focusNode.label}
+            {t("graph.focus")}: {focusNode.label}
           </span>
         )}
 

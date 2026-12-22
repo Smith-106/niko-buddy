@@ -18,6 +18,7 @@ import {
   getChapterTitleFromPath,
   getDirName,
   getUniqueSiblingPath,
+  inferEditorMode,
   updateChapterHeading,
 } from "./preview-panel-helpers"
 
@@ -239,5 +240,29 @@ describe("preview-panel-helpers 路径与标题辅助", () => {
     expect(getChapterTitleFromPath("/p/chapters/第一章.md")).toBe("第一章")
     expect(getChapterTitleFromPath("第二章.MD")).toBe("第二章")
     expect(getChapterTitleFromPath("")).toBe("")
+  })
+})
+
+describe("inferEditorMode 默认编辑态判定", () => {
+  it("章节、大纲以及设定/角色/世界观等普通 markdown 默认进入 edit 模式", () => {
+    expect(inferEditorMode("/proj/QM/chapters/ch001.md")).toBe("edit")
+    expect(inferEditorMode("/proj/wiki/chapters/ch001.md")).toBe("edit")
+    expect(inferEditorMode("/proj/QM/outlines/vol1.md")).toBe("edit")
+    expect(inferEditorMode("/proj/QM/characters/hero.md")).toBe("edit")
+    expect(inferEditorMode("/proj/QM/world/magic-system.md")).toBe("edit")
+    expect(inferEditorMode("/proj/wiki/settings/factions.md")).toBe("edit")
+    expect(inferEditorMode("/proj/wiki/notes.md")).toBe("edit")
+    expect(inferEditorMode("C:\\books\\demo\\QM\\characters\\protagonist.md")).toBe("edit")
+  })
+
+  it("空路径与自动生成的 reviews/reports/snapshots/.novel 目录保持 read 模式", () => {
+    expect(inferEditorMode("")).toBe("read")
+    expect(inferEditorMode("   ")).toBe("read")
+    expect(inferEditorMode("/proj/QM/reviews/ch001-review.md")).toBe("read")
+    expect(inferEditorMode("reviews/ch001.md")).toBe("read")
+    expect(inferEditorMode("/proj/wiki/reports/quality.md")).toBe("read")
+    expect(inferEditorMode("C:\\books\\demo\\reports\\audit.md")).toBe("read")
+    expect(inferEditorMode("/proj/.novel/snapshots/001.snapshot.md")).toBe("read")
+    expect(inferEditorMode("/proj/wiki/snapshots/001.snapshot.md")).toBe("read")
   })
 })

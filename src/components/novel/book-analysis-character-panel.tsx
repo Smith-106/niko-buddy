@@ -15,11 +15,11 @@ interface BookAnalysisCharacterPanelProps {
   onBindCharacter?: (characterId: string, targetCharacterName?: string) => void
 }
 
-const categoryLabels: Record<string, string> = {
-  protagonist: "主角",
-  antagonist: "反派",
-  supporting: "配角",
-  minor: "次要",
+const categoryLabelKeys: Record<string, string> = {
+  protagonist: "components.novelB.bookAnalysisCharacterPanel.categoryProtagonist",
+  antagonist: "components.novelB.bookAnalysisCharacterPanel.categoryAntagonist",
+  supporting: "components.novelB.bookAnalysisCharacterPanel.categorySupporting",
+  minor: "components.novelB.bookAnalysisCharacterPanel.categoryMinor",
 }
 
 type LibraryCharacter = BookAnalysisLibraryBook["characters"][number]
@@ -52,10 +52,10 @@ function CharacterPanelHeader({
   t: TranslateFn
 }) {
   const addButtonLabel = addingToSoul
-    ? "加入中..."
+    ? t("components.novelB.bookAnalysisCharacterPanel.addingToSoul")
     : selectedAuraAdded
-      ? "已加入自定义灵魂库"
-      : "加入自定义灵魂库"
+      ? t("components.novelB.bookAnalysisCharacterPanel.addedToCustomSoul")
+      : t("components.novelB.bookAnalysisCharacterPanel.addToCustomSoul")
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
@@ -140,11 +140,14 @@ function CharacterListSidebar({
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{character.name}</div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {categoryLabels[character.category] ?? character.category} · 重要度 {character.importance}/10
+                    {t("components.novelB.bookAnalysisCharacterPanel.characterMeta", {
+                      category: categoryLabelKeys[character.category] ? t(categoryLabelKeys[character.category]) : character.category,
+                      importance: character.importance,
+                    })}
                   </div>
                 </div>
                 <span className="shrink-0 rounded-full border px-2 py-0.5 text-xs">
-                  {hasSkill ? "已生成" : "未生成"}
+                  {hasSkill ? t("components.novelB.bookAnalysisCharacterPanel.skillGenerated") : t("components.novelB.bookAnalysisCharacterPanel.skillNotGenerated")}
                 </span>
               </div>
             </button>
@@ -165,12 +168,13 @@ function CharacterDetailPane({
   t: TranslateFn
 }) {
   const profile = selectedCharacter?.personalityProfile
+  const emptyValue = t("components.novelB.bookAnalysisCharacterPanel.emptyValue")
   const traitCards = selectedCharacter
     ? [
-        { label: t("bookAnalysis.personality"), value: profile?.personality || selectedCharacter.personality || "暂无" },
-        { label: t("bookAnalysis.speakingStyle"), value: profile?.speechStyle || selectedCharacter.speechStyle || "暂无" },
-        { label: t("bookAnalysis.motivation"), value: profile?.motivation || "暂无" },
-        { label: t("bookAnalysis.behaviorPattern"), value: profile?.behaviorPatterns || "暂无" },
+        { label: t("bookAnalysis.personality"), value: profile?.personality || selectedCharacter.personality || emptyValue },
+        { label: t("bookAnalysis.speakingStyle"), value: profile?.speechStyle || selectedCharacter.speechStyle || emptyValue },
+        { label: t("bookAnalysis.motivation"), value: profile?.motivation || emptyValue },
+        { label: t("bookAnalysis.behaviorPattern"), value: profile?.behaviorPatterns || emptyValue },
       ]
     : []
 
@@ -183,7 +187,7 @@ function CharacterDetailPane({
               <User className="h-4 w-4 text-primary" />
               <h4 className="text-lg font-semibold">{selectedCharacter.name}</h4>
               <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-                {categoryLabels[selectedCharacter.category] ?? selectedCharacter.category}
+                {categoryLabelKeys[selectedCharacter.category] ? t(categoryLabelKeys[selectedCharacter.category]) : selectedCharacter.category}
               </span>
             </div>
             {selectedCharacter.description && (

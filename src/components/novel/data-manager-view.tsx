@@ -24,16 +24,17 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react"
-import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Input } from "@/components/ui/input"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { DATA_DOMAINS, domainRequiresTypedConfirm } from "@/lib/novel/export-kit"
 import type { DataDomain } from "@/lib/novel/export-kit"
 import { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "@/lib/novel/export-kit"
 import type { DomainStat, TrashEntry } from "@/lib/novel/export-kit"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
+import i18n from "@/i18n"
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 B"
@@ -111,15 +112,13 @@ export function DataManagerView() {
     async (domain: DataDomain) => {
       const needTyped = domainRequiresTypedConfirm(domain)
       if (needTyped && confirmText.trim() !== domain.id) {
-        await ask(t("dataManager.confirm.typeToConfirm", { id: domain.id }), {
-          title: t("dataManager.confirm.title"),
-          kind: "warning",
-        })
+        toast.warning(t("dataManager.confirm.typeToConfirm", { id: domain.id }))
         return
       }
-      const ok = await ask(t("dataManager.confirm.moveToTrash", { name: t(domain.labelKey) }), {
+      const ok = await requestConfirm({
         title: t("dataManager.confirm.title"),
-        kind: "warning",
+        message: t("dataManager.confirm.moveToTrash", { name: t(domain.labelKey) }),
+        variant: "destructive",
       })
       if (!ok) return
       setBusyId(domain.id)
@@ -130,8 +129,8 @@ export function DataManagerView() {
       } catch (err) {
         // copy-gate 上抛 + purge/restore 同源：此处承接，否则 rejection
         // 冒泡为 unhandled rejection 且用户无反馈。
-        console.error("移入回收站失败：", err)
-        toast.error(`移入回收站失败：${err}`)
+        console.error("[DataManager] moveDomainToTrash failed:", err)
+        toast.error(i18n.t("components.novelC.dataManagerView.moveToTrashFailed", { error: String(err) }))
       } finally {
         setBusyId(null)
       }
@@ -141,15 +140,13 @@ export function DataManagerView() {
 
   const doResetAll = useCallback(async () => {
     if (confirmText.trim() !== "RESET") {
-      await ask(t("dataManager.confirm.typeReset"), {
-        title: t("dataManager.confirm.title"),
-        kind: "warning",
-      })
+      toast.warning(t("dataManager.confirm.typeReset"))
       return
     }
-    const ok = await ask(t("dataManager.confirm.resetAll"), {
+    const ok = await requestConfirm({
       title: t("dataManager.confirm.title"),
-      kind: "warning",
+      message: t("dataManager.confirm.resetAll"),
+      variant: "destructive",
     })
     if (!ok) return
     setBusyId("__all__")
@@ -158,8 +155,8 @@ export function DataManagerView() {
       setConfirmText("")
       await refresh()
     } catch (err) {
-      console.error("整项目重置失败：", err)
-      toast.error(`整项目重置失败：${err}`)
+      console.error("[DataManager] moveAllToTrash failed:", err)
+      toast.error(i18n.t("components.novelC.dataManagerView.resetAllFailed", { error: String(err) }))
     } finally {
       setBusyId(null)
     }
@@ -167,9 +164,10 @@ export function DataManagerView() {
 
   const doPurge = useCallback(
     async (stamp: string) => {
-      const ok = await ask(t("dataManager.confirm.purge"), {
+      const ok = await requestConfirm({
         title: t("dataManager.confirm.title"),
-        kind: "warning",
+        message: t("dataManager.confirm.purge"),
+        variant: "destructive",
       })
       if (!ok || !projectPath) return
       setBusyId(`purge:${stamp}`)
@@ -177,8 +175,8 @@ export function DataManagerView() {
         await purgeTrashStamp(projectPath, stamp)
         await refresh()
       } catch (err) {
-        console.error("物理删除失败：", err)
-        toast.error(`物理删除失败：${err}`)
+        console.error("[DataManager] purgeTrashStamp failed:", err)
+        toast.error(i18n.t("components.novelC.dataManagerView.purgeFailed", { error: String(err) }))
       } finally {
         setBusyId(null)
       }
@@ -195,8 +193,8 @@ export function DataManagerView() {
         await restoreDomainFromTrash(projectPath, domain, stamp)
         await refresh()
       } catch (err) {
-        console.error("恢复失败：", err)
-        toast.error(`恢复失败：${err}`)
+        console.error("[DataManager] restoreDomainFromTrash failed:", err)
+        toast.error(i18n.t("components.novelC.dataManagerView.restoreFailed", { error: String(err) }))
       } finally {
         setBusyId(null)
       }

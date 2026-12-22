@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
@@ -42,7 +41,7 @@ export function OutputSection({ draft, setDraft }: Props) {
             className="w-full max-w-md rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {LANGUAGE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+              <option key={opt.value} value={opt.value} lang={opt.lang}>
                 {opt.label}
               </option>
             ))}

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import {
   Flame,
   Square,
@@ -52,12 +53,12 @@ interface CampaignDashboardDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-const GATE_VERDICT_LABELS: Record<DeepChapterGateVerdict, string> = {
-  pass: "通过",
-  warning: "警告",
-  fail: "未通过",
-  manual_review: "需人工复核",
-  pending: "未评估",
+const GATE_VERDICT_LABEL_KEYS: Record<DeepChapterGateVerdict, string> = {
+  pass: "components.novelB.campaignDashboardDialog.verdictPass",
+  warning: "components.novelB.campaignDashboardDialog.verdictWarning",
+  fail: "components.novelB.campaignDashboardDialog.verdictFail",
+  manual_review: "components.novelB.campaignDashboardDialog.verdictManualReview",
+  pending: "components.novelB.campaignDashboardDialog.verdictPending",
 }
 
 function notifyCampaignOutcome(
@@ -68,26 +69,48 @@ function notifyCampaignOutcome(
 ) {
   if (effectiveCruiseAutoAccept) {
     const verifiedMemoryCount = autoAccepted.filter((r) => r.autoIngested === true).length
-    const message = `全自动巡航${report.summary.allPassed ? "完成" : "暂停"}！自动落盘 ${autoAccepted.length} 章，已验证事实库摄取 ${verifiedMemoryCount} 章`
+    const status = report.summary.allPassed
+      ? i18n.t("components.novelB.campaignDashboardDialog.cruiseStatusCompleted")
+      : i18n.t("components.novelB.campaignDashboardDialog.cruiseStatusPaused")
+    const message = i18n.t("components.novelB.campaignDashboardDialog.cruiseAutoAcceptToast", {
+      status,
+      accepted: autoAccepted.length,
+      verified: verifiedMemoryCount,
+    })
     if (autoAccepted.length > 0) toast.success(message)
     else toast.info(message)
   } else if (cruiseMode) {
     toast.info(
-      `巡航草稿模式完成！共生成 ${report.completedChapters} 章，准备就绪 ${report.summary.readyCount} 章（未勾选二次确认，已保留为待审草稿）`,
+      i18n.t("components.novelB.campaignDashboardDialog.cruiseDraftModeToast", {
+        completed: report.completedChapters,
+        ready: report.summary.readyCount,
+      }),
     )
   } else {
-    toast.success(`批量战役完成！共生成 ${report.completedChapters} 章，准备就绪 ${report.summary.readyCount} 章`)
+    toast.success(
+      i18n.t("components.novelB.campaignDashboardDialog.batchCampaignDoneToast", {
+        completed: report.completedChapters,
+        ready: report.summary.readyCount,
+      }),
+    )
   }
 }
 
 const CAMPAIGN_RUN_MESSAGES: CampaignRunMessages = {
-  preparingRetry: (chapter) => `正在准备重试第 ${chapter} 章...`,
-  preparingRange: (start, end) => `正在准备调度第 ${start} 至 ${end} 章...`,
-  generatingChapter: (chapter, current, total) => `正在生成第 ${chapter} 章 (${current}/${total})...`,
-  refreshTreeWarn: "巡航落盘后刷新文件树异常:",
-  abortedToast: "战役推进已被用户终止",
-  errorToast: (error) => `战役运行异常：${error}`,
-  cancellingProgress: "正在终止战役，等待当前步骤安全收尾...",
+  preparingRetry: (chapter) => i18n.t("components.novelB.campaignDashboardDialog.preparingRetry", { chapter }),
+  preparingRange: (start, end) => i18n.t("components.novelB.campaignDashboardDialog.preparingRange", { start, end }),
+  generatingChapter: (chapter, current, total) =>
+    i18n.t("components.novelB.campaignDashboardDialog.generatingChapter", { chapter, current, total }),
+  get refreshTreeWarn() {
+    return i18n.t("components.novelB.campaignDashboardDialog.refreshTreeWarn")
+  },
+  get abortedToast() {
+    return i18n.t("components.novelB.campaignDashboardDialog.abortedToast")
+  },
+  errorToast: (error) => i18n.t("components.novelB.campaignDashboardDialog.errorToast", { error }),
+  get cancellingProgress() {
+    return i18n.t("components.novelB.campaignDashboardDialog.cancellingProgress")
+  },
   onOutcome: notifyCampaignOutcome,
 }
 
@@ -109,7 +132,7 @@ async function executeBatchAccept({
   bumpDataVersion: WikiStoreSlice["bumpDataVersion"]
 }) {
   if (readyItems.length === 0) {
-    toast.info("没有可验收落盘的就绪章节")
+    toast.info(i18n.t("components.novelB.campaignDashboardDialog.noReadyChaptersToAccept"))
     return
   }
   state.setIsAccepting(true)
@@ -119,26 +142,37 @@ async function executeBatchAccept({
       llmConfig,
       novelConfig,
       onProgress: (current, total, path) => {
-        state.setProgressMessage(`正在落盘: 第 ${current}/${total} 篇 (${path.split("/").pop()})`)
+        state.setProgressMessage(
+          i18n.t("components.novelB.campaignDashboardDialog.acceptingProgress", {
+            current,
+            total,
+            fileName: path.split("/").pop(),
+          }),
+        )
       },
     })
     if (res.acceptedCount === 0) {
       state.setAcceptResult(null)
-      toast.info("批量验收未落盘任何章节")
+      toast.info(i18n.t("components.novelB.campaignDashboardDialog.batchAcceptEmpty"))
       return
     }
     state.setAcceptResult(res)
     invalidateChapterCache(project.path)
     bumpDataVersion?.()
-    await refreshWorkspaceTree(project.path, setFileTree, "刷新文件树失败:")
+    await refreshWorkspaceTree(project.path, setFileTree, i18n.t("components.novelB.campaignDashboardDialog.refreshTreeFailed"))
     try {
       state.setPersistedDrafts(await fetchPersistedCampaignDrafts(project.path))
     } catch (e) {
       console.warn("[Campaign] refresh persisted drafts failed:", toErrorMessage(e))
     }
-    toast.success(`批量验收完成！成功落盘 ${res.acceptedCount} 个章节，已验证事实库摄取 ${res.ingestedCount} 章`)
+    toast.success(
+      i18n.t("components.novelB.campaignDashboardDialog.batchAcceptDone", {
+        accepted: res.acceptedCount,
+        ingested: res.ingestedCount,
+      }),
+    )
   } catch (err) {
-    toast.error(`批量验收失败：${toErrorMessage(err)}`)
+    toast.error(i18n.t("components.novelB.campaignDashboardDialog.batchAcceptFailed", { error: toErrorMessage(err) }))
   } finally {
     state.setIsAccepting(false)
   }
@@ -158,7 +192,7 @@ async function executeAcceptPersistedDraft({
   bumpDataVersion: WikiStoreSlice["bumpDataVersion"]
 }) {
   if (getDraftGateStatus(draft) !== "passed") {
-    toast.error("草稿尚未通过门控审校，禁止写入正式正文")
+    toast.error(i18n.t("components.novelB.campaignDashboardDialog.draftNotPassedGate"))
     return
   }
   const targetPath = project.path
@@ -181,10 +215,10 @@ async function executeAcceptPersistedDraft({
     )
     invalidateChapterCache(targetPath)
     bumpDataVersion?.()
-    await refreshWorkspaceTree(targetPath, setFileTree, "刷新文件树失败:")
-    toast.success(`已采纳草稿「${draft.chapterName}」并写入正式正文`)
+    await refreshWorkspaceTree(targetPath, setFileTree, i18n.t("components.novelB.campaignDashboardDialog.refreshTreeFailed"))
+    toast.success(i18n.t("components.novelB.campaignDashboardDialog.draftAdoptedToast", { name: draft.chapterName }))
   } catch (err) {
-    toast.error(`采纳草稿失败：${toErrorMessage(err)}`)
+    toast.error(i18n.t("components.novelB.campaignDashboardDialog.draftAdoptFailed", { error: toErrorMessage(err) }))
   } finally {
     state.setAcceptingDraftId(null)
   }
@@ -226,9 +260,7 @@ function CampaignModeOptions({
             className="rounded border-border text-primary focus:ring-primary"
           />
           <span className="font-semibold text-primary">
-            {t("campaign.dialog.cruiseMode", {
-              defaultValue: "开启全自动巡航推进（质检全通过时自动转入正式章节并同步设定记忆）",
-            })}
+            {t("campaign.dialog.cruiseMode")}
           </span>
         </label>
         <label className="flex items-center gap-1.5 cursor-pointer text-xs text-muted-foreground">
@@ -239,7 +271,7 @@ function CampaignModeOptions({
             onChange={(e) => onAutoIngestChange(e.target.checked)}
             className="rounded border-border text-primary focus:ring-primary"
           />
-          <span>{t("campaign.dialog.autoIngest", { defaultValue: "验收后自动同步设定记忆" })}</span>
+          <span>{t("campaign.dialog.autoIngest")}</span>
         </label>
       </div>
       <label className="flex items-center gap-1.5 cursor-pointer text-xs text-muted-foreground">
@@ -252,9 +284,7 @@ function CampaignModeOptions({
           className="rounded border-border text-primary focus:ring-primary"
         />
         <span>
-          {t("campaign.dialog.overlapGateWithWriter", {
-            defaultValue: "并行重叠调度：门控审查与下一章起草并发执行（不跳过门控）",
-          })}
+          {t("campaign.dialog.overlapGateWithWriter")}
         </span>
       </label>
       {cruiseMode && (
@@ -271,10 +301,7 @@ function CampaignModeOptions({
             className="mt-0.5 rounded border-border text-primary focus:ring-primary"
           />
           <span>
-            {t("campaign.dialog.confirmCruiseAutoAccept", {
-              defaultValue:
-                "二次确认：允许巡航在门控全绿后自动写入正式章节与事实库（未勾选时仅生成待审草稿）",
-            })}
+            {t("campaign.dialog.confirmCruiseAutoAccept")}
           </span>
         </label>
       )}
@@ -294,7 +321,7 @@ function CampaignConfigPanel({
     <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border bg-muted/20 text-xs">
       <div className="flex flex-col gap-1">
         <Label htmlFor="campaign-start-chapter" className="text-xs text-muted-foreground">
-          {t("campaign.dialog.startChapter", { defaultValue: "起始章节" })}
+          {t("campaign.dialog.startChapter")}
         </Label>
         <Input
           id="campaign-start-chapter"
@@ -308,7 +335,7 @@ function CampaignConfigPanel({
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="campaign-chapter-count" className="text-xs text-muted-foreground">
-          {t("campaign.dialog.chapterCount", { defaultValue: "连写章数" })}
+          {t("campaign.dialog.chapterCount")}
         </Label>
         <Input
           id="campaign-chapter-count"
@@ -350,20 +377,21 @@ function CampaignChapterStatusBadges({
   onRetryChapter: (chapterNumber: number) => void
   onResumeFromChapter: (chapterNumber: number) => void
 }) {
+  const { t } = useTranslation()
   return (
     <>
       {result.autoAccepted ? (
         <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 text-primary px-2 py-0.5 text-xs font-medium border border-primary/20">
-          <CheckCheck className="h-3 w-3" /> 巡航落盘
+          <CheckCheck className="h-3 w-3" /> {t("components.novelB.campaignDashboardDialog.badgeAutoAccepted")}
         </span>
       ) : result.status === "ready" ? (
         <span className="inline-flex items-center gap-1 rounded-full bg-success/10 text-success-foreground px-2 py-0.5 text-xs font-medium border border-success/40">
-          <Check className="h-3 w-3" /> 就绪
+          <Check className="h-3 w-3" /> {t("components.novelB.campaignDashboardDialog.badgeReady")}
         </span>
       ) : null}
       {result.status === "blocked" && (
         <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 text-warning-foreground px-2 py-0.5 text-xs font-medium border border-warning/20">
-          <AlertTriangle className="h-3 w-3" /> 阻断转人工
+          <AlertTriangle className="h-3 w-3" /> {t("components.novelB.campaignDashboardDialog.badgeBlocked")}
         </span>
       )}
       {result.status === "partial" && (
@@ -371,12 +399,12 @@ function CampaignChapterStatusBadges({
           data-testid={`campaign-chapter-badge-partial-${result.chapterNumber}`}
           className="inline-flex items-center gap-1 rounded-full bg-warning/15 text-warning-foreground px-2 py-0.5 text-xs font-medium border border-warning/30"
         >
-          <AlertTriangle className="h-3 w-3" /> 截断草稿
+          <AlertTriangle className="h-3 w-3" /> {t("components.novelB.campaignDashboardDialog.badgePartial")}
         </span>
       )}
       {result.status === "failed" && (
         <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 text-destructive px-2 py-0.5 text-xs font-medium border border-destructive/20">
-          <XCircle className="h-3 w-3" /> 失败
+          <XCircle className="h-3 w-3" /> {t("components.novelB.campaignDashboardDialog.badgeFailed")}
         </span>
       )}
 
@@ -391,7 +419,7 @@ function CampaignChapterStatusBadges({
             className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-foreground hover:bg-accent disabled:opacity-40"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            重试本章
+            {t("components.novelB.campaignDashboardDialog.retryChapter")}
           </button>
           <button
             type="button"
@@ -401,7 +429,7 @@ function CampaignChapterStatusBadges({
             className="inline-flex items-center gap-1 rounded border border-primary/50 px-1.5 py-0.5 text-[11px] text-primary hover:bg-accent disabled:opacity-40"
           >
             <Play className="h-3 w-3" aria-hidden="true" />
-            从此章续跑
+            {t("components.novelB.campaignDashboardDialog.resumeFromChapter")}
           </button>
         </div>
       ) : null}
@@ -412,14 +440,14 @@ function CampaignChapterStatusBadges({
 function CampaignChapterDetailPanel({ result, panelId }: { result: CampaignChapterResult; panelId: string }) {
   const { t } = useTranslation()
   return (
-    <div id={panelId} role="region" aria-label={`第 ${result.chapterNumber} 章详情`} className="mt-1 space-y-2 p-2.5 rounded bg-muted/40 border text-xs text-muted-foreground font-sans max-h-60 overflow-y-auto leading-relaxed">
+    <div id={panelId} role="region" aria-label={t("components.novelB.campaignDashboardDialog.chapterDetailAria", { chapter: result.chapterNumber })} className="mt-1 space-y-2 p-2.5 rounded bg-muted/40 border text-xs text-muted-foreground font-sans max-h-60 overflow-y-auto leading-relaxed">
       {result.error ? (
         <div
           role="alert"
           data-testid={`campaign-chapter-error-${result.chapterNumber}`}
           className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-destructive"
         >
-          失败原因：{result.error}
+          {t("components.novelB.campaignDashboardDialog.failureReason", { error: result.error })}
         </div>
       ) : null}
       {result.decisionGates ? (
@@ -429,29 +457,25 @@ function CampaignChapterDetailPanel({ result, panelId }: { result: CampaignChapt
         >
           <span className="font-medium text-foreground">
             {t("campaign.dialog.gateSummary", {
-              verdict: GATE_VERDICT_LABELS[result.decisionGates.overall],
-              defaultValue: `质检总评：${GATE_VERDICT_LABELS[result.decisionGates.overall]}`,
+              verdict: t(GATE_VERDICT_LABEL_KEYS[result.decisionGates.overall]),
             })}
           </span>
           <span>
             {t("campaign.dialog.gateConsistency", {
-              verdict: GATE_VERDICT_LABELS[result.decisionGates.consistency.verdict],
+              verdict: t(GATE_VERDICT_LABEL_KEYS[result.decisionGates.consistency.verdict]),
               count: result.decisionGates.consistency.findings.length,
-              defaultValue: `设定一致性：${GATE_VERDICT_LABELS[result.decisionGates.consistency.verdict]}（${result.decisionGates.consistency.findings.length}）`,
             })}
           </span>
           <span>
             {t("campaign.dialog.gateAntiAi", {
-              verdict: GATE_VERDICT_LABELS[result.decisionGates.anti_ai.verdict],
+              verdict: t(GATE_VERDICT_LABEL_KEYS[result.decisionGates.anti_ai.verdict]),
               count: result.decisionGates.anti_ai.findings.length,
-              defaultValue: `自然文风：${GATE_VERDICT_LABELS[result.decisionGates.anti_ai.verdict]}（${result.decisionGates.anti_ai.findings.length}）`,
             })}
           </span>
           <span>
             {t("campaign.dialog.gateQuality", {
-              verdict: GATE_VERDICT_LABELS[result.decisionGates.quality.verdict],
+              verdict: t(GATE_VERDICT_LABEL_KEYS[result.decisionGates.quality.verdict]),
               count: result.decisionGates.quality.findings.length,
-              defaultValue: `阅读质量：${GATE_VERDICT_LABELS[result.decisionGates.quality.verdict]}（${result.decisionGates.quality.findings.length}）`,
             })}
           </span>
         </div>
@@ -462,13 +486,13 @@ function CampaignChapterDetailPanel({ result, panelId }: { result: CampaignChapt
             <li key={`${result.chapterNumber}-finding-${idx}`}>
               <span className="mr-1 font-medium uppercase text-foreground">[{finding.severity}]</span>
               <span className="text-foreground">{finding.message}</span>
-              {finding.suggestion ? <span className="ml-1 text-success-foreground">（建议：{finding.suggestion}）</span> : null}
+              {finding.suggestion ? <span className="ml-1 text-success-foreground">{t("components.novelB.campaignDashboardDialog.suggestion", { suggestion: finding.suggestion })}</span> : null}
             </li>
           ))}
         </ul>
       ) : null}
       <div className="whitespace-pre-wrap">
-        {result.content ? result.content.slice(0, 500) + (result.content.length > 500 ? "..." : "") : "（空正文）"}
+        {result.content ? result.content.slice(0, 500) + (result.content.length > 500 ? "..." : "") : t("components.novelB.campaignDashboardDialog.emptyContent")}
       </div>
     </div>
   )
@@ -489,17 +513,18 @@ function CampaignChapterRow({
   onRetryChapter: (chapterNumber: number) => void
   onResumeFromChapter: (chapterNumber: number) => void
 }) {
+  const { t } = useTranslation()
   const chapterDetailPanelId = `campaign-chapter-detail-${result.chapterNumber}`
   return (
     <div className="p-3 text-xs flex flex-col gap-2 hover:bg-muted/20">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="font-bold text-foreground">第 {result.chapterNumber} 章</span>
-          <span className="text-muted-foreground">{result.title || "正文起草"}</span>
+          <span className="font-bold text-foreground">{t("components.novelB.campaignDashboardDialog.chapterLabel", { chapter: result.chapterNumber })}</span>
+          <span className="text-muted-foreground">{result.title || t("components.novelB.campaignDashboardDialog.defaultDraftTitle")}</span>
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-muted-foreground font-mono">{result.wordCount.toLocaleString()} 字</span>
+          <span className="text-muted-foreground font-mono">{t("components.novelB.campaignDashboardDialog.wordCount", { count: result.wordCount.toLocaleString() })}</span>
 
           <CampaignChapterStatusBadges
             result={result}
@@ -510,7 +535,7 @@ function CampaignChapterRow({
 
           <button
             type="button"
-            aria-label={isExpanded ? `收起第 ${result.chapterNumber} 章详情` : `展开第 ${result.chapterNumber} 章详情`}
+            aria-label={isExpanded ? t("components.novelB.campaignDashboardDialog.collapseChapterDetailAria", { chapter: result.chapterNumber }) : t("components.novelB.campaignDashboardDialog.expandChapterDetailAria", { chapter: result.chapterNumber })}
             aria-expanded={isExpanded}
             aria-controls={chapterDetailPanelId}
             onClick={onToggleExpand}
@@ -546,13 +571,14 @@ function CampaignResultsSection({
   onRetryChapter: (chapterNumber: number) => void
   onResumeFromChapter: (chapterNumber: number) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="flex-1 min-h-0 overflow-y-auto border rounded-lg divide-y bg-background/50">
       {chapterResults.length === 0 ? (
         <div className="flex flex-col items-center justify-center p-10 text-center gap-2 text-muted-foreground">
           <Sparkles className="h-8 w-8 text-primary/40" />
           <p className="text-xs">
-            点击下方“启动战役”开始自主连续创作第 {startChapter} 至 {startChapter + chapterCount - 1} 章。
+            {t("components.novelB.campaignDashboardDialog.emptyPrompt", { start: startChapter, end: startChapter + chapterCount - 1 })}
           </p>
         </div>
       ) : (
@@ -589,7 +615,7 @@ function CampaignPersistedDraftsSection({
   return (
     <div data-testid="campaign-persisted-drafts-section" className="border rounded-lg bg-background/50 divide-y max-h-48 overflow-y-auto">
       <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground bg-muted/30">
-        磁盘待审战役草稿 (.qm-drafts/)（{persistedDrafts.length}）
+        {t("components.novelB.campaignDashboardDialog.persistedDraftsHeader", { count: persistedDrafts.length })}
       </div>
       {persistedDrafts.map((draft) => {
         const gateStatus = getDraftGateStatus(draft)
@@ -611,7 +637,7 @@ function CampaignPersistedDraftsSection({
                 {t(PERSISTED_GATE_BADGE_KEYS[gateStatus])}
               </span>
               <span data-testid={`campaign-persisted-draft-words-${draft.id}`} className="text-muted-foreground font-mono">
-                {draftWords.toLocaleString()} 字
+                {t("components.novelB.campaignDashboardDialog.wordCount", { count: draftWords.toLocaleString() })}
               </span>
             </div>
             <Button
@@ -623,7 +649,7 @@ function CampaignPersistedDraftsSection({
               onClick={() => onAcceptDraft(draft)}
               className="h-7 px-2 text-xs shrink-0"
             >
-              {acceptingDraftId === draft.id ? "正在写入..." : "采纳写入正文"}
+              {acceptingDraftId === draft.id ? t("components.novelB.campaignDashboardDialog.adoptingDraft") : t("components.novelB.campaignDashboardDialog.adoptDraft")}
             </Button>
           </div>
         )
@@ -655,11 +681,9 @@ function CampaignSummaryBanners({
               ? t("campaign.dialog.acceptSuccessWithMemory", {
                   accepted: acceptResult.acceptedCount,
                   ingested: acceptResult.ingestedCount,
-                  defaultValue: `已成功验收写入 ${acceptResult.acceptedCount} 章节，并同步更新设定记忆 ${acceptResult.ingestedCount} 章。`,
                 })
               : t("campaign.dialog.acceptSuccess", {
                   accepted: acceptResult.acceptedCount,
-                  defaultValue: `已成功验收写入 ${acceptResult.acceptedCount} 章节。`,
                 })}
           </span>
         </div>
@@ -669,10 +693,10 @@ function CampaignSummaryBanners({
       {chapterCount > 0 && (
         <div className="flex items-center justify-between text-xs px-2 py-1 bg-muted/30 rounded border">
           <span className="text-muted-foreground">
-            战役统计：共生成 {chapterCount} 章 · 合计 {totalWords.toLocaleString()} 字
+            {t("components.novelB.campaignDashboardDialog.campaignStats", { chapters: chapterCount, words: totalWords.toLocaleString() })}
           </span>
           <span className="font-medium text-foreground">
-            可晋升草稿：<strong className="text-success-foreground">{readyCount}</strong> 章
+            {t("components.novelB.campaignDashboardDialog.promotableDraftsLabel")}<strong className="text-success-foreground">{readyCount}</strong> {t("components.novelB.campaignDashboardDialog.chaptersUnit")}
           </span>
         </div>
       )}
@@ -708,27 +732,26 @@ function CampaignDialogFooter({
         {isRunning ? (
           <Button variant="destructive" size="sm" disabled={isCancelling} onClick={onCancel} className="gap-1.5">
             {isCancelling ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <Square className="h-4 w-4 shrink-0" />}
-            {isCancelling ? "正在终止..." : "终止战役"}
+            {isCancelling ? t("components.novelB.campaignDashboardDialog.cancellingCampaign") : t("components.novelB.campaignDashboardDialog.stopCampaign")}
           </Button>
         ) : (
           <Button variant="default" size="sm" disabled={isBusy} onClick={onStart} className="gap-1.5">
             <Flame className="h-4 w-4 shrink-0" />
-            启动战役
+            {t("components.novelB.campaignDashboardDialog.startCampaign")}
           </Button>
         )}
       </div>
 
       <div className="flex items-center gap-2">
         <Button variant="outline" size="sm" onClick={onClose} disabled={isBusy}>
-          {t("common.close", { defaultValue: "关闭" })}
+          {t("common.close")}
         </Button>
         <Button variant="default" size="sm" onClick={onBatchAccept} disabled={readyCount === 0 || isBusy} className="gap-1.5">
           {isAccepting ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <CheckCheck className="h-4 w-4 shrink-0" />}
           {isAccepting
-            ? t("campaign.dialog.accepting", { defaultValue: "正在写入正式章节..." })
+            ? t("campaign.dialog.accepting")
             : t("campaign.dialog.batchAccept", {
                 count: readyCount,
-                defaultValue: `批量验收并写入正文 (${readyCount})`,
               })}
         </Button>
       </div>
@@ -784,12 +807,10 @@ export function CampaignDashboardDialog({ open, onOpenChange }: CampaignDashboar
         <DialogHeader>
           <div className="flex items-center gap-2">
             <Flame className="h-5 w-5 text-kind-orange" />
-            <DialogTitle>{t("campaign.dialog.title", { defaultValue: "长程战役调度工作台" })}</DialogTitle>
+            <DialogTitle>{t("campaign.dialog.title")}</DialogTitle>
           </div>
           <DialogDescription>
-            {t("campaign.dialog.description", {
-              defaultValue: "自动跨章连续推演与起草，新章节先进入草稿箱审阅，确认后才会写入正式正文。",
-            })}
+            {t("campaign.dialog.description")}
           </DialogDescription>
         </DialogHeader>
 
@@ -804,7 +825,7 @@ export function CampaignDashboardDialog({ open, onOpenChange }: CampaignDashboar
               <span>{state.progressMessage}</span>
             </div>
             {runner.isRunning && (
-              <span className="font-mono">{runner.activeChapterIndex} / {runner.activeRunTotal || state.chapterCount} 章</span>
+              <span className="font-mono">{t("components.novelB.campaignDashboardDialog.progressChapters", { current: runner.activeChapterIndex, total: runner.activeRunTotal || state.chapterCount })}</span>
             )}
           </div>
         )}

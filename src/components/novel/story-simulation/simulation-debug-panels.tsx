@@ -22,17 +22,25 @@ export const PROGRESS_PHASES = [
 ] as const;
 
 const STREAM_VIEW_TABS = [
-  { id: "timeline", label: "时间线" },
-  { id: "overview", label: "过程观察" },
-  { id: "rumors", label: "传闻" },
-  { id: "clues", label: "线索" },
-  { id: "branches", label: "分支管理" },
-  { id: "multi-pov-mesh", label: "多主角织网" },
+  { id: "timeline", labelKey: "components.storySim.debugPanels.tabTimeline" },
+  { id: "overview", labelKey: "components.storySim.debugPanels.tabOverview" },
+  { id: "rumors", labelKey: "components.storySim.debugPanels.tabRumors" },
+  { id: "clues", labelKey: "components.storySim.debugPanels.tabClues" },
+  { id: "branches", labelKey: "components.storySim.debugPanels.tabBranches" },
+  { id: "multi-pov-mesh", labelKey: "components.storySim.debugPanels.tabMultiPovMesh" },
 ] as const
 
 type StreamViewId = (typeof STREAM_VIEW_TABS)[number]["id"]
 
-const PHASE_LABELS: Record<string, string> = { 起: "起", 承: "承", 转: "转", 合: "合" }
+function resolvePhaseLabel(phase: string | undefined, t: ReturnType<typeof useTranslation>["t"]): string {
+  const map: Record<string, string> = {
+    起: t("storySimulation.phaseQi"),
+    承: t("storySimulation.phaseChen"),
+    转: t("storySimulation.phaseZhuan"),
+    合: t("storySimulation.phaseHe"),
+  }
+  return phase ? (map[phase] || phase) : t("storySimulation.phaseQi")
+}
 
 function SimulatingTimelineStreamTab(props: {
   events: TimelineEvent[]
@@ -71,14 +79,14 @@ function SimulatingTimelineStreamTab(props: {
           </select>
           {(filterActor !== "all" || filterType !== "all") && (
             <button type="button" className="text-xs text-primary hover:underline" onClick={() => { setFilterActor("all"); setFilterType("all") }}>
-              清除筛选
+              {t("components.storySim.debugPanels.clearFilter")}
             </button>
           )}
           <div className="ml-auto flex items-center gap-1">
-            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={expandAll}>全部展开</button>
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={expandAll}>{t("storySimulation.expandAll")}</button>
             <span className="text-muted-foreground">|</span>
-            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={collapseAll}>全部折叠</button>
-            <span className="ml-2 text-muted-foreground">显示 {totalFiltered}/{events.length} 条</span>
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={collapseAll}>{t("storySimulation.collapseAll")}</button>
+            <span className="ml-2 text-muted-foreground">{t("components.storySim.debugPanels.showingCount", { filtered: totalFiltered, total: events.length })}</span>
           </div>
         </div>
       )}
@@ -91,15 +99,14 @@ function SimulatingTimelineStreamTab(props: {
           <div className="space-y-3">
             {groupedEvents.map(({ nodeIndex, nodeInfo, events: nodeEvents }) => {
               const isCollapsed = collapsedNodes.has(nodeIndex)
-              const phase = nodeInfo?.phase || "起"
               const nodeTitle = nodeInfo?.title || t("storySimulation.nodeTitle", { index: nodeIndex + 1 })
               return (
                 <div key={nodeIndex} className="rounded-md border bg-background/50">
                   <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent/50" onClick={() => toggleNode(nodeIndex)}>
                     {isCollapsed ? <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />}
-                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{PHASE_LABELS[phase] || phase}</span>
-                    <span className="text-sm font-medium">节点 {nodeIndex + 1}：{nodeTitle}</span>
-                    <span className="ml-auto text-xs text-muted-foreground">{nodeEvents.length} 条事件</span>
+                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{resolvePhaseLabel(nodeInfo?.phase, t)}</span>
+                    <span className="text-sm font-medium">{t("storySimulation.nodeWithTitle", { index: nodeIndex + 1, title: nodeTitle })}</span>
+                    <span className="ml-auto text-xs text-muted-foreground">{t("components.storySim.debugPanels.nodeEventCount", { count: nodeEvents.length })}</span>
                   </button>
                   {!isCollapsed && (
                     <div className="space-y-1.5 border-t px-3 py-2">
@@ -209,7 +216,7 @@ export function SimulatingTimelinePanel(props: {
           <div className="text-xs text-muted-foreground">{clamped}%</div>
           {onCancel && (
             <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={cancelling} className="h-7 text-xs">
-              {cancelling ? t("storySimulation.cancelling") : "取消推演"}
+              {cancelling ? t("storySimulation.cancelling") : t("components.storySim.debugPanels.cancelSimulation")}
             </Button>
           )}
         </div>
@@ -224,7 +231,7 @@ export function SimulatingTimelinePanel(props: {
               className={`rounded px-3 py-1.5 ${activeStreamView === tab.id ? "bg-background text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
               onClick={() => setActiveStreamView(tab.id)}
             >
-              {tab.label}
+              {t(tab.labelKey)}
             </button>
           ))}
         </div>
@@ -273,7 +280,7 @@ export function ProcessDebugPanel({
   if (!latestTrace) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        等待推演过程数据...
+        {t("components.storySim.debugPanels.waitingTraceData")}
       </div>
     );
   }
@@ -317,22 +324,23 @@ export function ProcessDebugPanel({
             >
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-                  {trace.type === "round-plan" ? t("storySimulation.traceRoundPlan") : "事件写入"}
+                  {trace.type === "round-plan" ? t("storySimulation.traceRoundPlan") : t("components.storySim.debugPanels.traceEventWrite")}
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  节点 {trace.nodeIndex + 1}：{trace.nodeTitle}
+                  {t("storySimulation.nodeWithTitle", { index: trace.nodeIndex + 1, title: trace.nodeTitle })}
                 </span>
                 <span className="text-xs text-muted-foreground">
                   R{trace.round + 1}
                 </span>
                 {trace.strategy && (
                   <span className="text-xs text-muted-foreground">
-                    策略：
-                    {trace.strategy === "all-agents"
-                      ? t("storySimulation.strategyAll")
-                      : trace.strategy === "subset"
-                        ? t("storySimulation.strategySubset")
-                        : t("storySimulation.strategyNone")}
+                    {t("components.storySim.debugPanels.strategyLabel", {
+                      value: trace.strategy === "all-agents"
+                        ? t("storySimulation.strategyAll")
+                        : trace.strategy === "subset"
+                          ? t("storySimulation.strategySubset")
+                          : t("storySimulation.strategyNone"),
+                    })}
                   </span>
                 )}
               </div>
@@ -361,7 +369,7 @@ export function ProcessDebugPanel({
 
               <div className="rounded border bg-muted/20 p-2">
                 <div className="mb-1 text-xs font-medium">
-                  Blackboard 可见事件
+                  {t("components.storySim.debugPanels.blackboardVisibleEvents")}
                 </div>
                 <div className="grid gap-1 md:grid-cols-2">
                   {trace.visibilityByAgent.map((agent) => (
@@ -372,7 +380,7 @@ export function ProcessDebugPanel({
                       <span className="font-medium text-foreground">
                         {agent.agentName}
                       </span>
-                      <span> 可见事件 {agent.visibleEventCount ?? 0} 条</span>
+                      <span>{" "}{t("components.storySim.debugPanels.agentVisibleEventCount", { count: agent.visibleEventCount ?? 0 })}</span>
                       {agent.recentEvents && agent.recentEvents.length > 0 && (
                         <div className="mt-0.5 flex max-h-12 flex-wrap gap-1 overflow-y-auto">
                           {agent.recentEvents.map((event) => (

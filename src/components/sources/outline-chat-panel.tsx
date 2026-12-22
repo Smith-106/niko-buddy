@@ -1,5 +1,6 @@
 import React, { useRef, useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { X, Save, Copy, RefreshCw, FileText, Plus, Trash2, Layers } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { flushStreamingContent, useOutlineChatStore, type OutlineChatMessage } from "@/stores/outline-chat-store"
@@ -56,9 +57,9 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
       if (!read.ok) continue
       try {
         const content = read.content
-        const trimmed = content.length > 3000 ? content.slice(0, 3000) + "\n...(已截断)" : content
+        const trimmed = content.length > 3000 ? `${content.slice(0, 3000)}\n${i18n.t("components.sources.outlineChatPanel.truncatedSuffix")}` : content
         sections.push(`【${file.name.replace(/\.md$/, "")}】\n${trimmed}`)
-        sources.push(`大纲: ${file.name.replace(/\.md$/, "")}`)
+        sources.push(i18n.t("components.sources.outlineChatPanel.sourceOutline", { name: file.name.replace(/\.md$/, "") }))
       } catch (err) {
         logger.warn("OutlineChatPanel", "format outline section failed", { file: file.name, error: toErrorMessage(err) })
       }
@@ -87,9 +88,10 @@ async function loadOutlineContext(projectPath: string): Promise<{ context: strin
       if (!read.ok) continue
       try {
         const content = read.content
-        const preview = content.length > 1500 ? content.slice(0, 1500) + "\n...(已截断)" : content
-        sections.push(`【章节:${file.name.replace(/\.md$/, "")}】\n${preview}`)
-        sources.push(`章节: ${file.name.replace(/\.md$/, "")}`)
+        const preview = content.length > 1500 ? `${content.slice(0, 1500)}\n${i18n.t("components.sources.outlineChatPanel.truncatedSuffix")}` : content
+        const chapterName = file.name.replace(/\.md$/, "")
+        sections.push(`${i18n.t("components.sources.outlineChatPanel.chapterSectionHeader", { name: chapterName })}\n${preview}`)
+        sources.push(i18n.t("components.sources.outlineChatPanel.sourceChapter", { name: chapterName }))
       } catch (err) {
         logger.warn("OutlineChatPanel", "format chapter section failed", { file: file.name, error: toErrorMessage(err) })
       }
@@ -132,11 +134,14 @@ function separateThinking(text: string): { thinking: string | null; answer: stri
 }
 
 const OutlineThinkingBlock = React.memo(function OutlineThinkingBlock({ content, open }: { content: string; open: boolean }) {
+  const { t } = useTranslation()
   return (
     <div className="mb-2 rounded-md border border-dashed border-warning/40 bg-warning/10 px-3 py-2 text-xs dark:bg-warning/15 min-h-[3rem]">
       <div className="mb-1.5 flex items-center gap-1.5 text-warning-foreground">
         <span className={open ? "animate-pulse" : undefined}>💭</span>
-        <span className="font-medium">{open ? "思考中..." : "思考过程"}</span>
+        <span className="font-medium">
+          {open ? t("components.sources.outlineChatPanel.thinking") : t("components.sources.outlineChatPanel.thinkingProcess")}
+        </span>
       </div>
       <div className="max-h-72 overflow-y-auto border-t border-warning/25 pt-2 pr-1 whitespace-pre-wrap break-words font-mono leading-5 text-foreground/85">
         {content}
@@ -170,6 +175,7 @@ const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
   onCopy,
   onRegenerate,
 }: OutlineAssistantMessageProps) {
+  const { t } = useTranslation()
   const [editApplied, setEditApplied] = useState(false)
   const [editResults, setEditResults] = useState<import("@/lib/novel/agent").FileEditResult[]>([])
   const [editDismissed, setEditDismissed] = useState(false)
@@ -223,7 +229,7 @@ const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
         <details className="mt-2 border-t pt-2">
           <summary className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             <FileText className="h-3 w-3 shrink-0" />
-            引用资料（{msg.sources.length}）
+            {t("components.sources.outlineChatPanel.referencedSources", { count: msg.sources.length })}
           </summary>
           <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
             {msg.sources.map((src, si) => <li key={si}>• {src}</li>)}
@@ -234,16 +240,16 @@ const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
       {actionContent && !isStreaming ? (
         <div className="mt-2 flex flex-wrap gap-2 border-t pt-2">
           <button onClick={() => void onSaveAsOutline(actionContent)} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs hover:bg-accent">
-            <Save className="h-3 w-3 shrink-0" /> 保存为大纲
+            <Save className="h-3 w-3 shrink-0" /> {t("components.sources.outlineChatPanel.saveAsOutline")}
           </button>
-          <button onClick={() => onUnpackOutline(actionContent)} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs text-primary hover:bg-accent" title="将本大纲自动解构为 chapters 章节骨架文件">
-            <Layers className="h-3 w-3 shrink-0" /> 解构铺排章节
+          <button onClick={() => onUnpackOutline(actionContent)} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs text-primary hover:bg-accent" title={t("components.sources.outlineChatPanel.unpackOutlineTooltip")}>
+            <Layers className="h-3 w-3 shrink-0" /> {t("components.sources.outlineChatPanel.unpackOutline")}
           </button>
           <button onClick={() => onCopy(actionContent, msg.id)} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs hover:bg-accent">
-            <Copy className="h-3 w-3 shrink-0" /> {isCopied ? "已复制" : "复制"}
+            <Copy className="h-3 w-3 shrink-0" /> {isCopied ? t("components.sources.outlineChatPanel.copied") : t("components.sources.outlineChatPanel.copy")}
           </button>
           <button onClick={() => void onRegenerate(index)} disabled={isStreaming} className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50">
-            <RefreshCw className="h-3 w-3 shrink-0" /> 重新生成
+            <RefreshCw className="h-3 w-3 shrink-0" /> {t("components.sources.outlineChatPanel.regenerate")}
           </button>
         </div>
       ) : null}
@@ -278,8 +284,9 @@ const OutlineFloatingStreamBubble = React.memo(function OutlineFloatingStreamBub
   )
 })
 
-const NO_USABLE_LLM_NOTICE =
-  "请先在设置中配置可用的AI模型（API Key 和模型名称），或在AI会话中选择一个模型。"
+function getNoUsableLlmNotice(): string {
+  return i18n.t("components.sources.outlineChatPanel.noUsableLlmNotice")
+}
 
 async function assembleOutlineContextWithWeb(
   projectPath: string,
@@ -313,8 +320,8 @@ async function resolveOutlineEditIntentPayload(prompt: string, projectPath: stri
     const { readScopeFileContents } = await import("@/lib/novel/agent")
     const filesWithContent = await readScopeFileContents(projectPath, "outlines")
     fileListStr = filesWithContent.length > 0
-      ? `\n\n## 当前大纲文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
-      : "\n\n## 当前大纲文件列表\n(暂无大纲文件)"
+      ? `\n\n${i18n.t("components.sources.outlineChatPanel.currentOutlinesHeading")}\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
+      : `\n\n${i18n.t("components.sources.outlineChatPanel.noOutlineFilesSection")}`
   }
   return { hasEditIntent, agentSuffix, fileListStr }
 }
@@ -376,7 +383,7 @@ function handleOutlineStreamError(
   } else {
     const errorMsg = toErrorMessage(err)
     if (errorMsg && !isAbortLikeError(err)) {
-      replaceLastAssistant(convId, `生成失败：${errorMsg}`)
+      replaceLastAssistant(convId, i18n.t("components.sources.outlineChatPanel.generateFailed", { error: errorMsg }))
     } else if (removeLastMessage) {
       removeLastMessage(convId)
     }
@@ -551,7 +558,7 @@ async function runOutlineSendFlow(convId: string, prompt: string, deps: OutlineS
     stream.assistantAdded = true
 
     if (hasEditIntent) {
-      const systemPrompt = `你是一个专业的小说大纲编辑助手。以下是当前小说的大纲、章节内容和用户明确要求检索的网页资料，请根据用户的问题进行大纲相关的讨论和创作。\n\n${outlineContext}${agentSuffix}${fileListStr}`
+      const systemPrompt = `${i18n.t("components.sources.outlineChatPanel.editSystemPrompt")}\n\n${outlineContext}${agentSuffix}${fileListStr}`
       await streamOutlineEditChat(effectiveLlmConfig, systemPrompt, historyMessages, stream.controller.signal, appendToResult)
     } else {
       await runDeepOutlineGeneration(
@@ -573,7 +580,7 @@ async function runOutlineSendFlow(convId: string, prompt: string, deps: OutlineS
       enabled: true,
       repairWithAi: ({ content, maxTokens }) =>
         repairMarkdownFormatWithAi({ content, llmConfig: effectiveLlmConfig, signal: stream.controller.signal, maxTokens }),
-      onFailure: () => { toast.info("Markdown 格式自动修复未完全通过，已保留内容最完整的版本。") },
+      onFailure: () => { toast.info(i18n.t("components.sources.outlineChatPanel.markdownRepairFallback")) },
     })
     if (stream.finalized || stream.controller.signal.aborted) return
     stream.finalized = true
@@ -620,7 +627,7 @@ async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: 
     const { context, sources } = await loadOutlineContext(deps.projectPath)
     if (stream.finalized || stream.controller.signal.aborted) return
     const chatMessages: ChatMessage[] = targetMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
-    const lastUserRequest = [...targetMessages].reverse().find((m) => m.role === "user")?.content ?? "请基于已有大纲重新生成。"
+    const lastUserRequest = [...targetMessages].reverse().find((m) => m.role === "user")?.content ?? i18n.t("components.sources.outlineChatPanel.regenerateFallbackPrompt")
     let result = ""
     const deepStream = createDeepThinkingStreamRenderer()
     const updateDeepResult = (content: string) => {
@@ -674,6 +681,7 @@ const OutlineChatHeader = React.memo(function OutlineChatHeader(props: {
   onDeleteConversation: (id: string) => void
   onClose: () => void
 }) {
+  const { t } = useTranslation()
   const { conversations, activeConversationId, saveStatus, newChatTitle } = props
   return (
     <div className="flex items-center gap-1 border-b px-2 py-1.5 overflow-x-auto min-w-0">
@@ -696,7 +704,7 @@ const OutlineChatHeader = React.memo(function OutlineChatHeader(props: {
           <Trash2
             role="button"
             tabIndex={0}
-            aria-label="删除会话"
+            aria-label={t("components.sources.outlineChatPanel.deleteConversation")}
             className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 hover:text-destructive focus:opacity-100"
             onClick={(e) => { e.stopPropagation(); props.onDeleteConversation(conv.id) }}
             onKeyDown={(e) => {
@@ -707,13 +715,13 @@ const OutlineChatHeader = React.memo(function OutlineChatHeader(props: {
               }
             }}
           >
-            <title>删除会话</title>
+            <title>{t("components.sources.outlineChatPanel.deleteConversation")}</title>
           </Trash2>
         </button>
       ))}
       <div className="ml-auto flex items-center gap-1 shrink-0">
         {saveStatus && <span className="text-xs text-muted-foreground">{saveStatus}</span>}
-        <button onClick={props.onClose} aria-label="关闭" className="rounded p-1 text-muted-foreground hover:bg-accent">
+        <button onClick={props.onClose} aria-label={t("common.close")} className="rounded p-1 text-muted-foreground hover:bg-accent">
           <X className="h-3.5 w-3.5 shrink-0" />
         </button>
       </div>
@@ -732,6 +740,7 @@ const OutlineChatMessageList = React.memo(function OutlineChatMessageList(props:
   onCopy: (content: string, id: string) => void
   onRegenerate: (index: number) => Promise<void>
 }) {
+  const { t } = useTranslation()
   const {
     scrollRef, activeMessages, isStreaming, copied, projectPath,
     onSaveAsOutline, onUnpackOutline, onCopy, onRegenerate,
@@ -746,7 +755,7 @@ const OutlineChatMessageList = React.memo(function OutlineChatMessageList(props:
     <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
       {activeMessages.length === 0 && !isStreaming ? (
         <p className="text-center text-xs text-muted-foreground py-8">
-          输入关于大纲的问题或指令，AI 会基于当前大纲和章节内容进行回答和创作。
+          {t("components.sources.outlineChatPanel.emptyHint")}
         </p>
       ) : null}
       {activeMessages.map((msg, i) => {
@@ -960,7 +969,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     const effectiveLlmConfig = resolveNovelModel(llmConfig, novelConfig, "writing")
     if (!hasUsableLlm(effectiveLlmConfig)) {
       const convId = activeConversationId ?? createConversation()
-      addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: NO_USABLE_LLM_NOTICE })
+      addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: getNoUsableLlmNotice() })
       return
     }
     const convId = activeConversationId ?? createConversation()
@@ -971,7 +980,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, createConversation, activeStreamRef, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
 
   const handleGenerateSection = useCallback((title: string, requestHint: string) => {
-    void handleSend(`请继续生成「${title}」。${requestHint} 请基于已有大纲、章节内容和项目记忆直接输出该分项内容，结构清晰，可保存为大纲。`)
+    void handleSend(i18n.t("components.sources.outlineChatPanel.generateSectionPrompt", { title, requestHint }))
   }, [handleSend])
 
   const handleSendFromComposer = useCallback((text: string) => {
@@ -986,7 +995,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     if (!project || isStreaming || !activeConversationId) return
     const effectiveLlmConfig = resolveNovelModel(llmConfig, novelConfig, "writing")
     if (!hasUsableLlm(effectiveLlmConfig)) {
-      addMessage(activeConversationId, { id: crypto.randomUUID(), role: "assistant", content: NO_USABLE_LLM_NOTICE })
+      addMessage(activeConversationId, { id: crypto.randomUUID(), role: "assistant", content: getNoUsableLlmNotice() })
       return
     }
     await runOutlineRegenerateFlow(activeConversationId, msgIndex, {
@@ -1006,12 +1015,12 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
 
   const handleSaveAsOutline = useCallback(async (content: string) => {
     if (!project) return
-    setSaveStatus("保存中...")
+    setSaveStatus(i18n.t("components.sources.outlineChatPanel.saving"))
     try {
       const fileName = await saveOutlineContentToDisk(project.path, content)
-      setSaveStatus(`已保存：${fileName}`)
+      setSaveStatus(i18n.t("components.sources.outlineChatPanel.savedStatus", { fileName }))
     } catch (err) {
-      setSaveStatus(`保存失败：${toErrorMessage(err)}`)
+      setSaveStatus(i18n.t("components.sources.outlineChatPanel.saveFailedStatus", { error: toErrorMessage(err) }))
     }
   }, [project])
 

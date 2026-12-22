@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, renderHook } from "@testing-library/react"
 import type { TFunction } from "i18next"
+import i18n from "@/i18n"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { WikiPageInfo } from "./knowledge-tree-helpers"
 
@@ -97,8 +98,7 @@ import {
   type PreparedRenamePlan,
 } from "./knowledge-tree-actions"
 
-const fakeT = ((key: string, opts?: Record<string, unknown>) =>
-  opts?.defaultValue ? String(opts.defaultValue) : key) as unknown as TFunction
+const fakeT = i18n.t.bind(i18n) as unknown as TFunction
 
 const project: WikiProject = { id: "p1", name: "测试书", path: "/proj" }
 

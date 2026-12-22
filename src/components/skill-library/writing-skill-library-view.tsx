@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
+import i18n from "@/i18n"
 import { listDirectory, pickOpen, pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -25,23 +26,22 @@ import {
   type WritingSkillLibraryLabels,
 } from "./writing-skill-library-sections"
 
-// M12-2 切片过渡公开导出：实现已迁至 ./writing-skill-sidebar-panel，本路径保持兼容。
-export { WritingSkillLibrarySidebarPanel } from "./writing-skill-sidebar-panel"
-
-const WRITING_SKILL_LABELS: WritingSkillLibraryLabels = {
-  emptySkillsHint: "还没有写作技能。请在左侧新建技能。",
-  linkedBadge: "引用",
-  participateAiChat: "参与 AI 会话",
-  exportBtn: "导出",
-  cloneEditableBtn: "复制为可编辑技能",
-  deleteBtn: "删除",
-  categoryLabel: "分类",
-  reloadLinkedBtn: "重新读取",
-  linkedRealtimeNotice: "此 Skill 为外部引用，内容实时读取",
-  savingBtn: "保存中...",
-  saveBtn: "保存",
-  bundleDestHint: "导入落点：用户资产域（跨项目共享，项目内仅保存引用）",
-  chooseBundleBtn: "选择技能包…",
+function getWritingSkillLabels(t: TFunction): WritingSkillLibraryLabels {
+  return {
+    emptySkillsHint: t("components.skillLibrary.writingView.emptySkillsHint"),
+    linkedBadge: t("components.skillLibrary.writingView.linkedBadge"),
+    participateAiChat: t("components.skillLibrary.writingView.participateAiChat"),
+    exportBtn: t("components.skillLibrary.writingView.exportBtn"),
+    cloneEditableBtn: t("components.skillLibrary.writingView.cloneEditableBtn"),
+    deleteBtn: t("common.delete"),
+    categoryLabel: t("components.skillLibrary.writingView.categoryLabel"),
+    reloadLinkedBtn: t("components.skillLibrary.writingView.reloadLinkedBtn"),
+    linkedRealtimeNotice: t("components.skillLibrary.writingView.linkedRealtimeNotice"),
+    savingBtn: t("components.skillLibrary.writingView.savingBtn"),
+    saveBtn: t("common.save"),
+    bundleDestHint: t("components.skillLibrary.writingView.bundleDestHint"),
+    chooseBundleBtn: t("components.skillLibrary.writingView.chooseBundleBtn"),
+  }
 }
 
 function useUserAssetDestRoot(): string | null {
@@ -119,7 +119,7 @@ async function registerSkillBundleToConfig(params: {
       discovered.push(normalizeUserSkill({
         id: `bundle:${result.id}:${slug}`,
         name,
-        description: description || `来自技能包 ${result.name} (${result.version})`,
+        description: description || i18n.t("components.skillLibrary.writingView.fromBundleDesc", { name: result.name, version: result.version }),
         content: "",
         contentCache: (body.trim() || raw.trim()).slice(0, 12000),
         source: "linked",
@@ -300,6 +300,7 @@ interface WritingSkillCrudActionsParams {
   canSaveDraft: boolean
   saving: boolean
   bundleDestRoot: string | null
+  t: TFunction
   setConfig: Dispatch<SetStateAction<UserSkillConfig | null>>
   setDraftDirty: (dirty: boolean) => void
   setMessage: Dispatch<SetStateAction<string>>
@@ -317,19 +318,20 @@ function createSkillBundleImportActions(params: Pick<
   | "selectedSkillId"
   | "draft"
   | "bundleDestRoot"
+  | "t"
   | "setMessage"
   | "setBundlePath"
   | "setBundleDialogOpen"
   | "setBundleRefreshToken"
   | "persist"
 >) {
-  const { project, config, selectedSkillId, draft, bundleDestRoot, setMessage, setBundlePath, setBundleDialogOpen, setBundleRefreshToken, persist } = params
+  const { project, config, selectedSkillId, draft, bundleDestRoot, t, setMessage, setBundlePath, setBundleDialogOpen, setBundleRefreshToken, persist } = params
 
   async function handleOpenBundleImport() {
     const selected = await pickOpen({
       multiple: false,
-      title: "选择技能包（.zip）",
-      filters: [{ name: "技能包", extensions: ["zip"] }],
+      title: t("components.skillLibrary.writingView.pickBundleTitle"),
+      filters: [{ name: t("components.skillLibrary.writingView.bundleFilterName"), extensions: ["zip"] }],
     })
     if (!selected || typeof selected !== "string") return
     setBundlePath(selected)
@@ -355,30 +357,30 @@ function createSkillBundleImportActions(params: Pick<
     })
     if (merged && discovered.length > 0) {
       await persist(merged, discovered[0].id)
-      setMessage(`已从技能包「${result.name}」自动注册 ${discovered.length} 条可复用技能`)
+      setMessage(t("components.skillLibrary.writingView.bundleRegistered", { name: result.name, count: discovered.length }))
     }
   }
 
   async function handleExportSkillBundle(activeProject: NonNullable<WikiState["project"]>, activeConfig: UserSkillConfig) {
     const targetIds = selectedSkillId ? [selectedSkillId] : activeConfig.skills.map((s) => s.id)
     if (targetIds.length === 0) {
-      setMessage("暂无可导出的技能")
+      setMessage(t("components.skillLibrary.writingView.noExportableSkills"))
       return
     }
     try {
       const outZip = await pickSave({
         defaultPath: `${selectedSkillId ?? "skills"}.nbskill.zip`,
-        filters: [{ name: "技能包 (.zip)", extensions: ["zip"] }],
+        filters: [{ name: t("components.skillLibrary.writingView.bundleZipFilterName"), extensions: ["zip"] }],
       })
       if (!outZip) return
       const sourceRoot = bundleDestRoot ?? `${activeProject.path.replace(/[\\/]+$/, "")}/.niko-buddy/skills`
       const exported = await exportSkillBundle(targetIds, sourceRoot, outZip)
-      setMessage(`已导出技能包（${exported.file_count} 个文件，${exported.total_bytes} B）`)
+      setMessage(t("components.skillLibrary.writingView.bundleExported", { files: exported.file_count, bytes: exported.total_bytes }))
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to export skill bundle", {
         error: toErrorMessage(err),
       })
-      setMessage(`导出技能包失败：${toErrorMessage(err)}`)
+      setMessage(t("components.skillLibrary.writingView.bundleExportFailed", { error: toErrorMessage(err) }))
     }
   }
 
@@ -387,7 +389,7 @@ function createSkillBundleImportActions(params: Pick<
 
 /** 封装写作技能的保存、启停、克隆、删除、导出与外链重载动作。 */
 function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
-  const { project, config, selectedSkill, draft, draftDirty, saving, bundleDestRoot, setConfig, setDraftDirty, setMessage, persist } = params
+  const { project, config, selectedSkill, draft, draftDirty, saving, bundleDestRoot, t, setConfig, setDraftDirty, setMessage, persist } = params
   const bundleActions = createSkillBundleImportActions(params)
 
   async function handleCloneAsEditable() {
@@ -397,16 +399,16 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
       ? await loadLinkedSkillContent(selectedSkill, { projectPath: project.path, userAssetRoot: bundleDestRoot ?? undefined })
       : selectedSkill.content
     const { config: nextConfig, cloned } = cloneSkillAsEditable(config, selectedSkill.id, resolvedContent)
-    if (!cloned) { setMessage("源技能内容为空，无法复制为可编辑技能"); return }
+    if (!cloned) { setMessage(t("components.skillLibrary.writingView.cloneEmptyError")); return }
     await persist(nextConfig, cloned.id)
-    setMessage(`已创建可编辑副本「${cloned.name}」`)
+    setMessage(t("components.skillLibrary.writingView.cloneCreated", { name: cloned.name }))
   }
 
   async function handleSaveSkill() {
     const activeSkill = selectedSkill!
     const name = draft.draftName.trim()
-    if (!name) { setMessage("Skill 名称不能为空"); return }
-    if (!draft.isLinkedSkill && !draft.draftContent.trim()) { setMessage("规则正文不能为空"); return }
+    if (!name) { setMessage(t("components.skillLibrary.writingView.nameRequired")); return }
+    if (!draft.isLinkedSkill && !draft.draftContent.trim()) { setMessage(t("components.skillLibrary.writingView.contentRequired")); return }
     const patch: Partial<Pick<UserSkill, "name" | "description" | "kind" | "stages" | "modes" | "content" | "priority" | "tags" | "categoryId">> = {
       name,
       description: draft.draftDescription.trim(),
@@ -432,7 +434,7 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
     const activeSkill = selectedSkill!
     if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
-    const confirmed = await requestConfirm(`确定删除「${activeSkill.name}」吗？删除后无法恢复。`)
+    const confirmed = await requestConfirm(t("components.skillLibrary.writingView.confirmDelete", { name: activeSkill.name }))
     if (!confirmed) return
     const next = deleteWritingSkill(config!, activeSkill.id)
     await persist(next, next.selectedSkillId)
@@ -444,17 +446,17 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
       const jsonStr = exportSkillToJson(activeSkill)
       const filePath = await pickSave({
         defaultPath: `${activeSkill.name}.json`,
-        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+        filters: [{ name: t("components.skillLibrary.writingView.jsonFileFilter"), extensions: ["json"] }],
       })
       if (!filePath) return
       await writeFileAtomic(filePath, jsonStr)
-      setMessage("导出成功")
+      setMessage(t("components.skillLibrary.writingView.exportSuccess"))
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to export writing skill JSON", {
         skillId: activeSkill.id,
         error: toErrorMessage(err),
       })
-      setMessage("导出 Skill 失败")
+      setMessage(t("components.skillLibrary.writingView.exportFailed"))
     }
   }
 
@@ -466,13 +468,13 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
       const updatedSkill = { ...activeSkill, content }
       setConfig({ ...activeConfig, skills: activeConfig.skills.map((s) => (s.id === activeSkill.id ? updatedSkill : s)) })
       draft.setDraftContent(content)
-      setMessage("已重新读取内容")
+      setMessage(t("components.skillLibrary.writingView.reloadedContent"))
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to reload linked skill content", {
         skillId: activeSkill.id,
         error: toErrorMessage(err),
       })
-      setMessage("读取内容失败")
+      setMessage(t("components.skillLibrary.writingView.reloadContentFailed"))
     }
   }
 
@@ -524,6 +526,7 @@ function createWritingSkillPersist(deps: {
   setDraftDirty: (dirty: boolean) => void
   setMessage: Dispatch<SetStateAction<string>>
   bumpDataVersion: () => void
+  t: TFunction
 }) {
   return async function persist(nextConfig: UserSkillConfig, nextSelectedSkillId = deps.selectedSkillId) {
     deps.setSaving(true)
@@ -532,13 +535,13 @@ function createWritingSkillPersist(deps: {
       deps.setConfig(nextConfig)
       deps.setSelectedSkillId(nextSelectedSkillId)
       deps.setDraftDirty(false)
-      deps.setMessage("已保存")
+      deps.setMessage(deps.t("components.skillLibrary.writingView.saved"))
       deps.bumpDataVersion()
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to save writing skill config", {
         error: toErrorMessage(err),
       })
-      deps.setMessage("写作技能保存失败")
+      deps.setMessage(deps.t("components.skillLibrary.writingView.saveFailed"))
     } finally {
       deps.setSaving(false)
     }
@@ -571,8 +574,9 @@ export function WritingSkillLibraryView() {
   const enabledSkillIds = new Set(resolveEnabledWritingSkills(config ?? EMPTY_USER_SKILL_CONFIG).map((skill) => skill.id))
   const selectedEnabled = selectedSkill ? enabledSkillIds.has(selectedSkill.id) : false
   const canSaveDraft = Boolean(project && config && selectedSkill && draft.draftChanged && !saving)
+  const labels = useMemo(() => getWritingSkillLabels(t), [t])
   const persist = createWritingSkillPersist({
-    project, selectedSkillId, setSaving, setConfig, setSelectedSkillId, setDraftDirty, setMessage, bumpDataVersion,
+    project, selectedSkillId, setSaving, setConfig, setSelectedSkillId, setDraftDirty, setMessage, bumpDataVersion, t,
   })
   const mdPreview = useMemo(
     () => buildSafeSkillMdPreview(mdPanelOpen, selectedSkill, draft.draftContent, t),
@@ -583,7 +587,7 @@ export function WritingSkillLibraryView() {
     draftDirty, saving, pasteMarkdown, t, setDraftDirty, setPasteMarkdown, setMessage, persist,
   })
   const crud = createWritingSkillCrudActions({
-    project, config, selectedSkill, selectedSkillId, draft, draftDirty, canSaveDraft, saving, bundleDestRoot,
+    project, config, selectedSkill, selectedSkillId, draft, draftDirty, canSaveDraft, saving, bundleDestRoot, t,
     setConfig, setDraftDirty, setMessage, setBundlePath, setBundleDialogOpen, setBundleRefreshToken, persist,
   })
 
@@ -592,7 +596,7 @@ export function WritingSkillLibraryView() {
       <div className="shrink-0 border-b px-5 py-4">
         <h1 className="text-lg font-semibold">{t("skillLibrary.writingSkill")}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{t("skillLibrary.writingEditHint")}</p>
-        {!project ? <p className="mt-1 text-sm text-destructive">请先打开项目</p> : null}
+        {!project ? <p className="mt-1 text-sm text-destructive">{t("components.skillLibrary.writingView.openProjectFirst")}</p> : null}
       </div>
       <div
         role="region"
@@ -604,7 +608,7 @@ export function WritingSkillLibraryView() {
           <div className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{loadError}</div>
         ) : !selectedSkill ? (
           <WritingSkillEmptyState
-            canImport={Boolean(config && project)} saving={saving} emptyHint={WRITING_SKILL_LABELS.emptySkillsHint} t={t}
+            canImport={Boolean(config && project)} saving={saving} emptyHint={labels.emptySkillsHint} t={t}
             onImportMdFile={() => void mdActions.handleImportSkillMdFile()}
             onToggleMdPanel={() => setMdPanelOpen((v) => !v)}
           />
@@ -612,7 +616,7 @@ export function WritingSkillLibraryView() {
           <WritingSkillEditorForm
             config={config} selectedSkill={selectedSkill} selectedEnabled={selectedEnabled} draft={draft}
             draftDirty={draftDirty} canSaveDraft={canSaveDraft} mdPanelOpen={mdPanelOpen}
-            hasProject={Boolean(project)} saving={saving} message={message} labels={WRITING_SKILL_LABELS} t={t}
+            hasProject={Boolean(project)} saving={saving} message={message} labels={labels} t={t}
             onToggleEnabled={(enabled) => void crud.handleToggleEnabled(enabled)}
             onExportSkill={() => void crud.handleExportSkill()}
             onExportSkillMd={() => void mdActions.handleExportSkillMd()}
@@ -640,7 +644,7 @@ export function WritingSkillLibraryView() {
         <WritingSkillPackSection
           config={config} categoryId={draft.draftCategoryId || config.categories[0]?.id || ""}
           bundleDestRoot={bundleDestRoot} projectPath={project.path} bundleRefreshToken={bundleRefreshToken}
-          labels={WRITING_SKILL_LABELS} t={t}
+          labels={labels} t={t}
           onOpenBundleImport={() => void crud.handleOpenBundleImport()}
           onExportSkillBundle={() => void crud.handleExportSkillBundle(project, config)}
           onPackImported={(result) => void crud.handlePackImported(result)}

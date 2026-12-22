@@ -293,6 +293,7 @@ function SceneBeatsChapterRail({
         <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
         <input
           type="search"
+          aria-label={t("visualStudio.sceneBeats.searchChaptersPlaceholder")}
           data-testid="scene-beats-search"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
@@ -539,6 +540,7 @@ function SceneBeatsEditorHeader({
           </span>
           <input
             type="text"
+            aria-label={t("visualStudio.sceneBeats.fieldChapterTitlePlaceholder")}
             data-testid="scene-beats-chapter-title-input"
             value={title}
             onChange={(e) => onTitleChange(e.target.value)}

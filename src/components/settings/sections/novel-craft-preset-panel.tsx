@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { BUILT_IN_CRAFT_PRESETS, applyCraftPresetToProject, computeMissingPresetSkills, computeRuntimeSkillBudgetTokens, loadCraftPresetJournal, loadCustomCraftPresets, loadUserSkillConfig, parseCustomCraftPresetsJson, resolveEnabledWritingSkills, rollbackLastCraftPreset, saveCustomCraftPresets } from "@/lib/novel/skills"
+import { BUILT_IN_CRAFT_PRESETS, DEFAULT_BUILTIN_WRITING_SKILLS, applyCraftPresetToProject, computeMissingPresetSkills, computeRuntimeSkillBudgetTokens, loadCraftPresetJournal, loadCustomCraftPresets, loadUserSkillConfig, parseCustomCraftPresetsJson, resolveBuiltinSkillTagDisplayLabel, resolveBuiltinWritingSkillDisplayName, resolveEnabledWritingSkills, rollbackLastCraftPreset, saveCustomCraftPresets } from "@/lib/novel/skills"
 import type { CraftPresetDefinition, CraftPresetJournalEntry, UserSkill } from "@/lib/novel/skills"
 import { estimateTokens } from "@/lib/token-estimator"
 import { toErrorMessage } from "@/lib/utils"
@@ -20,6 +20,8 @@ export interface NovelCraftPresetPanelProps {
   windowTokens?: number
   onPresetApplied: (nextNovelConfig: NovelConfig) => void
   onRollbackApplied: () => Promise<void>
+  /** 由外层折叠容器承接标题与外框时设为 true，避免重复 h3 与双层边框。 */
+  hideHeader?: boolean
 }
 
 export function NovelCraftPresetPanel({
@@ -28,6 +30,7 @@ export function NovelCraftPresetPanel({
   availableSkills,
   onPresetApplied,
   onRollbackApplied,
+  hideHeader = false,
 }: NovelCraftPresetPanelProps) {
   const { t } = useTranslation()
   const [customPresets, setCustomPresets] = useState<CraftPresetDefinition[]>([])
@@ -104,8 +107,9 @@ export function NovelCraftPresetPanel({
       setJournalEntries(journal.entries)
       toast.success(
         t("novel.craftPreset.applySuccess", {
-          name: selectedPreset.name,
-          defaultValue: "已原子应用流派预设「{{name}}」",
+          name: t(`novel.craftPreset.presets.${selectedPreset.id}.name`, {
+            defaultValue: selectedPreset.name,
+          }),
         }),
       )
     } catch (err) {
@@ -124,10 +128,7 @@ export function NovelCraftPresetPanel({
       const journal = await loadCraftPresetJournal(projectPath)
       setJournalEntries(journal.entries)
       toast.success(
-        t("novel.craftPreset.rollbackSuccess", {
-          name: res.presetName,
-          defaultValue: "已回滚流派预设「{{name}}」",
-        }),
+        t("novel.craftPreset.rollbackSuccess", { name: res.presetName }),
       )
     } catch (err) {
       toast.error(toErrorMessage(err))
@@ -151,10 +152,7 @@ export function NovelCraftPresetPanel({
         await saveCustomCraftPresets(projectPath, nextCustom)
       }
       toast.success(
-        t("novel.craftPreset.importSuccess", {
-          count: imported.length,
-          defaultValue: "已导入 {{count}} 套自定义工艺预设",
-        }),
+        t("novel.craftPreset.importSuccess", { count: imported.length }),
       )
     } catch (err) {
       toast.error(toErrorMessage(err))
@@ -164,39 +162,39 @@ export function NovelCraftPresetPanel({
   }
 
   return (
-    <div className="space-y-3 rounded-lg border p-4" data-testid="novel-craft-preset-panel">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className={NOVEL_GROUP_HEADING_CLASS}>
-            {t("novel.craftPreset.title", { defaultValue: "流派工艺预设（四文件原子事务 + 一键回滚）" })}
-          </h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t("novel.craftPreset.description", {
-              defaultValue: "一键配置主副写作专家、任务技能名单、围栏无损附加提示与默认书籍规则，并自动在 .niko-buddy/preset-backups 留存快照。",
-            })}
-          </p>
+    <div
+      className={hideHeader ? "space-y-3" : "space-y-3 rounded-lg border p-4"}
+      data-testid="novel-craft-preset-panel"
+    >
+      {hideHeader ? null : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className={NOVEL_GROUP_HEADING_CLASS}>
+              {t("novel.craftPreset.title")}
+            </h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("novel.craftPreset.description")}
+            </p>
+          </div>
+          {novelConfig.activeCraftPresetId ? (
+            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+              {t("novel.craftPreset.activeBadge", { id: novelConfig.activeCraftPresetId })}
+            </span>
+          ) : null}
         </div>
-        {novelConfig.activeCraftPresetId ? (
-          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
-            {t("novel.craftPreset.activeBadge", {
-              id: novelConfig.activeCraftPresetId,
-              defaultValue: "当前激活：{{id}}",
-            })}
-          </span>
-        ) : null}
-      </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <select
           data-testid="craft-preset-select"
-          aria-label={t("novel.craftPreset.selectAria", { defaultValue: "流派工艺预设" })}
+          aria-label={t("novel.craftPreset.selectAria")}
           value={selectedPresetId}
           onChange={(e) => setSelectedPresetId(e.target.value)}
           className="h-9 min-w-[260px] flex-1 rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
         >
           {allPresets.map((preset) => (
             <option key={preset.id} value={preset.id}>
-              {preset.name}
+              {t(`novel.craftPreset.presets.${preset.id}.name`, { defaultValue: preset.name })}
             </option>
           ))}
         </select>
@@ -208,8 +206,8 @@ export function NovelCraftPresetPanel({
           onClick={() => void handleApply()}
         >
           {busy
-            ? t("novel.craftPreset.applying", { defaultValue: "应用中..." })
-            : t("novel.craftPreset.apply", { defaultValue: "一键应用预设" })}
+            ? t("novel.craftPreset.applying")
+            : t("novel.craftPreset.apply")}
         </Button>
         <Button
           type="button"
@@ -219,7 +217,7 @@ export function NovelCraftPresetPanel({
           disabled={!projectPath || busy || !lastCommitted}
           onClick={() => void handleRollback()}
         >
-          {t("novel.craftPreset.rollback", { defaultValue: "回滚上次预设" })}
+          {t("novel.craftPreset.rollback")}
         </Button>
         <Button
           type="button"
@@ -229,7 +227,7 @@ export function NovelCraftPresetPanel({
           disabled={busy}
           onClick={() => fileInputRef.current?.click()}
         >
-          {t("novel.craftPreset.importJson", { defaultValue: "导入预设 JSON" })}
+          {t("novel.craftPreset.importJson")}
         </Button>
         <input
           ref={fileInputRef}
@@ -243,20 +241,26 @@ export function NovelCraftPresetPanel({
 
       <div className="space-y-1 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
         <div>
-          <strong className="text-foreground">{t("novel.craftPreset.genresLabel", { defaultValue: "适配题材：" })}</strong>
-          {selectedPreset.genres.join(" / ")}
+          <strong className="text-foreground">{t("novel.craftPreset.genresLabel")}</strong>
+          {t(`novel.craftPreset.presets.${selectedPreset.id}.genres`, {
+            defaultValue: selectedPreset.genres.join(" / "),
+          })}
         </div>
         <div>
-          <strong className="text-foreground">{t("novel.craftPreset.expertsLabel", { defaultValue: "主副专家：" })}</strong>
+          <strong className="text-foreground">{t("novel.craftPreset.expertsLabel")}</strong>
           {selectedPreset.primaryExpert}{selectedPreset.secondaryExpert ? ` + ${selectedPreset.secondaryExpert}` : ""}
         </div>
         <div>
-          <strong className="text-foreground">{t("novel.craftPreset.writingSkillsLabel", { defaultValue: "写作技能：" })}</strong>
-          {selectedPreset.taskSkillNames.writing.join(", ")}
+          <strong className="text-foreground">{t("novel.craftPreset.writingSkillsLabel")}</strong>
+          {selectedPreset.taskSkillNames.writing
+            .map((name) => resolveTaskSkillDisplayName(name, undefined, t))
+            .join(", ")}
         </div>
         <div>
-          <strong className="text-foreground">{t("novel.craftPreset.hintLabel", { defaultValue: "围栏提示：" })}</strong>
-          {selectedPreset.extraPromptHint}
+          <strong className="text-foreground">{t("novel.craftPreset.hintLabel")}</strong>
+          {t(`novel.craftPreset.presets.${selectedPreset.id}.hint`, {
+            defaultValue: selectedPreset.extraPromptHint,
+          })}
         </div>
       </div>
 
@@ -266,16 +270,13 @@ export function NovelCraftPresetPanel({
           className="space-y-1 rounded-md border border-warning/60 bg-warning/10 p-3 text-xs text-warning-foreground"
         >
           <div className="font-medium">
-            {t("novel.craftPreset.missingSkillsTitle", {
-              count: missingSkills.length,
-              defaultValue: "当前项目技能库缺少本预设依赖的 {{count}} 项技能：",
-            })}
+            {t("novel.craftPreset.missingSkillsTitle", { count: missingSkills.length })}
           </div>
-          <div className="font-mono break-words">{missingSkills.join(", ")}</div>
+          <div className="font-mono break-words">
+            {missingSkills.map((name) => resolveTaskSkillDisplayName(name, undefined, t)).join(", ")}
+          </div>
           <div>
-            {t("novel.craftPreset.missingSkillsHint", {
-              defaultValue: "请先前往「技能库 → 技能包」导入对应的 v2 .nbskill.json 或 .nbskill.zip 技能包，否则运行时将跳过缺失技能并在回放面板记录缺口。",
-            })}
+            {t("novel.craftPreset.missingSkillsHint")}
           </div>
         </div>
       ) : null}
@@ -286,10 +287,7 @@ export function NovelCraftPresetPanel({
           className="rounded-md border bg-muted/10 px-3 py-2 text-xs text-muted-foreground"
         >
           <summary className="cursor-pointer font-medium text-foreground">
-            {t("novel.craftPreset.historyTitle", {
-              count: journalEntries.length,
-              defaultValue: "预设应用与回滚历史（共 {{count}} 条）",
-            })}
+            {t("novel.craftPreset.historyTitle", { count: journalEntries.length })}
           </summary>
           <ul className="mt-2 space-y-1.5">
             {[...journalEntries].reverse().slice(0, 10).map((entry) => (
@@ -307,8 +305,8 @@ export function NovelCraftPresetPanel({
                     }`}
                   >
                     {entry.status === "committed"
-                      ? t("novel.craftPreset.statusCommitted", { defaultValue: "已生效" })
-                      : t("novel.craftPreset.statusRolledBack", { defaultValue: "已回滚" })}
+                      ? t("novel.craftPreset.statusCommitted")
+                      : t("novel.craftPreset.statusRolledBack")}
                   </span>
                   <span className="font-mono text-[11px]">{entry.appliedAt.slice(0, 19).replace("T", " ")}</span>
                 </span>
@@ -319,6 +317,19 @@ export function NovelCraftPresetPanel({
       ) : null}
     </div>
   )
+}
+
+const DEFAULT_BUILTIN_WRITING_SKILL_BY_NAME = new Map(
+  (DEFAULT_BUILTIN_WRITING_SKILLS ?? []).map((skill) => [skill.name, skill] as const),
+)
+
+function resolveTaskSkillDisplayName(
+  name: string,
+  skillByName: ReadonlyMap<string, UserSkill> | undefined,
+  t: (key: string, options?: { defaultValue?: string }) => string,
+): string {
+  const matched = skillByName?.get(name) ?? DEFAULT_BUILTIN_WRITING_SKILL_BY_NAME.get(name)
+  return matched ? resolveBuiltinWritingSkillDisplayName(matched, t) : name
 }
 
 export interface TaskSkillChipPickerProps {
@@ -374,19 +385,23 @@ export function TaskSkillChipPicker({
     return availableSkills
       .filter((skill) => {
         if (!q) return true
+        const displayName = resolveBuiltinWritingSkillDisplayName(skill, t)
         return (
           skill.name.toLowerCase().includes(q)
+          || displayName.toLowerCase().includes(q)
           || skill.description.toLowerCase().includes(q)
-          || skill.tags.some((tag) => tag.toLowerCase().includes(q))
+          || skill.tags.some(
+            (tag) =>
+              tag.toLowerCase().includes(q)
+              || resolveBuiltinSkillTagDisplayLabel(tag, t).toLowerCase().includes(q),
+          )
         )
       })
       .slice(0, 16)
-  }, [availableSkills, search])
+  }, [availableSkills, search, t])
 
   const overBudget = estimatedUsedTokens > budgetTokens
-  const searchSkillLabel = t("novel.craftPreset.searchSkillPlaceholder", {
-    defaultValue: "搜索技能名 / 标签以点击添加...",
-  })
+  const searchSkillLabel = t("novel.craftPreset.searchSkillPlaceholder")
 
   function toggleName(name: string) {
     if (selectedNames.includes(name)) {
@@ -400,18 +415,14 @@ export function TaskSkillChipPicker({
     <div className="space-y-2 rounded-md border bg-muted/10 p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-xs font-normal text-muted-foreground">
-          {t("novel.craftPreset.chipPickerTitle", { defaultValue: "快速勾选技能芯片（支持搜索）" })}
+          {t("novel.craftPreset.chipPickerTitle")}
         </span>
         <span
           data-testid={`task-skill-budget-${taskKey}`}
           className={overBudget ? "font-medium text-destructive" : "text-muted-foreground"}
         >
-          {t("novel.craftPreset.budgetUsage", {
-            used: estimatedUsedTokens,
-            budget: budgetTokens,
-            defaultValue: "估算占用：{{used}} / {{budget}} tokens",
-          })}
-          {overBudget ? t("novel.craftPreset.budgetOver", { defaultValue: "（超出预算将按序截断）" }) : ""}
+          {t("novel.craftPreset.budgetUsage", { used: estimatedUsedTokens, budget: budgetTokens })}
+          {overBudget ? t("novel.craftPreset.budgetOver") : ""}
         </span>
       </div>
 
@@ -431,11 +442,11 @@ export function TaskSkillChipPicker({
                 }`}
                 title={
                   exists
-                    ? t("novel.craftPreset.removeSkillTitle", { defaultValue: "点击移除该技能" })
-                    : t("novel.craftPreset.missingSkillChipTitle", { defaultValue: "技能库中未找到此名称（请确认拼写或先导入）" })
+                    ? t("novel.craftPreset.removeSkillTitle")
+                    : t("novel.craftPreset.missingSkillChipTitle")
                 }
               >
-                <span>{name}</span>
+                <span>{resolveTaskSkillDisplayName(name, skillByName, t)}</span>
                 <span aria-hidden="true">×</span>
               </button>
             )
@@ -468,7 +479,7 @@ export function TaskSkillChipPicker({
                   }`}
                 >
                   {active ? "✓ " : "+ "}
-                  {skill.name}
+                  {resolveBuiltinWritingSkillDisplayName(skill, t)}
                 </button>
               )
             })}

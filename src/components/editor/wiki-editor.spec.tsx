@@ -197,24 +197,21 @@ describe("WikiEditor", () => {
 
   // ── 模式切换与主渲染 ──
 
-  it("默认 read 模式渲染 WikiReader，无 frontmatter 不渲染 FrontmatterPanel", () => {
+  it("默认 edit 模式直接进入可编辑 Milkdown，无 frontmatter 不渲染 FrontmatterPanel", async () => {
     render(<WikiEditor content={"# 第1章\n\n正文"} onSave={() => {}} />)
-    expect(screen.getByTestId("wiki-reader").textContent).toBe("# 第1章\n\n正文")
+    expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
     expect(screen.queryByTestId("frontmatter-panel")).toBeNull()
-    expect(screen.getByTitle("编辑（Markdown 原文）")).toBeTruthy()
+    expect(screen.getByTitle("完成编辑")).toBeTruthy()
   })
 
   it("read 模式含 frontmatter 时渲染 FrontmatterPanel", () => {
-    render(<WikiEditor content={"---\ntitle: T\n---\n\n正文"} onSave={() => {}} />)
+    render(<WikiEditor content={"---\ntitle: T\n---\n\n正文"} onSave={() => {}} defaultMode="read" />)
     expect(screen.getByTestId("frontmatter-panel")).toBeTruthy()
     expect(screen.getByTestId("wiki-reader").textContent).toContain("正文")
   })
 
-  it("read↔edit 切换按钮切换模式与图标", async () => {
+  it("edit↔read 切换按钮切换模式与图标", async () => {
     const { container } = render(<WikiEditor content={"正文"} onSave={() => {}} />)
-    expect(container.querySelector(".lucide-pencil")).toBeTruthy()
-
-    fireEvent.click(screen.getByTitle("编辑（Markdown 原文）"))
     expect(container.querySelector(".lucide-eye")).toBeTruthy()
     expect(screen.getByText("完成")).toBeTruthy()
     expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
@@ -222,11 +219,33 @@ describe("WikiEditor", () => {
     fireEvent.click(screen.getByTitle("完成编辑"))
     expect(container.querySelector(".lucide-pencil")).toBeTruthy()
     expect(screen.getByTestId("wiki-reader")).toBeTruthy()
+
+    fireEvent.click(screen.getByTitle("编辑（Markdown 原文）"))
+    expect(container.querySelector(".lucide-eye")).toBeTruthy()
+    expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
   })
 
   it("defaultMode=edit 直接进入编辑模式", async () => {
     render(<WikiEditor content={"正文"} onSave={() => {}} defaultMode="edit" />)
     expect(await screen.findByTestId("milkdown-root")).toBeTruthy()
+  })
+
+  it("默认 edit 模式下向 Milkdown 传入编码后的 [[wikilink]] 并在保存时无损还原", async () => {
+    const onSave = vi.fn()
+    render(<WikiEditor content={"---\ntitle: 设定\n---\n\n参见 [[林渊]] 与 [[characters/lin|林少侠]]"} onSave={onSave} />)
+    await flushAsync()
+
+    const setCall = mocks.mockCtx.set.mock.calls.find(
+      (call) => call[0] && typeof call[0] === "object" && (call[0] as { token?: string }).token === "defaultValueCtx",
+    )
+    expect(setCall?.[1]).toContain("#qmai-wikilink:")
+
+    const handler = mocks.markdownUpdated.mock.calls[mocks.markdownUpdated.mock.calls.length - 1]?.[0]
+    expect(handler).toBeTypeOf("function")
+    await act(async () => {
+      handler(null, String(setCall?.[1] ?? "") + "补充")
+    })
+    expect(onSave).toHaveBeenCalledWith("---\ntitle: 设定\n---\n\n参见 [[林渊]] 与 [[characters/lin|林少侠]]补充")
   })
 
   it("defaultMode 变化时同步模式", async () => {

@@ -142,32 +142,23 @@ export function ChapterDraftPendingApproval({
     <section
       data-testid="chapter-draft-pending-approval"
       role="region"
-      aria-label={t("workspace.draftDock.pendingApprovalTitle", {
-        defaultValue: "待确认写入操作",
-      })}
+      aria-label={t("workspace.draftDock.pendingApprovalTitle")}
       className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 font-semibold text-warning-foreground">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
           <span>
-            {t("workspace.draftDock.pendingApprovalTitle", {
-              defaultValue: "待确认写入操作",
-            })}
+            {t("workspace.draftDock.pendingApprovalTitle")}
           </span>
         </div>
         <span className="inline-flex items-center rounded border border-warning/40 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-warning-foreground">
-          {t("workspace.draftDock.pendingApprovalCount", {
-            count: steps.length,
-            defaultValue: "{{count}} 项待确认",
-          })}
+          {t("workspace.draftDock.pendingApprovalCount", { count: steps.length })}
         </span>
       </div>
 
       <p className="text-xs leading-relaxed text-warning-foreground/90">
-        {t("workspace.draftDock.pendingApprovalSafeHint", {
-          defaultValue: "确认写入前不会静默修改任何设定或章节文件。",
-        })}
+        {t("workspace.draftDock.pendingApprovalSafeHint")}
       </p>
 
       <div className="space-y-2">
@@ -190,12 +181,8 @@ export function ChapterDraftPendingApproval({
                   className="inline-flex items-center rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
                 >
                   {isStage2Plan
-                    ? t("workspace.draftDock.pendingApprovalKindStage2", {
-                        defaultValue: "Stage 2 规划写入",
-                      })
-                    : t("workspace.draftDock.pendingApprovalKindDraft", {
-                        defaultValue: "章节草稿写入",
-                      })}
+                    ? t("workspace.draftDock.pendingApprovalKindStage2")
+                    : t("workspace.draftDock.pendingApprovalKindDraft")}
                 </span>
                 <span className="font-mono text-[10px] text-muted-foreground">{step.name}</span>
               </div>
@@ -203,9 +190,7 @@ export function ChapterDraftPendingApproval({
               <div className="flex items-start gap-1 text-[11px] text-foreground">
                 <FileText className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
                 <span className="shrink-0 text-muted-foreground">
-                  {t("workspace.draftDock.pendingApprovalTargetLabel", {
-                    defaultValue: "目标文件：",
-                  })}
+                  {t("workspace.draftDock.pendingApprovalTargetLabel")}
                 </span>
                 <code
                   data-testid={`pending-approval-target-${step.callId}`}
@@ -217,9 +202,7 @@ export function ChapterDraftPendingApproval({
 
               <div className="space-y-0.5">
                 <div className="text-[10px] text-muted-foreground">
-                  {t("workspace.draftDock.pendingApprovalSummaryLabel", {
-                    defaultValue: "变更摘要",
-                  })}
+                  {t("workspace.draftDock.pendingApprovalSummaryLabel")}
                 </div>
                 <pre
                   data-testid={`pending-approval-summary-${step.callId}`}
@@ -240,9 +223,7 @@ export function ChapterDraftPendingApproval({
                   onClick={() => void onReject(step)}
                 >
                   <X className="mr-1 h-3 w-3" />
-                  {t("workspace.draftDock.pendingApprovalRejectBtn", {
-                    defaultValue: "拒绝",
-                  })}
+                  {t("workspace.draftDock.pendingApprovalRejectBtn")}
                 </Button>
                 <Button
                   type="button"
@@ -254,12 +235,8 @@ export function ChapterDraftPendingApproval({
                 >
                   <Check className="mr-1 h-3 w-3" />
                   {isThisBusy
-                    ? t("workspace.draftDock.pendingApprovalConfirmingBtn", {
-                        defaultValue: "写入中...",
-                      })
-                    : t("workspace.draftDock.pendingApprovalConfirmBtn", {
-                        defaultValue: "确认写入",
-                      })}
+                    ? t("workspace.draftDock.pendingApprovalConfirmingBtn")
+                    : t("workspace.draftDock.pendingApprovalConfirmBtn")}
                 </Button>
               </div>
             </div>

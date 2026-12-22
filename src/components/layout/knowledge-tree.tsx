@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
@@ -108,7 +107,7 @@ function useKnowledgeTreeFileOps(params: UseKnowledgeTreeFileOpsParams) {
     const normalizedSource = normalizePath(sourcePath)
     const fileName = normalizedSource.slice(normalizedSource.lastIndexOf("/") + 1)
     const destPath = normalizePath(`${normalizePath(targetVolumePath)}/${fileName}`)
-    /* v8 ignore next */
+    /* v8 ignore next -- drag-drop no-op guard when source equals destination path */
     if (normalizedSource === destPath) return
 
     await movePageToVolumeCore({
@@ -317,7 +316,7 @@ function useKnowledgeTreeReorder(params: UseKnowledgeTreeReorderParams) {
         affectedItems.push({ path: page.path, nextNumber })
       }
 
-      /* v8 ignore next */
+      /* v8 ignore next -- batch action no-op guard when no items are affected */
       if (affectedItems.length === 0) return
 
       const committed = await executeChapterReorderCore({
@@ -596,7 +595,7 @@ function useKnowledgeTreeMenus(params: UseKnowledgeTreeMenusParams) {
 
   const handleBlankContextMenu = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target
-    /* v8 ignore next */
+    /* v8 ignore next -- DOM event target guard: ignore non-HTMLElement or interactive child clicks */
     if (!(target instanceof HTMLElement) || target.closest("[data-knowledge-interactive='true']")) return
     openCreateMenu(event)
   }, [openCreateMenu])

@@ -21,6 +21,8 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { Sparkles } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
@@ -46,11 +48,11 @@ function toTitleSeedEntry(entry: unknown): TitleSeedEntry | null {
   return { entryId, pattern, constraints, examples, projectId, modelHint }
 }
 
-/** 淘汰/通过原因码 → 中文（machine-readable 原因码保留展示，可对账）。 */
-function reasonLabel(reason: string): string {
-  if (reason === "no_seed_pattern_match") return "未命中任何种子模式"
-  if (reason === "below_min_constraint_hits") return "约束命中数不足"
-  return "通过"
+/** 淘汰/通过原因码 → 本地化文案（machine-readable 原因码保留展示，可对账）。 */
+function reasonLabel(reason: string, t: TFunction): string {
+  if (reason === "no_seed_pattern_match") return t("components.novelE.titleStudioView.reasonNoSeedMatch")
+  if (reason === "below_min_constraint_hits") return t("components.novelE.titleStudioView.reasonBelowMinConstraints")
+  return t("components.novelE.titleStudioView.reasonPassed")
 }
 
 function TitleStudioInputSection({
@@ -66,11 +68,12 @@ function TitleStudioInputSection({
   readonly disabled: boolean
   readonly hint: string | null
 }) {
+  const { t } = useTranslation()
   return (
-    <ReportSection title="候选筛选" className="h-full">
+    <ReportSection title={t("components.novelE.titleStudioView.inputSectionTitle")} className="h-full">
       <div className="flex flex-col gap-2">
         <label htmlFor="title-studio-input" className="text-sm font-medium text-foreground">
-          候选标题（每行一个）
+          {t("components.novelE.titleStudioView.inputLabel")}
         </label>
         <textarea
           id="title-studio-input"
@@ -78,7 +81,7 @@ function TitleStudioInputSection({
           value={draft}
           onChange={(event) => onDraftChange(event.target.value)}
           rows={7}
-          placeholder={"江湖剑恩仇传\n星际远航"}
+          placeholder={t("components.novelE.titleStudioView.inputPlaceholder")}
           className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -89,7 +92,7 @@ function TitleStudioInputSection({
             disabled={disabled}
             className="editorial-press inline-flex items-center justify-center rounded-full bg-primary px-5 py-1.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
           >
-            筛选
+            {t("components.novelE.titleStudioView.filterButton")}
           </button>
           {hint ? (
             <p data-testid="title-hint" className="text-xs text-muted-foreground">
@@ -103,9 +106,12 @@ function TitleStudioInputSection({
 }
 
 function TitleStudioSeedsSection({ seeds }: { readonly seeds: readonly TitleSeedEntry[] }) {
+  const { t } = useTranslation()
   return (
-    <ReportSection title="种子">
-      <p className="text-xs text-muted-foreground">筛选依据。正常时收在这里，不挡输入。</p>
+    <ReportSection title={t("components.novelE.titleStudioView.seedsSectionTitle")}>
+      <p className="text-xs text-muted-foreground">
+        {t("components.novelE.titleStudioView.seedsDescription")}
+      </p>
       <ul data-testid="title-seeds" className="grid grid-cols-1 gap-2 md:grid-cols-2">
         {seeds.map((seed) => (
           <li
@@ -113,11 +119,15 @@ function TitleStudioSeedsSection({ seeds }: { readonly seeds: readonly TitleSeed
             data-testid={`title-seed-${seed.entryId}`}
             className="rounded-lg bg-secondary/45 px-3 py-2 text-xs"
           >
-            <div className="text-sm font-medium text-foreground">{`模式：${seed.pattern}`}</div>
+            <div className="text-sm font-medium text-foreground">
+              {t("components.novelE.titleStudioView.seedPattern", { pattern: seed.pattern })}
+            </div>
             <div className="mt-0.5 text-muted-foreground">
               {seed.constraints.length > 0
-                ? `约束：${seed.constraints.join(" / ")}`
-                : "无约束（仅按模式命中）"}
+                ? t("components.novelE.titleStudioView.seedConstraints", {
+                    constraints: seed.constraints.join(" / "),
+                  })
+                : t("components.novelE.titleStudioView.seedNoConstraints")}
             </div>
           </li>
         ))}
@@ -133,14 +143,17 @@ function TitleStudioResultGroup({
   readonly report: TitleForgeReport
   readonly admitted: boolean
 }) {
+  const { t } = useTranslation()
   const rows = report.rows.filter((row) => row.admitted === admitted)
   const testId = admitted ? "title-admitted" : "title-rejected"
-  const heading = admitted ? `通过（${rows.length}）` : `淘汰（${rows.length}）`
+  const heading = admitted
+    ? t("components.novelE.titleStudioView.admittedHeading", { count: rows.length })
+    : t("components.novelE.titleStudioView.rejectedHeading", { count: rows.length })
   return (
     <section data-testid={testId} className="flex min-w-0 flex-col gap-2">
       <h3 className="text-sm font-semibold text-foreground">{heading}</h3>
       {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">无</p>
+        <p className="text-xs text-muted-foreground">{t("components.novelE.titleStudioView.none")}</p>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((row) => (
@@ -152,7 +165,11 @@ function TitleStudioResultGroup({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-medium text-foreground">{row.title}</span>
                 <span className="text-xs text-muted-foreground">
-                  {`命中种子 ${row.seedMatchCount} · 命中约束 ${row.totalConstraintHits} · ${reasonLabel(row.reason)}`}
+                  {t("components.novelE.titleStudioView.rowSummary", {
+                    seedMatches: row.seedMatchCount,
+                    constraintHits: row.totalConstraintHits,
+                    reason: reasonLabel(row.reason, t),
+                  })}
                   <span className="sr-only">{row.reason}</span>
                 </span>
               </div>
@@ -160,13 +177,26 @@ function TitleStudioResultGroup({
                 {row.seedRows.map((seedRow) => (
                   <li key={seedRow.seedEntryId}>
                     <span>
-                      {`种子 ${seedRow.seedEntryId}：模式${seedRow.patternMatched ? "命中" : "未命中"} · 约束 ${seedRow.matchedCount}/${seedRow.totalCount}`}
+                      {t("components.novelE.titleStudioView.seedRowDetail", {
+                        seedId: seedRow.seedEntryId,
+                        matchStatus: seedRow.patternMatched
+                          ? t("components.novelE.titleStudioView.patternMatched")
+                          : t("components.novelE.titleStudioView.patternMissed"),
+                        matched: seedRow.matchedCount,
+                        total: seedRow.totalCount,
+                      })}
                     </span>
                     {seedRow.constraintChecks.length > 0 ? (
                       <ul className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs">
                         {seedRow.constraintChecks.map((check) => (
                           <li key={`${seedRow.seedEntryId}:${check.constraint}`} className="rounded bg-card px-1.5 py-0.5 text-foreground">
-                            {`${check.hit ? "命中" : "缺失"}约束锚「${check.constraint}」`}
+                            {check.hit
+                              ? t("components.novelE.titleStudioView.constraintHit", {
+                                  constraint: check.constraint,
+                                })
+                              : t("components.novelE.titleStudioView.constraintMissed", {
+                                  constraint: check.constraint,
+                                })}
                           </li>
                         ))}
                       </ul>
@@ -183,11 +213,16 @@ function TitleStudioResultGroup({
 }
 
 function TitleStudioResultSection({ report }: { readonly report: TitleForgeReport }) {
+  const { t } = useTranslation()
   return (
-    <ReportSection title="筛选结果">
+    <ReportSection title={t("components.novelE.titleStudioView.resultSectionTitle")}>
       <div data-testid="title-result" className="flex flex-col gap-3">
         <p className="text-xs text-muted-foreground">
-          {`共 ${report.rows.length} 个候选：通过 ${report.admitted.length} · 淘汰 ${report.rejected.length}（机械判据，可按约束逐条对账）`}
+          {t("components.novelE.titleStudioView.resultSummary", {
+            total: report.rows.length,
+            admitted: report.admitted.length,
+            rejected: report.rejected.length,
+          })}
         </p>
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <TitleStudioResultGroup report={report} admitted={true} />
@@ -199,12 +234,13 @@ function TitleStudioResultSection({ report }: { readonly report: TitleForgeRepor
 }
 
 export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
+  const { t } = useTranslation()
   const [seeds, setSeeds] = useState<readonly TitleSeedEntry[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState("")
   const [report, setReport] = useState<TitleForgeReport | null>(null)
-  const [hint, setHint] = useState<string | null>(null)
+  const [showEmptyHint, setShowEmptyHint] = useState(false)
 
   useEffect(() => {
     if (!projectPath) {
@@ -253,10 +289,10 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
     }
     if (candidates.length === 0) {
       setReport(null)
-      setHint("请先输入候选标题（每行一个）。")
+      setShowEmptyHint(true)
       return
     }
-    setHint(null)
+    setShowEmptyHint(false)
     // 机械筛选：纯函数 forgeTitles，零模型调用；ts 由调用方（本视图）注入。
     setReport(forgeTitles({ candidates, seeds: seedList, ts: new Date().toISOString() }))
   }
@@ -264,21 +300,21 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
   return (
     <ReportPage
       testId="title-studio-view"
-      title="标题工坊"
-      description="把候选标题贴进来筛选。本页不生成标题，也不调用模型。"
+      title={t("components.novelE.titleStudioView.pageTitle")}
+      description={t("components.novelE.titleStudioView.pageDescription")}
     >
-      <ReportSection title="下一步">
+      <ReportSection title={t("components.novelE.titleStudioView.nextStepTitle")}>
         <p className="text-base font-medium">
           {loading
-            ? "正在读取标题种子。"
+            ? t("components.novelE.titleStudioView.nextLoading")
             : !hasSeeds
-              ? "还没有标题种子，筛选先不可用。种子生成之后再回来贴标题。"
-              : "把候选标题贴在下面，每行一个，然后按筛选。"}
+              ? t("components.novelE.titleStudioView.nextNoSeeds")
+              : t("components.novelE.titleStudioView.nextReady")}
         </p>
       </ReportSection>
       {!loading && loadError ? (
         <ReportCallout tone="error" testId="title-error">
-          读取失败：{loadError}
+          {t("components.novelE.titleStudioView.readFailed", { error: loadError })}
         </ReportCallout>
       ) : null}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
@@ -287,26 +323,26 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
           onDraftChange={setDraft}
           onFilter={runFilter}
           disabled={loading || !hasSeeds}
-          hint={hint}
+          hint={showEmptyHint ? t("components.novelE.titleStudioView.emptyInputHint") : null}
         />
         <div className="flex min-w-0 flex-col gap-4">
           {loading ? (
-            <ReportSection title="种子">
+            <ReportSection title={t("components.novelE.titleStudioView.seedsSectionTitle")}>
               <p data-testid="title-loading" className="text-xs text-muted-foreground">
-                正在读取标题种子…
+                {t("components.novelE.titleStudioView.loadingSeeds")}
               </p>
             </ReportSection>
           ) : !hasSeeds ? (
-            <ReportSection title="种子">
+            <ReportSection title={t("components.novelE.titleStudioView.seedsSectionTitle")}>
               <EditorialEmptyState
                 surface="plain"
                 testId="title-empty"
                 className="min-h-0 py-6 sm:py-8"
                 icon={<Sparkles className="h-5 w-5" />}
-                title="暂无标题种子"
-                description="无法筛选。请先生成标题种子后再试。"
+                title={t("components.novelE.titleStudioView.emptyTitle")}
+                description={t("components.novelE.titleStudioView.emptyDescription")}
               >
-                <span className="sr-only">title_seed 库未生成或为空</span>
+                <span className="sr-only">{t("components.novelE.titleStudioView.emptySr")}</span>
               </EditorialEmptyState>
             </ReportSection>
           ) : (

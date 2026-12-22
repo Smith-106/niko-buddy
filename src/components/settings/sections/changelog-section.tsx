@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useState, useRef } from "react"
 import { useTranslation } from "react-i18next"
@@ -133,7 +132,7 @@ export function ChangelogSection() {
           )}
 
           {updateStatus === "error" && (
-            /* v8 ignore start */
+            /* v8 ignore start -- updater error alert JSX branch */
             <span role="alert" className="inline-flex items-center gap-1.5 text-sm text-destructive">
               <AlertCircle className="h-4 w-4" aria-hidden="true" />
               {errorMessage || t("settings.sections.changelog.checkFailed")}

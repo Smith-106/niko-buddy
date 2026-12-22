@@ -219,6 +219,14 @@ function renderSection(): { rerender: () => void } {
   }
 }
 
+/** 展开默认折叠的高级设置分组（若已展开则不重复点击）。 */
+function expandGroup(testId: string): void {
+  const toggle = screen.getByTestId(`${testId}-toggle`)
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle)
+  }
+}
+
 /** 找到标签所在行（flex items-center justify-between），返回行内 NovelToggle 按钮。 */
 function toggleButtonFor(labelText: string): HTMLButtonElement {
   const el = screen.getByText(labelText)
@@ -287,8 +295,8 @@ beforeEach(() => {
 describe("NovelSection", () => {
   it("渲染标题、说明、各区块标签与 tooltip 提示", () => {
     renderSection()
-    expect(screen.getByText("小说设置")).toBeInTheDocument()
-    expect(screen.getByText(/项目级写作模式和小说工作流/)).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.title")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.description")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.title")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.recentSummaryWindow")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.searchTopK")).toBeInTheDocument()
@@ -304,13 +312,17 @@ describe("NovelSection", () => {
     // tooltip 内容（hint 文案）随行渲染
     expect(screen.getByText("novel.settings.recentSummaryWindowHint")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.searchTopKHint")).toBeInTheDocument()
+    // 高级分组默认折叠，点击展开后完整可达
+    expect(screen.getByTestId("novel-section-feedback-window-toggle")).toHaveAttribute("aria-expanded", "false")
+    expandGroup("novel-section-feedback-window")
+    expect(screen.getByTestId("novel-section-feedback-window-toggle")).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByText("novel.settings.feedbackWindowLookbackChapterCountHelp")).toBeInTheDocument()
     // 反馈窗口区块
-    expect(screen.getByText("修改反馈窗口")).toBeInTheDocument()
-    expect(screen.getByText("回溯章节数量")).toBeInTheDocument()
-    expect(screen.getByText("包含当前章节改进建议")).toBeInTheDocument()
-    expect(screen.getByText("读取上一章延续事项")).toBeInTheDocument()
-    expect(screen.getByText("回溯章节仅保留必须修复项")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.title")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.lookbackChapterCount")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImprove")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.previousChapterCarryEnabled")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnly")).toBeInTheDocument()
     // KB 路由区（三 flag + 实体加权）+ 内容装配区 + 治理只读区
     expect(screen.getByText("novel.settings.retrievalRoutingSection")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.dualKbRoutingEnabled")).toBeInTheDocument()
@@ -331,9 +343,38 @@ describe("NovelSection", () => {
     expect(screen.queryByText("novel.settings.decayEnabledReadonly")).not.toBeInTheDocument()
     expect(screen.queryByText("novel.settings.supersessionFilterEnabledReadonly")).not.toBeInTheDocument()
     expect(screen.queryByText("novel.settings.governanceBadgeNotWired")).not.toBeInTheDocument()
-    // R5 影子采集区
+    // R5 影子采集区（默认折叠在反 AI 遥测分组内）
+    expandGroup("novel-section-anti-ai-telemetry")
     expect(screen.getByText("novel.settings.kbShadowCollectionSection")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.kbShadowRunButton")).toBeInTheDocument()
+  })
+
+  it("渐进披露：7 个高级/低频分组默认折叠（aria-expanded=false + aria-controls），点击可展开与收起", () => {
+    renderSection()
+    const advancedGroups = [
+      "novel-section-consensus",
+      "novel-section-craft-preset",
+      "novel-section-task-custom",
+      "novel-section-feedback-window",
+      "novel-section-spelling-convention",
+      "novel-section-anti-ai-telemetry",
+      "novel-section-writing-preference",
+    ] as const
+    for (const testId of advancedGroups) {
+      const toggle = screen.getByTestId(`${testId}-toggle`)
+      expect(toggle).toHaveAttribute("aria-expanded", "false")
+      const controlsId = toggle.getAttribute("aria-controls")
+      expect(controlsId).toBeTruthy()
+      expect(document.getElementById(controlsId!)).toBeNull()
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute("aria-expanded", "true")
+      const region = document.getElementById(controlsId!)
+      expect(region).not.toBeNull()
+      expect(region).toHaveAttribute("role", "region")
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute("aria-expanded", "false")
+      expect(document.getElementById(controlsId!)).toBeNull()
+    }
   })
 
   it("recentSummaryWindow 输入：失焦提交，上下限钳制", async () => {
@@ -541,10 +582,11 @@ describe("NovelSection", () => {
 
   it("反馈窗口 toggle 开关（直接 setDraft，不持久化）", async () => {
     const { rerender } = renderSection()
+    expandGroup("novel-section-feedback-window")
     const cases: Array<[string, () => boolean]> = [
-      ["包含当前章节改进建议", () => currentDraft.revisionFeedbackWindowConfig.currentChapterIncludeShouldImprove],
-      ["读取上一章延续事项", () => currentDraft.revisionFeedbackWindowConfig.previousChapterCarryEnabled],
-      ["回溯章节仅保留必须修复项", () => currentDraft.revisionFeedbackWindowConfig.lookbackIncludeMustFixOnly],
+      ["settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImprove", () => currentDraft.revisionFeedbackWindowConfig.currentChapterIncludeShouldImprove],
+      ["settings.sections.novel.feedbackWindow.previousChapterCarryEnabled", () => currentDraft.revisionFeedbackWindowConfig.previousChapterCarryEnabled],
+      ["settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnly", () => currentDraft.revisionFeedbackWindowConfig.lookbackIncludeMustFixOnly],
     ]
     for (const [label, read] of cases) {
       const before = read()
@@ -557,6 +599,7 @@ describe("NovelSection", () => {
 
   it("回溯章节数量输入：下限 0，清空还原", async () => {
     const { rerender } = renderSection()
+    expandGroup("novel-section-feedback-window")
     let input = screen.getByDisplayValue("3")
     fireEvent.change(input, { target: { value: "-3" } })
     expect(currentDraft.revisionFeedbackWindowConfig.lookbackChapterCount).toBe(3)
@@ -656,16 +699,17 @@ describe("NovelSection", () => {
   it("A12 组标题为 h3（非孤立 label）", () => {
     renderSection()
     expect(screen.getByText("novel.settings.title").tagName).toBe("H3")
-    expect(screen.getByText("修改反馈窗口").tagName).toBe("H3")
+    expect(screen.getByText("settings.sections.novel.feedbackWindow.title").closest("h3")).not.toBeNull()
   })
 
   it("A7 可见标签关联控件：开关 / 数字框可按标签名查询", () => {
     renderSection()
+    expandGroup("novel-section-feedback-window")
     expect(screen.getByRole("switch", { name: "novel.settings.autoIngestOnSave" })).toBeInTheDocument()
-    expect(screen.getByRole("switch", { name: "包含当前章节改进建议" })).toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImprove" })).toBeInTheDocument()
     expect(screen.getByRole("switch", { name: "novel.settings.inspectorEnabled" })).toBeInTheDocument()
     expect(screen.getByLabelText("novel.settings.recentSummaryWindow")).toHaveValue(8)
-    expect(screen.getByLabelText("回溯章节数量")).toHaveValue(3)
+    expect(screen.getByLabelText("settings.sections.novel.feedbackWindow.lookbackChapterCount")).toHaveValue(3)
     // 所有可见 <label> 都关联到控件（无孤立 label）
     const orphans = Array.from(document.querySelectorAll("label")).filter(
       (l) => !(l as HTMLLabelElement).control,
@@ -676,8 +720,9 @@ describe("NovelSection", () => {
   describe("F-34 反 AI 遥测同意开关", () => {
     it("渲染分组块：组标题/Label/tooltip 可见，load=false → 开关为关（bg-input）", async () => {
       renderSection()
-      expect(screen.getByText("反 AI 遥测诊断")).toBeInTheDocument()
-      expect(screen.getByText("应用级设置：仅控制本机匿名诊断遥测，与项目级小说设置相互独立。")).toBeInTheDocument()
+      expandGroup("novel-section-anti-ai-telemetry")
+      expect(screen.getByText("settings.sections.novel.antiAiTelemetry.title")).toBeInTheDocument()
+      expect(screen.getByText("settings.sections.novel.antiAiTelemetry.description")).toBeInTheDocument()
       expect(screen.getByText("novel.settings.antiAiTelemetryConsent")).toBeInTheDocument()
       expect(screen.getByText("novel.settings.antiAiTelemetryConsentHint")).toBeInTheDocument()
       await waitFor(() => {
@@ -689,12 +734,14 @@ describe("NovelSection", () => {
     it("load=true → 开关为开（bg-primary）", async () => {
       mocks.loadAntiAiTelemetryConsent.mockResolvedValue(true)
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       const btn = toggleButtonFor("novel.settings.antiAiTelemetryConsent")
       await waitFor(() => expect(String(btn.className)).toContain("bg-primary"))
     })
 
     it("点击开启：save(true) 先于 apply(/p1)，UI 变为开", async () => {
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       await waitFor(() => expect(mocks.loadAntiAiTelemetryConsent).toHaveBeenCalledTimes(1))
       fireEvent.click(toggleButtonFor("novel.settings.antiAiTelemetryConsent"))
       await waitFor(() => expect(mocks.saveAntiAiTelemetryConsent).toHaveBeenCalledWith(true))
@@ -709,6 +756,7 @@ describe("NovelSection", () => {
     it("点击关闭：save(false) + apply(/p1)，UI 变为关", async () => {
       mocks.loadAntiAiTelemetryConsent.mockResolvedValue(true)
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       const btn = toggleButtonFor("novel.settings.antiAiTelemetryConsent")
       await waitFor(() => expect(String(btn.className)).toContain("bg-primary"))
       fireEvent.click(btn)
@@ -720,6 +768,7 @@ describe("NovelSection", () => {
     it("project 为 null：仍 save，但不 apply（下次打开项目生效）", async () => {
       mocks.wikiState.project = null
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       await waitFor(() => expect(mocks.loadAntiAiTelemetryConsent).toHaveBeenCalledTimes(1))
       fireEvent.click(toggleButtonFor("novel.settings.antiAiTelemetryConsent"))
       await waitFor(() => expect(mocks.saveAntiAiTelemetryConsent).toHaveBeenCalledWith(true))
@@ -729,6 +778,7 @@ describe("NovelSection", () => {
     it("save 失败 → UI 回滚到原值 + 错误文案含 message", async () => {
       mocks.saveAntiAiTelemetryConsent.mockRejectedValueOnce(new Error("boom"))
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       await waitFor(() => expect(mocks.loadAntiAiTelemetryConsent).toHaveBeenCalledTimes(1))
       fireEvent.click(toggleButtonFor("novel.settings.antiAiTelemetryConsent"))
       await waitFor(() => {
@@ -740,6 +790,7 @@ describe("NovelSection", () => {
     it("apply 失败 → UI 保持新值 + 错误文案（半态：store 已写，下次项目打开自愈）", async () => {
       mocks.applyAntiAiTelemetryConsentOnProjectOpen.mockRejectedValueOnce(new Error("apply-boom"))
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       await waitFor(() => expect(mocks.loadAntiAiTelemetryConsent).toHaveBeenCalledTimes(1))
       fireEvent.click(toggleButtonFor("novel.settings.antiAiTelemetryConsent"))
       await waitFor(() => {
@@ -753,6 +804,7 @@ describe("NovelSection", () => {
     it("未同意（skipped=true）→ 显示未采集文案；点击调 runKbShadowArmsIfConsented（golden cases + coverageOf）", async () => {
       mocks.runKbShadowArmsIfConsented.mockResolvedValueOnce({ written: 0, failed: 0, skipped: true })
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
       await waitFor(() =>
         expect(mocks.runKbShadowArmsIfConsented).toHaveBeenCalledWith(
@@ -770,6 +822,7 @@ describe("NovelSection", () => {
     it("同意开 → 显示写入行数（kbShadowDone）", async () => {
       mocks.runKbShadowArmsIfConsented.mockResolvedValueOnce({ written: 68, failed: 0, skipped: false })
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
       await waitFor(() => expect(screen.getByText("novel.settings.kbShadowDone")).toBeInTheDocument())
     })
@@ -780,6 +833,7 @@ describe("NovelSection", () => {
         () => new Promise((res) => { resolveRun = res as typeof resolveRun }),
       )
       renderSection()
+      expandGroup("novel-section-anti-ai-telemetry")
       const button = screen.getByText("novel.settings.kbShadowRunButton")
       fireEvent.click(button)
       await waitFor(() => expect(screen.getByText("novel.settings.kbShadowRunning")).toBeInTheDocument())
@@ -809,6 +863,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("同意加载失败（reject）：开关保持关，不崩", async () => {
     mocks.loadAntiAiTelemetryConsent.mockRejectedValueOnce(new Error("load-down"))
     renderSection()
+    expandGroup("novel-section-anti-ai-telemetry")
     await waitFor(() => {
       expect(mocks.loadAntiAiTelemetryConsent).toHaveBeenCalledTimes(1)
     })
@@ -847,6 +902,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("无项目时点 KB 采集：直接报错 kbShadowNoProject，不调后端", async () => {
     mocks.wikiState.project = null
     renderSection()
+    expandGroup("novel-section-anti-ai-telemetry")
     fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
     await waitFor(() => {
       // 错误经 kbShadowError 键包装展示（message 透传），断言组合后文本。
@@ -858,6 +914,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("KB 采集抛错：错误文案展示 toErrorMessage", async () => {
     mocks.runKbShadowArmsIfConsented.mockRejectedValueOnce(new Error("shadow-down"))
     renderSection()
+    expandGroup("novel-section-anti-ai-telemetry")
     fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
     await waitFor(() => {
       expect(screen.getByText("novel.settings.kbShadowError:shadow-down")).toBeInTheDocument()
@@ -879,6 +936,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
 
   it("共识总开关：勾选后落盘 consensusEnabled=true，并展开写作模型输入", async () => {
     renderSection()
+    expandGroup("novel-section-consensus")
     fireEvent.click(screen.getByLabelText("novel.settings.consensusEnabled"))
     await waitFor(() => {
       expect(mocks.saveNovelConfig).toHaveBeenCalled()
@@ -889,6 +947,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("共识写作模型输入：逗号分隔写入数组", async () => {
     ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
     renderSection()
+    expandGroup("novel-section-consensus")
     fireEvent.change(screen.getByLabelText("novel.settings.consensusWritingModels"), {
       target: { value: "a/m1, b/m2" },
     })
@@ -901,6 +960,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("共识辩论轮数：CommitNumberInput 提交落盘", async () => {
     ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
     renderSection()
+    expandGroup("novel-section-consensus")
     commitValue(screen.getByLabelText("novel.settings.consensusDebateRounds"), "3")
     await waitFor(() => {
       expect(mocks.saveNovelConfig).toHaveBeenCalled()
@@ -911,6 +971,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
   it("共识评审模型：按维度键写入 consensusReviewModels", async () => {
     ;(currentDraft.novelConfig as unknown as Record<string, unknown>).consensusEnabled = true
     renderSection()
+    expandGroup("novel-section-consensus")
     // 维度行渲染（consensusDimensionKeys 展开）。
     expect(screen.getByLabelText("reviewCenter.dimension.thrill")).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText("reviewCenter.dimension.thrill"), {
@@ -924,6 +985,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
 
   it("任务定制：技能名与附加提示词分别落盘", async () => {
     renderSection()
+    expandGroup("novel-section-task-custom")
     fireEvent.change(screen.getByLabelText("novel.settings.taskCustom_writing"), {
       target: { value: "skill-a, skill-b" },
     })
@@ -934,7 +996,7 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
       "skill-a",
       "skill-b",
     ])
-    fireEvent.change(screen.getAllByLabelText(/附加提示词/)[0], {
+    fireEvent.change(screen.getAllByLabelText("novel.settings.taskCustomPromptAria")[0], {
       target: { value: "extra-hint" },
     })
     await waitFor(() => {
@@ -946,16 +1008,17 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
 
   it("拼写约定三输入：改值即落盘对应键", async () => {
     renderSection()
-    fireEvent.change(screen.getByLabelText("对话标点风格"), { target: { value: "用「」" } })
+    expandGroup("novel-section-spelling-convention")
+    fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.dialoguePunctuationStyle"), { target: { value: "用「」" } })
     await waitFor(() => {
       expect(mocks.saveNovelConfig).toHaveBeenCalled()
     })
     expect(lastSavedNovelConfig().dialoguePunctuationStyle).toBe("用「」")
-    fireEvent.change(screen.getByLabelText("段落缩进"), { target: { value: "两字符" } })
+    fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.paragraphIndent"), { target: { value: "两字符" } })
     await waitFor(() => {
       expect(lastSavedNovelConfig().paragraphIndent).toBe("两字符")
     })
-    fireEvent.change(screen.getByLabelText("引号规范"), { target: { value: "双引号" } })
+    fireEvent.change(screen.getByLabelText("settings.sections.novel.spellingConvention.quoteConvention"), { target: { value: "双引号" } })
     await waitFor(() => {
       expect(lastSavedNovelConfig().quoteConvention).toBe("双引号")
     })

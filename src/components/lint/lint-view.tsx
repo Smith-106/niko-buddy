@@ -381,7 +381,7 @@ export function LintView() {
   const setResults = useCallback((next: LintResult[] | ((prev: LintResult[]) => LintResult[])) => {
     const current = useWikiStore.getState().lintRun
     const prev = current?.results ?? []
-    /* v8 ignore next */
+    /* v8 ignore next -- React SetStateAction union normalization (updater fn vs value) */
     const nextResults = typeof next === "function" ? next(prev) : next
     if (!current) return
     useWikiStore.getState().setLintRun({ ...current, results: nextResults })

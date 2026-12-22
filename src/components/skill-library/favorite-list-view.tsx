@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Star, Copy, Trash2, Search } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -12,12 +12,27 @@ export function FavoriteListView() {
   const { t } = useTranslation()
   const favorites = useFavoriteSkillStore((s) => s.favorites)
   const loaded = useFavoriteSkillStore((s) => s.loaded)
+  const loading = useFavoriteSkillStore((s) => s.loading ?? false)
+  const loadError = useFavoriteSkillStore((s) => s.loadError ?? null)
+  const currentProjectPath = useFavoriteSkillStore((s) => s.currentProjectPath ?? "")
+  const attemptedProjectPath = useFavoriteSkillStore((s) => s.attemptedProjectPath ?? "")
+  const loadFavoritesStore = useFavoriteSkillStore((s) => s.load)
   const removeFavorite = useFavoriteSkillStore((s) => s.removeFavorite)
   const copyToCurrentProject = useFavoriteSkillStore((s) => s.copyToCurrentProject)
   const project = useWikiStore((s) => s.project)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const [searchQuery, setSearchQuery] = useState("")
   const [copyingId, setCopyingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const targetPath = project?.path ?? ""
+    if (!targetPath || loading) return
+    if (loaded && currentProjectPath === targetPath) return
+    if (attemptedProjectPath === targetPath) return
+    if (typeof loadFavoritesStore === "function") {
+      void loadFavoritesStore(targetPath)
+    }
+  }, [project?.path, loaded, loading, currentProjectPath, attemptedProjectPath, loadFavoritesStore])
 
   // 按时间降序排序（最新收藏在前）
   const sortedFavorites = [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt)
@@ -37,7 +52,7 @@ export function FavoriteListView() {
     try {
       const result = await copyToCurrentProject(favoriteId)
       if (!result.ok && result.reason === "duplicate-name") {
-        toast.error("当前项目已存在同名技能，复制失败")
+        toast.error(t("components.skillLibrary.favoriteListView.duplicateNameError"))
       }
     } finally {
       setCopyingId(null)
@@ -45,15 +60,37 @@ export function FavoriteListView() {
   }
 
   async function handleRemove(favoriteId: string, name: string) {
-    if (!(await requestConfirm(`确定要删除收藏「${name}」吗？`))) return
+    if (!(await requestConfirm(t("components.skillLibrary.favoriteListView.confirmRemove", { name })))) return
     await removeFavorite(favoriteId)
-    toast.success(`已删除收藏「${name}」`)
+    toast.success(t("components.skillLibrary.favoriteListView.removedSuccess", { name }))
   }
 
   if (!loaded) {
+    if (loadError) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
+          <p className="font-medium text-destructive">{t("common.operationFailed")}</p>
+          <p className="max-w-md text-xs text-muted-foreground">{loadError}</p>
+          {project?.path && (
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof loadFavoritesStore === "function") {
+                  void loadFavoritesStore(project.path)
+                }
+              }}
+              disabled={loading}
+              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t("common.retry")}
+            </button>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        加载中...
+        {t("common.loading")}
       </div>
     )
   }
@@ -65,7 +102,7 @@ export function FavoriteListView() {
         title={t("skillLibrary.noFavorites")}
         description={t("skillLibrary.favoriteHint")}
         primaryAction={{
-          label: "去技能库挑一个",
+          label: t("components.skillLibrary.favoriteListView.browseSkillLibrary"),
           onClick: () => setActiveView("skillLibrary"),
         }}
       />
@@ -80,6 +117,7 @@ export function FavoriteListView() {
           <Search className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="text"
+            aria-label={t("skillLibrary.searchFavorites")}
             placeholder={t("skillLibrary.searchFavorites")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -95,7 +133,7 @@ export function FavoriteListView() {
             surface="plain"
             className="flex-1 min-h-[320px]"
             icon={<Search className="h-5 w-5" />}
-            title="没有匹配的收藏"
+            title={t("components.skillLibrary.favoriteListView.noMatchingFavorites")}
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -132,17 +170,21 @@ function FavoriteCard({
   onCopy: () => void
   onRemove: () => void
 }) {
-  const libraryLabel = entry.library === "writing" ? "写作" : "去AI味"
+  const { t, i18n } = useTranslation()
+  const libraryLabel =
+    entry.library === "writing"
+      ? t("components.skillLibrary.favoriteListView.libraryWriting")
+      : t("components.skillLibrary.favoriteListView.libraryDeAi")
   const sourceLabel =
     entry.source === "built-in"
-      ? "内置"
+      ? t("components.skillLibrary.favoriteListView.sourceBuiltIn")
       : entry.source === "project"
-      ? "项目"
+      ? t("components.skillLibrary.favoriteListView.sourceProject")
       : entry.source === "uploaded"
-      ? "上传"
+      ? t("components.skillLibrary.favoriteListView.sourceUploaded")
       : entry.source === "linked"
-      ? "链接"
-      : "旧版"
+      ? t("components.skillLibrary.favoriteListView.sourceLinked")
+      : t("components.skillLibrary.favoriteListView.sourceLegacy")
 
   return (
     <div className="rounded-lg border bg-card p-4">
@@ -166,7 +208,9 @@ function FavoriteCard({
             {entry.snapshot.content}
           </p>
           <p className="mt-2 text-xs text-muted-foreground">
-            收藏于 {new Date(entry.favoritedAt).toLocaleString("zh-CN")}
+            {t("components.skillLibrary.favoriteListView.favoritedAt", {
+              date: new Date(entry.favoritedAt).toLocaleString(i18n?.language === "en" ? "en-US" : "zh-CN"),
+            })}
           </p>
         </div>
       </div>
@@ -178,7 +222,11 @@ function FavoriteCard({
           className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Copy className="h-3 w-3" />
-          {isCurrentProject ? "已在当前项目" : copying ? "复制中..." : "复制到当前项目"}
+          {isCurrentProject
+            ? t("components.skillLibrary.favoriteListView.alreadyInProject")
+            : copying
+            ? t("components.skillLibrary.favoriteListView.copying")
+            : t("components.skillLibrary.favoriteListView.copyToProject")}
         </button>
         <button
           type="button"
@@ -186,7 +234,7 @@ function FavoriteCard({
           className="inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs transition-colors hover:bg-accent"
         >
           <Trash2 className="h-3 w-3" />
-          删除
+          {t("common.delete")}
         </button>
       </div>
     </div>

@@ -410,7 +410,7 @@ function ShortestPathResultView({
               const toLabel = nodeMap.get(hop.toId)?.label ?? hop.toId
               const relText = hop.relation
                 ? (NOVEL_RELATION_LABELS[hop.relation] ?? hop.relation)
-                : t("graph.links", { defaultValue: "关联" })
+                : t("graph.links")
               return (
                 <div
                   key={`${hop.fromId}-${hop.toId}-${idx}`}

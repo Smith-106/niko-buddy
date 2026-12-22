@@ -1,11 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { preferredScrollBehavior } from "@/hooks/use-prefers-reduced-motion"
 import { Pencil, Eye } from "lucide-react"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { isImeComposing } from "@/lib/keyboard-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
 import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
@@ -18,6 +16,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
 import { WikiEditorInlineHints, type InlineSuggestionNote } from "./wiki-editor-inline-hints"
 import type { InlineHintDiagnostic } from "./wiki-editor-gutter-helpers"
+import { useWritingUndoHistory, type WritingRafKey } from "./writing-undo-history"
 import {
   rebuildChapterBody,
   splitChapterHeading,
@@ -194,63 +193,6 @@ function scrollWritingTextareaToRange(
   const lineIndex = Math.max(0, value.slice(0, start).split("\n").length - 1)
   scrollWritingTextareaToLine(textarea, start, end, lineIndex, refreshSelection, onHighlightHandled)
 }
-
-function insertIndentedNewlineOnEnter(params: {
-  event: ReactKeyboardEvent<HTMLTextAreaElement>
-  value: string
-  heading: string
-  textareaRef: React.RefObject<HTMLTextAreaElement | null>
-  setValue: (next: string) => void
-  markDirty: () => void
-  rebuild: (h: string, b: string) => void
-  scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
-  resize: (forceFullReflow?: boolean) => void
-}): void {
-  const { event, value, heading, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize } = params
-  // Don't treat the Enter that commits an IME candidate as a newline —
-  // the user is still mid-composition (Chinese / Japanese / Korean)
-  // and would get a spurious "\n　　" inserted into the body.
-  if (isImeComposing(event)) return
-  if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
-  event.preventDefault()
-  const target = event.currentTarget
-  const start = target.selectionStart
-  const end = target.selectionEnd
-  const before = target.value
-  let insertedByExecCommand = false
-  try {
-    insertedByExecCommand =
-      typeof document.execCommand === "function"
-      && document.execCommand("insertText", false, "\n　　")
-      && target.value !== before
-  } catch (err) {
-    logger.warn("wiki-editor", "execCommand insertText failed", { error: toErrorMessage(err) })
-    insertedByExecCommand = false
-  }
-  if (insertedByExecCommand) {
-    const next = target.value
-    setValue(next)
-    markDirty()
-    rebuild(heading, next)
-    scheduleRaf("enter", () => {
-      resize()
-    })
-    return
-  }
-  const next = `${value.slice(0, start)}\n　　${value.slice(end)}`
-  setValue(next)
-  markDirty()
-  rebuild(heading, next)
-  scheduleRaf("enter", () => {
-    if (!textareaRef.current) return
-    const caret = start + 3
-    target.selectionStart = caret
-    target.selectionEnd = caret
-    resize()
-  })
-}
-
-type WritingRafKey = "autoFocus" | "highlight" | "enter" | "valueResize"
 
 function useWritingTextareaDeferredTasks() {
   const rafs = useRef<Record<WritingRafKey, number | null>>({
@@ -553,7 +495,7 @@ function useSyncWritingDraft(params: {
     setValue(b)
     setSelection(null)
     setToolbarPosition(null)
-    /* v8 ignore next */
+    /* v8 ignore next -- effect early return when autoFocus prop is false */
     if (!autoFocus) return
     return scheduleRaf("autoFocus", () => {
       focusWritingTextareaAtEnd(textareaRef.current, previousBody.length, b.length)
@@ -626,6 +568,8 @@ function WritingTextarea({
   }, [onSave])
 
   const resize = useAutoResizeTextarea(textareaRef, value, scheduleRaf)
+  const { recordSnapshot, handleUndoRedoKeyDown, handleEnterKeyDown, suppressNextChangeRef } =
+    useWritingUndoHistory({ filePath, textareaRef, headingRef, valueRef, setValue, markDirty, rebuild, scheduleRaf, resize })
 
   const refreshSelection = useCallback(() => {
     const el = textareaRef.current
@@ -751,7 +695,10 @@ function WritingTextarea({
         aria-label={t("editor.writingBodyAria")}
         value={value}
         onChange={(e) => {
+          if (suppressNextChangeRef.current) return
           const next = e.target.value
+          const cursor = e.currentTarget.selectionStart ?? valueRef.current.length
+          recordSnapshot({ value: valueRef.current, start: Math.min(cursor, valueRef.current.length), end: Math.min(cursor, valueRef.current.length) })
           setValue(next)
           setSelection(null)
           setToolbarPosition(null)
@@ -777,18 +724,8 @@ function WritingTextarea({
           })
         }}
         onKeyDown={(event) => {
-          if (overlays.handleKeyDown(event)) return
-          insertIndentedNewlineOnEnter({
-            event,
-            value,
-            heading,
-            textareaRef,
-            setValue,
-            markDirty,
-            rebuild,
-            scheduleRaf,
-            resize,
-          })
+          if (overlays.handleKeyDown(event) || handleUndoRedoKeyDown(event)) return
+          handleEnterKeyDown(event)
         }}
         className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] leading-[1.95] tracking-[0.015em] text-foreground outline-none focus-visible:shadow-none"
         style={{ fontFamily: "inherit", minHeight: "100%", height: "auto" }}
@@ -820,7 +757,7 @@ function wrapBareMathBlocks(text: string): string {
 export function WikiEditor({
   content,
   onSave,
-  defaultMode = "read",
+  defaultMode = "edit",
   immersiveWriting = false,
   onSelectionAction,
   selectionActionDisabled = false,
@@ -828,20 +765,10 @@ export function WikiEditor({
   onHighlightHandled,
   onAdoptHintNote,
 }: WikiEditorProps) {
-  // Default to read mode (ReactMarkdown render). Edit mode swaps
-  // in Milkdown WYSIWYG. We default to read because:
-  //   1. Milkdown's commonmark/gfm preset has no wikilink schema,
-  //      so `[[…]]` shows up as raw text — exactly what users
-  //      called out as "looking like raw code".
-  //   2. We can pre-process wikilinks for the read view safely
-  //      (the rendered output is throwaway). Doing the same in
-  //      Milkdown would be a save-corruption hazard because
-  //      Milkdown serializes its current state on save — the
-  //      transformed `[label](#slug)` would overwrite the
-  //      original `[[…]]` source.
-  //   3. Users read wiki pages far more often than they edit
-  //      them; the toggle makes editing a deliberate action
-  //      rather than the default state.
+  // 默认直接进入可编辑模式（Milkdown WYSIWYG / Source 切换）：
+  // `encodeWikilinksForMilkdown` / `decodeWikilinksFromMilkdown` 已对 `[[target]]` 与
+  // `[[target|alias]]` 提供 100% 无损编解码保护，设定页不再因怕破坏双链被迫锁定只读。
+  // 仍保留右上角切换按钮供作者按需切回纯阅读态（WikiReader）。
   const { t } = useTranslation()
   const [mode, setMode] = useState<"read" | "edit">(defaultMode)
   const focusMode = useWikiStore((s) => Boolean(s?.focusMode))

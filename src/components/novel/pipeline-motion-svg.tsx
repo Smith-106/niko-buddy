@@ -11,7 +11,17 @@ import {
 
 const NODE_W = 120
 const NODE_H = 30
-const REVIEW_DIMS = ["爽感", "自洽", "节奏", "人设", "衔接", "追读", "认知", "Canon", "AI味"]
+const REVIEW_DIMS: ReadonlyArray<{ id: string; labelKey: string }> = [
+  { id: "thrill", labelKey: "components.novelD.pipelineMotionSvg.dimThrill" },
+  { id: "coherence", labelKey: "components.novelD.pipelineMotionSvg.dimCoherence" },
+  { id: "pacing", labelKey: "components.novelD.pipelineMotionSvg.dimPacing" },
+  { id: "character", labelKey: "components.novelD.pipelineMotionSvg.dimCharacter" },
+  { id: "continuity", labelKey: "components.novelD.pipelineMotionSvg.dimContinuity" },
+  { id: "hook", labelKey: "components.novelD.pipelineMotionSvg.dimHook" },
+  { id: "cognition", labelKey: "components.novelD.pipelineMotionSvg.dimCognition" },
+  { id: "canon", labelKey: "components.novelD.pipelineMotionSvg.dimCanon" },
+  { id: "anti-ai", labelKey: "components.novelD.pipelineMotionSvg.dimAntiAi" },
+]
 
 /** 7 层正交拓扑坐标：revise/retrospective 收窄至 820 以避免右侧 1100 边界裁切。 */
 const NODE_XY: Record<string, { x: number; y: number }> = {
@@ -354,7 +364,7 @@ function TopologyAnnotations({
           opacity={0.75}
         />
         <text x={540} y={127} textAnchor="middle" fontSize="12" fill="var(--warning-foreground, var(--warning, #f59e0b))">
-          B桩·参考仿写（显式ID才走）
+          {t("components.novelD.pipelineMotionSvg.stubB")}
         </text>
       </g>
       <g data-testid={ROUTE_STUB_IDS[1]}>
@@ -367,7 +377,7 @@ function TopologyAnnotations({
           opacity={0.75}
         />
         <text x={500} y={184} textAnchor="middle" fontSize="12" fill="var(--warning-foreground, var(--warning, #f59e0b))">
-          C桩·碎片拼装入口
+          {t("components.novelD.pipelineMotionSvg.stubC")}
         </text>
       </g>
       <g data-testid={ROUTE_STUB_IDS[2]}>
@@ -380,7 +390,7 @@ function TopologyAnnotations({
           opacity={0.75}
         />
         <text x={364} y={268} textAnchor="middle" fontSize="12" fill="var(--warning-foreground, var(--warning, #f59e0b))">
-          D桩·场景分镜
+          {t("components.novelD.pipelineMotionSvg.stubD")}
         </text>
       </g>
       {MORPH_BRANCHES.map((branch, i) => (
@@ -410,7 +420,7 @@ function TopologyAnnotations({
           strokeWidth={1}
         />
         {REVIEW_DIMS.map((dim, i) => (
-          <g key={dim}>
+          <g key={dim.id}>
             <rect
               x={221 + i * 62}
               y={371}
@@ -422,7 +432,7 @@ function TopologyAnnotations({
               strokeWidth={1}
             />
             <text x={249 + i * 62} y={385} textAnchor="middle" fontSize="12" fill={dimFill}>
-              {dim}
+              {t(dim.labelKey)}
             </text>
           </g>
         ))}
@@ -449,7 +459,7 @@ function TopologyAnnotations({
           transform="rotate(90 1058,330)"
           textAnchor="middle"
         >
-          记忆回流
+          {t("components.novelD.pipelineMotionSvg.memoryReflow")}
         </text>
       </g>
     </>
@@ -469,6 +479,7 @@ export function PipelineMotionSvg({
   focusedStage,
   onSelectNode,
 }: PipelineMotionSvgProps) {
+  const { t } = useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { hotEdge } = resolved
   const isHotEdge = (from: string, to: string): boolean =>
@@ -481,7 +492,7 @@ export function PipelineMotionSvg({
         viewBox="0 0 1100 680"
         className="mx-auto block h-auto w-full max-w-full"
         role="group"
-        aria-label="写作管线动态图"
+        aria-label={t("components.novelD.pipelineMotionSvg.diagramAriaLabel")}
       >
         {TRUNK_ORDER.map(([from, to], index) => {
           const hot = isHotEdge(from, to)

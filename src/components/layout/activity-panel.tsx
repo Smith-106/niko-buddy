@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { memo, useState, useEffect, useMemo, useRef, useCallback, useId } from "react"
 import {
@@ -57,7 +56,7 @@ const FILE_TYPE_LABEL_KEYS: Record<string, string> = {
 function getFileTypeInfo(path: string): { icon: typeof FileText; labelKey: string } {
   for (const [dir, icon] of Object.entries(FILE_TYPE_ICONS)) {
     if (path.includes(`/${dir}/`) || path.startsWith(`wiki/${dir}/`)) {
-      /* v8 ignore next */
+      /* v8 ignore next -- fallback to raw dir name for unmapped file type directory */
       return { icon, labelKey: FILE_TYPE_LABEL_KEYS[dir] ?? dir }
     }
   }

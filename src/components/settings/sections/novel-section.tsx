@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -14,7 +13,7 @@ import { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } fro
 import { WritingPreferenceSection } from "./writing-preference-section"
 import { NovelBaseSettingsSection } from "./novel-base-settings-section"
 import { NovelModelRoutesSummaryCard } from "./novel-antigravity-hybrid-card"
-import { NovelSettingTooltip, NovelSwitchRow } from "./novel-section-panels"
+import { NovelCollapsibleSection, NovelSettingTooltip, NovelSwitchRow } from "./novel-section-panels"
 import {
   NovelCraftPresetPanel,
   TaskSkillChipPicker,
@@ -201,11 +200,7 @@ function NovelConsensusSection({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <div className="flex items-center gap-1.5">
-        <h3 className={NOVEL_GROUP_HEADING_CLASS}>{t("novel.settings.consensusTitle")}</h3>
-        <NovelSettingTooltip tipKey="consensusHelp" />
-      </div>
+    <div className="space-y-3">
       <label className="flex min-h-6 cursor-pointer items-center gap-2">
         <input
           type="checkbox"
@@ -291,11 +286,7 @@ function NovelTaskCustomSection({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <div className="flex items-center gap-1.5">
-        <h3 className={NOVEL_GROUP_HEADING_CLASS}>{t("novel.settings.taskCustomTitle")}</h3>
-        <NovelSettingTooltip tipKey="taskCustomHelp" />
-      </div>
+    <div className="space-y-3">
       {TASK_PROMPT_KEYS.map((key) => (
         <div key={key} className="space-y-1.5 rounded-md border p-3">
           <Label htmlFor={`${ids}-task-skill-${key}`} className="text-sm">
@@ -331,10 +322,7 @@ function NovelTaskCustomSection({
           />
           <CommitTextarea
             rows={2}
-            aria-label={t("novel.settings.taskCustomPromptAria", {
-              task: t(`novel.settings.taskCustom_${key}`),
-              defaultValue: "{{task}} 附加提示词",
-            })}
+            aria-label={t("novel.settings.taskCustomPromptAria", { task: t(`novel.settings.taskCustom_${key}`) })}
             className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
             placeholder={t("novel.settings.taskCustomPromptPlaceholder")}
             value={novelConfig.taskPrompts?.[key]?.extra ?? ""}
@@ -364,19 +352,11 @@ function NovelFeedbackWindowSection({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="space-y-2">
-      <h3 className={NOVEL_GROUP_HEADING_CLASS}>
-        {t("settings.sections.novel.feedbackWindow.title", {
-          defaultValue: "修改反馈窗口",
-        })}
-      </h3>
-      <div className="grid gap-4 rounded-lg border p-4">
+    <div className="grid gap-4">
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
             <Label htmlFor={`${ids}-lookback`}>
-              {t("settings.sections.novel.feedbackWindow.lookbackChapterCount", {
-                defaultValue: "回溯章节数量",
-              })}
+              {t("settings.sections.novel.feedbackWindow.lookbackChapterCount")}
             </Label>
             <NovelSettingTooltip tipKey="feedbackWindowLookbackChapterCountHelp" />
           </div>
@@ -390,42 +370,33 @@ function NovelFeedbackWindowSection({
             className="w-24"
           />
           <p id={`${ids}-lookback-hint`} className="text-xs text-muted-foreground">
-            {t("settings.sections.novel.feedbackWindow.lookbackChapterCountHint", {
-              defaultValue: "将多少章前序章节折叠回当前写作上下文。",
-            })}
+            {t("settings.sections.novel.feedbackWindow.lookbackChapterCountHint")}
           </p>
         </div>
 
         <NovelSwitchRow
-          label={t("settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImprove", { defaultValue: "包含当前章节改进建议" })}
+          label={t("settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImprove")}
           tipKey="feedbackWindowCurrentChapterIncludeShouldImproveHelp"
-          hint={t("settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImproveHint", {
-            defaultValue: "关闭后，当前章节仅贡献必须修复项和延续指示。",
-          })}
+          hint={t("settings.sections.novel.feedbackWindow.currentChapterIncludeShouldImproveHint")}
           checked={config.currentChapterIncludeShouldImprove}
           onChange={() => onChange({ ...config, currentChapterIncludeShouldImprove: !config.currentChapterIncludeShouldImprove })}
         />
 
         <NovelSwitchRow
-          label={t("settings.sections.novel.feedbackWindow.previousChapterCarryEnabled", { defaultValue: "读取上一章延续事项" })}
+          label={t("settings.sections.novel.feedbackWindow.previousChapterCarryEnabled")}
           tipKey="feedbackWindowPreviousChapterCarryEnabledHelp"
-          hint={t("settings.sections.novel.feedbackWindow.previousChapterCarryEnabledHint", {
-            defaultValue: "关闭后，上一章的延续事项不会注入当前上下文。",
-          })}
+          hint={t("settings.sections.novel.feedbackWindow.previousChapterCarryEnabledHint")}
           checked={config.previousChapterCarryEnabled}
           onChange={() => onChange({ ...config, previousChapterCarryEnabled: !config.previousChapterCarryEnabled })}
         />
 
         <NovelSwitchRow
-          label={t("settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnly", { defaultValue: "回溯章节仅保留必须修复项" })}
+          label={t("settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnly")}
           tipKey="feedbackWindowLookbackIncludeMustFixOnlyHelp"
-          hint={t("settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnlyHint", {
-            defaultValue: "关闭后，回溯章节也贡献改进建议。",
-          })}
+          hint={t("settings.sections.novel.feedbackWindow.lookbackIncludeMustFixOnlyHint")}
           checked={config.lookbackIncludeMustFixOnly}
           onChange={() => onChange({ ...config, lookbackIncludeMustFixOnly: !config.lookbackIncludeMustFixOnly })}
         />
-      </div>
     </div>
   )
 }
@@ -441,24 +412,11 @@ function NovelSpellingConventionSection({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="space-y-2">
-      <h3 className={NOVEL_GROUP_HEADING_CLASS}>
-        {t("settings.sections.novel.spellingConvention.title", {
-          defaultValue: "拼写约定（Voice Preservation）",
-        })}
-      </h3>
-      <p className="text-xs text-muted-foreground">
-        {t("settings.sections.novel.spellingConvention.description", {
-          defaultValue: "全局拼写约定，作为 Voice Preservation 三层映射的第一层。",
-        })}
-      </p>
-      <div className="grid gap-4 rounded-lg border p-4">
+    <div className="grid gap-4">
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
             <Label htmlFor={`${ids}-spelling-dialoguePunctuationStyle`}>
-              {t("settings.sections.novel.spellingConvention.dialoguePunctuationStyle", {
-                defaultValue: "对话标点风格",
-              })}
+              {t("settings.sections.novel.spellingConvention.dialoguePunctuationStyle")}
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionDialoguePunctuationStyleHint" />
           </div>
@@ -466,18 +424,14 @@ function NovelSpellingConventionSection({
             id={`${ids}-spelling-dialoguePunctuationStyle`}
             value={novelConfig.dialoguePunctuationStyle}
             onCommit={(next) => updateNovelConfig({ dialoguePunctuationStyle: next })}
-            placeholder={t("settings.sections.novel.spellingConvention.dialoguePunctuationPlaceholder", {
-              defaultValue: "例如：使用中文引号「」、对话后不加破折号",
-            })}
+            placeholder={t("settings.sections.novel.spellingConvention.dialoguePunctuationPlaceholder")}
             className="w-full"
           />
         </div>
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
             <Label htmlFor={`${ids}-spelling-paragraphIndent`}>
-              {t("settings.sections.novel.spellingConvention.paragraphIndent", {
-                defaultValue: "段落缩进",
-              })}
+              {t("settings.sections.novel.spellingConvention.paragraphIndent")}
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionParagraphIndentHint" />
           </div>
@@ -485,18 +439,14 @@ function NovelSpellingConventionSection({
             id={`${ids}-spelling-paragraphIndent`}
             value={novelConfig.paragraphIndent}
             onCommit={(next) => updateNovelConfig({ paragraphIndent: next })}
-            placeholder={t("settings.sections.novel.spellingConvention.paragraphIndentPlaceholder", {
-              defaultValue: "例如：每段首行缩进两字符",
-            })}
+            placeholder={t("settings.sections.novel.spellingConvention.paragraphIndentPlaceholder")}
             className="w-full"
           />
         </div>
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
             <Label htmlFor={`${ids}-spelling-quoteConvention`}>
-              {t("settings.sections.novel.spellingConvention.quoteConvention", {
-                defaultValue: "引号规范",
-              })}
+              {t("settings.sections.novel.spellingConvention.quoteConvention")}
             </Label>
             <NovelSettingTooltip tipKey="spellingConventionQuoteConventionHint" />
           </div>
@@ -504,13 +454,10 @@ function NovelSpellingConventionSection({
             id={`${ids}-spelling-quoteConvention`}
             value={novelConfig.quoteConvention}
             onCommit={(next) => updateNovelConfig({ quoteConvention: next })}
-            placeholder={t("settings.sections.novel.spellingConvention.quoteConventionPlaceholder", {
-              defaultValue: "例如：对话用双引号，引用用单引号",
-            })}
+            placeholder={t("settings.sections.novel.spellingConvention.quoteConventionPlaceholder")}
             className="w-full"
           />
         </div>
-      </div>
     </div>
   )
 }
@@ -530,18 +477,7 @@ function NovelAntiAiTelemetrySection({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="space-y-2">
-      <h3 className={NOVEL_GROUP_HEADING_CLASS}>
-        {t("settings.sections.novel.antiAiTelemetry.title", {
-          defaultValue: "反 AI 遥测诊断",
-        })}
-      </h3>
-      <p className="text-xs text-muted-foreground">
-        {t("settings.sections.novel.antiAiTelemetry.description", {
-          defaultValue: "应用级设置：仅控制本机匿名诊断遥测，与项目级小说设置相互独立。",
-        })}
-      </p>
-      <div className="grid gap-4 rounded-lg border p-4">
+    <div className="grid gap-4">
         <NovelSwitchRow
           label={t("novel.settings.antiAiTelemetryConsent")}
           tipKey="antiAiTelemetryConsentHint"
@@ -586,8 +522,156 @@ function NovelAntiAiTelemetrySection({
             </p>
           ) : null}
         </div>
-      </div>
     </div>
+  )
+}
+
+function NovelAdvancedCollapsibleSections({
+  ids,
+  draft,
+  setDraft,
+  project,
+  availableWritingSkills,
+  maxContextSize,
+  updateNovelConfig,
+  setNovelConfigStore,
+  antiAiTelemetryConsent,
+  consentError,
+  kbShadowRun,
+  toggleAntiAiTelemetryConsent,
+  runKbShadowCollection,
+}: {
+  ids: string
+  draft: SettingsDraft
+  setDraft: DraftSetter
+  project: { id?: string; path?: string } | null
+  availableWritingSkills: readonly UserSkill[]
+  maxContextSize: number
+  updateNovelConfig: (patch: Partial<NovelConfig>) => void
+  setNovelConfigStore: (config: Partial<NovelConfig>) => void
+  antiAiTelemetryConsent: boolean | null
+  consentError: string | null
+  kbShadowRun: KbShadowRunState
+  toggleAntiAiTelemetryConsent: () => Promise<void>
+  runKbShadowCollection: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {/* 多模型共识（consensus feature）：默认折叠，关闭时零行为变更 */}
+      <NovelCollapsibleSection
+        testId="novel-section-consensus"
+        title={t("novel.settings.consensusTitle")}
+        description={t("novel.settings.consensusSummary")}
+        tooltip={<NovelSettingTooltip tipKey="consensusHelp" />}
+      >
+        <NovelConsensusSection
+          ids={ids}
+          novelConfig={draft.novelConfig}
+          updateNovelConfig={updateNovelConfig}
+        />
+      </NovelCollapsibleSection>
+
+      {/* Phase 3：流派工艺预设（4 文件原子事务 + 围栏提示合并 + 一键回滚） */}
+      <NovelCollapsibleSection
+        testId="novel-section-craft-preset"
+        title={t("novel.craftPreset.title")}
+        description={t("novel.craftPreset.description")}
+        badge={
+          draft.novelConfig.activeCraftPresetId ? (
+            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+              {t("novel.craftPreset.activeBadge", { id: draft.novelConfig.activeCraftPresetId })}
+            </span>
+          ) : undefined
+        }
+      >
+        <NovelCraftPresetPanel
+          hideHeader
+          projectPath={project?.path}
+          novelConfig={draft.novelConfig}
+          availableSkills={availableWritingSkills}
+          windowTokens={maxContextSize}
+          onPresetApplied={(nextCfg) => {
+            setDraft("novelConfig", nextCfg)
+            setNovelConfigStore(nextCfg)
+          }}
+          onRollbackApplied={async () => {
+            const { loadNovelConfig } = await import("@/lib/project-store")
+            const reloaded = await loadNovelConfig(project?.id, project?.path)
+            if (reloaded) {
+              setDraft("novelConfig", reloaded)
+              setNovelConfigStore(reloaded)
+            }
+          }}
+        />
+      </NovelCollapsibleSection>
+
+      {/* 任务提示词与技能（task customization）：默认折叠，空=行为与现状一致 */}
+      <NovelCollapsibleSection
+        testId="novel-section-task-custom"
+        title={t("novel.settings.taskCustomTitle")}
+        description={t("novel.settings.taskCustomSummary")}
+        tooltip={<NovelSettingTooltip tipKey="taskCustomHelp" />}
+      >
+        <NovelTaskCustomSection
+          ids={ids}
+          novelConfig={draft.novelConfig}
+          availableWritingSkills={availableWritingSkills}
+          maxContextSize={maxContextSize}
+          updateNovelConfig={updateNovelConfig}
+        />
+      </NovelCollapsibleSection>
+
+      <NovelCollapsibleSection
+        testId="novel-section-feedback-window"
+        title={t("settings.sections.novel.feedbackWindow.title")}
+        description={t("novel.settings.feedbackWindowSummary")}
+      >
+        <NovelFeedbackWindowSection
+          ids={ids}
+          config={draft.revisionFeedbackWindowConfig}
+          onChange={(next) => setDraft("revisionFeedbackWindowConfig", next)}
+        />
+      </NovelCollapsibleSection>
+
+      {/* F-011: Voice Preservation 第一层 — spelling convention 全局拼写约定 */}
+      <NovelCollapsibleSection
+        testId="novel-section-spelling-convention"
+        title={t("settings.sections.novel.spellingConvention.title")}
+        description={t("settings.sections.novel.spellingConvention.description")}
+      >
+        <NovelSpellingConventionSection
+          ids={ids}
+          novelConfig={draft.novelConfig}
+          updateNovelConfig={updateNovelConfig}
+        />
+      </NovelCollapsibleSection>
+
+      {/* F-34: 反 AI 遥测显式同意（app 级 store，不走 draft.novelConfig） */}
+      <NovelCollapsibleSection
+        testId="novel-section-anti-ai-telemetry"
+        title={t("settings.sections.novel.antiAiTelemetry.title")}
+        description={t("settings.sections.novel.antiAiTelemetry.description")}
+      >
+        <NovelAntiAiTelemetrySection
+          antiAiTelemetryConsent={antiAiTelemetryConsent}
+          consentError={consentError}
+          kbShadowRun={kbShadowRun}
+          onToggleConsent={toggleAntiAiTelemetryConsent}
+          onRunKbShadow={runKbShadowCollection}
+        />
+      </NovelCollapsibleSection>
+
+      <NovelCollapsibleSection
+        testId="novel-section-writing-preference"
+        title={t("settings.sections.novel.writingPreference.title")}
+        description={t("settings.sections.novel.writingPreference.description", {
+          defaultValue: "Manually configure personalized review scoring weights and de-AI writing preferences for this project.",
+        })}
+      >
+        <WritingPreferenceSection hideHeader />
+      </NovelCollapsibleSection>
+    </>
   )
 }
 
@@ -625,12 +709,10 @@ export function NovelSection({ draft, setDraft }: Props) {
       <div className="space-y-6">
         <div>
           <h2 className="text-xl font-semibold">
-            {t("settings.sections.novel.title", { defaultValue: "小说设置" })}
+            {t("settings.sections.novel.title")}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t("settings.sections.novel.description", {
-              defaultValue: "项目级写作模式和小说工作流修改反馈窗口控制。",
-            })}
+            {t("settings.sections.novel.description")}
           </p>
         </div>
 
@@ -655,65 +737,21 @@ export function NovelSection({ draft, setDraft }: Props) {
           </div>
         </div>
 
-        {/* 多模型共识（consensus feature）：关闭时零行为变更 */}
-        <NovelConsensusSection
+        <NovelAdvancedCollapsibleSections
           ids={ids}
-          novelConfig={draft.novelConfig}
-          updateNovelConfig={updateNovelConfig}
-        />
-
-        {/* Phase 3：流派工艺预设（4 文件原子事务 + 围栏提示合并 + 一键回滚） */}
-        <NovelCraftPresetPanel
-          projectPath={project?.path}
-          novelConfig={draft.novelConfig}
-          availableSkills={availableWritingSkills}
-          windowTokens={llmConfig.maxContextSize}
-          onPresetApplied={(nextCfg) => {
-            setDraft("novelConfig", nextCfg)
-            setNovelConfigStore(nextCfg)
-          }}
-          onRollbackApplied={async () => {
-            const { loadNovelConfig } = await import("@/lib/project-store")
-            const reloaded = await loadNovelConfig(project?.id, project?.path)
-            if (reloaded) {
-              setDraft("novelConfig", reloaded)
-              setNovelConfigStore(reloaded)
-            }
-          }}
-        />
-
-        {/* 任务提示词与技能（task customization）：默认空=行为与现状一致 */}
-        <NovelTaskCustomSection
-          ids={ids}
-          novelConfig={draft.novelConfig}
+          draft={draft}
+          setDraft={setDraft}
+          project={project}
           availableWritingSkills={availableWritingSkills}
           maxContextSize={llmConfig.maxContextSize}
           updateNovelConfig={updateNovelConfig}
-        />
-
-        <NovelFeedbackWindowSection
-          ids={ids}
-          config={draft.revisionFeedbackWindowConfig}
-          onChange={(next) => setDraft("revisionFeedbackWindowConfig", next)}
-        />
-
-        {/* F-011: Voice Preservation 第一层 — spelling convention 全局拼写约定 */}
-        <NovelSpellingConventionSection
-          ids={ids}
-          novelConfig={draft.novelConfig}
-          updateNovelConfig={updateNovelConfig}
-        />
-
-        {/* F-34: 反 AI 遥测显式同意（app 级 store，不走 draft.novelConfig） */}
-        <NovelAntiAiTelemetrySection
+          setNovelConfigStore={setNovelConfigStore}
           antiAiTelemetryConsent={antiAiTelemetryConsent}
           consentError={consentError}
           kbShadowRun={kbShadowRun}
-          onToggleConsent={toggleAntiAiTelemetryConsent}
-          onRunKbShadow={runKbShadowCollection}
+          toggleAntiAiTelemetryConsent={toggleAntiAiTelemetryConsent}
+          runKbShadowCollection={runKbShadowCollection}
         />
-
-        <WritingPreferenceSection />
       </div>
     </TooltipProvider>
   )

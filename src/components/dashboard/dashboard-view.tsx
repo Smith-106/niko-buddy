@@ -549,7 +549,7 @@ function useDashboardRewriteHandlers(params: {
   }, [guard, projectPath, resolveDashboardItemTarget, setRewriteBusyId, setRewriteDialog, setRewriteError, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async (dialog: RewriteDialogState) => {
-    /* v8 ignore next */
+    /* v8 ignore next -- UI submit guard: disabled button prevents invoking while invalid or busy */
     if (!projectPath || rewriteBusyId === dialog.item.id || rewriteError || !dialog.candidateContent.trim() || !dialog.anchor) return
     const itemId = dialog.item.id
     const anchor = dialog.anchor

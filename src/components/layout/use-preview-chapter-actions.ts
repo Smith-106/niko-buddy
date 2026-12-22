@@ -115,11 +115,11 @@ async function runAutoIngestAfterFinalSave(opts: {
   onTaskStarted: (taskId: string) => void
 }): Promise<void> {
   const { projectPath, targetPath, chapterFrontmatter, llmConfig, novelConfig, t, updatePhase, onTaskStarted } = opts
-  const chapterTitle = chapterFrontmatter?.title || `第${chapterFrontmatter?.chapterNumber || "?"}章`
+  const chapterTitle = chapterFrontmatter?.title || t("components.layout.usePreviewChapterActions.chapterFallback", { chapter: chapterFrontmatter?.chapterNumber || "?" })
   const ingestAbortController = new AbortController()
   const ingestTaskId = useImportProgressStore.getState().startTask({
     projectPath, kind: "chapter", total: 1, currentTitle: String(chapterTitle),
-    message: "正在提取章节记忆", abortController: ingestAbortController,
+    message: t("components.layout.usePreviewChapterActions.extractingChapterMemory"), abortController: ingestAbortController,
   })
   onTaskStarted(ingestTaskId)
   const [{ ingestChapter }, { defaultCanonDualWriteDeps }] = await Promise.all([
@@ -175,7 +175,7 @@ async function executeSaveAsFinalFlow(opts: {
   }
   if (params.selectedFileRef.current !== formalPath || params.fileContentRef.current !== bodySnapshot) {
     updatePhase(false, null)
-    if (isStillTargetFile(formalPath)) params.setSaveStatus("正文已被更新：本次「保存为终稿」未写入，请重新确认后再试。")
+    if (isStillTargetFile(formalPath)) params.setSaveStatus(params.t("components.layout.usePreviewChapterActions.saveFinalBodyUpdated"))
     if (params.mountedRef.current) params.setIsSavingFinal(false)
     return
   }
@@ -200,14 +200,14 @@ async function executeSaveAsFinalFlow(opts: {
     })
     if (outcome.status === "fenced") {
       updatePhase(false, null)
-      if (isStillTargetFile(formalPath)) params.setSaveStatus("正文在此期间已被采纳或替换：本次「保存为终稿」未写入。")
+      if (isStillTargetFile(formalPath)) params.setSaveStatus(params.t("components.layout.usePreviewChapterActions.saveFinalFenced"))
       return
     }
     if (outcome.status === "failed") throw outcome.error
     savePath = outcome.targetPath
     if (!outcome.stillCurrent) {
       updatePhase(false, null)
-      if (isStillTargetFile(outcome.targetPath)) params.setSaveStatus("终稿写入已被后续写入取代：本次未标记终稿，也未提取记忆。")
+      if (isStillTargetFile(outcome.targetPath)) params.setSaveStatus(params.t("components.layout.usePreviewChapterActions.saveFinalSuperseded"))
       return
     }
     formalSaved = true
@@ -252,11 +252,11 @@ async function executeChapterReingestFlow(opts: {
   setIsSavingFinal(true)
   updatePhase(true, "reingesting")
   setSaveStatus("")
-  const chapterTitle = chapterFrontmatter?.title || `第${chapterFrontmatter?.chapterNumber || "?"}章`
+  const chapterTitle = chapterFrontmatter?.title || t("components.layout.usePreviewChapterActions.chapterFallback", { chapter: chapterFrontmatter?.chapterNumber || "?" })
   const ingestAbortController = new AbortController()
   const ingestTaskId = useImportProgressStore.getState().startTask({
     projectPath, kind: "chapter", total: 1, currentTitle: String(chapterTitle),
-    message: "正在重新提取章节记忆", abortController: ingestAbortController,
+    message: t("components.layout.usePreviewChapterActions.reingestingChapterMemory"), abortController: ingestAbortController,
   })
   try {
     const [{ ingestChapter }, { defaultCanonDualWriteDeps }] = await Promise.all([
@@ -287,13 +287,13 @@ async function executeChapterReingestFlow(opts: {
       return
     }
     useImportProgressStore.getState().finishTask(ingestTaskId, "error", {
-      completed: 0, total: 1, currentTitle: "", message: `${chapterTitle} 提取失败`,
+      completed: 0, total: 1, currentTitle: "", message: t("components.layout.usePreviewChapterActions.extractChapterFailed", { title: String(chapterTitle) }),
     })
     if (result.failReason === "invalid_chapter_number") updatePhase(false, "ingest_no_chapter_number")
     else updatePhase(false, "ingest_failed", { message: (result.failReason || "unknown").slice(0, 100) })
   } catch (error) {
     const message = toErrorMessage(error)
-    useImportProgressStore.getState().finishTask(ingestTaskId, "error", { completed: 0, total: 1, currentTitle: "", message: `${chapterTitle} 提取失败` })
+    useImportProgressStore.getState().finishTask(ingestTaskId, "error", { completed: 0, total: 1, currentTitle: "", message: t("components.layout.usePreviewChapterActions.extractChapterFailed", { title: String(chapterTitle) }) })
     updatePhase(false, "ingest_failed", { message: message.slice(0, 100) })
     if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(filePath)) {
       setSaveStatus(formatOperationError(t, error))
@@ -340,20 +340,20 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
       ? { draft: latest.draft, editing: latest.editing }
       : existing?.titleEditing ? { draft: existing.titleDraft, editing: existing.titleEditing }
       : { draft: originalInput.draft, editing: true }
-    const detail = outcome.status === "fenced" ? "正文在此期间已被采纳或替换" : toErrorMessage(outcome.error)
+    const detail = outcome.status === "fenced" ? t("components.layout.usePreviewChapterActions.bodyAdoptedOrReplaced") : toErrorMessage(outcome.error)
     const recovery: ChapterWriteRecovery = {
       ...existing,
       buffer: existing?.buffer ?? (sourceMarkdown !== lastLoadedRef.current ? sourceMarkdown : undefined),
       path: recoveryPath, titleDraft: preservedTitle.draft, titleEditing: preservedTitle.editing,
-      message: `章节标题未写入：${detail}`,
+      message: t("components.layout.usePreviewChapterActions.titleNotWritten", { detail }),
     }
     writeCoordinator.retainRecovery(recovery)
     if (useWikiStore.getState().selectedFile === path && saveTimerRef.current) {
       clearTimeout(saveTimerRef.current); saveTimerRef.current = null
     }
     restoreRecovery(recovery)
-    console.error("章节标题同步失败:", detail)
-  }, [chapterDisplayTitle, chapterHeader, chapterNumber, chapterTitleInputRef, commitChapter, fileContentRef, lastLoadedRef, normalizeChapterTitleInput, observedSeqFor, restoreRecovery, saveTimerRef, selectedFile, setTitleInput, writeCoordinator])
+    console.error(t("components.layout.usePreviewChapterActions.titleSyncFailedLog"), detail)
+  }, [chapterDisplayTitle, chapterHeader, chapterNumber, chapterTitleInputRef, commitChapter, fileContentRef, lastLoadedRef, normalizeChapterTitleInput, observedSeqFor, restoreRecovery, saveTimerRef, selectedFile, setTitleInput, t, writeCoordinator])
 
   const cancelChapterTitleEditing = useCallback(() => {
     setTitleInput(chapterDisplayTitle, false, true, false)
@@ -387,13 +387,13 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
       bumpDataVersion()
     })
     if (admission.kind === "fenced") {
-      if (isSame()) setSaveStatus("排版未写入：正文正在被采纳或已被替换，请重新确认后再试")
+      if (isSame()) setSaveStatus(t("components.layout.usePreviewChapterActions.formatFenced"))
       return
     }
     try {
       await admission.result
     } catch (err) {
-      console.error("格式化写作内容失败:", toErrorMessage(err))
+      console.error(t("components.layout.usePreviewChapterActions.formatFailedLog"), toErrorMessage(err))
       if (isSame()) setSaveStatus(formatOperationError(t, err))
       return
     }

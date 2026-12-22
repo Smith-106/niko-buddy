@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Loader2, Sparkles } from "lucide-react"
+import i18n from "@/i18n"
 import { listDirectory, readFile } from "@/commands/fs"
 import {
   Dialog,
@@ -97,7 +98,7 @@ async function readSelectedEntriesAppendix(
         const content = await readFile(f.path)
         return `## ${f.title}\n${content}`
       } catch (err) {
-        logger.warn("OutlineGeneratorDialog", "read selected appendix file failed", { path: f.path, error: toErrorMessage(err) }); return `## ${f.title}\n（读取失败）`
+        logger.warn("OutlineGeneratorDialog", "read selected appendix file failed", { path: f.path, error: toErrorMessage(err) }); return `## ${f.title}\n${i18n.t("components.sources.outlineGeneratorDialog.readFailed")}`
       }
     }),
   )
@@ -115,14 +116,14 @@ async function buildEffectiveRefineRequest(params: {
   if (params.selectedOutlineFiles.size > 0) {
     const selectedContent = await readSelectedEntriesAppendix(params.outlineFiles, params.selectedOutlineFiles)
     effectiveRequest = effectiveRequest
-      ? `${effectiveRequest}\n\n用户选中的大纲文件内容：\n${selectedContent}`
-      : `请基于以下选中大纲文件进行细化生成：\n${selectedContent}`
+      ? i18n.t("components.sources.outlineGeneratorDialog.selectedOutlinesAppendix", { request: effectiveRequest, content: selectedContent })
+      : i18n.t("components.sources.outlineGeneratorDialog.refineSelectedOutlinesPrompt", { content: selectedContent })
   }
   if (params.selectedChapterFiles.size > 0) {
     const selectedContent = await readSelectedEntriesAppendix(params.chapterFiles, params.selectedChapterFiles)
     effectiveRequest = effectiveRequest
-      ? `${effectiveRequest}\n\n用户选中的章节内容：\n${selectedContent}`
-      : `请基于以下选中章节进行细化生成：\n${selectedContent}`
+      ? i18n.t("components.sources.outlineGeneratorDialog.selectedChaptersAppendix", { request: effectiveRequest, content: selectedContent })
+      : i18n.t("components.sources.outlineGeneratorDialog.refineSelectedChaptersPrompt", { content: selectedContent })
   }
   return effectiveRequest
 }
@@ -281,7 +282,7 @@ async function executeOutlineGeneration(params: OutlineActionsParams) {
   } catch (err) {
     const message = toErrorMessage(err)
     setError(message)
-    /* v8 ignore next */
+    /* v8 ignore next -- UI guard: lookup failed outline task only when project is open */
     if (project) {
       const failedTask = tasks
         .filter((task: OutlineGenerationTask) => task.projectPath === project.path)
@@ -659,6 +660,7 @@ function OutlineRefineResourceList(props: {
   onSelectChange: Dispatch<SetStateAction<Set<string>>>
   disabled: boolean
 }) {
+  const { t } = useTranslation()
   const { label, entries, selected, onSelectChange, disabled } = props
   if (entries.length === 0) return null
   return (
@@ -671,14 +673,14 @@ function OutlineRefineResourceList(props: {
             className="text-xs text-primary hover:underline"
             onClick={() => onSelectChange(new Set(entries.map((f) => f.path)))}
           >
-            全选
+            {t("components.sources.outlineGeneratorDialog.selectAll")}
           </button>
           <button
             type="button"
             className="text-xs text-muted-foreground hover:underline"
             onClick={() => onSelectChange(new Set())}
           >
-            清空
+            {t("common.clear")}
           </button>
         </div>
       </div>
@@ -705,7 +707,7 @@ function OutlineRefineResourceList(props: {
       </div>
       {selected.size > 0 && (
         <div className="text-xs text-muted-foreground">
-          已选中 {selected.size} / {entries.length}
+          {t("components.sources.outlineGeneratorDialog.selectedCount", { selected: selected.size, total: entries.length })}
         </div>
       )}
     </div>

@@ -246,7 +246,7 @@ describe("StorySimulationView 3 coreIssues wiring", () => {
   it("一键提取冲突动作直送正文草稿并切到草稿视图", async () => {
     useStorySimulationStore.setState({ phase: "report-viewing", currentReport: makeReport() })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("时间线"))
+    fireEvent.click(screen.getByText("components.storySim.phaseViews.tabTimeline"))
     await waitFor(() => expect(screen.getByTestId("sim-extract-conflicts")).toBeTruthy())
     fireEvent.click(screen.getByTestId("sim-extract-conflicts"))
     await waitFor(() =>
@@ -512,7 +512,7 @@ describe("StorySimulationView 渲染分支", () => {
   it("空冲突事件提取显示错误并停留报告页", async () => {
     useStorySimulationStore.setState({ phase: "report-viewing", currentReport: makeReport(), timelineEvents: [makeEvent({ id: "x", actionType: "observe", content: "旁观" })], currentFramework: makeFrameworkWithNodes() })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("时间线"))
+    fireEvent.click(screen.getByText("components.storySim.phaseViews.tabTimeline"))
     await waitFor(() => expect(screen.getByTestId("sim-extract-conflicts")).toBeTruthy())
     fireEvent.click(screen.getByTestId("sim-extract-conflicts"))
     await waitFor(() => expect(useStorySimulationStore.getState().error).toBe("storySimulation.noConflictActions"))
@@ -1239,8 +1239,8 @@ describe("StorySimulationView 续聊恢复与取消", () => {
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
     // 等待进入 simulating 出现取消按钮后点取消
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("framework-confirming"), { timeout: 5000 })
     // phase 与 error 是两次独立 setState，并发下 phase 先落地；断言各自等，不依赖落地顺序
     await waitFor(
@@ -1263,8 +1263,8 @@ describe("StorySimulationView 续聊恢复与取消", () => {
     const saveSpy = novelMocks.saveSimulationResult
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => expect(useStorySimulationStore.getState().phase).toBe("framework-confirming"), { timeout: 5000 })
     // 空时间线+空 trace 时 savePartial 早退：saveSimulationResult 不应被部分保存调用（confirm 正常保存也不应发生，因已 abort）
     // 允许 confirm 的正常保存未发生，断言 abort 错误即可
@@ -1302,12 +1302,12 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
       novelMocks.loadSimulationResults.mockResolvedValue([{ id: "r1", frameworkId: fw.id, report: makeReport(), draft: null, timelineEvents: [ev], agentSnapshot: null, rumors: [], debugTraces: [], status: "cancelled", createdAt: new Date().toISOString() }])
       render(<StorySimulationView />)
       fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-      await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
+      await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
       expect(capturedSignal).toBeDefined()
       expect(capturedSignal?.aborted).toBe(false)
       expect(runResolved).toBe(false)
       expect(useStorySimulationStore.getState().timelineEvents).toEqual([ev])
-      fireEvent.click(screen.getByText("取消推演"))
+      fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
       await waitFor(() => {
         const state = useStorySimulationStore.getState()
         expect(state.phase).toBe("framework-confirming")
@@ -1676,7 +1676,7 @@ describe("StorySimulationView 收尾覆盖", () => {
     useStorySimulationStore.setState({ phase: "draft-viewing", currentReport: makeReport(), currentDraft: { branchId: "b", frameworkId: "fw1", chapters: [{ title: "t", content: "正文", correspondingNode: 0 }], totalWords: 10, createdAt: new Date().toISOString() }, timelineEvents: [makeEvent()], debugTraces: [], currentRumors: [], currentAgents: new Map([["c1", makeMockAgent()]]) })
     render(<StorySimulationView />)
     // draft 页的推演报告 tab 内应有 resimulate 按钮（切到报告 tab 才可见？先切 tab）
-    fireEvent.click(screen.getByText("推演报告"))
+    fireEvent.click(screen.getByText("storySimulation.reportTitle"))
     await waitFor(() => expect(screen.getByText("storySimulation.resimulate")).toBeTruthy())
     fireEvent.click(screen.getByText("storySimulation.resimulate"))
     expect(useStorySimulationStore.getState().phase).toBe("framework-confirming")
@@ -1689,7 +1689,7 @@ describe("StorySimulationView 收尾覆盖", () => {
     novelMocks.saveSimulationResult.mockResolvedValue(undefined)
     novelMocks.loadSimulationResults.mockResolvedValue([])
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("推演报告"))
+    fireEvent.click(screen.getByText("storySimulation.reportTitle"))
     await waitFor(() => expect(screen.getAllByText("storySimulation.generateDraft")[0]).toBeTruthy())
     fireEvent.click(screen.getAllByText("storySimulation.generateDraft")[0])
     await waitFor(() => expect(novelMocks.generateStoryDraft).toHaveBeenCalled())
@@ -1698,7 +1698,7 @@ describe("StorySimulationView 收尾覆盖", () => {
     // 采访与历史
     useStorySimulationStore.setState({ phase: "draft-viewing", currentReport: makeReport(), currentFramework: makeFrameworkWithNodes(), currentDraft: { branchId: "b", frameworkId: "fw1", chapters: [{ title: "t", content: "正文", correspondingNode: 0 }], totalWords: 10, createdAt: new Date().toISOString() }, timelineEvents: [makeEvent()], debugTraces: [], currentRumors: [], currentAgents: new Map([["c1", makeMockAgent()]]) })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("推演报告"))
+    fireEvent.click(screen.getByText("storySimulation.reportTitle"))
     await waitFor(() => expect(screen.getAllByText("storySimulation.chatWith")[0]).toBeTruthy())
     fireEvent.click(screen.getAllByText("storySimulation.chatWith")[0])
     await waitFor(() => expect(useStorySimulationStore.getState().activeChatAgent).not.toBeNull())
@@ -1706,7 +1706,7 @@ describe("StorySimulationView 收尾覆盖", () => {
     resetViewStore()
     useStorySimulationStore.setState({ phase: "draft-viewing", currentReport: makeReport(), currentFramework: makeFrameworkWithNodes(), currentDraft: { branchId: "b", frameworkId: "fw1", chapters: [{ title: "t", content: "正文", correspondingNode: 0 }], totalWords: 10, createdAt: new Date().toISOString() }, timelineEvents: [makeEvent()], debugTraces: [], currentRumors: [], currentAgents: new Map() })
     render(<StorySimulationView />)
-    fireEvent.click(screen.getByText("推演报告"))
+    fireEvent.click(screen.getByText("storySimulation.reportTitle"))
     await waitFor(() => expect(screen.getByText("storySimulation.interviewHistory")).toBeTruthy())
     fireEvent.click(screen.getByText("storySimulation.interviewHistory"))
     expect(useStorySimulationStore.getState().showInterviewHistory).toBe(true)
@@ -1831,8 +1831,8 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
 
   async function cancelRunningSimulation() {
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy())
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy())
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => {
       const state = useStorySimulationStore.getState()
       expect(state.phase).toBe("framework-confirming")
@@ -1927,8 +1927,8 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
 
     render(<StorySimulationView />)
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy(), { timeout: 5000 })
-    fireEvent.click(screen.getByText("取消推演"))
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy(), { timeout: 5000 })
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
 
     await waitFor(
       () => expect(String(useStorySimulationStore.getState().error)).toContain("storySimulation.simulationCancelled"),
@@ -2168,7 +2168,7 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
       timelineEvents: [makeEvent({ actionType: "observe" })],
     })
     const view = render(<StrictMode><StorySimulationView /></StrictMode>)
-    fireEvent.click(screen.getByText("时间线"))
+    fireEvent.click(screen.getByText("components.storySim.phaseViews.tabTimeline"))
     await waitFor(() => expect(screen.getByTestId("sim-extract-conflicts")).toBeTruthy())
     fireEvent.click(screen.getByTestId("sim-extract-conflicts"))
     expect(useStorySimulationStore.getState().error).toBe("storySimulation.noConflictActions")
@@ -2223,7 +2223,7 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
     let signals: AbortSignal[] = []
     act(() => { signals = setupAbortControlledRun().signals })
     fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
-    await waitFor(() => expect(screen.queryByText("取消推演")).toBeTruthy())
+    await waitFor(() => expect(screen.queryByText("components.storySim.debugPanels.cancelSimulation")).toBeTruthy())
     expect(signals[0].aborted).toBe(false)
     // 保存期间启动了另一轮推演，真实保存失败仍必须显示。
     await act(async () => { rejectPendingSave(new Error("late save boom")) })
@@ -2233,7 +2233,7 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
     expect(previousSaveTimer).toBeDefined()
     if (!previousSaveTimer) throw new Error("采访保存失败 timer 未排定")
 
-    fireEvent.click(screen.getByText("取消推演"))
+    fireEvent.click(screen.getByText("components.storySim.debugPanels.cancelSimulation"))
     await waitFor(() => {
       const state = useStorySimulationStore.getState()
       expect(state.phase).toBe("framework-confirming")

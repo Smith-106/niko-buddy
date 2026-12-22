@@ -70,6 +70,7 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
   onRetry: (index: number) => void
   onUndo?: (index: number, result: FileEditResult) => void
 }) {
+  const { t } = useTranslation()
   const appliedCount = states.filter((s) => s.status === "applied").length
   const failedCount = states.filter((s) => s.status === "failed").length
   const allFailed = failedCount > 0 && appliedCount === 0
@@ -86,10 +87,10 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
       ? "text-warning-foreground"
       : "text-success-foreground"
   const headingText = allFailed
-    ? `应用失败 ${failedCount} 条修改`
+    ? t("components.chat.fileEditPreview.allFailedHeading", { count: failedCount })
     : hasFailures
-      ? `已应用 ${appliedCount} 条，失败 ${failedCount} 条`
-      : `已处理 ${appliedCount} 条修改`
+      ? t("components.chat.fileEditPreview.partialFailedHeading", { applied: appliedCount, failed: failedCount })
+      : t("components.chat.fileEditPreview.processedHeading", { count: appliedCount })
 
   return (
     <div className={`mt-2 rounded-md border p-3 ${containerTone}`}>
@@ -120,10 +121,10 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
                     {isFailed ? "!" : isApplied ? "✓" : "✗"} {edit.filePath}
                   </span>
                   {state.result?.routedToDraft ? (
-                    <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">已入草稿箱</span>
+                    <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span>
                   ) : null}
                   {state.undone ? (
-                    <span className="shrink-0 text-xs text-muted-foreground">(已撤销)</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{t("components.chat.fileEditPreview.undoneBadge")}</span>
                   ) : null}
                   {state.result && !state.result.success && (
                     <span className="shrink-0 text-xs text-destructive">({state.result.error})</span>
@@ -136,7 +137,7 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
                     className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-border px-2 py-0.5 text-xs text-foreground hover:bg-accent"
                   >
                     <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    重试
+                    {t("components.chat.fileEditPreview.retry")}
                   </button>
                 ) : null}
                 {canUndo && state.result ? (
@@ -148,7 +149,7 @@ const ProcessedEditsSummary = memo(function ProcessedEditsSummary({
                     className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
                   >
                     {state.undoing ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                    撤销
+                    {t("components.chat.fileEditPreview.undo")}
                   </button>
                 ) : null}
               </div>
@@ -194,10 +195,11 @@ const EditItemCardRow = memo(function EditItemCardRow({
   onSaveEdit: (index: number, value: string) => void
   onCancelEdit: (index: number) => void
 }) {
+  const { t } = useTranslation()
   if (state.status === "dismissed") {
     return (
       <div className="rounded border bg-muted/30 px-2 py-1.5 text-xs text-muted-foreground line-through">
-        {edit.filePath} (已忽略)
+        {edit.filePath} {t("components.chat.fileEditPreview.dismissedBadge")}
       </div>
     )
   }
@@ -209,13 +211,13 @@ const EditItemCardRow = memo(function EditItemCardRow({
           <button type="button" onClick={() => onToggleExpand(index)} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs ${isFailed ? "text-destructive" : "text-success-foreground"}`}>
             {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
             <span className="min-w-0 truncate">{isFailed ? "!" : "✓"} {edit.filePath}</span>
-            {state.result?.routedToDraft ? <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">已入草稿箱</span> : null}
+            {state.result?.routedToDraft ? <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1.5 py-0.5 text-[11px] text-info">{t("components.chat.fileEditPreview.routedToDraft")}</span> : null}
             {state.result && !state.result.success ? <span className="shrink-0 text-destructive">({state.result.error})</span> : null}
           </button>
           {isFailed ? (
             <button type="button" onClick={() => onApply(index)} className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent">
               <RotateCcw className="h-3 w-3 shrink-0" />
-              重试
+              {t("components.chat.fileEditPreview.retry")}
             </button>
           ) : null}
         </div>
@@ -230,7 +232,7 @@ const EditItemCardRow = memo(function EditItemCardRow({
   if (state.status === "editing") {
     return (
       <div className="rounded border bg-background p-2">
-        <div className="mb-1 text-xs font-medium text-muted-foreground truncate">{edit.filePath} — 编辑替换内容</div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground truncate">{t("components.chat.fileEditPreview.editReplacementHeading", { filePath: edit.filePath })}</div>
         <div className="mb-2 rounded border border-destructive/35 bg-destructive/12 px-2 py-1 text-xs">
           <div className="mb-1 text-xs font-medium text-destructive">{originalTextLabel}</div>
           <pre className="whitespace-pre-wrap text-foreground">{edit.search}</pre>
@@ -246,14 +248,14 @@ const EditItemCardRow = memo(function EditItemCardRow({
             onClick={() => onSaveEdit(index, state.editedReplace ?? edit.replace)}
             className="min-h-6 rounded bg-primary px-2.5 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
           >
-            确认
+            {t("components.chat.fileEditPreview.confirm")}
           </button>
           <button
             type="button"
             onClick={() => onCancelEdit(index)}
             className="min-h-6 rounded border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent"
           >
-            取消
+            {t("components.chat.fileEditPreview.cancel")}
           </button>
         </div>
       </div>
@@ -276,13 +278,13 @@ const EditItemCardRow = memo(function EditItemCardRow({
             className="inline-flex min-h-6 items-center gap-1 rounded border border-success/40 bg-success/15 px-2 py-0.5 text-xs font-medium text-success-foreground transition-colors duration-150 hover:bg-success/25 disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
           >
             {isApplying ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : null}
-            {isApplying ? "应用中…" : "应用"}
+            {isApplying ? t("components.chat.fileEditPreview.applying") : t("components.chat.fileEditPreview.apply")}
           </button>
           <button
             type="button"
             disabled={anyBusy}
             onClick={() => onEdit(index)}
-            aria-label="编辑"
+            aria-label={t("components.chat.fileEditPreview.edit")}
             className="inline-flex min-h-6 min-w-6 items-center justify-center rounded border text-xs text-muted-foreground hover:bg-accent disabled:opacity-50 shrink-0"
           >
             <Pencil className="h-3 w-3 shrink-0" />
@@ -291,7 +293,7 @@ const EditItemCardRow = memo(function EditItemCardRow({
             type="button"
             disabled={anyBusy}
             onClick={() => onDismiss(index)}
-            aria-label="忽略"
+            aria-label={t("components.chat.fileEditPreview.dismiss")}
             className="inline-flex min-h-6 min-w-6 items-center justify-center rounded border text-xs text-muted-foreground hover:text-destructive hover:bg-accent disabled:opacity-50 shrink-0"
           >
             <X className="h-3 w-3 shrink-0" />
@@ -521,7 +523,7 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 text-sm font-medium text-warning-foreground">
           <FileText className="h-4 w-4 shrink-0" />
-          <span className="truncate">AI 建议修改 {edits.length} 处</span>
+          <span className="truncate">{t("components.chat.fileEditPreview.suggestedEditsCount", { count: edits.length })}</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {pendingCount > 1 && (
@@ -533,7 +535,7 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
               className="inline-flex min-h-6 items-center gap-1 rounded-md border border-success/40 bg-success/15 px-2.5 py-1 text-xs font-medium text-success-foreground transition-colors duration-150 hover:bg-success/25 disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
             >
               {anyBusy ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Check className="h-3 w-3 shrink-0" />}
-              全部应用 ({pendingCount})
+              {t("components.chat.fileEditPreview.applyAllCount", { count: pendingCount })}
             </button>
           )}
           <button
@@ -543,7 +545,7 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
             className="inline-flex min-h-6 items-center gap-1 rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50 shrink-0"
           >
             <X className="h-3 w-3 shrink-0" />
-            全部忽略
+            {t("components.chat.fileEditPreview.dismissAll")}
           </button>
         </div>
       </div>
@@ -571,7 +573,7 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
 
       <div className="mt-2 flex items-center gap-1 text-xs text-warning-foreground">
         <AlertCircle className="h-3 w-3 shrink-0" />
-        点击「应用」后更新文件（正式章节自动写入草稿箱，支持撤销）
+        {t("components.chat.fileEditPreview.footerHint")}
       </div>
     </div>
   )

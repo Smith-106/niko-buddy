@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { useTranslation } from "react-i18next"
 import { Settings2, Sparkles } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"

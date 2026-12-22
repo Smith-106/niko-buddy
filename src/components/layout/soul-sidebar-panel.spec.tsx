@@ -17,16 +17,6 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { SoulSidebarPanel } from "./soul-sidebar-panel"
-import zhLocale from "@/i18n/zh.json"
-
-function lookupZhLocale(key: string): string | undefined {
-  let o: unknown = zhLocale
-  for (const p of key.split(".")) {
-    if (o == null || typeof o !== "object") return undefined
-    o = (o as Record<string, unknown>)[p]
-  }
-  return typeof o === "string" ? o : undefined
-}
 
 // ── hoisted mocks ────────────────────────────────────────────────────────────
 
@@ -60,7 +50,6 @@ const mocks = vi.hoisted(() => {
   }
   return {
     state,
-    t: vi.fn((key: string) => lookupZhLocale(key) ?? key),
     listCharacterAuras: vi.fn<(projectPath: string) => Promise<CharacterAura[]>>(async () => []),
     getCharacterAuraBindings: vi.fn<(projectPath: string) => Promise<CharacterAuraBinding[]>>(async () => []),
     bindCharacterAura: vi.fn<
@@ -71,11 +60,6 @@ const mocks = vi.hoisted(() => {
     >(async () => ({ customAuras: [], bindings: [] })),
   }
 })
-
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: mocks.t }),
-}))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()

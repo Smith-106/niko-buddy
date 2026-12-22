@@ -203,7 +203,7 @@ describe("UnpackOutlineDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /确认铺排 2 个章节/ }))
     await waitFor(() => {
-      expect(warnSpy).toHaveBeenCalledWith("刷新文件树失败:", expect.any(Error))
+      expect(warnSpy).toHaveBeenCalledWith("Failed to refresh file tree:", expect.any(Error))
     })
     // 文件树刷新失败不阻断：仍提示成功、回调、关闭
     expect(mocks.toastSuccess).toHaveBeenCalledWith("大纲解构完成！成功创建 2 个章节骨架")

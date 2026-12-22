@@ -1,4 +1,5 @@
 import { useCallback } from "react"
+import { useTranslation } from "react-i18next"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile } from "@/commands/fs"
@@ -7,6 +8,8 @@ import { toast } from "@/lib/toast"
 import { saveRecognizedCharacters, type RecognizedCharacter } from "@/lib/novel/book-analysis"
 import type { ChapterSelectionData } from "./use-character-extraction"
 import { toErrorMessage } from "@/lib/utils"
+
+const MAIN_CHARACTER_CATEGORY_RE = /^(?:主角|配角)$/
 
 export interface UseCharacterRecognitionParams {
   chapterSelectionData: ChapterSelectionData | null
@@ -40,6 +43,7 @@ export function useCharacterRecognition({
   setRecognitionError,
   llmConfig,
 }: UseCharacterRecognitionParams) {
+  const { t } = useTranslation()
   /**
    * 用户在章节选择面板中确认章节后，启动角色识别流程
    */
@@ -58,7 +62,7 @@ export function useCharacterRecognition({
     const updateTaskProgress = useBookAnalysisStore.getState().updateTaskProgress
     updateTaskProgress(taskId, {
       recognitionStatus: "heuristic",
-      stageLabel: "读取章节中",
+      stageLabel: t("components.novelHooks.characterRecognition.readingChapters"),
     })
 
     try {
@@ -74,17 +78,17 @@ export function useCharacterRecognition({
         const body = raw.replace(/^---[\s\S]*?---\n/, "")
         chapterContents.push({ index: i, content: body.slice(0, 4000) })
         if (abortController.signal.aborted) {
-          throw new Error("用户取消")
+          throw new Error(t("components.novelHooks.characterRecognition.userCancelled"))
         }
       }
 
       if (!llmConfig) {
-        throw new Error("未配置可用的模型，请先在设置中配置 LLM，再识别角色")
+        throw new Error(t("components.novelHooks.characterRecognition.llmNotConfigured"))
       }
       setRecognitionStatus("llm_recognizing")
       updateTaskProgress(taskId, {
         recognitionStatus: "llm_recognizing",
-        stageLabel: "正在用 AI 识别角色",
+        stageLabel: t("components.novelHooks.characterRecognition.recognizingWithAi"),
       })
 
       const { llmRecognizeCharacters } = await import(
@@ -97,15 +101,15 @@ export function useCharacterRecognition({
         signal: abortController.signal,
       })
 
-      if (abortController.signal.aborted) throw new Error("用户取消")
+      if (abortController.signal.aborted) throw new Error(t("components.novelHooks.characterRecognition.userCancelled"))
       if (recognized.length === 0) {
-        throw new Error("AI 没有识别出角色，请确认所选章节包含人物，或更换模型后重试")
+        throw new Error(t("components.novelHooks.characterRecognition.noCharactersRecognized"))
       }
 
       updateTaskProgress(taskId, {
         recognitionStatus: "done",
         recognizedCharactersCount: recognized.length,
-        stageLabel: `识别出 ${recognized.length} 个角色（AI 识别）`,
+        stageLabel: t("components.novelHooks.characterRecognition.recognizedSummary", { count: recognized.length }),
         percentage: 100,
         completed: recognized.length,
         total: recognized.length,
@@ -113,29 +117,29 @@ export function useCharacterRecognition({
       await saveRecognizedCharacters(bookPath, recognized)
       setRecognizedCharacters(recognized)
       setRecognitionStatus("done")
-      toast.success(`识别完成：共 ${recognized.length} 个角色`, {
-        label: "现在处理",
+      toast.success(t("components.novelHooks.characterRecognition.recognitionDone", { count: recognized.length }), {
+        label: t("components.novelHooks.characterRecognition.handleNow"),
         onClick: () => {
           useBookAnalysisStore.getState().requestReopenChapterSelection(taskId)
         },
       })
     } catch (err) {
       if (abortController.signal.aborted) return
-      const rawMessage = err instanceof Error ? err.message : "识别失败"
+      const rawMessage = err instanceof Error ? err.message : t("components.novelHooks.characterRecognition.recognitionFailed")
       const isTimeout = /524|timeout|timed out|超时/i.test(rawMessage)
       const errorMessage = isTimeout
-        ? `${rawMessage}（请求超时：可少选几章、或更换更快 / 更稳定的模型后重试）`
+        ? t("components.novelHooks.characterRecognition.timeoutErrorSuffix", { message: rawMessage })
         : rawMessage
-      console.error("[角色识别] 失败：", toErrorMessage(err))
+      console.error("[character-recognition] failed:", toErrorMessage(err))
       setRecognitionStatus("error")
       setRecognitionError(errorMessage)
       updateTaskProgress(taskId, {
         recognitionStatus: "error",
-        stageLabel: `角色识别失败：${errorMessage}`,
+        stageLabel: t("components.novelHooks.characterRecognition.recognitionFailedWithReason", { error: errorMessage }),
       })
-      toast.error(`角色识别失败：${errorMessage}`)
+      toast.error(t("components.novelHooks.characterRecognition.recognitionFailedWithReason", { error: errorMessage }))
     }
-  }, [chapterSelectionData, setChapterSelectionData, clearRecognition, setRecognitionStatus, setRecognizedCharacters, setRecognitionError, llmConfig])
+  }, [chapterSelectionData, setChapterSelectionData, clearRecognition, setRecognitionStatus, setRecognizedCharacters, setRecognitionError, llmConfig, t])
 
   const handleToggleCharacter = useCallback((id: string) => {
     setSelectedCharacterIds(
@@ -147,7 +151,7 @@ export function useCharacterRecognition({
 
   const handleSelectAllMain = useCallback(() => {
     const ids = recognizedCharacters
-      .filter((c) => c.category === "主角" || c.category === "配角")
+      .filter((c) => MAIN_CHARACTER_CATEGORY_RE.test(c.category))
       .map((c) => c.id)
     setSelectedCharacterIds(ids)
   }, [recognizedCharacters, setSelectedCharacterIds])

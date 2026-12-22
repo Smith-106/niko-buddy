@@ -24,12 +24,6 @@ vi.mock("./monaco-diff-editor", () => ({
   MonacoDiffEditor: (props: Record<string, unknown>) => mockDiff(props),
 }))
 
-// i18n：t 返回 key 即可（快照查看器以中文字面量为主）。
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
-
 // fs：@/commands/fs 基于 Tauri invoke，node 环境下必须 mock；readFile 用于按 entry.path 读历史 JSON。
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -95,7 +89,7 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
         onClose={() => {}}
       />,
     )
-    expect(html).toContain("novel.snapshot.compareCurrent")
+    expect(html).toContain("对比当前版本")
     expect(html).toContain("snapshot-diff-monaco-loading")
 
     render(

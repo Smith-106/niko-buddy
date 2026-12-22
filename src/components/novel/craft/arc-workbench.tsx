@@ -20,24 +20,24 @@ import type { ArcProgressionResult, ArcProgressionInput } from "@/lib/novel/revi
 // 中文化映射
 // ============================================================================
 
-const STAGE_LABELS: Record<ArcStage, string> = {
-  ghost_exposed: "鬼魂暴露",
-  refusal: "拒绝召唤",
-  commitment: "承诺行动",
-  active: "主动推进",
-  crisis: "危机升级",
-  climax: "高潮对决",
-  resolution: "解决收束",
+const STAGE_LABEL_KEYS: Record<ArcStage, string> = {
+  ghost_exposed: "components.novelCraft.arcWorkbench.stageGhostExposed",
+  refusal: "components.novelCraft.arcWorkbench.stageRefusal",
+  commitment: "components.novelCraft.arcWorkbench.stageCommitment",
+  active: "components.novelCraft.arcWorkbench.stageActive",
+  crisis: "components.novelCraft.arcWorkbench.stageCrisis",
+  climax: "components.novelCraft.arcWorkbench.stageClimax",
+  resolution: "components.novelCraft.arcWorkbench.stageResolution",
 }
 
-const STAGE_DESCRIPTIONS: Record<ArcStage, string> = {
-  ghost_exposed: "主角的过去创伤或未解心结被揭示",
-  refusal: "主角犹豫或回避冲突，不愿面对挑战",
-  commitment: "主角做出明确承诺，接受内心渴望与需求",
-  active: "主角主动推进行动，弧光基础分稳步提升",
-  crisis: "冲突升级，主角面临最严峻的考验",
-  climax: "主角与核心冲突正面交锋，做出最终抉择",
-  resolution: "弧光闭环，主角达成转变或接受结局",
+const STAGE_DESC_KEYS: Record<ArcStage, string> = {
+  ghost_exposed: "components.novelCraft.arcWorkbench.stageDescGhostExposed",
+  refusal: "components.novelCraft.arcWorkbench.stageDescRefusal",
+  commitment: "components.novelCraft.arcWorkbench.stageDescCommitment",
+  active: "components.novelCraft.arcWorkbench.stageDescActive",
+  crisis: "components.novelCraft.arcWorkbench.stageDescCrisis",
+  climax: "components.novelCraft.arcWorkbench.stageDescClimax",
+  resolution: "components.novelCraft.arcWorkbench.stageDescResolution",
 }
 
 // ============================================================================
@@ -63,14 +63,14 @@ function ArcEmptyState({ t }: { t: ReturnType<typeof useTranslation>["t"] }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
       <Circle className="mb-1 h-8 w-8 opacity-40" aria-hidden="true" />
-      <p className="text-sm font-medium text-foreground">{t("craft.arcWorkbench.noData", "暂无弧光数据，请先摄取实体技法字段")}</p>
-      <p className="text-xs text-muted-foreground">先写出第一章正文或导入拆书，再回来查看七阶段弧光推进。</p>
+      <p className="text-sm font-medium text-foreground">{t("craft.arcWorkbench.noData")}</p>
+      <p className="text-xs text-muted-foreground">{t("components.novelCraft.arcWorkbench.emptyHint")}</p>
       <div className="mt-1 flex gap-2">
         <button type="button" onClick={goWrite} className="rounded border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent/40">
-          <span className="inline-flex items-center gap-1"><PenLine className="h-3 w-3" aria-hidden="true" />去写第一章</span>
+          <span className="inline-flex items-center gap-1"><PenLine className="h-3 w-3" aria-hidden="true" />{t("components.novelCraft.arcWorkbench.goWrite")}</span>
         </button>
         <button type="button" onClick={goImport} className="rounded border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent/40">
-          <span className="inline-flex items-center gap-1"><BookOpen className="h-3 w-3" aria-hidden="true" />导入拆书</span>
+          <span className="inline-flex items-center gap-1"><BookOpen className="h-3 w-3" aria-hidden="true" />{t("components.novelCraft.arcWorkbench.goImport")}</span>
         </button>
       </div>
     </div>
@@ -131,16 +131,16 @@ function ArcStageStepper({
                       isActive ? "text-foreground" : "text-muted-foreground"
                     }`}
                   >
-                    {STAGE_LABELS[stage]}
+                    {t(STAGE_LABEL_KEYS[stage])}
                   </span>
                   {isCurrent && (
                     <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-                      {t("craft.arcWorkbench.current", "当前")}
+                      {t("craft.arcWorkbench.current")}
                     </span>
                   )}
                 </div>
                 <p className="mt-0.5 text-xs leading-tight text-muted-foreground">
-                  {STAGE_DESCRIPTIONS[stage]}
+                  {t(STAGE_DESC_KEYS[stage])}
                 </p>
               </div>
             </div>
@@ -173,24 +173,24 @@ export function ArcWorkbench({ input, result, characterName }: ArcWorkbenchProps
     <div className="flex h-full flex-col gap-4 p-4" role="region" aria-labelledby={headingId}>
       <h3 id={headingId} className="text-sm font-semibold text-foreground">
         {characterName
-          ? t("craft.arcWorkbench.titleWithChar", { name: characterName, defaultValue: `弧光工作台 — ${characterName}` })
-          : t("craft.arcWorkbench.title", "弧光工作台")}
+          ? t("craft.arcWorkbench.titleWithChar", { name: characterName })
+          : t("craft.arcWorkbench.title")}
       </h3>
 
       {/* 当前阶段与置信度 */}
       <div className="flex items-center gap-3 rounded-lg border bg-muted/20 p-3">
         <div className="flex-1">
           <div className="text-xs text-muted-foreground">
-            {t("craft.arcWorkbench.currentStage", "当前阶段")}
+            {t("craft.arcWorkbench.currentStage")}
           </div>
           <div className="mt-0.5 text-base font-bold text-foreground">
-            {STAGE_LABELS[progression.currentStage]}
+            {t(STAGE_LABEL_KEYS[progression.currentStage])}
           </div>
           <div className="mt-1 text-xs leading-tight text-muted-foreground">
-            {STAGE_DESCRIPTIONS[progression.currentStage]}
+            {t(STAGE_DESC_KEYS[progression.currentStage])}
           </div>
         </div>
-        <div className="flex flex-col items-center gap-1" title="置信度 = 规则命中程度，越高越可信">
+        <div className="flex flex-col items-center gap-1" title={t("components.novelCraft.arcWorkbench.confidenceTooltip")}>
           <div
             className="flex h-14 w-14 items-center justify-center rounded-full text-base font-extrabold tabular-nums"
             style={{
@@ -202,7 +202,7 @@ export function ArcWorkbench({ input, result, characterName }: ArcWorkbenchProps
             </span>
           </div>
           <span className="text-xs text-muted-foreground">
-            {t("craft.arcWorkbench.confidence", "置信度")}
+            {t("craft.arcWorkbench.confidence")}
           </span>
         </div>
       </div>
@@ -213,9 +213,8 @@ export function ArcWorkbench({ input, result, characterName }: ArcWorkbenchProps
           <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             {t("craft.arcWorkbench.progressed", {
-              from: STAGE_LABELS[progression.previousStage ?? "ghost_exposed"],
-              to: STAGE_LABELS[progression.currentStage],
-              defaultValue: `阶段推进：${STAGE_LABELS[progression.previousStage ?? "ghost_exposed"]} → ${STAGE_LABELS[progression.currentStage]}`,
+              from: t(STAGE_LABEL_KEYS[progression.previousStage ?? "ghost_exposed"]),
+              to: t(STAGE_LABEL_KEYS[progression.currentStage]),
             })}
           </span>
         </div>
@@ -230,7 +229,7 @@ export function ArcWorkbench({ input, result, characterName }: ArcWorkbenchProps
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0">
             <div className="text-xs font-medium text-muted-foreground">
-              {t("craft.arcWorkbench.reason", "检测依据")}
+              {t("craft.arcWorkbench.reason")}
             </div>
             <p className="mt-0.5 text-xs leading-relaxed text-foreground">
               {progression.reason}

@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useCallback, useEffect, useState } from "react"
 import { RotateCcw, Trash2 } from "lucide-react"
@@ -105,7 +104,6 @@ export function TrashPanel() {
     const target = items.find((i) => i.id === itemId)
     const confirmed = await requestConfirm(
       t("trash.permanentDeleteConfirm", {
-        defaultValue: `彻底删除「${target?.name ?? itemId}」？此操作不可恢复。`,
         name: target?.name ?? itemId,
       }),
     )
@@ -129,7 +127,6 @@ export function TrashPanel() {
     // UX-G3-D7: 清空回收站 = 批量不可逆删除，必须确认并明示数量。
     const confirmed = await requestConfirm(
       t("trash.emptyTrashConfirm", {
-        defaultValue: `清空回收站？将彻底删除 ${items.length} 个项目，此操作不可恢复。`,
         count: items.length,
       }),
     )
@@ -152,8 +149,8 @@ export function TrashPanel() {
       <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
         <Trash2 className="h-4 w-4 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{t("trash.title", { defaultValue: "回收站" })}</div>
-          <div className="text-xs text-muted-foreground">{t("trash.retention", { defaultValue: "内容默认保留30天" })}</div>
+          <div className="text-sm font-medium">{t("trash.title")}</div>
+          <div className="text-xs text-muted-foreground">{t("trash.retention")}</div>
         </div>
         <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">{items.length}</span>
         {items.length > 0 && (
@@ -165,16 +162,16 @@ export function TrashPanel() {
             className="h-7 text-xs text-destructive hover:text-destructive"
             onClick={() => void handleDeleteAll()}
           >
-            {deletingAll ? t("trash.clearing", { defaultValue: "清理中…" }) : t("trash.emptyTrash", { defaultValue: "清空回收站" })}
+            {deletingAll ? t("trash.clearing") : t("trash.emptyTrash")}
           </Button>
         )}
       </div>
 
       <div className="scroll-fade-bottom subtle-scroll flex-1 overflow-y-auto p-2 pb-5">
         {loading ? (
-          <div className="px-2 py-3 text-xs text-muted-foreground">{t("trash.loading", { defaultValue: "正在加载回收站…" })}</div>
+          <div className="px-2 py-3 text-xs text-muted-foreground">{t("trash.loading")}</div>
         ) : items.length === 0 ? (
-          <div className="px-2 py-3 text-xs text-muted-foreground">{t("trash.empty", { defaultValue: "回收站为空" })}</div>
+          <div className="px-2 py-3 text-xs text-muted-foreground">{t("trash.empty")}</div>
         ) : (
           <>
             <div className="space-y-1">
@@ -197,7 +194,7 @@ export function TrashPanel() {
                   >
                     <div className="truncate text-sm font-medium" title={item.originalPath}>{item.name}</div>
                     <div className="mt-0.5 text-xs text-muted-foreground">
-                      {t("trash.remainingDays", { days: remainingDays, defaultValue: "剩余{{days}}天" })} · {item.kind === "chapter" ? t("trash.kindChapter", { defaultValue: "章节" }) : item.kind === "outline" ? t("trash.kindOutline", { defaultValue: "大纲" }) : item.kind === "history" ? t("trash.kindHistory", { defaultValue: "历史记录" }) : t("trash.kindPage", { defaultValue: "页面" })}
+                      {t("trash.remainingDays", { days: remainingDays })} · {item.kind === "chapter" ? t("trash.kindChapter") : item.kind === "outline" ? t("trash.kindOutline") : item.kind === "history" ? t("trash.kindHistory") : t("trash.kindPage")}
                     </div>
                   </button>
                   <Button
@@ -206,7 +203,7 @@ export function TrashPanel() {
                       size="icon"
                       disabled={isRestoring || restoringId !== null}
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                      title={t("trash.restoreTitle", { defaultValue: "恢复到原位置；如原位置已有同名文件，会自动改名恢复" })}
+                      title={t("trash.restoreTitle")}
                       onClick={(e) => {
                         e.stopPropagation()
                         void handleRestore(item.id)

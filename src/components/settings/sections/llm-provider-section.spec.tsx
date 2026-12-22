@@ -17,9 +17,9 @@ import {
   act,
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
-import { LlmProviderSection, ReasoningControls } from "./llm-provider-section"
+import { LlmProviderSection } from "./llm-provider-section"
 import { selectLlmSlice } from "@/stores/store-config-slices"
-import { HttpTimeoutControls } from "./llm-provider-widgets"
+import { HttpTimeoutControls, ReasoningControls } from "./llm-provider-widgets"
 import type { LlmPreset } from "@/lib/llm-config/llm-presets"
 import zhLocale from "@/i18n/zh.json"
 

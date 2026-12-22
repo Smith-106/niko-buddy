@@ -4027,6 +4027,107 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
       wikiState.llmConfig = originalLlm
     }
   })
+
+  it("Wave 3A：常规主控运行中切页（unmount）不再 abort，重新挂载继续展示实时步骤且可主动中止", async () => {
+    let capturedSignal: AbortSignal | undefined
+    let capturedOnStep: ((step: {
+      callId: string
+      name: string
+      params: Record<string, unknown>
+      status: "running" | "done" | "error" | "cancelled" | "approval_required"
+      at?: number
+    }) => void) | undefined
+    let resolveRun: ((value: unknown) => void) | undefined
+
+    runMainControlAgent.mockImplementationOnce(
+      (opts: {
+        signal?: AbortSignal
+        onStep?: typeof capturedOnStep
+      }) =>
+        new Promise((resolve) => {
+          capturedSignal = opts.signal
+          capturedOnStep = opts.onStep
+          resolveRun = resolve
+        }),
+    )
+
+    const view1 = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "撰写第 6 章草稿" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(capturedSignal).toBeInstanceOf(AbortSignal))
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 作者切去查看大纲/人设（MainControlView 卸载）：常规任务绝不被静默中止
+    view1.unmount()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 卸载期间后台推送实时步骤
+    act(() => {
+      capturedOnStep?.({
+        callId: "bg_step_outline",
+        name: "read_outline",
+        params: {},
+        status: "running",
+        at: Date.now(),
+      })
+    })
+
+    // 作者切回主控台：仍显示运行态、目标与后台最新步骤，并保留「停止」按钮
+    const view2 = render(<MainControlView />)
+    expect((screen.getByTestId("main-control-goal") as HTMLTextAreaElement).value).toBe("撰写第 6 章草稿")
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.getAllByText(/read_outline/).length).toBeGreaterThan(0)
+
+    // 切回后点击停止，中止同一个后台 AbortController
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    expect(capturedSignal?.aborted).toBe(true)
+
+    await act(async () => {
+      resolveRun?.({
+        ok: false,
+        finalText: "",
+        roundsUsed: 1,
+        steps: [],
+        drafts: [],
+        error: "aborted",
+      })
+    })
+    view2.unmount()
+  })
+
+  it("Wave 3A：常规主控在卸载期间完成时，自动写入运行态与轨迹快照并在切回后直接展示结果", async () => {
+    let resolveRun: ((value: unknown) => void) | undefined
+    runMainControlAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve
+        }),
+    )
+
+    const view1 = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "后台完成第 7 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() => expect(resolveRun).toBeTypeOf("function"))
+
+    // 卸载后再完成
+    view1.unmount()
+    await act(async () => {
+      resolveRun?.({
+        ok: true,
+        finalText: "第 7 章后台生成完毕",
+        roundsUsed: 2,
+        steps: [{ callId: "done_step_7", name: "write_chapter", params: {}, status: "done", at: Date.now() }],
+        drafts: [],
+      })
+    })
+    expect(saveTraceSnapshot).toHaveBeenCalled()
+
+    // 切回主控台直接看到结果，且不被旧回放覆盖
+    const view2 = render(<MainControlView />)
+    expect(screen.getByText("第 7 章后台生成完毕")).toBeTruthy()
+    view2.unmount()
+  })
 })
 
 

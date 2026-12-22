@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useState, useCallback, useId } from "react"
 import { useTranslation } from "react-i18next"
@@ -72,15 +71,10 @@ function useBackupTransferActions() {
   async function handleImport() {
     // B 波二次确认：完全覆盖会清除当前所有数据，global-only 只换全局配置；先确认再执行。
     const strategyLabel = importStrategy === "full"
-      ? t("settings.sections.dataManagement.importStrategyFullShort", { defaultValue: "完全覆盖（清除当前所有数据）" })
-      : t("settings.sections.dataManagement.importStrategyGlobalOnlyShort", { defaultValue: "仅导入全局配置" })
-    if (!(await requestConfirm(t("settings.sections.dataManagement.importConfirm", {
-      defaultValue: "导入备份（{{strategy}}）将改写现有数据，继续吗？",
-      strategy: strategyLabel,
-    })))) return
-    if (importStrategy === "full" && !(await requestConfirm(t("settings.sections.dataManagement.importConfirmFull2", {
-      defaultValue: "再次确认：完全覆盖不可恢复，确定继续导入吗？",
-    })))) return
+      ? t("settings.sections.dataManagement.importStrategyFullShort")
+      : t("settings.sections.dataManagement.importStrategyGlobalOnlyShort")
+    if (!(await requestConfirm(t("settings.sections.dataManagement.importConfirm", { strategy: strategyLabel })))) return
+    if (importStrategy === "full" && !(await requestConfirm(t("settings.sections.dataManagement.importConfirmFull2")))) return
     setIsImporting(true)
     setImportResult(null)
     setProgress(null)
@@ -178,30 +172,28 @@ function BackupExportCard({
       <div className="flex items-center gap-2">
         <Download className="h-5 w-5 shrink-0 text-primary" />
         <h3 className="font-medium">
-          {t("settings.sections.dataManagement.exportTitle", { defaultValue: "导出备份" })}
+          {t("settings.sections.dataManagement.exportTitle")}
         </h3>
       </div>
       <p className="text-sm text-muted-foreground">
-        {t("settings.sections.dataManagement.exportDescription", {
-          defaultValue: "将所有数据打包为一个 zip 文件，用于重装系统前备份。包含：全局配置、所有项目数据、UI偏好。",
-        })}
+        {t("settings.sections.dataManagement.exportDescription")}
       </p>
       <Button onClick={onExport} disabled={isBusy}>
         {isExporting ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {t("settings.sections.dataManagement.exporting", { defaultValue: "导出中..." })}
+            {t("settings.sections.dataManagement.exporting")}
           </>
         ) : (
           <>
             <Download className="mr-2 h-4 w-4 shrink-0" />
-            {t("settings.sections.dataManagement.exportButton", { defaultValue: "导出备份" })}
+            {t("settings.sections.dataManagement.exportButton")}
           </>
         )}
       </Button>
       {isExporting && (
-        <Button variant="outline" onClick={() => void cancelBackup().catch((err: unknown) => console.warn("[backup] cancel_backup 失败（已忽略）:", err))}>
-          {t("settings.sections.dataManagement.cancelExport", { defaultValue: "取消导出" })}
+        <Button variant="outline" onClick={() => void cancelBackup().catch((err: unknown) => console.warn("[backup] cancel_backup failed (ignored):", err))}>
+          {t("settings.sections.dataManagement.cancelExport")}
         </Button>
       )}
       {exportResult && (
@@ -210,13 +202,9 @@ function BackupExportCard({
             <div className="flex items-start gap-2 text-success-foreground">
               <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
               <div>
-                <p>{t("settings.sections.dataManagement.exportSuccess", { defaultValue: "导出成功" })}</p>
+                <p>{t("settings.sections.dataManagement.exportSuccess")}</p>
                 <p className="text-muted-foreground">
-                  {t("settings.sections.dataManagement.fileCount", {
-                    defaultValue: "共 {{count}} 个文件，{{size}}",
-                    count: exportResult.fileCount,
-                    size: formatSize(exportResult.totalSize),
-                  })}
+                  {t("settings.sections.dataManagement.fileCount", { count: exportResult.fileCount, size: formatSize(exportResult.totalSize) })}
                 </p>
               </div>
             </div>
@@ -260,31 +248,28 @@ function CanonBackfillCard({
       <div className="flex items-center gap-2">
         <Database className="h-5 w-5 shrink-0 text-primary" />
         <h3 className="font-medium">
-          {t("settings.sections.dataManagement.canonBackfillTitle", { defaultValue: "从快照回填 Canon" })}
+          {t("settings.sections.dataManagement.canonBackfillTitle")}
         </h3>
       </div>
       <p className="text-sm text-muted-foreground">
-        {t("settings.sections.dataManagement.canonBackfillDescription", {
-          defaultValue:
-            "只处理当前打开的项目：把已有章节快照写入 Canon。不改正文，不补审查门、运行事件或场景文件。可以重复执行，同一事实不会重复入库。",
-        })}
+        {t("settings.sections.dataManagement.canonBackfillDescription")}
       </p>
       <Button onClick={onBackfill} disabled={isBusy || !hasProject}>
         {isBackfillingCanon ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {t("settings.sections.dataManagement.canonBackfillRunning", { defaultValue: "回填中..." })}
+            {t("settings.sections.dataManagement.canonBackfillRunning")}
           </>
         ) : (
           <>
             <Database className="mr-2 h-4 w-4 shrink-0" />
-            {t("settings.sections.dataManagement.canonBackfillButton", { defaultValue: "回填当前项目 Canon" })}
+            {t("settings.sections.dataManagement.canonBackfillButton")}
           </>
         )}
       </Button>
       {!hasProject && (
         <p className="text-sm text-muted-foreground">
-          {t("settings.sections.dataManagement.canonBackfillNoProject", { defaultValue: "请先打开项目" })}
+          {t("settings.sections.dataManagement.canonBackfillNoProject")}
         </p>
       )}
       {canonBackfillError && (
@@ -296,23 +281,12 @@ function CanonBackfillCard({
       {canonBackfillReport && (
         <div className="text-sm space-y-1">
           <p>
-            {t("settings.sections.dataManagement.canonBackfillSummary", {
-              defaultValue:
-                "已处理 {{selected}} 章（发现 {{discovered}} 章）。写入 {{written}} 条，排队 {{queued}} 条。无事实 {{empty}} 章，快照不可读 {{unreadable}} 章。",
-              selected: canonBackfillReport.selectedChapters.length,
-              discovered: canonBackfillReport.discoveredChapters.length,
-              written: canonBackfillReport.factsWritten,
-              queued: canonBackfillReport.factsQueued,
-              empty: canonBackfillReport.perChapter.filter((chapter) => chapter.status === "no-facts").length,
-              unreadable: canonBackfillReport.perChapter.filter((chapter) => chapter.status === "snapshot-unreadable").length,
-            })}
+            {t("settings.sections.dataManagement.canonBackfillSummary", { selected: canonBackfillReport.selectedChapters.length, discovered: canonBackfillReport.discoveredChapters.length, written: canonBackfillReport.factsWritten, queued: canonBackfillReport.factsQueued, empty: canonBackfillReport.perChapter.filter((chapter) => chapter.status === "no-facts").length, unreadable: canonBackfillReport.perChapter.filter((chapter) => chapter.status === "snapshot-unreadable").length })}
           </p>
           <p className={canonBackfillReport.consistent ? "text-success-foreground" : "text-warning-foreground"}>
             {canonBackfillReport.consistent
-              ? t("settings.sections.dataManagement.canonBackfillConsistent", { defaultValue: "对账一致。" })
-              : t("settings.sections.dataManagement.canonBackfillDivergent", {
-                  defaultValue: "对账未收敛。可以再执行一次；已写入的行会按幂等键跳过。",
-                })}
+              ? t("settings.sections.dataManagement.canonBackfillConsistent")
+              : t("settings.sections.dataManagement.canonBackfillDivergent")}
           </p>
         </div>
       )}
@@ -343,24 +317,22 @@ function BackupImportCard({
       <div className="flex items-center gap-2">
         <Upload className="h-5 w-5 shrink-0 text-primary" />
         <h3 className="font-medium">
-          {t("settings.sections.dataManagement.importTitle", { defaultValue: "导入备份" })}
+          {t("settings.sections.dataManagement.importTitle")}
         </h3>
       </div>
       <p className="text-sm text-muted-foreground">
-        {t("settings.sections.dataManagement.importDescription", {
-          defaultValue: "从 zip 备份文件恢复数据。项目数据会立即刷新，全局配置更改可能需要重启软件生效。",
-        })}
+        {t("settings.sections.dataManagement.importDescription")}
       </p>
 
       {/* Import strategy radio */}
       <div className="space-y-2">
         <span id={importStrategyLabelId} className="block text-sm font-medium">
-          {t("settings.sections.dataManagement.importStrategy", { defaultValue: "导入方式" })}
+          {t("settings.sections.dataManagement.importStrategy")}
         </span>
         <div role="radiogroup" aria-labelledby={importStrategyLabelId} className="space-y-1">
           {([
-            { value: "full" as const, label: t("settings.sections.dataManagement.importStrategyFull", { defaultValue: "完全覆盖（清除当前所有数据）" }) },
-            { value: "global-only" as const, label: t("settings.sections.dataManagement.importStrategyGlobalOnly", { defaultValue: "仅导入全局配置（模型、UI偏好）" }) },
+            { value: "full" as const, label: t("settings.sections.dataManagement.importStrategyFull") },
+            { value: "global-only" as const, label: t("settings.sections.dataManagement.importStrategyGlobalOnly") },
           ]).map((opt) => (
             <label key={opt.value} className="flex min-h-6 items-center gap-2 text-sm cursor-pointer">
               <input
@@ -381,12 +353,12 @@ function BackupImportCard({
         {isImporting ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {t("settings.sections.dataManagement.importing", { defaultValue: "导入中..." })}
+            {t("settings.sections.dataManagement.importing")}
           </>
         ) : (
           <>
             <Upload className="mr-2 h-4 w-4 shrink-0" />
-            {t("settings.sections.dataManagement.importButton", { defaultValue: "导入备份" })}
+            {t("settings.sections.dataManagement.importButton")}
           </>
         )}
       </Button>
@@ -397,13 +369,10 @@ function BackupImportCard({
             <div className="flex items-start gap-2 text-success-foreground">
               <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
               <div>
-                <p>{t("settings.sections.dataManagement.importSuccess", { defaultValue: "导入成功，项目数据已自动刷新，部分全局配置可能需要重启生效" })}</p>
+                <p>{t("settings.sections.dataManagement.importSuccess")}</p>
                 {importResult.projects?.length > 0 && (
                   <p className="text-muted-foreground">
-                    {t("settings.sections.dataManagement.restoredProjects", {
-                      defaultValue: "已恢复 {{count}} 个项目",
-                      count: importResult.projects.filter((p) => p.success).length,
-                    })}
+                    {t("settings.sections.dataManagement.restoredProjects", { count: importResult.projects.filter((p) => p.success).length })}
                   </p>
                 )}
               </div>
@@ -455,12 +424,10 @@ export function DataManagementSection() {
       {/* Header */}
       <div>
         <h2 className="text-xl font-semibold">
-          {t("settings.sections.dataManagement.title", { defaultValue: "数据管理" })}
+          {t("settings.sections.dataManagement.title")}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.dataManagement.description", {
-            defaultValue: "备份和恢复你的所有数据，包括模型配置、AI对话、小说内容、大纲、记忆库、拆书结果等。",
-          })}
+          {t("settings.sections.dataManagement.description")}
         </p>
       </div>
 
@@ -557,9 +524,7 @@ export function DataManagementSection() {
         <div className="flex items-start gap-2">
           <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
           <p>
-            {t("settings.sections.dataManagement.securityWarning", {
-              defaultValue: "备份文件包含 API 密钥等敏感信息，请妥善保管，不要分享给他人。",
-            })}
+            {t("settings.sections.dataManagement.securityWarning")}
           </p>
         </div>
       </div>

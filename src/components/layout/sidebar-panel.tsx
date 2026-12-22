@@ -1,5 +1,4 @@
-// Copyright © Niko Buddy
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
@@ -117,23 +116,20 @@ const MEMORY_ICONS: Record<string, typeof Users> = {
 
 function buildSidebarLabels(t: TFunction): SidebarResolvedLabels {
   return {
-    batchExtract: t("sidebar.batchExtract", { defaultValue: "批量提取" }),
-    importChapterMenu: t("sidebar.importChapterMenu", { defaultValue: "章节导入方式" }),
-    importWholeTxt: t("sidebar.importWholeTxt", { defaultValue: "整本 TXT 拆章导入" }),
-    importOutlineMenu: t("sidebar.importOutlineMenu", { defaultValue: "大纲导入方式" }),
-    chapterImportDecisionTitle: t("sidebar.chapterImportDecisionTitle", { defaultValue: "选择章节导入方式" }),
+    batchExtract: t("sidebar.batchExtract"),
+    importChapterMenu: t("sidebar.importChapterMenu"),
+    importWholeTxt: t("sidebar.importWholeTxt"),
+    importOutlineMenu: t("sidebar.importOutlineMenu"),
+    chapterImportDecisionTitle: t("sidebar.chapterImportDecisionTitle"),
     chapterImportDecisionDesc: (count: number) =>
       t("sidebar.chapterImportDecisionDesc", {
         count,
-        defaultValue: `本次将导入 ${count} 个章节文档。请选择导入后的章节状态与是否进入批量记忆提取向导。`,
       }),
-    chapterImportDecisionHint: t("sidebar.chapterImportDecisionHint", {
-      defaultValue: "草稿仅保存正文，不会触发记忆提取；标记已定稿后可暂不提取，或直接打开批量提取向导（先生成草稿，人工确认后再回填正式记忆）。",
-    }),
-    cancelImport: t("sidebar.cancelImport", { defaultValue: "取消导入" }),
-    importAsDraft: t("sidebar.importAsDraft", { defaultValue: "作为草稿导入" }),
-    importAsFinalOnly: t("sidebar.importAsFinalOnly", { defaultValue: "标记已定稿（暂不提取）" }),
-    importAsFinalAndExtract: t("sidebar.importAsFinalAndExtract", { defaultValue: "标记已定稿并批量提取" }),
+    chapterImportDecisionHint: t("sidebar.chapterImportDecisionHint"),
+    cancelImport: t("sidebar.cancelImport"),
+    importAsDraft: t("sidebar.importAsDraft"),
+    importAsFinalOnly: t("sidebar.importAsFinalOnly"),
+    importAsFinalAndExtract: t("sidebar.importAsFinalAndExtract"),
   }
 }
 

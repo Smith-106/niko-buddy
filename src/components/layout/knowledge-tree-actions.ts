@@ -3,6 +3,7 @@
 
 import { useMemo, type Dispatch, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
+import i18n from "@/i18n"
 import { copyFile, deleteFile, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { normalizePath } from "@/lib/path-utils"
@@ -342,11 +343,7 @@ export async function deletePageCore(params: DeletePageParams): Promise<void> {
         ),
       })
       if (outcome.status !== "committed") {
-        toast.error(
-          outcome.status === "relocated"
-            ? "该章节已发生重命名或移动，请刷新后重试"
-            : "该章节正在被保存或采纳，请稍后重试",
-        )
+        toast.error(getRelocationFailureMessage(outcome.status))
         return
       }
       sourceContent = outcome.value
@@ -364,7 +361,7 @@ export async function deletePageCore(params: DeletePageParams): Promise<void> {
       })
     } catch (e) {
       // 记忆清理失败不影响文件删除本身
-      console.warn("[KnowledgeTree] 清理关联记忆失败:", e)
+      console.warn("[KnowledgeTree] failed to clean up related memory:", e)
     }
     await loadPages()
     onRemovePendingPage?.(pagePath)
@@ -427,7 +424,7 @@ async function trashFolderMarkdownFiles(
       })
     } catch (e) {
       // 单个文件删除失败不影响整体流程（如文件已不存在的幽灵条目）
-      console.warn("[KnowledgeTree] 删除文件失败，继续处理下一个:", filePath, e)
+      console.warn("[KnowledgeTree] failed to delete file, continuing with next:", filePath, e)
     }
     onRemovePendingPage?.(filePath)
   }
@@ -464,7 +461,7 @@ export async function deleteFolderCore(params: DeleteFolderParams): Promise<void
     )
 
     if (blockedCount > 0) {
-      toast.error("部分章节正在被保存或采纳，未能删除整个目录，请稍后重试")
+      toast.error(t("components.layout.knowledgeTreeActions.deleteFolderPartialBlocked"))
     } else {
       // 尝试删除文件夹：如果目录不存在或已空，直接删除；
       // 这样能清理掉那些文件已丢失、只剩空壳目录的幽灵条目
@@ -525,14 +522,8 @@ export async function validateAndPrepareRename(
   )
   if (duplicate) {
     const msg = current.type === "chapter"
-      ? t("knowledgeTree.renameDuplicateChapterTitle", {
-          title: newTitle,
-          defaultValue: `已存在同名章节「${newTitle}」`,
-        })
-      : t("knowledgeTree.renameDuplicateOutlineTitle", {
-          title: newTitle,
-          defaultValue: `已存在同名大纲「${newTitle}」`,
-        })
+      ? t("knowledgeTree.renameDuplicateChapterTitle", { title: newTitle })
+      : t("knowledgeTree.renameDuplicateOutlineTitle", { title: newTitle })
     return { status: "error", message: msg }
   }
 
@@ -556,7 +547,6 @@ export async function validateAndPrepareRename(
     const msg = t("knowledgeTree.renameChapterNumberConflict", {
       chapter: chapterNumber,
       title: conflictPage.title,
-      defaultValue: `第 ${chapterNumber} 章已被「${conflictPage.title}」占用`,
     })
     return { status: "error", message: msg }
   }
@@ -670,7 +660,9 @@ export async function executeChapterReorderCore(params: {
     },
   })
   if (outcome.status !== "committed") {
-    toast.error(outcome.status === "relocated" ? "部分章节已发生重命名或移动，请刷新后重试" : "部分章节正在被保存或采纳，请稍后重试")
+    toast.error(i18n.t(outcome.status === "relocated"
+      ? "components.layout.knowledgeTreeActions.reorderRelocated"
+      : "components.layout.knowledgeTreeActions.reorderBusy"))
     return false
   }
   return true

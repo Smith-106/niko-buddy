@@ -10,6 +10,7 @@ const tMock = vi.hoisted(() =>
   vi.fn((key: string, opts?: Record<string, unknown>) => {
     if (opts && typeof opts.path === "string") return `${key}:${opts.path}`
     if (opts && typeof opts.count === "number") return `${key}:${opts.count}`
+    if (opts && typeof opts.name === "string") return `${key}:${opts.name}`
     return key
   }),
 )
@@ -104,8 +105,8 @@ describe("SkillPackPanel coverage", () => {
     const allBtn = screen.getByTestId("skillpack-scope-all")
     const customBtn = screen.getByTestId("skillpack-scope-custom")
     const selectedBtn = screen.getByTestId("skillpack-scope-selected")
-    const builtInBox = screen.getByLabelText("选择导出 内置节奏") as HTMLInputElement
-    const customBox = screen.getByLabelText("选择导出 自定义钩子") as HTMLInputElement
+    const builtInBox = screen.getByLabelText("components.skills.skillPackPanel.selectExportAria:内置节奏") as HTMLInputElement
+    const customBox = screen.getByLabelText("components.skills.skillPackPanel.selectExportAria:自定义钩子") as HTMLInputElement
 
     expect(allBtn.className).toContain("bg-primary")
     expect(builtInBox.checked).toBe(true)
@@ -129,12 +130,12 @@ describe("SkillPackPanel coverage", () => {
 
     // Toggle a skill checkbox on then off
     fireEvent.click(customBox)
-    expect(selectedBtn.textContent).toContain("(1)")
+    expect(selectedBtn.textContent).toContain("components.skills.skillPackPanel.scopeSelected:1")
     expect(customBox.checked).toBe(true)
     expect(screen.queryByTestId("skillpack-export-warnings")).toBeNull()
 
     fireEvent.click(customBox)
-    expect(selectedBtn.textContent).toContain("(0)")
+    expect(selectedBtn.textContent).toContain("components.skills.skillPackPanel.scopeSelected:0")
     expect(customBox.checked).toBe(false)
 
     // Switch back to all

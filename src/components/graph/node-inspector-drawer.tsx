@@ -85,8 +85,8 @@ function RelationGroupList({
         )}
         <span>
           {isOut
-            ? t("graph.inspectorOutgoing", { defaultValue: "指向关系 (Out)" })
-            : t("graph.inspectorIncoming", { defaultValue: "指入关系 (In)" })}
+            ? t("graph.inspectorOutgoing")
+            : t("graph.inspectorIncoming")}
         </span>
         <span className="text-xs text-muted-foreground tabular-nums">({items.length})</span>
       </div>
@@ -110,11 +110,9 @@ function RelationGroupList({
                   <span
                     data-testid="inspector-relation-filtered"
                     className="shrink-0 rounded border border-dashed px-1.5 py-0.5 text-xs text-muted-foreground"
-                    title={t("graph.inspectorFilteredHint", {
-                      defaultValue: "该节点被当前筛选隐藏，点击后需调整筛选才能在图谱中看到",
-                    })}
+                    title={t("graph.inspectorFilteredHint")}
                   >
-                    {t("graph.inspectorFiltered", { defaultValue: "已过滤" })}
+                    {t("graph.inspectorFiltered")}
                   </span>
                 )}
               </div>
@@ -286,7 +284,7 @@ export function NodeInspectorDrawer({
     if (!node) return { incoming: [], outgoing: [] }
     const inc: RelationItem[] = []
     const out: RelationItem[] = []
-    const fallbackRelation = t("graph.links", { defaultValue: "关联" })
+    const fallbackRelation = t("graph.links")
     for (const edge of edges) {
       const relation = edge.relation || fallbackRelation
       if (edge.target === node.id) {
@@ -325,7 +323,7 @@ export function NodeInspectorDrawer({
   return (
     <div
       role="region"
-      aria-label={t("graph.inspectorTitle", { defaultValue: "节点关系与信息" })}
+      aria-label={t("graph.inspectorTitle")}
       ref={panelRef}
       tabIndex={-1}
       data-testid="node-inspector-drawer"
@@ -335,7 +333,7 @@ export function NodeInspectorDrawer({
         <div className="flex min-w-0 items-center gap-2">
           <Network className="h-4 w-4 shrink-0 text-primary" />
           <h3 className="truncate text-sm font-semibold text-foreground">
-            {t("graph.inspectorTitle", { defaultValue: "节点关系与信息" })}
+            {t("graph.inspectorTitle")}
           </h3>
         </div>
         <Button
@@ -344,7 +342,7 @@ export function NodeInspectorDrawer({
           variant="ghost"
           className="h-7 w-7 text-muted-foreground hover:text-foreground"
           onClick={onClose}
-          aria-label={t("graph.inspectorClose", { defaultValue: "关闭详情面板" })}
+          aria-label={t("graph.inspectorClose")}
         >
           <X className="h-4 w-4" />
         </Button>
@@ -361,7 +359,7 @@ export function NodeInspectorDrawer({
                 <Tag className="h-3 w-3" />
                 <span data-testid="inspector-node-type">
                   {nodeTypeLabels?.[node.type] ??
-                    (node.type || t("graph.nodeTypeDefault", { defaultValue: "未知类型" }))}
+                    (node.type || t("graph.nodeTypeDefault"))}
                 </span>
               </span>
               {pageRank?.isHighImpact && (
@@ -395,7 +393,7 @@ export function NodeInspectorDrawer({
                   aria-hidden="true"
                 />
                 <span className="truncate font-medium text-foreground">
-                  {communityInfo?.topNodes[0] ?? `${t("graph.community", { defaultValue: "社区" })} #${node.community}`}
+                  {communityInfo?.topNodes[0] ?? `${t("graph.community")} #${node.community}`}
                 </span>
               </span>
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
@@ -408,7 +406,7 @@ export function NodeInspectorDrawer({
           <div className="space-y-1.5 rounded-lg border border-border/60 bg-card/40 p-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">
-                {t("graph.inspectorLinks", { defaultValue: "总连接度" })}
+                {t("graph.inspectorLinks")}
               </span>
               <span className="font-semibold tabular-nums text-foreground">
                 {node.linkCount ?? totalRelations}
@@ -453,13 +451,13 @@ export function NodeInspectorDrawer({
         <div className="space-y-4 py-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-muted-foreground">
-              {t("graph.inspectorRelations", { defaultValue: "直接关联" })} ({totalRelations})
+              {t("graph.inspectorRelations")} ({totalRelations})
             </span>
           </div>
 
           {totalRelations === 0 ? (
             <div className="py-4 text-center text-xs text-muted-foreground">
-              {t("graph.inspectorNoRelations", { defaultValue: "暂无直接关联" })}
+              {t("graph.inspectorNoRelations")}
             </div>
           ) : (
             <>
@@ -492,7 +490,7 @@ export function NodeInspectorDrawer({
             onClick={() => onOpenWiki(node.path)}
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            {t("graph.inspectorOpenWiki", { defaultValue: "打开完整 Wiki 档案" })}
+            {t("graph.inspectorOpenWiki")}
           </Button>
         </div>
       )}

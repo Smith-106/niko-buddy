@@ -117,9 +117,51 @@ const ANCHOR_FILES = [
   "src/components/ui/prose-diff-stats.tsx",
   "src/components/dashboard/doctor-panel.tsx",
   "src/components/project/welcome-wizard.tsx",
+  // Wave 3B core zeroed anchors
+  "src/components/novel/de-ai-hit-labels.ts",
+  "src/components/novel/antigravity-acp-handoff-helpers.ts",
+  "src/components/novel/antigravity-acp-quick-actions.tsx",
+  "src/components/novel/campaign-dashboard-dialog.tsx",
+  "src/components/novel/creative-hub-view.tsx",
+  "src/components/novel/work-heatmap-panel.tsx",
+  "src/components/novel/skill-prompt-coverage-panel.tsx",
+  "src/components/novel/closure-panel.tsx",
+  "src/components/novel/title-studio-view.tsx",
+  "src/components/layout/writing-workspace.tsx",
+  "src/components/layout/sidebar-panel-import.ts",
+  "src/components/layout/command-palette.tsx",
+  "src/components/layout/chapter-draft-dock.tsx",
+  "src/components/inspector/inspector-panel.tsx",
+  "src/components/chat/chat-panel.tsx",
+  "src/components/chat/chat-panel-edit-mode.ts",
+  "src/components/chat/planning-panel.tsx",
+  "src/components/graph/document-graph-view.tsx",
+  "src/components/novel/export-center-view.tsx",
+  "src/components/novel/workflow-editor-view.tsx",
+  "src/components/novel/workflow-canvas-helpers.ts",
+  "src/components/novel/workflow-template-panel.tsx",
+  "src/components/novel/asset-library-view.tsx",
+  "src/components/novel/agent-studio-panel.tsx",
+  "src/components/novel/anti-ai-rules-view.tsx",
+  "src/components/novel/character-aura-view.tsx",
+  "src/components/novel/story-mode-library-view.tsx",
+  "src/components/novel/model-routes-view.tsx",
+  "src/components/novel/director-view.tsx",
+  "src/components/novel/book-analysis-view.tsx",
+  "src/components/novel/craft/thrill-dashboard.tsx",
+  "src/components/novel/craft/thrill-echarts.tsx",
+  "src/components/novel/story-simulation/multi-pov-mesh-panel.tsx",
+  "src/components/skill-library/writing-skill-library-view.tsx",
+  "src/components/sources/outline-chat-panel.tsx",
+  "src/components/settings/sections/maintenance-section.tsx",
+  // Wave 3C final zeroed anchors
+  "src/components/layout/title-bar.tsx",
+  "src/components/novel/backup-export-view.tsx",
+  "src/components/novel/diagnostics-center.tsx",
+  "src/components/project/create-project-dialog.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 139
+const MAX_CJK_COMPONENT_FILES = 0
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -567,6 +609,48 @@ const WAVE31_I18N_KEYS = [
   "novel.doctor.onboardingResetDone",
 ] as const
 
+const WAVE3B_I18N_KEYS = [
+  "components.canon.canonCorrection.emptyPov",
+  "components.chat.chatPanel.contextPackReplaySummary",
+  "components.layout.bookAnalysisSidebarPanel.bookStats",
+  "components.layout.sidebarPanelImport.batchExtracting",
+  "components.search.searchView.rerankPurpose",
+  "components.skillLibrary.writingView.reloadLinkedBtn",
+  "components.novelCraft.arcWorkbench.stageGhostExposed",
+  "components.novelHooks.characterExtraction.resumeAllDone",
+  "components.novelA.agentCapabilityMatrixPanel.notApplicableNoSkills",
+  "components.novelA.antigravityAcpHandoffHelpers.preflightIntro",
+  "components.novelB.bookAnalysisCharacterPanel.categoryProtagonist",
+  "components.novelB.chapterSelectionPanel.extractedCharacters",
+  "components.novelC.coverPromptWorkbench.untitled",
+  "components.novelC.dataManagerView.restoreFailed",
+  "components.novelD.liveExecutionView.loading",
+  "components.novelD.pipelineMotionInspector.stageDraft",
+  "components.novelE.skillPromptCoveragePanel.skillsHeading",
+  "components.novelE.workHeatmapPanel.stageSimulationAgentRun",
+] as const
+
+const WAVE3C_I18N_KEYS = [
+  "novel.backupExport.zipFilterName",
+  "novel.backupExport.packageFilterName",
+  "novel.backupExport.listSeparator",
+  "components.novelFinal.diagnosticsCenter.title",
+  "components.novelFinal.diagnosticsCenter.healthStatus.healthy",
+  "components.novelFinal.diagnosticsCenter.healthStatus.degraded",
+  "components.novelFinal.diagnosticsCenter.healthStatus.attention_required",
+  "components.novelFinal.diagnosticsCenter.healthStatus.unavailable",
+  "components.novelFinal.diagnosticsCenter.healthStatus.unknown",
+  "components.novelFinal.diagnosticsCenter.historyStatus.available",
+  "components.novelFinal.diagnosticsCenter.historyStatus.source_missing",
+  "components.novelFinal.diagnosticsCenter.historyStatus.output_missing",
+  "components.novelFinal.diagnosticsCenter.historyStatus.partially_available",
+  "components.novelFinal.diagnosticsCenter.historyStatus.invalid",
+  "components.novelFinal.diagnosticsCenter.overallPrefix",
+  "components.novelFinal.diagnosticsCenter.auditSummary",
+  "components.novelFinal.diagnosticsCenter.bundleExportSuccess",
+  "components.novelFinal.diagnosticsCenter.noProject",
+] as const
+
 function assertKeysSynchronized(keys: readonly string[]) {
   const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
   const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
@@ -617,6 +701,14 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
 
   it("keeps Wave 31 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
     assertKeysSynchronized(WAVE31_I18N_KEYS)
+  })
+
+  it("keeps Wave 3B zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE3B_I18N_KEYS)
+  })
+
+  it("keeps Wave 3C zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE3C_I18N_KEYS)
   })
 
   it("ratchets src/components files containing non-comment CJK literals", () => {

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Copy, PencilLine, Plus, Save, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -50,7 +51,14 @@ export const EMPTY_FORM: AuraFormState = {
   enableWebSearch: false,
 }
 
-export const EMPTY_AURA_PREVIEW_MESSAGE = "未匹配到已绑定人物灵魂。只有任务中出现已绑定人物名时，灵魂才会注入。"
+export function getEmptyAuraPreviewMessage(): string {
+  return i18n.t("components.novelB.characterAuraPanels.emptyPreviewMessage")
+}
+
+export let EMPTY_AURA_PREVIEW_MESSAGE: string = getEmptyAuraPreviewMessage()
+i18n.on?.("languageChanged", () => {
+  EMPTY_AURA_PREVIEW_MESSAGE = getEmptyAuraPreviewMessage()
+})
 
 export function formFromAura(aura: CharacterAura) {
   return {
@@ -141,7 +149,7 @@ export function AuraDetails({
         if (!cancelled) setSkillDocument(document)
       })
       .catch(() => {
-        if (!cancelled) setSkillError(`灵魂文档读取失败：${currentAura.skillFolder}/SKILL.md`)
+        if (!cancelled) setSkillError(i18n.t("components.novelB.characterAuraPanels.skillDocReadFailed", { path: `${currentAura.skillFolder}/SKILL.md` }))
       })
       .finally(() => {
         if (!cancelled) setSkillLoading(false)
@@ -181,13 +189,13 @@ export function AuraDetails({
           {onFork && (
             <Button variant="outline" size="sm" data-testid="aura-fork-button" onClick={onFork} disabled={actionsDisabled}>
               <Copy className="mr-2 h-4 w-4 shrink-0" />
-              克隆微调 (Fork)
+              {t("components.novelB.characterAuraPanels.forkButton")}
             </Button>
           )}
           {onEdit && (
             <Button variant="outline" size="sm" onClick={onEdit} disabled={actionsDisabled}>
               <PencilLine className="mr-2 h-4 w-4 shrink-0" />
-              编辑灵魂
+              {t("components.novelB.characterAuraPanels.editSoulButton")}
             </Button>
           )}
           {onDelete && (
@@ -199,7 +207,7 @@ export function AuraDetails({
               className="text-destructive hover:text-destructive"
             >
               <Trash2 className="mr-2 h-4 w-4 shrink-0" />
-              删除灵魂
+              {t("components.novelB.characterAuraPanels.deleteSoulButton")}
             </Button>
           )}
           <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{badgeLabel}</span>
@@ -207,11 +215,11 @@ export function AuraDetails({
       </div>
 
       <div className="grid gap-x-6 gap-y-1 md:grid-cols-2">
-        <Detail label={t("novel.soul.personCategory")} value={aura.category ?? "自定义灵魂"} />
-        <Detail label={t("novel.soul.folder")} value={aura.skillFolder ?? "未关联灵魂文件夹"} />
+        <Detail label={t("novel.soul.personCategory")} value={aura.category ?? t("components.novelB.characterAuraPanels.customSoulFallback")} />
+        <Detail label={t("novel.soul.folder")} value={aura.skillFolder ?? t("components.novelB.characterAuraPanels.unlinkedFolder")} />
         {!aura.builtIn && (
           <>
-            <Detail label={t("novel.soul.aiSearch")} value={aura.webSearchEnabled ? "已开启" : "未开启"} />
+            <Detail label={t("novel.soul.aiSearch")} value={aura.webSearchEnabled ? t("components.novelB.characterAuraPanels.aiSearchEnabled") : t("components.novelB.characterAuraPanels.aiSearchDisabled")} />
             <Detail label={t("novel.soul.generatePrompt")} value={aura.generationPrompt ?? ""} />
           </>
         )}
@@ -338,7 +346,7 @@ export function CustomAuraForm({
   return (
     <div className="rounded-lg border bg-card p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold">{mode === "edit" ? "编辑角色灵魂" : "新建角色灵魂"}</h2>
+        <h2 className="text-xl font-semibold">{mode === "edit" ? t("components.novelB.characterAuraPanels.editTitle") : t("components.novelB.characterAuraPanels.createTitle")}</h2>
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={isGenerating}>{t("novel.soul.backToPreview")}</Button>
       </div>
 
@@ -346,7 +354,7 @@ export function CustomAuraForm({
         <section className="rounded-md border bg-muted/10 p-4">
           <h3 className="mb-3 text-sm font-medium">{t("novel.soul.basicSettings")}</h3>
           <div className="grid gap-4">
-            <Field label="名称" value={form.name} onChange={(value) => setField("name", value)} />
+            <Field label={t("components.novelB.characterAuraPanels.nameLabel")} value={form.name} onChange={(value) => setField("name", value)} />
             <Field label={t("novel.soul.personCategory")} value={form.category} onChange={(value) => setField("category", value)} />
           </div>
         </section>
@@ -354,12 +362,12 @@ export function CustomAuraForm({
         <section className="rounded-md border bg-muted/10 p-4">
           <h3 className="mb-2 text-sm font-medium">{t("novel.soul.generateSettings")}</h3>
           <p className="mb-3 text-xs text-muted-foreground">
-            提示词会参与 6 步研究工作流；开启 AI 搜索后，会基于名称、分类和提示词联网补充资料。未配置 Web Search 时会自动降级为只使用你提供的资料。
+            {t("components.novelB.characterAuraPanels.generateSettingsHint")}
           </p>
           <div className="grid gap-4">
             <TextField
               label={t("novel.soul.generatePrompt")}
-              helper="例如：强调她的权力感、失而复得的克制、对亲密关系的防御性"
+              helper={t("components.novelB.characterAuraPanels.generatePromptHelper")}
               value={form.generationPrompt}
               onChange={(value) => setField("generationPrompt", value)}
             />
@@ -373,7 +381,7 @@ export function CustomAuraForm({
               <span className="space-y-1">
                 <span className="block font-medium">{t("novel.soul.enableAiSearch")}</span>
                 <span className="block text-xs leading-5 text-muted-foreground">
-                  开启后会先联网搜索公开资料，再把搜索结果连同你的资料一起导入 6 份研究文件；关闭时只依据你手动提供的资料生成。
+                  {t("components.novelB.characterAuraPanels.aiSearchDescription")}
                 </span>
               </span>
             </label>
@@ -395,15 +403,15 @@ export function CustomAuraForm({
         >
           {mode === "edit" ? <Save className="mr-2 h-4 w-4 shrink-0" /> : <Plus className="mr-2 h-4 w-4 shrink-0" />}
           {mode === "edit"
-            ? "保存修改"
+            ? t("components.novelB.characterAuraPanels.saveChanges")
             : isGenerating
-              ? `正在生成角色灵魂${generationProgress ? `（${generationProgress.step}/${generationProgress.total}）` : ""}`
-              : "从资料生成角色灵魂"}
+              ? `${t("components.novelB.characterAuraPanels.generatingSoul")}${generationProgress ? `（${generationProgress.step}/${generationProgress.total}）` : ""}`
+              : t("components.novelB.characterAuraPanels.generateFromSource")}
         </Button>
         {mode === "edit" && editing && (
           <Button variant="outline" onClick={onDelete} disabled={isGenerating}>
             <Trash2 className="mr-2 h-4 w-4 shrink-0" />
-            删除
+            {t("components.novelB.characterAuraPanels.deleteButton")}
           </Button>
         )}
       </div>
@@ -422,7 +430,7 @@ function AuraFlowPreviewSection({
     <section className="rounded-md border bg-muted/10 p-4">
       <h3 className="mb-2 text-sm font-medium">{t("novel.soul.flowPreview")}</h3>
       <p className="mb-3 text-xs leading-5 text-muted-foreground">
-        点击“从资料生成角色灵魂”后，会先整理资料，再依次生成 6 份研究文件，最后汇总成角色灵魂。生成中会锁定切换，避免导出半成品。
+        {t("components.novelB.characterAuraPanels.flowPreviewDescription")}
       </p>
       {generationProgress ? (
         <div className="rounded-md border bg-background/80 p-3">
@@ -432,13 +440,13 @@ function AuraFlowPreviewSection({
           <div className="mt-2 text-sm text-muted-foreground">{generationProgress.detail}</div>
           {generationProgress.researchFileName && (
             <div className="mt-2 text-xs text-muted-foreground">
-              当前研究文件：{generationProgress.researchFileName}
+              {t("components.novelB.characterAuraPanels.currentResearchFilePrefix")}{generationProgress.researchFileName}
             </div>
           )}
         </div>
       ) : (
         <div className="rounded-md border border-dashed bg-background/50 px-3 py-3 text-sm text-muted-foreground">
-          角色灵魂会按“公开资料 → 对话方式 → 表达特征 → 外部评价 → 决策记录 → 时间线”的顺序生成，再汇总成最终灵魂信息。
+          {t("components.novelB.characterAuraPanels.flowPreviewOrderHint")}
         </div>
       )}
     </section>
@@ -475,8 +483,8 @@ function AuraEditContentSections({
         <h3 className="mb-2 text-sm font-medium">{t("novel.soul.sourceIndex")}</h3>
         <p className="mb-3 text-xs text-muted-foreground">{t("novel.soul.sourceMaintainHint")}</p>
         <div className="grid gap-4 md:grid-cols-2">
-          <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
-          <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
+          <TextField label={t("novel.soul.webSourceUrl")} helper={t("components.novelB.characterAuraPanels.webSourceUrlHelper")} value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
+          <TextField label={t("novel.soul.localDocPath")} helper={t("components.novelB.characterAuraPanels.localDocPathHelper")} value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
         </div>
       </section>
     </>
@@ -500,18 +508,19 @@ function AuraCreateImportSection({
         <div className="md:col-span-2">
           <TextField label={t("novel.soul.sourceText")} value={form.corpus} onChange={(value) => setField("corpus", value)} />
         </div>
-        <TextField label={t("novel.soul.webSourceUrl")} helper="一行一个网页地址" value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
-        <TextField label={t("novel.soul.localDocPath")} helper="一行一个本地文档路径" value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
+        <TextField label={t("novel.soul.webSourceUrl")} helper={t("components.novelB.characterAuraPanels.webSourceUrlHelper")} value={form.sourceUrls} onChange={(value) => setField("sourceUrls", value)} />
+        <TextField label={t("novel.soul.localDocPath")} helper={t("components.novelB.characterAuraPanels.localDocPathHelper")} value={form.localDocumentPaths} onChange={(value) => setField("localDocumentPaths", value)} />
       </div>
     </section>
   )
 }
 
 function Detail({ label, value }: { label: string; value: string }) {
+  const { t } = useTranslation()
   return (
     <div className="mb-3">
       <div className="text-sm font-medium">{label}</div>
-      <div className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{value || "未填写"}</div>
+      <div className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{value || t("components.novelB.characterAuraPanels.notFilled")}</div>
     </div>
   )
 }

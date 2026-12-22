@@ -75,10 +75,14 @@ interface ReportContentProps {
 function formatParsedRecommendationJson(parsed: unknown, fallbackText: string): string | null {
   if (typeof parsed !== "object" || parsed === null) return null
   const obj = parsed as Record<string, unknown>
-  for (const field of ["recommendation", "text", "content", "summary", "建议"]) {
+  for (const field of ["recommendation", "text", "content", "summary"]) {
     if (typeof obj[field] === "string" && (obj[field] as string).trim()) {
       return (obj[field] as string).trim()
     }
+  }
+  const cjkField = Object.keys(obj).find((k) => /^建议$/.test(k))
+  if (cjkField && typeof obj[cjkField] === "string" && (obj[cjkField] as string).trim()) {
+    return (obj[cjkField] as string).trim()
   }
   if (Array.isArray(parsed)) {
     return parsed.map((item) => {
@@ -626,14 +630,14 @@ function TimelineGroupedEvents({
   }, [framework])
 
   // 阶段显示标签
-  const phaseLabel = (phase: string): string => {
+  const phaseLabel = (phase?: string): string => {
     const map: Record<string, string> = {
       起: t("storySimulation.phaseQi"),
       承: t("storySimulation.phaseChen"),
       转: t("storySimulation.phaseZhuan"),
       合: t("storySimulation.phaseHe"),
     }
-    return map[phase] || phase
+    return phase ? (map[phase] || phase) : t("storySimulation.phaseQi")
   }
 
   // 按节点分组事件
@@ -698,7 +702,7 @@ function TimelineGroupedEvents({
       <div className={compact ? "space-y-2" : "space-y-3"}>
         {groupedEvents.map(({ nodeIndex, nodeInfo, events: nodeEvents }) => {
           const isCollapsed = collapsedNodes.has(nodeIndex)
-          const phase = nodeInfo?.phase || "起"
+          const phase = nodeInfo?.phase
           const nodeTitle = nodeInfo?.title || t("storySimulation.nodeTitle", { index: nodeIndex + 1 })
           return (
             <div key={nodeIndex} className="rounded-md border bg-background/50">

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react"
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, KeyRound, Plus, ShieldCheck, Sparkles } from "lucide-react"
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, KeyRound, Plus, RefreshCw, ShieldCheck, Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { assessLlmHealth } from "@/lib/llm-health"
+import type { LocalCliDetectResult } from "@/lib/local-cli-config"
+import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { WRITER_DEPTH_PROFILES, type WriterDepthProfileId } from "@/lib/writer-depth-profile-catalog"
 import {
   WELCOME_WIZARD_DEPTH_PROFILE_KEY,
@@ -198,6 +201,34 @@ function WizardStep2Panel({
   llmModel?: string
 }) {
   const { t } = useTranslation()
+  const [acpDetecting, setAcpDetecting] = useState(false)
+  const [acpResult, setAcpResult] = useState<LocalCliDetectResult | null>(null)
+
+  const handleDetectAcp = async () => {
+    if (acpDetecting) return
+    setAcpDetecting(true)
+    try {
+      const { detectLocalCliConfig } = await import("@/lib/local-cli-config")
+      const detected = await detectLocalCliConfig("antigravity-cli", { forceRefresh: true })
+      setAcpResult(detected)
+    } catch (err) {
+      logger.warn("WelcomeWizard", "detectLocalCliConfig failed", { error: toErrorMessage(err) })
+      setAcpResult({ installed: false, version: null, path: null, error: t("antigravityAcp.cliMissing") })
+    } finally {
+      setAcpDetecting(false)
+    }
+  }
+
+  const acpStatusText = acpResult
+    ? acpResult.installed
+      ? t("settings.sections.llm.cliStatus.antigravityReady", {
+          versionSuffix: acpResult.version ? ` (${acpResult.version})` : "",
+        })
+      : !isTauri()
+        ? t("settings.sections.llm.cliStatus.desktopOnly")
+        : acpResult.error || t("antigravityAcp.cliMissing")
+    : null
+
   return (
     <div data-testid="welcome-wizard-panel-step-2" className="space-y-3 rounded-md border bg-background/80 p-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -251,6 +282,30 @@ function WizardStep2Panel({
           <p className="mt-1 text-muted-foreground">
             {t("welcome.wizard.acpDesc")}
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="welcome-wizard-detect-acp-btn"
+              disabled={acpDetecting}
+              onClick={() => { void handleDetectAcp() }}
+              className="inline-flex min-h-6 items-center gap-1 rounded-md border border-primary/40 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3 w-3 ${acpDetecting ? "animate-spin" : ""}`} aria-hidden="true" />
+              {acpDetecting ? t("settings.sections.llm.cliStatus.checking") : t("antigravityAcp.recheck")}
+            </button>
+            {acpStatusText ? (
+              <span
+                data-testid="welcome-wizard-acp-status"
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  acpResult?.installed
+                    ? "border-success/40 bg-success/15 text-success-foreground"
+                    : "border-warning/40 bg-warning/15 text-warning-foreground"
+                }`}
+              >
+                {acpStatusText}
+              </span>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

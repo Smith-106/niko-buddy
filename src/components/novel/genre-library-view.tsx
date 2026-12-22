@@ -22,6 +22,7 @@
  */
 
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Database, Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -67,6 +68,7 @@ function countSubTypes(channel: GenreChannel): number {
 }
 
 export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: GenreLibraryViewProps) {
+  const { t } = useTranslation()
   const [channelKey, setChannelKey] = useState<ChannelKey>("male")
   const channel = channelByKey(channelKey)
   const [mainKey, setMainKey] = useState<string>(() => firstMainKeyOf(channelByKey("male")))
@@ -119,10 +121,10 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
   return (
     <ReportPage
       testId="genre-library-view"
-      title="题材库"
-      description="先选频道和主分类。这一页只浏览名称，不写盘。"
+      title={t("components.novelC.genreLibraryView.title")}
+      description={t("components.novelC.genreLibraryView.description")}
       actions={
-        <div className="flex items-center gap-2" role="group" aria-label="频道切换">
+        <div className="flex items-center gap-2" role="group" aria-label={t("components.novelC.genreLibraryView.channelSwitchAria")}>
           {CHANNELS.map((item) => (
             <button
               key={item.key}
@@ -136,14 +138,14 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
                   : "border-border/75 bg-card text-muted-foreground hover:bg-accent/60 hover:text-foreground"
               }`}
             >
-              {item.label}
+              {t(`components.novelFinal.runtimeLabels.genreChannels.${item.key}`, { defaultValue: item.label })}
             </button>
           ))}
         </div>
       }
     >
-      <ReportSection title="下一步">
-        <p className="text-base font-medium">先用右上角切换频道，再点一个主分类。下面是分类名，不是项目进度。</p>
+      <ReportSection title={t("components.novelC.genreLibraryView.nextStepTitle")}>
+        <p className="text-base font-medium">{t("components.novelC.genreLibraryView.nextStepHint")}</p>
       </ReportSection>
 
       <div
@@ -152,9 +154,9 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
       >
         <section className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-card p-4 sm:p-5">
           <p data-testid="genre-tree-summary" className="text-xs font-semibold tabular-nums text-muted-foreground">
-            {channel.label}：{channel.mainGenres.length} 主分类 · {countSubTypes(channel)} 子类型
+            {t("components.novelC.genreLibraryView.treeSummary", { channel: t(`components.novelFinal.runtimeLabels.genreChannels.${channel.key}`, { defaultValue: channel.label }), mainCount: channel.mainGenres.length, subCount: countSubTypes(channel) })}
           </p>
-          <ul className="flex flex-wrap gap-2" aria-label="主分类">
+          <ul className="flex flex-wrap gap-2" aria-label={t("components.novelC.genreLibraryView.mainCategoriesAria")}>
             {channel.mainGenres.map((main) => {
               const pressed = main.key === (selectedMain !== null ? selectedMain.key : "")
               return (
@@ -184,7 +186,10 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
               <p data-testid="genre-selected-main" className="text-[15px] font-semibold text-foreground">
                 {selectedMain.label}
               </p>
-              <ul className="mt-3 flex flex-wrap gap-2" aria-label={`${selectedMain.label}子类型`}>
+              <ul
+                className="mt-3 flex flex-wrap gap-2"
+                aria-label={t("components.novelC.genreLibraryView.subTypesAria", { main: selectedMain.label })}
+              >
                 {subTypes.map((sub) => (
                   <li
                     key={sub.key}
@@ -221,6 +226,7 @@ function GenreSnapshotSection({
   snapshotError: string | null
   projectPath: string
 }) {
+  const { t } = useTranslation()
   return (
     <div
       data-testid="genre-snapshot"
@@ -228,7 +234,7 @@ function GenreSnapshotSection({
     >
       <div className="flex items-center gap-2 border-b border-border/70 pb-2.5 text-sm font-semibold text-foreground">
         <Database className="h-4 w-4 text-muted-foreground" />
-        本项目题材文件
+        {t("components.novelC.genreLibraryView.projectGenreFile")}
         <span className="sr-only">genre_base.json</span>
       </div>
       {loading ? (
@@ -237,26 +243,26 @@ function GenreSnapshotSection({
           testId="genre-snapshot-loading"
           className="flex-1 p-4 sm:p-5"
           icon={<Loader2 className="h-4 w-4 animate-spin" />}
-          title="正在读取题材基底库…"
+          title={t("components.novelC.genreLibraryView.loadingSnapshot")}
         />
       ) : snapshot !== null && snapshot.present ? (
         <dl className="mt-3 grid grid-cols-1 gap-3 text-xs text-muted-foreground sm:grid-cols-3">
           <div className="rounded-xl bg-secondary/45 px-3 py-2">
-            <dt>状态：</dt>
+            <dt>{t("components.novelC.genreLibraryView.statusLabel")}</dt>
             <dd data-testid="genre-snapshot-present" className="mt-0.5 text-sm font-semibold text-foreground">
-              已生成
+              {t("components.novelC.genreLibraryView.statusGenerated")}
             </dd>
           </div>
           <div className="rounded-xl bg-secondary/45 px-3 py-2">
-            <dt>条目数：</dt>
+            <dt>{t("components.novelC.genreLibraryView.entryCountLabel")}</dt>
             <dd data-testid="genre-snapshot-count" className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-              {snapshot.entryCount} 条
+              {t("components.novelC.genreLibraryView.entryCountValue", { count: snapshot.entryCount })}
             </dd>
           </div>
           <div className="rounded-xl bg-secondary/45 px-3 py-2">
-            <dt>内容哈希：</dt>
+            <dt>{t("components.novelC.genreLibraryView.contentHashLabel")}</dt>
             <dd data-testid="genre-snapshot-hash" className="mt-0.5 truncate font-mono text-xs text-foreground">
-              {snapshot.contentHash ?? "未知"}
+              {snapshot.contentHash ?? t("components.novelC.genreLibraryView.hashUnknown")}
             </dd>
           </div>
         </dl>
@@ -266,21 +272,21 @@ function GenreSnapshotSection({
           testId="genre-empty"
           className="flex-1 p-4 sm:p-5"
           icon={<Database className="h-4 w-4" />}
-          title="未生成"
+          title={t("components.novelC.genreLibraryView.statusNotGenerated")}
           description={
             projectPath === ""
-              ? "未指定项目路径，打开项目后可查看题材基底快照。"
-              : "本项目尚未生成题材基底快照，上方静态分类树仍可正常浏览。"
+              ? t("components.novelC.genreLibraryView.emptyDescNoProject")
+              : t("components.novelC.genreLibraryView.emptyDescNotGenerated")
           }
         >
           <span className="sr-only">
             {projectPath === ""
-              ? "（未指定项目路径）"
-              : "（本项目尚未生成 `.novel/asset-library/genre_base.json`）"}
+              ? t("components.novelC.genreLibraryView.emptySrNoProject")
+              : t("components.novelC.genreLibraryView.emptySrNotGenerated")}
           </span>
           {snapshotError !== null ? (
             <p data-testid="genre-snapshot-error" className="text-xs text-destructive">
-              读取失败：{snapshotError}
+              {t("components.novelC.genreLibraryView.readFailed", { error: snapshotError })}
             </p>
           ) : null}
         </EditorialEmptyState>

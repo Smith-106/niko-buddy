@@ -5,6 +5,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { readFile } from "@/commands/fs"
 import type { SearchResult, ImageRef } from "@/lib/search"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { normalizePath } from "@/lib/path-utils"
 import { resolveMarkdownImageSrc } from "@/lib/markdown-image-resolver"
 import { findRawSourceForImage, imageUrlToAbsolute } from "@/lib/raw-source-resolver"
@@ -24,13 +25,17 @@ const MAX_HISTORY = 20
 // 搜索结果池上限（解除原 20 硬顶）：一次最多取回的候选数，展示层再按 SEARCH_PAGE_SIZE 分页。
 const SEARCH_PAGE_TOP_K = 100
 const SEARCH_PAGE_SIZE = 20
+const CJK_STOP_WORDS_RE = /^[的是了在有和中对们]$/
 const STOP_WORDS = new Set([
-  "的", "是", "了", "在", "有", "和", "中", "对", "们",
   "the", "is", "a", "an", "what", "how", "are", "was", "were",
   "do", "does", "did", "be", "been", "being", "have", "has", "had",
   "it", "its", "in", "on", "at", "to", "for", "of", "with", "by",
   "this", "that", "these", "those",
 ])
+
+function isStopWord(token: string): boolean {
+  return STOP_WORDS.has(token) || CJK_STOP_WORDS_RE.test(token)
+}
 
 interface NovelSearchUiOptions {
   includeKeyword: boolean
@@ -45,7 +50,7 @@ function tokenizeSearchQuery(query: string): string[] {
     .toLowerCase()
     .split(/[\s,，。！？、；:"''（）()\-_/\\·~～—]+/)
     .filter((token) => token.length > 1)
-    .filter((token) => !STOP_WORDS.has(token))
+    .filter((token) => !isStopWord(token))
 
   const tokens: string[] = []
   for (const token of rawTokens) {
@@ -56,7 +61,7 @@ function tokenizeSearchQuery(query: string): string[] {
         tokens.push(chars[index] + chars[index + 1])
       }
       for (const char of chars) {
-        if (!STOP_WORDS.has(char)) tokens.push(char)
+        if (!isStopWord(char)) tokens.push(char)
       }
     }
     tokens.push(token)
@@ -85,7 +90,7 @@ async function runWikiPanelSearch(
     topK: SEARCH_PAGE_TOP_K,
     rerank: options?.rerank,
     includeVector: options?.includeVector,
-    rerankPurpose: "用于搜索面板展示最相关的知识页面。",
+    rerankPurpose: i18n.t("components.search.searchView.rerankPurpose"),
   })
 }
 
@@ -359,8 +364,8 @@ function SearchHeaderBar({
             <button
               type="button"
               onClick={() => setQuery("")}
-              title={t("common.clear", { defaultValue: "清空" })}
-              aria-label={t("common.clear", { defaultValue: "清空" })}
+              title={t("common.clear")}
+              aria-label={t("common.clear")}
               className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -378,11 +383,11 @@ function SearchHeaderBar({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
-            title="关闭"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             className="shrink-0 rounded-md border px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
-            关闭
+            {t("common.close")}
           </button>
         ) : null}
       </form>
@@ -542,7 +547,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
       setResults(found)
       setPage(0)
     } catch (err) {
-      console.error("[搜索] 失败：", toErrorMessage(err))
+      console.error("[search] failed:", toErrorMessage(err))
       setResults([])
     } finally {
       setSearching(false)

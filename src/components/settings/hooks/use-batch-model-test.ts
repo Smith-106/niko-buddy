@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useState, useCallback, useEffect, useRef } from "react"
 import { testSettingsLlmModel } from "@/lib/settings-model-test"
@@ -135,7 +134,7 @@ export function useBatchModelTest(
         ...prev,
         failedModels: nextFailedModels,
         message:
-          /* v8 ignore start */
+          /* v8 ignore start -- state reducer branch for zero remaining failed models */
           nextFailedModels.length === 0
             ? prev.success
               ? prev.message

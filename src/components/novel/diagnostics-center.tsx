@@ -26,7 +26,7 @@ import { SkillPromptCoveragePanel } from "./skill-prompt-coverage-panel"
 import { WorkflowTemplatePanel } from "./workflow-template-panel"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, ChevronRight, Download, Eye, FileSearch, RefreshCw, Wrench } from "lucide-react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { pickSave, writeFileAtomic } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -56,23 +56,7 @@ import type { RedactedDiagnosticBundle } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 import { normalizePath } from "@/lib/path-utils"
 
-// ── 展示文案（直书中文，零 i18n 键） ─────────────────────────────────────────
-
-const HEALTH_STATUS_ZH: Record<HealthStatus, string> = {
-  healthy: "正常",
-  degraded: "部分受限",
-  attention_required: "需要处理",
-  unavailable: "不可用",
-  unknown: "未知",
-}
-
-const HISTORY_STATUS_ZH: Record<ExportHistoryViewEntry["status"], string> = {
-  available: "可用",
-  source_missing: "源缺失",
-  output_missing: "产物缺失",
-  partially_available: "部分可用",
-  invalid: "记录损坏",
-}
+// ── 展示文案辅助 ──────────────────────────────────────────────────────────────
 
 function formatLocalTimestamp(iso: string): string {
   const parsed = Date.parse(iso)
@@ -130,10 +114,18 @@ function HealthItemRow({
   recovering: string | null
   onRecover: (itemId: string, actionId: string) => void
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   const runnable = item.recoveries.filter((a) => a.level !== "forbidden" && a.run !== null)
   const manual = item.recoveries.filter((a) => a.level === "forbidden" || a.run === null)
+  const displayObjectName = item.objectNameKey ? t(item.objectNameKey) : item.objectName
+  const displayUserImpact = item.userImpactKey
+    ? t(item.userImpactKey, item.userImpactParams)
+    : item.userImpact
+  const displaySuggestedAction = item.suggestedActionKey
+    ? t(item.suggestedActionKey)
+    : item.suggestedAction
   return (
     <div
       data-testid={`health-item-${item.id}`}
@@ -145,9 +137,9 @@ function HealthItemRow({
             data-testid={`health-status-${item.id}`}
             className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ${statusBadgeClass(item.status)}`}
           >
-            {HEALTH_STATUS_ZH[item.status]}
+            {t(`components.novelFinal.diagnosticsCenter.healthStatus.${item.status}`)}
           </span>
-          <span className="truncate text-sm text-foreground">{item.objectName}</span>
+          <span className="truncate text-sm text-foreground">{displayObjectName}</span>
         </div>
         <button
           type="button"
@@ -157,24 +149,42 @@ function HealthItemRow({
           aria-controls={panelId}
           className="shrink-0 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {expanded ? "收起" : "详情"}
+          {expanded
+            ? t("components.novelFinal.diagnosticsCenter.collapse")
+            : t("components.novelFinal.diagnosticsCenter.details")}
         </button>
       </div>
       <p data-testid={`health-impact-${item.id}`} className="mt-1 text-sm text-foreground">
-        {item.userImpact}
+        {displayUserImpact}
       </p>
-      <p className="mt-0.5 text-xs text-muted-foreground">建议：{item.suggestedAction}</p>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        {t("components.novelFinal.diagnosticsCenter.suggestedAction", { action: displaySuggestedAction })}
+      </p>
       {expanded ? (
-        <div id={panelId} role="region" aria-label={`${item.objectName}详情`} className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-          <p data-testid={`health-evidence-${item.id}`}>证据来源：{item.evidenceSource}</p>
+        <div
+          id={panelId}
+          role="region"
+          aria-label={t("components.novelFinal.diagnosticsCenter.detailsRegionAria", { name: displayObjectName })}
+          className="mt-1 space-y-0.5 text-xs text-muted-foreground"
+        >
+          <p data-testid={`health-evidence-${item.id}`}>
+            {t("components.novelFinal.diagnosticsCenter.evidenceSource", { source: item.evidenceSource })}
+          </p>
           <p className="tabular-nums">
-            检测时间：<time dateTime={item.checkedAt} title={item.checkedAt}>{formatLocalTimestamp(item.checkedAt)}</time>
+            {t("components.novelFinal.diagnosticsCenter.checkedAtLabel")}
+            <time dateTime={item.checkedAt} title={item.checkedAt}>{formatLocalTimestamp(item.checkedAt)}</time>
           </p>
           {item.errorCode ? (
-            <p data-testid={`health-error-${item.id}`}>错误码：{item.errorCode}</p>
+            <p data-testid={`health-error-${item.id}`}>
+              {t("components.novelFinal.diagnosticsCenter.errorCode", { code: item.errorCode })}
+            </p>
           ) : null}
-          {item.technicalDetail ? <p>技术详情：{item.technicalDetail}</p> : null}
-          {item.autoRecoverable ? <p>可自动恢复：是</p> : null}
+          {item.technicalDetail ? (
+            <p>{t("components.novelFinal.diagnosticsCenter.technicalDetail", { detail: item.technicalDetail })}</p>
+          ) : null}
+          {item.autoRecoverable ? (
+            <p>{t("components.novelFinal.diagnosticsCenter.autoRecoverableYes")}</p>
+          ) : null}
         </div>
       ) : null}
       {runnable.length > 0 ? (
@@ -182,6 +192,7 @@ function HealthItemRow({
           {runnable.map((a) => {
             const key = `${item.id}:${a.id}`
             const busy = recovering === key
+            const actionLabel = a.labelKey ? t(a.labelKey) : a.label
             return (
               <button
                 key={a.id}
@@ -189,12 +200,16 @@ function HealthItemRow({
                 data-testid={`recover-${item.id}-${a.id}`}
                 disabled={recovering !== null}
                 onClick={() => onRecover(item.id, a.id)}
-                title={a.level === "confirm" ? "需二次确认后执行" : "安全自动恢复（幂等）"}
+                title={
+                  a.level === "confirm"
+                    ? t("components.novelFinal.diagnosticsCenter.recoverConfirmTitle")
+                    : t("components.novelFinal.diagnosticsCenter.recoverAutoTitle")
+                }
                 className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Wrench className="h-3 w-3" />
-                {busy ? "执行中…" : a.label}
-                {a.level === "confirm" ? "（需确认）" : ""}
+                {busy ? t("components.novelFinal.diagnosticsCenter.running") : actionLabel}
+                {a.level === "confirm" ? t("components.novelFinal.diagnosticsCenter.confirmSuffix") : ""}
               </button>
             )
           })}
@@ -202,14 +217,14 @@ function HealthItemRow({
       ) : null}
       {manual.length > 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">
-          需手动处理：
+          {t("components.novelFinal.diagnosticsCenter.manualActionLabel")}
           <span className="inline-flex flex-wrap items-center gap-1">
             {manual?.map((a) => (
               <span
                 key={a.id}
                 className="inline-flex items-center rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-xs text-foreground"
               >
-                {a.label}
+                {a.labelKey ? t(a.labelKey) : a.label}
               </span>
             ))}
           </span>
@@ -221,14 +236,16 @@ function HealthItemRow({
 
 /** J14 反查用户入口（消化 J14-UI-001）：导出历史列表 + provenance 展开，只读。 */
 function HistoryViewSection({ historyView }: { historyView: ExportHistoryViewEntry[] }) {
+  const { t } = useTranslation()
   const [openId, setOpenId] = useState<string | null>(null)
   if (historyView.length === 0) {
     return (
       <p data-testid="history-view-empty" className="text-xs text-muted-foreground">
-        暂无导出历史记录。
+        {t("components.novelFinal.diagnosticsCenter.historyEmpty")}
       </p>
     )
   }
+  const noneLabel = t("components.novelFinal.diagnosticsCenter.noneParenthesized")
   return (
     <div data-testid="history-view-list" className="space-y-1.5">
       {historyView.map((v) => {
@@ -248,7 +265,7 @@ function HistoryViewSection({ historyView }: { historyView: ExportHistoryViewEnt
                     v.status === "available" ? "healthy" : v.status === "invalid" ? "attention_required" : "degraded",
                   )}`}
                 >
-                  {HISTORY_STATUS_ZH[v.status]}
+                  {t(`components.novelFinal.diagnosticsCenter.historyStatus.${v.status}`)}
                 </span>
                 <span className="truncate text-sm text-foreground">{v.entry.chapterTitle}</span>
               </div>
@@ -260,31 +277,50 @@ function HistoryViewSection({ historyView }: { historyView: ExportHistoryViewEnt
                 aria-controls={`history-provenance-${v.entry.id}`}
                 className="shrink-0 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {open ? "收起" : "溯源"}
+                {open
+                  ? t("components.novelFinal.diagnosticsCenter.collapse")
+                  : t("components.novelFinal.diagnosticsCenter.provenance")}
               </button>
             </div>
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-              导出于 <time dateTime={v.entry.exportedAt} title={v.entry.exportedAt}>{formatLocalTimestamp(v.entry.exportedAt)}</time> · {v.entry.pages} 页
+              {t("components.novelFinal.diagnosticsCenter.exportedAtPrefix")}
+              <time dateTime={v.entry.exportedAt} title={v.entry.exportedAt}>{formatLocalTimestamp(v.entry.exportedAt)}</time> ·{" "}
+              {t("components.novelFinal.diagnosticsCenter.pagesCount", { count: v.entry.pages })}
             </p>
             {open ? (
-              <div id={`history-provenance-${v.entry.id}`} role="region" aria-label={`${v.entry.chapterTitle}溯源`} data-testid={`export-provenance-${v.entry.id}`} className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-                <p>确认版本：{p.confirmedVersion.confirmedDigest || "（无）"}</p>
+              <div
+                id={`history-provenance-${v.entry.id}`}
+                role="region"
+                aria-label={t("components.novelFinal.diagnosticsCenter.provenanceRegionAria", { title: v.entry.chapterTitle })}
+                data-testid={`export-provenance-${v.entry.id}`}
+                className="mt-1 space-y-0.5 text-xs text-muted-foreground"
+              >
                 <p>
-                  写作会话：{p.run.sessionId || "（无会话）"}
-                  {p.run.conversationId ? ` / ${p.run.conversationId}` : ""}
-                  {!p.run.resolvable ? "（不可关联）" : ""}
+                  {t("components.novelFinal.diagnosticsCenter.confirmedVersion", {
+                    digest: p.confirmedVersion.confirmedDigest || noneLabel,
+                  })}
                 </p>
                 <p>
-                  源章节：{p.sourceAsset.chapterPath || "（无）"}
+                  {t("components.novelFinal.diagnosticsCenter.writingSessionLabel")}
+                  {p.run.sessionId || t("components.novelFinal.diagnosticsCenter.noSession")}
+                  {p.run.conversationId ? ` / ${p.run.conversationId}` : ""}
+                  {!p.run.resolvable ? t("components.novelFinal.diagnosticsCenter.unresolvable") : ""}
+                </p>
+                <p>
+                  {t("components.novelFinal.diagnosticsCenter.sourceChapterLabel")}
+                  {p.sourceAsset.chapterPath || noneLabel}
                   {p.sourceAsset.reachable
                     ? p.sourceAsset.resolvedPath && !p.sourceAsset.existsAtRecordedPath
-                      ? `（已重命名→${p.sourceAsset.resolvedPath}）`
-                      : "（可达）"
-                    : "（缺失）"}
+                      ? t("components.novelFinal.diagnosticsCenter.renamedTo", { path: p.sourceAsset.resolvedPath })
+                      : t("components.novelFinal.diagnosticsCenter.reachable")
+                    : t("components.novelFinal.diagnosticsCenter.missing")}
                 </p>
                 <p>
-                  导出产物：{p.output.target || "（无）"}
-                  {p.output.exists ? `（存在，${p.output.bytesWritten} 字节）` : "（缺失）"}
+                  {t("components.novelFinal.diagnosticsCenter.exportOutputLabel")}
+                  {p.output.target || noneLabel}
+                  {p.output.exists
+                    ? t("components.novelFinal.diagnosticsCenter.outputExists", { bytes: p.output.bytesWritten })
+                    : t("components.novelFinal.diagnosticsCenter.missing")}
                 </p>
               </div>
             ) : null}
@@ -307,28 +343,31 @@ function BundleSection({
   onPreviewBundle: () => void
   onExportBundle: () => void
 }) {
+  const { t } = useTranslation()
   const authorizedHealth = (preview?.bundle as EnrichedDiagnosticBundle | undefined)?.authorizedHealthBundle
   return (
     <div className="rounded-md border border-border bg-background px-3 py-2">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-foreground">诊断包（默认脱敏）</h3>
+        <h3 className="text-sm font-semibold text-foreground">
+          {t("components.novelFinal.diagnosticsCenter.bundleCardTitle")}
+        </h3>
         <button
           type="button"
           data-testid="bundle-preview-btn"
           onClick={onPreviewBundle}
           className="shrink-0 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
         >
-          生成预览
+          {t("components.novelFinal.diagnosticsCenter.generatePreview")}
         </button>
       </div>
       {!preview ? (
         <p className="text-xs text-muted-foreground">
-          导出前会先展示"将包含 / 将排除 / 已脱敏字段 / 保存位置"，确认后才写盘。默认排除凭据、正文全文与绝对路径。
+          {t("components.novelFinal.diagnosticsCenter.bundleEmptyHint")}
         </p>
       ) : (
         <div data-testid="bundle-preview" className="mt-1 space-y-0.5 text-xs text-muted-foreground">
           <p>
-            将包含：
+            {t("components.novelFinal.diagnosticsCenter.bundleIncludedLabel")}
             <span className="inline-flex flex-wrap items-center gap-1">
               {preview.included?.map((s, i) => (
                 <span
@@ -341,7 +380,7 @@ function BundleSection({
             </span>
           </p>
           <p>
-            将排除：
+            {t("components.novelFinal.diagnosticsCenter.bundleExcludedLabel")}
             <span className="inline-flex flex-wrap items-center gap-1">
               {preview.excluded?.map((s, i) => (
                 <span
@@ -354,7 +393,7 @@ function BundleSection({
             </span>
           </p>
           <p>
-            已脱敏：
+            {t("components.novelFinal.diagnosticsCenter.bundleSanitizedLabel")}
             <span className="inline-flex flex-wrap items-center gap-1">
               {preview.sanitizedFields?.map((s, i) => (
                 <span
@@ -367,12 +406,17 @@ function BundleSection({
             </span>
           </p>
           <p>
-            保存位置：{preview.targetPath}（约 {preview.approxBytes} 字节）
+            {t("components.novelFinal.diagnosticsCenter.bundleTargetPath", {
+              path: preview.targetPath,
+              bytes: preview.approxBytes,
+            })}
           </p>
           {authorizedHealth ? (
             <p data-testid="bundle-authorized-health">
-              授权健康摘要：{authorizedHealth.schemaVersion} · SHA-256{" "}
-              {authorizedHealth.payloadSha256.slice(0, 12)}…
+              {t("components.novelFinal.diagnosticsCenter.authorizedHealthSummary", {
+                version: authorizedHealth.schemaVersion,
+                sha: authorizedHealth.payloadSha256.slice(0, 12),
+              })}
             </p>
           ) : null}
           <button
@@ -382,7 +426,7 @@ function BundleSection({
             className="mt-1 flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
           >
             <Download className="h-3 w-3" />
-            确认并导出诊断包
+            {t("components.novelFinal.diagnosticsCenter.confirmExportBundle")}
           </button>
         </div>
       )}
@@ -396,6 +440,7 @@ function BundleSection({
 }
 
 export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
+  const { t } = useTranslation()
   const { report } = props
   const groups: Array<{ status: HealthStatus; items: HealthItem[] }> = (
     ["attention_required", "unavailable", "degraded", "unknown", "healthy"] as HealthStatus[]
@@ -404,7 +449,9 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
   return (
     <section data-testid="diagnostics-center" className="subtle-scroll flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-4">
       <div className="flex items-center justify-between gap-2">
-        <h1 className="text-lg font-semibold text-foreground">诊断中心</h1>
+        <h1 className="text-lg font-semibold text-foreground">
+          {t("components.novelFinal.diagnosticsCenter.title")}
+        </h1>
         <button
           type="button"
           data-testid="diagnostics-recheck"
@@ -413,15 +460,20 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
           className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RefreshCw className={`h-3 w-3 ${props.loading ? "animate-spin" : ""}`} />
-          {props.loading ? "检测中…" : "重新检测"}
+          {props.loading
+            ? t("components.novelFinal.diagnosticsCenter.checking")
+            : t("components.novelFinal.diagnosticsCenter.recheck")}
         </button>
       </div>
       <p
         data-testid="diagnostics-overall"
         className={`rounded-md px-3 py-2 text-sm font-medium tabular-nums ${statusBadgeClass(report.overall)}`}
       >
-        总体{HEALTH_STATUS_ZH[report.overall]} · {report.items.length} 项 ·{" "}
-        <time dateTime={report.checkedAt} title={report.checkedAt}>{formatLocalTimestamp(report.checkedAt)}</time>
+        {t("components.novelFinal.diagnosticsCenter.overallPrefix", {
+          status: t(`components.novelFinal.diagnosticsCenter.healthStatus.${report.overall}`),
+          count: report.items.length,
+        })}{" "}
+        · <time dateTime={report.checkedAt} title={report.checkedAt}>{formatLocalTimestamp(report.checkedAt)}</time>
       </p>
       <DiagnosticsVisualCockpit report={report} ledger={props.ledger} />
       {props.recheckError ? (
@@ -431,7 +483,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
           className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>重新检测失败：{props.recheckError}</span>
+          <span>{t("components.novelFinal.diagnosticsCenter.recheckFailed", { error: props.recheckError })}</span>
         </div>
       ) : null}
       {/* KB/记忆健康 6 指标（GOV-OBS-01）：数据源 collectKbMetricsLive，缺源显式 N/A，
@@ -446,7 +498,10 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
         g.items.length === 0 ? null : (
           <div key={g.status} className="flex flex-col gap-2">
             <h3 className="text-sm font-semibold text-foreground">
-              {HEALTH_STATUS_ZH[g.status]}（{g.items.length}）
+              {t("components.novelFinal.diagnosticsCenter.groupHeading", {
+                status: t(`components.novelFinal.diagnosticsCenter.healthStatus.${g.status}`),
+                count: g.items.length,
+              })}
             </h3>
             <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
               {g.items.map((item) => (
@@ -465,14 +520,14 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
         <div className="flex min-w-0 flex-col gap-2">
           <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
             <FileSearch className="h-4 w-4" />
-            导出历史溯源（J14 反查入口）
+            {t("components.novelFinal.diagnosticsCenter.historyHeading")}
           </h3>
           <HistoryViewSection historyView={props.historyView} />
         </div>
         <div className="flex min-w-0 flex-col gap-2">
           <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
             <Eye className="h-4 w-4" />
-            诊断包导出
+            {t("components.novelFinal.diagnosticsCenter.bundleHeading")}
           </h3>
           <BundleSection
             preview={props.bundlePreview}
@@ -484,7 +539,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
       </div>
       <p className="flex items-center gap-1 text-xs text-muted-foreground">
         <AlertTriangle className="h-3 w-3" />
-        诊断数据仅保存在本地，不会自动上传；删除项目、覆盖正文等危险操作不在此执行。
+        {t("components.novelFinal.diagnosticsCenter.localOnlyNotice")}
       </p>
       {/* 只读审计区（默认折叠）：健康/恢复/导出仍是首屏主角，审计不抢首屏。 */}
       <details
@@ -496,7 +551,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open/audit:rotate-90 motion-reduce:transition-none"
             aria-hidden="true"
           />
-          <span>只读审计（提示词 / 方法论 / 模板 / 技能覆盖 / 叙事结构 / 设置盘点）</span>
+          <span>{t("components.novelFinal.diagnosticsCenter.auditSummary")}</span>
         </summary>
         <div className="mt-3 grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
           <PromptRegistryPanel projectPath={report.projectPath} />
@@ -570,8 +625,9 @@ async function createAuthorizedBundlePreview(params: {
   report: HealthReport
   sessionStatus: Awaited<ReturnType<typeof loadNovelSessionStatus>>
   exportEntryCount: number
+  pendingTargetPath: string
 }): Promise<DiagnosticBundlePreview> {
-  const { projectPath, report, sessionStatus, exportEntryCount } = params
+  const { projectPath, report, sessionStatus, exportEntryCount, pendingTargetPath } = params
   const baseBundle = buildDiagnosticBundle({
     report,
     appVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
@@ -593,7 +649,7 @@ async function createAuthorizedBundlePreview(params: {
     : baseBundle
   return previewDiagnosticBundle({
     bundle,
-    targetPath: "diagnostic-bundle.json（由保存对话框确认）",
+    targetPath: pendingTargetPath,
   })
 }
 
@@ -610,13 +666,14 @@ function DiagnosticsCenterStateGate({
   noProjectText: string
   onRetry: () => void
 }) {
+  const { t } = useTranslation()
   if (!hasProject) {
     return (
       <section data-testid="diagnostics-center-empty" className="flex h-full w-full flex-col">
         <EditorialEmptyState
           className="flex-1"
           icon={<FileSearch className="h-5 w-5" />}
-          title="诊断中心"
+          title={t("components.novelFinal.diagnosticsCenter.title")}
           description={noProjectText}
         />
       </section>
@@ -628,10 +685,10 @@ function DiagnosticsCenterStateGate({
         <EditorialEmptyState
           className="flex-1"
           icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
-          title="诊断检测失败"
+          title={t("components.novelFinal.diagnosticsCenter.checkFailedTitle")}
           description={loadError}
           primaryAction={{
-            label: "重试",
+            label: t("components.novelFinal.diagnosticsCenter.retry"),
             onClick: onRetry,
             testId: "diagnostics-retry",
             disabled: loading,
@@ -646,8 +703,8 @@ function DiagnosticsCenterStateGate({
       <EditorialEmptyState
         className="flex-1"
         icon={<RefreshCw className="h-5 w-5 animate-spin" />}
-        title="正在检测…"
-        description="正在采集项目健康状态与导出历史记录。"
+        title={t("components.novelFinal.diagnosticsCenter.checkingTitle")}
+        description={t("components.novelFinal.diagnosticsCenter.checkingDesc")}
       />
     </section>
   )
@@ -655,12 +712,6 @@ function DiagnosticsCenterStateGate({
 
 export function DiagnosticsCenterView() {
   const { t } = useTranslation()
-  // tOr 回退（与 backup-export-view 同款）：支持插值参数，缺键时用中文兜底。
-  const tOr = useCallback(
-    (key: string, defaultValue: string, params?: Record<string, string | number>) =>
-      t(key, { defaultValue, ...params }) as string,
-    [t],
-  )
   const project = useWikiStore((s) => s.project)
   const projectPath = project?.path ?? ""
   const [report, setReport] = useState<HealthReport | null>(null)
@@ -761,13 +812,11 @@ export function DiagnosticsCenterView() {
       let didExecute = false
       try {
         if (action.level === "confirm") {
-          const ok = await ask(
-            tOr("diagnostics.confirmActionPrompt", "执行「{{label}}」？", { label: action.label }),
-            {
-              title: tOr("diagnostics.confirmActionTitle", "确认恢复操作"),
-              kind: "warning",
-            },
-          )
+          const ok = await requestConfirm({
+            title: t("diagnostics.confirmActionTitle"),
+            message: t("diagnostics.confirmActionPrompt", { label: action.label }),
+            variant: "destructive",
+          })
           if (!ok || !isCurrent()) return
         }
         setRecovering(`${itemId}:${actionId}`)
@@ -775,10 +824,14 @@ export function DiagnosticsCenterView() {
         didExecute = true
         const res = await action.run()
         if (!isCurrent()) return
-        setRecoverNote(res.ok ? `恢复成功：${res.detail}` : `恢复未完成：${res.detail}`)
+        setRecoverNote(
+          res.ok
+            ? t("components.novelFinal.diagnosticsCenter.recoverSuccess", { detail: res.detail })
+            : t("components.novelFinal.diagnosticsCenter.recoverIncomplete", { detail: res.detail }),
+        )
       } catch (e) {
         if (!isCurrent()) return
-        setRecoverNote(`恢复失败：${toErrorMessage(e)}`)
+        setRecoverNote(t("components.novelFinal.diagnosticsCenter.recoverFailed", { error: toErrorMessage(e) }))
       } finally {
         recoveryInFlight.current = false
         if (mountedRef.current && projectGenRef.current === gen) setRecovering(null)
@@ -787,7 +840,7 @@ export function DiagnosticsCenterView() {
         }
       }
     },
-    [report, projectPath, refresh, tOr],
+    [report, projectPath, refresh, t],
   )
 
   const handlePreviewBundle = useCallback(async () => {
@@ -806,15 +859,16 @@ export function DiagnosticsCenterView() {
         report: activeReport,
         sessionStatus: st,
         exportEntryCount: historyView.length,
+        pendingTargetPath: t("components.novelFinal.diagnosticsCenter.bundlePendingTargetPath"),
       })
       if (!isCurrent()) return
       setBundlePreview(preview)
       setBundleNote(null)
     } catch (e) {
       if (!isCurrent()) return
-      setBundleNote(`诊断包预览失败：${toErrorMessage(e)}`)
+      setBundleNote(t("components.novelFinal.diagnosticsCenter.bundlePreviewFailed", { error: toErrorMessage(e) }))
     }
-  }, [report, projectPath, historyView.length])
+  }, [report, projectPath, historyView.length, t])
 
   const handleExportBundle = useCallback(async () => {
     const activePreview = bundlePreview!
@@ -831,27 +885,30 @@ export function DiagnosticsCenterView() {
       })
       if (!isSameProject()) return
       if (!out) {
-        setBundleNote("已取消导出。")
+        setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
         return
       }
-      const confirmed = await ask("将预览中的脱敏诊断包写入所选位置？", { title: "确认导出诊断包", kind: "warning" })
+      const confirmed = await requestConfirm({
+        title: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmTitle"),
+        message: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmMessage"),
+      })
       if (!isSameProject()) return
       if (!confirmed) {
-        setBundleNote("已取消导出。")
+        setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
         return
       }
       await writeFileAtomic(out, serializeDiagnosticBundle(activePreview.bundle))
       if (!isSameProject()) return
       setBundlePreview((p) => (p ? { ...p, targetPath: out } : p))
-      setBundleNote(`诊断包已导出：${out}`)
+      setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportSuccess", { path: out }))
     } catch (e) {
       if (isSameProject()) {
-        setBundleNote(`诊断包导出失败：${toErrorMessage(e)}`)
+        setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportFailed", { error: toErrorMessage(e) }))
       }
     } finally {
       bundleExportInFlight.current = false
     }
-  }, [bundlePreview, report])
+  }, [bundlePreview, report, t])
 
   if (!projectPath || !report) {
     return (
@@ -859,7 +916,7 @@ export function DiagnosticsCenterView() {
         hasProject={Boolean(projectPath)}
         loading={loading}
         loadError={loadError}
-        noProjectText={tOr("novel.diagnostics.noProject", "请先打开一个项目再使用诊断中心。")}
+        noProjectText={t("components.novelFinal.diagnosticsCenter.noProject")}
         onRetry={() => void refresh()}
       />
     )

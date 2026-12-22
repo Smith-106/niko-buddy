@@ -130,6 +130,7 @@ function MarketRadarFeedAndImport({
         <p className="text-xs text-muted-foreground">{t("novel.marketRadar.feedDesc")}</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
+            aria-label={t("novel.marketRadar.feedTitle")}
             data-testid="market-radar-feed-url"
             value={feedUrl}
             onChange={(e) => onFeedUrlChange(e.target.value)}
@@ -181,6 +182,7 @@ function MarketRadarFeedAndImport({
             />
           </div>
           <Textarea
+            aria-label={t("novel.marketRadar.importTitle")}
             data-testid="market-radar-import-text"
             value={importText}
             onChange={(e) => onImportTextChange(e.target.value)}
@@ -236,7 +238,7 @@ function MarketRadarSignalsSection({
   return (
     <ReportSection title={t("novel.marketRadar.signalsTitle")} className="flex flex-1 flex-col" bodyClassName="flex min-h-0 flex-1 flex-col gap-2 space-y-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
           <input
             type="checkbox"
             data-testid="market-radar-use-in-context"

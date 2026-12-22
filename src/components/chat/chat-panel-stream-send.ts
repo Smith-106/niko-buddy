@@ -1,5 +1,6 @@
 import { useMemo } from "react"
 import { logger, toErrorMessage } from "@/lib/utils"
+import i18n from "@/i18n"
 import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { detectGoldenThreeChapterRequest } from "@/lib/novel/canon"
@@ -135,7 +136,7 @@ export function applyLongSessionSummaryContext(params: {
   if (!summaryText) {
     return undefined
   }
-  const summarySection = `## 会话上下文摘要\n${summaryText}`
+  const summarySection = `${i18n.t("components.chat.streamSend.sessionSummaryHeading")}\n${summaryText}`
   const headSystem = systemMessages[0]
   if (!headSystem) {
     systemMessages.push({ role: "system", content: summarySection })
@@ -428,7 +429,7 @@ function invokeStandardStreamChat(
         }
         runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           console.error("[chat] stream error:", toErrorMessage(err))
-          finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
+          finalizeStream(i18n.t("components.chat.streamSend.errorPrefix", { message: sanitizeStreamErrorMessage(err) }), undefined, capturedConvId)
           clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
         })
       },
@@ -522,7 +523,7 @@ export function stopConversationStream(
   delete runtimeRefs.abortControllersRef.current[convId]
   if (sessionId !== undefined) {
     runtimeRefs.streamSessionGuardRef.current.stop(convId, sessionId, () => {
-      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已停止生成。`, [], convId)
+      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}${i18n.t("chat.generationStopped")}`, [], convId)
       delete runtimeRefs.activeStreamSessionsRef.current[convId]
     })
   }
@@ -548,7 +549,7 @@ export function forceStopConversationStream(
     })
     void Promise.all(killPromises).then(() => {
       if (killFailed > 0 && useChatStore.getState().conversations.some((c) => c.id === convId)) {
-        finalizeStream(`强制终止已发出，但 ${killFailed} 个流未能确认终止（进程可能仍在运行）。`, [], convId)
+        finalizeStream(i18n.t("components.chat.streamSend.forceStopPartialFailed", { count: killFailed }), [], convId)
       }
     })
   }
@@ -560,7 +561,7 @@ export function forceStopConversationStream(
   const currentStreamingContent = useChatStore.getState().getStreamingContent(convId)
   if (sessionId !== undefined) {
     runtimeRefs.streamSessionGuardRef.current.stop(convId, sessionId, () => {
-      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已强制终止生成。`, [], convId)
+      finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}${i18n.t("components.chat.streamSend.forceStopped")}`, [], convId)
       delete runtimeRefs.activeStreamSessionsRef.current[convId]
     })
   }

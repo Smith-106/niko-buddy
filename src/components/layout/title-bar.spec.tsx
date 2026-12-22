@@ -7,10 +7,20 @@
 import { describe, expect, it, vi, afterEach } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
+import zhLocale from "@/i18n/zh.json"
 import { TitleBar } from "./title-bar"
 
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
 const mocks = vi.hoisted(() => ({
-  t: vi.fn((key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key),
+  t: vi.fn((key: string, opts?: { defaultValue?: string }) => lookupZhLocale(key) ?? opts?.defaultValue ?? key),
   project: null as { id: string; name: string; path: string } | null,
   theme: "light",
   setTheme: vi.fn(),
@@ -22,7 +32,16 @@ const mocks = vi.hoisted(() => ({
   saveUiFontSizeScale: vi.fn(async () => {}),
   applyTheme: vi.fn(),
   isTauri: true,
-  win: { minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn() },
+  maximized: false,
+  resizeListeners: [] as Array<() => void>,
+  unlistenResize: vi.fn(),
+  win: {
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+    isMaximized: vi.fn(),
+    onResized: vi.fn(),
+  },
 }))
 
 vi.mock("react-i18next", () => ({
@@ -62,6 +81,8 @@ afterEach(() => {
   mocks.theme = "light"
   mocks.uiFontSizeScale = 1
   mocks.isTauri = true
+  mocks.maximized = false
+  mocks.resizeListeners = []
 })
 
 describe("TitleBar", () => {
@@ -128,16 +149,45 @@ describe("TitleBar", () => {
     expect(mocks.setActiveView).toHaveBeenCalledWith("settings")
   })
 
-  it("窗口控制三操作调用对应API", async () => {
-    render(<TitleBar />)
+  it("窗口控制三操作调用对应API，并根据 isMaximized 与 resize 状态切换最大化/还原双态图标与标签", async () => {
+    mocks.maximized = false
+    mocks.win.isMaximized.mockImplementation(async () => mocks.maximized)
+    mocks.win.toggleMaximize.mockImplementation(async () => {
+      mocks.maximized = !mocks.maximized
+    })
+    mocks.win.onResized.mockImplementation(async (cb: () => void) => {
+      mocks.resizeListeners.push(cb)
+      return mocks.unlistenResize
+    })
+
+    const { unmount } = render(<TitleBar />)
+    const maxBtn = screen.getByTestId("titlebar-maximize-btn")
+    expect(maxBtn).toHaveAttribute("aria-label", "最大化")
+    expect(maxBtn).toHaveAttribute("title", "最大化")
+    expect(maxBtn.querySelector("svg.lucide-square")).not.toBeNull()
+
     fireEvent.click(screen.getByLabelText("最小化"))
-    fireEvent.click(screen.getByLabelText("最大化/还原"))
+    fireEvent.click(maxBtn)
     fireEvent.click(screen.getByLabelText("关闭"))
     await vi.waitFor(() => {
       expect(mocks.win.minimize).toHaveBeenCalled()
       expect(mocks.win.toggleMaximize).toHaveBeenCalled()
       expect(mocks.win.close).toHaveBeenCalled()
+      expect(maxBtn).toHaveAttribute("aria-label", "还原")
+      expect(maxBtn).toHaveAttribute("title", "还原")
+      expect(maxBtn.querySelector("svg.lucide-copy")).not.toBeNull()
     })
+
+    // 外部系统拖拽还原触发 onResized 后自动切回最大化图标
+    mocks.maximized = false
+    for (const cb of mocks.resizeListeners) cb()
+    await vi.waitFor(() => {
+      expect(maxBtn).toHaveAttribute("aria-label", "最大化")
+      expect(maxBtn.querySelector("svg.lucide-square")).not.toBeNull()
+    })
+
+    unmount()
+    expect(mocks.unlistenResize).toHaveBeenCalled()
   })
 
   it("非Tauri环境不渲染窗口控制", () => {

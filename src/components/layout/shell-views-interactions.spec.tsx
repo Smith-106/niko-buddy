@@ -1767,7 +1767,7 @@ describe("TitleBar wave2 uncovered branches", () => {
       expect(mocks.wikiState.setFocusMode).toHaveBeenCalledWith(false)
 
       // Window minimize error is swallowed cleanly
-      fireEvent.click(screen.getByLabelText("titleBar.minimize::{\"defaultValue\":\"最小化\"}"))
+      fireEvent.click(screen.getByLabelText("titleBar.minimize"))
       await waitFor(() => {
         expect(mocks.tauriWindow.minimize).toHaveBeenCalledTimes(1)
       })

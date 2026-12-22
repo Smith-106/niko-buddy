@@ -19,7 +19,9 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { createDefaultNovelProjectMeta, inspectNovelProjectMeta, saveNovelProjectMeta, type NovelProjectMeta, type NovelProjectMetaState } from "@/lib/novel/control-plane"
 import { buildDashboardEvidenceSnapshot, runProjectDoctor, type DoctorReport } from "@/lib/novel/governance"
 import type { EvidenceSnapshot } from "@/lib/novel/memory"
@@ -57,16 +59,21 @@ export interface CreativeNextItem {
  * 门中文名（本视图刻意展示变体：一致性门/反 AI 味门/质量门，spec 锁定；
  * 键空间与 audit-taxonomy GateKey 一致，未知键回退原文。MINOR-5 定案）。
  */
-const GATE_LABEL: Record<string, string> = {
-  consistency: "一致性门",
-  anti_ai: "反 AI 味门",
-  quality: "质量门",
+const GATE_LABEL_KEYS: Record<string, string> = {
+  consistency: "components.novelC.creativeHubView.gateConsistency",
+  anti_ai: "components.novelC.creativeHubView.gateAntiAi",
+  quality: "components.novelC.creativeHubView.gateQuality",
 }
 
-const VERDICT_LABEL: Record<DoctorVerdict, string> = {
-  healthy: "健康",
-  degraded: "退化",
-  critical: "严重",
+function formatGateLabel(gate: string, translate: (key: string) => string = (k) => i18n.t(k)): string {
+  const key = GATE_LABEL_KEYS[gate]
+  return key ? translate(key) : gate
+}
+
+const VERDICT_LABEL_KEYS: Record<DoctorVerdict, string> = {
+  healthy: "components.novelC.creativeHubView.verdictHealthy",
+  degraded: "components.novelC.creativeHubView.verdictDegraded",
+  critical: "components.novelC.creativeHubView.verdictCritical",
 }
 
 function verdictTone(verdict: DoctorVerdict): ReportTone {
@@ -79,17 +86,54 @@ function findingTone(severity: string): ReportTone {
   return severity === "error" ? "error" : "warn"
 }
 
-/** 给写作者看的短句。诊断原文仍留在页面里，但不作为第一眼的句子。 */
-const FINDING_PLAIN: Record<string, { readonly title: string; readonly body: string }> = {
-  "status-json": { title: "会话状态", body: "写作状态文件还没建立" },
-  "canon-dual-write": { title: "正式层双写", body: "正式保存还没有门控" },
-  "fts-index": { title: "全文检索", body: "检索索引还没建好，重建后才能搜索" },
-  "chapter-backups": { title: "章节备份", body: "还没有章节备份，第一次保存章节后会自动留下" },
-  "budget-ledger": { title: "预算账本", body: "预算记录对不上" },
-  "volume-arc": { title: "分卷", body: "分卷进度需要看一眼" },
-  "fanfic-merge-pending": { title: "同人合并", body: "有一份同人合并还没确认" },
-  "translation-drafts": { title: "翻译草稿", body: "翻译草稿还停在草稿区" },
-  "play-graph": { title: "互动分支", body: "互动分支图有阻断" },
+/** 给写作者看的短句 key 映射。诊断原文仍留在页面里，但不作为第一眼的句子。 */
+const FINDING_PLAIN_KEYS: Record<string, { readonly titleKey: string; readonly bodyKey: string }> = {
+  "status-json": {
+    titleKey: "components.novelC.creativeHubView.findingStatusJsonTitle",
+    bodyKey: "components.novelC.creativeHubView.findingStatusJsonBody",
+  },
+  "canon-dual-write": {
+    titleKey: "components.novelC.creativeHubView.findingCanonDualWriteTitle",
+    bodyKey: "components.novelC.creativeHubView.findingCanonDualWriteBody",
+  },
+  "fts-index": {
+    titleKey: "components.novelC.creativeHubView.findingFtsIndexTitle",
+    bodyKey: "components.novelC.creativeHubView.findingFtsIndexBody",
+  },
+  "chapter-backups": {
+    titleKey: "components.novelC.creativeHubView.findingChapterBackupsTitle",
+    bodyKey: "components.novelC.creativeHubView.findingChapterBackupsBody",
+  },
+  "budget-ledger": {
+    titleKey: "components.novelC.creativeHubView.findingBudgetLedgerTitle",
+    bodyKey: "components.novelC.creativeHubView.findingBudgetLedgerBody",
+  },
+  "volume-arc": {
+    titleKey: "components.novelC.creativeHubView.findingVolumeArcTitle",
+    bodyKey: "components.novelC.creativeHubView.findingVolumeArcBody",
+  },
+  "fanfic-merge-pending": {
+    titleKey: "components.novelC.creativeHubView.findingFanficMergeTitle",
+    bodyKey: "components.novelC.creativeHubView.findingFanficMergeBody",
+  },
+  "translation-drafts": {
+    titleKey: "components.novelC.creativeHubView.findingTranslationDraftsTitle",
+    bodyKey: "components.novelC.creativeHubView.findingTranslationDraftsBody",
+  },
+  "play-graph": {
+    titleKey: "components.novelC.creativeHubView.findingPlayGraphTitle",
+    bodyKey: "components.novelC.creativeHubView.findingPlayGraphBody",
+  },
+}
+
+function buildFindingPlainLabels(
+  translate: (key: string) => string,
+): Record<string, { readonly title: string; readonly body: string }> {
+  const out: Record<string, { readonly title: string; readonly body: string }> = {}
+  for (const [id, keys] of Object.entries(FINDING_PLAIN_KEYS)) {
+    out[id] = { title: translate(keys.titleKey), body: translate(keys.bodyKey) }
+  }
+  return out
 }
 
 /**
@@ -106,39 +150,39 @@ export function deriveCreativeNext(input: {
 }): readonly CreativeNextItem[] {
   const items: CreativeNextItem[] = []
   if (input.blockingGate !== null) {
-    const label = GATE_LABEL[input.blockingGate] ?? input.blockingGate
+    const label = formatGateLabel(input.blockingGate)
     items.push({
-      text: `先修复被阻塞的门：${label}`,
-      reason: "依据：这一门挡住了继续写。",
+      text: i18n.t("components.novelC.creativeHubView.nextFixBlockingGate", { gate: label }),
+      reason: i18n.t("components.novelC.creativeHubView.reasonBlockingGate"),
       code: `blockingGate=${input.blockingGate}`,
     })
   }
   if (input.verdict === "critical") {
     items.push({
-      text: "先恢复项目健康：先处理诊断里的严重项",
-      reason: "依据：诊断结论是严重问题。",
+      text: i18n.t("components.novelC.creativeHubView.nextRecoverHealth"),
+      reason: i18n.t("components.novelC.creativeHubView.reasonCriticalVerdict"),
       code: "verdict=critical",
     })
   }
   if (input.meta === null && input.metaCorrupt === true) {
     items.push({
-      text: "检查项目资料文件：.novel/project-meta.json 读不出来",
-      reason: "依据：资料文件存在但内容损坏（不影响写作）。",
+      text: i18n.t("components.novelC.creativeHubView.nextCheckCorruptMeta"),
+      reason: i18n.t("components.novelC.creativeHubView.reasonCorruptMeta"),
       code: "meta=corrupt",
     })
   } else if (input.meta === null) {
     items.push({
-      text: "补全项目资料：书名、题材等元数据还没填",
-      reason: "依据：项目元数据缺失（不影响写作）。",
+      text: i18n.t("components.novelC.creativeHubView.nextFillMeta"),
+      reason: i18n.t("components.novelC.creativeHubView.reasonMissingMeta"),
       code: "meta=null",
     })
   }
   if (items.length === 0) {
     const tail =
       input.meta !== null && input.meta.currentChapter > 0
-        ? `继续当前任务：第 ${input.meta.currentChapter} 章`
-        : "继续当前任务"
-    items.push({ text: tail, reason: "依据：项目已初始化且诊断无阻断" })
+        ? i18n.t("components.novelC.creativeHubView.nextContinueChapter", { chapter: input.meta.currentChapter })
+        : i18n.t("components.novelC.creativeHubView.nextContinueTask")
+    items.push({ text: tail, reason: i18n.t("components.novelC.creativeHubView.reasonReady") })
   }
   return items
 }
@@ -147,17 +191,20 @@ function CreativeFindingsSection({
   problems,
   okCount,
   totalFindings,
+  findingPlainLabels,
   onSelectView,
 }: {
   readonly problems: DoctorReport["findings"]
   readonly okCount: number
   readonly totalFindings: number
+  readonly findingPlainLabels: Record<string, { readonly title: string; readonly body: string }>
   readonly onSelectView: (view: ReturnType<typeof resolveFindingActionTarget>["view"]) => void
 }) {
+  const { t } = useTranslation()
   return (
-    <ReportSection title="需要处理">
+    <ReportSection title={t("components.novelC.creativeHubView.sectionNeedsAction")}>
       {problems.length === 0 ? (
-        <p className="text-muted-foreground">没有需要立刻处理的诊断</p>
+        <p className="text-muted-foreground">{t("components.novelC.creativeHubView.noImmediateFindings")}</p>
       ) : (
         <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
           {problems.map((finding) => {
@@ -171,10 +218,20 @@ function CreativeFindingsSection({
                 )}
               >
                 <div className="min-w-0 flex-1">
-                  <span className="font-medium">{FINDING_PLAIN[finding.id]?.title ?? finding.name}</span>
-                  <span className="sr-only">{finding.name}（{finding.severity}）</span>
-                  <span className="mt-0.5 block">{FINDING_PLAIN[finding.id]?.body ?? finding.message}</span>
-                  <span className="sr-only">{finding.message}</span>
+                  {(() => {
+                    const resolvedName = finding.nameKey ? t(finding.nameKey) : finding.name
+                    const resolvedMessage = finding.messageKey
+                      ? t(finding.messageKey, finding.messageParams)
+                      : finding.message
+                    return (
+                      <>
+                        <span className="font-medium">{findingPlainLabels[finding.id]?.title ?? resolvedName}</span>
+                        <span className="sr-only">{resolvedName} ({finding.severity})</span>
+                        <span className="mt-0.5 block">{findingPlainLabels[finding.id]?.body ?? resolvedMessage}</span>
+                        <span className="sr-only">{resolvedMessage}</span>
+                      </>
+                    )
+                  })()}
                 </div>
                 <button
                   type="button"
@@ -190,15 +247,16 @@ function CreativeFindingsSection({
         </ul>
       )}
       {okCount > 0 ? (
-        <p className="text-xs text-muted-foreground">{okCount} 项正常，已收起</p>
+        <p className="text-xs text-muted-foreground">{t("components.novelC.creativeHubView.okCollapsed", { count: okCount })}</p>
       ) : totalFindings === 0 ? (
-        <p className="text-muted-foreground">暂无诊断发现</p>
+        <p className="text-muted-foreground">{t("components.novelC.creativeHubView.noFindingsYet")}</p>
       ) : null}
     </ReportSection>
   )
 }
 
 export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
+  const { t } = useTranslation()
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const [meta, setMeta] = useState<NovelMeta | undefined>(undefined)
   const [report, setReport] = useState<DoctorReport | null>(null)
@@ -207,6 +265,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
   const [fillingMeta, setFillingMeta] = useState(false)
   const [fillError, setFillError] = useState<string | null>(null)
   const [metaCorrupt, setMetaCorrupt] = useState(false)
+  const findingPlainLabels = useMemo(() => buildFindingPlainLabels(t), [t])
 
   const applyMetaState = (state: NovelProjectMetaState) => {
     setMeta(state.status === "ok" ? state.meta : null)
@@ -222,10 +281,10 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
       const before = await inspectNovelProjectMeta(projectPath)
       if (before.status !== "missing") {
         applyMetaState(before)
-        if (before.status === "corrupt") setFillError("资料文件已存在但读不出来，为避免覆盖原内容，没有写入")
+        if (before.status === "corrupt") setFillError(t("components.novelC.creativeHubView.fillMetaCorruptError"))
         return
       }
-      const folder = projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "未命名作品"
+      const folder = projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || t("components.novelC.creativeHubView.untitledWork")
       await saveNovelProjectMeta(projectPath, createDefaultNovelProjectMeta(folder))
       applyMetaState(await inspectNovelProjectMeta(projectPath))
     } catch (err) {
@@ -238,7 +297,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
   useEffect(() => {
     let cancelled = false
     if (!projectPath) {
-      setLoadError("项目路径为空，无法装载创作中枢")
+      setLoadError(t("components.novelC.creativeHubView.emptyProjectPathError"))
       return
     }
     setLoadError(null)
@@ -258,37 +317,33 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
         setLoadError(toErrorMessage(err))
       }
     })()
-    return () => {
-      cancelled = true
-    }
-  }, [projectPath])
+    return () => { cancelled = true }
+  }, [projectPath, t])
 
   const ready = meta !== undefined && report !== null && snapshot !== null
-  const next: readonly CreativeNextItem[] =
-    ready && report !== null && snapshot !== null
-      ? deriveCreativeNext({ meta, metaCorrupt, verdict: report.verdict, blockingGate: snapshot.blockingGate })
-      : []
+  const next: readonly CreativeNextItem[] = ready && report !== null && snapshot !== null
+    ? deriveCreativeNext({ meta, metaCorrupt, verdict: report.verdict, blockingGate: snapshot.blockingGate })
+    : []
   const hasGateEvents = snapshot !== null && snapshot.cards.some((card) => card.hasEvent)
   const isZeroData = ready && meta === null && !metaCorrupt && !hasGateEvents
-  const problems =
-    report === null ? [] : report.findings.filter((finding) => finding.severity === "error" || finding.severity === "warn")
+  const problems = report === null ? [] : report.findings.filter((finding) => finding.severity === "error" || finding.severity === "warn")
   const okCount = report === null ? 0 : report.findings.length - problems.length
 
   return (
     <ReportPage
       testId="creative-hub-view"
-      title="创作中枢"
-      description="查看项目资料、诊断和检查结果。本页只在你点「补全项目资料」时写入元数据，不改正文。"
+      title={t("components.novelC.creativeHubView.pageTitle")}
+      description={t("components.novelC.creativeHubView.pageDescription")}
     >
       {loadError !== null ? (
         <ReportCallout testId="creative-load-error" tone="error">
-          装载失败：{loadError}
+          {t("components.novelC.creativeHubView.loadFailed", { error: loadError })}
         </ReportCallout>
       ) : !ready || report === null || snapshot === null ? (
-        <p className="text-sm text-muted-foreground">加载中……</p>
+        <p className="text-sm text-muted-foreground">{t("components.novelC.creativeHubView.loading")}</p>
       ) : (
         <>
-          <ReportSection title="下一步">
+          <ReportSection title={t("components.novelC.creativeHubView.sectionNextStep")}>
             <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
               {next.map((item, index) => {
                 const action = resolveNextStepActionTarget(item.code)
@@ -325,42 +380,34 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
           </ReportSection>
           {isZeroData ? (
             <ReportCallout testId="creative-empty" tone="neutral">
-              暂无项目数据：项目资料未填写，也还没跑过检查。
+              {t("components.novelC.creativeHubView.emptyDataNotice")}
             </ReportCallout>
           ) : null}
           <CreativeHubVisualCockpit
             report={report}
             snapshot={snapshot}
-            findingPlainLabels={FINDING_PLAIN}
+            findingPlainLabels={findingPlainLabels}
             onOpenView={setActiveView}
             resolveFindingView={resolveFindingActionTarget}
             resolveGateView={resolveBlockingGateActionTarget}
           />
           <div className="grid gap-3 md:grid-cols-2">
-            <ReportSection testId="creative-diagnosis" title="诊断">
+            <ReportSection testId="creative-diagnosis" title={t("components.novelC.creativeHubView.sectionDiagnosis")}>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <p className={cn("rounded-md border px-3 py-2 text-base font-medium", reportToneClass(verdictTone(report.verdict)))}>
-                  {VERDICT_LABEL[report.verdict]}
+                  {t(VERDICT_LABEL_KEYS[report.verdict])}
                   <span className="sr-only">（{report.verdict}）</span>
                 </p>
-                <p
-                  className={cn(
-                    "rounded-md border px-3 py-2",
-                    reportToneClass(snapshot.blocked ? "error" : "ok"),
-                  )}
-                >
-                  门控：
+                <p className={cn("rounded-md border px-3 py-2", reportToneClass(snapshot.blocked ? "error" : "ok"))}>
                   {snapshot.blocked && snapshot.blockingGate !== null
-                    ? `被${GATE_LABEL[snapshot.blockingGate] ?? snapshot.blockingGate}阻塞`
-                    : "无阻塞"}
+                    ? t("components.novelC.creativeHubView.gateBlocked", { gate: formatGateLabel(snapshot.blockingGate, t) })
+                    : t("components.novelC.creativeHubView.gateUnblocked")}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {(() => {
                   const diagnosisAction = resolveDiagnosisActionTarget(report.verdict)
-                  const gateAction = resolveBlockingGateActionTarget(
-                    snapshot.blocked ? snapshot.blockingGate : null,
-                  )
+                  const gateAction = resolveBlockingGateActionTarget(snapshot.blocked ? snapshot.blockingGate : null)
                   return (
                     <>
                       <button
@@ -384,7 +431,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
                 })()}
               </div>
             </ReportSection>
-            <ReportSection testId="creative-binding" title="小说状态">
+            <ReportSection testId="creative-binding" title={t("components.novelC.creativeHubView.sectionNovelStatus")}>
               {(() => {
                 const bindingAction = resolveBindingActionTarget(meta !== null, metaCorrupt)
                 const bindingJumpButton = (
@@ -401,14 +448,12 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
                   return (
                     <div className="space-y-2">
                       <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1">
-                        <dt className="text-muted-foreground">标题</dt>
+                        <dt className="text-muted-foreground">{t("components.novelC.creativeHubView.fieldTitle")}</dt>
                         <dd>{meta.title}</dd>
-                        <dt className="text-muted-foreground">题材</dt>
-                        <dd>{meta.genre === "" ? "未填写" : meta.genre}</dd>
-                        <dt className="text-muted-foreground">进度</dt>
-                        <dd>
-                          第 {meta.currentChapter} 章 / 共 {meta.totalChapters} 章（{meta.totalWords} 字）
-                        </dd>
+                        <dt className="text-muted-foreground">{t("components.novelC.creativeHubView.fieldGenre")}</dt>
+                        <dd>{meta.genre === "" ? t("components.novelC.creativeHubView.genreEmpty") : meta.genre}</dd>
+                        <dt className="text-muted-foreground">{t("components.novelC.creativeHubView.fieldProgress")}</dt>
+                        <dd>{t("components.novelC.creativeHubView.progressValue", { current: meta.currentChapter, total: meta.totalChapters, words: meta.totalWords })}</dd>
                       </dl>
                       <div>{bindingJumpButton}</div>
                     </div>
@@ -417,9 +462,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
                 if (metaCorrupt) {
                   return (
                     <div className="space-y-2" data-testid="creative-meta-corrupt">
-                      <ReportCallout tone="warn">
-                        项目资料文件 .novel/project-meta.json 已存在，但内容读不出来（可能被手动改坏）。请先打开该文件修好或备份后删除；本页不会用默认值覆盖它。
-                      </ReportCallout>
+                      <ReportCallout tone="warn">{t("components.novelC.creativeHubView.metaCorruptNotice")}</ReportCallout>
                       <div>{bindingJumpButton}</div>
                       {fillError ? <p className="text-sm text-destructive">{fillError}</p> : null}
                     </div>
@@ -427,7 +470,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
                 }
                 return (
                   <div className="space-y-2">
-                    <ReportCallout tone="warn">项目元数据缺失（不影响写作），尚未初始化书名、题材等资料。</ReportCallout>
+                    <ReportCallout tone="warn">{t("components.novelC.creativeHubView.metaMissingNotice")}</ReportCallout>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -436,11 +479,11 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
                         onClick={() => void fillMeta()}
                         className="rounded-md border px-3 py-1 text-sm hover:bg-accent disabled:opacity-50"
                       >
-                        {fillingMeta ? "写入中…" : "补全项目资料"}
+                        {fillingMeta ? t("components.novelC.creativeHubView.writingMeta") : t("components.novelC.creativeHubView.fillMetaButton")}
                       </button>
                       {bindingJumpButton}
                     </div>
-                    {fillError ? <p className="text-sm text-destructive">补全失败：{fillError}</p> : null}
+                    {fillError ? <p className="text-sm text-destructive">{t("components.novelC.creativeHubView.fillMetaFailed", { error: fillError })}</p> : null}
                   </div>
                 )
               })()}
@@ -450,6 +493,7 @@ export function CreativeHubView({ projectPath }: CreativeHubViewProps) {
             problems={problems}
             okCount={okCount}
             totalFindings={report.findings.length}
+            findingPlainLabels={findingPlainLabels}
             onSelectView={setActiveView}
           />
         </>

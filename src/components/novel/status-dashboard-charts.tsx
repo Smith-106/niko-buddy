@@ -239,7 +239,7 @@ function EntityRelationChartCard({
             aria-pressed={leftMode === "entities"}
             data-testid="status-chart-tab-entities"
             onClick={() => onModeChange("entities")}
-            className={`rounded-full px-2.5 py-0.5 transition-colors ${leftMode === "entities" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+            className={`min-h-6 rounded-full px-2.5 py-1 transition-colors ${leftMode === "entities" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
           >
             {t("novel.statusDashboard.visual.tabEntities")}
           </button>
@@ -248,7 +248,7 @@ function EntityRelationChartCard({
             aria-pressed={leftMode === "relations"}
             data-testid="status-chart-tab-relations"
             onClick={() => onModeChange("relations")}
-            className={`rounded-full px-2.5 py-0.5 transition-colors ${leftMode === "relations" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+            className={`min-h-6 rounded-full px-2.5 py-1 transition-colors ${leftMode === "relations" ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
           >
             {t("novel.statusDashboard.visual.tabRelations")}
           </button>
@@ -328,7 +328,7 @@ function ForeshadowingSwimlaneCard({
                 aria-pressed={statusFilter === id}
                 data-testid={`status-swimlane-filter-${id}`}
                 onClick={() => setStatusFilter(id)}
-                className={`rounded-full px-2.5 py-0.5 transition-colors ${statusFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+                className={`min-h-6 rounded-full px-2.5 py-1 transition-colors ${statusFilter === id ? "bg-card font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
               >
                 {label}
               </button>
@@ -338,7 +338,7 @@ function ForeshadowingSwimlaneCard({
             <button
               type="button"
               onClick={onOpenForeshadowingStudio}
-              className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/8 px-2.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+              className="inline-flex min-h-6 items-center gap-1 rounded-full border border-primary/40 bg-primary/8 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
             >
               <span>{t("visualStudio.foreshadowingStudio.openStudioShort")}</span>
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />

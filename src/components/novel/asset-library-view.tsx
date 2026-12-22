@@ -18,6 +18,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { CheckCircle2, AlertTriangle, ChevronDown, Database, Loader2, Lock, RefreshCw } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { readFile } from "@/commands/fs"
@@ -39,21 +40,39 @@ import type {
 } from "@/lib/novel/skills"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-/** 库中文名与一句话说明（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
-const LIBRARY_META: Record<LibraryId, { label: string; desc: string }> = {
-  genre_base: { label: "题材基线库", desc: "题材流派的核心预期、爽点与禁忌基线" },
-  pacing_pattern: { label: "节奏模式库", desc: "起承转合与章末钩子的节拍范式" },
-  title_seed: { label: "书名种子库", desc: "候选书名与高频吸睛意象组合" },
-  world_sample: { label: "世界样本库", desc: "可迁移的世界观硬规则与势力样本" },
-  character_archetype: { label: "人物原型库", desc: "核心角色定位、反差与成长弧原型" },
-  relationship_edge: { label: "角色关系库", desc: "角色状态派生的只读关系边快照" },
+/** 库名与一句话说明键（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
+const LIBRARY_META_KEYS: Record<LibraryId, { labelKey: string; descKey: string }> = {
+  genre_base: {
+    labelKey: "components.novelA.assetLibraryView.libGenreBaseLabel",
+    descKey: "components.novelA.assetLibraryView.libGenreBaseDesc",
+  },
+  pacing_pattern: {
+    labelKey: "components.novelA.assetLibraryView.libPacingPatternLabel",
+    descKey: "components.novelA.assetLibraryView.libPacingPatternDesc",
+  },
+  title_seed: {
+    labelKey: "components.novelA.assetLibraryView.libTitleSeedLabel",
+    descKey: "components.novelA.assetLibraryView.libTitleSeedDesc",
+  },
+  world_sample: {
+    labelKey: "components.novelA.assetLibraryView.libWorldSampleLabel",
+    descKey: "components.novelA.assetLibraryView.libWorldSampleDesc",
+  },
+  character_archetype: {
+    labelKey: "components.novelA.assetLibraryView.libCharacterArchetypeLabel",
+    descKey: "components.novelA.assetLibraryView.libCharacterArchetypeDesc",
+  },
+  relationship_edge: {
+    labelKey: "components.novelA.assetLibraryView.libRelationshipEdgeLabel",
+    descKey: "components.novelA.assetLibraryView.libRelationshipEdgeDesc",
+  },
 }
 
-const MIGRATE_STATUS_LABEL = {
-  written: "已写入",
-  noop: "没有变化",
-  conflict: "内容冲突",
-  empty: "没有可迁移的关系",
+const MIGRATE_STATUS_LABEL_KEY = {
+  written: "components.novelA.assetLibraryView.migrateStatusWritten",
+  noop: "components.novelA.assetLibraryView.migrateStatusNoop",
+  conflict: "components.novelA.assetLibraryView.migrateStatusConflict",
+  empty: "components.novelA.assetLibraryView.migrateStatusEmpty",
 } as const
 
 interface AssetLibraryCardGridProps {
@@ -61,6 +80,7 @@ interface AssetLibraryCardGridProps {
 }
 
 function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
+  const { t } = useTranslation()
   return (
     <ul className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-2 @[1280px]/asset:grid-cols-3" data-testid="asset-library-grid">
       {LIBRARY_IDS.map((libraryId) => {
@@ -69,7 +89,7 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
         const conserved = row?.conserved ?? false
         const violationList = row?.health?.violations ?? []
         const error = row?.error
-        const meta = LIBRARY_META[libraryId]
+        const meta = LIBRARY_META_KEYS[libraryId]
         return (
           <li
             key={libraryId}
@@ -79,14 +99,14 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  {meta.label}
+                  {t(meta.labelKey)}
                   <span className="sr-only">{libraryId}</span>
                 </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">{meta.desc}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t(meta.descKey)}</p>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                 <Lock className="h-3 w-3" aria-hidden="true" />
-                只读
+                {t("components.novelA.assetLibraryView.readOnly")}
               </span>
             </div>
 
@@ -96,14 +116,14 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
                   data-testid={`asset-library-count-${libraryId}`}
                   className="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary"
                 >
-                  {row?.entryCount ?? 0} 条
+                  {t("components.novelA.assetLibraryView.entryCount", { count: row?.entryCount ?? 0 })}
                 </span>
               ) : (
                 <span
                   data-testid={`asset-library-empty-${libraryId}`}
                   className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground"
                 >
-                  未生成
+                  {t("components.novelA.assetLibraryView.notGenerated")}
                 </span>
               )}
               {present && conserved ? (
@@ -112,7 +132,7 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
                   className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-success-foreground"
                 >
                   <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                  守恒校验通过
+                  {t("components.novelA.assetLibraryView.conservedPass")}
                 </span>
               ) : null}
               {present && !conserved ? (
@@ -121,7 +141,7 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
                   className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-destructive"
                 >
                   <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                  守恒失配
+                  {t("components.novelA.assetLibraryView.conservedDrift")}
                 </span>
               ) : null}
             </div>
@@ -132,7 +152,7 @@ function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
                 data-testid={`asset-library-error-${libraryId}`}
                 className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive"
               >
-                读取失败：{error}
+                {t("components.novelA.assetLibraryView.readFailed", { error })}
               </p>
             ) : null}
             {violationList.length > 0 ? (
@@ -158,6 +178,7 @@ interface AssetDiagnosticsAccordionProps {
 }
 
 function AssetDiagnosticsAccordion({ linkageInput, extractionInput }: AssetDiagnosticsAccordionProps) {
+  const { t } = useTranslation()
   const linkageResult = useMemo(() => auditAssetLinkage(linkageInput), [linkageInput])
   const extractionProjection = useMemo(() => detectAssetExtractionGaps(extractionInput), [extractionInput])
   const issueCount = linkageResult.conflicts.length + extractionProjection.gaps.length
@@ -176,14 +197,14 @@ function AssetDiagnosticsAccordion({ linkageInput, extractionInput }: AssetDiagn
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40">
         <span className="flex items-center gap-2">
-          <span>联动一致性与提取缺口诊断（只读）</span>
+          <span>{t("components.novelA.assetLibraryView.diagnosticsTitle")}</span>
           {issueCount > 0 ? (
             <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] text-warning-foreground">
-              发现 {issueCount} 项待关注
+              {t("components.novelA.assetLibraryView.diagnosticsIssuesFound", { count: issueCount })}
             </span>
           ) : (
             <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
-              暂无待处理异常
+              {t("components.novelA.assetLibraryView.diagnosticsNoIssues")}
             </span>
           )}
         </span>
@@ -214,6 +235,7 @@ export interface AssetLibraryViewProps {
 }
 
 export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelationships }: AssetLibraryViewProps) {
+  const { t } = useTranslation()
   const [loaded, setLoaded] = useState<readonly AssetLibrarySnapshot[] | null>(snapshots ?? null)
   const [loading, setLoading] = useState(snapshots === undefined)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -250,9 +272,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         if (!cancelled) setLoading(false)
       }
     })()
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [projectPath, snapshots, deps, reloadTick])
 
   // 角色状态（联动比对左侧真源）：未装载前保持 null，让审计报不适用而不是判漂移。
@@ -271,9 +291,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         logger.warn("AssetLibraryView", "loadCharacterStates failed", { error: toErrorMessage(err) })
         if (!cancelled) setCharacters(null)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [projectPath])
 
   // 提取缺口（续写/拆书）：需要当前章正文 + wiki 人物实体名。
@@ -315,9 +333,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         wikiLoaded: wikiCharacterNames !== null,
       })
     })()
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [projectPath])
 
   const [migrateState, setMigrateState] = useState<{
@@ -342,10 +358,10 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         logger.warn("AssetLibraryView", "migrateRelationshipLibrary failed", { error: message })
         setMigrateState(null)
         setMigrateError(message)
-        toast.error(`角色关系迁移失败：${message}`)
+        toast.error(t("components.novelA.assetLibraryView.migrateToastFailed", { message }))
       })
       .finally(() => setMigrating(false))
-  }, [deps, migrateRelationships, projectPath])
+  }, [deps, migrateRelationships, projectPath, t])
 
   const rows = loaded ?? []
   const generated = rows.filter((row) => row.present)
@@ -362,10 +378,10 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         <div className="space-y-1">
           <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
             <Database className="h-4 w-4 text-primary" aria-hidden="true" />
-            资产库（只读产物总览）
+            {t("components.novelA.assetLibraryView.title")}
           </h1>
           <p className="text-xs text-muted-foreground">
-            优先查看下方 6 类资产库的生成状态与守恒校验结果；本页仅在手动点击「迁移角色关系」时写盘。
+            {t("components.novelA.assetLibraryView.description")}
             <span className="sr-only">.novel/asset-library</span>
           </p>
         </div>
@@ -374,7 +390,11 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
             data-testid="asset-library-summary"
             className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
           >
-            已生成 {generated.length}/{LIBRARY_IDS.length} · 违规 {violations}
+            {t("components.novelA.assetLibraryView.summaryBadge", {
+              generated: generated.length,
+              total: LIBRARY_IDS.length,
+              violations,
+            })}
           </span>
           <button
             type="button"
@@ -385,44 +405,35 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
           >
             {migrating ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-            {migrating ? "迁移中…" : "迁移角色关系"}
+            {migrating ? t("components.novelA.assetLibraryView.migrating") : t("components.novelA.assetLibraryView.migrateBtn")}
             <span className="sr-only">relationship_edge</span>
           </button>
         </div>
       </header>
 
       {migrateState ? (
-        <div
-          role="status"
-          data-testid="asset-library-migrate-status"
-          className="shrink-0 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
-        >
-          {`迁移结果：${MIGRATE_STATUS_LABEL[migrateState.status]}（${migrateState.entryCount} 条边）`}
+        <div role="status" data-testid="asset-library-migrate-status" className="shrink-0 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          {t("components.novelA.assetLibraryView.migrateResult", {
+            status: t(MIGRATE_STATUS_LABEL_KEY[migrateState.status]),
+            count: migrateState.entryCount,
+          })}
           <span className="sr-only">{migrateState.status}</span>
-          {migrateState.status === "conflict" ? " · 已存在不同内容，未覆盖" : ""}
+          {migrateState.status === "conflict" ? t("components.novelA.assetLibraryView.migrateConflictSuffix") : ""}
         </div>
       ) : null}
 
       {migrateError ? (
-        <div
-          role="alert"
-          data-testid="asset-library-migrate-error"
-          className="flex shrink-0 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
+        <div role="alert" data-testid="asset-library-migrate-error" className="flex shrink-0 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>迁移角色关系失败：{migrateError}</span>
+          <span>{t("components.novelA.assetLibraryView.migrateErrorBanner", { error: migrateError })}</span>
         </div>
       ) : null}
 
       {loadError ? (
-        <div
-          role="alert"
-          data-testid="asset-library-load-error"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
+        <div role="alert" data-testid="asset-library-load-error" className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>资产库快照读取失败：{loadError}</span>
+            <span>{t("components.novelA.assetLibraryView.loadErrorBanner", { error: loadError })}</span>
           </span>
           <button
             type="button"
@@ -430,7 +441,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
             className="inline-flex items-center gap-1 rounded border border-destructive/40 px-2 py-0.5 text-[11px] font-medium hover:bg-destructive/15"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
-            重新加载
+            {t("components.novelA.assetLibraryView.reloadBtn")}
           </button>
         </div>
       ) : null}
@@ -438,7 +449,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       {loading ? (
         <p data-testid="asset-library-loading" className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          正在读取资产库…
+          {t("components.novelA.assetLibraryView.loading")}
         </p>
       ) : (
         <AssetLibraryCardGrid rows={rows} />

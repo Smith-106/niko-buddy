@@ -83,7 +83,7 @@ export function FrontmatterPanel({ data }: FrontmatterPanelProps) {
   if (!hasContent) return null
 
   function handleNavigate(path: string | null) {
-    /* v8 ignore next */
+    /* v8 ignore next -- defensive guard: wikilink without resolved path */
     if (!path) return
     setSelectedFile(path)
   }
@@ -139,7 +139,7 @@ export function FrontmatterPanel({ data }: FrontmatterPanelProps) {
 
       {origin && (
         <div className="mx-4 mt-3 rounded-md border border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-foreground">
-          <span className="font-medium text-muted-foreground">来源：</span>
+          <span className="font-medium text-muted-foreground">{t("components.editor.frontmatterPanel.originPrefix")}</span>
           {origin}
         </div>
       )}
@@ -149,7 +149,7 @@ export function FrontmatterPanel({ data }: FrontmatterPanelProps) {
         <div className="px-4 pt-4">
           <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <Layers className="h-3.5 w-3.5" />
-            资料
+            {t("components.editor.frontmatterPanel.sourcesHeading")}
             <span className="text-muted-foreground">({sources.length})</span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -176,7 +176,7 @@ export function FrontmatterPanel({ data }: FrontmatterPanelProps) {
         <div className="px-4 pt-4">
           <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <ArrowUpRight className="h-3.5 w-3.5" />
-            关联
+            {t("components.editor.frontmatterPanel.relatedHeading")}
             <span className="text-muted-foreground">({related.length})</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -234,13 +234,17 @@ function SourceCard({
   resolved: boolean
   onClick: () => void
 }) {
+  const { t } = useTranslation()
   const Icon = iconForSource(name)
+  const label = resolved
+    ? t("components.editor.frontmatterPanel.openTarget", { name })
+    : t("components.editor.frontmatterPanel.sourceNotFound", { name })
   return (
     <button
       type="button"
       onClick={resolved ? onClick : undefined}
-      title={resolved ? `打开 ${name}` : `未在 raw/sources/ 中找到资料：${name}`}
-      aria-label={resolved ? `打开 ${name}` : `未在 raw/sources/ 中找到资料：${name}`}
+      title={label}
+      aria-label={label}
       className={`group flex min-w-0 max-w-[200px] items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors ${
         resolved
           ? "border-border/60 bg-background hover:border-primary/40 hover:bg-primary/5 cursor-pointer"
@@ -263,12 +267,16 @@ function RelatedChip({
   resolved: boolean
   onClick: () => void
 }) {
+  const { t } = useTranslation()
+  const label = resolved
+    ? t("components.editor.frontmatterPanel.openTarget", { name: slug })
+    : t("components.editor.frontmatterPanel.relatedNotFound", { slug })
   return (
     <button
       type="button"
       onClick={resolved ? onClick : undefined}
-      title={resolved ? `打开 ${slug}` : `未找到关联页面：${slug}`}
-      aria-label={resolved ? `打开 ${slug}` : `未找到关联页面：${slug}`}
+      title={label}
+      aria-label={label}
       className={`group inline-flex min-w-0 max-w-[260px] items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
         resolved
           ? "border-border/60 bg-background hover:border-primary/50 hover:bg-primary/10 cursor-pointer"

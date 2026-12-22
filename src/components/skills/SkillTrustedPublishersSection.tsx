@@ -50,6 +50,7 @@ function AddTrustedPublisherForm(props: {
         type="text"
         value={publisherId}
         onChange={(e) => setPublisherId(e.target.value)}
+        aria-label={t("skillbundle.publishers.publisherIdPlaceholder")}
         placeholder={t("skillbundle.publishers.publisherIdPlaceholder")}
         data-testid="skillbundle-publisher-id-input"
         className="rounded border bg-background px-2 py-1"
@@ -58,6 +59,7 @@ function AddTrustedPublisherForm(props: {
         type="text"
         value={keyId}
         onChange={(e) => setKeyId(e.target.value)}
+        aria-label={t("skillbundle.publishers.keyIdPlaceholder")}
         placeholder={t("skillbundle.publishers.keyIdPlaceholder")}
         data-testid="skillbundle-key-id-input"
         className="rounded border bg-background px-2 py-1"
@@ -66,11 +68,12 @@ function AddTrustedPublisherForm(props: {
         type="text"
         value={publicKeyBase64}
         onChange={(e) => setPublicKeyBase64(e.target.value)}
+        aria-label={t("skillbundle.publishers.publicKeyPlaceholder")}
         placeholder={t("skillbundle.publishers.publicKeyPlaceholder")}
         data-testid="skillbundle-pubkey-input"
         className="rounded border bg-background px-2 py-1 font-mono"
       />
-      <label className="flex cursor-pointer items-center gap-2 sm:col-span-2">
+      <label className="flex min-h-6 cursor-pointer items-center gap-2 sm:col-span-2">
         <input
           type="checkbox"
           checked={confirmTrust}

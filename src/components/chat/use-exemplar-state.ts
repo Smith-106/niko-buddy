@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Niko-hub contributors. MIT License.
+// SPDX-License-Identifier: GPL-3.0-only
 import { useState, useCallback } from "react"
 import {
   markStyleExemplarViaRust,
@@ -54,7 +54,7 @@ export function useExemplarState(params: {
     const selection = window.getSelection?.()
     const text = selection?.toString().trim() ?? ""
     if (!text) {
-      const message = i18n.t("chat.exemplar.selectFirst", { defaultValue: "请先在消息中选中一段文本" })
+      const message = i18n.t("chat.exemplar.selectFirst")
       setExemplarFeedback(message)
       toast.info(message)
       return
@@ -88,13 +88,12 @@ export function useExemplarState(params: {
       const list = await loadStyleExemplarsViaRust(pp)
       setExemplarCount(list.length)
       setExemplarList(list)
-      setExemplarFeedback(i18n.t("chat.exemplar.savedFeedback", { defaultValue: "已收藏为文风范例，后续写作将参考这段风格" }))
+      setExemplarFeedback(i18n.t("chat.exemplar.savedFeedback"))
       setExemplarDialog({ open: false, text: "", chapterId: "" })
     } catch (e) {
       setExemplarFeedback(
         i18n.t("chat.exemplar.saveFailed", {
           message: toErrorMessage(e),
-          defaultValue: `收藏失败：${toErrorMessage(e)}`,
         }),
       )
     }
@@ -112,7 +111,6 @@ export function useExemplarState(params: {
       setExemplarFeedback(
         i18n.t("chat.exemplar.deletedFeedback", {
           id: exemplarId.slice(0, 8),
-          defaultValue: `已移除这条文风范例（${exemplarId.slice(0, 8)}）`,
         }),
       )
       setExemplarDeleteConfirmId(null)
@@ -120,7 +118,6 @@ export function useExemplarState(params: {
       setExemplarFeedback(
         i18n.t("chat.exemplar.deleteFailed", {
           message: toErrorMessage(e),
-          defaultValue: `删除失败：${toErrorMessage(e)}`,
         }),
       )
     }
@@ -175,18 +172,17 @@ async function recordExemplarABScoreAndFormat(
     })
     const state = await loadCognitionState(projectPath)
     const stats = exemplarABStats(state)
-    const emptyLabel = i18n.t("chat.exemplar.noScoreYet", { defaultValue: "暂无" })
+    const emptyLabel = i18n.t("chat.exemplar.noScoreYet")
     const enabledStr = stats.enabledAvg !== null ? stats.enabledAvg.toFixed(2) : emptyLabel
     const disabledStr = stats.disabledAvg !== null ? stats.disabledAvg.toFixed(2) : emptyLabel
     const modeLabel = variant === "enabled"
-      ? i18n.t("chat.exemplar.feedbackEnabled", { defaultValue: "开启参考时" })
-      : i18n.t("chat.exemplar.feedbackDisabled", { defaultValue: "关闭参考时" })
+      ? i18n.t("chat.exemplar.feedbackEnabled")
+      : i18n.t("chat.exemplar.feedbackDisabled")
     return i18n.t("chat.exemplar.scoreRecorded", {
       score,
       mode: modeLabel,
       enabledAvg: enabledStr,
       disabledAvg: disabledStr,
-      defaultValue: `已记录反馈 ${score}★（${modeLabel}）— 开启参考均分 ${enabledStr}，关闭参考均分 ${disabledStr}`,
     })
   } catch (err) {
     // R4 共识（deepseek+qwen）: 评分提交失败原本无 catch ⇒ 浮空 rejection + 界面无反馈。

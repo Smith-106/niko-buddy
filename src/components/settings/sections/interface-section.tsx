@@ -1,5 +1,4 @@
-// MIT License - Copyright (c) 2026 Niko Buddy Contributors
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -16,18 +15,18 @@ interface Props {
   setDraft: DraftSetter
 }
 
-/** Supported UI language options（语言名用各自母语书写，不随界面语言翻译）。 */
+/** Supported UI language options. */
 const UI_LANGUAGES = [
   { value: "en", label: "English" },
-  { value: "zh", label: "中文" },
-]
+  { value: "zh", labelKey: "components.settings.interfaceSection.langZh" },
+] as const
 
-/** Font size scale presets（labelKey 走 i18n，defaultLabel 为中文兜底）。 */
+/** Font size scale presets. */
 const FONT_SIZE_PRESETS = [
-  { labelKey: "small", defaultLabel: "小", value: 0.9 },
-  { labelKey: "default", defaultLabel: "默认", value: 1 },
-  { labelKey: "large", defaultLabel: "大", value: 1.15 },
-  { labelKey: "extraLarge", defaultLabel: "特大", value: 1.3 },
+  { labelKey: "small", value: 0.9 },
+  { labelKey: "default", value: 1 },
+  { labelKey: "large", value: 1.15 },
+  { labelKey: "extraLarge", value: 1.3 },
 ]
 
 const CHOICE_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -48,10 +47,10 @@ function ThemeAppearanceSection({
     <div className="space-y-3 rounded-xl border border-border/80 bg-card p-4 elevation-1">
       <div className="space-y-1">
         <span id={themeLabelId} className="block text-sm leading-none font-semibold text-foreground">
-          {t("settings.sections.interface.themeLabel", { defaultValue: "书房外观主题" })}
+          {t("settings.sections.interface.themeLabel")}
         </span>
         <p className="text-xs text-muted-foreground">
-          {t("settings.sections.interface.themeHint", { defaultValue: "切换后立即生效并持久保存。推荐「书卷宣纸」体验温润长篇写作台。" })}
+          {t("settings.sections.interface.themeHint")}
         </p>
       </div>
       <div
@@ -136,7 +135,7 @@ function LanguageSelectorSection({
                   : "border-border hover:bg-accent"
               }`}
             >
-              {lang.label}
+              {"labelKey" in lang ? t(lang.labelKey) : lang.label}
             </button>
           )
         })}
@@ -181,7 +180,7 @@ function FontSizeSection({
       />
       <div
         role="group"
-        aria-label={t("settings.sections.interface.fontSizePresets", { defaultValue: "字号预设" })}
+        aria-label={t("settings.sections.interface.fontSizePresets")}
         className="flex flex-wrap gap-2"
       >
         {FONT_SIZE_PRESETS.map((preset) => {
@@ -198,13 +197,13 @@ function FontSizeSection({
                   : "border-border hover:bg-accent"
               }`}
             >
-              {t(`settings.sections.interface.fontPresets.${preset.labelKey}`, { defaultValue: preset.defaultLabel })}
+              {t(`settings.sections.interface.fontPresets.${preset.labelKey}`)}
             </button>
           )
         })}
       </div>
       <p id={fontHintId} className="text-xs text-muted-foreground">
-        {t("settings.sections.interface.fontSizeHint", { defaultValue: "调整整个应用的字号，保存后立即生效。" })}
+        {t("settings.sections.interface.fontSizeHint")}
       </p>
     </div>
   )
@@ -231,15 +230,10 @@ function AnalyticsOptInSection({
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-1">
           <Label id={analyticsLabelId} htmlFor={analyticsSwitchId}>
-            {t("settings.sections.interface.analyticsLabel", {
-              defaultValue: "匿名产品遥测",
-            })}
+            {t("settings.sections.interface.analyticsLabel")}
           </Label>
           <p id={analyticsHintId} className="text-xs text-muted-foreground">
-            {t("settings.sections.interface.analyticsHint", {
-              defaultValue:
-                "默认关闭；手动开启后仅发送匿名随机设备标识与启动/在线心跳，用于统计活跃规模；不包含任何写作内容、文件名或 API 密钥。开启或关闭均立即生效，无需重启。",
-            })}
+            {t("settings.sections.interface.analyticsHint")}
           </p>
         </div>
         <SettingsSwitch
@@ -254,7 +248,6 @@ function AnalyticsOptInSection({
         <p className="text-xs text-destructive" role="alert">
           {t("settings.sections.interface.analyticsError", {
             message: analyticsError,
-            defaultValue: `保存匿名遥测设置失败：${analyticsError}`,
           })}
         </p>
       ) : null}

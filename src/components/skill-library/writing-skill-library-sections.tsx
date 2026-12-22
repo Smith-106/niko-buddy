@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next"
 import { BookOpen } from "lucide-react"
 import type { ImportResult } from "@/lib/novel/export-kit"
+import { resolveBuiltinWritingSkillDisplayName, resolveRouteCategoryDisplayName } from "@/lib/novel/skills"
 import type { UserSkill, UserSkillConfig } from "@/lib/novel/skills"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { SkillPackPanel } from "@/components/skills/SkillPackPanel"
@@ -111,14 +112,14 @@ function WritingSkillEditorHeader({
       <div className="flex items-center gap-2">
         <div>
           <div className="text-sm text-muted-foreground">{t("skillLibrary.projectWritingSkill")}</div>
-          <h2 className="text-xl font-semibold">{selectedSkill.name}</h2>
+          <h2 className="text-xl font-semibold">{resolveBuiltinWritingSkillDisplayName(selectedSkill, t)}</h2>
         </div>
         {isLinkedSkill ? (
           <span className="rounded bg-info/15 px-2 py-0.5 text-xs text-info-foreground">{labels.linkedBadge}</span>
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm text-muted-foreground">
           <input
             data-testid="writing-skill-enabled-checkbox"
             type="checkbox"
@@ -297,7 +298,11 @@ function WritingSkillMetaFields({
             className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
           >
             <option value="">{t("skillLibrary.uncategorized")}</option>
-            {config?.categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}
+            {config?.categories.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {resolveRouteCategoryDisplayName(cat, t)}
+              </option>
+            ))}
           </select>
         </label>
 

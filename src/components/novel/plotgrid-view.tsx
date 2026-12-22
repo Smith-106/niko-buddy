@@ -118,8 +118,8 @@ function PlotgridMatrixTable({
                     <button
                       type="button"
                       onClick={() => onOpenChapter(chapter)}
-                      title={t("novel.plotgrid.openChapter", { num: chapter, defaultValue: `打开第${chapter}章` })}
-                      aria-label={`${row.name} · ${markLabel} · ${t("novel.plotgrid.openChapter", { num: chapter, defaultValue: `打开第${chapter}章` })}`}
+                      title={t("novel.plotgrid.openChapter", { num: chapter })}
+                      aria-label={`${row.name} · ${markLabel} · ${t("novel.plotgrid.openChapter", { num: chapter })}`}
                       className="rounded-full p-1 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span className={`block h-2.5 w-2.5 rounded-full align-middle ${MARK_CLASS[cell.mark]}`} aria-hidden="true" />
@@ -211,11 +211,11 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
             <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
               <button type="button" data-testid="plotgrid-mode-matrix" onClick={() => setViewMode("matrix")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "matrix" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <Table className="h-3 w-3" />
-                {t("novel.plotgrid.modeMatrix", { defaultValue: "矩阵表格" })}
+                {t("novel.plotgrid.modeMatrix")}
               </button>
               <button type="button" data-testid="plotgrid-mode-subway" onClick={() => setViewMode("subway")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "subway" ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground"}`}>
                 <GitFork className="h-3 w-3" />
-                {t("novel.plotgrid.modeSubway", { defaultValue: "情节线地铁图" })}
+                {t("novel.plotgrid.modeSubway")}
               </button>
             </div>
             {!loading && rows.length > 0 && viewMode === "matrix" && (
@@ -229,9 +229,9 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
               </div>
             )}
             <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <span>{t("novel.range.from", { defaultValue: "起" })}</span>
+              <span>{t("novel.range.from")}</span>
               <input type="number" value={rangeFrom} onChange={(e) => setRangeFrom(e.target.value)} placeholder="1" className="w-14 rounded border bg-background px-1 py-0.5" />
-              <span>{t("novel.range.to", { defaultValue: "止" })}</span>
+              <span>{t("novel.range.to")}</span>
               <input type="number" value={rangeTo} onChange={(e) => setRangeTo(e.target.value)} placeholder="∞" className="w-14 rounded border bg-background px-1 py-0.5" />
             </div>
           </div>

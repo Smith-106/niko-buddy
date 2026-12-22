@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { useTranslation } from "react-i18next"
 import { Activity } from "lucide-react"
 
 import { projectMethodologyUsage } from "@/lib/novel/control-plane"
@@ -9,51 +10,57 @@ import type { MethodologyProjection } from "@/lib/novel/control-plane"
  * 经 `@/lib/novel` barrel 进入 —— boundaries 门禁禁止深导入）。
  *
  * 本组件不写状态、不执行钩子、不调 LLM；**所有计数都来自 projection**（不硬编码）。
- * 缺真源的格子渲染显式中文 N/A（文案写在 UI 里，不改 i18n 资源）。
+ * 缺真源的格子渲染显式 N/A。
  */
 export interface MethodologyPanelProps {
   /** 注入投影（测试可替换）；默认读钩子注册表。 */
   readonly projection?: MethodologyProjection
 }
 
-const STAGE_PLAIN: Readonly<Record<string, string>> = {
-  pre_write_prompt: "写前提示",
-  pre_six_dim_review: "六维审前",
-  post_draft_light_check: "草稿轻检",
+const STAGE_PLAIN_KEY: Readonly<Record<string, string>> = {
+  pre_write_prompt: "components.novelD.methodologyPanel.stagePreWritePrompt",
+  pre_six_dim_review: "components.novelD.methodologyPanel.stagePreSixDimReview",
+  post_draft_light_check: "components.novelD.methodologyPanel.stagePostDraftLightCheck",
 }
 
-function stagePlain(stage: string): string {
-  return STAGE_PLAIN[stage] ?? "阶段"
+function stagePlainKey(stage: string): string {
+  return STAGE_PLAIN_KEY[stage] ?? "components.novelD.methodologyPanel.stageFallback"
 }
 
-function missingPlain(reason: string): string {
-  if (reason.includes("promptHint")) return "没有提示语字段，注册表读不到。"
-  if (reason.includes("触发")) return "没有命中次数：只登记了钩子，没有运行记录。"
+function missingPlainKey(reason: string): string {
+  if (reason.includes("promptHint")) return "components.novelD.methodologyPanel.missingPromptHint"
+  if (/触发/.test(reason)) return "components.novelD.methodologyPanel.missingTrigger"
   if (reason.includes("promptFragments") || reason.includes("notes")) {
-    return "没有实际注入的提示片段：只读，不执行钩子。"
+    return "components.novelD.methodologyPanel.missingPromptFragments"
   }
-  return "缺资料"
+  return "components.novelD.methodologyPanel.missingFallback"
 }
 
 export function MethodologyPanel({ projection }: MethodologyPanelProps) {
+  const { t } = useTranslation()
   const resolved = useMemo(() => projection ?? projectMethodologyUsage(), [projection])
 
   return (
     <section data-testid="methodology-panel" className="flex flex-col gap-2">
       <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
         <Activity className="h-4 w-4" />
-        创作方法论生效（只读）
+        {t("components.novelD.methodologyPanel.title")}
       </h3>
       <p className="text-xs text-muted-foreground" data-testid="methodology-panel-scope">
-        {`有钩子的阶段 ${resolved.stages.length} 个 · 已启用钩子 ${resolved.enabledHookCount} 个 · 声明钩子 ${resolved.declaredHookCount} 个 · 已知阶段 ${resolved.knownStages.length} 个`}
+        {t("components.novelD.methodologyPanel.scopeSummary", {
+          stages: resolved.stages.length,
+          enabled: resolved.enabledHookCount,
+          declared: resolved.declaredHookCount,
+          known: resolved.knownStages.length,
+        })}
       </p>
       <p className="text-xs text-muted-foreground" data-testid="methodology-panel-boundary">
-        本面板只列出已经登记的钩子，不执行、不记录调用。命中次数和提示语没有记录，所以标成不适用。
+        {t("components.novelD.methodologyPanel.boundaryNotice")}
       </p>
 
       {resolved.stages.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="methodology-panel-empty">
-          当前注册表没有声明任何钩子：没有阶段行可展示（不造 0 行假装统计过）。
+          {t("components.novelD.methodologyPanel.emptyNotice")}
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
@@ -64,43 +71,54 @@ export function MethodologyPanel({ projection }: MethodologyPanelProps) {
               className="rounded border border-border px-2 py-1"
             >
               <p className="text-xs font-medium text-foreground">
-                {`${stagePlain(row.stage)} · ${row.hookCount} 个钩子`}
-                <span className="sr-only">{`${row.stage} · ${row.hookCount} 个钩子`}</span>
+                {t("components.novelD.methodologyPanel.stageHookCount", {
+                  label: t(stagePlainKey(row.stage)),
+                  count: row.hookCount,
+                })}
+                <span className="sr-only">
+                  {t("components.novelD.methodologyPanel.stageHookCount", {
+                    label: row.stage,
+                    count: row.hookCount,
+                  })}
+                </span>
                 {row.declaredHookCount > row.hookCount
-                  ? `（声明 ${row.declaredHookCount}，其中 ${row.declaredHookCount - row.hookCount} 个未启用）`
+                  ? t("components.novelD.methodologyPanel.declaredDisabledSuffix", {
+                      declared: row.declaredHookCount,
+                      disabled: row.declaredHookCount - row.hookCount,
+                    })
                   : ""}
               </p>
               <p className="text-xs text-muted-foreground">
                 {row.hookIds.length > 0 ? (
                   <>
-                    钩子已登记
+                    {t("components.novelD.methodologyPanel.hooksRegistered")}
                     <span className="sr-only">{row.hookIds.join(" ")}</span>
                   </>
                 ) : (
-                  "钩子：无（该阶段只有未启用钩子）"
+                  t("components.novelD.methodologyPanel.hooksNoneDisabledOnly")
                 )}
               </p>
               <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
                 <li data-testid={`methodology-na-prompt-hint-${row.stage}`}>
                   {row.hasPromptHint === null ? (
                     <>
-                      不适用：读不到提示语字段。
-                      <span className="sr-only">N/A：是否有 promptHint（NovelSkillHook 无该字段，注册表读不到）</span>
+                      {t("components.novelD.methodologyPanel.promptHintNaVisible")}
+                      <span className="sr-only">{t("components.novelD.methodologyPanel.promptHintNaSr")}</span>
                     </>
                   ) : row.hasPromptHint ? (
-                    "提示：有"
+                    t("components.novelD.methodologyPanel.promptHintYes")
                   ) : (
-                    "提示：无"
+                    t("components.novelD.methodologyPanel.promptHintNo")
                   )}
                 </li>
                 <li data-testid={`methodology-na-trigger-${row.stage}`}>
                   {row.triggerCount === null ? (
                     <>
-                      不适用：没有命中次数，不估算，也不写成 0。
-                      <span className="sr-only">N/A：命中/触发次数（无埋点真源，不估算、不造 0）</span>
+                      {t("components.novelD.methodologyPanel.triggerNaVisible")}
+                      <span className="sr-only">{t("components.novelD.methodologyPanel.triggerNaSr")}</span>
                     </>
                   ) : (
-                    `命中 ${row.triggerCount} 次`
+                    t("components.novelD.methodologyPanel.triggerHits", { count: row.triggerCount })
                   )}
                 </li>
               </ul>
@@ -110,12 +128,14 @@ export function MethodologyPanel({ projection }: MethodologyPanelProps) {
       )}
 
       <div className="flex flex-col gap-0.5">
-        <p className="text-xs font-medium text-muted-foreground">以下真源不存在，故显式 N/A：</p>
+        <p className="text-xs font-medium text-muted-foreground">
+          {t("components.novelD.methodologyPanel.missingSourcesTitle")}
+        </p>
         <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
           {resolved.missingSources.map((reason, index) => (
             <li key={reason} data-testid={`methodology-na-source-${index}`}>
-              {missingPlain(reason)}
-              <span className="sr-only">{`N/A：${reason}`}</span>
+              {t(missingPlainKey(reason))}
+              <span className="sr-only">{t("components.novelD.methodologyPanel.naReasonSr", { reason })}</span>
             </li>
           ))}
         </ul>

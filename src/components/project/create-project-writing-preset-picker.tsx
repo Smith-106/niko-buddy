@@ -27,7 +27,7 @@ export function CreateProjectWritingPresetPicker({
   return (
     <div data-testid="create-project-writing-preset-picker" className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <Label>{t("project.writingPresetLabel", { defaultValue: "开箱写作预设" })}</Label>
+        <Label>{t("project.writingPresetLabel")}</Label>
         <button
           type="button"
           disabled={disabled}
@@ -41,13 +41,11 @@ export function CreateProjectWritingPresetPicker({
               : "border-border text-muted-foreground",
           )}
         >
-          {t("project.writingPresetNone", { defaultValue: "暂不应用预设" })}
+          {t("project.writingPresetNone")}
         </button>
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("project.writingPresetHint", {
-          defaultValue: "建项后自动配置对应流派的技法技能与提示词，后续可随时在设置中切换或回滚。",
-        })}
+        {t("project.writingPresetHint")}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {OUT_OF_BOX_WRITING_PRESETS.map((preset) => {
@@ -80,7 +78,7 @@ export function CreateProjectWritingPresetPicker({
                     data-testid={`writing-preset-recommended-${preset.id}`}
                     className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary"
                   >
-                    {t("project.writingPresetRecommended", { defaultValue: "推荐" })}
+                    {t("project.writingPresetRecommended")}
                   </span>
                 ) : null}
               </span>

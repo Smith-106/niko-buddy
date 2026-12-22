@@ -83,6 +83,8 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
     const positions = tensionCurve.map((s) => (s.positionRatio * 100).toFixed(1))
     const rawData = tensionCurve.map((s) => Number(s.raw.toFixed(3)))
     const smoothedData = tensionCurve.map((s) => Number(s.smoothed.toFixed(3)))
+    const rawLabel = t("components.novelCraft.thrillEcharts.rawTension")
+    const smoothedLabel = t("components.novelCraft.thrillEcharts.smoothedTension")
 
     return {
       tooltip: {
@@ -92,16 +94,20 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
           if (!Array.isArray(arr)) return ""
           const pos = escapeTooltipHtml(String(arr[0]?.axisValueLabel ?? ""))
           const lines = arr.map((p) => {
-            const meaning = p.seriesName === "原始张力"
-              ? "该位置爽点原始叠加强度（0–1）"
-              : "滑动平均后的阅读体感节奏（0–1）"
-            return `${escapeTooltipHtml(String(p.seriesName ?? ""))}: ${p.value.toFixed(3)}（${meaning}）`
+            const meaning = p.seriesName === rawLabel
+              ? t("components.novelCraft.thrillEcharts.rawTensionMeaning")
+              : t("components.novelCraft.thrillEcharts.smoothedTensionMeaning")
+            return t("components.novelCraft.thrillEcharts.tensionTooltipLine", {
+              name: escapeTooltipHtml(String(p.seriesName ?? "")),
+              value: p.value.toFixed(3),
+              meaning,
+            })
           })
-          return [`全书位置 ${pos}%`, ...lines].join("<br/>")
+          return [t("components.novelCraft.thrillEcharts.bookPositionTooltip", { pos }), ...lines].join("<br/>")
         },
       },
       legend: {
-        data: ["原始张力", "平滑张力"],
+        data: [rawLabel, smoothedLabel],
         bottom: 0,
         textStyle: { fontSize: 10 },
       },
@@ -110,20 +116,20 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
         type: "category",
         data: positions,
         axisLabel: { fontSize: 9, rotate: 45 },
-        name: "全书位置 (%)",
+        name: t("components.novelCraft.thrillEcharts.bookPositionAxis"),
         nameTextStyle: { fontSize: 9 },
         boundaryGap: false,
       },
       yAxis: {
         type: "value",
-        name: "张力值",
+        name: t("components.novelCraft.thrillEcharts.tensionValueAxis"),
         nameTextStyle: { fontSize: 9 },
         axisLabel: { fontSize: 9 },
         splitLine: { lineStyle: { type: "dashed", opacity: 0.3 } },
       },
       series: [
         {
-          name: "原始张力",
+          name: rawLabel,
           type: "line",
           data: rawData,
           smooth: false,
@@ -132,7 +138,7 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
           areaStyle: { opacity: 0.05 },
         },
         {
-          name: "平滑张力",
+          name: smoothedLabel,
           type: "line",
           data: smoothedData,
           smooth: true,
@@ -142,14 +148,14 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
         },
       ],
     } as ThrillEChartsOption
-  }, [tensionCurve])
+  }, [tensionCurve, t])
 
   useResponsiveEChart(containerRef, option)
 
   if (!tensionCurve || tensionCurve.length === 0) {
     return (
       <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-        暂无张力曲线数据
+        {t("components.novelCraft.thrillEcharts.noTensionData")}
       </div>
     )
   }
@@ -161,7 +167,7 @@ export function TensionCurveChart({ tensionCurve }: TensionCurveChartProps) {
       className="h-52 w-full"
       role="img"
       aria-label={t("craft.tensionCurve")}
-      title="张力值 0–1：越高代表该位置爽点越密集；平滑线代表阅读体感节奏"
+      title={t("components.novelCraft.thrillEcharts.tensionChartTitle")}
     />
   )
 }
@@ -198,10 +204,21 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
           const hit = sorted[idx]
           if (!hit) return ""
           return [
-            `类型: ${escapeTooltipHtml(hit.beatType)}（全书位置 ${(hit.positionRatio * 100).toFixed(1)}%）`,
-            `加权强度: ${hit.weightedIntensity.toFixed(3)}（原始强度 × 闭环权重，>1 为高光）`,
-            `原始强度: ${hit.rawIntensity.toFixed(3)}（该 beat 自身强度，0–1+）`,
-            `闭环: ${hit.closureState === "closed" ? "已闭环疏解" : "开放延宕"}`,
+            t("components.novelCraft.thrillEcharts.beatTooltipType", {
+              type: escapeTooltipHtml(hit.beatType),
+              pos: (hit.positionRatio * 100).toFixed(1),
+            }),
+            t("components.novelCraft.thrillEcharts.beatTooltipWeighted", {
+              value: hit.weightedIntensity.toFixed(3),
+            }),
+            t("components.novelCraft.thrillEcharts.beatTooltipRaw", {
+              value: hit.rawIntensity.toFixed(3),
+            }),
+            t("components.novelCraft.thrillEcharts.beatTooltipClosure", {
+              state: hit.closureState === "closed"
+                ? t("components.novelCraft.thrillEcharts.closureClosed")
+                : t("components.novelCraft.thrillEcharts.closureOpen"),
+            }),
           ].join("<br/>")
         },
       },
@@ -214,7 +231,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
       },
       yAxis: {
         type: "value",
-        name: "加权强度",
+        name: t("components.novelCraft.thrillEcharts.weightedIntensityAxis"),
         nameTextStyle: { fontSize: 9 },
         axisLabel: { fontSize: 9 },
         splitLine: { lineStyle: { type: "dashed", opacity: 0.3 } },
@@ -230,14 +247,14 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
         },
       ],
     } as ThrillEChartsOption
-  }, [hits])
+  }, [hits, t])
 
   useResponsiveEChart(containerRef, option)
 
   if (!hits || hits.length === 0) {
     return (
       <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-        暂无 beat 强度数据
+        {t("components.novelCraft.thrillEcharts.noBeatData")}
       </div>
     )
   }
@@ -249,7 +266,7 @@ export function BeatIntensityChart({ hits }: BeatIntensityChartProps) {
       className="h-52 w-full"
       role="img"
       aria-label={t("craft.beatChart")}
-      title="加权强度 = 原始强度 × 闭环权重（>1 为高光）；绿=已闭环疏解，黄=开放延宕"
+      title={t("components.novelCraft.thrillEcharts.beatChartTitle")}
     />
   )
 }
@@ -265,13 +282,13 @@ export interface SixDimRadarChartProps {
   labels?: Partial<Record<SixReviewDimensionKey, string>>
 }
 
-const DIM_LABELS: Record<SixReviewDimensionKey, string> = {
-  thrill: "爽感密度",
-  consistency: "设定自治",
-  pacing: "节奏张力",
-  character: "角色深度",
-  continuity: "时间线连续性",
-  pull: "情感牵引",
+const DIM_LABEL_KEYS: Record<SixReviewDimensionKey, string> = {
+  thrill: "components.novelCraft.thrillEcharts.dimThrill",
+  consistency: "components.novelCraft.thrillEcharts.dimConsistency",
+  pacing: "components.novelCraft.thrillEcharts.dimPacing",
+  character: "components.novelCraft.thrillEcharts.dimCharacter",
+  continuity: "components.novelCraft.thrillEcharts.dimContinuity",
+  pull: "components.novelCraft.thrillEcharts.dimPull",
 }
 
 const DIM_ORDER: SixReviewDimensionKey[] = [
@@ -291,7 +308,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
   const option = useMemo<ThrillEChartsOption | null>(() => {
     const dims = DIM_ORDER
     const indicator = dims.map((key) => ({
-      name: labels?.[key] ?? DIM_LABELS[key],
+      name: labels?.[key] ?? t(DIM_LABEL_KEYS[key]),
       max: 10,
     }))
     const values = dims.map((key) => scores[key] ?? 0)
@@ -304,7 +321,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
         formatter: (params: unknown) => {
           const arr = params as Array<{ value: number[]; name: string }>
           if (!Array.isArray(arr) || arr.length === 0) return ""
-          const head = "六维评分（0–10 分，越高越好）"
+          const head = t("components.novelCraft.thrillEcharts.sixDimTooltipHead")
           return [
             head,
             ...dims.map((_key, i) => `${escapeTooltipHtml(indicator[i].name)}: ${values[i].toFixed(1)} / 10`),
@@ -328,7 +345,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
           data: [
             {
               value: values,
-              name: "六维评分",
+              name: t("components.novelCraft.thrillEcharts.sixDimSeriesName"),
               areaStyle: { opacity: 0.2 },
               lineStyle: { width: 2 },
               itemStyle: { color: "#6366f1" },
@@ -337,14 +354,14 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
         },
       ],
     } as ThrillEChartsOption
-  }, [scores, labels])
+  }, [scores, labels, t])
 
   useResponsiveEChart(containerRef, option)
 
   if (!option) {
     return (
       <div className="flex h-52 items-center justify-center text-xs text-muted-foreground">
-        暂无六维评分数据
+        {t("components.novelCraft.thrillEcharts.noSixDimData")}
       </div>
     )
   }
@@ -356,7 +373,7 @@ export function SixDimRadarChart({ scores, labels }: SixDimRadarChartProps) {
       className="h-52 w-full"
       role="img"
       aria-label={t("craft.sixDimRadar")}
-      title="六维评分 0–10 分，越高越好"
+      title={t("components.novelCraft.thrillEcharts.sixDimChartTitle")}
     />
   )
 }

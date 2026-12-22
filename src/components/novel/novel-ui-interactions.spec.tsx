@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
+import zhLocale from "@/i18n/zh.json"
 import type {
   CampaignChapterResult,
   CampaignReport,
@@ -41,6 +42,24 @@ interface WikiStoreMockState {
   bumpDataVersion: () => void
 }
 
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
+function keepRawInteractionKey(key: string): boolean {
+  return (
+    key === "mainControl.stepsEmpty" ||
+    key.startsWith("antigravityAcp.") ||
+    key.startsWith("novel.worldLibrary.") ||
+    key.includes(".milestone")
+  )
+}
+
 const mocks = vi.hoisted(() => {
   const wikiState: WikiStoreMockState = {
     project: { id: "p1", name: "Novel", path: "/proj/demo" },
@@ -61,13 +80,28 @@ const mocks = vi.hoisted(() => {
   return {
     wikiState,
     reducedMotion: false,
-    t: ((key: string, opts?: Record<string, unknown>) => {
-      if (opts && typeof opts.defaultValue === "string") {
-        return opts.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    t: ((key: string, opts?: Record<string, unknown> | string) => {
+      if (keepRawInteractionKey(key)) {
+        if (opts && typeof opts === "object" && typeof opts.defaultValue === "string") {
+          return opts.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+            opts[k] !== undefined ? String(opts[k]) : `{{${k}}}`,
+          )
+        }
+        return opts && typeof opts === "object" ? `${key}:${JSON.stringify(opts)}` : key
+      }
+      const raw =
+        lookupZhLocale(key) ??
+        (typeof opts === "string"
+          ? opts
+          : typeof opts?.defaultValue === "string"
+            ? opts.defaultValue
+            : key)
+      if (opts && typeof opts === "object") {
+        return raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
           opts[k] !== undefined ? String(opts[k]) : `{{${k}}}`,
         )
       }
-      return opts ? `${key}:${JSON.stringify(opts)}` : key
+      return raw
     }) as unknown as TFunction,
     toastSuccess: vi.fn(),
     toastInfo: vi.fn(),
@@ -857,7 +891,7 @@ describe("foreshadowing-studio-parts — KPI, tabs keyboard, filter, list, heade
     fireEvent.click(screen.getByText("已回收伏笔"))
     expect(onSelect).toHaveBeenCalledWith("res-1")
 
-    fireEvent.click(screen.getByLabelText("common.close"))
+    fireEvent.click(screen.getByLabelText("关闭"))
     fireEvent.click(screen.getByTestId("inspector-jump-ch-1"))
     fireEvent.click(screen.getByTestId("inspector-advance-btn"))
     fireEvent.click(screen.getByTestId("inspector-resolve-btn"))
@@ -2195,7 +2229,11 @@ describe("CampaignDashboardDialog — config, cruise outcomes, chapter statuses/
       resolveDeferred(makeCampaignReport([], { allPassed: false }))
     })
     await waitFor(() => expect(screen.getByRole("button", { name: "启动战役" })).toBeTruthy())
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+    const footerCloseBtn = screen
+      .getAllByRole("button", { name: "关闭" })
+      .find((el) => el.getAttribute("data-slot") !== "dialog-close")
+    expect(footerCloseBtn).toBeTruthy()
+    fireEvent.click(footerCloseBtn!)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
@@ -2588,7 +2626,7 @@ describe("ExportCenterView — helpers, loading/empty/draft states, overwrite, 4
     await waitFor(() => expect(screen.getByTestId("mock-pdf-export-dialog").textContent).toBe("第 2 章|3"))
 
     // Close modal via Escape key or dialog close button
-    const closeDialogBtn = screen.getByRole("button", { name: /Close/i })
+    const closeDialogBtn = screen.getByRole("button", { name: "关闭" })
     fireEvent.click(closeDialogBtn)
 
     // Relative path chapter + readFile error -> toast.error

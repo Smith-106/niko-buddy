@@ -4,20 +4,20 @@ import { ArrowUpRight, X } from "lucide-react"
 import type { MotionNodeDetail, MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import { PIPELINE_TO_HEATMAP_STAGE } from "./use-pipeline-replay"
 
-const STAGE_CAPSULES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "goal", label: "目标" },
-  { id: "evidence", label: "取证" },
-  { id: "outline", label: "大纲" },
-  { id: "chapter-plan", label: "章纲" },
-  { id: "draft", label: "正文" },
-  { id: "self-gate", label: "自检门" },
-  { id: "review", label: "审稿" },
-  { id: "review-gate", label: "审稿门" },
-  { id: "revise", label: "返修" },
-  { id: "ingest", label: "入库" },
-  { id: "deliver", label: "成片" },
-  { id: "reflow", label: "回流" },
-  { id: "retrospective", label: "复盘" },
+const STAGE_CAPSULES: ReadonlyArray<{ id: string; labelKey: string }> = [
+  { id: "goal", labelKey: "components.novelD.pipelineMotionInspector.stageGoal" },
+  { id: "evidence", labelKey: "components.novelD.pipelineMotionInspector.stageEvidence" },
+  { id: "outline", labelKey: "components.novelD.pipelineMotionInspector.stageOutline" },
+  { id: "chapter-plan", labelKey: "components.novelD.pipelineMotionInspector.stageChapterPlan" },
+  { id: "draft", labelKey: "components.novelD.pipelineMotionInspector.stageDraft" },
+  { id: "self-gate", labelKey: "components.novelD.pipelineMotionInspector.stageSelfGate" },
+  { id: "review", labelKey: "components.novelD.pipelineMotionInspector.stageReview" },
+  { id: "review-gate", labelKey: "components.novelD.pipelineMotionInspector.stageReviewGate" },
+  { id: "revise", labelKey: "components.novelD.pipelineMotionInspector.stageRevise" },
+  { id: "ingest", labelKey: "components.novelD.pipelineMotionInspector.stageIngest" },
+  { id: "deliver", labelKey: "components.novelD.pipelineMotionInspector.stageDeliver" },
+  { id: "reflow", labelKey: "components.novelD.pipelineMotionInspector.stageReflow" },
+  { id: "retrospective", labelKey: "components.novelD.pipelineMotionInspector.stageRetrospective" },
 ]
 
 function logToneColor(tone: string): string {
@@ -30,11 +30,11 @@ function logToneColor(tone: string): string {
         : "var(--muted-foreground)"
 }
 
-function phaseGroup(label: string): string {
-  if (/retriev|evidence|取证|goal|目标/.test(label)) return "开场"
-  if (/generat|draft|outline|plan|正文|大纲|章纲|生成/.test(label)) return "派活"
-  if (/gate|review|critic|revise|返修|审/.test(label)) return "审校"
-  return "完结"
+function phaseGroupKey(label: string): string {
+  if (/retriev|evidence|取证|goal|目标/.test(label)) return "components.novelD.pipelineMotionInspector.phaseOpening"
+  if (/generat|draft|outline|plan|正文|大纲|章纲|生成/.test(label)) return "components.novelD.pipelineMotionInspector.phaseDispatch"
+  if (/gate|review|critic|revise|返修|审/.test(label)) return "components.novelD.pipelineMotionInspector.phaseReview"
+  return "components.novelD.pipelineMotionInspector.phaseFinish"
 }
 
 function NodeDetailCard({
@@ -72,12 +72,12 @@ function NodeDetailCard({
               className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
             >
               <ArrowUpRight className="h-3 w-3" />
-              <span>{t("pipelineMotion.jumpToHeatmap", { defaultValue: "在模块接线中查看" })}</span>
+              <span>{t("pipelineMotion.jumpToHeatmap")}</span>
             </button>
           ) : null}
           <button
             type="button"
-            aria-label={t("pipelineMotion.closeInspector", { defaultValue: "关闭节点检视" })}
+            aria-label={t("pipelineMotion.closeInspector")}
             onClick={onClose}
             className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -90,24 +90,19 @@ function NodeDetailCard({
         <span>
           {t("pipelineMotion.nodeEventsCount", {
             count: detail?.eventCount ?? 0,
-            defaultValue: `命中事件：${detail?.eventCount ?? 0}`,
           })}
         </span>
         <span>
           {t("pipelineMotion.nodeErrorsCount", {
             count: detail?.errorCount ?? 0,
-            defaultValue: `异常：${detail?.errorCount ?? 0}`,
           })}
         </span>
         {detail && detail.chapters.length > 0 ? (
           <span>
             {t("pipelineMotion.nodeChapters", {
               chapters: detail.chapters
-                .map((c) => t("pipelineMotion.chapterOption", { chapter: c, defaultValue: `第 ${c} 章` }))
+                .map((c) => t("pipelineMotion.chapterOption", { chapter: c }))
                 .join(", "),
-              defaultValue: `章节：${detail.chapters
-                .map((c) => t("pipelineMotion.chapterOption", { chapter: c, defaultValue: `第 ${c} 章` }))
-                .join(", ")}`,
             })}
           </span>
         ) : null}
@@ -115,7 +110,6 @@ function NodeDetailCard({
           <span>
             {t("pipelineMotion.nodeActors", {
               actors: detail.actors.join(", "),
-              defaultValue: `执行者：${detail.actors.join(", ")}`,
             })}
           </span>
         ) : null}
@@ -174,10 +168,9 @@ export function PipelineMotionInspector({
               className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               {logExpanded
-                ? t("pipelineMotion.collapseLog", { defaultValue: "仅看最近 8 条" })
+                ? t("pipelineMotion.collapseLog")
                 : t("pipelineMotion.expandLog", {
                   count: resolved.log.length,
-                  defaultValue: `展开全部 (${resolved.log.length})`,
                 })}
             </button>
           ) : null}
@@ -185,7 +178,7 @@ export function PipelineMotionInspector({
 
         {resolved.log.length === 0 ? (
           <p data-testid="motion-log-empty" className="text-xs text-muted-foreground">
-            （空）
+            {t("components.novelD.pipelineMotionInspector.logEmpty")}
           </p>
         ) : (
           <ul
@@ -204,7 +197,7 @@ export function PipelineMotionInspector({
                 <span className="truncate" style={{ color: logToneColor(entry.tone) }}>
                   {entry.label}
                 </span>
-                <span className="ml-auto shrink-0 text-kind-slate">{phaseGroup(entry.label)}</span>
+                <span className="ml-auto shrink-0 text-kind-slate">{t(phaseGroupKey(entry.label))}</span>
               </li>
             ))}
           </ul>
@@ -217,7 +210,7 @@ export function PipelineMotionInspector({
           <span className="text-success-foreground">$</span>
           <span className="text-kind-slate">niko-buddy pipeline --live</span>
           <span className="text-kind-slate">|</span>
-          <span className="text-muted-foreground">阶段</span>
+          <span className="text-muted-foreground">{t("components.novelD.pipelineMotionInspector.stagePrefix")}</span>
           {STAGE_CAPSULES.map((cap) => {
             const active = currentNode?.id === cap.id
             return (
@@ -231,20 +224,20 @@ export function PipelineMotionInspector({
                     : "rounded border border-border px-1 text-muted-foreground"
                 }
               >
-                [{cap.label}]
+                [{t(cap.labelKey)}]
               </span>
             )
           })}
           <span className="ml-auto text-muted-foreground">
             {currentNode ? (
               <>
-                当前路径 [{currentNode.label}]
+                {t("components.novelD.pipelineMotionInspector.currentPath", { label: currentNode.label })}
                 {lastLog ? ` · ${lastLog.label}` : ""}
               </>
             ) : (
               <>
-                未在运行
-                {lastLog ? ` · 上次：${lastLog.label}` : ""}
+                {t("components.novelD.pipelineMotionInspector.idle")}
+                {lastLog ? t("components.novelD.pipelineMotionInspector.lastLogSuffix", { label: lastLog.label }) : ""}
               </>
             )}
           </span>

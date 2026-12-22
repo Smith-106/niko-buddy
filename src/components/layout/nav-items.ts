@@ -253,7 +253,7 @@ export function initialCollapsedGroups(projectIsNull: boolean): NavModeGroup[] {
 }
 
 export function readCollapsedGroups(): NavModeGroup[] {
-  /* v8 ignore next */
+  /* v8 ignore next -- SSR/non-browser guard when localStorage is unavailable */
   if (typeof localStorage === "undefined") return []
   try {
     const raw = localStorage.getItem(NAV_COLLAPSED_GROUPS_KEY)

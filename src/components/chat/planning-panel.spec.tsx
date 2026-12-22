@@ -14,15 +14,6 @@ import {
 import { PlanningPanel, type PlanningPanelProps } from "./planning-panel"
 import type { ChapterPlanView, PlanDimensionSlice, ParticlePlanItem, StateDeltaPlanItem } from "@/lib/novel/context"
 
-const mocks = vi.hoisted(() => ({
-  t: vi.fn((key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key),
-}))
-
-vi.mock("react-i18next", () => ({
-  initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: mocks.t }),
-}))
-
 function makePlan(overrides: Partial<ChapterPlanView> = {}): ChapterPlanView {
   return {
     chapterNumber: 8,

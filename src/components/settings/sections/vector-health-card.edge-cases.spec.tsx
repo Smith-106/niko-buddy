@@ -14,21 +14,12 @@ import {
   triggerIdleCompaction,
   vectorReconcilePages,
 } from "@/lib/embedding"
+import "@/i18n"
 import { VectorHealthCard } from "./vector-health-card"
 
 /** 可切换的项目：null 用于覆盖「无项目」早退路径。 */
 const store = vi.hoisted(() => ({
   project: { path: "/p/book" } as { path: string } | null,
-}))
-
-// 与项目惯例一致：返回 defaultValue 并做 {{var}} 插值，断言中文可见文案
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) => {
-      const dv = typeof opts?.defaultValue === "string" ? opts.defaultValue : key
-      return dv.replace(/\{\{(\w+)\}\}/g, (_m, name: string) => String(opts?.[name] ?? ""))
-    },
-  }),
 }))
 
 vi.mock("@/stores/wiki-store", () => ({

@@ -36,7 +36,7 @@ import {
   ShieldCheck,
 } from "lucide-react"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -114,7 +114,7 @@ export function defaultExportName(now: Date = new Date()): string {
 interface BackupActionCtx {
   projectPath: string
   passphrase: string
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
   mountedRef: MutableRefObject<boolean>
   projectGenRef: MutableRefObject<number>
   setIsBusy: Dispatch<SetStateAction<BackupBusyMode>>
@@ -124,26 +124,27 @@ interface BackupActionCtx {
 
 function formatVerifyComponents(
   counts: CanonBackupComponentCounts | undefined,
-  tOr: BackupTranslateFn,
+  t: BackupTranslateFn,
 ): string {
+  const sep = t("novel.backupExport.listSeparator")
   if (!counts) {
     return [
-      tOr("novel.backupExport.restoreComponentWiki", "正文与设定"),
-      tOr("novel.backupExport.restoreComponentStatus", "写作状态"),
-      tOr("novel.backupExport.restoreComponentCanon", "事实库"),
-    ].join("、")
+      t("novel.backupExport.restoreComponentWiki"),
+      t("novel.backupExport.restoreComponentStatus"),
+      t("novel.backupExport.restoreComponentCanon"),
+    ].join(sep)
   }
   const items: Array<[number, string]> = [
-    [counts.wiki, tOr("novel.backupExport.restoreComponentWiki", "正文与设定")],
-    [counts.snapshots, tOr("novel.backupExport.restoreComponentSnapshots", "历史快照")],
-    [counts.qmDrafts, tOr("novel.backupExport.restoreComponentQmDrafts", "草稿箱")],
-    [counts.drafts, tOr("novel.backupExport.restoreComponentDrafts", "旧草稿工件")],
-    [counts.status, tOr("novel.backupExport.restoreComponentStatus", "写作状态")],
-    [counts.canonLancedb, tOr("novel.backupExport.restoreComponentCanon", "事实库")],
-    [counts.rootDocs, tOr("novel.backupExport.restoreComponentRootDocs", "书魂文档")],
+    [counts.wiki, t("novel.backupExport.restoreComponentWiki")],
+    [counts.snapshots, t("novel.backupExport.restoreComponentSnapshots")],
+    [counts.qmDrafts, t("novel.backupExport.restoreComponentQmDrafts")],
+    [counts.drafts, t("novel.backupExport.restoreComponentDrafts")],
+    [counts.status, t("novel.backupExport.restoreComponentStatus")],
+    [counts.canonLancedb, t("novel.backupExport.restoreComponentCanon")],
+    [counts.rootDocs, t("novel.backupExport.restoreComponentRootDocs")],
   ]
   const active = items.filter(([count]) => count > 0).map(([count, label]) => `${label}(${count})`)
-  return active.length > 0 ? active.join("、") : tOr("novel.backupExport.scopeEmpty", "无")
+  return active.length > 0 ? active.join(sep) : t("novel.backupExport.scopeEmpty")
 }
 
 async function runVerifiedBackupRestore(
@@ -153,7 +154,7 @@ async function runVerifiedBackupRestore(
   setRestoreResult: Dispatch<SetStateAction<CanonRestoreResult | null>>,
   suffixLabel?: string,
 ) {
-  const { projectPath, passphrase, tOr, mountedRef, projectGenRef } = ctx
+  const { projectPath, passphrase, t, mountedRef, projectGenRef } = ctx
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   const trimmedPassphrase = passphrase.trim() || null
   const verified = await invokeCanonVerifyExport({
@@ -162,33 +163,27 @@ async function runVerifiedBackupRestore(
   })
   if (isStale()) return
   if (!verified.success) {
-    const reason = verified.error || tOr("novel.backupExport.verifyPreflightFailed", "恢复前预检未通过", { error: "" })
+    const reason = verified.error || t("novel.backupExport.verifyPreflightFailed", { error: "" })
     setRestoreResult(emptyFailedRestore(reason, verified.warnings))
     return
   }
 
   const version = verified.formatVersion ?? 1
   const baseConfirm = version < 2
-    ? tOr(
-        "novel.backupExport.restoreConfirmV1Warning",
-        "检测到旧版（v1）备份包：仅包含写作状态、旧草稿工件与事实库，不包含正文、快照与草稿箱；恢复时不会触碰当前正文与草稿箱，替换前会自动备份现状。确定继续？",
-      )
-    : tOr(
-        "novel.backupExport.restoreConfirmV2Summary",
-        "已通过 v2 备份包预检（共 {{fileCount}} 个文件；包含：{{components}}）。恢复将原子替换对应项目数据（替换前自动备份现状）。确定继续？",
-        {
-          fileCount: verified.fileCount,
-          components: formatVerifyComponents(verified.componentCounts, tOr),
-        },
-      )
+    ? t("novel.backupExport.restoreConfirmV1Warning")
+    : t("novel.backupExport.restoreConfirmV2Summary", {
+        fileCount: verified.fileCount,
+        components: formatVerifyComponents(verified.componentCounts, t),
+      })
   const confirmMessage = suffixLabel ? `${baseConfirm}\n${suffixLabel}` : baseConfirm
-  const confirmed = await ask(confirmMessage, {
-    title: tOr("novel.backupExport.restoreConfirmTitle", "确认恢复"),
-    kind: "warning",
+  const confirmed = await requestConfirm({
+    title: t("novel.backupExport.restoreConfirmTitle"),
+    message: confirmMessage,
+    variant: "destructive",
   })
   if (isStale()) return
   if (!confirmed) {
-    setRestoreResult(emptyFailedRestore(tOr("novel.backupExport.cancelled", "已取消")))
+    setRestoreResult(emptyFailedRestore(t("novel.backupExport.cancelled")))
     return
   }
   const result = await invokeCanonRestoreProject({
@@ -203,7 +198,7 @@ async function runVerifiedBackupRestore(
 async function runBackupExport(
   ctx: BackupActionCtx & { setExportResult: Dispatch<SetStateAction<CanonExportResult | null>> },
 ) {
-  const { projectPath, passphrase, tOr, mountedRef, projectGenRef, setIsBusy, setExportResult, refreshBackupHistory } = ctx
+  const { projectPath, passphrase, t, mountedRef, projectGenRef, setIsBusy, setExportResult, refreshBackupHistory } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("export")
@@ -211,11 +206,11 @@ async function runBackupExport(
   try {
     const outputPath = await pickSave({
       defaultPath: defaultExportName(),
-      filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],
+      filters: [{ name: t("novel.backupExport.zipFilterName"), extensions: ["zip"] }],
     })
     if (isStale()) return
     if (!outputPath) {
-      setExportResult(emptyFailedExport(tOr("novel.backupExport.cancelled", "已取消")))
+      setExportResult(emptyFailedExport(t("novel.backupExport.cancelled")))
       return
     }
     const result = await invokeCanonExportProject({
@@ -239,7 +234,7 @@ async function runBackupExport(
 async function runBackupRestore(
   ctx: BackupActionCtx & { setRestoreResult: Dispatch<SetStateAction<CanonRestoreResult | null>> },
 ) {
-  const { tOr, mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
+  const { t, mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("restore")
@@ -248,12 +243,12 @@ async function runBackupRestore(
     const picked = await pickOpen({
       multiple: false,
       directory: false,
-      filters: [{ name: "项目备份包", extensions: ["zip"] }],
+      filters: [{ name: t("novel.backupExport.packageFilterName"), extensions: ["zip"] }],
     })
     if (isStale()) return
     const zipPath = typeof picked === "string" ? picked : null
     if (!zipPath) {
-      setRestoreResult(emptyFailedRestore(tOr("novel.backupExport.cancelled", "已取消")))
+      setRestoreResult(emptyFailedRestore(t("novel.backupExport.cancelled")))
       return
     }
     await runVerifiedBackupRestore(ctx, zipPath, gen, setRestoreResult)
@@ -295,7 +290,7 @@ async function runBackupRestoreFromHistory(
 async function runBackupVerify(
   ctx: BackupActionCtx & { setVerifyResult: Dispatch<SetStateAction<CanonVerifyResult | null>> },
 ) {
-  const { passphrase, tOr, mountedRef, projectGenRef, setIsBusy, setVerifyResult } = ctx
+  const { passphrase, t, mountedRef, projectGenRef, setIsBusy, setVerifyResult } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("verify")
@@ -304,12 +299,12 @@ async function runBackupVerify(
     const picked = await pickOpen({
       multiple: false,
       directory: false,
-      filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],
+      filters: [{ name: t("novel.backupExport.zipFilterName"), extensions: ["zip"] }],
     })
     if (isStale()) return
     const zipPath = typeof picked === "string" ? picked : null
     if (!zipPath) {
-      setVerifyResult(emptyFailedVerify(tOr("novel.backupExport.cancelled", "已取消")))
+      setVerifyResult(emptyFailedVerify(t("novel.backupExport.cancelled")))
       return
     }
     const result = await invokeCanonVerifyExport({
@@ -331,13 +326,14 @@ async function runBackupCancel(params: {
   setIsCancelling: Dispatch<SetStateAction<boolean>>
   setProgress: Dispatch<SetStateAction<CanonExportProgressPayload | BackupProgressPayload | null>>
   mountedRef: MutableRefObject<boolean>
+  t: BackupTranslateFn
 }) {
-  const { setIsCancelling, setProgress, mountedRef } = params
+  const { setIsCancelling, setProgress, mountedRef, t } = params
   setIsCancelling(true)
   try {
     await cancelBackup()
   } catch (err) {
-    const failedText = `取消失败：${String(err)}`
+    const failedText = t("novel.backupExport.cancelFailed", { message: String(err) })
     setProgress((prev) =>
       prev
         ? { ...prev, message: failedText }
@@ -384,12 +380,12 @@ function BackupPassphraseCard({
   passphrase,
   onChange,
   disabled,
-  tOr,
+  t,
 }: {
   passphrase: string
   onChange: (value: string) => void
   disabled: boolean
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   const [showPassphrase, setShowPassphrase] = useState(false)
   const [capsLockOn, setCapsLockOn] = useState(false)
@@ -404,7 +400,7 @@ function BackupPassphraseCard({
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 shrink-0 text-primary" />
           <Label htmlFor="backup-passphrase" className="font-medium">
-            {tOr("novel.backupExport.passphraseLabel", "本地口令（可选）")}
+            {t("novel.backupExport.passphraseLabel")}
           </Label>
         </div>
         {capsLockOn ? (
@@ -413,7 +409,7 @@ function BackupPassphraseCard({
             data-testid="backup-passphrase-capslock"
             className="rounded bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-foreground"
           >
-            {tOr("novel.backupExport.capsLockOn", "大写锁定（Caps Lock）已开启")}
+            {t("novel.backupExport.capsLockOn")}
           </span>
         ) : null}
       </div>
@@ -426,7 +422,7 @@ function BackupPassphraseCard({
           onKeyDown={syncCapsLock}
           onKeyUp={syncCapsLock}
           onBlur={() => setCapsLockOn(false)}
-          placeholder={tOr("novel.backupExport.passphrasePlaceholder", "留空则不加密；仅用于本次操作")}
+          placeholder={t("novel.backupExport.passphrasePlaceholder")}
           disabled={disabled}
           className="pr-9"
         />
@@ -438,8 +434,8 @@ function BackupPassphraseCard({
           aria-pressed={showPassphrase}
           aria-label={
             showPassphrase
-              ? tOr("novel.backupExport.hidePassphrase", "隐藏口令")
-              : tOr("novel.backupExport.showPassphrase", "显示口令")
+              ? t("novel.backupExport.hidePassphrase")
+              : t("novel.backupExport.showPassphrase")
           }
           className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -447,10 +443,7 @@ function BackupPassphraseCard({
         </button>
       </div>
       <p className="text-xs text-muted-foreground">
-        {tOr(
-          "novel.backupExport.passphraseNote",
-          "AES-256 本地加密，不连接云端；口令不会保存，丢失后备份将无法恢复。",
-        )}
+        {t("novel.backupExport.passphraseNote")}
       </p>
     </div>
   )
@@ -460,12 +453,12 @@ function BackupProgressArea({
   progress,
   isCancelling,
   onCancel,
-  tOr,
+  t,
 }: {
   progress: CanonExportProgressPayload | BackupProgressPayload | null
   isCancelling: boolean
   onCancel: () => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   const percent = progress && progress.total > 0
     ? Math.min(100, Math.round(((progress.current || 0) / progress.total) * 100))
@@ -474,7 +467,7 @@ function BackupProgressArea({
     <div className="rounded-lg border p-4 space-y-2" data-testid="backup-progress-area">
       <div className="flex items-center justify-between gap-2 text-sm min-w-0">
         <span className="truncate text-muted-foreground min-w-0">
-          {progress?.stage || progress?.message || tOr("novel.backupExport.progressWorking", "处理中...")}
+          {progress?.stage || progress?.message || t("novel.backupExport.progressWorking")}
         </span>
         {progress && progress.total > 0 ? (
           <span className="shrink-0 font-mono text-xs tabular-nums">
@@ -486,7 +479,7 @@ function BackupProgressArea({
         <div
           className="h-2 w-full overflow-hidden rounded-full bg-muted"
           role="progressbar"
-          aria-label={tOr("novel.backupExport.progressWorking", "处理中...")}
+          aria-label={t("novel.backupExport.progressWorking")}
           aria-valuemin={0}
           aria-valuemax={progress.total}
           aria-valuenow={progress.current}
@@ -502,8 +495,8 @@ function BackupProgressArea({
         disabled={isCancelling}
       >
         {isCancelling
-          ? tOr("novel.backupExport.cancelling", "取消中...")
-          : tOr("novel.backupExport.cancelButton", "取消")}
+          ? t("novel.backupExport.cancelling")
+          : t("novel.backupExport.cancelButton")}
       </Button>
     </div>
   )
@@ -515,36 +508,36 @@ function ExportBackupCard({
   isBusy,
   exportResult,
   onExport,
-  tOr,
+  t,
 }: {
   projectPath: string
   scopeInventory: ProjectBackupScopeInventory | null
   isBusy: BackupBusyMode
   exportResult: CanonExportResult | null
   onExport: () => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   const scopeRows = [
-    ["chapters", tOr("novel.backupExport.scopeChapters", "正文与章节"), scopeInventory?.chapters ?? 0],
-    ["outlines", tOr("novel.backupExport.scopeOutlines", "大纲文件"), scopeInventory?.outlines ?? 0],
-    ["settings", tOr("novel.backupExport.scopeSettings", "设定与词条"), scopeInventory?.settings ?? 0],
-    ["snapshots", tOr("novel.backupExport.scopeSnapshots", "历史快照"), scopeInventory?.snapshots ?? 0],
-    ["qmDrafts", tOr("novel.backupExport.scopeQmDrafts", "待采纳草稿箱"), scopeInventory?.qmDrafts ?? 0],
-    ["status", tOr("novel.backupExport.scopeStatus", "会话状态"), scopeInventory?.status ?? 0],
-    ["canonLancedb", tOr("novel.backupExport.scopeCanonLancedb", "事实库 (Canon)"), scopeInventory?.canonLancedb ?? 0],
-    ["rootDocs", tOr("novel.backupExport.scopeRootDocs", "书魂与规范文档"), scopeInventory?.rootDocs ?? 0],
+    ["chapters", t("novel.backupExport.scopeChapters"), scopeInventory?.chapters ?? 0],
+    ["outlines", t("novel.backupExport.scopeOutlines"), scopeInventory?.outlines ?? 0],
+    ["settings", t("novel.backupExport.scopeSettings"), scopeInventory?.settings ?? 0],
+    ["snapshots", t("novel.backupExport.scopeSnapshots"), scopeInventory?.snapshots ?? 0],
+    ["qmDrafts", t("novel.backupExport.scopeQmDrafts"), scopeInventory?.qmDrafts ?? 0],
+    ["status", t("novel.backupExport.scopeStatus"), scopeInventory?.status ?? 0],
+    ["canonLancedb", t("novel.backupExport.scopeCanonLancedb"), scopeInventory?.canonLancedb ?? 0],
+    ["rootDocs", t("novel.backupExport.scopeRootDocs"), scopeInventory?.rootDocs ?? 0],
   ] as const
 
   return (
     <div className="rounded-lg border p-4 space-y-3">
       <div className="flex items-center gap-2">
         <Download className="h-5 w-5 shrink-0 text-primary" />
-        <h3 className="font-medium">{tOr("novel.backupExport.exportTitle", "导出项目备份包")}</h3>
+        <h3 className="font-medium">{t("novel.backupExport.exportTitle")}</h3>
       </div>
       {projectPath ? (
         <div className="@container rounded-md border bg-muted/20 p-3 space-y-2 text-xs" data-testid="backup-scope-inventory">
           <p className="font-medium text-foreground">
-            {tOr("novel.backupExport.scopeTitle", "本次备份包含的项目内容")}
+            {t("novel.backupExport.scopeTitle")}
           </p>
           <div className="grid grid-cols-1 gap-x-4 gap-y-1 @[340px]:grid-cols-2 @[620px]:grid-cols-4 text-muted-foreground">
             {scopeRows.map(([key, label, count]) => (
@@ -560,12 +553,12 @@ function ExportBackupCard({
         {isBusy === "export" ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-            {tOr("novel.backupExport.exporting", "导出中...")}
+            {t("novel.backupExport.exporting")}
           </>
         ) : (
           <>
             <Download className="mr-2 h-4 w-4 shrink-0" />
-            {tOr("novel.backupExport.exportButton", "导出备份包")}
+            {t("novel.backupExport.exportButton")}
           </>
         )}
       </Button>
@@ -576,8 +569,8 @@ function ExportBackupCard({
               <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
               <div className="space-y-1">
                 <p>
-                  {tOr("novel.backupExport.exportSuccess", "导出成功")}：
-                  {exportResult.fileCount} {tOr("novel.backupExport.filesUnit", "个文件")}，
+                  {t("novel.backupExport.exportSuccess")}:{" "}
+                  {exportResult.fileCount} {t("novel.backupExport.filesUnit")},{" "}
                   {formatBackupSize(exportResult.totalSize)}
                 </p>
                 {exportResult.checksumSha256 && (
@@ -587,7 +580,7 @@ function ExportBackupCard({
                 )}
                 {exportResult.sidecarPath && (
                   <p className="text-xs text-muted-foreground">
-                    {tOr("novel.backupExport.sidecarWritten", "校验和文件")}: {exportResult.sidecarPath}
+                    {t("novel.backupExport.sidecarWritten")}: {exportResult.sidecarPath}
                   </p>
                 )}
               </div>
@@ -610,26 +603,23 @@ function VerifyBackupCard({
   isBusy,
   verifyResult,
   onVerify,
-  tOr,
+  t,
 }: {
   projectPath: string
   isBusy: BackupBusyMode
   verifyResult: CanonVerifyResult | null
   onVerify: () => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   return (
     <div className="flex h-full flex-col justify-between gap-3 rounded-lg border p-4">
       <div className="space-y-3">
         <div className="flex items-center gap-2">
           <BadgeCheck className="h-5 w-5 shrink-0 text-primary" />
-          <h3 className="font-medium">{tOr("novel.backupExport.verifyTitle", "验证备份包")}</h3>
+          <h3 className="font-medium">{t("novel.backupExport.verifyTitle")}</h3>
         </div>
         <p className="text-sm text-muted-foreground">
-          {tOr(
-            "novel.backupExport.verifyDescription",
-            "恢复前预检备份包：容器 SHA-256（优先 .sha256 sidecar）+ 包内 manifest 内容摘要，只校验不落盘。",
-          )}
+          {t("novel.backupExport.verifyDescription")}
         </p>
       </div>
       <div className="space-y-3">
@@ -637,12 +627,12 @@ function VerifyBackupCard({
           {isBusy === "verify" ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-              {tOr("novel.backupExport.verifying", "验证中...")}
+              {t("novel.backupExport.verifying")}
             </>
           ) : (
             <>
               <FileSearch className="mr-2 h-4 w-4 shrink-0" />
-              {tOr("novel.backupExport.verifyButton", "选择备份包并验证")}
+              {t("novel.backupExport.verifyButton")}
             </>
           )}
         </Button>
@@ -653,17 +643,17 @@ function VerifyBackupCard({
                 <CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0" />
                 <div className="space-y-1">
                   <p>
-                    {tOr("novel.backupExport.verifySuccess", "验证通过")}：
-                    {verifyResult.fileCount} {tOr("novel.backupExport.filesUnit", "个文件")}，
-                    {tOr("novel.backupExport.verifyContentDigest", "内容摘要校验")}{" "}
+                    {t("novel.backupExport.verifySuccess")}:{" "}
+                    {verifyResult.fileCount} {t("novel.backupExport.filesUnit")},{" "}
+                    {t("novel.backupExport.verifyContentDigest")}{" "}
                     {verifyResult.contentDigestVerified ? "✓" : "✗"}
                     {verifyResult.formatVersion !== undefined
-                      ? ` · ${tOr("novel.backupExport.verifyFormatVersion", `格式版本：v${verifyResult.formatVersion}`, { version: verifyResult.formatVersion })}`
+                      ? ` · ${t("novel.backupExport.verifyFormatVersion", { version: verifyResult.formatVersion })}`
                       : ""}
                   </p>
                   {verifyResult.componentCounts ? (
                     <p className="text-xs text-muted-foreground" data-testid="verify-component-summary">
-                      {formatVerifyComponents(verifyResult.componentCounts, tOr)}
+                      {formatVerifyComponents(verifyResult.componentCounts, t)}
                     </p>
                   ) : null}
                   {verifyResult.computedChecksum && (
@@ -673,10 +663,7 @@ function VerifyBackupCard({
                   )}
                   {verifyResult.containerChecksumMatches === null && (
                     <p className="text-xs text-warning-foreground">
-                      {tOr(
-                        "novel.backupExport.verifyShaMissing",
-                        "没有找到旁边的校验文件：这次只检查包里的内容是否完整。建议重新导出，才能做完整校验。",
-                      )}
+                      {t("novel.backupExport.verifyShaMissing")}
                     </p>
                   )}
                 </div>
@@ -700,13 +687,13 @@ function RestoreBackupCard({
   isBusy,
   restoreResult,
   onRestore,
-  tOr,
+  t,
 }: {
   projectPath: string
   isBusy: BackupBusyMode
   restoreResult: CanonRestoreResult | null
   onRestore: () => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   const showV2Flags = restoreResult
     ? (restoreResult.formatVersion && restoreResult.formatVersion >= 2) ||
@@ -721,13 +708,10 @@ function RestoreBackupCard({
       <div className="space-y-3">
         <div className="flex items-center gap-2">
           <ArchiveRestore className="h-5 w-5 shrink-0 text-primary" />
-          <h3 className="font-medium">{tOr("novel.backupExport.restoreTitle", "从备份包恢复")}</h3>
+          <h3 className="font-medium">{t("novel.backupExport.restoreTitle")}</h3>
         </div>
         <p className="text-sm text-muted-foreground">
-          {tOr(
-            "novel.backupExport.restoreDescription",
-            "校验（SHA-256 + 内容摘要）通过后原子替换当前项目数据；替换前自动备份现状到 backups/auto/。",
-          )}
+          {t("novel.backupExport.restoreDescription")}
         </p>
       </div>
       <div className="space-y-3">
@@ -735,12 +719,12 @@ function RestoreBackupCard({
           {isBusy === "restore" ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-              {tOr("novel.backupExport.restoring", "恢复中...")}
+              {t("novel.backupExport.restoring")}
             </>
           ) : (
             <>
               <ArchiveRestore className="mr-2 h-4 w-4 shrink-0" />
-              {tOr("novel.backupExport.restoreButton", "选择备份包并恢复")}
+              {t("novel.backupExport.restoreButton")}
             </>
           )}
         </Button>
@@ -751,30 +735,30 @@ function RestoreBackupCard({
                 <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
                 <div className="space-y-1">
                   <p>
-                    {tOr("novel.backupExport.restoreSuccess", "恢复成功")}：
-                    {restoreResult.restoredFiles} {tOr("novel.backupExport.filesUnit", "个文件")}
+                    {t("novel.backupExport.restoreSuccess")}:{" "}
+                    {restoreResult.restoredFiles} {t("novel.backupExport.filesUnit")}
                     {restoreResult.formatVersion !== undefined
-                      ? ` · ${tOr("novel.backupExport.restoreFormatVersion", `备份格式：v${restoreResult.formatVersion}`, { version: restoreResult.formatVersion })}`
+                      ? ` · ${t("novel.backupExport.restoreFormatVersion", { version: restoreResult.formatVersion })}`
                       : ""}
                   </p>
                   <p className="text-xs text-muted-foreground" data-testid="restore-components-detail">
                     {[
-                      `${tOr("novel.backupExport.restoreComponentStatus", "写作状态")}：${restoreResult.restoredStatus ? "✓" : "—"}`,
-                      `${tOr("novel.backupExport.restoreComponentDrafts", "旧草稿工件")}：${restoreResult.restoredDrafts ? "✓" : "—"}`,
-                      `${tOr("novel.backupExport.restoreComponentCanon", "事实库")}：${restoreResult.restoredCanonLancedb ? "✓" : "—"}`,
+                      `${t("novel.backupExport.restoreComponentStatus")}: ${restoreResult.restoredStatus ? "✓" : "—"}`,
+                      `${t("novel.backupExport.restoreComponentDrafts")}: ${restoreResult.restoredDrafts ? "✓" : "—"}`,
+                      `${t("novel.backupExport.restoreComponentCanon")}: ${restoreResult.restoredCanonLancedb ? "✓" : "—"}`,
                       ...(showV2Flags
                         ? [
-                            `${tOr("novel.backupExport.restoreComponentWiki", "正文与设定")}：${restoreResult.restoredWiki ? "✓" : "—"}`,
-                            `${tOr("novel.backupExport.restoreComponentSnapshots", "历史快照")}：${restoreResult.restoredSnapshots ? "✓" : "—"}`,
-                            `${tOr("novel.backupExport.restoreComponentQmDrafts", "草稿箱")}：${restoreResult.restoredQmDrafts ? "✓" : "—"}`,
-                            `${tOr("novel.backupExport.restoreComponentRootDocs", "书魂文档")}：${restoreResult.restoredRootDocs ? "✓" : "—"}`,
+                            `${t("novel.backupExport.restoreComponentWiki")}: ${restoreResult.restoredWiki ? "✓" : "—"}`,
+                            `${t("novel.backupExport.restoreComponentSnapshots")}: ${restoreResult.restoredSnapshots ? "✓" : "—"}`,
+                            `${t("novel.backupExport.restoreComponentQmDrafts")}: ${restoreResult.restoredQmDrafts ? "✓" : "—"}`,
+                            `${t("novel.backupExport.restoreComponentRootDocs")}: ${restoreResult.restoredRootDocs ? "✓" : "—"}`,
                           ]
                         : []),
                     ].join(" · ")}
                   </p>
                   {restoreResult.autoBackupPath && (
                     <p className="text-xs text-muted-foreground">
-                      {tOr("novel.backupExport.autoBackupTaken", "替换前自动备份")}:{" "}
+                      {t("novel.backupExport.autoBackupTaken")}:{" "}
                       {restoreResult.autoBackupPath}
                     </p>
                   )}
@@ -799,26 +783,23 @@ function AutoBackupCard({
   isBusy,
   autoResult,
   onAutoBackup,
-  tOr,
+  t,
 }: {
   projectPath: string
   isBusy: BackupBusyMode
   autoResult: CanonAutoBackupResult | null
   onAutoBackup: () => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   return (
     <div className="flex h-full flex-col justify-between gap-3 rounded-lg border p-4">
       <div className="space-y-3">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
-          <h3 className="font-medium">{tOr("novel.backupExport.autoTitle", "自动备份（替换设定或迁移之前）")}</h3>
+          <h3 className="font-medium">{t("novel.backupExport.autoTitle")}</h3>
         </div>
         <p className="text-sm text-muted-foreground">
-          {tOr(
-            "novel.backupExport.autoDescription",
-            "在替换正式设定或做数据结构迁移之前，先把当前项目存一份带校验的快照，放在项目内的自动备份目录。",
-          )}
+          {t("novel.backupExport.autoDescription")}
         </p>
       </div>
       <div className="space-y-3">
@@ -826,12 +807,12 @@ function AutoBackupCard({
           {isBusy === "auto" ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
-              {tOr("novel.backupExport.autoRunning", "备份中...")}
+              {t("novel.backupExport.autoRunning")}
             </>
           ) : (
             <>
               <ShieldCheck className="mr-2 h-4 w-4 shrink-0" />
-              {tOr("novel.backupExport.autoButton", "立即自动备份")}
+              {t("novel.backupExport.autoButton")}
             </>
           )}
         </Button>
@@ -841,7 +822,7 @@ function AutoBackupCard({
               <div className="flex items-start gap-2 text-success-foreground">
                 <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
                 <div className="space-y-1">
-                  <p>{tOr("novel.backupExport.autoSuccess", "自动备份完成")}</p>
+                  <p>{t("novel.backupExport.autoSuccess")}</p>
                   <p className="text-xs text-muted-foreground break-all">{autoResult.backupPath}</p>
                 </div>
               </div>
@@ -867,7 +848,7 @@ function BackupHistoryCard({
   isBusy,
   onPageChange,
   onRestoreFromHistory,
-  tOr,
+  t,
 }: {
   projectPath: string
   backupHistory: BackupHistoryEntry[]
@@ -876,7 +857,7 @@ function BackupHistoryCard({
   isBusy: BackupBusyMode
   onPageChange: Dispatch<SetStateAction<number>>
   onRestoreFromHistory: (entry: BackupHistoryEntry) => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   const pageCount = Math.max(1, Math.ceil(backupHistory.length / pageSize))
   const visible = backupHistory.slice(backupHistoryPage * pageSize, (backupHistoryPage + 1) * pageSize)
@@ -885,17 +866,14 @@ function BackupHistoryCard({
     <div className="rounded-lg border p-4 space-y-3">
       <div className="flex items-center gap-2">
         <History className="h-5 w-5 shrink-0 text-primary" />
-        <h3 className="font-medium">{tOr("novel.backupExport.historyTitle", "历史备份")}</h3>
+        <h3 className="font-medium">{t("novel.backupExport.historyTitle")}</h3>
       </div>
       <p className="text-sm text-muted-foreground">
-        {tOr(
-          "novel.backupExport.historyDescription",
-          "这里列出项目内部的自动备份：恢复前自动留下的，以及你手动点的。导出到外部路径的备份不在这里。",
-        )}
+        {t("novel.backupExport.historyDescription")}
       </p>
       {!projectPath ? null : backupHistory.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {tOr("novel.backupExport.historyEmpty", "暂无历史备份；执行恢复或自动备份后此处会自动刷新。")}
+          {t("novel.backupExport.historyEmpty")}
         </p>
       ) : (
         <>
@@ -909,11 +887,11 @@ function BackupHistoryCard({
                   variant="outline"
                   disabled={isBusy !== null}
                   data-testid={`restore-history-${entry.name}`}
-                  aria-label={`${tOr("novel.backupExport.restoreHistoryAria", "恢复此版：")}${entry.name}`}
+                  aria-label={`${t("novel.backupExport.restoreHistoryAria")}${entry.name}`}
                   onClick={() => onRestoreFromHistory(entry)}
                   className="ml-auto shrink-0"
                 >
-                  {tOr("novel.backupExport.restoreHistory", "恢复此版")}
+                  {t("novel.backupExport.restoreHistory")}
                 </Button>
               </li>
             ))}
@@ -936,19 +914,19 @@ function BackupCloudSection({
   deviceId,
   disabled,
   onDeviceIdChange,
-  tOr,
+  t,
 }: {
   projectPath: string
   deviceId: string
   disabled: boolean
   onDeviceIdChange: (value: string) => void
-  tOr: BackupTranslateFn
+  t: BackupTranslateFn
 }) {
   return (
     <div className="space-y-3 rounded-lg border p-4" data-testid="cloud-backup-section">
       <div className="space-y-1">
         <Label htmlFor="backup-device-id">
-          {tOr("novel.backupExport.deviceIdLabel", "本机标识（冲突副本命名用）")}
+          {t("novel.backupExport.deviceIdLabel")}
         </Label>
         <Input
           id="backup-device-id"
@@ -959,17 +937,14 @@ function BackupCloudSection({
           className="max-w-xl"
         />
         <p className="text-xs text-muted-foreground">
-          {tOr(
-            "novel.backupExport.deviceIdNote",
-            "仅用于区分同一份远端工件在不同机器上产生的冲突副本；本机生成、本地保存，不参与鉴权，也不写入云端身份。非法字符会被剔除；清空不会生效（保留上一次有效值）。",
-          )}
+          {t("novel.backupExport.deviceIdNote")}
         </p>
       </div>
       {projectPath ? (
         <CloudBackupPanel projectPath={projectPath} deviceId={deviceId} />
       ) : (
         <p className="text-sm text-muted-foreground">
-          {tOr("novel.backupExport.needsProject", "请先打开一个项目。")}
+          {t("novel.backupExport.needsProject")}
         </p>
       )}
     </div>
@@ -981,22 +956,22 @@ function BackupCloudSection({
  * 未打开项目时整体禁用。
  */
 export function BackupExportView() {
-  const { t } = useTranslation()
+  const { t: rawT } = useTranslation()
   const currentProject = useWikiStore((s) => s.project)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const projectPath = currentProject?.path ?? ""
   const lifecycle = useBackupExportLifecycle(projectPath)
   const BACKUP_HISTORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
 
-  const tOr = useCallback<BackupTranslateFn>(
-    (key, defaultValue, params) => t(key, { defaultValue, ...params }) as string,
-    [t],
+  const t = useCallback<BackupTranslateFn>(
+    (key, params) => rawT(key, params) as string,
+    [rawT],
   )
 
   const actionCtx: BackupActionCtx = {
     projectPath,
     passphrase: lifecycle.passphrase,
-    tOr,
+    t,
     mountedRef: lifecycle.mountedRef,
     projectGenRef: lifecycle.projectGenRef,
     setIsBusy: lifecycle.setIsBusy,
@@ -1013,13 +988,10 @@ export function BackupExportView() {
       <div className="w-full space-y-5">
       <div>
         <h1 className="text-xl font-semibold">
-          {tOr("novel.backupExport.title", "项目备份与恢复")}
+          {t("novel.backupExport.title")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {tOr(
-            "novel.backupExport.description",
-            "当前项目的独立完整备份包：包含正文、大纲、设定、历史快照、草稿箱、写作状态、事实库与书魂文档，zip + SHA-256 校验和。全局配置备份请到 设置 → 数据管理。",
-          )}
+          {t("novel.backupExport.description")}
         </p>
       </div>
 
@@ -1028,7 +1000,7 @@ export function BackupExportView() {
           passphrase={lifecycle.passphrase}
           onChange={lifecycle.setPassphrase}
           disabled={lifecycle.isBusy !== null}
-          tOr={tOr}
+          t={t}
         />
 
         <ExportBackupCard
@@ -1037,7 +1009,7 @@ export function BackupExportView() {
           isBusy={lifecycle.isBusy}
           exportResult={lifecycle.exportResult}
           onExport={() => void runBackupExport({ ...actionCtx, setExportResult: lifecycle.setExportResult })}
-          tOr={tOr}
+          t={t}
         />
       </div>
 
@@ -1050,8 +1022,9 @@ export function BackupExportView() {
             setIsCancelling: lifecycle.setIsCancelling,
             setProgress: lifecycle.setProgress,
             mountedRef: lifecycle.mountedRef,
+            t,
           })}
-          tOr={tOr}
+          t={t}
         />
       )}
 
@@ -1061,7 +1034,7 @@ export function BackupExportView() {
           isBusy={lifecycle.isBusy}
           verifyResult={lifecycle.verifyResult}
           onVerify={() => void runBackupVerify({ ...actionCtx, setVerifyResult: lifecycle.setVerifyResult })}
-          tOr={tOr}
+          t={t}
         />
 
         <RestoreBackupCard
@@ -1069,7 +1042,7 @@ export function BackupExportView() {
           isBusy={lifecycle.isBusy}
           restoreResult={lifecycle.restoreResult}
           onRestore={() => void runBackupRestore({ ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })}
-          tOr={tOr}
+          t={t}
         />
 
         <AutoBackupCard
@@ -1077,7 +1050,7 @@ export function BackupExportView() {
           isBusy={lifecycle.isBusy}
           autoResult={lifecycle.autoResult}
           onAutoBackup={() => void runBackupAuto({ ...actionCtx, setAutoResult: lifecycle.setAutoResult })}
-          tOr={tOr}
+          t={t}
         />
       </div>
 
@@ -1092,7 +1065,7 @@ export function BackupExportView() {
           onRestoreFromHistory={(entry) =>
             void runBackupRestoreFromHistory(entry, { ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })
           }
-          tOr={tOr}
+          t={t}
         />
 
         <BackupCloudSection
@@ -1100,7 +1073,7 @@ export function BackupExportView() {
           deviceId={lifecycle.deviceId}
           disabled={lifecycle.isBusy !== null}
           onDeviceIdChange={lifecycle.setDeviceIdState}
-          tOr={tOr}
+          t={t}
         />
       </div>
 

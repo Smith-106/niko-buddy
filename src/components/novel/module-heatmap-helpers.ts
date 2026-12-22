@@ -166,11 +166,26 @@ export function computeActiveLanes(
   return lanes
 }
 
+export type StageLabelTranslateFn = (key: string, options?: { defaultValue?: string }) => string
+
+/** 解析模块热图泳道/阶段的本地化名称（缺键或 mock 场景安全回退到 fallback）。 */
+export function resolveHeatmapStageLabel(
+  stageId: string,
+  fallback: string,
+  t: StageLabelTranslateFn,
+): string {
+  const key = `heatmap.stages.${stageId}`
+  const translated = t(key, { defaultValue: fallback })
+  return !translated || translated === key ? fallback : translated
+}
+
+/** 计算当前最近一次模块调用对应的步骤信息（用于热图顶栏实时提示）。 */
 export function computeNowStepInfo(
   hits: readonly ModuleHit[],
   index: Map<string, ModuleAtlasEntry>,
   stages: ModuleAtlas["stages"],
   originLabel: string,
+  resolveStageLabel?: (stageId: string, fallback: string) => string,
 ): NowStepInfo | null {
   const stageOf = (path: string): string | null => {
     const entry = index.get(path)
@@ -196,8 +211,10 @@ export function computeNowStepInfo(
     if (stageOf(hit.path) === cur) calls += 1
   }
   const mainIdx = (MAIN_LANES as readonly string[]).indexOf(cur)
-  const label = stages.find((s) => s.id === cur)?.label ?? cur
-  const prevLabel = prev ? (stages.find((s) => s.id === prev)?.label ?? prev) : originLabel
+  const rawLabel = stages.find((s) => s.id === cur)?.label ?? cur
+  const label = resolveStageLabel ? resolveStageLabel(cur, rawLabel) : rawLabel
+  const rawPrevLabel = prev ? (stages.find((s) => s.id === prev)?.label ?? prev) : originLabel
+  const prevLabel = prev && resolveStageLabel ? resolveStageLabel(prev, rawPrevLabel) : rawPrevLabel
   return { mainIdx, total: MAIN_LANES.length, label, calls, prevLabel }
 }
 

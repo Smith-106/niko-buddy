@@ -62,8 +62,8 @@ export function DeAiBatchDialog({
         <DialogHeader>
           <DialogTitle>
             {running
-              ? t("novel.deai.batchRunningTitle", { defaultValue: "批量去AI味处理中" })
-              : t("novel.deai.batchResultTitle", { defaultValue: "批量去AI味结果" })}
+              ? t("novel.deai.batchRunningTitle")
+              : t("novel.deai.batchResultTitle")}
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-3">
@@ -77,14 +77,13 @@ export function DeAiBatchDialog({
                     processed: progress.processed,
                     failed: progress.failed,
                     skipped: progress.skipped,
-                    defaultValue: `${done}/${total} 章（处理 ${progress.processed} · 失败 ${progress.failed} · 跳过 ${progress.skipped}）`,
                   })}
                 </span>
                 <span>{percent}%</span>
               </div>
               <div
                 role="progressbar"
-                aria-label={t("novel.deai.batchProgressLabel", { defaultValue: "批量去AI味进度" })}
+                aria-label={t("novel.deai.batchProgressLabel")}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={percent}
@@ -99,7 +98,6 @@ export function DeAiBatchDialog({
                 <div className="text-xs text-muted-foreground">
                   {t("novel.deai.batchProcessingChapter", {
                     chapter: progress.current.chapterNumber,
-                    defaultValue: `正在处理第 ${progress.current.chapterNumber} 章…`,
                   })}
                 </div>
               ) : null}
@@ -114,7 +112,6 @@ export function DeAiBatchDialog({
                   skipped: summary.skipped,
                   total: summary.total,
                   seconds: (summary.durationMs / 1000).toFixed(1),
-                  defaultValue: `完成 ${summary.processed} · 失败 ${summary.failed.length} · 跳过 ${summary.skipped} · 共 ${summary.total} 章 · 耗时 ${(summary.durationMs / 1000).toFixed(1)}s`,
                 })}
               </div>
               {readyChapters.length > 0 ? (
@@ -122,7 +119,6 @@ export function DeAiBatchDialog({
                   <span>
                     {t("novel.deai.batchReadyNotice", {
                       count: readyChapters.length,
-                      defaultValue: `${readyChapters.length} 章待回填（Draft-first：确认后写回正式正文）`,
                     })}
                   </span>
                   <Button size="sm" disabled={locked} onClick={onAcceptAll}>{t("novel.deai.fillAll")}</Button>
@@ -136,16 +132,23 @@ export function DeAiBatchDialog({
                       className="flex items-center justify-between border-b border-border px-3 py-1.5 text-xs last:border-b-0"
                     >
                       <span title={chapter.selfCheckSummary ?? undefined}>
-                        第 {chapter.chapterNumber} 章 · {chapter.status}
+                        {t("components.novelC.deAiBatchDialog.chapterStatus", {
+                          chapter: chapter.chapterNumber,
+                          status: chapter.status,
+                        })}
                         {chapter.lastError ? <span className="text-destructive">（{chapter.lastError}）</span> : null}
                         {chapter.selfCheckSummary ? (
-                          <span className="text-muted-foreground"> · 自检{chapter.selfCheckSummary}</span>
+                          <span className="text-muted-foreground">
+                            {t("components.novelC.deAiBatchDialog.selfCheckInline", {
+                              summary: chapter.selfCheckSummary,
+                            })}
+                          </span>
                         ) : null}
                       </span>
                       {chapter.status === "ready" ? (
                         <span className="flex gap-1">
                           <Button size="sm" variant="outline" disabled={locked} onClick={() => onRejectChapter(chapter.chapterNumber)}>
-                            {t("novel.deai.reject", { defaultValue: "拒绝" })}
+                            {t("novel.deai.reject")}
                           </Button>
                           <Button size="sm" disabled={locked} onClick={() => onAcceptChapter(chapter.chapterNumber)}>{t("novel.deai.fillBack")}</Button>
                         </span>
@@ -162,7 +165,7 @@ export function DeAiBatchDialog({
             <Button variant="outline" onClick={onCancel}>{t("novel.deai.abort")}</Button>
           ) : (
             <Button variant="outline" disabled={locked} onClick={onClose}>
-              {t("common.close", { defaultValue: "关闭" })}
+              {t("common.close")}
             </Button>
           )}
         </DialogFooter>

@@ -535,7 +535,7 @@ function ChapterPanelMainContent(props: {
                 try {
                   onConfirm(Array.from(selection.selectedChapters))
                 } catch (err) {
-                  console.error('[开始分析] onConfirm 调用出错:', err)
+                  console.error(t("components.novelB.chapterSelectionPanel.startAnalysisErrorLog"), err)
                   uiSync.setIsAnalyzing(false)
                 }
               }}
@@ -554,7 +554,7 @@ function ChapterPanelMainContent(props: {
         {/* 底部操作栏 */}
         <div className="shrink-0 border-t px-6 py-4 flex justify-end">
           <Button variant="outline" onClick={onCancel}>
-            {extractionProgress?.isCompleted ? "关闭" : "取消"}
+            {extractionProgress?.isCompleted ? t("components.novelB.chapterSelectionPanel.close") : t("components.novelB.chapterSelectionPanel.cancel")}
           </Button>
         </div>
       </div>
@@ -584,19 +584,19 @@ function ChapterPanelHeader({
           <h2 className="text-xl font-semibold">
             {isExtracting
               ? extractionPhase === "deep"
-                ? "深度 6 维提取中"
-                : "简单提取中"
+                ? t("components.novelB.chapterSelectionPanel.headerDeepExtracting")
+                : t("components.novelB.chapterSelectionPanel.headerSimpleExtracting")
               : isCompleted
-                ? "提取完成"
-                : "选择分析章节"}
+                ? t("components.novelB.chapterSelectionPanel.headerExtractionComplete")
+                : t("components.novelB.chapterSelectionPanel.headerSelectChapters")}
           </h2>
         </DialogTitle>
         <p className="text-sm text-muted-foreground mt-1">
           {isExtracting
-            ? "正在提取角色特征，请耐心等待"
+            ? t("components.novelB.chapterSelectionPanel.subtitleExtracting")
             : isCompleted
-              ? "角色特征提取已完成"
-              : `已识别 ${chapterCount} 章，请选择需要分析的章节`}
+              ? t("components.novelB.chapterSelectionPanel.subtitleCompleted")
+              : t("components.novelB.chapterSelectionPanel.subtitleSelectChapters", { count: chapterCount })}
         </p>
       </div>
       <Button variant="ghost" size="icon" onClick={onCancel} aria-label={t("common.close")} title={t("common.close")}>
@@ -635,7 +635,7 @@ function ChapterPanelStatusBanners({
           <div className="flex items-center gap-2 text-sm">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
             <span className="font-medium text-foreground">
-              {extractionProgress?.stageLabel || "准备中..."}
+              {extractionProgress?.stageLabel || t("components.novelB.chapterSelectionPanel.stagePreparing")}
             </span>
           </div>
           {/* 进度条 */}
@@ -662,7 +662,7 @@ function ChapterPanelStatusBanners({
                 }}
               >
                 <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
-                后台运行
+                {t("components.novelB.chapterSelectionPanel.runInBackground")}
               </Button>
             )}
           </div>
@@ -680,7 +680,7 @@ function ChapterPanelStatusBanners({
           )}
           <div className="flex justify-end">
             <Button size="sm" onClick={onCancel}>
-              关闭
+              {t("components.novelB.chapterSelectionPanel.close")}
             </Button>
           </div>
         </div>
@@ -699,12 +699,12 @@ function ChapterPanelStatusBanners({
             <span className="font-medium text-foreground shrink-0">{t("novel.analyzing")}</span>
             <span className="text-muted-foreground shrink-0">·</span>
             <span className="text-muted-foreground truncate">
-              {recognitionStatus === "heuristic" && "读取章节中"}
-              {recognitionStatus === "llm_scoring" && "LLM 评分中"}
-              {recognitionStatus === "llm_recognizing" && "AI 识别角色中（可能需要较长时间，请耐心等待）"}
-              {recognitionStatus === "idle" && "准备中"}
-              {recognitionStatus === "done" && "识别完成"}
-              {recognitionStatus === "error" && "识别失败"}
+              {recognitionStatus === "heuristic" && t("components.novelB.chapterSelectionPanel.statusHeuristic")}
+              {recognitionStatus === "llm_scoring" && t("components.novelB.chapterSelectionPanel.statusLlmScoring")}
+              {recognitionStatus === "llm_recognizing" && t("components.novelB.chapterSelectionPanel.statusLlmRecognizing")}
+              {recognitionStatus === "idle" && t("components.novelB.chapterSelectionPanel.statusIdle")}
+              {recognitionStatus === "done" && t("components.novelB.chapterSelectionPanel.statusDone")}
+              {recognitionStatus === "error" && t("components.novelB.chapterSelectionPanel.statusError")}
             </span>
           </div>
           {!isBackgrounded && (
@@ -718,7 +718,7 @@ function ChapterPanelStatusBanners({
               }}
             >
               <Minimize2 className="h-4 w-4 shrink-0 mr-1" />
-              后台运行
+              {t("components.novelB.chapterSelectionPanel.runInBackground")}
             </Button>
           )}
         </div>
@@ -761,25 +761,25 @@ function ChapterPanelToolbar({
           {selectAll ? (
             <>
               <Square className="h-4 w-4 shrink-0 mr-2" />
-              取消全选
+              {t("components.novelB.chapterSelectionPanel.deselectAll")}
             </>
           ) : (
             <>
               <CheckSquare className="h-4 w-4 shrink-0 mr-2" />
-              全选
+              {t("components.novelB.chapterSelectionPanel.selectAll")}
             </>
           )}
         </Button>
         <div className="flex items-center gap-2 text-sm">
           <span className="text-muted-foreground">{t("novel.quickSelect")}</span>
           <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 10)}>
-            前10章
+            {t("components.novelB.chapterSelectionPanel.first10Chapters")}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 50)}>
-            前50章
+            {t("components.novelB.chapterSelectionPanel.first50Chapters")}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => onSelectRange(1, 100)}>
-            前100章
+            {t("components.novelB.chapterSelectionPanel.first100Chapters")}
           </Button>
         </div>
       </div>
@@ -788,14 +788,14 @@ function ChapterPanelToolbar({
         {canOpenWorkstation && (
           <Button variant="outline" size="default" onClick={onOpenWorkstation}>
             <Workflow className="h-4 w-4 shrink-0 mr-2" />
-            进入角色工作台
+            {t("components.novelB.chapterSelectionPanel.enterWorkstation")}
           </Button>
         )}
         {/* 已提取角色按钮 */}
         {hasExtractedCharacters && onLoadExtractedCharacters && (
           <Button variant="outline" size="default" onClick={onLoadExtractedCharacters}>
             <Users className="h-4 w-4 shrink-0 mr-2" />
-            已提取角色
+            {t("components.novelB.chapterSelectionPanel.extractedCharacters")}
           </Button>
         )}
         {/* 开始分析按钮 */}
@@ -812,7 +812,7 @@ function ChapterPanelToolbar({
           ) : (
             <Play className="h-4 w-4 shrink-0 mr-2" />
           )}
-          {isAnalyzing ? "分析中..." : `开始分析（${selectedCount} 章）`}
+          {isAnalyzing ? t("components.novelB.chapterSelectionPanel.analyzing") : t("components.novelB.chapterSelectionPanel.startAnalysisWithCount", { count: selectedCount })}
         </Button>
       </div>
     </div>
@@ -830,6 +830,7 @@ const ChapterSelectionListItem = memo(function ChapterSelectionListItem({
   isSelected: boolean
   onToggleChapter: (chapterId: string) => void
 }) {
+  const { t } = useTranslation()
   const handleClick = useCallback(() => {
     onToggleChapter(chapter.id)
   }, [onToggleChapter, chapter.id])
@@ -855,7 +856,7 @@ const ChapterSelectionListItem = memo(function ChapterSelectionListItem({
           <span className="font-medium truncate">{chapter.title}</span>
         </div>
         <div className="text-xs text-muted-foreground mt-1">
-          {chapter.wordCount.toLocaleString()} 字
+          {t("components.novelB.chapterSelectionPanel.wordCount", { count: chapter.wordCount.toLocaleString() })}
         </div>
       </div>
     </label>
@@ -885,14 +886,14 @@ function ChapterPanelListSection({
           <div>
             <span className="font-medium">{t("novel.selectedCount")}</span>
             <span className="ml-2 text-primary font-semibold">{selectedCount}</span>
-            <span className="ml-1 text-muted-foreground">章</span>
+            <span className="ml-1 text-muted-foreground">{t("components.novelB.chapterSelectionPanel.chapterUnit")}</span>
             <span className="mx-3 text-muted-foreground">|</span>
             <span className="font-medium">{t("novel.totalChars")}</span>
             <span className="ml-2 text-primary font-semibold">{totalWords.toLocaleString()}</span>
             <span className="ml-1 text-muted-foreground">{t("novel.charUnit")}</span>
           </div>
           <div className="text-muted-foreground">
-            提示：分析大量章节会消耗较多时间和 token，建议先选择部分章节测试
+            {t("components.novelB.chapterSelectionPanel.tokenTip")}
           </div>
         </div>
       </div>
@@ -1053,7 +1054,7 @@ function CharacterWorkstationOverlay({
                 <h3 className="text-xl font-semibold">{t("novel.characterWorkstation")}</h3>
               </DialogTitle>
               <p className="text-sm text-muted-foreground mt-1">
-                为已识别角色独立保存草稿，切换不互相覆盖。
+                {t("components.novelB.chapterSelectionPanel.workstationSubtitle")}
               </p>
             </div>
             <Button variant="ghost" size="icon" onClick={onClose} aria-label={t("novel.closeCharacterWorkstation")}>

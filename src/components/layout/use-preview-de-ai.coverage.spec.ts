@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import type { SetStateAction } from "react"
 import type { TFunction } from "i18next"
+import zhLocale from "@/i18n/zh.json"
 import { createChapterWriteCoordinator } from "./preview-panel-helpers"
 import { usePreviewDeAi, type UsePreviewDeAiParams } from "./use-preview-de-ai"
 import type { DeAiBatchProgress, DeAiBatchSummary, DeAiDetectResult, DeAiEditError, DeAiSpanApplyResult } from "@/lib/novel/de-ai"
@@ -117,7 +118,33 @@ vi.mock("@/lib/novel/tools", () => ({
   resolveDefaultModel: mocks.resolveDefaultModel,
 }))
 
-const fakeT = ((key: string, defaultText?: string) => defaultText ?? key) as unknown as TFunction
+function lookupZhLocale(key: string): string | undefined {
+  let cur: unknown = zhLocale
+  for (const part of key.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
+const fakeT = ((key: string, opts?: Record<string, unknown> | string) => {
+  if (key.startsWith("components.")) {
+    const raw =
+      lookupZhLocale(key) ??
+      (typeof opts === "string"
+        ? opts
+        : typeof opts?.defaultValue === "string"
+          ? opts.defaultValue
+          : key)
+    if (opts && typeof opts === "object") {
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+        opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+      )
+    }
+    return raw
+  }
+  return typeof opts === "string" ? opts : key
+}) as unknown as TFunction
 
 function makeParams(overrides: Partial<UsePreviewDeAiParams> = {}): UsePreviewDeAiParams {
   const project: WikiProject = { id: "p1", name: "测试书", path: "/proj" }

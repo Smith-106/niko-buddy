@@ -77,7 +77,7 @@ export function ReportPhaseCenter({
             }`}
             onClick={() => onTabChange("report")}
           >
-            推演报告
+            {t("storySimulation.reportTitle")}
           </button>
           <button
             type="button"
@@ -88,7 +88,7 @@ export function ReportPhaseCenter({
             }`}
             onClick={() => onTabChange("timeline")}
           >
-            时间线
+            {t("components.storySim.phaseViews.tabTimeline")}
           </button>
           <button
             type="button"
@@ -99,7 +99,7 @@ export function ReportPhaseCenter({
             }`}
             onClick={() => onTabChange("overview")}
           >
-            概览
+            {t("components.storySim.phaseViews.tabOverview")}
           </button>
           <button
             type="button"
@@ -110,7 +110,7 @@ export function ReportPhaseCenter({
             }`}
             onClick={() => onTabChange("rumors")}
           >
-            传闻
+            {t("components.storySim.phaseViews.tabRumors")}
           </button>
           <button
             type="button"
@@ -121,7 +121,7 @@ export function ReportPhaseCenter({
             }`}
             onClick={() => onTabChange("clues")}
           >
-            线索
+            {t("components.storySim.phaseViews.tabClues")}
           </button>
         </div>
       </div>
@@ -132,7 +132,7 @@ export function ReportPhaseCenter({
               <div className="shrink-0 border-b px-3 py-2" data-testid="sim-score-overview">
                 <div className={currentReport.branches.length > 0 ? "grid gap-4 md:grid-cols-2" : "w-full"}>
                   <div>
-                    <div className="mb-1 text-xs font-medium">人设一致性评分</div>
+                    <div className="mb-1 text-xs font-medium">{t("components.storySim.phaseViews.consistencyScoreTitle")}</div>
                     <div className="space-y-1">
                       {currentReport.characterAnalyses.map((ca) => (
                         <div key={ca.characterId} className="flex items-center gap-2 text-xs">
@@ -151,7 +151,7 @@ export function ReportPhaseCenter({
                   </div>
                   {currentReport.branches.length > 0 && (
                     <div>
-                      <div className="mb-1 text-xs font-medium">分支走向概率</div>
+                      <div className="mb-1 text-xs font-medium">{t("components.storySim.phaseViews.branchProbabilityTitle")}</div>
                       <div className="space-y-1">
                         {currentReport.branches.map((b, i) => (
                           <div key={`${b.title.slice(0, 32)}-${i}`} className="flex items-center gap-2 text-xs">
@@ -185,7 +185,7 @@ export function ReportPhaseCenter({
           <div className="h-full overflow-y-auto p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
-                共 {timelineEvents.length} 条事件
+                {t("components.storySim.phaseViews.totalEvents", { count: timelineEvents.length })}
               </span>
               <button
                 type="button"
@@ -193,7 +193,7 @@ export function ReportPhaseCenter({
                 className="rounded border px-2 py-1 text-xs hover:bg-muted"
                 onClick={onExtractConflictsToDraft}
               >
-                一键提取冲突动作到草稿
+                {t("components.storySim.phaseViews.extractConflictsToDraft")}
               </button>
             </div>
             <div className="space-y-2">
@@ -204,7 +204,7 @@ export function ReportPhaseCenter({
                 >
                   <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
                     <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
-                      节点{ev.nodeIndex + 1} · 第{ev.round}轮
+                      {t("components.storySim.phaseViews.nodeRoundBadge", { node: ev.nodeIndex + 1, round: ev.round })}
                     </span>
                     <span className="text-muted-foreground">
                       {ev.actorName || t("storySimulation.system")}
@@ -225,7 +225,7 @@ export function ReportPhaseCenter({
               ))}
               {timelineEvents.length === 0 && (
                 <div className="py-12 text-center text-sm text-muted-foreground">
-                  暂无事件
+                  {t("storySimulation.noEvents")}
                 </div>
               )}
             </div>
@@ -276,13 +276,13 @@ export interface DraftPhaseViewProps {
  * 草稿阶段整列：Tab 条 + 各 Tab 内容体（草稿/报告/时间线/过程观察/传闻/线索）。
  * 纯展示组件：数据与回调全由 props 注入，不订阅 store。
  */
-const DRAFT_PHASE_TABS: readonly { id: DraftViewTab; label: string }[] = [
-  { id: "draft", label: "故事草稿" },
-  { id: "report", label: "推演报告" },
-  { id: "timeline", label: "时间线" },
-  { id: "overview", label: "过程观察" },
-  { id: "rumors", label: "传闻" },
-  { id: "clues", label: "线索" },
+const DRAFT_PHASE_TABS: readonly { id: DraftViewTab; labelKey: string }[] = [
+  { id: "draft", labelKey: "storySimulation.draftTitle" },
+  { id: "report", labelKey: "storySimulation.reportTitle" },
+  { id: "timeline", labelKey: "components.storySim.phaseViews.tabTimeline" },
+  { id: "overview", labelKey: "components.storySim.phaseViews.tabProcessInspector" },
+  { id: "rumors", labelKey: "components.storySim.phaseViews.tabRumors" },
+  { id: "clues", labelKey: "components.storySim.phaseViews.tabClues" },
 ];
 
 function DraftTimelineTab({
@@ -295,7 +295,7 @@ function DraftTimelineTab({
   return (
     <div className="h-full overflow-y-auto p-3">
       <div className="mb-2 text-xs text-muted-foreground">
-        共 {timelineEvents.length} 条事件
+        {t("components.storySim.phaseViews.totalEvents", { count: timelineEvents.length })}
       </div>
       <div className="space-y-2">
         {timelineEvents.map((ev) => (
@@ -305,7 +305,7 @@ function DraftTimelineTab({
           >
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
-                节点{ev.nodeIndex + 1} · 第{ev.round}轮
+                {t("components.storySim.phaseViews.nodeRoundBadge", { node: ev.nodeIndex + 1, round: ev.round })}
               </span>
               <span className="text-muted-foreground">
                 {ev.actorName || t("storySimulation.system")}
@@ -322,7 +322,7 @@ function DraftTimelineTab({
         ))}
         {timelineEvents.length === 0 && (
           <div className="py-12 text-center text-sm text-muted-foreground">
-            暂无事件
+            {t("storySimulation.noEvents")}
           </div>
         )}
       </div>
@@ -361,7 +361,7 @@ export function DraftPhaseView({
               }`}
               onClick={() => onTabChange(item.id)}
             >
-              {item.label}
+              {t(item.labelKey)}
             </button>
           ))}
         </div>

@@ -26,9 +26,9 @@ export interface PromptRegistryPanelProps {
 }
 
 type PromptOverridePendingAction = { id: PromptOverrideId; kind: "save" | "reset" } | null
-type TranslateOrFn = (key: string, defaultValue: string, params?: Record<string, string | number>) => string
+type TranslateFn = (key: string, params?: Record<string, string | number>) => string
 
-function usePromptOverridesState(hasProject: boolean, trimmedProjectPath: string, tOr: TranslateOrFn) {
+function usePromptOverridesState(hasProject: boolean, trimmedProjectPath: string, translate: TranslateFn) {
   const [overrideStore, setOverrideStore] = useState<PromptOverridesStore>(createEmptyPromptOverridesStore)
   const hasLoadedOverridesRef = useRef(false)
   const mountedRef = useRef(true)
@@ -133,12 +133,12 @@ function usePromptOverridesState(hasProject: boolean, trimmedProjectPath: string
   const handleSaveOverride = async (descriptor: PromptOverrideDescriptor) => {
     const draft =
       draftTemplates[descriptor.id] ?? overrideStore.overrides[descriptor.id]?.template ?? descriptor.defaultTemplate
-    const notice = tOr("novel.promptRegistry.savedNotice", "已保存「{{label}}」覆盖模板", { label: descriptor.label })
+    const notice = translate("novel.promptRegistry.savedNotice", { label: descriptor.label })
     await runMutation(descriptor, "save", (p) => savePromptOverride(p, descriptor.id, draft), notice, false)
   }
 
   const handleResetOverride = async (descriptor: PromptOverrideDescriptor) => {
-    const notice = tOr("novel.promptRegistry.resetNotice", "已将「{{label}}」恢复默认", { label: descriptor.label })
+    const notice = translate("novel.promptRegistry.resetNotice", { label: descriptor.label })
     await runMutation(descriptor, "reset", (p) => resetPromptOverride(p, descriptor.id), notice, true)
   }
 
@@ -169,14 +169,18 @@ function PromptRegistryReadonlyList({
   expanded: string | null
   onToggle: (id: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
       <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
         <ListChecks className="h-4 w-4" />
-        提示词注册表（{resolved.length} 条 · {groups.length} 个场景）
+        {t("components.novelD.promptRegistryPanel.readonlyTitle", {
+          entryCount: resolved.length,
+          sceneCount: groups.length,
+        })}
       </h3>
       <p className="text-xs text-muted-foreground" data-testid="prompt-registry-scope">
-        预览是用占位符（«argN»）做的一次哨兵渲染，不是真实上下文；真值哨兵会绕过空值分支，读全局设置的片段（如输出语言指令）也会出现在预览里。
+        {t("components.novelD.promptRegistryPanel.scopeNotice")}
       </p>
       <ul className="flex flex-col gap-2">
         {groups.map((group) => (
@@ -194,13 +198,24 @@ function PromptRegistryReadonlyList({
                     onClick={() => onToggle(entry.id)}
                     className="inline-flex min-h-6 items-center text-left text-foreground hover:underline"
                   >
-                    {`${entry.id} · 检测到 ${entry.slotCount} 个槽位`}
-                    {entry.slotCountExceedsDeclared ? `（声明 ${entry.declaredParams}，含默认参数）` : ""}
-                    {entry.slotProbeCapped ? " · 可能有剩余参数" : ""}
+                    {t("components.novelD.promptRegistryPanel.entrySlots", {
+                      id: entry.id,
+                      slotCount: entry.slotCount,
+                    })}
+                    {entry.slotCountExceedsDeclared
+                      ? t("components.novelD.promptRegistryPanel.declaredWithDefaults", {
+                          count: entry.declaredParams,
+                        })
+                      : ""}
+                    {entry.slotProbeCapped ? t("components.novelD.promptRegistryPanel.restParamsSuffix") : ""}
                     {entry.preview === null
-                      ? " · 预览不可用"
+                      ? t("components.novelD.promptRegistryPanel.previewUnavailable")
                       : entry.truncated
-                        ? ` · 预览已截断${entry.missingSlots.length > 0 ? `，窗口内未出现 ${entry.missingSlots.join(" ")}` : ""}`
+                        ? entry.missingSlots.length > 0
+                          ? t("components.novelD.promptRegistryPanel.previewTruncatedWithMissing", {
+                              missing: entry.missingSlots.join(" "),
+                            })
+                          : t("components.novelD.promptRegistryPanel.previewTruncated")
                         : ""}
                   </button>
                   {expanded === entry.id ? (
@@ -218,8 +233,8 @@ function PromptRegistryReadonlyList({
         ))}
       </ul>
       <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-        <li data-testid="prompt-registry-na-usage">N/A：使用点统计（无「谁在何处调用」真源，不做估算）</li>
-        <li data-testid="prompt-registry-na-compose">N/A：场景组合预览（需真实上下文包，不在只读面板伪造）</li>
+        <li data-testid="prompt-registry-na-usage">{t("components.novelD.promptRegistryPanel.naUsage")}</li>
+        <li data-testid="prompt-registry-na-compose">{t("components.novelD.promptRegistryPanel.naCompose")}</li>
       </ul>
     </div>
   )
@@ -236,7 +251,7 @@ interface PromptOverrideItemCardProps {
   statusText?: string
   errorText?: string
   pendingAction: PromptOverridePendingAction
-  tOr: TranslateOrFn
+  translate: TranslateFn
   onToggle: () => void
   onChangeDraft: (value: string) => void
   onChangeSampleVar: (name: string, value: string) => void
@@ -247,13 +262,13 @@ interface PromptOverrideItemCardProps {
 function PromptOverrideActionButtons({
   descriptor,
   pendingAction,
-  tOr,
+  translate,
   onSave,
   onReset,
 }: {
   descriptor: PromptOverrideDescriptor
   pendingAction: PromptOverridePendingAction
-  tOr: TranslateOrFn
+  translate: TranslateFn
   onSave: () => void
   onReset: () => void
 }) {
@@ -269,8 +284,8 @@ function PromptOverrideActionButtons({
       >
         <Save className="mr-1 h-3.5 w-3.5" />
         {pendingAction?.id === descriptor.id && pendingAction.kind === "save"
-          ? tOr("novel.promptRegistry.savingAction", "保存中…")
-          : tOr("novel.promptRegistry.saveAction", "保存覆盖")}
+          ? translate("novel.promptRegistry.savingAction")
+          : translate("novel.promptRegistry.saveAction")}
       </Button>
       <Button
         type="button"
@@ -282,15 +297,15 @@ function PromptOverrideActionButtons({
       >
         <RotateCcw className="mr-1 h-3.5 w-3.5" />
         {pendingAction?.id === descriptor.id && pendingAction.kind === "reset"
-          ? tOr("novel.promptRegistry.resettingAction", "恢复中…")
-          : tOr("novel.promptRegistry.resetAction", "恢复默认")}
+          ? translate("novel.promptRegistry.resettingAction")
+          : translate("novel.promptRegistry.resetAction")}
       </Button>
     </div>
   )
 }
 
 function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
-  const { descriptor, hasProject, isCustomized, isOpen, pendingAction, tOr } = props
+  const { descriptor, hasProject, isCustomized, isOpen, pendingAction, translate } = props
   return (
     <li
       data-testid={`prompt-override-item-${descriptor.id}`}
@@ -313,7 +328,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
               data-testid={`prompt-override-legacy-badge-${descriptor.id}`}
               className="rounded border border-warning/30 bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-foreground"
             >
-              {tOr("novel.promptRegistry.legacyBadge", "历史兼容（未消费）")}
+              {translate("novel.promptRegistry.legacyBadge")}
             </span>
           ) : null}
           {isCustomized ? (
@@ -321,7 +336,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
               data-testid={`prompt-override-badge-${descriptor.id}`}
               className="rounded bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary"
             >
-              {tOr("novel.promptRegistry.customizedBadge", "已自定义")}
+              {translate("novel.promptRegistry.customizedBadge")}
             </span>
           ) : null}
         </div>
@@ -335,11 +350,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
               data-testid={`prompt-override-legacy-note-${descriptor.id}`}
               className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning-foreground"
             >
-              {descriptor.legacyNote ??
-                tOr(
-                  "novel.promptRegistry.legacyNotice",
-                  "历史兼容模板：当前深章/审稿主链路不消费此覆写，请改为编辑对应 deepChapter* 或 reviewChapterSystem。",
-                )}
+              {descriptor.legacyNote ?? translate("novel.promptRegistry.legacyNotice")}
             </p>
           ) : null}
           {descriptor.preservesStablePrefix ? (
@@ -347,15 +358,12 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
               data-testid={`prompt-override-prefix-note-${descriptor.id}`}
               className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground"
             >
-              {tOr(
-                "novel.promptRegistry.prefixCacheHint",
-                "前缀缓存保护：此阶段覆写严格拼在稳定大纲与上下文前缀之后，不破坏阶段二自动前缀缓存。",
-              )}
+              {translate("novel.promptRegistry.prefixCacheHint")}
             </p>
           ) : null}
           <div className="flex flex-col gap-1">
             <Label htmlFor={`prompt-override-editor-${descriptor.id}`} className="text-xs font-medium">
-              {tOr("novel.promptRegistry.templateLabel", "提示词模板（支持 {{var}} 占位符）")}
+              {translate("novel.promptRegistry.templateLabel")}
             </Label>
             <Textarea
               id={`prompt-override-editor-${descriptor.id}`}
@@ -369,7 +377,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
           </div>
           <div className="flex flex-col gap-1.5">
             <p className="text-xs font-medium text-foreground">
-              {tOr("novel.promptRegistry.variablesHeading", "样例变量（零 Key 实时预览）")}
+              {translate("novel.promptRegistry.variablesHeading")}
             </p>
             <div className="grid gap-1.5 sm:grid-cols-2">
               {descriptor.variables.map((variable) => (
@@ -393,7 +401,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
           </div>
           <div className="flex flex-col gap-1">
             <p className="text-xs font-medium text-foreground">
-              {tOr("novel.promptRegistry.previewHeading", "实时渲染预览")}
+              {translate("novel.promptRegistry.previewHeading")}
             </p>
             <pre
               data-testid={`prompt-override-preview-${descriptor.id}`}
@@ -416,7 +424,7 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
             <PromptOverrideActionButtons
               descriptor={descriptor}
               pendingAction={pendingAction}
-              tOr={tOr}
+              translate={translate}
               onSave={props.onSave}
               onReset={props.onReset}
             />
@@ -429,8 +437,8 @@ function PromptOverrideItemCard(props: PromptOverrideItemCardProps) {
 
 export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPanelProps) {
   const { t } = useTranslation()
-  const tOr = useCallback<TranslateOrFn>(
-    (key, defaultValue, params) => t(key, { defaultValue, ...params }) as string,
+  const translate = useCallback<TranslateFn>(
+    (key, params) => t(key, params) as string,
     [t],
   )
   const resolved = useMemo(() => (entries ? [...entries] : listPromptRegistry()), [entries])
@@ -438,7 +446,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
   const [expanded, setExpanded] = useState<string | null>(null)
   const trimmedProjectPath = (projectPath ?? "").trim()
   const hasProject = trimmedProjectPath.length > 0
-  const state = usePromptOverridesState(hasProject, trimmedProjectPath, tOr)
+  const state = usePromptOverridesState(hasProject, trimmedProjectPath, translate)
 
   return (
     <section data-testid="prompt-registry-panel" className="flex flex-col gap-3">
@@ -453,23 +461,17 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
         className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2.5"
       >
         <p className="text-xs font-semibold text-foreground">
-          {tOr("novel.promptRegistry.overridesTitle", "项目提示词覆盖编辑器（PromptLab · {{count}} 项）", {
+          {translate("novel.promptRegistry.overridesTitle", {
             count: PROMPT_OVERRIDE_DESCRIPTORS.length,
           })}
         </p>
         {hasProject ? (
           <p data-testid="prompt-registry-writable-notice" className="text-xs text-muted-foreground">
-            {tOr(
-              "novel.promptRegistry.writableNotice",
-              "自定义覆盖将原子写入 .novel/prompt-overrides.json（零 API Key 实时变量预览）；未自定义条目保持系统默认。",
-            )}
+            {translate("novel.promptRegistry.writableNotice")}
           </p>
         ) : (
           <p data-testid="prompt-registry-readonly-notice" className="text-xs text-muted-foreground">
-            {tOr(
-              "novel.promptRegistry.readonlyNotice",
-              "当前未打开项目（只读模式）：可查看默认模板并试填占位变量预览渲染，打开小说项目后才能编辑保存至 .novel/prompt-overrides.json。",
-            )}
+            {translate("novel.promptRegistry.readonlyNotice")}
           </p>
         )}
         <ul className="flex flex-col gap-1.5">
@@ -491,7 +493,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                 statusText={state.feedbackById[descriptor.id]}
                 errorText={state.errorById[descriptor.id]}
                 pendingAction={state.pendingAction}
-                tOr={tOr}
+                translate={translate}
                 onToggle={() =>
                   state.setExpandedOverrideId((prev) => (prev === descriptor.id ? null : descriptor.id))
                 }

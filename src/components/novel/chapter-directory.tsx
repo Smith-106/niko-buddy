@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { BookText, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
@@ -93,7 +94,7 @@ async function mapWithConcurrency<T, R>(
 /** 一次搜索捞取全部分卷页（失败 → 空数组降级为未分组平铺）。 */
 async function loadVolumeMetas(projectPath: string): Promise<VolumeMeta[]> {
   try {
-    const hits = await searchWiki(projectPath, "volume 第 卷 chapter_range")
+    const hits = await searchWiki(projectPath, i18n.t("components.novelB.chapterDirectory.volumeSearchQuery"))
     const volumeSlice = hits.slice(0, 24)
     const volumeContents = await mapWithConcurrency(
       volumeSlice,
@@ -346,7 +347,7 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
             onClick={handleRetry}
             className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 text-xs hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {t("common.retry", { defaultValue: "重试" })}
+            {t("common.retry")}
           </button>
         </div>
       ) : !data || total === 0 ? (
@@ -361,7 +362,7 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
           {data.outlines.length > 0 && (
             <ChapterDirectorySection
               testId="chapter-directory-outline-track"
-              summary={`大纲轨（${data.outlines.length}）`}
+              summary={t("components.novelB.chapterDirectory.outlineTrackSummary", { count: data.outlines.length })}
               rows={data.outlines}
               defaultOpen
               onOpen={handleOpen}
@@ -375,7 +376,9 @@ export function ChapterDirectory({ loader = loadChapterDirectory }: ChapterDirec
                 g.meta ? `chapter-directory-volume-${g.meta.volumeNumber}` : "chapter-directory-volume-ungrouped"
               }
               summary={
-                g.meta ? `第${g.meta.volumeNumber}卷 ${g.meta.title}（${g.rows.length}章）` : `未分卷（${g.rows.length}章）`
+                g.meta
+                  ? t("components.novelB.chapterDirectory.volumeSummary", { volumeNumber: g.meta.volumeNumber, title: g.meta.title, count: g.rows.length })
+                  : t("components.novelB.chapterDirectory.ungroupedSummary", { count: g.rows.length })
               }
               rows={g.rows}
               onOpen={handleOpen}

@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@/test-helpers/component-tes
 import { cleanup } from "@testing-library/react"
 import { DirectorView } from "./director-view"
 import enJson from "@/i18n/en.json"
+import zhJson from "@/i18n/zh.json"
 import { createDirectorPipeline } from "@/lib/novel/director"
 import type { DirectorPipelineState, DirectorPersistedFile } from "@/lib/novel/director"
 
@@ -56,8 +57,8 @@ const INTERPOLATED_DIRECTOR_KEYS = new Set([
   "directorPanel.logBlueprintDone",
 ])
 
-function lookupEnKey(key: string): string | undefined {
-  let cur: unknown = enJson
+function lookupLocaleKey(dict: unknown, key: string): string | undefined {
+  let cur: unknown = dict
   for (const part of key.split(".")) {
     if (cur && typeof cur === "object" && part in (cur as Record<string, unknown>)) {
       cur = (cur as Record<string, unknown>)[part]
@@ -73,14 +74,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (k: string, opts?: Record<string, unknown>) => {
       if (mocks.useEnglishLocale) {
-        const raw = lookupEnKey(k) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : k)
+        const raw = lookupLocaleKey(enJson, k) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : k)
         if (!opts) return raw
         return raw.replace(/\{\{(\w+)\}\}/g, (_m, name: string) =>
           opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
         )
       }
       if (!INTERPOLATED_DIRECTOR_KEYS.has(k)) return k
-      const base = typeof opts?.defaultValue === "string" ? opts.defaultValue : k
+      const base = lookupLocaleKey(zhJson, k) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : k)
       if (!opts) return base
       return base.replace(/\{\{(\w+)\}\}/g, (_m, name: string) =>
         opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
