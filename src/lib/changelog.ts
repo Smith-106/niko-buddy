@@ -15,6 +15,21 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.7（2026-12-23）：fix-forward 发布流水线收口补丁，修正 build.yml PowerShell 双引号字符串内的中文弯引号解析错误并同步发行清单与模块图谱，完成纯 Windows x64 未签名开源正式 Release 交付。
+    version: "2.50.7",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Replaced typographic curly double quotes inside the PowerShell unsigned-release notice string in the Windows release workflow so pwsh parses every build step cleanly.",
+        "Synchronized all release version manifests, bilingual download documentation, and the generated module atlas for the official Windows x64 open-source release.",
+      ],
+      zh: [
+        "将 Windows 发布流水线开源未签名提示字符串内的中文弯引号替换为直角引号，彻底消除 PowerShell 语法解析失败，确保打包与 Draft Release 阶段顺利完成。",
+        "统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。",
+      ],
+    },
+  },
+  {
     // 2.50.6（2026-12-23）：fix-forward 全绿 CI 收口补丁，去重搜索缓存 FIFO 淘汰、修复 exemplar_commands 异步单测并发抖动并补齐 Linux Rust 行覆盖率余量，完成纯 Windows x64 未签名开源正式 Release 交付。
     version: "2.50.6",
     date: "2026-12-23",

@@ -8,17 +8,17 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 ## 获取最新版本
 
 <!-- release-sync:latest:start -->
-**v2.50.6**（2026-12-23 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
+**v2.50.7**（2026-12-23 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
 
-- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.50.6` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
-  - Windows x64 安装包：`niko-buddy_2.50.6_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.50.6_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.50.6_windows_X64_portable.zip`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.50.6_sbom.cdx.json`
+- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.50.7` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
+  - Windows x64 安装包：`niko-buddy_2.50.7_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.50.7_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.50.7_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.50.7_sbom.cdx.json`
   - Authenticode 签名说明：官方当前采用开源未签名 Windows x64 发行模式（暂不附带商业 Windows Authenticode 证书，首次安装可能弹出 SmartScreen 提示）；应用内自动更新固定由 Ed25519 `.sig` 校验，请结合 `SHA256SUMS.txt` 与 SLSA 溯源核对完整性
 
-### v2.50.6 更新要点
+### v2.50.7 更新要点
 
-- 去重搜索缓存 FIFO 淘汰实现、为 exemplar_commands 异步单测补齐全局串行锁以根治并发抖动，并补齐文件对话框、传输回滚、参考包检索与 MCP 服务的跨平台及 Unix Rust 单测覆盖率余量。
+- 将 Windows 发布流水线开源未签名提示字符串内的中文弯引号替换为直角引号，彻底消除 PowerShell 语法解析失败，确保打包与 Draft Release 阶段顺利完成。
 - 统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。
 <!-- release-sync:latest:end -->
 
@@ -34,13 +34,13 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前主干版本为 **v2.50.6**（2026-12-23 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.50.6` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
+当前主干版本为 **v2.50.7**（2026-12-23 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.50.7` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
 
-预期资产文件名：`niko-buddy_2.50.6_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
+预期资产文件名：`niko-buddy_2.50.7_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
 
 ## 便携版
 
-预期资产文件名：`niko-buddy_2.50.6_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
+预期资产文件名：`niko-buddy_2.50.7_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
 <!-- release-sync:assets:end -->
 
 ## 系统要求

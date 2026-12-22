@@ -7,6 +7,15 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.7] - 2026-12-23
+
+> 面向 `v2.50.6` 的发布流水线收口补丁（fix-forward）：修正 `.github/workflows/build.yml` 中 PowerShell 双引号字符串内中文弯引号引发的语法解析失败，在全部 14 项 `Release CI Gate` 全绿的基础上闭合纯 Windows x64 未签名开源打包与正式 Release 交付。
+
+### Fixed
+
+- **Windows 发行流水线 PowerShell 解析修复**：将 `.github/workflows/build.yml` 开源未签名发行提示中的中文弯引号替换为直角引号「未知发布者」，消除 `pwsh` 将弯引号误判为字符串闭合符导致的 `ParserError`，并完成全部 `pwsh` 步骤 AST 语法校验。
+- **发行清单与模块图谱同步**：统一更新全套版本单源清单、下载文档与 `module-atlas.generated.json`，所有静态门禁与生成物检查零偏差。
+
 ## [2.50.6] - 2026-12-23
 
 > 面向 `v2.50.5` 的全绿 CI 发行收口补丁（fix-forward）：去重搜索缓存 FIFO 淘汰实现、为 `exemplar_commands` 异步单测补齐全局串行锁消除并发抖动，并补齐 Linux Rust 跨模块行/函数覆盖率余量，闭合全部 14 项 `Release CI Gate` 门禁，完成纯 Windows x64 未签名开源正式 Release 交付。
