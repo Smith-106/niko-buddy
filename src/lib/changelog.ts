@@ -15,6 +15,21 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.50.6（2026-12-23）：fix-forward 全绿 CI 收口补丁，去重搜索缓存 FIFO 淘汰、修复 exemplar_commands 异步单测并发抖动并补齐 Linux Rust 行覆盖率余量，完成纯 Windows x64 未签名开源正式 Release 交付。
+    version: "2.50.6",
+    date: "2026-12-23",
+    highlights: {
+      en: [
+        "Deduplicated search-cache FIFO eviction into a shared helper, serialized the exemplar command async roundtrip test to eliminate concurrent fail-closed flakiness, and expanded cross-platform and Unix Rust unit test coverage across dialog, transfer, reference-pack, and MCP server modules.",
+        "Synchronized all release version manifests, bilingual download documentation, and the generated module atlas for the official Windows x64 open-source release.",
+      ],
+      zh: [
+        "去重搜索缓存 FIFO 淘汰实现、为 exemplar_commands 异步单测补齐全局串行锁以根治并发抖动，并补齐文件对话框、传输回滚、参考包检索与 MCP 服务的跨平台及 Unix Rust 单测覆盖率余量。",
+        "统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。",
+      ],
+    },
+  },
+  {
     // 2.50.5（2026-12-23）：fix-forward 全绿 CI 收口补丁，修正 Unix cli_resolver .ps1 路径引号边界单测并同步发行清单与模块图谱，完成纯 Windows x64 未签名开源正式 Release 交付。
     version: "2.50.5",
     date: "2026-12-23",

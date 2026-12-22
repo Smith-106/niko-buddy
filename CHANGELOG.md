@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.50.6] - 2026-12-23
+
+> 面向 `v2.50.5` 的全绿 CI 发行收口补丁（fix-forward）：去重搜索缓存 FIFO 淘汰实现、为 `exemplar_commands` 异步单测补齐全局串行锁消除并发抖动，并补齐 Linux Rust 跨模块行/函数覆盖率余量，闭合全部 14 项 `Release CI Gate` 门禁，完成纯 Windows x64 未签名开源正式 Release 交付。
+
+### Fixed
+
+- **搜索缓存 FIFO 淘汰去重与单测并发隔离**：提取 `canon/search_io.rs` 共享 `evict_oldest_entry` 辅助函数消除重复淘汰分支，并在 `exemplar_commands_tests.rs` 异步往返单测补充 `global_test_serial_async()` 隔离，根治并发 `TRUSTED_WORKSPACES_FAIL_CLOSED` 抖动。
+- **Linux Rust 行覆盖率棘轮余量补齐**：在 `fs_dialog`、`fs_transfer`、`reference_pack`、`mcp_server/handle` 与 `app_settings` 补齐跨平台与 Unix 边界单测，在不放松任何基线的前提下确保 Linux `rust-coverage` 三维指标（regions/functions/lines）全部留足余量通过。
+- **发行清单与模块图谱同步**：统一更新全套版本单源清单、下载文档与 `module-atlas.generated.json`，所有静态门禁与生成物检查零偏差。
+
 ## [2.50.5] - 2026-12-23
 
 > 面向 `v2.50.4` 的全绿 CI 发行收口补丁（fix-forward）：修正 Unix 平台 `cli_resolver` `.ps1` 路径边界单测的引号测试输入，闭合全部 14 项 `Release CI Gate` 门禁，完成纯 Windows x64 未签名开源正式 Release 交付。
