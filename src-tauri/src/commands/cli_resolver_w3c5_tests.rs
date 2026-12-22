@@ -242,7 +242,8 @@ mod unix_w3c5 {
         );
 
         assert!(!is_powershell_script_path(Path::new("/")));
-        assert!(is_powershell_script_path(Path::new("'script.PS1'. ")));
+        assert!(is_powershell_script_path(Path::new("'script.PS1.'")));
+        assert!(is_powershell_script_path(Path::new(" \"script.ps1 \" ")));
         assert!(!is_powershell_script_path(Path::new("agent")));
     }
 }
