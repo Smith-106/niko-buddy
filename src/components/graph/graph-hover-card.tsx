@@ -7,9 +7,9 @@
  * 节点名、类型胶囊、High Impact 核心枢纽标记、PageRank 影响力进度条、社区归属、连接数与距焦点跳数。
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Sparkles, Zap, Users, Network, Route } from "lucide-react"
+import { Sparkles, Zap, Users, Network, Route, X } from "lucide-react"
 import type { CommunityInfo, GraphEdge, GraphNode } from "@/lib/wiki-graph"
 import type { PageRankEntry, PageRankResult } from "@/lib/graph-algorithms"
 import { COMMUNITY_COLORS, NODE_TYPE_COLORS, getReadableAccentColor, hexToRgba } from "@/lib/graph-style"
@@ -36,13 +36,15 @@ export function createGraphHoverChannel(): GraphHoverChannel {
 }
 
 interface GraphHoverCardProps {
-  readonly node: GraphNode | null
+  readonly node: GraphNode
   readonly nodeTypeLabels: Readonly<Record<string, string>>
   readonly community: CommunityInfo | null
   readonly pageRank: PageRankEntry | null
   readonly hopsFromFocus: number | null
   readonly relationCount: number
   readonly isDarkTheme?: boolean
+  readonly onDismiss: () => void
+  readonly cardRef: React.RefObject<HTMLDivElement | null>
 }
 
 function GraphHoverCard({
@@ -53,9 +55,10 @@ function GraphHoverCard({
   hopsFromFocus,
   relationCount,
   isDarkTheme = false,
+  onDismiss,
+  cardRef,
 }: GraphHoverCardProps) {
   const { t } = useTranslation()
-  if (!node) return null
 
   const typeLabel = nodeTypeLabels[node.type] ?? node.type
   const typeColor = NODE_TYPE_COLORS[node.type] ?? "#94a3b8"
@@ -68,8 +71,12 @@ function GraphHoverCard({
 
   return (
     <div
+      ref={cardRef}
+      role="tooltip"
+      aria-live="polite"
+      tabIndex={-1}
       data-testid="graph-hover-card"
-      className="pointer-events-none absolute right-3 bottom-14 z-20 w-64 rounded-xl border border-border/80 bg-background/95 p-3 text-xs elevation-3 backdrop-blur-md"
+      className="pointer-events-auto absolute right-3 bottom-14 z-50 w-64 rounded-xl border border-border/80 bg-background/95 p-3 text-xs elevation-3 backdrop-blur-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex items-start gap-2">
         <span
@@ -97,6 +104,15 @@ function GraphHoverCard({
             )}
           </div>
         </div>
+        <button
+          type="button"
+          data-testid="graph-hover-card-dismiss"
+          aria-label={t("graph.nmem.dismissTooltip")}
+          onClick={onDismiss}
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+        </button>
       </div>
 
       <div className="mt-2.5 space-y-1.5 border-t border-border/60 pt-2">
@@ -183,20 +199,59 @@ export function GraphHoverCardLive({
   hopsMap,
 }: GraphHoverCardLiveProps) {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => channel.subscribe(setHoveredNodeId), [channel])
 
+  useEffect(() => {
+    if (!hoveredNodeId || suppressed) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") channel.emit(null)
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (cardRef.current && target && cardRef.current.contains(target)) return
+      channel.emit(null)
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    document.addEventListener("mousedown", handlePointerDown)
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown)
+      document.removeEventListener("mousedown", handlePointerDown)
+    }
+  }, [channel, hoveredNodeId, suppressed])
+
+  const nodeMap = useMemo(() => {
+    const map = new Map<string, GraphNode>()
+    for (const n of displayNodes) map.set(n.id, n)
+    return map
+  }, [displayNodes])
+
+  const communityMap = useMemo(() => {
+    const map = new Map<number, CommunityInfo>()
+    for (const c of communities) map.set(c.id, c)
+    return map
+  }, [communities])
+
+  const degreeMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const edge of allEdges) {
+      map.set(edge.source, (map.get(edge.source) ?? 0) + 1)
+      if (edge.target !== edge.source) {
+        map.set(edge.target, (map.get(edge.target) ?? 0) + 1)
+      }
+    }
+    return map
+  }, [allEdges])
+
   if (suppressed || !hoveredNodeId) return null
-  const node = displayNodes.find((n) => n.id === hoveredNodeId) ?? null
+  const node = nodeMap.get(hoveredNodeId) ?? null
   if (!node) return null
 
-  const community = communities.find((c) => c.id === node.community) ?? null
+  const community = communityMap.get(node.community) ?? null
   const pageRank = pageRankResult ? (pageRankResult.entries.get(node.id) ?? null) : null
   const hopsFromFocus = focusActive ? (hopsMap.get(node.id) ?? null) : null
-  const relationCount = allEdges.reduce(
-    (acc, e) => (e.source === node.id || e.target === node.id ? acc + 1 : acc),
-    0,
-  )
+  const relationCount = degreeMap.get(node.id) ?? 0
 
   return (
     <GraphHoverCard
@@ -207,6 +262,8 @@ export function GraphHoverCardLive({
       hopsFromFocus={hopsFromFocus}
       relationCount={relationCount}
       isDarkTheme={isDarkTheme}
+      onDismiss={() => channel.emit(null)}
+      cardRef={cardRef}
     />
   )
 }

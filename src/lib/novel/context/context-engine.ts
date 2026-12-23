@@ -616,7 +616,7 @@ async function buildContextPackFromRawData(
     loadCommunitySummaryText(context.projectPath, {
       novelConfig: context.novelConfig,
     }),
-    loadBookRulesPromptFragment(context.projectPath, readCache, context.recordGap),
+    loadBookRulesPromptFragment(context.projectPath, readCache, context.recordGap, context.chapterNumber),
     loadTimelinePromptFragment(context.projectPath, readCache, context.chapterNumber, context.recordGap),
     resolveDerivedStoreSections(context.projectPath, context.recordGap),
   ])

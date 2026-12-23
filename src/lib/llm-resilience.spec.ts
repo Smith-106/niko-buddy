@@ -346,4 +346,51 @@ describe("ModelHealthRegistry — Cross-Request OOM TTL & Keepalive Cooldown", (
     resetModelHealthRegistry()
     expect(getModelHealthSnapshot()).toEqual({})
   })
+
+  it("W2-6: supports 3-state healthy/degraded/unhealthy health probes and never skips the last candidate", () => {
+    const registry = new ModelHealthRegistry({ ttlMs: 60_000 })
+    const t0 = 100_000
+    expect(registry.getModelHealthState("openai", "m1", t0)).toBe("healthy")
+
+    // 探测超时仅降权为 degraded，不置 unhealthy，也不破坏 promptLimitTokens（无 OOM 时仍返回 undefined）
+    const degraded = registry.recordProbeTimeout("openai", "m1", t0)
+    expect(degraded.state).toBe("degraded")
+    expect(degraded.probeTimeoutCount).toBe(1)
+    expect(registry.getModelHealthState("openai", "m1", t0 + 1)).toBe("degraded")
+    expect(registry.getLearnedPromptLimit("openai", "m1", t0 + 1)).toBeUndefined()
+
+    // 硬失败置为 unhealthy
+    const unhealthy = registry.recordHardFailure("openai", "m2", t0 + 10)
+    expect(unhealthy.state).toBe("unhealthy")
+    expect(unhealthy.hardFailureCount).toBe(1)
+    expect(registry.getModelHealthState("openai", "m2", t0 + 11)).toBe("unhealthy")
+
+    // 排序：healthy 优先、其次 degraded；存在健康/降权候选时跳过 unhealthy
+    expect(registry.selectCandidateModels("openai", ["m2", "m1", "m3", "m1", " "], t0 + 20)).toEqual(["m3", "m1"])
+
+    // 仅剩 degraded 候选时绝不跳过
+    expect(registry.selectCandidateModels("openai", ["m1"], t0 + 20)).toEqual(["m1"])
+
+    // 全部为 unhealthy 时保留原序兜底，绝不返回空列表
+    registry.recordHardFailure("openai", "m3", t0 + 25)
+    expect(registry.selectCandidateModels("openai", ["m2", "m3"], t0 + 30)).toEqual(["m2", "m3"])
+
+    // 恢复为 healthy
+    const recovered = registry.recordHealthy("openai", "m1", t0 + 40)
+    expect(recovered.state).toBe("healthy")
+    expect(registry.selectCandidateModels("openai", ["m2", "m1"], t0 + 45)).toEqual(["m1"])
+
+    // TTL 过期后恢复默认 healthy；覆盖默认 now 与非法 now 兜底以及 OOM 合并
+    expect(registry.getModelHealthState("openai", "m2", t0 + 70_000)).toBe("healthy")
+    const liveReg = new ModelHealthRegistry()
+    liveReg.recordProbeTimeout("openai", "live-m")
+    liveReg.recordOomPromptLimit("openai", "live-m", 4_096)
+    expect(liveReg.getModelHealthState("openai", "live-m")).toBe("degraded")
+    expect(liveReg.getLearnedPromptLimit("openai", "live-m")).toBe(4_096)
+    liveReg.recordHardFailure("openai", "live-m", Number.NaN)
+    expect(liveReg.getModelHealthState("openai", "live-m")).toBe("unhealthy")
+    liveReg.recordHealthy("openai", "live-m")
+    expect(liveReg.selectCandidateModels("openai", ["live-m", "live-b"])).toEqual(["live-m", "live-b"])
+    expect(liveReg.selectCandidateModels("openai", [])).toEqual([])
+  })
 })

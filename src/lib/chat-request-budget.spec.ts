@@ -575,4 +575,116 @@ describe("P1 82%→55% 双水位滞后压缩协同（Hysteresis Compaction）", 
     }
     expect(starts).toEqual([3, 3, 3, 6, 6, 6])
   })
+
+  it("W2-6: 压缩触发后在动态尾部追加指令重述锚点且 100% 保持 BP1 前缀引用不变", () => {
+    const systemMsg: ChatMessage = {
+      role: "system",
+      content: [{ type: "text", text: "正史规则：严禁违背。", cacheControl: true }],
+    }
+    const baseHistory: ChatMessage[] = [
+      systemMsg,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `第${idx}轮记录：${"甲".repeat(85)}`,
+      })),
+      { role: "user", content: "当前指令：续写主线" },
+    ]
+
+    // 默认启用尾部锚点，BP1 system 引用严格不变
+    const withDefault = compactMessagesWithHysteresis(baseHistory, { maxContextTokens: 1000 })
+    expect(withDefault.compacted).toBe(true)
+    expect(withDefault.tailAnchorApplied).toBe(true)
+    expect(withDefault.messages[0]).toBe(systemMsg)
+    expect(withDefault.tokensAfter).toBeLessThanOrEqual(550)
+    expect(String(withDefault.messages[withDefault.messages.length - 1]?.content)).toContain("[Compaction Anchor]")
+
+    // 自定义锚点 + 幂等（已包含时不重复追加）
+    const customAnchor = "[重述] 严格按大纲推进"
+    const withCustom = compactMessagesWithHysteresis(baseHistory, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: customAnchor,
+    })
+    expect(withCustom.tailAnchorApplied).toBe(true)
+    expect(String(withCustom.messages[withCustom.messages.length - 1]?.content)).toContain(customAnchor)
+
+    // 末条消息已含相同锚点时不重复追加（字符串 & 内容块）
+    const alreadyAnchored: ChatMessage[] = [
+      ...baseHistory.slice(0, -1),
+      { role: "user", content: `续写主线\n\n${customAnchor}` },
+    ]
+    const idempotentStr = compactMessagesWithHysteresis(alreadyAnchored, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: customAnchor,
+    })
+    expect(idempotentStr.tailAnchorApplied).toBe(false)
+
+    const alreadyAnchoredBlocks: ChatMessage[] = [
+      ...baseHistory.slice(0, -1),
+      { role: "user", content: [{ type: "text", text: `多块\n\n${customAnchor}` }] },
+    ]
+    const idempotentBlocks = compactMessagesWithHysteresis(alreadyAnchoredBlocks, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: customAnchor,
+    })
+    expect(idempotentBlocks.tailAnchorApplied).toBe(false)
+
+    // 数组内容块 user 尾部追加
+    const blockHistory: ChatMessage[] = [
+      systemMsg,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `记录${idx}：${"乙".repeat(85)}`,
+      })),
+      { role: "user", content: [{ type: "text", text: "多块用户指令" }] },
+    ]
+    const withBlocks = compactMessagesWithHysteresis(blockHistory, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: customAnchor,
+    })
+    expect(withBlocks.tailAnchorApplied).toBe(true)
+    const lastBlocks = withBlocks.messages[withBlocks.messages.length - 1]?.content as ContentBlock[]
+    expect(lastBlocks[lastBlocks.length - 1]).toEqual({ type: "text", text: `\n\n${customAnchor}` })
+
+    // 末尾非 user 消息时在尾部新增 user 锚点消息
+    const trailingAssistant: ChatMessage[] = [
+      systemMsg,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `记录${idx}：${"丙".repeat(85)}`,
+      })),
+      { role: "assistant", content: "工具调用完成" },
+    ]
+    const withAssistantTail = compactMessagesWithHysteresis(trailingAssistant, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: customAnchor,
+    })
+    expect(withAssistantTail.tailAnchorApplied).toBe(true)
+    expect(withAssistantTail.messages[withAssistantTail.messages.length - 1]).toEqual({
+      role: "user",
+      content: customAnchor,
+    })
+
+    // 传 false 或空白字符串时禁用锚点
+    const disabled = compactMessagesWithHysteresis(baseHistory, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: false,
+    })
+    expect(disabled.tailAnchorApplied).toBe(false)
+    expect(String(disabled.messages[disabled.messages.length - 1]?.content)).not.toContain("[Compaction Anchor]")
+
+    const blankDisabled = compactMessagesWithHysteresis(baseHistory, {
+      maxContextTokens: 1000,
+      tailAnchorInstruction: "   ",
+    })
+    expect(blankDisabled.tailAnchorApplied).toBe(false)
+
+    // 极小目标预算不足以容纳尾部锚点时自动跳过锚点（不突破目标水位）
+    const tightAnchor = compactMessagesWithHysteresis(baseHistory, {
+      maxContextTokens: 1000,
+      scaffoldTokens: 540,
+      tailAnchorInstruction: "超长锚点".repeat(30),
+    })
+    expect(tightAnchor.compacted).toBe(true)
+    expect(tightAnchor.tailAnchorApplied).toBe(false)
+  })
 })

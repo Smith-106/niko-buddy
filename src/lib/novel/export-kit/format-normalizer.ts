@@ -651,7 +651,7 @@ export function formatNormalize(rawText: string, options: FormatNormalizeOptions
 
   if (options.enablePangu) {
     const before = text
-    text = pangu.spacingText(text)
+    text = pangu.spaceText(text)
     if (text.length > before.length) {
       panguSpaced = Math.max(0, text.split(" ").length - before.split(" ").length)
     }

@@ -10,7 +10,7 @@
  * - 点击任意人物节点可双向联动选中编辑工位。
  */
 
-import { memo, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -29,6 +29,8 @@ import "@xyflow/react/dist/style.css"
 import { Users } from "lucide-react"
 import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
 import { useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
+import { assignParallelEdgeLanes, IncrementalNodeBBoxCache } from "./canvas-layout-utils"
+import { useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 
 export type RelationTone = "ally" | "rival" | "bond" | "neutral"
 
@@ -364,6 +366,7 @@ function CharacterRelationCanvasBody({
   tall,
   palette,
   onSelectCharacter,
+  onViewportChange,
 }: {
   nodes: Array<Node<CharacterFlowNodeData>>
   styledEdges: Edge[]
@@ -371,6 +374,7 @@ function CharacterRelationCanvasBody({
   tall: boolean
   palette: VisualThemePalette
   onSelectCharacter?: (characterId: string) => void
+  onViewportChange?: (viewport: CanvasViewportSnapshot) => void
 }) {
   const { t } = useTranslation()
   if (nodes.length === 0) {
@@ -422,6 +426,9 @@ function CharacterRelationCanvasBody({
         nodesDraggable={false}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
+        onMoveEnd={(_event, viewport) => {
+          onViewportChange?.({ x: viewport.x, y: viewport.y, zoom: viewport.zoom })
+        }}
         onNodeClick={(_event, node) => {
           const cid = (node.data as CharacterFlowNodeData)?.characterId
           if (cid) onSelectCharacter?.(cid)
@@ -460,6 +467,8 @@ export function CharacterRelationSection({
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
   const [toneFilter, setToneFilter] = useState<RelationTone | "all">("all")
+  const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
+  const bboxCacheRef = useRef<IncrementalNodeBBoxCache | null>(null)
 
   const merged = useMemo(
     () =>
@@ -484,28 +493,41 @@ export function CharacterRelationSection({
     [activeCharacterId, merged.characters, merged.edges, t, toneFilter],
   )
 
-  const styledEdges = useMemo<Edge[]>(
-    () =>
-      edges.map((edge) => {
-        const stroke = toneStrokeColor(edge.data.tone, palette)
-        return {
-          ...edge,
-          zIndex: 10,
-          markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
-          markerStart: edge.markerStart
-            ? { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke }
-            : undefined,
-          style: { stroke, strokeWidth: 1.75 },
-          labelStyle: { fill: palette.foreground, fontSize: 11, fontWeight: 500 },
-          labelBgStyle: { fill: palette.card, fillOpacity: 0.98, stroke: palette.border },
-          labelBgPadding: [6, 3] as [number, number],
-          labelBgBorderRadius: 6,
-        }
-      }),
-    [edges, palette],
-  )
+  const styledEdges = useMemo<Edge[]>(() => {
+    const lanes = assignParallelEdgeLanes(edges)
+    return edges.map((edge) => {
+      const stroke = toneStrokeColor(edge.data.tone, palette)
+      const lane = lanes.get(edge.id)
+      return {
+        ...edge,
+        zIndex: 10,
+        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
+        markerStart: edge.markerStart
+          ? { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke }
+          : undefined,
+        style: { stroke, strokeWidth: 1.75 },
+        labelStyle: {
+          fill: palette.foreground,
+          fontSize: 11,
+          fontWeight: 500,
+          transform: lane && lane.labelOffsetY !== 0 ? `translateY(${lane.labelOffsetY}px)` : undefined,
+        },
+        labelBgStyle: { fill: palette.card, fillOpacity: 0.98, stroke: palette.border },
+        labelBgPadding: [6, 3] as [number, number],
+        labelBgBorderRadius: 6,
+      }
+    })
+  }, [edges, palette])
 
   const flowEnabled = typeof window !== "undefined" && typeof ResizeObserver !== "undefined"
+  useCanvasPagehideFlush("character-relation", () => viewportRef.current, flowEnabled)
+  useEffect(() => {
+    if (!bboxCacheRef.current) bboxCacheRef.current = new IncrementalNodeBBoxCache()
+    bboxCacheRef.current.syncNodes(
+      nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: 152, height: 60 })),
+      `char:${palette.isDark ? "dark" : "light"}:${toneFilter}`,
+    )
+  }, [nodes, palette.isDark, toneFilter])
   const filterTabs: ReadonlyArray<{ id: RelationTone | "all"; label: string }> = [
     { id: "all", label: t("novel.characterRelation.filterAll") },
     { id: "ally", label: t("novel.characterRelation.filterAlly") },
@@ -561,6 +583,9 @@ export function CharacterRelationSection({
         tall={tall}
         palette={palette}
         onSelectCharacter={onSelectCharacter}
+        onViewportChange={(vp) => {
+          viewportRef.current = vp
+        }}
       />
     </section>
   )

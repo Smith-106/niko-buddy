@@ -387,6 +387,8 @@ export function assertSalvageAllowedForGate<T>(
 export const DEFAULT_MODEL_HEALTH_TTL_MS = 30 * 60 * 1000
 export const DEFAULT_KEEPALIVE_COOLDOWN_MS = 5 * 60 * 1000
 
+export type ModelHealthState = "healthy" | "degraded" | "unhealthy"
+
 export interface ModelHealthRecord {
   key: string
   provider: string
@@ -397,6 +399,11 @@ export interface ModelHealthRecord {
   keepaliveCooldownMs: number
   keepaliveCooldownUntil: number
   expiresAt: number
+  /** W2-6 运行期三态健康标记（探测超时仅降权为 degraded，绝不跳过末候选）。 */
+  state?: ModelHealthState
+  probeTimeoutCount?: number
+  hardFailureCount?: number
+  lastProbeAt?: number
 }
 
 export interface ModelHealthRegistryOptions {
@@ -452,7 +459,9 @@ export class ModelHealthRegistry {
     const key = ModelHealthRegistry.keyFor(normProvider, normModel)
     const safeLimit = Math.max(1, Math.floor(promptLimitTokens))
     const prev = this.entries.get(key)
-    const learnedLimit = prev ? Math.min(prev.promptLimitTokens, safeLimit) : safeLimit
+    const learnedLimit = prev && prev.promptLimitTokens > 0
+      ? Math.min(prev.promptLimitTokens, safeLimit)
+      : safeLimit
     const rawCooldown = opts.keepaliveCooldownMs
     const cooldownMs = typeof rawCooldown === "number" && Number.isFinite(rawCooldown) && rawCooldown >= 0
       ? Math.min(this.ttlMs, Math.floor(rawCooldown))
@@ -468,14 +477,106 @@ export class ModelHealthRegistry {
       keepaliveCooldownMs: cooldownMs,
       keepaliveCooldownUntil: now + cooldownMs,
       expiresAt: now + this.ttlMs,
+      state: prev?.state ?? "healthy",
+      probeTimeoutCount: prev?.probeTimeoutCount ?? 0,
+      hardFailureCount: prev?.hardFailureCount ?? 0,
+      lastProbeAt: prev?.lastProbeAt,
     }
     this.entries.set(key, record)
     return { ...record }
   }
 
+  private upsertHealthState(
+    provider: string,
+    model: string,
+    nextState: ModelHealthState,
+    kind: "timeout" | "hard_failure" | "healthy",
+    now: number = Date.now(),
+  ): ModelHealthRecord {
+    const safeNow = Number.isFinite(now) ? now : Date.now()
+    this.pruneExpired(safeNow)
+    const normProvider = String(provider).trim()
+    const normModel = String(model).trim()
+    const key = ModelHealthRegistry.keyFor(normProvider, normModel)
+    const prev = this.entries.get(key)
+    const record: ModelHealthRecord = {
+      key,
+      provider: normProvider,
+      model: normModel,
+      promptLimitTokens: prev?.promptLimitTokens ?? 0,
+      oomCount: prev?.oomCount ?? 0,
+      lastOomAt: prev?.lastOomAt ?? 0,
+      keepaliveCooldownMs: prev?.keepaliveCooldownMs ?? 0,
+      keepaliveCooldownUntil: prev?.keepaliveCooldownUntil ?? 0,
+      expiresAt: safeNow + this.ttlMs,
+      state: nextState,
+      probeTimeoutCount: (prev?.probeTimeoutCount ?? 0) + (kind === "timeout" ? 1 : 0),
+      hardFailureCount: (prev?.hardFailureCount ?? 0) + (kind === "hard_failure" ? 1 : 0),
+      lastProbeAt: safeNow,
+    }
+    this.entries.set(key, record)
+    return { ...record }
+  }
+
+  /** 预调用探测超时仅降权为 degraded（不升级为 unhealthy，避免慢首字模型被误杀）。 */
+  recordProbeTimeout(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "degraded", "timeout", now)
+  }
+
+  /** 记录硬失败（如 401/404/持续 5xx），将模型置为 unhealthy。 */
+  recordHardFailure(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "unhealthy", "hard_failure", now)
+  }
+
+  /** 记录成功响应或探测恢复，重置运行期状态为 healthy。 */
+  recordHealthy(provider: string, model: string, now: number = Date.now()): ModelHealthRecord {
+    return this.upsertHealthState(provider, model, "healthy", "healthy", now)
+  }
+
+  /** 获取模型当前运行期三态（未记录或已过期默认 healthy）。 */
+  getModelHealthState(provider: string, model: string, now: number = Date.now()): ModelHealthState {
+    this.pruneExpired(now)
+    return this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.state ?? "healthy"
+  }
+
+  /**
+   * 按运行期三态重排候选模型：healthy > degraded > unhealthy。
+   * 仅当存在 healthy/degraded 候选时才跳过 unhealthy；探测超时导致的 degraded 永远保留，
+   * 且无论何种状态绝不返回空候选列表（末候选永不跳过）。
+   */
+  selectCandidateModels(
+    provider: string,
+    candidates: readonly string[],
+    now: number = Date.now(),
+  ): string[] {
+    this.pruneExpired(now)
+    const unique: string[] = []
+    const seen = new Set<string>()
+    for (const raw of candidates) {
+      const m = String(raw).trim()
+      if (!m || seen.has(m)) continue
+      seen.add(m)
+      unique.push(m)
+    }
+    if (unique.length <= 1) return unique
+
+    const healthy: string[] = []
+    const degraded: string[] = []
+    const unhealthy: string[] = []
+    for (const model of unique) {
+      const state = this.getModelHealthState(provider, model, now)
+      if (state === "unhealthy") unhealthy.push(model)
+      else if (state === "degraded") degraded.push(model)
+      else healthy.push(model)
+    }
+    const viable = [...healthy, ...degraded]
+    return viable.length > 0 ? viable : unhealthy
+  }
+
   getLearnedPromptLimit(provider: string, model: string, now: number = Date.now()): number | undefined {
     this.pruneExpired(now)
-    return this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.promptLimitTokens
+    const limit = this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.promptLimitTokens
+    return typeof limit === "number" && limit > 0 ? limit : undefined
   }
 
   shouldThrottleKeepalive(provider: string, model: string, now: number = Date.now()): boolean {

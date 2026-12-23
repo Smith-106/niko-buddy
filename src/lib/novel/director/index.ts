@@ -27,7 +27,9 @@ export type { OutlineImportCandidate } from "../planning/outline-import"
 export { CHANNELS, getMainGenreLabel } from "../planning/outline-genres"
 export type { ChannelGenre, MainGenre, SubGenre } from "../planning/outline-genres"
 export { OUTLINE_MODEL_SCHEMA_VERSION, computeOutlineModelDigest, emptyOutlineModel, findOutlineChapter, flattenOutlineChapters, normalizeOutlineModel, normalizeOutlinePov, outlineChapterId, outlineModelContentKey, parseOutlineChapterId, validateOutlineModel } from "../planning/outline-model"
-export type { OutlineModel, OutlineModelChapter, OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume, OutlineSceneBeat, SceneBeatFunction } from "../planning/outline-model"
+export type { OutlineModel, OutlineModelChapter, OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume, OutlineSceneBeat, OutlineVolumePeakTier, SceneBeatFunction } from "../planning/outline-model"
+export { OUTLINE_VOLUME_PEAK_TIERS, buildBookPeakMapSeries } from "../planning/book-peak-map"
+export type { BookPeakPoint } from "../planning/book-peak-map"
 export {
   SCENE_BEAT_FUNCTIONS,
   assessBeatSheetCompleteness,

@@ -8,6 +8,8 @@
 
 export { BOOK_RULES_FILE, BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesPath, bookRulesToPromptFragment, evaluateBookRulesMechanicalPreflight, fanficPolicyFromRules, loadBookRules, loadBookRulesReadOnly, normalizeBookRules, runBookRulesMechanicalPreflight, saveBookRules, validateAgainstBookRules, validateFanficChapter } from "../planning/book-rules"
 export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation, EraConstraints, FanficMode, FanficPolicy, GenreLock, ProtagonistRule, RuleFinding, RunBookRulesMechanicalPreflightOptions } from "../planning/book-rules"
+export { filterActiveStagedProhibitions, normalizeStagedProhibitions } from "../planning/book-rules-staged"
+export type { StagedProhibitionRule } from "../planning/book-rules-staged"
 export { MAX_PENDING_QUEUE, canonDeadletterPath, computeConsolidationWatermark, defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
 export { enrichCanonEntitiesWithEmbeddings, formatCanonEntityEmbeddingText } from "./canon-entity-embedding"
 export type { EnrichCanonEntitiesEmbeddingOptions } from "./canon-entity-embedding"

@@ -2668,6 +2668,7 @@
       "hopsFromFocus": "距焦点跳数",
       "focusOrigin": "当前焦点",
       "hopsCount": "{{count}} 跳",
+      "dismissTooltip": "关闭悬浮卡片",
       "timelinePlay": "播放章节演化",
       "timelinePause": "暂停章节演化",
       "clusteringTitle": "社区聚类 (Louvain)",
@@ -6091,7 +6092,20 @@
       "pairingAPlaceholder": "CP 角色 A",
       "pairingBPlaceholder": "CP 角色 B",
       "promptPreviewTitle": "Prompt 注入预览（自动合并进稳定前缀）",
-      "promptPreviewEmpty": "（当前未配置任何规则；保存空规则不会向提示词注入额外文本）"
+      "promptPreviewEmpty": "（当前未配置任何规则；保存空规则不会向提示词注入额外文本）",
+      "stagedTitle": "分阶段创作红线（按章节区间动态生效）",
+      "stagedSubtitle": "仅在目标章节落入指定区间时注入写作上下文，避免后期解禁设定提前失效或误拦。",
+      "stagedAdd": "添加阶段红线",
+      "stagedEmpty": "暂未配置分阶段红线；点击右上角可按章节区间新增约束。",
+      "stagedPhaseLabel": "阶段标签",
+      "stagedPhasePlaceholder": "如：第一卷/新手期",
+      "stagedFromChapter": "起始章",
+      "stagedFromPlaceholder": "起（章）",
+      "stagedToChapter": "结束章",
+      "stagedToPlaceholder": "止（章）",
+      "stagedRuleLabel": "阶段红线内容",
+      "stagedRulePlaceholder": "如：第 30 章前严禁揭示主角真实身世",
+      "stagedRemove": "移除此阶段红线"
     }
   },
   "errorBoundary": {
@@ -8915,6 +8929,27 @@
       "kindMainArc": "主线弧",
       "kindSubplot": "支线",
       "onlyAlerts": "仅看停滞/逾期",
+      "peakMap": {
+        "title": "全书卷级峰谷张力图",
+        "subtitle": "共 {{count}} 卷 · 展示各卷铺垫、蓄势、高潮与收束的宏观张力走势",
+        "showTable": "切换数据表",
+        "showChart": "切换曲线图",
+        "colVolume": "卷次与标题",
+        "colTier": "峰谷层级",
+        "colIntensity": "张力值",
+        "colChapters": "章节区间",
+        "colEvent": "核心高潮事件",
+        "noChapters": "待规划",
+        "noEvent": "（沿用卷弧概述）",
+        "maxMark": "峰值",
+        "tooltipScore": "{{tier}} · 张力 {{intensity}} / 100",
+        "tier": {
+          "setup": "铺垫",
+          "rising": "蓄势",
+          "climax": "高潮",
+          "finale": "收束"
+        }
+      },
       "empty": "当前条件下暂无故事线",
       "emptyHint": "可点击右上角「新建支线」创建自定义支线，或先在章节大纲中创建卷弧主线。",
       "trackColumnLabel": "故事线 / 状态",

@@ -1601,6 +1601,7 @@
       "hopsFromFocus": "Distance from focus",
       "focusOrigin": "Focus center",
       "hopsCount": "{{count}} hops",
+      "dismissTooltip": "Dismiss tooltip",
       "timelinePlay": "Play chapter evolution",
       "timelinePause": "Pause chapter evolution",
       "clusteringTitle": "Clustering (Louvain)",
@@ -6091,7 +6092,20 @@
       "pairingAPlaceholder": "Character A",
       "pairingBPlaceholder": "Character B",
       "promptPreviewTitle": "Prompt Injection Preview (auto-merged into stable prefix)",
-      "promptPreviewEmpty": "(No rules configured yet; saving empty rules injects no extra prompt text)"
+      "promptPreviewEmpty": "(No rules configured yet; saving empty rules injects no extra prompt text)",
+      "stagedTitle": "Staged Prohibitions (Chapter-Scoped Rules)",
+      "stagedSubtitle": "Injected dynamically only when the target chapter falls inside the configured chapter range.",
+      "stagedAdd": "Add Staged Rule",
+      "stagedEmpty": "No staged rules configured yet; add chapter-scoped constraints as needed.",
+      "stagedPhaseLabel": "Phase label",
+      "stagedPhasePlaceholder": "e.g. Vol 1 / Opening",
+      "stagedFromChapter": "Start chapter",
+      "stagedFromPlaceholder": "From ch.",
+      "stagedToChapter": "End chapter",
+      "stagedToPlaceholder": "To ch.",
+      "stagedRuleLabel": "Staged rule",
+      "stagedRulePlaceholder": "e.g. Do not reveal protagonist true lineage before chapter 30",
+      "stagedRemove": "Remove staged rule"
     }
   },
   "errorBoundary": {
@@ -8915,6 +8929,27 @@
       "kindMainArc": "Main Arc",
       "kindSubplot": "Subplot",
       "onlyAlerts": "Alerts Only",
+      "peakMap": {
+        "title": "Book Volume Peak Map",
+        "subtitle": "{{count}} volumes · Macro tension curve across setup, rising, climax, and finale arcs",
+        "showTable": "Table View",
+        "showChart": "Chart View",
+        "colVolume": "Volume",
+        "colTier": "Tier",
+        "colIntensity": "Intensity",
+        "colChapters": "Chapters",
+        "colEvent": "Climax Event",
+        "noChapters": "Unplanned",
+        "noEvent": "(Uses volume arc)",
+        "maxMark": "Peak",
+        "tooltipScore": "{{tier}} · Intensity {{intensity}} / 100",
+        "tier": {
+          "setup": "Setup",
+          "rising": "Rising",
+          "climax": "Climax",
+          "finale": "Finale"
+        }
+      },
       "empty": "No storylines match the current filter",
       "emptyHint": "Click New Subplot to create a custom track, or add volume arcs in the outline.",
       "trackColumnLabel": "Storyline / Health",

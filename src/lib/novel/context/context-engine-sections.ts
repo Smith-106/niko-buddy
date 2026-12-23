@@ -191,6 +191,7 @@ export async function loadBookRulesPromptFragment(
   projectPath: string,
   readCache?: BuildReadCache,
   recordGap?: ContextGapRecorder,
+  chapterNumber?: number,
 ): Promise<string> {
   const rulesPath = `${normalizePath(projectPath)}/.novel/book-rules.json`
   try {
@@ -201,7 +202,7 @@ export async function loadBookRulesPromptFragment(
       recordGap?.("bookRules", "datasource_error")
       return ""
     }
-    return bookRulesToPromptFragment(rules)
+    return bookRulesToPromptFragment(rules, chapterNumber)
   } catch (err) {
     if (!isFileNotFoundError(err)) {
       logger.warn("ContextEngineSections", "loadBookRulesPromptFragment failed, skipping", {

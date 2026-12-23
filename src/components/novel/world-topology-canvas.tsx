@@ -35,6 +35,8 @@ import {
   type WorldLayerGroupId,
 } from "./world-library-editorial"
 import { useVisualThemePalette } from "@/lib/visual-theme-palette"
+import { assignParallelEdgeLanes, IncrementalNodeBBoxCache } from "./canvas-layout-utils"
+import { loadCanvasLayoutSnapshot, useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 
 export interface WorldLayerFlowNodeData extends Record<string, unknown> {
   readonly layer: WorldLayer
@@ -180,21 +182,39 @@ export interface WorldTopologySectionProps {
 
 const NARROW_CANVAS_MIN_WIDTH = 560
 
-export function WorldTopologySection({
-  blueprint,
+function WorldTopologyFallbackGrid({
+  nodes,
   onSelectSection,
-  compact = false,
-}: WorldTopologySectionProps) {
-  const { t } = useTranslation()
-  const palette = useVisualThemePalette()
-  const sectionRef = useRef<HTMLElement | null>(null)
-  const [containerWidth, setContainerWidth] = useState<number>(0)
-  const [forceCanvas, setForceCanvas] = useState(false)
-  const { nodes, edges } = useMemo(() => buildWorldTopologyGraph(blueprint, t), [blueprint, t])
-  const filledCount = useMemo(() => nodes.filter((n) => n.data.count > 0).length, [nodes])
-  const crossRefCount = blueprint.crossRefs?.length ?? 0
-  const flowCapable = canRenderReactFlow()
+}: {
+  readonly nodes: readonly WorldLayerFlowNode[]
+  readonly onSelectSection: (section: WorldEditorialSectionId) => void
+}) {
+  return (
+    <div
+      data-testid="world-topology-fallback"
+      className="grid grid-cols-1 gap-2 @[22rem]/main:grid-cols-2 @[36rem]/main:grid-cols-3 @[56rem]/main:grid-cols-5"
+    >
+      {nodes.map((node) => (
+        <button
+          key={node.id}
+          type="button"
+          data-testid={`world-topology-node-${node.data.layer}`}
+          onClick={() => onSelectSection(node.data.groupId)}
+          className="editorial-press flex flex-col gap-1 rounded-lg bg-secondary/35 p-2.5 text-left text-xs transition-colors hover:bg-accent/60"
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate font-semibold text-foreground">{node.data.label}</span>
+            <span className="tabular-nums text-muted-foreground">{node.data.count}</span>
+          </div>
+          <span className="truncate text-xs text-muted-foreground">{node.data.groupLabel}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
 
+function useSectionWidth(sectionRef: React.RefObject<HTMLElement | null>): number {
+  const [containerWidth, setContainerWidth] = useState<number>(0)
   useEffect(() => {
     const el = sectionRef.current
     if (!el || typeof ResizeObserver === "undefined") return
@@ -209,25 +229,64 @@ export function WorldTopologySection({
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [sectionRef])
+  return containerWidth
+}
+
+export function WorldTopologySection({
+  blueprint,
+  onSelectSection,
+  compact = false,
+}: WorldTopologySectionProps) {
+  const { t } = useTranslation()
+  const palette = useVisualThemePalette()
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const initialViewport = useMemo(() => loadCanvasLayoutSnapshot("world-topology"), [])
+  const viewportRef = useRef<CanvasViewportSnapshot | null>(initialViewport)
+  const bboxCacheRef = useRef<IncrementalNodeBBoxCache | null>(null)
+  const containerWidth = useSectionWidth(sectionRef)
+  const [forceCanvas, setForceCanvas] = useState(false)
+  const { nodes, edges } = useMemo(() => buildWorldTopologyGraph(blueprint, t), [blueprint, t])
+  const filledCount = useMemo(() => nodes.filter((n) => n.data.count > 0).length, [nodes])
+  const crossRefCount = blueprint.crossRefs?.length ?? 0
+  const flowCapable = canRenderReactFlow()
+
+  useCanvasPagehideFlush("world-topology", () => viewportRef.current, flowCapable)
+
+  useEffect(() => {
+    if (!bboxCacheRef.current) bboxCacheRef.current = new IncrementalNodeBBoxCache()
+    bboxCacheRef.current.syncNodes(
+      nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: 204, height: 92 })),
+      `world:${palette.isDark ? "dark" : "light"}:${compact ? "c" : "f"}`,
+    )
+  }, [compact, nodes, palette.isDark])
 
   const isNarrow = containerWidth > 0 && containerWidth < NARROW_CANVAS_MIN_WIDTH
   const flowEnabled = flowCapable && (!isNarrow || forceCanvas)
 
-  const styledEdges = useMemo<Edge[]>(
-    () =>
-      edges.map((edge) => ({
+  const styledEdges = useMemo<Edge[]>(() => {
+    const lanes = assignParallelEdgeLanes(edges)
+    return edges.map((edge) => {
+      const lane = lanes.get(edge.id)
+      const laneOffset = lane?.offsetPx ?? 0
+      return {
         ...edge,
         zIndex: 10,
+        pathOptions: laneOffset !== 0 ? { offset: 20 + Math.abs(laneOffset) } : undefined,
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: palette.primary },
         style: { stroke: palette.primary, strokeWidth: 1.75 },
-        labelStyle: { fill: palette.foreground, fontSize: 12, fontWeight: 600 },
+        labelStyle: {
+          fill: palette.foreground,
+          fontSize: 12,
+          fontWeight: 600,
+          transform: lane && lane.labelOffsetY !== 0 ? `translateY(${lane.labelOffsetY}px)` : undefined,
+        },
         labelBgStyle: { fill: palette.card, fillOpacity: 0.98, stroke: palette.border },
         labelBgPadding: [6, 3] as [number, number],
         labelBgBorderRadius: 6,
-      })),
-    [edges, palette],
-  )
+      }
+    })
+  }, [edges, palette])
 
   return (
     <section
@@ -289,13 +348,17 @@ export function WorldTopologySection({
             edges={styledEdges}
             nodeTypes={NODE_TYPES}
             className={palette.isDark ? "dark" : "light"}
-            fitView
+            defaultViewport={initialViewport ? { x: initialViewport.x, y: initialViewport.y, zoom: initialViewport.zoom } : undefined}
+            fitView={!initialViewport}
             fitViewOptions={{ padding: 0.28 }}
             minZoom={0.15}
             maxZoom={1.5}
             nodesDraggable={false}
             nodesConnectable={false}
             proOptions={{ hideAttribution: true }}
+            onMoveEnd={(_event, viewport) => {
+              viewportRef.current = { x: viewport.x, y: viewport.y, zoom: viewport.zoom }
+            }}
             onNodeClick={(_event, node) => {
               const groupId = (node.data as WorldLayerFlowNodeData)?.groupId
               if (groupId) onSelectSection(groupId)
@@ -306,26 +369,7 @@ export function WorldTopologySection({
           </ReactFlow>
         </div>
       ) : (
-        <div
-          data-testid="world-topology-fallback"
-          className="grid grid-cols-1 gap-2 @[22rem]/main:grid-cols-2 @[36rem]/main:grid-cols-3 @[56rem]/main:grid-cols-5"
-        >
-          {nodes.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              data-testid={`world-topology-node-${node.data.layer}`}
-              onClick={() => onSelectSection(node.data.groupId)}
-              className="editorial-press flex flex-col gap-1 rounded-lg bg-secondary/35 p-2.5 text-left text-xs transition-colors hover:bg-accent/60"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate font-semibold text-foreground">{node.data.label}</span>
-                <span className="tabular-nums text-muted-foreground">{node.data.count}</span>
-              </div>
-              <span className="truncate text-xs text-muted-foreground">{node.data.groupLabel}</span>
-            </button>
-          ))}
-        </div>
+        <WorldTopologyFallbackGrid nodes={nodes} onSelectSection={onSelectSection} />
       )}
     </section>
   )

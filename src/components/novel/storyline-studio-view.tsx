@@ -40,6 +40,7 @@ import {
   StorylineStageBoard,
   StorylineSwimlaneBoard,
 } from "./storyline-studio-panels"
+import { BookPeakMapChart } from "./book-peak-map-chart"
 
 export interface StorylineStudioViewProps {
   readonly subplotLoader?: (projectPath: string) => Promise<SubplotBoardStore>
@@ -285,7 +286,7 @@ function useStorylineController(props: StorylineStudioViewProps) {
   )
 
   return {
-    project, loading, loadErrorMsg, saveErrorMsg, missingChapterNum, ...mutations,
+    project, outline, loading, loadErrorMsg, saveErrorMsg, missingChapterNum, ...mutations,
     watermark, viewMode, setViewMode, search, setSearch, kindFilter, setKindFilter,
     onlyAlerts, setOnlyAlerts, selectedId, setSelectedId, creatingNew, setCreatingNew,
     filteredTracks, kpis, selectedTrack, reload: () => setReloadNonce((n) => n + 1), handleOpenChapter,
@@ -492,6 +493,7 @@ export function StorylineStudioView(props: StorylineStudioViewProps = {}) {
           </div>
         ) : null}
         <StorylineKpiBar kpis={ctrl.kpis} />
+        <BookPeakMapChart outline={ctrl.outline} />
         <StorylineFilterToolbar
           viewMode={ctrl.viewMode}
           search={ctrl.search}

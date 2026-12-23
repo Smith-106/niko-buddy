@@ -55,6 +55,8 @@ export interface BookRules {
   auDeviations?: string[]
   oocMarkers?: string[]
   pairing?: [string, string] | null
+  /** W2-4 可选分阶段创作红线（按章节区间生效，向后兼容 v1.0/v1.1）。 */
+  stagedProhibitions?: StagedProhibitionRule[]
 }
 
 // ── 64 号实施（63 号共识 §6 P0-3）：同人四模式语义 ──
@@ -312,8 +314,8 @@ export function validateAgainstBookRules(
   }
 }
 
-/** 渲染治理规则为写作 prompt 片段（空规则返回 ""）。 */
-export function bookRulesToPromptFragment(rules: BookRules): string {
+/** 渲染治理规则为写作 prompt 片段（空规则返回 ""；传入 targetChapter 时按章节筛选分阶段红线）。 */
+export function bookRulesToPromptFragment(rules: BookRules, targetChapter?: number): string {
   const lines: string[] = []
   if (rules.prohibitions.length > 0) {
     lines.push(`全书禁止项（违反即返稿）：${rules.prohibitions.join("、")}`)
@@ -350,6 +352,7 @@ export function bookRulesToPromptFragment(rules: BookRules): string {
   if (rules.allowedDeviations.length > 0) {
     lines.push(`允许偏差白名单：${rules.allowedDeviations.join("、")}`)
   }
+  lines.push(...stagedProhibitionsToPromptLines(rules.stagedProhibitions, targetChapter))
   if (lines.length === 0) return ""
   return ["## 书籍治理规则（必须遵守）", ...lines.map((l) => `- ${l}`)].join("\n")
 }
@@ -362,6 +365,12 @@ import { normalizePath } from "@/lib/path-utils"
 import { loadCharacterStates } from "../character/character-state"
 import { createAtomicJsonStore, isDefaultMissingFileError } from "../projection-store"
 import type { NovelReviewResult } from "../review/review-adapter"
+import {
+  attachNormalizedStagedProhibitions,
+  stagedProhibitionsToPromptLines,
+  validateStagedProhibitionsSchema,
+  type StagedProhibitionRule,
+} from "./book-rules-staged"
 
 export const BOOK_RULES_FILE = ".novel/book-rules.json"
 export const BOOK_RULES_SCHEMA_VERSION = "1.1"
@@ -460,7 +469,7 @@ export function normalizeBookRules(raw: unknown): BookRules | null {
     rules.pairing = [obj.pairing[0].trim(), obj.pairing[1].trim()]
   }
 
-  return rules
+  return attachNormalizedStagedProhibitions(rules, obj.stagedProhibitions)
 }
 
 export interface BookRulesMechanicalPreflightResult {
@@ -696,6 +705,7 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
     "auDeviations",
     "oocMarkers",
     "pairing",
+    "stagedProhibitions",
   ],
   children: {
     protagonist: {
@@ -847,5 +857,6 @@ export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation
       })
     }
   }
+  errors.push(...validateStagedProhibitionsSchema(raw.stagedProhibitions))
   return { valid: errors.length === 0, errors }
 }

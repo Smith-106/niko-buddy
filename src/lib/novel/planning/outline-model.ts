@@ -10,7 +10,8 @@ import {
   type OutlineIoContract,
 } from "./outline-io-contract"
 import { validateOutlineSceneBeats, type OutlineSceneBeat, type SceneBeatFunction } from "../director/scene-beats"
-export type { OutlineSceneBeat, SceneBeatFunction }
+import { validateVolumePeakFields, type OutlineVolumePeakTier } from "./book-peak-map"
+export type { OutlineSceneBeat, SceneBeatFunction, OutlineVolumePeakTier }
 export type {
   OutlineArcContractNode,
   OutlineEntryRequirements,
@@ -98,6 +99,12 @@ export interface OutlineModelVolume {
   arcs?: OutlineArcContractNode[]
   /** MOD-02 可选卷级进出口合同。 */
   ioContract?: OutlineIoContract
+  /** W2-4 可选卷级峰谷层级（缺省 undefined 不改变既有 v2 digest）。 */
+  peakTier?: OutlineVolumePeakTier
+  /** W2-4 可选卷级峰谷张力值（0-100，缺省 undefined 不改变既有 v2 digest）。 */
+  peakIntensity?: number
+  /** W2-4 可选卷级高潮核心事件摘要（缺省 undefined 不改变既有 v2 digest）。 */
+  peakClimaxEvent?: string
   chapters: OutlineModelChapter[]
 }
 
@@ -305,6 +312,7 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
     if (volume.ioContract !== undefined) {
       issues.push(...validateOutlineIoContractNodeShape(volume.ioContract, `卷 ${String(volume.number)}`))
     }
+    issues.push(...validateVolumePeakFields(volume, `卷 ${String(volume.number)}`))
     if (volume.arcs !== undefined) {
       if (!Array.isArray(volume.arcs)) {
         issues.push(`卷 ${String(volume.number)} 的 arcs 必须是数组`)
@@ -389,6 +397,9 @@ export function outlineModelContentKey(model: OutlineModel): string {
       arc: volume.arc,
       ...(volume.arcs !== undefined ? { arcs: volume.arcs } : {}),
       ...(volume.ioContract !== undefined ? { ioContract: volume.ioContract } : {}),
+      ...(volume.peakTier !== undefined ? { peakTier: volume.peakTier } : {}),
+      ...(volume.peakIntensity !== undefined ? { peakIntensity: volume.peakIntensity } : {}),
+      ...(volume.peakClimaxEvent !== undefined ? { peakClimaxEvent: volume.peakClimaxEvent } : {}),
       chapters: volume.chapters.map((chapter) => ({
         id: chapter.id,
         title: chapter.title,

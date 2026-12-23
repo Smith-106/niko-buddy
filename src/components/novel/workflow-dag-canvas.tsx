@@ -6,7 +6,7 @@
  *
  * @license MIT © Niko Buddy
  */
-import { memo, useMemo, useState } from "react"
+import { memo, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Background,
@@ -31,6 +31,8 @@ import {
   type WorkflowDagFlowNode,
   type WorkflowDraftForm,
 } from "./workflow-canvas-helpers"
+import { assignParallelEdgeLanes } from "./canvas-layout-utils"
+import { useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 
 function getWorkflowStageGroupLabel(
   t: (key: string, opts?: { defaultValue?: string }) => string,
@@ -421,18 +423,27 @@ export function WorkflowDagCanvas({
 }: WorkflowDagCanvasProps) {
   const { t, i18n } = useTranslation()
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>("p0-consistency-gate")
+  const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
   const lang = i18n?.language
   const dag = useMemo(() => {
     void lang
     return buildWorkflowDagGraph(draft)
   }, [draft, lang])
   const canMountReactFlow = typeof globalThis.ResizeObserver === "function"
+  useCanvasPagehideFlush("workflow-dag", () => viewportRef.current, mode !== "film" && canMountReactFlow)
 
   if (mode === "film") {
     return <InteractiveFilmCanvasView storyGraph={storyGraph} />
   }
 
-  const highlightedEdges = highlightAdjacentEdges(dag.edges, selectedWorkflowId)
+  const rawHighlightedEdges = highlightAdjacentEdges(dag.edges, selectedWorkflowId)
+  const lanes = assignParallelEdgeLanes(rawHighlightedEdges)
+  const highlightedEdges = rawHighlightedEdges.map((edge) => {
+    const lane = lanes.get(edge.id)
+    return lane && lane.labelOffsetY !== 0
+      ? { ...edge, labelStyle: { ...edge.labelStyle, transform: `translateY(${lane.labelOffsetY}px)` } }
+      : edge
+  })
   const selectedNode = dag.nodes.find((n) => n.id === selectedWorkflowId) ?? null
   const handleSelect = (nodeId: string) => {
     setSelectedWorkflowId(nodeId)
@@ -461,6 +472,9 @@ export function WorkflowDagCanvas({
             nodeTypes={WORKFLOW_NODE_TYPES}
             fitView
             fitViewOptions={{ padding: 0.3 }}
+            onMoveEnd={(_event, viewport) => {
+              viewportRef.current = { x: viewport.x, y: viewport.y, zoom: viewport.zoom }
+            }}
             onNodeClick={(_e, node) => handleSelect(node.id)}
           >
             <Background />

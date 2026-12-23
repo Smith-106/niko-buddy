@@ -39,6 +39,8 @@ import {
 } from "lucide-react"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useVisualThemePalette } from "@/lib/visual-theme-palette"
+import { assignParallelEdgeLanes, IncrementalNodeBBoxCache } from "./canvas-layout-utils"
+import { useCanvasPagehideFlush, type CanvasViewportSnapshot } from "./use-canvas-pagehide-flush"
 import {
   applyForeshadowingFlowSelection,
   buildForeshadowingFlowGraphBase,
@@ -253,11 +255,16 @@ const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.18 }
 const PRO_OPTIONS: ProOptions = { hideAttribution: true }
 
 function styleFlowEdges(edges: readonly Edge[], primaryColor: string, borderColor: string): Edge[] {
-  return edges.map((edge) => ({
-    ...edge,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: primaryColor },
-    style: { stroke: borderColor, strokeWidth: 1.5 },
-  }))
+  const lanes = assignParallelEdgeLanes(edges)
+  return edges.map((edge) => {
+    const lane = lanes.get(edge.id)
+    return {
+      ...edge,
+      markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: primaryColor },
+      style: { stroke: borderColor, strokeWidth: 1.5 },
+      labelStyle: lane && lane.labelOffsetY !== 0 ? { transform: `translateY(${lane.labelOffsetY}px)` } : edge.labelStyle,
+    }
+  })
 }
 
 function FlowViewportAutoFit({ fitKey }: { readonly fitKey: string }) {
@@ -300,6 +307,9 @@ export function ForeshadowingPlotTreeCanvas({
   const { t } = useTranslation()
   const palette = useVisualThemePalette()
   const rootTitle = t("visualStudio.foreshadowingStudio.treeRootTitle")
+  const viewportRef = useRef<CanvasViewportSnapshot | null>(null)
+  const bboxCacheRef = useRef<IncrementalNodeBBoxCache | null>(null)
+  useCanvasPagehideFlush("foreshadowing-plot-tree", () => viewportRef.current)
 
   const overflowPinnedId = useMemo(
     () => resolveOverflowPinnedItemId(tree, expandedBranchIds, selectedItemId),
@@ -324,6 +334,14 @@ export function ForeshadowingPlotTreeCanvas({
     () => applyForeshadowingFlowSelection(baseGraph, selectedItemId),
     [baseGraph, selectedItemId],
   )
+
+  useEffect(() => {
+    if (!bboxCacheRef.current) bboxCacheRef.current = new IncrementalNodeBBoxCache()
+    bboxCacheRef.current.syncNodes(
+      flowSelection.nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: 256, height: 64 })),
+      `fs:${palette.isDark ? "dark" : "light"}:${tree.groupBy}`,
+    )
+  }, [flowSelection.nodes, palette.isDark, tree.groupBy])
 
   const styledBaseEdges = useMemo(
     () => styleFlowEdges(baseGraph.edges, palette.primary, palette.border),
@@ -376,6 +394,9 @@ export function ForeshadowingPlotTreeCanvas({
           maxZoom={1.6}
           proOptions={PRO_OPTIONS}
           className={palette.isDark ? "dark" : "light"}
+          onMoveEnd={(_event, viewport) => {
+            viewportRef.current = { x: viewport.x, y: viewport.y, zoom: viewport.zoom }
+          }}
           onNodeClick={handleNodeClick}
         >
           <FlowViewportAutoFit fitKey={fitKey} />

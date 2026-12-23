@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Loader2, RotateCcw } from "lucide-react"
-import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, saveBookRules } from "@/lib/novel/canon"
-import type { BookRules, FanficMode } from "@/lib/novel/canon"
+import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, normalizeStagedProhibitions, saveBookRules } from "@/lib/novel/canon"
+import type { BookRules, FanficMode, StagedProhibitionRule } from "@/lib/novel/canon"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
+import { BookRulesStagedSection } from "./book-rules-staged-section"
 
 export interface BookRulesPanelProps {
   projectPath: string
@@ -30,6 +31,7 @@ interface BookRulesFormValues {
   oocMarkersText: string
   pairingA: string
   pairingB: string
+  stagedProhibitions: StagedProhibitionRule[]
 }
 
 const EMPTY_FORM_VALUES: BookRulesFormValues = {
@@ -52,6 +54,7 @@ const EMPTY_FORM_VALUES: BookRulesFormValues = {
   oocMarkersText: "",
   pairingA: "",
   pairingB: "",
+  stagedProhibitions: [],
 }
 
 const FIELD_INPUT_CLS =
@@ -91,6 +94,7 @@ function rulesToFormValues(rules: BookRules): BookRulesFormValues {
     oocMarkersText: joinLines(rules.oocMarkers),
     pairingA: rules.pairing?.[0] ?? "",
     pairingB: rules.pairing?.[1] ?? "",
+    stagedProhibitions: rules.stagedProhibitions ? [...rules.stagedProhibitions] : [],
   }
 }
 
@@ -139,6 +143,8 @@ function formValuesToBookRules(form: BookRulesFormValues): BookRules {
   if (form.pairingA.trim() && form.pairingB.trim()) {
     next.pairing = [form.pairingA.trim(), form.pairingB.trim()]
   }
+  const staged = normalizeStagedProhibitions(form.stagedProhibitions)
+  if (staged.length > 0) next.stagedProhibitions = staged
   return next
 }
 
@@ -394,6 +400,48 @@ function FanficSection({
   )
 }
 
+function BookRulesStatusBanners({
+  savedFlag,
+  loadErrorText,
+  saveErrorText,
+  onRetry,
+}: {
+  savedFlag: boolean
+  loadErrorText: string | null
+  saveErrorText: string | null
+  onRetry: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {savedFlag ? (
+        <div role="status" data-testid="book-rules-saved" className="draft-celebrate rounded-xl bg-success/12 px-3.5 py-2 text-xs font-semibold text-success-foreground">
+          {t("canon.bookRules.saveSuccess")}
+        </div>
+      ) : null}
+
+      {loadErrorText ? (
+        <div role="alert" data-testid="book-rules-error" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+          <span>{t("canon.bookRules.loadError", { error: loadErrorText })}</span>
+          <button
+            type="button"
+            data-testid="book-rules-retry"
+            onClick={onRetry}
+            className="editorial-press inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold text-foreground hover:bg-accent"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>{t("novel.worldLibrary.retry")}</span>
+          </button>
+        </div>
+      ) : saveErrorText ? (
+        <div role="alert" data-testid="book-rules-error" className="rounded-xl bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
+          {t("canon.bookRules.saveError", { error: saveErrorText })}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 export function BookRulesPanel({ projectPath }: BookRulesPanelProps) {
   const { t } = useTranslation()
   const ctrl = useBookRulesController(projectPath)
@@ -432,30 +480,12 @@ export function BookRulesPanel({ projectPath }: BookRulesPanelProps) {
         </button>
       </div>
 
-      {ctrl.savedFlag ? (
-        <div role="status" data-testid="book-rules-saved" className="draft-celebrate rounded-xl bg-success/12 px-3.5 py-2 text-xs font-semibold text-success-foreground">
-          {t("canon.bookRules.saveSuccess")}
-        </div>
-      ) : null}
-
-      {ctrl.loadErrorText ? (
-        <div role="alert" data-testid="book-rules-error" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          <span>{t("canon.bookRules.loadError", { error: ctrl.loadErrorText })}</span>
-          <button
-            type="button"
-            data-testid="book-rules-retry"
-            onClick={ctrl.retryLoad}
-            className="editorial-press inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold text-foreground hover:bg-accent"
-          >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            <span>{t("novel.worldLibrary.retry")}</span>
-          </button>
-        </div>
-      ) : ctrl.saveErrorText ? (
-        <div role="alert" data-testid="book-rules-error" className="rounded-xl bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
-          {t("canon.bookRules.saveError", { error: ctrl.saveErrorText })}
-        </div>
-      ) : null}
+      <BookRulesStatusBanners
+        savedFlag={ctrl.savedFlag}
+        loadErrorText={ctrl.loadErrorText}
+        saveErrorText={ctrl.saveErrorText}
+        onRetry={ctrl.retryLoad}
+      />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs">
@@ -550,6 +580,11 @@ export function BookRulesPanel({ projectPath }: BookRulesPanelProps) {
 
         <EraConstraintsSection form={ctrl.form} disabled={formDisabled} patchForm={ctrl.patchForm} />
         <FanficSection form={ctrl.form} disabled={formDisabled} patchForm={ctrl.patchForm} />
+        <BookRulesStagedSection
+          items={ctrl.form.stagedProhibitions}
+          disabled={formDisabled}
+          onChange={(next) => ctrl.patchForm("stagedProhibitions", next)}
+        />
       </div>
 
       <div className="rounded-xl bg-secondary/25 p-3.5">

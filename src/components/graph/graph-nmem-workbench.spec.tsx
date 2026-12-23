@@ -372,10 +372,104 @@ describe("nmem Knowledge Graph Workbench UI", () => {
     })
     const card = screen.getByTestId("graph-hover-card")
     expect(card).toBeTruthy()
-    expect(card.getAttribute("aria-live")).toBeNull()
+    expect(card.getAttribute("role")).toBe("tooltip")
+    expect(card.getAttribute("aria-live")).toBe("polite")
     expect(screen.getAllByText("林渊").length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText("100%")).toBeTruthy()
     expect(screen.getByText("5")).toBeTruthy()
+  })
+
+  it("dismisses GraphHoverCardLive on Escape, outside mousedown, and dismiss button click", () => {
+    const channel = createGraphHoverChannel()
+    render(
+      <GraphHoverCardLive
+        channel={channel}
+        suppressed={false}
+        displayNodes={NODES}
+        allEdges={[...EDGES, { source: "a", target: "a", relation: "SELF", weight: 1 }]}
+        nodeTypeLabels={TYPE_LABELS}
+        communities={COMMUNITIES}
+        pageRankResult={computePageRank(NODES, EDGES)}
+        focusActive={false}
+        hopsMap={new Map()}
+      />,
+    )
+    act(() => {
+      channel.emit("a")
+    })
+    const card = screen.getByTestId("graph-hover-card")
+    expect(card).toBeTruthy()
+    // 点击卡片内部不关闭
+    fireEvent.mouseDown(card)
+    expect(screen.getByTestId("graph-hover-card")).toBeTruthy()
+    // Escape 关闭
+    fireEvent.keyDown(window, { key: "Enter" })
+    expect(screen.getByTestId("graph-hover-card")).toBeTruthy()
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByTestId("graph-hover-card")).toBeNull()
+
+    // 再次唤出并通过点击空白关闭
+    act(() => {
+      channel.emit("b")
+    })
+    expect(screen.getByTestId("graph-hover-card")).toBeTruthy()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByTestId("graph-hover-card")).toBeNull()
+
+    // 再次唤出并通过关闭按钮关闭
+    act(() => {
+      channel.emit("a")
+    })
+    fireEvent.click(screen.getByTestId("graph-hover-card-dismiss"))
+    expect(screen.queryByTestId("graph-hover-card")).toBeNull()
+  })
+
+  it("handles unknown node type, missing community, null pageRank, zero hops, isolated node, and suppressed mode", () => {
+    const channel = createGraphHoverChannel()
+    const customNodes: GraphNode[] = [
+      { id: "iso", label: "孤岛节点", type: "custom_unknown", community: 99, path: "wiki/iso.md", linkCount: 0 },
+    ]
+    const { rerender } = render(
+      <GraphHoverCardLive
+        channel={channel}
+        suppressed={false}
+        isDarkTheme
+        displayNodes={customNodes}
+        allEdges={[]}
+        nodeTypeLabels={{}}
+        communities={[]}
+        pageRankResult={null}
+        focusActive
+        hopsMap={new Map([["iso", 0]])}
+      />,
+    )
+    act(() => {
+      channel.emit("missing-id")
+    })
+    expect(screen.queryByTestId("graph-hover-card")).toBeNull()
+
+    act(() => {
+      channel.emit("iso")
+    })
+    expect(screen.getByTestId("graph-hover-card")).toBeTruthy()
+    expect(screen.getByText("custom_unknown")).toBeTruthy()
+    expect(screen.getByText("0")).toBeTruthy()
+
+    rerender(
+      <GraphHoverCardLive
+        channel={channel}
+        suppressed
+        isDarkTheme
+        displayNodes={customNodes}
+        allEdges={[]}
+        nodeTypeLabels={{}}
+        communities={[]}
+        pageRankResult={null}
+        focusActive
+        hopsMap={new Map([["iso", 0]])}
+      />,
+    )
+    expect(screen.queryByTestId("graph-hover-card")).toBeNull()
   })
 
   it("updates GraphHoverCardLive through isolated hoverChannel without parent rerenders", () => {
