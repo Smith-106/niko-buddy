@@ -553,4 +553,33 @@ describe("settings model list — full-coverage extensions", () => {
     expect(fetchMock).toHaveBeenCalledWith("https://api.openai.com/v1/models", expect.objectContaining({ method: "GET" }))
     expect(result.models).toEqual(["rr2"])
   })
+
+  it("W2-3: optionally probes Ollama /api/show capabilities when probeOllamaCapabilities is enabled", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: "qwen3:8b" }] }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            capabilities: ["tools", "thinking"],
+            model_info: { "qwen3.context_length": 40960 },
+          }),
+          { status: 200 },
+        ),
+      )
+
+    const { fetchLlmModelList } = await import("./settings-model-list")
+    const result = await fetchLlmModelList(
+      customConfig({ provider: "ollama", ollamaUrl: "", model: "qwen3:8b" }),
+      { probeOllamaCapabilities: true, ollamaProbeTimeoutMs: 1000 },
+    )
+
+    expect(result.models).toEqual(["qwen3:8b"])
+    expect(result.capabilitiesByModel?.["qwen3:8b"]).toMatchObject({
+      tools: true,
+      thinking: true,
+      vision: false,
+      contextLength: 40960,
+      source: "ollama_show",
+    })
+  })
 })

@@ -2789,4 +2789,69 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
     expect(record.finalText).toBe("完成")
     expect(executedCount).toBe(1)
   })
+
+  it("W2-3: deferLoading 工具初始隐藏，经 tool_search 发现后 append-only 追加至下一轮 tools[] 尾部", async () => {
+    const coreTool: Tool = {
+      name: "core_ping",
+      description: "核心探测",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => "core-ok",
+    }
+    const deferredTool: Tool = {
+      name: "mcp_weather_query",
+      description: "查询天气预报",
+      category: "read",
+      permission: "auto",
+      deferLoading: true,
+      parameters: {},
+      execute: async () => "晴天",
+    }
+
+    const observedToolLists: string[][] = []
+    let roundIndex = 0
+    mocks.streamChat.mockImplementation(
+      async (
+        _cfg,
+        _msgs,
+        callbacks: StreamCallbacks,
+        _signal,
+        overrides?: { tools?: Array<{ function: { name: string } }> },
+      ) => {
+        roundIndex += 1
+        observedToolLists.push((overrides?.tools ?? []).map((t) => t.function.name))
+      if (roundIndex === 1) {
+        callbacks.onToolCallDelta?.({
+          index: 0,
+          id: "tc_search",
+          name: "tool_search",
+          arguments: JSON.stringify({ query: "天气" }),
+        })
+        callbacks.onDone?.()
+        return
+      }
+      if (roundIndex === 2) {
+        callbacks.onToolCallDelta?.({
+          index: 0,
+          id: "tc_weather",
+          name: "mcp_weather_query",
+          arguments: "{}",
+        })
+        callbacks.onDone?.()
+        return
+      }
+      callbacks.onToken?.("今日晴天")
+      callbacks.onDone?.()
+    })
+
+    const { record, errors } = await runAgent(
+      createConfig([coreTool, deferredTool], { maxRounds: 4 }),
+      [coreTool, deferredTool],
+    )
+    expect(errors).toEqual([])
+    expect(record.finalText).toBe("今日晴天")
+    expect(observedToolLists[0]).toEqual(["core_ping", "tool_search"])
+    expect(observedToolLists[1]).toEqual(["core_ping", "tool_search", "mcp_weather_query"])
+  })
 })

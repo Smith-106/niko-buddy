@@ -7,12 +7,18 @@
 
 import { getProviderConfig, withCustomOriginHeader } from "@/lib/llm-providers"
 import { detectLocalCliConfig } from "@/lib/local-cli-config"
+import {
+  probeOllamaModelCapabilities,
+  type OllamaModelCapabilities,
+} from "@/lib/ollama-model-capabilities"
 import { isRerankCapableEndpoint } from "@/lib/rerank-api"
 import { getHttpFetch } from "@/lib/tauri-fetch"
 import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 
 export interface LlmModelListResult {
   models: string[]
+  /** W2-3: Ollama `/api/show` 能力发现结果（按模型名索引，可选）。 */
+  capabilitiesByModel?: Record<string, OllamaModelCapabilities>
 }
 
 /** Browser-compatible headers added when the initial request gets a 403. */
@@ -181,10 +187,30 @@ async function fetchLocalCliModels(config: LlmConfig): Promise<LlmModelListResul
 }
 
 /**
+ * W2-3: 批量探测 Ollama 模型的 `/api/show` 能力（2s 短超时 + 内存缓存 + 静态回退）。
+ */
+export async function fetchOllamaModelCapabilities(
+  baseUrl: string,
+  models: readonly string[],
+  timeoutMs = 2000,
+): Promise<Record<string, OllamaModelCapabilities>> {
+  const entries = await Promise.all(
+    models.map(async (model) => [
+      model,
+      await probeOllamaModelCapabilities(model, baseUrl, timeoutMs),
+    ] as const),
+  )
+  return Object.fromEntries(entries)
+}
+
+/**
  * Fetch the available LLM model list for the given configuration.
  * Handles provider-specific URL construction and Google model name prefix stripping.
  */
-export async function fetchLlmModelList(config: LlmConfig): Promise<LlmModelListResult> {
+export async function fetchLlmModelList(
+  config: LlmConfig,
+  options?: { probeOllamaCapabilities?: boolean; ollamaProbeTimeoutMs?: number },
+): Promise<LlmModelListResult> {
   if (config.provider === "claude-code" || config.provider === "codex-cli") {
     return fetchLocalCliModels(config)
   }
@@ -193,6 +219,14 @@ export async function fetchLlmModelList(config: LlmConfig): Promise<LlmModelList
   const result = await fetchModelsFromUrl(url, headers, config.model)
   if (config.provider === "google") {
     return toResult(result.models.map((m) => m.replace(/^models\//, "")))
+  }
+  if (config.provider === "ollama" && options?.probeOllamaCapabilities) {
+    const capabilitiesByModel = await fetchOllamaModelCapabilities(
+      config.ollamaUrl || "http://localhost:11434",
+      result.models,
+      options.ollamaProbeTimeoutMs,
+    )
+    return { ...result, capabilitiesByModel }
   }
   return result
 }

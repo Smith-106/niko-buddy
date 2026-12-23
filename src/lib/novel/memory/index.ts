@@ -6,7 +6,11 @@
  * novel/memory 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export { deleteNovelSourceMemory } from "./delete-source-memory"
+export {
+  deleteNovelSourceMemory,
+  previewDeleteNovelSourceMemory,
+} from "./delete-source-memory"
+export type { DeleteNovelSourceMemoryPreview } from "./delete-source-memory"
 export { runFactCheck } from "./fact-snapshot"
 export type { FactCheckReport, FactCheckResult } from "./fact-snapshot"
 export {
@@ -130,3 +134,44 @@ export type {
   MemoryConsolidationProposal,
   SemanticConsolidationAction,
 } from "./memory-consolidation-policy"
+export {
+  RebuildBlockedByPendingWritebackError,
+  assertNoPendingWritebackForRebuild,
+  collectPendingWritebackReasons,
+  computeSnapshotChapterDigest,
+  rebuildStagingDirPath,
+  rebuildStagingManifestPath,
+  runStagedMemoryRebuild,
+} from "./memory-rebuild-staging"
+export type {
+  StagedChapterDigest,
+  StagedMemoryRebuildDeps,
+  StagedMemoryRebuildOptions,
+  StagedRebuildManifest,
+  StagedRebuildPayloadCache,
+  StagedRebuildResult,
+} from "./memory-rebuild-staging"
+export {
+  applyEntityRenameBundle,
+  buildEntityRenamePreview,
+  topologicalSortSettingItems,
+} from "./entity-rename-propagation"
+export type {
+  ApplyEntityRenameOptions,
+  ApplyEntityRenameResult,
+  BuildEntityRenamePreviewInput,
+  EntityRenamePreviewBundle,
+  FileRenamePreview,
+  RenameFileTarget,
+  RenameHunkPreview,
+  RenameTargetFileKind,
+  SettingEntityCategory,
+  SettingIncrementItem,
+  SettingTopoSortResult,
+} from "./entity-rename-propagation"
+export { evaluateSourceLivenessForPendingAndApplied } from "./source-taint-tracker"
+export type {
+  SourceBoundChangeRecord,
+  SourceLivenessDecision,
+  SourceLivenessKind,
+} from "./source-taint-tracker"

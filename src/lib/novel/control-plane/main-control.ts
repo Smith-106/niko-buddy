@@ -958,7 +958,7 @@ function prepareMainControlAgentSetup(params: {
       ...(options.novelConfig ? { novelConfig: options.novelConfig } : {}),
       ...(options.buildContextOptions ? { buildContextOptions: options.buildContextOptions } : {}),
       mcpTools: [
-        ...createMainControlMcpTools(options.projectPath),
+        ...createMainControlMcpTools(options.projectPath, { injectFreshnessMeta: true }),
         ...optInMcpTools,
         ...userMcpTools,
       ],

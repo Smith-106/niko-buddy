@@ -2338,4 +2338,61 @@ describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
     expect(activeLines).toHaveLength(2)
     expect(JSON.parse(activeLines[1]!).fact).toBe("事实-5")
   })
+
+  it("W2-1: buildChunkKgRefsFromDualWriteOps 提取有效 episode 血缘行并跳过非 episode / 无效章号 / 无 ID 项", async () => {
+    const { buildChunkKgRefsFromDualWriteOps, syncChunkKgRefsFromDualWriteOps } = await import("./canon-dual-write")
+    const refs = buildChunkKgRefsFromDualWriteOps([
+      {
+        digest: "abcdef0123456789",
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "edge-1", entity_id: "ent-1", chapter_number: 3, summary: "林风持剑" } as never,
+        },
+      },
+      {
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "", entity_id: "ent-2", chapter_number: 4, summary: "仅有实体" } as never,
+        },
+      },
+      {
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "", entity_id: "", chapter_number: 5, summary: "无 ID" } as never,
+        },
+      },
+      {
+        legacyPayload: {},
+        canonPayload: {
+          kind: "episode",
+          episode: { id: "e-bad", entity_id: "ent-bad", chapter_number: 0, summary: "非法章号" } as never,
+        },
+      },
+      {
+        legacyPayload: {},
+        canonPayload: { kind: "supersede", request: {} as never },
+      },
+    ])
+    expect(refs).toEqual([
+      {
+        chunkId: "ch003:abcdef012345",
+        docRelPath: "chapters/chapter-003.md",
+        chapterNum: 3,
+        entityId: "ent-1",
+        edgeId: "edge-1",
+      },
+      {
+        chunkId: "ch004:op-1",
+        docRelPath: "chapters/chapter-004.md",
+        chapterNum: 4,
+        entityId: "ent-2",
+        edgeId: null,
+      },
+    ])
+    // 非 Tauri 环境下安全 no-op
+    await expect(syncChunkKgRefsFromDualWriteOps("E:/Novel", [])).resolves.toBeUndefined()
+  })
 })

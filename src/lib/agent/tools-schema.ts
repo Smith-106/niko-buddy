@@ -1,4 +1,5 @@
-import type { Tool, ToolParameter } from "./types"
+import type { AgentMessage, Tool, ToolParameter } from "./types"
+import { resolveWireToolsWithDeferredDiscovery } from "./tool-defer-search"
 
 export interface OpenAIFunctionDef {
   type: "function"
@@ -47,4 +48,16 @@ export function toOpenAITools(tools: Tool[]): OpenAIFunctionDef[] {
       },
     }
   })
+}
+
+/**
+ * W2-3: Prompt Cache 友好的延迟工具序列化：固定核心工具常驻头部，
+ * 经 `tool_search` 发现的长尾工具严格按发现顺序 append-only 追加在尾部。
+ */
+export function toOpenAIToolsWithDeferred(
+  pinnedTools: readonly Tool[],
+  deferredTools: readonly Tool[],
+  messages: readonly AgentMessage[],
+): OpenAIFunctionDef[] {
+  return toOpenAITools(resolveWireToolsWithDeferredDiscovery(pinnedTools, deferredTools, messages))
 }

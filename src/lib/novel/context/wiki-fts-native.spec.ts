@@ -16,8 +16,11 @@ vi.mock("@/lib/platform", () => ({
 import {
   deleteWikiFtsNative,
   getWikiFtsStatsNative,
+  previewDeleteChunkKgRefsNative,
+  queryScopedKgIdsNative,
   rebuildWikiFtsNative,
   searchWikiFtsNative,
+  upsertChunkKgRefsNative,
   upsertWikiFtsNative,
 } from "./wiki-fts-native"
 
@@ -215,5 +218,84 @@ describe("wiki-fts-native", () => {
 
     mocks.invoke.mockRejectedValueOnce(new Error("stats boom"))
     expect(await getWikiFtsStatsNative("/P")).toBeNull()
+  })
+
+  it("W2-1: chunk_kg_refs 双向血缘写入、删章预览与防剧透局部子图查询覆盖正常与回退路径", async () => {
+    mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1 })
+    expect(
+      await upsertChunkKgRefsNative("C:\\P", [
+        { chunkId: "c1", docRelPath: "chapters/ch1.md", chapterNum: 1, entityId: "e1", edgeId: "ed1" },
+      ], ["chapters/ch1.md"]),
+    ).toEqual({ upserted: 3, replacedDocs: 1 })
+
+    mocks.invoke.mockResolvedValueOnce({ upserted: 1 })
+    expect(await upsertChunkKgRefsNative("/P", [])).toEqual({ upserted: 1, replacedDocs: 0 })
+    mocks.invoke.mockResolvedValueOnce({ bad: true })
+    expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
+    mocks.invoke.mockRejectedValueOnce(new Error("upsert err"))
+    expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
+
+    mocks.invoke.mockResolvedValueOnce({
+      docRelPaths: ["chapters/ch1.md"],
+      removedEntityIds: ["e1"],
+      removedEdgeIds: ["ed1"],
+      retainedEntityIds: ["e2"],
+      removedWithEndpointRelations: ["ed_manual"],
+      lineageAvailable: true,
+    })
+    expect(await previewDeleteChunkKgRefsNative("/P", ["chapters/ch1.md"], 1, false)).toEqual({
+      docRelPaths: ["chapters/ch1.md"],
+      removedEntityIds: ["e1"],
+      removedEdgeIds: ["ed1"],
+      retainedEntityIds: ["e2"],
+      removedWithEndpointRelations: ["ed_manual"],
+      lineageAvailable: true,
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ lineageAvailable: false })
+    expect(await previewDeleteChunkKgRefsNative("/P", [])).toEqual({
+      docRelPaths: [],
+      removedEntityIds: [],
+      removedEdgeIds: [],
+      retainedEntityIds: [],
+      removedWithEndpointRelations: [],
+      lineageAvailable: false,
+    })
+    mocks.invoke.mockResolvedValueOnce({ invalid: true })
+    expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()
+    mocks.invoke.mockRejectedValueOnce(new Error("preview err"))
+    expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()
+
+    mocks.invoke.mockResolvedValueOnce({
+      entityIds: ["e1"],
+      edgeIds: ["ed1"],
+      matchedChunkCount: 2,
+      lineageAvailable: true,
+      warning: null,
+    })
+    expect(await queryScopedKgIdsNative("/P", { maxChapter: 5, docPaths: ["chapters/ch1.md"] })).toEqual({
+      entityIds: ["e1"],
+      edgeIds: ["ed1"],
+      matchedChunkCount: 2,
+      lineageAvailable: true,
+      warning: null,
+    })
+    mocks.invoke.mockResolvedValueOnce({ lineageAvailable: false, warning: "Fail-Closed" })
+    expect(await queryScopedKgIdsNative("/P")).toEqual({
+      entityIds: [],
+      edgeIds: [],
+      matchedChunkCount: 0,
+      lineageAvailable: false,
+      warning: "Fail-Closed",
+    })
+    mocks.invoke.mockResolvedValueOnce({ bad: 1 })
+    expect(await queryScopedKgIdsNative("/P")).toBeNull()
+    mocks.invoke.mockRejectedValueOnce(new Error("scoped err"))
+    expect(await queryScopedKgIdsNative("/P")).toBeNull()
+
+    mocks.isTauri.mockReturnValue(false)
+    expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
+    expect(await previewDeleteChunkKgRefsNative("/P", [])).toBeNull()
+    expect(await queryScopedKgIdsNative("/P")).toBeNull()
   })
 })

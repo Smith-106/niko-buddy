@@ -2018,6 +2018,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/snapshots/*.meta.json": ["src-tauri/src/mcp_server/writes.rs"],
   ".novel/snapshots/remote-*/manifest.json": ["src-tauri/src/commands/sync_target.rs"],
   ".novel/.conflict-*/manifest.json": ["src-tauri/src/commands/sync_target.rs"],
+  ".novel/.rebuild-staging/*/manifest.json": ["src/lib/novel/memory/memory-rebuild-staging.ts"],
   ".novel/resolutions/**/*.json": ["src-tauri/src/commands/sync_target_decision.rs"],
 }
 

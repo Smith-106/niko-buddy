@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 187 as const
+export const TAURI_IPC_COMMAND_COUNT = 190 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -190,6 +190,9 @@ export const TAURI_IPC_COMMANDS = [
   "wiki_fts_search",
   "wiki_fts_stats",
   "wiki_fts_upsert",
+  "wiki_preview_delete_chunk_kg_refs",
+  "wiki_query_scoped_kg_ids",
+  "wiki_upsert_chunk_kg_refs",
   "write_file",
   "write_file_atomic",
   "write_files_atomic",
@@ -201,7 +204,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (160 types transitively referenced by IPC commands)
+// Rust Serde DTOs (164 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -621,6 +624,14 @@ export interface ChunkCompactionReport {
   "files_added": number
   "bytes_removed": number
   "old_versions_removed": number
+}
+
+export interface ChunkKgRefInput {
+  "chunkId": string
+  "docRelPath": string
+  "chapterNum"?: number | null
+  "entityId"?: string | null
+  "edgeId"?: string | null
 }
 
 export interface ChunkSearchResult {
@@ -1481,6 +1492,15 @@ export interface TrustedPublisherKey {
   "revoked": boolean
 }
 
+export interface WikiDeleteChunkKgRefsPreview {
+  "docRelPaths": string[]
+  "removedEntityIds": string[]
+  "removedEdgeIds": string[]
+  "retainedEntityIds": string[]
+  "removedWithEndpointRelations": string[]
+  "lineageAvailable": boolean
+}
+
 export interface WikiFtsDeleteResult {
   "deleted": boolean
   "relPath": string
@@ -1520,6 +1540,19 @@ export interface WikiFtsUpsertResult {
 export interface WikiProject {
   "name": string
   "path": string
+}
+
+export interface WikiScopedKgIdsResult {
+  "entityIds": string[]
+  "edgeIds": string[]
+  "matchedChunkCount": number
+  "lineageAvailable": boolean
+  "warning": string | null
+}
+
+export interface WikiUpsertChunkKgRefsResult {
+  "upserted": number
+  "replacedDocs": number
 }
 
 export interface WriterPluginGlobalResult {
@@ -1568,7 +1601,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (187 commands)
+// Tauri IPC Command Contract Map (190 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1753,6 +1786,9 @@ export interface TauriIpcCommandContracts {
   "wiki_fts_search": { args: { "projectPath": string; "query": string; "limit"?: number | null }; result: WikiFtsHit[] }
   "wiki_fts_stats": { args: { "projectPath": string }; result: WikiFtsStats }
   "wiki_fts_upsert": { args: { "projectPath": string; "filePath": string }; result: WikiFtsUpsertResult }
+  "wiki_preview_delete_chunk_kg_refs": { args: { "projectPath": string; "docRelPaths": string[]; "chapterNum"?: number | null; "applyDelete"?: boolean | null }; result: WikiDeleteChunkKgRefsPreview }
+  "wiki_query_scoped_kg_ids": { args: { "projectPath": string; "maxChapter"?: number | null; "docPaths"?: string[] | null }; result: WikiScopedKgIdsResult }
+  "wiki_upsert_chunk_kg_refs": { args: { "projectPath": string; "docRelPathsToReplace"?: string[] | null; "refs": ChunkKgRefInput[] }; result: WikiUpsertChunkKgRefsResult }
   "write_file": { args: { "path": string; "contents": string }; result: void }
   "write_file_atomic": { args: { "path": string; "contents": string }; result: void }
   "write_files_atomic": { args: { "files": [string, string][]; "expectedContents"?: Array<string | null> }; result: void }

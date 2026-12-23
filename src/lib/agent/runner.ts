@@ -4,7 +4,11 @@ import type { StreamCallbacks } from "../llm-client"
 import type { AnthropicThinkingBlock } from "../llm-stream-parsers"
 import { isFunctionCallingEnabled, providerUsesTextToolCalls } from "./config"
 import { accumulateToolCalls, parseTextToolCalls } from "./tool-call-parser"
-import { toOpenAITools, type OpenAIFunctionDef } from "./tools-schema"
+import { toOpenAITools, toOpenAIToolsWithDeferred, type OpenAIFunctionDef } from "./tools-schema"
+import {
+  DEFAULT_DEFER_TOOL_THRESHOLD,
+  applyDeferredToolPolicy,
+} from "./tool-defer-search"
 import type { ToolRegistry } from "./registry"
 import type { AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord, Tool, ToolCall, ToolCallDelta } from "./types"
 import { DEFAULT_MAX_ROUNDS } from "./types"
@@ -198,6 +202,8 @@ interface AgentRunContext {
   taskBreakpoint: TaskBreakpoint | null
   breakpointBreaker: BreakpointCircuitBreaker
   wireTools: OpenAIFunctionDef[]
+  pinnedTools: Tool[]
+  deferredTools: Tool[]
   availableNonVirtualToolNames: ReadonlySet<string>
 }
 
@@ -473,7 +479,19 @@ function initAgentRunContext(
     ? createTaskBreakpoint({ taskGoal, currentStage: "agent_round_1" })
     : null
   const toolsAllowed = isFunctionCallingEnabled(config.llmConfig) && config.tools.length > 0
-  const wireTools = toolsAllowed ? toOpenAITools(config.tools) : []
+  const hasExplicitDeferred = config.tools.some((tool) => tool.deferLoading === true)
+  const deferPolicy =
+    toolsAllowed && (hasExplicitDeferred || config.tools.length > DEFAULT_DEFER_TOOL_THRESHOLD)
+      ? applyDeferredToolPolicy(config.tools)
+      : { pinnedTools: config.tools, deferredTools: [] as Tool[], searchTool: null, usedDefer: false }
+  if (deferPolicy.searchTool && !registry.get(deferPolicy.searchTool.name)) {
+    registry.register(deferPolicy.searchTool)
+  }
+  const wireTools = toolsAllowed
+    ? (deferPolicy.usedDefer
+        ? toOpenAIToolsWithDeferred(deferPolicy.pinnedTools, deferPolicy.deferredTools, workingMessages)
+        : toOpenAITools(config.tools))
+    : []
   const availableNonVirtualToolNames = new Set(
     config.tools.filter((tool) => tool.category !== "virtual").map((tool) => tool.name),
   )
@@ -497,6 +515,8 @@ function initAgentRunContext(
     taskBreakpoint,
     breakpointBreaker: new BreakpointCircuitBreaker(),
     wireTools,
+    pinnedTools: deferPolicy.pinnedTools,
+    deferredTools: deferPolicy.deferredTools,
     availableNonVirtualToolNames,
   }
 }
@@ -1101,6 +1121,13 @@ export class AgentRunner {
 
       recordAssistantToolCallMessage(ctx, state, toolCalls, round)
       const deliveredFinalContent = await executePreparedToolCalls(ctx, toolCalls, round)
+      if (ctx.deferredTools.length > 0) {
+        ctx.wireTools = toOpenAIToolsWithDeferred(
+          ctx.pinnedTools,
+          ctx.deferredTools,
+          ctx.workingMessages,
+        )
+      }
 
       // 优先检查取消信号：即使用户中止前工具已产出终稿事件，仍须严格返回中止态，不得伪装为完成态。
       if (ctx.signal?.aborted) {

@@ -38,7 +38,7 @@ fn ro_pool() -> &'static Mutex<VecDeque<CachedRoConn>> {
     WIKI_FTS_RO_POOL.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn wiki_fts_lock_key(db_path: &Path) -> String {
+pub(crate) fn wiki_fts_lock_key(db_path: &Path) -> String {
     let normalized = db_path.to_string_lossy().replace('\\', "/");
     #[cfg(target_os = "windows")]
     {
@@ -50,7 +50,7 @@ fn wiki_fts_lock_key(db_path: &Path) -> String {
     }
 }
 
-fn wiki_fts_write_lock(db_path: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn wiki_fts_write_lock(db_path: &Path) -> Arc<Mutex<()>> {
     let key = wiki_fts_lock_key(db_path);
     let map = WIKI_FTS_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = lock_recover(map);
@@ -85,7 +85,7 @@ fn evict_expired_ro_pool_locked(guard: &mut VecDeque<CachedRoConn>, now: Instant
         .retain(|entry| now.saturating_duration_since(entry.last_used) < WIKI_FTS_RO_POOL_IDLE_TTL);
 }
 
-fn bump_write_gen_and_evict(key: &str) {
+pub(crate) fn bump_write_gen_and_evict(key: &str) {
     let gen_counter = wiki_fts_write_gen(key);
     let mut guard = lock_recover(ro_pool());
     gen_counter.fetch_add(1, Ordering::AcqRel);
@@ -171,7 +171,7 @@ fn with_read_only_conn_dyn(
 
 /// 从只读连接池借出匹配当前写代次且已完成 schema 检查的连接；
 /// 若底层库尚无期望表则返回 `Ok(None)` 且不入池。
-fn with_read_only_conn<T, F>(db_path: &Path, f: F) -> Result<Option<T>, String>
+pub(crate) fn with_read_only_conn<T, F>(db_path: &Path, f: F) -> Result<Option<T>, String>
 where
     F: FnOnce(&Connection) -> Result<T, String>,
 {
@@ -231,7 +231,7 @@ pub struct WikiFtsDeleteResult {
     pub rel_path: String,
 }
 
-fn unix_timestamp_secs() -> i64 {
+pub(crate) fn unix_timestamp_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -255,7 +255,7 @@ fn extract_markdown_title(rel_path: &str, content: &str) -> String {
         .to_string()
 }
 
-fn init_write_connection(db_path: &Path) -> Result<Connection, String> {
+pub(crate) fn init_write_connection(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent).ctx_path("创建 wiki-fts 目录失败", parent)?;
     }
@@ -270,7 +270,7 @@ fn init_write_connection(db_path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn ensure_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
@@ -295,7 +295,19 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
             content='wiki_docs_tokens',
             content_rowid='rowid_id',
             tokenize='unicode61 remove_diacritics 2'
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS chunk_kg_refs (
+            chunk_id TEXT NOT NULL,
+            doc_rel_path TEXT NOT NULL,
+            chapter_num INTEGER,
+            entity_id TEXT,
+            edge_id TEXT,
+            updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_doc
+            ON chunk_kg_refs(doc_rel_path, chapter_num);
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_entity_edge
+            ON chunk_kg_refs(entity_id, edge_id);",
     )
     .ctx("初始化 wiki-fts schema 失败")
 }

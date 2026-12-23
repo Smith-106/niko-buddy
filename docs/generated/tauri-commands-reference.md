@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-23（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**187**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**190**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（187）
+## 注册命令（190）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -191,6 +191,9 @@
 | `wiki_fts_search` | wiki_fts | ✓ |
 | `wiki_fts_stats` | wiki_fts | ✓ |
 | `wiki_fts_upsert` | wiki_fts | ✓ |
+| `wiki_preview_delete_chunk_kg_refs` | wiki_fts_kg_refs | ✓ |
+| `wiki_query_scoped_kg_ids` | wiki_fts_kg_refs | ✓ |
+| `wiki_upsert_chunk_kg_refs` | wiki_fts_kg_refs | ✓ |
 | `writer_plugin_install_global` | writer_plugin | ✓ |
 | `writer_plugin_status` | writer_plugin | ✓ |
 | `writer_plugin_sync_project` | writer_plugin | ✓ |

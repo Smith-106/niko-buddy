@@ -15,11 +15,33 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 import { withProjectLock } from "../novel-locks"
 
+export type SourceLivenessKind = "outline" | "body"
+
 export interface SourceCanonRef {
   sourceId: string
   versionOrHash: string
+  sourceKind?: SourceLivenessKind
   chapterNumber?: number
   label?: string
+}
+
+export interface SourceBoundChangeRecord {
+  id: string
+  sourceId: string
+  sourceKind: SourceLivenessKind
+  sourceHash: string
+  state: "pending" | "applied"
+}
+
+export interface SourceLivenessDecision {
+  id: string
+  sourceId: string
+  sourceKind: SourceLivenessKind
+  state: "pending" | "applied"
+  action: "valid" | "auto_invalidate" | "review_rollback_advised"
+  reason?: "source_changed"
+  expectedHash: string
+  currentHash: string | null
 }
 
 export interface SourceBoundChapterEntry {
@@ -69,6 +91,9 @@ function sanitizeSourceRefs(raw: unknown): SourceCanonRef[] {
     if (typeof rec.sourceId !== "string" || rec.sourceId.length === 0) continue
     if (typeof rec.versionOrHash !== "string") continue
     const ref: SourceCanonRef = { sourceId: rec.sourceId, versionOrHash: rec.versionOrHash }
+    if (rec.sourceKind === "outline" || rec.sourceKind === "body") {
+      ref.sourceKind = rec.sourceKind
+    }
     if (typeof rec.chapterNumber === "number" && Number.isFinite(rec.chapterNumber)) {
       ref.chapterNumber = rec.chapterNumber
     }
@@ -188,6 +213,7 @@ function normalizeSourceRef(ref: string | SourceCanonRef): SourceCanonRef | null
   return {
     sourceId,
     versionOrHash: String(ref.versionOrHash ?? "").trim(),
+    ...(ref.sourceKind === "outline" || ref.sourceKind === "body" ? { sourceKind: ref.sourceKind } : {}),
     ...(typeof ref.chapterNumber === "number" ? { chapterNumber: ref.chapterNumber } : {}),
     ...(ref.label ? { label: ref.label } : {}),
   }
@@ -639,4 +665,67 @@ export async function recordIngestSourceReceipt(
     logger.warn("source-taint-tracker", "recordIngestSourceReceipt failed (non-fatal)", { projectPath, chapterNumber: snapshot.chapterNumber, error: toErrorMessage(err) })
   }
   return hash
+}
+
+/**
+ * W2-2: 来源活性判定（绑定 `sourceKind: "outline" | "body"` 哈希）：
+ * - 未确认 `pending` 变更在源变更时自动失效（`auto_invalidate`）；
+ * - 已应用 `applied` 变更在源变更时不静默覆盖，生成 `source_changed` 待审阅撤回建议（Draft-first）。
+ */
+export function evaluateSourceLivenessForPendingAndApplied(
+  records: readonly SourceBoundChangeRecord[],
+  currentSourceHashes: Readonly<Record<string, string>>,
+): {
+  invalidatedPendingIds: string[]
+  advisedRollbackIds: string[]
+  decisions: SourceLivenessDecision[]
+} {
+  const invalidatedPendingIds: string[] = []
+  const advisedRollbackIds: string[] = []
+  const decisions: SourceLivenessDecision[] = []
+
+  for (const record of records) {
+    const currentHash = Object.prototype.hasOwnProperty.call(currentSourceHashes, record.sourceId)
+      ? currentSourceHashes[record.sourceId]!
+      : null
+    if (currentHash === record.sourceHash) {
+      decisions.push({
+        id: record.id,
+        sourceId: record.sourceId,
+        sourceKind: record.sourceKind,
+        state: record.state,
+        action: "valid",
+        expectedHash: record.sourceHash,
+        currentHash,
+      })
+      continue
+    }
+    if (record.state === "pending") {
+      invalidatedPendingIds.push(record.id)
+      decisions.push({
+        id: record.id,
+        sourceId: record.sourceId,
+        sourceKind: record.sourceKind,
+        state: record.state,
+        action: "auto_invalidate",
+        reason: "source_changed",
+        expectedHash: record.sourceHash,
+        currentHash,
+      })
+    } else {
+      advisedRollbackIds.push(record.id)
+      decisions.push({
+        id: record.id,
+        sourceId: record.sourceId,
+        sourceKind: record.sourceKind,
+        state: record.state,
+        action: "review_rollback_advised",
+        reason: "source_changed",
+        expectedHash: record.sourceHash,
+        currentHash,
+      })
+    }
+  }
+
+  return { invalidatedPendingIds, advisedRollbackIds, decisions }
 }

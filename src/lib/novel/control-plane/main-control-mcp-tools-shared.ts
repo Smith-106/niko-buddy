@@ -158,6 +158,16 @@ export interface MainControlMcpToolDeps {
   loadProjectionStatusLedger: (projectPath: string) => Promise<ProjectionStatusLedger | undefined>
   /** 测试覆写：序列化输出字符上限（默认 9600，且始终不超过 9600）。 */
   maxOutputChars?: number
+  /** W2-3: 启用 Steward 只读工具 `_freshness` 时效元数据自动注入。 */
+  injectFreshnessMeta?: boolean
+  /** W2-3: 可选自定义时效元数据解析器（注入后自动启用 `_freshness` 包装）。 */
+  resolveFreshnessMeta?: (
+    toolName: string,
+    params: Record<string, unknown>,
+    parsedResult: unknown,
+  ) => Promise<import("./steward-freshness-meta").StewardFreshnessMeta | null>
+    | import("./steward-freshness-meta").StewardFreshnessMeta
+    | null
 }
 
 export function resolveOutputCap(raw?: number): number {

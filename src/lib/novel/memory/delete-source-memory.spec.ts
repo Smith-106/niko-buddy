@@ -55,6 +55,7 @@ vi.mock("@/lib/utils", async (importOriginal) => {
 import {
   deleteNovelSourceMemory,
   getOutlineSnapshotNumberFromPath,
+  previewDeleteNovelSourceMemory,
 } from "./delete-source-memory"
 import { deleteChapterSnapshots } from "@/lib/novel/chapter/chapter-ingest"
 import { deleteChapterSnapshots as realDeleteChapterSnapshots } from "../chapter/chapter-ingest-extraction"
@@ -343,6 +344,23 @@ describe("deleteNovelSourceMemory", () => {
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(fsMocks.deleteFile).not.toHaveBeenCalled()
   })
+
+  it("W2-1: previewDeleteNovelSourceMemory returns snapshot number and doc relative path", async () => {
+    const preview = await previewDeleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "/project/wiki/chapters/chapter-012.md",
+      content: "---\nchapter_number: 12\n---\n",
+    })
+    expect(preview.snapshotNumber).toBe(12)
+    expect(preview.docRelPaths).toEqual(["chapters/chapter-012.md"])
+    expect(preview.lineagePreview).toBeNull()
+
+    const emptyPreview = await previewDeleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "",
+    })
+    expect(emptyPreview).toEqual({ snapshotNumber: null, docRelPaths: [], lineagePreview: null })
+  })
 })
 
 describe("R3-M05 deleteChapterSnapshots 绑定源路径防误删校验", () => {
@@ -429,5 +447,58 @@ describe("R3-M05 deleteChapterSnapshots 绑定源路径防误删校验", () => {
     expect(deleted).toBe(true)
     expect(fsMocks.deleteFile).toHaveBeenCalledWith("C:/proj/.novel/snapshots/012.snapshot.json")
     expect(bump).toHaveBeenCalledTimes(1)
+  })
+
+  it("W2-1: previewDeleteNovelSourceMemory 与删章/删大纲血缘联动且永不漏清 wiki/entities 孤儿页", async () => {
+    const wikiFtsNative = await import("@/lib/novel/context/wiki-fts-native")
+    const previewSpy = vi.spyOn(wikiFtsNative, "previewDeleteChunkKgRefsNative").mockResolvedValue({
+      docRelPaths: ["chapters/chapter-012.md"],
+      lineageAvailable: true,
+      removedEntityIds: [],
+      removedEdgeIds: [],
+      retainedEntityIds: [],
+      removedWithEndpointRelations: [],
+    })
+
+    // 既无章号也无文件路径 → 不调用 IPC
+    const emptyPreview = await previewDeleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "",
+      content: "# 无章号",
+    })
+    expect(emptyPreview).toEqual({ snapshotNumber: null, docRelPaths: [], lineagePreview: null })
+    expect(previewSpy).not.toHaveBeenCalled()
+
+    // 有章号与相对路径 → 返回干跑预览结果
+    const validPreview = await previewDeleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "/project/wiki/chapters/chapter-012.md",
+      content: "---\nchapter_number: 12\n---\n# 第十二章",
+    })
+    expect(validPreview.snapshotNumber).toBe(12)
+    expect(validPreview.docRelPaths).toEqual(["chapters/chapter-012.md"])
+    expect(validPreview.lineagePreview?.lineageAvailable).toBe(true)
+
+    // 删章时清理 chunk_kg_refs 且仍执行 wiki/entities 清理（避免仅含实体页或旧章遗留孤儿）
+    fsMocks.listDirectory.mockResolvedValueOnce([])
+    await deleteNovelSourceMemory("/project", {
+      kind: "chapter",
+      pagePath: "/project/wiki/chapters/chapter-012.md",
+      content: "---\nchapter_number: 12\n---\n# 第十二章",
+    })
+    expect(previewSpy).toHaveBeenCalledWith("/project", ["chapters/chapter-012.md"], 12, true)
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/project/wiki/entities")
+
+    // 删大纲（snapshotNumber < 0）绝不因其他章存在血缘而跳过实体清理，且不误删章节血缘
+    previewSpy.mockClear()
+    fsMocks.listDirectory.mockResolvedValueOnce([])
+    await deleteNovelSourceMemory("/project", {
+      kind: "outline",
+      pagePath: "/project/wiki/outlines/卷一.md",
+      content: "# 卷一大纲",
+    })
+    expect(previewSpy).not.toHaveBeenCalled()
+    expect(fsMocks.listDirectory).toHaveBeenCalledWith("/project/wiki/entities")
+    previewSpy.mockRestore()
   })
 })

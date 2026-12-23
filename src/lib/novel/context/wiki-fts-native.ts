@@ -1,7 +1,20 @@
-import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import {
+  invokeTyped,
+  type ChunkKgRefInput,
+  type WikiDeleteChunkKgRefsPreview,
+  type WikiScopedKgIdsResult,
+  type WikiUpsertChunkKgRefsResult,
+} from "@/lib/tauri-ipc-contracts.generated"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+export type {
+  ChunkKgRefInput,
+  WikiDeleteChunkKgRefsPreview,
+  WikiScopedKgIdsResult,
+  WikiUpsertChunkKgRefsResult,
+}
 
 export interface WikiFtsRebuildResult {
   indexed: number
@@ -214,6 +227,97 @@ export async function getWikiFtsStatsNative(
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_fts_stats failed, fallback null", { error: toErrorMessage(err) })
+    return null
+  }
+}
+
+/** W2-1: 批量写入/替换 SQLite `chunk_kg_refs` 切片与 Canon 实体/边双向血缘。 */
+export async function upsertChunkKgRefsNative(
+  projectPath: string,
+  refs: ChunkKgRefInput[],
+  docRelPathsToReplace?: string[],
+): Promise<WikiUpsertChunkKgRefsResult | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invokeTyped("wiki_upsert_chunk_kg_refs", {
+      projectPath: normalizePath(projectPath),
+      docRelPathsToReplace: docRelPathsToReplace ?? null,
+      refs,
+    })
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.upserted !== "number") return null
+    return {
+      upserted: rec.upserted,
+      replacedDocs: typeof rec.replacedDocs === "number" ? rec.replacedDocs : 0,
+    }
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_upsert_chunk_kg_refs failed, fallback null", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+/** W2-1: 预览（或执行）删章波及的孤儿实体/边与连带手工边 `removedWithEndpointRelations`。 */
+export async function previewDeleteChunkKgRefsNative(
+  projectPath: string,
+  docRelPaths: string[],
+  chapterNum?: number,
+  applyDelete = false,
+): Promise<WikiDeleteChunkKgRefsPreview | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invokeTyped("wiki_preview_delete_chunk_kg_refs", {
+      projectPath: normalizePath(projectPath),
+      docRelPaths,
+      chapterNum: chapterNum ?? null,
+      applyDelete,
+    })
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.lineageAvailable !== "boolean") return null
+    return {
+      docRelPaths: Array.isArray(rec.docRelPaths) ? rec.docRelPaths.map(String) : [],
+      removedEntityIds: Array.isArray(rec.removedEntityIds) ? rec.removedEntityIds.map(String) : [],
+      removedEdgeIds: Array.isArray(rec.removedEdgeIds) ? rec.removedEdgeIds.map(String) : [],
+      retainedEntityIds: Array.isArray(rec.retainedEntityIds) ? rec.retainedEntityIds.map(String) : [],
+      removedWithEndpointRelations: Array.isArray(rec.removedWithEndpointRelations)
+        ? rec.removedWithEndpointRelations.map(String)
+        : [],
+      lineageAvailable: rec.lineageAvailable,
+    }
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_preview_delete_chunk_kg_refs failed, fallback null", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+/** W2-1: 防剧透局部子图查询；旧库或空表按 Fail-Closed 返回 `lineageAvailable: false` + 告警。 */
+export async function queryScopedKgIdsNative(
+  projectPath: string,
+  options: { maxChapter?: number; docPaths?: string[] } = {},
+): Promise<WikiScopedKgIdsResult | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invokeTyped("wiki_query_scoped_kg_ids", {
+      projectPath: normalizePath(projectPath),
+      maxChapter: options.maxChapter ?? null,
+      docPaths: options.docPaths ?? null,
+    })
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.lineageAvailable !== "boolean") return null
+    return {
+      entityIds: Array.isArray(rec.entityIds) ? rec.entityIds.map(String) : [],
+      edgeIds: Array.isArray(rec.edgeIds) ? rec.edgeIds.map(String) : [],
+      matchedChunkCount: typeof rec.matchedChunkCount === "number" ? rec.matchedChunkCount : 0,
+      lineageAvailable: rec.lineageAvailable,
+      warning: typeof rec.warning === "string" ? rec.warning : null,
+    }
+  } catch (err) {
+    logger.warn("wiki-fts", "wiki_query_scoped_kg_ids failed, fallback null", {
+      error: toErrorMessage(err),
+    })
     return null
   }
 }

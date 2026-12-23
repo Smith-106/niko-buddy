@@ -1,3 +1,7 @@
+import {
+  applyDeferredToolPolicy,
+  DEFAULT_DEFER_TOOL_THRESHOLD,
+} from "@/lib/agent/tool-defer-search"
 import { isFunctionCallingEnabled, modelSupportsTools } from "@/lib/agent/config"
 import { formatToolResultForModel } from "@/lib/agent/tool-result"
 import type { ToolRegistry } from "@/lib/agent/registry"
@@ -108,6 +112,22 @@ export function resolveMainControlFallbackContext(
   }
 }
 
+function applyMainControlDeferLoadingPolicy(
+  registry: ToolRegistry,
+  config: AgentConfig,
+  threshold = DEFAULT_DEFER_TOOL_THRESHOLD,
+): { usedDefer: boolean; deferredCount: number } {
+  const policy = applyDeferredToolPolicy(config.tools, { threshold })
+  if (!policy.usedDefer) {
+    return { usedDefer: false, deferredCount: 0 }
+  }
+  if (policy.searchTool) {
+    registry.register(policy.searchTool)
+  }
+  config.tools = [...policy.pinnedTools, ...policy.deferredTools]
+  return { usedDefer: true, deferredCount: policy.deferredTools.length }
+}
+
 export function applyWorkflowFallbackToRegistry(
   registry: ToolRegistry,
   config: AgentConfig,
@@ -117,16 +137,18 @@ export function applyWorkflowFallbackToRegistry(
   const buildFallbackParams = fallbackTool?.buildRequiredToolFallbackParams as
     | ((input: { taskGoal: string }, context?: RunChapterWorkflowFallbackContext) => Record<string, unknown>)
     | undefined
-  if (!fallbackTool || !buildFallbackParams) return
-  const withFallbackContext = {
-    ...fallbackTool,
-    buildRequiredToolFallbackParams: (input: { taskGoal: string }) =>
-      buildFallbackParams(input, resolveFallbackContext()),
+  if (fallbackTool && buildFallbackParams) {
+    const withFallbackContext = {
+      ...fallbackTool,
+      buildRequiredToolFallbackParams: (input: { taskGoal: string }) =>
+        buildFallbackParams(input, resolveFallbackContext()),
+    }
+    registry.register(withFallbackContext)
+    config.tools = config.tools.map((tool) =>
+      tool.name === "run_chapter_workflow" ? withFallbackContext : tool,
+    )
   }
-  registry.register(withFallbackContext)
-  config.tools = config.tools.map((tool) =>
-    tool.name === "run_chapter_workflow" ? withFallbackContext : tool,
-  )
+  applyMainControlDeferLoadingPolicy(registry, config)
 }
 
 function buildInPlaceContinuationMessages(

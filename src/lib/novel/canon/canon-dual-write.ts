@@ -16,6 +16,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "../pipeline/checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
 import { promoteBatch, type PromoteInput } from "../memory/promotion-bridge"
+import { upsertChunkKgRefsNative, type ChunkKgRefInput } from "../context/wiki-fts-native"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "../novel-locks"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -779,6 +780,38 @@ async function enqueueIncomingWithHighWatermark(
   return overflowDeadLettered
 }
 
+/** W2-1: 从已提交双写操作提取 `chunk_kg_refs` 血缘行（纯函数，无 IO）。 */
+export function buildChunkKgRefsFromDualWriteOps(ops: readonly CanonDualWriteOp[]): ChunkKgRefInput[] {
+  const refs: ChunkKgRefInput[] = []
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i]!
+    if (op.canonPayload.kind !== "episode") continue
+    const ep = op.canonPayload.episode
+    const chapterNum = Number(ep.chapter_number)
+    if (!Number.isInteger(chapterNum) || chapterNum < 1) continue
+    const pad3 = String(chapterNum).padStart(3, "0")
+    const docRelPath = `chapters/chapter-${pad3}.md`
+    const chunkId = op.digest ? `ch${pad3}:${op.digest.slice(0, 12)}` : `ch${pad3}:op-${i}`
+    const entityId = typeof ep.entity_id === "string" && ep.entity_id.trim() ? ep.entity_id.trim() : null
+    const edgeId = typeof ep.id === "string" && ep.id.trim() ? ep.id.trim() : null
+    if (!entityId && !edgeId) continue
+    refs.push({ chunkId, docRelPath, chapterNum, entityId, edgeId })
+  }
+  return refs
+}
+
+/** W2-1: 非致命同步双写血缘至 SQLite `chunk_kg_refs`（非 Tauri 环境自动 no-op）。 */
+export async function syncChunkKgRefsFromDualWriteOps(
+  projectPath: string,
+  ops: readonly CanonDualWriteOp[],
+  consistent = true,
+): Promise<void> {
+  if (!consistent) return
+  const refs = buildChunkKgRefsFromDualWriteOps(ops)
+  if (refs.length === 0) return
+  await upsertChunkKgRefsNative(projectPath, refs)
+}
+
 export async function shadowWriteCanon(
   deps: CanonDualWriteDeps,
   projectPath: string,
@@ -872,6 +905,7 @@ export async function shadowWriteCanon(
       }
     }
   }
+  await syncChunkKgRefsFromDualWriteOps(pp, ops, reconcile.finalConsistent)
   return {
     written: results.filter((r) => r.consistent).length,
     queued: incoming.length,

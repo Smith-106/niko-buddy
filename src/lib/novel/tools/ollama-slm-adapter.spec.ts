@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { probeOllamaModelCapabilities } from "@/lib/ollama-model-capabilities"
 import {
   detectOllamaSlmStatus,
   screenDraftWithRuleFallback,
@@ -350,6 +351,86 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
 
       expect(result.passed).toBe(false)
       expect(result.checkedBy).toBe("rule_fallback")
+    })
+  })
+
+  describe("probeOllamaModelCapabilities (W2-3)", () => {
+    it("parses /api/show capabilities and context_length and caches repeated calls", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          capabilities: ["tools", "thinking", "vision"],
+          model_info: { "qwen2.context_length": 65536 },
+        }),
+      } as Response)
+      globalThis.fetch = fetchMock
+
+      const first = await probeOllamaModelCapabilities("qwen3:8b", "http://localhost:11434/", 2000, {
+        bypassCache: true,
+      })
+      expect(first).toEqual({
+        tools: true,
+        thinking: true,
+        vision: true,
+        contextLength: 65536,
+        source: "ollama_show",
+      })
+      const second = await probeOllamaModelCapabilities("qwen3:8b", "http://localhost:11434")
+      expect(second).toEqual(first)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("reads num_ctx from parameters when model_info lacks context_length and falls back cleanly on error", async () => {
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          parameters: "temperature 0.7\nnum_ctx 16384",
+        }),
+      } as Response)
+      const parsed = await probeOllamaModelCapabilities("llama3.2:3b", undefined, 2000, {
+        bypassCache: true,
+      })
+      expect(parsed.contextLength).toBe(16384)
+      expect(parsed.tools).toBe(true)
+      expect(parsed.source).toBe("ollama_show")
+
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 404 } as Response)
+      const httpFail = await probeOllamaModelCapabilities("deepseek-r1:7b", undefined, 2000, {
+        bypassCache: true,
+      })
+      expect(httpFail.source).toBe("static_fallback")
+      expect(httpFail.thinking).toBe(true)
+
+      globalThis.fetch = vi.fn().mockRejectedValueOnce(new Error("timeout"))
+      const netFail = await probeOllamaModelCapabilities("llava:7b", undefined, 2000, {
+        bypassCache: true,
+      })
+      expect(netFail.source).toBe("static_fallback")
+      expect(netFail.vision).toBe(true)
+
+      const blankRes = await probeOllamaModelCapabilities("   ")
+      expect(blankRes).toEqual({
+        tools: false,
+        thinking: false,
+        vision: false,
+        contextLength: 8192,
+        source: "static_fallback",
+      })
+
+      // model_info 无 context_length 且 parameters 无合法 num_ctx 时回退默认上下文长度
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          capabilities: [123, "tools"],
+          model_info: { "arch.name": "llama", "llama.context_length": -1 },
+          parameters: "temperature 0.5\nnum_ctx 0",
+        }),
+      } as Response)
+      const fallbackCtx = await probeOllamaModelCapabilities("custom-model:latest", undefined, 2000, {
+        bypassCache: true,
+      })
+      expect(fallbackCtx.tools).toBe(true)
+      expect(fallbackCtx.contextLength).toBe(8192)
     })
   })
 })

@@ -6,6 +6,10 @@ import { snapshotSourceFileNameCandidates } from "./snapshot-paths"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { parseSources, writeSources } from "@/lib/sources-merge"
+import {
+  previewDeleteChunkKgRefsNative,
+  type WikiDeleteChunkKgRefsPreview,
+} from "../context/wiki-fts-native"
 import type { FileNode } from "@/types/wiki"
 
 export type NovelSourceKind = "chapter" | "outline"
@@ -14,6 +18,12 @@ export interface DeleteNovelSourceMemoryInput {
   kind: NovelSourceKind
   pagePath: string
   content?: string
+}
+
+export interface DeleteNovelSourceMemoryPreview {
+  snapshotNumber: number | null
+  docRelPaths: string[]
+  lineagePreview: WikiDeleteChunkKgRefsPreview | null
 }
 
 export function getOutlineSnapshotNumberFromPath(outlinePath: string): number {
@@ -92,6 +102,36 @@ async function cleanupDeletedSourceEntities(projectPath: string, snapshotNumber:
   }
 }
 
+function deriveDocRelPath(projectPath: string, pagePath: string): string {
+  const normProj = normalizePath(projectPath).replace(/\/+$/, "")
+  const normPage = normalizePath(pagePath)
+  const prefix = `${normProj}/`
+  const rel = normPage.startsWith(prefix) ? normPage.slice(prefix.length) : normPage
+  return rel.replace(/^wiki\//i, "").replace(/^\/+/, "")
+}
+
+/**
+ * W2-1: 删章前基于 `chunk_kg_refs` 血缘索引预览将被回收的孤儿实体/边与连带手工边。
+ */
+export async function previewDeleteNovelSourceMemory(
+  projectPath: string,
+  input: DeleteNovelSourceMemoryInput,
+): Promise<DeleteNovelSourceMemoryPreview> {
+  const snapshotNumber = getChapterSnapshotNumberFromDeletedSource(input)
+  const docRelPath = deriveDocRelPath(projectPath, input.pagePath)
+  const docRelPaths = docRelPath ? [docRelPath] : []
+  if (snapshotNumber === null && docRelPaths.length === 0) {
+    return { snapshotNumber: null, docRelPaths: [], lineagePreview: null }
+  }
+  const lineagePreview = await previewDeleteChunkKgRefsNative(
+    projectPath,
+    docRelPaths,
+    snapshotNumber ?? undefined,
+    false,
+  )
+  return { snapshotNumber, docRelPaths, lineagePreview }
+}
+
 export async function deleteNovelSourceMemory(
   projectPath: string,
   input: DeleteNovelSourceMemoryInput,
@@ -103,5 +143,17 @@ export async function deleteNovelSourceMemory(
     ? await deleteChapterSnapshots(projectPath, snapshotNumber, { chapterPath: input.pagePath })
     : await deleteChapterSnapshots(projectPath, snapshotNumber)
   if (snapshotDeleted === false) return
+
+  // 仅对章节清理 SQLite chunk_kg_refs 血缘行；大纲及所有章节均继续执行 wiki/entities/*.md 清理，
+  // 防止历史章、大纲或仅含实体页而无 canon 双写记录的章节遗留孤儿实体页
+  if (input.kind === "chapter" && snapshotNumber > 0) {
+    const docRelPath = deriveDocRelPath(projectPath, input.pagePath)
+    await previewDeleteChunkKgRefsNative(
+      projectPath,
+      docRelPath ? [docRelPath] : [],
+      snapshotNumber,
+      true,
+    )
+  }
   await cleanupDeletedSourceEntities(projectPath, snapshotNumber)
 }

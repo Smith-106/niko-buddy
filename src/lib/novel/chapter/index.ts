@@ -55,3 +55,4 @@ export {
   splitLongChapterForMapReduce,
 } from "./chapter-ingest-mapreduce"
 export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"
+export { rebuildFromCommittedSnapshotStaged } from "./chapter-ingest-fold-registry"

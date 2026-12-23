@@ -754,7 +754,7 @@ describe("MOD-16 1A/1B 分层审计、专名不变性与 H11/X20 检测器", () 
       "子丑寅卯推开石窗。",
       "子丑寅卯踏出院墙。",
     ].join("\n\n")
-    const multiOpenHits = detectRepeatedParagraphOpenings(multiOpen, { minPrefix: 2, minRepeats: 3 })
+    const multiOpenHits = detectRepeatedParagraphOpenings(multiOpen, { prefixChars: 2, minRepeats: 3 })
     expect(multiOpenHits).toHaveLength(2)
 
     const multiDist = [

@@ -39,6 +39,10 @@ import {
   buildMainControlMcpWriteTools,
   type MainControlMcpWriteLoaders,
 } from "./main-control-mcp-write-tools"
+import {
+  deriveFreshnessMetaFromPayload,
+  wrapStewardReadToolWithFreshness,
+} from "./steward-freshness-meta"
 
 export {
   assertStage2ProjectPath,
@@ -534,7 +538,7 @@ export function createMainControlMcpTools(
     maxOutputChars: resolveOutputCap(deps?.maxOutputChars),
     deps,
   }
-  return [
+  const tools = [
     buildGateCheckMechanicalTool(ctx),
     buildAuditLongformHealthTool(ctx),
     buildCanonQueryTool(ctx),
@@ -544,6 +548,13 @@ export function createMainControlMcpTools(
     buildSkillsListTool(ctx),
     buildSkillsGetTool(ctx),
   ]
+  if (!deps?.injectFreshnessMeta && !deps?.resolveFreshnessMeta) {
+    return tools
+  }
+  const resolver =
+    deps.resolveFreshnessMeta
+    ?? ((_toolName, params, parsedResult) => deriveFreshnessMetaFromPayload(parsedResult, params))
+  return tools.map((tool) => wrapStewardReadToolWithFreshness(tool, resolver))
 }
 
 const DEFAULT_WRITE_LOADERS: MainControlMcpWriteLoaders = {

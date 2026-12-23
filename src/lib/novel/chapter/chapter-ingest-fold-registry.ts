@@ -35,6 +35,11 @@ import { isMissingFile } from "./chapter-ingest-snapshot-io"
 import { writeSnapshotToWiki } from "../graph-adapter"
 import { buildAliasMapsFromSnapshot, ensureSnapshotIdentity } from "./chapter-snapshot-normalize"
 import { buildStructuredMemoryDocuments } from "../memory/memory-rebuild"
+import {
+  runStagedMemoryRebuild,
+  type StagedMemoryRebuildOptions,
+  type StagedRebuildResult,
+} from "../memory/memory-rebuild-staging"
 import { findChapterFileByNumber } from "./chapter-utils"
 import { extractFrontmatterNumber, extractFrontmatterString } from "./chapter-ingest-utils"
 import {
@@ -332,6 +337,17 @@ export async function rebuildDerivedMemoryFromSnapshots(
   options: { embeddingConfig?: EmbeddingConfig } = {},
 ): Promise<void> {
   return rebuildFromCommittedSnapshot(projectPath, latestSnapshot, options)
+}
+
+/**
+ * W2-1: Staging 双槽可续传重建入口（委托 `runStagedMemoryRebuild`）。
+ * 保持 `rebuildFromCommittedSnapshot` 向后兼容，新重建链路先暂存验证再批量原子切换。
+ */
+export async function rebuildFromCommittedSnapshotStaged(
+  projectPath: string,
+  options: StagedMemoryRebuildOptions = {},
+): Promise<StagedRebuildResult> {
+  return runStagedMemoryRebuild(projectPath, options)
 }
 
 /**

@@ -73,6 +73,7 @@ pub(crate) mod vectorstore_lancedb;
 pub(crate) mod vectorstore_reconcile;
 pub mod web_fetch;
 pub mod wiki_fts;
+pub mod wiki_fts_kg_refs;
 pub(crate) mod wiki_paths;
 pub(crate) mod writer_plugin;
 pub(crate) mod writer_plugin_templates;

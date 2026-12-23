@@ -40,6 +40,10 @@ export interface Tool {
   resolvePermission?: (params: Record<string, unknown>) => ToolPermission
   /** 工具无副作用且允许与同批只读/并发安全工具并行执行（免确认、非写入、非终结型）。 */
   parallelSafe?: boolean
+  /** W2-3: 标记为延迟加载的长尾工具（不常驻初始 tools[]，由 tool_search 按需发现后 append-only 追加至尾部）。 */
+  deferLoading?: boolean
+  /** W2-3: 供 tool_search BM25 索引的额外检索提示词。 */
+  searchHints?: string[]
   /** 0 表示不使用通用工具超时，适用于内部有阶段进度和取消信号的长流程工具。 */
   executeTimeoutMs?: number
   /**

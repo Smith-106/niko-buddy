@@ -19,6 +19,7 @@ import {
   buildChapterSourceRefsFromSnapshot,
   computeSourceReceiptHash,
   createEmptySourceTaintLedger,
+  evaluateSourceLivenessForPendingAndApplied,
   isChapterSourceTainted,
   loadSourceTaintLedger,
   propagateCanonSourceTaint,
@@ -574,5 +575,42 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(saved.entries["1"]?.sourceRefs).toEqual([{ sourceId: "canon:hero", versionOrHash: "h1" }])
     expect(saved.entries["1"]?.dirtySources).toEqual(["canon:hero"])
     expect(saved.entries["2"]).toBeDefined()
+  })
+
+  it("W2-2: sourceKind 绑定与来源活性判定（pending 自动失效、applied 生成 source_changed 撤回建议）", async () => {
+    const bound = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 3,
+      sourceRefs: [
+        { sourceId: "outline:vol1", versionOrHash: "h-out-1", sourceKind: "outline" },
+        { sourceId: "body:ch3", versionOrHash: "h-body-1", sourceKind: "body" },
+      ],
+    })
+    expect(bound.entry.sourceRefs[0]?.sourceKind).toBe("outline")
+    expect(bound.entry.sourceRefs[1]?.sourceKind).toBe("body")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(bound.ledger))
+    const reloaded = await loadSourceTaintLedger("/proj")
+    expect(reloaded.entries["3"]?.sourceRefs[0]?.sourceKind).toBe("outline")
+
+    const report = evaluateSourceLivenessForPendingAndApplied(
+      [
+        { id: "chg-1", sourceId: "outline:vol1", sourceKind: "outline", sourceHash: "h-out-1", state: "pending" },
+        { id: "chg-2", sourceId: "body:ch3", sourceKind: "body", sourceHash: "h-body-1", state: "applied" },
+        { id: "chg-3", sourceId: "outline:vol2", sourceKind: "outline", sourceHash: "h-out-2", state: "pending" },
+        { id: "chg-4", sourceId: "body:deleted", sourceKind: "body", sourceHash: "h-del", state: "applied" },
+      ],
+      {
+        "outline:vol1": "h-out-1-updated",
+        "body:ch3": "h-body-1-updated",
+        "outline:vol2": "h-out-2",
+      },
+    )
+
+    expect(report.invalidatedPendingIds).toEqual(["chg-1"])
+    expect(report.advisedRollbackIds).toEqual(["chg-2", "chg-4"])
+    expect(report.decisions[0]).toMatchObject({ action: "auto_invalidate", reason: "source_changed" })
+    expect(report.decisions[1]).toMatchObject({ action: "review_rollback_advised", reason: "source_changed" })
+    expect(report.decisions[2]).toMatchObject({ action: "valid", currentHash: "h-out-2" })
+    expect(report.decisions[3]).toMatchObject({ action: "review_rollback_advised", currentHash: null })
   })
 })
