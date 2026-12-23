@@ -685,9 +685,9 @@ describe("Fault: 时钟偏移（vi.useFakeTimers 模拟时间跳变）", () => {
     // 时钟偏移到 2000
     vi.setSystemTime(2000)
 
-    // 重放失败（仍失败）→ 重新退避
+    // 重放失败（仍失败）→ 重新退避（显式放宽 maxRetries 以单独验证 BACKOFF_MAX_MS 封顶，不触发 W1-5 默认 8 次死信隔离）
     const failDeps = memDeps(store, ok(), fail("still failing"))
-    const replay = await replayPendingQueue(failDeps, "P", 2000)
+    const replay = await replayPendingQueue(failDeps, "P", 2000, { maxRetries: 100 })
     expect(replay.rescheduled).toBe(1)
     // 重新计算 nextRetryAt = 2000 + BACKOFF_MAX_MS（封顶）
     const remaining = await loadPendingQueue(failDeps, "P")

@@ -61,8 +61,10 @@ export interface VectorSearchProbeHit {
 export interface VectorSearchSharedOptions {
   pp: string
   query: string
-  /** 结果上限（同时决定 fetch 宽度 Math.max(limit * 2, 10)）。 */
+  /** 结果上限（缺省决定 fetch 宽度 Math.max(limit * 2, 10)）。 */
   limit: number
+  /** W1-1：解耦后的向量召回池宽度（缺省回退 Math.max(limit * 2, 10)）。 */
+  fetchLimit?: number
   /** 显式 embedding 配置（缺省回退 useWikiStore，两侧原语义一致）。 */
   embCfg?: EmbeddingConfig
   /** 显式离线开关；传入时优先于全局 store，为 true 时直接返回空集。 */
@@ -199,9 +201,13 @@ export async function runVectorSearchShared(
       ...(options.offlineMode !== undefined ? { offlineMode } : {}),
       ...(options.onQueryEmbedding ? { onQueryEmbedding: options.onQueryEmbedding } : {}),
     }
+    const resolvedFetchLimit =
+      typeof options.fetchLimit === "number" && Number.isFinite(options.fetchLimit) && options.fetchLimit > 0
+        ? Math.max(limit, Math.floor(options.fetchLimit))
+        : Math.max(limit * 2, 10)
     const vectorResults = Object.keys(searchOpts).length > 0
-      ? await searchByEmbedding(pp, query, embCfgResolved, Math.max(limit * 2, 10), searchOpts)
-      : await searchByEmbedding(pp, query, embCfgResolved, Math.max(limit * 2, 10))
+      ? await searchByEmbedding(pp, query, embCfgResolved, resolvedFetchLimit, searchOpts)
+      : await searchByEmbedding(pp, query, embCfgResolved, resolvedFetchLimit)
     if (vectorResults.length === 0) return []
 
     const candidates = selectCandidates(vectorResults, limit)

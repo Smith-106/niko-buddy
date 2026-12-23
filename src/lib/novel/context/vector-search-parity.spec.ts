@@ -227,8 +227,8 @@ describe("P1-IMP-14 向量孪生奇偶：公共面 deep-equal 且顺序一致", 
     const { adapter, context } = await bothTwins("q", 2, embOn())
     expect(adapter).toHaveLength(2)
     expect(adapter).toEqual(context)
-    // fetch 宽度口径同为 Math.max(limit*2, 10)。
-    expect(mocks.searchByEmbedding).toHaveBeenLastCalledWith(PP, "q", expect.anything(), 10)
+    // W1-1 解耦召回池口径：两侧同为 resolveDecoupledPoolSizes(limit).recallPool = Math.max(limit*4, 24)。
+    expect(mocks.searchByEmbedding).toHaveBeenLastCalledWith(PP, "q", expect.anything(), 24)
   })
 
   it("组 11 · 同名双落点（目录优先于根）：两侧选中同一路径", async () => {

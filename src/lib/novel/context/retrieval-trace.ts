@@ -17,6 +17,13 @@
  *   全部新字段 additive-optional，旧 trace 消费方不受影响。
  */
 
+import {
+  diagnoseFirstEvidenceLoss,
+  mcnemarExactPValue,
+  type FirstEvidenceLossReport,
+  type RetrievalFunnelStageSnapshot,
+} from "./retrieval-funnel-diagnostics"
+
 export interface RetrievalHit {
   sourceId: string
   sourceType: "memory" | "material" | "world" | "chapter" | "external"
@@ -54,6 +61,8 @@ export interface RetrievalTraceEntry {
   slotManifest?: readonly RetrievalSlotManifestEntry[]
   /** 波1 additive：去重守恒统计（raw→deduped 计数）。 */
   dedupStats?: { readonly raw: number; readonly deduped: number; readonly removed: number }
+  /** W1-6 additive：可选检索漏斗各阶段保留 ID 快照（默认仅诊断/测试开启，零线上开销）。 */
+  funnel?: readonly RetrievalFunnelStageSnapshot[]
 }
 
 /** 语料域过滤（检索输入的显式契约）。 */
@@ -83,6 +92,8 @@ export function createRetrievalTrace(input: {
   modelId?: string
   /** 波1 additive：语料域过滤。 */
   corpusFilter?: RetrievalCorpusFilter
+  /** W1-6 additive：可选检索漏斗各阶段快照。 */
+  funnel?: readonly RetrievalFunnelStageSnapshot[]
 }): RetrievalTraceEntry {
   return {
     traceId: input.traceId,
@@ -95,8 +106,19 @@ export function createRetrievalTrace(input: {
     queryHash: input.queryHash,
     modelId: input.modelId,
     corpusFilter: input.corpusFilter,
+    ...(input.funnel ? { funnel: input.funnel } : {}),
   }
 }
+
+/** W1-6：基于单条 trace 的 `funnel` 快照执行黄金证据首失归因。 */
+export function diagnoseTraceEvidenceLoss(
+  goldSet: Iterable<string>,
+  trace: Pick<RetrievalTraceEntry, "funnel">,
+): FirstEvidenceLossReport {
+  return diagnoseFirstEvidenceLoss(goldSet, trace.funnel ?? [])
+}
+
+export { diagnoseFirstEvidenceLoss, mcnemarExactPValue }
 
 /**
  * 确定性 query 哈希（FNV-1a 32-bit + 长度后缀，与 prompt-artifacts 同法；

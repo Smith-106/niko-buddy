@@ -154,6 +154,10 @@ export const BACKOFF_BASE_MS = 1000
 export const BACKOFF_FACTOR = 2
 /** 退避封顶（5 分钟；超过后不再增长，防止无限膨胀）。 */
 export const BACKOFF_MAX_MS = 5 * 60 * 1000
+/** W1-5：待写队列高水线上限；超过后将最老溢出记录转入死信队列。 */
+export const MAX_PENDING_QUEUE = 500
+/** W1-5：单条待写记录最大重试次数；超过后隔离至 `.novel/canon-deadletter.jsonl`。 */
+const DEFAULT_MAX_PENDING_RETRIES = 8
 
 /**
  * 计算第 `attempts` 次失败后的退避间隔（毫秒）：`BASE * FACTOR^(attempts-1)`，封顶 `BACKOFF_MAX_MS`。
@@ -172,6 +176,123 @@ export function computeBackoffMs(attempts: number): number {
 /** 待写队列运行期路径：`{projectPath}/.novel/canon-pending.jsonl`。 */
 export function canonPendingQueuePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/canon-pending.jsonl`
+}
+
+/** W1-5：死信队列路径：`<projectPath>/.novel/canon-deadletter.jsonl`。 */
+export function canonDeadletterPath(projectPath: string): string {
+  return `${normalizePath(projectPath)}/.novel/canon-deadletter.jsonl`
+}
+
+/**
+ * W1-5：计算增量记忆巩固安全水线：
+ * `min(newestCommittedTxnTime, oldestPendingQueueTxnTime - 1)`，
+ * 防止异步待写记录尚未落盘时被巩固游标越过而永久跳过。
+ */
+export function computeConsolidationWatermark(
+  newestCommittedTxnTime: number,
+  pendingQueue: readonly Pick<CanonPendingRecord, "createdAt">[],
+): number {
+  let oldestPending = Number.POSITIVE_INFINITY
+  for (const rec of pendingQueue) {
+    if (typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) && rec.createdAt < oldestPending) {
+      oldestPending = rec.createdAt
+    }
+  }
+  if (!Number.isFinite(oldestPending)) return newestCommittedTxnTime
+  return Math.min(newestCommittedTxnTime, oldestPending - 1)
+}
+
+type DeadletterEntry = CanonPendingRecord & { deadLetterReason: string; deadLetteredAt: number }
+
+async function appendDeadletterRecords(
+  projectPath: string,
+  records: readonly DeadletterEntry[],
+  customWriter?: (deadletterPath: string, lines: string[]) => Promise<void>,
+): Promise<void> {
+  if (records.length === 0) return
+  const pp = normalizePath(projectPath)
+  const filePath = canonDeadletterPath(pp)
+  const freshLines = records.map((r) => JSON.stringify(r))
+  if (customWriter) {
+    await customWriter(filePath, freshLines)
+    return
+  }
+  let existingLines: string[] = []
+  try {
+    const raw = await readFile(filePath)
+    if (typeof raw === "string" && raw.length > 0) existingLines = splitJsonlLines(raw)
+  } catch (err) {
+    if (!(await isQueueFileMissing(filePath, err))) {
+      logger.warn("canon-dual-write", "Failed to read existing canon deadletter log before append", {
+        filePath,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  await createDirectory(`${pp}/.novel`).catch((err) => {
+    logger.warn("canon-dual-write", "ensure .novel dir before deadletter write failed", {
+      error: toErrorMessage(err),
+    })
+  })
+  await writeJsonlWithRotation({
+    filePath,
+    archiveDir: `${pp}/.novel/archive`,
+    stem: "canon-deadletter",
+    lines: [...existingLines, ...freshLines],
+  })
+}
+
+function enforcePendingHighWatermark(
+  records: CanonPendingRecord[],
+  now: number,
+  maxPending: number = MAX_PENDING_QUEUE,
+): { kept: CanonPendingRecord[]; overflow: DeadletterEntry[] } {
+  if (records.length <= maxPending) return { kept: records, overflow: [] }
+  const sorted = [...records].sort((a, b) => a.createdAt - b.createdAt || a.digest.localeCompare(b.digest))
+  const overflow = sorted.slice(0, sorted.length - maxPending).map((r) => ({
+    ...r,
+    deadLetterReason: "pending_queue_high_watermark_overflow",
+    deadLetteredAt: now,
+  }))
+  const overflowDigests = new Set(overflow.map((r) => r.digest))
+  return { kept: records.filter((r) => !overflowDigests.has(r.digest)), overflow }
+}
+
+function classifyReplayOutcomes(
+  toReplay: readonly CanonPendingRecord[],
+  replayOutcomes: readonly CanonWriteOutcome[],
+  now: number,
+  maxRetries: number,
+): {
+  succeededDigests: Set<string>
+  deadLetteredDigests: Set<string>
+  deadLetterRecords: DeadletterEntry[]
+  rescheduledByDigest: Map<string, CanonPendingRecord>
+} {
+  const succeededDigests = new Set<string>()
+  const deadLetteredDigests = new Set<string>()
+  const deadLetterRecords: DeadletterEntry[] = []
+  const rescheduledByDigest = new Map<string, CanonPendingRecord>()
+  for (let i = 0; i < toReplay.length; i++) {
+    const rec = toReplay[i]!
+    const outcome = replayOutcomes[i]!
+    if (outcome.consistent) {
+      succeededDigests.add(rec.digest)
+      continue
+    }
+    const nextRec = reschedule(rec, now)
+    if (nextRec.attempts > maxRetries) {
+      deadLetteredDigests.add(rec.digest)
+      deadLetterRecords.push({
+        ...nextRec,
+        deadLetterReason: `max_retries_exceeded:${maxRetries}`,
+        deadLetteredAt: now,
+      })
+    } else {
+      rescheduledByDigest.set(rec.digest, nextRec)
+    }
+  }
+  return { succeededDigests, deadLetteredDigests, deadLetterRecords, rescheduledByDigest }
 }
 
 /** 取路径父目录（供 `createDirectory` 确保 `.novel/` 存在）。导出用于可测性。 */
@@ -636,6 +757,28 @@ export function reschedule(rec: CanonPendingRecord, now: number): CanonPendingRe
  * @param ops 双写操作集。
  * @param now 当前时间（epoch ms），用于退避调度与入队时间戳。
  */
+async function enqueueIncomingWithHighWatermark(
+  deps: CanonDualWriteDeps,
+  pp: string,
+  queuePath: string,
+  incoming: CanonPendingRecord[],
+  now: number,
+): Promise<number> {
+  if (incoming.length === 0) return 0
+  let overflowDeadLettered = 0
+  await withProjectLock(`canon-pending:${pp}`, async () => {
+    const existing = await loadPendingQueue(deps, queuePath)
+    const merged = mergePending(existing, incoming)
+    const { kept, overflow } = enforcePendingHighWatermark(merged, now)
+    if (overflow.length > 0) {
+      overflowDeadLettered = overflow.length
+      await appendDeadletterRecords(pp, overflow)
+    }
+    await savePendingQueue(deps, queuePath, kept)
+  })
+  return overflowDeadLettered
+}
+
 export async function shadowWriteCanon(
   deps: CanonDualWriteDeps,
   projectPath: string,
@@ -660,13 +803,13 @@ export async function shadowWriteCanon(
       incoming.push(buildPendingRecord(outcome, op, now))
     }
   }
-  if (incoming.length > 0) {
-    await withProjectLock(`canon-pending:${pp}`, async () => {
-      const existing = await loadPendingQueue(deps, queuePath)
-      const merged = mergePending(existing, incoming)
-      await savePendingQueue(deps, queuePath, merged)
-    })
-  }
+  const overflowDeadLettered = await enqueueIncomingWithHighWatermark(
+    deps,
+    pp,
+    queuePath,
+    incoming,
+    now,
+  )
   // 54 号设计 ⑤: 写后对账薄编排 (lore-weave twoPhaseReconcile 吸收)。
   // 一致时 noop 零开销; 不一致时重放待写队列; 重放后仍不一致才 alerted。
   // 重放事件全程 trace 留痕, 绝不静默吞差异。
@@ -732,6 +875,7 @@ export async function shadowWriteCanon(
   return {
     written: results.filter((r) => r.consistent).length,
     queued: incoming.length,
+    ...(overflowDeadLettered > 0 ? { overflowDeadLettered } : {}),
     results,
     reconcile: {
       consistent: reconcile.finalConsistent,
@@ -829,13 +973,16 @@ export async function replayPendingQueue(
 
   let succeeded = 0
   let rescheduled = 0
+  let deadLettered = 0
   let remainingCount = 0
+  const maxRetries =
+    typeof options?.maxRetries === "number" && Number.isFinite(options.maxRetries) && options.maxRetries >= 1
+      ? Math.floor(options.maxRetries)
+      : DEFAULT_MAX_PENDING_RETRIES
 
   try {
     // Phase B（锁外）：执行双写（toReplay.length > 1 且有 writeLegacyBatch 时合并为一次 legacy 原子写，
     // 仍严格按序写 canon 并保持无嵌套锁纪律）
-    const succeededDigests = new Set<string>()
-    const rescheduledByDigest = new Map<string, CanonPendingRecord>()
     const replayOps: CanonDualWriteOp[] = toReplay.map((rec) => ({
       digest: rec.digest,
       legacyPayload: rec.legacyPayload,
@@ -850,16 +997,12 @@ export async function replayPendingQueue(
         replayOutcomes.push(await attemptDualWrite(deps, projectPath, op))
       }
     }
-    for (let i = 0; i < toReplay.length; i++) {
-      const rec = toReplay[i]!
-      const outcome = replayOutcomes[i]!
-      if (outcome.consistent) {
-        succeeded += 1
-        succeededDigests.add(rec.digest)
-      } else {
-        rescheduled += 1
-        rescheduledByDigest.set(rec.digest, reschedule(rec, now))
-      }
+    const classified = classifyReplayOutcomes(toReplay, replayOutcomes, now, maxRetries)
+    succeeded = classified.succeededDigests.size
+    rescheduled = classified.rescheduledByDigest.size
+    deadLettered = classified.deadLetteredDigests.size
+    if (classified.deadLetterRecords.length > 0) {
+      await appendDeadletterRecords(pp, classified.deadLetterRecords, options?.deadletterWriter)
     }
 
     // Phase C（持 canon-pending 锁）：重读最新队列并合并，保留并发新写入与新 payload
@@ -873,23 +1016,21 @@ export async function replayPendingQueue(
           continue
         }
         const overwritten = pendingPayloadSignature(rec) !== claimedSig
-        if (succeededDigests.has(rec.digest)) {
-          if (overwritten) {
-            mergedRemaining.push(rec)
-          }
+        if (classified.succeededDigests.has(rec.digest) || classified.deadLetteredDigests.has(rec.digest)) {
+          if (overwritten) mergedRemaining.push(rec)
           continue
         }
-        const nextRec = rescheduledByDigest.get(rec.digest)
+        const nextRec = classified.rescheduledByDigest.get(rec.digest)
         if (nextRec) {
-          if (overwritten) {
-            mergedRemaining.push({
-              ...rec,
-              attempts: Math.max(rec.attempts, nextRec.attempts),
-              nextRetryAt: Math.max(rec.nextRetryAt, nextRec.nextRetryAt),
-            })
-          } else {
-            mergedRemaining.push(nextRec)
-          }
+          mergedRemaining.push(
+            overwritten
+              ? {
+                  ...rec,
+                  attempts: Math.max(rec.attempts, nextRec.attempts),
+                  nextRetryAt: Math.max(rec.nextRetryAt, nextRec.nextRetryAt),
+                }
+              : nextRec,
+          )
           continue
         }
         mergedRemaining.push(rec)
@@ -913,6 +1054,7 @@ export async function replayPendingQueue(
     total,
     succeeded,
     rescheduled,
+    ...(deadLettered > 0 ? { deadLettered } : {}),
     skipped,
     remaining: remainingCount,
   }

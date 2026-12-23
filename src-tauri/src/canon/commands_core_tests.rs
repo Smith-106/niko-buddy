@@ -704,40 +704,10 @@ async fn commands_core_hit_builders_search_maps_and_neighbor_degraded_paths() {
 
     // 2) load_search_maps with unknown kind + corrupt JSON for all three tables
     let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
-    let fused = vec![
-        FusedResult {
-            id: "unknown::x".into(),
-            fusion_score: 1.0,
-            decayed_score: 1.0,
-            fts_rank: Some(0),
-            vector_rank: None,
-            chapter_distance: 0,
-        },
-        FusedResult {
-            id: "entity::e1".into(),
-            fusion_score: 0.9,
-            decayed_score: 0.9,
-            fts_rank: Some(1),
-            vector_rank: None,
-            chapter_distance: 0,
-        },
-        FusedResult {
-            id: "episode::p1".into(),
-            fusion_score: 0.8,
-            decayed_score: 0.8,
-            fts_rank: Some(2),
-            vector_rank: None,
-            chapter_distance: 0,
-        },
-        FusedResult {
-            id: "edge::g1".into(),
-            fusion_score: 0.7,
-            decayed_score: 0.7,
-            fts_rank: Some(3),
-            vector_rank: None,
-            chapter_distance: 0,
-        },
-    ];
+    let fused_ids: Vec<String> = ["unknown::x", "entity::e1", "episode::p1", "edge::g1"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     for tbl in [
         CANON_TABLE_ENTITIES,
         CANON_TABLE_EPISODES,
@@ -747,7 +717,9 @@ async fn commands_core_hit_builders_search_maps_and_neighbor_degraded_paths() {
             corrupt_rows_table: Some(tbl),
             ..Default::default()
         });
-        let maps = load_search_maps(backend.as_ref(), &fused).await.unwrap();
+        let maps = load_search_maps(backend.as_ref(), &fused_ids)
+            .await
+            .unwrap();
         assert!(maps.degraded);
     }
 

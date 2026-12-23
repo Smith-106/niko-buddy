@@ -342,3 +342,107 @@ pub fn ndcg_at_k(results: &[FusedResult], relevant: &[(String, u32)], k: usize) 
         dcg / idcg
     }
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// W1-5 四段融合管线纯函数（Per-Arm 地板过滤 + 确定性破平局 + 纯 RRF + 通道分离时序评分）
+// ──────────────────────────────────────────────────────────────────────────
+
+/// 语义主通道权重（0.75）与时序紧密度辅助通道权重（0.25）：
+/// 避免远古高语义伏笔被纯乘性时间衰减压杀，同时保持同语义下近章单调优先。
+const SEMANTIC_CHANNEL_WEIGHT: f64 = 0.75;
+const TEMPORAL_CHANNEL_WEIGHT: f64 = 0.25;
+
+/// Stage 1（Per-Arm 召回过滤与确定性破平局）：
+/// 过滤非有限分数与低于原始分数地板 `min_raw_score` 的噪声候选，
+/// 按 `(raw_score DESC, id ASC)` 排序并重编号 `rank = 0..n` 确保同分破平局确定性。
+pub fn filter_and_rank_arm(items: &[RecallItem], min_raw_score: f64) -> Vec<RecallItem> {
+    let mut kept: Vec<RecallItem> = items
+        .iter()
+        .filter(|item| item.raw_score.is_finite() && item.raw_score >= min_raw_score)
+        .cloned()
+        .collect();
+    kept.sort_by(|a, b| {
+        b.raw_score
+            .partial_cmp(&a.raw_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    for (idx, item) in kept.iter_mut().enumerate() {
+        item.rank = idx;
+    }
+    kept
+}
+
+/// Stage 2（纯 RRF 融合）：在未叠加时间衰减前，仅按纯 RRF 相关性融合并按 `(fusion_score DESC, id ASC)`
+/// 截断至 `recall_limit`，产出确定性候选 ID 集供 Stage 3 按 ID 回表水合。
+pub fn stage2_pure_rrf_candidates(
+    rank_const: f64,
+    fts: &[RecallItem],
+    vector: &[RecallItem],
+    recall_limit: usize,
+) -> Vec<(String, FusedAccum)> {
+    let accum = rrf_fuse(rank_const, fts, vector);
+    let mut entries: Vec<(String, FusedAccum)> = accum.into_iter().collect();
+    entries.sort_by(|(id_a, a), (id_b, b)| {
+        b.fusion_score
+            .partial_cmp(&a.fusion_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| id_a.cmp(id_b))
+    });
+    if recall_limit < entries.len() {
+        entries.truncate(recall_limit);
+    }
+    entries
+}
+
+/// 通道分离时间紧密度评分：`rrf_score * (0.75 + 0.25 * temporal_weight)`；
+/// 当 `temporal_weight <= 0.0`（如未来章 `NotYetValid` 或已撤回边）时保持严格 0.0 拦截。
+#[inline]
+pub fn channel_separated_temporal_score(rrf_score: f64, temporal_weight: f64) -> f64 {
+    if !rrf_score.is_finite() || rrf_score <= 0.0 {
+        return 0.0;
+    }
+    if !temporal_weight.is_finite() || temporal_weight <= 0.0 {
+        return 0.0;
+    }
+    rrf_score * (SEMANTIC_CHANNEL_WEIGHT + TEMPORAL_CHANNEL_WEIGHT * temporal_weight.min(1.0))
+}
+
+#[cfg(test)]
+mod w1_5_pipeline_tests {
+    use super::*;
+
+    #[test]
+    fn filter_and_rank_arm_drops_below_floor_and_breaks_ties_by_id() {
+        let items = vec![
+            RecallItem::new("edge::z", RecallSource::Vector, 0, 0.85, Some(1)),
+            RecallItem::new("edge::a", RecallSource::Vector, 1, 0.85, Some(1)),
+            RecallItem::new("edge::noise", RecallSource::Vector, 2, 0.05, Some(1)),
+            RecallItem::new("edge::nan", RecallSource::Vector, 3, f64::NAN, Some(1)),
+        ];
+        let ranked = filter_and_rank_arm(&items, 0.1);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].id, "edge::a");
+        assert_eq!(ranked[0].rank, 0);
+        assert_eq!(ranked[1].id, "edge::z");
+        assert_eq!(ranked[1].rank, 1);
+    }
+
+    #[test]
+    fn channel_separated_scoring_preserves_ancient_high_semantic_foreshadowing() {
+        // 第 1 章高语义伏笔（rrf = 1.0, d = 100, decay ≈ 0.19）
+        let ancient_w = decay(100, 0.08, 0.75);
+        let ancient_score = channel_separated_temporal_score(1.0, ancient_w);
+        // 第 100 章低相关噪声（rrf = 0.25, d = 0, decay = 1.0）
+        let recent_noise_score = channel_separated_temporal_score(0.25, 1.0);
+        assert!(
+            ancient_score > recent_noise_score,
+            "ancient high-semantic foreshadowing ({ancient_score}) must beat recent weak noise ({recent_noise_score})"
+        );
+        // 同语义下近章仍严格高于远章
+        let recent_same_score = channel_separated_temporal_score(1.0, 1.0);
+        assert!(recent_same_score > ancient_score);
+        // temporal_weight == 0.0（未来章/撤回边）严格归零
+        assert_eq!(channel_separated_temporal_score(1.0, 0.0), 0.0);
+    }
+}

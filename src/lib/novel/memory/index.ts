@@ -116,3 +116,17 @@ export type {
   ResourceTransfer,
 } from "./resource-ledger"
 export type { NumericFactCheckOptions, ResourceBalanceDiscrepancy, ResourceFlowEvent } from "../canon/numeric-fact-checker"
+export {
+  applyDeterministicConsolidation,
+  clearConsolidatedObservationsCache,
+  resolveCharacterAliasAlignment,
+} from "./temporal-memory"
+export type {
+  AliasAlignmentDecision,
+  ConsolidationFactRecord,
+  DeterministicConsolidationOptions,
+  DeterministicConsolidationOutcome,
+  EntityAliasAlignmentInput,
+  MemoryConsolidationProposal,
+  SemanticConsolidationAction,
+} from "./memory-consolidation-policy"

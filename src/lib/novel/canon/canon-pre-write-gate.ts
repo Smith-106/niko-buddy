@@ -29,6 +29,18 @@ export type PreWriteGateCode =
   | "warn_temporal_advance"
   | "duplicate_digest_overlap"
 
+/** W1-6：冲突解释型裁决类型（保留双事实并附解释 / 显式覆写 / 作用域拆分）。 */
+export type CanonConflictResolutionKind = "explanation" | "supersede" | "scope_split"
+
+/** W1-6：作者已确认的冲突解释型裁决结构（优雅支持伏笔、伪装、不可靠叙述）。 */
+export interface CanonConflictResolution {
+  readonly kind: CanonConflictResolutionKind
+  readonly reason: string
+  readonly keptFactIds: readonly string[]
+  readonly confirmedByAuthor?: boolean
+  readonly updatedAt?: string
+}
+
 /** 写前 gate 输入 (new_edges 为待写新边, existingEdges 为现存边快照)。 */
 export interface PreWriteGateInput {
   newEdges: ReadonlyArray<{
@@ -51,6 +63,8 @@ export interface PreWriteGateInput {
     invalidAt?: number | null
     modality?: string | null
   }>
+  /** W1-6 additive：已登记的冲突解释型裁决（命中 `explanation` 且双方事实均在 `keptFactIds` 时放行并回传解释）。 */
+  resolutions?: readonly CanonConflictResolution[]
 }
 
 /** 写前 gate 结果。 */
@@ -64,9 +78,13 @@ export interface PreWriteGateResult {
     code: PreWriteGateCode
     /** 开发者诊断串（非用户可见文案）。 */
     reason: string
+    /** W1-6 additive：若该冲突已被作者标记解释/裁决，附带对应裁决记录。 */
+    resolution?: CanonConflictResolution
   }>
   /** 诊断备注。 */
   notes: string[]
+  /** W1-6 additive：本次写前门控命中并旁路放行的已确认解释型裁决列表。 */
+  resolvedExplanations?: CanonConflictResolution[]
 }
 
 /** 写前门模式: warn = 观察期只记录 (默认, BLOCK 降级 WARN); block = BLOCK 硬拦写入。 */
@@ -98,6 +116,60 @@ export function preWriteIntervalsOverlap(
   // 空区间（start >= end 或含 NaN）不与任何区间重叠。
   if (!(aStart < aEnd) || !(bStart < bEnd)) return false
   return aStart < bEnd && bStart < aEnd
+}
+
+function findConfirmedExplanationResolution(
+  resolutions: readonly CanonConflictResolution[] | undefined,
+  newEdgeId: string,
+  existingEdgeId?: string,
+): CanonConflictResolution | undefined {
+  if (!resolutions || resolutions.length === 0) return undefined
+  return resolutions.find((r) => {
+    if (r.kind !== "explanation" || r.confirmedByAuthor !== true || !r.reason.trim()) return false
+    const kept = new Set(r.keptFactIds)
+    return kept.has(newEdgeId) && (existingEdgeId === undefined || kept.has(existingEdgeId))
+  })
+}
+
+/**
+ * W1-6：当上下文装配命中 `keptFactIds` 中的任意正史事实时，生成旁路注入段，
+ * 向模型显式说明作者已确认的伏笔/伪装/不可靠叙述解释（不改写正史，严守 Draft-first）。
+ */
+export function buildConflictExplanationContextBlock(
+  activeFactIds: Iterable<string>,
+  resolutions: readonly CanonConflictResolution[],
+): string {
+  const activeSet = new Set(activeFactIds)
+  if (activeSet.size === 0 || resolutions.length === 0) return ""
+  const lines: string[] = []
+  const seen = new Set<string>()
+  for (const res of resolutions) {
+    if (res.kind !== "explanation" || res.confirmedByAuthor !== true) continue
+    const reason = res.reason.trim()
+    if (!reason) continue
+    const matchedIds = res.keptFactIds.filter((id) => activeSet.has(id))
+    if (matchedIds.length === 0) continue
+    const dedupKey = `${matchedIds.join(",")}|${reason}`
+    if (seen.has(dedupKey)) continue
+    seen.add(dedupKey)
+    lines.push(`- [关联事实: ${matchedIds.join(", ")}] ${reason}`)
+  }
+  if (lines.length === 0) return ""
+  return `# 已确认设定解释（非矛盾，供写作衔接参考）\n${lines.join("\n")}`
+}
+
+function aggregatePreWriteGateState(
+  conflicts: readonly PreWriteGateResult["conflicts"][number][],
+  mode: PreWriteGateMode,
+): PreWriteGateState {
+  // W1-6 修复：严格按结构化 `c.code` 聚合状态，不再脆弱依赖 `c.reason.startsWith(...)`
+  const hasBlock = conflicts.some((c) => c.code === "block_endpoint_conflict")
+  const hasWarn = conflicts.some((c) => c.code === "warn_temporal_advance")
+  const hasDup = conflicts.some((c) => c.code === "duplicate_digest_overlap")
+  if (hasBlock) return mode === "block" ? "BLOCK" : "WARN"
+  if (hasDup) return "DUPLICATE"
+  if (hasWarn) return "WARN"
+  return "PASS"
 }
 
 /**
@@ -220,20 +292,27 @@ export function checkCanonPreWrite(
     }
     batchSeenEdges.push(ne)
   }
-  if (conflicts.length > 0) {
-    notes.push(`写前 gate 命中 ${conflicts.length} 处（mode=${mode}）`)
+  const resolvedExplanations: CanonConflictResolution[] = []
+  const remainingConflicts: PreWriteGateResult["conflicts"] = []
+  for (const c of conflicts) {
+    if (c.code === "block_endpoint_conflict") {
+      const explained = findConfirmedExplanationResolution(input.resolutions, c.newEdgeId, c.existingEdgeId)
+      if (explained) {
+        if (!resolvedExplanations.includes(explained)) resolvedExplanations.push(explained)
+        notes.push(`已按作者解释型裁决放行冲突 ${c.newEdgeId}：${explained.reason}`)
+        continue
+      }
+    }
+    remainingConflicts.push(c)
   }
-  const hasBlock = conflicts.some((c) => c.reason.startsWith("BLOCK"))
-  const hasWarn = conflicts.some((c) => c.reason.startsWith("WARN"))
-  const hasDup = conflicts.some((c) => c.reason.startsWith("DUPLICATE"))
-  let state: PreWriteGateState = "PASS"
-  if (hasBlock) {
-    // warn-only 模式: BLOCK 降级 WARN 记录不拦截 (additive 观察期)
-    state = mode === "block" ? "BLOCK" : "WARN"
-  } else if (hasDup) {
-    state = "DUPLICATE"
-  } else if (hasWarn) {
-    state = "WARN"
+  if (remainingConflicts.length > 0) {
+    notes.push(`写前 gate 命中 ${remainingConflicts.length} 处（mode=${mode}）`)
   }
-  return { state, conflicts, notes }
+  const state = aggregatePreWriteGateState(remainingConflicts, mode)
+  return {
+    state,
+    conflicts: remainingConflicts,
+    notes,
+    ...(resolvedExplanations.length > 0 ? { resolvedExplanations } : {}),
+  }
 }

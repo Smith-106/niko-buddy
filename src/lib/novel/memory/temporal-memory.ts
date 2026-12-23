@@ -35,6 +35,12 @@ import type { ContextEntity } from "../context/context-engine"
 // 仅 type-only import —— 本模块仍是纯 VIEW，不引入任何 IPC/IO 依赖。
 import type { CanonFact, CanonModality } from "../canon/canon-graph-client"
 import {
+  applyDeterministicConsolidation,
+  clearConsolidatedObservationsCache,
+  getCachedConsolidatedObservations,
+  resolveCharacterAliasAlignment,
+} from "./memory-consolidation-policy"
+import {
   consolidateTemporalObservations,
   createSequentialEdgeIdMap,
   reconcileMdLanceDb,
@@ -562,13 +568,14 @@ function parseCanonFact(raw: string): {
  * canon block for context injection. Returns "" when no facts are active so
  * callers can unconditionally concat.
  */
-export function renderTemporalCanonBlock(
-  chapterNumber: number,
-  facts: readonly TemporalFact[],
+function resolveConsolidatedView(
+  active: readonly TemporalFact[],
   aliasMap?: NameAliasMap,
-): string {
-  const active = getFactsAt(chapterNumber, undefined, facts, aliasMap)
-  if (active.length === 0) return ""
+  opts?: { readonly preConsolidated?: ConsolidateObservationsResult | null },
+): ConsolidateObservationsResult | null {
+  if (opts && "preConsolidated" in opts) {
+    return opts.preConsolidated ?? null
+  }
   const assertiveForObs = active.filter(
     (f) =>
       f.former !== true &&
@@ -576,10 +583,20 @@ export function renderTemporalCanonBlock(
       f.modality !== "hypothesis" &&
       f.modality !== "retconned",
   )
-  const consolidated =
-    assertiveForObs.length >= 2
-      ? consolidateFactsToObservations(assertiveForObs, { minProofCount: 2, aliasMap })
-      : null
+  return assertiveForObs.length >= 2
+    ? getCachedConsolidatedObservations(assertiveForObs, { minProofCount: 2, aliasMap })
+    : null
+}
+
+export function renderTemporalCanonBlock(
+  chapterNumber: number,
+  facts: readonly TemporalFact[],
+  aliasMap?: NameAliasMap,
+  opts?: { readonly preConsolidated?: ConsolidateObservationsResult | null },
+): string {
+  const active = getFactsAt(chapterNumber, undefined, facts, aliasMap)
+  if (active.length === 0) return ""
+  const consolidated = resolveConsolidatedView(active, aliasMap, opts)
   const consolidatedFactIds = new Set(
     consolidated ? consolidated.observations.flatMap((obs) => obs.evidenceIds) : [],
   )
@@ -703,4 +720,10 @@ export function reconcileTemporalMarkdownIndex(
   opts?: ReconcileMdLanceDbOptions,
 ): ReconcileMdLanceDbResult {
   return reconcileMdLanceDb(diskFiles, indexRows, opts)
+}
+
+export {
+  applyDeterministicConsolidation,
+  clearConsolidatedObservationsCache,
+  resolveCharacterAliasAlignment,
 }

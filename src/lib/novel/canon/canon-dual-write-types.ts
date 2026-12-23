@@ -152,6 +152,8 @@ export interface ShadowWriteReport {
   written: number
   /** 失败入队的操作数。 */
   queued: number
+  /** W1-5：超过待写队列高水线溢出转入死信的记录数（未触发时省略或为 0）。 */
+  overflowDeadLettered?: number
   /** 逐操作结果。 */
   results: CanonWriteOutcome[]
   /** 对账报告。 */
@@ -168,6 +170,8 @@ export interface ReplayReport {
   succeeded: number
   /** 重放失败（重新退避入队）。 */
   rescheduled: number
+  /** W1-5：超过最大重试次数被隔离到死信队列的记录数（未触发时省略）。 */
+  deadLettered?: number
   /** 未到退避时间（跳过保留）。 */
   skipped: number
   /** 重放后剩余队列长度。 */
@@ -204,4 +208,8 @@ export interface ReplayPendingOptions {
    * 若仍失败，`attempts` 升至 2 后不再豁免，防止重试风暴。
    */
   immediateDigests?: ReadonlySet<string>
+  /** W1-5：单条记录最大重试次数（超过后隔离至 `.novel/canon-deadletter.jsonl`，默认 8）。 */
+  maxRetries?: number
+  /** W1-5：可选死信落盘器注入（缺省走 `writeJsonlWithRotation`）。 */
+  deadletterWriter?: (deadletterPath: string, lines: string[]) => Promise<void>
 }

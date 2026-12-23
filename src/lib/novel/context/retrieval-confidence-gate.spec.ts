@@ -156,5 +156,37 @@ describe("retrieval-confidence-gate (MOD-06-ts)", () => {
       shouldTriggerMultiQueryFanout({ query: "林澈 佩剑", initialCandidates: [{ relevance: 0.2 }] }).shouldFanout,
     ).toBe(true)
     expect(shouldTriggerConfidenceRerank([{ score: 0.9 }, { score: 0.2 }], -1).tau).toBe(0.5)
+
+    // 补充边界分支：非法分数/空候选、双高层主题词与混合高低词 llm 路由、别名空键与标点过滤、显式 truncated=true + 空白 reason、非法 fanout tau/maxQueries
+    expect(shouldTriggerConfidenceRerank([Number.NaN, {} as never, { score: Number.POSITIVE_INFINITY }]).top1).toBe(0)
+    expect(routeNovelQueryTier("伏笔 主题").tier).toBe("llm")
+    expect(routeNovelQueryTier("林澈 沈鸢 成长弧").tier).toBe("llm")
+    expect(
+      splitDualLevelKeywords("林澈 断水剑 ...！", {
+        aliases: new Map([
+          ["", "忽略"],
+          ["断水剑", ""],
+          ["林澈", "林渊"],
+        ]),
+      }).ll_keywords,
+    ).toContain("林渊")
+    expect(splitDualLevelKeywords("...！？").recommendedMode).toBe("local")
+    expect(
+      shouldTriggerMultiQueryFanout({
+        query: "林澈 佩剑",
+        tau: Number.NaN,
+        maxQueries: 0,
+        initialCandidates: [{ relevance: 0.9 }, { relevance: 0.2 }],
+      }).tau,
+    ).toBe(0.5)
+    const explicitTrunc = buildGraphTruncationState({
+      originalCount: 10,
+      retainedCount: 10,
+      truncated: true,
+      reason: "   ",
+    })
+    expect(explicitTrunc.truncated).toBe(true)
+    expect(explicitTrunc.droppedCount).toBe(1)
+    expect(explicitTrunc.reason).toBe("top_k_cap")
   })
 })

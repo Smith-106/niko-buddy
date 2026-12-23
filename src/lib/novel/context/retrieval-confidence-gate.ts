@@ -15,7 +15,7 @@
 export const DEFAULT_CONFIDENCE_RERANK_TAU = 0.5
 export const DEFAULT_MULTI_QUERY_FANOUT_TAU = 0.5
 
-export type NovelQueryTier = "skip" | "llm" | "default"
+export type NovelQueryTier = "skip" | "llm" | "broad" | "default"
 
 export interface DualLevelKeywordOptions {
   aliases?: ReadonlyMap<string, string>
@@ -59,6 +59,7 @@ export interface MultiQueryFanoutDecision {
   reason:
     | "tier_skip"
     | "llm_tier_complex"
+    | "broad_inventory_fanout"
     | "high_confidence_single_hop"
     | "low_confidence_fanout"
     | "unscored_default_fanout"
@@ -348,9 +349,13 @@ export function splitDualLevelKeywords(
   return { ll_keywords, hl_keywords, recommendedMode }
 }
 
+const BROAD_INVENTORY_TIER_RE =
+  /(?:列出所有|全部登场|所有未回收|一共有多少|全部.{0,6}(?:角色|人物|伏笔|设定|章节|势力|线索|道具|关系)|盘点.{0,6}(?:所有|全部|伏笔|人物|线索|角色)|梳理全部|汇总所有)/
+
 /**
- * skip / llm / default 三级零成本查询路由。
+ * skip / broad / llm / default 四级零成本查询路由。
  * - skip: 空白/纯标点/寒暄确认语（零检索成本）
+ * - broad: 严格显式全称盘点词（列出所有/全部登场/所有未回收/一共有多少等），走扩池路由并受 40% 预算封顶
  * - llm: 跨章因果推演、多实体关系对比、长复合问句（需扩展重排/图谱）
  * - default: 常规单跳实体/字面/剧情检索
  */
@@ -372,6 +377,10 @@ export function routeNovelQueryTier(
 
   if (SKIP_PHRASES.has(trimmed.toLowerCase()) || SKIP_PHRASES.has(strippedPunct.toLowerCase())) {
     return { tier: "skip", reason: "conversational_filler", dualLevel }
+  }
+
+  if (BROAD_INVENTORY_TIER_RE.test(trimmed)) {
+    return { tier: "broad", reason: "broad_inventory_query", dualLevel }
   }
 
   if (
@@ -475,6 +484,17 @@ export function shouldTriggerMultiQueryFanout(params: {
       margin: Infinity,
       tier: "skip",
       reason: "tier_skip",
+    }
+  }
+
+  if (tierDecision.tier === "broad") {
+    return {
+      shouldFanout: true,
+      maxQueries,
+      tau,
+      margin: 0,
+      tier: "broad",
+      reason: "broad_inventory_fanout",
     }
   }
 

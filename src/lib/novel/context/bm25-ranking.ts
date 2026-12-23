@@ -333,13 +333,18 @@ export function decomposeNovelQuery(
  */
 export type QueryIntent =
   | "verbatim_lookup"
+  | "broad_inventory"
   | "entity_fact"
   | "continuity_check"
   | "style_lookup"
   | "scene_search"
 
+const BROAD_INVENTORY_INTENT_RE =
+  /(?:列出所有|全部登场|所有未回收|一共有多少|全部.{0,6}(?:角色|人物|伏笔|设定|章节|势力|线索|道具|关系)|盘点.{0,6}(?:所有|全部|伏笔|人物|线索|角色)|梳理全部|汇总所有)/
+
 export function classifyNovelIntent(d: QueryDecomposition): QueryIntent {
   if (d.verbatim.length > 0) return "verbatim_lookup"
+  if (BROAD_INVENTORY_INTENT_RE.test(d.original)) return "broad_inventory"
   if (d.facets.character || d.facets.location || d.facets.item) return "entity_fact"
   const r = d.rest
   if (/(之前|之后|后来|先|顺序|几天前|何时|哪一(chapter|章)|时序)/.test(r)) return "continuity_check"

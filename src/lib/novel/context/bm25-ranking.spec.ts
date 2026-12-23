@@ -393,5 +393,29 @@ describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () 
       { project: "8人", scopeIsolation: true, chapterPrioritization: true },
     )
     expect(singleCharRanked).toHaveLength(2)
+
+    // 覆盖 assembleScopedChannelACanon 的 restZero + crossPositive + limit 截断分支及 PRF 空数组早退
+    expect(rankScopedCanonDocsWithPrf("第1章 钟声", [], { project: "8人" })).toEqual([])
+    const limited = assembleScopedChannelACanon(
+      "第2章 助学金",
+      [
+        { id: "zero-other", subject: "chapter-8人-5", text: "无关正文内容" },
+        { id: "cross-pos", subject: "chapter-8人-4", text: "助学金 流水" },
+        { id: "same-prot", subject: "chapter-8人-2", text: "固定背景设定", tier: "protected" },
+        { id: "same-pos", subject: "chapter-8人-2", text: "助学金 核对" },
+      ],
+      { project: "8人", hardInjectProtected: true, limit: 3 },
+    )
+    expect(limited.map((r) => r.id)).toEqual(["same-pos", "same-prot", "cross-pos"])
+
+    const zeroBoostPrf = rankScopedCanonDocsWithPrf(
+      "第2章 助学金",
+      [
+        { id: "other", subject: "chapter-8人-5", text: "助学金 核对" },
+        { id: "same-zero", subject: "chapter-8人-2", text: "无关描述" },
+      ],
+      { project: "8人", includeZeroScoreSameChapter: true, prfWeight: 0 },
+    )
+    expect(zeroBoostPrf[0]?.id).toBe("same-zero")
   })
 })

@@ -13,6 +13,7 @@
 
 import { describe, expect, it, vi } from "vitest"
 import { rankByBm25 } from "./bm25-ranking"
+import { diagnoseFirstEvidenceLoss, mcnemarExactPValue } from "./retrieval-funnel-diagnostics"
 import { reorderByUsefulness, routeByQueryIntent, type NovelSearchResult } from "./search-adapter"
 import { reorderByEntityBoost } from "../canon/entity-boost"
 import { enrichCandidatesForLocalRerank } from "./context-retrieval-hard-inject"
@@ -71,6 +72,8 @@ describe("D2.2 检索召回与重排质量基准 (N=361 真实查询集 + 批嵌
 
     const bm25Ranks: number[] = []
     const unrankedRanks: number[] = []
+    let mcnemarB = 0
+    let mcnemarC = 0
 
     for (const row of EVAL_ROWS) {
       const routedCollections = routeByQueryIntent(row.intent).collections.filter((c) => c !== "tech")
@@ -81,24 +84,46 @@ describe("D2.2 检索召回与重排质量基准 (N=361 真实查询集 + 批嵌
         }
       }
       const unrankedIdx = docs.findIndex((d) => d.id === row.gold)
-      unrankedRanks.push(unrankedIdx >= 0 ? unrankedIdx + 1 : 0)
+      const unrankedRank = unrankedIdx >= 0 ? unrankedIdx + 1 : 0
+      unrankedRanks.push(unrankedRank)
 
       const ranked = rankByBm25(row.query, docs)
       const rankedIdx = ranked.findIndex((d) => d.id === row.gold)
-      bm25Ranks.push(rankedIdx >= 0 ? rankedIdx + 1 : 0)
+      const rankedRank = rankedIdx >= 0 ? rankedIdx + 1 : 0
+      bm25Ranks.push(rankedRank)
+
+      const baseHit = unrankedRank > 0 && unrankedRank <= 5
+      const bm25Hit = rankedRank > 0 && rankedRank <= 5
+      if (bm25Hit && !baseHit) mcnemarB += 1
+      if (!bm25Hit && baseHit) mcnemarC += 1
     }
 
     const base5 = computeIrMetrics(unrankedRanks, 5)
     const bm25At3 = computeIrMetrics(bm25Ranks, 3)
     const bm25At5 = computeIrMetrics(bm25Ranks, 5)
 
-    // 真实 N=361 基准硬门槛 + 相对基线显著增益
+    // 真实 N=361 基准硬门槛 + 相对基线显著增益 + W1-6 精确双侧 McNemar 显著性守卫
     expect(bm25At3.recallAtK).toBeGreaterThanOrEqual(0.8)
     expect(bm25At5.recallAtK).toBeGreaterThanOrEqual(0.85)
     expect(bm25At5.mrrAtK).toBeGreaterThanOrEqual(0.7)
     expect(bm25At5.ndcgAtK).toBeGreaterThanOrEqual(0.75)
     expect(bm25At5.recallAtK - base5.recallAtK).toBeGreaterThanOrEqual(0.6)
     expect(bm25At5.mrrAtK - base5.mrrAtK).toBeGreaterThanOrEqual(0.55)
+    expect(mcnemarB).toBeGreaterThan(mcnemarC)
+    expect(mcnemarExactPValue(mcnemarB, mcnemarC)).toBeLessThan(1e-10)
+
+    // W1-6 检索漏斗首失归因冒烟：校验单调子集不变量
+    const sampleRow = EVAL_ROWS[0]!
+    const sampleDocs = (VIEW.collections[sampleRow.expectedCollection] ?? []).map((e) => String(e.name ?? ""))
+    const sampleRanked = rankByBm25(
+      sampleRow.query,
+      (VIEW.collections[sampleRow.expectedCollection] ?? []).map((e) => ({ id: String(e.name ?? ""), text: entryText(e) })),
+    ).map((r) => r.id)
+    const funnel = diagnoseFirstEvidenceLoss([sampleRow.gold], [
+      { stage: "recall", keptIds: sampleDocs, droppedCount: 0 },
+      { stage: "rerank", keptIds: sampleRanked.slice(0, 5), droppedCount: Math.max(0, sampleDocs.length - 5) },
+    ])
+    expect(funnel.monotonicValid).toBe(true)
   })
 
   it("enrichCandidatesForLocalRerank 对 6 条缺向量候选仅发 1 次批量嵌入调用且保留已有向量", async () => {

@@ -14,6 +14,7 @@ import { parseFrontmatter, type FrontmatterValue } from "@/lib/frontmatter"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, todayStamp, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
+import type { CanonConflictResolution } from "./canon-pre-write-gate"
 
 export interface OpenKbWikiPageInput {
   path: string
@@ -42,6 +43,8 @@ export interface OpenKbLintIssue {
   message: string
   target?: string
   relatedPaths?: string[]
+  /** W1-6 additive：命中已确认冲突解释型裁决时透传，供审阅与上下文旁路消费。 */
+  resolution?: CanonConflictResolution
 }
 
 export interface OpenKbLintOptions {
@@ -54,6 +57,8 @@ export interface OpenKbLintOptions {
   today?: string
   /** 状态为 draft/wip/pending 时超过该天数判为陈旧（默认 180） */
   staleDays?: number
+  /** W1-6 additive：已确认冲突解释型裁决列表，对命中的 contradictory_metadata 附挂解释并降级为 warn。 */
+  conflictResolutions?: readonly CanonConflictResolution[]
 }
 
 export interface OpenKbLintReport {
@@ -481,6 +486,28 @@ function checkEntryFrontmatterAndCollisions(
   }
 }
 
+function applyConflictResolutions(
+  issues: OpenKbLintIssue[],
+  resolutions: readonly CanonConflictResolution[] | undefined,
+): void {
+  if (!resolutions || resolutions.length === 0) return
+  for (const issue of issues) {
+    if (issue.dimension !== "contradictory_metadata") continue
+    const matched = resolutions.find(
+      (r) =>
+        r.confirmedByAuthor === true &&
+        r.reason.trim().length > 0 &&
+        (r.keptFactIds.includes(issue.path) || (issue.target ? r.keptFactIds.includes(issue.target) : false)),
+    )
+    if (matched) {
+      issue.resolution = matched
+      if (matched.kind === "explanation" && issue.severity === "error") {
+        issue.severity = "warn"
+      }
+    }
+  }
+}
+
 function lintParsedEntries(
   entries: readonly ParsedWikiEntry[],
   inboundEntries: readonly ParsedWikiEntry[],
@@ -541,6 +568,8 @@ function lintParsedEntries(
       })
     }
   }
+
+  applyConflictResolutions(issues, options.conflictResolutions)
 
   const byDimension: Record<OpenKbLintDimension, number> = {
     broken_wikilink: 0,

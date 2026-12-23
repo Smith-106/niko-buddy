@@ -3,16 +3,58 @@
 
 //! Canon 命令核心辅助模块：后台自动压实防重入与带硬预算的图邻域扩展（引擎无关）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::canon::backend::CanonStorageBackend;
-use crate::canon::bitemporal::BitemporalFilter;
+use crate::canon::bitemporal::{
+    score_fused_with_temporal_proximity, BitemporalFilter, TemporalProximityConfig,
+};
 use crate::canon::commands::CanonCommandState;
 use crate::canon::commands_types::{edge_visible_to_pov, GraphExpansionOutcome};
 use crate::canon::search::{CanonGraph, DEFAULT_GRAPH_BUDGET_MS, DEFAULT_GRAPH_MAX_NODES};
-use crate::canon::types::CanonEdgeFilter;
+use crate::canon::search_scoring::{
+    channel_separated_temporal_score, FusedAccum, FusedResult, SearchConfig,
+};
+use crate::canon::types::{CanonEdge, CanonEdgeFilter};
+
+/// Stage 4（双时态时间紧密度 + 通道分离评分）：
+/// 结合已水合边表执行双时态有效性加权，并经 `channel_separated_temporal_score` 防止远古高语义伏笔被乘性衰减压杀；
+/// 结果按 `(decayed_score DESC, id ASC)` 确定性排序。
+pub(super) fn score_stage4_bitemporal_channel_separated(
+    stage2: Vec<(String, FusedAccum)>,
+    edges: &HashMap<String, CanonEdge>,
+    chapter_max: Option<i32>,
+    cfg: &SearchConfig,
+) -> Vec<FusedResult> {
+    let accum: HashMap<String, FusedAccum> = stage2.into_iter().collect();
+    let prox_cfg = TemporalProximityConfig::from_decay(cfg.decay_alpha, cfg.decay_beta);
+    let mut scored = score_fused_with_temporal_proximity(
+        accum,
+        edges,
+        chapter_max,
+        None,
+        &prox_cfg,
+        cfg.decay_alpha,
+        cfg.decay_beta,
+    );
+    for item in &mut scored {
+        let temporal_weight = if item.fusion_score > 0.0 {
+            item.decayed_score / item.fusion_score
+        } else {
+            0.0
+        };
+        item.decayed_score = channel_separated_temporal_score(item.fusion_score, temporal_weight);
+    }
+    scored.sort_by(|a, b| {
+        b.decayed_score
+            .partial_cmp(&a.decayed_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    scored
+}
 
 /// 后台自动压实 RAII 标志守卫：无论完成、出错还是取消，退出时必复位 `false`。
 struct CompactionFlagGuard(Arc<AtomicBool>);

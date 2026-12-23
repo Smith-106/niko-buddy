@@ -62,6 +62,12 @@ import {
 import { applyInjectionAuditToText, isLocalNovelChapterPath } from "../skills/prompt-injection-auditor"
 import { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
 import {
+  extractCandidateEmbedding,
+  packMultiHopComplementaryEvidence,
+  pickCandidateTrustMeta,
+  resolveDecoupledPoolSizes,
+} from "./context-multihop-packer"
+import {
   DEFAULT_CONFIDENCE_RERANK_TAU,
   buildGraphTruncationState,
   formatGraphTruncationNotice,
@@ -100,6 +106,8 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   forbiddenFacts?: readonly string[]
   /** PERF-B4: 请求级共享读缓存，用于关键词索引分支优先走 FTS 索引避免全盘 wiki 扫描。 */
   readCache?: BuildReadCache
+  /** W1-1: 可选多跳互补证据字符预算（启用时走 packMultiHopComplementaryEvidence 压缩并绑定互补对）。 */
+  multiHopTokenBudget?: number
 }
 
 /**
@@ -234,32 +242,6 @@ const POV_FAIL_CLOSED_SENTINEL = "__pov_unresolved_public_only__"
 interface UnifiedPovResolution {
   povCharacter: string | undefined
   failed: boolean
-}
-
-function pickCandidateTrustMeta(item: unknown): { license?: string; adrScore?: number; invalidTrustMeta?: boolean } {
-  if (!item || typeof item !== "object") return {}
-  const rec = item as { license?: unknown; adrScore?: unknown; meta?: { license?: unknown; adrScore?: unknown } }
-  const hasLicense = rec.license !== undefined || rec.meta?.license !== undefined
-  const rawLicense = rec.license !== undefined ? rec.license : rec.meta?.license
-  const license = typeof rawLicense === "string" && rawLicense.trim().length > 0 ? rawLicense : undefined
-  const hasAdr = rec.adrScore !== undefined || rec.meta?.adrScore !== undefined
-  const rawAdr = rec.adrScore !== undefined ? rec.adrScore : rec.meta?.adrScore
-  const adrScore = typeof rawAdr === "number" && Number.isFinite(rawAdr) ? rawAdr : undefined
-  const invalidTrustMeta =
-    (hasAdr && adrScore === undefined) ||
-    (hasLicense && license === undefined)
-  return {
-    ...(license !== undefined ? { license } : {}),
-    ...(adrScore !== undefined ? { adrScore } : {}),
-    ...(invalidTrustMeta ? { invalidTrustMeta: true } : {}),
-  }
-}
-
-function extractCandidateEmbedding(item: unknown): number[] | undefined {
-  if (!item || typeof item !== "object") return undefined
-  const vec = (item as { embedding?: unknown }).embedding
-  if (!Array.isArray(vec) || vec.length === 0) return undefined
-  return vec.every((v) => typeof v === "number" && Number.isFinite(v)) ? (vec as number[]) : undefined
 }
 
 function buildUnifiedCandidates(
@@ -426,7 +408,9 @@ async function runUnifiedRerankWithConfidenceGate(
   dedupedCandidates: UnifiedCandidateItem[],
   limit: number,
   options: ContextRetrievalOptions,
+  isBroadQuery = false,
 ): Promise<UnifiedCandidateItem[]> {
+  const pools = resolveDecoupledPoolSizes(limit, isBroadQuery)
   const gate = shouldTriggerConfidenceRerank(
     dedupedCandidates,
     options.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU,
@@ -434,7 +418,7 @@ async function runUnifiedRerankWithConfidenceGate(
   const shouldInvoke =
     dedupedCandidates.length <= 1 ? options.strictConfidenceGate !== true : gate.shouldRerank
   if (!shouldInvoke) {
-    return dedupedCandidates.slice(0, Math.max(limit * 2, limit))
+    return dedupedCandidates.slice(0, pools.rerankTopK)
   }
 
   const rerankStartedAt = Date.now()
@@ -468,7 +452,7 @@ async function runUnifiedRerankWithConfidenceGate(
       )
     : dedupedCandidates
   return rerankCandidates(query, enrichedCandidates, {
-    topK: Math.max(limit * 2, limit),
+    topK: pools.rerankTopK,
     purpose: "用于构建小说写作上下文，优先保留最能支撑当前章节任务的记忆、设定、伏笔和正史约束。",
     ...(wantsLocalRust ? { useLocalRustRerank: true } : {}),
     ...(queryEmbedding ? { queryEmbedding } : {}),
@@ -838,6 +822,7 @@ export async function searchRelevantContentUnified(
 ): Promise<string> {
   const tierDecision = routeNovelQueryTier(task)
   if (options.enableQueryTierSkip && tierDecision.tier === "skip") return ""
+  const isBroadQuery = tierDecision.tier === "broad"
   const dualKeywords = splitDualLevelKeywords(task)
   const tokens = tokenizeQuery(task)
   const entityHints = tokens.filter((t) => t.length >= 2).slice(0, 5)
@@ -912,7 +897,7 @@ export async function searchRelevantContentUnified(
   ])
   const vectorResults = semanticResults.some((r) => r.type === "vector")
     ? []
-    : await runVectorSearchForContext(pp, query, limit, options).catch((err: unknown) => {
+    : await runVectorSearchForContext(pp, query, limit, options, isBroadQuery).catch((err: unknown) => {
         logger.warn("ContextRetrieval", "vector retrieval failed, degrading to empty", { error: String(err) })
         logDegradation("vector retrieval failed, degrading to empty", err, { retrievalFailed: true })
         recordRetrievalGap(options, "searchResults:vector", "datasource_error")
@@ -944,7 +929,7 @@ export async function searchRelevantContentUnified(
 
   const povResolution = await povPromise
   const [reranked, filteredCanonHits] = await Promise.all([
-    runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, { ...options, novelConfig }),
+    runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, { ...options, novelConfig }, isBroadQuery),
     filterCanonHitsWithPovMask({
       pp,
       chapterNumber,
@@ -954,7 +939,7 @@ export async function searchRelevantContentUnified(
     }),
   ])
   const boostEntities = [...(options.entityNames ?? []), ...entityHints]
-  const ordered = orderUnifiedCandidatesWithTaintBarrier(
+  const orderedRaw = orderUnifiedCandidatesWithTaintBarrier(
     reranked,
     novelConfig,
     entityHints,
@@ -964,6 +949,13 @@ export async function searchRelevantContentUnified(
     taintLedger,
     activeCandidates,
   )
+  const ordered =
+    typeof options.multiHopTokenBudget === "number" && options.multiHopTokenBudget > 0 && orderedRaw.length >= 2
+      ? packMultiHopComplementaryEvidence(orderedRaw, task, options.multiHopTokenBudget).items.map((p) => ({
+          ...p.candidate,
+          snippet: p.text,
+        }))
+      : orderedRaw
   const scopedCanonHits = rerankCanonHitsScoped(canonQuery, filteredCanonHits, {
     project: extractProjectNameFromPath(pp),
   })
@@ -976,11 +968,13 @@ export async function runVectorSearchForContext(
   query: string,
   limit: number,
   options: ContextRetrievalOptions = {},
+  isBroadQuery = false,
 ): Promise<{ title: string; snippet: string; path: string; embedding?: number[] }[]> {
   const hits = await runVectorSearchShared({
     pp,
     query,
     limit,
+    fetchLimit: resolveDecoupledPoolSizes(limit, isBroadQuery).recallPool,
     embCfg: options.embeddingConfig,
     ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     selectCandidates: (results, n) => {

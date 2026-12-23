@@ -8,7 +8,7 @@
 
 export { BOOK_RULES_FILE, BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesPath, bookRulesToPromptFragment, evaluateBookRulesMechanicalPreflight, fanficPolicyFromRules, loadBookRules, loadBookRulesReadOnly, normalizeBookRules, runBookRulesMechanicalPreflight, saveBookRules, validateAgainstBookRules, validateFanficChapter } from "../planning/book-rules"
 export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation, EraConstraints, FanficMode, FanficPolicy, GenreLock, ProtagonistRule, RuleFinding, RunBookRulesMechanicalPreflightOptions } from "../planning/book-rules"
-export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
+export { MAX_PENDING_QUEUE, canonDeadletterPath, computeConsolidationWatermark, defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
 export { enrichCanonEntitiesWithEmbeddings, formatCanonEntityEmbeddingText } from "./canon-entity-embedding"
 export type { EnrichCanonEntitiesEmbeddingOptions } from "./canon-entity-embedding"
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
@@ -29,7 +29,8 @@ export { buildGoldenThreeChapterDirective, detectGoldenThreeChapterRequest } fro
 export type { GoldenThreeChapterRequest } from "./golden-three-chapters"
 export { ARC_STAGE_VALUES, isArcStage } from "../craft/canon-craft-fields"
 export type { ArcStage } from "../craft/canon-craft-fields"
-export type { PreWriteGateCode, PreWriteGateState } from "./canon-pre-write-gate"
+export { buildConflictExplanationContextBlock } from "./canon-pre-write-gate"
+export type { CanonConflictResolution, CanonConflictResolutionKind, PreWriteGateCode, PreWriteGateState } from "./canon-pre-write-gate"
 export { WORLD_BLUEPRINT_AXIOM_PACK_ID, WORLD_CONSTRAINT_PACK_ID, WorldConstraintGateError, buildWorldBlueprintAxiomPack, buildWorldConstraintPack, evaluateWorldBlueprintAxioms, parseWorldConstraint } from "./world-constraint-gate"
 export type { ParsedWorldConstraint, WorldBlueprintAxiomFinding, WorldConstraintKind } from "./world-constraint-gate"
 export { checkPowerSystemProgression } from "./numeric-fact-checker"

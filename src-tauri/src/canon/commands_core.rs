@@ -25,8 +25,9 @@ use futures::{StreamExt, TryStreamExt};
 use crate::canon::backend::CanonStorageBackend;
 use crate::canon::backfill::partition_canon_vector_updates;
 use crate::canon::bitemporal::{classify_bitemporal, BitemporalValidity, TemporalIndexStatus};
-use crate::canon::search::CanonSearchEngine;
-use crate::canon::search_scoring::FusedResult;
+use crate::canon::search_scoring::{
+    filter_and_rank_arm, stage2_pure_rrf_candidates, FusedResult, SearchConfig,
+};
 use crate::canon::types::{
     CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent, SupersedeRequest,
     CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES,
@@ -35,7 +36,10 @@ use crate::err_ctx::ResultCtxExt;
 
 #[path = "commands_core_helpers.rs"]
 mod core_helpers;
-use core_helpers::{expand_graph_neighborhood_within_budget, spawn_background_compaction};
+use core_helpers::{
+    expand_graph_neighborhood_within_budget, score_stage4_bitemporal_channel_separated,
+    spawn_background_compaction,
+};
 
 use super::commands::CanonCommandState;
 pub(crate) use super::commands_types::edge_visible_to_pov;
@@ -644,13 +648,13 @@ struct LoadedSearchMaps {
 
 async fn load_search_maps(
     backend: &dyn CanonStorageBackend,
-    fused: &[FusedResult],
+    candidate_ids: &[String],
 ) -> Result<LoadedSearchMaps, String> {
     let mut entity_ids = HashSet::new();
     let mut episode_ids = HashSet::new();
     let mut edge_ids = HashSet::new();
-    for item in fused {
-        if let Some((kind, raw_id)) = item.id.split_once("::") {
+    for id in candidate_ids {
+        if let Some((kind, raw_id)) = id.split_once("::") {
             match kind {
                 "entity" => {
                     entity_ids.insert(raw_id.to_string());
@@ -1124,8 +1128,16 @@ pub async fn canon_search_with_bitemporal_impl(
         )
     );
 
-    let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
-    let mut maps = load_search_maps(backend.as_ref(), &fused).await?;
+    // W1-5 四段流水线：Stage 1 Per-Arm 地板过滤与 id 破平局 → Stage 2 纯 RRF 融合
+    // → Stage 3 按 ID 回表水合 → Stage 4 双时态通道分离评分与过滤
+    let cfg = SearchConfig::default();
+    let fts_ranked = filter_and_rank_arm(&all_fts, 0.0);
+    let vec_ranked = filter_and_rank_arm(&vec_hits, 0.0);
+    let stage2 =
+        stage2_pure_rrf_candidates(cfg.rrf_rank_const, &fts_ranked, &vec_ranked, recall_limit);
+    let stage2_ids: Vec<String> = stage2.iter().map(|(id, _)| id.clone()).collect();
+    let mut maps = load_search_maps(backend.as_ref(), &stage2_ids).await?;
+    let fused = score_stage4_bitemporal_channel_separated(stage2, &maps.edges, chapter_max, &cfg);
     let maps_degraded = maps.degraded;
     let edges_degraded = maps.edges_degraded;
     let bundle = build_seed_search_hits(

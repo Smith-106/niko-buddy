@@ -21,6 +21,7 @@ import {
 } from "./retrieval-source-pipeline"
 import type { DualLevelKeywords } from "./retrieval-confidence-gate"
 import { resolveCanonQueryEmbedding, runVectorSearchShared } from "./vector-search-core"
+import { resolveDecoupledPoolSizes } from "./context-multihop-packer"
 import { collectGraphScoredSnippets } from "../canon/graph-search-shared"
 import { filterAuthoritative } from "./search-strategy"
 import { searchCanonHybrid, type CanonSearchHit } from "../canon/canon-graph-client"
@@ -286,6 +287,7 @@ export async function runVectorSearch(
     pp,
     query,
     limit: topK,
+    fetchLimit: resolveDecoupledPoolSizes(topK).recallPool,
     embCfg,
     offlineMode,
     perItemGuard: true,
