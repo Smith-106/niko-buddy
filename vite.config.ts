@@ -19,7 +19,7 @@ const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "packa
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|pinyin-vendor|web-novel-craft-data|canon|community-summary|thrill-echarts)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
@@ -31,6 +31,7 @@ const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
 const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor|state-local)[\\/]/
 const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
 const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\/]/
+const MERMAID_VENDOR_RE = /[\\/]node_modules[\\/]mermaid[\\/]/
 const PINYIN_VENDOR_RE = /[\\/]node_modules[\\/]pinyin-pro[\\/]/
 
 // https://vitejs.dev/config/
@@ -91,8 +92,10 @@ export default defineConfig(async () => ({
             { name: "monaco-vendor", test: MONACO_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "mermaid-vendor", test: MERMAID_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-raw\.ts$/, priority: 60, includeDependenciesRecursively: false },
+            { name: "character-aura-data", test: /[\\/]character-aura-builtin\.ts$/, priority: 60, includeDependenciesRecursively: false },
           ],
         },
       },
