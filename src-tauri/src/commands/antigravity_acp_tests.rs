@@ -4409,6 +4409,7 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         None,
         None,
         Some("invalid".to_string()),
+        None,
     )
     .await
     .is_err());
@@ -4418,6 +4419,7 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         &event_target,
         "s1".to_string(),
         "   ".to_string(),
+        None,
         None,
         None,
         None,
@@ -4433,6 +4435,7 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         None,
         None,
         Some("writer".to_string()),
+        None,
     )
     .await
     .is_err());
@@ -4477,6 +4480,7 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         None,
         None,
         Some("writer".to_string()),
+        None,
     )
     .await
     .expect("prompt_cmd_inner round-trip must succeed");
@@ -4657,6 +4661,7 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                 mcp_state,
                 "s1".to_string(),
                 "hello".to_string(),
+                None,
                 None,
                 None,
                 None,

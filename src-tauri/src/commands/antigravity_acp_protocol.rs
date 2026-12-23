@@ -1108,6 +1108,22 @@ pub(crate) fn build_permission_resolved_event(
     event
 }
 
+pub(crate) fn build_permission_timeout_resolved_event(
+    request_id: &str,
+    session_id: Option<&str>,
+    slot: Option<&str>,
+) -> Value {
+    let mut event = build_permission_resolved_event(request_id, None, session_id, slot);
+    if let Some(obj) = event.as_object_mut() {
+        obj.insert("timedOut".to_string(), Value::Bool(true));
+        obj.insert(
+            "reason".to_string(),
+            Value::String("permission_timeout".to_string()),
+        );
+    }
+    event
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

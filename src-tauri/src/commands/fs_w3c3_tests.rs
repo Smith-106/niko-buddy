@@ -287,7 +287,7 @@ async fn w3c4_fs_exact_utf8_read_fallback_decode_md5_and_write_errors() {
     // cache_path_for bare filename and virtualize_project_storage_path `/QM` tail.
     assert_eq!(
         cache_path_for(Path::new("bare.txt")),
-        Path::new(".").join(".cache").join("bare.txt.v1.txt")
+        Path::new(".").join(".cache").join("bare.txt.v2.txt")
     );
     assert_eq!(
         virtualize_project_storage_path(Path::new("/proj/QM")),

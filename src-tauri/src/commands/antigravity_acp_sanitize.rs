@@ -763,12 +763,14 @@ pub(crate) fn sanitize_session_raw_result(value: Value) -> Value {
     sanitize_rpc_payload(value)
 }
 
-/// Targeted redaction for `session/update` notifications:
-/// - Redacts Bearer / Authorization / secret payloads inside `tool_call`, `tool_call_update`,
-///   and `config_option_update` (or any update carrying `configOptions`).
-/// - Leaves `agent_message_chunk` and `agent_thought_chunk` literary prose completely unmodified.
-pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
-    let should_sanitize = params.get("update").is_some_and(|u| {
+/// Targeted redaction for `session/update` notifications (fail-closed negative-list):
+/// - Leaves ONLY pure literary prose chunks (`agent_message_chunk`, `agent_thought_chunk`,
+///   `user_message_chunk`) without `configOptions` unmodified.
+/// - Sanitizes all other known and unknown/future `sessionUpdate` kinds (including
+///   `tool_call`, `tool_call_update`, `config_option_update`, `plan`, custom/extension updates,
+///   or missing `update` shapes) via `sanitize_rpc_payload`.
+pub(crate) fn sanitize_session_update_params(params: Value) -> Value {
+    let is_prose_only = params.get("update").is_some_and(|u| {
         let kind = u
             .get("sessionUpdate")
             .or_else(|| u.get("session_update"))
@@ -776,26 +778,15 @@ pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
             .and_then(Value::as_str);
         matches!(
             kind,
-            Some(
-                "tool_call"
-                    | "tool_call_update"
-                    | "config_option_update"
-                    | "plan"
-                    | "current_mode_update"
-                    | "available_commands_update"
-            )
-        ) || u.get("configOptions").is_some()
+            Some("agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk")
+        ) && u.get("configOptions").is_none()
     });
 
-    if !should_sanitize {
+    if is_prose_only {
         return params;
     }
 
-    if let Some(update) = params.get_mut("update") {
-        let taken = std::mem::take(update);
-        *update = sanitize_rpc_payload(taken);
-    }
-    params
+    sanitize_rpc_payload(params)
 }
 
 #[cfg(test)]

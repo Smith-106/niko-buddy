@@ -20,11 +20,17 @@ import {
   listenAntigravityAcpEvents,
   parseAcpConfigOptions,
   parseAcpSessionUpdate,
+  type AcpEventPayload,
   type AcpRoleSlotId,
   type AcpStatusSnapshot,
   type LocalMcpStaleReason,
   type McpToolProfile,
 } from "@/lib/antigravity-acp-client"
+import {
+  formatDiagnosticAcpEvent,
+  isPermissionTimeoutResolved,
+  type FormattedDiagnosticAcpEvent,
+} from "@/lib/antigravity-acp-extension-events"
 import {
   buildReassessmentIssue,
   checkTosTriggers,
@@ -109,6 +115,61 @@ function scheduleDeltaFlush(delayMs: number): void {
     deltaFlushTimer = null
     flushAcpPendingTextDeltas()
   }, Math.max(0, delayMs))
+}
+
+function applyDiagnosticAcpEvent(
+  state: AntigravityAcpStoreState,
+  formatted: FormattedDiagnosticAcpEvent,
+): Partial<AntigravityAcpStoreState> | AntigravityAcpStoreState {
+  let targetSlot: AcpRoleSlotId | null
+  if (formatted.isExtension) {
+    if (isStoreDisconnected(state)) return state
+    targetSlot = resolveEventTargetSlot(state, formatted.hintSlot, formatted.sessionId)
+    if (!targetSlot) return state
+  } else {
+    targetSlot = formatted.hintSlot ?? state.activeSlot
+  }
+  const prevSlot = state.slots[targetSlot]
+  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+    ...state.slots,
+    [targetSlot]: {
+      ...prevSlot,
+      stderrLogs: appendStderrLine(prevSlot.stderrLogs, formatted.line),
+    },
+  }
+  return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+}
+
+function applyPermissionResolvedEvent(
+  state: AntigravityAcpStoreState,
+  evt: Extract<AcpEventPayload, { kind: "permission_resolved" }>,
+): Partial<AntigravityAcpStoreState> | AntigravityAcpStoreState {
+  if (isStoreDisconnected(state)) return state
+  let changed = false
+  const timedOut = isPermissionTimeoutResolved(evt)
+  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
+  for (const slot of ACP_ROLE_SLOTS) {
+    const prevSlot = state.slots[slot]
+    if (prevSlot.pendingPermissions.some((p) => p.requestId === evt.requestId)) {
+      nextSlots[slot] = {
+        ...prevSlot,
+        pendingPermissions: prevSlot.pendingPermissions.filter(
+          (p) => p.requestId !== evt.requestId,
+        ),
+        ...(timedOut
+          ? {
+              stderrLogs: appendStderrLine(
+                prevSlot.stderrLogs,
+                `[permission_timeout] 权限确认超时，已按 Fail-Closed 自动取消 (${evt.requestId})`,
+              ),
+            }
+          : {}),
+      }
+      changed = true
+    }
+  }
+  if (!changed) return state
+  return projectActiveSlot(nextSlots, state.activeSlot, state.status, true)
 }
 
 export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get) => ({
@@ -251,42 +312,15 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       return
     }
 
-    if (evt.kind === "stderr") {
+    if (
+      evt.kind === "stderr" ||
+      evt.kind === "protocol_warning" ||
+      evt.kind === "extension_notification"
+    ) {
       flushAcpPendingTextDeltas()
-      const cleaned = evt.message.replace(/\r?\n$/, "")
-      if (!cleaned.trim()) return
-      set((state) => {
-        const targetSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : state.activeSlot
-        const prevSlot = state.slots[targetSlot]
-        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
-          ...state.slots,
-          [targetSlot]: {
-            ...prevSlot,
-            stderrLogs: appendStderrLine(prevSlot.stderrLogs, cleaned),
-          },
-        }
-        return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
-      })
-      return
-    }
-
-    if (evt.kind === "protocol_warning") {
-      flushAcpPendingTextDeltas()
-      const preview = evt.preview?.trim()
-      const previewSuffix = preview ? ` | preview: ${preview}` : ""
-      const formatted = `[protocol_warning:${evt.code}] ${evt.message} (${evt.bytes}/${evt.limitBytes} bytes)${previewSuffix}`
-      set((state) => {
-        const targetSlot = state.activeSlot
-        const prevSlot = state.slots[targetSlot]
-        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
-          ...state.slots,
-          [targetSlot]: {
-            ...prevSlot,
-            stderrLogs: appendStderrLine(prevSlot.stderrLogs, formatted),
-          },
-        }
-        return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
-      })
+      const formatted = formatDiagnosticAcpEvent(evt)
+      if (!formatted) return
+      set((state) => applyDiagnosticAcpEvent(state, formatted))
       return
     }
 
@@ -319,25 +353,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
 
     if (evt.kind === "permission_resolved") {
       flushAcpPendingTextDeltas()
-      set((state) => {
-        if (isStoreDisconnected(state)) return state
-        let changed = false
-        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
-        for (const slot of ACP_ROLE_SLOTS) {
-          const prevSlot = state.slots[slot]
-          if (prevSlot.pendingPermissions.some((p) => p.requestId === evt.requestId)) {
-            nextSlots[slot] = {
-              ...prevSlot,
-              pendingPermissions: prevSlot.pendingPermissions.filter(
-                (p) => p.requestId !== evt.requestId,
-              ),
-            }
-            changed = true
-          }
-        }
-        if (!changed) return state
-        return projectActiveSlot(nextSlots, state.activeSlot, state.status, true)
-      })
+      set((state) => applyPermissionResolvedEvent(state, evt))
       return
     }
 

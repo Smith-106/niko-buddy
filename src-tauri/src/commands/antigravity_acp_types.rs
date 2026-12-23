@@ -25,6 +25,7 @@ pub(crate) const INITIALIZE_TIMEOUT_SECS: u64 = 20;
 pub(crate) const AUTHENTICATE_TIMEOUT_SECS: u64 = 180;
 pub(crate) const SESSION_OP_TIMEOUT_SECS: u64 = 30;
 pub(crate) const PROMPT_TIMEOUT_SECS: u64 = 600;
+pub(crate) const MAX_PERMISSION_TIMEOUT_SECS: u64 = 600;
 pub(crate) const MAX_ACP_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_OVERSIZED_LINE_PREVIEW_BYTES: usize = 512;
 pub(crate) const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
@@ -280,21 +281,42 @@ pub(crate) type StderrRing = Arc<Mutex<VecDeque<String>>>;
 
 pub(crate) struct InFlightPromptGuard {
     flag: Arc<AtomicBool>,
+    runtime: Option<Arc<super::antigravity_acp_resilience::SlotRuntime>>,
 }
 
 impl InFlightPromptGuard {
     pub(crate) fn try_acquire(flag: Arc<AtomicBool>) -> Result<Self, String> {
         flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Self { flag })
+            .map(|_| Self {
+                flag,
+                runtime: None,
+            })
             .map_err(|_| {
                 "An ACP prompt is already in flight; wait for completion or cancel it first"
                     .to_string()
             })
     }
+
+    pub(crate) fn with_permission_timeout(
+        mut self,
+        runtime: Arc<super::antigravity_acp_resilience::SlotRuntime>,
+        timeout_secs: Option<u64>,
+    ) -> Self {
+        let clamped_ms = timeout_secs
+            .filter(|&secs| secs > 0)
+            .map(|secs| secs.min(MAX_PERMISSION_TIMEOUT_SECS).saturating_mul(1000))
+            .unwrap_or(0);
+        runtime.set_permission_timeout_ms(clamped_ms);
+        self.runtime = Some(runtime);
+        self
+    }
 }
 
 impl Drop for InFlightPromptGuard {
     fn drop(&mut self) {
+        if let Some(ref runtime) = self.runtime {
+            runtime.set_permission_timeout_ms(0);
+        }
         self.flag.store(false, Ordering::Release);
     }
 }

@@ -44,11 +44,13 @@ use super::antigravity_acp_sanitize::{append_stderr_tail, sanitize_rpc_payload};
 use super::antigravity_acp_session::{
     ensure_slot_connected_for_session, find_container_for_session_or_slot,
     load_session_on_container_with_extra_mcp, new_session_on_container_with_extra_mcp,
-    prompt_on_container, resolve_explicit_writer_slot, spawn_and_initialize_slot_connection,
-    validate_session_workspace_cwd,
+    prompt_on_container_with_timeout, resolve_explicit_writer_slot,
+    spawn_and_initialize_slot_connection, validate_session_workspace_cwd,
 };
 #[cfg(test)]
-use super::antigravity_acp_session::{load_session_on_container, new_session_on_container};
+use super::antigravity_acp_session::{
+    load_session_on_container, new_session_on_container, prompt_on_container,
+};
 use super::antigravity_acp_types::{
     emit_acp_event, AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry,
     PendingPermissionMap, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
@@ -340,6 +342,7 @@ async fn prompt_cmd_inner(
     context_title: Option<String>,
     context_text: Option<String>,
     slot: Option<String>,
+    permission_timeout_secs: Option<u64>,
 ) -> Result<AcpPromptResult, String> {
     if let Some(raw) = slot.as_deref() {
         let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
@@ -347,7 +350,7 @@ async fn prompt_cmd_inner(
     let (sid, prompt_text) = validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
     let (_, container) = find_container_for_session_or_slot(state, &sid, slot.as_deref()).await?;
 
-    prompt_on_container(
+    prompt_on_container_with_timeout(
         state,
         container,
         mcp_handle,
@@ -356,6 +359,7 @@ async fn prompt_cmd_inner(
         prompt_text,
         context_title,
         context_text,
+        permission_timeout_secs,
     )
     .await
 }
@@ -470,6 +474,7 @@ pub async fn antigravity_acp_prompt<R: tauri::Runtime>(
     context_title: Option<String>,
     context_text: Option<String>,
     slot: Option<String>,
+    permission_timeout_secs: Option<u64>,
 ) -> Result<AcpPromptResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -483,6 +488,7 @@ pub async fn antigravity_acp_prompt<R: tauri::Runtime>(
             context_title,
             context_text,
             slot,
+            permission_timeout_secs,
         )
         .await
     })

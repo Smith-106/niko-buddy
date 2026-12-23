@@ -17,6 +17,12 @@ import { TauriStdioTransport } from "./transport/stdio"
 import { registerLifecycleFlush } from "@/lib/lifecycle-flush"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  McpNonIdempotentCallGuard,
+  isRepeatableMcpTool,
+  isRequestNotSentError,
+  type McpToolRetryHints,
+} from "./mcp-retry-guard"
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS =
   typeof DEFAULT_JSON_RPC_TIMEOUT_MS === "number" ? DEFAULT_JSON_RPC_TIMEOUT_MS : 90_000
@@ -86,6 +92,7 @@ export class RealMcpConnector {
   private clients = new Map<string, ConnectedMcpServer>()
   private connecting = new Map<string, Promise<JsonRpcClient>>()
   private refreshingTools = new Map<string, Promise<void>>()
+  private nonIdempotentGuard = new McpNonIdempotentCallGuard()
   private generation = 0
 
   private readonly toolsListTtlMs: number
@@ -433,6 +440,24 @@ export class RealMcpConnector {
     return merged
   }
 
+  private resolveToolRetryHints(serverId: string, toolName: string): McpToolRetryHints {
+    const server = this.findServer(serverId)
+    const localTool = server?.tools.find((tool) => tool.name === toolName)
+    const remoteTool = this.clients.get(serverId)?.remoteTools.find((tool) => tool.name === toolName)
+    return {
+      ...(localTool ? { operation: localTool.operation } : {}),
+      ...(remoteTool?.annotations?.readOnlyHint !== undefined
+        ? { readOnlyHint: remoteTool.annotations.readOnlyHint }
+        : {}),
+      ...(remoteTool?.annotations?.idempotentHint !== undefined
+        ? { idempotentHint: remoteTool.annotations.idempotentHint }
+        : {}),
+      ...(remoteTool?.annotations?.destructiveHint !== undefined
+        ? { destructiveHint: remoteTool.annotations.destructiveHint }
+        : {}),
+    }
+  }
+
   async call(
     request: McpToolCallRequest,
     params: Record<string, unknown>,
@@ -446,7 +471,24 @@ export class RealMcpConnector {
       }
     }
     const server = this.findServer(request.serverId)
+    const repeatable = isRepeatableMcpTool(
+      this.resolveToolRetryHints(request.serverId, request.toolName),
+    )
+    const callGuard = this.nonIdempotentGuard.beginCall(
+      request.serverId,
+      request.toolName,
+      params,
+      repeatable,
+    )
+    if (!callGuard.allowed) {
+      return {
+        status: "error",
+        content: "",
+        message: `MCP 服务“${request.serverName}”调用已拦截：${callGuard.reason}。`,
+      }
+    }
     let client: JsonRpcClient | undefined
+    let sentToTransport = false
     try {
       const fetchToolsOnConnect = !this.options?.skipToolsListOnConnect
       client = await (signal !== undefined
@@ -459,6 +501,7 @@ export class RealMcpConnector {
       }
       let result: unknown
       try {
+        sentToTransport = true
         result = signal !== undefined
           ? await client.call("tools/call", rpcParams, callTimeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
           : callTimeoutMs !== undefined
@@ -470,8 +513,12 @@ export class RealMcpConnector {
         if (!isServerError) {
           await this.evictClient(request.serverId, client)
         }
+        callGuard.markFailure({
+          requestConfirmedNotSent: isServerError || isRequestNotSentError(rpcError),
+        })
         throw rpcError
       }
+      callGuard.markSuccess()
       const content = extractMcpText(result)
       const clientEntry = this.clients.get(request.serverId)
       const origin = clientEntry?.remoteTransport?.getLastOrigin() ?? server?.endpoint
@@ -496,6 +543,9 @@ export class RealMcpConnector {
         content,
       }
     } catch (error) {
+      callGuard.markFailure({
+        requestConfirmedNotSent: !sentToTransport || isRequestNotSentError(error),
+      })
       const message = toErrorMessage(error)
       return {
         status: "error",

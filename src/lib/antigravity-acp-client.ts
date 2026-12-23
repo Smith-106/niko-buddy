@@ -20,6 +20,7 @@ import {
 } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { logger, toErrorMessage } from "@/lib/utils"
+import type { AcpExtensionNotificationEvent } from "./antigravity-acp-extension-events"
 
 export const ANTIGRAVITY_ACP_EVENT_TOPIC = "antigravity-acp:event"
 
@@ -243,7 +244,10 @@ export type AcpEventPayload =
       optionId: string | null
       sessionId?: string | null
       slot?: AcpRoleSlotId | null
+      timedOut?: boolean
+      reason?: string | null
     }
+  | AcpExtensionNotificationEvent
   | { kind: "stderr"; message: string; slot?: AcpRoleSlotId | null }
   | {
       kind: "disconnected"
@@ -944,6 +948,7 @@ export async function sendAntigravityAcpPrompt(params: {
   contextTitle?: string | null
   contextText?: string | null
   slot?: AcpRoleSlotId
+  permissionTimeoutSecs?: number | null
 }): Promise<AcpPromptResult> {
   const payload: {
     sessionId: string
@@ -951,6 +956,7 @@ export async function sendAntigravityAcpPrompt(params: {
     contextTitle: string | null
     contextText: string | null
     slot?: AcpRoleSlotId
+    permissionTimeoutSecs?: number | null
   } = {
     sessionId: params.sessionId,
     text: params.text,
@@ -959,6 +965,9 @@ export async function sendAntigravityAcpPrompt(params: {
   }
   if (params.slot !== undefined) {
     payload.slot = params.slot
+  }
+  if (params.permissionTimeoutSecs !== undefined) {
+    payload.permissionTimeoutSecs = params.permissionTimeoutSecs
   }
   return normalizeAcpPromptResult(await invokeTyped("antigravity_acp_prompt", payload))
 }

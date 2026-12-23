@@ -943,6 +943,108 @@ describe("runner 覆盖增补：无 projectPath 不落断点", () => {
       clearSpy.mockRestore()
     }
   })
+
+  it("W0-7: drainBreakpointWriter 连续 3 次保存失败后熔断、仅发一次 breakpoint_persistence_degraded 且新 run 隔离恢复", async () => {
+    const tbMod = await import("./task-breakpoint")
+    const saveSpy = vi.spyOn(tbMod, "saveTaskBreakpoint").mockRejectedValue(new Error("disk full"))
+    const clearSpy = vi.spyOn(tbMod, "clearTaskBreakpoint").mockResolvedValue(undefined)
+    try {
+      const readTool: Tool = {
+        name: "read_step",
+        description: "step",
+        category: "read",
+        permission: "auto",
+        parameters: { step: { type: "integer", description: "步骤" } },
+        execute: async () => "ok",
+      }
+      // 触发初始保存 + 4 轮工具保存（共 5 次机会），前 3 次失败后熔断，后 2 次短路
+      let run1Round = 0
+      mocks.streamChat.mockImplementation(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        run1Round += 1
+        // 让异步微任务排空上一轮断点写入，确保每次保存都被顺序观察
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        if (run1Round <= 4) {
+          callbacks.onToolCallDelta?.({
+            index: 0,
+            id: `bp_tc_${run1Round}`,
+            name: "read_step",
+            arguments: JSON.stringify({ step: run1Round }),
+          })
+          callbacks.onDone?.()
+          return
+        }
+        // 以 maxRounds 耗尽收尾（故意不触发 clearTaskBreakpoint），验证不残留跨 run 熔断污染
+        callbacks.onToolCallDelta?.({
+          index: 0,
+          id: "bp_tc_5",
+          name: "read_step",
+          arguments: JSON.stringify({ step: 5 }),
+        })
+        callbacks.onDone?.()
+      })
+
+      const activityEvents: Array<{ kind: string; content: string }> = []
+      const runner1 = new AgentRunner()
+      await runner1.run(
+        createConfig([readTool], {
+          maxRounds: 5,
+          projectPath: "/tmp/qmai-w07-breaker-proj",
+          breakpointScope: "w07-scope",
+          taskGoal: "breaker test",
+        }),
+        createRegistry([readTool]),
+        [{ role: "user", content: "start" }],
+        {
+          onText: () => {},
+          onToolCall: () => {},
+          onToolResult: () => {},
+          onToolError: () => {},
+          onActivityEvent: (ev) => activityEvents.push({ kind: ev.kind, content: ev.content }),
+          onDone: () => {},
+          onError: () => {},
+        },
+      )
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      const degradedEvents = activityEvents.filter((e) => e.kind === "breakpoint_persistence_degraded")
+      expect(degradedEvents).toHaveLength(1)
+      expect(degradedEvents[0]?.content).toContain("disk full")
+      expect(saveSpy).toHaveBeenCalledTimes(3)
+
+      // 模拟磁盘恢复后，在同一 (projectPath, scope) 启动新 run：必须重新正常落盘，不受上次熔断污染
+      saveSpy.mockClear()
+      saveSpy.mockResolvedValue(undefined)
+      mocks.streamChat.mockImplementation(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        callbacks.onToken?.("恢复完成")
+        callbacks.onDone?.()
+      })
+      const runner2 = new AgentRunner()
+      const rec2 = await runner2.run(
+        createConfig([readTool], {
+          maxRounds: 2,
+          projectPath: "/tmp/qmai-w07-breaker-proj",
+          breakpointScope: "w07-scope",
+          taskGoal: "recovery test",
+        }),
+        createRegistry([readTool]),
+        [{ role: "user", content: "retry" }],
+        {
+          onText: () => {},
+          onToolCall: () => {},
+          onToolResult: () => {},
+          onToolError: () => {},
+          onDone: () => {},
+          onError: () => {},
+        },
+      )
+      expect(rec2.finalText).toBe("恢复完成")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      saveSpy.mockRestore()
+      clearSpy.mockRestore()
+    }
+  })
 })
 
 describe("runner 覆盖增补：取消信号", () => {
@@ -2647,5 +2749,44 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
       .filter((m) => m.role !== "system")
       .some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "text" && b.cacheControl === true))
     expect(nonSystemHasBp4).toBe(false)
+  })
+
+  it("W0-7: 重复 onDone 后忽略迟到 tool_call delta 且单轮重复 toolCallId 仅执行一次", async () => {
+    let executedCount = 0
+    const pingTool: Tool = {
+      name: "ping_tool",
+      description: "ping",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => {
+        executedCount += 1
+        return "pong"
+      },
+    }
+
+    let roundIndex = 0
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+      roundIndex += 1
+      if (roundIndex === 1) {
+        callbacks.onToolCallDelta?.({ index: 0, id: "dup_tc_1", name: "ping_tool", arguments: "{}" })
+        callbacks.onToolCallDelta?.({ index: 1, id: "dup_tc_1", name: "ping_tool", arguments: "{}" })
+        callbacks.onDone?.()
+        // 模拟重复 finish 后迟到 delta 与二次 onDone
+        callbacks.onToolCallDelta?.({ index: 2, id: "late_tc_2", name: "ping_tool", arguments: "{}" })
+        callbacks.onDone?.()
+        return
+      }
+      callbacks.onToken?.("完成")
+      callbacks.onDone?.()
+    })
+
+    const { record, errors } = await runAgent(
+      createConfig([pingTool], { maxRounds: 3 }),
+      [pingTool],
+    )
+    expect(errors).toEqual([])
+    expect(record.finalText).toBe("完成")
+    expect(executedCount).toBe(1)
   })
 })

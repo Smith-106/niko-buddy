@@ -1644,4 +1644,88 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(await connector.testConnection("missing-srv")).toMatchObject({ status: "error" })
     await connector.closeAll()
   })
+
+  it("W0-7: 非幂等 MCP 写工具并发重入与已发送未确认失败后的重放被阻止，带注解只读/幂等工具放行", async () => {
+    const writeConfig: McpConfig = {
+      servers: [
+        {
+          id: "writer-srv",
+          name: "Writer MCP",
+          enabled: true,
+          transport: "stdio",
+          command: "node",
+          args: ["writer.js"],
+          license: "MIT",
+          tools: [
+            {
+              serverId: "writer-srv",
+              serverName: "Writer MCP",
+              name: "append_note",
+              description: "append",
+              operation: "write",
+              inputSchema: { type: "object" },
+            },
+          ],
+        },
+      ],
+    }
+    const connector = new RealMcpConnector(writeConfig)
+    let releaseFirstCall: (() => void) | undefined
+    let callAttempt = 0
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") {
+        return {
+          tools: [
+            { name: "append_note", annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false } },
+            { name: "ping_read", annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false } },
+          ],
+        }
+      }
+      callAttempt += 1
+      if (callAttempt === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstCall = resolve
+        })
+        throw new Error("socket hang up")
+      }
+      return { content: [{ type: "text", text: "ok" }] }
+    })
+
+    await connector.ensureConnected("writer-srv")
+    const req = {
+      serverId: "writer-srv",
+      serverName: "Writer MCP",
+      toolName: "append_note",
+      nikoBuddyToolName: "mcp_writer_append_note",
+    }
+
+    const firstPromise = connector.call(req, { text: "hello" })
+    // 并发同指纹写调用被防重放守卫拦截
+    const concurrentBlocked = await connector.call(req, { text: "hello" })
+    expect(concurrentBlocked.status).toBe("error")
+    expect(concurrentBlocked.message).toContain("并发重复调用")
+
+    releaseFirstCall?.()
+    const firstFailed = await firstPromise
+    expect(firstFailed.status).toBe("error")
+
+    // 已发送未确认故障后，相同参数的自动重放仍被冷却守卫拦截
+    const replayBlocked = await connector.call(req, { text: "hello" })
+    expect(replayBlocked.status).toBe("error")
+    expect(replayBlocked.message).toContain("已发送未确认")
+
+    // 注解为只读/幂等的远端工具正常放行
+    const readRes = await connector.call(
+      {
+        serverId: "writer-srv",
+        serverName: "Writer MCP",
+        toolName: "ping_read",
+        nikoBuddyToolName: "mcp_writer_ping_read",
+      },
+      {},
+    )
+    expect(readRes).toEqual({ status: "ok", content: "ok" })
+    await connector.closeAll()
+  })
 })

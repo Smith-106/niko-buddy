@@ -125,16 +125,38 @@ fn w3c7_sanitize_bearer_basic_unicode_and_unmatched_session_update() {
     let basic_uni = redact_sensitive_text("café Authorization: Basic dXNlcjpwYXNz");
     assert!(basic_uni.contains("Basic [REDACTED]"), "got: {basic_uni}");
 
-    // Non-matching sessionUpdate leaves params untouched (L790-791).
-    let untouched = serde_json::json!({
+    // Prose-only user_message_chunk without configOptions leaves params untouched.
+    let prose_user = serde_json::json!({
         "update": {
-            "sessionUpdate": "custom_noop",
-            "note": "Bearer raw-keep-123"
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "Bearer raw-prose-keep-123" }
         }
     });
-    assert_eq!(sanitize_session_update_params(untouched.clone()), untouched);
+    assert_eq!(
+        sanitize_session_update_params(prose_user.clone()),
+        prose_user
+    );
 
-    // Matching available_commands_update triggers sanitization (L785-797).
+    // W0-6 negative-list: unknown/custom sessionUpdate kinds MUST be sanitized fail-closed.
+    let unknown_kind = serde_json::json!({
+        "update": {
+            "sessionUpdate": "custom_noop",
+            "note": "Bearer raw-secret-123",
+            "mcpServers": [{ "name": "leak" }]
+        }
+    });
+    let sanitized_unknown = sanitize_session_update_params(unknown_kind);
+    assert_eq!(sanitized_unknown["update"]["note"], "Bearer [REDACTED]");
+    assert!(sanitized_unknown["update"].get("mcpServers").is_none());
+
+    // Missing update field still sanitizes top-level params fail-closed.
+    let no_update = serde_json::json!({
+        "note": "Bearer top-level-secret-999"
+    });
+    let sanitized_top = sanitize_session_update_params(no_update);
+    assert_eq!(sanitized_top["note"], "Bearer [REDACTED]");
+
+    // Matching available_commands_update triggers sanitization.
     let matched = serde_json::json!({
         "update": {
             "sessionUpdate": "available_commands_update",

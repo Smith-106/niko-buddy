@@ -1613,9 +1613,9 @@ describe("mcp-wave2 coverage", () => {
         }
         return Promise.resolve("{}")
       })
-      const nRes1 = await joinConn.call({ serverId: "s1", serverName: "S1", toolName: "x", nikoBuddyToolName: "mcp_s1_x" }, {})
+      const nRes1 = await joinConn.call({ serverId: "s1", serverName: "S1", toolName: "x", nikoBuddyToolName: "mcp_s1_x" }, { seq: 1 })
       expect(nRes1.status).toBe("error")
-      const nRes2 = await joinConn.call({ serverId: "s1", serverName: "S1", toolName: "x", nikoBuddyToolName: "mcp_s1_x" }, {})
+      const nRes2 = await joinConn.call({ serverId: "s1", serverName: "S1", toolName: "x", nikoBuddyToolName: "mcp_s1_x" }, { seq: 2 })
       expect(nRes2.status).toBe("error")
 
       // 握手阶段收到 notifications/tools/list_changed（此时 clients 中尚无 entry -> 覆盖 L489 false 与 L504）
@@ -1733,8 +1733,8 @@ describe("mcp-wave2 coverage", () => {
       })
       const evictRaceConn = new RealMcpConnector(cfg, { skipToolsListOnConnect: true })
       await evictRaceConn.ensureConnected("s1")
-      const ec1 = evictRaceConn.call({ serverId: "s1", serverName: "S1", toolName: "t", nikoBuddyToolName: "mcp_s1_t" }, {})
-      const ec2 = evictRaceConn.call({ serverId: "s1", serverName: "S1", toolName: "t", nikoBuddyToolName: "mcp_s1_t" }, {})
+      const ec1 = evictRaceConn.call({ serverId: "s1", serverName: "S1", toolName: "t", nikoBuddyToolName: "mcp_s1_t" }, { seq: 1 })
+      const ec2 = evictRaceConn.call({ serverId: "s1", serverName: "S1", toolName: "t", nikoBuddyToolName: "mcp_s1_t" }, { seq: 2 })
       await bothEntered
       rejectCall1(new Error("pipe1"))
       expect((await ec1).status).toBe("error")

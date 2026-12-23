@@ -200,16 +200,16 @@ async fn acquire_prompt_context_rejects_wrong_sid_and_in_flight() {
     let _ = install_slot(&state, AcpRoleSlot::Writer, "s-1", None, None, vec![]).await;
 
     assert!(
-        acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-wrong")
+        acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-wrong", None)
             .await
             .is_err()
     );
 
-    let _ctx = acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-1")
+    let _ctx = acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-1", None)
         .await
         .expect("first acquire");
     assert!(
-        acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-1")
+        acquire_prompt_context(&container, AcpRoleSlot::Writer, "s-1", None)
             .await
             .is_err()
     );
@@ -233,7 +233,7 @@ async fn refresh_stale_mcp_covers_invalid_profile_closed_conn_and_extra_servers(
         vec![],
     )
     .await;
-    let ctx1 = acquire_prompt_context(&c1, AcpRoleSlot::Reviewer, "sid-1")
+    let ctx1 = acquire_prompt_context(&c1, AcpRoleSlot::Reviewer, "sid-1", None)
         .await
         .expect("ctx1");
     let m1 = MutatingMcpSource::new(
@@ -257,7 +257,7 @@ async fn refresh_stale_mcp_covers_invalid_profile_closed_conn_and_extra_servers(
         vec![],
     )
     .await;
-    let ctx2 = acquire_prompt_context(&c2, AcpRoleSlot::Writer, "sid-2")
+    let ctx2 = acquire_prompt_context(&c2, AcpRoleSlot::Writer, "sid-2", None)
         .await
         .expect("ctx2");
     let mut m2 = MutatingMcpSource::new(
@@ -285,7 +285,7 @@ async fn refresh_stale_mcp_covers_invalid_profile_closed_conn_and_extra_servers(
         vec![extra_spec("ext-ok")],
     )
     .await;
-    let ctx3 = acquire_prompt_context(&c3, AcpRoleSlot::Writer, "sid-3")
+    let ctx3 = acquire_prompt_context(&c3, AcpRoleSlot::Writer, "sid-3", None)
         .await
         .expect("ctx3");
     let m3 = MutatingMcpSource::new(
@@ -318,7 +318,7 @@ async fn refresh_stale_mcp_covers_invalid_profile_closed_conn_and_extra_servers(
         vec![extra_spec("niko-buddy-spoof")],
     )
     .await;
-    let ctx4 = acquire_prompt_context(&c4, AcpRoleSlot::Writer, "sid-4")
+    let ctx4 = acquire_prompt_context(&c4, AcpRoleSlot::Writer, "sid-4", None)
         .await
         .expect("ctx4");
     let m4 = MutatingMcpSource::new(
@@ -415,4 +415,36 @@ async fn prompt_on_container_covers_closed_before_send_and_cancel_error_drain() 
     assert!(perms2.lock().await.is_empty());
     let events = sink2.lock().expect("sink2").clone();
     assert!(events.iter().any(|e| e["kind"] == "permission_resolved"));
+}
+
+#[test]
+fn w0_6_in_flight_prompt_guard_sets_clamps_and_resets_permission_timeout() {
+    use super::super::antigravity_acp_resilience::SlotRuntime;
+
+    let runtime = Arc::new(SlotRuntime::default());
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let _guard = InFlightPromptGuard::try_acquire(Arc::clone(&flag))
+            .expect("acquire")
+            .with_permission_timeout(Arc::clone(&runtime), Some(180));
+        assert_eq!(runtime.permission_timeout_ms(), 180_000);
+    }
+    assert_eq!(runtime.permission_timeout_ms(), 0);
+    assert!(!flag.load(Ordering::Acquire));
+
+    // Upper bound clamping (> 600s -> 600s) and interactive None / Some(0) -> 0.
+    {
+        let _guard = InFlightPromptGuard::try_acquire(Arc::clone(&flag))
+            .expect("acquire clamped")
+            .with_permission_timeout(Arc::clone(&runtime), Some(9999));
+        assert_eq!(runtime.permission_timeout_ms(), 600_000);
+    }
+    assert_eq!(runtime.permission_timeout_ms(), 0);
+
+    {
+        let _guard = InFlightPromptGuard::try_acquire(Arc::clone(&flag))
+            .expect("acquire none")
+            .with_permission_timeout(Arc::clone(&runtime), None);
+        assert_eq!(runtime.permission_timeout_ms(), 0);
+    }
 }

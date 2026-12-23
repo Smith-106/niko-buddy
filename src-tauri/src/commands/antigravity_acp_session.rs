@@ -21,7 +21,9 @@ use super::antigravity_acp_demux::{
     disconnect_slot_container, run_stdout_demux_loop, send_rpc_request,
     sync_slot_session_route_cache, McpAttachmentSource, ProductionDemuxSink,
 };
+#[cfg(test)]
 pub(crate) use super::antigravity_acp_prompt::prompt_on_container;
+pub(crate) use super::antigravity_acp_prompt::prompt_on_container_with_timeout;
 use super::antigravity_acp_protocol::{
     build_acp_args, build_initialize_params, build_permission_resolved_event,
     build_validated_extra_mcp_servers, detect_parent_code_repo_warning, drain_session_permissions,
@@ -1005,6 +1007,7 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
     )?;
     plan.mcp_servers.extend(extra_values);
 
+    let _replay_guard = container.runtime.enter_session_load_replay();
     let (effective_session_id, config_options, sanitized_raw_result) = perform_session_load_rpc(
         &prepared.stdin,
         &prepared.pending_rpc,
@@ -1014,6 +1017,7 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
         plan.mcp_servers.clone(),
     )
     .await?;
+    drop(_replay_guard);
 
     commit_slot_session_and_drain(
         state,

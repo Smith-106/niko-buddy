@@ -18,8 +18,9 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::antigravity_acp_protocol::{
     apply_config_options_update_to_slots, build_permission_response_result,
-    compute_local_mcp_staleness, drain_pending_permissions, parse_permission_request,
-    resolve_slot_for_session_in_pool, rpc_id_key, write_jsonrpc_line,
+    build_permission_timeout_resolved_event, compute_local_mcp_staleness,
+    drain_pending_permissions, parse_permission_request, resolve_slot_for_session_in_pool,
+    rpc_id_key, write_jsonrpc_line,
 };
 use super::antigravity_acp_resilience::{
     clear_slot_exit_guard as clear_exit_guard,
@@ -27,8 +28,8 @@ use super::antigravity_acp_resilience::{
     SlotConnectionContainer, SlotRuntime,
 };
 use super::antigravity_acp_sanitize::{
-    read_bounded_stdout_line, redact_sensitive_text, sanitize_session_update_params,
-    truncate_chars, BoundedLineOutcome,
+    read_bounded_stdout_line, redact_sensitive_text, sanitize_rpc_payload,
+    sanitize_session_update_params, truncate_chars, BoundedLineOutcome,
 };
 use super::antigravity_acp_types::{
     AcpAuthMethod, AcpEventTarget, AcpPendingPermission, AcpRoleSlot, AcpRpcError, AcpSlotSession,
@@ -143,6 +144,9 @@ pub(crate) trait DemuxSessionSink: Send + Sync {
         _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async { None })
+    }
+    fn is_replaying_session_load(&self) -> bool {
+        false
     }
     fn emit_event(&self, payload: Value);
     fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()>;
@@ -292,6 +296,37 @@ async fn handle_demux_session_update(
     false
 }
 
+async fn handle_demux_extension_notification(
+    method: &str,
+    params: Value,
+    sink: &dyn DemuxSessionSink,
+) {
+    if !sink.is_epoch_active() || sink.is_replaying_session_load() {
+        return;
+    }
+    let sanitized_params = sanitize_rpc_payload(params);
+    let evt_sid = sanitized_params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let resolved_slot = sink.resolve_slot_for_session(evt_sid.as_deref()).await;
+    if sink.is_epoch_active() && !sink.is_replaying_session_load() {
+        let mut event = json!({
+            "kind": "extension_notification",
+            "method": method,
+            "params": sanitized_params,
+        });
+        if let Some(slot_name) = resolved_slot {
+            if let Some(obj) = event.as_object_mut() {
+                obj.insert("slot".to_string(), Value::String(slot_name));
+            }
+        }
+        sink.emit_event(event);
+    }
+}
+
 /// Core ACP stdout JSON-RPC demultiplexer loop.
 ///
 /// Safety properties:
@@ -413,6 +448,9 @@ async fn run_stdout_demux_loop_dyn(
             }
         } else {
             coalescer.flush_and_reset_window(sink);
+            if method.starts_with("session/") && !sink.is_replaying_session_load() {
+                handle_demux_extension_notification(method, params, sink).await;
+            }
         }
     }
 
@@ -475,8 +513,53 @@ impl DemuxSessionSink for ProductionDemuxSink {
         entry: PendingPermissionEntry,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let timeout_ms = self.runtime.permission_timeout_ms();
+            let req_key_for_timer = req_key.clone();
             self.pending_permissions.lock().await.insert(req_key, entry);
+
+            if timeout_ms > 0 {
+                let conn_epoch = Arc::clone(&self.conn_epoch);
+                let my_epoch = self.my_epoch;
+                let my_slot_name = self.my_slot.as_str().to_string();
+                let pending_permissions = Arc::clone(&self.pending_permissions);
+                let stdin = Arc::clone(&self.stdin);
+                let event_target = self.event_target.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+                    if conn_epoch.load(Ordering::Acquire) != my_epoch {
+                        return;
+                    }
+                    let removed = pending_permissions.lock().await.remove(&req_key_for_timer);
+                    let Some(timed_out_entry) = removed else {
+                        return;
+                    };
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": timed_out_entry.rpc_id,
+                        "result": build_permission_response_result(None),
+                    });
+                    if let Err(err) = write_jsonrpc_line(&stdin, &reply).await {
+                        log::warn!(
+                            "[antigravity-acp:{my_slot_name}] failed to write permission timeout cancellation reply: {}",
+                            redact_sensitive_text(&err)
+                        );
+                    }
+                    event_target.emit(build_permission_timeout_resolved_event(
+                        &req_key_for_timer,
+                        Some(timed_out_entry.info.session_id.as_str()),
+                        timed_out_entry
+                            .info
+                            .slot
+                            .as_deref()
+                            .or(Some(my_slot_name.as_str())),
+                    ));
+                });
+            }
         })
+    }
+
+    fn is_replaying_session_load(&self) -> bool {
+        self.runtime.is_replaying_session_load()
     }
 
     fn update_config_options<'a>(

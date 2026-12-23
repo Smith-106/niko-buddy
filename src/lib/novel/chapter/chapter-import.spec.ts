@@ -902,4 +902,156 @@ describe("MOD-14 HTML/EPUB 扩展名支持与摄取质量门控接线", () => {
     expect(imported.imported).toHaveLength(1)
     expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("江面起雾。")
   })
+
+  it("W0-2: HTML 提取剥离 ruby 注音、规范化 U+FB05 连字并防超长标签属性风暴", () => {
+    const manyAttrs = Array.from({ length: 600 }, (_, i) => `a${i}="1"`).join(" ")
+    const html = [
+      "<p><ruby>漢<rp>(</rp><rt>かん</rt><rp>)</rp>字<rt>じ</rt></ruby>与\uFB05ory</p>",
+      `<p><span ${manyAttrs}>正文保留</span></p>`,
+      `<script ${manyAttrs}>evilPayload()</script>`,
+      `<!!! ${manyAttrs}>`,
+      `${"<".repeat(50_000)}<p>线性无回溯</p>`,
+    ].join("")
+
+    const start = Date.now()
+    const plain = extractPlainTextFromHtml(html)
+    expect(Date.now() - start).toBeLessThan(1000)
+    expect(plain).toContain("漢字与story")
+    expect(plain).not.toContain("かん")
+    expect(plain).not.toContain("(じ)")
+    expect(plain).toContain("正文保留")
+    expect(plain).not.toContain("a0=")
+    expect(plain).not.toContain("a599=")
+    expect(plain).not.toContain("evilPayload")
+    expect(plain).toContain("线性无回溯")
+  })
+
+  it("W0-2: EPUB 解码支持 GP bit 11 未置位 GB18030 文件名以及 UTF-16LE/BE/UTF-8 BOM 与 GB18030 正文", async () => {
+    const enc = new TextEncoder()
+    const buildRawZip = (
+      entries: ReadonlyArray<{ nameBytes: Uint8Array; dataBytes: Uint8Array; gpFlags?: number }>,
+    ): Uint8Array => {
+      const parts: Uint8Array[] = []
+      const centralParts: Uint8Array[] = []
+      let offset = 0
+      for (const entry of entries) {
+        const flags = entry.gpFlags ?? 0x0800
+        const lh = new Uint8Array(30 + entry.nameBytes.length)
+        const lv = new DataView(lh.buffer)
+        lv.setUint32(0, 0x04034b50, true)
+        lv.setUint16(4, 20, true)
+        lv.setUint16(6, flags, true)
+        lv.setUint16(8, 0, true)
+        lv.setUint32(18, entry.dataBytes.length, true)
+        lv.setUint32(22, entry.dataBytes.length, true)
+        lv.setUint16(26, entry.nameBytes.length, true)
+        lh.set(entry.nameBytes, 30)
+        parts.push(lh, entry.dataBytes)
+
+        const cd = new Uint8Array(46 + entry.nameBytes.length)
+        const cv = new DataView(cd.buffer)
+        cv.setUint32(0, 0x02014b50, true)
+        cv.setUint16(4, 20, true)
+        cv.setUint16(6, 20, true)
+        cv.setUint16(8, flags, true)
+        cv.setUint16(10, 0, true)
+        cv.setUint32(20, entry.dataBytes.length, true)
+        cv.setUint32(24, entry.dataBytes.length, true)
+        cv.setUint16(28, entry.nameBytes.length, true)
+        cv.setUint32(42, offset, true)
+        cd.set(entry.nameBytes, 46)
+        centralParts.push(cd)
+        offset += lh.length + entry.dataBytes.length
+      }
+      const cdOffset = offset
+      const cdSize = centralParts.reduce((s, p) => s + p.length, 0)
+      const eocd = new Uint8Array(22)
+      const ev = new DataView(eocd.buffer)
+      ev.setUint32(0, 0x06054b50, true)
+      ev.setUint16(8, entries.length, true)
+      ev.setUint16(10, entries.length, true)
+      ev.setUint32(12, cdSize, true)
+      ev.setUint32(16, cdOffset, true)
+      const out = new Uint8Array(cdOffset + cdSize + eocd.length)
+      let pos = 0
+      for (const p of [...parts, ...centralParts, eocd]) {
+        out.set(p, pos)
+        pos += p.length
+      }
+      return out
+    }
+
+    const toUtf16LeWithBom = (text: string): Uint8Array => {
+      const out = new Uint8Array(2 + text.length * 2)
+      out[0] = 0xff
+      out[1] = 0xfe
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i)
+        out[2 + i * 2] = code & 0xff
+        out[2 + i * 2 + 1] = code >> 8
+      }
+      return out
+    }
+    const toUtf16BeWithBom = (text: string): Uint8Array => {
+      const out = new Uint8Array(2 + text.length * 2)
+      out[0] = 0xfe
+      out[1] = 0xff
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i)
+        out[2 + i * 2] = code >> 8
+        out[2 + i * 2 + 1] = code & 0xff
+      }
+      return out
+    }
+    const toUtf8WithBom = (text: string): Uint8Array => {
+      const body = enc.encode(text)
+      const out = new Uint8Array(3 + body.length)
+      out[0] = 0xef
+      out[1] = 0xbb
+      out[2] = 0xbf
+      out.set(body, 3)
+      return out
+    }
+    // GB18030 编码字节："第" = B5 DA，"一" = D2 BB，"章" = D5 C2
+    const gbkChapterName = new Uint8Array([
+      ...enc.encode("OEBPS/Text/"),
+      0xb5, 0xda, 0xd2, 0xbb, 0xd5, 0xc2,
+      ...enc.encode(".xhtml"),
+    ])
+    // GB18030 正文：<p>正文</p>，"正" = D5 FD，"文" = CE C4
+    const gbkBody = new Uint8Array([
+      ...enc.encode("<p>"),
+      0xd5, 0xfd, 0xce, 0xc4,
+      ...enc.encode("</p>"),
+    ])
+
+    const epubBytes = buildRawZip([
+      {
+        nameBytes: enc.encode("META-INF/container.xml"),
+        dataBytes: toUtf8WithBom(
+          `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+        ),
+      },
+      {
+        nameBytes: enc.encode("OEBPS/content.opf"),
+        dataBytes: enc.encode(
+          `<package><manifest><item id="c1" href="Text/第一章.xhtml"/><item id="c2" href="Text/ch2.xhtml"/><item id="c3" href="Text/ch3.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine></package>`,
+        ),
+      },
+      { nameBytes: gbkChapterName, dataBytes: gbkBody, gpFlags: 0x0000 },
+      {
+        nameBytes: enc.encode("OEBPS/Text/ch2.xhtml"),
+        dataBytes: toUtf16LeWithBom("<p>小端序章节</p>"),
+      },
+      {
+        nameBytes: enc.encode("OEBPS/Text/ch3.xhtml"),
+        dataBytes: toUtf16BeWithBom("<p>大端序章节</p>"),
+      },
+    ])
+
+    const extracted = await extractEpubTextFromBytes(epubBytes)
+    expect(extracted).toContain("正文")
+    expect(extracted).toContain("小端序章节")
+    expect(extracted).toContain("大端序章节")
+  })
 })

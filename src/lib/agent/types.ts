@@ -143,6 +143,7 @@ export type AgentActivityKind =
   | "web_search"
   | "stage_output"
   | "final_output"
+  | "breakpoint_persistence_degraded"
   | "error"
 
 export interface AgentSourceRef {

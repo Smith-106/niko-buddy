@@ -62,6 +62,7 @@ pub(crate) async fn acquire_prompt_context(
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
     target_slot: AcpRoleSlot,
     sid: &str,
+    permission_timeout_secs: Option<u64>,
 ) -> Result<PromptExecutionContext, String> {
     let guard = container.conn.lock().await;
     let conn = guard
@@ -75,7 +76,8 @@ pub(crate) async fn acquire_prompt_context(
             target_slot.as_str()
         ));
     }
-    let prompt_guard = InFlightPromptGuard::try_acquire(Arc::clone(&slot_sess.in_flight_prompt))?;
+    let prompt_guard = InFlightPromptGuard::try_acquire(Arc::clone(&slot_sess.in_flight_prompt))?
+        .with_permission_timeout(Arc::clone(&container.runtime), permission_timeout_secs);
     Ok(PromptExecutionContext {
         my_epoch: conn.epoch,
         stdin: Arc::clone(&conn.stdin),
@@ -91,6 +93,26 @@ pub(crate) async fn acquire_prompt_context(
         slot_extra_mcp_servers: slot_sess.extra_mcp_servers.clone(),
         _in_flight_guard: prompt_guard,
     })
+}
+
+async fn run_stale_mcp_session_load(
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    ctx: &PromptExecutionContext,
+    refresh_rpc_id: u64,
+    sid: &str,
+    refresh_servers: Vec<Value>,
+) -> Result<Vec<Value>, String> {
+    let _replay_guard = container.runtime.enter_session_load_replay();
+    let (_loaded_sid, refreshed_opts, _) = perform_session_load_rpc(
+        &ctx.stdin,
+        &ctx.pending_rpc,
+        refresh_rpc_id,
+        sid,
+        &ctx.slot_cwd,
+        refresh_servers,
+    )
+    .await?;
+    Ok(refreshed_opts)
 }
 
 pub(crate) async fn refresh_stale_mcp_binding_if_needed(
@@ -189,17 +211,16 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
         }
     }
 
-    let (_loaded_sid, refreshed_opts, _) = match perform_session_load_rpc(
-        &ctx.stdin,
-        &ctx.pending_rpc,
+    let refreshed_opts = match run_stale_mcp_session_load(
+        container,
+        ctx,
         refresh_rpc_id,
         sid,
-        &ctx.slot_cwd,
         refresh_servers,
     )
     .await
     {
-        Ok(v) => v,
+        Ok(opts) => opts,
         Err(err) => {
             let msg = format!("Automatic ACP session/load refresh failed ({reason}): {err}");
             emit_local_mcp_stale_event(event_target, target_slot, sid, reason, &msg);
@@ -268,6 +289,7 @@ pub(crate) fn build_prompt_blocks(
     prompt_blocks
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prompt_on_container(
     state: &AntigravityAcpState,
@@ -279,7 +301,34 @@ pub(crate) async fn prompt_on_container(
     context_title: Option<String>,
     context_text: Option<String>,
 ) -> Result<AcpPromptResult, String> {
-    let ctx = acquire_prompt_context(container, container.slot, &sid).await?;
+    prompt_on_container_with_timeout(
+        state,
+        container,
+        mcp_source,
+        event_target,
+        sid,
+        prompt_text,
+        context_title,
+        context_text,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prompt_on_container_with_timeout(
+    state: &AntigravityAcpState,
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    mcp_source: &dyn McpAttachmentSource,
+    event_target: &AcpEventTarget,
+    sid: String,
+    prompt_text: String,
+    context_title: Option<String>,
+    context_text: Option<String>,
+    permission_timeout_secs: Option<u64>,
+) -> Result<AcpPromptResult, String> {
+    let ctx =
+        acquire_prompt_context(container, container.slot, &sid, permission_timeout_secs).await?;
 
     // Guardrail G-A3 + NB-05 fail-closed preflight before sending `session/prompt`:
     // If local MCP binding became stale, attempt at most one `session/load` refresh under

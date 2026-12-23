@@ -688,3 +688,122 @@ fn each_xml_tag_and_xml_attr_value_cover_case_quotes_spaces_and_malformed_inputs
     assert_eq!(xml_attr_value("item id=", "id"), None);
     assert_eq!(xml_attr_value("item id=\"unclosed", "id"), None);
 }
+
+#[test]
+fn extract_docx_markdown_preserves_multi_paragraph_table_cells_and_line_breaks() {
+    let dir = TempDirGuard::new("docx-multi-p-cell");
+    let zp = dir.file_path("table.docx");
+    let doc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:t>行一</w:t><w:br/><w:t>行二</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>列一</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>列二</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc>
+          <w:p><w:r><w:t>第一段</w:t></w:r></w:p>
+          <w:p><w:r><w:t>第二段</w:t></w:r></w:p>
+          <w:p><w:r><w:t>第三段</w:t><w:br/><w:t>折行</w:t></w:r></w:p>
+        </w:tc>
+        <w:tc>
+          <w:p><w:r><w:t>单段</w:t></w:r></w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#;
+
+    write_zip_file(&zp, &[("word/document.xml", doc_xml.as_bytes())]);
+    let mut archive = open_zip_file(&zp);
+    let md = extract_docx_markdown(&mut archive).expect("extract multi-p table docx");
+
+    assert!(md.contains("行一\n行二\n\n"), "{md}");
+    assert!(
+        md.contains("| 第一段<br>第二段<br>第三段<br>折行 | 单段 |"),
+        "{md}"
+    );
+}
+
+#[test]
+fn decode_plain_text_and_xhtml_bytes_cover_boms_declared_charsets_and_gb18030() {
+    // UTF-32 LE BOM（含合法汉字与尾部不足 4 字节余数 -> 替换字符）
+    let mut utf32_le = vec![0xFF, 0xFE, 0x00, 0x00];
+    utf32_le.extend_from_slice(&('中' as u32).to_le_bytes());
+    utf32_le.extend_from_slice(&[0x01, 0x02]);
+    assert_eq!(decode_plain_text_bytes(utf32_le), "中\u{FFFD}");
+
+    // UTF-32 BE BOM（含非法码点 0xD800 -> 替换字符）
+    let mut utf32_be = vec![0x00, 0x00, 0xFE, 0xFF];
+    utf32_be.extend_from_slice(&('文' as u32).to_be_bytes());
+    utf32_be.extend_from_slice(&0x0000_D800u32.to_be_bytes());
+    assert_eq!(decode_plain_text_bytes(utf32_be), "文\u{FFFD}");
+
+    // UTF-8 BOM 正常文本 + UTF-8 BOM 非法尾字节回退 GB18030
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice("序章".as_bytes());
+    assert_eq!(decode_plain_text_bytes(utf8_bom), "序章");
+
+    let (gbk_body, _, _) = encoding_rs::GB18030.encode("正文");
+    let mut utf8_bom_bad_tail = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom_bad_tail.extend_from_slice(&gbk_body);
+    assert_eq!(decode_plain_text_bytes(utf8_bom_bad_tail), "正文");
+
+    // UTF-16 LE / BE BOM
+    let mut utf16_le = vec![0xFF, 0xFE];
+    for u in "剑起".encode_utf16() {
+        utf16_le.extend_from_slice(&u.to_le_bytes());
+    }
+    assert_eq!(decode_plain_text_bytes(utf16_le.clone()), "剑起");
+
+    let mut utf16_be = vec![0xFE, 0xFF];
+    for u in "霜寒".encode_utf16() {
+        utf16_be.extend_from_slice(&u.to_be_bytes());
+    }
+    assert_eq!(decode_plain_text_bytes(utf16_be), "霜寒");
+
+    // 无 BOM UTF-8 与 GB18030 回退
+    assert_eq!(decode_plain_text_bytes("长夜".as_bytes().to_vec()), "长夜");
+    assert_eq!(decode_plain_text_bytes(gbk_body.into_owned()), "正文");
+
+    // decode_xhtml_or_xml_bytes：BOM / XML encoding="gbk" / HTML charset='gb18030' / utf-8 / 未知与空编码
+    assert_eq!(decode_xhtml_or_xml_bytes(utf16_le), "剑起");
+
+    let (xml_gbk, _, _) =
+        encoding_rs::GBK.encode("<?xml version=\"1.0\" encoding=\"gbk\"?><p>古道西风</p>");
+    assert!(decode_xhtml_or_xml_bytes(xml_gbk.into_owned()).contains("古道西风"));
+
+    let (html_gb18030, _, _) = encoding_rs::GB18030
+        .encode("<meta http-equiv=\"Content-Type\" content=\"text/html; charset='gb18030'\"><p>秋水长天</p>");
+    assert!(decode_xhtml_or_xml_bytes(html_gb18030.into_owned()).contains("秋水长天"));
+
+    assert!(decode_xhtml_or_xml_bytes(
+        b"<?xml version=\"1.0\" encoding=\"utf-8\"?><p>UTF8</p>".to_vec()
+    )
+    .contains("UTF8"));
+    assert!(
+        decode_xhtml_or_xml_bytes(b"<meta charset=\"unknown-x-999\"><p>Fallback</p>".to_vec())
+            .contains("Fallback")
+    );
+    assert!(
+        decode_xhtml_or_xml_bytes(b"<meta charset=\"\"><p>EmptyLabel</p>".to_vec())
+            .contains("EmptyLabel")
+    );
+
+    // read_zip_bytes_with_budget 保留原始非 UTF-8 字节
+    let dir = TempDirGuard::new("raw-zip-bytes");
+    let zp = dir.file_path("raw.zip");
+    let (raw_gbk, _, _) = encoding_rs::GBK.encode("非UTF8原始字节");
+    write_zip_file(&zp, &[("gbk.xhtml", raw_gbk.as_ref())]);
+    let mut archive = open_zip_file(&zp);
+    let mut total = 0u64;
+    let raw = read_zip_bytes_with_budget(&mut archive, "gbk.xhtml", 1024, &mut total, 2048)
+        .expect("raw bytes ok")
+        .expect("entry present");
+    assert_eq!(raw, raw_gbk.as_ref());
+    assert_eq!(total, raw_gbk.len() as u64);
+}

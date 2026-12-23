@@ -48,7 +48,7 @@ pub(crate) const KNOWLEDGE_DIR: &str = "QM";
 /// baked into the cache key (`{name}.v{N}.txt` in `cache_path_for`), so a
 /// bump makes every pre-existing cache entry naturally miss and forces
 /// re-extraction — no manual cache invalidation needed.
-const EXTRACTOR_VERSION: u32 = 1;
+const EXTRACTOR_VERSION: u32 = 2;
 
 pub(super) const LEGACY_KNOWLEDGE_DIR: &str = "wiki";
 const META_DIR: &str = ".niko-buddy";
@@ -393,21 +393,7 @@ fn read_plain_text_file(path: &str) -> Result<String, String> {
 }
 
 fn decode_plain_text_bytes(bytes: Vec<u8>) -> String {
-    let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
-    match String::from_utf8(bytes) {
-        Ok(mut text) => {
-            if has_utf8_bom {
-                // UTF-8 BOM 为合法 3 字节编码，原地去除避免二次堆分配。
-                text.drain(..3);
-            }
-            text
-        }
-        Err(err) => {
-            let bytes = err.into_bytes();
-            let (gbk_text, _, _) = encoding_rs::GBK.decode(&bytes);
-            gbk_text.into_owned()
-        }
-    }
+    super::fs_archive::decode_plain_text_bytes(bytes)
 }
 
 /// Compute the cache file path for an original file. The key embeds

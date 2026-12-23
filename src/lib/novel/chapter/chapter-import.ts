@@ -427,22 +427,37 @@ function decodeHtmlEntities(text: string): string {
   })
 }
 
+const MAX_HTML_TAG_ATTRS = 512
+
+/** 对单标签属性数量超限的畸形 HTML 标签做无回溯剥离防护，保留标签名语义避免属性污染正文或绕过 script/style 剥离。 */
+function guardOversizedHtmlTags(rawHtml: string): string {
+  return rawHtml.replace(/<[^<>]{1024,}>/g, (tag) => {
+    const attrCount = (tag.match(/=/g) ?? []).length
+    if (attrCount <= MAX_HTML_TAG_ATTRS) return tag
+    const nameMatch = /^<\s*(\/?[a-zA-Z][a-zA-Z0-9:-]*)/.exec(tag)
+    return nameMatch ? `<${nameMatch[1]}>` : ""
+  })
+}
+
 /**
- * 确定性 HTML/XHTML 纯文本提取（剥离 script/style/注释，保留块级换行并解码实体）。
+ * 确定性 HTML/XHTML 纯文本提取（剥离 script/style/注释/ruby 注音，保留块级换行并解码实体）。
  */
 export function extractPlainTextFromHtml(rawHtml: string): string {
   if (!rawHtml) return ""
-  const withoutBlocks = rawHtml
+  const safeHtml = guardOversizedHtmlTags(rawHtml)
+  const withoutBlocks = safeHtml
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<rt\b[^>]*>[\s\S]*?<\/rt>/gi, "")
+    .replace(/<rp\b[^>]*>[\s\S]*?<\/rp>/gi, "")
   const withLineBreaks = withoutBlocks
     .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
     .replace(/<\/(?:p|div|h[1-6]|li|tr|section|article|blockquote|header|footer|aside|main|nav)\s*>/gi, "\n")
     .replace(/<(?:p|div|h[1-6]|li|tr|section|article|blockquote)\b[^>]*>/gi, "\n")
   const noTags = withLineBreaks.replace(/<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s+[^<>]*)?\/?>/g, "")
-  const decoded = decodeHtmlEntities(noTags)
+  const decoded = decodeHtmlEntities(noTags).replace(/\uFB05/g, "st")
   return decoded
     .replace(/\r\n?/g, "\n")
     .split("\n")
@@ -450,6 +465,41 @@ export function extractPlainTextFromHtml(rawHtml: string): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
+}
+
+function decodeZipTextBytes(slice: Uint8Array, isUtf8Flag: boolean): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(slice)
+  } catch (utf8Err) {
+    logger.warn("chapter-import", "strict utf-8 zip text decode failed; attempting fallback", {
+      isUtf8Flag,
+      error: toErrorMessage(utf8Err),
+    })
+    if (!isUtf8Flag) {
+      try {
+        return new TextDecoder("gb18030").decode(slice)
+      } catch (gbErr) {
+        logger.warn("chapter-import", "gb18030 zip text decode unavailable; falling back to lossy utf-8", {
+          error: toErrorMessage(gbErr),
+        })
+      }
+    }
+    return new TextDecoder("utf-8").decode(slice)
+  }
+}
+
+function decodeEpubEntryBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2))
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2))
+  }
+  const payload =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+      ? bytes.subarray(3)
+      : bytes
+  return decodeZipTextBytes(payload, false)
 }
 
 interface ZipEntryMeta {
@@ -480,7 +530,6 @@ function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
     throw new Error(`EPUB 条目数 ${entryCount} 超出安全上限 ${EPUB_MAX_ENTRIES}`)
   }
 
-  const decoder = new TextDecoder("utf-8")
   const entries: ZipEntryMeta[] = []
   let cursor = cdOffset
   let declaredTotal = 0
@@ -488,6 +537,8 @@ function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
       throw new Error("EPUB 解析失败：Central Directory 条目损坏")
     }
+    const generalPurposeFlags = view.getUint16(cursor + 8, true)
+    const isUtf8Flag = (generalPurposeFlags & 0x0800) !== 0
     const compression = view.getUint16(cursor + 10, true)
     const compressedSize = view.getUint32(cursor + 20, true)
     const uncompressedSize = view.getUint32(cursor + 24, true)
@@ -499,7 +550,10 @@ function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
     if (declaredTotal > EPUB_MAX_TOTAL_BYTES) {
       throw new Error(`EPUB 解压体积超出安全上限 ${EPUB_MAX_TOTAL_BYTES}`)
     }
-    const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen))
+    const name = decodeZipTextBytes(
+      bytes.subarray(cursor + 46, cursor + 46 + nameLen),
+      isUtf8Flag,
+    )
     entries.push({ name, compression, compressedSize, uncompressedSize, localHeaderOffset })
     cursor += 46 + nameLen + extraLen + commentLen
   }
@@ -549,7 +603,7 @@ async function readZipEntryText(
       throw new Error(`EPUB 实际解压总体积超出安全上限 ${EPUB_MAX_TOTAL_BYTES}`)
     }
   }
-  return new TextDecoder("utf-8").decode(decodedBytes)
+  return decodeEpubEntryBytes(decodedBytes)
 }
 
 function resolveOpfRelativePath(opfPath: string, href: string): string {

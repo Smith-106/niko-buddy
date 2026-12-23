@@ -54,14 +54,14 @@ pub(crate) const MAX_ZIP_TOTAL_TEXT_BYTES: u64 =
 #[cfg(test)]
 pub(crate) const MAX_ARCHIVE_TEXT_ENTRIES: usize = FALLBACK_ARCHIVE_LIMITS.max_archive_entry_count;
 
-/// 流式有界读取 ZIP 文本条目，同时执行单条目上限与共享总解压字节预算。
-pub(crate) fn read_zip_file_with_budget(
+/// 流式有界读取 ZIP 条目原始字节，同时执行单条目上限与共享总解压字节预算。
+pub(crate) fn read_zip_bytes_with_budget(
     archive: &mut zip::ZipArchive<fs::File>,
     name: &str,
     per_entry_limit: u64,
     total_read: &mut u64,
     total_limit: u64,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let file = match archive.by_name(name) {
         Ok(f) => f,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -79,9 +79,123 @@ pub(crate) fn read_zip_file_with_budget(
         ));
     }
     *total_read = total_read.saturating_add(bytes.len() as u64);
+    Ok(Some(bytes))
+}
+
+/// 流式有界读取 ZIP 文本条目（严格 UTF-8），同时执行单条目上限与共享总解压字节预算。
+pub(crate) fn read_zip_file_with_budget(
+    archive: &mut zip::ZipArchive<fs::File>,
+    name: &str,
+    per_entry_limit: u64,
+    total_read: &mut u64,
+    total_limit: u64,
+) -> Result<Option<String>, String> {
+    let Some(bytes) =
+        read_zip_bytes_with_budget(archive, name, per_entry_limit, total_read, total_limit)?
+    else {
+        return Ok(None);
+    };
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|e| format!("ZIP entry '{name}' is not valid UTF-8: {e}"))
+}
+
+fn decode_utf32_bytes(payload: &[u8], little_endian: bool) -> String {
+    let mut out = String::with_capacity(payload.len() / 4);
+    let (chunks, remainder) = payload.as_chunks::<4>();
+    for &arr in chunks {
+        let code = if little_endian {
+            u32::from_le_bytes(arr)
+        } else {
+            u32::from_be_bytes(arr)
+        };
+        out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    if !remainder.is_empty() {
+        out.push(char::REPLACEMENT_CHARACTER);
+    }
+    out
+}
+
+/// 解码纯文本字节：按 UTF-32 BOM → UTF-8 BOM → UTF-16 LE/BE BOM → 严格 UTF-8 → GB18030 顺序探测。
+pub(crate) fn decode_plain_text_bytes(bytes: Vec<u8>) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        return decode_utf32_bytes(&bytes[4..], true);
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return decode_utf32_bytes(&bytes[4..], false);
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return match String::from_utf8(bytes) {
+            Ok(mut text) => {
+                text.drain(..3);
+                text
+            }
+            Err(err) => {
+                let raw = err.into_bytes();
+                let (decoded, _) = encoding_rs::GB18030.decode_without_bom_handling(&raw[3..]);
+                decoded.into_owned()
+            }
+        };
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (decoded, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]);
+        return decoded.into_owned();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (decoded, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]);
+        return decoded.into_owned();
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let raw = err.into_bytes();
+            let (decoded, _, _) = encoding_rs::GB18030.decode(&raw);
+            decoded.into_owned()
+        }
+    }
+}
+
+fn sniff_declared_charset(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(1024)];
+    let ascii = String::from_utf8_lossy(head);
+    let lower = ascii.to_ascii_lowercase();
+    for marker in ["encoding=", "charset="] {
+        let Some(pos) = lower.find(marker) else {
+            continue;
+        };
+        let rest = lower[pos + marker.len()..].trim_start();
+        let rest = rest.trim_start_matches(['"', '\'']);
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(rest.len());
+        let label = &rest[..end];
+        if !label.is_empty() {
+            return Some(label.to_string());
+        }
+    }
+    None
+}
+
+/// 解码 EPUB XML/XHTML 字节：BOM 优先 → XML/HTML 声明字符集 → 严格 UTF-8 → GB18030 回退。
+pub(crate) fn decode_xhtml_or_xml_bytes(bytes: Vec<u8>) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00])
+        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
+        || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        || bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+    {
+        return decode_plain_text_bytes(bytes);
+    }
+    if let Some(label) = sniff_declared_charset(&bytes) {
+        if let Some(enc) = encoding_rs::Encoding::for_label(label.as_bytes()) {
+            if enc != encoding_rs::UTF_8 {
+                let (decoded, _, _) = enc.decode(&bytes);
+                return decoded.into_owned();
+            }
+        }
+    }
+    decode_plain_text_bytes(bytes)
 }
 
 #[cfg(test)]
@@ -146,7 +260,10 @@ impl DocxMarkdownState {
         let text = self.paragraph_text.trim().to_string();
         if !text.is_empty() {
             if self.in_table && self.in_cell {
-                self.table_cell_text = text;
+                if !self.table_cell_text.is_empty() {
+                    self.table_cell_text.push_str("<br>");
+                }
+                self.table_cell_text.push_str(&text);
             } else if self.is_heading {
                 let prefix = "#".repeat(self.heading_level as usize);
                 self.result.push_str(&format!("{} {}\n\n", prefix, text));
@@ -256,6 +373,15 @@ fn handle_docx_tag(
                 state.paragraph_text.push_str(&format!("*{}*", decoded));
             } else {
                 state.paragraph_text.push_str(&decoded);
+            }
+        }
+        "w:br" if !is_closing => {
+            if state.in_table && state.in_cell {
+                if !state.paragraph_text.is_empty() {
+                    state.paragraph_text.push_str("<br>");
+                }
+            } else if !state.paragraph_text.is_empty() {
+                state.paragraph_text.push('\n');
             }
         }
         "w:tbl" if !is_closing => {

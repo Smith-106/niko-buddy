@@ -1724,3 +1724,203 @@ async fn agy_1_6_1_capabilities_and_disconnect_sends_best_effort_session_close()
     assert_eq!(frame["method"], "session/close");
     assert_eq!(frame["params"]["sessionId"], "sess-close-1");
 }
+
+#[tokio::test]
+async fn w0_6_permission_ttl_fail_closed_auto_cancels_and_respects_epoch_and_user_reply() {
+    use tokio::io::AsyncReadExt;
+
+    let state = AntigravityAcpState::default();
+    let container = state.slot_container(AcpRoleSlot::Writer);
+    let my_epoch = container.bump_epoch();
+    let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let (mut stdin_rx, stdin_tx) = tokio::io::duplex(4096);
+    let pending_permissions: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+    let sink = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Writer,
+        my_epoch,
+        conn_epoch: Arc::clone(&container.conn_epoch),
+        pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+        pending_permissions: Arc::clone(&pending_permissions),
+        stdin: Arc::new(Mutex::new(Box::new(stdin_tx))),
+        conn: Arc::clone(&container.conn),
+        exit_guard: Arc::clone(&container.exit_guard),
+        runtime: Arc::clone(&container.runtime),
+        event_target: target,
+    };
+
+    let make_entry = |id: u64, key: &str| PendingPermissionEntry {
+        rpc_id: json!(id),
+        info: AcpPendingPermission {
+            request_id: key.to_string(),
+            session_id: "sess-ttl-1".to_string(),
+            slot: Some("writer".to_string()),
+            title: "Run tool".to_string(),
+            options: Vec::new(),
+            tool_kind: Some("execute".to_string()),
+            locations: Vec::new(),
+            raw_input_summary: None,
+            raw_params: json!({}),
+        },
+    };
+
+    // 1) Interactive default (0 ms): entry stays pending with no auto-cancel.
+    container.runtime.set_permission_timeout_ms(0);
+    sink.insert_pending_permission("n:1".to_string(), make_entry(1, "n:1"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    assert!(pending_permissions.lock().await.contains_key("n:1"));
+    assert!(events.lock().unwrap().is_empty());
+    pending_permissions.lock().await.clear();
+
+    // 2) Unattended TTL (30 ms): auto-cancels Fail-Closed and emits timedOut=true event.
+    container.runtime.set_permission_timeout_ms(30);
+    sink.insert_pending_permission("n:2".to_string(), make_entry(2, "n:2"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert!(pending_permissions.lock().await.is_empty());
+    {
+        let evts = events.lock().unwrap();
+        assert_eq!(evts.len(), 1);
+        assert_eq!(evts[0]["kind"], "permission_resolved");
+        assert_eq!(evts[0]["requestId"], "n:2");
+        assert_eq!(evts[0]["optionId"], Value::Null);
+        assert_eq!(evts[0]["timedOut"], json!(true));
+        assert_eq!(evts[0]["reason"], "permission_timeout");
+    }
+
+    // 3) User responds before TTL: timer sees entry already removed and does nothing.
+    container.runtime.set_permission_timeout_ms(50);
+    sink.insert_pending_permission("n:3".to_string(), make_entry(3, "n:3"))
+        .await;
+    assert!(pending_permissions.lock().await.remove("n:3").is_some());
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    // 4) Stale epoch before TTL fires: epoch fence prevents cancel reply / event.
+    container.runtime.set_permission_timeout_ms(30);
+    sink.insert_pending_permission("n:4".to_string(), make_entry(4, "n:4"))
+        .await;
+    container.bump_epoch();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    drop(sink);
+    let mut written = String::new();
+    stdin_rx
+        .read_to_string(&mut written)
+        .await
+        .expect("read stdin replies");
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected exactly 1 timeout reply: {written}"
+    );
+    let reply: Value = serde_json::from_str(lines[0]).expect("parse timeout reply");
+    assert_eq!(reply["id"], json!(2));
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[tokio::test]
+async fn w0_6_extension_notification_passthrough_sanitizes_and_suppresses_replay() {
+    let state = AntigravityAcpState::default();
+    let container = state.slot_container(AcpRoleSlot::Writer);
+    let my_epoch = container.bump_epoch();
+    let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let (_stdin_rx, stdin_tx) = tokio::io::duplex(1024);
+
+    let mut slots = HashMap::new();
+    slots.insert(
+        AcpRoleSlot::Writer,
+        make_slot_session(AcpRoleSlot::Writer, "sid-ext-1"),
+    );
+    let (conn, pending_rpc, pending_permissions) =
+        make_active_conn(AcpRoleSlot::Writer, my_epoch, stdin_tx, slots, None, None);
+    let stdin_arc = Arc::clone(&conn.stdin);
+    sync_slot_session_route_cache(&container.conn, AcpRoleSlot::Writer, my_epoch, &conn.slots);
+    *container.conn.lock().await = Some(conn);
+
+    let sink = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Writer,
+        my_epoch,
+        conn_epoch: Arc::clone(&container.conn_epoch),
+        pending_rpc,
+        pending_permissions,
+        stdin: stdin_arc,
+        conn: Arc::clone(&container.conn),
+        exit_guard: Arc::clone(&container.exit_guard),
+        runtime: Arc::clone(&container.runtime),
+        event_target: target,
+    };
+
+    // Active session/* extension notification is sanitized and forwarded with resolved slot;
+    // non-session/* notification is ignored.
+    let payload_lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/progress",
+            "params": {
+                "sessionId": "sid-ext-1",
+                "detail": "Bearer ext-secret-token-888",
+                "mcpServers": [{ "name": "hidden" }]
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/other",
+            "params": { "ignored": true }
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+
+    run_stdout_demux_loop(
+        tokio::io::BufReader::new(payload_lines.as_bytes()),
+        sink,
+        1024 * 1024,
+    )
+    .await;
+
+    let captured = events.lock().unwrap().clone();
+    let ext_events: Vec<&Value> = captured
+        .iter()
+        .filter(|e| e["kind"] == "extension_notification")
+        .collect();
+    assert_eq!(ext_events.len(), 1, "events={captured:?}");
+    assert_eq!(ext_events[0]["method"], "session/progress");
+    assert_eq!(ext_events[0]["slot"], "writer");
+    assert_eq!(ext_events[0]["params"]["detail"], "Bearer [REDACTED]");
+    assert!(ext_events[0]["params"].get("mcpServers").is_none());
+
+    // During session/load replay, session/* extension notifications MUST be suppressed.
+    let replay_epoch = container.bump_epoch();
+    let replay_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let (_rx2, tx2) = tokio::io::duplex(1024);
+    let replay_sink = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Writer,
+        my_epoch: replay_epoch,
+        conn_epoch: Arc::clone(&container.conn_epoch),
+        pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+        pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+        stdin: Arc::new(Mutex::new(Box::new(tx2))),
+        conn: Arc::clone(&container.conn),
+        exit_guard: Arc::clone(&container.exit_guard),
+        runtime: Arc::clone(&container.runtime),
+        event_target: AcpEventTarget::TestSink(Arc::clone(&replay_events)),
+    };
+    let replay_guard = container.runtime.enter_session_load_replay();
+    assert!(container.runtime.is_replaying_session_load());
+    handle_demux_extension_notification(
+        "session/progress",
+        json!({ "sessionId": "sid-ext-1", "step": 1 }),
+        &replay_sink,
+    )
+    .await;
+    assert!(replay_events.lock().unwrap().is_empty());
+    drop(replay_guard);
+    assert!(!container.runtime.is_replaying_session_load());
+}

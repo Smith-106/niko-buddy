@@ -668,6 +668,7 @@ async fn load_session_and_prompt_preflight_refresh_branches() {
         state.slot_container(AcpRoleSlot::Writer),
         AcpRoleSlot::Writer,
         "s-1",
+        None,
     )
     .await
     .is_err());
@@ -732,6 +733,7 @@ async fn load_session_and_prompt_preflight_refresh_branches() {
         state.slot_container(AcpRoleSlot::Writer),
         AcpRoleSlot::Writer,
         "sess-p",
+        None,
     )
     .await
     .err()
@@ -833,6 +835,7 @@ async fn load_session_and_prompt_preflight_refresh_branches() {
             state.slot_container(AcpRoleSlot::Writer),
             AcpRoleSlot::Writer,
             "sess-p",
+            None,
         )
         .await
         .expect("ctx");

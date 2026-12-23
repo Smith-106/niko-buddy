@@ -12,7 +12,7 @@
 //!    `AcpRoleSlot` so disconnecting or crashing one slot never cascades to others.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -138,9 +138,47 @@ impl RefreshCooldown {
 pub(crate) struct SlotRuntime {
     resumable: StdMutex<Option<ResumableSlotMetadata>>,
     last_exit_reason: StdMutex<Option<String>>,
+    /// Per-prompt Fail-Closed 权限确认超时（毫秒）；0 表示交互模式无超时。
+    permission_timeout_ms: AtomicU64,
+    /// `session/load` 历史重放计数器，大于 0 时抑制扩展通知转发。
+    session_load_replay_depth: AtomicUsize,
+}
+
+/// RAII 守卫：在 `session/load` 重放期间标记 `SlotRuntime`，离开作用域自动递减恢复。
+pub(crate) struct SessionLoadReplayGuard {
+    runtime: Arc<SlotRuntime>,
+}
+
+impl Drop for SessionLoadReplayGuard {
+    fn drop(&mut self) {
+        self.runtime
+            .session_load_replay_depth
+            .fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl SlotRuntime {
+    pub fn set_permission_timeout_ms(&self, timeout_ms: u64) {
+        self.permission_timeout_ms
+            .store(timeout_ms, Ordering::Release);
+    }
+
+    pub fn permission_timeout_ms(&self) -> u64 {
+        self.permission_timeout_ms.load(Ordering::Acquire)
+    }
+
+    pub fn enter_session_load_replay(self: &Arc<Self>) -> SessionLoadReplayGuard {
+        self.session_load_replay_depth
+            .fetch_add(1, Ordering::AcqRel);
+        SessionLoadReplayGuard {
+            runtime: Arc::clone(self),
+        }
+    }
+
+    pub fn is_replaying_session_load(&self) -> bool {
+        self.session_load_replay_depth.load(Ordering::Acquire) > 0
+    }
+
     pub fn set_resumable(&self, meta: ResumableSlotMetadata) {
         let mut guard = match self.resumable.lock() {
             Ok(g) => g,

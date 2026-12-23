@@ -17,9 +17,9 @@ use std::io::{Read as IoRead, Seek as IoSeek};
 use calamine::{open_workbook_auto, Data, Reader};
 
 use super::fs_archive::{
-    archive_limits, decode_html_entities, epub_find_opf_path, epub_sorted_content_paths,
-    epub_spine_order, extract_docx_markdown, extract_odf_text, extract_pptx_markdown,
-    extract_xhtml_text, read_zip_file_with_budget, resolve_opf_relative,
+    archive_limits, decode_html_entities, decode_xhtml_or_xml_bytes, epub_find_opf_path,
+    epub_sorted_content_paths, epub_spine_order, extract_docx_markdown, extract_odf_text,
+    extract_pptx_markdown, extract_xhtml_text, read_zip_bytes_with_budget, resolve_opf_relative,
 };
 use crate::err_ctx::{DynReadSeek, OptionCtxExt, ResultCtxExt};
 
@@ -516,26 +516,28 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     let mut total_unpacked: u64 = 0;
 
     // Locate the OPF via META-INF/container.xml.
-    let container_xml = read_zip_file_with_budget(
+    let container_xml = read_zip_bytes_with_budget(
         &mut archive,
         "META-INF/container.xml",
         limits.max_archive_text_entry_bytes,
         &mut total_unpacked,
         limits.max_archive_uncompressed_bytes,
     )?
+    .map(decode_xhtml_or_xml_bytes)
     .ok_or_fmt(format_args!(
         "EPUB '{path}': missing META-INF/container.xml"
     ))?;
     let opf_path = epub_find_opf_path(&container_xml).ok_or_fmt(format_args!(
         "EPUB '{path}': container.xml has no rootfile full-path"
     ))?;
-    let opf_xml = read_zip_file_with_budget(
+    let opf_xml = read_zip_bytes_with_budget(
         &mut archive,
         &opf_path,
         limits.max_archive_text_entry_bytes,
         &mut total_unpacked,
         limits.max_archive_uncompressed_bytes,
     )?
+    .map(decode_xhtml_or_xml_bytes)
     .ok_or_fmt(format_args!("EPUB '{path}': OPF '{opf_path}' not found"))?;
 
     // Spine-ordered content documents (resolved against the OPF directory).
@@ -551,13 +553,14 @@ pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
 
     let mut result = String::new();
     for doc in &doc_paths {
-        if let Some(content) = read_zip_file_with_budget(
+        if let Some(raw_bytes) = read_zip_bytes_with_budget(
             &mut archive,
             doc,
             limits.max_archive_text_entry_bytes,
             &mut total_unpacked,
             limits.max_archive_uncompressed_bytes,
         )? {
+            let content = decode_xhtml_or_xml_bytes(raw_bytes);
             let text = decode_html_entities(&extract_xhtml_text(&content));
             let trimmed = text.trim();
             if !trimmed.is_empty() {

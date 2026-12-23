@@ -41,6 +41,7 @@ import {
 import { withWritingWakeLock } from "../writing-wake-lock"
 import { isFetchNetworkError } from "../tauri-fetch"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { BreakpointCircuitBreaker, dedupeRoundToolCalls } from "./breakpoint-circuit-breaker"
 
 export class ModelDoesNotSupportToolsError extends Error {
   constructor() {
@@ -195,6 +196,7 @@ interface AgentRunContext {
   requiredToolNudgesUsed: number
   evidenceLedger: ToolEvidenceLedger
   taskBreakpoint: TaskBreakpoint | null
+  breakpointBreaker: BreakpointCircuitBreaker
   wireTools: OpenAIFunctionDef[]
   availableNonVirtualToolNames: ReadonlySet<string>
 }
@@ -204,13 +206,20 @@ interface RoundStreamState {
   roundThinkingBlocks: AnthropicThinkingBlock[]
   roundText: string
   roundReasoningContent: string
+  roundFinished: boolean
   streamError?: Error
   roundUsage?: LlmUsage
 }
 
+interface PendingBreakpointSave {
+  snapshot: TaskBreakpoint
+  breaker: BreakpointCircuitBreaker
+  onDegraded: (errorMessage: string, consecutiveFailures: number) => void
+}
+
 interface BreakpointWriterState {
   inFlight: Promise<void> | null
-  pendingSave: TaskBreakpoint | null
+  pendingSave: PendingBreakpointSave | null
   pendingClear: boolean
   clearWaiters: Array<() => void>
 }
@@ -220,10 +229,24 @@ const breakpointWriters = new Map<string, BreakpointWriterState>()
 function getOrCreateBreakpointWriter(key: string): BreakpointWriterState {
   let writer = breakpointWriters.get(key)
   if (!writer) {
-    writer = { inFlight: null, pendingSave: null, pendingClear: false, clearWaiters: [] }
+    writer = {
+      inFlight: null,
+      pendingSave: null,
+      pendingClear: false,
+      clearWaiters: [],
+    }
     breakpointWriters.set(key, writer)
   }
   return writer
+}
+
+function clearPendingSaveForBreaker(
+  writer: BreakpointWriterState,
+  breaker: BreakpointCircuitBreaker,
+): void {
+  if (writer.pendingSave?.breaker === breaker) {
+    writer.pendingSave = null
+  }
 }
 
 function drainBreakpointWriter(
@@ -250,16 +273,29 @@ function drainBreakpointWriter(
           for (const resolve of waiters) resolve()
           continue
         }
-        const snapshot = writer.pendingSave
+        const entry = writer.pendingSave
         writer.pendingSave = null
-        if (!snapshot) break
+        if (!entry || entry.breaker.isTripped()) continue
         try {
-          await saveTaskBreakpoint(projectPath, snapshot, scope)
+          await saveTaskBreakpoint(projectPath, entry.snapshot, scope)
+          entry.breaker.recordSuccess()
         } catch (err) {
-          // 断点保存失败不应中断当前 AI 会话
-          logger.warn("agent-runner", "failed to persist task breakpoint (non-fatal)", {
-            error: toErrorMessage(err),
-          })
+          // 断点保存失败不应中断当前 AI 会话；连续失败达到阈值时熔断并一次性向宿主发射降级事件
+          const errMessage = toErrorMessage(err)
+          const outcome = entry.breaker.recordFailure(errMessage)
+          if (outcome.shouldNotify) {
+            clearPendingSaveForBreaker(writer, entry.breaker)
+            logger.error(
+              "agent-runner",
+              "task breakpoint persistence tripped circuit breaker; degraded for current run",
+              { consecutiveFailures: outcome.consecutiveFailures, error: outcome.lastError },
+            )
+            entry.onDegraded(outcome.lastError ?? errMessage, outcome.consecutiveFailures)
+          } else {
+            logger.warn("agent-runner", "failed to persist task breakpoint (non-fatal)", {
+              error: errMessage,
+            })
+          }
         }
       }
     } finally {
@@ -274,16 +310,26 @@ function drainBreakpointWriter(
   writer.inFlight = loop()
 }
 
-function persistTaskBreakpointSafely(
-  projectPath: string | undefined,
-  taskBreakpoint: TaskBreakpoint | null,
-  scope?: string,
-): void {
-  if (!projectPath || !taskBreakpoint) return
-  const key = `${normalizePath(projectPath)}::${scope ?? ""}`
+function persistTaskBreakpointSafely(ctx: AgentRunContext): void {
+  if (!ctx.projectPath || !ctx.taskBreakpoint || ctx.breakpointBreaker.isTripped()) return
+  const scope = ctx.config.breakpointScope
+  const key = `${normalizePath(ctx.projectPath)}::${scope ?? ""}`
   const writer = getOrCreateBreakpointWriter(key)
-  writer.pendingSave = taskBreakpoint
-  drainBreakpointWriter(key, projectPath, scope, writer)
+  writer.pendingSave = {
+    snapshot: ctx.taskBreakpoint,
+    breaker: ctx.breakpointBreaker,
+    onDegraded: (errorMessage, consecutiveFailures) => {
+      ctx.callbacks.onActivityEvent?.({
+        id: `bp_degraded_${Date.now()}`,
+        stageId: "breakpoint",
+        kind: "breakpoint_persistence_degraded",
+        title: "断点持久化已降级",
+        content: `任务断点连续 ${consecutiveFailures} 次落盘失败，本次运行暂停后续断点写入：${errorMessage}`,
+        timestamp: Date.now(),
+      })
+    },
+  }
+  drainBreakpointWriter(key, ctx.projectPath, scope, writer)
 }
 
 async function clearPersistedBreakpointSafely(
@@ -449,6 +495,7 @@ function initAgentRunContext(
     requiredToolNudgesUsed: 0,
     evidenceLedger,
     taskBreakpoint,
+    breakpointBreaker: new BreakpointCircuitBreaker(),
     wireTools,
     availableNonVirtualToolNames,
   }
@@ -463,6 +510,7 @@ function buildRoundStreamCallbacks(
     roundThinkingBlocks: [],
     roundText: "",
     roundReasoningContent: "",
+    roundFinished: false,
   }
   const observedByIndex = new Map<number, { round: number; index: number; name?: string }>()
   const streamCallbacks: StreamCallbacks = {
@@ -474,6 +522,7 @@ function buildRoundStreamCallbacks(
       ctx.callbacks.onReasoningToken?.(t)
     },
     onToolCallDelta: (delta: ToolCallDelta) => {
+      if (state.roundFinished) return
       state.toolCallDeltas.push(delta)
       const diagnostics = ctx.record.requiredToolDiagnostics
       if (!diagnostics) return
@@ -532,7 +581,8 @@ function buildRoundStreamCallbacks(
       }
     },
     onDone: () => {
-      // stream finished
+      if (state.roundFinished) return
+      state.roundFinished = true
     },
     onError: (err: Error) => {
       state.streamError = err
@@ -637,7 +687,8 @@ async function streamRoundWithFallbacks(
     state.roundText = ""
     state.roundReasoningContent = ""
     state.roundThinkingBlocks.length = 0
-    state.toolCallDeltas.length = 0
+    state.toolCallDeltas.splice(0, state.toolCallDeltas.length)
+    state.roundFinished = false
     state.streamError = undefined
     state.roundUsage = undefined
   }
@@ -726,8 +777,10 @@ function parseRoundToolCalls(
   state: RoundStreamState,
   hasOpenaiTools: boolean,
 ): LlmToolCall[] {
-  // Check for tool calls (native deltas, or text JSON for cursor-cli bridge)
-  let toolCalls = accumulateToolCalls(state.toolCallDeltas)
+  // Check for tool calls (native deltas, or text JSON for cursor-cli bridge).
+  // 原子排空本轮 delta 队列，并对重复 toolCallId 去重（防御重复 finish/重复派发）。
+  const drainedDeltas = state.toolCallDeltas.splice(0, state.toolCallDeltas.length)
+  let toolCalls = accumulateToolCalls(drainedDeltas)
   if (
     toolCalls.length === 0 &&
     hasOpenaiTools &&
@@ -742,7 +795,13 @@ function parseRoundToolCalls(
       state.roundText = parsed.residualText
     }
   }
-  return toolCalls
+  const { unique, droppedIds } = dedupeRoundToolCalls(toolCalls)
+  if (droppedIds.length > 0) {
+    logger.warn("agent-runner", "deduplicated duplicate tool_call ids in single round", {
+      droppedIds,
+    })
+  }
+  return unique
 }
 
 async function handleNoToolCallsRound(
@@ -969,7 +1028,7 @@ async function executePreparedToolCalls(
 
   // 每轮最多异步落盘一次（single-flight 合并，不阻塞下一轮 LLM 请求发起）
   if (breakpointDirty && ctx.taskBreakpoint) {
-    persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint, ctx.config.breakpointScope)
+    persistTaskBreakpointSafely(ctx)
   }
 
   return deliveredFinalContent
@@ -1009,7 +1068,7 @@ export class AgentRunner {
 
   private async executeRunHeld(ctx: AgentRunContext): Promise<AgentRunRecord> {
     if (ctx.taskBreakpoint) {
-      persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint, ctx.config.breakpointScope)
+      persistTaskBreakpointSafely(ctx)
     }
 
     if (ctx.config.forceRequiredToolsImmediately && ctx.requiredTools.length > 0) {

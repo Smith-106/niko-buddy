@@ -695,8 +695,39 @@ describe("antigravity-acp-client", () => {
         sessionId: "sess-rev-2",
         slot: slotId,
       },
+      {
+        kind: "permission_resolved",
+        requestId: "req-ro-2",
+        optionId: null,
+        sessionId: "sess-rev-2",
+        slot: slotId,
+        timedOut: true,
+        reason: "permission_timeout",
+      },
+      {
+        kind: "extension_notification",
+        method: "session/progress",
+        params: { sessionId: "sess-rev-2", step: 1 },
+        slot: slotId,
+      },
     ]
-    expect(events).toHaveLength(3)
+    expect(events).toHaveLength(5)
+
+    invokeMock.mockResolvedValueOnce({ stopReason: "end_turn", rawResult: {} })
+    await sendAntigravityAcpPrompt({
+      sessionId: "sess-rev-2",
+      text: "Check chapter",
+      slot: slotId,
+      permissionTimeoutSecs: 180,
+    })
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_prompt", {
+      sessionId: "sess-rev-2",
+      text: "Check chapter",
+      contextTitle: null,
+      contextText: null,
+      slot: slotId,
+      permissionTimeoutSecs: 180,
+    })
   })
 
   it("invokes antigravity_acp_load_session and optional per-slot lifecycle wrappers cleanly", async () => {

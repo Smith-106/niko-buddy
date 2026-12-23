@@ -152,6 +152,42 @@ describe("antigravity-acp-store coverage", () => {
     store.handleAcpEvent({ kind: "permission_resolved", requestId: "p1", optionId: null })
     expect(useAntigravityAcpStore.getState().slots.writer.pendingPermissions).toHaveLength(0)
 
+    // W0-6: permission_resolved with timedOut=true appends diagnostic line; extension_notification routed & invalid ignored
+    store.handleAcpEvent({
+      kind: "permission_request",
+      permission: { requestId: "p-ttl", sessionId: "sw1", slot: "writer", title: "Timed out tool", options: [] },
+    })
+    store.handleAcpEvent({
+      kind: "permission_resolved",
+      requestId: "p-ttl",
+      optionId: null,
+      timedOut: true,
+      reason: "permission_timeout",
+    })
+    expect(useAntigravityAcpStore.getState().slots.writer.pendingPermissions).toHaveLength(0)
+    expect(
+      useAntigravityAcpStore
+        .getState()
+        .slots.writer.stderrLogs.some((line) => line.includes("[permission_timeout]")),
+    ).toBe(true)
+
+    store.handleAcpEvent({
+      kind: "extension_notification",
+      method: "session/progress",
+      params: { sessionId: "sw1", message: "step ok" },
+      slot: "writer",
+    })
+    store.handleAcpEvent({
+      kind: "extension_notification",
+      method: "session/update",
+      params: {},
+    })
+    expect(
+      useAntigravityAcpStore
+        .getState()
+        .slots.writer.stderrLogs.some((line) => line.includes("[extension:session/progress] step ok")),
+    ).toBe(true)
+
     // session_update config_option_update, thought chunk, other/unparsed, non-draft tool_call
     store.handleAcpEvent({
       kind: "session_update",
@@ -541,6 +577,42 @@ describe("antigravity-acp-store complementary branch coverage", () => {
     await ensureAcpEventListener()
     holder.handler?.({ payload: { kind: "stderr", message: "live-stderr-line" } })
     expect(useAntigravityAcpStore.getState().stderrLogs).toContain("live-stderr-line")
+
+    // extension_notification 在断连态与异会话态均被忽略，仅匹配槽位落日志
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "extension_notification",
+      method: "session/progress",
+      params: { sessionId: "foreign-sid", message: "dropped-when-disconnected" },
+    })
+    expect(
+      useAntigravityAcpStore.getState().stderrLogs.some((l) => l.includes("dropped-when-disconnected")),
+    ).toBe(false)
+
+    useAntigravityAcpStore.getState().applyStatusSnapshot(
+      makeStatus({
+        connected: true,
+        activeSlot: "writer",
+        activeSessionId: "sid-writer-1",
+      }),
+    )
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "extension_notification",
+      method: "session/progress",
+      params: { sessionId: "foreign-sid", message: "dropped-foreign-session" },
+    })
+    expect(
+      useAntigravityAcpStore.getState().slots.writer.stderrLogs.some((l) => l.includes("dropped-foreign-session")),
+    ).toBe(false)
+
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "extension_notification",
+      method: "session/progress",
+      params: { sessionId: "sid-writer-1", message: "matched-writer-progress" },
+      slot: "writer",
+    })
+    expect(
+      useAntigravityAcpStore.getState().slots.writer.stderrLogs.some((l) => l.includes("matched-writer-progress")),
+    ).toBe(true)
 
     disposeAcpEventListener()
     let rejectLate!: (err: Error) => void

@@ -979,19 +979,47 @@ fn extract_epub_text_covers_spine_fallback_empty_missing_parts_and_security() {
         "[Could not extract text from EPUB]"
     );
 
-    // 10) 章节含非法 UTF-8 向上传播错误
-    let bad_utf8_epub = dir.file_path("bad_utf8.epub");
+    // 10) 非 UTF-8（GBK 声明与 UTF-16 LE BOM）章节正常解码，而损坏 CRC 仍向上传播错误
+    let (gbk_ch, _, _) = encoding_rs::GBK.encode(
+        "<?xml version=\"1.0\" encoding=\"gbk\"?><html><body><p>明月松间照</p></body></html>",
+    );
+    let mut utf16_ch = vec![0xFF, 0xFE];
+    for u in "<html><body><p>清泉石上流</p></body></html>".encode_utf16() {
+        utf16_ch.extend_from_slice(&u.to_le_bytes());
+    }
+    let multi_enc_epub = dir.file_path("multi_enc.epub");
     write_zip_file(
-        &bad_utf8_epub,
+        &multi_enc_epub,
         &[
             ("META-INF/container.xml", container_xml.as_bytes()),
             ("OEBPS/pkg/content.opf", b"<package/>"),
-            ("OEBPS/Text/ch1.xhtml", b"\xff\xfe\x80"),
+            ("OEBPS/Text/ch1.xhtml", gbk_ch.as_ref()),
+            ("OEBPS/Text/ch2.xhtml", utf16_ch.as_slice()),
         ],
     );
-    let utf8_err =
-        extract_epub_text(bad_utf8_epub.to_str().expect("path")).expect_err("invalid utf8 chapter");
-    assert!(utf8_err.contains("not valid UTF-8"), "{utf8_err}");
+    let multi_out =
+        extract_epub_text(multi_enc_epub.to_str().expect("path")).expect("multi encoding epub");
+    assert!(multi_out.contains("明月松间照"), "{multi_out}");
+    assert!(multi_out.contains("清泉石上流"), "{multi_out}");
+
+    let mut bad_crc_epub = build_zip_bytes(
+        &[
+            ("META-INF/container.xml", container_xml.as_bytes()),
+            ("OEBPS/pkg/content.opf", b"<package/>"),
+            ("OEBPS/Text/ch1.xhtml", b"<p>corrupt crc payload</p>"),
+        ],
+        zip::CompressionMethod::Stored,
+    );
+    let payload_pos = bad_crc_epub
+        .windows(b"corrupt crc payload".len())
+        .position(|w| w == b"corrupt crc payload")
+        .expect("ch1 payload");
+    bad_crc_epub[payload_pos] ^= 0xff;
+    let bad_crc_path = dir.file_path("bad_crc.epub");
+    fs::write(&bad_crc_path, bad_crc_epub).expect("write bad crc epub");
+    let crc_err = extract_epub_text(bad_crc_path.to_str().expect("path"))
+        .expect_err("corrupted CRC chapter must error");
+    assert!(crc_err.contains("Failed to read zip entry"), "{crc_err}");
 }
 
 #[test]

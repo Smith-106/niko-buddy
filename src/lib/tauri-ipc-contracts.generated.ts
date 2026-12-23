@@ -1577,7 +1577,7 @@ export interface TauriIpcCommandContracts {
   "antigravity_acp_disconnect": { args: { "slot"?: string | null }; result: void }
   "antigravity_acp_load_session": { args: { "sessionId": string; "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null }; result: AcpSessionResult }
   "antigravity_acp_new_session": { args: { "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null }; result: AcpSessionResult }
-  "antigravity_acp_prompt": { args: { "sessionId": string; "text": string; "contextTitle"?: string | null; "contextText"?: string | null; "slot"?: string | null }; result: AcpPromptResult }
+  "antigravity_acp_prompt": { args: { "sessionId": string; "text": string; "contextTitle"?: string | null; "contextText"?: string | null; "slot"?: string | null; "permissionTimeoutSecs"?: number | null }; result: AcpPromptResult }
   "antigravity_acp_respond_permission": { args: { "requestId": string; "optionId"?: string | null; "confirmHighRiskOverride"?: boolean | null }; result: void }
   "antigravity_acp_set_config_option": { args: { "sessionId": string; "configId": string; "value": string; "slot"?: string | null }; result: unknown }
   "antigravity_acp_status": { args: Record<string, never>; result: AcpStatusSnapshot }
