@@ -184,6 +184,9 @@ fn extract_pdf_markdown_with_pdfium(
     let prefix = media_url_prefix.trim_end_matches('/');
 
     let page_count = doc.pages().len();
+    let unicode_map_stats =
+        crate::commands::fs_pdf::probe_pdf_unicode_map_errors(path, page_count as usize);
+    let mut pure_rust_pages_cache: Option<Vec<crate::commands::fs_pdf::PurePdfPage>> = None;
     if media_dest_dir.is_some() {
         log::info!(
             "[extract_pdf_markdown] '{path}': {page_count} page(s), images→{:?}",
@@ -201,7 +204,37 @@ fn extract_pdf_markdown_with_pdfium(
         let page_text = page.text().ctx_fmt(format_args!(
             "Page {page_num} text extraction failed in '{path}'"
         ))?;
-        out.push_str(&page_text.all());
+        let raw_text = page_text.all();
+        let raw_stat = unicode_map_stats
+            .as_ref()
+            .and_then(|stats| stats.get(page_idx).copied());
+        let assessment =
+            crate::commands::fs_pdf_cmap::assess_page_broken_glyphs(raw_stat, &raw_text);
+        let final_page_text = if assessment.is_broken {
+            if pure_rust_pages_cache.is_none() {
+                pure_rust_pages_cache = Some(
+                    crate::commands::fs_pdf::parse_pure_rust_pdf_pages(path).unwrap_or_default(),
+                );
+            }
+            let pure_text = pure_rust_pages_cache.as_deref().and_then(|pages| {
+                // W1-7 严格页数对齐守卫：仅当纯 Rust 提取页数与 PDFium 总页数 1:1 一致时
+                // 才按页下标采信替换，杜绝跳过空白/封面页导致错页覆盖（Fail-Closed 转 OCR 标注）。
+                crate::commands::fs_pdf_cmap::select_aligned_pure_rust_page_text(
+                    pages,
+                    page_count as usize,
+                    page_idx,
+                )
+            });
+            crate::commands::fs_pdf_cmap::repair_or_annotate_broken_pdf_page(
+                page_num,
+                &raw_text,
+                &assessment,
+                pure_text,
+            )
+        } else {
+            raw_text
+        };
+        out.push_str(&final_page_text);
         out.push('\n');
 
         let dest_dir = match media_dest_dir {

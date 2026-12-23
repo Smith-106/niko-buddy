@@ -597,5 +597,127 @@ describe("deep-chapter-stage6-polish", () => {
     expect(swapResult.rolledBack).toBe(true)
     expect(swapResult.rolledBackReason).toContain("semantic_preservation_violation:actor_role_swapped")
     expect(swapResult.content).toBe(swapContent)
+    expect(swapResult.editReceipt?.contentSha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(swapResult.editReceipt?.edits[0]?.status).toBe("rejected")
+    expect(swapResult.editReceipt?.edits[0]?.reason).toContain("semantic_preservation_violation")
+  })
+
+  it("10) W1-4: editReceipt 记录 applied / retained / rejected 逐条回执与 SHA-256", async () => {
+    const content = "林远攥紧了手里的青铜钥匙，缓缓推开石门。"
+    const plan = JSON.stringify([
+      {
+        original_text: "攥紧了手里的青铜钥匙",
+        replacement_text: "握紧了手中的青铜钥匙",
+        note: "去套话微调",
+      },
+      {
+        original_text: "缓缓推开石门",
+        replacement_text: "缓缓推开石门",
+        note: "保留原句",
+      },
+    ])
+    const res = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(plan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(res.mode).toBe("span_edits")
+    expect(res.editReceipt?.contentSha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(res.editReceipt?.edits).toHaveLength(2)
+    expect(res.editReceipt?.edits[0]).toMatchObject({ status: "applied", rule: "去套话微调" })
+    expect(res.editReceipt?.edits[1]).toMatchObject({ status: "retained", rule: "保留原句" })
+
+    // 省略 note 回退默认规则名，且纯文本兼容轨无改动记 retained
+    const noNotePlan = JSON.stringify([
+      {
+        original_text: "缓缓推开石门",
+        replacement_text: "轻声推开石门",
+      },
+    ])
+    const noNoteRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(noNotePlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(noNoteRes.editReceipt?.edits[0]?.rule).toBe("de_ai_span_edit")
+
+    const plainRetainedRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(content),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(plainRetainedRes.mode).toBe("plain_text_compat")
+    expect(plainRetainedRes.editReceipt?.edits[0]?.status).toBe("retained")
+
+    // 覆盖 collectStage6ProperNouns 非 ENOENT 读错降级 + P0 门未闭合占位符 / 水印 / 零宽旁路 / 空正文拦截
+    fsReadFileMock.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    const nounsOnError = await collectStage6ProperNouns("/tmp/broken", baseContextPack, ["显式专名"])
+    expect(nounsOnError).toEqual(["显式专名"])
+
+    const unclosedLockRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps("林远攥紧了手里的青铜钥匙，⟦LOCK99 缓缓推开石门。"),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(unclosedLockRes.rolledBack).toBe(true)
+    expect(unclosedLockRes.rolledBackReason).toContain("residual_unclosed_lock_token")
+
+    const invisibleRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps("林远攥紧了手里的青铜钥匙，\u200B缓缓推开石门。"),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(invisibleRes.rolledBack).toBe(true)
+    expect(invisibleRes.rolledBackReason).toContain("invisible_bypass_chars")
+
+    const emptyRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps("   \n  "),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(emptyRes.rolledBack).toBe(true)
+    expect(emptyRes.rolledBackReason).toContain("empty_cleaned_text")
   })
 })

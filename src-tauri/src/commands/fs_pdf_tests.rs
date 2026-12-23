@@ -371,3 +371,45 @@ fn w3c4_extract_pdf_text_raw_sources_layout_and_malformed_object_header() {
     let objs = parse_pdf_objects(b"%PDF-1.4\n10 obj\n<< /Length 1 >>\nendobj\n");
     assert!(objs.is_empty());
 }
+
+#[test]
+fn w1_7_pure_rust_pdf_tounicode_cmap_decodes_cjk_pages() {
+    let tmp = TempDirGuard::new("w1-7-cmap");
+    let pdf_path = tmp.path.join("cjk-cmap.pdf");
+    let cmap_stream = concat!(
+        "/CIDInit /ProcSet findresource begin\n",
+        "12 dict begin\n",
+        "begincmap\n",
+        "4 beginbfchar\n",
+        "<0001> <6797>\n",
+        "<0002> <6E0A>\n",
+        "<0003> <9752>\n",
+        "<0004> <94DC>\n",
+        "endbfchar\n",
+        "endcmap\n"
+    );
+    let content_stream = "BT /F1 12 Tf <00010002> Tj [<0003> -220 <0004>] TJ ET";
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    pdf.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Type /Font /Subtype /Type0 /ToUnicode 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Length {} >>\nstream\n{cmap_stream}\nendstream\nendobj\n\
+             3 0 obj\n<< /Type /Page /Resources << /Font << /F1 1 0 R >> >> /Contents 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Length {} >>\nstream\n{content_stream}\nendstream\nendobj\n",
+            cmap_stream.len(),
+            content_stream.len()
+        )
+        .as_bytes(),
+    );
+    std::fs::write(&pdf_path, &pdf).expect("write cjk pdf");
+
+    let pages = parse_pure_rust_pdf_pages(pdf_path.to_str().expect("utf8")).expect("parse pages");
+    assert_eq!(
+        pages.len(),
+        1,
+        "CMap object stream must not emit a bogus page"
+    );
+    assert!(pages[0].text.contains("林渊"), "got: {}", pages[0].text);
+    assert!(pages[0].text.contains("青 铜"), "got: {}", pages[0].text);
+}

@@ -39,3 +39,5 @@ export { normalizeSourceText, normalizeText, stripInvisibleBypassChars } from ".
 export type { NormalizeTextResult, StripInvisibleResult } from "./normalize-source-text"
 export { formatNormalize, normalizeMojibakeWithScore, textBadnessScore } from "../export-kit/format-normalizer"
 export type { FormatNormalizeOptions, FormatNormalizeResult, MojibakeRepairResult } from "../export-kit/format-normalizer"
+export { compareOvercorrectionDelta, detectAntiOvercorrection } from "./anti-overcorrection-detector"
+export type { AntiOvercorrectionResult, OvercorrectionDeltaReport, OvercorrectionHit, OvercorrectionHitKind } from "./anti-overcorrection-detector"

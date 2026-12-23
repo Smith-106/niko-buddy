@@ -12,7 +12,9 @@ import {
   anonymousId,
   buildConsensusCanonDigest,
   type ReviewConsensusOutcome,
+  type SameModelFamilyWarning,
 } from "../pipeline/consensus-aggregate"
+export type { SameModelFamilyWarning } from "../pipeline/consensus-aggregate"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { CONSENSUS_DEBATE_ROUNDS_MAX, DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 
@@ -51,6 +53,63 @@ export interface DimensionConsensusOptions {
   canonPool?: ProjectCanonPool
   promptCacheKey?: string
   traceRunId?: string
+  /** W1-4 additive: 写作模型名，用于检测写审同家族自评盲区（缺省回退 novelConfig.polishModel） */
+  writerModel?: string
+}
+
+const MODEL_FAMILY_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["claude", /(?:^|[/:_\-\s])(claude|anthropic)(?:$|[/:_\-\s0-9])/i],
+  ["gpt", /(?:^|[/:_\-\s])(gpt|chatgpt|openai|o1|o3|o4)(?:$|[/:_\-\s0-9])/i],
+  ["deepseek", /(?:^|[/:_\-\s])deepseek(?:$|[/:_\-\s0-9])/i],
+  ["gemini", /(?:^|[/:_\-\s])gemini(?:$|[/:_\-\s0-9])/i],
+  ["qwen", /(?:^|[/:_\-\s])(qwen|qwq)(?:$|[/:_\-\s0-9])/i],
+  ["glm", /(?:^|[/:_\-\s])(glm|chatglm|zhipu)(?:$|[/:_\-\s0-9])/i],
+  ["kimi", /(?:^|[/:_\-\s])(kimi|moonshot)(?:$|[/:_\-\s0-9])/i],
+  ["minimax", /(?:^|[/:_\-\s])(minimax|abab)(?:$|[/:_\-\s0-9])/i],
+  ["llama", /(?:^|[/:_\-\s])llama(?:$|[/:_\-\s0-9])/i],
+  ["mistral", /(?:^|[/:_\-\s])(mistral|mixtral|codestral)(?:$|[/:_\-\s0-9])/i],
+  ["grok", /(?:^|[/:_\-\s])grok(?:$|[/:_\-\s0-9])/i],
+  ["doubao", /(?:^|[/:_\-\s])(doubao|seed)(?:$|[/:_\-\s0-9])/i],
+]
+
+/** 将模型名归一化为厂商/模型家族标识（如 claude / gpt / deepseek / gemini / qwen）。 */
+export function normalizeModelFamily(modelName: string | undefined | null): string | null {
+  const trimmed = modelName?.trim()
+  if (!trimmed) return null
+  for (const [family, re] of MODEL_FAMILY_PATTERNS) {
+    if (re.test(trimmed)) return family
+  }
+  return null
+}
+
+/**
+ * 检测写作模型与审阅模型是否同家族（非阻断提醒，建议跨家族交叉评审以降低自评盲区）。
+ */
+export function detectSameModelFamilyWarning(
+  writerModel: string | undefined | null,
+  reviewModels: readonly (string | undefined | null)[],
+): SameModelFamilyWarning | null {
+  const writerFamily = normalizeModelFamily(writerModel)
+  if (!writerFamily) return null
+
+  const validReviewModels = reviewModels
+    .map((m) => m?.trim() ?? "")
+    .filter((m) => m.length > 0)
+  if (validReviewModels.length === 0) return null
+
+  const matchedModels = validReviewModels.filter((m) => normalizeModelFamily(m) === writerFamily)
+  if (matchedModels.length === 0) return null
+
+  const allSameFamily = matchedModels.length === validReviewModels.length
+  const message = allSameFamily
+    ? `写作模型与全部审阅模型同属 ${writerFamily} 家族（${matchedModels.join("、")}），可能存在同族自评盲区，建议配置跨家族审阅模型。`
+    : `部分审阅模型（${matchedModels.join("、")}）与写作模型同属 ${writerFamily} 家族，建议优先引入跨家族评审席位。`
+  return {
+    writerFamily,
+    matchedModels,
+    allSameFamily,
+    message,
+  }
 }
 
 const DEBATE_SYSTEM_PROMPT =
@@ -194,5 +253,13 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
     ballots = nextBallots
   }
 
-  return aggregateReviewDimension(dimension.key, ballots)
+  const outcome = aggregateReviewDimension(dimension.key, ballots)
+  const writerModel = options.writerModel ?? novelConfig?.polishModel
+  const sameModelFamilyWarning = detectSameModelFamilyWarning(
+    writerModel,
+    usable.map((m) => m.model),
+  )
+  return sameModelFamilyWarning
+    ? { ...outcome, sameModelFamilyWarning }
+    : outcome
 }

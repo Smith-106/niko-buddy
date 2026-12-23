@@ -6,7 +6,9 @@ import { dismissFinding } from "@/lib/novel/governance"
 import {
   deleteGenerationHistoryEntry,
   listGenerationHistory,
+  locateMultiQuoteEvidenceSpan,
   type ContinuityOverrideReasonCode,
+  type EvidenceSpan,
   type GenerationHistoryEntry,
   type NovelReviewResult,
   type SixReviewDimensionKey,
@@ -17,6 +19,8 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { getUserMemoryStore } from "@/lib/user-memory/session"
 import { readFile } from "@/commands/fs"
+import { splitChapterHeading } from "@/lib/chapter-selection"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { saveDashboardIssueState, type DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import {
@@ -118,6 +122,70 @@ async function persistDashboardIssueState(
   }
 }
 
+function isValidSpanForContent(span: EvidenceSpan | undefined, body: string): span is EvidenceSpan {
+  if (!span) return false
+  if (span.charStart < 0 || span.charEnd <= span.charStart || span.charEnd > body.length) return false
+  const expectedQuote = span.quote?.trim()
+  if (expectedQuote && body.slice(span.charStart, span.charEnd).trim() !== expectedQuote) return false
+  return true
+}
+
+function buildPendingHighlightFromActionItem(
+  content: string,
+  item: NovelReviewActionItem,
+  candidateCursorMap: Map<string, number>,
+): Parameters<ReviewWikiState["setPendingEditorHighlight"]>[0] {
+  const editorBody = splitChapterHeading(parseFrontmatter(content).body).body
+  const chapterNumber = item.continuityMeta?.chapter ?? item.evidenceSpan?.chapterNumber ?? 1
+  const validCandidates = (item.ambiguousCandidates ?? []).filter((s) => isValidSpanForContent(s, editorBody))
+  if (validCandidates.length > 0) {
+    const idx = (candidateCursorMap.get(item.id) ?? 0) % validCandidates.length
+    candidateCursorMap.set(item.id, (idx + 1) % validCandidates.length)
+    const chosen = validCandidates[idx]!
+    return {
+      path: item.targetPath,
+      text: editorBody.slice(chosen.charStart, chosen.charEnd),
+      charStart: chosen.charStart,
+      charEnd: chosen.charEnd,
+      candidateIndex: idx,
+      candidateTotal: validCandidates.length,
+      nonce: Date.now(),
+    }
+  }
+  if (isValidSpanForContent(item.evidenceSpan, editorBody)) {
+    return {
+      path: item.targetPath,
+      text: editorBody.slice(item.evidenceSpan.charStart, item.evidenceSpan.charEnd),
+      charStart: item.evidenceSpan.charStart,
+      charEnd: item.evidenceSpan.charEnd,
+      nonce: Date.now(),
+    }
+  }
+  const located = locateMultiQuoteEvidenceSpan(editorBody, [item.evidence, item.secondaryEvidence], chapterNumber)
+  if (located.candidates.length > 0) {
+    const idx = (candidateCursorMap.get(item.id) ?? 0) % located.candidates.length
+    candidateCursorMap.set(item.id, (idx + 1) % located.candidates.length)
+    const chosen = located.candidates[idx]!
+    return {
+      path: item.targetPath,
+      text: editorBody.slice(chosen.charStart, chosen.charEnd),
+      charStart: chosen.charStart,
+      charEnd: chosen.charEnd,
+      ...(located.candidates.length > 1
+        ? { candidateIndex: idx, candidateTotal: located.candidates.length }
+        : {}),
+      nonce: Date.now(),
+    }
+  }
+  const anchor = findReviewRewriteAnchors(content, [item.evidence, item.secondaryEvidence])[0]
+  if (!anchor) return null
+  return {
+    path: item.targetPath,
+    text: anchor.selection.text,
+    nonce: Date.now(),
+  }
+}
+
 async function openActionItemInEditor(params: {
   item: NovelReviewActionItem
   highlight: boolean
@@ -125,21 +193,26 @@ async function openActionItemInEditor(params: {
   setFileContent: ReviewWikiState["setFileContent"]
   setActiveView: ReviewWikiState["setActiveView"]
   setPendingEditorHighlight: ReviewWikiState["setPendingEditorHighlight"]
+  candidateCursorMap: Map<string, number>
 }) {
-  const { item, highlight, setSelectedFile, setFileContent, setActiveView, setPendingEditorHighlight } = params
+  const {
+    item,
+    highlight,
+    setSelectedFile,
+    setFileContent,
+    setActiveView,
+    setPendingEditorHighlight,
+    candidateCursorMap,
+  } = params
   try {
     const content = await readFile(item.targetPath)
     setSelectedFile(item.targetPath)
     setFileContent(content)
     setActiveView("wiki")
     if (highlight) {
-      const anchor = findReviewRewriteAnchors(content, [item.evidence, item.secondaryEvidence])[0]
-      if (anchor) {
-        setPendingEditorHighlight({
-          path: item.targetPath,
-          text: anchor.selection.text,
-          nonce: Date.now(),
-        })
+      const request = buildPendingHighlightFromActionItem(content, item, candidateCursorMap)
+      if (request) {
+        setPendingEditorHighlight(request)
       }
     }
     return { path: item.targetPath, content }
@@ -378,8 +451,17 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
   const rewrite = useReviewRewrite({ project, issueState, persistIssueState, showAiRewriteAlert, t, bumpDataVersion, selectedFile, setFileContent, setPendingEditorHighlight, setSelectedFile, setActiveView })
   setRewriteErrorRef.current = rewrite.setRewriteError
 
+  const candidateCursorRef = useRef<Map<string, number>>(new Map())
   const openItem = useCallback(
-    (item: NovelReviewActionItem, highlight = false) => openActionItemInEditor({ item, highlight, setSelectedFile, setFileContent, setActiveView, setPendingEditorHighlight }),
+    (item: NovelReviewActionItem, highlight = false) => openActionItemInEditor({
+      item,
+      highlight,
+      setSelectedFile,
+      setFileContent,
+      setActiveView,
+      setPendingEditorHighlight,
+      candidateCursorMap: candidateCursorRef.current,
+    }),
     [setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile],
   )
   const ignoreItem = useCallback(async (item: NovelReviewActionItem) => {

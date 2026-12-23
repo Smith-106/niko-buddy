@@ -20,6 +20,12 @@ use crate::err_ctx::{lock_recover, ResultCtxExt};
 static PDFIUM: std::sync::OnceLock<Result<pdfium_render::prelude::Pdfium, String>> =
     std::sync::OnceLock::new();
 
+/// W1-7（方案 A）：进程级只读 raw bindings（永不 Drop、不二次 FPDF_InitLibrary），
+/// 供持有 `lock_pdfium()` 锁时调用 `FPDFText_HasUnicodeMapError` 检测断码页。
+static PDFIUM_RAW_BINDINGS: std::sync::OnceLock<
+    Option<Box<dyn pdfium_render::prelude::PdfiumLibraryBindings>>,
+> = std::sync::OnceLock::new();
+
 /// Serializes every PDFium call. PDFium's C library is documented as
 /// safe across threads only when no PDFium object is touched from
 /// two threads simultaneously — interleaved calls are UB and have
@@ -229,19 +235,134 @@ pub(crate) fn pdfium() -> Result<&'static pdfium_render::prelude::Pdfium, String
             bind_pdfium_with_fallback(
                 &candidates,
                 &mut |path| {
-                    Pdfium::bind_to_library(path)
+                    let instance = Pdfium::bind_to_library(path)
                         .map(Pdfium::new)
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| e.to_string())?;
+                    // 同步缓存只读 raw bindings（不调 Pdfium::new，永不 Drop）
+                    let _ = PDFIUM_RAW_BINDINGS.set(Pdfium::bind_to_library(path).ok());
+                    Ok(instance)
                 },
                 &mut || {
-                    Pdfium::bind_to_system_library()
+                    let instance = Pdfium::bind_to_system_library()
                         .map(Pdfium::new)
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| e.to_string())?;
+                    let _ = PDFIUM_RAW_BINDINGS.set(Pdfium::bind_to_system_library().ok());
+                    Ok(instance)
                 },
             )
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+struct RawDocGuard<'a> {
+    bindings: &'a dyn pdfium_render::prelude::PdfiumLibraryBindings,
+    doc: pdfium_render::prelude::FPDF_DOCUMENT,
+}
+
+impl Drop for RawDocGuard<'_> {
+    fn drop(&mut self) {
+        if !self.doc.is_null() {
+            unsafe {
+                self.bindings.FPDF_CloseDocument(self.doc);
+            }
+        }
+    }
+}
+
+struct RawPageGuard<'a> {
+    bindings: &'a dyn pdfium_render::prelude::PdfiumLibraryBindings,
+    page: pdfium_render::prelude::FPDF_PAGE,
+}
+
+impl Drop for RawPageGuard<'_> {
+    fn drop(&mut self) {
+        if !self.page.is_null() {
+            unsafe {
+                self.bindings.FPDF_ClosePage(self.page);
+            }
+        }
+    }
+}
+
+struct RawTextPageGuard<'a> {
+    bindings: &'a dyn pdfium_render::prelude::PdfiumLibraryBindings,
+    text_page: pdfium_render::prelude::FPDF_TEXTPAGE,
+}
+
+impl Drop for RawTextPageGuard<'_> {
+    fn drop(&mut self) {
+        if !self.text_page.is_null() {
+            unsafe {
+                self.bindings.FPDFText_ClosePage(self.text_page);
+            }
+        }
+    }
+}
+
+/// W1-7（方案 A）：在已持有 `lock_pdfium()` 互斥锁的前提下，对每页调用 raw
+/// `FPDFText_HasUnicodeMapError` 统计 `(broken_chars, total_chars)`。
+/// 当 Windows 非 ASCII 路径导致 `FPDF_LoadDocument` 返回 NULL 时，安全回退为内存加载（上限 128 MiB）。
+pub(crate) fn probe_pdf_unicode_map_errors(
+    path: &str,
+    expected_pages: usize,
+) -> Option<Vec<(usize, usize)>> {
+    const MAX_MEM_FALLBACK_BYTES: u64 = 128 * 1024 * 1024;
+    let bindings = PDFIUM_RAW_BINDINGS.get()?.as_deref()?;
+    let mut mem_buf: Option<Vec<u8>> = None;
+    let mut raw_doc = unsafe { bindings.FPDF_LoadDocument(path, None) };
+    if raw_doc.is_null() {
+        let meta = std::fs::metadata(path).ok()?;
+        if meta.len() > 0 && meta.len() <= MAX_MEM_FALLBACK_BYTES {
+            let bytes = std::fs::read(path).ok()?;
+            raw_doc = unsafe { bindings.FPDF_LoadMemDocument(&bytes, None) };
+            mem_buf = Some(bytes);
+        }
+    }
+    if raw_doc.is_null() {
+        return None;
+    }
+    let _keep_mem_buf_alive_past_doc = mem_buf;
+    let doc_guard = RawDocGuard {
+        bindings,
+        doc: raw_doc,
+    };
+
+    let mut per_page = Vec::with_capacity(expected_pages);
+    for page_idx in 0..expected_pages {
+        let raw_page = unsafe { bindings.FPDF_LoadPage(doc_guard.doc, page_idx as i32) };
+        if raw_page.is_null() {
+            per_page.push((0, 0));
+            continue;
+        }
+        let page_guard = RawPageGuard {
+            bindings,
+            page: raw_page,
+        };
+        let raw_text_page = unsafe { bindings.FPDFText_LoadPage(page_guard.page) };
+        if raw_text_page.is_null() {
+            per_page.push((0, 0));
+            continue;
+        }
+        let text_guard = RawTextPageGuard {
+            bindings,
+            text_page: raw_text_page,
+        };
+        let char_count = unsafe { bindings.FPDFText_CountChars(text_guard.text_page) };
+        if char_count <= 0 {
+            per_page.push((0, 0));
+            continue;
+        }
+        let mut broken = 0usize;
+        for idx in 0..char_count {
+            let status = unsafe { bindings.FPDFText_HasUnicodeMapError(text_guard.text_page, idx) };
+            if status == 1 {
+                broken += 1;
+            }
+        }
+        per_page.push((broken, char_count as usize));
+    }
+    Some(per_page)
 }
 
 /// Extract a PDF as markdown — text + per-page image references
@@ -424,6 +545,10 @@ pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, 
     }
 
     let objects = parse_pdf_objects(&raw);
+    let cmap_registry = crate::commands::fs_pdf_cmap::PdfFontCMapRegistry::from_pdf_objects(
+        &objects,
+        extract_pdf_stream_bytes,
+    );
     let mut pages: Vec<PurePdfPage> = Vec::new();
     let mut orphan_images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
 
@@ -442,7 +567,10 @@ pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, 
         }
 
         if let Some(stream) = extract_pdf_stream_bytes(body) {
-            let text = extract_pdf_content_stream_text(&stream);
+            let text = crate::commands::fs_pdf_cmap::extract_pdf_content_stream_text_with_cmaps(
+                &stream,
+                &cmap_registry,
+            );
             if !text.trim().is_empty() {
                 pages.push(PurePdfPage {
                     text,
@@ -579,6 +707,7 @@ fn extract_pdf_image_object(obj_body: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+#[cfg(test)]
 fn extract_pdf_content_stream_text(stream: &[u8]) -> String {
     let s = String::from_utf8_lossy(stream);
     if !s.contains("BT") && !s.contains("Tj") && !s.contains("TJ") {

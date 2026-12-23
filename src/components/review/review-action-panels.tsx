@@ -175,6 +175,9 @@ const NovelReviewActionBar = memo(function NovelReviewActionBar(props: {
         className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
       >
         {t("dashboard.actions.edit")}
+        {item.ambiguousCandidates && item.ambiguousCandidates.length > 1
+          ? ` (${item.ambiguousCandidates.length})`
+          : ""}
       </button>
       <button
         type="button"

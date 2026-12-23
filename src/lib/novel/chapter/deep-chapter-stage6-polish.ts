@@ -10,7 +10,7 @@
  */
 import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { bytesToHex, logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
 import { formatStageThinking } from "./chapter-utils"
 import { loadCharacterStates } from "../character/character-state"
@@ -58,6 +58,20 @@ export type Stage6PolishMode =
   | "rolled_back_p0"
   | "unchanged"
 
+export interface Stage6EditReceiptEntry {
+  readonly id: string
+  readonly before: string
+  readonly after: string
+  readonly rule: string
+  readonly status: "applied" | "retained" | "rejected"
+  readonly reason?: string
+}
+
+export interface Stage6EditReceipt {
+  readonly contentSha256: string
+  readonly edits: readonly Stage6EditReceiptEntry[]
+}
+
 export interface Stage6PolishResult {
   readonly content: string
   readonly mode: Stage6PolishMode
@@ -68,6 +82,8 @@ export interface Stage6PolishResult {
   readonly metaLeakResult: Stage6MetaLeakResult
   readonly qualityGateReport: DocumentQualityGateResult
   readonly semanticPreservation?: SemanticPreservationResult
+  /** W1-4 additive: 逐条润色回执（挂草稿元数据，严守 Draft-first 与 .novel/status.json 单真源） */
+  readonly editReceipt?: Stage6EditReceipt
 }
 
 export interface ExecuteStage6SpanPolishParams {
@@ -240,12 +256,48 @@ function evaluateStage6P0Gate(params: {
   }
 }
 
+async function computeContentSha256(content: string): Promise<string> {
+  const bytes = new TextEncoder().encode(content)
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes)
+  return bytesToHex(new Uint8Array(digest))
+}
+
+function buildSpanEditReceiptEntries(
+  restoredEdits: readonly DeAiSpanEdit[],
+  statusOverride?: { readonly status: "rejected"; readonly reason: string; readonly failedIds?: ReadonlySet<string> },
+): Stage6EditReceiptEntry[] {
+  return restoredEdits.map((edit) => {
+    const id = edit.id
+    const rule = edit.note?.trim() || "de_ai_span_edit"
+    if (statusOverride) {
+      const isSpecificFailure = !statusOverride.failedIds || statusOverride.failedIds.has(id)
+      return {
+        id,
+        before: edit.originalText,
+        after: edit.replacementText,
+        rule,
+        status: "rejected",
+        reason: isSpecificFailure ? statusOverride.reason : `atomic_rollback:${statusOverride.reason}`,
+      }
+    }
+    const unchanged = edit.originalText === edit.replacementText
+    return {
+      id,
+      before: edit.originalText,
+      after: edit.replacementText,
+      rule,
+      status: unchanged ? "retained" : "applied",
+    }
+  })
+}
+
 function buildRolledBackResult(
   currentContent: string,
   knownProperNouns: readonly string[],
   reason: string,
   callbacks: DeepChapterGenerationCallbacks,
   failedGate?: Stage6P0GateEvaluation,
+  receiptEntries: readonly Stage6EditReceiptEntry[] = [],
 ): Stage6PolishResult {
   logger.warn("DeepChapter", "Stage 6 P0 gate rolled back polish output", { reason })
   callbacks.onThinking?.(
@@ -263,6 +315,7 @@ function buildRolledBackResult(
     metaLeakResult: failedGate?.metaLeakResult ?? detectStage6MetaCommentaryLeak(currentContent),
     qualityGateReport: failedGate?.qualityGateReport ?? runDocumentQualityGate(currentContent),
     ...(failedGate?.semanticPreservation ? { semanticPreservation: failedGate.semanticPreservation } : {}),
+    editReceipt: { contentSha256: "", edits: receiptEntries },
   }
 }
 
@@ -290,6 +343,7 @@ function applyStage6SpanEditsTrack(params: {
       properNounCheck: baseline.properNounCheck,
       metaLeakResult: baseline.metaLeakResult,
       qualityGateReport: baseline.qualityGateReport,
+      editReceipt: { contentSha256: "", edits: [] },
     }
   }
   const restoreText = (text: string): string => (lock ? lock.restore(text) : text)
@@ -300,12 +354,20 @@ function applyStage6SpanEditsTrack(params: {
   }))
   const editRes = applyDeAiSpanEdits(currentContent, restoredEdits)
   if (!editRes.ok) {
-    const failedIds = editRes.failed.map((item) => item.id).join(",")
+    const failedIdSet = new Set(editRes.failed.map((item) => item.id))
+    const failedIds = [...failedIdSet].join(",")
+    const reason = `span_edit_apply_failed:${failedIds}`
     return buildRolledBackResult(
       currentContent,
       knownProperNouns,
-      `span_edit_apply_failed:${failedIds}`,
+      reason,
       callbacks,
+      undefined,
+      buildSpanEditReceiptEntries(restoredEdits, {
+        status: "rejected",
+        reason,
+        failedIds: failedIdSet,
+      }),
     )
   }
   const gateLock = lock ?? lockProtectedSpans(currentContent, { extraProperNouns: knownProperNouns })
@@ -317,12 +379,14 @@ function applyStage6SpanEditsTrack(params: {
     verifyLock: true,
   })
   if (gate.blocked) {
+    const reason = gate.reason ?? "p0_gate_blocked"
     return buildRolledBackResult(
       currentContent,
       knownProperNouns,
-      gate.reason ?? "p0_gate_blocked",
+      reason,
       callbacks,
       gate,
+      buildSpanEditReceiptEntries(restoredEdits, { status: "rejected", reason }),
     )
   }
   return {
@@ -334,6 +398,7 @@ function applyStage6SpanEditsTrack(params: {
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
     semanticPreservation: gate.semanticPreservation,
+    editReceipt: { contentSha256: "", edits: buildSpanEditReceiptEntries(restoredEdits) },
   }
 }
 
@@ -355,14 +420,24 @@ function applyStage6PlainTextTrack(params: {
     verifyLock: rawHasLockPlaceholder && lock !== null,
   })
   if (gate.blocked) {
+    const reason = gate.reason ?? "p0_gate_blocked"
     return buildRolledBackResult(
       currentContent,
       knownProperNouns,
-      gate.reason ?? "p0_gate_blocked",
+      reason,
       callbacks,
       gate,
+      [{
+        id: "plain-text-1",
+        before: currentContent.slice(0, 120),
+        after: candidate.slice(0, 120),
+        rule: "plain_text_compat",
+        status: "rejected",
+        reason,
+      }],
     )
   }
+  const unchanged = candidate === currentContent
   return {
     content: candidate,
     mode: "plain_text_compat",
@@ -372,6 +447,16 @@ function applyStage6PlainTextTrack(params: {
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
     semanticPreservation: gate.semanticPreservation,
+    editReceipt: {
+      contentSha256: "",
+      edits: [{
+        id: "plain-text-1",
+        before: currentContent.slice(0, 120),
+        after: candidate.slice(0, 120),
+        rule: "plain_text_compat",
+        status: unchanged ? "retained" : "applied",
+      }],
+    },
   }
 }
 
@@ -455,20 +540,27 @@ export async function executeStage6SpanPolish(
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
   const parsed = parseDeAiEditPlanChecked(raw)
-  if (parsed.ok) {
-    return applyStage6SpanEditsTrack({
-      currentContent,
-      edits: parsed.edits,
-      knownProperNouns,
-      lock,
-      callbacks,
-    })
+  const outcome = parsed.ok
+    ? applyStage6SpanEditsTrack({
+        currentContent,
+        edits: parsed.edits,
+        knownProperNouns,
+        lock,
+        callbacks,
+      })
+    : applyStage6PlainTextTrack({
+        currentContent,
+        raw,
+        knownProperNouns,
+        lock,
+        callbacks,
+      })
+  const contentSha256 = await computeContentSha256(outcome.content)
+  return {
+    ...outcome,
+    editReceipt: {
+      contentSha256,
+      edits: outcome.editReceipt!.edits,
+    },
   }
-  return applyStage6PlainTextTrack({
-    currentContent,
-    raw,
-    knownProperNouns,
-    lock,
-    callbacks,
-  })
 }

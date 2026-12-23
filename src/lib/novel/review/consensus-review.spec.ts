@@ -20,7 +20,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   }
 })
 
-import { runDimensionConsensus } from "./consensus-review"
+import { detectSameModelFamilyWarning, normalizeModelFamily, runDimensionConsensus } from "./consensus-review"
 import { SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
 import { buildProjectCanonPool } from "@/lib/stable-prefix"
 import { DEFAULT_NOVEL_CONFIG, type LlmConfig } from "@/stores/wiki-store"
@@ -357,5 +357,118 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
     for (const [args] of reviewChapterDimensionMock.mock.calls) {
       expect(args).toMatchObject({ traceRunId: "run-consensus-trace" })
     }
+  })
+
+  it("W1-4: normalizeModelFamily 与 detectSameModelFamilyWarning 识别同族自评并挂共识元数据", async () => {
+    expect(normalizeModelFamily("claude-sonnet-4-6")).toBe("claude")
+    expect(normalizeModelFamily("openai/gpt-5.2")).toBe("gpt")
+    expect(normalizeModelFamily("deepseek-reasoner")).toBe("deepseek")
+    expect(normalizeModelFamily("gemini-2.5-pro")).toBe("gemini")
+    expect(normalizeModelFamily("qwen3-max")).toBe("qwen")
+    expect(normalizeModelFamily("unknown-custom-box")).toBeNull()
+    expect(normalizeModelFamily("")).toBeNull()
+
+    const allSame = detectSameModelFamilyWarning("claude-sonnet-4-6", ["anthropic/claude-opus-4-6"])
+    expect(allSame?.allSameFamily).toBe(true)
+    expect(allSame?.writerFamily).toBe("claude")
+
+    const partialSame = detectSameModelFamilyWarning("gpt-4o", ["gpt-5", "claude-sonnet-4-6"])
+    expect(partialSame?.allSameFamily).toBe(false)
+    expect(partialSame?.matchedModels).toEqual(["gpt-5"])
+
+    expect(detectSameModelFamilyWarning("claude-sonnet-4-6", ["deepseek-chat"])).toBeNull()
+    expect(detectSameModelFamilyWarning("unknown-model", ["claude-sonnet-4-6"])).toBeNull()
+    expect(detectSameModelFamilyWarning("claude-sonnet-4-6", ["  "])).toBeNull()
+
+    reviewChapterDimensionMock.mockResolvedValue({
+      dimensionKey: "thrill",
+      score: 8.5,
+      status: "pass",
+      summary: "ok",
+      thinking: "",
+      issues: [],
+    })
+    const consensusOut = await runDimensionConsensus({
+      models: [cfg("claude-opus-4-6"), cfg("claude-sonnet-4-6")],
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+      contextPack: {} as never,
+      chapterContent: "章",
+      debateRounds: 0,
+      writerModel: "claude-sonnet-4-6",
+    })
+    expect(consensusOut.sameModelFamilyWarning?.writerFamily).toBe("claude")
+    expect(consensusOut.sameModelFamilyWarning?.allSameFamily).toBe(true)
+
+    // 省略 writerModel 时回退 novelConfig.polishModel，并容忍 reviewModels 含 undefined
+    expect(detectSameModelFamilyWarning("claude-sonnet-4-6", [undefined, null])).toBeNull()
+    const fallbackOut = await runDimensionConsensus({
+      models: [cfg("claude-opus-4-6"), cfg("deepseek-chat")],
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+      contextPack: {} as never,
+      chapterContent: "章",
+      debateRounds: 0,
+      novelConfig: { ...DEFAULT_NOVEL_CONFIG, polishModel: "claude-sonnet-4-6" },
+    })
+    expect(fallbackOut.sameModelFamilyWarning?.allSameFamily).toBe(false)
+    expect(fallbackOut.sameModelFamilyWarning?.matchedModels).toEqual(["claude-opus-4-6"])
+  })
+
+  it("辩论轮中止信号与 promptCacheKey 透传全分支覆盖", async () => {
+    // 1) 首轮后、辩论前 abort
+    const ac1 = new AbortController()
+    reviewChapterDimensionMock.mockImplementation(async () => {
+      ac1.abort()
+      return { dimensionKey: "thrill", score: 8, status: "pass", summary: "s", thinking: "", issues: [] }
+    })
+    await expect(
+      runDimensionConsensus({
+        models: [cfg("m1"), cfg("m2")],
+        dimension: SIX_REVIEW_DIMENSIONS.thrill,
+        contextPack: {} as never,
+        chapterContent: "章",
+        debateRounds: 1,
+        signal: ac1.signal,
+      }),
+    ).rejects.toThrow("已停止生成")
+
+    // 2) 辩论中 reviewChapterDimension 返回后 abort
+    const ac2 = new AbortController()
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => {
+      if (debateSuffix) ac2.abort()
+      return { dimensionKey: "thrill", score: 8, status: "pass", summary: "s", thinking: "", issues: [] }
+    })
+    await expect(
+      runDimensionConsensus({
+        models: [cfg("m1"), cfg("m2")],
+        dimension: SIX_REVIEW_DIMENSIONS.thrill,
+        contextPack: {} as never,
+        chapterContent: "章",
+        debateRounds: 1,
+        signal: ac2.signal,
+        promptCacheKey: "pk-debate-1",
+      }),
+    ).rejects.toThrow("已停止生成")
+
+    // 3) 辩论中抛出取消类异常
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => {
+      if (debateSuffix) throw new Error("Request was aborted by user")
+      return { dimensionKey: "thrill", score: 8, status: "pass", summary: "s", thinking: "", issues: [] }
+    })
+    const ac3 = new AbortController()
+    ac3.abort()
+    reviewChapterDimensionMock.mockImplementationOnce(async () => ({
+      dimensionKey: "thrill", score: 8, status: "pass", summary: "s", thinking: "", issues: [],
+    }))
+    await expect(
+      runDimensionConsensus({
+        models: [cfg("m1"), cfg("m2")],
+        dimension: SIX_REVIEW_DIMENSIONS.thrill,
+        contextPack: {} as never,
+        chapterContent: "章",
+        debateRounds: Number.NaN,
+        promptCacheKey: "pk-debate-2",
+        signal: ac3.signal,
+      }),
+    ).rejects.toThrow("已停止生成")
   })
 })

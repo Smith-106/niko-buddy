@@ -741,5 +741,36 @@ describe("MOD-16 1A/1B 分层审计、专名不变性与 H11/X20 检测器", () 
     expect(x20.length).toBeGreaterThanOrEqual(1)
     expect(x20[0]?.phrase).toBe("灯芯骤然一矮")
     expect(x20[0]?.maxParaGap).toBeGreaterThanOrEqual(2)
+
+    // 覆盖早退、相邻不命中、子串去重与多命中排序
+    expect(detectRepeatedParagraphOpenings("仅有一段")).toEqual([])
+    expect(detectRepetitionAtDistance("一段。\n两段。")).toEqual([])
+    const multiOpen = [
+      "甲乙丙丁走过走廊。",
+      "甲乙丙丁走进密室。",
+      "甲乙丙丁走近石台。",
+      "短",
+      "子丑寅卯拉开木门。",
+      "子丑寅卯推开石窗。",
+      "子丑寅卯踏出院墙。",
+    ].join("\n\n")
+    const multiOpenHits = detectRepeatedParagraphOpenings(multiOpen, { minPrefix: 2, minRepeats: 3 })
+    expect(multiOpenHits).toHaveLength(2)
+
+    const multiDist = [
+      "冷雨敲打青铜古殿门扉，青铜古殿门扉，冷风卷起落叶，黑雾笼罩荒野。",
+      "冷风卷起落叶，桌灯微亮。",
+      "走廊尽头空无一人，黑雾笼罩荒野。",
+      "青铜古殿门扉微微震颤，风声骤停。",
+      "冷雨敲打青铜古殿门扉，黑影掠过墙头。",
+      "他收刀入鞘，转身离开，黑雾笼罩荒野。",
+      "风声骤停，远山泛起鱼肚白。",
+      "冷雨敲打青铜古殿门扉，钟声回荡山谷。",
+    ].join("\n\n")
+    const multiDistHits = detectRepetitionAtDistance(multiDist, { minParaGap: 2, minPhraseLen: 4, minCount: 2 })
+    expect(multiDistHits.some((h) => h.phrase === "冷雨敲打青铜古殿门扉")).toBe(true)
+    expect(multiDistHits.some((h) => h.phrase === "黑雾笼罩荒野")).toBe(true)
+    expect(multiDistHits.some((h) => h.phrase === "青铜古殿门扉")).toBe(false)
+    expect(multiDistHits.some((h) => h.phrase === "冷风卷起落叶")).toBe(false)
   })
 })

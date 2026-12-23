@@ -418,6 +418,12 @@ export interface PendingEditorHighlight {
   path: string
   text: string
   nonce: number
+  /** W1-3 additive: 归一化证据定位器产出的精确字符偏移，优先于 indexOf(text) */
+  charStart?: number
+  charEnd?: number
+  /** W1-3 additive: 歧义候选游标索引（0-based）与候选总数 */
+  candidateIndex?: number
+  candidateTotal?: number
 }
 
 export type AppActiveView =

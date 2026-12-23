@@ -61,6 +61,14 @@ import {
   buildChapterSourceRefsFromSnapshot,
   propagateDeletedChapterSourceTaintInStore,
 } from "../memory/source-taint-tracker"
+import {
+  isTruncatedFinishReason,
+  MAP_REDUCE_CHAR_THRESHOLD,
+  MAP_REDUCE_MAX_CONCURRENCY,
+  mergeChunkSnapshotsDeterministic,
+  runBoundedConcurrency,
+  splitLongChapterForMapReduce,
+} from "./chapter-ingest-mapreduce"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 // ── extractFirstBalancedJsonObject ──
@@ -369,6 +377,97 @@ ${sliceChapterForReview(chapterBody)}
     : basePrompt
 }
 
+async function extractSingleSnapshotAttempt(params: {
+  chapterNumber: number
+  chunkBody: string
+  systemPrompt: string
+  untrustedSkillsPrompt: string
+  llmConfig: LlmConfig
+  signal?: AbortSignal
+  chunkHint?: string
+}): Promise<ChapterSnapshot | null> {
+  const { chapterNumber, chunkBody, systemPrompt, untrustedSkillsPrompt, llmConfig, signal, chunkHint } = params
+  const baseUserPrompt = buildExtractSnapshotUserPrompt(
+    chapterNumber,
+    chunkBody,
+    untrustedSkillsPrompt,
+  )
+  const finalUserPrompt = chunkHint ? `${chunkHint}\n\n${baseUserPrompt}` : baseUserPrompt
+  const messages: ChatMessage[] = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: finalUserPrompt },
+  ]
+  let result = ""
+  let streamError: Error | null = null
+  let finishReason: string | null = null
+  const callbacks: StreamCallbacks = {
+    onToken: (token: string) => {
+      result += token
+    },
+    onFinishReason: (reason: string) => {
+      finishReason = reason
+    },
+    onDone: () => {},
+    onError: (error: Error) => {
+      streamError = error
+    },
+  }
+  await streamChatManaged(
+    llmConfig,
+    messages,
+    callbacks,
+    combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
+    {
+      jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
+      utilityRole: "extract",
+    },
+    { source: "ChapterIngestExtraction" },
+  )
+  if (streamError) throw streamError
+  if (isTruncatedFinishReason(finishReason)) {
+    throw new Error(
+      `EXTRACTION_TRUNCATED: 第${chapterNumber}章提取输出因长度上限被截断（finish_reason=${finishReason}）`,
+    )
+  }
+
+  const jsonText = extractJsonObjectFromModelText(result)
+  if (!jsonText) {
+    logger.error("Chapter Ingest", "extractSnapshotWithLLM: model returned no parseable JSON object")
+    return null
+  }
+
+  let parsed: unknown
+  try {
+    parsed = parseSnapshotJsonWithRepair(jsonText)
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      logger.error("Chapter Ingest", "Malformed snapshot JSON", { error: error.message })
+      return null
+    }
+    if (error instanceof SalvageGateError) {
+      logger.error("Chapter Ingest", "Salvaged snapshot JSON rejected on consistency gate", {
+        code: error.code,
+        error: error.message,
+      })
+      return null
+    }
+    throw error
+  }
+  const record = (parsed ?? {}) as Record<string, unknown>
+  return normalizeChapterSnapshot({
+    ...record,
+    chapterId: `chapter-${chapterNumber}`,
+    chapterNumber,
+    entityIsNew: {},
+    validationWarnings: [],
+    characterDetails: record.characterDetails || undefined,
+    locationDetails: record.locationDetails || undefined,
+    organizationDetails: record.organizationDetails || undefined,
+    itemDetails: record.itemDetails || undefined,
+    eventDetails: record.eventDetails || undefined,
+  }, { chapterId: `chapter-${chapterNumber}`, chapterNumber })
+}
+
 // ── extractSnapshotWithLLM ──
 export async function extractSnapshotWithLLM(
   chapterNumber: number,
@@ -389,70 +488,38 @@ ${langReminder}`
     options,
   )
 
-  const finalUserPrompt = buildExtractSnapshotUserPrompt(
-    chapterNumber,
-    chapterBody,
-    untrustedSkillsPrompt,
-  )
-
   try {
-    const messages: ChatMessage[] = [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: finalUserPrompt },
-    ]
-    let result = ""
-    let streamError: Error | null = null
-    const callbacks: StreamCallbacks = {
-      onToken: (token: string) => {
-        result += token
-      },
-      onDone: () => {},
-      onError: (error: Error) => {
-        streamError = error
-      },
-    }
-    await streamChatManaged(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
-      jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
-      utilityRole: "extract",
-    }, { source: "ChapterIngestExtraction" })
-    if (streamError) throw streamError
-
-    const jsonText = extractJsonObjectFromModelText(result)
-    if (!jsonText) {
-      logger.error("Chapter Ingest", "extractSnapshotWithLLM: model returned no parseable JSON object")
-      return null
+    // W1-7 快路径：短章（<= 12,000 字符）零额外调用
+    if (chapterBody.length <= MAP_REDUCE_CHAR_THRESHOLD) {
+      return await extractSingleSnapshotAttempt({
+        chapterNumber,
+        chunkBody: chapterBody,
+        systemPrompt,
+        untrustedSkillsPrompt,
+        llmConfig,
+        signal,
+      })
     }
 
-    let parsed: unknown
-    try {
-      parsed = parseSnapshotJsonWithRepair(jsonText)
-    } catch (error) {
-      if (error instanceof SyntaxError) {
-        logger.error("Chapter Ingest", "Malformed snapshot JSON", { error: error.message })
-        return null
-      }
-      if (error instanceof SalvageGateError) {
-        logger.error("Chapter Ingest", "Salvaged snapshot JSON rejected on consistency gate", {
-          code: error.code,
-          error: error.message,
-        })
-        return null
-      }
-      throw error
-    }
-    const record = (parsed ?? {}) as Record<string, unknown>
-    return normalizeChapterSnapshot({
-      ...record,
-      chapterId: `chapter-${chapterNumber}`,
-      chapterNumber,
-      entityIsNew: {},
-      validationWarnings: [],
-      characterDetails: record.characterDetails || undefined,
-      locationDetails: record.locationDetails || undefined,
-      organizationDetails: record.organizationDetails || undefined,
-      itemDetails: record.itemDetails || undefined,
-      eventDetails: record.eventDetails || undefined,
-    }, { chapterId: `chapter-${chapterNumber}`, chapterNumber })
+    // W1-7 超长章 Map-Reduce：分片并行（<= 4）+ 拒截断 + 确定性 Reduce
+    const chunks = splitLongChapterForMapReduce(chapterBody)
+    const partialSnapshots = await runBoundedConcurrency(
+      chunks,
+      MAP_REDUCE_MAX_CONCURRENCY,
+      (chunk) =>
+        extractSingleSnapshotAttempt({
+          chapterNumber,
+          chunkBody: chunk.text,
+          systemPrompt,
+          untrustedSkillsPrompt,
+          llmConfig,
+          signal,
+          chunkHint: `【超长章分片 ${chunk.index + 1}/${chunk.total}】请仅提取本分片中出现的实体、事件、事实与关系边。`,
+        }),
+    )
+    const validSnapshots = partialSnapshots.filter((s): s is ChapterSnapshot => s !== null)
+    if (validSnapshots.length === 0) return null
+    return mergeChunkSnapshotsDeterministic(chapterNumber, validSnapshots)
   } catch (err) {
     logger.error("Chapter Ingest", "Failed to extract snapshot", { error: toErrorMessage(err) })
     throw err

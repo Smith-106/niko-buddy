@@ -92,3 +92,21 @@ export type {
   ReplanChapterDraftItem,
   StaleChapterMark,
 } from "./edit-impact-analyzer"
+export { locateEvidenceSpan } from "./projection-audit"
+export type { EvidenceSpan } from "./projection-audit"
+export {
+  locateEvidenceCandidates,
+  locateEvidenceSpanNormalized,
+  locateMultiQuoteEvidenceSpan,
+} from "./evidence-locator"
+export type {
+  EvidenceLocateCandidatesResult,
+  EvidenceLocateStatus,
+  EvidenceMatchTier,
+  MultiQuoteLocateResult,
+} from "./evidence-locator"
+export {
+  detectSameModelFamilyWarning,
+  normalizeModelFamily,
+} from "./consensus-review"
+export type { SameModelFamilyWarning } from "./consensus-review"

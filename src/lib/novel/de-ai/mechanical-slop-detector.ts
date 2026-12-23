@@ -30,6 +30,10 @@ import {
   filterTieredDeAiHitsByTier,
   type TieredDeAiHit,
 } from "./de-ai-tiered-table"
+import {
+  detectAntiOvercorrection,
+  type OvercorrectionHit,
+} from "./anti-overcorrection-detector"
 
 // ============================================================================
 // ABI 兼容转发: normalizeText 原语提升至 normalize-source-text.ts，历史消费方
@@ -52,11 +56,11 @@ import {
   SLOP_CLASSIFY_BLOCK_THRESHOLD,
   SLOP_DENSITY_MIN_WORDS,
   SLOP_DENSITY_PER,
-  slopScore,
+  slopScore as coreSlopScore,
   splitSentences,
   TRANSITION_OPENER_THRESHOLD,
   type SlopHit,
-  type SlopReport,
+  type SlopReport as CoreSlopReport,
 } from "./mechanical-slop-core"
 export {
   SLOP_CLASSIFY_BLOCK_THRESHOLD,
@@ -66,10 +70,31 @@ export {
   TIER3_EXTENDED_PATTERN_COUNT,
   classifySlop,
   hasSevereProperNounViolation,
-  slopScore,
   verifyProperNounInvariance,
 } from "./mechanical-slop-core"
-export type { ProperNounInvarianceResult, SlopHit, SlopReport } from "./mechanical-slop-core"
+export type { ProperNounInvarianceResult, SlopHit } from "./mechanical-slop-core"
+
+export type SlopReport = CoreSlopReport & {
+  /** W1-4 additive: 机械层反矫枉过正附加惩罚（0–3，不改变既有 slopPenalty 基线） */
+  overcorrectionPenalty?: number
+  /** W1-4 additive: 机械层反矫枉过正命中明细（连续碎句塌陷 / 段章尾说教金句） */
+  overcorrectionHits?: OvercorrectionHit[]
+}
+
+/**
+ * 机械层 slopScore 入口：保持 core slopPenalty 标定基线不变，并在命中反矫枉过正时挂载加性可选字段。
+ */
+export function slopScore(rawText: string): SlopReport {
+  const base = coreSlopScore(rawText)
+  const { text } = normalizeSourceText(rawText)
+  const antiOvercorrection = detectAntiOvercorrection(text)
+  if (antiOvercorrection.hits.length === 0) return base
+  return {
+    ...base,
+    overcorrectionPenalty: antiOvercorrection.penalty,
+    overcorrectionHits: antiOvercorrection.hits,
+  }
+}
 
 
 /**

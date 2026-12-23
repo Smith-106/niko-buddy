@@ -34,6 +34,7 @@ pub(crate) mod fs_atomic_batch;
 pub(crate) mod fs_dialog;
 pub(crate) mod fs_office;
 pub(crate) mod fs_pdf;
+pub(crate) mod fs_pdf_cmap;
 pub(crate) mod fs_transfer;
 pub(crate) mod fs_wiki_related;
 pub(crate) mod local_cli_config;

@@ -111,11 +111,20 @@ export interface DebateBallot {
   issues: DimensionReviewResult["issues"]
 }
 
+export interface SameModelFamilyWarning {
+  readonly writerFamily: string
+  readonly matchedModels: readonly string[]
+  readonly allSameFamily: boolean
+  readonly message: string
+}
+
 export interface ReviewConsensusOutcome {
   result: DimensionReviewResult
   ballots: DebateBallot[]
   disputed: boolean
   spread: number
+  /** W1-4 additive: 写作与审阅模型同家族自评盲区提醒（非阻断） */
+  sameModelFamilyWarning?: SameModelFamilyWarning
 }
 
 function median(scores: number[]): number {

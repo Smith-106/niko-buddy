@@ -971,4 +971,53 @@ describe("deep-chapter-l9-lifter", () => {
     expect(psReport?.stoppedReason).toBe("plateau")
     expect(psReport?.roundsExecuted).toBe(3)
   })
+
+  it("W1-4: 写审同家族模型时挂载 sameModelFamilyWarning 非阻断提醒，跨家族时不挂载", async () => {
+    const sameFam = makeHarness({
+      initialDims: makeDimResults({ consistency: 9.2, continuity: 9.1, character: 9.1, pacing: 9.1, thrill: 9.1, pull: 9.1 }),
+      novelConfig: { reviewModel: "claude-opus-4-6" },
+    })
+    sameFam.ctx.params.generation.input.llmConfig = {
+      ...sameFam.ctx.params.generation.input.llmConfig,
+      model: "claude-sonnet-4-6",
+    }
+    const rptSame = await runTrackL9AutoLifter(sameFam.ctx, sameFam.state, ["林渊", "沈清"])
+    expect(rptSame?.sameModelFamilyWarning?.writerFamily).toBe("claude")
+    expect(rptSame?.sameModelFamilyWarning?.allSameFamily).toBe(true)
+    expect(sameFam.thinkingEvents.join("\n")).toContain("同族评审提示")
+
+    // 跨家族时 sameModelFamilyWarning 为 undefined
+    const crossFam = makeHarness({
+      initialDims: makeDimResults({ consistency: 9.2, continuity: 9.1, character: 9.1, pacing: 9.1, thrill: 9.1, pull: 9.1 }),
+      novelConfig: { reviewModel: "deepseek-reasoner" },
+    })
+    crossFam.ctx.params.generation.input.llmConfig = {
+      ...crossFam.ctx.params.generation.input.llmConfig,
+      model: "claude-sonnet-4-6",
+    }
+    const rptCross = await runTrackL9AutoLifter(crossFam.ctx, crossFam.state, ["林渊", "沈清"])
+    expect(rptCross?.sameModelFamilyWarning).toBeUndefined()
+
+    // reviewModel 为空时回退写作模型，且经历完整精修轮次时仍挂 sameModelFamilyWarning
+    const fallbackSame = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.6, continuity: 8.6, character: 8.6, pacing: 8.5, thrill: 8.5, pull: 8.5 }),
+      novelConfig: { reviewModel: "" },
+      l9MaxLiftRounds: 1,
+      streamOutputs: ["林渊反手锁死铁门，沈清从通风井反抄档案室后门，夺出泛黄封条。"],
+    })
+    fallbackSame.ctx.params.generation.input.llmConfig = {
+      ...fallbackSame.ctx.params.generation.input.llmConfig,
+      model: "claude-sonnet-4-6",
+    }
+    mockRunFullReviewWithSixDim.mockResolvedValueOnce({
+      reviewResults: [],
+      dimensionResults: makeDimResults({ consistency: 9.2, continuity: 9.1, character: 9.1, pacing: 9.2, thrill: 9.2, pull: 9.2 }),
+      semanticReviewCompleted: true,
+      reviewParseFailed: false,
+      sixDimStatus: "complete",
+      sixDimCoreFailed: false,
+    })
+    const rptFallback = await runTrackL9AutoLifter(fallbackSame.ctx, fallbackSame.state, ["林渊", "沈清"])
+    expect(rptFallback?.sameModelFamilyWarning?.writerFamily).toBe("claude")
+  })
 })

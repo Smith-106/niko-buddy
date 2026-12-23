@@ -45,3 +45,13 @@ export type { DeepChapterDecisionGate } from "./deep-chapter-decision-gates"
 export { resolveReviewChapterMaxChars } from "./chapter-window"
 export type { IngestSourceBinding } from "./chapter-ingest-commit"
 export { EMOTION_CB_THRESHOLD } from "./deep-chapter-runtime-support"
+export {
+  MAP_REDUCE_CHAR_THRESHOLD,
+  MAP_REDUCE_CHUNK_TARGET_CHARS,
+  MAP_REDUCE_MAX_CONCURRENCY,
+  isTruncatedFinishReason,
+  mergeChunkSnapshotsDeterministic,
+  runBoundedConcurrency,
+  splitLongChapterForMapReduce,
+} from "./chapter-ingest-mapreduce"
+export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"

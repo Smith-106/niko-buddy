@@ -35,6 +35,10 @@ import {
 } from "../kernel/track-b-multi-objective"
 import { buildThrillPacingRepairDirective } from "../planning/thrill-pacing-repair"
 import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import {
+  detectSameModelFamilyWarning,
+  type SameModelFamilyWarning,
+} from "../review/consensus-review"
 import { getNovelRoleTemperature } from "../tools/model-resolver"
 import { createDefaultStructureThrilPacingPlan } from "./chapter-structure-plan"
 import { formatStageThinking } from "./chapter-utils"
@@ -122,6 +126,8 @@ export interface TrackL9LiftReport {
   judgeCalibrationApplied: boolean
   productHardGate: false
   rounds: TrackL9LiftRoundTrace[]
+  /** W1-4 additive: 写审同家族非阻断提醒 */
+  sameModelFamilyWarning?: SameModelFamilyWarning
 }
 
 interface L9BestSnapshot {
@@ -174,8 +180,9 @@ function buildFinalReport(params: {
   best: L9BestSnapshot
   rounds: TrackL9LiftRoundTrace[]
   stoppedReason: TrackL9LiftStoppedReason
+  sameModelFamilyWarning?: SameModelFamilyWarning
 }): TrackL9LiftReport {
-  const { mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason } = params
+  const { mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason, sameModelFamilyWarning } = params
   const acceptedRounds = rounds.filter((r) => r.accepted).length
   const rolledBackRounds = rounds.length - acceptedRounds
   return {
@@ -197,6 +204,7 @@ function buildFinalReport(params: {
       initialSnapshot.judgeCalibrationApplied || best.l9Snapshot.judgeCalibrationApplied,
     productHardGate: false,
     rounds,
+    ...(sameModelFamilyWarning ? { sameModelFamilyWarning } : {}),
   }
 }
 
@@ -696,10 +704,18 @@ export async function runTrackL9AutoLifter(
     return undefined
   }
 
+  const writerModelName = input.llmConfig.model
+  const reviewModelName = novelConfig.reviewModel || input.llmConfig.model
+  const sameModelFamilyWarning = detectSameModelFamilyWarning(writerModelName, [reviewModelName]) ?? undefined
+  if (sameModelFamilyWarning) {
+    callbacks.onThinking?.(formatStageThinking("阶段5.7：同族评审提示", sameModelFamilyWarning.message))
+  }
+
   const initialBest = captureBestSnapshot(state, initialSnapshot, 0)
   if (autoLiftMode && initialSnapshot.targetMet) {
     const report = buildFinalReport({
       mode, targetOverall, maxRounds, initialSnapshot, best: initialBest, rounds: [], stoppedReason: "target_met",
+      sameModelFamilyWarning,
     })
     state.l9LiftReport = report
     callbacks.onThinking?.(formatStageThinking(
@@ -718,6 +734,7 @@ export async function runTrackL9AutoLifter(
 
   const report = buildFinalReport({
     mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason,
+    sameModelFamilyWarning,
   })
   state.l9LiftReport = report
   if (autoLiftMode) emitL9SummaryThinking(callbacks, report, maxRounds, rounds)

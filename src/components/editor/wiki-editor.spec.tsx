@@ -696,6 +696,91 @@ describe("WikiEditor", () => {
     expect(onHighlightHandled).not.toHaveBeenCalled()
   })
 
+  it("W1-3: highlightRequest 优先使用精确 charStart/charEnd，且手动 mousedown 立即释放焦点防回拉", async () => {
+    const onHighlightHandled = vi.fn()
+    const body = "第一段重复句。第二段重复句。"
+    render(
+      <ControlledEditor
+        content={body}
+        highlightRequest={{
+          path: "/p/wiki/ch1.md",
+          text: "重复句",
+          charStart: 10,
+          charEnd: 13,
+          candidateIndex: 1,
+          candidateTotal: 2,
+          nonce: 2,
+        }}
+        onHighlightHandled={onHighlightHandled}
+      />,
+    )
+    const ta = screen.getByRole("textbox") as HTMLTextAreaElement
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(ta.selectionStart).toBe(10)
+    expect(ta.selectionEnd).toBe(13)
+    expect(onHighlightHandled).toHaveBeenCalled()
+
+    // 新一轮高亮挂起时若用户手动点击正文，立即释放焦点锁并回调 handled
+    const onHighlightHandled2 = vi.fn()
+    render(
+      <ControlledEditor
+        content={body}
+        highlightRequest={{ path: "/p/wiki/ch1.md", text: "第一段", nonce: 3 }}
+        onHighlightHandled={onHighlightHandled2}
+      />,
+    )
+    const textboxes = screen.getAllByRole("textbox")
+    fireEvent.mouseDown(textboxes[textboxes.length - 1]!)
+    expect(onHighlightHandled2).toHaveBeenCalled()
+
+    // 越界 charStart/charEnd 自动回退文本匹配
+    const onHighlightHandled3 = vi.fn()
+    const { container: c3 } = render(
+      <ControlledEditor
+        content={body}
+        highlightRequest={{ path: "/p/wiki/ch1.md", text: "第一段", charStart: 0, charEnd: 999, nonce: 4 }}
+        onHighlightHandled={onHighlightHandled3}
+      />,
+    )
+    await act(async () => {
+      await nextFrame()
+    })
+    const ta3 = queryTextarea(c3)
+    expect(ta3.selectionStart).toBe(0)
+    expect(ta3.selectionEnd).toBe(3)
+    expect(onHighlightHandled3).toHaveBeenCalled()
+
+    // 带 frontmatter + # 章节标题时：若偏移与 text 不一致则拒绝错位并安全回退正文匹配，且键盘输入立即释放焦点锁
+    const onHighlightHandled4 = vi.fn()
+    const mdWithFrontmatter = "---\ntitle: 第一章\n---\n\n# 第1章 夜探\n\n第一段重复句。第二段重复句。"
+    const { container: c4 } = render(
+      <ControlledEditor
+        content={mdWithFrontmatter}
+        highlightRequest={{ path: "/p/wiki/ch1.md", text: "第二段重复句", charStart: 0, charEnd: 6, nonce: 5 }}
+        onHighlightHandled={onHighlightHandled4}
+      />,
+    )
+    await act(async () => {
+      await nextFrame()
+    })
+    const ta4 = queryTextarea(c4)
+    expect(ta4.value.slice(ta4.selectionStart, ta4.selectionEnd)).toBe("第二段重复句")
+    expect(onHighlightHandled4).toHaveBeenCalled()
+
+    const onHighlightHandled5 = vi.fn()
+    const { container: c5 } = render(
+      <ControlledEditor
+        content={mdWithFrontmatter}
+        highlightRequest={{ path: "/p/wiki/ch1.md", text: "第一段", nonce: 6 }}
+        onHighlightHandled={onHighlightHandled5}
+      />,
+    )
+    fireEvent.keyDown(queryTextarea(c5), { key: "ArrowDown" })
+    expect(onHighlightHandled5).toHaveBeenCalled()
+  })
+
   it("content 变化后立即卸载：sync rAF 中 textarea 引用为空", async () => {
     const { rerender, unmount } = render(
       <WikiEditor content={"# 第1章\n\nA"} onSave={() => {}} immersiveWriting />,

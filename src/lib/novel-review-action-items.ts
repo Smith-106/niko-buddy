@@ -1,5 +1,5 @@
 import { scoreReviewResults } from "@/lib/novel/review"
-import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
+import type { EvidenceSpan, NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import { buildDashboardIssueId } from "@/lib/dashboard-issue-actions"
 import { buildReviewScoringOptions } from "@/lib/user-memory/injector"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
@@ -17,6 +17,9 @@ export interface NovelReviewActionItem {
   secondaryEvidence?: string
   suggestion?: string
   targetPath: string
+  /** W1-3 additive: 上游或定位器产出的精确字符区间与歧义候选列表 */
+  evidenceSpan?: EvidenceSpan
+  ambiguousCandidates?: EvidenceSpan[]
   /**
    * 连续性 finding 透传元数据 (G2 DD-1/DD-3): 仅 consistency_mechanical finding 携带,
    * 供 review-view dismiss UI 消费 (调 dismissFinding 写 override store)。ref 作稳定

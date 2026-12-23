@@ -2515,4 +2515,139 @@ describe("ReviewView — 保存前审稿待处理条目（P1-01 / BLOCKING-7）"
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
   })
+
+  it("W1-3: buildPendingHighlightFromActionItem 覆盖 ambiguousCandidates 轮询、精确 evidenceSpan、多命中定位与锚点回退", async () => {
+    const chapterBody = "第一段黑雾弥漫山谷。\n\n第二段林渊握剑而立。\n\n第三段黑雾弥漫山谷。"
+    mocks.readFile.mockResolvedValue(chapterBody)
+    setRun({
+      runId: "r-w13",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
+      results: [makeResult()],
+      running: false,
+      error: null,
+    })
+
+    // 1) ambiguousCandidates 轮询（两次点击分别选中 0/2 与 1/2）
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([
+      makeActionItem({
+        id: "w13-ambig",
+        message: "歧义候选行动项",
+        ambiguousCandidates: [
+          { chapterNumber: 8, paragraphIndex: 1, charStart: -1, charEnd: 3 },
+          { chapterNumber: 8, paragraphIndex: 1, charStart: 3, charEnd: 9 },
+          { chapterNumber: 8, paragraphIndex: 3, charStart: 27, charEnd: 33 },
+          { chapterNumber: 8, paragraphIndex: 3, charStart: 10, charEnd: 999 },
+        ],
+      }),
+      makeActionItem({
+        id: "w13-exact-span",
+        message: "精确Span行动项",
+        evidenceSpan: { chapterNumber: 8, paragraphIndex: 2, charStart: 15, charEnd: 21 },
+      }),
+      makeActionItem({
+        id: "w13-multi-quote",
+        message: "多命中引文行动项",
+        evidence: "黑雾弥漫山谷",
+      }),
+      makeActionItem({
+        id: "w13-single-quote",
+        message: "单命中引文行动项",
+        evidence: "林渊握剑而立",
+      }),
+      makeActionItem({
+        id: "w13-anchor-fallback",
+        message: "回退锚点行动项",
+        evidence: "原文绝无此句",
+      }),
+    ])
+    ;(mocks.findReviewRewriteAnchors as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      (_content: string, quotes: string[]) => {
+        if (quotes[0] === "原文绝无此句") {
+          return [{ selection: { text: "回退锚点片段" } }]
+        }
+        return []
+      },
+    )
+
+    renderView()
+
+    // 点击歧义候选行动项两次，验证候选轮询 0 -> 1（过滤掉 2 个越界 span 后仅剩 2 个有效候选）
+    const ambigBtn = within(actionItemCard("歧义候选行动项")).getByRole("button", { name: /dashboard\.actions\.edit/ })
+    expect(ambigBtn.textContent).toContain("(4)")
+    fireEvent.click(ambigBtn)
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ charStart: 3, charEnd: 9, candidateIndex: 0, candidateTotal: 2 }),
+      ),
+    )
+    fireEvent.click(ambigBtn)
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ charStart: 27, charEnd: 33, candidateIndex: 1, candidateTotal: 2 }),
+      ),
+    )
+
+    // 点击精确 Span 行动项
+    fireEvent.click(within(actionItemCard("精确Span行动项")).getByText("dashboard.actions.edit"))
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ charStart: 15, charEnd: 21, text: "林渊握剑而立" }),
+      ),
+    )
+
+    // 点击多命中引文行动项（locateMultiQuoteEvidenceSpan 命中 2 处）
+    fireEvent.click(within(actionItemCard("多命中引文行动项")).getByText("dashboard.actions.edit"))
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ candidateIndex: 0, candidateTotal: 2 }),
+      ),
+    )
+
+    // 点击单命中引文行动项（locateMultiQuoteEvidenceSpan 命中 1 处）
+    fireEvent.click(within(actionItemCard("单命中引文行动项")).getByText("dashboard.actions.edit"))
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "林渊握剑而立" }),
+      ),
+    )
+
+    // 点击回退锚点行动项（locateMultiQuoteEvidenceSpan 未命中，走 findReviewRewriteAnchors）
+    fireEvent.click(within(actionItemCard("回退锚点行动项")).getByText("dashboard.actions.edit"))
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "回退锚点片段" }),
+      ),
+    )
+
+    // 带 YAML frontmatter 与 # 章节标题的真实章节：剥离前置元数据后在纯正文坐标系定位，且失配 quote 的旧 span 不错位采信
+    cleanup()
+    ;(mocks.state.setPendingEditorHighlight as ReturnType<typeof vi.fn>).mockClear()
+    const fullMd = "---\ntitle: 第8章\nchapter: 8\n---\n\n# 第8章 夜雨\n\n第一段黑雾弥漫山谷。\n\n第二段林渊握剑而立。"
+    mocks.readFile.mockResolvedValue(fullMd)
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([
+      makeActionItem({
+        id: "w13-fm-relocate",
+        message: "带前置头章节定位",
+        evidence: "林渊握剑而立",
+        evidenceSpan: {
+          chapterNumber: 8,
+          paragraphIndex: 2,
+          charStart: 0,
+          charEnd: 6,
+          quote: "林渊握剑而立",
+        },
+      }),
+    ])
+    renderView()
+    fireEvent.click(within(actionItemCard("带前置头章节定位")).getByText("dashboard.actions.edit"))
+    await waitFor(() =>
+      expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "林渊握剑而立",
+          charStart: 15,
+          charEnd: 21,
+        }),
+      ),
+    )
+  })
 })

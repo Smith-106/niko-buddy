@@ -8,6 +8,7 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { withProjectLock } from "../novel-locks"
+import { locateEvidenceSpanNormalized } from "./evidence-locator"
 
 export type ProjectionBackendKind = "markdown" | "sqlite_canon" | "lancedb"
 
@@ -205,41 +206,7 @@ export function locateEvidenceSpan(
   snippetOrFact: string,
   chapterNumber: number,
 ): EvidenceSpan | null {
-  const needle = snippetOrFact.trim()
-  if (!chapterText || !needle || !Number.isInteger(chapterNumber) || chapterNumber < 1) return null
-
-  let idx = chapterText.indexOf(needle)
-  let matchLen = needle.length
-  if (idx < 0) {
-    const clauses = needle
-      .split(/[：:，。！？；\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 2)
-      .sort((a, b) => b.length - a.length)
-    for (const clause of clauses) {
-      const hit = chapterText.indexOf(clause)
-      if (hit >= 0) {
-        idx = hit
-        matchLen = clause.length
-        break
-      }
-    }
-  }
-  if (idx < 0) return null
-
-  const prefix = chapterText.slice(0, idx)
-  const nonEmptyParasBefore = prefix.split(/\n+/).filter((p) => p.trim().length > 0).length
-  const paragraphIndex = Math.max(1, prefix.endsWith("\n") || prefix.length === 0 ? nonEmptyParasBefore + 1 : nonEmptyParasBefore)
-  const charStart = idx
-  const charEnd = idx + matchLen
-  const quote = chapterText.slice(charStart, Math.min(charEnd, charStart + 120))
-  return {
-    chapterNumber,
-    paragraphIndex,
-    charStart,
-    charEnd,
-    quote,
-  }
+  return locateEvidenceSpanNormalized(chapterText, snippetOrFact, chapterNumber)
 }
 
 export function formatEvidenceSpanRef(span: EvidenceSpan): string {

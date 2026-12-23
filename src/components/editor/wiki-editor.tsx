@@ -247,7 +247,7 @@ function useWritingTextareaDeferredTasks() {
     }
   }, [cancelRafKey])
 
-  return { scheduleRaf, scheduleBlurClear }
+  return { cancelRafKey, scheduleRaf, scheduleBlurClear }
 }
 
 function useAutoResizeTextarea(
@@ -517,6 +517,69 @@ function useSyncWritingDraft(params: {
   ])
 }
 
+function resolveHighlightRange(
+  value: string,
+  highlightRequest: PendingEditorHighlight,
+): { start: number; end: number } | null {
+  const { charStart, charEnd } = highlightRequest
+  const target = highlightRequest.text.trim()
+  if (
+    Number.isInteger(charStart) &&
+    Number.isInteger(charEnd) &&
+    (charStart as number) >= 0 &&
+    (charEnd as number) > (charStart as number) &&
+    (charEnd as number) <= value.length
+  ) {
+    const start = charStart as number
+    const end = charEnd as number
+    if (!target || value.slice(start, end).trim() === target) {
+      return { start, end }
+    }
+  }
+  if (!target) return null
+  const start = value.indexOf(target)
+  if (start < 0) return null
+  return { start, end: start + target.length }
+}
+
+function useWritingHighlightRequest(params: {
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  value: string
+  highlightRequest: PendingEditorHighlight | null | undefined
+  onHighlightHandled: (() => void) | undefined
+  refreshSelection: () => void
+  scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
+  cancelRafKey: (key: WritingRafKey) => void
+}): () => void {
+  const { textareaRef, value, highlightRequest, onHighlightHandled, refreshSelection, scheduleRaf, cancelRafKey } = params
+
+  const releaseHighlightFocusLock = useCallback(() => {
+    cancelRafKey("highlight")
+    if (highlightRequest) {
+      onHighlightHandled?.()
+    }
+  }, [cancelRafKey, highlightRequest, onHighlightHandled])
+
+  useEffect(() => {
+    if (!highlightRequest) return
+    const textarea = textareaRef.current
+    if (!textarea) {
+      onHighlightHandled?.()
+      return
+    }
+    const range = resolveHighlightRange(value, highlightRequest)
+    if (!range) {
+      onHighlightHandled?.()
+      return
+    }
+    return scheduleRaf("highlight", () => {
+      scrollWritingTextareaToRange(textarea, value, range.start, range.end, refreshSelection, onHighlightHandled)
+    })
+  }, [highlightRequest, onHighlightHandled, refreshSelection, scheduleRaf, textareaRef, value])
+
+  return releaseHighlightFocusLock
+}
+
 function WritingTextarea({
   content,
   filePath,
@@ -543,7 +606,7 @@ function WritingTextarea({
   valueRef.current = value
   const [selection, setSelection] = useState<ChapterBodySelection | null>(null)
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
-  const { scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
+  const { cancelRafKey, scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
 
   useSyncWritingDraft({
     content,
@@ -604,24 +667,15 @@ function WritingTextarea({
     setToolbarPosition(nextPosition)
   }, [onSelectionAction, value])
 
-  useEffect(() => {
-    if (!highlightRequest) return
-    const target = highlightRequest.text.trim()
-    const textarea = textareaRef.current
-    if (!textarea || !target) {
-      onHighlightHandled?.()
-      return
-    }
-    const start = value.indexOf(target)
-    if (start < 0) {
-      onHighlightHandled?.()
-      return
-    }
-    const end = start + target.length
-    return scheduleRaf("highlight", () => {
-      scrollWritingTextareaToRange(textarea, value, start, end, refreshSelection, onHighlightHandled)
-    })
-  }, [highlightRequest, onHighlightHandled, refreshSelection, scheduleRaf, value])
+  const releaseHighlightFocusLock = useWritingHighlightRequest({
+    textareaRef,
+    value,
+    highlightRequest,
+    onHighlightHandled,
+    refreshSelection,
+    scheduleRaf,
+    cancelRafKey,
+  })
 
   useEffect(() => {
     if (!selection || !onSelectionAction) return
@@ -706,8 +760,10 @@ function WritingTextarea({
           rebuild(heading, next)
           overlays.syncFromTextarea(next, e.currentTarget)
         }}
+        onMouseDown={releaseHighlightFocusLock}
         onSelect={refreshSelection}
         onMouseUp={(e) => {
+          releaseHighlightFocusLock()
           refreshSelection()
           overlays.wikilink.handleCtrlClick(e)
         }}
@@ -724,6 +780,7 @@ function WritingTextarea({
           })
         }}
         onKeyDown={(event) => {
+          releaseHighlightFocusLock()
           if (overlays.handleKeyDown(event) || handleUndoRedoKeyDown(event)) return
           handleEnterKeyDown(event)
         }}
