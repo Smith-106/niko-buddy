@@ -221,6 +221,7 @@ export interface CanonSearchHitDto {
   snippet: string
   reference_chapter?: number | null
   score: number
+  temporal_status?: string | null
 }
 
 /** `canon_search` 原始 Wire DTO（对齐 Rust `CanonSearchResponse`）。 */
@@ -230,6 +231,8 @@ export interface CanonSearchResponseDto {
   max_revision: number
   graph_truncated?: boolean
   truncation_reason?: string | null
+  degraded?: boolean
+  temporal_index_status?: string | null
 }
 
 /** 规范化后的 `canon_search` 返回（`null` 已归一为 `undefined`）。 */
@@ -242,11 +245,14 @@ export interface CanonSearchResult {
     snippet: string
     reference_chapter?: number
     score: number
+    temporal_status?: string
   }>
   cache_hit: boolean
   max_revision: number
   graph_truncated: boolean
   truncation_reason?: string
+  degraded: boolean
+  temporal_index_status?: "verified" | "unavailable"
 }
 
 export interface CanonSearchOptions {
@@ -257,9 +263,16 @@ export interface CanonSearchOptions {
   budgetMs?: number
   /** 可选查询语义向量（透传至 Rust `canon_search` -> `recall_canon_vectors` 做 RRF 融合）。 */
   queryEmbedding?: number[]
+  /** 是否保留故事内已失效边（历史正史回忆）。 */
+  includeStoryInvalidated?: boolean
+  /** 严格双时态模式：双时态边索引不可用时 Fail-Closed 抛错。 */
+  strictBitemporal?: boolean
 }
 
 function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchResult {
+  const status = raw.temporal_index_status === "unavailable" || raw.temporal_index_status === "verified"
+    ? raw.temporal_index_status
+    : undefined
   return {
     hits: (raw.hits ?? []).map((h) => ({
       id: h.id,
@@ -269,11 +282,14 @@ function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchR
       snippet: h.snippet,
       reference_chapter: h.reference_chapter ?? undefined,
       score: h.score,
+      ...(h.temporal_status ? { temporal_status: h.temporal_status } : {}),
     })),
     cache_hit: Boolean(raw.cache_hit),
     max_revision: raw.max_revision,
     graph_truncated: Boolean(raw.graph_truncated),
     truncation_reason: raw.truncation_reason == null ? undefined : raw.truncation_reason,
+    degraded: Boolean(raw.degraded),
+    ...(status ? { temporal_index_status: status } : {}),
   }
 }
 
@@ -292,6 +308,8 @@ export async function canonSearch(
     limit: options.limit ?? null,
     budgetMs: options.budgetMs ?? null,
     ...(options.queryEmbedding !== undefined ? { queryEmbedding: options.queryEmbedding } : {}),
+    ...(options.includeStoryInvalidated !== undefined ? { includeStoryInvalidated: options.includeStoryInvalidated } : {}),
+    ...(options.strictBitemporal !== undefined ? { strictBitemporal: options.strictBitemporal } : {}),
   })
   return normalizeCanonSearchResponse(raw)
 }

@@ -327,6 +327,54 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     })
   })
 
+  it("W0-8: 透传 includeStoryInvalidated/strictBitemporal 并向命中与 onMeta 传播 temporal_index_status=unavailable", async () => {
+    const onMeta = vi.fn()
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: false,
+      max_revision: 9,
+      degraded: true,
+      graph_truncated: true,
+      truncation_reason: "graph neighborhood store fallback: io error",
+      temporal_index_status: "unavailable",
+      hits: [
+        {
+          id: "e-1",
+          kind: "edge",
+          entity_type: "world_fact",
+          title: "林渊 持有 玄铁剑",
+          snippet: "林渊 -> 玄铁剑 (持有)",
+          reference_chapter: 2,
+          score: 0.85,
+          temporal_status: "active",
+        },
+      ],
+    })
+    const hits = await searchCanonHybrid("proj-1", "玄铁剑", {
+      chapterMax: 5,
+      includeStoryInvalidated: true,
+      strictBitemporal: false,
+      onMeta,
+    })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "玄铁剑",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: 5,
+      limit: 8,
+      includeStoryInvalidated: true,
+      strictBitemporal: false,
+    })
+    expect(hits[0]?.temporalStatus).toBe("active")
+    expect(hits[0]?.temporalIndexUnavailable).toBe(true)
+    expect(onMeta).toHaveBeenCalledWith({
+      degraded: true,
+      graphTruncated: true,
+      truncationReason: "graph neighborhood store fallback: io error",
+      temporalIndexStatus: "unavailable",
+    })
+  })
+
   it("非 Tauri 宿主 invoke 抛错时通过 logger.warn 告警并优雅降级返回 []", async () => {
     const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
     try {

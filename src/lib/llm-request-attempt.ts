@@ -4,6 +4,11 @@
 import { assertSafeUrl, getGuardedBrowserFetch, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
 import { probeEndpointReachability } from "./endpoint-probe"
 import { acquireEndpointSlot } from "./llm-endpoint-slot"
+import {
+  DEFAULT_ERROR_BODY_MAX_BYTES,
+  DEFAULT_ERROR_BODY_TIMEOUT_MS,
+  readResponseTextBounded,
+} from "./llm-stream-integrity"
 import { isLocalLoopbackUrl, isNetworkOffline, NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
 import { logger, redactLogText, toErrorMessage } from "./utils"
 
@@ -11,13 +16,23 @@ const MAX_RESPONSE_ERROR_BODY_CHARS = 1024
 export const MAX_RETRY_AFTER_MS = 60_000
 
 /**
- * 解析 RFC 9110 `Retry-After` 响应头（支持非负整数秒数与 HTTP-date），
- * 结果钳位至 `[0, MAX_RETRY_AFTER_MS]`；无法解析或已过期时返回 `null`。
+ * 解析 `retry-after-ms`（优先，非负有限毫秒数，非法/负值安全回退）与 RFC 9110 `Retry-After` 响应头
+ * （支持非负整数秒数与 HTTP-date），结果钳位至 `[0, MAX_RETRY_AFTER_MS]`；无法解析时返回 `null`。
  */
 export function parseRetryAfterMs(
   headerValue: string | null | undefined,
   nowMs: number = Date.now(),
+  retryAfterMsHeader?: string | null,
 ): number | null {
+  if (retryAfterMsHeader) {
+    const trimmedMs = retryAfterMsHeader.trim()
+    if (/^\d+(?:\.\d+)?$/.test(trimmedMs)) {
+      const ms = Number(trimmedMs)
+      if (Number.isFinite(ms) && ms >= 0) {
+        return Math.min(MAX_RETRY_AFTER_MS, Math.round(ms))
+      }
+    }
+  }
   if (!headerValue) return null
   const trimmed = headerValue.trim()
   if (!trimmed) return null
@@ -75,10 +90,17 @@ export function releaseSlotHandle(handle: SlotHandle): void {
   release?.()
 }
 
-export async function readResponseErrorDetail(response: Response): Promise<string> {
+export async function readResponseErrorDetail(
+  response: Response,
+  options?: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<string> {
   let detail = `HTTP ${response.status}: ${response.statusText}`
   try {
-    const rawBody = await response.text()
+    const rawBody = await readResponseTextBounded(response, {
+      maxBytes: DEFAULT_ERROR_BODY_MAX_BYTES,
+      timeoutMs: options?.timeoutMs ?? DEFAULT_ERROR_BODY_TIMEOUT_MS,
+      signal: options?.signal,
+    })
     if (rawBody) {
       const redacted = redactLogText(rawBody)
       const bounded = redacted.length > MAX_RESPONSE_ERROR_BODY_CHARS
@@ -86,8 +108,11 @@ export async function readResponseErrorDetail(response: Response): Promise<strin
         : redacted
       detail += ` — ${bounded}`
     }
-  } catch {
-    // 忽略读取错误体失败，保留 HTTP 状态行
+  } catch (err) {
+    logger.warn("llm-request-attempt", "failed to read bounded error response body", {
+      status: response.status,
+      error: toErrorMessage(err),
+    })
   }
   return detail
 }
@@ -174,15 +199,27 @@ export async function sendRequestWithRetries(
       }
       let detail = ""
       try {
-        detail = await res.text()
-      } catch {
+        detail = await readResponseTextBounded(res, {
+          maxBytes: DEFAULT_ERROR_BODY_MAX_BYTES,
+          timeoutMs: Math.min(DEFAULT_ERROR_BODY_TIMEOUT_MS, deps.httpTimeouts.headerTimeoutMs),
+          signal: attemptSignal,
+        })
+      } catch (err) {
+        logger.warn("llm-request-attempt", "failed to read bounded 429/503 body", {
+          status: res.status,
+          error: toErrorMessage(err),
+        })
         return res
       }
       const rebuilt = (): Response =>
         new Response(detail, { status: res.status, statusText: res.statusText, headers: res.headers })
       const baseDelay = deps.capacityRetryDelaysMs[capacityAttempt]
       if (!deps.isCapacityLimitResponse(res.status, detail) || baseDelay === undefined) return rebuilt()
-      const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"))
+      const retryAfterMs = parseRetryAfterMs(
+        res.headers.get("retry-after"),
+        Date.now(),
+        res.headers.get("retry-after-ms"),
+      )
       const delay = retryAfterMs !== null ? retryAfterMs : computeJitteredBackoffMs(baseDelay)
       capacityAttempt += 1
       clearTimeout(headerTimer)
@@ -272,7 +309,11 @@ export async function fetchWithBrowserFallback(
         return fallbackRes
       }
       releaseOnce()
-      params.onError(new Error(await readResponseErrorDetail(fallbackRes)))
+      params.onError(
+        new Error(
+          await readResponseErrorDetail(fallbackRes, { signal: params.combinedSignal ?? params.signal }),
+        ),
+      )
     } catch (err) {
       releaseOnce()
       throw err

@@ -560,6 +560,7 @@ export interface CanonSearchHit {
   "snippet": string
   "reference_chapter": number | null
   "score": number
+  "temporal_status"?: string
 }
 
 export interface CanonSearchResponse {
@@ -569,6 +570,7 @@ export interface CanonSearchResponse {
   "graph_truncated": boolean
   "truncation_reason": string | null
   "degraded": boolean
+  "temporal_index_status"?: string
 }
 
 export interface CanonSupersedeResponse {
@@ -1604,7 +1606,7 @@ export interface TauriIpcCommandContracts {
   "canon_rerank_local": { args: { "query": string; "candidates": LocalRerankCandidate[]; "queryEmbedding"?: number[] | null; "modelPath"?: string | null; "timeoutMs"?: number | null; "localFilesOnly"?: boolean | null }; result: LocalRerankResponse }
   "canon_restore_project": { args: { "request": CanonRestoreRequest }; result: CanonRestoreResult }
   "canon_save_divergence_trace": { args: { "projectId": string; "traceJson": string }; result: void }
-  "canon_search": { args: { "projectId": string; "query": string; "entityType"?: string | null; "chapterMin"?: number | null; "chapterMax"?: number | null; "limit"?: number | null; "budgetMs"?: number | null; "queryEmbedding"?: number[] | null; "povCharacter"?: string | null }; result: CanonSearchResponse }
+  "canon_search": { args: { "projectId": string; "query": string; "entityType"?: string | null; "chapterMin"?: number | null; "chapterMax"?: number | null; "limit"?: number | null; "budgetMs"?: number | null; "queryEmbedding"?: number[] | null; "povCharacter"?: string | null; "includeStoryInvalidated"?: boolean | null; "strictBitemporal"?: boolean | null }; result: CanonSearchResponse }
   "canon_supersede_edges": { args: { "projectId": string; "request": SupersedeRequest }; result: CanonSupersedeResponse }
   "canon_upsert_entities": { args: { "projectId": string; "entities": CanonEntity[] }; result: CanonUpsertEntitiesResponse }
   "canon_verify_export": { args: { "request": CanonVerifyRequest }; result: CanonVerifyResult }

@@ -1876,6 +1876,7 @@ fn project_search_cache_evicts_only_lru_entry_on_capacity() {
             snippet: String::new(),
             reference_chapter: Some(1),
             score: 1.0,
+            temporal_status: None,
         }]
     };
 
@@ -1955,6 +1956,7 @@ fn evict_lru_and_project_search_cache_cover_tie_breakers_and_edge_branches() {
             snippet: String::new(),
             reference_chapter: Some(1),
             score: 1.0,
+            temporal_status: None,
         }]
     };
     let mut cache = ProjectSearchCache::with_capacity(2);
@@ -2381,6 +2383,8 @@ fn ipc_all_12_canon_commands_roundtrip_and_enforce_app_lock() {
                     state_ref,
                     pid_locked,
                     "q".into(),
+                    None,
+                    None,
                     None,
                     None,
                     None,

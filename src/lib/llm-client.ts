@@ -32,6 +32,14 @@ import { detectLocalCliConfig, resolveRuntimeLocalCliConfig } from "./local-cli-
 import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
+  createStreamIntegrityState, createTotalTimeoutSignal, finalizeHttpSseStream, getAbortSignalOrigin,
+  isAbortError, isIncompleteStreamError, markAbortSignalOrigin, recordStreamIntegrityFrame,
+} from "./llm-stream-integrity"
+import {
+  buildStrictDowngradeScopeKey, defaultStrictToolDowngradeRegistry, extractPreferredJsonText,
+  isStrictSchemaRejectionError, tryStripStrictSchemaFromBody, type TextContentBlockLike,
+} from "./llm-strict-schema-downgrade"
+import {
   assertSalvageAllowedForGate, computePromptLimitBackoff, DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
   defaultModelHealthRegistry, inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError,
   ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry, resolveEffectivePromptLimit,
@@ -134,8 +142,9 @@ export function makeRequestCancelledError(): Error {
 }
 
 function classifyLlmError(err: unknown): string {
+  if (isAbortError(err)) return "abort"
+  if (isIncompleteStreamError(err)) return "incomplete_stream"
   if (err instanceof Error) {
-    if (err.name === "AbortError") return "abort"
     if (err.name === NETWORK_OFFLINE_ERROR_NAME) return "offline"
     if (err.name === ENDPOINT_UNREACHABLE_ERROR_NAME) return "endpoint_unreachable"
     if (err.name === HEADER_TIMEOUT_ERROR_NAME) return "header_timeout"
@@ -332,13 +341,13 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
   })
 }
 
-/** 带门控级别约束的结构化 JSON 解析入口（P0/consistency 对截断修补 fail-closed）。 */
+/** 带门控级别约束的结构化 JSON 解析入口（P0/consistency 对截断修补 fail-closed；多块优先末个非空 text 块）。 */
 export function parseJsonResponseWithGate<T = unknown>(
-  rawText: string,
+  rawText: string | ReadonlyArray<TextContentBlockLike>,
   gateLevel: GateLevel,
   context?: string,
 ): GateValidatedPayload<T> {
-  return assertSalvageAllowedForGate(gateLevel, salvageTruncatedJson<T>(rawText), context)
+  return assertSalvageAllowedForGate(gateLevel, salvageTruncatedJson<T>(extractPreferredJsonText(rawText)), context)
 }
 
 /**
@@ -358,17 +367,17 @@ export function mergeConfigMaxTokens(
 
 /** 合并模型输出上限与非正文工具调用角色预算封顶（UTILITY_TOKEN_BUDGET）。 */
 export function applyResilienceOverrides(
-  config: Pick<LlmConfig, "maxOutputTokens"> & Partial<Pick<LlmConfig, "provider" | "reasoning">>,
+  config: Pick<LlmConfig, "maxOutputTokens"> & Partial<Pick<LlmConfig, "provider" | "apiMode" | "model" | "reasoning">>,
   requestOverrides?: ResilientRequestOverrides,
 ): ResilientRequestOverrides | undefined {
   const merged = mergeConfigMaxTokens(config, requestOverrides) as ResilientRequestOverrides | undefined
   if (!merged?.utilityRole) return merged
-  // Anthropic provider 内部已在 buildAnthropicRequestBody 上叠加 budget_tokens，此处不重复叠加；
-  // OpenAI 兼容思考模型（DeepSeek / Qwen3 / GLM / o-series 等）的 max_tokens 包含思考 token，
-  // 显式开启 reasoning 时需叠加思考余量，避免审稿/抽取 JSON 被 2048 上限拦腰截断。
   const effectiveReasoning = merged.reasoning ?? config.reasoning
-  const reasoningHeadroom =
-    config.provider === "anthropic" ? 0 : resolveUtilityReasoningHeadroom(effectiveReasoning)
+  const isAnthropicWire =
+    config.provider === "anthropic" || (config.provider === "custom" && config.apiMode === "anthropic_messages")
+  const reasoningHeadroom = isAnthropicWire
+    ? 0
+    : resolveUtilityReasoningHeadroom(effectiveReasoning, config.model, merged.utilityRole)
   const budgeted = resolveUtilityTokenBudget(merged.utilityRole, merged.max_tokens, reasoningHeadroom)
   if (budgeted === undefined || budgeted === merged.max_tokens) return merged
   return { ...merged, max_tokens: budgeted }
@@ -575,7 +584,7 @@ export async function streamChatWithFailover(
 interface HttpResilienceContext {
   runtimeConfig: LlmConfig; providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
   messages: import("./llm-providers").ChatMessage[]; promptLimitTokens?: number; timeoutMs: number
-  signal?: AbortSignal; combinedSignal?: AbortSignal; isTimeoutFired: () => boolean
+  signal?: AbortSignal; combinedSignal?: AbortSignal; isTimeoutFired: () => boolean; strictScopeKey: string
   capacityLimit?: number; slotHandle: SlotHandle
   buildRequestInit: (nextMessages: import("./llm-providers").ChatMessage[]) => RequestInit
   sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
@@ -590,7 +599,7 @@ function classifyResilienceCatch(
     ctx.onError(makeRequestCancelledError())
     return null
   }
-  if (err instanceof Error && err.name === "AbortError") {
+  if (isAbortError(err)) {
     ctx.onError(ctx.isTimeoutFired() ? timeoutError() : makeRequestCancelledError())
     return null
   }
@@ -661,13 +670,23 @@ function tryApplyReasoningEffortFallback(
 ): RequestInit | null {
   if (caughtOverflowError || attempts >= 2) return null
   const effortFallback = tryBuildUnsupportedReasoningEffortFallbackBody(requestInit.body, status, errorDetail)
-  if (!effortFallback) return null
-  logger.warn("llm-client", "Unsupported reasoning_effort fallback retry", {
-    provider: ctx.runtimeConfig.provider, model: ctx.runtimeConfig.model, action: effortFallback.action,
-    fromEffort: effortFallback.fromEffort, ...(effortFallback.nextEffort ? { nextEffort: effortFallback.nextEffort } : {}),
+  if (effortFallback) {
+    logger.warn("llm-client", "Unsupported reasoning_effort fallback retry", {
+      provider: ctx.runtimeConfig.provider, model: ctx.runtimeConfig.model, action: effortFallback.action,
+      fromEffort: effortFallback.fromEffort, ...(effortFallback.nextEffort ? { nextEffort: effortFallback.nextEffort } : {}),
+    })
+    ctx.callbacks.onStatus?.(formatReasoningEffortFallbackStatus(effortFallback))
+    return { ...requestInit, body: effortFallback.nextBody }
+  }
+  if (!isStrictSchemaRejectionError(status, errorDetail)) return null
+  const stripped = tryStripStrictSchemaFromBody(requestInit.body)
+  if (!stripped) return null
+  defaultStrictToolDowngradeRegistry.recordDowngrade(ctx.strictScopeKey, errorDetail)
+  logger.warn("llm-client", "Strict schema rejected; sticky session downgrade to non-strict", {
+    provider: ctx.runtimeConfig.provider, model: ctx.runtimeConfig.model, scopeKey: ctx.strictScopeKey,
   })
-  ctx.callbacks.onStatus?.(formatReasoningEffortFallbackStatus(effortFallback))
-  return { ...requestInit, body: effortFallback.nextBody }
+  ctx.callbacks.onStatus?.("服务端不支持严格 JSON Schema，本会话已自动降级为非严格模式重试")
+  return { ...requestInit, body: stripped.nextBody }
 }
 
 function isAzureDeploymentNotFound(ctx: HttpResilienceContext, status: number, caughtOverflowError: Error | null): boolean {
@@ -703,7 +722,7 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
     try {
       response = await ctx.sendRequest(requestInit)
       if (response.ok) return response
-      errorDetail = await readResponseErrorDetail(response)
+      errorDetail = await readResponseErrorDetail(response, { signal: ctx.combinedSignal ?? ctx.signal })
     } catch (err) {
       const recovered = classifyResilienceCatch(err, ctx, timeoutError)
       if (!recovered) return null
@@ -784,7 +803,7 @@ function wrapCliTelemetryCallbacks(
     },
     onThinkingDelta: callbacks.onThinkingDelta
       ? (delta) => {
-          onFirstResponse()
+          if (delta.kind === "text" && delta.text.length > 0) onFirstResponse()
           callbacks.onThinkingDelta?.(delta)
         }
       : undefined,
@@ -799,6 +818,8 @@ function wrapCliTelemetryCallbacks(
 interface HttpSseReadContext {
   reader: ReadableStreamDefaultReader<Uint8Array>
   decoder: TextDecoder
+  provider: string
+  strictScopeKey: string
   providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
   callbacks: StreamCallbacks
   resetStreamIdleTimer: () => void
@@ -814,19 +835,17 @@ interface HttpSseReadContext {
 async function readHttpSseStream(ctx: HttpSseReadContext): Promise<void> {
   let contentCharsEmitted = 0
   let reasoningCharsObserved = 0
+  const integrity = createStreamIntegrityState()
   const result = await readSseByteStream({
     reader: ctx.reader,
     decoder: ctx.decoder,
     onChunk: ctx.resetStreamIdleTimer,
+    onHeartbeat: ctx.resetStreamIdleTimer,
     onBadJson: (error) => {
-      logger.warn("LlmClient", "failed to parse SSE data payload", {
-        error: error instanceof Error ? error.message : String(error),
-      })
+      logger.warn("LlmClient", "failed to parse SSE data payload", { error: error instanceof Error ? error.message : String(error) })
     },
     onCancelError: (error) => {
-      logger.warn("LlmClient", "failed to cancel SSE reader after stream error", {
-        error: error instanceof Error ? error.message : String(error),
-      })
+      logger.warn("LlmClient", "failed to cancel SSE reader after stream error", { error: error instanceof Error ? error.message : String(error) })
     },
     onData: (trimmed, preParsed) => {
       let emitted = false
@@ -847,29 +866,34 @@ async function readHttpSseStream(ctx: HttpSseReadContext): Promise<void> {
         for (const delta of toolDeltas) ctx.callbacks.onToolCallDelta?.(delta)
       }
       const thinkingDeltas = ctx.providerConfig.parseThinkingDelta?.(trimmed, preParsed)
+      let isEmptyThinkingHeartbeat = false
       if (thinkingDeltas && thinkingDeltas.length > 0) {
-        emitted = true
+        const hasNonEmptyThinking = thinkingDeltas.some((d) => d.kind !== "text" || d.text.length > 0)
+        if (hasNonEmptyThinking) emitted = true
+        else { isEmptyThinkingHeartbeat = true; ctx.resetStreamIdleTimer() }
         for (const delta of thinkingDeltas) ctx.callbacks.onThinkingDelta?.(delta)
       }
+      const finishSig = recordStreamIntegrityFrame(integrity, preParsed, token?.length ?? 0, isEmptyThinkingHeartbeat)
+      if (finishSig.finishReason) ctx.callbacks.onFinishReason?.(finishSig.finishReason)
       return emitted
     },
   })
   if (result.kind === "stream_error") { ctx.onError(result.error); return }
-  // LL-2: 流收尾与取消竞争——signal 已中止（且非超时）时仍属取消，不报成功。
-  if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) {
-    ctx.onError(makeRequestCancelledError()); return
-  }
+  if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) { ctx.onError(makeRequestCancelledError()); return }
   const endParseErr = getSseStreamEndError(result.tracker, result.hasMeaningfulOutput)
   if (endParseErr) { ctx.onError(endParseErr); return }
-  if (contentCharsEmitted === 0 && reasoningCharsObserved > 0) {
-    ctx.onError(new Error(
-      `模型只输出了 ${reasoningCharsObserved.toLocaleString()} 字符的思考内容，但没有输出正文。` +
-      `这通常表示接口触发了思考 token 上限、模型没有从思考阶段切换到正式回答，或当前兼容接口的流式输出不完整。` +
-      `请缩短输入、提高 max_tokens，或在设置里切换其他模型后重试。`,
-    ))
-    return
-  }
-  ctx.onDone()
+  finalizeHttpSseStream({
+    integrity, provider: ctx.provider, validDataFrames: result.tracker.validDataFrames,
+    sawDoneSentinel: Boolean(result.tracker.sawDoneSentinel),
+    schemaEnforcementFailed: Boolean(integrity.schemaEnforcementFailed || result.tracker.schemaEnforcementFailed),
+    contentCharsEmitted, reasoningCharsObserved, signal: ctx.signal, combinedSignal: ctx.combinedSignal,
+    onSchemaEnforcementFailed: () => defaultStrictToolDowngradeRegistry.recordDowngrade(ctx.strictScopeKey, "schema_enforcement_failed"),
+    onIncompleteWarn: (message, meaningfulOutputChars) => {
+      ctx.callbacks.onStatus?.(message)
+      ctx.callbacks.onIncompleteStream?.({ provider: ctx.provider, meaningfulOutputChars, message })
+    },
+    onError: ctx.onError, onDone: ctx.onDone,
+  })
 }
 
 function createStreamTelemetryTracker(
@@ -998,40 +1022,6 @@ function createStreamTelemetryTracker(
   }
 }
 
-function createTotalTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: number) {
-  let combinedSignal = signal
-  let timeoutController: AbortController | undefined
-  let timeoutFired = false
-  let onSignalAbort: (() => void) | undefined
-  let timeoutId: ReturnType<typeof setTimeout> | undefined
-
-  if (typeof AbortSignal.timeout === "function") {
-    timeoutController = new AbortController()
-    timeoutId = setTimeout(() => {
-      timeoutFired = true
-      timeoutController?.abort()
-    }, timeoutMs)
-    if (signal) {
-      onSignalAbort = () => {
-        clearTimeout(timeoutId)
-        timeoutController?.abort()
-      }
-      if (signal.aborted) onSignalAbort()
-      else signal.addEventListener("abort", onSignalAbort)
-    }
-    combinedSignal = timeoutController.signal
-  }
-
-  return {
-    combinedSignal,
-    isTimeoutFired: () => timeoutFired,
-    cleanup: () => {
-      if (onSignalAbort && signal) signal.removeEventListener("abort", onSignalAbort)
-      if (timeoutId !== undefined) clearTimeout(timeoutId)
-    },
-  }
-}
-
 function reportHttpStreamReadFailure(opts: {
   err: unknown
   streamIdleFired: boolean
@@ -1039,9 +1029,10 @@ function reportHttpStreamReadFailure(opts: {
   timeoutFired: boolean
   timeoutMs: number
   signal?: AbortSignal
+  combinedSignal?: AbortSignal
   onError: (error: Error) => void
 }): void {
-  const { err, streamIdleFired, streamIdleMs, timeoutFired, timeoutMs, signal, onError } = opts
+  const { err, streamIdleFired, streamIdleMs, timeoutFired, timeoutMs, signal, combinedSignal, onError } = opts
   if (streamIdleFired) {
     onError(
       makeNamedError(
@@ -1056,7 +1047,8 @@ function reportHttpStreamReadFailure(opts: {
     onError(new Error(`Request timed out after ${Math.round(timeoutMs / 60000)} min. Try a faster model or a smaller context.`))
     return
   }
-  if (err instanceof Error && (err.name === "AbortError" || signal?.aborted)) {
+  const doneOrigin = getAbortSignalOrigin(signal) === "done" || getAbortSignalOrigin(combinedSignal) === "done"
+  if ((isAbortError(err) || signal?.aborted) && !doneOrigin) {
     onError(makeRequestCancelledError())
     return
   }
@@ -1113,18 +1105,28 @@ async function streamChatHeld(
   let streamIdleFired = false
   const streamIdleController = new AbortController()
   const armStreamIdleTimer = (): ReturnType<typeof setTimeout> =>
-    setTimeout(() => { streamIdleFired = true; streamIdleController.abort() }, httpTimeouts.streamIdleMs)
+    setTimeout(() => {
+      streamIdleFired = true
+      markAbortSignalOrigin(streamIdleController.signal, "interrupted")
+      streamIdleController.abort()
+    }, httpTimeouts.streamIdleMs)
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
 
   const timeoutMs = DEFAULT_LLM_REQUEST_TIMEOUT_MS
   const timeoutGuard = createTotalTimeoutSignal(signal, timeoutMs)
   const slotHandle: SlotHandle = { release: null }
+  const strictScopeKey = buildStrictDowngradeScopeKey(mutableRuntimeConfig, requestOverrides?.traceRunId)
 
   try {
     const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => {
       const payload = providerConfig.buildBody(nextMessages, wireOverrides)
       const headers = providerConfig.buildHeaders ? providerConfig.buildHeaders(payload, wireOverrides) : providerConfig.headers
-      return { method: "POST", headers, body: JSON.stringify(payload), signal: timeoutGuard.combinedSignal }
+      let serialized = JSON.stringify(payload)
+      if (defaultStrictToolDowngradeRegistry.isDowngraded(strictScopeKey)) {
+        const stripped = tryStripStrictSchemaFromBody(serialized)
+        if (stripped) serialized = stripped.nextBody
+      }
+      return { method: "POST", headers, body: serialized, signal: timeoutGuard.combinedSignal }
     }
     const sendRequest = (requestInit: RequestInit): Promise<Response> =>
       sendRequestWithRetries(
@@ -1142,7 +1144,7 @@ async function streamChatHeld(
     const response = await executeHttpRequestWithResilience({
       runtimeConfig: mutableRuntimeConfig, providerConfig, messages,
       promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
-      timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired,
+      timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired, strictScopeKey,
       capacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
     })
     if (!response) return
@@ -1163,13 +1165,14 @@ async function streamChatHeld(
 
     try {
       await readHttpSseStream({
-        reader, decoder, providerConfig, callbacks, resetStreamIdleTimer, onTokenEmit, recordUsage,
+        reader, decoder, provider: mutableRuntimeConfig.provider, strictScopeKey,
+        providerConfig, callbacks, resetStreamIdleTimer, onTokenEmit, recordUsage,
         onError, onDone, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired,
       })
     } catch (err) {
       reportHttpStreamReadFailure({
         err, streamIdleFired, streamIdleMs: httpTimeouts.streamIdleMs,
-        timeoutFired: timeoutGuard.isTimeoutFired(), timeoutMs, signal, onError,
+        timeoutFired: timeoutGuard.isTimeoutFired(), timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, onError,
       })
     } finally {
       reader.releaseLock()

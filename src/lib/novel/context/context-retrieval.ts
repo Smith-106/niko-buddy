@@ -55,6 +55,7 @@ import { resolveChapterPovCharacter } from "../character/character-cognition"
 import { visibleInfoFor } from "../memory/process-library"
 
 import {
+  sanitizeCanonSnippetWithFirewall,
   sanitizeContextWithFirewall,
   sanitizeRetrievalBatchWithFirewall,
 } from "./context-firewall"
@@ -533,11 +534,8 @@ function formatUnifiedContextLines(
   const canonLines: string[] = []
   for (const hit of canonHits) {
     if (!hit?.title && !hit?.snippet) continue
-    const rawSnippet = hit.snippet ?? ""
-    const fw = sanitizeContextWithFirewall(rawSnippet, { sourceType: "canon" })
-    if (fw.blockedByTrust) continue
-    const snippet = fw.strippedCount > 0 ? fw.sanitizedText : rawSnippet
-    if (fw.strippedCount > 0 && !snippet && rawSnippet.trim().length > 0) continue
+    const { skip, snippet } = sanitizeCanonSnippetWithFirewall(hit.snippet ?? "", hit.temporalIndexUnavailable)
+    if (skip) continue
     const label = hit.referenceChapter
       ? `[Canon·第${hit.referenceChapter}章] ${hit.title}`
       : `[Canon] ${hit.title}`

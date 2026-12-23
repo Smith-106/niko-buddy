@@ -159,6 +159,8 @@ fn w3c2_ipc_commands_reject_unscoped_project_paths() {
                         None,
                         None,
                         None,
+                        None,
+                        None,
                     )
                     .await
                     .map(|_| ()),

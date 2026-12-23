@@ -94,6 +94,9 @@ pub struct CanonSearchHit {
     pub snippet: String,
     pub reference_chapter: Option<i32>,
     pub score: f64,
+    /// W0-8: 边命中的双时态有效性状态（`"active"` / `"story_invalidated"`），实体/章节快照为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal_status: Option<String>,
 }
 
 /// `canon_search` 响应（含缓存命中诊断、当前 `max_revision`、图检索截断与降级声明）。
@@ -109,12 +112,17 @@ pub struct CanonSearchResponse {
     /// DEF-044: FTS / 向量召回 / 行水合任一阶段发生降级错误时为 true（且禁止写入 revision 缓存）。
     #[serde(default)]
     pub degraded: bool,
+    /// W0-8: 双时态索引核验状态（`"verified"` | `"unavailable"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal_index_status: Option<String>,
 }
 
 pub(crate) struct GraphExpansionOutcome {
     pub(crate) neighbor_ids: Vec<String>,
     pub(crate) truncated: bool,
     pub(crate) reason: Option<String>,
+    pub(crate) temporal_index_unavailable: bool,
+    pub(crate) temporal_index_error: Option<String>,
 }
 
 pub(crate) fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
@@ -175,6 +183,8 @@ pub(crate) fn build_search_cache_key(
     top_k: usize,
     vec_hash: Option<String>,
     pov_norm: Option<&str>,
+    include_story_invalidated: bool,
+    strict_bitemporal: bool,
     rev: u64,
 ) -> CacheKey {
     CacheKey {
@@ -186,6 +196,8 @@ pub(crate) fn build_search_cache_key(
             "limit": top_k,
             "vec_hash": vec_hash,
             "pov": pov_norm,
+            "include_story_invalidated": include_story_invalidated,
+            "strict_bitemporal": strict_bitemporal,
         })
         .to_string(),
         at_chapter: chapter_max,

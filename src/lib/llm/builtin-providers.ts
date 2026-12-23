@@ -15,6 +15,7 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import { AZURE_OPENAI_API_VERSION, buildAzureOpenAiUrl, isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { normalizeEndpoint } from "@/lib/endpoint-normalizer"
 import {
+  createAnthropicToolDeltaParser,
   createResponsesTextParser,
   createResponsesToolDeltaParser,
   extractAnthropicUsage,
@@ -95,7 +96,7 @@ function buildAnthropicProviderConfig(
     }),
     parseStream: parseAnthropicLine,
     extractUsage: extractAnthropicUsage,
-    parseToolDelta: parseAnthropicToolDelta,
+    parseToolDelta: createAnthropicToolDeltaParser(),
     parseThinkingDelta: parseAnthropicThinkingDelta,
   }
 }

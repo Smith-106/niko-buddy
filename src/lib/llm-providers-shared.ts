@@ -75,6 +75,8 @@ export interface StreamCallbacks {
    */
   onThinkingDelta?: (delta: StreamThinkingDelta) => void
   onFinishReason?: (reason: string) => void
+  /** 自定义兼容网关缺失流终止信号时通知上层（用于 Draft-first 禁自动 accept）。 */
+  onIncompleteStream?: (info: { provider: string; meaningfulOutputChars: number; message: string }) => void
   onUsage?: (usage: { input: number; output: number; cachedInput?: number; cacheWriteInput?: number }) => void
   onUserMemoryDecision?: (decision: { memoryKey: string; action: "accept" | "reject" }) => void
   /** Optional transport status updates (e.g. failover switch notices). */

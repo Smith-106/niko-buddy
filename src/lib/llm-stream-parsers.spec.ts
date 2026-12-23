@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   consumeSseStreamLine,
+  createAnthropicToolDeltaParser,
   createResponsesToolDeltaParser,
   createSseStreamTracker,
   extractAnthropicUsage,
@@ -341,5 +342,31 @@ describe("DEF-W2-043: SSE 流内错误帧识别与坏 JSON 计数", () => {
     const endErr = getSseStreamEndError(corruptTracker, false)
     expect(endErr).toBeInstanceOf(Error)
     expect(endErr?.message).toContain("all 2 data frame(s) failed JSON parsing")
+  })
+
+  it("createAnthropicToolDeltaParser 覆盖 content_block_stop 闭合、缺省 index/id 与无效帧", () => {
+    const parser = createAnthropicToolDeltaParser()
+    expect(parser("data: {broken")).toBeNull()
+    // 缺省 index 与 id 的 tool_use
+    expect(
+      parser("", {
+        type: "content_block_start",
+        content_block: { type: "tool_use", name: "check_canon" },
+      }),
+    ).toEqual([{ index: 0, name: "check_canon", arguments: "" }])
+    // 收到 content_block_stop 后应清除挂起块，后续 max_tokens 不再误补 truncated
+    expect(parser("", { type: "content_block_stop", index: 0 })).toBeNull()
+    expect(parser("", { type: "message_delta", delta: { stop_reason: "max_tokens" } })).toBeNull()
+
+    // 另一块无 id 挂起并直接遇 max_tokens → 闭合且不附带 undefined id
+    expect(
+      parser("", {
+        type: "content_block_start",
+        content_block: { type: "tool_use", name: "save_note" },
+      }),
+    ).toEqual([{ index: 0, name: "save_note", arguments: "" }])
+    expect(parser("", { type: "message_delta", delta: { stop_reason: "max_tokens" } })).toEqual([
+      { index: 0, name: "save_note", arguments: "", truncated: true },
+    ])
   })
 })

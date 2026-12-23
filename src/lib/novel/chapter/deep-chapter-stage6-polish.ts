@@ -23,6 +23,10 @@ import {
   partitionProperNounCharacters,
   type PreserveLock,
 } from "../de-ai/de-ai-preserve-lock"
+import {
+  checkSemanticPreservation,
+  type SemanticPreservationResult,
+} from "../de-ai/de-ai-semantic-preservation"
 import type {
   DeepChapterGenerationCallbacks,
   DeepChapterGenerationDeps,
@@ -63,6 +67,7 @@ export interface Stage6PolishResult {
   readonly properNounCheck: ProperNounInvarianceResult
   readonly metaLeakResult: Stage6MetaLeakResult
   readonly qualityGateReport: DocumentQualityGateResult
+  readonly semanticPreservation?: SemanticPreservationResult
 }
 
 export interface ExecuteStage6SpanPolishParams {
@@ -92,6 +97,7 @@ interface Stage6P0GateEvaluation {
   readonly properNounCheck: ProperNounInvarianceResult
   readonly metaLeakResult: Stage6MetaLeakResult
   readonly qualityGateReport: DocumentQualityGateResult
+  readonly semanticPreservation: SemanticPreservationResult
 }
 
 const STAGE6_STAGE_TITLE = "阶段6：简单审查与去AI味"
@@ -186,6 +192,9 @@ function evaluateStage6P0Gate(params: {
   const metaLeakResult = detectStage6MetaCommentaryLeak(candidate)
   const qualityGateReport = runDocumentQualityGate(candidate)
   const garbled = detectGarbledTextFault(candidate)
+  const semanticPreservation = checkSemanticPreservation(currentContent, candidate, {
+    characterNames: knownProperNouns,
+  })
 
   const reasons: string[] = []
   if (residualTokens.length > 0) {
@@ -198,6 +207,12 @@ function evaluateStage6P0Gate(params: {
   }
   if (!properNounCheck.invariant) {
     reasons.push(`proper_noun_violation:${properNounCheck.summary}`)
+  }
+  if (semanticPreservation.hasP0Block) {
+    const p0Kinds = semanticPreservation.violations
+      .filter((v) => v.severity === "p0_block")
+      .map((v) => v.kind)
+    reasons.push(`semantic_preservation_violation:${[...new Set(p0Kinds)].join(",")}`)
   }
   if (metaLeakResult.leaked) {
     reasons.push(`meta_commentary_leak:${metaLeakResult.matchedPatterns.join(",")}`)
@@ -221,6 +236,7 @@ function evaluateStage6P0Gate(params: {
     properNounCheck,
     metaLeakResult,
     qualityGateReport,
+    semanticPreservation,
   }
 }
 
@@ -246,6 +262,7 @@ function buildRolledBackResult(
       verifyProperNounInvariance(currentContent, currentContent, knownProperNouns),
     metaLeakResult: failedGate?.metaLeakResult ?? detectStage6MetaCommentaryLeak(currentContent),
     qualityGateReport: failedGate?.qualityGateReport ?? runDocumentQualityGate(currentContent),
+    ...(failedGate?.semanticPreservation ? { semanticPreservation: failedGate.semanticPreservation } : {}),
   }
 }
 
@@ -316,6 +333,7 @@ function applyStage6SpanEditsTrack(params: {
     properNounCheck: gate.properNounCheck,
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
+    semanticPreservation: gate.semanticPreservation,
   }
 }
 
@@ -353,6 +371,7 @@ function applyStage6PlainTextTrack(params: {
     properNounCheck: gate.properNounCheck,
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
+    semanticPreservation: gate.semanticPreservation,
   }
 }
 

@@ -24,7 +24,7 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::canon::backend::CanonStorageBackend;
 use crate::canon::backfill::partition_canon_vector_updates;
-use crate::canon::bitemporal::is_txn_retracted;
+use crate::canon::bitemporal::{classify_bitemporal, BitemporalValidity, TemporalIndexStatus};
 use crate::canon::search::CanonSearchEngine;
 use crate::canon::search_scoring::FusedResult;
 use crate::canon::types::{
@@ -569,6 +569,7 @@ fn build_entity_hit(ent: CanonEntity, score: f64) -> Option<CanonSearchHit> {
         snippet: parts.join("；"),
         reference_chapter: Some(ent.first_seen_chapter),
         score,
+        temporal_status: None,
     })
 }
 
@@ -594,10 +595,15 @@ fn build_episode_hit(ep: CanonEpisode, score: f64) -> Option<CanonSearchHit> {
         snippet,
         reference_chapter: Some(ep.chapter_number),
         score,
+        temporal_status: None,
     })
 }
 
-fn build_edge_hit(edge: CanonEdge, score: f64) -> Option<CanonSearchHit> {
+fn build_edge_hit(
+    edge: CanonEdge,
+    score: f64,
+    temporal_status: BitemporalValidity,
+) -> Option<CanonSearchHit> {
     if edge.archived {
         return None;
     }
@@ -624,6 +630,7 @@ fn build_edge_hit(edge: CanonEdge, score: f64) -> Option<CanonSearchHit> {
         snippet,
         reference_chapter,
         score,
+        temporal_status: Some(temporal_status.as_str().to_string()),
     })
 }
 
@@ -632,6 +639,7 @@ struct LoadedSearchMaps {
     episodes: HashMap<String, CanonEpisode>,
     edges: HashMap<String, CanonEdge>,
     degraded: bool,
+    edges_degraded: bool,
 }
 
 async fn load_search_maps(
@@ -690,6 +698,7 @@ async fn load_search_maps(
         }
     }
     let mut edges = HashMap::new();
+    let mut edges_degraded = edge_deg;
     for json in edge_rows {
         match serde_json::from_str::<CanonEdge>(&json) {
             Ok(edge) => {
@@ -698,6 +707,7 @@ async fn load_search_maps(
             Err(err) => {
                 log::warn!("[canon] failed to hydrate CanonEdge row (degraded): {err}");
                 degraded = true;
+                edges_degraded = true;
             }
         }
     }
@@ -707,6 +717,7 @@ async fn load_search_maps(
         episodes,
         edges,
         degraded,
+        edges_degraded,
     })
 }
 
@@ -742,6 +753,7 @@ struct SeedHitsBundle {
     seed_entity_ids: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_seed_search_hits(
     fused: Vec<FusedResult>,
     maps: &mut LoadedSearchMaps,
@@ -749,6 +761,7 @@ fn build_seed_search_hits(
     chapter_max: Option<i32>,
     entity_type_norm: Option<&str>,
     pov_norm: Option<&str>,
+    include_story_invalidated: bool,
     top_k: usize,
 ) -> SeedHitsBundle {
     let mut hits = Vec::with_capacity(top_k);
@@ -765,10 +778,16 @@ fn build_seed_search_hits(
         } else if let Some(ep) = maps.episodes.remove(&item.id) {
             build_episode_hit(ep, item.decayed_score)
         } else if let Some(edge) = maps.edges.remove(&item.id) {
-            if is_txn_retracted(&edge, None) || !edge_visible_to_pov(&edge, pov_norm) {
+            let validity = classify_bitemporal(&edge, chapter_max, None);
+            let allowed = match validity {
+                BitemporalValidity::Active => true,
+                BitemporalValidity::StoryInvalidated => include_story_invalidated,
+                BitemporalValidity::TransactionRetracted | BitemporalValidity::NotYetValid => false,
+            };
+            if !allowed || !edge_visible_to_pov(&edge, pov_norm) {
                 None
             } else {
-                build_edge_hit(edge, item.decayed_score)
+                build_edge_hit(edge, item.decayed_score, validity)
             }
         } else {
             None
@@ -889,7 +908,7 @@ pub async fn canon_search_with_budget_and_embedding_impl(
     .await
 }
 
-/// 统一混合检索核心：FTS 全表 + 实体向量 RRF 融合 + 服务端 `known_by` POV 过滤 + 图邻域硬预算扩展 + revision 缓存。
+/// 统一混合检索核心（向后兼容签名，默认关闭 `include_story_invalidated` 与 `strict_bitemporal`）。
 #[allow(clippy::too_many_arguments)]
 pub async fn canon_search_with_pov_impl(
     state: &CanonCommandState,
@@ -903,8 +922,138 @@ pub async fn canon_search_with_pov_impl(
     query_embedding: Option<Vec<f32>>,
     pov_character: Option<String>,
 ) -> Result<CanonSearchResponse, String> {
+    canon_search_with_bitemporal_impl(
+        state,
+        project_id,
+        query,
+        entity_type,
+        chapter_min,
+        chapter_max,
+        limit,
+        budget_ms,
+        query_embedding,
+        pov_character,
+        None,
+        None,
+    )
+    .await
+}
+
+struct FinalizeGraphSearchParams<'a> {
+    state: &'a CanonCommandState,
+    backend: &'a dyn CanonStorageBackend,
+    project_id: &'a str,
+    cache_key: crate::canon::search::CacheKey,
+    rev: u64,
+    entity_type_norm: Option<&'a str>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    pov_norm: Option<&'a str>,
+    include_invalidated: bool,
+    strict_mode: bool,
+    budget_ms: Option<u64>,
+    top_k: usize,
+    base_degraded: bool,
+    edges_degraded: bool,
+}
+
+async fn finalize_canon_search_with_graph(
+    params: FinalizeGraphSearchParams<'_>,
+    mut bundle: SeedHitsBundle,
+) -> Result<CanonSearchResponse, String> {
+    let allow_entity_graph = !matches!(params.entity_type_norm, Some("episode") | Some("edge"));
+    // 当基础检索已填满 top_k（或无种子实体且未指定 0ms 截断探针）时跳过全图加载与 BFS 构建；
+    // 显式 budget_ms == Some(0) 仍保留截断语义（内部在访问 DB 前立即返回）。
+    let need_graph_expansion = allow_entity_graph
+        && (params.budget_ms == Some(0)
+            || (bundle.hits.len() < params.top_k && !bundle.seed_entity_ids.is_empty()));
+    let graph_outcome = if need_graph_expansion {
+        expand_graph_neighborhood_within_budget(
+            params.backend,
+            &bundle.seed_entity_ids,
+            params.chapter_max,
+            params.budget_ms,
+            params.pov_norm,
+            params.include_invalidated,
+        )
+        .await
+    } else {
+        GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: false,
+            reason: None,
+            temporal_index_unavailable: false,
+            temporal_index_error: None,
+        }
+    };
+
+    let temporal_unavailable = graph_outcome.temporal_index_unavailable || params.edges_degraded;
+    if temporal_unavailable && params.strict_mode {
+        let detail = graph_outcome
+            .temporal_index_error
+            .unwrap_or_else(|| "bitemporal edge index degraded or unavailable".to_string());
+        return Err(format!("bitemporal_index_unavailable: {detail}"));
+    }
+
+    let neighbor_degraded = append_graph_neighbor_hits(
+        params.backend,
+        &graph_outcome.neighbor_ids,
+        &mut bundle.hits,
+        params.chapter_min,
+        params.chapter_max,
+        params.entity_type_norm,
+        params.top_k,
+    )
+    .await?;
+
+    let temporal_index_status = if temporal_unavailable {
+        TemporalIndexStatus::Unavailable
+    } else {
+        TemporalIndexStatus::Verified
+    };
+
+    // DEF-044 + W0-8: 任一检索/水合/双时态边索引发生错误降级时禁止将不完整结果写入 revision 缓存。
+    let degraded = params.base_degraded || neighbor_degraded || temporal_unavailable;
+    if !graph_outcome.truncated && !degraded {
+        params.state.put_cached_search(
+            params.project_id,
+            params.cache_key,
+            bundle.fused_kept,
+            bundle.hits.clone(),
+        );
+    }
+
+    Ok(CanonSearchResponse {
+        hits: bundle.hits,
+        cache_hit: false,
+        max_revision: params.rev,
+        graph_truncated: graph_outcome.truncated,
+        truncation_reason: graph_outcome.reason,
+        degraded,
+        temporal_index_status: Some(temporal_index_status.as_str().to_string()),
+    })
+}
+
+/// 统一混合检索核心（W0-8）：FTS 全表 + 实体向量 RRF 融合 + 真双时态拦截与 Fail-Closed 三态契约 + 服务端 `known_by` POV 过滤 + 图邻域硬预算扩展 + revision 缓存。
+#[allow(clippy::too_many_arguments)]
+pub async fn canon_search_with_bitemporal_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    query: String,
+    entity_type: Option<String>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    limit: Option<usize>,
+    budget_ms: Option<u64>,
+    query_embedding: Option<Vec<f32>>,
+    pov_character: Option<String>,
+    include_story_invalidated: Option<bool>,
+    strict_bitemporal: Option<bool>,
+) -> Result<CanonSearchResponse, String> {
     let trimmed = query.trim();
     let top_k = limit.unwrap_or(10).clamp(1, 50);
+    let include_invalidated = include_story_invalidated.unwrap_or(false);
+    let strict_mode = strict_bitemporal.unwrap_or(false);
 
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
@@ -923,6 +1072,7 @@ pub async fn canon_search_with_pov_impl(
             graph_truncated: false,
             truncation_reason: None,
             degraded: false,
+            temporal_index_status: Some(TemporalIndexStatus::Verified.as_str().to_string()),
         });
     }
 
@@ -944,6 +1094,8 @@ pub async fn canon_search_with_pov_impl(
         top_k,
         vec_hash,
         pov_norm,
+        include_invalidated,
+        strict_mode,
         rev,
     );
 
@@ -956,6 +1108,7 @@ pub async fn canon_search_with_pov_impl(
                 graph_truncated: false,
                 truncation_reason: None,
                 degraded: false,
+                temporal_index_status: Some(TemporalIndexStatus::Verified.as_str().to_string()),
             });
         }
     }
@@ -974,69 +1127,39 @@ pub async fn canon_search_with_pov_impl(
     let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
     let mut maps = load_search_maps(backend.as_ref(), &fused).await?;
     let maps_degraded = maps.degraded;
-    let mut bundle = build_seed_search_hits(
+    let edges_degraded = maps.edges_degraded;
+    let bundle = build_seed_search_hits(
         fused,
         &mut maps,
         chapter_min,
         chapter_max,
         entity_type_norm.as_deref(),
         pov_norm,
+        include_invalidated,
         top_k,
     );
 
-    let allow_entity_graph = !matches!(entity_type_norm.as_deref(), Some("episode") | Some("edge"));
-    // 当基础检索已填满 top_k（或无种子实体且未指定 0ms 截断探针）时跳过全图加载与 BFS 构建；
-    // 显式 budget_ms == Some(0) 仍保留截断语义（内部在访问 DB 前立即返回）。
-    let need_graph_expansion = allow_entity_graph
-        && (budget_ms == Some(0)
-            || (bundle.hits.len() < top_k && !bundle.seed_entity_ids.is_empty()));
-    let graph_outcome = if need_graph_expansion {
-        expand_graph_neighborhood_within_budget(
-            backend.as_ref(),
-            &bundle.seed_entity_ids,
-            chapter_max,
-            budget_ms,
-            pov_norm,
-        )
-        .await
-    } else {
-        GraphExpansionOutcome {
-            neighbor_ids: Vec::new(),
-            truncated: false,
-            reason: None,
-        }
-    };
-
-    let neighbor_degraded = append_graph_neighbor_hits(
-        backend.as_ref(),
-        &graph_outcome.neighbor_ids,
-        &mut bundle.hits,
-        chapter_min,
-        chapter_max,
-        entity_type_norm.as_deref(),
-        top_k,
-    )
-    .await?;
-
-    // DEF-044: 任一检索/水合阶段发生错误降级时禁止将不完整/空结果写入 revision 缓存，防止永久投毒。
-    let degraded = fts_degraded || vec_degraded || maps_degraded || neighbor_degraded;
-    if !graph_outcome.truncated && !degraded {
-        state.put_cached_search(
-            &project_id,
+    finalize_canon_search_with_graph(
+        FinalizeGraphSearchParams {
+            state,
+            backend: backend.as_ref(),
+            project_id: &project_id,
             cache_key,
-            bundle.fused_kept,
-            bundle.hits.clone(),
-        );
-    }
-
-    Ok(CanonSearchResponse {
-        hits: bundle.hits,
-        cache_hit: false,
-        max_revision: rev,
-        graph_truncated: graph_outcome.truncated,
-        truncation_reason: graph_outcome.reason,
-        degraded,
-    })
+            rev,
+            entity_type_norm: entity_type_norm.as_deref(),
+            chapter_min,
+            chapter_max,
+            pov_norm,
+            include_invalidated,
+            strict_mode,
+            budget_ms,
+            top_k,
+            base_degraded: fts_degraded || vec_degraded || maps_degraded,
+            edges_degraded,
+        },
+        bundle,
+    )
+    .await
 }
 
 #[cfg(test)]

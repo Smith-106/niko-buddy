@@ -697,10 +697,10 @@ async fn commands_core_hit_builders_search_maps_and_neighbor_degraded_paths() {
 
     let mut edge = CanonEdge::new("ed1", "a", "b", "p", EdgeKind::WorldFact);
     edge.beat_label = Some("高潮".into());
-    let ed_hit = build_edge_hit(edge.clone(), 0.4).unwrap();
+    let ed_hit = build_edge_hit(edge.clone(), 0.4, BitemporalValidity::Active).unwrap();
     assert!(ed_hit.snippet.contains("[高潮]"));
     edge.archived = true;
-    assert!(build_edge_hit(edge, 0.4).is_none());
+    assert!(build_edge_hit(edge, 0.4, BitemporalValidity::Active).is_none());
 
     // 2) load_search_maps with unknown kind + corrupt JSON for all three tables
     let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
@@ -891,6 +891,7 @@ async fn commands_core_search_impl_cache_empty_budget_and_seed_filters() {
         episodes: HashMap::new(),
         edges: HashMap::new(),
         degraded: false,
+        edges_degraded: false,
     };
     maps.entities.insert(
         "entity::e1".into(),
@@ -914,7 +915,7 @@ async fn commands_core_search_impl_cache_empty_budget_and_seed_filters() {
             chapter_distance: 0,
         },
     ];
-    let bundle = build_seed_search_hits(fused, &mut maps, Some(5), None, None, None, 5);
+    let bundle = build_seed_search_hits(fused, &mut maps, Some(5), None, None, None, false, 5);
     assert!(bundle.hits.is_empty());
 }
 
@@ -1038,6 +1039,7 @@ async fn w3b_commands_core_error_propagation_and_rollback_paths() {
         snippet: String::new(),
         reference_chapter: Some(1),
         score: 1.0,
+        temporal_status: None,
     }];
     let deg = append_graph_neighbor_hits(
         backend.as_ref(),
@@ -1078,10 +1080,11 @@ async fn w3b_core_helpers_compaction_and_graph_budget_edges() {
 
     // 2) 空 seeds 早退
     let empty =
-        expand_graph_neighborhood_within_budget(backend.as_ref(), &[], None, Some(50), None).await;
+        expand_graph_neighborhood_within_budget(backend.as_ref(), &[], None, Some(50), None, false)
+            .await;
     assert!(!empty.truncated && empty.neighbor_ids.is_empty());
 
-    // 3) query_edges_bitemporal 报错 fallback
+    // 3) query_edges_bitemporal 报错 fallback（W0-8: 必须标记 temporal_index_unavailable）
     backend.set_faults(FaultFlags {
         fail_query_bitemporal: true,
         ..Default::default()
@@ -1092,9 +1095,12 @@ async fn w3b_core_helpers_compaction_and_graph_budget_edges() {
         None,
         Some(50),
         None,
+        false,
     )
     .await;
     assert!(err_out.truncated && err_out.reason.is_some());
+    assert!(err_out.temporal_index_unavailable);
+    assert!(err_out.temporal_index_error.is_some());
 
     // 4) 加载耗时超过 budget 触发截断
     backend.set_faults(FaultFlags {
@@ -1107,6 +1113,7 @@ async fn w3b_core_helpers_compaction_and_graph_budget_edges() {
         None,
         Some(5),
         None,
+        false,
     )
     .await;
     assert!(sleep_out.truncated);
@@ -1131,7 +1138,159 @@ async fn w3b_core_helpers_compaction_and_graph_budget_edges() {
         None,
         Some(2000),
         None,
+        false,
     )
     .await;
     assert!(fan_out.truncated);
+}
+
+#[tokio::test]
+async fn w0_8_bitemporal_blocks_future_edges_and_enforces_fail_closed_contract() {
+    let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
+    let state = FaultCanonBackend::state_for(backend.clone());
+    let pid = "mem://w0-8-bitemporal".to_string();
+
+    backend
+        .upsert_entities(&[CanonEntity::new("hero", "character", "林渊", 1)])
+        .await
+        .unwrap();
+
+    // 1) 活跃边（valid_at=1）
+    let mut active_edge =
+        CanonEdge::new("edge-active", "hero", "玄铁剑", "持有", EdgeKind::WorldFact);
+    active_edge.valid_at = Some(1);
+    active_edge.source_chapter = Some(1);
+    // 2) 未来边（valid_at=10，第 5 章不可见，必须被 NotYetValid 拦截）
+    let mut future_edge =
+        CanonEdge::new("edge-future", "hero", "星辰剑", "持有", EdgeKind::WorldFact);
+    future_edge.valid_at = Some(10);
+    future_edge.source_chapter = Some(1);
+    // 3) 故事内已失效边（valid_at=1, invalid_at=4，第 5 章默认过滤，include_story_invalidated=true 时可见）
+    let mut invalid_edge =
+        CanonEdge::new("edge-broken", "hero", "断铁剑", "持有", EdgeKind::WorldFact);
+    invalid_edge.valid_at = Some(1);
+    invalid_edge.invalid_at = Some(4);
+    invalid_edge.source_chapter = Some(1);
+
+    backend.upsert_edge(active_edge).await.unwrap();
+    backend.upsert_edge(future_edge).await.unwrap();
+    backend.upsert_edge(invalid_edge).await.unwrap();
+
+    // 默认检索（chapter_max = 5，include_story_invalidated = None）：仅返回 active，拦截 NotYetValid 与 StoryInvalidated
+    let res_default = canon_search_with_bitemporal_impl(
+        &state,
+        pid.clone(),
+        "持有".into(),
+        Some("edge".into()),
+        None,
+        Some(5),
+        Some(10),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_default.temporal_index_status.as_deref(),
+        Some("verified")
+    );
+    let ids_default: Vec<&str> = res_default.hits.iter().map(|h| h.id.as_str()).collect();
+    assert!(ids_default.contains(&"edge-active"));
+    assert!(
+        !ids_default.contains(&"edge-future"),
+        "NotYetValid future edge must never leak"
+    );
+    assert!(
+        !ids_default.contains(&"edge-broken"),
+        "StoryInvalidated edge filtered by default"
+    );
+    let active_hit = res_default
+        .hits
+        .iter()
+        .find(|h| h.id == "edge-active")
+        .unwrap();
+    assert_eq!(active_hit.temporal_status.as_deref(), Some("active"));
+
+    // include_story_invalidated = Some(true)：允许召回 StoryInvalidated 并标注 temporal_status，但仍拦截 NotYetValid
+    let res_hist = canon_search_with_bitemporal_impl(
+        &state,
+        pid.clone(),
+        "持有".into(),
+        Some("edge".into()),
+        None,
+        Some(5),
+        Some(10),
+        None,
+        None,
+        None,
+        Some(true),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !res_hist.cache_hit,
+        "cache key must distinguish include_story_invalidated"
+    );
+    let broken_hit = res_hist
+        .hits
+        .iter()
+        .find(|h| h.id == "edge-broken")
+        .unwrap();
+    assert_eq!(
+        broken_hit.temporal_status.as_deref(),
+        Some("story_invalidated")
+    );
+    assert!(!res_hist.hits.iter().any(|h| h.id == "edge-future"));
+
+    // 双时态索引故障：默认降级返回 degraded=true + temporal_index_status="unavailable"
+    backend.set_faults(FaultFlags {
+        fail_query_bitemporal: true,
+        ..Default::default()
+    });
+    let res_degraded = canon_search_with_bitemporal_impl(
+        &state,
+        pid.clone(),
+        "林渊".into(),
+        None,
+        None,
+        Some(5),
+        Some(10),
+        None,
+        None,
+        None,
+        None,
+        Some(false),
+    )
+    .await
+    .unwrap();
+    assert!(res_degraded.degraded);
+    assert_eq!(
+        res_degraded.temporal_index_status.as_deref(),
+        Some("unavailable")
+    );
+
+    // strict_bitemporal = Some(true)：Fail-Closed 直接返回 Err
+    let res_strict = canon_search_with_bitemporal_impl(
+        &state,
+        pid,
+        "林渊".into(),
+        None,
+        None,
+        Some(5),
+        Some(10),
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+    )
+    .await;
+    assert!(res_strict.is_err());
+    assert!(res_strict
+        .unwrap_err()
+        .contains("bitemporal_index_unavailable"));
 }

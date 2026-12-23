@@ -22,6 +22,8 @@ export interface ContextFirewallSourceMeta {
   trustScore?: number
   /** 最低准入信任分阈值，默认 0.3。 */
   minTrustScore?: number
+  /** W0-8: 双时态索引核验状态；`unavailable` 时自动加注 `[时序未核验，仅参考]` 并禁入 P0 硬注入。 */
+  temporalIndexStatus?: "verified" | "unavailable"
 }
 
 export interface ContextFirewallStrippedSegment {
@@ -55,7 +57,13 @@ export interface ContextFirewallResult {
   originalLength: number
   /** 清洗后保留字符数。 */
   retainedLength: number
+  /** W0-8: 双时态索引不可用时为 true（已降级为仅参考）。 */
+  temporalUnverified?: boolean
+  /** W0-8: 是否允许作为 P0 高置信硬注入（双时态未核验时为 false）。 */
+  p0HardInjectionAllowed?: boolean
 }
+
+const TEMPORAL_UNVERIFIED_PREFIX = "[时序未核验，仅参考]"
 
 /**
  * 可信防火墙最低保留阈值（刻意低于 0.5/0.6，仅拦截 blocked=0.0 等低可信条目）：
@@ -213,6 +221,30 @@ function matchInjectionRule(sentence: string): ContextFirewallRuleReason | null 
   return null
 }
 
+function applyTemporalUnverifiedAnnotation(
+  text: string,
+  temporalUnverified: boolean,
+): string {
+  if (!temporalUnverified) return text
+  const trimmed = text.trim()
+  if (!trimmed) return text
+  if (trimmed.startsWith(TEMPORAL_UNVERIFIED_PREFIX)) return text
+  return `${TEMPORAL_UNVERIFIED_PREFIX} ${trimmed}`
+}
+
+function temporalFlags(temporalUnverified: boolean): {
+  temporalUnverified?: boolean
+  p0HardInjectionAllowed?: boolean
+} {
+  return temporalUnverified ? { temporalUnverified: true, p0HardInjectionAllowed: false } : {}
+}
+
+function resolveMinTrustScore(meta?: ContextFirewallSourceMeta): number {
+  return typeof meta?.minTrustScore === "number" && Number.isFinite(meta.minTrustScore)
+    ? Math.max(0, Math.min(1, meta.minTrustScore))
+    : DEFAULT_MIN_TRUST_SCORE
+}
+
 /**
  * 句级防注入清洗 + 来源信任门控。
  * - 若来源信任分低于阈值（或为 blocked），直接整段拦截（allowed=false, sanitizedText=""）。
@@ -223,11 +255,11 @@ export function sanitizeContextWithFirewall(
   sourceMeta?: ContextFirewallSourceMeta,
 ): ContextFirewallResult {
   const originalLength = text.length
-  const trustScore = resolveTrustScore(sourceMeta)
-  const minTrust =
-    typeof sourceMeta?.minTrustScore === "number" && Number.isFinite(sourceMeta.minTrustScore)
-      ? Math.max(0, Math.min(1, sourceMeta.minTrustScore))
-      : DEFAULT_MIN_TRUST_SCORE
+  const temporalUnverified = sourceMeta?.temporalIndexStatus === "unavailable"
+  const rawTrustScore = resolveTrustScore(sourceMeta)
+  const trustScore = temporalUnverified ? Math.min(rawTrustScore, 0.5) : rawTrustScore
+  const minTrust = resolveMinTrustScore(sourceMeta)
+  const tFlags = temporalFlags(temporalUnverified)
 
   if (trustScore < minTrust || String(sourceMeta?.trustGrade ?? "").toLowerCase() === "blocked") {
     return {
@@ -240,6 +272,7 @@ export function sanitizeContextWithFirewall(
       flaggedReasons: originalLength > 0 ? ["trust_blocked"] : [],
       originalLength,
       retainedLength: 0,
+      ...tFlags,
     }
   }
 
@@ -254,22 +287,20 @@ export function sanitizeContextWithFirewall(
       flaggedReasons: [],
       originalLength,
       retainedLength: text.length,
+      ...tFlags,
     }
   }
 
   const strippedSegments: ContextFirewallStrippedSegment[] = []
   const reasonSet = new Set<ContextFirewallRuleReason>()
   const rebuiltLines: string[] = []
-  const lines = splitLinesPreservingOrder(text)
-
-  for (const { line, ending } of lines) {
+  for (const { line, ending } of splitLinesPreservingOrder(text)) {
     if (!line.trim()) {
       rebuiltLines.push(line + ending)
       continue
     }
-    const sentences = splitSentencesInLine(line)
     const keptSentences: string[] = []
-    for (const sentence of sentences) {
+    for (const sentence of splitSentencesInLine(line)) {
       const hitReason = matchInjectionRule(sentence)
       if (hitReason) {
         strippedSegments.push({ sentence: sentence.trim(), reason: hitReason })
@@ -279,26 +310,11 @@ export function sanitizeContextWithFirewall(
       }
     }
     const cleanLine = keptSentences.join("").trimEnd()
-    if (cleanLine.trim().length > 0) {
-      rebuiltLines.push(cleanLine + ending)
-    }
+    if (cleanLine.trim().length > 0) rebuiltLines.push(cleanLine + ending)
   }
 
-  if (strippedSegments.length === 0) {
-    return {
-      sanitizedText: text,
-      allowed: true,
-      blockedByTrust: false,
-      trustScore,
-      strippedCount: 0,
-      strippedSegments: [],
-      flaggedReasons: [],
-      originalLength,
-      retainedLength: text.length,
-    }
-  }
-
-  const sanitizedText = rebuiltLines.join("").trim()
+  const baseText = strippedSegments.length === 0 ? text : rebuiltLines.join("").trim()
+  const sanitizedText = applyTemporalUnverifiedAnnotation(baseText, temporalUnverified)
   return {
     sanitizedText,
     allowed: true,
@@ -309,6 +325,39 @@ export function sanitizeContextWithFirewall(
     flaggedReasons: [...reasonSet],
     originalLength,
     retainedLength: sanitizedText.length,
+    ...tFlags,
+  }
+}
+
+/** 供上下文检索直接调用的 Canon 命中清洗辅助（降低调用方圈复杂度并统一传递双时态未核验状态）。 */
+export function sanitizeCanonSnippetWithFirewall(
+  rawSnippet: string,
+  temporalIndexUnavailable?: boolean,
+): { skip: boolean; snippet: string } {
+  const fw = sanitizeContextWithFirewall(rawSnippet, {
+    sourceType: "canon",
+    ...(temporalIndexUnavailable ? { temporalIndexStatus: "unavailable" as const } : {}),
+  })
+  if (fw.blockedByTrust) return { skip: true, snippet: "" }
+  const snippet = fw.strippedCount > 0 || fw.temporalUnverified ? fw.sanitizedText : rawSnippet
+  if (fw.strippedCount > 0 && !snippet && rawSnippet.trim().length > 0) {
+    return { skip: true, snippet: "" }
+  }
+  return { skip: false, snippet }
+}
+
+function applyFirewallTextPatch<T extends { title?: string; snippet?: string }>(
+  item: T,
+  fw: ReturnType<typeof sanitizeContextWithFirewall>,
+  titleFw: ReturnType<typeof sanitizeContextWithFirewall> | null,
+): T {
+  const snippetChanged = fw.strippedCount > 0 || fw.temporalUnverified
+  const titleChanged = Boolean(titleFw && titleFw.strippedCount > 0)
+  if (!snippetChanged && !titleChanged) return item
+  return {
+    ...item,
+    ...(snippetChanged ? { snippet: fw.sanitizedText } : {}),
+    ...(titleChanged && titleFw ? { title: titleFw.sanitizedText } : {}),
   }
 }
 
@@ -349,15 +398,7 @@ export function sanitizeRetrievalBatchWithFirewall<
     if (fw.strippedCount > 0 && !fw.sanitizedText && rawSnippet.trim().length > 0) {
       continue
     }
-    if (fw.strippedCount > 0 || (titleFw && titleFw.strippedCount > 0)) {
-      out.push({
-        ...item,
-        ...(fw.strippedCount > 0 ? { snippet: fw.sanitizedText } : {}),
-        ...(titleFw && titleFw.strippedCount > 0 ? { title: titleFw.sanitizedText } : {}),
-      })
-      continue
-    }
-    out.push(item)
+    out.push(applyFirewallTextPatch(item, fw, titleFw))
   }
 
   return { items: out, totalStripped, blockedCount }

@@ -689,9 +689,13 @@ describe("wave3 coverage: llm-request-attempt.ts", () => {
       }
     }
 
-    // 场景 1: 429 但 res.text() 抛错 → L127 直接返回原 res
-    const badTextRes = new Response("busy", { status: 429, statusText: "Too Many Requests" })
-    vi.spyOn(badTextRes, "text").mockRejectedValueOnce(new Error("stream broke"))
+    // 场景 1: 429 但流读体抛错 → L127 直接返回原 res
+    const badTextStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("stream broke"))
+      },
+    })
+    const badTextRes = new Response(badTextStream, { status: 429, statusText: "Too Many Requests" })
     mocks.httpFetch.mockResolvedValueOnce(badTextRes)
     const r1 = await sendRequestWithRetries(baseDeps(), { method: "POST" })
     expect(r1).toBe(badTextRes)
@@ -1750,8 +1754,8 @@ describe("wave3 coverage: llm-client.ts", () => {
   it("覆盖空消息 est=0 预算分支 (L616-617)、OOM 收缩耗尽仍失败 (L684-685)、空 token/onBadJson/onCancelError (L776/L779-782/L792)", async () => {
     // 1. 空消息 + promptLimitTokens → L616 false 分支；空消息无 promptLimitTokens → L617 false 分支
     mocks.httpFetch
-      .mockResolvedValueOnce(new Response(makeSseStream(['data: {"choices":[{"delta":{"content":""}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n\n']), { status: 200 }))
-      .mockResolvedValueOnce(new Response(makeSseStream(['data: {"choices":[{"delta":{"content":"ok2"}}]}\n\n']), { status: 200 }))
+      .mockResolvedValueOnce(new Response(makeSseStream(['data: {"choices":[{"delta":{"content":""}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']), { status: 200 }))
+      .mockResolvedValueOnce(new Response(makeSseStream(['data: {"choices":[{"delta":{"content":"ok2"}}]}\n\ndata: [DONE]\n\n']), { status: 200 }))
 
     const onDone1 = vi.fn()
     await streamChat(
@@ -1874,7 +1878,7 @@ describe("wave3 coverage: llm-client.ts", () => {
       async pull(controller) {
         if (!sent) {
           sent = true
-          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'))
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'))
           return
         }
         await dChunk.promise

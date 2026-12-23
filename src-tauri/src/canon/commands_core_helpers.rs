@@ -47,6 +47,7 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
     chapter_max: Option<i32>,
     budget_ms: Option<u64>,
     pov_norm: Option<&str>,
+    include_story_invalidated: bool,
 ) -> GraphExpansionOutcome {
     let effective_budget_ms = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
     if effective_budget_ms == 0 {
@@ -54,6 +55,8 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
             neighbor_ids: Vec::new(),
             truncated: true,
             reason: Some("graph neighborhood search exceeded 0ms budget".to_string()),
+            temporal_index_unavailable: false,
+            temporal_index_error: None,
         };
     }
     if seed_entity_ids.is_empty() {
@@ -61,6 +64,8 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
             neighbor_ids: Vec::new(),
             truncated: false,
             reason: None,
+            temporal_index_unavailable: false,
+            temporal_index_error: None,
         };
     }
 
@@ -70,10 +75,16 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
         .query_edges_bitemporal(
             &CanonEdgeFilter {
                 valid_at_chapter: chapter_max,
+                include_invalidated: if include_story_invalidated {
+                    Some(true)
+                } else {
+                    None
+                },
                 ..Default::default()
             },
             &BitemporalFilter {
                 at_chapter: chapter_max,
+                include_story_invalidated,
                 ..Default::default()
             },
         )
@@ -85,6 +96,8 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
                 neighbor_ids: Vec::new(),
                 truncated: true,
                 reason: Some(format!("graph neighborhood store fallback: {err}")),
+                temporal_index_unavailable: true,
+                temporal_index_error: Some(err),
             };
         }
     };
@@ -101,6 +114,8 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
                 "graph neighborhood load exceeded {}ms budget",
                 effective_budget_ms
             )),
+            temporal_index_unavailable: false,
+            temporal_index_error: None,
         };
     }
     if edges.is_empty() {
@@ -108,6 +123,8 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
             neighbor_ids: Vec::new(),
             truncated: false,
             reason: None,
+            temporal_index_unavailable: false,
+            temporal_index_error: None,
         };
     }
 
@@ -151,5 +168,7 @@ pub(super) async fn expand_graph_neighborhood_within_budget(
         neighbor_ids,
         truncated,
         reason,
+        temporal_index_unavailable: false,
+        temporal_index_error: None,
     }
 }

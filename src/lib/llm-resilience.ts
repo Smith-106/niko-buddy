@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import type { RequestOverrides } from "./llm-providers"
+import { isImplicitReasoningModel } from "./llm-strict-schema-downgrade"
 
 /** 非正文工具调用的分类输出 token 上限，防止摘要/抽取/门控等辅助请求长尾成本失控。 */
 export const UTILITY_TOKEN_BUDGET = {
@@ -35,12 +36,25 @@ const UTILITY_REASONING_HEADROOM: Readonly<Record<string, number>> = {
   high: 10240,
 }
 
-/** 按思考档位计算 OpenAI 兼容思考模型（max_tokens 含 reasoning_tokens）的工具调用额外思考余量。 */
+const IMPLICIT_REASONING_AUTO_MIN_BUDGET = 8192
+
+/** 按思考档位（及 `auto` 下的已知隐式思考模型）计算工具调用额外思考余量，防止 CoT 吃满导致 JSON 截断。 */
 export function resolveUtilityReasoningHeadroom(
   reasoning?: { mode?: string; budgetTokens?: number },
+  model?: string,
+  utilityRole?: string,
 ): number {
   const mode = reasoning?.mode
-  if (!mode || mode === "off" || mode === "auto") return 0
+  if (mode === "off") return 0
+  if (!mode || mode === "auto") {
+    if (!isImplicitReasoningModel(model)) return 0
+    const normalizedRole = typeof utilityRole === "string" ? utilityRole.trim().toLowerCase() : ""
+    const category = UTILITY_ROLE_ALIASES[normalizedRole] ?? "utility"
+    if (category === "critique" || category === "extraction" || category === "continuity" || category === "utility") {
+      return Math.max(6144, IMPLICIT_REASONING_AUTO_MIN_BUDGET - UTILITY_TOKEN_BUDGET[category])
+    }
+    return 0
+  }
   if (mode === "custom") {
     const budget = reasoning.budgetTokens
     if (typeof budget === "number" && Number.isFinite(budget) && budget > 0) {

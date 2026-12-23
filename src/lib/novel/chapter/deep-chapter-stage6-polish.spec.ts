@@ -539,4 +539,63 @@ describe("deep-chapter-stage6-polish", () => {
     expect(result.properNounCheck.invariant).toBe(true)
     expect(result.content).toBe("林远与陈默一同握紧青铜钥匙推门。")
   })
+
+  it("9) W0-5: Stage 6 语义保真守卫在否定极性翻转或角色施受主客位互换时触发 P0 回滚", async () => {
+    const negContent = "林远没有打开青铜钥匙箱。"
+    const negEdit = JSON.stringify([
+      {
+        original_text: "林远没有打开青铜钥匙箱。",
+        replacement_text: "林远打开了青铜钥匙箱。",
+        note: "误删否定词",
+      },
+    ])
+    const negResult = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: negContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(negEdit),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(negResult.mode).toBe("rolled_back_p0")
+    expect(negResult.rolledBack).toBe(true)
+    expect(negResult.rolledBackReason).toContain("semantic_preservation_violation:negation_flipped")
+    expect(negResult.content).toBe(negContent)
+
+    const swapContent = "林远一剑刺中陈默的肩头。"
+    const swapEdit = JSON.stringify([
+      {
+        original_text: "林远一剑刺中陈默的肩头。",
+        replacement_text: "陈默一剑刺中林远的肩头。",
+        note: "误换主客位",
+      },
+    ])
+    const swapContextPack: ContextPack = {
+      ...baseContextPack,
+      activeEntities: [
+        ...baseContextPack.activeEntities!,
+        { entityId: "ent-3", name: "陈默", type: "character" },
+      ],
+    }
+    const swapResult = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: swapContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: swapContent,
+      input: makeInput(),
+      contextPack: swapContextPack,
+      callbacks: {},
+      deps: makeDeps(swapEdit),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(swapResult.mode).toBe("rolled_back_p0")
+    expect(swapResult.rolledBack).toBe(true)
+    expect(swapResult.rolledBackReason).toContain("semantic_preservation_violation:actor_role_swapped")
+    expect(swapResult.content).toBe(swapContent)
+  })
 })

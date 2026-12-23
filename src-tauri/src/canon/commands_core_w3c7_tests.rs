@@ -200,6 +200,7 @@ async fn w3c7_expand_graph_neighborhood_hits_loop_budget_truncation() {
         None,
         Some(2),
         None,
+        false,
     )
     .await;
     assert!(outcome.truncated);
@@ -222,6 +223,6 @@ async fn w3c9_empty_entities_unloaded_and_whitespace_beat_label() {
     // Targets commands_core.rs L610-612: whitespace-only beat_label is omitted from snippet.
     let mut edge = CanonEdge::new("e-ws-label", "s", "t", "rel", EdgeKind::WorldFact);
     edge.beat_label = Some("   ".to_string());
-    let hit = build_edge_hit(edge, 0.5).unwrap();
+    let hit = build_edge_hit(edge, 0.5, BitemporalValidity::Active).unwrap();
     assert!(!hit.snippet.contains('['));
 }

@@ -58,6 +58,10 @@ export function parseGoogleLine(line: string, preParsed?: unknown): string | nul
   return out.length > 0 ? out : null
 }
 
+function positiveFiniteOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
+}
+
 export function extractGoogleUsage(line: string, preParsed?: unknown): StreamUsage | null {
   let parsed: {
     usageMetadata?: {
@@ -82,15 +86,19 @@ export function extractGoogleUsage(line: string, preParsed?: unknown): StreamUsa
     }
     parsed = sse.value as typeof parsed
   }
-  if (parsed?.usageMetadata) {
-    const cached = parsed.usageMetadata.cachedContentTokenCount
-    return {
-      input: parsed.usageMetadata.promptTokenCount ?? 0,
-      output: (parsed.usageMetadata.candidatesTokenCount ?? 0) + (parsed.usageMetadata.thoughtsTokenCount ?? 0),
-      ...(typeof cached === "number" && Number.isFinite(cached) && cached >= 0 ? { cachedInput: cached } : {}),
-    }
+  const meta = parsed?.usageMetadata
+  if (!meta) return null
+  const input = positiveFiniteOrZero(meta.promptTokenCount)
+  const output = positiveFiniteOrZero(meta.candidatesTokenCount) + positiveFiniteOrZero(meta.thoughtsTokenCount)
+  const cached = meta.cachedContentTokenCount
+  const hasValidCached = typeof cached === "number" && Number.isFinite(cached) && cached >= 0
+  // W0-3: usageMetadata 所有数值字段均缺省或全为 0 时返回 null，避免 0/0 脏帧污染 usage 统计。
+  if (input === 0 && output === 0 && !(hasValidCached && cached > 0)) return null
+  return {
+    input,
+    output,
+    ...(hasValidCached ? { cachedInput: cached } : {}),
   }
-  return null
 }
 
 function toGoogleParts(content: string | ContentBlock[]): unknown[] {

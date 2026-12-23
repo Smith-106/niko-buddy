@@ -111,8 +111,54 @@ const URL_RE = /https?:\/\/[^\s，。]+|www\.[^\s，。]+/g
 /** 正则: 数字 (含小数点/百分号/年月日) */
 const NUMBER_RE = /\d+(?:年|月|日|号)|[\d０-９]+(?:年|月|日|号)|\d+(?:\.\d+)?%?|\d+/g
 
-/** 正则: 引号引用 (中文全角引号 + ASCII 引号) */
-const QUOTE_RE = /((?:[“”‘’「」]|["'])[^"'“”‘’「」\n]{2,80}(?:[“”‘’「」]|["']))/g
+/** 单段成对引号最大锁定长度（W0-5：自旧正则 80 字放宽至 800 字，根治长对白漏锁） */
+const MAX_PAIRED_QUOTE_LENGTH = 800
+const MIN_PAIRED_QUOTE_INNER_LENGTH = 2
+
+const QUOTE_OPEN_TO_CLOSE: Readonly<Record<string, string>> = {
+  "“": "”",
+  "「": "」",
+  "『": "』",
+  "‘": "’",
+  '"': '"',
+}
+
+const QUOTE_CLOSERS = new Set(["”", "」", "』", "’"])
+
+/**
+ * 成对开闭引号栈扫描器（支持 `“…”`、`「…」`、`『…』`、`‘…’` 及双引号 `"..."` 嵌套配对，
+ * 单段上限 800 字，按换行重置防未闭合引号跨段吞噬）。
+ */
+function collectPairedQuotes(text: string): { value: string; at: number }[] {
+  const out: { value: string; at: number }[] = []
+  const stack: Array<{ expectedCloser: string; startIdx: number }> = []
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === "\n" || ch === "\r") {
+      stack.length = 0
+      continue
+    }
+    const top = stack[stack.length - 1]
+    if (top && ch === top.expectedCloser) {
+      stack.pop()
+      if (stack.length === 0) {
+        const len = i - top.startIdx + 1
+        const innerLen = len - 2
+        if (innerLen >= MIN_PAIRED_QUOTE_INNER_LENGTH && len <= MAX_PAIRED_QUOTE_LENGTH) {
+          out.push({ value: text.slice(top.startIdx, i + 1), at: top.startIdx })
+        }
+      }
+      continue
+    }
+    if (ch in QUOTE_OPEN_TO_CLOSE) {
+      stack.push({ expectedCloser: QUOTE_OPEN_TO_CLOSE[ch], startIdx: i })
+      continue
+    }
+    // 忽略孤立闭合引号
+    if (QUOTE_CLOSERS.has(ch)) continue
+  }
+  return out
+}
 
 /** 时间词 (中文叙事常用) */
 const TIME_PHRASES = [
@@ -166,8 +212,8 @@ export function lockProtectedSpans(
   for (const c of collectMatches(rawText, URL_RE)) collected.push({ kind: "url", value: c.value, at: c.at })
   // 2. 数字/年份
   for (const c of collectMatches(rawText, NUMBER_RE)) collected.push({ kind: "number", value: c.value, at: c.at })
-  // 3. 引号引用 (取整体含引号)
-  for (const c of collectMatches(rawText, QUOTE_RE)) collected.push({ kind: "quote", value: c.value, at: c.at })
+  // 3. 引号引用 (成对开闭引号栈扫描，支持嵌套与长对白至 800 字)
+  for (const c of collectPairedQuotes(rawText)) collected.push({ kind: "quote", value: c.value, at: c.at })
   // 4. 角色名 (长名优先)
   const names = [...PRESERVE_CHARACTER_NAMES].sort((a, b) => b.length - a.length)
   for (const name of names) {

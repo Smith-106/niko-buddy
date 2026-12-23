@@ -386,6 +386,7 @@ export interface RawCanonSearchHit {
   snippet: string
   reference_chapter?: number | null
   score: number
+  temporal_status?: string | null
 }
 
 /** Rust `CanonSearchResponse` 的原始返回体。 */
@@ -395,6 +396,8 @@ export interface CanonSearchResponseRaw {
   max_revision: number
   /** DEF-044: 后端召回/水化发生降级时为 true，提醒上层结果可能不完整。 */
   degraded?: boolean
+  /** W0-8: 双时态边索引核验状态（`"verified"` | `"unavailable"`）。 */
+  temporal_index_status?: string | null
 }
 
 /** 前端消费的 Canon 混合检索投影命中（F-13 边界：无 `known_by`/`digest`）。 */
@@ -406,6 +409,43 @@ export interface CanonSearchHit {
   snippet: string
   referenceChapter?: number
   score: number
+  temporalStatus?: string
+  /** W0-8: 当后端返回 `temporal_index_status === "unavailable"` 时置 true，禁入 P0 高置信硬注入。 */
+  temporalIndexUnavailable?: boolean
+}
+
+function mapRawCanonSearchHit(h: RawCanonSearchHit, temporalIndexUnavailable: boolean): CanonSearchHit {
+  return {
+    id: h.id,
+    kind: h.kind,
+    entityType: h.entity_type,
+    title: h.title,
+    snippet: h.snippet,
+    ...(typeof h.reference_chapter === "number" ? { referenceChapter: h.reference_chapter } : {}),
+    score: typeof h.score === "number" ? h.score : 0,
+    ...(h.temporal_status ? { temporalStatus: h.temporal_status } : {}),
+    ...(temporalIndexUnavailable ? { temporalIndexUnavailable: true } : {}),
+  }
+}
+
+function buildCanonSearchArgs(
+  projectPath: string,
+  query: string,
+  options?: Parameters<typeof searchCanonHybrid>[2],
+): TauriIpcCommandArgs<"canon_search"> {
+  return {
+    projectId: projectPath,
+    query: query.trim(),
+    entityType: options?.entityType ?? null,
+    chapterMin: options?.chapterMin ?? null,
+    chapterMax: options?.chapterMax ?? null,
+    limit: options?.limit ?? 8,
+    ...(typeof options?.budgetMs === "number" ? { budgetMs: options.budgetMs } : {}),
+    ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
+    ...(options?.povCharacter?.trim() ? { povCharacter: options.povCharacter.trim() } : {}),
+    ...(options?.includeStoryInvalidated !== undefined ? { includeStoryInvalidated: options.includeStoryInvalidated } : {}),
+    ...(options?.strictBitemporal !== undefined ? { strictBitemporal: options.strictBitemporal } : {}),
+  }
 }
 
 /**
@@ -424,8 +464,17 @@ export async function searchCanonHybrid(
     queryEmbedding?: number[]
     /** 可选 POV 角色标识，透传 Rust 侧按 `known_by` 过滤（F-13：响应体不暴露 `known_by`）。 */
     povCharacter?: string
-    /** 可选元数据回调：当 Rust 返回 `degraded` 或 `graph_truncated` 时向上游报告检索缺口。 */
-    onMeta?: (meta: { degraded: boolean; graphTruncated: boolean; truncationReason?: string | null }) => void
+    /** W0-8: 是否允许返回故事内已失效边（历史正史回忆）。 */
+    includeStoryInvalidated?: boolean
+    /** W0-8: 严格双时态模式，边索引不可用时 Fail-Closed 抛错。 */
+    strictBitemporal?: boolean
+    /** 可选元数据回调：当 Rust 返回 `degraded`、`graph_truncated` 或 `temporal_index_status === "unavailable"` 时向上游报告检索缺口。 */
+    onMeta?: (meta: {
+      degraded: boolean
+      graphTruncated: boolean
+      truncationReason?: string | null
+      temporalIndexStatus?: "verified" | "unavailable"
+    }) => void
   },
 ): Promise<CanonSearchHit[]> {
   if (!projectPath.trim() || !query.trim()) {
@@ -433,43 +482,32 @@ export async function searchCanonHybrid(
   }
   const resp = await invokeCanon(
     "canon_search",
-    {
-      projectId: projectPath,
-      query: query.trim(),
-      entityType: options?.entityType ?? null,
-      chapterMin: options?.chapterMin ?? null,
-      chapterMax: options?.chapterMax ?? null,
-      limit: options?.limit ?? 8,
-      ...(typeof options?.budgetMs === "number" ? { budgetMs: options.budgetMs } : {}),
-      ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
-      ...(options?.povCharacter?.trim() ? { povCharacter: options.povCharacter.trim() } : {}),
-    },
+    buildCanonSearchArgs(projectPath, query, options),
     { hits: [], cache_hit: false, max_revision: 0, graph_truncated: false, truncation_reason: null, degraded: false },
   )
   const degraded = resp?.degraded === true
   const graphTruncated = resp?.graph_truncated === true
-  if (degraded) {
+  const temporalIndexStatus =
+    resp?.temporal_index_status === "unavailable" || resp?.temporal_index_status === "verified"
+      ? resp.temporal_index_status
+      : undefined
+  const temporalIndexUnavailable = temporalIndexStatus === "unavailable"
+  if (degraded || temporalIndexUnavailable) {
     logger.warn("canon-graph-client", "canon_search returned degraded partial result", {
       projectPath,
       hitCount: resp.hits?.length ?? 0,
+      ...(temporalIndexStatus ? { temporalIndexStatus } : {}),
     })
   }
-  if (degraded || graphTruncated) {
+  if (degraded || graphTruncated || temporalIndexUnavailable) {
     options?.onMeta?.({
-      degraded,
+      degraded: degraded || temporalIndexUnavailable,
       graphTruncated,
       truncationReason: resp?.truncation_reason ?? null,
+      ...(temporalIndexStatus ? { temporalIndexStatus } : {}),
     })
   }
-  return (resp?.hits ?? []).map((h) => ({
-    id: h.id,
-    kind: h.kind,
-    entityType: h.entity_type,
-    title: h.title,
-    snippet: h.snippet,
-    ...(typeof h.reference_chapter === "number" ? { referenceChapter: h.reference_chapter } : {}),
-    score: typeof h.score === "number" ? h.score : 0,
-  }))
+  return (resp?.hits ?? []).map((h) => mapRawCanonSearchHit(h, temporalIndexUnavailable))
 }
 
 /**

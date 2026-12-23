@@ -13,11 +13,14 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::canon::search_scoring::{chapter_distance, decay, FusedAccum, FusedResult};
 use crate::canon::types::CanonEdge;
 
 /// 双时态边语义状态分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BitemporalValidity {
     /// 故事窗内有效且现实事务未撤回。
     Active,
@@ -27,6 +30,36 @@ pub enum BitemporalValidity {
     TransactionRetracted,
     /// 尚未到达故事生效章节（`at_chapter < valid_at`）。
     NotYetValid,
+}
+
+impl BitemporalValidity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::StoryInvalidated => "story_invalidated",
+            Self::TransactionRetracted => "transaction_retracted",
+            Self::NotYetValid => "not_yet_valid",
+        }
+    }
+}
+
+/// W0-8: 双时态索引校验状态（向 TS 侧显式声明时序过滤是否完成核验，禁止静默假绿）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalIndexStatus {
+    /// 双时态索引已完整核验。
+    Verified,
+    /// 双时态边存储查询失败，结果未经过完整时序核验（降级或 Fail-Closed）。
+    Unavailable,
+}
+
+impl TemporalIndexStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// 真双时态查询过滤器（区分故事内失效 vs 现实现改稿撤回）。

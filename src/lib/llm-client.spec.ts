@@ -735,7 +735,7 @@ describe("streamChat HTTP path", () => {
   })
 
   it("handles chunk boundaries mid-line via the line buffer", async () => {
-    const response = streamResponse(`data: ${JSON.stringify({ choices: [{ delta: { content: "hel" } }] })}\n\nda`)
+    const response = streamResponse(`data: ${JSON.stringify({ choices: [{ delta: { content: "hel" }, finish_reason: "stop" }] })}\n\nda`)
     setupHttpFetch(abortAwareFetch(async () => response))
     const callbacks = makeCallbacks()
     await streamChat(llmConfig(), [{ role: "user", content: "hi" }], callbacks)
@@ -1352,7 +1352,7 @@ describe("streamChat HTTP error handling", () => {
       if (callCount === 1) {
         return streamResponse(sseLines(openAiReasoning(bigReasoning)))
       }
-      return streamResponse(sseLines(openAiToken("正文内容"), openAiUsage(10, 5)))
+      return streamResponse(sseLines(openAiToken("正文内容"), openAiUsage(10, 5), "data: [DONE]"))
     }) as typeof fetch
     setupHttpFetch(fetchMock)
     const callbacks = makeCallbacks()
@@ -1419,7 +1419,7 @@ describe("streamChat HTTP error handling", () => {
   })
 
   it("a complete final line without a trailing newline is parsed on done", async () => {
-    const response = streamResponse(`data: ${JSON.stringify({ choices: [{ delta: { content: "tail" } }] })}`)
+    const response = streamResponse(`data: ${JSON.stringify({ choices: [{ delta: { content: "tail" }, finish_reason: "stop" }] })}`)
     setupHttpFetch(abortAwareFetch(async () => response))
     const callbacks = makeCallbacks()
     await streamChat(llmConfig(), [{ role: "user", content: "hi" }], callbacks)
@@ -1572,6 +1572,7 @@ describe("streamChat HTTP staged timeouts", () => {
             i += 1
             controller.enqueue(encoder.encode(sseLines(openAiToken(`chunk-${i}`))))
             if (i >= 3) {
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"))
               clearInterval(interval)
               controller.close()
             }
@@ -3558,5 +3559,77 @@ describe("llm-client: classifyLlmError non-Error & pre-aborted waitForRetry cove
     await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cb2, ac.signal)
     expect(cb2.onError).toHaveBeenCalledTimes(1)
     expect(cb2.onError.mock.calls[0]?.[0]?.name).toBe("AbortError")
+  })
+})
+
+describe("W0-3 / W0-4: 分级终止信号校验、strict schema 粘性会话降级与空 thinking 心跳", () => {
+  it("W0-3: 官方 openai 缺失终止信号触发 IncompleteStreamError；custom 兼容网关降级告警并调用 onIncompleteStream", async () => {
+    setupHttpFetch((async () => streamResponse(sseLines(openAiToken("半截正文")))) as typeof fetch)
+    const officialCb = makeCallbacks()
+    await streamChat(llmConfig({ provider: "openai" }), [{ role: "user", content: "hi" }], officialCb)
+    expect(officialCb.onDone).not.toHaveBeenCalled()
+    expect(officialCb.onError).toHaveBeenCalledTimes(1)
+    expect(officialCb.onError.mock.calls[0]?.[0]?.name).toBe("IncompleteStreamError")
+
+    const onIncompleteStream = vi.fn()
+    setupHttpFetch((async () => streamResponse(sseLines(openAiToken("兼容网关半截正文")))) as typeof fetch)
+    const customCb = { ...makeCallbacks(), onIncompleteStream }
+    await streamChat(
+      llmConfig({ provider: "custom", customEndpoint: "https://relay.example.com/v1/chat/completions" }),
+      [{ role: "user", content: "hi" }],
+      customCb,
+    )
+    expect(customCb.onError).not.toHaveBeenCalled()
+    expect(customCb.onStatus).toHaveBeenCalledWith(expect.stringContaining("不完整草稿"))
+    expect(onIncompleteStream).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "custom", meaningfulOutputChars: 8 }),
+    )
+    expect(customCb.onDone).toHaveBeenCalledTimes(1)
+  })
+
+  it("W0-4: 400 strict schema 拒绝触发粘性降级重试，且后续同 scope 请求自动剥离 output_config", async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+    let attempt = 0
+    setupHttpFetch((async (_url: unknown, init?: RequestInit) => {
+      attempt += 1
+      capturedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: { message: "output_config strict schema not supported" } }), {
+          status: 400,
+          statusText: "Bad Request",
+        })
+      }
+      return streamResponse(sseLines(openAiToken("降级成功"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const cfg = llmConfig({
+      provider: "custom",
+      customEndpoint: "https://strict-downgrade-test.example.com/v1/chat/completions",
+      model: "compat-strict-v1",
+    })
+    const strictSchema = {
+      type: "object",
+      properties: { summary: { type: "string" } },
+      required: ["summary"],
+      additionalProperties: false,
+    }
+    const cb1 = makeCallbacks()
+    await streamChat(cfg, [{ role: "user", content: "turn1" }], cb1, undefined, {
+      jsonSchema: strictSchema,
+    })
+    expect(cb1.onDone).toHaveBeenCalledTimes(1)
+    expect(cb1.onError).not.toHaveBeenCalled()
+    expect(capturedBodies).toHaveLength(2)
+    expect((capturedBodies[0]?.response_format as { json_schema?: { strict?: boolean } })?.json_schema?.strict).toBe(true)
+    expect((capturedBodies[1]?.response_format as { json_schema?: { strict?: boolean } })?.json_schema?.strict).toBe(false)
+
+    // 同一 (provider, customEndpoint, model) 第二次请求应命中粘性会话降级，首包即降级 strict=false（仅 1 次请求）
+    const cb2 = makeCallbacks()
+    await streamChat(cfg, [{ role: "user", content: "turn2" }], cb2, undefined, {
+      jsonSchema: strictSchema,
+    })
+    expect(cb2.onDone).toHaveBeenCalledTimes(1)
+    expect(capturedBodies).toHaveLength(3)
+    expect((capturedBodies[2]?.response_format as { json_schema?: { strict?: boolean } })?.json_schema?.strict).toBe(false)
   })
 })

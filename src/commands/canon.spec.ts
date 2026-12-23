@@ -444,6 +444,7 @@ describe("src/commands/canon IPC 包装层", () => {
       max_revision: 8,
       graph_truncated: false,
       truncation_reason: undefined,
+      degraded: false,
     })
 
     // canonRerankLocal 透传 embedding / queryEmbedding / modelPath 且兼容缺失 model_probe

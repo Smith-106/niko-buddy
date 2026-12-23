@@ -7,12 +7,16 @@
  * 工具调用增量与用量解析。纯函数 + 闭包工厂，无外部依赖、无新依赖。
  */
 
+import { extractFinishSignalFromParsed } from "./llm-stream-integrity"
+
 /** 流式响应里的原生工具调用增量（与 agent 的 ToolCallDelta 同构）。 */
 export interface StreamToolCallDelta {
   index: number
   id?: string
   name?: string
   arguments?: string
+  /** Anthropic `max_tokens` 截断导致挂起的 `tool_use` 块被主动闭合时置 true。 */
+  truncated?: boolean
 }
 
 /**
@@ -58,6 +62,10 @@ export interface SseStreamTracker {
   validDataFrames: number
   badJsonFrames: number
   lastBadJsonError?: string
+  sawDoneSentinel?: boolean
+  sawFinishSignal?: boolean
+  finishReason?: string | null
+  schemaEnforcementFailed?: boolean
 }
 
 export type SseLineOutcome =
@@ -201,6 +209,13 @@ export function createSseStreamTracker(): SseStreamTracker {
   }
 }
 
+function recordTrackerFinishSignal(tracker: SseStreamTracker, parsed: unknown): void {
+  const finishSig = extractFinishSignalFromParsed(parsed)
+  if (finishSig.sawFinish) tracker.sawFinishSignal = true
+  if (finishSig.finishReason) tracker.finishReason = finishSig.finishReason
+  if (finishSig.schemaEnforcementFailed) tracker.schemaEnforcementFailed = true
+}
+
 function consumeTrimmedSseStreamLine(tracker: SseStreamTracker, trimmed: string): SseLineOutcome {
   if (!trimmed) {
     // SSE 协议以空行作为事件边界，重置当前 event 类型
@@ -224,6 +239,8 @@ function consumeTrimmedSseStreamLine(tracker: SseStreamTracker, trimmed: string)
     if (!data) return { kind: "ignore" }
     if (data === "[DONE]") {
       tracker.currentEvent = undefined
+      tracker.sawDoneSentinel = true
+      tracker.sawFinishSignal = true
       return { kind: "ignore" }
     }
     try {
@@ -232,6 +249,7 @@ function consumeTrimmedSseStreamLine(tracker: SseStreamTracker, trimmed: string)
       if (streamError !== null) {
         return { kind: "stream_error", message: streamError }
       }
+      recordTrackerFinishSignal(tracker, parsed)
       tracker.validDataFrames += 1
       return { kind: "data", value: parsed }
     } catch (error) {
@@ -296,6 +314,7 @@ export interface SseByteStreamOptions {
   reader: ReadableStreamDefaultReader<Uint8Array>
   decoder: TextDecoder
   onChunk?: () => void
+  onHeartbeat?: () => void
   onData: (trimmedLine: string, parsed: unknown) => boolean
   onBadJson?: (error: unknown) => void
   onCancelError?: (error: unknown) => void
@@ -332,7 +351,12 @@ export async function readSseByteStream(opts: SseByteStreamOptions): Promise<Sse
 
   const processLine = (rawLine: string): string | null => {
     const trimmed = rawLine.trim()
+    if (trimmed.startsWith(":")) {
+      opts.onHeartbeat?.()
+      return null
+    }
     const outcome = consumeTrimmedSseStreamLine(tracker, trimmed)
+    if (outcome.kind === "ignore") return null
     if (outcome.kind === "stream_error") return outcome.message
     if (outcome.kind === "bad_json") {
       opts.onBadJson?.(outcome.error)
@@ -759,6 +783,49 @@ export function parseAnthropicToolDelta(line: string, preParsed?: unknown): Stre
   }
 
   return null
+}
+
+/**
+ * 有状态 Anthropic 工具调用流解析器（一请求一实例）：
+ * 在 `parseAnthropicToolDelta` 基础上追踪尚未收到 `content_block_stop` 的挂起 `tool_use` 块；
+ * 当 `message_delta` 以 `stop_reason: "max_tokens"` 提前截断时主动闭合挂起块并标记 `truncated: true`。
+ */
+export function createAnthropicToolDeltaParser(): (line: string, preParsed?: unknown) => StreamToolCallDelta[] | null {
+  const openToolBlocks = new Map<number, { id?: string; name: string }>()
+  return (line: string, preParsed?: unknown) => {
+    const parsed = resolveParsedPayload(line, preParsed, "createAnthropicToolDeltaParser") as {
+      type?: string
+      index?: number
+      content_block?: { type?: string; id?: string; name?: string }
+      delta?: { type?: string; partial_json?: string; stop_reason?: string }
+    } | null
+    if (!parsed) return null
+
+    if (parsed.type === "content_block_start" && parsed.content_block?.type === "tool_use" && parsed.content_block.name) {
+      const idx = typeof parsed.index === "number" ? parsed.index : 0
+      openToolBlocks.set(idx, { id: parsed.content_block.id, name: parsed.content_block.name })
+      return parseAnthropicToolDelta(line, parsed)
+    }
+    if (parsed.type === "content_block_stop" && typeof parsed.index === "number") {
+      openToolBlocks.delete(parsed.index)
+      return null
+    }
+    if (parsed.type === "message_delta" && parsed.delta?.stop_reason === "max_tokens" && openToolBlocks.size > 0) {
+      const closures: StreamToolCallDelta[] = []
+      for (const [index, meta] of openToolBlocks) {
+        closures.push({
+          index,
+          ...(meta.id ? { id: meta.id } : {}),
+          name: meta.name,
+          arguments: "",
+          truncated: true,
+        })
+      }
+      openToolBlocks.clear()
+      return closures
+    }
+    return parseAnthropicToolDelta(line, parsed)
+  }
 }
 
 /**

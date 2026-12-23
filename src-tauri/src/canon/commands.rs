@@ -63,13 +63,15 @@ use crate::canon::types::{CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeR
 pub(crate) use super::commands_core::{
     canon_facts_known_by_impl, canon_get_revision_impl, canon_ingest_episode_impl,
     canon_load_divergence_trace_impl, canon_query_batch_impl, canon_query_episodes_impl,
-    canon_query_impl, canon_save_divergence_trace_impl, canon_search_with_pov_impl,
+    canon_query_impl, canon_save_divergence_trace_impl, canon_search_with_bitemporal_impl,
     canon_supersede_edges_impl, canon_upsert_entities_impl, CanonFactsKnownByResponse,
     CanonQueryBatchResponse, CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit,
     CanonSearchResponse, CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
 };
 #[cfg(test)]
-use super::commands_core::{canon_search_impl, canon_search_with_budget_impl};
+use super::commands_core::{
+    canon_search_impl, canon_search_with_budget_impl, canon_search_with_pov_impl,
+};
 use crate::canon::rerank_local::{LocalRerankCandidate, LocalRerankResponse};
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -892,11 +894,13 @@ pub async fn canon_search(
     budget_ms: Option<u64>,
     query_embedding: Option<Vec<f32>>,
     pov_character: Option<String>,
+    include_story_invalidated: Option<bool>,
+    strict_bitemporal: Option<bool>,
 ) -> Result<CanonSearchResponse, String> {
     crate::panic_guard::run_guarded_async("canon_search", async move {
         crate::app_lock::require_unlocked_async().await?;
         assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read).await?;
-        canon_search_with_pov_impl(
+        canon_search_with_bitemporal_impl(
             state.inner(),
             project_id,
             query,
@@ -907,6 +911,8 @@ pub async fn canon_search(
             budget_ms,
             query_embedding,
             pov_character,
+            include_story_invalidated,
+            strict_bitemporal,
         )
         .await
     })
