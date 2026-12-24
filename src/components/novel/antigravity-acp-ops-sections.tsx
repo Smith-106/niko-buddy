@@ -828,6 +828,7 @@ interface AcpExternalMcpBridgeCardProps {
   enabledNames: readonly string[]
   hasActiveSession?: boolean
   isReviewerSlot: boolean
+  onOpenMcpSettings?: () => void
   onRebuildSession?: () => void
   onToggleServer: (name: string, enabled: boolean) => void
   prompting: boolean
@@ -842,13 +843,39 @@ export function AcpExternalMcpBridgeCard({
   enabledNames,
   hasActiveSession = false,
   isReviewerSlot,
+  onOpenMcpSettings,
   onRebuildSession,
   onToggleServer,
   prompting,
   t,
   workspaceReady = true,
 }: AcpExternalMcpBridgeCardProps) {
-  if (candidates.length === 0) return null
+  if (candidates.length === 0) {
+    if (!onOpenMcpSettings) return null
+    return (
+      <div
+        data-testid="acp-external-mcp-bridge-card"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/15 px-3 py-2 text-xs"
+      >
+        <div className="space-y-0.5">
+          <div className="font-medium">{t("antigravityAcp.externalMcp.title")}</div>
+          <p className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-empty-hint">
+            {t("antigravityAcp.externalMcp.emptyHint")}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={onOpenMcpSettings}
+          data-testid="acp-external-mcp-manage-btn"
+        >
+          {t("antigravityAcp.externalMcp.manageBtn")}
+        </Button>
+      </div>
+    )
+  }
   const enabledSet = new Set(enabledNames)
   const eligibleCandidates = isReviewerSlot
     ? candidates.filter((server) => server.readOnly)
@@ -864,12 +891,26 @@ export function AcpExternalMcpBridgeCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">{t("antigravityAcp.externalMcp.title")}</span>
-        <span className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-selected-count">
-          {t("antigravityAcp.externalMcp.selectedCount", {
-            count: effectiveEnabledCount,
-            total: eligibleCandidates.length,
-          })}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-selected-count">
+            {t("antigravityAcp.externalMcp.selectedCount", {
+              count: effectiveEnabledCount,
+              total: eligibleCandidates.length,
+            })}
+          </span>
+          {onOpenMcpSettings && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={onOpenMcpSettings}
+              data-testid="acp-external-mcp-manage-btn"
+            >
+              {t("antigravityAcp.externalMcp.manageBtn")}
+            </Button>
+          )}
+        </div>
       </div>
       <p className="text-[11px] text-muted-foreground">
         {isReviewerSlot

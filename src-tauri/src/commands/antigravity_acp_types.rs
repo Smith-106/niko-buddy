@@ -146,6 +146,10 @@ pub struct AcpSlotStatusSnapshot {
     pub local_mcp_stale: bool,
     pub local_mcp_stale_reason: Option<String>,
     pub parent_code_repo_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -176,6 +180,46 @@ pub struct AcpStatusSnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     pub supports_load_session: Option<bool>,
+    #[serde(
+        rename = "supportsImagePrompt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_image_prompt: Option<bool>,
+    #[serde(
+        rename = "supportsListSessions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_list_sessions: Option<bool>,
+    #[serde(
+        rename = "supportsForkSession",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_fork_session: Option<bool>,
+    #[serde(
+        rename = "supportsAdditionalDirectories",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_additional_directories: Option<bool>,
+    #[serde(
+        rename = "additionalDirs",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub additional_dirs: Vec<String>,
+    #[serde(
+        rename = "selectedAgent",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub selected_agent: Option<String>,
+    #[serde(rename = "sandbox", default)]
+    pub sandbox: bool,
+    #[serde(
+        rename = "currentMode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_mode: Option<String>,
     #[serde(rename = "localMcpStale")]
     pub local_mcp_stale: bool,
     #[serde(rename = "localMcpStaleReason")]
@@ -212,6 +256,14 @@ impl Default for AcpStatusSnapshot {
             in_flight_prompt: false,
             supports_http_mcp: None,
             supports_load_session: None,
+            supports_image_prompt: None,
+            supports_list_sessions: None,
+            supports_fork_session: None,
+            supports_additional_directories: None,
+            additional_dirs: Vec::new(),
+            selected_agent: None,
+            sandbox: false,
+            current_mode: None,
             local_mcp_stale: false,
             local_mcp_stale_reason: None,
             parent_code_repo_warning: None,
@@ -224,6 +276,9 @@ impl Default for AcpStatusSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct AcpExtraMcpServerSpec {
     pub name: String,
+    /// 对应「设置 → MCP」中的原始服务 ID，用于 Rust 侧从 OS 凭据库安全读取 `mcp:<server_id>` Bearer 凭据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     /// `"http"` | `"sse"` | `"stdio"`
     pub transport: String,
     #[serde(default)]
@@ -258,6 +313,10 @@ pub struct AcpSessionResult {
     pub parent_code_repo_warning: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_extra_mcp_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_dirs: Vec<String>,
     pub raw_result: Value,
 }
 
@@ -384,6 +443,8 @@ pub(crate) struct AcpSlotSession {
     pub(crate) attached_mcp_binding: Option<LocalMcpBinding>,
     pub(crate) parent_code_repo_warning: Option<String>,
     pub(crate) extra_mcp_servers: Vec<AcpExtraMcpServerSpec>,
+    pub(crate) current_mode: Option<String>,
+    pub(crate) additional_dirs: Vec<String>,
     pub(crate) in_flight_prompt: Arc<AtomicBool>,
 }
 
@@ -410,6 +471,13 @@ pub(crate) struct ActiveAcpConnection {
     pub(crate) supports_http_mcp: Option<bool>,
     pub(crate) supports_load_session: Option<bool>,
     pub(crate) supports_close_session: Option<bool>,
+    pub(crate) supports_image_prompt: Option<bool>,
+    pub(crate) supports_list_sessions: Option<bool>,
+    pub(crate) supports_fork_session: Option<bool>,
+    pub(crate) supports_additional_directories: Option<bool>,
+    pub(crate) additional_dirs: Vec<String>,
+    pub(crate) selected_agent: Option<String>,
+    pub(crate) sandbox: bool,
     pub(crate) stderr_ring: StderrRing,
 }
 

@@ -132,6 +132,7 @@ fn w3c5_slot_pool_poison_recovery_active_slot_and_logical_connect() {
         connect_cwd: Some("/novel".to_string()),
         connect_parent_code_repo_warning: None,
         http_mcp_enabled: true,
+        ..Default::default()
     };
     assert_eq!(pool.logical_connect_config(), None);
     pool.set_logical_connect_config(Some(cfg.clone()));

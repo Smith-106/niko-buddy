@@ -67,6 +67,9 @@ export interface UseAntigravityAcpSessionActionsParams {
   connected: boolean
   enableHttpMcp: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
+  selectedAgent?: string
+  sandboxMode?: boolean
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   fetchWriterPluginStatus: (syncClaudeMdDefault?: boolean) => Promise<void>
   handleAcpEvent: (evt: AcpEventPayload) => void
@@ -111,7 +114,7 @@ export interface UseAntigravityAcpSessionActionsParams {
 function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsParams) {
   const {
     activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected,
-    extraMcpServers, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
+    extraMcpServers, additionalDirs, selectedAgent, sandboxMode, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
     setBusy, setEnableHttpMcp, setError, setMcpBusy, setMcpStatus, setSavedDraftMsgMap,
     status, t, transcript, workspacePath,
   } = params
@@ -136,15 +139,15 @@ function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsPar
       runRebuildSessionWithMcpAction({
         startLocalMcpFirst: false, activeSlot, activeSessionId,
         supportsLoadSession: status?.supportsLoadSession,
-        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, applySessionCreated, applyStatusSnapshot,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, applySessionCreated, applyStatusSnapshot,
         busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpProfile,
         mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
         setMcpStatus, statusActiveSlot: status?.activeSlot,
         statusHttpMcpEnabled: status?.httpMcpEnabled, t, transcript, workspacePath,
       }),
     [
-      activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
-      connected, extraMcpServers, fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
+      activeSessionId, activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
+      connected, extraMcpServers, fetchMcpStatus, mcpProfile, mountedRef, prompting, sandboxMode, selectedAgent, setAuthRequired,
       setBusy, setEnableHttpMcp, setError, setMcpStatus, status?.activeSlot,
       status?.httpMcpEnabled, status?.supportsLoadSession, t, transcript, workspacePath,
     ],
@@ -155,15 +158,15 @@ function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsPar
       runRebuildSessionWithMcpAction({
         startLocalMcpFirst: true, activeSlot, activeSessionId,
         supportsLoadSession: status?.supportsLoadSession,
-        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, applySessionCreated, applyStatusSnapshot,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, applySessionCreated, applyStatusSnapshot,
         busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpBusy, mcpProfile,
         mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
         setMcpBusy, setMcpStatus, statusActiveSlot: status?.activeSlot,
         statusHttpMcpEnabled: status?.httpMcpEnabled, t, transcript, workspacePath,
       }),
     [
-      activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
-      connected, extraMcpServers, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
+      activeSessionId, activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
+      connected, extraMcpServers, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, sandboxMode, selectedAgent, setAuthRequired,
       setBusy, setEnableHttpMcp, setError, setMcpBusy, setMcpStatus, status?.activeSlot,
       status?.httpMcpEnabled, status?.supportsLoadSession, t, transcript, workspacePath,
     ],
@@ -183,7 +186,7 @@ function useAntigravityAcpConnectionHandlers(
 ) {
   const {
     activeSlot, allowWriterFullLegacy, appendSystemMessage, applySessionCreated, applyStatusSnapshot,
-    busy, canConnect, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus, handleAcpEvent,
+    busy, canConnect, connected, enableHttpMcp, extraMcpServers, additionalDirs, selectedAgent, sandboxMode, fetchMcpStatus, handleAcpEvent,
     mcpProfile, mcpStatus, mountedRef, prompting, setAuthRequired, setBusy, setError,
     setMcpStatus, slots, status, t, transcript, workspacePath,
   } = params
@@ -191,10 +194,10 @@ function useAntigravityAcpConnectionHandlers(
   const handleConnect = useCallback(
     () =>
       runConnectAcpAction({
-        workspacePath, enableHttpMcp, mountedRef, fetchMcpStatus,
+        workspacePath, enableHttpMcp, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, mountedRef, fetchMcpStatus,
         applyStatusSnapshot, setBusy, setError, setAuthRequired, setMcpStatus,
       }),
-    [applyStatusSnapshot, enableHttpMcp, fetchMcpStatus, mountedRef, setAuthRequired, setBusy, setError, setMcpStatus, workspacePath],
+    [additionalDirs, applyStatusSnapshot, enableHttpMcp, fetchMcpStatus, mountedRef, sandboxMode, selectedAgent, setAuthRequired, setBusy, setError, setMcpStatus, workspacePath],
   )
 
   const handleDisconnect = useCallback(
@@ -214,12 +217,12 @@ function useAntigravityAcpConnectionHandlers(
     () =>
       runNewSessionAction({
         prompting, workspacePath, activeSlot, statusActiveSlot: status?.activeSlot,
-        enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef, transcript, fetchMcpStatus,
+        enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, additionalDirs, mountedRef, transcript, fetchMcpStatus,
         clearSavedDraftsForSlot, applySessionCreated, setAuthRequired, setBusy,
         setError, setMcpStatus, t,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, clearSavedDraftsForSlot, enableHttpMcp,
+      activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, clearSavedDraftsForSlot, enableHttpMcp,
       extraMcpServers, fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
       setBusy, setError, setMcpStatus, status?.activeSlot, t, transcript, workspacePath,
     ],
@@ -229,13 +232,13 @@ function useAntigravityAcpConnectionHandlers(
     () =>
       runResumeSessionAction({
         prompting, busy, connected, mcpRunning: mcpStatus?.running, activeSlot, slots, workspacePath,
-        statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef,
+        statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, mountedRef,
         fetchMcpStatus, applyStatusSnapshot, applySessionCreated, setAuthRequired,
         setBusy, setError, setMcpStatus, t,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
-      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, setAuthRequired, setBusy,
+      activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
+      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, sandboxMode, selectedAgent, setAuthRequired, setBusy,
       setError, setMcpStatus, slots, status?.activeSlot, t, workspacePath,
     ],
   )
@@ -244,14 +247,14 @@ function useAntigravityAcpConnectionHandlers(
     () =>
       runConnectAndStartAction({
         canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpRunning: mcpStatus?.running, mcpProfile, allowFullLegacy: allowWriterFullLegacy,
-        extraMcpServers, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
+        extraMcpServers, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
         applyStatusSnapshot, applySessionCreated, setBusy, setError, setAuthRequired,
         setMcpStatus, t,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, canConnect,
+      activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, canConnect,
       clearSavedDraftsForSlot, enableHttpMcp, extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running,
-      mountedRef, prompting, setAuthRequired, setBusy, setError, setMcpStatus,
+      mountedRef, prompting, sandboxMode, selectedAgent, setAuthRequired, setBusy, setError, setMcpStatus,
       t, transcript, workspacePath,
     ],
   )
@@ -261,13 +264,13 @@ function useAntigravityAcpConnectionHandlers(
       runLoadHistorySessionAction({
         sessionId, sessionCwd, prompting, busy, connected, mcpRunning: mcpStatus?.running, activeSlot, workspacePath,
         statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile,
-        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef, fetchMcpStatus,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, additionalDirs, agent: selectedAgent, sandbox: sandboxMode, mountedRef, fetchMcpStatus,
         applyStatusSnapshot, applySessionCreated, setAuthRequired, setBusy,
         setError, setMcpStatus, t,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
-      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, setAuthRequired, setBusy,
+      activeSlot, additionalDirs, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
+      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, sandboxMode, selectedAgent, setAuthRequired, setBusy,
       setError, setMcpStatus, status?.activeSlot, t, workspacePath,
     ],
   )
@@ -624,6 +627,16 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
     setActiveView("settings")
   }, [setActiveSettingsCategory, setActiveView])
 
+  const openMcpSettings = useCallback(() => {
+    setActiveSettingsCategory("mcp")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+
+  const openWebSearchSettings = useCallback(() => {
+    setActiveSettingsCategory("web-search")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+
   const openNovelExtractSettings = useCallback(() => {
     setActiveSettingsCategory("novel")
     setActiveView("settings")
@@ -680,6 +693,8 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
     handleTranscriptScroll,
     jumpToLatest,
     openExternalControlSettings,
+    openMcpSettings,
+    openWebSearchSettings,
     openNovelExtractSettings,
     openModelRoutes,
     openMainControlDrafts,

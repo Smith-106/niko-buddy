@@ -48,6 +48,8 @@ function makeSlot(
     planEntries: [],
     currentMode: null,
     availableCommands: [],
+    contextWindowUsed: null,
+    contextWindowSize: null,
     lastUsage: null,
     cumulativeUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
     sessionHistory: [],

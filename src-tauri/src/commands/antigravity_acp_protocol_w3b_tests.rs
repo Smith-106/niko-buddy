@@ -76,6 +76,8 @@ fn make_slot_session(slot: AcpRoleSlot, session_id: &str) -> AcpSlotSession {
         attached_mcp_binding: None,
         parent_code_repo_warning: None,
         extra_mcp_servers: Vec::new(),
+        current_mode: None,
+        additional_dirs: Vec::new(),
         in_flight_prompt: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -105,6 +107,7 @@ fn make_perm_entry(
 fn make_spec(name: &str, transport: &str) -> AcpExtraMcpServerSpec {
     AcpExtraMcpServerSpec {
         name: name.to_string(),
+        server_id: None,
         transport: transport.to_string(),
         url: None,
         command: None,

@@ -17,10 +17,10 @@ use tokio::io::AsyncBufRead;
 use tokio::sync::{oneshot, Mutex};
 
 use super::antigravity_acp_protocol::{
-    apply_config_options_update_to_slots, build_permission_response_result,
-    build_permission_timeout_resolved_event, compute_local_mcp_staleness,
-    drain_pending_permissions, parse_permission_request, resolve_slot_for_session_in_pool,
-    rpc_id_key, write_jsonrpc_line,
+    apply_config_options_update_to_slots, apply_current_mode_update_to_slots,
+    build_permission_response_result, build_permission_timeout_resolved_event,
+    compute_local_mcp_staleness, drain_pending_permissions, parse_permission_request,
+    resolve_slot_for_session_in_pool, rpc_id_key, write_jsonrpc_line,
 };
 use super::antigravity_acp_resilience::{
     clear_slot_exit_guard as clear_exit_guard,
@@ -32,7 +32,7 @@ use super::antigravity_acp_sanitize::{
     sanitize_session_update_params, truncate_chars, BoundedLineOutcome,
 };
 use super::antigravity_acp_types::{
-    AcpAuthMethod, AcpEventTarget, AcpPendingPermission, AcpRoleSlot, AcpRpcError, AcpSlotSession,
+    AcpEventTarget, AcpPendingPermission, AcpRoleSlot, AcpRpcError, AcpSlotSession,
     AcpSlotStatusSnapshot, AcpStatusSnapshot, AcpStdinWriter, ActiveAcpConnection,
     AntigravityAcpState, PendingPermissionEntry, PendingPermissionMap, PendingRpcMap,
 };
@@ -139,6 +139,13 @@ pub(crate) trait DemuxSessionSink: Send + Sync {
         evt_sid: Option<String>,
         opts: Vec<Value>,
     ) -> BoxFuture<'a, ()>;
+    fn update_current_mode<'a>(
+        &'a self,
+        _evt_sid: Option<String>,
+        _mode_id: String,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     fn resolve_slot_for_session<'a>(
         &'a self,
         _session_id: Option<&'a str>,
@@ -279,6 +286,25 @@ async fn handle_demux_session_update(
         coalescer.flush_and_reset_window(sink);
         sink.update_config_options(evt_sid.clone(), opts.clone())
             .await;
+    }
+    if let Some(update_obj) = sanitized_params.get("update").and_then(Value::as_object) {
+        let update_kind = update_obj
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if update_kind == "current_mode_update" {
+            if let Some(mode_id) = update_obj
+                .get("currentModeId")
+                .or_else(|| update_obj.get("modeId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                coalescer.flush_and_reset_window(sink);
+                sink.update_current_mode(evt_sid.clone(), mode_id.to_string())
+                    .await;
+            }
+        }
     }
     let resolved_slot = sink.resolve_slot_for_session(evt_sid.as_deref()).await;
     if sink.is_epoch_active() {
@@ -581,6 +607,25 @@ impl DemuxSessionSink for ProductionDemuxSink {
         })
     }
 
+    fn update_current_mode<'a>(
+        &'a self,
+        evt_sid: Option<String>,
+        mode_id: String,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(active) = self.conn.lock().await.as_mut() {
+                if active.epoch == self.my_epoch {
+                    apply_current_mode_update_to_slots(
+                        &mut active.slots,
+                        self.my_slot,
+                        evt_sid.as_deref(),
+                        mode_id,
+                    );
+                }
+            }
+        })
+    }
+
     fn resolve_slot_for_session<'a>(
         &'a self,
         session_id: Option<&'a str>,
@@ -765,6 +810,8 @@ pub(crate) fn build_slot_status_snapshot(
         local_mcp_stale,
         local_mcp_stale_reason: local_mcp_stale_reason.map(String::from),
         parent_code_repo_warning: slot_sess.parent_code_repo_warning.clone(),
+        current_mode: slot_sess.current_mode.clone(),
+        additional_dirs: slot_sess.additional_dirs.clone(),
     }
 }
 
@@ -803,6 +850,8 @@ pub(crate) fn project_pool_status_snapshot(
         local_mcp_stale,
         local_mcp_stale_reason,
         parent_code_repo_warning,
+        current_mode,
+        slot_additional_dirs,
     ) = match active_snap {
         Some(s) => (
             Some(s.session_id),
@@ -816,6 +865,8 @@ pub(crate) fn project_pool_status_snapshot(
             s.local_mcp_stale,
             s.local_mcp_stale_reason,
             s.parent_code_repo_warning,
+            s.current_mode,
+            s.additional_dirs,
         ),
         None => (
             None,
@@ -829,7 +880,15 @@ pub(crate) fn project_pool_status_snapshot(
             false,
             None,
             connect_parent_code_repo_warning.map(String::from),
+            None,
+            Vec::new(),
         ),
+    };
+
+    let merged_additional_dirs = if !slot_additional_dirs.is_empty() {
+        slot_additional_dirs
+    } else {
+        base.additional_dirs
     };
 
     AcpStatusSnapshot {
@@ -846,132 +905,13 @@ pub(crate) fn project_pool_status_snapshot(
         local_mcp_stale,
         local_mcp_stale_reason,
         parent_code_repo_warning,
+        current_mode,
+        additional_dirs: merged_additional_dirs,
         ..base
     }
 }
 
-pub(crate) async fn status_snapshot_from_state(
-    state: &AntigravityAcpState,
-    current_mcp_binding: Option<&LocalMcpBinding>,
-) -> AcpStatusSnapshot {
-    let active_slot = state.active_slot();
-    let logical = state.pool.logical_connect_config();
-
-    struct ConnMeta {
-        binary_path: String,
-        agent_name: Option<String>,
-        agent_version: Option<String>,
-        protocol_version: Option<u64>,
-        auth_methods: Vec<AcpAuthMethod>,
-        http_mcp_enabled: bool,
-        supports_http_mcp: Option<bool>,
-        supports_load_session: Option<bool>,
-        connect_cwd: Option<String>,
-        connect_parent_code_repo_warning: Option<String>,
-    }
-
-    let mut conn_metas: HashMap<AcpRoleSlot, ConnMeta> = HashMap::new();
-    let mut all_slots: HashMap<AcpRoleSlot, AcpSlotSession> = HashMap::new();
-    let mut all_pending: Vec<AcpPendingPermission> = Vec::new();
-    let mut resumable_slots: HashMap<String, ResumableSlotMetadata> = HashMap::new();
-
-    for slot in AcpRoleSlot::ALL {
-        let container = state.slot_container(slot);
-        let resumable = container.runtime.get_resumable();
-
-        let (meta_opt, slot_sessions, slot_pending) = {
-            let guard = container.conn.lock().await;
-            if let Some(c) = guard.as_ref() {
-                let pending: Vec<AcpPendingPermission> = c
-                    .pending_permissions
-                    .lock()
-                    .await
-                    .values()
-                    .map(|entry| entry.info.clone())
-                    .collect();
-                let meta = ConnMeta {
-                    binary_path: c.binary_path.clone(),
-                    agent_name: c.agent_name.clone(),
-                    agent_version: c.agent_version.clone(),
-                    protocol_version: c.protocol_version,
-                    auth_methods: c.auth_methods.clone(),
-                    http_mcp_enabled: c.http_mcp_enabled,
-                    supports_http_mcp: c.supports_http_mcp,
-                    supports_load_session: c.supports_load_session,
-                    connect_cwd: c.connect_cwd.clone(),
-                    connect_parent_code_repo_warning: c.connect_parent_code_repo_warning.clone(),
-                };
-                let sessions: Vec<(AcpRoleSlot, AcpSlotSession)> =
-                    c.slots.iter().map(|(k, v)| (*k, v.clone())).collect();
-                (Some(meta), sessions, pending)
-            } else {
-                (None, Vec::new(), Vec::new())
-            }
-        };
-
-        if let Some(meta) = meta_opt {
-            conn_metas.insert(slot, meta);
-        }
-        for (s_key, s_val) in slot_sessions {
-            all_slots.insert(s_key, s_val);
-        }
-        all_pending.extend(slot_pending);
-        if let Some(res_meta) = resumable {
-            if !all_slots.contains_key(&slot) {
-                resumable_slots.insert(slot.as_str().to_string(), res_meta);
-            }
-        }
-    }
-
-    let Some(primary) = conn_metas
-        .get(&active_slot)
-        .or_else(|| AcpRoleSlot::ALL.iter().find_map(|s| conn_metas.get(s)))
-    else {
-        return AcpStatusSnapshot {
-            active_slot: active_slot.as_str().to_string(),
-            resumable_slots,
-            ..Default::default()
-        };
-    };
-
-    let connect_cwd = primary
-        .connect_cwd
-        .clone()
-        .or_else(|| logical.as_ref().and_then(|cfg| cfg.connect_cwd.clone()));
-    let connect_warn = primary
-        .connect_parent_code_repo_warning
-        .clone()
-        .or_else(|| {
-            logical
-                .as_ref()
-                .and_then(|cfg| cfg.connect_parent_code_repo_warning.clone())
-        });
-
-    let base = AcpStatusSnapshot {
-        connected: true,
-        binary_path: Some(primary.binary_path.clone()),
-        agent_name: primary.agent_name.clone(),
-        agent_version: primary.agent_version.clone(),
-        protocol_version: primary.protocol_version,
-        auth_methods: primary.auth_methods.clone(),
-        http_mcp_enabled: primary.http_mcp_enabled,
-        supports_http_mcp: primary.supports_http_mcp,
-        supports_load_session: primary.supports_load_session,
-        ..Default::default()
-    };
-
-    let mut snap = project_pool_status_snapshot(
-        base,
-        &all_slots,
-        active_slot,
-        connect_cwd.as_deref(),
-        connect_warn.as_deref(),
-        &all_pending,
-        current_mcp_binding,
-    );
-    snap.resumable_slots = resumable_slots;
-    snap
-}
+pub(crate) use super::antigravity_acp_ecosystem::status_snapshot_from_state;
 
 pub(crate) fn extract_rpc_error(msg: &Value) -> Option<AcpRpcError> {
     let err = msg.get("error").filter(|v| !v.is_null())?;

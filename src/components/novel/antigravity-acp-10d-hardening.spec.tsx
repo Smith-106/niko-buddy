@@ -108,13 +108,13 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
       "utf8",
     )
 
-    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(105)
-    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(90)
-    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(64)
-    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(78)
+    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(110)
+    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(95)
+    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(69)
+    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(83)
 
-    expect(registrySrc).toContain("105")
-    expect(templatesSrc).toContain("63 read-only tools")
+    expect(registrySrc).toContain("110")
+    expect(templatesSrc).toContain("68 read-only tools")
     expect(templatesSrc).toContain('WRITER_PLUGIN_VERSION: &str = "1.6.0"')
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_ALLOW_ALWAYS_FORBIDDEN")
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_CONFIRM_REQUIRED")
@@ -535,7 +535,40 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
     ])
     expect(candidates.map((c) => c.name)).toEqual(["weknora-kb", "graph-rw"])
     expect(candidates[0]!.readOnly).toBe(true)
+    expect(candidates[0]!.serverId).toBe("weknora-kb")
     expect(candidates[1]!.readOnly).toBe(false)
+    expect(candidates[1]!.serverId).toBeUndefined()
+
+    const onOpenMcpSettings = vi.fn()
+    const { container: emptyWithoutCb } = render(
+      <AcpExternalMcpBridgeCard
+        busy={false}
+        candidates={[]}
+        enabledNames={[]}
+        isReviewerSlot={false}
+        onToggleServer={vi.fn()}
+        prompting={false}
+        t={mockT}
+      />,
+    )
+    expect(emptyWithoutCb.innerHTML).toBe("")
+
+    const { unmount: unmountEmptyWithCb } = render(
+      <AcpExternalMcpBridgeCard
+        busy={false}
+        candidates={[]}
+        enabledNames={[]}
+        isReviewerSlot={false}
+        onOpenMcpSettings={onOpenMcpSettings}
+        onToggleServer={vi.fn()}
+        prompting={false}
+        t={mockT}
+      />,
+    )
+    expect(screen.getByTestId("acp-external-mcp-empty-hint")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("acp-external-mcp-manage-btn"))
+    expect(onOpenMcpSettings).toHaveBeenCalledTimes(1)
+    unmountEmptyWithCb()
 
     const onToggle = vi.fn()
     const onRebuild = vi.fn()

@@ -113,6 +113,8 @@ async fn install_slot(
             attached_mcp_binding: attached,
             parent_code_repo_warning: None,
             extra_mcp_servers: extra,
+            current_mode: None,
+            additional_dirs: Vec::new(),
             in_flight_prompt: Arc::new(AtomicBool::new(false)),
         },
     );
@@ -137,6 +139,13 @@ async fn install_slot(
         supports_http_mcp: Some(true),
         supports_load_session: Some(true),
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     });
     (stdin_r, pending_rpc, pending_permissions)
@@ -184,6 +193,7 @@ fn event_sink() -> (Arc<std::sync::Mutex<Vec<Value>>>, AcpEventTarget) {
 fn extra_spec(name: &str) -> AcpExtraMcpServerSpec {
     AcpExtraMcpServerSpec {
         name: name.to_string(),
+        server_id: None,
         transport: "stdio".to_string(),
         url: None,
         command: Some("node".to_string()),

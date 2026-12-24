@@ -28,13 +28,13 @@ pub(crate) const DISABLE_GLOBAL_COMMAND: &str = "agy plugin disable niko-buddy-w
 
 pub(crate) const RULES_AGENTS_MD: &str = r#"# Niko Buddy Novel Rules
 
-Managed by **Niko Buddy** (novel workspace). Stay in planning, drafting, editing, review.
+Managed by **Niko Buddy**: novel planning, drafting, editing, review.
 
 ## Boundaries
-- **AGY**: `_` (`chapter_write`/`draft_patch`/`draft_record_review`) = `.`; `?compact=1`+`tools.describe`+`tools.invoke` (~75% smaller).
+- **AGY**: `_` (`chapter_write`/`draft_patch`/`draft_record_review`) = `.`; `?compact=1`+`tools.describe`+`tools.invoke` (~75% less).
 - **Draft-first**: `chapter.write`/`draft.patch`/`draft.rollback_if_regressed` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `snapshot.stage_candidate` stages JSON; `draft.record_review` (`reviewer`, `pending->ready`, UI accept). Never edit formal chapters/memory/delete.
 - **Gates**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`.
-- **Loop**: `workflow.prepare_chapter_bundle` (`workflow.next`+`prepareId`/`page`+`limit=50000`+`rules.get`)->`chapter.write`/`draft.patch`->`review.audit_bundle` (`draft.diff`+`gate.check_mechanical`+`review.l9_diagnose`)->`draft.record_review`. More: `skills.list`/`skills.get`, `canon.facts_known_by`/`canon.episodes`, `foreshadowing.list`, `character.read`, `outline.read`, `style.exemplars`, `chapter.search`, `audit.longform_health`.
+- **Loop**: `workflow.prepare_chapter_bundle` (`workflow.next`+`prepareId`/`page`+`limit=50000`+`rules.get`)->`chapter.write`/`draft.patch`->`review.audit_bundle` (`draft.diff`+`gate.check_mechanical`+`review.l9_diagnose`)->`draft.record_review`. More: `knowledge.search`/`list`/`read`, `web.search`/`read_page`, `skills.list`/`skills.get`, `canon.facts_known_by`/`canon.episodes`, `foreshadowing.list`, `character.read`, `outline.read`, `style.exemplars`, `chapter.search`, `audit.longform_health`.
 - **Steward**: `planning.list_scene_beats`, `world.inspect`, `character.list_auras`, `review.analyze_impact`, `ui.navigate`; plan: `director.upsert_world`, `director.commit_phase`, `rules.upsert_book_rules`, `compass.update`, `foreshadowing.upsert`, `subplot.upsert`.
 - **Swarm Sharding**: Disjoint `targetChapter`; CAS `.novel/status.json`; RO `mcp(niko-buddy-reviewer/*)`.
 
@@ -220,7 +220,7 @@ pub(crate) const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [
 Strictly **read-only** editorial-room persona for P0 continuity, POV cognition isolation, canon ledger, and timeline verification.
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 63 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 63 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 68 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 68 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Prefer `review.audit_bundle` for 1-roundtrip draft + mechanical gate + rules + `review.l9_diagnose` inspection, or check routing via `workflow.next` / `ops.status_dashboard` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
@@ -256,7 +256,7 @@ pub(crate) const AGENT_LITERARY_CRITIC: &str = r#"# Role Playbook: Literary Crit
 Strictly **read-only** editorial-room persona for six-dimension literary critique (`thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 63 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 63 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 68 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 68 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Verify Track A hard gate and Track L9 structural diagnostics first via `review.audit_bundle` or `gate.check_mechanical(draftId|chapter, detailLevel:"compact")` + `review.l9_diagnose`.

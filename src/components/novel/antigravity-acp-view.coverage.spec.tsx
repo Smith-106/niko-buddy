@@ -28,6 +28,7 @@ const acpMocks = vi.hoisted(() => ({
   capturedOpsProps: null as Record<string, unknown> | null,
   capturedTranscriptProps: null as Record<string, unknown> | null,
   capturedSlotBarProps: null as Record<string, unknown> | null,
+  capturedCapabilitiesStripProps: null as Record<string, unknown> | null,
   storeStateRef: null as Record<string, unknown> | null,
   wikiState: {
     project: null as { path: string; name: string } | null,
@@ -45,6 +46,8 @@ const acpMocks = vi.hoisted(() => ({
     novelConfig: undefined as Record<string, unknown> | undefined,
     embeddingConfig: undefined,
     mcpConfig: undefined as { servers: unknown[] } | undefined,
+    searchApiConfig: undefined as Record<string, unknown> | undefined,
+    offlineMode: false,
     providerConfigs: undefined,
     defaultLlmModel: undefined as string | undefined,
     aiChatModel: undefined as string | undefined,
@@ -184,6 +187,10 @@ vi.mock("./antigravity-acp-transcript-pane", () => ({
   },
 }))
 vi.mock("./antigravity-acp-view-sections", () => ({
+  AcpCapabilitiesStrip: (props: Record<string, unknown>) => {
+    acpMocks.capturedCapabilitiesStripProps = props
+    return null
+  },
   AntigravityAcpHeader: (props: Record<string, unknown>) => {
     acpMocks.capturedHeaderProps = props
     return null
@@ -232,6 +239,8 @@ vi.mock("./use-antigravity-acp-actions", () => ({
   },
   useAntigravityAcpMessageActions: () => ({
     openExternalControlSettings: vi.fn(),
+    openMcpSettings: vi.fn(),
+    openWebSearchSettings: vi.fn(),
     openManualSnapshotIngest: vi.fn(),
     openModelRoutes: vi.fn(),
     openNovelExtractSettings: vi.fn(),
@@ -274,6 +283,7 @@ beforeEach(() => {
   acpMocks.capturedOpsProps = null
   acpMocks.capturedTranscriptProps = null
   acpMocks.capturedSlotBarProps = null
+  acpMocks.capturedCapabilitiesStripProps = null
   acpMocks.consumeSlotHandoff.mockReturnValue(null)
   acpMocks.switchAntigravityAcpSlot.mockResolvedValue(null)
   acpMocks.invoke.mockResolvedValue({ installed: true, acp_supported: true })
@@ -292,6 +302,8 @@ beforeEach(() => {
   acpMocks.wikiState.fileTree = undefined
   acpMocks.wikiState.selectedFile = null
   acpMocks.wikiState.providerConfigs = undefined
+  acpMocks.wikiState.searchApiConfig = undefined
+  acpMocks.wikiState.offlineMode = false
   acpMocks.wikiState.defaultLlmModel = undefined
   acpMocks.wikiState.aiChatModel = undefined
 })
@@ -424,6 +436,21 @@ describe("AntigravityAcpView branch coverage", () => {
     })
     acpMocks.invoke.mockImplementation((cmd: string) => {
       if (cmd === "mcp_server_status") return Promise.reject(new Error("mcp status err"))
+      if (cmd === "antigravity_acp_ecosystem_info") {
+        return Promise.resolve({
+          available: true,
+          cliVersion: "1.6.1",
+          mcpServers: [
+            { name: "kb", transport: "http", enabled: true },
+            { name: "off", transport: "stdio", enabled: false },
+          ],
+          plugins: [
+            { name: "agy-fast", enabled: true, version: "2.1.0" },
+            { name: "disabled-p", enabled: false },
+          ],
+          agents: ["architect-pro"],
+        })
+      }
       return Promise.resolve({ installed: true, acp_supported: true })
     })
 
@@ -456,17 +483,33 @@ describe("AntigravityAcpView branch coverage", () => {
       hdr.onConnect()
       hdr.onConnectAndStart()
       ops.onAllowWriterFullLegacyChange(false)
+      ops.handleMcpProfileChange("full-legacy")
       ops.handleMcpProfileChange("writer-sub")
       ops.onToggleExternalMcp("ext1", false)
+      ops.onAddExtraDir()
+      ops.onRefreshEcosystem()
+      ops.onRemoveExtraDir("E:/Extra")
+      ops.onSelectedAgentChange("architect")
+      ops.onSandboxModeChange(true)
       tr.onDismissError()
       tr.onDismissResumableSession()
       tr.onFallbackContinueSession()
+      tr.onForkSession()
+      tr.onPickWorkspace()
       tr.onPrefillFixPrompt("修复节奏")
+      tr.onRefreshRemoteSessions()
       tr.onSelectChapterFile("E:/BookA/wiki/chapters/ch2.md")
+      tr.onSetMode("plan")
       tr.setAttachContext(false)
+      tr.setAttachContext((prev: boolean) => !prev)
       tr.setAttachContextMode("none")
       tr.setDraftDrawerOpen(true)
       tr.onToggleOpsExpanded()
+      await tr.handleSend()
+      await tr.handleSend("with media", {
+        images: [{ mimeType: "image/png", dataBase64: "AA==", name: "p.png" }],
+        extraFiles: [{ path: "E:/BookA/a.md", name: "a.md" }],
+      })
       sb.onHandOffToReviewer()
       sb.onHandOffReviewerToWriter()
       sb.onHandOffArchitectToWriter()
@@ -483,9 +526,20 @@ describe("AntigravityAcpView branch coverage", () => {
     })
     await waitFor(() => expect(acpMocks.setError).toHaveBeenCalledWith("clip exp err"))
 
-    // Project path switch cleanup branch
+    // Project path switch cleanup branch + searchApiConfig provider labels
+    acpMocks.wikiState.searchApiConfig = { provider: "tavily", apiKey: "tvly-key" }
+    view.rerender(<AntigravityAcpView />)
+    expect(acpMocks.capturedCapabilitiesStripProps?.webSearchProviderLabel).toBe("Tavily")
+    acpMocks.wikiState.searchApiConfig = { provider: "serpapi", apiKey: "serp-key" }
+    view.rerender(<AntigravityAcpView />)
+    expect(acpMocks.capturedCapabilitiesStripProps?.webSearchProviderLabel).toBe("SerpApi")
+    acpMocks.wikiState.searchApiConfig = { provider: "searxng", apiKey: "", searXngUrl: "https://search.example.com" }
+    view.rerender(<AntigravityAcpView />)
+    expect(acpMocks.capturedCapabilitiesStripProps?.webSearchProviderLabel).toBe("SearXNG")
+    acpMocks.wikiState.searchApiConfig = { provider: "tavily", apiKey: "" }
     acpMocks.wikiState.project = { path: "E:/BookB", name: "BookB" }
     view.rerender(<AntigravityAcpView />)
+    expect(acpMocks.capturedCapabilitiesStripProps?.webSearchProviderLabel).toBeNull()
     view.unmount()
     warnSpy.mockRestore()
   })
@@ -523,6 +577,13 @@ describe("AntigravityAcpView branch coverage", () => {
       // connected=false 时走 handleConnectAndStart 分支
       act(() => {
         tr.onFallbackContinueSession()
+      })
+      // empty transcript & empty workspace early-return branches
+      acpMocks.storeStateRef!.transcript = []
+      acpMocks.wikiState.project = null
+      view.rerender(<AntigravityAcpView />)
+      act(() => {
+        ;(acpMocks.capturedHeaderProps as Record<string, () => void>).onExportTranscript()
       })
       expect(writeText).toHaveBeenCalledTimes(4)
       view.unmount()

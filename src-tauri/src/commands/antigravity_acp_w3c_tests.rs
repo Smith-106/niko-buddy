@@ -200,6 +200,9 @@ fn w3c_take_pending_permission_entry_and_switch_slot_with_logical_config() {
         tmp.path.to_string_lossy().into_owned(),
         None,
         false,
+        Vec::new(),
+        None,
+        false,
     );
     let snap = invoke_ipc_json(
         &win,

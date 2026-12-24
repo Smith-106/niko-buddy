@@ -7,6 +7,7 @@ import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 
+import { handleKnowledgeWebOp } from "./knowledge-web-tools"
 import type { MechanicalGateDetailLevel, MechanicalGateInput } from "./mechanical-gate"
 import {
   SECRET_REF_CATEGORIES,
@@ -1171,6 +1172,11 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "review-l9-diagnose": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-rollback-if-regressed": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-stage-candidate": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "knowledge-search": (p, d) => handleKnowledgeWebOp(p, d),
+  "knowledge-list": (p, d) => handleKnowledgeWebOp(p, d),
+  "knowledge-read": (p, d) => handleKnowledgeWebOp(p, d),
+  "web-search": (p, d) => handleKnowledgeWebOp(p, d),
+  "web-read-page": (p, d) => handleKnowledgeWebOp(p, d),
 }
 
 export async function dispatchStateRequest(

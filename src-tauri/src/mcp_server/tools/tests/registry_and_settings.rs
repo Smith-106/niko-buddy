@@ -124,6 +124,11 @@ fn registry_contains_expected_tools() {
             "review.l9_diagnose",
             "draft.rollback_if_regressed",
             "snapshot.stage_candidate",
+            "knowledge.search",
+            "knowledge.list",
+            "knowledge.read",
+            "web.search",
+            "web.read_page",
         ]
     );
 }

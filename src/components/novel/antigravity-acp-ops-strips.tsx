@@ -6,6 +6,7 @@ import type { TFunction } from "i18next"
 import { AlertTriangle } from "lucide-react"
 import type {
   AcpExtraMcpServerSpec,
+  AcpNativeEcosystemInfo,
   AcpStatusSnapshot,
   McpToolProfile,
   WriterPluginGlobalResult,
@@ -14,6 +15,7 @@ import type {
 import type { AntigravityMemoryModeInfo } from "@/lib/novel/memory"
 import type { WikiState } from "@/stores/wiki-store"
 import type { DetectResult, LocalMcpStatus } from "./antigravity-acp-view-helpers"
+import { AcpNativeEcosystemCard } from "./antigravity-acp-native-ecosystem-card"
 import {
   AcpCliConnectionCard,
   AcpExternalMcpBridgeCard,
@@ -24,11 +26,14 @@ import {
 
 export interface AntigravityAcpOpsPanelProps {
   acpUnsupported: boolean
+  additionalDirs?: readonly string[]
   allowWriterFullLegacy: boolean
   busy: boolean
   connected: boolean
   detect: DetectResult | null
   displayedMcpProfile: McpToolProfile
+  ecosystemInfo?: AcpNativeEcosystemInfo | null
+  ecosystemLoading?: boolean
   effectiveParentRepoWarning: string | null
   enableHttpMcp: boolean
   enabledExtraMcpNames?: readonly string[]
@@ -54,10 +59,16 @@ export interface AntigravityAcpOpsPanelProps {
   mcpProfile: McpToolProfile
   mcpStatus: LocalMcpStatus | null
   memoryModeInfo: AntigravityMemoryModeInfo
+  onAddExtraDir?: () => void
   onAllowWriterFullLegacyChange: (allow: boolean) => void
+  onRefreshEcosystem?: () => void
+  onRemoveExtraDir?: (dir: string) => void
+  onSandboxModeChange?: (sandbox: boolean) => void
+  onSelectedAgentChange?: (agent: string) => void
   onToggleExternalMcp?: (name: string, enabled: boolean) => void
   openExternalControlSettings: () => void
   openManualSnapshotIngest: () => void
+  openMcpSettings?: () => void
   openModelRoutes: () => void
   openNovelExtractSettings: () => void
   opsExpanded: boolean
@@ -69,6 +80,8 @@ export interface AntigravityAcpOpsPanelProps {
   project: WikiState["project"]
   prompting: boolean
   activeSessionId: string | null
+  sandboxMode?: boolean
+  selectedAgent?: string
   setEnableHttpMcp: Dispatch<SetStateAction<boolean>>
   setIncludeClaudeMd: Dispatch<SetStateAction<boolean>>
   setWorkspacePath: Dispatch<SetStateAction<string>>
@@ -134,13 +147,14 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
         workspacePath={props.workspacePath}
       />
 
-      {props.externalMcpCandidates && props.externalMcpCandidates.length > 0 && props.onToggleExternalMcp && (
+      {props.onToggleExternalMcp && ((props.externalMcpCandidates && props.externalMcpCandidates.length > 0) || props.openMcpSettings) && (
         <AcpExternalMcpBridgeCard
           busy={props.busy}
-          candidates={props.externalMcpCandidates}
+          candidates={props.externalMcpCandidates ?? []}
           enabledNames={props.enabledExtraMcpNames ?? []}
           hasActiveSession={Boolean(props.connected && props.activeSessionId)}
           isReviewerSlot={props.isReviewerSlot}
+          onOpenMcpSettings={props.openMcpSettings}
           onRebuildSession={() => void props.handleRebuildSessionWithMcp()}
           onToggleServer={props.onToggleExternalMcp}
           prompting={props.prompting}
@@ -148,6 +162,29 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
           workspaceReady={Boolean(props.workspacePath.trim())}
         />
       )}
+
+      {props.onRefreshEcosystem &&
+        props.onAddExtraDir &&
+        props.onRemoveExtraDir &&
+        props.onSelectedAgentChange &&
+        props.onSandboxModeChange && (
+          <AcpNativeEcosystemCard
+            ecosystemInfo={props.ecosystemInfo ?? null}
+            ecosystemLoading={Boolean(props.ecosystemLoading)}
+            onRefreshEcosystem={props.onRefreshEcosystem}
+            additionalDirs={props.additionalDirs ?? []}
+            onAddExtraDir={props.onAddExtraDir}
+            onRemoveExtraDir={props.onRemoveExtraDir}
+            selectedAgent={props.selectedAgent ?? ""}
+            onSelectedAgentChange={props.onSelectedAgentChange}
+            sandboxMode={Boolean(props.sandboxMode)}
+            onSandboxModeChange={props.onSandboxModeChange}
+            connected={props.connected}
+            busy={props.busy}
+            prompting={props.prompting}
+            t={t}
+          />
+        )}
 
       <AcpMemoryModeBanner
         hasProjectPath={hasProjectPath}

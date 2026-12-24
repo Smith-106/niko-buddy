@@ -6,6 +6,7 @@ import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { TFunction } from "i18next"
 import { useAntigravityAcpStore, type AcpRoleSlotState } from "@/stores/antigravity-acp-store"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import type { AcpTranscriptAttachments } from "@/stores/antigravity-acp-store-helpers"
 import type { WikiState } from "@/stores/wiki-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
@@ -34,6 +35,7 @@ import {
   type AcpContextAttachMode,
   type AcpEventPayload,
   type AcpExtraMcpServerSpec,
+  type AcpPromptImageAttachment,
   type AcpRoleSlotId,
   type AcpSessionResult,
   type AcpStatusSnapshot,
@@ -42,6 +44,13 @@ import {
   type WriterPluginGlobalResult,
   type WriterPluginStatus,
 } from "@/lib/antigravity-acp-client"
+import { isReviewerForbiddenMode } from "@/lib/antigravity-acp-allround-client"
+import {
+  buildPromptUserAttachments,
+  readAttachedFilesAsContexts,
+  resolvePromptContextSnippet,
+} from "./antigravity-acp-allround-actions"
+import type { PendingAttachedFile } from "./antigravity-acp-composer-attachments"
 import {
   resolveEffectiveSlotProfileArg,
   resolveSessionSlotArg,
@@ -53,11 +62,35 @@ export {
   runPrepareParallelAuditAction,
 } from "./antigravity-acp-handoff-actions"
 import {
-  ACP_CONTEXT_MAX_CHARS,
   inferDraftChapterName,
-  truncateSurrogateSafe,
   type LocalMcpStatus,
 } from "./antigravity-acp-view-helpers"
+
+function invokeCreateAcpSession(
+  cwd: string, enableHttpMcp: boolean, profileArg: McpToolProfile | undefined, slotArg: AcpRoleSlotId | undefined,
+  allowFullLegacy: boolean, extraMcpServers?: AcpExtraMcpServerSpec[], additionalDirs?: string[],
+) {
+  const extra = extraMcpServers?.length ? extraMcpServers : undefined
+  const dirs = additionalDirs?.length ? additionalDirs : undefined
+  if (dirs) return createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, allowFullLegacy, extra, dirs)
+  if (extra) return createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, allowFullLegacy, extra)
+  return allowFullLegacy
+    ? createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, true)
+    : createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg)
+}
+
+function invokeLoadAcpSession(
+  sessionId: string, cwd: string, enableHttpMcp: boolean, profileArg: McpToolProfile | undefined, slotArg: AcpRoleSlotId | undefined,
+  allowFullLegacy: boolean, extraMcpServers?: AcpExtraMcpServerSpec[], additionalDirs?: string[],
+) {
+  const extra = extraMcpServers?.length ? extraMcpServers : undefined
+  const dirs = additionalDirs?.length ? additionalDirs : undefined
+  if (dirs) return loadAntigravityAcpSession(sessionId, cwd, enableHttpMcp, profileArg, slotArg, allowFullLegacy, extra, dirs)
+  if (extra) return loadAntigravityAcpSession(sessionId, cwd, enableHttpMcp, profileArg, slotArg, allowFullLegacy, extra)
+  return allowFullLegacy
+    ? loadAntigravityAcpSession(sessionId, cwd, enableHttpMcp, profileArg, slotArg, true)
+    : loadAntigravityAcpSession(sessionId, cwd, enableHttpMcp, profileArg, slotArg)
+}
 
 export async function runStartLocalMcpAction(params: {
   scope: "project" | "read"
@@ -130,12 +163,15 @@ export async function runRebuildSessionWithMcpAction(params: {
   statusHttpMcpEnabled: boolean | undefined
   allowFullLegacy?: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
   t: TFunction
   transcript: AcpTranscriptItem[]
   workspacePath: string
 }) {
   const {
-    startLocalMcpFirst, activeSlot, activeSessionId, supportsLoadSession, allowFullLegacy, extraMcpServers, applySessionCreated, applyStatusSnapshot,
+    startLocalMcpFirst, activeSlot, activeSessionId, supportsLoadSession, allowFullLegacy, extraMcpServers, additionalDirs, agent, sandbox, applySessionCreated, applyStatusSnapshot,
     busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpBusy, mcpProfile,
     mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
     setMcpBusy, setMcpStatus, statusActiveSlot, statusHttpMcpEnabled, t, transcript, workspacePath,
@@ -163,7 +199,13 @@ export async function runRebuildSessionWithMcpAction(params: {
     let reconnected = false
     if (!connected || !statusHttpMcpEnabled) {
       if (connected) await disconnectAntigravityAcp()
-      const nextStatus = await connectAntigravityAcp({ cwd, enableHttpMcp: true })
+      const nextStatus = await connectAntigravityAcp({
+        cwd,
+        enableHttpMcp: true,
+        ...(additionalDirs?.length ? { additionalDirs } : {}),
+        ...(agent?.trim() ? { agent: agent.trim() } : {}),
+        ...(sandbox ? { sandbox: true } : {}),
+      })
       if (!mountedRef.current) return
       applyStatusSnapshot(nextStatus)
       reconnected = true
@@ -176,14 +218,9 @@ export async function runRebuildSessionWithMcpAction(params: {
     let res: AcpSessionResult | null = null
     let preservedTranscript = false
     const existingSid = activeSessionId?.trim() || null
-    const extraServersArg = extraMcpServers && extraMcpServers.length > 0 ? extraMcpServers : undefined
     if (!reconnected && supportsLoadSession === true && existingSid) {
       try {
-        res = extraServersArg
-          ? await loadAntigravityAcpSession(existingSid, cwd, true, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-          : effectiveAllowFullLegacy
-            ? await loadAntigravityAcpSession(existingSid, cwd, true, profileArg, slotArg, true)
-            : await loadAntigravityAcpSession(existingSid, cwd, true, profileArg, slotArg)
+        res = await invokeLoadAcpSession(existingSid, cwd, true, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
         preservedTranscript = true
       } catch (loadErr) {
         logger.warn("antigravity-acp", "lossless session/load MCP refresh failed; falling back to session/new", {
@@ -194,11 +231,7 @@ export async function runRebuildSessionWithMcpAction(params: {
     }
 
     if (!res) {
-      res = extraServersArg
-        ? await createAntigravityAcpSession(cwd, true, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-        : effectiveAllowFullLegacy
-          ? await createAntigravityAcpSession(cwd, true, profileArg, slotArg, true)
-          : await createAntigravityAcpSession(cwd, true, profileArg, slotArg)
+      res = await invokeCreateAcpSession(cwd, true, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
     }
     const [latestStatus, latestMcp] = await Promise.all([
       getAntigravityAcpStatus().catch((err: unknown) => {
@@ -238,6 +271,9 @@ export async function runRebuildSessionWithMcpAction(params: {
 export async function runConnectAcpAction(params: {
   workspacePath: string
   enableHttpMcp: boolean
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
   mountedRef: RefObject<boolean>
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -247,7 +283,7 @@ export async function runConnectAcpAction(params: {
   setMcpStatus: Dispatch<SetStateAction<LocalMcpStatus | null>>
 }) {
   const {
-    workspacePath, enableHttpMcp, mountedRef, fetchMcpStatus,
+    workspacePath, enableHttpMcp, additionalDirs, agent, sandbox, mountedRef, fetchMcpStatus,
     applyStatusSnapshot, setBusy, setError, setAuthRequired, setMcpStatus,
   } = params
   setBusy(true)
@@ -257,6 +293,9 @@ export async function runConnectAcpAction(params: {
     const next = await connectAntigravityAcp({
       cwd: workspacePath.trim() || null,
       enableHttpMcp,
+      ...(additionalDirs?.length ? { additionalDirs } : {}),
+      ...(agent?.trim() ? { agent: agent.trim() } : {}),
+      ...(sandbox ? { sandbox: true } : {}),
     })
     const latestMcp = await fetchMcpStatus()
     if (!mountedRef.current) return
@@ -320,6 +359,7 @@ export async function runNewSessionAction(params: {
   mcpProfile: McpToolProfile
   allowFullLegacy?: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
   mountedRef: RefObject<boolean>
   transcript: AcpTranscriptItem[]
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
@@ -338,7 +378,7 @@ export async function runNewSessionAction(params: {
 }) {
   const {
     prompting, workspacePath, activeSlot, statusActiveSlot, enableHttpMcp,
-    mcpProfile, allowFullLegacy, extraMcpServers, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
+    mcpProfile, allowFullLegacy, extraMcpServers, additionalDirs, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
     applySessionCreated, setAuthRequired, setBusy, setError, setMcpStatus, t,
   } = params
   if (prompting) return
@@ -355,12 +395,7 @@ export async function runNewSessionAction(params: {
     const effectiveAllowFullLegacy =
       targetSlot === "writer" && Boolean(allowFullLegacy) && mcpProfile === "full-legacy"
     const profileArg = resolveEffectiveSlotProfileArg(targetSlot, mcpProfile, effectiveAllowFullLegacy)
-    const extraServersArg = extraMcpServers && extraMcpServers.length > 0 ? extraMcpServers : undefined
-    const res = extraServersArg
-      ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-      : effectiveAllowFullLegacy
-        ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, true)
-        : await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg)
+    const res = await invokeCreateAcpSession(cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
     const latestMcp = await fetchMcpStatus()
     if (mountedRef.current) {
       if (latestMcp) setMcpStatus(latestMcp)
@@ -392,6 +427,9 @@ export async function runResumeSessionAction(params: {
   mcpProfile: McpToolProfile
   allowFullLegacy?: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
   mountedRef: RefObject<boolean>
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -409,7 +447,7 @@ export async function runResumeSessionAction(params: {
 }) {
   const {
     prompting, busy, connected, mcpRunning, activeSlot, slots, workspacePath, statusActiveSlot,
-    enableHttpMcp, mcpProfile, allowFullLegacy, extraMcpServers, mountedRef, fetchMcpStatus, applyStatusSnapshot,
+    enableHttpMcp, mcpProfile, allowFullLegacy, extraMcpServers, additionalDirs, agent, sandbox, mountedRef, fetchMcpStatus, applyStatusSnapshot,
     applySessionCreated, setAuthRequired, setBusy, setError, setMcpStatus, t,
   } = params
   if (prompting || busy) return
@@ -446,19 +484,20 @@ export async function runResumeSessionAction(params: {
           })
         }
       }
-      const nextConnected = await connectAntigravityAcp({ cwd, enableHttpMcp: attachMcp })
+      const nextConnected = await connectAntigravityAcp({
+        cwd,
+        enableHttpMcp: attachMcp,
+        ...(additionalDirs?.length ? { additionalDirs } : {}),
+        ...(agent?.trim() ? { agent: agent.trim() } : {}),
+        ...(sandbox ? { sandbox: true } : {}),
+      })
       applyStatusSnapshot(nextConnected)
       if (nextConnected.supportsLoadSession === false) {
         if (mountedRef.current) setError(t("antigravityAcp.resumeUnsupportedHint"))
         return
       }
     }
-    const extraServersArg = extraMcpServers && extraMcpServers.length > 0 ? extraMcpServers : undefined
-    const res = extraServersArg
-      ? await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-      : effectiveAllowFullLegacy
-        ? await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg, true)
-        : await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg)
+    const res = await invokeLoadAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
     const [latestStatus, latestMcp] = await Promise.all([
       getAntigravityAcpStatus().catch((err: unknown) => {
         logger.warn("AntigravityAcpActions", "getAntigravityAcpStatus failed", { error: toErrorMessage(err) })
@@ -497,6 +536,9 @@ export async function runLoadHistorySessionAction(params: {
   mcpProfile: McpToolProfile
   allowFullLegacy?: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
   mountedRef: RefObject<boolean>
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -514,7 +556,7 @@ export async function runLoadHistorySessionAction(params: {
 }) {
   const {
     sessionId, sessionCwd, prompting, busy, connected, mcpRunning, activeSlot, workspacePath, statusActiveSlot,
-    enableHttpMcp, mcpProfile, allowFullLegacy, extraMcpServers, mountedRef, fetchMcpStatus, applyStatusSnapshot,
+    enableHttpMcp, mcpProfile, allowFullLegacy, extraMcpServers, additionalDirs, agent, sandbox, mountedRef, fetchMcpStatus, applyStatusSnapshot,
     applySessionCreated, setAuthRequired, setBusy, setError, setMcpStatus, t,
   } = params
   const trimmedSid = sessionId.trim()
@@ -542,19 +584,20 @@ export async function runLoadHistorySessionAction(params: {
           })
         }
       }
-      const nextConnected = await connectAntigravityAcp({ cwd, enableHttpMcp })
+      const nextConnected = await connectAntigravityAcp({
+        cwd,
+        enableHttpMcp,
+        ...(additionalDirs?.length ? { additionalDirs } : {}),
+        ...(agent?.trim() ? { agent: agent.trim() } : {}),
+        ...(sandbox ? { sandbox: true } : {}),
+      })
       applyStatusSnapshot(nextConnected)
       if (nextConnected.supportsLoadSession === false) {
         if (mountedRef.current) setError(t("antigravityAcp.resumeUnsupportedHint"))
         return
       }
     }
-    const extraServersArg = extraMcpServers && extraMcpServers.length > 0 ? extraMcpServers : undefined
-    const res = extraServersArg
-      ? await loadAntigravityAcpSession(trimmedSid, cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-      : effectiveAllowFullLegacy
-        ? await loadAntigravityAcpSession(trimmedSid, cwd, enableHttpMcp, profileArg, slotArg, true)
-        : await loadAntigravityAcpSession(trimmedSid, cwd, enableHttpMcp, profileArg, slotArg)
+    const res = await invokeLoadAcpSession(trimmedSid, cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
     const [latestStatus, latestMcp] = await Promise.all([
       getAntigravityAcpStatus().catch((err: unknown) => {
         logger.warn("AntigravityAcpActions", "getAntigravityAcpStatus failed", { error: toErrorMessage(err) })
@@ -705,6 +748,9 @@ export async function runConnectAndStartAction(params: {
   mcpProfile: McpToolProfile
   allowFullLegacy?: boolean
   extraMcpServers?: AcpExtraMcpServerSpec[]
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
   mountedRef: RefObject<boolean>
   transcript: AcpTranscriptItem[]
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
@@ -724,6 +770,7 @@ export async function runConnectAndStartAction(params: {
 }) {
   const {
     canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpRunning, mcpProfile, allowFullLegacy, extraMcpServers,
+    additionalDirs, agent, sandbox,
     mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot,
     applySessionCreated, setBusy, setError, setAuthRequired, setMcpStatus, t,
   } = params
@@ -749,18 +796,19 @@ export async function runConnectAndStartAction(params: {
         })
       }
     }
-    const next = await connectAntigravityAcp({ cwd, enableHttpMcp })
+    const next = await connectAntigravityAcp({
+      cwd,
+      enableHttpMcp,
+      ...(additionalDirs?.length ? { additionalDirs } : {}),
+      ...(agent?.trim() ? { agent: agent.trim() } : {}),
+      ...(sandbox ? { sandbox: true } : {}),
+    })
     applyStatusSnapshot(next)
 
     const effectiveAllowFullLegacy =
       targetSlot === "writer" && Boolean(allowFullLegacy) && mcpProfile === "full-legacy"
     const profileArg = resolveEffectiveSlotProfileArg(targetSlot, mcpProfile, effectiveAllowFullLegacy)
-    const extraServersArg = extraMcpServers && extraMcpServers.length > 0 ? extraMcpServers : undefined
-    const res = extraServersArg
-      ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraServersArg)
-      : effectiveAllowFullLegacy
-        ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, true)
-        : await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg)
+    const res = await invokeCreateAcpSession(cwd, enableHttpMcp, profileArg, slotArg, effectiveAllowFullLegacy, extraMcpServers, additionalDirs)
     const latestMcp = await fetchMcpStatus()
     if (mountedRef.current) {
       if (latestMcp) setMcpStatus(latestMcp)
@@ -809,6 +857,10 @@ export async function runConfigChangeAction(params: {
 }) {
   const { configId, value, activeSessionId, activeSlot, statusActiveSlot, setConfigOptions, setError } = params
   if (!activeSessionId) return
+  if (configId.trim().toLowerCase() === "mode" && activeSlot === "reviewer" && isReviewerForbiddenMode(value)) {
+    setError(`Reviewer slot is read-only and forbids mode '${value}'`)
+    return
+  }
   const targetSlot = activeSlot
   const slotArg = resolveSessionSlotArg(targetSlot, statusActiveSlot)
   setError(null)
@@ -844,8 +896,14 @@ export async function runSendAcpPromptAction(params: {
   projectPath?: string | undefined
   selectedFile: string | null
   fileContent: string
+  images?: readonly AcpPromptImageAttachment[]
+  extraFiles?: readonly PendingAttachedFile[]
   setSlotComposerText: (slot: AcpRoleSlotId, text: string) => void
-  beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
+  beginPromptTurn: (
+    userText: string,
+    slot?: AcpRoleSlotId,
+    attachments?: AcpTranscriptAttachments,
+  ) => void
   finishPromptTurn: (
     stopReason?: string | null,
     slot?: AcpRoleSlotId,
@@ -857,15 +915,22 @@ export async function runSendAcpPromptAction(params: {
   const {
     activeSlot, activeSessionId, composerText, prompting, statusActiveSlot,
     attachContext, attachContextMode, projectPath, selectedFile, fileContent,
+    images, extraFiles,
     setSlotComposerText, beginPromptTurn, finishPromptTurn, setAuthRequired, setError,
   } = params
   const sendSlot = activeSlot
   const sendSessionId = activeSessionId
   const text = composerText.trim()
-  if (!text || !sendSessionId || prompting) return
+  const hasImages = Boolean(images && images.length > 0)
+  if ((!text && !hasImages) || !sendSessionId || prompting) return
   const slotArg = resolveSessionSlotArg(sendSlot, statusActiveSlot)
   setSlotComposerText(sendSlot, "")
-  beginPromptTurn(text, sendSlot)
+  const userAttachments = buildPromptUserAttachments(images, extraFiles)
+  if (userAttachments) {
+    beginPromptTurn(text, sendSlot, userAttachments)
+  } else {
+    beginPromptTurn(text, sendSlot)
+  }
 
   const isCompactSlashCommand = /^\/compact(?:\s|$)/i.test(text)
   const resolvedMode: AcpContextAttachMode = isCompactSlashCommand
@@ -875,31 +940,23 @@ export async function runSendAcpPromptAction(params: {
   let stopReason: string | null = null
   let usage: AcpUsageStats | null = null
   try {
-    let contextTitle: string | null = null
-    let contextText: string | null = null
-    if (resolvedMode === "selected_file" && selectedFile && fileContent) {
-      contextTitle = selectedFile
-      contextText = truncateSurrogateSafe(fileContent, ACP_CONTEXT_MAX_CHARS).text
-    } else if (resolvedMode === "latest_draft" && projectPath?.trim()) {
-      const drafts = await listChapterDrafts(projectPath.trim()).catch((err: unknown) => {
-        logger.warn("antigravity-acp", "listChapterDrafts failed while attaching latest draft", {
-          error: toErrorMessage(err),
-        })
-        return []
-      })
-      const latestPending = drafts
-        .filter((d) => d.status !== "saved" && d.status !== "failed" && d.content?.trim())
-        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]
-      if (latestPending) {
-        contextTitle = `[Draft] ${latestPending.chapterName}`
-        contextText = truncateSurrogateSafe(latestPending.content, ACP_CONTEXT_MAX_CHARS).text
-      }
-    }
+    const { contextTitle, contextText } = await resolvePromptContextSnippet({
+      mode: resolvedMode,
+      projectPath,
+      selectedFile,
+      fileContent,
+    })
+    const extraContexts =
+      !isCompactSlashCommand && extraFiles?.length
+        ? await readAttachedFilesAsContexts(extraFiles)
+        : []
     const result = await sendAntigravityAcpPrompt({
       sessionId: sendSessionId,
       text,
       contextTitle,
       contextText,
+      ...(extraContexts.length > 0 ? { extraContexts } : {}),
+      ...(hasImages ? { images: [...images!] } : {}),
       ...(slotArg ? { slot: slotArg } : {}),
     })
     stopReason = result?.stopReason ?? null

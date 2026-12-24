@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 190 as const
+export const TAURI_IPC_COMMAND_COUNT = 194 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -14,11 +14,15 @@ export const TAURI_IPC_COMMANDS = [
   "antigravity_acp_cancel",
   "antigravity_acp_connect",
   "antigravity_acp_disconnect",
+  "antigravity_acp_ecosystem_info",
+  "antigravity_acp_fork_session",
+  "antigravity_acp_list_sessions",
   "antigravity_acp_load_session",
   "antigravity_acp_new_session",
   "antigravity_acp_prompt",
   "antigravity_acp_respond_permission",
   "antigravity_acp_set_config_option",
+  "antigravity_acp_set_mode",
   "antigravity_acp_status",
   "antigravity_acp_switch_slot",
   "antigravity_cli_detect",
@@ -204,7 +208,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (164 types transitively referenced by IPC commands)
+// Rust Serde DTOs (170 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -215,12 +219,34 @@ export interface AcpAuthMethod {
 
 export interface AcpExtraMcpServerSpec {
   "name": string
+  "serverId"?: string | null
   "transport": string
   "url"?: string | null
   "command"?: string | null
   "args"?: string[] | null
   "env"?: Record<string, string> | null
   "readOnly"?: boolean
+}
+
+export interface AcpNativeEcosystemInfo {
+  "available": boolean
+  "cliVersion"?: string
+  "mcpServers": AcpNativeMcpServer[]
+  "plugins": AcpNativePlugin[]
+  "agents": string[]
+}
+
+export interface AcpNativeMcpServer {
+  "name": string
+  "transport": string
+  "enabled": boolean
+}
+
+export interface AcpNativePlugin {
+  "name": string
+  "enabled": boolean
+  "version"?: string
+  "summary"?: string
 }
 
 export interface AcpPendingPermission {
@@ -241,10 +267,28 @@ export interface AcpPermissionOption {
   "kind": string | null
 }
 
+export interface AcpPromptFileContext {
+  "title": string
+  "text": string
+}
+
+export interface AcpPromptImageAttachment {
+  "mimeType": string
+  "dataBase64": string
+  "name"?: string | null
+}
+
 export interface AcpPromptResult {
   "stopReason": string | null
   "usage": unknown | null
   "rawResult": unknown
+}
+
+export interface AcpRemoteSessionSummary {
+  "sessionId": string
+  "cwd": string
+  "title"?: string
+  "updatedAt"?: string
 }
 
 export interface AcpSessionResult {
@@ -260,6 +304,8 @@ export interface AcpSessionResult {
   "readOnly": boolean
   "parentCodeRepoWarning": string | null
   "attachedExtraMcpNames": string[]
+  "currentMode"?: string
+  "additionalDirs": string[]
   "rawResult": unknown
 }
 
@@ -278,6 +324,8 @@ export interface AcpSlotStatusSnapshot {
   "localMcpStale": boolean
   "localMcpStaleReason": string | null
   "parentCodeRepoWarning": string | null
+  "currentMode"?: string
+  "additionalDirs": string[]
 }
 
 export interface AcpStatusSnapshot {
@@ -300,6 +348,14 @@ export interface AcpStatusSnapshot {
   "inFlightPrompt": boolean
   "supportsHttpMcp"?: boolean
   "supportsLoadSession"?: boolean
+  "supportsImagePrompt"?: boolean
+  "supportsListSessions"?: boolean
+  "supportsForkSession"?: boolean
+  "supportsAdditionalDirectories"?: boolean
+  "additionalDirs": string[]
+  "selectedAgent"?: string
+  "sandbox": boolean
+  "currentMode"?: string
   "localMcpStale": boolean
   "localMcpStaleReason": string | null
   "parentCodeRepoWarning": string | null
@@ -1602,20 +1658,24 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (190 commands)
+// Tauri IPC Command Contract Map (194 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
   "acquire_wake_lock": { args: Record<string, never>; result: boolean }
   "antigravity_acp_authenticate": { args: { "methodId": string; "slot"?: string | null }; result: unknown }
   "antigravity_acp_cancel": { args: { "sessionId": string; "slot"?: string | null }; result: void }
-  "antigravity_acp_connect": { args: { "cwd"?: string | null; "enableHttpMcp"?: boolean | null; "slot"?: string | null }; result: AcpStatusSnapshot }
+  "antigravity_acp_connect": { args: { "cwd"?: string | null; "enableHttpMcp"?: boolean | null; "slot"?: string | null; "additionalDirs"?: string[] | null; "agent"?: string | null; "sandbox"?: boolean | null }; result: AcpStatusSnapshot }
   "antigravity_acp_disconnect": { args: { "slot"?: string | null }; result: void }
-  "antigravity_acp_load_session": { args: { "sessionId": string; "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null }; result: AcpSessionResult }
-  "antigravity_acp_new_session": { args: { "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null }; result: AcpSessionResult }
-  "antigravity_acp_prompt": { args: { "sessionId": string; "text": string; "contextTitle"?: string | null; "contextText"?: string | null; "slot"?: string | null; "permissionTimeoutSecs"?: number | null }; result: AcpPromptResult }
+  "antigravity_acp_ecosystem_info": { args: Record<string, never>; result: AcpNativeEcosystemInfo }
+  "antigravity_acp_fork_session": { args: { "sessionId": string; "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null; "additionalDirs"?: string[] | null }; result: AcpSessionResult }
+  "antigravity_acp_list_sessions": { args: { "cwd": string; "slot"?: string | null }; result: AcpRemoteSessionSummary[] }
+  "antigravity_acp_load_session": { args: { "sessionId": string; "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null; "additionalDirs"?: string[] | null }; result: AcpSessionResult }
+  "antigravity_acp_new_session": { args: { "cwd": string; "attachLocalMcp"?: boolean | null; "mcpProfile"?: string | null; "slot"?: string | null; "allowFullLegacy"?: boolean | null; "extraMcpServers"?: AcpExtraMcpServerSpec[] | null; "additionalDirs"?: string[] | null }; result: AcpSessionResult }
+  "antigravity_acp_prompt": { args: { "sessionId": string; "text": string; "contextTitle"?: string | null; "contextText"?: string | null; "extraContexts"?: AcpPromptFileContext[] | null; "images"?: AcpPromptImageAttachment[] | null; "slot"?: string | null; "permissionTimeoutSecs"?: number | null }; result: AcpPromptResult }
   "antigravity_acp_respond_permission": { args: { "requestId": string; "optionId"?: string | null; "confirmHighRiskOverride"?: boolean | null }; result: void }
   "antigravity_acp_set_config_option": { args: { "sessionId": string; "configId": string; "value": string; "slot"?: string | null }; result: unknown }
+  "antigravity_acp_set_mode": { args: { "sessionId": string; "modeId": string; "slot"?: string | null }; result: unknown }
   "antigravity_acp_status": { args: Record<string, never>; result: AcpStatusSnapshot }
   "antigravity_acp_switch_slot": { args: { "slot": string }; result: AcpStatusSnapshot }
   "antigravity_cli_detect": { args: Record<string, never>; result: DetectResult }

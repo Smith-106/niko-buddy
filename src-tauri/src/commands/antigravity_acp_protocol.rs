@@ -35,17 +35,11 @@ pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     }
 }
 
-/// Build arguments for official `agy acp`.
-/// Strictly omits `--dangerously-skip-permissions` and `--override_user_agent_name`.
-pub(crate) fn build_acp_args(enable_http_mcp: bool) -> Vec<String> {
-    let mut args = vec!["acp".to_string()];
-    if enable_http_mcp {
-        // Per https://antigravity.google/docs/ide/extensions/acp#flags:
-        // `--process-per-session` is required when the editor configures HTTP MCP servers.
-        args.push("--process-per-session".to_string());
-    }
-    args
-}
+#[cfg(test)]
+pub(crate) use super::antigravity_acp_attachments::build_acp_args;
+pub(crate) use super::antigravity_acp_attachments::{
+    build_acp_args_with_options, parse_agent_capabilities,
+};
 
 /// Build the official ACP v1 `initialize` request payload with honest `clientInfo`.
 pub(crate) fn build_initialize_params() -> Value {
@@ -144,66 +138,6 @@ pub(crate) fn config_update_session_matches(
         (Some(es), Some(asid)) => es == asid,
         (Some(_), None) => false,
         (None, _) => true,
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ParsedAgentCapabilities {
-    pub supports_http_mcp: Option<bool>,
-    pub supports_load_session: Option<bool>,
-    pub supports_close_session: Option<bool>,
-}
-
-/// Parse `agentCapabilities` / `agent_capabilities` from ACP `initialize` result.
-///
-/// Guardrail G-A3:
-/// - When `agentCapabilities` / `agent_capabilities` object is present, return
-///   `Some(http == Some(true))`, `Some(load_session == Some(true))`, and
-///   `Some(close_session == Some(true))`.
-/// - Supports both legacy top-level `loadSession` and ACP v1 / `agy 1.6.1+`
-///   `sessionCapabilities.{load, close}` objects.
-/// - When `agentCapabilities` is completely absent (minimal legacy/mock fixture), leave all `None`.
-pub(crate) fn parse_agent_capabilities(init_res: &Value) -> ParsedAgentCapabilities {
-    let Some(caps) = init_res
-        .get("agentCapabilities")
-        .or_else(|| init_res.get("agent_capabilities"))
-        .and_then(Value::as_object)
-    else {
-        return ParsedAgentCapabilities {
-            supports_http_mcp: None,
-            supports_load_session: None,
-            supports_close_session: None,
-        };
-    };
-
-    let http = caps
-        .get("mcpCapabilities")
-        .or_else(|| caps.get("mcp_capabilities"))
-        .and_then(Value::as_object)
-        .and_then(|mcp| mcp.get("http"))
-        .and_then(Value::as_bool);
-    let session_caps = caps
-        .get("sessionCapabilities")
-        .or_else(|| caps.get("session_capabilities"))
-        .and_then(Value::as_object);
-    let top_load = caps
-        .get("loadSession")
-        .or_else(|| caps.get("load_session"))
-        .and_then(Value::as_bool);
-    let load_session = match top_load {
-        Some(v) => Some(v),
-        None => session_caps
-            .and_then(|sc| sc.get("load"))
-            .map(|v| v.is_object() || v.as_bool() == Some(true)),
-    };
-    let close_session = session_caps
-        .and_then(|sc| sc.get("close"))
-        .map(|v| v.is_object() || v.as_bool() == Some(true));
-
-    ParsedAgentCapabilities {
-        supports_http_mcp: Some(http == Some(true)),
-        supports_load_session: Some(load_session == Some(true)),
-        supports_close_session: Some(close_session == Some(true)),
     }
 }
 
@@ -434,6 +368,33 @@ pub(crate) fn apply_config_options_update_to_slots(
     }
 }
 
+pub(crate) fn apply_current_mode_update_to_slots(
+    slots: &mut HashMap<AcpRoleSlot, AcpSlotSession>,
+    active_slot: AcpRoleSlot,
+    evt_sid: Option<&str>,
+    mode_id: String,
+) -> bool {
+    match evt_sid.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => {
+            if let Some(target_sess) = slots.values_mut().find(|s| s.session_id == sid) {
+                target_sess.current_mode = Some(mode_id);
+                true
+            } else {
+                config_update_session_matches(Some(sid), None)
+            }
+        }
+        None => {
+            if let Some(active_sess) = slots.get_mut(&active_slot) {
+                if config_update_session_matches(None, Some(active_sess.session_id.as_str())) {
+                    active_sess.current_mode = Some(mode_id);
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
 pub(crate) fn resolve_live_slot_for_command<'a>(
     slots: &'a HashMap<AcpRoleSlot, AcpSlotSession>,
     active_slot: AcpRoleSlot,
@@ -656,17 +617,55 @@ fn validate_extra_mcp_http_url(url: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+pub(crate) fn resolve_extra_mcp_vault_lookup_id(
+    spec: &AcpExtraMcpServerSpec,
+    fallback_name: &str,
+) -> Result<String, String> {
+    if let Some(raw_id) = spec.server_id.as_deref() {
+        let trimmed = raw_id.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+                return Err(format!(
+                    "External MCP server `{fallback_name}` has an invalid serverId"
+                ));
+            }
+            return Ok(trimmed.to_string());
+        }
+    }
+    Ok(fallback_name.to_string())
+}
+
 /// 校验并构造可透传给 `agy acp` `session/new` / `session/load` 的外部生态 MCP 服务器列表。
 ///
 /// 安全不变量：
 /// 1. 禁止冒用内置保留名 (`niko-buddy*`) 或重名覆盖；
 /// 2. `Reviewer` (`[RO]`) 槽位强制忽略所有 `read_only == false` 的外部服务；
-/// 3. 禁止 URL 内联凭据 (`user:pass@host`)、控制字符与 shell 串联元字符，且错误消息绝不回显 env 值。
+/// 3. 禁止 URL 内联凭据 (`user:pass@host`)、控制字符与 shell 串联元字符，且错误消息绝不回显 env 值；
+/// 4. 外部 HTTP/SSE 服务的 Bearer Token 仅在 Rust 侧经 OS 凭据库按 `serverId`（或 `name`）注入
+///    `Authorization: Bearer <token>` 请求头，绝不回传 WebView、日志或事件。
+#[cfg(test)]
 pub(crate) fn build_validated_extra_mcp_servers(
     specs: Option<&[AcpExtraMcpServerSpec]>,
     slot: AcpRoleSlot,
     http_mcp_enabled: bool,
     supports_http_mcp: Option<bool>,
+) -> Result<(Vec<Value>, Vec<String>), String> {
+    let empty_tokens = HashMap::new();
+    build_validated_extra_mcp_servers_with_vault_tokens(
+        specs,
+        slot,
+        http_mcp_enabled,
+        supports_http_mcp,
+        &empty_tokens,
+    )
+}
+
+pub(crate) fn build_validated_extra_mcp_servers_with_vault_tokens(
+    specs: Option<&[AcpExtraMcpServerSpec]>,
+    slot: AcpRoleSlot,
+    http_mcp_enabled: bool,
+    supports_http_mcp: Option<bool>,
+    vault_tokens: &HashMap<String, crate::mcp_remote_http::ZeroizingString>,
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let Some(list) = specs else {
         return Ok((Vec::new(), Vec::new()));
@@ -715,11 +714,28 @@ pub(crate) fn build_validated_extra_mcp_servers(
                     "External MCP server `{name}` ({transport}) requires a URL"
                 ))?;
                 let safe_url = validate_extra_mcp_http_url(raw_url)?;
-                built.push(json!({
-                    "type": transport,
-                    "name": name,
-                    "url": safe_url,
-                }));
+                let lookup_id = resolve_extra_mcp_vault_lookup_id(spec, name)?;
+                let bearer_token = vault_tokens
+                    .get(&lookup_id)
+                    .or_else(|| vault_tokens.get(name))
+                    .map(|t| t.as_str().trim())
+                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
+                let entry = match bearer_token {
+                    Some(token) => json!({
+                        "type": transport,
+                        "name": name,
+                        "url": safe_url,
+                        "headers": [
+                            { "name": "Authorization", "value": format!("Bearer {token}") }
+                        ],
+                    }),
+                    None => json!({
+                        "type": transport,
+                        "name": name,
+                        "url": safe_url,
+                    }),
+                };
+                built.push(entry);
                 attached_names.push(name.to_string());
             }
             "stdio" => {
@@ -789,10 +805,20 @@ pub(crate) fn build_validated_extra_mcp_servers(
     Ok((built, attached_names))
 }
 
+#[cfg(test)]
 pub(crate) fn validate_prompt_inputs(
     session_id: &str,
     text: &str,
     context_text: Option<&str>,
+) -> Result<(String, String), String> {
+    validate_prompt_inputs_with_attachments(session_id, text, context_text, false)
+}
+
+pub(crate) fn validate_prompt_inputs_with_attachments(
+    session_id: &str,
+    text: &str,
+    context_text: Option<&str>,
+    has_images: bool,
 ) -> Result<(String, String), String> {
     if text.len() > MAX_PROMPT_TEXT_BYTES {
         return Err(format!(
@@ -800,7 +826,7 @@ pub(crate) fn validate_prompt_inputs(
         ));
     }
     let prompt_text = text.trim().to_string();
-    if prompt_text.is_empty() {
+    if prompt_text.is_empty() && !has_images {
         return Err("Prompt text cannot be empty".to_string());
     }
     if let Some(ctx) = context_text {
@@ -1317,6 +1343,7 @@ mod tests {
         let specs = vec![
             AcpExtraMcpServerSpec {
                 name: "weknora-kb".to_string(),
+                server_id: None,
                 transport: "http".to_string(),
                 url: Some("http://127.0.0.1:8080/mcp".to_string()),
                 command: None,
@@ -1326,6 +1353,7 @@ mod tests {
             },
             AcpExtraMcpServerSpec {
                 name: "graph-writer".to_string(),
+                server_id: None,
                 transport: "stdio".to_string(),
                 url: None,
                 command: Some("node".to_string()),
@@ -1365,6 +1393,7 @@ mod tests {
 
         let reserved = vec![AcpExtraMcpServerSpec {
             name: "niko-buddy-architect".to_string(),
+            server_id: None,
             transport: "http".to_string(),
             url: Some("http://127.0.0.1:9000/mcp".to_string()),
             command: None,
@@ -1382,6 +1411,7 @@ mod tests {
 
         let cred_url = vec![AcpExtraMcpServerSpec {
             name: "bad-cred".to_string(),
+            server_id: None,
             transport: "http".to_string(),
             url: Some("https://user:secret@example.com/mcp".to_string()),
             command: None,
@@ -1399,6 +1429,7 @@ mod tests {
 
         let query_cred = vec![AcpExtraMcpServerSpec {
             name: "bad-query-token".to_string(),
+            server_id: None,
             transport: "http".to_string(),
             url: Some("https://example.com/mcp?api_key=supersecret".to_string()),
             command: None,
@@ -1416,6 +1447,7 @@ mod tests {
 
         let shell_cmd = vec![AcpExtraMcpServerSpec {
             name: "bad-shell".to_string(),
+            server_id: None,
             transport: "stdio".to_string(),
             url: None,
             command: Some("node;rm -rf /".to_string()),
@@ -1430,6 +1462,116 @@ mod tests {
             Some(true)
         )
         .is_err());
+    }
+
+    #[test]
+    fn build_validated_extra_mcp_servers_injects_vault_bearer_header_and_respects_ro_isolation() {
+        let specs = vec![
+            AcpExtraMcpServerSpec {
+                name: "weknora-kb".to_string(),
+                server_id: Some("weknora:prod".to_string()),
+                transport: "http".to_string(),
+                url: Some("https://kb.example.com/mcp".to_string()),
+                command: None,
+                args: None,
+                env: None,
+                read_only: true,
+            },
+            AcpExtraMcpServerSpec {
+                name: "public-sse".to_string(),
+                server_id: None,
+                transport: "sse".to_string(),
+                url: Some("https://sse.example.com/events".to_string()),
+                command: None,
+                args: None,
+                env: None,
+                read_only: false,
+            },
+        ];
+        let mut vault_tokens = HashMap::new();
+        vault_tokens.insert(
+            "weknora:prod".to_string(),
+            crate::mcp_remote_http::ZeroizingString::new("secret-vault-token-123".to_string()),
+        );
+        vault_tokens.insert(
+            "public-sse".to_string(),
+            crate::mcp_remote_http::ZeroizingString::new("rw-secret-token-456".to_string()),
+        );
+
+        let (writer_vals, writer_names) = build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&specs),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true),
+            &vault_tokens,
+        )
+        .expect("writer specs with vault tokens");
+        assert_eq!(writer_names, vec!["weknora-kb", "public-sse"]);
+        assert_eq!(
+            writer_vals[0]["headers"],
+            json!([{ "name": "Authorization", "value": "Bearer secret-vault-token-123" }])
+        );
+        assert_eq!(
+            writer_vals[1]["headers"],
+            json!([{ "name": "Authorization", "value": "Bearer rw-secret-token-456" }])
+        );
+
+        // Missing vault entry omits headers cleanly
+        let (no_tok_vals, _) = build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&specs),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true),
+            &HashMap::new(),
+        )
+        .expect("no token fallback");
+        assert!(no_tok_vals[0].get("headers").is_none());
+
+        // Reviewer [RO] still filters out non-read-only external MCP even when vault token exists
+        let (rev_vals, rev_names) = build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&specs),
+            AcpRoleSlot::Reviewer,
+            true,
+            Some(true),
+            &vault_tokens,
+        )
+        .expect("reviewer ro isolation");
+        assert_eq!(rev_names, vec!["weknora-kb"]);
+        assert_eq!(rev_vals.len(), 1);
+        assert_eq!(
+            rev_vals[0]["headers"][0]["value"],
+            json!("Bearer secret-vault-token-123")
+        );
+
+        // Reject control characters in server_id
+        let bad_server_id = vec![AcpExtraMcpServerSpec {
+            name: "bad-id".to_string(),
+            server_id: Some("weknora\r\nX-Inject: 1".to_string()),
+            transport: "http".to_string(),
+            url: Some("https://kb.example.com/mcp".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            read_only: true,
+        }];
+        assert!(build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&bad_server_id),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true),
+            &vault_tokens,
+        )
+        .is_err());
+
+        // Sanitizer must strip mcpServers / redact Bearer tokens if echoed back
+        let sanitized = sanitize_session_raw_result(json!({
+            "sessionId": "s1",
+            "mcpServers": writer_vals,
+            "note": "Authorization: Bearer secret-vault-token-123"
+        }));
+        let serialized = serde_json::to_string(&sanitized).unwrap();
+        assert!(!serialized.contains("secret-vault-token-123"));
+        assert!(!serialized.contains("rw-secret-token-456"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ import { memo, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, BookOpen, Clock, FileText, History, Layers, RefreshCw, Sparkles, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { AcpRoleSlotId } from "@/lib/antigravity-acp-client"
+import type { AcpRemoteSessionSummary, AcpRoleSlotId } from "@/lib/antigravity-acp-client"
 import { listChapterDrafts } from "@/lib/novel/chapter"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { getActiveForeshadowings, loadForeshadowingTracker, type Foreshadowing } from "@/lib/novel/memory"
@@ -38,6 +38,7 @@ export interface AntigravityAcpContextSidebarProps {
   open: boolean
   onClose: () => void
   projectPath: string
+  workspacePath?: string
   fileTree: readonly FileNode[]
   selectedFile: string | null
   fileContentLength?: number
@@ -45,7 +46,12 @@ export interface AntigravityAcpContextSidebarProps {
   activeSlot: AcpRoleSlotId
   activeSessionId: string | null
   sessionHistory: readonly AcpSessionHistoryEntry[]
+  connected?: boolean
   supportsLoadSession?: boolean
+  supportsListSessions?: boolean
+  remoteSessions?: readonly AcpRemoteSessionSummary[]
+  remoteSessionsLoading?: boolean
+  onRefreshRemoteSessions?: () => void
   busy: boolean
   prompting: boolean
   onSelectChapterFile: (path: string) => void
@@ -196,10 +202,125 @@ function AcpManualSessionRecoveryRow({
   )
 }
 
+function AcpRemoteSessionsSection({
+  remoteSessions,
+  remoteSessionsLoading,
+  activeSessionId,
+  supportsLoadSession,
+  effectiveWorkspace,
+  busy,
+  prompting,
+  onRefreshRemoteSessions,
+  onLoadHistorySession,
+}: {
+  remoteSessions: readonly AcpRemoteSessionSummary[]
+  remoteSessionsLoading: boolean
+  activeSessionId: string | null
+  supportsLoadSession?: boolean
+  effectiveWorkspace: string
+  busy: boolean
+  prompting: boolean
+  onRefreshRemoteSessions?: () => void
+  onLoadHistorySession?: (sessionId: string, cwd: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <section className="space-y-1.5" data-testid="acp-context-sidebar-remote-sessions">
+      <div className="flex items-center justify-between gap-1 font-medium text-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <Layers className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <span>
+            {t("antigravityAcp.contextSidebar.remoteSessions", {
+              count: remoteSessions.length,
+            })}
+          </span>
+        </span>
+        {onRefreshRemoteSessions && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 w-6 p-0 text-muted-foreground"
+            disabled={remoteSessionsLoading}
+            onClick={onRefreshRemoteSessions}
+            aria-label={t("antigravityAcp.recheck")}
+            data-testid="acp-remote-sessions-refresh"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${remoteSessionsLoading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </Button>
+        )}
+      </div>
+      {remoteSessionsLoading ? (
+        <p className="text-[11px] text-muted-foreground">
+          {t("antigravityAcp.contextSidebar.remoteSessionsLoading")}
+        </p>
+      ) : remoteSessions.length === 0 ? (
+        <p className="text-[11px] text-muted-foreground">
+          {t("antigravityAcp.contextSidebar.noRemoteSessions")}
+        </p>
+      ) : (
+        <ul className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+          {remoteSessions.map((item) => {
+            const isCurrent = item.sessionId === activeSessionId
+            const canLoad =
+              !isCurrent &&
+              supportsLoadSession !== false &&
+              Boolean(onLoadHistorySession) &&
+              !busy &&
+              !prompting
+            return (
+              <li
+                key={item.sessionId}
+                className={`flex items-center justify-between gap-1.5 rounded border px-2 py-1 ${
+                  isCurrent
+                    ? "border-success/40 bg-success/10"
+                    : "border-border/50 bg-background/60"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-foreground">
+                    {item.title || item.sessionId.slice(0, 8)}
+                  </div>
+                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                    {item.sessionId.slice(0, 8)}
+                    {item.updatedAt ? ` · ${item.updatedAt}` : ""}
+                  </div>
+                </div>
+                {isCurrent ? (
+                  <span className="shrink-0 text-[10px] font-medium text-success-foreground">
+                    {t("antigravityAcp.contextSidebar.currentSession")}
+                  </span>
+                ) : canLoad ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 shrink-0 px-1.5 text-[10px]"
+                    data-testid={`acp-remote-session-load-${item.sessionId}`}
+                    onClick={() =>
+                      onLoadHistorySession?.(item.sessionId, item.cwd || effectiveWorkspace)
+                    }
+                  >
+                    {t("antigravityAcp.contextSidebar.loadSessionBtn")}
+                  </Button>
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextSidebar({
   open,
   onClose,
   projectPath,
+  workspacePath,
   fileTree,
   selectedFile,
   fileContentLength = 0,
@@ -207,7 +328,12 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
   activeSlot,
   activeSessionId,
   sessionHistory,
+  connected = false,
   supportsLoadSession,
+  supportsListSessions,
+  remoteSessions = [],
+  remoteSessionsLoading = false,
+  onRefreshRemoteSessions,
   busy,
   prompting,
   onSelectChapterFile,
@@ -221,10 +347,16 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
   const [activeThreads, setActiveThreads] = useState<Foreshadowing[]>([])
   const [refreshTick, setRefreshTick] = useState(0)
 
+  const hasProjectPath = Boolean(projectPath.trim())
+  const effectiveWorkspace = projectPath.trim() || workspacePath?.trim() || ""
   const chapterFiles = useMemo(() => extractChapterFilesFromTree(fileTree), [fileTree])
 
   useEffect(() => {
-    if (!open || !projectPath.trim()) return
+    if (!open || !hasProjectPath) {
+      setPendingDrafts([])
+      setActiveThreads([])
+      return
+    }
     let cancelled = false
     setLoading(true)
     void Promise.all([
@@ -257,7 +389,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
     return () => {
       cancelled = true
     }
-  }, [open, projectPath, refreshTick])
+  }, [hasProjectPath, open, projectPath, refreshTick])
 
   if (!open) return null
 
@@ -305,16 +437,18 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs">
-        <AcpContextPreflightSection
-          selectedFile={selectedFile}
-          fileContentLength={fileContentLength}
-          nextChapterNumber={nextChapterNumber}
-          language={i18n.language || "zh"}
-          onPrefillPrompt={onPrefillPrompt}
-        />
+        {hasProjectPath && (
+          <>
+            <AcpContextPreflightSection
+              selectedFile={selectedFile}
+              fileContentLength={fileContentLength}
+              nextChapterNumber={nextChapterNumber}
+              language={i18n.language || "zh"}
+              onPrefillPrompt={onPrefillPrompt}
+            />
 
-        {/* 1. Pending Drafts */}
-        <section className="space-y-1.5" data-testid="acp-context-sidebar-drafts">
+            {/* 1. Pending Drafts */}
+            <section className="space-y-1.5" data-testid="acp-context-sidebar-drafts">
           <div className="flex items-center justify-between">
             <span className="font-medium text-foreground">
               {t("antigravityAcp.contextSidebar.pendingDrafts", { count: pendingDrafts.length })}
@@ -445,8 +579,25 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
             </ul>
           )}
         </section>
+          </>
+        )}
 
-        {/* 4. In-Memory Slot Session History */}
+        {/* 4. Native agy Workspace Sessions (session/list) */}
+        {connected && supportsListSessions !== false && (
+          <AcpRemoteSessionsSection
+            remoteSessions={remoteSessions}
+            remoteSessionsLoading={remoteSessionsLoading}
+            activeSessionId={activeSessionId}
+            supportsLoadSession={supportsLoadSession}
+            effectiveWorkspace={effectiveWorkspace}
+            busy={busy}
+            prompting={prompting}
+            onRefreshRemoteSessions={onRefreshRemoteSessions}
+            onLoadHistorySession={onLoadHistorySession}
+          />
+        )}
+
+        {/* 5. In-Memory Slot Session History */}
         <section className="space-y-1.5" data-testid="acp-context-sidebar-sessions">
           <div className="flex items-center gap-1.5 font-medium text-foreground">
             <History className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -517,7 +668,7 @@ export const AntigravityAcpContextSidebar = memo(function AntigravityAcpContextS
           )}
           {onLoadHistorySession && supportsLoadSession !== false && (
             <AcpManualSessionRecoveryRow
-              projectPath={projectPath}
+              projectPath={effectiveWorkspace}
               disabled={busy || prompting}
               onLoadHistorySession={onLoadHistorySession}
             />

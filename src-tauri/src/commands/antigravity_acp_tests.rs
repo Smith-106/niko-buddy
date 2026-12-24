@@ -1493,6 +1493,8 @@ fn status_and_session_structs_serialize_profile_and_parent_repo_warning() {
         read_only: true,
         parent_code_repo_warning: Some("repo above".to_string()),
         attached_extra_mcp_names: Vec::new(),
+        current_mode: None,
+        additional_dirs: Vec::new(),
         raw_result: json!({}),
     };
     let sess_json = serde_json::to_value(session_res).unwrap();
@@ -1515,6 +1517,8 @@ fn status_and_session_structs_serialize_profile_and_parent_repo_warning() {
         read_only: false,
         parent_code_repo_warning: None,
         attached_extra_mcp_names: Vec::new(),
+        current_mode: None,
+        additional_dirs: Vec::new(),
         raw_result: json!({}),
     };
     let unattached_json = serde_json::to_value(unattached_res).unwrap();
@@ -1777,6 +1781,8 @@ fn multi_slot_pool_coexistence_and_switch_slot_preserve_writer_and_reviewer_sess
             attached_mcp_binding: Some(binding.clone()),
             parent_code_repo_warning: None,
             extra_mcp_servers: Vec::new(),
+            current_mode: None,
+            additional_dirs: Vec::new(),
             in_flight_prompt: Arc::new(AtomicBool::new(false)),
         },
     );
@@ -1795,6 +1801,8 @@ fn multi_slot_pool_coexistence_and_switch_slot_preserve_writer_and_reviewer_sess
             attached_mcp_binding: Some(binding.clone()),
             parent_code_repo_warning: Some("parent repo".to_string()),
             extra_mcp_servers: Vec::new(),
+            current_mode: None,
+            additional_dirs: Vec::new(),
             in_flight_prompt: Arc::new(AtomicBool::new(true)),
         },
     );
@@ -2253,6 +2261,8 @@ async fn demux_loop_routes_config_updates_and_events_with_slot_and_enforces_epoc
         attached_mcp_binding: None,
         parent_code_repo_warning: None,
         extra_mcp_servers: Vec::new(),
+        current_mode: None,
+        additional_dirs: Vec::new(),
         in_flight_prompt: Arc::new(AtomicBool::new(false)),
     };
 
@@ -2729,6 +2739,8 @@ async fn install_test_slot_connection(
             attached_mcp_binding: attached_binding,
             parent_code_repo_warning: None,
             extra_mcp_servers: Vec::new(),
+            current_mode: None,
+            additional_dirs: Vec::new(),
             in_flight_prompt: Arc::new(AtomicBool::new(false)),
         },
     );
@@ -2754,6 +2766,13 @@ async fn install_test_slot_connection(
         supports_http_mcp: Some(true),
         supports_load_session,
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *container.conn.lock().await = Some(conn);
@@ -3506,8 +3525,8 @@ fn all_acp_tauri_commands_wrap_run_guarded_async_and_app_lock() {
         .collect();
     assert_eq!(
         attr_indices.len(),
-        11,
-        "expected 11 #[tauri::command] entries in antigravity_acp.rs"
+        15,
+        "expected 15 #[tauri::command] entries in antigravity_acp.rs"
     );
     for (pos, &start) in attr_indices.iter().enumerate() {
         let end = attr_indices.get(pos + 1).copied().unwrap_or(lines.len());
@@ -4323,6 +4342,9 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         "/novel".to_string(),
         Some("parent-warn".to_string()),
         true,
+        Vec::new(),
+        None,
+        false,
     );
     assert_eq!(state.active_slot(), AcpRoleSlot::Architect);
     let logical = state
@@ -4410,6 +4432,8 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         "hi".to_string(),
         None,
         None,
+        None,
+        None,
         Some("invalid".to_string()),
         None,
     )
@@ -4425,6 +4449,8 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         None,
         None,
         None,
+        None,
+        None,
     )
     .await
     .is_err());
@@ -4434,6 +4460,8 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         &event_target,
         "s1".to_string(),
         "hi".to_string(),
+        None,
+        None,
         None,
         None,
         Some("writer".to_string()),
@@ -4479,6 +4507,8 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
         &event_target,
         "sess-prompt-helper".to_string(),
         "hello".to_string(),
+        None,
+        None,
         None,
         None,
         Some("writer".to_string()),
@@ -4564,6 +4594,13 @@ async fn wave2b_event_target_poisoned_sink_emitter_and_stop_sync_kills_child() {
         supports_http_mcp: None,
         supports_load_session: None,
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     });
 
@@ -4624,6 +4661,9 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                 Some(cwd_for_lock.clone()),
                 Some(false),
                 None,
+                None,
+                None,
+                None,
             )
             .await
             .unwrap_err()
@@ -4633,6 +4673,7 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                 acp_state.clone(),
                 mcp_state.clone(),
                 cwd_for_lock.clone(),
+                None,
                 None,
                 None,
                 None,
@@ -4653,6 +4694,7 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap_err()
@@ -4663,6 +4705,8 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                 mcp_state,
                 "s1".to_string(),
                 "hello".to_string(),
+                None,
+                None,
                 None,
                 None,
                 None,

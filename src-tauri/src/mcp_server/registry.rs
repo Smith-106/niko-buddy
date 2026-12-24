@@ -64,6 +64,14 @@ const STEWARD_ARCHITECT_WRITES: &[&str] = &[
 
 const STEWARD_WRITER_ONLY_WRITES: &[&str] = &["review.update_anti_ai_rule", "ops.export_book"];
 
+const KNOWLEDGE_WEB_READ_TOOLS: &[&str] = &[
+    "knowledge.search",
+    "knowledge.list",
+    "knowledge.read",
+    "web.search",
+    "web.read_page",
+];
+
 const COMPACT_WRITER_TOOLS: &[&str] = &[
     "tools.describe",
     "tools.invoke",
@@ -82,6 +90,10 @@ const COMPACT_WRITER_TOOLS: &[&str] = &[
     "workflow.next",
     "chapter.read",
     "canon.query",
+    "knowledge.search",
+    "knowledge.read",
+    "web.search",
+    "web.read_page",
 ];
 
 const COMPACT_REVIEWER_TOOLS: &[&str] = &[
@@ -98,6 +110,8 @@ const COMPACT_REVIEWER_TOOLS: &[&str] = &[
     "context.prepare_write",
     "canon.query",
     "chapter.read",
+    "knowledge.search",
+    "web.search",
 ];
 
 const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
@@ -118,6 +132,10 @@ const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
     "compass.update",
     "audit.longform_health",
     "snapshot.stage_candidate",
+    "knowledge.search",
+    "knowledge.read",
+    "web.search",
+    "web.read_page",
 ];
 
 impl ToolProfile {
@@ -150,15 +168,16 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 105 个已注册工具；
-    /// - `WriterSub`（90 个）：零 LLM 读写原语 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（64 个）：63 个全只读工具（含总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、回滚、快照暂存、删除、导航切换与导出）；
-    /// - `Architect`（78 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/改稿影响分析/离线参考包/快照暂存与安全视图导航，不含正文写入、草稿修审、回滚、去 AI 规则写入、整书导出与风格范例工具。
+    /// - `FullLegacy`：全部 110 个已注册工具；
+    /// - `WriterSub`（95 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `Reviewer`（69 个）：68 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、回滚、快照暂存、删除、导航切换与导出）；
+    /// - `Architect`（83 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存与安全视图导航，不含正文写入、草稿修审、回滚、去 AI 规则写入、整书导出与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
             Self::WriterSub => {
-                STEWARD_READ_TOOLS.contains(&tool_name)
+                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
+                    || STEWARD_READ_TOOLS.contains(&tool_name)
                     || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
                     || STEWARD_WRITER_ONLY_WRITES.contains(&tool_name)
                     || matches!(
@@ -214,7 +233,8 @@ impl ToolProfile {
                     )
             }
             Self::Reviewer => {
-                STEWARD_READ_TOOLS.contains(&tool_name)
+                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
+                    || STEWARD_READ_TOOLS.contains(&tool_name)
                     || matches!(
                         tool_name,
                         "app.ping"
@@ -253,7 +273,8 @@ impl ToolProfile {
                     )
             }
             Self::Architect => {
-                STEWARD_READ_TOOLS.contains(&tool_name)
+                KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
+                    || STEWARD_READ_TOOLS.contains(&tool_name)
                     || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
                     || matches!(
                         tool_name,
@@ -1188,7 +1209,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 105, "全量注册表应保持 105 个工具");
+        assert_eq!(reg.len(), 110, "全量注册表应保持 110 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -1197,18 +1218,27 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 66);
-        assert_eq!(full_settings.len(), 67);
-        assert_eq!(full_project.len(), 101);
-        assert_eq!(full_auto.len(), 102);
-        assert_eq!(full_all.len(), 105);
+        assert_eq!(full_read.len(), 71);
+        assert_eq!(full_settings.len(), 72);
+        assert_eq!(full_project.len(), 106);
+        assert_eq!(full_auto.len(), 107);
+        assert_eq!(full_all.len(), 110);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 63);
-        assert_eq!(writer_full.len(), 90);
+        assert_eq!(writer_read.len(), 68);
+        assert_eq!(writer_full.len(), 95);
+        for kb_web in [
+            "knowledge.search",
+            "knowledge.list",
+            "knowledge.read",
+            "web.search",
+            "web.read_page",
+        ] {
+            assert!(writer_proj.contains(&kb_web));
+        }
         assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
         assert!(!writer_full.contains(&"draft.record_review"));
         assert!(writer_proj.contains(&"tools.describe"));
@@ -1227,8 +1257,17 @@ mod tests {
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 63);
-        assert_eq!(reviewer_full.len(), 64);
+        assert_eq!(reviewer_read.len(), 68);
+        assert_eq!(reviewer_full.len(), 69);
+        for kb_web in [
+            "knowledge.search",
+            "knowledge.list",
+            "knowledge.read",
+            "web.search",
+            "web.read_page",
+        ] {
+            assert!(reviewer_proj.contains(&kb_web));
+        }
         assert!(reviewer_proj.contains(&"draft.record_review"));
         assert!(reviewer_proj.contains(&"tools.describe"));
         assert!(reviewer_proj.contains(&"tools.invoke"));
@@ -1266,8 +1305,17 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 56);
-        assert_eq!(architect_full.len(), 78);
+        assert_eq!(architect_read.len(), 61);
+        assert_eq!(architect_full.len(), 83);
+        for kb_web in [
+            "knowledge.search",
+            "knowledge.list",
+            "knowledge.read",
+            "web.search",
+            "web.read_page",
+        ] {
+            assert!(architect_proj.contains(&kb_web));
+        }
         assert!(architect_proj.contains(&"tools.describe"));
         assert!(architect_proj.contains(&"tools.invoke"));
         assert!(architect_proj.contains(&"workflow.prepare_chapter_bundle"));

@@ -21,6 +21,22 @@ import {
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { AcpExtensionNotificationEvent } from "./antigravity-acp-extension-events"
+import {
+  extractToolCallDiff,
+  parseAcpUsageUpdate,
+  type AcpPromptFileContext,
+  type AcpPromptImageAttachment,
+  type AcpToolCallDiff,
+} from "./antigravity-acp-allround-client"
+export type {
+  AcpNativeEcosystemInfo,
+  AcpNativeMcpServer,
+  AcpNativePlugin,
+  AcpPromptFileContext,
+  AcpPromptImageAttachment,
+  AcpRemoteSessionSummary,
+  AcpToolCallDiff,
+} from "./antigravity-acp-allround-client"
 
 export const ANTIGRAVITY_ACP_EVENT_TOPIC = "antigravity-acp:event"
 
@@ -132,6 +148,8 @@ export interface AcpSlotStatusSnapshot {
   localMcpStale?: boolean
   localMcpStaleReason?: LocalMcpStaleReason | null
   parentCodeRepoWarning?: string | null
+  currentMode?: string | null
+  additionalDirs?: string[]
 }
 
 export interface AcpResumableSlotInfo {
@@ -163,6 +181,14 @@ export interface AcpStatusSnapshot {
   inFlightPrompt?: boolean
   supportsHttpMcp?: boolean
   supportsLoadSession?: boolean
+  supportsImagePrompt?: boolean
+  supportsListSessions?: boolean
+  supportsForkSession?: boolean
+  supportsAdditionalDirectories?: boolean
+  additionalDirs?: string[]
+  selectedAgent?: string | null
+  sandbox?: boolean
+  currentMode?: string | null
   localMcpStale?: boolean
   localMcpStaleReason?: LocalMcpStaleReason | null
   parentCodeRepoWarning?: string | null
@@ -170,6 +196,8 @@ export interface AcpStatusSnapshot {
 
 export interface AcpExtraMcpServerSpec {
   name: string
+  /** 对应「设置 → MCP」中的原始服务 ID，用于 Rust 侧安全检索 OS 凭据库 Bearer Token。 */
+  serverId?: string
   transport: "http" | "sse" | "stdio"
   url?: string
   command?: string
@@ -192,6 +220,8 @@ export interface AcpSessionResult {
   readOnly?: boolean
   parentCodeRepoWarning?: string | null
   attachedExtraMcpNames?: string[]
+  currentMode?: string | null
+  additionalDirs?: string[]
 }
 
 export interface AcpPromptResult {
@@ -284,11 +314,13 @@ export type ParsedSessionUpdate =
       rawInput?: string | null
       rawOutput?: string | null
       locations?: string[]
+      diff?: AcpToolCallDiff
     }
   | { type: "config_option_update"; configOptions: AcpConfigOption[] }
   | { type: "plan"; entries: AcpPlanEntry[] }
   | { type: "current_mode_update"; modeId: string }
   | { type: "available_commands_update"; commands: AcpAvailableCommand[] }
+  | { type: "usage_update"; used: number; size: number }
   | { type: "other"; sessionUpdate: string }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -520,6 +552,7 @@ function parseAcpToolCallUpdate(update: Record<string, unknown>): ParsedSessionU
   const rawInput = summarizeToolPayload(update.rawInput) ?? undefined
   const rawOutput = summarizeToolPayload(update.rawOutput ?? update.content) ?? undefined
   const locations = extractToolLocations(update.locations)
+  const diff = extractToolCallDiff(update)
   return {
     type: "tool_call",
     toolCallId,
@@ -529,6 +562,7 @@ function parseAcpToolCallUpdate(update: Record<string, unknown>): ParsedSessionU
     ...(rawInput !== undefined ? { rawInput } : {}),
     ...(rawOutput !== undefined ? { rawOutput } : {}),
     ...(locations !== undefined ? { locations } : {}),
+    ...(diff !== undefined ? { diff } : {}),
   }
 }
 
@@ -560,6 +594,17 @@ function parseAcpAvailableCommands(rawCommands: unknown[]): AcpAvailableCommand[
   return commands
 }
 
+function parseAcpCurrentModeUpdate(update: Record<string, unknown>): ParsedSessionUpdate | null {
+  const rawMode =
+    typeof update.currentModeId === "string" && update.currentModeId.trim()
+      ? update.currentModeId
+      : typeof update.modeId === "string"
+        ? update.modeId
+        : ""
+  const modeId = rawMode.trim()
+  return modeId ? { type: "current_mode_update", modeId } : null
+}
+
 /** Parse one ACP `session/update` notification payload into a normalized UI event. */
 export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSessionUpdate | null {
   const update = asRecord(params.update)
@@ -586,17 +631,13 @@ export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSe
     return { type: "plan", entries: parseAcpPlanEntries(update.entries) }
   }
   if (kind === "current_mode_update") {
-    const rawMode =
-      typeof update.currentModeId === "string" && update.currentModeId.trim()
-        ? update.currentModeId
-        : typeof update.modeId === "string"
-          ? update.modeId
-          : ""
-    const modeId = rawMode.trim()
-    return modeId ? { type: "current_mode_update", modeId } : null
+    return parseAcpCurrentModeUpdate(update)
   }
   if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
     return { type: "available_commands_update", commands: parseAcpAvailableCommands(update.availableCommands) }
+  }
+  if (kind === "usage_update") {
+    return parseAcpUsageUpdate(update)
   }
   return { type: "other", sessionUpdate: kind }
 }
@@ -809,17 +850,17 @@ export async function connectAntigravityAcp(options?: {
   cwd?: string | null
   enableHttpMcp?: boolean
   slot?: AcpRoleSlotId
+  additionalDirs?: string[]
+  agent?: string | null
+  sandbox?: boolean
 }): Promise<AcpStatusSnapshot> {
-  const payload: {
-    cwd: string | null
-    enableHttpMcp: boolean
-    slot?: AcpRoleSlotId
-  } = {
+  const payload = {
     cwd: options?.cwd ?? null,
     enableHttpMcp: options?.enableHttpMcp ?? false,
-  }
-  if (options?.slot !== undefined) {
-    payload.slot = options.slot
+    ...(options?.slot !== undefined ? { slot: options.slot } : {}),
+    ...(options?.additionalDirs?.length ? { additionalDirs: options.additionalDirs } : {}),
+    ...(options?.agent?.trim() ? { agent: options.agent.trim() } : {}),
+    ...(options?.sandbox ? { sandbox: true } : {}),
   }
   return normalizeAcpStatusSnapshot(await invokeTyped("antigravity_acp_connect", payload))
 }
@@ -849,26 +890,16 @@ export async function createAntigravityAcpSession(
   slot?: AcpRoleSlotId,
   allowFullLegacy?: boolean,
   extraMcpServers?: AcpExtraMcpServerSpec[],
+  additionalDirs?: string[],
 ): Promise<AcpSessionResult> {
-  const payload: {
-    cwd: string
-    attachLocalMcp: boolean
-    mcpProfile?: McpToolProfile | null
-    slot?: AcpRoleSlotId
-    allowFullLegacy?: boolean
-    extraMcpServers?: AcpExtraMcpServerSpec[]
-  } = { cwd, attachLocalMcp }
-  if (mcpProfile !== undefined) {
-    payload.mcpProfile = mcpProfile
-  }
-  if (slot !== undefined) {
-    payload.slot = slot
-  }
-  if (allowFullLegacy === true) {
-    payload.allowFullLegacy = true
-  }
-  if (extraMcpServers && extraMcpServers.length > 0) {
-    payload.extraMcpServers = extraMcpServers
+  const payload = {
+    cwd,
+    attachLocalMcp,
+    ...(mcpProfile !== undefined ? { mcpProfile } : {}),
+    ...(slot !== undefined ? { slot } : {}),
+    ...(allowFullLegacy === true ? { allowFullLegacy: true } : {}),
+    ...(extraMcpServers?.length ? { extraMcpServers } : {}),
+    ...(additionalDirs?.length ? { additionalDirs } : {}),
   }
   return normalizeAcpSessionResult(await invokeTyped("antigravity_acp_new_session", payload))
 }
@@ -881,27 +912,17 @@ export async function loadAntigravityAcpSession(
   slot?: AcpRoleSlotId,
   allowFullLegacy?: boolean,
   extraMcpServers?: AcpExtraMcpServerSpec[],
+  additionalDirs?: string[],
 ): Promise<AcpSessionResult> {
-  const payload: {
-    sessionId: string
-    cwd: string
-    attachLocalMcp: boolean
-    mcpProfile?: McpToolProfile | null
-    slot?: AcpRoleSlotId
-    allowFullLegacy?: boolean
-    extraMcpServers?: AcpExtraMcpServerSpec[]
-  } = { sessionId, cwd, attachLocalMcp }
-  if (mcpProfile !== undefined) {
-    payload.mcpProfile = mcpProfile
-  }
-  if (slot !== undefined) {
-    payload.slot = slot
-  }
-  if (allowFullLegacy === true) {
-    payload.allowFullLegacy = true
-  }
-  if (extraMcpServers && extraMcpServers.length > 0) {
-    payload.extraMcpServers = extraMcpServers
+  const payload = {
+    sessionId,
+    cwd,
+    attachLocalMcp,
+    ...(mcpProfile !== undefined ? { mcpProfile } : {}),
+    ...(slot !== undefined ? { slot } : {}),
+    ...(allowFullLegacy === true ? { allowFullLegacy: true } : {}),
+    ...(extraMcpServers?.length ? { extraMcpServers } : {}),
+    ...(additionalDirs?.length ? { additionalDirs } : {}),
   }
   return normalizeAcpSessionResult(await invokeTyped("antigravity_acp_load_session", payload))
 }
@@ -947,27 +968,22 @@ export async function sendAntigravityAcpPrompt(params: {
   text: string
   contextTitle?: string | null
   contextText?: string | null
+  extraContexts?: AcpPromptFileContext[]
+  images?: AcpPromptImageAttachment[]
   slot?: AcpRoleSlotId
   permissionTimeoutSecs?: number | null
 }): Promise<AcpPromptResult> {
-  const payload: {
-    sessionId: string
-    text: string
-    contextTitle: string | null
-    contextText: string | null
-    slot?: AcpRoleSlotId
-    permissionTimeoutSecs?: number | null
-  } = {
+  const payload = {
     sessionId: params.sessionId,
     text: params.text,
     contextTitle: params.contextTitle ?? null,
     contextText: params.contextText ?? null,
-  }
-  if (params.slot !== undefined) {
-    payload.slot = params.slot
-  }
-  if (params.permissionTimeoutSecs !== undefined) {
-    payload.permissionTimeoutSecs = params.permissionTimeoutSecs
+    ...(params.extraContexts?.length ? { extraContexts: params.extraContexts } : {}),
+    ...(params.images?.length ? { images: params.images } : {}),
+    ...(params.slot !== undefined ? { slot: params.slot } : {}),
+    ...(params.permissionTimeoutSecs !== undefined
+      ? { permissionTimeoutSecs: params.permissionTimeoutSecs }
+      : {}),
   }
   return normalizeAcpPromptResult(await invokeTyped("antigravity_acp_prompt", payload))
 }

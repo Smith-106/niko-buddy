@@ -3643,6 +3643,34 @@ describe("handleStateRequest — 默认依赖全回调与 meta/l9 handlers 完�
       params: { chapter: "1", includePack: false },
     })
     expect(typeof ciRes.ok).toBe("boolean")
+
+    // knowledge-* & web-* defaultDeps callbacks
+    const ksRes = await handleStateRequest({
+      id: "d11",
+      op: "knowledge-search",
+      params: { query: "第1章" },
+    })
+    expect(typeof ksRes.ok).toBe("boolean")
+    const klRes = await handleStateRequest({ id: "d12", op: "knowledge-list", params: {} })
+    expect(typeof klRes.ok).toBe("boolean")
+    const krRes = await handleStateRequest({
+      id: "d13",
+      op: "knowledge-read",
+      params: { path: "wiki/characters/hero.md" },
+    })
+    expect(typeof krRes.ok).toBe("boolean")
+    const wsRes = await handleStateRequest({
+      id: "d14",
+      op: "web-search",
+      params: { query: "test" },
+    })
+    expect(typeof wsRes.ok).toBe("boolean")
+    const wrRes = await handleStateRequest({
+      id: "d15",
+      op: "web-read-page",
+      params: { url: "not-a-valid-url" },
+    })
+    expect(typeof wrRes.ok).toBe("boolean")
   })
 
   it("分发全部 5 个 meta/l9 op（注入 runner + 默认 fallback runner，含 readDraft/runMechanicalGate/writeRollbackDraft/onDraftWritten）", async () => {

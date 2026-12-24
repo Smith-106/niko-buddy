@@ -20,6 +20,13 @@ import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { redactLogText, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 
+import {
+  runKnowledgeList,
+  runKnowledgeRead,
+  runKnowledgeSearch,
+  runWebReadPage,
+  runWebSearch,
+} from "./knowledge-web-tools"
 import { resolveFormalPath, writeChapterDraft } from "./draft-actions"
 import {
   getPipelineTask,
@@ -96,6 +103,14 @@ const defaultDeps: StateBridgeDeps = {
   readDraft: (projectPath, draftId) => readChapterDraftById(projectPath, draftId),
   resolveFormalPath: (projectPath, params) => resolveFormalPath(projectPath, params),
   inspectContext: async (request) => (await import("./context-inspection")).inspectContext(request),
+  knowledgeSearch: (projectPath, params) =>
+    runKnowledgeSearch(projectPath, params, { readFileText: readFile }),
+  knowledgeList: (projectPath, params) =>
+    runKnowledgeList(projectPath, params, { readFileText: readFile }),
+  knowledgeRead: (projectPath, params) =>
+    runKnowledgeRead(projectPath, params, { readFileText: readFile }),
+  webSearch: (params) => runWebSearch(params),
+  webReadPage: (params) => runWebReadPage(params),
   writeSetting: (key, value) => {
     const writer = getWriter(key)
     if (!writer) {

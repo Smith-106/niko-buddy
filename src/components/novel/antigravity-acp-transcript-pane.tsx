@@ -12,6 +12,7 @@ import type {
   AcpContextAttachMode,
   AcpPendingPermission,
   AcpPlanEntry,
+  AcpRemoteSessionSummary,
   AcpRoleSlotId,
   AcpStatusSnapshot,
   AcpUsageStats,
@@ -27,6 +28,8 @@ import {
 import type { WikiState } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { AntigravityAcpContextSidebar } from "./antigravity-acp-context-sidebar"
+import { extractAllWorkspaceFilesFromTree } from "./antigravity-acp-context-helpers"
+import type { AcpPromptAttachmentsPayload } from "./antigravity-acp-composer-palettes"
 import { AntigravityAcpDraftDrawer } from "./antigravity-acp-draft-drawer"
 import { AcpStewardReceiptStrip } from "./antigravity-acp-steward-strip"
 import type { InferredChapterContext } from "./antigravity-acp-quick-actions"
@@ -64,6 +67,8 @@ export interface AntigravityAcpTranscriptPaneProps {
   copiedMsgId: string | null
   cumulativeUsage?: AcpUsageStats | null
   lastUsage?: AcpUsageStats | null
+  contextWindowUsed?: number | null
+  contextWindowSize?: number | null
   currentMode?: string | null
   dismissDraftWriteBanner: (slot?: AcpRoleSlotId) => void
   displayedMcpProfile: McpToolProfile
@@ -91,7 +96,10 @@ export interface AntigravityAcpTranscriptPaneProps {
     customChapterNumber?: number | null,
   ) => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
-  handleSend: (textOverride?: string) => Promise<void>
+  handleSend: (
+    textOverride?: string,
+    attachments?: AcpPromptAttachmentsPayload,
+  ) => Promise<void>
   handleTranscriptScroll: () => void
   hasRecentDraftWrite: boolean
   inFlight: boolean
@@ -101,13 +109,18 @@ export interface AntigravityAcpTranscriptPaneProps {
   jumpToLatest: () => void
   localMcpProfile: McpToolProfile | null
   memoryModeInfo?: AntigravityMemoryModeInfo
+  onAttachmentError?: (msg: string) => void
   onConnectAndStart: () => void
   onDismissError?: () => void
   onDismissResumableSession?: () => void
   onFallbackContinueSession?: () => void
+  onForkSession?: () => void
   onOneClickEnableHybrid?: (modelKey: string) => void
+  onPickWorkspace?: () => void
   onPrefillFixPrompt?: (prompt: string) => void
+  onRefreshRemoteSessions?: () => void
   onSelectChapterFile?: (path: string) => void
+  onSetMode?: (modeId: string) => void
   onSwitchSlot?: (slot: AcpRoleSlotId) => void
   onToggleOpsExpanded: () => void
   opsExpanded: boolean
@@ -127,6 +140,8 @@ export interface AntigravityAcpTranscriptPaneProps {
   prompting: boolean
   recentDraftWriteSummary: string | null
   recommendedHybridModelKey?: string | null
+  remoteSessions?: readonly AcpRemoteSessionSummary[]
+  remoteSessionsLoading?: boolean
   resumableCwd: string | null
   resumableSessionId: string | null
   resumableSource?: AcpResumableSource | null
@@ -175,6 +190,7 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
   onConnectAndStart,
   onOneClickEnableHybrid,
   onOpenModelRoutes,
+  onPickWorkspace,
   onRefillToComposer,
   onToggleOpsExpanded,
   openMessageSnapshotPreview,
@@ -215,6 +231,7 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
   onConnectAndStart: () => void
   onOneClickEnableHybrid?: (modelKey: string) => void
   onOpenModelRoutes?: () => void
+  onPickWorkspace?: () => void
   onRefillToComposer?: (text: string) => void
   onToggleOpsExpanded: () => void
   openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
@@ -344,6 +361,7 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
               resumableSessionId={resumableSessionId}
               workspacePath={workspacePath} onConnectAndStart={onConnectAndStart}
               onOneClickEnableHybrid={onOneClickEnableHybrid} onOpenModelRoutes={onOpenModelRoutes}
+              onPickWorkspace={onPickWorkspace}
               onResumeSession={handleResumeSession ? () => void handleResumeSession() : undefined}
               onToggleOpsExpanded={onToggleOpsExpanded} t={t}
             />
@@ -386,6 +404,11 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
       ? parsedChapterOverride
       : null
   const hasProjectPath = Boolean(props.project?.path?.trim())
+  const hasAnyWorkspace = hasProjectPath || Boolean(props.workspacePath.trim())
+  const workspaceFiles = useMemo(
+    () => extractAllWorkspaceFilesFromTree(props.fileTree ?? []),
+    [props.fileTree],
+  )
   const activeProfile = props.isProfileLockedSlot ? props.displayedMcpProfile : (props.localMcpProfile ?? props.displayedMcpProfile)
   const hideStderrDrawer = props.stderrLogs.length === 0 && !props.opsExpanded
   const handleCloseDraftDrawer = useCallback(() => setDraftDrawerOpen(false), [setDraftDrawerOpen])
@@ -395,6 +418,7 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
     <div id="acp-slot-tabpanel" role="tabpanel" aria-labelledby={`acp-slot-tab-${props.activeSlot}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <AcpSessionHeaderBanners
         activeSessionId={props.activeSessionId}
+        activeSlot={props.activeSlot}
         authMethods={props.authMethods}
         authRequired={props.authRequired}
         backgroundPermissionSlots={props.backgroundPermissionSlots}
@@ -410,6 +434,8 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
         onDismissError={props.onDismissError}
         onDismissResumableSession={props.onDismissResumableSession}
         onFallbackContinueSession={props.onFallbackContinueSession}
+        onForkSession={props.onForkSession}
+        onSetMode={props.onSetMode}
         onSwitchSlot={props.onSwitchSlot}
         planEntries={props.planEntries}
         prompting={props.prompting}
@@ -468,6 +494,7 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
             onConnectAndStart={props.onConnectAndStart}
             onOneClickEnableHybrid={props.onOneClickEnableHybrid}
             onOpenModelRoutes={props.openModelRoutes}
+            onPickWorkspace={props.onPickWorkspace}
             onRefillToComposer={props.handleSelectQuickActionPrompt}
             onToggleOpsExpanded={props.onToggleOpsExpanded}
             openMessageSnapshotPreview={props.openMessageSnapshotPreview}
@@ -514,9 +541,10 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
           onAdopted={props.handleDraftAdopted}
         />
         <AntigravityAcpContextSidebar
-          open={Boolean(props.contextSidebarOpen) && hasProjectPath}
+          open={Boolean(props.contextSidebarOpen) && hasAnyWorkspace}
           onClose={handleCloseContextSidebar}
           projectPath={props.project?.path ?? ""}
+          workspacePath={props.workspacePath}
           fileTree={props.fileTree ?? []}
           selectedFile={props.selectedFile}
           fileContentLength={props.fileContent.length}
@@ -524,7 +552,12 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
           activeSlot={props.activeSlot}
           activeSessionId={props.activeSessionId}
           sessionHistory={props.sessionHistory ?? []}
+          connected={props.connected}
           supportsLoadSession={props.status?.supportsLoadSession}
+          supportsListSessions={props.status?.supportsListSessions}
+          remoteSessions={props.remoteSessions}
+          remoteSessionsLoading={props.remoteSessionsLoading}
+          onRefreshRemoteSessions={props.onRefreshRemoteSessions}
           busy={props.busy}
           prompting={props.prompting}
           onSelectChapterFile={(path) => props.onSelectChapterFile?.(path)}
@@ -543,15 +576,21 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
         activeProfile={activeProfile} activeSessionId={props.activeSessionId} attachContext={props.attachContext}
         attachContextMode={props.attachContextMode}
         attachedSnippet={props.attachedSnippet} availableCommands={props.availableCommands}
-        lastUsage={props.lastUsage} cumulativeUsage={props.cumulativeUsage} busy={props.busy}
+        lastUsage={props.lastUsage} cumulativeUsage={props.cumulativeUsage}
+        contextWindowUsed={props.contextWindowUsed} contextWindowSize={props.contextWindowSize}
+        busy={props.busy}
         chapterContext={props.chapterContext} chapterOverrideRaw={chapterOverrideRaw}
         onChapterOverrideChange={setChapterOverrideRaw} composerText={props.composerText}
         fileContent={props.fileContent} handleCancel={props.handleCancel} handleSelectQuickActionPrompt={props.handleSelectQuickActionPrompt}
-        handleSend={props.handleSend} hidden={props.isCalmDisconnected} pendingDraftCount={props.pendingDraftCount}
+        handleSend={props.handleSend} hidden={props.isCalmDisconnected}
+        onAttachmentError={props.onAttachmentError}
+        pendingDraftCount={props.pendingDraftCount}
         promptInputRef={props.promptInputRef} prompting={props.prompting} selectedFile={props.selectedFile}
         selectedFileDisplayName={props.selectedFileDisplayName} setAttachContext={props.setAttachContext}
         setAttachContextMode={props.setAttachContextMode}
-        setComposerText={props.setComposerText} t={t}
+        setComposerText={props.setComposerText}
+        supportsImagePrompt={props.status?.supportsImagePrompt}
+        workspaceFiles={workspaceFiles} t={t}
       />
     </div>
   )

@@ -187,6 +187,11 @@ impl StateQuery {
                 | "workflow-prepare-chapter-bundle"
                 | "review-audit-bundle"
                 | "review-l9-diagnose"
+                | "knowledge-search"
+                | "knowledge-list"
+                | "knowledge-read"
+                | "web-search"
+                | "web-read-page"
         )
     }
 }

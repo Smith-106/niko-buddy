@@ -72,6 +72,9 @@ const mocks = vi.hoisted(() => ({
     providerConfigs: undefined as Record<string, unknown> | undefined,
     defaultLlmModel: "",
     aiChatModel: "",
+    mcpConfig: undefined as { servers?: unknown[] } | undefined,
+    searchApiConfig: undefined as { provider: string; apiKey: string; searXngUrl?: string } | undefined,
+    offlineMode: false,
   },
 }))
 
@@ -308,6 +311,9 @@ describe("AntigravityAcpView", () => {
     mocks.storeState.providerConfigs = undefined
     mocks.storeState.defaultLlmModel = ""
     mocks.storeState.aiChatModel = ""
+    mocks.storeState.mcpConfig = undefined
+    mocks.storeState.searchApiConfig = undefined
+    mocks.storeState.offlineMode = false
 
     mocks.listen.mockImplementation(
       async (_topic: string, cb: (e: { payload: AcpEventPayload }) => void) => {
@@ -813,16 +819,16 @@ describe("AntigravityAcpView", () => {
       expect(screen.getByTestId("acp-workspace-input")).toHaveValue("C:\\books\\picked")
     })
 
-    // 1-click Connect & Start Session creates session and surfaces localMcpSkipReason warning
+    // 1-click Connect & Start Session defaults to enableHttpMcp=true and surfaces localMcpSkipReason warning
     fireEvent.click(screen.getByTestId("acp-connect-and-start-btn"))
     await screen.findByTestId("acp-mcp-skip-warning")
     expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_connect", {
       cwd: "C:\\books\\picked",
-      enableHttpMcp: false,
+      enableHttpMcp: true,
     })
     expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_new_session", {
       cwd: "C:\\books\\picked",
-      attachLocalMcp: false,
+      attachLocalMcp: true,
     })
 
     // Quick-action button ONLY pre-fills composer — NEVER auto-sends!
@@ -1030,9 +1036,9 @@ describe("AntigravityAcpView", () => {
     await screen.findByTestId("acp-cli-ready")
 
     const checkbox = screen.getByTestId("acp-enable-http-mcp") as HTMLInputElement
-    expect(checkbox.checked).toBe(false)
-    fireEvent.click(checkbox)
     expect(checkbox.checked).toBe(true)
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(false)
 
     const statusCallsBefore = mocks.invoke.mock.calls.filter(
       ([c]) => c === "antigravity_acp_status",
@@ -1044,7 +1050,7 @@ describe("AntigravityAcpView", () => {
       ).length
       expect(statusCallsAfter).toBeGreaterThan(statusCallsBefore)
     })
-    expect(checkbox.checked).toBe(true)
+    expect(checkbox.checked).toBe(false)
   })
 
   it("shows stale MCP banners for all 5 reasons with 1-click rebuild, unattached running MCP banner, agent_unsupported banner, and refreshes status on focus & MCP start", async () => {
@@ -3195,5 +3201,86 @@ describe("AntigravityAcpView", () => {
       "data-memory-mode",
       "golden_hybrid",
     )
+  })
+
+  it("renders AcpCapabilitiesStrip for knowledge/MCP/web search, auto-starts local MCP on 1-click connect, and jumps to MCP/web-search settings", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "antigravity_cli_detect") {
+        return { installed: true, version: "1.6.1", path: "agy.exe", error: null, acp_supported: true }
+      }
+      if (cmd === "antigravity_acp_status") {
+        return INITIAL_STATUS
+      }
+      if (cmd === "mcp_server_status") {
+        return { running: false, port: null, scope: "project", tool_count: 0 }
+      }
+      if (cmd === "mcp_server_start") {
+        return { running: true, port: 45871, scope: "project", tool_count: 22 }
+      }
+      if (cmd === "antigravity_acp_connect") {
+        return { ...CONNECTED_STATUS, httpMcpEnabled: true, supportsHttpMcp: true }
+      }
+      if (cmd === "antigravity_acp_new_session") {
+        return {
+          sessionId: "sess-cap-1",
+          cwd: "C:\\books\\demo",
+          attachedLocalMcp: true,
+          configOptions: [],
+          rawResult: {},
+        }
+      }
+      return undefined
+    })
+
+    mocks.storeState.searchApiConfig = { provider: "none", apiKey: "" }
+    mocks.storeState.offlineMode = false
+    mocks.storeState.mcpConfig = { servers: [] }
+
+    const { rerender } = render(<AntigravityAcpView />)
+    await screen.findByTestId("acp-cli-ready")
+
+    expect(screen.getByTestId("acp-capabilities-strip")).toBeInTheDocument()
+    const kbPill = screen.getByTestId("acp-cap-knowledge")
+    const mcpPill = screen.getByTestId("acp-cap-mcp")
+    const webPill = screen.getByTestId("acp-cap-web")
+    expect(kbPill.textContent).toContain("知识库")
+    expect(mcpPill.textContent).toContain("MCP")
+    expect(webPill.textContent).toContain("点击配置搜索")
+
+    // Clicking MCP pill jumps to Settings -> mcp
+    fireEvent.click(mcpPill)
+    expect(mocks.setActiveSettingsCategory).toHaveBeenCalledWith("mcp")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("settings")
+
+    // Clicking Web pill jumps to Settings -> web-search
+    fireEvent.click(webPill)
+    expect(mocks.setActiveSettingsCategory).toHaveBeenCalledWith("web-search")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("settings")
+
+    // Clicking KB pill toggles ops details panel and reveals empty external MCP card with Manage button
+    fireEvent.click(kbPill)
+    const manageBtn = await screen.findByTestId("acp-external-mcp-manage-btn")
+    expect(screen.getByTestId("acp-external-mcp-empty-hint")).toBeInTheDocument()
+    fireEvent.click(manageBtn)
+    expect(mocks.setActiveSettingsCategory).toHaveBeenLastCalledWith("mcp")
+
+    // Configured Tavily reflects in web pill; offlineMode overrides it
+    mocks.storeState.searchApiConfig = { provider: "tavily", apiKey: "tvly-live-1" }
+    rerender(<AntigravityAcpView />)
+    expect(screen.getByTestId("acp-cap-web").textContent).toContain("Tavily")
+
+    mocks.storeState.offlineMode = true
+    rerender(<AntigravityAcpView />)
+    expect(screen.getByTestId("acp-cap-web").textContent).toContain("离线")
+
+    // Default enableHttpMcp=true auto-starts local MCP at project scope on 1-click Connect & Start
+    fireEvent.click(screen.getByTestId("acp-connect-and-start-btn"))
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_server_start", { scope: "project" })
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_connect", {
+      cwd: "C:\\books\\demo",
+      enableHttpMcp: true,
+    })
   })
 })

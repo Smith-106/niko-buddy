@@ -66,32 +66,32 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 105,
-    compactToolCount: 23,
+    toolCount: 110,
+    compactToolCount: 27,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 105 registered tools (23 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
+      "Full legacy profile: exposes all 110 registered tools (27 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
   },
   "writer-sub": {
-    toolCount: 90,
-    compactToolCount: 17,
+    toolCount: 95,
+    compactToolCount: 21,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 90 tools (17 core tools in ?compact=1 mode, -75% schema bytes via tools.describe + tools.invoke on-demand discovery & dispatch) — includes project.create / project.open / project.switch, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 95 tools (21 core tools in ?compact=1 mode via tools.describe + tools.invoke on-demand discovery & dispatch) — includes project.create / project.open / project.switch, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
   },
   reviewer: {
-    toolCount: 64,
-    compactToolCount: 13,
+    toolCount: 69,
+    compactToolCount: 15,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer profile: 63 read-only tools + draft.record_review (64 tools total; 13 core tools in ?compact=1 mode, -66% schema bytes via tools.describe + tools.invoke) for isolated review — includes workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
+      "Reviewer profile: 68 read-only tools + draft.record_review (69 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 78,
-    compactToolCount: 17,
+    toolCount: 83,
+    compactToolCount: 21,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (78 tools; 17 core tools in ?compact=1 mode via tools.describe + tools.invoke) — includes project.create / project.open / project.switch, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (83 tools; 21 core tools in ?compact=1 mode via tools.describe + tools.invoke) — includes project.create / project.open / project.switch, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 

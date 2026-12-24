@@ -174,7 +174,7 @@ describe("antigravity-acp-client 10D optional args & parsers coverage", () => {
     ).toEqual(expect.objectContaining({ type: "available_commands_update" }))
     expect(
       parseAcpSessionUpdate({ update: { sessionUpdate: "usage_update", used: 500, size: 10000 } }),
-    ).toEqual(expect.objectContaining({ type: "other" }))
+    ).toEqual(expect.objectContaining({ type: "usage_update", used: 500, size: 10000 }))
     expect(
       parseAcpSessionUpdate({
         update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } },

@@ -2084,7 +2084,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 90);
+    assert_eq!(list_names.len(), 95);
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"workflow.next"));
@@ -2346,7 +2346,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 64);
+    assert_eq!(rev_names.len(), 69);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
@@ -2443,7 +2443,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 78);
+    assert_eq!(arch_names.len(), 83);
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"workflow.next"));
     assert!(arch_names.contains(&"outline.read"));
@@ -2556,8 +2556,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        90,
-        "bare initialize under Full scope must default to WriterSub (90 tools)"
+        95,
+        "bare initialize under Full scope must default to WriterSub (95 tools)"
     );
     assert!(!bare_names.contains(&"chapter.write_direct"));
     assert!(!bare_names.contains(&"settings.get"));
@@ -2605,7 +2605,16 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 105);
+    assert_eq!(full_names.len(), 110);
+    for kb_web in [
+        "knowledge.search",
+        "knowledge.list",
+        "knowledge.read",
+        "web.search",
+        "web.read_page",
+    ] {
+        assert!(full_names.contains(&kb_web));
+    }
     assert!(full_names.contains(&"workflow.settle_arc"));
     assert!(full_names.contains(&"project.create"));
     assert!(full_names.contains(&"project.open"));

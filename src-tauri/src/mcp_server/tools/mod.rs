@@ -25,6 +25,7 @@ mod batch_export;
 mod canon;
 mod direct_write;
 mod drafts;
+mod knowledge_web;
 mod meta_and_l9;
 mod pipeline_write;
 mod planning_read;
@@ -49,6 +50,9 @@ pub use canon::{CanonEpisodesTool, CanonFactsKnownByTool, CanonQueryTool};
 pub use direct_write::{ChapterWriteDirectTool, MemoryWriteTool, UndoLastTool};
 pub use drafts::{
     DraftDiffTool, DraftListTool, DraftReadTool, GateCheckMechanicalTool, RulesGetTool,
+};
+pub use knowledge_web::{
+    KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
 };
 pub use meta_and_l9::{
     DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
@@ -169,6 +173,12 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(ReviewL9DiagnoseTool));
     r.register(Arc::new(DraftRollbackIfRegressedTool));
     r.register(Arc::new(SnapshotStageCandidateTool));
+    // 项目知识库检索与公网搜索/阅读零 LLM 只读工具（5 Read，全部 4 档 Profile 与 Compact 首屏可见）
+    r.register(Arc::new(KnowledgeSearchTool));
+    r.register(Arc::new(KnowledgeListTool));
+    r.register(Arc::new(KnowledgeReadTool));
+    r.register(Arc::new(WebSearchTool));
+    r.register(Arc::new(WebReadPageTool));
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。

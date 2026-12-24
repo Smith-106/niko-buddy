@@ -17,18 +17,20 @@ use tokio::io::BufReader;
 use tokio::process::{Child, ChildStderr};
 use tokio::sync::Mutex;
 
+use super::antigravity_acp_attachments::extract_initial_mode;
 use super::antigravity_acp_demux::{
     disconnect_slot_container, run_stdout_demux_loop, send_rpc_request,
     sync_slot_session_route_cache, McpAttachmentSource, ProductionDemuxSink,
 };
 #[cfg(test)]
 pub(crate) use super::antigravity_acp_prompt::prompt_on_container;
-pub(crate) use super::antigravity_acp_prompt::prompt_on_container_with_timeout;
+pub(crate) use super::antigravity_acp_prompt::prompt_on_container_with_attachments;
 use super::antigravity_acp_protocol::{
-    build_acp_args, build_initialize_params, build_permission_resolved_event,
-    build_validated_extra_mcp_servers, detect_parent_code_repo_warning, drain_session_permissions,
-    drain_unmapped_session_permissions, merge_loopback_no_proxy, parse_agent_capabilities,
-    plan_local_mcp_attachment_with_channel_secret, resolve_acp_slot, resolve_live_slot_for_command,
+    build_acp_args_with_options, build_initialize_params, build_permission_resolved_event,
+    build_validated_extra_mcp_servers_with_vault_tokens, detect_parent_code_repo_warning,
+    drain_session_permissions, drain_unmapped_session_permissions, merge_loopback_no_proxy,
+    parse_agent_capabilities, plan_local_mcp_attachment_with_channel_secret, resolve_acp_slot,
+    resolve_extra_mcp_vault_lookup_id, resolve_live_slot_for_command,
     resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd, suppress_windows_console,
     LocalMcpAttachmentPlan,
 };
@@ -127,6 +129,13 @@ pub(crate) fn parse_init_auth_methods(init_res: &Value) -> Result<Vec<AcpAuthMet
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AcpConnectLaunchOptions {
+    pub additional_dirs: Vec<String>,
+    pub selected_agent: Option<String>,
+    pub sandbox: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn initialize_and_register_slot_connection(
     state: &AntigravityAcpState,
@@ -142,6 +151,7 @@ async fn initialize_and_register_slot_connection(
     effective_cwd_str: String,
     parent_code_repo_warning: Option<String>,
     http_mcp: bool,
+    launch_options: AcpConnectLaunchOptions,
 ) -> Result<(String, Option<String>), String> {
     // Perform official ACP v1 `initialize` handshake.
     let init_res = match send_rpc_request(
@@ -215,6 +225,13 @@ async fn initialize_and_register_slot_connection(
         supports_http_mcp: parsed_caps.supports_http_mcp,
         supports_load_session: parsed_caps.supports_load_session,
         supports_close_session: parsed_caps.supports_close_session,
+        supports_image_prompt: parsed_caps.supports_image_prompt,
+        supports_list_sessions: parsed_caps.supports_list_sessions,
+        supports_fork_session: parsed_caps.supports_fork_session,
+        supports_additional_directories: parsed_caps.supports_additional_directories,
+        additional_dirs: launch_options.additional_dirs,
+        selected_agent: launch_options.selected_agent,
+        sandbox: launch_options.sandbox,
         stderr_ring,
     };
 
@@ -227,6 +244,7 @@ async fn initialize_and_register_slot_connection(
     Ok((effective_cwd_str, parent_code_repo_warning))
 }
 
+#[cfg(test)]
 pub(crate) async fn spawn_and_initialize_slot_connection(
     event_target: &AcpEventTarget,
     state: &AntigravityAcpState,
@@ -234,18 +252,39 @@ pub(crate) async fn spawn_and_initialize_slot_connection(
     effective_cwd: &Path,
     http_mcp: bool,
 ) -> Result<(String, Option<String>), String> {
+    spawn_and_initialize_slot_connection_with_options(
+        event_target,
+        state,
+        target_slot,
+        effective_cwd,
+        http_mcp,
+        AcpConnectLaunchOptions::default(),
+    )
+    .await
+}
+
+pub(crate) async fn spawn_and_initialize_slot_connection_with_options(
+    event_target: &AcpEventTarget,
+    state: &AntigravityAcpState,
+    target_slot: AcpRoleSlot,
+    effective_cwd: &Path,
+    http_mcp: bool,
+    launch_options: AcpConnectLaunchOptions,
+) -> Result<(String, Option<String>), String> {
     let bin = find_agy_command().await?;
-    spawn_and_initialize_slot_connection_with_bin(
+    spawn_and_initialize_slot_connection_with_bin_and_options(
         event_target,
         state,
         target_slot,
         effective_cwd,
         http_mcp,
         &bin,
+        launch_options,
     )
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn spawn_and_initialize_slot_connection_with_bin(
     event_target: &AcpEventTarget,
     state: &AntigravityAcpState,
@@ -254,12 +293,38 @@ pub(crate) async fn spawn_and_initialize_slot_connection_with_bin(
     http_mcp: bool,
     bin: &Path,
 ) -> Result<(String, Option<String>), String> {
+    spawn_and_initialize_slot_connection_with_bin_and_options(
+        event_target,
+        state,
+        target_slot,
+        effective_cwd,
+        http_mcp,
+        bin,
+        AcpConnectLaunchOptions::default(),
+    )
+    .await
+}
+
+pub(crate) async fn spawn_and_initialize_slot_connection_with_bin_and_options(
+    event_target: &AcpEventTarget,
+    state: &AntigravityAcpState,
+    target_slot: AcpRoleSlot,
+    effective_cwd: &Path,
+    http_mcp: bool,
+    bin: &Path,
+    launch_options: AcpConnectLaunchOptions,
+) -> Result<(String, Option<String>), String> {
     let container = state.slot_container(target_slot);
     disconnect_slot_container(container, None, true).await;
     let my_epoch = container.bump_epoch();
 
     let bin_str = bin.to_string_lossy().to_string();
-    let args = build_acp_args(http_mcp);
+    let args = build_acp_args_with_options(
+        http_mcp,
+        &launch_options.additional_dirs,
+        launch_options.selected_agent.as_deref(),
+        launch_options.sandbox,
+    );
     let effective_cwd_str = effective_cwd.to_string_lossy().to_string();
     let warning_cwd = effective_cwd.to_path_buf();
     let parent_code_repo_warning =
@@ -339,6 +404,7 @@ pub(crate) async fn spawn_and_initialize_slot_connection_with_bin(
         effective_cwd_str,
         parent_code_repo_warning,
         http_mcp,
+        launch_options,
     )
     .await
 }
@@ -382,6 +448,9 @@ pub(crate) async fn ensure_slot_connected_for_session(
                     connect_cwd: c.connect_cwd.clone(),
                     connect_parent_code_repo_warning: c.connect_parent_code_repo_warning.clone(),
                     http_mcp_enabled: c.http_mcp_enabled,
+                    additional_dirs: c.additional_dirs.clone(),
+                    selected_agent: c.selected_agent.clone(),
+                    sandbox: c.sandbox,
                 });
                 break;
             }
@@ -394,12 +463,17 @@ pub(crate) async fn ensure_slot_connected_for_session(
     };
 
     let effective_cwd = resolve_slot_spawn_cwd(cfg.connect_cwd.as_deref(), fallback_cwd)?;
-    spawn_and_initialize_slot_connection(
+    spawn_and_initialize_slot_connection_with_options(
         event_target,
         state,
         target_slot,
         &effective_cwd,
         cfg.http_mcp_enabled,
+        AcpConnectLaunchOptions {
+            additional_dirs: cfg.additional_dirs,
+            selected_agent: cfg.selected_agent,
+            sandbox: cfg.sandbox,
+        },
     )
     .await?;
     Ok(())
@@ -482,15 +556,17 @@ pub(crate) fn validate_session_workspace_cwd(cwd: &str) -> Result<String, String
     Ok(trimmed_cwd)
 }
 
-struct PreparedSlotReset {
-    my_epoch: u64,
-    stdin: AcpStdinWriter,
-    pending_rpc: PendingRpcMap,
-    pending_permissions: PendingPermissionMap,
-    rpc_id: u64,
-    http_mcp_enabled: bool,
-    supports_http_mcp: Option<bool>,
-    _slot_reset_guard: SlotResetGuard,
+pub(crate) struct PreparedSlotReset {
+    pub(crate) my_epoch: u64,
+    pub(crate) stdin: AcpStdinWriter,
+    pub(crate) pending_rpc: PendingRpcMap,
+    pub(crate) pending_permissions: PendingPermissionMap,
+    pub(crate) rpc_id: u64,
+    pub(crate) http_mcp_enabled: bool,
+    pub(crate) supports_http_mcp: Option<bool>,
+    pub(crate) supports_fork_session: Option<bool>,
+    pub(crate) conn_additional_dirs: Vec<String>,
+    pub(crate) _slot_reset_guard: SlotResetGuard,
 }
 
 async fn prepare_slot_session_reset(
@@ -511,7 +587,7 @@ async fn prepare_slot_session_reset(
     .await
 }
 
-async fn prepare_slot_session_reset_inner(
+pub(crate) async fn prepare_slot_session_reset_inner(
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
     target_slot: AcpRoleSlot,
     event_target: &AcpEventTarget,
@@ -530,6 +606,8 @@ async fn prepare_slot_session_reset_inner(
         http_mcp_enabled,
         supports_http_mcp,
         supports_load_session,
+        supports_fork_session,
+        conn_additional_dirs,
         _slot_reset_guard,
     ) = {
         let guard = container.conn.lock().await;
@@ -571,6 +649,8 @@ async fn prepare_slot_session_reset_inner(
             conn.http_mcp_enabled,
             conn.supports_http_mcp,
             conn.supports_load_session,
+            conn.supports_fork_session,
+            conn.additional_dirs.clone(),
             slot_reset_guard,
         )
     };
@@ -612,11 +692,13 @@ async fn prepare_slot_session_reset_inner(
         rpc_id,
         http_mcp_enabled,
         supports_http_mcp,
+        supports_fork_session,
+        conn_additional_dirs,
         _slot_reset_guard,
     })
 }
 
-async fn resolve_session_mcp_plan(
+pub(crate) async fn resolve_session_mcp_plan(
     mcp_source: &dyn McpAttachmentSource,
     target_slot: AcpRoleSlot,
     attach_local_mcp: Option<bool>,
@@ -654,7 +736,7 @@ async fn resolve_session_mcp_plan(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn commit_slot_session_and_drain(
+pub(crate) async fn commit_slot_session_and_drain(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
     event_target: &AcpEventTarget,
@@ -672,6 +754,8 @@ async fn commit_slot_session_and_drain(
     parent_code_repo_warning: Option<String>,
     extra_mcp_servers: Vec<AcpExtraMcpServerSpec>,
     attached_extra_mcp_names: Vec<String>,
+    current_mode: Option<String>,
+    additional_dirs: Vec<String>,
     sanitized_raw_result: Value,
     superseded_error: &str,
 ) -> Result<AcpSessionResult, String> {
@@ -694,6 +778,8 @@ async fn commit_slot_session_and_drain(
                         attached_mcp_binding: plan.attached_mcp_binding.clone(),
                         parent_code_repo_warning: parent_code_repo_warning.clone(),
                         extra_mcp_servers,
+                        current_mode: current_mode.clone(),
+                        additional_dirs: additional_dirs.clone(),
                         in_flight_prompt: Arc::new(AtomicBool::new(false)),
                     },
                 );
@@ -741,6 +827,8 @@ async fn commit_slot_session_and_drain(
         read_only,
         parent_code_repo_warning,
         attached_extra_mcp_names,
+        current_mode,
+        additional_dirs,
         raw_result: sanitized_raw_result,
     })
 }
@@ -773,6 +861,59 @@ pub(crate) async fn new_session_on_container(
     .await
 }
 
+async fn lookup_extra_mcp_vault_bearer_token(
+    server_id: &str,
+) -> Option<crate::mcp_remote_http::ZeroizingString> {
+    let trimmed = server_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let cred_key = crate::mcp_remote::credential_key(trimmed);
+    let fetched =
+        crate::panic_guard::run_guarded_blocking("acp_lookup_extra_mcp_vault_token", move || {
+            crate::credential_vault::vault_get_secret(cred_key)
+        })
+        .await
+        .ok()?;
+    fetched
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(crate::mcp_remote_http::ZeroizingString::new)
+}
+
+pub(crate) async fn resolve_extra_mcp_vault_tokens(
+    specs: &[AcpExtraMcpServerSpec],
+    slot: AcpRoleSlot,
+    http_mcp_enabled: bool,
+    supports_http_mcp: Option<bool>,
+) -> HashMap<String, crate::mcp_remote_http::ZeroizingString> {
+    let mut tokens = HashMap::new();
+    if specs.is_empty() || !http_mcp_enabled || supports_http_mcp == Some(false) {
+        return tokens;
+    }
+    for spec in specs {
+        if slot.is_read_only() && !spec.read_only {
+            continue;
+        }
+        let transport = spec.transport.trim().to_ascii_lowercase();
+        if transport != "http" && transport != "sse" {
+            continue;
+        }
+        let name = spec.name.trim();
+        let Ok(lookup_id) = resolve_extra_mcp_vault_lookup_id(spec, name) else {
+            continue;
+        };
+        if tokens.contains_key(&lookup_id) {
+            continue;
+        }
+        if let Some(secret) = lookup_extra_mcp_vault_bearer_token(&lookup_id).await {
+            tokens.insert(lookup_id, secret);
+        }
+    }
+    tokens
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn new_session_on_container_with_extra_mcp(
     state: &AntigravityAcpState,
@@ -785,6 +926,36 @@ pub(crate) async fn new_session_on_container_with_extra_mcp(
     allow_full_legacy: bool,
     parent_code_repo_warning: Option<String>,
     extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
+) -> Result<AcpSessionResult, String> {
+    new_session_on_container_with_options(
+        state,
+        container,
+        mcp_source,
+        event_target,
+        trimmed_cwd,
+        attach_local_mcp,
+        resolved_profile,
+        allow_full_legacy,
+        parent_code_repo_warning,
+        extra_mcp_servers,
+        Vec::new(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn new_session_on_container_with_options(
+    state: &AntigravityAcpState,
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    mcp_source: &dyn McpAttachmentSource,
+    event_target: &AcpEventTarget,
+    trimmed_cwd: String,
+    attach_local_mcp: Option<bool>,
+    resolved_profile: crate::mcp_server::ToolProfile,
+    allow_full_legacy: bool,
+    parent_code_repo_warning: Option<String>,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
+    explicit_additional_dirs: Vec<String>,
 ) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
     let prepared = prepare_slot_session_reset(
@@ -807,23 +978,48 @@ pub(crate) async fn new_session_on_container_with_extra_mcp(
     .await;
 
     let extra_specs = extra_mcp_servers.unwrap_or_default();
-    let (extra_values, attached_extra_mcp_names) = build_validated_extra_mcp_servers(
-        Some(&extra_specs),
+    let vault_tokens = resolve_extra_mcp_vault_tokens(
+        &extra_specs,
         target_slot,
         prepared.http_mcp_enabled,
         prepared.supports_http_mcp,
-    )?;
+    )
+    .await;
+    let (extra_values, attached_extra_mcp_names) =
+        build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&extra_specs),
+            target_slot,
+            prepared.http_mcp_enabled,
+            prepared.supports_http_mcp,
+            &vault_tokens,
+        )?;
+    drop(vault_tokens);
     plan.mcp_servers.extend(extra_values);
+
+    let effective_additional_dirs = if !explicit_additional_dirs.is_empty() {
+        explicit_additional_dirs
+    } else {
+        prepared.conn_additional_dirs.clone()
+    };
+    let mut rpc_params = json!({
+        "cwd": trimmed_cwd,
+        "mcpServers": plan.mcp_servers,
+    });
+    if !effective_additional_dirs.is_empty() {
+        if let Some(obj) = rpc_params.as_object_mut() {
+            obj.insert(
+                "additionalDirectories".to_string(),
+                json!(effective_additional_dirs),
+            );
+        }
+    }
 
     let raw_result = send_rpc_request(
         &prepared.stdin,
         &prepared.pending_rpc,
         prepared.rpc_id,
         "session/new",
-        json!({
-            "cwd": trimmed_cwd,
-            "mcpServers": plan.mcp_servers,
-        }),
+        rpc_params,
         Duration::from_secs(SESSION_OP_TIMEOUT_SECS),
     )
     .await
@@ -843,6 +1039,7 @@ pub(crate) async fn new_session_on_container_with_extra_mcp(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let current_mode = extract_initial_mode(&sanitized_raw_result);
 
     commit_slot_session_and_drain(
         state,
@@ -862,6 +1059,8 @@ pub(crate) async fn new_session_on_container_with_extra_mcp(
         parent_code_repo_warning,
         extra_specs,
         attached_extra_mcp_names,
+        current_mode,
+        effective_additional_dirs,
         sanitized_raw_result,
         "ACP connection superseded or closed during session/new",
     )
@@ -875,17 +1074,24 @@ pub(crate) async fn perform_session_load_rpc(
     session_id: &str,
     cwd: &str,
     mcp_servers: Vec<Value>,
+    additional_dirs: &[String],
 ) -> Result<(String, Vec<Value>, Value), String> {
+    let mut params = json!({
+        "sessionId": session_id,
+        "cwd": cwd,
+        "mcpServers": mcp_servers,
+    });
+    if !additional_dirs.is_empty() {
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("additionalDirectories".to_string(), json!(additional_dirs));
+        }
+    }
     let raw_result = send_rpc_request(
         stdin,
         pending_rpc,
         id,
         "session/load",
-        json!({
-            "sessionId": session_id,
-            "cwd": cwd,
-            "mcpServers": mcp_servers,
-        }),
+        params,
         Duration::from_secs(SESSION_OP_TIMEOUT_SECS),
     )
     .await
@@ -936,6 +1142,7 @@ pub(crate) async fn load_session_on_container(
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_session_on_container_with_extra_mcp(
     state: &AntigravityAcpState,
@@ -948,6 +1155,36 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
     mcp_profile: Option<String>,
     allow_full_legacy: bool,
     extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
+) -> Result<AcpSessionResult, String> {
+    load_session_on_container_with_options(
+        state,
+        container,
+        mcp_source,
+        event_target,
+        session_id,
+        cwd,
+        attach_local_mcp,
+        mcp_profile,
+        allow_full_legacy,
+        extra_mcp_servers,
+        Vec::new(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn load_session_on_container_with_options(
+    state: &AntigravityAcpState,
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    mcp_source: &dyn McpAttachmentSource,
+    event_target: &AcpEventTarget,
+    session_id: String,
+    cwd: String,
+    attach_local_mcp: Option<bool>,
+    mcp_profile: Option<String>,
+    allow_full_legacy: bool,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
+    explicit_additional_dirs: Vec<String>,
 ) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
     let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
@@ -1005,13 +1242,29 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
     .await;
 
     let extra_specs = extra_mcp_servers.unwrap_or_default();
-    let (extra_values, attached_extra_mcp_names) = build_validated_extra_mcp_servers(
-        Some(&extra_specs),
+    let vault_tokens = resolve_extra_mcp_vault_tokens(
+        &extra_specs,
         target_slot,
         prepared.http_mcp_enabled,
         prepared.supports_http_mcp,
-    )?;
+    )
+    .await;
+    let (extra_values, attached_extra_mcp_names) =
+        build_validated_extra_mcp_servers_with_vault_tokens(
+            Some(&extra_specs),
+            target_slot,
+            prepared.http_mcp_enabled,
+            prepared.supports_http_mcp,
+            &vault_tokens,
+        )?;
+    drop(vault_tokens);
     plan.mcp_servers.extend(extra_values);
+
+    let effective_additional_dirs = if !explicit_additional_dirs.is_empty() {
+        explicit_additional_dirs
+    } else {
+        prepared.conn_additional_dirs.clone()
+    };
 
     let _replay_guard = container.runtime.enter_session_load_replay();
     let (effective_session_id, config_options, sanitized_raw_result) = perform_session_load_rpc(
@@ -1021,9 +1274,11 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
         &trimmed_sid,
         &trimmed_cwd,
         plan.mcp_servers.clone(),
+        &effective_additional_dirs,
     )
     .await?;
     drop(_replay_guard);
+    let current_mode = extract_initial_mode(&sanitized_raw_result);
 
     commit_slot_session_and_drain(
         state,
@@ -1043,6 +1298,8 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
         parent_code_repo_warning,
         extra_specs,
         attached_extra_mcp_names,
+        current_mode,
+        effective_additional_dirs,
         sanitized_raw_result,
         "ACP connection superseded or closed during session/load",
     )

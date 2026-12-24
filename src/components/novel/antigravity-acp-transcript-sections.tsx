@@ -11,6 +11,7 @@ import {
   CornerDownLeft,
   Database,
   FilePlus2,
+  FolderOpen,
   Loader2,
   PlugZap,
   RefreshCw,
@@ -19,7 +20,6 @@ import {
   Sparkles,
   Square,
   Terminal,
-  Wrench,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -45,16 +45,25 @@ export { AcpPermissionApprovalList } from "./antigravity-acp-permission-alert"
 import { AntigravityAcpQuickActions, type InferredChapterContext } from "./antigravity-acp-quick-actions"
 import type { SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import { SafeMarkdownProse } from "./safe-markdown-prose"
-import { formatUsageSummary } from "./antigravity-acp-context-helpers"
+import { formatUsageSummary, type WorkspaceFileEntry } from "./antigravity-acp-context-helpers"
 import { AcpBackgroundPermissionBanner, AcpLivePlanPanel } from "./antigravity-acp-plan-banner"
 import {
-  ACP_CONTEXT_MAX_CHARS,
-  classifyStewardToolCall,
-  resolveStewardDomainI18nKey,
-} from "./antigravity-acp-view-helpers"
+  AcpSessionConfigBar,
+  AcpToolCallChip,
+  AcpUserAttachmentPills,
+} from "./antigravity-acp-tool-chip"
+import { AcpComposerAttachmentsBar } from "./antigravity-acp-composer-attachments"
+import {
+  AcpFileMentionPalette,
+  AcpSlashCommandPalette,
+  useAcpComposerAllround,
+  type AcpPromptAttachmentsPayload,
+} from "./antigravity-acp-composer-palettes"
+import { ACP_CONTEXT_MAX_CHARS } from "./antigravity-acp-view-helpers"
 
 interface AcpSessionHeaderBannersProps {
   activeSessionId: string | null
+  activeSlot?: AcpRoleSlotId
   authMethods: AcpAuthMethod[]
   authRequired: boolean
   backgroundPermissionSlots?: Array<{ slot: AcpRoleSlotId; count: number }>
@@ -70,6 +79,8 @@ interface AcpSessionHeaderBannersProps {
   onDismissError?: () => void
   onDismissResumableSession?: () => void
   onFallbackContinueSession?: () => void
+  onForkSession?: () => void
+  onSetMode?: (modeId: string) => void
   onSwitchSlot?: (slot: AcpRoleSlotId) => void
   planEntries?: readonly AcpPlanEntry[]
   prompting: boolean
@@ -84,6 +95,7 @@ interface AcpSessionHeaderBannersProps {
 /** 渲染认证提示、模型/思考配置选择器、实时计划面板、后台槽位审批提醒、可恢复会话横幅与可关闭错误横幅。 */
 export const AcpSessionHeaderBanners = memo(function AcpSessionHeaderBanners({
   activeSessionId,
+  activeSlot,
   authMethods,
   authRequired,
   backgroundPermissionSlots,
@@ -99,6 +111,8 @@ export const AcpSessionHeaderBanners = memo(function AcpSessionHeaderBanners({
   onDismissError,
   onDismissResumableSession,
   onFallbackContinueSession,
+  onForkSession,
+  onSetMode,
   onSwitchSlot,
   planEntries,
   prompting,
@@ -148,53 +162,20 @@ export const AcpSessionHeaderBanners = memo(function AcpSessionHeaderBanners({
         </div>
       )}
 
-      {activeSessionId && (configOptions.length > 0 || currentMode || usageLabel) && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2 text-xs"
-          data-testid="acp-config-options"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            {configOptions.map((opt) => (
-              <label key={opt.id} className="flex items-center gap-2">
-                <span className="font-medium text-muted-foreground">{opt.name}</span>
-                <select
-                  value={opt.currentValue}
-                  onChange={(e) => void handleConfigChange(opt.id, e.target.value)}
-                  disabled={prompting}
-                  className="rounded border border-border bg-background px-2 py-1 text-xs"
-                  data-testid={`acp-config-${opt.id}`}
-                >
-                  {opt.options.map((choice) => (
-                    <option key={choice.value} value={choice.value}>
-                      {choice.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          </div>
-          {(currentMode || usageLabel) && (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-              {currentMode && (
-                <span
-                  data-testid="acp-current-mode-badge"
-                  className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[10px] font-medium text-primary"
-                >
-                  {t("antigravityAcp.modeBadge", { mode: currentMode })}
-                </span>
-              )}
-              {usageLabel && (
-                <span
-                  data-testid="acp-cumulative-usage-badge"
-                  className="rounded bg-muted px-2 py-0.5 font-mono text-[10px]"
-                >
-                  {usageLabel}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      <AcpSessionConfigBar
+        activeSessionId={activeSessionId}
+        activeSlot={activeSlot}
+        busy={busy}
+        configOptions={configOptions}
+        currentMode={currentMode}
+        handleConfigChange={handleConfigChange}
+        onForkSession={onForkSession}
+        onSetMode={onSetMode}
+        prompting={prompting}
+        supportsForkSession={status?.supportsForkSession}
+        t={t}
+        usageLabel={usageLabel}
+      />
 
       <AcpLivePlanPanel planEntries={planEntries} t={t} />
 
@@ -558,6 +539,7 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
           </Button>
         </div>
       )}
+      <AcpUserAttachmentPills itemId={item.id} role={item.role} attachments={item.attachments} />
       {item.thought && (
         <details className="mb-2 text-xs text-muted-foreground">
           <summary className="cursor-pointer select-none">
@@ -568,82 +550,9 @@ export const AcpTranscriptMessageItem = memo(function AcpTranscriptMessageItem({
       )}
       {item.tools && item.tools.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
-          {item.tools.map((tool) => {
-            const stewardMeta = classifyStewardToolCall(tool.title, tool.rawInput)
-            const hasDetails = Boolean(
-              tool.kind || tool.rawInput || tool.rawOutput || (tool.locations && tool.locations.length > 0),
-            )
-            const chipClass = stewardMeta?.isWrite
-              ? "inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-foreground"
-              : "inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
-            if (!hasDetails) {
-              return (
-                <span key={tool.id} className={chipClass}>
-                  <Wrench className="h-3 w-3" aria-hidden="true" />
-                  {stewardMeta && (
-                    <span
-                      data-testid={`acp-tool-steward-domain-${stewardMeta.domain}`}
-                      className="rounded bg-background/80 px-1 py-0.2 font-sans text-[10px] font-medium text-primary"
-                    >
-                      {t(resolveStewardDomainI18nKey(stewardMeta.domain))}
-                    </span>
-                  )}
-                  {tool.title} · {tool.status}
-                </span>
-              )
-            }
-            return (
-              <details
-                key={tool.id}
-                data-testid={`acp-tool-detail-${tool.id}`}
-                className="max-w-full rounded border border-border/60 bg-muted/40 text-[11px]"
-              >
-                <summary className={`${chipClass} cursor-pointer select-none`}>
-                  <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {stewardMeta && (
-                    <span
-                      data-testid={`acp-tool-steward-domain-${stewardMeta.domain}`}
-                      className="rounded bg-background/80 px-1 py-0.2 font-sans text-[10px] font-medium text-primary"
-                    >
-                      {t(resolveStewardDomainI18nKey(stewardMeta.domain))}
-                    </span>
-                  )}
-                  <span>
-                    {tool.title} · {tool.status}
-                  </span>
-                </summary>
-                <div className="space-y-1 border-t border-border/50 p-2 font-mono text-[10px] text-muted-foreground">
-                  {tool.kind && (
-                    <div>
-                      <span className="font-sans font-medium text-foreground">kind:</span> {tool.kind}
-                    </div>
-                  )}
-                  {tool.locations && tool.locations.length > 0 && (
-                    <div>
-                      <span className="font-sans font-medium text-foreground">locations:</span>{" "}
-                      {tool.locations.join(", ")}
-                    </div>
-                  )}
-                  {tool.rawInput && (
-                    <div>
-                      <div className="font-sans font-medium text-foreground">input:</div>
-                      <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-background/80 p-1">
-                        {tool.rawInput}
-                      </pre>
-                    </div>
-                  )}
-                  {tool.rawOutput && (
-                    <div>
-                      <div className="font-sans font-medium text-foreground">output:</div>
-                      <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-background/80 p-1">
-                        {tool.rawOutput}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              </details>
-            )
-          })}
+          {item.tools.map((tool) => (
+            <AcpToolCallChip key={tool.id} tool={tool} t={t} />
+          ))}
         </div>
       )}
       {item.role === "assistant" ? (
@@ -662,6 +571,7 @@ interface AcpDisconnectedOnboardingCardProps {
   onConnectAndStart: () => void
   onOneClickEnableHybrid?: (modelKey: string) => void
   onOpenModelRoutes?: () => void
+  onPickWorkspace?: () => void
   onResumeSession?: () => void
   onToggleOpsExpanded: () => void
   prompting: boolean
@@ -754,6 +664,7 @@ export const AcpDisconnectedOnboardingCard = memo(function AcpDisconnectedOnboar
   onConnectAndStart,
   onOneClickEnableHybrid,
   onOpenModelRoutes,
+  onPickWorkspace,
   onResumeSession,
   onToggleOpsExpanded,
   prompting,
@@ -821,6 +732,19 @@ export const AcpDisconnectedOnboardingCard = memo(function AcpDisconnectedOnboar
           {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PlugZap className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />}
           {t("antigravityAcp.connectAndStart")}
         </Button>
+        {onPickWorkspace && (
+          <Button
+            type="button"
+            variant={hasWorkspace ? "outline" : "secondary"}
+            size="sm"
+            disabled={busy || prompting}
+            onClick={onPickWorkspace}
+            data-testid="acp-onboarding-pick-workspace-btn"
+          >
+            <FolderOpen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            {t("antigravityAcp.onboarding.pickWorkspaceBtn")}
+          </Button>
+        )}
         <Button type="button" variant="ghost" size="sm" onClick={onToggleOpsExpanded}>
           <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
           {t("antigravityAcp.statusCapsule.showDetails")}
@@ -897,6 +821,8 @@ interface AcpPromptComposerProps {
   availableCommands?: readonly AcpAvailableCommand[]
   lastUsage?: AcpUsageStats | null
   cumulativeUsage?: AcpUsageStats | null
+  contextWindowUsed?: number | null
+  contextWindowSize?: number | null
   busy?: boolean
   chapterContext: InferredChapterContext
   chapterOverrideRaw?: string
@@ -905,8 +831,12 @@ interface AcpPromptComposerProps {
   fileContent: string
   handleCancel: () => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
-  handleSend: (textOverride?: string) => Promise<void>
+  handleSend: (
+    textOverride?: string,
+    attachments?: AcpPromptAttachmentsPayload,
+  ) => Promise<void>
   hidden?: boolean
+  onAttachmentError?: (msg: string) => void
   pendingDraftCount: number | null
   promptInputRef: RefObject<HTMLTextAreaElement | null>
   prompting: boolean
@@ -915,7 +845,130 @@ interface AcpPromptComposerProps {
   setAttachContext: Dispatch<SetStateAction<boolean>>
   setAttachContextMode?: (mode: AcpContextAttachMode) => void
   setComposerText: (text: string) => void
+  supportsImagePrompt?: boolean
   t: TFunction
+  workspaceFiles?: readonly WorkspaceFileEntry[]
+}
+
+const EMPTY_COMMANDS: readonly AcpAvailableCommand[] = []
+const EMPTY_WORKSPACE_FILES: readonly WorkspaceFileEntry[] = []
+
+function AcpComposerAttachOptionsRow({
+  hasSelectedDoc,
+  hasDraftOption,
+  resolvedAttachMode,
+  selectedFile,
+  selectedFileDisplayName,
+  attachedSnippet,
+  setAttachContext,
+  setAttachContextMode,
+  t,
+}: {
+  hasSelectedDoc: boolean
+  hasDraftOption: boolean
+  resolvedAttachMode: AcpContextAttachMode
+  selectedFile: string | null
+  selectedFileDisplayName: string
+  attachedSnippet: { text: string; truncated: boolean } | null
+  setAttachContext: Dispatch<SetStateAction<boolean>>
+  setAttachContextMode?: (mode: AcpContextAttachMode) => void
+  t: TFunction
+}) {
+  if (!hasSelectedDoc && !hasDraftOption) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {hasSelectedDoc && (
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={resolvedAttachMode === "selected_file"}
+            onChange={(e) => {
+              const checked = e.target.checked
+              setAttachContext(checked)
+              setAttachContextMode?.(checked ? "selected_file" : "none")
+            }}
+            data-testid="acp-attach-context"
+          />
+          <span title={selectedFile ?? undefined}>
+            {t("antigravityAcp.attachCurrentDoc", { file: selectedFileDisplayName })}
+          </span>
+        </label>
+      )}
+      {hasDraftOption && setAttachContextMode && (
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={resolvedAttachMode === "latest_draft"}
+            onChange={(e) => {
+              const checked = e.target.checked
+              setAttachContext(false)
+              setAttachContextMode(checked ? "latest_draft" : "none")
+            }}
+            data-testid="acp-attach-latest-draft"
+          />
+          <span>{t("antigravityAcp.attachLatestDraft")}</span>
+        </label>
+      )}
+      {attachedSnippet?.truncated && (
+        <span
+          data-testid="acp-context-truncated-badge"
+          className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground"
+        >
+          {t("antigravityAcp.contextTruncated", { limit: ACP_CONTEXT_MAX_CHARS })}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function AcpComposerOverlays({
+  activeSessionId,
+  allround,
+  hasWorkspaceFiles,
+  prompting,
+  supportsImagePrompt,
+  t,
+}: {
+  activeSessionId: string | null
+  allround: ReturnType<typeof useAcpComposerAllround>
+  hasWorkspaceFiles: boolean
+  prompting: boolean
+  supportsImagePrompt?: boolean
+  t: TFunction
+}) {
+  if (!activeSessionId) return null
+  return (
+    <>
+      <AcpComposerAttachmentsBar
+        images={allround.pendingImages}
+        files={allround.pendingFiles}
+        supportsImagePrompt={supportsImagePrompt}
+        hasWorkspaceFiles={hasWorkspaceFiles}
+        disabled={prompting}
+        onAddImageFiles={(files) => void allround.handleAddImageFiles(files)}
+        onRemoveImage={allround.handleRemoveImage}
+        onRemoveFile={allround.handleRemoveFile}
+        onInsertMentionTrigger={allround.handleInsertMentionTrigger}
+        t={t}
+      />
+      {allround.activeTrigger?.kind === "slash" && allround.matchedCommands.length > 0 && (
+        <AcpSlashCommandPalette
+          commands={allround.matchedCommands}
+          selectedIndex={allround.safePaletteIndex}
+          onSelect={allround.handleSelectSlashCommand}
+          t={t}
+        />
+      )}
+      {allround.activeTrigger?.kind === "mention" && allround.matchedFiles.length > 0 && (
+        <AcpFileMentionPalette
+          files={allround.matchedFiles}
+          selectedIndex={allround.safePaletteIndex}
+          onSelect={allround.handleSelectMentionFile}
+          t={t}
+        />
+      )}
+    </>
+  )
 }
 
 /** 渲染写手快捷指令栏、多源上下文挂载开关（当前文档 / 最新草稿）与提示词输入框（下沉 composerText 订阅，打字零父级重渲染）。 */
@@ -928,6 +981,8 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
   availableCommands,
   lastUsage,
   cumulativeUsage,
+  contextWindowUsed,
+  contextWindowSize,
   busy = false,
   chapterContext,
   chapterOverrideRaw,
@@ -938,6 +993,7 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
   handleSelectQuickActionPrompt,
   handleSend,
   hidden = false,
+  onAttachmentError,
   pendingDraftCount,
   promptInputRef,
   prompting,
@@ -946,7 +1002,9 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
   setAttachContext,
   setAttachContextMode,
   setComposerText,
+  supportsImagePrompt,
   t,
+  workspaceFiles,
 }: AcpPromptComposerProps) {
   const subscribedComposerText = useAntigravityAcpStore((s) =>
     composerTextProp !== undefined ? "" : s.composerText,
@@ -956,13 +1014,36 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
   const hasDraftOption = Boolean(pendingDraftCount && pendingDraftCount > 0)
   const resolvedAttachMode: AcpContextAttachMode =
     attachContextMode ?? (attachContext ? "selected_file" : "none")
+  const resolvedCommands = availableCommands ?? EMPTY_COMMANDS
+  const resolvedWorkspaceFiles = workspaceFiles ?? EMPTY_WORKSPACE_FILES
+  const allround = useAcpComposerAllround({
+    activeSessionId,
+    availableCommands: resolvedCommands,
+    composerText,
+    handleSend,
+    onAttachmentError,
+    promptInputRef,
+    prompting,
+    setComposerText,
+    supportsImagePrompt,
+    workspaceFiles: resolvedWorkspaceFiles,
+  })
   return (
-    <div hidden={hidden} className={hidden ? "hidden" : "space-y-2 border-t border-border/60 pt-2"}>
+    <div
+      hidden={hidden}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) e.preventDefault()
+      }}
+      onDrop={allround.handleDrop}
+      className={hidden ? "hidden" : "space-y-2 border-t border-border/60 pt-2"}
+    >
       <AntigravityAcpCommandsBar
         activeSessionId={activeSessionId}
-        availableCommands={availableCommands ?? []}
+        availableCommands={resolvedCommands}
         lastUsage={lastUsage}
         cumulativeUsage={cumulativeUsage}
+        contextWindowUsed={contextWindowUsed}
+        contextWindowSize={contextWindowSize}
         disabled={!activeSessionId || prompting || busy}
         onCompact={() => void handleSend("/compact")}
         onSelectCommand={handleSelectQuickActionPrompt}
@@ -979,62 +1060,40 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
         onChapterOverrideChange={onChapterOverrideChange}
       />
 
-      {(hasSelectedDoc || hasDraftOption) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {hasSelectedDoc && (
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={resolvedAttachMode === "selected_file"}
-                onChange={(e) => {
-                  const checked = e.target.checked
-                  setAttachContext(checked)
-                  setAttachContextMode?.(checked ? "selected_file" : "none")
-                }}
-                data-testid="acp-attach-context"
-              />
-              <span title={selectedFile ?? undefined}>
-                {t("antigravityAcp.attachCurrentDoc", { file: selectedFileDisplayName })}
-              </span>
-            </label>
-          )}
-          {hasDraftOption && setAttachContextMode && (
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={resolvedAttachMode === "latest_draft"}
-                onChange={(e) => {
-                  const checked = e.target.checked
-                  setAttachContext(false)
-                  setAttachContextMode(checked ? "latest_draft" : "none")
-                }}
-                data-testid="acp-attach-latest-draft"
-              />
-              <span>{t("antigravityAcp.attachLatestDraft")}</span>
-            </label>
-          )}
-          {attachedSnippet?.truncated && (
-            <span
-              data-testid="acp-context-truncated-badge"
-              className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning-foreground"
-            >
-              {t("antigravityAcp.contextTruncated", { limit: ACP_CONTEXT_MAX_CHARS })}
-            </span>
-          )}
-        </div>
-      )}
+      <AcpComposerAttachOptionsRow
+        hasSelectedDoc={hasSelectedDoc}
+        hasDraftOption={hasDraftOption}
+        resolvedAttachMode={resolvedAttachMode}
+        selectedFile={selectedFile}
+        selectedFileDisplayName={selectedFileDisplayName}
+        attachedSnippet={attachedSnippet}
+        setAttachContext={setAttachContext}
+        setAttachContextMode={setAttachContextMode}
+        t={t}
+      />
+
+      <AcpComposerOverlays
+        activeSessionId={activeSessionId}
+        allround={allround}
+        hasWorkspaceFiles={resolvedWorkspaceFiles.length > 0}
+        prompting={prompting}
+        supportsImagePrompt={supportsImagePrompt}
+        t={t}
+      />
 
       <div className="flex items-end gap-2">
         <textarea
           ref={promptInputRef}
           value={composerText}
-          onChange={(e) => setComposerText(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault()
-              void handleSend(composerText)
-            }
+          onChange={(e) => {
+            setComposerText(e.target.value)
+            allround.setCaretPos(e.target.selectionStart ?? e.target.value.length)
           }}
+          onClick={(e) => allround.setCaretPos(e.currentTarget.selectionStart ?? composerText.length)}
+          onKeyUp={(e) => allround.setCaretPos(e.currentTarget.selectionStart ?? composerText.length)}
+          onSelect={(e) => allround.setCaretPos(e.currentTarget.selectionStart ?? composerText.length)}
+          onPaste={allround.handlePaste}
+          onKeyDown={allround.handleKeyDown}
           disabled={!activeSessionId || prompting}
           rows={2}
           placeholder={
@@ -1059,8 +1118,8 @@ export const AcpPromptComposer = memo(function AcpPromptComposer({
         ) : (
           <Button
             type="button"
-            onClick={() => void handleSend(composerText)}
-            disabled={!activeSessionId || !composerText.trim()}
+            onClick={allround.submitWithAttachments}
+            disabled={!allround.canSend}
             data-testid="acp-send-btn"
           >
             <Send className="mr-1 h-4 w-4" aria-hidden="true" />

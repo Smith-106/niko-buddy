@@ -57,6 +57,45 @@ function normalizeServerIdForAcp(raw: string): string {
  *   （供 Reviewer `[RO]` 槽位隔离放行，其余服务在 Reviewer 槽位会被 Rust 后端强制过滤）；
  * - 绝不把内联 `user:pass@` 凭据 URL 暴露进透传候选。
  */
+function isReadOnlyExternalServer(server: McpServerConfig): boolean {
+  return (
+    Array.isArray(server.tools) &&
+    server.tools.length > 0 &&
+    server.tools.every(
+      (tool: { operation?: string }) => tool.operation === "read" || tool.operation === "analysis",
+    )
+  )
+}
+
+function buildExternalMcpCandidate(
+  server: McpServerConfig,
+  candidateName: string,
+): AcpExtraMcpServerSpec | null {
+  const readOnly = isReadOnlyExternalServer(server)
+  if (server.transport === "http" || server.transport === "sse") {
+    const url = server.endpoint?.trim()
+    if (!url || !isSafeHttpEndpoint(url)) return null
+    const rawServerId = server.id?.trim()
+    return {
+      name: candidateName,
+      ...(rawServerId ? { serverId: rawServerId } : {}),
+      transport: server.transport,
+      url,
+      readOnly,
+    }
+  }
+  const command = server.command?.trim()
+  if (!command) return null
+  return {
+    name: candidateName,
+    transport: "stdio",
+    command,
+    ...(server.args && server.args.length > 0 ? { args: [...server.args] } : {}),
+    ...(server.env && Object.keys(server.env).length > 0 ? { env: { ...server.env } } : {}),
+    readOnly,
+  }
+}
+
 export function deriveExternalMcpCandidates(
   servers: readonly McpServerConfig[] | null | undefined,
 ): AcpExtraMcpServerSpec[] {
@@ -70,38 +109,10 @@ export function deriveExternalMcpCandidates(
     if (!candidateName || !isValidMcpServerName(candidateName)) continue
     const lower = candidateName.toLowerCase()
     if (isReservedMcpName(lower) || seen.has(lower)) continue
-
-    const readOnly =
-      Array.isArray(server.tools) &&
-      server.tools.length > 0 &&
-      server.tools.every(
-        (tool: { operation?: string }) => tool.operation === "read" || tool.operation === "analysis",
-      )
-
-    if (server.transport === "http" || server.transport === "sse") {
-      const url = server.endpoint?.trim()
-      if (!url || !isSafeHttpEndpoint(url)) continue
-      seen.add(lower)
-      out.push({
-        name: candidateName,
-        transport: server.transport,
-        url,
-        readOnly,
-      })
-      continue
-    }
-
-    const command = server.command?.trim()
-    if (!command) continue
+    const candidate = buildExternalMcpCandidate(server, candidateName)
+    if (!candidate) continue
     seen.add(lower)
-    out.push({
-      name: candidateName,
-      transport: "stdio",
-      command,
-      ...(server.args && server.args.length > 0 ? { args: [...server.args] } : {}),
-      ...(server.env && Object.keys(server.env).length > 0 ? { env: { ...server.env } } : {}),
-      readOnly,
-    })
+    out.push(candidate)
   }
   return out
 }

@@ -88,6 +88,11 @@ export type StateOp =
   | "review-l9-diagnose"
   | "draft-rollback-if-regressed"
   | "snapshot-stage-candidate"
+  | "knowledge-search"
+  | "knowledge-list"
+  | "knowledge-read"
+  | "web-search"
+  | "web-read-page"
 
 export interface StateRequestPayload {
   id: string
@@ -119,6 +124,8 @@ export const PROJECT_DRIFT_EXEMPT_OPS: ReadonlySet<StateOp> = new Set<StateOp>([
   "set",
   "project",
   "project-activate",
+  "web-search",
+  "web-read-page",
 ])
 
 /**
@@ -313,6 +320,11 @@ export interface StateBridgeDeps {
   reviewL9Diagnose?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftRollbackIfRegressed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotStageCandidate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  knowledgeSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  knowledgeList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  knowledgeRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  webSearch?: (params: Record<string, unknown>) => Promise<unknown>
+  webReadPage?: (params: Record<string, unknown>) => Promise<unknown>
   /** 总管家 7 大域零 LLM / 受控桥接处理器（未注入时默认动态加载 `./steward-bridge`）。 */
   runStewardOp?: (
     op: StateOp,

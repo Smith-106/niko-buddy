@@ -40,9 +40,11 @@ import {
   accumulateUsage,
   appendStderrLine,
   applyPendingTextDeltasToState,
+  applySlotSessionMetaUpdate,
+  buildCreatedSlotState,
+  buildCreatedStatusSnapshot,
   buildUnexpectedDisconnectResumable,
   clearSlotConnectionState,
-  createEmptyUsage,
   createInitialDataState,
   dismissAllSlotsDraftWriteState,
   hasAnyLiveSlotSession,
@@ -398,46 +400,16 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         if (!resolvedSlot) return state
         const prevSlot = state.slots[resolvedSlot]
 
-        if (parsed.type === "config_option_update") {
+        if (
+          parsed.type === "config_option_update" ||
+          parsed.type === "plan" ||
+          parsed.type === "current_mode_update" ||
+          parsed.type === "available_commands_update" ||
+          parsed.type === "usage_update"
+        ) {
           const nextSlots = {
             ...state.slots,
-            [resolvedSlot]: {
-              ...prevSlot,
-              configOptions: parsed.configOptions,
-            },
-          }
-          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
-        }
-
-        if (parsed.type === "plan") {
-          const nextSlots = {
-            ...state.slots,
-            [resolvedSlot]: {
-              ...prevSlot,
-              planEntries: parsed.entries,
-            },
-          }
-          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
-        }
-
-        if (parsed.type === "current_mode_update") {
-          const nextSlots = {
-            ...state.slots,
-            [resolvedSlot]: {
-              ...prevSlot,
-              currentMode: parsed.modeId,
-            },
-          }
-          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
-        }
-
-        if (parsed.type === "available_commands_update") {
-          const nextSlots = {
-            ...state.slots,
-            [resolvedSlot]: {
-              ...prevSlot,
-              availableCommands: parsed.commands,
-            },
+            [resolvedSlot]: applySlotSessionMetaUpdate(prevSlot, parsed),
           }
           return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
         }
@@ -456,6 +428,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           const mergedRawInput = parsed.rawInput ?? existing?.rawInput
           const mergedRawOutput = parsed.rawOutput ?? existing?.rawOutput
           const mergedLocations = parsed.locations ?? existing?.locations
+          const mergedDiff = parsed.diff ?? existing?.diff
           const entry: AcpTranscriptTool = {
             id: parsed.toolCallId,
             title: resolvedTitle,
@@ -464,6 +437,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
             ...(mergedRawInput !== undefined ? { rawInput: mergedRawInput } : {}),
             ...(mergedRawOutput !== undefined ? { rawOutput: mergedRawOutput } : {}),
             ...(mergedLocations !== undefined ? { locations: mergedLocations } : {}),
+            ...(mergedDiff !== undefined ? { diff: mergedDiff } : {}),
           }
           if (tIdx >= 0) tools[tIdx] = entry
           else tools.push(entry)
@@ -637,129 +611,37 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       const targetSlot: AcpRoleSlotId =
         slotOverride ?? (isAcpRoleSlotId(res.slot) ? res.slot : state.activeSlot)
       const prev = state.slots[targetSlot]
-      const nextLocalMcpProfile = res.localMcpProfile ?? null
-      const nextParentWarning =
-        "parentCodeRepoWarning" in res
-          ? (res.parentCodeRepoWarning ?? null)
-          : prev.parentCodeRepoWarning
-      const nextReadOnly = targetSlot === "reviewer" ? true : Boolean(res.readOnly)
-      const nextEffectiveScope =
-        res.effectiveMcpScope ?? (nextReadOnly ? "read" : (res.localMcpScope ?? null))
-      const nextPendingPermissions = prev.pendingPermissions.filter(
-        (p) => p.sessionId === res.sessionId,
-      )
-      const nextTranscript = options?.preserveTranscript
-        ? systemMessage
-          ? [...prev.transcript, { id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
-          : prev.transcript
-        : systemMessage
-          ? [{ id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
-          : []
-
       const nextHistory = recordSessionHistory(prev.sessionHistory, {
         sessionId: res.sessionId,
         cwd: res.cwd,
         attachedLocalMcp: res.attachedLocalMcp,
-        mcpProfile: nextLocalMcpProfile,
+        mcpProfile: res.localMcpProfile ?? null,
         createdAt: Date.now(),
       })
-
-      const nextSlotState: AcpRoleSlotState = {
-        ...prev,
-        sessionId: res.sessionId,
-        cwd: res.cwd,
-        activeAssistantId: null,
-        prompting: false,
-        lastStopReason: null,
-        hasRecentDraftWrite: false,
-        recentDraftWriteSummary: null,
-        lastLocalMcpSkipReason: res.localMcpSkipReason ?? null,
-        mcpProfile:
-          targetSlot === "reviewer" ? "reviewer" : (nextLocalMcpProfile ?? prev.mcpProfile),
-        localMcpProfile: nextLocalMcpProfile,
-        attachedLocalMcp: res.attachedLocalMcp,
-        localMcpScope: res.localMcpScope ?? null,
-        effectiveMcpScope: nextEffectiveScope,
-        readOnly: nextReadOnly,
-        localMcpStale: false,
-        localMcpStaleReason: null,
-        parentCodeRepoWarning: nextParentWarning,
-        resumableSessionId: null,
-        resumableCwd: null,
-        resumableAttachLocalMcp: false,
-        resumableMcpProfile: null,
-        resumableSource: null,
-        pendingPermissions: nextPendingPermissions,
-        configOptions: parseAcpConfigOptions(res.configOptions ?? []),
-        transcript: nextTranscript,
-        sessionHistory: nextHistory,
-        ...(options?.preserveTranscript
-          ? {}
-          : {
-              planEntries: [],
-              savedDraftMsgMap: {},
-              lastUsage: null,
-              cumulativeUsage: createEmptyUsage(),
-            }),
-      }
-
+      const nextSlotState = buildCreatedSlotState(
+        prev,
+        res,
+        targetSlot,
+        nextHistory,
+        systemMessage,
+        Boolean(options?.preserveTranscript),
+      )
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
         ...state.slots,
         [targetSlot]: nextSlotState,
       }
-
-      const nextStatus: AcpStatusSnapshot | null = state.status
-        ? {
-            ...state.status,
-            activeSlot: targetSlot,
-            activeSessionId: res.sessionId,
-            cwd: res.cwd,
-            configOptions: res.configOptions,
-            pendingPermissions: nextPendingPermissions,
-            attachedLocalMcp: res.attachedLocalMcp,
-            localMcpScope: res.localMcpScope ?? null,
-            localMcpProfile: nextLocalMcpProfile,
-            inFlightPrompt: false,
-            localMcpStale: false,
-            localMcpStaleReason: null,
-            parentCodeRepoWarning: nextParentWarning,
-            ...(state.status.slots
-              ? {
-                  slots: {
-                    ...state.status.slots,
-                    [targetSlot]: {
-                      slot: targetSlot,
-                      sessionId: res.sessionId,
-                      cwd: res.cwd,
-                      configOptions: res.configOptions,
-                      pendingPermissions: nextPendingPermissions,
-                      attachedLocalMcp: res.attachedLocalMcp,
-                      localMcpScope: res.localMcpScope ?? null,
-                      effectiveMcpScope: nextEffectiveScope,
-                      localMcpProfile: nextLocalMcpProfile,
-                      readOnly: nextReadOnly,
-                      inFlightPrompt: false,
-                      localMcpStale: false,
-                      localMcpStaleReason: null,
-                      parentCodeRepoWarning: nextParentWarning,
-                    },
-                  },
-                }
-              : {}),
-          }
-        : state.status
-
+      const nextStatus = buildCreatedStatusSnapshot(state.status, res, targetSlot, nextSlotState)
       return {
         ...projectActiveSlot(nextSlots, targetSlot, nextStatus, false),
         authRequired: false,
-        ...(targetSlot === "writer" && nextLocalMcpProfile === "full-legacy"
+        ...(targetSlot === "writer" && nextSlotState.localMcpProfile === "full-legacy"
           ? { allowWriterFullLegacy: true }
           : {}),
       }
     })
   },
 
-  beginPromptTurn: (userText, slotOverride) => {
+  beginPromptTurn: (userText, slotOverride, attachments) => {
     flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
@@ -773,7 +655,12 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           lastStopReason: null,
           transcript: [
             ...prev.transcript,
-            { id: makeItemId("usr"), role: "user", text: userText },
+            {
+              id: makeItemId("usr"),
+              role: "user",
+              text: userText,
+              ...(attachments ? { attachments } : {}),
+            },
           ],
         },
       }

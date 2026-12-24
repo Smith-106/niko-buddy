@@ -118,6 +118,7 @@ mod unix_w3c5 {
                 connect_cwd: Some(tmp.to_string_lossy().into_owned()),
                 connect_parent_code_repo_warning: None,
                 http_mcp_enabled: false,
+                ..Default::default()
             }));
         let _ = ensure_slot_connected_for_session(
             &target,
@@ -514,6 +515,13 @@ async fn w3c7_resolve_slot_spawn_cwd_and_ensure_slot_derived_config() {
             supports_http_mcp: None,
             supports_load_session: None,
             supports_close_session: None,
+            supports_image_prompt: None,
+            supports_list_sessions: None,
+            supports_fork_session: None,
+            supports_additional_directories: None,
+            additional_dirs: Vec::new(),
+            selected_agent: None,
+            sandbox: false,
             stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
         };
         *state.slot_container(AcpRoleSlot::Writer).conn.lock().await = Some(conn);

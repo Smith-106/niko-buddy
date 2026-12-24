@@ -317,8 +317,11 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         assert!(!ro_playbook.contains("27 read-only tools"));
         assert!(!ro_playbook.contains("56 read-only tools"));
         assert!(!ro_playbook.contains("58 read-only tools"));
-        assert!(ro_playbook.contains("63 read-only tools"));
+        assert!(!ro_playbook.contains("63 read-only tools"));
+        assert!(ro_playbook.contains("68 read-only tools"));
     }
+    assert!(RULES_AGENTS_MD.contains("knowledge.search"));
+    assert!(RULES_AGENTS_MD.contains("web.search"));
     for handoff_doc in [
         RULES_AGENTS_MD,
         SKILL_CHAPTER_DRAFT,

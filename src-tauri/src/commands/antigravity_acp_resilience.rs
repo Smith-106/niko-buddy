@@ -28,11 +28,14 @@ pub const DEFAULT_MCP_REFRESH_COOLDOWN_SECS: u64 = 10;
 /// Cached workspace + transport settings captured on initial `connect` so secondary
 /// role slots (`reviewer`, `architect`) or EOF-resumed sessions can lazily spawn
 /// their own isolated `agy acp` process with consistent flags.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LogicalConnectConfig {
     pub connect_cwd: Option<String>,
     pub connect_parent_code_repo_warning: Option<String>,
     pub http_mcp_enabled: bool,
+    pub additional_dirs: Vec<String>,
+    pub selected_agent: Option<String>,
+    pub sandbox: bool,
 }
 
 /// Resumable session metadata retained in memory for a slot after an unexpected EOF/crash.

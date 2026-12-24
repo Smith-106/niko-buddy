@@ -21,9 +21,11 @@ import {
   type AcpSessionResult,
   type AcpSlotStatusSnapshot,
   type AcpStatusSnapshot,
+  type AcpToolCallDiff,
   type AcpUsageStats,
   type LocalMcpStaleReason,
   type McpToolProfile,
+  type ParsedSessionUpdate,
 } from "@/lib/antigravity-acp-client"
 import {
   checkTosTriggers,
@@ -56,6 +58,12 @@ export interface AcpTranscriptTool {
   rawInput?: string | null
   rawOutput?: string | null
   locations?: string[]
+  diff?: AcpToolCallDiff | null
+}
+
+export interface AcpTranscriptAttachments {
+  imageNames?: string[]
+  fileNames?: string[]
 }
 
 export interface AcpTranscriptItem {
@@ -64,6 +72,7 @@ export interface AcpTranscriptItem {
   text: string
   thought?: string
   tools?: AcpTranscriptTool[]
+  attachments?: AcpTranscriptAttachments
   usage?: AcpUsageStats | null
   stopReason?: string | null
   createdAt?: number
@@ -118,6 +127,8 @@ export interface AcpRoleSlotState {
   planEntries: AcpPlanEntry[]
   currentMode: string | null
   availableCommands: AcpAvailableCommand[]
+  contextWindowUsed: number | null
+  contextWindowSize: number | null
   lastUsage: AcpUsageStats | null
   cumulativeUsage: AcpUsageStats
   sessionHistory: AcpSessionHistoryEntry[]
@@ -154,6 +165,8 @@ export interface AntigravityAcpStoreState {
   planEntries: AcpPlanEntry[]
   currentMode: string | null
   availableCommands: AcpAvailableCommand[]
+  contextWindowUsed: number | null
+  contextWindowSize: number | null
   lastUsage: AcpUsageStats | null
   cumulativeUsage: AcpUsageStats
   sessionHistory: AcpSessionHistoryEntry[]
@@ -175,7 +188,11 @@ export interface AntigravityAcpStoreState {
     slot?: AcpRoleSlotId,
     options?: { preserveTranscript?: boolean },
   ) => void
-  beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
+  beginPromptTurn: (
+    userText: string,
+    slot?: AcpRoleSlotId,
+    attachments?: AcpTranscriptAttachments,
+  ) => void
   finishPromptTurn: (
     stopReason?: string | null,
     slot?: AcpRoleSlotId,
@@ -246,6 +263,8 @@ export type AntigravityAcpDataState = Pick<
   | "planEntries"
   | "currentMode"
   | "availableCommands"
+  | "contextWindowUsed"
+  | "contextWindowSize"
   | "lastUsage"
   | "cumulativeUsage"
   | "sessionHistory"
@@ -260,7 +279,7 @@ export type AntigravityAcpDataState = Pick<
   | "googleAntigravityPolicy"
 >
 
-export function createEmptyUsage(): AcpUsageStats {
+function createEmptyUsage(): AcpUsageStats {
   return { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0 }
 }
 
@@ -324,6 +343,8 @@ function createInitialSlotState(slot: AcpRoleSlotId): AcpRoleSlotState {
     planEntries: [],
     currentMode: null,
     availableCommands: [],
+    contextWindowUsed: null,
+    contextWindowSize: null,
     lastUsage: null,
     cumulativeUsage: createEmptyUsage(),
     sessionHistory: [],
@@ -371,6 +392,8 @@ export function projectActiveSlot(
   | "planEntries"
   | "currentMode"
   | "availableCommands"
+  | "contextWindowUsed"
+  | "contextWindowSize"
   | "lastUsage"
   | "cumulativeUsage"
   | "sessionHistory"
@@ -420,6 +443,8 @@ export function projectActiveSlot(
     planEntries: active.planEntries,
     currentMode: active.currentMode,
     availableCommands: active.availableCommands,
+    contextWindowUsed: active.contextWindowUsed,
+    contextWindowSize: active.contextWindowSize,
     lastUsage: active.lastUsage,
     cumulativeUsage: active.cumulativeUsage,
     sessionHistory: active.sessionHistory,
@@ -547,6 +572,8 @@ export function clearSlotConnectionState(
     planEntries: [],
     currentMode: null,
     availableCommands: [],
+    contextWindowUsed: null,
+    contextWindowSize: null,
   }
 }
 
@@ -674,6 +701,7 @@ export function mergeServerSlotSnapshot(
     localMcpStale: Boolean(srv.localMcpStale),
     localMcpStaleReason: srv.localMcpStaleReason ?? null,
     parentCodeRepoWarning: nextParentWarning,
+    currentMode: srv.currentMode ?? prev.currentMode,
     resumableSessionId: null,
     resumableCwd: null,
     resumableAttachLocalMcp: false,
@@ -746,6 +774,39 @@ export function applyPendingTextDeltasToState(
   return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
 }
 
+export function applySlotSessionMetaUpdate(
+  prevSlot: AcpRoleSlotState,
+  parsed: Extract<
+    ParsedSessionUpdate,
+    {
+      type:
+        | "config_option_update"
+        | "plan"
+        | "current_mode_update"
+        | "available_commands_update"
+        | "usage_update"
+    }
+  >,
+): AcpRoleSlotState {
+  if (parsed.type === "config_option_update") {
+    return { ...prevSlot, configOptions: parsed.configOptions }
+  }
+  if (parsed.type === "plan") {
+    return { ...prevSlot, planEntries: parsed.entries }
+  }
+  if (parsed.type === "current_mode_update") {
+    return { ...prevSlot, currentMode: parsed.modeId }
+  }
+  if (parsed.type === "available_commands_update") {
+    return { ...prevSlot, availableCommands: parsed.commands }
+  }
+  return {
+    ...prevSlot,
+    contextWindowUsed: parsed.used,
+    contextWindowSize: parsed.size,
+  }
+}
+
 export function dismissAllSlotsDraftWriteState(
   slots: Record<AcpRoleSlotId, AcpRoleSlotState>,
 ): Record<AcpRoleSlotId, AcpRoleSlotState> {
@@ -753,5 +814,116 @@ export function dismissAllSlotsDraftWriteState(
     writer: { ...slots.writer, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
     reviewer: { ...slots.reviewer, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
     architect: { ...slots.architect, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
+  }
+}
+
+export function buildCreatedSlotState(
+  prev: AcpRoleSlotState,
+  res: AcpSessionResult,
+  targetSlot: AcpRoleSlotId,
+  sessionHistory: AcpSessionHistoryEntry[],
+  systemMessage?: string,
+  preserveTranscript = false,
+): AcpRoleSlotState {
+  const nextLocalMcpProfile = res.localMcpProfile ?? null
+  const nextParentWarning =
+    "parentCodeRepoWarning" in res
+      ? (res.parentCodeRepoWarning ?? null)
+      : prev.parentCodeRepoWarning
+  const nextReadOnly = targetSlot === "reviewer" ? true : Boolean(res.readOnly)
+  const nextEffectiveScope =
+    res.effectiveMcpScope ?? (nextReadOnly ? "read" : (res.localMcpScope ?? null))
+  const nextPendingPermissions = prev.pendingPermissions.filter(
+    (p) => p.sessionId === res.sessionId,
+  )
+  const sysEntry = systemMessage
+    ? [{ id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
+    : []
+  const nextTranscript = preserveTranscript ? [...prev.transcript, ...sysEntry] : sysEntry
+  const parsedConfigs = parseAcpConfigOptions(res.configOptions ?? [])
+  const configMode = parsedConfigs.find((opt) => opt.id === "mode")?.currentValue ?? null
+  const nextCurrentMode =
+    res.currentMode ?? configMode ?? (preserveTranscript ? prev.currentMode : null)
+
+  return {
+    ...prev,
+    sessionId: res.sessionId,
+    cwd: res.cwd,
+    activeAssistantId: null,
+    prompting: false,
+    lastStopReason: null,
+    hasRecentDraftWrite: false,
+    recentDraftWriteSummary: null,
+    lastLocalMcpSkipReason: res.localMcpSkipReason ?? null,
+    mcpProfile: targetSlot === "reviewer" ? "reviewer" : (nextLocalMcpProfile ?? prev.mcpProfile),
+    localMcpProfile: nextLocalMcpProfile,
+    attachedLocalMcp: res.attachedLocalMcp,
+    localMcpScope: res.localMcpScope ?? null,
+    effectiveMcpScope: nextEffectiveScope,
+    readOnly: nextReadOnly,
+    localMcpStale: false,
+    localMcpStaleReason: null,
+    parentCodeRepoWarning: nextParentWarning,
+    resumableSessionId: null,
+    resumableCwd: null,
+    resumableAttachLocalMcp: false,
+    resumableMcpProfile: null,
+    resumableSource: null,
+    pendingPermissions: nextPendingPermissions,
+    configOptions: parsedConfigs,
+    currentMode: nextCurrentMode,
+    transcript: nextTranscript,
+    sessionHistory,
+    ...(preserveTranscript
+      ? {}
+      : {
+          planEntries: [],
+          savedDraftMsgMap: {},
+          contextWindowUsed: null,
+          contextWindowSize: null,
+          lastUsage: null,
+          cumulativeUsage: createEmptyUsage(),
+        }),
+  }
+}
+
+export function buildCreatedStatusSnapshot(
+  prevStatus: AcpStatusSnapshot | null,
+  res: AcpSessionResult,
+  targetSlot: AcpRoleSlotId,
+  nextSlot: AcpRoleSlotState,
+): AcpStatusSnapshot | null {
+  if (!prevStatus) return prevStatus
+  const slotEntry = {
+    slot: targetSlot,
+    sessionId: res.sessionId,
+    cwd: res.cwd,
+    configOptions: res.configOptions,
+    pendingPermissions: nextSlot.pendingPermissions,
+    attachedLocalMcp: res.attachedLocalMcp,
+    localMcpScope: nextSlot.localMcpScope,
+    effectiveMcpScope: nextSlot.effectiveMcpScope,
+    localMcpProfile: nextSlot.localMcpProfile,
+    readOnly: nextSlot.readOnly,
+    inFlightPrompt: false,
+    localMcpStale: false,
+    localMcpStaleReason: null,
+    parentCodeRepoWarning: nextSlot.parentCodeRepoWarning,
+  }
+  return {
+    ...prevStatus,
+    activeSlot: targetSlot,
+    activeSessionId: res.sessionId,
+    cwd: res.cwd,
+    configOptions: res.configOptions,
+    pendingPermissions: nextSlot.pendingPermissions,
+    attachedLocalMcp: res.attachedLocalMcp,
+    localMcpScope: nextSlot.localMcpScope,
+    localMcpProfile: nextSlot.localMcpProfile,
+    inFlightPrompt: false,
+    localMcpStale: false,
+    localMcpStaleReason: null,
+    parentCodeRepoWarning: nextSlot.parentCodeRepoWarning,
+    ...(prevStatus.slots ? { slots: { ...prevStatus.slots, [targetSlot]: slotEntry } } : {}),
   }
 }

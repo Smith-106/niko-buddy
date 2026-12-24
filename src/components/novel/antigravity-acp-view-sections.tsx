@@ -12,10 +12,15 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderPlus,
+  Globe,
+  Image,
   Loader2,
+  Package,
   Plug,
   PlugZap,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -141,6 +146,10 @@ export function computeAcpOpsStatusMeta(params: {
   }
 }
 
+function isContextSidebarDisabled(projectHasPath: boolean, workspacePath: string): boolean {
+  return !projectHasPath && !workspacePath.trim()
+}
+
 export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   t,
   connected,
@@ -256,7 +265,7 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
             type="button"
             variant={contextSidebarOpen ? "secondary" : "outline"}
             size="sm"
-            disabled={!projectHasPath}
+            disabled={isContextSidebarDisabled(projectHasPath, workspacePath)}
             aria-pressed={contextSidebarOpen}
             hidden={isCalmDisconnected && !contextSidebarOpen}
             className={isCalmDisconnected && !contextSidebarOpen ? "hidden" : undefined}
@@ -449,6 +458,206 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
           <ChevronDown className={`h-3.5 w-3.5 transition-transform ${opsExpanded ? "rotate-180" : ""}`} aria-hidden="true" />
         </Button>
       </div>
+    </div>
+  )
+})
+
+function AcpAllroundCapabilityPills({
+  t,
+  nativeMcpCount,
+  nativePluginCount,
+  availableCommandsCount,
+  supportsImagePrompt,
+  additionalDirsCount,
+  onToggleOpsExpanded,
+}: {
+  t: AcpTranslate
+  nativeMcpCount?: number
+  nativePluginCount?: number
+  availableCommandsCount?: number
+  supportsImagePrompt?: boolean
+  additionalDirsCount?: number
+  onToggleOpsExpanded: () => void
+}) {
+  const mcpCount = nativeMcpCount ?? 0
+  const pluginCount = nativePluginCount ?? 0
+  const cmdCount = availableCommandsCount ?? 0
+  const dirCount = additionalDirsCount ?? 0
+  return (
+    <>
+      {(mcpCount > 0 || pluginCount > 0) && (
+        <button
+          type="button"
+          onClick={onToggleOpsExpanded}
+          data-testid="acp-cap-native-eco"
+          className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+        >
+          <Package className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
+          <span>
+            {t("antigravityAcp.capabilities.nativeEco", {
+              mcp: mcpCount,
+              plugins: pluginCount,
+            })}
+          </span>
+        </button>
+      )}
+      {cmdCount > 0 && (
+        <span
+          data-testid="acp-cap-skills"
+          className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary"
+        >
+          <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>
+            {t("antigravityAcp.capabilities.skillsCount", { count: cmdCount })}
+          </span>
+        </span>
+      )}
+      {supportsImagePrompt === true && (
+        <span
+          data-testid="acp-cap-vision"
+          className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-success-foreground"
+        >
+          <Image className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{t("antigravityAcp.capabilities.visionReady")}</span>
+        </span>
+      )}
+      {dirCount > 0 && (
+        <button
+          type="button"
+          onClick={onToggleOpsExpanded}
+          data-testid="acp-cap-extra-dirs"
+          className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary transition-colors hover:bg-primary/15"
+        >
+          <FolderPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>
+            {t("antigravityAcp.capabilities.extraDirs", { count: dirCount })}
+          </span>
+        </button>
+      )}
+    </>
+  )
+}
+
+export const AcpCapabilitiesStrip = memo(function AcpCapabilitiesStrip({
+  t,
+  projectHasPath,
+  enableHttpMcp,
+  mcpRunning,
+  externalSelectedCount,
+  externalTotalCount,
+  offlineMode,
+  webSearchProviderLabel,
+  nativeMcpCount,
+  nativePluginCount,
+  availableCommandsCount,
+  supportsImagePrompt,
+  additionalDirsCount,
+  onToggleOpsExpanded,
+  onOpenMcpSettings,
+  onOpenWebSearchSettings,
+}: {
+  t: AcpTranslate
+  projectHasPath: boolean
+  enableHttpMcp: boolean
+  mcpRunning?: boolean
+  externalSelectedCount: number
+  externalTotalCount: number
+  offlineMode: boolean
+  webSearchProviderLabel: string | null
+  nativeMcpCount?: number
+  nativePluginCount?: number
+  availableCommandsCount?: number
+  supportsImagePrompt?: boolean
+  additionalDirsCount?: number
+  onToggleOpsExpanded: () => void
+  onOpenMcpSettings: () => void
+  onOpenWebSearchSettings: () => void
+}) {
+  const kbReady = projectHasPath && enableHttpMcp
+  const kbLabel = !projectHasPath
+    ? t("antigravityAcp.capabilities.kbNoProject")
+    : !enableHttpMcp
+      ? t("antigravityAcp.capabilities.kbNeedsMcp")
+      : t("antigravityAcp.capabilities.kbReady")
+
+  const mcpLocalStatus = !enableHttpMcp
+    ? t("antigravityAcp.capabilities.localMcpOff")
+    : mcpRunning
+      ? t("antigravityAcp.capabilities.localMcpRunning")
+      : t("antigravityAcp.capabilities.localMcpAutoStart")
+  const mcpLabel = t("antigravityAcp.capabilities.mcpSummary", {
+    local: mcpLocalStatus,
+    selected: externalSelectedCount,
+    total: externalTotalCount,
+  })
+
+  const webReady = !offlineMode && enableHttpMcp && Boolean(webSearchProviderLabel)
+  const webLabel = offlineMode
+    ? t("antigravityAcp.capabilities.webOffline")
+    : !enableHttpMcp
+      ? t("antigravityAcp.capabilities.webNeedsMcp")
+      : webSearchProviderLabel
+        ? t("antigravityAcp.capabilities.webConfigured", { provider: webSearchProviderLabel })
+        : t("antigravityAcp.capabilities.webUnconfigured")
+
+  return (
+    <div
+      data-testid="acp-capabilities-strip"
+      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/50 bg-muted/10 px-2.5 py-1.5 text-[11px]"
+    >
+      <span className="font-medium text-muted-foreground">
+        {t("antigravityAcp.capabilities.title")}
+      </span>
+      <button
+        type="button"
+        onClick={onToggleOpsExpanded}
+        data-testid="acp-cap-knowledge"
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+          kbReady
+            ? "border-success/40 bg-success/10 text-success-foreground"
+            : "border-border/60 bg-background/70 text-muted-foreground"
+        }`}
+      >
+        <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{kbLabel}</span>
+      </button>
+      <button
+        type="button"
+        onClick={onOpenMcpSettings}
+        data-testid="acp-cap-mcp"
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+          enableHttpMcp
+            ? "border-primary/35 bg-primary/10 text-primary"
+            : "border-warning/40 bg-warning/10 text-warning-foreground"
+        }`}
+      >
+        <PlugZap className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{mcpLabel}</span>
+      </button>
+      <button
+        type="button"
+        onClick={onOpenWebSearchSettings}
+        data-testid="acp-cap-web"
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+          webReady
+            ? "border-success/40 bg-success/10 text-success-foreground"
+            : offlineMode || !enableHttpMcp
+              ? "border-warning/40 bg-warning/10 text-warning-foreground"
+              : "border-border/60 bg-background/70 text-muted-foreground"
+        }`}
+      >
+        <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{webLabel}</span>
+      </button>
+      <AcpAllroundCapabilityPills
+        t={t}
+        nativeMcpCount={nativeMcpCount}
+        nativePluginCount={nativePluginCount}
+        availableCommandsCount={availableCommandsCount}
+        supportsImagePrompt={supportsImagePrompt}
+        additionalDirsCount={additionalDirsCount}
+        onToggleOpsExpanded={onToggleOpsExpanded}
+      />
     </div>
   )
 })

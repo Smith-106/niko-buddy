@@ -9,12 +9,14 @@
  * - 其余斜杠命令点击后仅回填 `/<name> ` 到输入框并聚焦（不静默自动发送），保持人工可控。
  */
 
-import { memo, useMemo } from "react"
+import { memo, useMemo, useState } from "react"
 import type { TFunction } from "i18next"
 import { AlertTriangle, Minimize2, Terminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { AcpAvailableCommand, AcpUsageStats } from "@/lib/antigravity-acp-client"
 import { computeContextWindowFill } from "./antigravity-acp-context-helpers"
+
+const COLLAPSED_COMMANDS_LIMIT = 6
 
 function normalizeSlashCommandName(raw: string): string {
   return raw.trim().replace(/^\/+/, "")
@@ -25,6 +27,8 @@ export interface AntigravityAcpCommandsBarProps {
   availableCommands: readonly AcpAvailableCommand[]
   lastUsage?: AcpUsageStats | null
   cumulativeUsage?: AcpUsageStats | null
+  contextWindowUsed?: number | null
+  contextWindowSize?: number | null
   disabled: boolean
   onCompact: () => void
   onSelectCommand: (prefillText: string) => void
@@ -36,11 +40,14 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
   availableCommands,
   lastUsage,
   cumulativeUsage,
+  contextWindowUsed,
+  contextWindowSize,
   disabled,
   onCompact,
   onSelectCommand,
   t,
 }: AntigravityAcpCommandsBarProps) {
+  const [commandsExpanded, setCommandsExpanded] = useState(false)
   const { compactCommand, otherCommands } = useMemo(() => {
     let foundCompact: { name: string; description?: string } | null = null
     const others: Array<{ name: string; description?: string }> = []
@@ -63,8 +70,16 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
   }, [availableCommands])
 
   const contextFill = useMemo(
-    () => computeContextWindowFill(lastUsage, cumulativeUsage),
-    [cumulativeUsage, lastUsage],
+    () =>
+      computeContextWindowFill(
+        lastUsage,
+        cumulativeUsage,
+        undefined,
+        contextWindowSize != null
+          ? { used: contextWindowUsed ?? null, size: contextWindowSize }
+          : null,
+      ),
+    [contextWindowSize, contextWindowUsed, cumulativeUsage, lastUsage],
   )
 
   if (!activeSessionId) return null
@@ -72,6 +87,11 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
   const compactTitle =
     compactCommand?.description || t("antigravityAcp.commands.compactTooltip")
   const shouldNudgeCompact = Boolean(contextFill && contextFill.level !== "normal")
+  const hasHiddenCommands = otherCommands.length > COLLAPSED_COMMANDS_LIMIT
+  const visibleCommands =
+    hasHiddenCommands && !commandsExpanded
+      ? otherCommands.slice(0, COLLAPSED_COMMANDS_LIMIT)
+      : otherCommands
 
   return (
     <div
@@ -136,7 +156,7 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
             <Terminal className="h-3 w-3" aria-hidden="true" />
             <span>{t("antigravityAcp.commands.availableLabel")}</span>
           </span>
-          {otherCommands.map((cmd) => (
+          {visibleCommands.map((cmd) => (
             <button
               key={cmd.name}
               type="button"
@@ -149,6 +169,20 @@ export const AntigravityAcpCommandsBar = memo(function AntigravityAcpCommandsBar
               /{cmd.name}
             </button>
           ))}
+          {hasHiddenCommands && (
+            <button
+              type="button"
+              onClick={() => setCommandsExpanded((prev) => !prev)}
+              data-testid="acp-commands-expand-btn"
+              className="inline-flex h-6 items-center rounded-md border border-border/60 bg-background px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+            >
+              {commandsExpanded
+                ? t("antigravityAcp.commands.collapseBtn")
+                : t("antigravityAcp.commands.expandMoreBtn", {
+                    count: otherCommands.length - COLLAPSED_COMMANDS_LIMIT,
+                  })}
+            </button>
+          )}
         </div>
       )}
     </div>

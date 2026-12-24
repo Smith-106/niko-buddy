@@ -22,6 +22,8 @@ fn make_slot_session(slot: AcpRoleSlot, session_id: &str) -> AcpSlotSession {
         attached_mcp_binding: None,
         parent_code_repo_warning: None,
         extra_mcp_servers: Vec::new(),
+        current_mode: None,
+        additional_dirs: Vec::new(),
         in_flight_prompt: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -59,6 +61,13 @@ fn make_active_conn(
         supports_http_mcp: Some(true),
         supports_load_session: Some(true),
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     (conn, pending_rpc, pending_permissions)
@@ -1249,6 +1258,7 @@ async fn status_snapshot_from_state_covers_empty_fallback_primary_and_resumable_
             connect_cwd: Some("/logical".to_string()),
             connect_parent_code_repo_warning: Some("parent-repo-warn".to_string()),
             http_mcp_enabled: false,
+            ..Default::default()
         }));
 
     let snap = status_snapshot_from_state(&state, None).await;
@@ -1319,6 +1329,7 @@ async fn disconnect_slot_container_and_inner_cover_waiters_child_emitter_and_poo
             connect_cwd: Some("/w".to_string()),
             connect_parent_code_repo_warning: None,
             http_mcp_enabled: false,
+            ..Default::default()
         }));
     assert!(any_slot_connected(&state).await);
 

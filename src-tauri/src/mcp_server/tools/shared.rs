@@ -373,10 +373,17 @@ impl ToolContext {
     }
 }
 
-fn is_project_drift_exempt_op(op: &str) -> bool {
+pub(crate) fn is_project_drift_exempt_op(op: &str) -> bool {
     matches!(
         op,
-        "schema" | "list" | "get" | "set" | "project" | "project-activate"
+        "schema"
+            | "list"
+            | "get"
+            | "set"
+            | "project"
+            | "project-activate"
+            | "web-search"
+            | "web-read-page"
     )
 }
 

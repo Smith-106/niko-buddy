@@ -202,6 +202,8 @@ async fn install_conn(
                 attached_mcp_binding: binding,
                 parent_code_repo_warning: None,
                 extra_mcp_servers: Vec::new(),
+                current_mode: None,
+                additional_dirs: Vec::new(),
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
             },
         );
@@ -227,6 +229,13 @@ async fn install_conn(
         supports_http_mcp,
         supports_load_session,
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *container.conn.lock().await = Some(active);
@@ -614,6 +623,8 @@ async fn new_session_on_container_reset_drain_mcp_plan_and_error_paths() {
         false,
         None,
         Vec::new(),
+        Vec::new(),
+        None,
         Vec::new(),
         json!({}),
         "superseded!",
@@ -1359,6 +1370,7 @@ async fn wave2b_spawn_and_init_with_fake_acp_binary_and_session_error_paths() {
 
     let bad_extra = vec![AcpExtraMcpServerSpec {
         name: "bad server".to_string(),
+        server_id: None,
         transport: "http".to_string(),
         url: Some("http://127.0.0.1:1/mcp".to_string()),
         command: None,
@@ -1505,6 +1517,13 @@ async fn w3b_session_derived_config_load_capability_and_extra_mcp_errors() {
         supports_http_mcp: Some(false),
         supports_load_session: Some(false),
         supports_close_session: None,
+        supports_image_prompt: None,
+        supports_list_sessions: None,
+        supports_fork_session: None,
+        supports_additional_directories: None,
+        additional_dirs: Vec::new(),
+        selected_agent: None,
+        sandbox: false,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *writer_container.conn.lock().await = Some(active);
@@ -1536,6 +1555,7 @@ async fn w3b_session_derived_config_load_capability_and_extra_mcp_errors() {
     // 5) new_session_on_container_with_extra_mcp rejects invalid extra MCP server spec.
     let bad_extra = vec![AcpExtraMcpServerSpec {
         name: "bad name".to_string(),
+        server_id: None,
         transport: "http".to_string(),
         url: Some("https://example.com/mcp".to_string()),
         command: None,
@@ -1656,6 +1676,7 @@ async fn w3c_session_stderr_epoch_mismatch_and_superseded_initialize() {
         tmp.to_string_lossy().into_owned(),
         None,
         false,
+        AcpConnectLaunchOptions::default(),
     )
     .await
     .expect_err("bumped epoch must fail as superseded");
@@ -1739,6 +1760,7 @@ async fn w3c4_missing_binary_logical_cfg_and_whitespace_stderr() {
             connect_cwd: Some("relative/not-absolute".to_string()),
             connect_parent_code_repo_warning: None,
             http_mcp_enabled: false,
+            ..Default::default()
         }));
     let cwd_err = ensure_slot_connected_for_session(
         &event_target,
@@ -1813,4 +1835,284 @@ async fn p1_2_spawn_acp_child_process_rejects_ps1_and_unsafe_cmd_args() {
             "unexpected err: {err_meta}"
         );
     }
+}
+
+#[tokio::test]
+async fn resolve_extra_mcp_vault_tokens_reads_vault_and_enforces_reviewer_and_http_guards() {
+    use crate::credential_vault::{__set_test_backend, vault_test_serial_async, VaultBackend};
+
+    struct MapVault(std::sync::Mutex<HashMap<(String, String), String>>);
+    impl VaultBackend for MapVault {
+        fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().expect("vault lock").insert(
+                (service.to_string(), account.to_string()),
+                secret.to_string(),
+            );
+            Ok(())
+        }
+        fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .0
+                .lock()
+                .expect("vault lock")
+                .get(&(service.to_string(), account.to_string()))
+                .cloned())
+        }
+        fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+            Ok(self
+                .0
+                .lock()
+                .expect("vault lock")
+                .remove(&(service.to_string(), account.to_string()))
+                .is_some())
+        }
+    }
+
+    struct VaultResetGuard;
+    impl Drop for VaultResetGuard {
+        fn drop(&mut self) {
+            __set_test_backend(None);
+        }
+    }
+
+    let _serial = vault_test_serial_async().await;
+    let vault = Arc::new(MapVault(std::sync::Mutex::new(HashMap::new())));
+    __set_test_backend(Some(vault));
+    let _reset = VaultResetGuard;
+
+    crate::credential_vault::vault_put_secret(
+        "mcp:weknora-id".to_string(),
+        "tok-weknora-secret".to_string(),
+    )
+    .expect("put weknora token");
+    crate::credential_vault::vault_put_secret(
+        "mcp:rw-sse-id".to_string(),
+        "tok-rw-sse-secret".to_string(),
+    )
+    .expect("put rw sse token");
+
+    let specs = vec![
+        AcpExtraMcpServerSpec {
+            server_id: Some("weknora-id".to_string()),
+            name: "weknora-kb".to_string(),
+            transport: "http".to_string(),
+            command: None,
+            args: None,
+            url: Some("http://127.0.0.1:8080/mcp".to_string()),
+            env: None,
+            read_only: true,
+        },
+        AcpExtraMcpServerSpec {
+            server_id: Some("rw-sse-id".to_string()),
+            name: "rw-remote".to_string(),
+            transport: "sse".to_string(),
+            command: None,
+            args: None,
+            url: Some("https://remote.example.com/sse".to_string()),
+            env: None,
+            read_only: false,
+        },
+        AcpExtraMcpServerSpec {
+            server_id: Some("local-stdio-id".to_string()),
+            name: "local-stdio".to_string(),
+            transport: "stdio".to_string(),
+            command: Some("node".to_string()),
+            args: Some(vec!["server.js".to_string()]),
+            url: None,
+            env: None,
+            read_only: true,
+        },
+    ];
+
+    // Writer slot with HTTP MCP enabled resolves both HTTP/SSE vault tokens (stdio skipped).
+    let writer_tokens =
+        resolve_extra_mcp_vault_tokens(&specs, AcpRoleSlot::Writer, true, Some(true)).await;
+    assert_eq!(writer_tokens.len(), 2);
+    assert_eq!(
+        writer_tokens.get("weknora-id").map(|s| s.as_str()),
+        Some("tok-weknora-secret")
+    );
+    assert_eq!(
+        writer_tokens.get("rw-sse-id").map(|s| s.as_str()),
+        Some("tok-rw-sse-secret")
+    );
+
+    // Reviewer slot MUST skip non-read-only external MCP tokens.
+    let reviewer_tokens =
+        resolve_extra_mcp_vault_tokens(&specs, AcpRoleSlot::Reviewer, true, Some(true)).await;
+    assert_eq!(reviewer_tokens.len(), 1);
+    assert_eq!(
+        reviewer_tokens.get("weknora-id").map(|s| s.as_str()),
+        Some("tok-weknora-secret")
+    );
+    assert!(!reviewer_tokens.contains_key("rw-sse-id"));
+
+    // Disabled HTTP MCP or unsupported agent returns empty map without querying Vault.
+    assert!(
+        resolve_extra_mcp_vault_tokens(&specs, AcpRoleSlot::Writer, false, Some(true))
+            .await
+            .is_empty()
+    );
+    assert!(
+        resolve_extra_mcp_vault_tokens(&specs, AcpRoleSlot::Writer, true, Some(false))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn fork_session_on_container_sends_session_fork_with_additional_dirs_and_never_closes_parent()
+{
+    use super::super::antigravity_acp_ecosystem::fork_session_on_container;
+
+    let tmp = TempDirGuard::new("fork-session");
+    let extra_tmp = TempDirGuard::new("fork-extra");
+    let cwd = tmp.path.to_string_lossy().to_string();
+    let extra_dir = extra_tmp.path.to_string_lossy().to_string();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let state = AntigravityAcpState::default();
+    let mcp = ScriptedMcpSource::fixed(None, None);
+
+    let (stdin_r, pending_rpc, _, _ep) = install_conn(
+        &state,
+        AcpRoleSlot::Writer,
+        Some(("sess-parent", &cwd, None)),
+        true,
+        Some(true),
+        Some(true),
+    )
+    .await;
+    {
+        let mut g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+        let conn = g.as_mut().expect("writer conn");
+        conn.supports_close_session = Some(true);
+        conn.supports_fork_session = Some(true);
+    }
+
+    let responder = spawn_rpc_responder(
+        stdin_r,
+        pending_rpc,
+        vec![Ok(json!({
+            "sessionId": "sess-child-forked",
+            "modes": { "currentModeId": "plan" },
+            "configOptions": [{ "id": "mode", "currentValue": "plan" }]
+        }))],
+    );
+
+    let forked = fork_session_on_container(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "sess-parent".to_string(),
+        cwd.clone(),
+        Some(false),
+        ToolProfile::WriterSub,
+        false,
+        None,
+        None,
+        vec![extra_dir.clone()],
+    )
+    .await
+    .expect("session/fork should succeed");
+
+    assert_eq!(forked.session_id, "sess-child-forked");
+    assert_eq!(forked.current_mode.as_deref(), Some("plan"));
+    assert_eq!(forked.additional_dirs, vec![extra_dir.clone()]);
+
+    let captured = responder.await.expect("responder join");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["method"], "session/fork");
+    assert_eq!(captured[0]["params"]["sessionId"], "sess-parent");
+    assert_eq!(
+        captured[0]["params"]["additionalDirectories"],
+        json!([extra_dir])
+    );
+    assert!(
+        !captured.iter().any(|req| req["method"] == "session/close"),
+        "session/fork must never close the parent session"
+    );
+}
+
+#[tokio::test]
+async fn prompt_on_container_with_attachments_sends_image_and_extra_contexts_over_jsonrpc() {
+    use super::super::antigravity_acp_attachments::{
+        AcpPromptFileContext, AcpPromptImageAttachment,
+    };
+    use super::super::antigravity_acp_prompt::prompt_on_container_with_attachments;
+
+    let tmp = TempDirGuard::new("prompt-attachments");
+    let cwd = tmp.path.to_string_lossy().to_string();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let state = AntigravityAcpState::default();
+    let mcp = ScriptedMcpSource::fixed(None, None);
+
+    let (stdin_r, pending_rpc, _, _ep) = install_conn(
+        &state,
+        AcpRoleSlot::Writer,
+        Some(("sess-mm", &cwd, None)),
+        true,
+        Some(true),
+        Some(true),
+    )
+    .await;
+
+    let responder = spawn_rpc_responder(
+        stdin_r,
+        pending_rpc,
+        vec![Ok(json!({ "stopReason": "end_turn" }))],
+    );
+
+    let res = prompt_on_container_with_attachments(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "sess-mm".to_string(),
+        "Compare this cover sketch with the outline".to_string(),
+        Some("chapter-1.md".to_string()),
+        Some("Primary scene".to_string()),
+        vec![AcpPromptFileContext {
+            title: "outline.md".to_string(),
+            text: "Arc 1 beat sheet".to_string(),
+        }],
+        vec![AcpPromptImageAttachment {
+            mime_type: "image/png".to_string(),
+            data_base64: "iVBORw0KGgo=".to_string(),
+            name: Some("cover.png".to_string()),
+        }],
+        None,
+    )
+    .await
+    .expect("multimodal prompt should succeed");
+
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let captured = responder.await.expect("responder join");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["method"], "session/prompt");
+    let blocks = captured[0]["params"]["prompt"]
+        .as_array()
+        .expect("prompt blocks array");
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(blocks[0]["type"], "text");
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[Attached context: chapter-1.md]"));
+    assert_eq!(blocks[1]["type"], "text");
+    assert!(blocks[1]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[Attached context: outline.md]"));
+    assert_eq!(
+        blocks[2],
+        json!({ "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" })
+    );
+    assert_eq!(
+        blocks[3],
+        json!({ "type": "text", "text": "Compare this cover sketch with the outline" })
+    );
 }

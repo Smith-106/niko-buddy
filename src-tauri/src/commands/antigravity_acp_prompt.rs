@@ -10,16 +10,19 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::antigravity_acp_attachments::{
+    build_prompt_blocks_full, AcpPromptFileContext, AcpPromptImageAttachment,
+};
 use super::antigravity_acp_demux::{send_rpc_request, McpAttachmentSource};
 use super::antigravity_acp_protocol::{
-    build_permission_resolved_event, build_validated_extra_mcp_servers,
+    build_permission_resolved_event, build_validated_extra_mcp_servers_with_vault_tokens,
     compute_local_mcp_staleness, drain_session_permissions, parse_prompt_result,
     plan_local_mcp_attachment_with_channel_secret, resolve_live_slot_for_command,
     resolve_slot_mcp_profile_with_opt_in, write_jsonrpc_line, LocalMcpAttachmentPlan,
 };
 use super::antigravity_acp_resilience::SlotConnectionContainer;
-use super::antigravity_acp_sanitize::{redact_sensitive_text, sanitize_context_title};
-use super::antigravity_acp_session::perform_session_load_rpc;
+use super::antigravity_acp_sanitize::redact_sensitive_text;
+use super::antigravity_acp_session::{perform_session_load_rpc, resolve_extra_mcp_vault_tokens};
 use super::antigravity_acp_types::{
     AcpEventTarget, AcpExtraMcpServerSpec, AcpPromptResult, AcpRoleSlot, AcpStdinWriter,
     ActiveAcpConnection, AntigravityAcpState, InFlightPromptGuard, PendingPermissionMap,
@@ -55,6 +58,7 @@ pub(crate) struct PromptExecutionContext {
     slot_profile: Option<String>,
     slot_allow_full_legacy: bool,
     slot_extra_mcp_servers: Vec<AcpExtraMcpServerSpec>,
+    slot_additional_dirs: Vec<String>,
     _in_flight_guard: InFlightPromptGuard,
 }
 
@@ -91,6 +95,7 @@ pub(crate) async fn acquire_prompt_context(
         slot_profile: slot_sess.local_mcp_profile.clone(),
         slot_allow_full_legacy: slot_sess.allow_full_legacy,
         slot_extra_mcp_servers: slot_sess.extra_mcp_servers.clone(),
+        slot_additional_dirs: slot_sess.additional_dirs.clone(),
         _in_flight_guard: prompt_guard,
     })
 }
@@ -110,6 +115,7 @@ async fn run_stale_mcp_session_load(
         sid,
         &ctx.slot_cwd,
         refresh_servers,
+        &ctx.slot_additional_dirs,
     )
     .await?;
     Ok(refreshed_opts)
@@ -226,11 +232,19 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
 
     let mut refresh_servers = std::mem::take(&mut plan.mcp_servers);
     if !ctx.slot_extra_mcp_servers.is_empty() {
-        match build_validated_extra_mcp_servers(
+        let vault_tokens = resolve_extra_mcp_vault_tokens(
+            &ctx.slot_extra_mcp_servers,
+            target_slot,
+            ctx.http_mcp_enabled,
+            ctx.supports_http_mcp,
+        )
+        .await;
+        match build_validated_extra_mcp_servers_with_vault_tokens(
             Some(&ctx.slot_extra_mcp_servers),
             target_slot,
             ctx.http_mcp_enabled,
             ctx.supports_http_mcp,
+            &vault_tokens,
         ) {
             Ok((extra_values, _)) => refresh_servers.extend(extra_values),
             Err(err) => {
@@ -240,6 +254,7 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
                 );
             }
         }
+        drop(vault_tokens);
     }
 
     let refreshed_opts = match run_stale_mcp_session_load(
@@ -284,28 +299,13 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn build_prompt_blocks(
     context_title: Option<String>,
     context_text: Option<String>,
     prompt_text: String,
 ) -> Vec<Value> {
-    let mut prompt_blocks: Vec<Value> = Vec::new();
-    if let Some(ctx) = context_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let label = sanitize_context_title(context_title.as_deref());
-        prompt_blocks.push(json!({
-            "type": "text",
-            "text": format!("[Attached context: {label}]\n{ctx}"),
-        }));
-    }
-    prompt_blocks.push(json!({
-        "type": "text",
-        "text": prompt_text,
-    }));
-    prompt_blocks
+    build_prompt_blocks_full(context_title, context_text, &[], &[], prompt_text)
 }
 
 #[cfg(test)]
@@ -320,7 +320,7 @@ pub(crate) async fn prompt_on_container(
     context_title: Option<String>,
     context_text: Option<String>,
 ) -> Result<AcpPromptResult, String> {
-    prompt_on_container_with_timeout(
+    prompt_on_container_with_attachments(
         state,
         container,
         mcp_source,
@@ -329,13 +329,15 @@ pub(crate) async fn prompt_on_container(
         prompt_text,
         context_title,
         context_text,
+        Vec::new(),
+        Vec::new(),
         None,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prompt_on_container_with_timeout(
+pub(crate) async fn prompt_on_container_with_attachments(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
     mcp_source: &dyn McpAttachmentSource,
@@ -344,6 +346,8 @@ pub(crate) async fn prompt_on_container_with_timeout(
     prompt_text: String,
     context_title: Option<String>,
     context_text: Option<String>,
+    extra_contexts: Vec<AcpPromptFileContext>,
+    images: Vec<AcpPromptImageAttachment>,
     permission_timeout_secs: Option<u64>,
 ) -> Result<AcpPromptResult, String> {
     let ctx =
@@ -364,7 +368,13 @@ pub(crate) async fn prompt_on_container_with_timeout(
         conn.next_id.fetch_add(1, Ordering::Relaxed)
     };
 
-    let prompt_blocks = build_prompt_blocks(context_title, context_text, prompt_text);
+    let prompt_blocks = build_prompt_blocks_full(
+        context_title,
+        context_text,
+        &extra_contexts,
+        &images,
+        prompt_text,
+    );
     let raw_result = match send_rpc_request(
         &ctx.stdin,
         &ctx.pending_rpc,
