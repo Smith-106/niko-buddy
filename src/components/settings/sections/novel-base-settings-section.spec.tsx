@@ -507,4 +507,32 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     fireEvent.blur(roundsInput)
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9MaxLiftRounds: 4 })
   })
+
+  it("Wave 6A: 写前成本预估徽章展示调用次数与 Token 区间，并随审稿/L9 开关变化动态更新", () => {
+    const lowDraft = buildDraft()
+    renderFull(lowDraft)
+    expect(screen.getByTestId("novel-chapter-budget-estimate")).toBeInTheDocument()
+    const lowCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
+    expect(lowCall).toBeDefined()
+    const lowOpts = lowCall?.[1] as { minCalls: number; maxCalls: number; minTokens: number; maxTokens: number }
+
+    cleanup()
+    t.mockClear()
+    const highDraft = buildDraft()
+    renderFull({
+      ...highDraft,
+      novelConfig: {
+        ...(highDraft.novelConfig as Record<string, unknown>),
+        deepChapterReview: true,
+        l9AutoLiftEnabled: true,
+        l9MaxLiftRounds: 4,
+      },
+    })
+    expect(screen.getByTestId("novel-chapter-budget-estimate")).toBeInTheDocument()
+    const highCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
+    const highOpts = highCall?.[1] as { minCalls: number; maxCalls: number; minTokens: number; maxTokens: number }
+    expect(highOpts.minCalls).toBeGreaterThan(lowOpts.minCalls)
+    expect(highOpts.maxCalls).toBeGreaterThan(lowOpts.maxCalls)
+    expect(highOpts.maxTokens).toBeGreaterThan(lowOpts.maxTokens)
+  })
 })

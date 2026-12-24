@@ -76,6 +76,12 @@ import type { VoiceprintBaselineResult } from "../character/voiceprint-baseline-
 import type { WatchdogState } from "../kernel/watchdog"
 import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import type { ChapterBudgetTracker } from "./chapter-budget-guard"
+import {
+  HOT_FIX_PATCH_PROTOCOL_DIRECTIVE,
+  applyHotFixParagraphPatches,
+  parseHotFixParagraphPatches,
+} from "./hot-fix-paragraph-patch"
 import {
   evaluateRevisionTrajectory,
   recordParetoCandidate,
@@ -108,6 +114,7 @@ export interface ReviewAndRepairRuntimeContext {
   notePartial: (reason: string) => void
   watchdog?: WatchdogState
   traceRunId?: string
+  budgetTracker?: ChapterBudgetTracker
 }
 
 export interface ReviewAndRepairStateDeltaOptions {
@@ -229,7 +236,9 @@ function resolveStage5TriagePrompt(
   if (triage.scope === "hot_fix" && triage.directive) {
     return {
       scope: "hot_fix",
-      prompt: [basePrompt, triage.directive, thrillPacing].filter(Boolean).join("\n\n"),
+      prompt: [basePrompt, triage.directive, HOT_FIX_PATCH_PROTOCOL_DIRECTIVE, thrillPacing]
+        .filter(Boolean)
+        .join("\n\n"),
       stageLabel: "阶段5：自动返修（局部热修 hot_fix）",
     }
   }
@@ -790,13 +799,37 @@ export async function generateAndSelectRevision(
   )
   const stage5Triage = resolveStage5TriagePrompt(stage5BasePrompt, stage5ThrillPacing, revisionIssues, state.currentContent)
   state.lastRepairScope = stage5Triage.scope
-  const revisedContent = await collectModelText(
+  const rawRevisedContent = await collectModelText(
     ctx.polishConfig, [{ role: "user", content: stage5Triage.prompt }], deps, signal,
     (partial) => callbacks.onThinking?.(formatStageThinking(stage5Triage.stageLabel, partial)),
     { max_tokens: lengthSpec.maxOutputTokens, temperature: getNovelRoleTemperature("polish"), promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing" },
     cachePrefix, notePartial, undefined, watchdog, canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  let revisedContent = rawRevisedContent
+  if (stage5Triage.scope === "hot_fix") {
+    const parsedPatches = parseHotFixParagraphPatches(rawRevisedContent)
+    if (parsedPatches) {
+      const patchOutcome = applyHotFixParagraphPatches(state.currentContent, parsedPatches)
+      if (patchOutcome.applied) {
+        revisedContent = patchOutcome.content
+        callbacks.onThinking?.(formatStageThinking(
+          stage5Triage.stageLabel,
+          `已应用 ${patchOutcome.appliedCount} 处段落级结构化补丁（未涉事段落逐字节原样保留）。`,
+        ))
+      } else {
+        logger.warn("DeepChapterReviewRepair", "hot_fix paragraph patch rejected; preserving current chapter text", {
+          reason: patchOutcome.reason,
+          rejectedCount: patchOutcome.rejectedCount,
+        })
+        callbacks.onThinking?.(formatStageThinking(
+          stage5Triage.stageLabel,
+          `局部段落补丁校验未通过（${patchOutcome.reason ?? "片段未唯一命中"}），已拒绝局部损坏并保留修前正文。`,
+        ))
+        revisedContent = state.currentContent
+      }
+    }
+  }
   await emitPipelineStageEvent({
     projectPath: input.projectPath, kind: "retry", actor: "reviser", chapterId: input.chapterNumber,
     modulePath: "src/lib/novel/chapter/deep-chapter-review-repair.ts", detail: `自动返修第 ${nextRetryCount} 次`,

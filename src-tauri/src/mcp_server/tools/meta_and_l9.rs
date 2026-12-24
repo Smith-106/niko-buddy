@@ -177,6 +177,154 @@ impl McpTool for ToolsDescribeTool {
     }
 }
 
+fn json_value_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn format_expected_schema_params(schema: &Value) -> String {
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return "（无声明参数）".to_string();
+    };
+    if props.is_empty() {
+        return "（无声明参数）".to_string();
+    }
+    let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(|key| {
+            let prop = &props[key];
+            let ty = match prop.get("type") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                _ => "any".to_string(),
+            };
+            let req_tag = if required.contains(&key) {
+                "required"
+            } else {
+                "optional"
+            };
+            format!("{key}: {ty} ({req_tag})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn matches_json_schema_type(expected: &str, value: &Value) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => true,
+    }
+}
+
+fn validate_arguments_against_schema(
+    display_name: &str,
+    schema: &Value,
+    args: &Value,
+) -> Result<(), ToolError> {
+    let Some(arg_map) = args.as_object() else {
+        return Err(ToolError::invalid_params(format!(
+            "tools.invoke({display_name}): `arguments` 必须是 JSON object，实际收到 {}",
+            json_value_type_name(args)
+        )));
+    };
+    let props = schema.get("properties").and_then(Value::as_object);
+    let required_keys: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut missing: Vec<&str> = required_keys
+        .iter()
+        .copied()
+        .filter(|key| matches!(arg_map.get(*key), None | Some(Value::Null)))
+        .collect();
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        let expected_hint = format_expected_schema_params(schema);
+        return Err(ToolError::invalid_params(format!(
+            "tools.invoke({display_name}): 缺少必填参数 {}。有效参数: {expected_hint}",
+            missing.join(", ")
+        )));
+    }
+
+    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+        let mut unknown: Vec<&str> = arg_map
+            .keys()
+            .map(String::as_str)
+            .filter(|key| props.is_none_or(|map| !map.contains_key(*key)))
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            let expected_hint = format_expected_schema_params(schema);
+            return Err(ToolError::invalid_params(format!(
+                "tools.invoke({display_name}): 包含未定义参数 {}。有效参数: {expected_hint}",
+                unknown.join(", ")
+            )));
+        }
+    }
+
+    if let Some(prop_map) = props {
+        for (key, value) in arg_map {
+            let Some(prop_schema) = prop_map.get(key) else {
+                continue;
+            };
+            if value.is_null() && !required_keys.contains(&key.as_str()) {
+                continue;
+            }
+            if let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) {
+                if !matches_json_schema_type(expected_type, value) {
+                    let expected_hint = format_expected_schema_params(schema);
+                    return Err(ToolError::invalid_params(format!(
+                        "tools.invoke({display_name}): 参数 `{key}` 期望类型 {expected_type}，实际收到 {}。有效参数: {expected_hint}",
+                        json_value_type_name(value)
+                    )));
+                }
+            }
+            if let Some(allowed_values) = prop_schema
+                .get("enum")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+            {
+                if !allowed_values.iter().any(|allowed| allowed == value) {
+                    let allowed_list = allowed_values
+                        .iter()
+                        .map(Value::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let expected_hint = format_expected_schema_params(schema);
+                    return Err(ToolError::invalid_params(format!(
+                        "tools.invoke({display_name}): 参数 `{key}` 取值不在枚举允许范围内（实际收到 {value}，允许: {allowed_list}）。有效参数: {expected_hint}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `tools.invoke` —— Compact 曝光模式长尾工具安全代理执行器（100% 复用当前会话 `(caller_scope, caller_profile)` 权限交集，严禁递归与越权）。
 pub struct ToolsInvokeTool;
 
@@ -284,6 +432,9 @@ impl McpTool for ToolsInvokeTool {
                     ctx.caller_scope.as_str()
                 )));
             }
+            let display_name = ctx.caller_tool_naming.format_tool_name(canonical);
+            let target_schema = target.input_schema();
+            validate_arguments_against_schema(&display_name, &target_schema, target_args)?;
             target.call(ctx, target_args).await
         })
     }

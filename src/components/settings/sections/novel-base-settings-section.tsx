@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { OUTLINE_GENRE_CODES } from "@/lib/novel/canon"
+import { DEFAULT_CHAPTER_BUDGET_LIMITS, estimateChapterGenerationBudget } from "@/lib/novel/chapter"
 import { loadWorkflowConfig, sanitizeJournalTtlMs, type WorkflowConfig } from "@/lib/novel/pipeline"
 import { saveAiWorkflowMode } from "@/lib/project-store"
 import { toast } from "@/lib/toast"
@@ -498,6 +499,61 @@ function NovelCoreWindowAndGenreControls({
   )
 }
 
+function NovelChapterBudgetEstimateBadge({
+  novelConfig,
+}: {
+  novelConfig: Partial<NovelConfig>
+}) {
+  const { t } = useTranslation()
+  const targetWords = novelConfig.chapterTargetChars ?? DEFAULT_NOVEL_CONFIG.chapterTargetChars
+  const deepChapterReview = novelConfig.deepChapterReview ?? DEFAULT_NOVEL_CONFIG.deepChapterReview
+  const enableL9Lift = novelConfig.l9AutoLiftEnabled === true
+  const l9MaxRounds = novelConfig.l9MaxLiftRounds ?? L9_MAX_LIFT_ROUNDS_DEFAULT
+  const contextChars = novelConfig.contextTokenBudget ?? DEFAULT_NOVEL_CONFIG.contextTokenBudget
+
+  const estimate = useMemo(
+    () =>
+      estimateChapterGenerationBudget({
+        targetWords,
+        deepChapterReview,
+        enableStage6Polish: true,
+        enableL9Lift,
+        l9MaxRounds,
+        contextChars,
+      }),
+    [targetWords, deepChapterReview, enableL9Lift, l9MaxRounds, contextChars],
+  )
+
+  const minTokensK = Math.max(1, Math.round(estimate.estimatedMinTokens / 1000))
+  const maxTokensK = Math.max(minTokensK, Math.round(estimate.estimatedMaxTokens / 1000))
+  const capTokensK = Math.round(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens / 1000)
+
+  return (
+    <div
+      data-testid="novel-chapter-budget-estimate"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+    >
+      <span className="font-medium text-foreground">
+        {t("novel.settings.chapterBudgetEstimateTitle", {
+          defaultValue: "Pre-write Cost Estimate",
+        })}
+      </span>
+      <span className="text-muted-foreground">
+        {t("novel.settings.chapterBudgetEstimateRange", {
+          defaultValue:
+            "{{minCalls}}-{{maxCalls}} LLM calls · ~{{minTokens}}k-{{maxTokens}}k tokens (cap {{capCalls}} calls / {{capTokens}}k tokens)",
+          minCalls: estimate.estimatedMinCalls,
+          maxCalls: estimate.estimatedMaxCalls,
+          minTokens: minTokensK,
+          maxTokens: maxTokensK,
+          capCalls: DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls,
+          capTokens: capTokensK,
+        })}
+      </span>
+    </div>
+  )
+}
+
 function NovelWritingAndCampaignControls({
   draft,
   setDraft,
@@ -534,6 +590,7 @@ function NovelWritingAndCampaignControls({
           />
         </div>
       )}
+      <NovelChapterBudgetEstimateBadge novelConfig={draft.novelConfig} />
       <NovelSwitchRow label={t("novel.settings.autoGenerateChapterTitle")} tipKey="autoGenerateChapterTitleHint" checked={!!draft.novelConfig.autoGenerateChapterTitle} onChange={() => updateNovelConfig({ autoGenerateChapterTitle: !draft.novelConfig.autoGenerateChapterTitle })} />
       <NovelSwitchRow label={t("novel.settings.autoPlanningEnabled")} tipKey="autoPlanningEnabledHint" checked={draft.novelConfig.autoPlanningEnabled !== false} onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })} />
       <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />

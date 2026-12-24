@@ -720,4 +720,89 @@ describe("deep-chapter-stage6-polish", () => {
     expect(emptyRes.rolledBack).toBe(true)
     expect(emptyRes.rolledBackReason).toContain("empty_cleaned_text")
   })
+
+  it("attaches overcorrectionDelta on healthy polish and auto-rolls back destructive over-smoothing polish", async () => {
+    const content =
+      "林远攥紧手里的青铜钥匙，沿着湿冷的石阶一步步走近密室铁门，只听见远处风声掠过檐角，带起一阵细微的尘土气息。"
+
+    // 1) 健康去 AI 味局部润色：overcorrectionDelta 挂载且 regressed=false，正常放行
+    const healthyPlan = JSON.stringify([
+      {
+        original_text: "沿着湿冷的石阶一步步走近密室铁门",
+        replacement_text: "踩着湿冷石阶稳步逼近密室铁门",
+        note: "动词更紧凑",
+      },
+    ])
+    const healthyRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(healthyPlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(healthyRes.rolledBack).toBe(false)
+    expect(healthyRes.mode).toBe("span_edits")
+    expect(healthyRes.overcorrectionDelta).toBeDefined()
+    expect(healthyRes.overcorrectionDelta?.regressed).toBe(false)
+    expect(healthyRes.overcorrectionDelta?.penaltyDelta).toBe(0)
+
+    // 2) 矫枉过正润色（将长叙事打碎为连续 5 句超短碎句）触发自动回滚与 thinking 提示
+    const thinkingNotices: string[] = []
+    const fragmentedPlan = JSON.stringify([
+      {
+        original_text: "沿着湿冷的石阶一步步走近密室铁门，只听见远处风声掠过檐角，带起一阵细微的尘土气息。",
+        replacement_text: "他停步。石阶冷。铁门闭。风掠檐角。尘土起。",
+        note: "过度拆碎",
+      },
+    ])
+    const fragmentedRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: { onThinking: (msg) => thinkingNotices.push(msg) },
+      deps: makeDeps(fragmentedPlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(fragmentedRes.rolledBack).toBe(true)
+    expect(fragmentedRes.mode).toBe("rolled_back_p0")
+    expect(fragmentedRes.content).toBe(content)
+    expect(fragmentedRes.appliedEditsCount).toBe(0)
+    expect(fragmentedRes.rolledBackReason).toContain("overcorrection_degradation:")
+    expect(fragmentedRes.overcorrectionDelta?.regressed).toBe(true)
+    expect(fragmentedRes.overcorrectionDelta?.penaltyDelta).toBeGreaterThanOrEqual(0.45)
+    expect(fragmentedRes.editReceipt?.edits[0]?.status).toBe("rejected")
+    expect(thinkingNotices.join("\n")).toContain("反矫枉过正门控触发并自动回滚")
+
+    // 3) 纯文本兼容轨追加说教金句收尾同样触发反矫枉过正回滚
+    const moralizingText =
+      "林远攥紧手里的青铜钥匙，沿着湿冷的石阶一步步走近密室铁门。这或许就是成长的宿命。"
+    const plainNotices: string[] = []
+    const moralizingRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: content,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: { onThinking: (msg) => plainNotices.push(msg) },
+      deps: makeDeps(moralizingText),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(moralizingRes.rolledBack).toBe(true)
+    expect(moralizingRes.mode).toBe("rolled_back_p0")
+    expect(moralizingRes.content).toBe(content)
+    expect(moralizingRes.rolledBackReason).toContain("overcorrection_degradation:")
+    expect(moralizingRes.overcorrectionDelta?.regressed).toBe(true)
+    expect(plainNotices.join("\n")).toContain("反矫枉过正门控触发并自动回滚")
+  })
 })

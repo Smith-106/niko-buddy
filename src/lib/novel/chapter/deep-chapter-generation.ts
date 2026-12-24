@@ -50,7 +50,10 @@ export type {
   DeepChapterGenerationResumeStage,
   DeepChapterGenerationResumeCheckpoint,
   DeepChapterGenerationDeps,
+  ChapterBudgetLimits,
+  ChapterBudgetSummary,
 } from "./deep-chapter-types"
+import type { ChapterBudgetTracker } from "./chapter-budget-guard"
 import {
   buildDeepChapterResult,
   createTrackedGenerationSession,
@@ -437,11 +440,20 @@ async function runPolishAndTitlePhase(params: {
   notePartial: (reason: string) => void
   watchdog: WatchdogState | undefined
   llmTraceRunId: string
+  budgetTracker: ChapterBudgetTracker
 }): Promise<string> {
   const {
     input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
-    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId,
+    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId, budgetTracker,
   } = params
+  if (budgetTracker.isExceeded()) {
+    const summary = budgetTracker.getSummary()
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段6：预算上限熔断",
+      `${summary.trippedReason ?? "已触发单章预算上限"}，已跳过阶段6/7润色并保留当前最佳已审正文。`,
+    ))
+    return stage45.currentContent
+  }
   // 阶段7：简单审查与去AI味
   const finalContent = await finalPolishChapter(
     polishConfig,
@@ -533,17 +545,18 @@ async function runPolishAndFinalDeliveryPhase(params: {
   llmTraceRunId: string
   recheckStateDelta: (content: string) => Promise<NovelReviewResult[]>
   pipelineGuard: ReturnType<typeof createChapterPipelineGuard>
+  budgetTracker: ChapterBudgetTracker
   collectRunLlmCacheTelemetry: () => ReturnType<ReturnType<typeof createTrackedGenerationSession>["collectRunLlmCacheTelemetry"]>
 }): Promise<DeepChapterGenerationResult> {
   const {
     input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
     prep, taskBrief, draftContent, stage45, mergedReviewResults, effectiveGenre,
     lengthSpec, partialState, notePartial, watchdog, llmTraceRunId, recheckStateDelta,
-    pipelineGuard, collectRunLlmCacheTelemetry,
+    pipelineGuard, budgetTracker, collectRunLlmCacheTelemetry,
   } = params
   const deliveredBeforeStage76 = await runPolishAndTitlePhase({
     input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
-    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId,
+    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId, budgetTracker,
   })
   const stage76State = await runStage76FinalConsistencyReview({
     input, novelConfig, trackedDeps, callbacks, signal, contextPack: prep.contextPack,
@@ -577,6 +590,7 @@ async function runPolishAndFinalDeliveryPhase(params: {
     llmCacheTelemetry: collectRunLlmCacheTelemetry(),
     pipelineTimings: pipelineGuard.snapshot(),
     dimensionResults: stage76State.finalDimensionResults,
+    budgetSummary: budgetTracker.getSummary(),
     finalConsistencyReviewed:
       stage76State.finalSemanticallyReviewedContent === stage76State.deliveredContent && !finalManualReviewRequired,
   })
@@ -600,8 +614,8 @@ export async function runDeepChapterGeneration(
     getLogTraceId,
     setLogTraceId,
   })
-  const { llmTraceRunId, trackedDeps, collectRunLlmCacheTelemetry, unsubscribeLlmTrace } =
-    createTrackedGenerationSession(deps, input.chapterNumber)
+  const { llmTraceRunId, trackedDeps, budgetTracker, collectRunLlmCacheTelemetry, unsubscribeLlmTrace } =
+    createTrackedGenerationSession(deps, input.chapterNumber, input.budgetLimits)
   let statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
   try {
     // ISS-20260709-045: 散装闭包改类型化状态对象（CORR-107 语义不变：first-wins + 成功清除）。
@@ -652,7 +666,7 @@ export async function runDeepChapterGeneration(
     const stage45 = await runReviewAndRepair({
       generation: { input: frozenInput, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
       prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix, canonPoolText: prep.canonPoolText },
-      runtime: { deps: trackedDeps, signal, notePartial, watchdog, traceRunId: llmTraceRunId },
+      runtime: { deps: trackedDeps, signal, notePartial, watchdog, traceRunId: llmTraceRunId, budgetTracker },
       callbacks,
       stateDelta: { initialResults: stateDeltaReviewResults, recheck: recheckStateDelta },
     })
@@ -691,6 +705,7 @@ export async function runDeepChapterGeneration(
         llmCacheTelemetry: collectRunLlmCacheTelemetry(),
         pipelineTimings: pipelineGuard.snapshot(),
         dimensionResults: stage45.dimensionResults,
+        budgetSummary: budgetTracker.getSummary(),
       })
     }
     await advanceStageBoundary()
@@ -699,7 +714,7 @@ export async function runDeepChapterGeneration(
       input: frozenInput, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
       prep, taskBrief, draftContent, stage45, mergedReviewResults, effectiveGenre,
       lengthSpec, partialState, notePartial, watchdog, llmTraceRunId,
-      recheckStateDelta, pipelineGuard, collectRunLlmCacheTelemetry,
+      recheckStateDelta, pipelineGuard, budgetTracker, collectRunLlmCacheTelemetry,
     })
   } finally {
     unsubscribeLlmTrace?.()

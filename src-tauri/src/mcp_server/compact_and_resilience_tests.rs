@@ -2004,3 +2004,156 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
     .await;
     assert_eq!(unauth_del_resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn tools_invoke_prevalidates_target_schema_with_actionable_hints() {
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::tools::ToolsInvokeTool;
+
+    let inv_tool = ToolsInvokeTool;
+    let ctx_proj = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    let ctx_read = make_echo_bridge_ctx(SessionScope::Read, ToolProfile::WriterSub);
+    let ctx_reviewer = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::Reviewer);
+
+    // 1) 缺少必填参数（含显式 null）返回可操作参数列表提示
+    let missing_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "snapshot.stage_candidate",
+                "arguments": { "chapterNumber": 3 }
+            }),
+        )
+        .await
+        .expect_err("missing required `snapshot` must fail pre-validation");
+    assert_eq!(missing_err.code, -32602);
+    assert!(missing_err.message.contains("snapshot"));
+    assert!(missing_err
+        .message
+        .contains("chapterNumber: integer (required)"));
+    assert!(missing_err.message.contains("snapshot: object (required)"));
+
+    let null_required_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "snapshot.stage_candidate",
+                "arguments": { "chapterNumber": 3, "snapshot": null }
+            }),
+        )
+        .await
+        .expect_err("null required `snapshot` must fail pre-validation");
+    assert_eq!(null_required_err.code, -32602);
+    assert!(null_required_err.message.contains("snapshot"));
+
+    // 2) 参数类型不匹配（字符串/浮点传给 integer）与枚举非法取值返回可操作提示
+    let type_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "snapshot.stage_candidate",
+                "arguments": { "chapterNumber": "three", "snapshot": {} }
+            }),
+        )
+        .await
+        .expect_err("wrong parameter type must fail pre-validation");
+    assert_eq!(type_err.code, -32602);
+    assert!(type_err.message.contains("chapterNumber"));
+    assert!(type_err.message.contains("integer"));
+    assert!(type_err.message.contains("string"));
+
+    let float_int_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "tools.describe",
+                "arguments": { "limit": 3.5 }
+            }),
+        )
+        .await
+        .expect_err("float for integer param must fail pre-validation");
+    assert_eq!(float_int_err.code, -32602);
+    assert!(float_int_err.message.contains("limit"));
+    assert!(float_int_err.message.contains("integer"));
+    assert!(float_int_err.message.contains("number"));
+
+    let enum_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "foreshadowing.list",
+                "arguments": { "status": "bogus_status" }
+            }),
+        )
+        .await
+        .expect_err("invalid enum value must fail pre-validation");
+    assert_eq!(enum_err.code, -32602);
+    assert!(enum_err.message.contains("status"));
+    assert!(enum_err.message.contains("planted"));
+
+    // 3) additionalProperties: false 上的未知参数返回有效参数清单
+    let unknown_err = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "tools.describe",
+                "arguments": { "bogusParam": true }
+            }),
+        )
+        .await
+        .expect_err("unknown extra key must fail pre-validation");
+    assert_eq!(unknown_err.code, -32602);
+    assert!(unknown_err.message.contains("bogusParam"));
+    assert!(unknown_err.message.contains("query: string (optional)"));
+    assert!(unknown_err.message.contains("limit: integer (optional)"));
+
+    // 4) 权限/Profile 守卫必须先于 Schema 预校验执行（绝不向越权调用方泄露目标 Schema）
+    let profile_err = inv_tool
+        .call(
+            &ctx_reviewer,
+            &json!({ "name": "snapshot.stage_candidate", "arguments": {} }),
+        )
+        .await
+        .expect_err("reviewer must be blocked by profile before schema validation");
+    assert!(profile_err.message.contains("TOOL_HIDDEN_BY_PROFILE"));
+    assert!(!profile_err.message.contains("chapterNumber"));
+
+    let scope_err = inv_tool
+        .call(
+            &ctx_read,
+            &json!({ "name": "snapshot.stage_candidate", "arguments": {} }),
+        )
+        .await
+        .expect_err("read scope must be blocked before schema validation");
+    assert!(scope_err.message.contains("权限不足"));
+    assert!(!scope_err.message.contains("chapterNumber"));
+
+    // 5) 合法参数正常透传到目标工具执行
+    let ok_stage = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "snapshot.stage_candidate",
+                "arguments": {
+                    "chapterNumber": 3,
+                    "snapshot": { "summary": "valid payload" }
+                }
+            }),
+        )
+        .await
+        .expect("valid snapshot.stage_candidate args must pass through");
+    assert_eq!(ok_stage["op"], "snapshot-stage-candidate");
+    assert_eq!(ok_stage["params"]["chapterNumber"], 3);
+
+    let ok_describe = inv_tool
+        .call(
+            &ctx_proj,
+            &json!({
+                "name": "tools.describe",
+                "arguments": { "query": "draft", "limit": 5, "includeSchema": false }
+            }),
+        )
+        .await
+        .expect("valid tools.describe args must pass through");
+    assert!(ok_describe["invokeTool"].is_string());
+}

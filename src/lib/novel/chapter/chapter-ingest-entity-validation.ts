@@ -174,15 +174,154 @@ export async function validateEntityReferences(
   return warnings
 }
 
+const DECEASED_LINE_RE = /(?:已故|死亡|阵亡|陨落|身亡|去世|战死|处决|伏诛|逝世|deceased|dead)/i
+const DECEASED_NEGATION_RE = /(?:未死|没死|假死|复活|重生|并未死|尚在人世|存活|alive)/i
+const FLASHBACK_MARKER_RE =
+  /(?:回忆|往事|梦境|梦中|梦见|遗物|遗书|遗言|墓碑|灵位|祭奠|追忆|提起|提及|想起|悼念|缅怀|生前|昔日|当年|故人|flashback|memory|recalled)/i
+const PROHIBITION_LINE_RE =
+  /(?:绝不可|绝不能|永不可|永不能|决不可|决不能|不得再|不可再|绝不再|永不再|严禁|禁止|不可|不能|绝不|永不|不得|never|forbidden|cannot)/i
+const EVENT_NEGATION_RE = /(?:未|没有|并未|禁止|不可|绝不|永不|不能|严禁|不得|拒绝|放弃|制止|阻止|never|not|refused)/i
+const CANON_BULLET_LINE_RE = /^\s*(?:[-*•·]|\d+[.)、])\s+(.+)$/
+const QUOTED_SPAN_RE = /[“「『"]([^”」』"\n]+)[”」』"]/g
+const MIN_QUOTE_SPAN_LEN = 8
+const GENERIC_ENTITY_STOPWORDS = new Set([
+  "角色", "人物", "主角", "任何人", "全书", "本作", "世界", "凡人", "修士",
+  "正典", "正史", "规则", "设定", "死亡", "已故", "阵亡", "陨落",
+  "记录", "状态", "清单", "列表", "章节", "事件", "世界观", "背景", "摘要",
+])
+const LEADING_ACTION_VERB_RE =
+  /^(?:再|继续|擅自|私自|随手|强行|任意|随意)?(?:使用|施展|动用|发动|释放|进入|踏入|打开|开启|接触|触碰|前往|离开|说出|提起|透露|泄露|违背|打破|破坏|携带|持有|服用|修炼|学习|唤醒|觉醒)/
+
+interface CanonProhibitionRule {
+  readonly ruleLine: string
+  readonly subjectTokens: readonly string[]
+  readonly actionTokens: readonly string[]
+}
+
+function stripCanonLinePrefix(line: string): string {
+  return line.replace(/^\s*(?:[#>*\-•·]+|\d+[.)、])\s*/, "").trim()
+}
+
+function extractEntityFromDeceasedLine(cleanedLine: string): string | null {
+  const bracketed = cleanedLine.match(/(?:【([^】]{2,16})】|\*\*([^*]{2,16})\*\*)/)
+  if (bracketed) {
+    const candidate = (bracketed[1] ?? bracketed[2] ?? "").trim()
+    if (candidate && !GENERIC_ENTITY_STOPWORDS.has(candidate)) return candidate
+  }
+  const leading = cleanedLine.match(
+    /^([\u4e00-\u9fff]{2,6}|[A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{2,20})?)(?=\s*(?:[:：—\-（(]|已故|于|在|死亡|阵亡|陨落|身亡|去世|战死|deceased|dead))/i,
+  )
+  if (leading) {
+    const candidate = leading[1]!.trim()
+    if (candidate && !GENERIC_ENTITY_STOPWORDS.has(candidate)) return candidate
+  }
+  return null
+}
+
+function extractDeceasedCanonFacts(
+  canonContent: string,
+  candidateNames: readonly string[],
+): Map<string, string> {
+  const deceasedMap = new Map<string, string>()
+  for (const rawLine of canonContent.split(/\r?\n/)) {
+    const cleaned = stripCanonLinePrefix(rawLine)
+    if (!cleaned || !DECEASED_LINE_RE.test(cleaned) || DECEASED_NEGATION_RE.test(cleaned)) {
+      continue
+    }
+    const extracted = extractEntityFromDeceasedLine(cleaned)
+    if (extracted && !deceasedMap.has(extracted)) {
+      deceasedMap.set(extracted, cleaned)
+    }
+    for (const name of candidateNames) {
+      const trimmed = name.trim()
+      if (trimmed.length >= 2 && cleaned.includes(trimmed) && !deceasedMap.has(trimmed)) {
+        deceasedMap.set(trimmed, cleaned)
+      }
+    }
+  }
+  return deceasedMap
+}
+
+function extractClauseTokens(segment: string): string[] {
+  const parts = segment
+    .replace(/（[^）]*）|\([^)]*\)/g, " ")
+    .split(/[在将于把向对内中外的地得与和及或、，。；：:;,（）()\s]+/)
+  const tokens: string[] = []
+  for (const rawPart of parts) {
+    const trimmed = rawPart
+      .replace(/^(?:任何|所有|凡是|一切|严格|绝对|一律)/g, "")
+      .replace(/(?:行为|事情|情况|方式|手段|能力|权力|资格|现象|原则|铁律|禁令)$/g, "")
+      .trim()
+    if (!trimmed || PROHIBITION_LINE_RE.test(trimmed)) continue
+    const strippedVerb = trimmed.replace(LEADING_ACTION_VERB_RE, "").trim()
+    const candidate = strippedVerb.length >= 2 ? strippedVerb : trimmed
+    if (GENERIC_ENTITY_STOPWORDS.has(candidate)) continue
+    if (/^[\u4e00-\u9fff]{2,12}$/.test(candidate)) {
+      tokens.push(candidate)
+    } else if (/^[a-zA-Z0-9_-]{3,24}$/.test(candidate)) {
+      tokens.push(candidate.toLowerCase())
+    }
+  }
+  return [...new Set(tokens)]
+}
+
+function eventMatchesToken(event: string, lowerEvent: string, token: string): boolean {
+  return /^[a-z0-9_-]+$/.test(token) ? lowerEvent.includes(token) : event.includes(token)
+}
+
+function extractCanonProhibitionRules(canonContent: string): CanonProhibitionRule[] {
+  const rules: CanonProhibitionRule[] = []
+  for (const rawLine of canonContent.split(/\r?\n/)) {
+    const bulletMatch = rawLine.match(CANON_BULLET_LINE_RE)
+    if (!bulletMatch) continue
+    const ruleLine = bulletMatch[1]!.trim()
+    const prohibMatch = ruleLine.match(PROHIBITION_LINE_RE)
+    if (!prohibMatch || prohibMatch.index === undefined) continue
+    const before = ruleLine.slice(0, prohibMatch.index).trim()
+    const after = ruleLine.slice(prohibMatch.index + prohibMatch[0].length).trim()
+    const subjectTokens = extractClauseTokens(before)
+    const actionTokens = extractClauseTokens(after)
+    if (actionTokens.length === 0) continue
+    rules.push({ ruleLine, subjectTokens, actionTokens })
+  }
+  return rules
+}
+
+function extractUngroundedQuoteWarnings(
+  events: readonly string[],
+  chapterContent: string,
+): ValidationWarning[] {
+  const normalizedChapter = chapterContent.replace(/\s+/g, "")
+  if (!normalizedChapter) return []
+  const warnings: ValidationWarning[] = []
+  for (const event of events) {
+    const matches = event.matchAll(new RegExp(QUOTED_SPAN_RE.source, "g"))
+    for (const match of matches) {
+      const rawQuote = (match[1] ?? "").trim()
+      const normalizedQuote = rawQuote.replace(/\s+/g, "")
+      if (normalizedQuote.length < MIN_QUOTE_SPAN_LEN) continue
+      if (!normalizedChapter.includes(normalizedQuote)) {
+        warnings.push({
+          type: "canon_conflict",
+          message: `引用片段未在章节正文中找到原文依据: 「${rawQuote}」 (事件: "${event}")`,
+        })
+      }
+    }
+  }
+  return warnings
+}
+
 export async function validateCanonConflicts(
   projectPath: string,
   snapshot: ChapterSnapshot,
+  options?: { readonly chapterContent?: string },
 ): Promise<ValidationWarning[]> {
   const warnings: ValidationWarning[] = []
   const canonPath = `${projectPath}/wiki/canon.md`
 
+  let canonContent = ""
   try {
-    await readFile(canonPath)
+    canonContent = await readFile(canonPath)
   } catch (err) {
     if (isDefaultMissingFileError(err)) {
       logger.warn("Chapter Ingest", "canon file missing, skip conflict check (non-fatal)", {
@@ -203,6 +342,12 @@ export async function validateCanonConflicts(
     [/实际上.+不是|真相是|真正.*是/, "真相揭示"],
   ]
 
+  const characters = Array.isArray(snapshot.characters) ? snapshot.characters : []
+  const deceasedFacts = extractDeceasedCanonFacts(canonContent, characters)
+  const prohibitionRules = extractCanonProhibitionRules(canonContent)
+  const flaggedDeceased = new Set<string>()
+  const deceasedFlashbackOnly = new Map<string, boolean>()
+
   for (const event of snapshot.events) {
     for (const [regex, label] of conflictPatterns) {
       if (regex.test(event)) {
@@ -213,6 +358,58 @@ export async function validateCanonConflicts(
         break
       }
     }
+
+    for (const [name, canonLine] of deceasedFacts) {
+      if (!event.includes(name)) continue
+      if (FLASHBACK_MARKER_RE.test(event)) {
+        if (!deceasedFlashbackOnly.has(name)) deceasedFlashbackOnly.set(name, true)
+      } else {
+        deceasedFlashbackOnly.set(name, false)
+        if (!flaggedDeceased.has(name)) {
+          flaggedDeceased.add(name)
+          warnings.push({
+            type: "canon_conflict",
+            message: `已故角色复现冲突: "${name}" 在正史中已记为死亡（${canonLine}），但事件 "${event}" 未标明回忆/遗物语境`,
+          })
+        }
+      }
+    }
+
+    if (!EVENT_NEGATION_RE.test(event)) {
+      const lowerEvent = event.toLowerCase()
+      for (const rule of prohibitionRules) {
+        const subjectMatched =
+          rule.subjectTokens.length === 0
+          || rule.subjectTokens.some((tok) => eventMatchesToken(event, lowerEvent, tok))
+        if (!subjectMatched) continue
+        const matchedActionCount = rule.actionTokens.filter((tok) =>
+          eventMatchesToken(event, lowerEvent, tok),
+        ).length
+        const requiredActionHits =
+          rule.subjectTokens.length === 0 && rule.actionTokens.length >= 2 ? 2 : 1
+        if (matchedActionCount >= requiredActionHits) {
+          warnings.push({
+            type: "canon_conflict",
+            message: `违反正典禁令「${rule.ruleLine}」: "${event}"`,
+          })
+        }
+      }
+    }
+  }
+
+  for (const name of characters) {
+    const canonLine = deceasedFacts.get(name)
+    if (!canonLine || flaggedDeceased.has(name)) continue
+    if (deceasedFlashbackOnly.get(name) === true) continue
+    flaggedDeceased.add(name)
+    warnings.push({
+      type: "canon_conflict",
+      message: `已故角色出场冲突: "${name}" 在正史中已记为死亡（${canonLine}），却出现在本章活跃人物列表中`,
+    })
+  }
+
+  if (typeof options?.chapterContent === "string" && options.chapterContent.trim().length > 0) {
+    warnings.push(...extractUngroundedQuoteWarnings(snapshot.events, options.chapterContent))
   }
 
   return warnings

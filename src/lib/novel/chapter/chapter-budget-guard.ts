@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+/**
+ * chapter-budget-guard.ts — 单章深写成本预估器（零 LLM）与运行期硬预算熔断器。
+ *
+ * 设计目标：
+ *   1. 写前预估：`estimateChapterGenerationBudget` 根据目标字数、审稿/返修/润色/L9 抬分与上下文规模，
+ *      确定性给出调用次数与 Token 消耗区间及分阶段明细（零 LLM、零 IO）。
+ *   2. 运行期熔断：`ChapterBudgetTracker` 挂载于 `trackedDeps.streamChat`，在每次模型调用时累加
+ *      真实 usage（provider 省略 `onUsage` 时回退保守的 char/2 估算），超限后软停可选/重试循环，
+ *      保护已审草稿并输出透明的 `ChapterBudgetSummary`。
+ */
+
+export interface ChapterBudgetLimits {
+  maxLlmCalls?: number
+  maxTotalTokens?: number
+}
+
+export interface ChapterBudgetEstimateParams {
+  targetWords?: number
+  deepChapterReview?: boolean
+  maxRetries?: number
+  enableStage6Polish?: boolean
+  enableL9Lift?: boolean
+  l9MaxRounds?: number
+  contextChars?: number
+}
+
+export interface ChapterBudgetEstimateStage {
+  stage: string
+  calls: number
+  tokens: number
+}
+
+export interface ChapterBudgetEstimate {
+  estimatedMinCalls: number
+  estimatedMaxCalls: number
+  estimatedMinTokens: number
+  estimatedMaxTokens: number
+  breakdown: ChapterBudgetEstimateStage[]
+}
+
+export interface ChapterBudgetSummary {
+  llmCalls: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  limitCalls?: number
+  limitTotalTokens?: number
+  tripped: boolean
+  trippedReason?: string
+}
+
+export interface ChapterBudgetCallUsage {
+  inputTokens?: number
+  outputTokens?: number
+  fallbackInputChars?: number
+  fallbackOutputChars?: number
+}
+
+/** 单章默认硬预算上限（防止多轮返修/L9 抬分/重审失控）。 */
+export const DEFAULT_CHAPTER_BUDGET_LIMITS: Readonly<Required<ChapterBudgetLimits>> = {
+  maxLlmCalls: 28,
+  maxTotalTokens: 280_000,
+}
+
+const DEFAULT_TARGET_WORDS = 3000
+const DEFAULT_MAX_RETRIES = 3
+const DEFAULT_L9_MAX_ROUNDS = 3
+const DEFAULT_CONTEXT_CHARS = 8000
+const REVIEW_CALLS_PER_PASS = 7 // 1 主审查 + 6 维并发评审
+const SYSTEM_PROMPT_OVERHEAD_TOKENS = 600
+const REVIEW_OUTPUT_TOKENS_PER_CALL = 450
+
+function clampFiniteInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+function sanitizeCap(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined
+  return Math.floor(value)
+}
+
+function resolveUsageTokens(reported: number | undefined, fallbackChars: number | undefined): number {
+  if (typeof reported === "number" && Number.isFinite(reported) && reported >= 0) {
+    return Math.round(reported)
+  }
+  if (typeof fallbackChars === "number" && Number.isFinite(fallbackChars) && fallbackChars > 0) {
+    return Math.ceil(fallbackChars / 2)
+  }
+  return 0
+}
+
+/**
+ * 确定性写前成本预估器（零 LLM）：
+ * 估算深章生成主链在不同开关配置下的最小/最大 LLM 调用次数与 Token 消耗。
+ */
+export function estimateChapterGenerationBudget(
+  params: ChapterBudgetEstimateParams = {},
+): ChapterBudgetEstimate {
+  const targetWords = clampFiniteInt(params.targetWords, DEFAULT_TARGET_WORDS, 300, 30_000)
+  const deepChapterReview = params.deepChapterReview !== false
+  const maxRetries = deepChapterReview
+    ? clampFiniteInt(params.maxRetries, DEFAULT_MAX_RETRIES, 0, 10)
+    : 0
+  const enableStage6Polish = params.enableStage6Polish !== false
+  const enableL9Lift = params.enableL9Lift === true
+  const l9MaxRounds = enableL9Lift
+    ? clampFiniteInt(params.l9MaxRounds, DEFAULT_L9_MAX_ROUNDS, 1, 5)
+    : 0
+  const contextChars = clampFiniteInt(params.contextChars, DEFAULT_CONTEXT_CHARS, 0, 200_000)
+
+  const contextTokens = Math.max(400, Math.round(contextChars * 0.85)) + SYSTEM_PROMPT_OVERHEAD_TOKENS
+  const draftTokens = Math.max(300, Math.round(targetWords * 1.05))
+  const briefOutputTokens = Math.max(350, Math.round(draftTokens * 0.35))
+  const reviewPassTokens = REVIEW_CALLS_PER_PASS * (Math.round(contextTokens * 0.45) + draftTokens + REVIEW_OUTPUT_TOKENS_PER_CALL)
+  const rewriteCallTokens = contextTokens + Math.round(draftTokens * 2.1)
+  const stage6Tokens = Math.round(contextTokens * 0.5) + Math.round(draftTokens * 1.9)
+
+  const breakdown: ChapterBudgetEstimateStage[] = []
+  let estimatedMinCalls = 0
+  let estimatedMinTokens = 0
+
+  const addStage = (stage: string, calls: number, tokens: number, guaranteed: boolean) => {
+    if (calls <= 0 && tokens <= 0) return
+    breakdown.push({ stage, calls, tokens })
+    if (guaranteed) {
+      estimatedMinCalls += calls
+      estimatedMinTokens += tokens
+    }
+  }
+
+  // 必经核心阶段：任务书 + 正文初稿
+  addStage("task_brief", 1, contextTokens + briefOutputTokens, true)
+  addStage("draft", 1, contextTokens + briefOutputTokens + draftTokens, true)
+
+  if (deepChapterReview) {
+    addStage("stage4_review", REVIEW_CALLS_PER_PASS, reviewPassTokens, true)
+  }
+
+  if (deepChapterReview && maxRetries > 0) {
+    const repairCallsPerRound = 1 + REVIEW_CALLS_PER_PASS
+    const repairTokensPerRound = rewriteCallTokens + reviewPassTokens
+    addStage("stage5_repair_max", maxRetries * repairCallsPerRound, maxRetries * repairTokensPerRound, false)
+  }
+
+  if (enableL9Lift && l9MaxRounds > 0) {
+    const l9CallsPerRound = 1 + (deepChapterReview ? REVIEW_CALLS_PER_PASS : 0)
+    const l9TokensPerRound = rewriteCallTokens + (deepChapterReview ? reviewPassTokens : 0)
+    addStage("stage57_l9_lift_max", l9MaxRounds * l9CallsPerRound, l9MaxRounds * l9TokensPerRound, false)
+  }
+
+  if (enableStage6Polish) {
+    addStage("stage6_polish", 1, stage6Tokens, true)
+    if (deepChapterReview) {
+      // 若阶段6/7产生实质改动，阶段7.6可能触发一次完整复审（轻改动已支持零 LLM 快速通道）
+      addStage("stage76_final_review_max", REVIEW_CALLS_PER_PASS, reviewPassTokens, false)
+    }
+  }
+
+  const estimatedMaxCalls = breakdown.reduce((sum, item) => sum + item.calls, 0)
+  const estimatedMaxTokens = breakdown.reduce((sum, item) => sum + item.tokens, 0)
+
+  return {
+    estimatedMinCalls,
+    estimatedMaxCalls,
+    estimatedMinTokens,
+    estimatedMaxTokens,
+    breakdown,
+  }
+}
+
+/**
+ * 单章运行期 LLM 调用与 Token 硬预算追踪器。
+ * 缺省构造时采用 `DEFAULT_CHAPTER_BUDGET_LIMITS`；若显式传入对象则仅按给定正上限执行。
+ */
+export class ChapterBudgetTracker {
+  private llmCalls = 0
+  private inputTokens = 0
+  private outputTokens = 0
+  private readonly limitCalls: number | undefined
+  private readonly limitTotalTokens: number | undefined
+  private tripped = false
+  private trippedReason: string | undefined
+
+  constructor(limits?: ChapterBudgetLimits) {
+    const effective = limits === undefined ? DEFAULT_CHAPTER_BUDGET_LIMITS : limits
+    this.limitCalls = sanitizeCap(effective.maxLlmCalls)
+    this.limitTotalTokens = sanitizeCap(effective.maxTotalTokens)
+    this.refreshTrippedState()
+  }
+
+  recordCall(usage?: ChapterBudgetCallUsage): void {
+    this.llmCalls += 1
+    this.inputTokens += resolveUsageTokens(usage?.inputTokens, usage?.fallbackInputChars)
+    this.outputTokens += resolveUsageTokens(usage?.outputTokens, usage?.fallbackOutputChars)
+    this.refreshTrippedState()
+  }
+
+  isExceeded(): boolean {
+    this.refreshTrippedState()
+    return this.tripped
+  }
+
+  getSummary(): ChapterBudgetSummary {
+    this.refreshTrippedState()
+    const totalTokens = this.inputTokens + this.outputTokens
+    return {
+      llmCalls: this.llmCalls,
+      inputTokens: this.inputTokens,
+      outputTokens: this.outputTokens,
+      totalTokens,
+      ...(this.limitCalls !== undefined ? { limitCalls: this.limitCalls } : {}),
+      ...(this.limitTotalTokens !== undefined ? { limitTotalTokens: this.limitTotalTokens } : {}),
+      tripped: this.tripped,
+      ...(this.trippedReason ? { trippedReason: this.trippedReason } : {}),
+    }
+  }
+
+  assertWithinBudget(stageLabel: string): void {
+    if (!this.isExceeded()) return
+    const reason = this.trippedReason ?? "已触发单章预算上限"
+    throw new Error(`[ChapterBudgetGuard] ${stageLabel}: ${reason}`)
+  }
+
+  private refreshTrippedState(): void {
+    if (this.tripped) return
+    const totalTokens = this.inputTokens + this.outputTokens
+    if (this.limitCalls !== undefined && this.llmCalls >= this.limitCalls) {
+      this.tripped = true
+      this.trippedReason = `已达单章 LLM 调用次数上限 (${this.llmCalls}/${this.limitCalls})`
+      return
+    }
+    if (this.limitTotalTokens !== undefined && totalTokens >= this.limitTotalTokens) {
+      this.tripped = true
+      this.trippedReason = `已达单章 Token 预算上限 (${totalTokens}/${this.limitTotalTokens})`
+    }
+  }
+}

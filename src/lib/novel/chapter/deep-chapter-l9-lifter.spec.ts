@@ -19,6 +19,7 @@ import {
   buildL9DebtTargetedDirective,
   computeSixDimL9Snapshot,
   detectL9StructuralSignals,
+  detectSameFamilySelfJudging,
   evaluateL9CandidateAcceptance,
 } from "./deep-chapter-l9-lifter-helpers"
 import { runTrackL9AutoLifter } from "./deep-chapter-l9-lifter"
@@ -1019,5 +1020,90 @@ describe("deep-chapter-l9-lifter", () => {
     })
     const rptFallback = await runTrackL9AutoLifter(fallbackSame.ctx, fallbackSame.state, ["林渊", "沈清"])
     expect(rptFallback?.sameModelFamilyWarning?.writerFamily).toBe("claude")
+    expect(rptFallback?.selfJudgingWarning).toContain("claude")
+    expect(rptFallback?.calibrationApplied).toBe(true)
+  })
+
+  it("Wave 6: detectSameFamilySelfJudging normalizes model prefixes and applies conservative self-judge calibration without breaking cross-family scoring", async () => {
+    // 1) 纯函数家族归一化覆盖所有主流模型前缀及 provider/model 写法
+    expect(detectSameFamilySelfJudging("claude-sonnet-4-6", "anthropic/claude-opus-4-6")).toMatchObject({
+      isSameFamily: true,
+      writerFamily: "claude",
+      judgeFamily: "claude",
+    })
+    expect(detectSameFamilySelfJudging("gpt-4.1", "openai/o3-mini")).toMatchObject({
+      isSameFamily: true,
+      writerFamily: "gpt",
+      judgeFamily: "gpt",
+    })
+    expect(detectSameFamilySelfJudging("gemini-2.5-pro", "gemini-2.5-flash")).toMatchObject({
+      isSameFamily: true,
+      writerFamily: "gemini",
+      judgeFamily: "gemini",
+    })
+    expect(detectSameFamilySelfJudging("kimi-k2", "moonshot-v1-128k")).toMatchObject({
+      isSameFamily: true,
+      writerFamily: "kimi",
+      judgeFamily: "kimi",
+    })
+    expect(detectSameFamilySelfJudging("deepseek-chat", "deepseek-reasoner").isSameFamily).toBe(true)
+    expect(detectSameFamilySelfJudging("qwen-max", "qwen3-235b").isSameFamily).toBe(true)
+    expect(detectSameFamilySelfJudging("glm-4.5", "chatglm-pro").isSameFamily).toBe(true)
+    expect(detectSameFamilySelfJudging("doubao-1.5-pro", "doubao-lite").isSameFamily).toBe(true)
+    expect(detectSameFamilySelfJudging("meta-llama/llama-3.3-70b", "llama-4-scout").isSameFamily).toBe(true)
+    expect(detectSameFamilySelfJudging("claude-sonnet-4-6", "gpt-4o")).toEqual({
+      isSameFamily: false,
+      writerFamily: "claude",
+      judgeFamily: "gpt",
+    })
+    expect(detectSameFamilySelfJudging("custom-local-v1", "custom-local-v1")).toEqual({
+      isSameFamily: false,
+      writerFamily: "unknown",
+      judgeFamily: "unknown",
+    })
+
+    // 2) 同族自评在临界 9.0 时触发保守偏置保护（主观四维 -0.10 -> 校准均分 8.93 < 9.0），不再虚高直过
+    const borderlineSelf = makeHarness({
+      initialDims: makeDimResults({ consistency: 9.0, continuity: 9.0, character: 9.0, pacing: 9.0, thrill: 9.0, pull: 9.0 }),
+      novelConfig: { reviewModel: "claude-opus-4-6" },
+      l9MaxLiftRounds: 1,
+      streamOutputs: ["林渊反手扣死铜栓，门外铁靴踏碎积水，沈清从暗格摸出半截火折。"],
+    })
+    borderlineSelf.ctx.params.generation.input.llmConfig = {
+      ...borderlineSelf.ctx.params.generation.input.llmConfig,
+      model: "claude-sonnet-4-6",
+    }
+    mockRunFullReviewWithSixDim.mockResolvedValueOnce({
+      reviewResults: [],
+      dimensionResults: makeDimResults({ consistency: 9.2, continuity: 9.1, character: 9.1, pacing: 9.2, thrill: 9.2, pull: 9.2 }),
+      semanticReviewCompleted: true,
+      reviewParseFailed: false,
+      sixDimStatus: "complete",
+      sixDimCoreFailed: false,
+    })
+    const selfReport = await runTrackL9AutoLifter(borderlineSelf.ctx, borderlineSelf.state, ["林渊", "沈清"])
+    expect(selfReport?.selfJudgingWarning).toContain("跨家族评审模型")
+    expect(selfReport?.calibrationApplied).toBe(true)
+    expect(selfReport?.initialOverall).toBe(8.93)
+    expect(selfReport?.roundsExecuted).toBe(1)
+    expect(selfReport?.targetMet).toBe(true)
+    expect(borderlineSelf.thinkingEvents.join("\n")).toContain("跨家族评审模型")
+
+    // 3) 跨家族评审在同等 9.0 时无自评告警且零扣减，直接达标不消耗额外轮次
+    const borderlineCross = makeHarness({
+      initialDims: makeDimResults({ consistency: 9.0, continuity: 9.0, character: 9.0, pacing: 9.0, thrill: 9.0, pull: 9.0 }),
+      novelConfig: { reviewModel: "gpt-4o" },
+      l9MaxLiftRounds: 2,
+    })
+    borderlineCross.ctx.params.generation.input.llmConfig = {
+      ...borderlineCross.ctx.params.generation.input.llmConfig,
+      model: "claude-sonnet-4-6",
+    }
+    const crossReport = await runTrackL9AutoLifter(borderlineCross.ctx, borderlineCross.state, ["林渊", "沈清"])
+    expect(crossReport?.selfJudgingWarning).toBeUndefined()
+    expect(crossReport?.calibrationApplied).toBe(false)
+    expect(crossReport?.initialOverall).toBe(9.0)
+    expect(crossReport?.roundsExecuted).toBe(0)
+    expect(crossReport?.targetMet).toBe(true)
   })
 })

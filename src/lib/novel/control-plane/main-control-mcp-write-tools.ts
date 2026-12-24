@@ -73,6 +73,8 @@ function buildDirectorUpsertWorldTool(ctx: WriteToolBuildContext): Tool {
     description:
       "需确认规划写入（对应 MCP director.upsert_world）：按 merge 或 replace 模式创建/更新 .novel/world-blueprint.json 世界观蓝图。执行前强制预览确认，不修改正式章节或正式记忆。",
     category: "write",
+    deferLoading: true,
+    searchHints: ["世界观", "蓝图", "设定写入", "world", "blueprint", "director", "upsert"],
     permission: "confirm",
     parameters: {
       worldType: { type: "string", description: "世界观类型标识（如 修仙/都市悬疑/科幻）" },
@@ -131,6 +133,8 @@ function buildCharacterUpsertTool(ctx: WriteToolBuildContext): Tool {
     description:
       "需确认人物写入（对应 MCP character.upsert）：创建或更新 wiki/entities/characters/<姓名>.md 角色卡，与导演系统共用同一格式。执行前强制预览确认，不写正式章节正文。",
     category: "write",
+    deferLoading: true,
+    searchHints: ["人物卡", "角色写入", "角色设定", "character", "upsert", "profile"],
     permission: "confirm",
     parameters: {
       name: { type: "string", description: "角色名称（非空且不得包含路径穿越）", required: true },
@@ -192,6 +196,8 @@ function buildForeshadowingUpsertTool(ctx: WriteToolBuildContext): Tool {
     description:
       "需确认伏笔写入（对应 MCP foreshadowing.upsert）：创建或更新 .novel/foreshadowing-tracker.json 中的伏笔条目及埋设/推进/回收章节。执行前强制预览确认。",
     category: "write",
+    deferLoading: true,
+    searchHints: ["伏笔写入", "埋设", "回收", "foreshadowing", "upsert", "tracker"],
     permission: "confirm",
     parameters: {
       id: { type: "string", description: "既有伏笔 ID（新建时可省略，自动生成确定性 ID）" },
@@ -254,6 +260,8 @@ function buildRulesUpsertBookRulesTool(ctx: WriteToolBuildContext): Tool {
     description:
       "需确认书规写入（对应 MCP rules.upsert_book_rules）：更新 .novel/book-rules.json 中的全书铁律、禁区、主角人设锁与题材/时代约束。执行前强制预览确认，不修改正式章节正文。",
     category: "write",
+    deferLoading: true,
+    searchHints: ["书规", "铁律", "禁区", "主角人设锁", "rules", "book", "upsert"],
     permission: "confirm",
     parameters: {
       mode: {
@@ -321,6 +329,8 @@ function buildDirectorCommitPhaseTool(ctx: WriteToolBuildContext): Tool {
       "需确认导演阶段提交（对应 MCP director.commit_phase）：基于项目真实产物评估当前开书导演阶段门并推进 .novel/director-pipeline.json（不绕过阶段门，不修改正式章节或正式记忆）。执行前强制预览确认。",
     category: "write",
     permission: "confirm",
+    deferLoading: true,
+    searchHints: ["开书导演", "阶段门", "推进阶段", "director", "commit", "phase"],
     parameters: {
       idea: {
         type: "object",
@@ -389,6 +399,8 @@ function buildCompassUpdateTool(ctx: WriteToolBuildContext): Tool {
       "需确认指南针写入（对应 MCP compass.update）：更新 .novel/story-compass.json 中的终局方向、活跃长线（新增/收束）、预计规模区间与收官卷宣告。执行前强制预览确认，不修改正式章节正文。",
     category: "write",
     permission: "confirm",
+    deferLoading: true,
+    searchHints: ["故事指南针", "长线", "终局方向", "收官卷", "compass", "update", "threads"],
     parameters: {
       endingDirection: { type: "string", description: "主题性终局方向描述" },
       newThreads: { type: "array", description: "新增活跃长线列表（去重追加进 openThreads）" },
@@ -451,6 +463,8 @@ function buildSubplotUpsertTool(ctx: WriteToolBuildContext): Tool {
       "需确认支线写入（对应 MCP subplot.upsert）：创建或更新 .novel/subplot-board.json 中的支线剧情进度板条目（支持按 id/title 匹配及追加 progressEntry）。执行前强制预览确认，不修改正式章节正文。",
     category: "write",
     permission: "confirm",
+    deferLoading: true,
+    searchHints: ["支线", "剧情进度板", "subplot", "upsert", "board"],
     parameters: {
       id: { type: "string", description: "既有支线 ASCII ID（新建时可省略，自动生成确定性 ID）" },
       title: { type: "string", description: "支线标题（新建时必填）" },

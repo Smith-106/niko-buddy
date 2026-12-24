@@ -6911,4 +6911,104 @@ describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", (
     expect(typeof unsub).toBe("function")
     unsub()
   })
+
+  it("Wave 6A: budgetLimits 超限时优雅停止 Stage 6 润色，保留已审正文并返回 budgetSummary.tripped=true", async () => {
+    const draft = chapterText("预算上限保护已审正文", 3000)
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const streamChat = vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      const prompt = messagesPromptText(messages)
+      if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+        callbacks.onToken(chapterText("不应触发的阶段6润色稿", 3000))
+      } else if (prompt.includes("正文")) {
+        callbacks.onToken(draft)
+      } else {
+        callbacks.onToken("写作任务书内容")
+      }
+      callbacks.onDone()
+    })
+    const thinking: string[] = []
+    const result = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第3章",
+        chapterNumber: 3,
+        llmConfig,
+        novelConfig,
+        budgetLimits: { maxLlmCalls: 2 },
+      },
+      { onThinking: (c) => thinking.push(c) },
+      {
+        buildContextPack: vi.fn(async () => contextPack),
+        contextPackToPrompt: vi.fn(() => "上下文包内容"),
+        reviewChapter,
+        streamChat,
+      },
+    )
+
+    // 仅执行任务书 + 初稿 2 次 streamChat，阶段6被硬预算跳过
+    expect(streamChat).toHaveBeenCalledTimes(2)
+    expect(result.finalContent).toBe(draft)
+    expect(result.finalConsistencyReviewed).toBe(true)
+    expect(result.budgetSummary).toMatchObject({
+      llmCalls: 2,
+      limitCalls: 2,
+      tripped: true,
+    })
+    expect(result.budgetSummary?.trippedReason).toContain("2/2")
+    expect(thinking.join("\n")).toContain("阶段6：预算上限熔断")
+  })
+
+  it("Wave 6A: 阶段7仅补 H1 标题且正文未变时，阶段7.6 走零 LLM 快速通道（reviewChapter 仅调用 1 次）", async () => {
+    const multiParaDraft = Array.from({ length: 30 }, (_, idx) =>
+      `第${idx + 1}段：雨水沿着青瓦屋檐不断滴落，旧屋里的灯影忽明忽暗，林渊把冰凉的锈钥匙压在掌心，听见墙后传来短促而克制的摩擦声。两人沿着走廊缓缓往里走，地板下传来的空响让他们警觉起来，目光齐齐望向半掩的木门。`,
+    ).join("\n\n")
+    titleGeneratorStub.impl = async () => "第3章 雨夜旧屋"
+    try {
+      const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+        options?.onSemanticReviewCompleted?.()
+        return []
+      })
+      const deps: DeepChapterGenerationDeps = {
+        buildContextPack: vi.fn(async () => contextPack),
+        contextPackToPrompt: vi.fn(() => "上下文包内容"),
+        reviewChapter,
+        streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+          const prompt = messagesPromptText(messages)
+          if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+            callbacks.onToken(multiParaDraft)
+          } else if (prompt.includes("正文")) {
+            callbacks.onToken(multiParaDraft)
+          } else {
+            callbacks.onToken("写作任务书内容")
+          }
+          callbacks.onDone()
+        }),
+      }
+      const thinking: string[] = []
+      const result = await runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第3章",
+          chapterNumber: 3,
+          llmConfig,
+          novelConfig: { ...novelConfig, autoGenerateChapterTitle: true },
+        },
+        { onThinking: (c) => thinking.push(c) },
+        deps,
+      )
+
+      expect(result.finalContent).toBe(`# 第3章 雨夜旧屋\n\n${multiParaDraft}`)
+      expect(reviewChapter).toHaveBeenCalledTimes(1)
+      expect(result.finalConsistencyReviewed).toBe(true)
+      expect(thinking.join("\n")).toContain("仅标题/空白微调，省去重复 6 维 LLM 复审")
+      expect(result.budgetSummary?.tripped).toBe(false)
+      expect(result.budgetSummary?.llmCalls).toBe(3)
+    } finally {
+      titleGeneratorStub.impl = undefined
+      titleGeneratorStub.calls = 0
+    }
+  })
 })

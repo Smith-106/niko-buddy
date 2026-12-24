@@ -437,3 +437,183 @@ describe("deep-chapter-finalization coverage", () => {
     expect(results).toEqual([blockingError])
   })
 })
+
+describe("Wave 6A: Smart Diff-Scoped Stage 7.6 & Budget Session Tracking", () => {
+  function buildMultiParagraphChapter(paragraphs = 12): string {
+    const base =
+      "雨水顺着青瓦檐角不断滑落，林渊提着旧铁灯穿过安静的南街，远处更楼上的火把在寒风中轻轻摇晃。他停在木门前听了一阵，才低声推开门栓走入院中。"
+    return Array.from({ length: paragraphs }, (_, idx) => `第${idx + 1}段：${base}`).join("\n\n")
+  }
+
+  function makeStage76BaseParams(overrides: {
+    currentContent: string
+    deliveredContent: string
+    contextPack?: ContextPack
+    recheckStateDelta?: (content: string) => Promise<Array<{ severity: "error" | "warning" | "info"; type: string; message: string; evidence: string; relatedMemory: string; suggestion: string }>>
+    taskBrief?: string
+  }) {
+    const novelConfig = { ...useWikiStore.getState().novelConfig, deepChapterReview: true }
+    const thinking: string[] = []
+    const onCheckpoint = vi.fn()
+    return {
+      thinking,
+      onCheckpoint,
+      params: {
+        input: {
+          projectPath: "/proj",
+          userRequest: "写第3章",
+          chapterNumber: 3,
+          llmConfig: LLM,
+          novelConfig,
+        },
+        novelConfig,
+        trackedDeps: makeDeps(),
+        callbacks: {
+          onCheckpoint,
+          onThinking: (text: string) => thinking.push(text),
+        },
+        signal: undefined,
+        contextPack: overrides.contextPack ?? ({} as ContextPack),
+        effectiveGenre: undefined,
+        llmTraceRunId: "trace-stage76-fast",
+        taskBrief: overrides.taskBrief ?? "任务书",
+        draftContent: overrides.currentContent,
+        stage45: {
+          currentContent: overrides.currentContent,
+          reviewResults: [],
+          revised: false,
+          decisionGates: makePassGates(),
+          retryCount: 0,
+          manualHandoff: false,
+          manualReviewRequired: false,
+          dimensionResults: undefined,
+          semanticallyReviewedContent: overrides.currentContent,
+        },
+        mergedReviewResults: [],
+        thrilSoftGateReviewResults: [],
+        deliveredContent: overrides.deliveredContent,
+        partialReason: null,
+        recheckStateDelta: overrides.recheckStateDelta ?? (async () => []),
+      },
+    }
+  }
+
+  it("createTrackedGenerationSession 同步累加 budgetTracker 并在无 onUsage 时回退 char/2 估算", async () => {
+    const session = createTrackedGenerationSession(
+      makeDeps({
+        streamChat: async (_cfg, _msgs, cb) => {
+          cb.onToken("一二三四五六七八九十")
+          cb.onDone()
+        },
+      }),
+      7,
+      { maxLlmCalls: 2, maxTotalTokens: 5000 },
+    )
+    await session.trackedDeps.streamChat(
+      LLM,
+      [{ role: "user", content: "1234567890" }],
+      { onToken: () => undefined, onDone: () => undefined, onError: () => undefined },
+    )
+    expect(session.budgetTracker.isExceeded()).toBe(false)
+    expect(session.budgetTracker.getSummary()).toMatchObject({
+      llmCalls: 1,
+      inputTokens: 5,
+      outputTokens: 5,
+      totalTokens: 10,
+      tripped: false,
+    })
+
+    await session.trackedDeps.streamChat(
+      LLM,
+      [{ role: "user", content: [{ type: "text", text: "abcdef" }] }],
+      { onToken: () => undefined, onDone: () => undefined, onError: () => undefined },
+    )
+    expect(session.budgetTracker.isExceeded()).toBe(true)
+    expect(session.budgetTracker.getSummary().tripped).toBe(true)
+  })
+
+  it("仅标题/空白微调（title_or_whitespace_only）走零 LLM 快速通道，跳过 6 维复审并签发语义批准", async () => {
+    const before = buildMultiParagraphChapter(10)
+    const after = `# 第3章 雨夜南街\n\n${before.replace(/\n\n/g, "\n   \n")}\n`
+    const { params, thinking, onCheckpoint } = makeStage76BaseParams({
+      currentContent: before,
+      deliveredContent: after,
+    })
+
+    const res = await runStage76FinalConsistencyReview(params)
+    expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
+    expect(res.deliveredContent).toBe(after)
+    expect(res.finalSemanticallyReviewedContent).toBe(after)
+    expect(res.finalDecisionGates.overall).toBe("pass")
+    expect(thinking.join("\n")).toContain("仅标题/空白微调，省去重复 6 维 LLM 复审")
+    expect(onCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ semanticallyReviewedContent: after }))
+  })
+
+  it("多段长章 <=2% 且 <=2 段微调（minor_cosmetic）在机械 P0 全绿时零 LLM 快速通过", async () => {
+    const before = buildMultiParagraphChapter(12)
+    const after = before.replace("火把在寒风中轻轻摇晃", "火把在夜风中微微晃动")
+    const { params, thinking } = makeStage76BaseParams({
+      currentContent: before,
+      deliveredContent: after,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+
+    const res = await runStage76FinalConsistencyReview(params)
+    expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
+    expect(res.deliveredContent).toBe(after)
+    expect(res.finalSemanticallyReviewedContent).toBe(after)
+    expect(thinking.join("\n")).toContain("机械+差异快速复核通过")
+  })
+
+  it("快速通道候选稿若含机械 P0 异常（元评论泄漏或专名丢失）或 StateDelta 阻断错误，立即回滚至阶段4-5已审正文", async () => {
+    const before = buildMultiParagraphChapter(12)
+    // 1) 标题中注入元评论泄漏 → 命中 detectStage6MetaCommentaryLeak，零 LLM 立即回滚
+    const leaked = `# 第3章 以下为修改说明\n\n${before}`
+    const leakCase = makeStage76BaseParams({ currentContent: before, deliveredContent: leaked })
+    const leakRes = await runStage76FinalConsistencyReview(leakCase.params)
+    expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
+    expect(leakRes.deliveredContent).toBe(before)
+    expect(leakCase.thinking.join("\n")).toContain("阶段7.6：终稿复核回滚")
+
+    // 2) StateDelta 返回 P0 error → 零 LLM 立即回滚
+    const titled = `# 第3章 雨夜来客\n\n${before}`
+    const deltaCase = makeStage76BaseParams({
+      currentContent: before,
+      deliveredContent: titled,
+      recheckStateDelta: async () => [{
+        severity: "error",
+        type: "state_delta_light_check",
+        message: "已故角色重新出场",
+        evidence: "林渊",
+        relatedMemory: ".novel/character-states.json",
+        suggestion: "删除",
+      }],
+    })
+    const deltaRes = await runStage76FinalConsistencyReview(deltaCase.params)
+    expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
+    expect(deltaRes.deliveredContent).toBe(before)
+    expect(deltaCase.thinking.join("\n")).toContain("阶段7.6：终稿复核回滚")
+  })
+
+  it("多段长章 >2 段改动（substantive）仍必须走完整 6 维 LLM 复审", async () => {
+    const before = buildMultiParagraphChapter(12)
+    const paras = before.split("\n\n")
+    paras[0] = `${paras[0]}新增甲。`
+    paras[1] = `${paras[1]}新增乙。`
+    paras[2] = `${paras[2]}新增丙。`
+    const after = paras.join("\n\n")
+    runFullReviewWithSixDimMock.mockResolvedValueOnce({
+      reviewParseFailed: false,
+      semanticReviewCompleted: true,
+      reviewResults: [],
+      dimensionResults: {},
+    })
+    const { params } = makeStage76BaseParams({ currentContent: before, deliveredContent: after })
+    const res = await runStage76FinalConsistencyReview(params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
+    expect(res.deliveredContent).toBe(after)
+    expect(res.finalSemanticallyReviewedContent).toBe(after)
+  })
+})

@@ -39,6 +39,8 @@ import { buildLiteraryContractPromptBlock } from "../de-ai/literary-contract"
 import { logger } from "@/lib/utils"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
+import { ChapterBudgetTracker } from "./chapter-budget-guard"
+import { HOT_FIX_PATCH_PROTOCOL_DIRECTIVE } from "./hot-fix-paragraph-patch"
 import { loadCharacterProperNounContext } from "./deep-chapter-review-repair-helpers"
 import { THRILL_PACING_DIRECTIVE_HEADER } from "../planning/thrill-pacing-repair"
 
@@ -2426,5 +2428,146 @@ describe("S1-C resettle_only 单轮机械重结算与 P0 > P1 零重写守卫", 
     } finally {
       warnSpy.mockRestore()
     }
+  })
+})
+
+describe("Wave 6A: Stage 5 hot_fix 段落级结构化补丁与预算硬熔断", () => {
+  it("hot_fix 模式注入补丁协议，模型返回 JSON 补丁时仅修改目标段落且未涉事段落逐字节不变", async () => {
+    const p1 = "第一段：雨水沿着青瓦屋檐滴落，林渊站在回廊外停了半步。"
+    const p2 = "第二段：总而言之，这一切令人印象深刻，他不由自主地推开了门。"
+    const p3 = "第三段：油灯火苗晃动了一下，桌角的铜钥匙泛着冷光。"
+    const draft = [p1, p2, p3].join("\n\n")
+    const antiAiError: NovelReviewResult = {
+      severity: "error",
+      type: "anti_ai",
+      message: "第2段出现模板套话",
+      evidence: "第2段",
+      relatedMemory: "",
+      suggestion: "删除套话",
+    }
+    const prompts: string[] = []
+    let reviewCalls = 0
+    const { callbacks, thinking } = makeCallbacks()
+    const patchJson = JSON.stringify([
+      {
+        paragraph_index: 2,
+        original_excerpt: "总而言之，这一切令人印象深刻，他不由自主地推开了门。",
+        replacement: "他收紧衣袖，抬手推开了虚掩的木门。",
+        reason: "清除模板腔",
+      },
+    ])
+
+    const res = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+            opts?.onSemanticReviewCompleted?.()
+            return reviewCalls++ === 0 ? [antiAiError] : []
+          }),
+          streamChat: vi.fn(async (_cfg: LlmConfig, msgs: ChatMessage[], cbs: StreamCallbacks) => {
+            prompts.push(msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+            cbs.onToken("```json\n" + patchJson + "\n```")
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
+      callbacks,
+    })
+
+    expect(res.repairScope).toBe("hot_fix")
+    expect(prompts[0]).toContain(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE)
+    const finalParas = res.currentContent.split("\n\n")
+    expect(finalParas[0]).toBe(p1)
+    expect(finalParas[1]).toBe("第二段：他收紧衣袖，抬手推开了虚掩的木门。")
+    expect(finalParas[2]).toBe(p3)
+    expect(thinking.join("\n")).toContain("已应用 1 处段落级结构化补丁")
+  })
+
+  it("budgetTracker 已超限时熔断 Stage 5 自动返修循环并跳过 Stage 5.7 可选抛光", async () => {
+    const draft = chapterText("预算熔断测试正文，")
+    const budgetTracker = new ChapterBudgetTracker({ maxLlmCalls: 1 })
+    budgetTracker.recordCall({ inputTokens: 100, outputTokens: 100 })
+    const streamChat = vi.fn(async () => undefined)
+    const reviewChapter = vi.fn(async (_pp, _c, _ch, opts) => {
+      opts?.onSemanticReviewCompleted?.()
+      return [ERR_FINDING]
+    })
+    const { callbacks, thinking } = makeCallbacks()
+
+    const blockedRes = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: true })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: true }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, streamChat as unknown as ReturnType<typeof makeStreamChat>),
+        notePartial: vi.fn(),
+        budgetTracker,
+      },
+      callbacks,
+    })
+
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(blockedRes.manualHandoff).toBe(true)
+    expect(blockedRes.currentContent).toBe(draft)
+    expect(thinking.join("\n")).toContain("阶段5：预算上限熔断")
+
+    // 无阻断但已超预算时跳过 Stage 5.7 文学抛光
+    const thinking2: string[] = []
+    const cleanReview = vi.fn(async (_pp, _c, _ch, opts) => {
+      opts?.onSemanticReviewCompleted?.()
+      return [{ severity: "warning", type: "thrill", message: "可加强钩子", evidence: "", relatedMemory: "", suggestion: "" }]
+    })
+    const polishSkipRes = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: true })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: true }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(cleanReview as unknown as ReturnType<typeof makeReviewChapter>, streamChat as unknown as ReturnType<typeof makeStreamChat>),
+        notePartial: vi.fn(),
+        budgetTracker,
+      },
+      callbacks: { onThinking: (t) => thinking2.push(t) },
+    })
+
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(polishSkipRes.manualHandoff).toBe(false)
+    expect(polishSkipRes.currentContent).toBe(draft)
+    expect(thinking2.join("\n")).toContain("阶段5.7：预算上限熔断")
   })
 })

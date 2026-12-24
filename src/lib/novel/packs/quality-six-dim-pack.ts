@@ -47,6 +47,8 @@ export interface QualitySixDimInputs {
   readonly results: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   /** 共享特征预计算产物（可选；提供时产出结构统计 info 规则）。 */
   readonly features?: SharedTextFeatures
+  /** 可选题材标签（透传至多题材特征诊断词表，缺省仍启用全题材通用基线）。 */
+  readonly genre?: string
 }
 
 // ============================================================================
@@ -130,7 +132,7 @@ export function createQualitySixDimPack(inputs: QualitySixDimInputs): RulePackDe
 
   // 共享特征预计算消费方：9 条零 LLM 质量特征诊断规则（含 six-dim.structure-stats，
   // 全部 P2 info 永不阻断、绝不覆盖 P0/P1；与六维投影共同覆盖 Quality 12/12 维）。
-  const featureRules = buildQualityFeatureRules(inputs.features)
+  const featureRules = buildQualityFeatureRules(inputs.features, inputs.genre)
 
   return { id: QUALITY_SIX_DIM_PACK_ID, rules: [...dimRules, ...featureRules] }
 }

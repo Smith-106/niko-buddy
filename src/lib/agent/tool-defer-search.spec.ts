@@ -236,4 +236,130 @@ describe("tool-defer-search (W2-3)", () => {
       "mcp_notion_query",
     ])
   })
+
+  it("shrinks full Main Control built-in tool surface to core pinned tools and discovers deferred built-ins by Chinese & English keywords", async () => {
+    const { ToolRegistry } = await import("./registry")
+    const { applyWorkflowFallbackToRegistry } = await import(
+      "@/lib/novel/control-plane/main-control-helpers"
+    )
+    const { createMainControlReferenceTools } = await import(
+      "@/lib/novel/control-plane/main-control-reference-tools"
+    )
+    const { createMainControlClosureTools } = await import(
+      "@/lib/novel/control-plane/main-control-closure-tools"
+    )
+    const { createMainControlMcpWriteTools } = await import(
+      "@/lib/novel/control-plane/main-control-mcp-tools"
+    )
+    const { createMainControlStewardTools } = await import(
+      "@/lib/novel/control-plane/main-control-steward-tools"
+    )
+    const { createMainControlAntigravitySubagentTools } = await import(
+      "@/lib/novel/control-plane/main-control-antigravity-tool"
+    )
+
+    const baseCoreNames = [
+      "list_chapters", "read_chapter", "write_chapter", "read_outline", "write_outline_node",
+      "read_memory", "load_context", "workflow_next", "canon_query", "character_read",
+      "foreshadowing_list", "gate_check_mechanical", "chapter_diff", "read_chapter_summary",
+      "run_six_dim_review", "run_anti_ai_check", "run_chapter_workflow",
+    ]
+    const secondaryBaseNames = [
+      "audit_longform_health", "skills_list", "skills_get", "read_deduction",
+      "list_deductions", "read_outline_history", "apply_skill",
+      "project_create", "project_open", "project_switch",
+    ]
+    const allBuiltInTools: Tool[] = [
+      ...baseCoreNames.map((name) => makeTool(name, `核心工具 ${name}`)),
+      ...secondaryBaseNames.map((name) => makeTool(name, `次级内置工具 ${name}`)),
+      ...createMainControlReferenceTools("/proj"),
+      ...createMainControlClosureTools("/proj"),
+      ...createMainControlMcpWriteTools("/proj"),
+      ...createMainControlStewardTools("/proj"),
+      ...createMainControlAntigravitySubagentTools("/proj"),
+    ]
+    expect(allBuiltInTools.length).toBeGreaterThanOrEqual(45)
+
+    const registry = new ToolRegistry()
+    for (const tool of allBuiltInTools) registry.register(tool)
+    const config: AgentConfig = {
+      maxRounds: 8,
+      tools: allBuiltInTools,
+      systemPrompt: "sys",
+      llmConfig: {
+        provider: "openai",
+        model: "gpt-4o",
+        apiKey: "k",
+        customEndpoint: "",
+        ollamaUrl: "",
+        maxContextSize: 128000,
+      },
+    }
+    applyWorkflowFallbackToRegistry(registry, config, () => ({}))
+
+    const policy = applyDeferredToolPolicy(config.tools)
+    expect(policy.usedDefer).toBe(true)
+    expect(policy.searchTool?.name).toBe(TOOL_SEARCH_NAME)
+    // 45+ 全量内置工具被显著收敛到 ~20 个核心常驻工具（含 tool_search）
+    expect(policy.pinnedTools.length).toBeLessThanOrEqual(22)
+    expect(policy.deferredTools.length).toBeGreaterThanOrEqual(25)
+    expect(policy.pinnedTools.map((t) => t.name)).toContain("read_chapter")
+    expect(policy.pinnedTools.map((t) => t.name)).toContain("write_chapter")
+    expect(policy.pinnedTools.map((t) => t.name)).toContain("planning_studio")
+    expect(policy.pinnedTools.map((t) => t.name)).toContain("review_impact_studio")
+
+    // 中文关键词命中延迟加载内置工具
+    const zhRef = JSON.parse(await policy.searchTool!.execute({ query: "参考包 写作技法" })) as {
+      discoveredNames: string[]
+    }
+    expect(zhRef.discoveredNames).toContain("search_reference_pack")
+
+    const zhExport = JSON.parse(await policy.searchTool!.execute({ query: "导出书稿 EPUB" })) as {
+      discoveredNames: string[]
+    }
+    expect(zhExport.discoveredNames).toContain("export_book")
+
+    const zhSoul = JSON.parse(await policy.searchTool!.execute({ query: "灵魂光环 角色声音" })) as {
+      discoveredNames: string[]
+    }
+    expect(zhSoul.discoveredNames).toContain("character_soul_studio")
+
+    // 英文关键词命中延迟加载内置工具
+    const enSubagent = JSON.parse(await policy.searchTool!.execute({ query: "subagent delegate agy" })) as {
+      discoveredNames: string[]
+    }
+    expect(enSubagent.discoveredNames).toContain("delegate_antigravity_subagent")
+
+    const enBackup = JSON.parse(await policy.searchTool!.execute({ query: "maintenance backup ops" })) as {
+      discoveredNames: string[]
+    }
+    expect(enBackup.discoveredNames).toContain("maintenance_ops_studio")
+
+    // 发现后按首次发现顺序 append-only 追加到常驻前缀尾部（零 Prompt Cache 击穿）
+    const wireAfterDiscovery = resolveWireToolsWithDeferredDiscovery(
+      policy.pinnedTools,
+      policy.deferredTools,
+      [
+        {
+          role: "tool",
+          name: TOOL_SEARCH_NAME,
+          tool_call_id: "t1",
+          content: JSON.stringify({ discoveredNames: ["export_book"] }),
+        },
+        {
+          role: "tool",
+          name: TOOL_SEARCH_NAME,
+          tool_call_id: "t2",
+          content: JSON.stringify({ discoveredNames: ["search_reference_pack"] }),
+        },
+      ],
+    )
+    expect(wireAfterDiscovery.slice(0, policy.pinnedTools.length).map((t) => t.name)).toEqual(
+      policy.pinnedTools.map((t) => t.name),
+    )
+    expect(wireAfterDiscovery.slice(policy.pinnedTools.length).map((t) => t.name)).toEqual([
+      "export_book",
+      "search_reference_pack",
+    ])
+  })
 })

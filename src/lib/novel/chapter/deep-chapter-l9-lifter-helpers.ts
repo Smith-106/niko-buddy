@@ -72,6 +72,84 @@ export interface EvaluateL9CandidateParams {
   requireMonotonicGain: boolean
 }
 
+export interface SameFamilySelfJudgingResult {
+  readonly isSameFamily: boolean
+  readonly writerFamily: string
+  readonly judgeFamily: string
+  readonly warning?: string
+}
+
+const SELF_JUDGE_FAMILY_PATTERNS: ReadonlyArray<{ readonly family: string; readonly re: RegExp }> = [
+  { family: "claude", re: /^claude(?=[-._\s\d]|$)/ },
+  { family: "gpt", re: /^(?:gpt|chatgpt|o1|o3|o4)(?=[-._\s\d]|$)/ },
+  { family: "gemini", re: /^gemini(?=[-._\s\d]|$)/ },
+  { family: "deepseek", re: /^deepseek(?=[-._\s\d]|$)/ },
+  { family: "qwen", re: /^qwen(?=[-._\s\d]|$)/ },
+  { family: "glm", re: /^(?:glm|chatglm)(?=[-._\s\d]|$)/ },
+  { family: "kimi", re: /^(?:kimi|moonshot)(?=[-._\s\d]|$)/ },
+  { family: "doubao", re: /^(?:doubao|skylark)(?=[-._\s\d]|$)/ },
+  { family: "llama", re: /^llama(?=[-._\s\d]|$)/ },
+]
+
+function normalizeL9ModelFamily(model: string): string {
+  const trimmed = model.trim().toLowerCase()
+  if (!trimmed) return "unknown"
+  const leaf = trimmed.includes("/") ? trimmed.slice(trimmed.lastIndexOf("/") + 1) : trimmed
+  for (const entry of SELF_JUDGE_FAMILY_PATTERNS) {
+    if (entry.re.test(leaf)) return entry.family
+  }
+  return "unknown"
+}
+
+/**
+ * 识别写作模型与 L9 评审模型是否属于同一模型家族（同族自评偏置风险预警）。
+ * 支持常见模型前缀（claude/gpt/gemini/deepseek/qwen/glm/kimi|moonshot/doubao/llama）及 `provider/model` 写法。
+ */
+export function detectSameFamilySelfJudging(
+  writerModel: string,
+  judgeModel: string,
+): SameFamilySelfJudgingResult {
+  const effectiveWriter = writerModel.trim()
+  const effectiveJudge = judgeModel.trim() || effectiveWriter
+  const writerFamily = normalizeL9ModelFamily(effectiveWriter)
+  const judgeFamily = normalizeL9ModelFamily(effectiveJudge)
+  const isSameFamily = writerFamily !== "unknown" && writerFamily === judgeFamily
+  if (!isSameFamily) {
+    return { isSameFamily: false, writerFamily, judgeFamily }
+  }
+  return {
+    isSameFamily: true,
+    writerFamily,
+    judgeFamily,
+    warning:
+      `检测到同家族模型自评（写作=${effectiveWriter || writerFamily}，评审=${effectiveJudge || judgeFamily}，同属 ${writerFamily} 家族），`
+      + "L9 主观文学分可能存在虚高偏置；建议在模型路由中配置跨家族评审模型（reviewModel）以获得无偏 L9 评分。",
+  }
+}
+
+/**
+ * 同族自评且未显式提供标定偏移时的保守默认标定表：
+ * `applyJudgeCalibration` 采用 `score - offset` 扣减方向，故正值 `+0.1` 温和扣减主观文学四维（character/thrill/pacing/pull），
+ * 保持 P0 事实门（consistency/continuity）零篡改。
+ */
+export function buildDefaultSelfJudgeCalibrationOffset(
+  judgeModel: string,
+): L9JudgeCalibrationOffset {
+  return {
+    judgeModel: judgeModel.trim() || "self-judge",
+    dimensionOffsets: {
+      character: 0.1,
+      consistency: 0,
+      continuity: 0,
+      thrill: 0.1,
+      pacing: 0.1,
+      pull: 0.1,
+    },
+    overallOffset: 0.07,
+    sampleCount: 1,
+  }
+}
+
 export interface EvaluateL9CandidateDecision {
   accept: boolean
   reason: string

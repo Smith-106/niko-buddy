@@ -119,6 +119,7 @@ function buildAuditLongformHealthTool(ctx: ReadToolBuildContext): Tool {
       "只读零 LLM 长篇健康审计（对应 MCP audit.longform_health）：跨伏笔债务、追更欠账、情绪熔断、积压草稿与正典连续性风险给出全局体检，不修改磁盘。",
     category: "read",
     permission: "auto",
+    searchHints: ["长篇健康", "审计", "伏笔债务", "情绪熔断", "audit", "longform", "health"],
     parameters: {
       currentChapter: { type: "integer", description: "可选基线当前章号（>= 1）" },
       chapterStart: { type: "integer", description: "可选审计起始章号（与 volume 互斥）" },
@@ -462,6 +463,7 @@ function buildSkillsListTool(ctx: ReadToolBuildContext): Tool {
       "只读零 LLM 技能目录浏览（对应 MCP skills.list）：按阶段、类别、启用状态与关键词检索内置写作技能、项目技能与去 AI 味技能的轻量目录（不含正文），不修改磁盘。",
     category: "read",
     permission: "auto",
+    searchHints: ["技能目录", "写作技能", "去AI味技能", "skills", "list", "catalog"],
     parameters: {
       stage: {
         type: "string",
@@ -501,6 +503,7 @@ function buildSkillsGetTool(ctx: ReadToolBuildContext): Tool {
       "只读零 LLM 技能正文按需读取（对应 MCP skills.get）：按 ids、names 或 stage 水合指定技能正文（默认剥离 YAML frontmatter 并按预算截断），不修改磁盘。",
     category: "read",
     permission: "auto",
+    searchHints: ["技能正文", "读取技能", "skills", "get", "hydrate"],
     parameters: {
       ids: { type: "array", description: "按技能 ID 列表精确获取（1-20 项）" },
       names: { type: "array", description: "按技能名称或路由别名获取（1-20 项）" },

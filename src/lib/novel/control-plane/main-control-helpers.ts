@@ -112,12 +112,44 @@ export function resolveMainControlFallbackContext(
   }
 }
 
+/**
+ * 扩展主控工具面（挂载长尾 opt-in 工具或工具总数 > threshold + 1）时同步延迟加载的次级内置工具，
+ * 搭配中英双语检索提示词，将每轮常驻 schema 压缩至 ~15-20 个日常核心读写/审稿/正典工具，
+ * 同时保持仅挂载基础 22-25 项工具的轻量模式零漂移。
+ */
+const SECONDARY_MAIN_CONTROL_TOOL_HINTS: Readonly<Record<string, readonly string[]>> = {
+  audit_longform_health: ["长篇健康", "审计", "伏笔债务", "情绪熔断", "audit", "longform", "health"],
+  skills_list: ["技能目录", "写作技能", "去AI味技能", "skills", "list", "catalog"],
+  skills_get: ["技能正文", "读取技能", "skills", "get", "hydrate"],
+  read_deduction: ["剧情推演", "读取推演", "deduction", "read"],
+  list_deductions: ["推演列表", "剧情推演", "deductions", "list"],
+  read_outline_history: ["大纲历史", "版本记录", "outline", "history"],
+  apply_skill: ["应用技能", "写作模板", "skill", "apply", "template"],
+  project_create: ["新建项目", "创建书目", "project", "create"],
+  project_open: ["打开项目", "书目", "project", "open"],
+  project_switch: ["切换项目", "切换书目", "project", "switch"],
+}
+
 function applyMainControlDeferLoadingPolicy(
   registry: ToolRegistry,
   config: AgentConfig,
   threshold = DEFAULT_DEFER_TOOL_THRESHOLD,
 ): { usedDefer: boolean; deferredCount: number } {
-  const policy = applyDeferredToolPolicy(config.tools, { threshold })
+  const shouldDeferSecondaryBuiltins =
+    config.tools.some((tool) => tool.deferLoading === true)
+    || config.tools.length > threshold + 1
+  const candidateTools = shouldDeferSecondaryBuiltins
+    ? config.tools.map((tool) => {
+        const secondaryHints = SECONDARY_MAIN_CONTROL_TOOL_HINTS[tool.name]
+        if (!secondaryHints || tool.deferLoading === false) return tool
+        return {
+          ...tool,
+          deferLoading: true,
+          searchHints: [...new Set([...(tool.searchHints ?? []), ...secondaryHints])],
+        }
+      })
+    : config.tools
+  const policy = applyDeferredToolPolicy(candidateTools, { threshold })
   if (!policy.usedDefer) {
     return { usedDefer: false, deferredCount: 0 }
   }

@@ -63,3 +63,25 @@ export {
   evaluateL9CandidateAcceptance,
 } from "./deep-chapter-l9-lifter-helpers"
 export type { L9StructuralDiagnosis } from "./deep-chapter-l9-lifter-helpers"
+export {
+  ChapterBudgetTracker,
+  DEFAULT_CHAPTER_BUDGET_LIMITS,
+  estimateChapterGenerationBudget,
+} from "./chapter-budget-guard"
+export type {
+  ChapterBudgetCallUsage,
+  ChapterBudgetEstimate,
+  ChapterBudgetEstimateParams,
+  ChapterBudgetEstimateStage,
+  ChapterBudgetLimits,
+  ChapterBudgetSummary,
+} from "./chapter-budget-guard"
+export {
+  HOT_FIX_PATCH_PROTOCOL_DIRECTIVE,
+  applyHotFixParagraphPatches,
+  parseHotFixParagraphPatches,
+} from "./hot-fix-paragraph-patch"
+export type {
+  ParagraphPatchApplyResult,
+  ParagraphPatchOp,
+} from "./hot-fix-paragraph-patch"

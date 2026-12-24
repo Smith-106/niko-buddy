@@ -94,3 +94,89 @@ describe("DEF-W2-040: validateCanonConflicts 仅 ENOENT 跳过，非 ENOENT 与�
     ).rejects.toThrow()
   })
 })
+
+describe("Wave 6: validateCanonConflicts 真实解析 wiki/canon.md 与原文引用核验", () => {
+  it("检出正史已故角色在活跃出场/事件中的复现冲突，同时放行回忆/梦境/遗物语境与假死记录", async () => {
+    const canonMd = [
+      "# 正史铁律",
+      "- 林长风：已故（第 3 章于黑风崖阵亡）",
+      "- 苏挽舟：曾传言身亡，但实际假死脱身（未死）",
+      "- 第 5 章老掌柜赵三在城破时陨落。",
+    ].join("\n")
+
+    // 1) 已故角色在无回忆语境的事件与人物表中复现 -> 命中 canon_conflict
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const activeWarnings = await validateCanonConflicts("/proj", {
+      characters: ["林长风", "苏挽舟", "赵三"],
+      events: ["林长风率领暗卫夜袭南门", "苏挽舟在茶楼现身接头"],
+    } as unknown as ChapterSnapshot)
+    expect(activeWarnings.some((w) => w.type === "canon_conflict" && w.message.includes("林长风"))).toBe(true)
+    expect(activeWarnings.some((w) => w.type === "canon_conflict" && w.message.includes("赵三"))).toBe(true)
+    // 苏挽舟被标为“假死/未死”，不应误报已故冲突
+    expect(activeWarnings.some((w) => w.message.includes("苏挽舟"))).toBe(false)
+
+    // 2) 回忆/遗物/提起语境下提及已故角色 -> 零误报
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const flashbackWarnings = await validateCanonConflicts("/proj", {
+      characters: ["林长风"],
+      events: ["主角摩挲着林长风生前留下的遗物，在梦境中回忆起当年往事"],
+    } as unknown as ChapterSnapshot)
+    expect(flashbackWarnings).toEqual([])
+  })
+
+  it("检出违反正典禁止性铁律的事件，且不误伤明确否定/遵守禁令的事件", async () => {
+    const canonMd = [
+      "# 世界观禁令",
+      "- 林渊绝不可使用血祭禁术",
+      "- 禁止在黑风谷内使用火系法术",
+    ].join("\n")
+
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const violated = await validateCanonConflicts("/proj", {
+      characters: ["林渊"],
+      events: [
+        "林渊情急之下强行发动血祭禁术击退强敌",
+        "众人在黑风谷施展火系法术焚毁妖藤",
+      ],
+    } as unknown as ChapterSnapshot)
+    expect(violated.some((w) => w.type === "canon_conflict" && w.message.includes("血祭禁术"))).toBe(true)
+    expect(violated.some((w) => w.type === "canon_conflict" && w.message.includes("火系法术"))).toBe(true)
+
+    // 遵守禁令或仅途径地点未触犯禁令 -> 零误报
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const compliant = await validateCanonConflicts("/proj", {
+      characters: ["林渊"],
+      events: [
+        "林渊果断拒绝使用血祭禁术，改用剑阵破敌",
+        "林渊路过黑风谷采集草药后悄然撤离",
+      ],
+    } as unknown as ChapterSnapshot)
+    expect(compliant).toEqual([])
+  })
+
+  it("提供 chapterContent 时核验事件中长度 >= 8 的引用片段，拦截无正文依据的幻觉引用", async () => {
+    readFileStub.mockResolvedValueOnce("# 正史\n暂无新增禁令。")
+    const chapterText =
+      "林渊按住刀柄，冷声道：“今夜谁敢越过石桥半步，便休怪刀下无情。”说完转身步入雨幕。"
+
+    const warnings = await validateCanonConflicts(
+      "/proj",
+      {
+        characters: ["林渊"],
+        events: [
+          "林渊立下警告：“今夜谁敢越过石桥半步，便休怪刀下无情。”",
+          "林渊短语：“休怪无情”",
+          "沈清低声宣告：“天明之前全城铁骑必将倒戈归降北境。”",
+        ],
+      } as unknown as ChapterSnapshot,
+      { chapterContent: chapterText },
+    )
+
+    // 原文存在的长引用与短引用 (< 8 字) 均放行；正文不存在的幻觉长引用被精准标出
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatchObject({
+      type: "canon_conflict",
+      message: expect.stringContaining("天明之前全城铁骑必将倒戈归降北境"),
+    })
+  })
+})

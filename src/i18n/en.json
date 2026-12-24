@@ -3711,7 +3711,9 @@
       "taskCustomPromptAria": "{{task}} extra prompt",
       "consensusSummary": "Multi-model collaborative writing and 6-dimension review debate (off by default)",
       "taskCustomSummary": "Per-task skill lists and extra prompts (empty uses defaults)",
-      "feedbackWindowSummary": "Control cross-chapter review feedback lookback and granularity"
+      "feedbackWindowSummary": "Control cross-chapter review feedback lookback and granularity",
+      "chapterBudgetEstimateTitle": "Pre-write Cost Estimate",
+      "chapterBudgetEstimateRange": "{{minCalls}}-{{maxCalls}} LLM calls · ~{{minTokens}}k-{{maxTokens}}k tokens (cap {{capCalls}} calls / {{capTokens}}k tokens)"
     },
     "soul": {
       "projectSoul": "Project Soul",

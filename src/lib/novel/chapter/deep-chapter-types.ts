@@ -33,11 +33,14 @@ import type {
 } from "./deep-chapter-decision-gates"
 import type { L9JudgeCalibrationOffset } from "../governance/l9-pairwise-calibrator"
 import type { TrackL9LiftReport } from "./deep-chapter-l9-lifter"
+import type { ChapterBudgetLimits, ChapterBudgetSummary } from "./chapter-budget-guard"
 export type {
   DeepChapterDecisionGate,
   DeepChapterDecisionGateKey,
   DeepChapterDecisionGates,
   DeepChapterGateVerdict,
+  ChapterBudgetLimits,
+  ChapterBudgetSummary,
 }
 
 export interface DeepChapterGenerationInput {
@@ -142,6 +145,8 @@ export interface DeepChapterGenerationInput {
   l9MaxLiftRounds?: number
   /** 可选：评委系统性标尺偏置表（供 l9-pairwise-calibrator 在运行时校准六维打分）。 */
   l9JudgeCalibrationOffsets?: readonly L9JudgeCalibrationOffset[]
+  /** 可选：单章 LLM 调用次数与 Token 硬预算上限（缺省使用 DEFAULT_CHAPTER_BUDGET_LIMITS）。 */
+  budgetLimits?: ChapterBudgetLimits
 }
 
 export interface DeepChapterGenerationCallbacks {
@@ -188,6 +193,8 @@ export interface DeepChapterGenerationResult {
   pipelineTimings?: PipelineTimingSummary
   /** Track L9 自动抬分闭环运行报告（additive-optional，productHardGate=false）。 */
   l9LiftReport?: TrackL9LiftReport
+  /** 单章运行期 LLM 调用与 Token 预算汇总（含是否触发硬预算熔断）。 */
+  budgetSummary?: ChapterBudgetSummary
 }
 
 export type DeepChapterGenerationResumeStage =

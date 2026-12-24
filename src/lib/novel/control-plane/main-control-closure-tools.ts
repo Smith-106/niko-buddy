@@ -838,6 +838,7 @@ function buildWorkflowSettleArcTool(
       "需确认弧/卷末结算写入（对应 MCP workflow.settle_arc）：将弧审阅/弧摘要/卷摘要/完本标记原子写入 .novel/status.json 与 .novel/segment-summaries.json，绝不修改正式章节。",
     category: "write",
     permission: "confirm",
+    deferLoading: true, searchHints: ["弧结算", "卷摘要", "完本", "settle", "arc", "volume", "closure"],
     parameters: {
       chapterNumber: { type: "integer", description: "结算归属章号（>=1）" },
       volumeNumber: { type: "integer", description: "卷号（>=1）" },
@@ -996,6 +997,7 @@ function buildDraftRecordReviewTool(
       "需确认草稿独立审阅与门控写回（对应 MCP draft.record_review）：在零写手历史消息的独立评审上下文复核指定草稿并跑机械门控兜底，更新草稿评审门控，绝不自动采纳正文。",
     category: "write",
     permission: "confirm",
+    deferLoading: true, searchHints: ["草稿评审", "独立审阅", "门控写回", "draft", "review", "record"],
     parameters: {
       draftId: { type: "string", description: "待审草稿 ID", required: true },
       expectedSha256: {
@@ -1115,6 +1117,7 @@ function buildExportBookTool(
       "需确认书稿导出（沙箱受限）：在项目安全导出目录导出 TXT / Markdown / PDF / DOCX / EPUB 或定稿包，只读正式/作用域章节，绝不写入 .novel/QM/wiki/drafts。",
     category: "write",
     permission: "confirm",
+    deferLoading: true, searchHints: ["导出书稿", "定稿包", "TXT", "EPUB", "DOCX", "PDF", "export", "book"],
     parameters: {
       format: {
         type: "string",

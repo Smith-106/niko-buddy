@@ -48,9 +48,11 @@ import {
   collectLiteraryPolishIssues,
 } from "./deep-chapter-decision-gates"
 import {
+  buildDefaultSelfJudgeCalibrationOffset,
   buildL9DebtTargetedDirective,
   computeSixDimL9Snapshot,
   detectL9StructuralSignals,
+  detectSameFamilySelfJudging,
   evaluateL9CandidateAcceptance,
   type EvaluateL9CandidateDecision,
   type EvaluateL9CandidateParams,
@@ -58,6 +60,7 @@ import {
   type TrackL9DimensionDebt,
   type TrackL9Snapshot,
 } from "./deep-chapter-l9-lifter-helpers"
+import type { L9JudgeCalibrationOffset } from "../governance/l9-pairwise-calibrator"
 import { buildDeepChapterRevisionPrompt } from "./deep-chapter-prompts"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import {
@@ -128,6 +131,10 @@ export interface TrackL9LiftReport {
   rounds: TrackL9LiftRoundTrace[]
   /** W1-4 additive: 写审同家族非阻断提醒 */
   sameModelFamilyWarning?: SameModelFamilyWarning
+  /** Wave 6 additive: 同家族自评偏置风险文本告警 */
+  readonly selfJudgingWarning?: string
+  /** Wave 6 additive: 是否应用了评委校准偏置（含显式标定表或保守同族自评偏置保护） */
+  readonly calibrationApplied?: boolean
 }
 
 interface L9BestSnapshot {
@@ -181,10 +188,23 @@ function buildFinalReport(params: {
   rounds: TrackL9LiftRoundTrace[]
   stoppedReason: TrackL9LiftStoppedReason
   sameModelFamilyWarning?: SameModelFamilyWarning
+  selfJudgingWarning?: string
 }): TrackL9LiftReport {
-  const { mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason, sameModelFamilyWarning } = params
+  const {
+    mode,
+    targetOverall,
+    maxRounds,
+    initialSnapshot,
+    best,
+    rounds,
+    stoppedReason,
+    sameModelFamilyWarning,
+    selfJudgingWarning,
+  } = params
   const acceptedRounds = rounds.filter((r) => r.accepted).length
   const rolledBackRounds = rounds.length - acceptedRounds
+  const calibrationApplied =
+    initialSnapshot.judgeCalibrationApplied || best.l9Snapshot.judgeCalibrationApplied
   return {
     enabled: true,
     mode,
@@ -200,11 +220,12 @@ function buildFinalReport(params: {
     targetMet: best.l9Snapshot.targetMet,
     stoppedReason,
     remainingDebts: best.l9Snapshot.debts,
-    judgeCalibrationApplied:
-      initialSnapshot.judgeCalibrationApplied || best.l9Snapshot.judgeCalibrationApplied,
+    judgeCalibrationApplied: calibrationApplied,
+    calibrationApplied,
     productHardGate: false,
     rounds,
     ...(sameModelFamilyWarning ? { sameModelFamilyWarning } : {}),
+    ...(selfJudgingWarning ? { selfJudgingWarning } : {}),
   }
 }
 
@@ -223,6 +244,7 @@ interface SingleL9RoundParams {
   useStructureSurgery: boolean
   structuralAction: PostPlateauAction | undefined
   structuralDiagnosis: L9StructuralDiagnosis
+  effectiveJudgeOffsets?: readonly L9JudgeCalibrationOffset[]
 }
 
 interface SingleL9RoundOutcome {
@@ -438,7 +460,7 @@ async function runSingleL9Round(params: SingleL9RoundParams): Promise<SingleL9Ro
       targetOverall,
       {
         judgeModel: novelConfig.reviewModel || input.llmConfig.model,
-        judgeOffsets: input.l9JudgeCalibrationOffsets,
+        judgeOffsets: params.effectiveJudgeOffsets,
       },
     )
     const decision = evaluateL9CandidateAcceptance({
@@ -621,10 +643,11 @@ async function executeTrackL9LiftLoop(params: {
   literaryIssues: ReturnType<typeof collectLiteraryPolishIssues>
   knownProperNouns: readonly string[]
   namesForDiagnosis: readonly string[]
+  effectiveJudgeOffsets?: readonly L9JudgeCalibrationOffset[]
 }): Promise<{ best: L9BestSnapshot; rounds: TrackL9LiftRoundTrace[]; stoppedReason: TrackL9LiftStoppedReason }> {
   const {
     ctx, state, maxRounds, targetOverall, autoLiftMode, residualOptIn,
-    literaryIssues, knownProperNouns, namesForDiagnosis,
+    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets,
   } = params
   let best = params.initialBest
   const trackBPolicy = createDefaultTrackBMultiObjectivePolicy({ maxPasses: maxRounds })
@@ -651,6 +674,7 @@ async function executeTrackL9LiftLoop(params: {
       useStructureSurgery: plateauStep.useStructureSurgery,
       structuralAction: plateauStep.structuralAction,
       structuralDiagnosis,
+      effectiveJudgeOffsets,
     })
     rounds.push(outcome.trace)
     best = outcome.nextBest
@@ -696,18 +720,34 @@ export async function runTrackL9AutoLifter(
     : 1
   const mode: "auto_lift" | "legacy_single_pass" = autoLiftMode ? "auto_lift" : "legacy_single_pass"
   const literaryIssues = collectLiteraryPolishIssues(state.decisionGates)
+  const writerModelName = input.llmConfig.model
+  const reviewModelName = novelConfig.reviewModel || input.llmConfig.model
+  const selfJudging = detectSameFamilySelfJudging(writerModelName, reviewModelName)
+  const hasExplicitOffsets = Boolean(input.l9JudgeCalibrationOffsets && input.l9JudgeCalibrationOffsets.length > 0)
+  const effectiveJudgeOffsets = hasExplicitOffsets
+    ? input.l9JudgeCalibrationOffsets
+    : selfJudging.isSameFamily
+      ? [buildDefaultSelfJudgeCalibrationOffset(reviewModelName)]
+      : undefined
+
   const initialSnapshot = computeSixDimL9Snapshot(state.latestDimensionResults, targetOverall, {
-    judgeModel: novelConfig.reviewModel || input.llmConfig.model,
-    judgeOffsets: input.l9JudgeCalibrationOffsets,
+    judgeModel: reviewModelName,
+    judgeOffsets: effectiveJudgeOffsets,
   })
   if (!autoLiftMode && literaryIssues.length === 0 && !residualOptIn) {
     return undefined
   }
 
-  const writerModelName = input.llmConfig.model
-  const reviewModelName = novelConfig.reviewModel || input.llmConfig.model
   const sameModelFamilyWarning = detectSameModelFamilyWarning(writerModelName, [reviewModelName]) ?? undefined
-  if (sameModelFamilyWarning) {
+  const selfJudgingWarning = selfJudging.warning
+  if (selfJudgingWarning) {
+    const calibrationNote = hasExplicitOffsets
+      ? ""
+      : "（已启用保守自评偏置保护：主观文学四维校准 -0.10，P0 事实维保持不变）"
+    callbacks.onThinking?.(
+      formatStageThinking("阶段5.7：同族评审提示", `${selfJudgingWarning}${calibrationNote}`),
+    )
+  } else if (sameModelFamilyWarning) {
     callbacks.onThinking?.(formatStageThinking("阶段5.7：同族评审提示", sameModelFamilyWarning.message))
   }
 
@@ -716,6 +756,7 @@ export async function runTrackL9AutoLifter(
     const report = buildFinalReport({
       mode, targetOverall, maxRounds, initialSnapshot, best: initialBest, rounds: [], stoppedReason: "target_met",
       sameModelFamilyWarning,
+      selfJudgingWarning,
     })
     state.l9LiftReport = report
     callbacks.onThinking?.(formatStageThinking(
@@ -729,12 +770,13 @@ export async function runTrackL9AutoLifter(
   const namesForDiagnosis = characterNames.length > 0 ? characterNames : knownProperNouns
   const { best, rounds, stoppedReason } = await executeTrackL9LiftLoop({
     ctx, state, initialBest, maxRounds, targetOverall, autoLiftMode, residualOptIn,
-    literaryIssues, knownProperNouns, namesForDiagnosis,
+    literaryIssues, knownProperNouns, namesForDiagnosis, effectiveJudgeOffsets,
   })
 
   const report = buildFinalReport({
     mode, targetOverall, maxRounds, initialSnapshot, best, rounds, stoppedReason,
     sameModelFamilyWarning,
+    selfJudgingWarning,
   })
   state.l9LiftReport = report
   if (autoLiftMode) emitL9SummaryThinking(callbacks, report, maxRounds, rounds)

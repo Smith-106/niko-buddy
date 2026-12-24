@@ -542,6 +542,8 @@ export function createUiNavigateTool(
       "应用视图总控导航工具（自动免确认）：用于在全部 38+ 专项页面之间切换视图（open_view）、查询当前所在视图（get_current_view）、列出所有可接管视图及对应总管工具（list_views）、或定位打开项目内的指定文档（open_file）。",
     category: "action",
     permission: "auto",
+    deferLoading: true,
+    searchHints: ["视图切换", "页面导航", "定位文件", "navigate", "ui", "view", "open"],
     parameters: {
       action: {
         type: "string",

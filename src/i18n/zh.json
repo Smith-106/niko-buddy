@@ -3308,7 +3308,9 @@
       "taskCustomPromptAria": "{{task}} 附加提示词",
       "consensusSummary": "多模型协同写作与六维评审辩论（默认关闭）",
       "taskCustomSummary": "按任务自定义技能名单与附加提示词（留空用默认）",
-      "feedbackWindowSummary": "控制审查意见的跨章回溯范围与注入粒度"
+      "feedbackWindowSummary": "控制审查意见的跨章回溯范围与注入粒度",
+      "chapterBudgetEstimateTitle": "单章写前成本预估",
+      "chapterBudgetEstimateRange": "约 {{minCalls}}-{{maxCalls}} 次 LLM 调用 · {{minTokens}}k-{{maxTokens}}k tokens（上限 {{capCalls}} 次 / {{capTokens}}k tokens）"
     },
     "soul": {
       "projectSoul": "项目灵魂",

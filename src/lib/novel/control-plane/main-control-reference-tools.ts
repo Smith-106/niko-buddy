@@ -311,6 +311,8 @@ function buildInspectReferencePackTool(
       "只读查看本地离线 SQLite FTS5 参考包元数据与各分区（craft / lore / stem_ref）词条计数，不调用远程模型或写入磁盘。",
     category: "read",
     permission: "auto",
+    deferLoading: true,
+    searchHints: ["参考包", "离线知识库", "词条统计", "reference", "pack", "sqlite", "fts5"],
     parameters: {
       packPath: {
         type: "string",
@@ -396,6 +398,8 @@ function buildSearchReferencePackTool(
       "只读检索本地离线 SQLite FTS5 参考知识包（写作技法 craft / 人文素材 lore / 理工考据 stem_ref），自动规范化并强制执行 K-11 零 tech 隔离。",
     category: "read",
     permission: "auto",
+    deferLoading: true,
+    searchHints: ["参考包", "检索", "写作技法", "人文素材", "理工考据", "reference", "craft", "lore", "stem"],
     parameters: {
       query: { type: "string", description: "检索关键词或考据短语（必填）", required: true },
       packPath: {
@@ -594,6 +598,8 @@ function buildSearchWeKnoraReferenceTool(
       "按需经已配置 stdio MCP 桥接检索实时 WeKnora 三库（craft / lore / stem_ref）；执行 C6 许可注入审计与 K-11 隔离，Docker 或 MCP 未启用时温和返回不可用提示而不中断会话。",
     category: "read",
     permission: "auto",
+    deferLoading: true,
+    searchHints: ["WeKnora", "参考检索", "外部知识库", "reference", "weknora", "mcp"],
     parameters: {
       query: { type: "string", description: "考据或写作技法检索词（mode=index 查看目录树时可省略）" },
       mode: {

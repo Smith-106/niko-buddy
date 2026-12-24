@@ -755,9 +755,22 @@ describe("runMainControlAgent 总管家装配集成", () => {
     for (const stewardName of MAIN_CONTROL_STEWARD_TOOL_NAMES) {
       expect(fullMask).toContain(stewardName)
     }
-    // 最终发给 LLM 的 config.tools 同样严格按 ASCII 排序，保证 Prompt Cache 前缀稳定（P1-2）
-    const toolNamesSent = (capturedConfig?.tools ?? []).map((t) => t.name)
-    expect(toolNamesSent).toEqual([...toolNamesSent].sort())
+    // Prompt Cache 稳定性：常驻前缀（tool_search 之前）与延迟长尾后缀均严格按 ASCII 排序，
+    // 且非核心总管工具经 deferLoading 延迟加载并注入 tool_search 元工具（P1-2 / G-12）
+    const toolsSent = capturedConfig?.tools ?? []
+    const toolNamesSent = toolsSent.map((t) => t.name)
+    const searchIdx = toolNamesSent.indexOf("tool_search")
+    expect(searchIdx).toBeGreaterThan(0)
+    const pinnedNames = toolNamesSent.slice(0, searchIdx)
+    const deferredTools = toolsSent.slice(searchIdx + 1)
+    const deferredNames = deferredTools.map((t) => t.name)
+    expect(pinnedNames).toEqual([...pinnedNames].sort())
+    expect(deferredNames).toEqual([...deferredNames].sort())
+    expect(deferredTools.every((t) => t.deferLoading === true)).toBe(true)
+    expect(deferredNames).toContain("ui_navigate")
+    expect(deferredNames).toContain("maintenance_ops_studio")
+    expect(pinnedNames).toContain("planning_studio")
+    expect(pinnedNames).toContain("review_impact_studio")
     expect(capturedConfig?.maxRounds).toBe(36)
 
     // 轮次上限信号与配置透传

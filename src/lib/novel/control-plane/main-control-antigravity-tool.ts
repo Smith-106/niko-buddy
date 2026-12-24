@@ -477,6 +477,8 @@ export function createMainControlAntigravitySubagentTools(
       "将有界自主子任务委托给本地未修改官方 `agy` CLI 无头子智能体（`agy -p --output-format json`，默认开启 `--sandbox` 沙箱，须人工逐次确认）。仅用于分析/审校/调研/灵感，绝不作为 raw model proxy，亦不自动采纳草稿或改写正式章节。",
     category: "action",
     permission: "confirm",
+    deferLoading: true,
+    searchHints: ["子智能体", "委派", "Antigravity", "ACP", "agy", "subagent", "delegate"],
     executeTimeoutMs: 0,
     parameters: {
       task: {

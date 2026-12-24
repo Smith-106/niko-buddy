@@ -218,6 +218,8 @@ export interface CorePackInputs {
   readonly llmFindings?: readonly AntiAiLlmFindingInput[]
   /** 六维评审结果（quality-six-dim pack 输入）。 */
   readonly sixDimResults?: QualitySixDimInputs["results"]
+  /** 可选题材标签（透传至 quality-six-dim 特征诊断多题材锚点）。 */
+  readonly genre?: string
 }
 
 /**
@@ -275,6 +277,7 @@ export function composeCoreRulePacks(inputs: CorePackInputs): RulePackDefinition
   const qualitySixDimPack = createQualitySixDimPack({
     results: inputs.sixDimResults ?? {},
     ...(features ? { features } : {}),
+    ...(inputs.genre ? { genre: inputs.genre } : {}),
   })
 
   return [continuityPack, antiAiMechPack, antiAiLlmPack, qualitySixDimPack]

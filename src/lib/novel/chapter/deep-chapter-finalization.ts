@@ -1,5 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
-import { isRequestCancelledError, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { isRequestCancelledError, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { computeMyersDiff } from "@/lib/myers-diff"
 import {
   LlmRequestTraceCollector,
   buildLlmRequestCacheTrace,
@@ -11,7 +12,13 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import type { ContextPack } from "../context/context-engine"
 import type { ChapterStyleDriftReport } from "../de-ai/style-drift-guard"
 import type { FingerprintDriftGateResult } from "../adversarial/author-fingerprint"
-import type { ProperNounInvarianceResult } from "../de-ai/mechanical-slop-detector"
+import { verifyProperNounInvariance, type ProperNounInvarianceResult } from "../de-ai/mechanical-slop-detector"
+import { checkSemanticPreservation } from "../de-ai/de-ai-semantic-preservation"
+import {
+  detectGarbledTextFault,
+  detectStage6MetaCommentaryLeak,
+  runDocumentQualityGate,
+} from "../review/document-quality-gate"
 import { isReviewParseError, type NovelReviewResult } from "../review/review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import { formatStageThinking } from "./chapter-utils"
@@ -25,8 +32,15 @@ import {
   resolveStateSettlement,
 } from "../review/state-delta-light-check"
 import type { PipelineTimingSummary } from "../pipeline/pipeline-concurrency"
+import {
+  ChapterBudgetTracker,
+  DEFAULT_CHAPTER_BUDGET_LIMITS,
+  type ChapterBudgetLimits,
+  type ChapterBudgetSummary,
+} from "./chapter-budget-guard"
 import { buildDecisionGates, collectBlockingIssues } from "./deep-chapter-decision-gates"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
+import { loadCharacterProperNounContext } from "./deep-chapter-review-repair-helpers"
 import {
   USER_ABORT_MESSAGE,
   applyChapterContractCheck,
@@ -84,7 +98,27 @@ interface StreamTraceMutableState {
   outputTokens: number | undefined
   cachedInputTokens: number | undefined
   cacheWriteInputTokens: number | undefined
+  outputChars: number
   status: LlmRequestTraceStatus
+}
+
+function measureChatMessagesChars(messages: readonly ChatMessage[]): number {
+  let total = 0
+  for (const msg of messages) {
+    if (typeof msg.content === "string") {
+      total += msg.content.length
+    } else if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (block && block.type === "text" && typeof block.text === "string") {
+          total += block.text.length
+        }
+      }
+    }
+    if (typeof msg.reasoning_content === "string") {
+      total += msg.reasoning_content.length
+    }
+  }
+  return total
 }
 
 function createWrappedStreamCallbacks(
@@ -95,11 +129,13 @@ function createWrappedStreamCallbacks(
     ...streamCallbacks,
     onToken: (token) => {
       if (traceState.firstResponseAt === undefined) traceState.firstResponseAt = Date.now()
+      traceState.outputChars += token.length
       streamCallbacks.onToken(token)
     },
     onReasoningToken: streamCallbacks.onReasoningToken
       ? (token) => {
           if (traceState.firstResponseAt === undefined) traceState.firstResponseAt = Date.now()
+          traceState.outputChars += token.length
           streamCallbacks.onReasoningToken?.(token)
         }
       : undefined,
@@ -162,18 +198,21 @@ function recordLocalFallbackTrace(
   }
 }
 
-/** 创建带请求缓存追踪拦截的依赖会话与汇总器。 */
+/** 创建带请求缓存追踪与硬预算统计拦截的依赖会话与汇总器。 */
 export function createTrackedGenerationSession(
   deps: DeepChapterGenerationDeps,
   chapterNumber?: number,
+  budgetLimits?: ChapterBudgetLimits,
 ): {
   llmTraceRunId: string
   trackedDeps: DeepChapterGenerationDeps
+  budgetTracker: ChapterBudgetTracker
   collectRunLlmCacheTelemetry: () => LlmSessionCacheTelemetry | undefined
   unsubscribeLlmTrace: (() => void) | undefined
 } {
   const snapFn = deps.getLlmRequestTraceSnapshot
   const llmTraceRunId = createLlmTraceRunId(chapterNumber)
+  const budgetTracker = new ChapterBudgetTracker(budgetLimits ?? DEFAULT_CHAPTER_BUDGET_LIMITS)
   const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
   const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
   let unsubscribeLlmTrace: (() => void) | undefined
@@ -196,12 +235,14 @@ export function createTrackedGenerationSession(
     ...deps,
     streamChat: async (config, messages, streamCallbacks, chatSignal, requestOverrides) => {
       const startedAt = Date.now()
+      const inputChars = measureChatMessagesChars(messages)
       const traceState: StreamTraceMutableState = {
         firstResponseAt: undefined,
         inputTokens: undefined,
         outputTokens: undefined,
         cachedInputTokens: undefined,
         cacheWriteInputTokens: undefined,
+        outputChars: 0,
         status: "success",
       }
       const overridesWithTrace: RequestOverrides = requestOverrides?.traceRunId
@@ -214,6 +255,12 @@ export function createTrackedGenerationSession(
         traceState.status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
         throw err
       } finally {
+        budgetTracker.recordCall({
+          inputTokens: traceState.inputTokens,
+          outputTokens: traceState.outputTokens,
+          fallbackInputChars: inputChars,
+          fallbackOutputChars: traceState.outputChars,
+        })
         recordLocalFallbackTrace(
           localFallbackCollector,
           config,
@@ -244,7 +291,7 @@ export function createTrackedGenerationSession(
     }
     return undefined
   }
-  return { llmTraceRunId, trackedDeps, collectRunLlmCacheTelemetry, unsubscribeLlmTrace }
+  return { llmTraceRunId, trackedDeps, budgetTracker, collectRunLlmCacheTelemetry, unsubscribeLlmTrace }
 }
 
 function rollbackStage76ToReviewed(
@@ -388,7 +435,307 @@ async function evaluateStage76PostReview(params: RunStage76Params): Promise<Stag
   }
 }
 
-/** W1-02 / N-2v2 阶段7.6：当阶段7润色/规范化/标题处理改动已审正文时执行终稿一致性复核，异常或阻断时回滚。 */
+type Stage7ChangeScopeKind = "title_or_whitespace_only" | "minor_cosmetic" | "substantive"
+
+interface Stage7ChangeScopeAnalysis {
+  scope: Stage7ChangeScopeKind
+  changeRatio: number
+  changedParagraphCount: number
+  totalParagraphs: number
+  mechanicalP0Violations: string[]
+}
+
+const STAGE7_LEADING_H1_RE = /^#[ \t]+[^\n]*(?:\n+|$)/
+const STAGE7_LEADING_CHAPTER_LABEL_RE = /^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*章(?:[：:\s][^\n]{0,40})?(?:\n+|$)/
+const STAGE7_MINOR_COSMETIC_MIN_CHARS = 600
+const STAGE7_MINOR_COSMETIC_MIN_PARAGRAPHS = 4
+const STAGE7_MINOR_COSMETIC_MAX_RATIO = 0.02
+const STAGE7_MINOR_COSMETIC_MAX_CHANGED_PARAGRAPHS = 2
+const LEVENSHTEIN_MAX_CELLS = 40_000
+
+function stripLeadingTitleHeading(text: string): string {
+  const normalized = text.replace(/\r\n/g, "\n").trimStart()
+  if (STAGE7_LEADING_H1_RE.test(normalized)) {
+    return normalized.replace(STAGE7_LEADING_H1_RE, "").trimStart()
+  }
+  if (STAGE7_LEADING_CHAPTER_LABEL_RE.test(normalized)) {
+    return normalized.replace(STAGE7_LEADING_CHAPTER_LABEL_RE, "").trimStart()
+  }
+  return normalized
+}
+
+function splitNormalizedBodyParagraphs(bodyText: string): string[] {
+  return bodyText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t\u3000]+/g, " ").trim())
+    .filter((line) => line.length > 0)
+}
+
+function computeLineCharEditDistance(a: string, b: string): number {
+  if (a === b) return 0
+  let prefix = 0
+  const minLen = Math.min(a.length, b.length)
+  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) {
+    prefix += 1
+  }
+  let suffix = 0
+  const maxSuffix = minLen - prefix
+  while (
+    suffix < maxSuffix
+    && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
+  ) {
+    suffix += 1
+  }
+  const remA = a.slice(prefix, a.length - suffix)
+  const remB = b.slice(prefix, b.length - suffix)
+  const n = remA.length
+  const m = remB.length
+  if (n === 0) return m
+  if (m === 0) return n
+  if (n * m > LEVENSHTEIN_MAX_CELLS) {
+    return Math.max(n, m)
+  }
+  let prev = new Int32Array(m + 1)
+  let curr = new Int32Array(m + 1)
+  for (let j = 0; j <= m; j += 1) prev[j] = j
+  for (let i = 1; i <= n; i += 1) {
+    curr[0] = i
+    const ca = remA.charCodeAt(i - 1)
+    for (let j = 1; j <= m; j += 1) {
+      const cost = ca === remB.charCodeAt(j - 1) ? 0 : 1
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+  return prev[m]!
+}
+
+function measureParagraphDiffMetrics(
+  beforeLines: readonly string[],
+  afterLines: readonly string[],
+): { changedChars: number; changedParagraphCount: number } {
+  const diff = computeMyersDiff(beforeLines.join("\n"), afterLines.join("\n"))
+  let changedChars = 0
+  let changedParagraphCount = 0
+  for (let i = 0; i < diff.length; i += 1) {
+    const hunk = diff[i]!
+    if (hunk.type === "equal") continue
+    const next = diff[i + 1]
+    if (hunk.type === "delete" && next?.type === "insert") {
+      const delLines = hunk.text.split("\n")
+      const insLines = next.text.split("\n")
+      const pairCount = Math.min(delLines.length, insLines.length)
+      changedParagraphCount += Math.max(delLines.length, insLines.length)
+      for (let p = 0; p < pairCount; p += 1) {
+        changedChars += computeLineCharEditDistance(delLines[p]!, insLines[p]!)
+      }
+      for (let p = pairCount; p < delLines.length; p += 1) changedChars += delLines[p]!.length
+      for (let p = pairCount; p < insLines.length; p += 1) changedChars += insLines[p]!.length
+      i += 1
+      continue
+    }
+    const lines = hunk.text.split("\n")
+    changedParagraphCount += lines.length
+    for (const line of lines) changedChars += line.length
+  }
+  return { changedChars, changedParagraphCount }
+}
+
+function collectStage7MechanicalP0Violations(
+  beforeReviewed: string,
+  afterDelivered: string,
+  knownProperNouns?: readonly string[],
+): string[] {
+  const violations: string[] = []
+  const nouns = knownProperNouns ?? []
+  const properNounCheck = verifyProperNounInvariance(beforeReviewed, afterDelivered, nouns)
+  if (!properNounCheck.invariant) {
+    violations.push(`proper_noun_violation:${properNounCheck.summary}`)
+  }
+  const semanticPreservation = checkSemanticPreservation(beforeReviewed, afterDelivered, {
+    characterNames: nouns,
+  })
+  if (semanticPreservation.hasP0Block) {
+    const kinds = [...new Set(semanticPreservation.violations.filter((v) => v.severity === "p0_block").map((v) => v.kind))]
+    violations.push(`semantic_preservation_violation:${kinds.join(",")}`)
+  }
+  const metaLeak = detectStage6MetaCommentaryLeak(afterDelivered)
+  if (metaLeak.leaked) {
+    violations.push(`meta_commentary_leak:${metaLeak.matchedPatterns.join(",")}`)
+  }
+  const qualityGate = runDocumentQualityGate(afterDelivered)
+  if (qualityGate.cleanedText.trim().length === 0) {
+    violations.push("empty_cleaned_text")
+  }
+  if (qualityGate.watermarkRemovedCount > 0) {
+    violations.push(`watermark_detected:${qualityGate.watermarkRemovedCount}`)
+  }
+  if (qualityGate.invisibleCharsStripped > 0) {
+    violations.push(`invisible_bypass_chars:${qualityGate.invisibleCharsStripped}`)
+  }
+  if (detectGarbledTextFault(afterDelivered)) {
+    violations.push("garbled_text_fault")
+  }
+  return violations
+}
+
+/** 确定性评估阶段7改动范围与机械 P0 完整性（零 LLM），用于阶段7.6 差异分级快速通道。 */
+function classifyStage7ChangeScope(
+  beforeReviewed: string,
+  afterDelivered: string,
+  knownProperNouns?: readonly string[],
+): Stage7ChangeScopeAnalysis {
+  const mechanicalP0Violations = collectStage7MechanicalP0Violations(
+    beforeReviewed,
+    afterDelivered,
+    knownProperNouns,
+  )
+  const bodyBefore = stripLeadingTitleHeading(beforeReviewed)
+  const bodyAfter = stripLeadingTitleHeading(afterDelivered)
+  const beforeLines = splitNormalizedBodyParagraphs(bodyBefore)
+  const afterLines = splitNormalizedBodyParagraphs(bodyAfter)
+  const totalParagraphs = Math.max(beforeLines.length, afterLines.length)
+
+  if (beforeLines.length > 0 && afterLines.length > 0 && beforeLines.join("\n") === afterLines.join("\n")) {
+    return {
+      scope: "title_or_whitespace_only",
+      changeRatio: 0,
+      changedParagraphCount: 0,
+      totalParagraphs,
+      mechanicalP0Violations,
+    }
+  }
+
+  const { changedChars, changedParagraphCount } = measureParagraphDiffMetrics(beforeLines, afterLines)
+  const totalChars = Math.max(1, bodyBefore.length, bodyAfter.length)
+  const changeRatio = changedChars / totalChars
+  const isMinorCosmetic =
+    bodyBefore.length >= STAGE7_MINOR_COSMETIC_MIN_CHARS
+    && bodyAfter.length >= STAGE7_MINOR_COSMETIC_MIN_CHARS
+    && totalParagraphs >= STAGE7_MINOR_COSMETIC_MIN_PARAGRAPHS
+    && changeRatio <= STAGE7_MINOR_COSMETIC_MAX_RATIO
+    && changedParagraphCount <= STAGE7_MINOR_COSMETIC_MAX_CHANGED_PARAGRAPHS
+
+  return {
+    scope: isMinorCosmetic ? "minor_cosmetic" : "substantive",
+    changeRatio,
+    changedParagraphCount,
+    totalParagraphs,
+    mechanicalP0Violations,
+  }
+}
+
+async function tryFastPassStage76(params: RunStage76Params): Promise<Stage76State | null> {
+  const {
+    input, contextPack, effectiveGenre, taskBrief, draftContent, stage45,
+    mergedReviewResults, deliveredContent, recheckStateDelta, callbacks, signal,
+  } = params
+  if (stage45.semanticallyReviewedContent !== stage45.currentContent) {
+    return null
+  }
+  const { knownProperNouns } = await loadCharacterProperNounContext(
+    input.projectPath,
+    input.chapterNumber,
+    contextPack,
+  )
+  const analysis = classifyStage7ChangeScope(stage45.currentContent, deliveredContent, knownProperNouns)
+  if (analysis.scope === "substantive") {
+    return null
+  }
+
+  if (analysis.mechanicalP0Violations.length > 0) {
+    logger.warn("Deep Chapter", "Stage 7.6 fast-pass detected mechanical P0 violation; rolling back to stage 4-5 reviewed content", {
+      scope: analysis.scope,
+      violations: analysis.mechanicalP0Violations,
+    })
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段7.6：终稿复核回滚",
+      `快速差异复核检出机械 P0 异常（${analysis.mechanicalP0Violations.join("; ")}），已自动回滚至阶段4-5已审查正文。`,
+    ))
+    return rollbackStage76ToReviewed(stage45, mergedReviewResults)
+  }
+
+  const postStateDelta = await recheckStateDelta(deliveredContent)
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+  const fastPassFindings = [
+    ...postStateDelta,
+    ...applyChapterContractCheck(taskBrief, deliveredContent, []),
+  ]
+  const fastPassCheckGates = buildDecisionGates(
+    fastPassFindings,
+    stage45.retryCount,
+    undefined,
+    effectiveGenre,
+    true,
+  )
+  const blocking = collectBlockingIssues(fastPassCheckGates)
+  if (blocking.length > 0) {
+    logger.warn("Deep Chapter", "Stage 7.6 fast-pass detected state-delta or contract blocking issues; rolling back", {
+      scope: analysis.scope,
+      blockingCount: blocking.length,
+    })
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段7.6：终稿复核回滚",
+      `快速差异复核检出 ${blocking.length} 个状态/契约阻断问题，已自动回滚至阶段4-5已审查正文。`,
+    ))
+    return rollbackStage76ToReviewed(stage45, mergedReviewResults)
+  }
+
+  const preservedResults = mergedReviewResults.filter(
+    (item) => item.type !== "state_delta_light_check" && item.type !== "contract",
+  )
+  const finalReviewResults =
+    fastPassFindings.length > 0 || preservedResults.length !== mergedReviewResults.length
+      ? [...preservedResults, ...fastPassFindings]
+      : mergedReviewResults
+  const finalDecisionGates =
+    fastPassFindings.length > 0 || preservedResults.length !== mergedReviewResults.length
+      ? buildDecisionGates(
+          finalReviewResults,
+          stage45.retryCount,
+          undefined,
+          effectiveGenre,
+          true,
+          {
+            status: stage45.decisionGates.six_dim_status,
+            coreFailed: stage45.decisionGates.six_dim_core_failed,
+          },
+        )
+      : stage45.decisionGates
+
+  await callbacks.onCheckpoint?.(createResumeCheckpoint(
+    input,
+    stage45.revised ? "after_revision" : "after_review",
+    {
+      taskBrief,
+      draftContent,
+      reviewResults: finalReviewResults,
+      ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
+        ? { dimensionResults: stage45.dimensionResults }
+        : {}),
+      ...(stage45.revised ? { currentContent: deliveredContent, revisionReviewPending: false } : {}),
+      decisionGates: finalDecisionGates,
+      retryCount: stage45.retryCount,
+      semanticallyReviewedContent: deliveredContent,
+    },
+  ))
+  const passDetail = analysis.scope === "title_or_whitespace_only"
+    ? "阶段7.6：机械+差异快速复核通过（仅标题/空白微调，省去重复 6 维 LLM 复审）"
+    : `阶段7.6：机械+差异快速复核通过（局部微调 ${(analysis.changeRatio * 100).toFixed(2)}%，涉及 ${analysis.changedParagraphCount} 段，省去重复 6 维 LLM 复审）`
+  callbacks.onThinking?.(formatStageThinking("阶段7.6：终稿一致性复核通过", passDetail))
+  return {
+    deliveredContent,
+    finalDecisionGates,
+    finalReviewResults,
+    finalDimensionResults: stage45.dimensionResults,
+    finalSemanticallyReviewedContent: deliveredContent,
+  }
+}
+
+/** W1-02 / N-2v2 阶段7.6：当阶段7润色/规范化/标题处理改动已审正文时执行终稿一致性复核，轻改动走零 LLM 机械快审，异常或阻断时回滚。 */
 export async function runStage76FinalConsistencyReview(params: RunStage76Params): Promise<Stage76State> {
   const { novelConfig, stage45, mergedReviewResults, deliveredContent, partialReason, signal, callbacks } = params
   const fallbackState: Stage76State = {
@@ -409,11 +756,15 @@ export async function runStage76FinalConsistencyReview(params: RunStage76Params)
     return fallbackState
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
-  callbacks.onThinking?.(formatStageThinking(
-    "阶段7.6：终稿一致性复核",
-    "检测到阶段7润色/规范化/标题处理改动了正文，正在对最终交付稿执行一致性复核。",
-  ))
   try {
+    const fastPassResult = await tryFastPassStage76(params)
+    if (fastPassResult) {
+      return fastPassResult
+    }
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段7.6：终稿一致性复核",
+      "检测到阶段7润色/规范化/标题处理改动了正文，正在对最终交付稿执行一致性复核。",
+    ))
     return await evaluateStage76PostReview(params)
   } catch (err) {
     if (isCancellationError(err, signal)) {
@@ -547,6 +898,7 @@ export interface BuildDeepChapterResultParams {
   pipelineTimings: PipelineTimingSummary | undefined
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | undefined
   finalConsistencyReviewed?: boolean
+  budgetSummary?: ChapterBudgetSummary
 }
 
 /** 统一构造深章生成结果（含 manualHandoff 路径与常规交付路径）。 */
@@ -565,6 +917,7 @@ export function buildDeepChapterResult(params: BuildDeepChapterResultParams): De
     pipelineTimings,
     dimensionResults,
     finalConsistencyReviewed,
+    budgetSummary,
   } = params
   return {
     finalContent,
@@ -585,6 +938,7 @@ export function buildDeepChapterResult(params: BuildDeepChapterResultParams): De
       : {}),
     ...(pipelineTimings ? { pipelineTimings } : {}),
     ...(stage45.l9LiftReport ? { l9LiftReport: stage45.l9LiftReport } : {}),
+    ...(budgetSummary ? { budgetSummary } : {}),
     ...pickStage45DriftFields(stage45),
   }
 }

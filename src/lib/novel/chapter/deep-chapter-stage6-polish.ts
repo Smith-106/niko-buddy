@@ -27,6 +27,10 @@ import {
   checkSemanticPreservation,
   type SemanticPreservationResult,
 } from "../de-ai/de-ai-semantic-preservation"
+import {
+  compareOvercorrectionDelta,
+  type OvercorrectionDeltaReport,
+} from "../de-ai/anti-overcorrection-detector"
 import type {
   DeepChapterGenerationCallbacks,
   DeepChapterGenerationDeps,
@@ -82,6 +86,8 @@ export interface Stage6PolishResult {
   readonly metaLeakResult: Stage6MetaLeakResult
   readonly qualityGateReport: DocumentQualityGateResult
   readonly semanticPreservation?: SemanticPreservationResult
+  /** Wave 6 additive: 润色前后反矫枉过正增量诊断（严守 Anti-AI P1 不退化） */
+  readonly overcorrectionDelta?: OvercorrectionDeltaReport
   /** W1-4 additive: 逐条润色回执（挂草稿元数据，严守 Draft-first 与 .novel/status.json 单真源） */
   readonly editReceipt?: Stage6EditReceipt
 }
@@ -291,6 +297,27 @@ function buildSpanEditReceiptEntries(
   })
 }
 
+const STAGE6_OVERCORRECTION_PENALTY_ROLLBACK_THRESHOLD = 0.45
+
+function evaluateOvercorrectionRollback(
+  currentContent: string,
+  delta: OvercorrectionDeltaReport,
+): { readonly rollback: boolean; readonly reason?: string } {
+  if (!delta.regressed) return { rollback: false }
+  if (currentContent.trim().length < 30 || detectStage6MetaCommentaryLeak(currentContent).leaked) {
+    return { rollback: false }
+  }
+  const hasHighHit = delta.after.hits.some((hit) => hit.severity === "high")
+  if (delta.penaltyDelta < STAGE6_OVERCORRECTION_PENALTY_ROLLBACK_THRESHOLD && !hasHighHit) {
+    return { rollback: false }
+  }
+  const kinds = [...new Set(delta.after.hits.map((hit) => hit.kind))].join(",")
+  const reason =
+    `overcorrection_degradation:delta=+${delta.penaltyDelta.toFixed(2)},added=${delta.addedHitsCount}`
+    + (kinds ? `,kinds=${kinds}` : "")
+  return { rollback: true, reason }
+}
+
 function buildRolledBackResult(
   currentContent: string,
   knownProperNouns: readonly string[],
@@ -298,10 +325,23 @@ function buildRolledBackResult(
   callbacks: DeepChapterGenerationCallbacks,
   failedGate?: Stage6P0GateEvaluation,
   receiptEntries: readonly Stage6EditReceiptEntry[] = [],
+  overcorrectionDelta?: OvercorrectionDeltaReport,
 ): Stage6PolishResult {
-  logger.warn("DeepChapter", "Stage 6 P0 gate rolled back polish output", { reason })
+  const isOvercorrection = reason.startsWith("overcorrection_degradation:")
+  logger.warn(
+    "DeepChapter",
+    isOvercorrection
+      ? "Stage 6 anti-overcorrection gate rolled back polish output"
+      : "Stage 6 P0 gate rolled back polish output",
+    { reason },
+  )
   callbacks.onThinking?.(
-    formatStageThinking(STAGE6_STAGE_TITLE, `P0 门控阻断并自动回滚：${reason}`),
+    formatStageThinking(
+      STAGE6_STAGE_TITLE,
+      isOvercorrection
+        ? `反矫枉过正门控触发并自动回滚（保留润色前版本）：${reason}`
+        : `P0 门控阻断并自动回滚：${reason}`,
+    ),
   )
   return {
     content: currentContent,
@@ -315,6 +355,7 @@ function buildRolledBackResult(
     metaLeakResult: failedGate?.metaLeakResult ?? detectStage6MetaCommentaryLeak(currentContent),
     qualityGateReport: failedGate?.qualityGateReport ?? runDocumentQualityGate(currentContent),
     ...(failedGate?.semanticPreservation ? { semanticPreservation: failedGate.semanticPreservation } : {}),
+    ...(overcorrectionDelta ? { overcorrectionDelta } : {}),
     editReceipt: { contentSha256: "", edits: receiptEntries },
   }
 }
@@ -389,6 +430,20 @@ function applyStage6SpanEditsTrack(params: {
       buildSpanEditReceiptEntries(restoredEdits, { status: "rejected", reason }),
     )
   }
+  const overcorrectionDelta = compareOvercorrectionDelta(currentContent, editRes.markdown)
+  const overcorrectionCheck = evaluateOvercorrectionRollback(currentContent, overcorrectionDelta)
+  if (overcorrectionCheck.rollback) {
+    const reason = overcorrectionCheck.reason!
+    return buildRolledBackResult(
+      currentContent,
+      knownProperNouns,
+      reason,
+      callbacks,
+      gate,
+      buildSpanEditReceiptEntries(restoredEdits, { status: "rejected", reason }),
+      overcorrectionDelta,
+    )
+  }
   return {
     content: editRes.markdown,
     mode: "span_edits",
@@ -398,6 +453,7 @@ function applyStage6SpanEditsTrack(params: {
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
     semanticPreservation: gate.semanticPreservation,
+    overcorrectionDelta,
     editReceipt: { contentSha256: "", edits: buildSpanEditReceiptEntries(restoredEdits) },
   }
 }
@@ -437,6 +493,27 @@ function applyStage6PlainTextTrack(params: {
       }],
     )
   }
+  const overcorrectionDelta = compareOvercorrectionDelta(currentContent, candidate)
+  const overcorrectionCheck = evaluateOvercorrectionRollback(currentContent, overcorrectionDelta)
+  if (overcorrectionCheck.rollback) {
+    const reason = overcorrectionCheck.reason!
+    return buildRolledBackResult(
+      currentContent,
+      knownProperNouns,
+      reason,
+      callbacks,
+      gate,
+      [{
+        id: "plain-text-1",
+        before: currentContent.slice(0, 120),
+        after: candidate.slice(0, 120),
+        rule: "plain_text_compat",
+        status: "rejected",
+        reason,
+      }],
+      overcorrectionDelta,
+    )
+  }
   const unchanged = candidate === currentContent
   return {
     content: candidate,
@@ -447,6 +524,7 @@ function applyStage6PlainTextTrack(params: {
     metaLeakResult: gate.metaLeakResult,
     qualityGateReport: gate.qualityGateReport,
     semanticPreservation: gate.semanticPreservation,
+    overcorrectionDelta,
     editReceipt: {
       contentSha256: "",
       edits: [{

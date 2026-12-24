@@ -79,6 +79,14 @@ export interface CreateMainControlStewardToolsOptions {
   deps?: MainControlStewardToolsDeps
 }
 
+function markDeferredStewardTool(tool: Tool, searchHints: readonly string[]): Tool {
+  return {
+    ...tool,
+    deferLoading: true,
+    searchHints: [...new Set([...(tool.searchHints ?? []), ...searchHints])],
+  }
+}
+
 export function createMainControlStewardTools(
   projectPath: string,
   options: CreateMainControlStewardToolsOptions = {},
@@ -88,30 +96,42 @@ export function createMainControlStewardTools(
   return [
     createUiNavigateTool(projectPath, deps?.uiNavigate),
     createPlanningStudioTool(projectPath, autonomyMode, deps?.planning),
-    createWorldStudioTool(projectPath, autonomyMode, deps?.world),
-    createCharacterSoulStudioTool(projectPath, autonomyMode, deps?.character),
+    markDeferredStewardTool(
+      createWorldStudioTool(projectPath, autonomyMode, deps?.world),
+      ["世界与设定", "资产库", "正典图谱", "资料源", "题材模式", "world", "studio", "assets", "canon"],
+    ),
+    markDeferredStewardTool(
+      createCharacterSoulStudioTool(projectPath, autonomyMode, deps?.character),
+      ["灵魂光环", "角色声音", "声音绑定", "角色状态", "character", "soul", "voice", "studio"],
+    ),
     createReviewImpactStudioTool(projectPath, {
       autonomyMode,
       llmConfig: options.llmConfig,
       novelConfig: options.novelConfig,
       ...deps?.review,
     }),
-    createResearchCreativeStudioTool(projectPath, {
-      autonomyMode,
-      llmConfig: options.llmConfig,
-      novelConfig: options.novelConfig,
-      ...deps?.creative,
-    }),
-    createMaintenanceOpsStudioTool(projectPath, {
-      autonomyMode,
-      llmConfig: options.llmConfig,
-      novelConfig: options.novelConfig,
-      closureToolsDeps: options.closureToolsDeps,
-      projectToolsDeps: options.projectToolsDeps,
-      antigravitySubagentDeps: options.antigravitySubagentDeps,
-      ...deps?.ops,
-      enableProjectLifecycleTools: options.enableProjectLifecycleTools,
-      enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
-    }),
+    markDeferredStewardTool(
+      createResearchCreativeStudioTool(projectPath, {
+        autonomyMode,
+        llmConfig: options.llmConfig,
+        novelConfig: options.novelConfig,
+        ...deps?.creative,
+      }),
+      ["拆文库", "故事模拟", "标题工坊", "文风学习", "市场雷达", "research", "creative", "studio"],
+    ),
+    markDeferredStewardTool(
+      createMaintenanceOpsStudioTool(projectPath, {
+        autonomyMode,
+        llmConfig: options.llmConfig,
+        novelConfig: options.novelConfig,
+        closureToolsDeps: options.closureToolsDeps,
+        projectToolsDeps: options.projectToolsDeps,
+        antigravitySubagentDeps: options.antigravitySubagentDeps,
+        ...deps?.ops,
+        enableProjectLifecycleTools: options.enableProjectLifecycleTools,
+        enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
+      }),
+      ["运维", "备份恢复", "导出预检", "模型路由", "MCP管理", "回收站", "maintenance", "ops", "backup", "studio"],
+    ),
   ]
 }
