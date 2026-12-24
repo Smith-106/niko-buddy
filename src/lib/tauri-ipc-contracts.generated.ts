@@ -929,6 +929,7 @@ export interface McpTokenRotateResult {
   "tokenStatus": McpTokenStatus
   "ideConfigSynced": boolean
   "ideSyncWarning"?: string
+  "graceWindowSeconds": number
 }
 
 export interface McpTokenStatus {
@@ -1698,7 +1699,7 @@ export interface TauriIpcCommandContracts {
   "mcp_server_status": { args: Record<string, never>; result: McpServerStatus }
   "mcp_server_stop": { args: Record<string, never>; result: void }
   "mcp_server_token_status": { args: Record<string, never>; result: McpTokenStatus }
-  "mcp_server_write_antigravity_config": { args: { "profile"?: string | null; "dualProfile"?: boolean | null }; result: AntigravityMcpConfigWriteResult }
+  "mcp_server_write_antigravity_config": { args: { "profile"?: string | null; "dualProfile"?: boolean | null; "compact"?: boolean | null }; result: AntigravityMcpConfigWriteResult }
   "mcp_session_grant_auto": { args: { "sessionId": string }; result: void }
   "mcp_session_grant_full": { args: { "sessionId": string }; result: void }
   "mcp_session_revoke_auto": { args: { "sessionId": string }; result: void }
