@@ -7,6 +7,8 @@ interface Props {
   fallback?: ReactNode
   /** 当处于错误态且 resetKeys 浅比较变化时自动复位错误边界，正常切换不卸载子树。 */
   resetKeys?: readonly unknown[]
+  /** 子树渲染异常回调（如通知 fail-closed 宿主已崩溃）。 */
+  onError?: (error: Error, info: React.ErrorInfo) => void
 }
 
 function areResetKeysEqual(
@@ -44,6 +46,7 @@ export class ErrorBoundary extends Component<Props, State> {
       stack: error.stack,
       componentStack: info.componentStack,
     })
+    this.props.onError?.(error, info)
   }
 
   override componentDidUpdate(prevProps: Props) {

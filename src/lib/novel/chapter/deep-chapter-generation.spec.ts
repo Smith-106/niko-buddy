@@ -2626,12 +2626,16 @@ describe("coverage-100: fix-loop guards (emotion CB / continuity critical / regr
 
   it("rolls back a regressed revision to the previous candidate", async () => {
     const deps = createDeps([[blockingIssue], []])
+    const highSlopRevision = Array.from(
+      { length: 120 },
+      (_, idx) => `第${idx + 1}段：综上所述，然而，值得注意的是，这一切都显得理所当然。`,
+    ).join("\n")
     vi.mocked(deps.streamChat).mockImplementation(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
       const prompt = messagesPromptText(messages)
       const content = prompt.includes("简单审查") || prompt.includes("去AI味")
         ? chapterText("最终去AI味正文", 3000)
         : prompt.includes("返修")
-          ? "综上所述，然而，值得注意的是，这一切都显得理所当然。".repeat(200)
+          ? highSlopRevision
           : prompt.includes("正文")
             ? chapterText("干净初稿正文", 3000)
             : "写作任务书内容"
@@ -6576,6 +6580,8 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
           chapterNumber: 3,
           llmConfig,
           novelConfig: { ...novelConfig, autoGenerateChapterTitle: true },
+          // 本用例刻意注入 38 条 trace 以验证 >32 环形缓冲不截断，显式抬高预算上限避免自触发默认 28 次熔断
+          budgetLimits: { maxLlmCalls: 64, maxTotalTokens: 500_000 },
         },
         {},
         deps,

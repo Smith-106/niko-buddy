@@ -1379,7 +1379,7 @@ async fn clipper_returns_423_with_cors_when_app_is_locked_and_allows_after_unloc
     assert_eq!(resp_clip.status().as_u16(), 423);
     assert!(!proj_dir.join("sources").exists());
 
-    // 2. 恶意第三方 Origin 在锁定态仍返回 403，不泄露锁定状态
+    // 2. 恶意第三方 Origin 在锁定态仍返回 403，未认证 / 错令牌请求返回 401，绝不通过 423 泄露锁状态
     let resp_evil = srv
         .client
         .get(format!("{}/clipper/status", srv.base_url))
@@ -1389,6 +1389,25 @@ async fn clipper_returns_423_with_cors_when_app_is_locked_and_allows_after_unloc
         .await
         .unwrap();
     assert_eq!(resp_evil.status().as_u16(), 403);
+
+    let resp_no_auth = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", ext_origin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_no_auth.status().as_u16(), 401);
+
+    let resp_bad_auth = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer wrong-clip-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_bad_auth.status().as_u16(), 401);
 
     // 3. 解锁后放行
     crate::app_lock::__set_unlocked_for_test(true);

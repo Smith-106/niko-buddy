@@ -822,3 +822,175 @@ async fn manifest_only_startup_reconcile_prunes_stale_and_flags_drift() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn dim_mismatch_rebuild_consumes_only_rebuilt_pages_pending_entries() {
+    let dir = make_temp_project("dim-rebuild-pending-iso");
+    let pp = dir.to_string_lossy().to_string();
+
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-rebuilt".into(),
+        vec![chunk_input(0, "old dim2", vec![1.0, 0.0])],
+    )
+    .await
+    .unwrap();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-other".into(),
+        vec![chunk_input(0, "other dim2", vec![0.0, 1.0])],
+    )
+    .await
+    .unwrap();
+
+    append_reconcile_pending(&pp, "p-rebuilt", "digest-rebuilt");
+    append_reconcile_pending(&pp, "p-other", "digest-other");
+
+    // 仅传入 p-rebuilt 的新维度 (dim=4) 触发重建：只能消费 p-rebuilt 的 pending，严禁抹掉 p-other
+    let report = run_startup_reconcile(
+        pp.clone(),
+        vec![ExpectedChunkInput {
+            page_id: "p-rebuilt".into(),
+            chunk_index: 0,
+            chunk_text: "new dim4".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        }],
+    )
+    .await
+    .expect("dim rebuild should succeed");
+    assert_eq!(report.upserted_pages, vec!["p-rebuilt".to_string()]);
+    assert_eq!(report.pending_consumed, 1);
+
+    let remaining = read_reconcile_pending(&pp);
+    assert_eq!(
+        remaining.len(),
+        1,
+        "un-rebuilt page pending must be preserved: {remaining:?}"
+    );
+    assert_eq!(remaining[0].page_id, "p-other");
+    assert_eq!(remaining[0].digest, "digest-other");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn startup_reconcile_detects_exact_chunk_index_duplicate_and_shift_drift() {
+    let dir = make_temp_project("exact-chunk-idx-drift");
+    let pp = dir.to_string_lossy().to_string();
+
+    // 1) 同行数但 chunk_index 漂移：{0, 2} vs 期望 {0, 1}
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-shift".into(),
+        vec![
+            chunk_input(0, "s0", vec![1.0, 0.0]),
+            chunk_input(2, "s2", vec![0.0, 1.0]),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 2) 同行数但重复 chunk_index：{0, 0} vs 期望 {0, 1} 或 {0}
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-dup".into(),
+        vec![
+            chunk_input(0, "d0a", vec![1.0, 0.0]),
+            chunk_input(0, "d0b", vec![0.5, 0.5]),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let manifest = |page_id: &str, chunk_index: u32| ExpectedChunkInput {
+        page_id: page_id.into(),
+        chunk_index,
+        chunk_text: String::new(),
+        heading_path: String::new(),
+        embedding: vec![],
+    };
+
+    // manifest-only 巡检必须检出 p-shift ({0,2} != {0,1}) 与 p-dup ({0,0} != {0,1})，绝不误判为 unchanged
+    let drift_same_count = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            manifest("p-shift", 0),
+            manifest("p-shift", 1),
+            manifest("p-dup", 0),
+            manifest("p-dup", 1),
+        ],
+    )
+    .await
+    .expect("manifest drift check succeeds");
+    assert!(drift_same_count.unchanged_pages.is_empty());
+    assert_eq!(
+        drift_same_count.failed_pages,
+        vec!["p-dup".to_string(), "p-shift".to_string()]
+    );
+    assert_eq!(drift_same_count.drifted, 2);
+
+    // 即使期望集只有 {0}，p-dup 存在重复行 {0,0} (total_rows=2 != 1) 也必须被检出为漂移
+    let drift_dup_same_set = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            manifest("p-shift", 0),
+            manifest("p-shift", 2),
+            manifest("p-dup", 0),
+        ],
+    )
+    .await
+    .expect("dup row drift check succeeds");
+    assert_eq!(
+        drift_dup_same_set.unchanged_pages,
+        vec!["p-shift".to_string()]
+    );
+    assert_eq!(drift_dup_same_set.failed_pages, vec!["p-dup".to_string()]);
+    assert_eq!(drift_dup_same_set.drifted, 1);
+
+    // 完整预期数据重建后两页均收敛为精确 {0, 1} 且 drifted == 0
+    let fixed = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            ExpectedChunkInput {
+                page_id: "p-shift".into(),
+                chunk_index: 0,
+                chunk_text: "s0".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            },
+            ExpectedChunkInput {
+                page_id: "p-shift".into(),
+                chunk_index: 1,
+                chunk_text: "s1".into(),
+                heading_path: "# H".into(),
+                embedding: vec![0.0, 1.0],
+            },
+            ExpectedChunkInput {
+                page_id: "p-dup".into(),
+                chunk_index: 0,
+                chunk_text: "d0".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            },
+            ExpectedChunkInput {
+                page_id: "p-dup".into(),
+                chunk_index: 1,
+                chunk_text: "d1".into(),
+                heading_path: "# H".into(),
+                embedding: vec![0.0, 1.0],
+            },
+        ],
+    )
+    .await
+    .expect("full reconcile heals shift and dup drift");
+    assert_eq!(fixed.drifted, 0);
+    assert_eq!(
+        fixed.upserted_pages,
+        vec!["p-dup".to_string(), "p-shift".to_string()]
+    );
+    let actual = scan_actual_chunks(&pp).await.expect("scan healed chunks");
+    assert_eq!(actual.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

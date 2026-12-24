@@ -17,27 +17,43 @@
 
 import { getRecentDiagnosticLogs, type RecentDiagnosticLogsResponse } from "@/commands/diagnostics"
 import { isTauri } from "@/lib/platform"
+import { redactLogText } from "@/lib/redact-log-text"
 import { getRecentLogs, toErrorMessage, type LogEntry } from "@/lib/utils"
 import type { HealthReport, HealthItem } from "./health-check"
 
-// ── 脱敏器（统一，承接 MAJOR-3） ────────────────────────────────────────────
+// ── 脱敏器（统一，承接 MAJOR-3 / SEC-P0-3） ─────────────────────────────────
 
-/** 诊断包/日志/snippet 通用脱敏：URL/凭据/路径/用户名 全部遮蔽。 */
+/** 诊断包/日志/snippet 通用脱敏：先经规范 8 步日志脱敏，再覆写 URL/凭据/路径/用户名。 */
 export function sanitizeForBundle(input: string): string {
-  let s = String(input ?? "")
+  const raw = String(input ?? "")
+  const hadTripleStar = raw.includes("***")
+  let s = redactLogText(raw)
+  if (!hadTripleStar && s.includes("***")) {
+    s = s.replace(/\*\*\*/g, "[redacted]")
+  }
   // URL（含 query/凭据段）
   s = s.replace(/https?:\/\/[^\s"'`)\]]+/gi, "[url]")
-  // 凭据头/键值
+  // 完整 Authorization / Proxy-Authorization 凭据头（含 Bearer/Basic/Digest/Token/ApiKey 方案段）
   s = s.replace(
-    /(Bearer|Authorization|api[-_]?key|apikey|token|secret|password|passwd|credential)\s*[:=]?\s*[^\s"'`)\],&]+/gi,
+    /\b((?:proxy-)?authorization)\s*[:=]\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\s+)?[^\s"'`)\],&;]+/gi,
+    "$1:[redacted]",
+  )
+  // Cookie / Set-Cookie 整段请求/响应头（可包含多组分号分隔键值）
+  s = s.replace(/\b(set-cookie|cookie)\s*[:=]\s*[^\r\n"'`)\]]+/gi, "$1:[redacted]")
+  // 其余凭据头/键值
+  s = s.replace(
+    /\b(Bearer|x-goog-api-key|x-auth-token|x-api-key|api[-_]?key|apikey|token|secret|password|passwd|credential)\s*[:=]?\s*[^\s"'`)\],&]+/gi,
     "$1:[redacted]",
   )
   // Windows 绝对路径用户名段 C:/Users/<name>/ → C:/Users/[user]/
   s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"'`]+/gi, "$1[user]")
   // POSIX 家目录 /home/<name>/ /Users/<name>/
   s = s.replace(/(\/(?:home|Users)\/)[^\/\s"'`]+/g, "$1[user]")
-  // 裸 Bearer token / JWT-ish 长串
-  s = s.replace(/\b(eyJ[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{8,}|[A-Fa-f0-9]{32,})\b/g, "[redacted]")
+  // 裸 Bearer token / 服务商 API 密钥 / JWT-ish 长串
+  s = s.replace(
+    /\b(eyJ[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{16,}|[A-Fa-f0-9]{32,})\b/g,
+    "[redacted]",
+  )
   return s
 }
 

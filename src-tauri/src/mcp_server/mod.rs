@@ -707,9 +707,6 @@ async fn handle_mcp(
 ) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
-    if let Some(resp) = reject_if_app_locked(req_id) {
-        return resp;
-    }
     if body.len() > MAX_BODY_BYTES {
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=payload_too_large status=413 bytes={}",
@@ -726,6 +723,9 @@ async fn handle_mcp(
             Ok(pair) => pair,
             Err(resp) => return *resp,
         };
+    if let Some(resp) = reject_if_app_locked(req_id) {
+        return resp;
+    }
     let caller_token_profile = verified_auth.token_profile;
     let (requested_tool_naming, requested_exposure_mode) =
         match resolve_mcp_negotiation_headers(raw_query.as_deref(), &headers, req_id) {
@@ -851,14 +851,14 @@ async fn handle_mcp_delete(
 ) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
-    if let Some(resp) = reject_if_app_locked(req_id) {
-        return resp;
-    }
     let (verified_auth, _requested_profile) =
         match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
             Ok(pair) => pair,
             Err(resp) => return *resp,
         };
+    if let Some(resp) = reject_if_app_locked(req_id) {
+        return resp;
+    }
     let caller_token_profile = verified_auth.token_profile;
     let sid = headers
         .get("mcp-session-id")

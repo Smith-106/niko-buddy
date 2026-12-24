@@ -1,6 +1,8 @@
 import { isTauri } from "@/lib/platform"
 import type { Update } from "@tauri-apps/plugin-updater"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import { getRustAirGapMode } from "@/lib/tauri-fetch"
+import { isLocalAirGapEnabled } from "@/lib/privacy-consent"
 import { openExternalUrl } from "@/lib/open-external-url"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -46,6 +48,7 @@ export interface AppUpdateStatusEvent {
 
 export interface AppUpdateFlowOptions {
   mode?: "interactive" | "silent"
+  offlineMode?: boolean
   isPortable?: () => Promise<boolean>
   onResult?: (result: AppUpdateFlowResult) => void
   onStatus?: (event: AppUpdateStatusEvent) => void
@@ -322,6 +325,11 @@ export async function checkForAppUpdate(
 
   updateCheckStarted = true
   try {
+    // SEC-P0-1：离线/Rust 物理断网（Air-Gap）生效期间禁止发起任何应用更新检查外联。
+    if (options.offlineMode || isLocalAirGapEnabled() || (await getRustAirGapMode())) {
+      logger.info("app-updater", "skipping app update check while offline/air-gap mode is active")
+      return null
+    }
     const { check } = await import("@tauri-apps/plugin-updater")
     const result = await runAppUpdateFlow({
       isTauri: true,

@@ -186,4 +186,31 @@ describe("MonacoDiffEditor (Lightweight Myers DiffEditor)", () => {
       expect(root).toHaveAttribute("data-theme", "dark")
     })
   })
+
+  it("AI-P1-5: caps chapter-wide inline char-diff budget on large chapters (>80 replaced lines) and falls back cleanly to line highlight", () => {
+    const lineCount = 110
+    const originalLines = Array.from({ length: lineCount }, (_, i) => `第${i + 1}行公共前缀旧句子片段`)
+    const modifiedLines = Array.from({ length: lineCount }, (_, i) => `第${i + 1}行公共前缀新句子片段`)
+
+    const { container } = render(
+      <MonacoDiffEditor
+        original={originalLines.join("\n")}
+        modified={modifiedLines.join("\n")}
+      />,
+    )
+
+    const replaceRows = container.querySelectorAll('[data-diff-row-type="replace"]')
+    expect(replaceRows).toHaveLength(lineCount)
+
+    // 前 80 行预算内走字符级 diff（仅差异字被 <del>/<ins> 包裹，而非整行）
+    const firstRowDel = replaceRows[0]?.querySelector("del")?.textContent
+    expect(firstRowDel).toBe("旧")
+
+    // 超出 80 行全章 inline diff 预算后，优雅降级为整行高亮（不再生成 <del>/<ins> 字符级 diff），不阻塞主线程
+    const overBudgetRow = replaceRows[90]
+    expect(overBudgetRow?.querySelector("del")).toBeNull()
+    expect(overBudgetRow?.querySelector("ins")).toBeNull()
+    expect(overBudgetRow?.textContent).toContain(originalLines[90])
+    expect(overBudgetRow?.textContent).toContain(modifiedLines[90])
+  })
 })

@@ -277,4 +277,34 @@ describe("review-pack-bridge (T24 核心规则包生产消费桥)", () => {
     expect(offRes.evaluation.stackResult.shortCircuited).toBe(true)
     expect(offRes.extraAntiAiFindings).toEqual([])
   })
+
+  it("AI-P2: evaluatePostReviewWithCorePacks 将可选 genre 透传至 composeCoreRulePacks 与质量六维诊断", () => {
+    const scifiText = "穿梭机驶离停机坪，工程师校准曲率星门与量子密钥，生态穹顶下闪过冷白光。"
+    const withGenre = evaluatePostReviewWithCorePacks({
+      chapterContent: scifiText,
+      combinedFindings: [],
+      gateOverrides: [],
+      llmFindings: [],
+      genre: "科幻",
+    })
+    const withoutGenre = evaluatePostReviewWithCorePacks({
+      chapterContent: scifiText,
+      combinedFindings: [],
+      gateOverrides: [],
+      llmFindings: [],
+    })
+
+    const extractAnchorCount = (findings: ReadonlyArray<{ ruleId: string; message: string }>): number => {
+      const hit = findings.find((f) => f.ruleId === "quality-feature.worldbuilding-immersion")
+      expect(hit).toBeDefined()
+      const m = hit!.message.match(/(\d+)\s*处/)
+      expect(m).not.toBeNull()
+      return Number(m![1])
+    }
+
+    const countWithGenre = extractAnchorCount(withGenre.stackResult.allFindings)
+    const countWithoutGenre = extractAnchorCount(withoutGenre.stackResult.allFindings)
+    expect(countWithGenre).toBeGreaterThanOrEqual(3)
+    expect(countWithGenre).toBeGreaterThan(countWithoutGenre)
+  })
 })

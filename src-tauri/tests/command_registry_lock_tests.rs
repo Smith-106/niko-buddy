@@ -460,6 +460,7 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
             json!({"projectId": "p", "entities": []}),
         ),
         ("safe_fetch_web_page", json!({"url": "https://example.com"})),
+        ("set_air_gap_mode", json!({"enabled": true})),
         ("reference_pack_inspect", json!({"packPath": "p"})),
         (
             "reference_pack_search",

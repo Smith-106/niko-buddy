@@ -506,10 +506,16 @@ where
                             &pages_for_rebuild,
                         )
                         .await?;
+                        let rebuilt_page_set: HashSet<&str> =
+                            rebuilt_pages.iter().map(String::as_str).collect();
+                        let rebuilt_checked_entries: HashSet<(String, String)> = checked_entries
+                            .into_iter()
+                            .filter(|(pid, _)| rebuilt_page_set.contains(pid.as_str()))
+                            .collect();
                         let empty_drift = HashSet::new();
                         let pending_consumed = consume_checked_pending_entries_async(
                             &project_path,
-                            &checked_entries,
+                            &rebuilt_checked_entries,
                             &empty_drift,
                         )
                         .await

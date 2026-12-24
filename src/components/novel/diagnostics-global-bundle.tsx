@@ -134,16 +134,12 @@ function GlobalBundlePreviewCard({
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground">
-          {t("components.novelFinal.diagnosticsCenter.globalBundleCardTitle", {
-            defaultValue: "全局诊断包预览（无项目模式）",
-          })}
+          {t("components.novelFinal.diagnosticsCenter.globalBundleCardTitle")}
         </h3>
       </div>
       <div className="space-y-1">
         <p data-testid="global-bundle-meta-summary" className="text-foreground">
           {t("components.novelFinal.diagnosticsCenter.globalBundleMetaSummary", {
-            defaultValue:
-              "前端日志 {{frontendCount}} 条 · Rust 日志 {{rustLogCount}} 条 · 崩溃记录 {{panicCount}} 条",
             frontendCount,
             rustLogCount,
             panicCount,
@@ -228,7 +224,6 @@ async function runBrowserGlobalBundleExport(params: {
   }
   triggerBrowserJsonDownload(GLOBAL_BUNDLE_DEFAULT_FILENAME, serialized)
   return t("components.novelFinal.diagnosticsCenter.globalBundleBrowserDownloaded", {
-    defaultValue: "已触发浏览器下载：{{filename}}",
     filename: GLOBAL_BUNDLE_DEFAULT_FILENAME,
   })
 }
@@ -318,9 +313,7 @@ export function GlobalDiagnosticsBundleGate({ noProjectText }: { noProjectText: 
         title={t("components.novelFinal.diagnosticsCenter.title")}
         description={noProjectText}
         primaryAction={{
-          label: t("components.novelFinal.diagnosticsCenter.globalBundleButton", {
-            defaultValue: "导出全局诊断包（无项目模式）",
-          }),
+          label: t("components.novelFinal.diagnosticsCenter.globalBundleButton"),
           onClick: handlePreviewGlobal,
           testId: "global-bundle-preview-btn",
           icon: <Download className="h-3.5 w-3.5" />,

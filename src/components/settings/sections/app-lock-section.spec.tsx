@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { AppLockSection } from "./app-lock-section"
-import { APP_LOCK_NOW_EVENT } from "@/lib/app-lock-idle"
+import { APP_LOCK_NOW_EVENT, notifyAppLockStateChanged } from "@/lib/app-lock-idle"
 import { useWikiStore } from "@/stores/wiki-store"
 
 const APP_LOCK_IDLE_STORAGE_KEY = "niko.appLock.idleMinutes"
@@ -211,5 +211,26 @@ describe("AppLockSection", () => {
     fireEvent.click(screen.getByTestId("app-lock-lock-now"))
     expect(onLockNow).toHaveBeenCalledTimes(1)
     window.removeEventListener(APP_LOCK_NOW_EVENT, onLockNow)
+  })
+
+  it("P2: 监听 APP_LOCK_STATE_CHANGED_EVENT 切换为 unlocked 时自动重新探测凭据库密钥状态", async () => {
+    mocks.lockState.mockResolvedValueOnce("locked")
+    render(<AppLockSection />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-section-status")).toHaveTextContent("statusLocked")
+    })
+    // 锁定状态下尚未探测凭据库
+    expect(mocks.invokeTyped).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("app-lock-vault-status")).toBeNull()
+
+    mocks.invokeTyped.mockResolvedValueOnce(true)
+    notifyAppLockStateChanged("unlocked")
+
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-section-status")).toHaveTextContent("statusUnlocked")
+      expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultProtected")
+    })
+    expect(mocks.invokeTyped).toHaveBeenCalledWith("vault_has_any_llm_key")
   })
 })

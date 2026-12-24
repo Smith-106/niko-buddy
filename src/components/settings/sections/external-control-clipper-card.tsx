@@ -21,7 +21,7 @@ export interface ExternalControlClipperCardProps {
   loadEnabled?: boolean
 }
 
-const EXTENSION_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
+const EXTENSION_ID_PATTERN = /^[A-Za-z0-9-]{16,64}$/
 
 function useExternalControlClipper(loadEnabled: boolean) {
   const { t } = useTranslation()

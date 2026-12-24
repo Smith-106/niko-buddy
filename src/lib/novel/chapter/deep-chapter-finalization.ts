@@ -1,5 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { isRequestCancelledError, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import fastDiff from "fast-diff"
 import { computeMyersDiff } from "@/lib/myers-diff"
 import {
   LlmRequestTraceCollector,
@@ -40,7 +41,7 @@ import {
 } from "./chapter-budget-guard"
 import { buildDecisionGates, collectBlockingIssues } from "./deep-chapter-decision-gates"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
-import { loadCharacterProperNounContext } from "./deep-chapter-review-repair-helpers"
+import { loadCharacterProperNounContextDetailed } from "./deep-chapter-review-repair-helpers"
 import {
   USER_ABORT_MESSAGE,
   applyChapterContractCheck,
@@ -215,12 +216,30 @@ export function createTrackedGenerationSession(
   const budgetTracker = new ChapterBudgetTracker(budgetLimits ?? DEFAULT_CHAPTER_BUDGET_LIMITS)
   const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
   const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+  // 追踪正在通过 trackedDeps.streamChat 执行的调用，避免与 subscribeLlmRequestTrace 重复计次，
+  // 同时确保绕过 trackedDeps.streamChat 的直连 llm-client 调用（审查/6维/分镜/标题）全部记入预算。
+  const inFlightTrackedCalls: Array<{
+    matchedTrace: boolean
+    traceInputTokens?: number
+    traceOutputTokens?: number
+  }> = []
   let unsubscribeLlmTrace: (() => void) | undefined
   if (typeof deps.subscribeLlmRequestTrace === "function") {
     try {
       const maybeUnsub = deps.subscribeLlmRequestTrace((trace) => {
         if (trace.traceRunId === llmTraceRunId) {
           subscribedCollector.record(trace)
+          const pending = inFlightTrackedCalls.find((entry) => !entry.matchedTrace)
+          if (pending) {
+            pending.matchedTrace = true
+            pending.traceInputTokens = trace.inputTokens ?? trace.prefixEstimatedTokens
+            pending.traceOutputTokens = trace.outputTokens
+          } else {
+            budgetTracker.recordCall({
+              inputTokens: trace.inputTokens ?? trace.prefixEstimatedTokens,
+              outputTokens: trace.outputTokens,
+            })
+          }
         }
       })
       if (typeof maybeUnsub === "function") {
@@ -249,15 +268,21 @@ export function createTrackedGenerationSession(
         ? requestOverrides
         : { ...requestOverrides, traceRunId: llmTraceRunId }
       const wrappedCallbacks = createWrappedStreamCallbacks(streamCallbacks, traceState)
+      const inFlightEntry: { matchedTrace: boolean; traceInputTokens?: number; traceOutputTokens?: number } = {
+        matchedTrace: false,
+      }
+      inFlightTrackedCalls.push(inFlightEntry)
       try {
         await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, overridesWithTrace)
       } catch (err) {
         traceState.status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
         throw err
       } finally {
+        const idx = inFlightTrackedCalls.indexOf(inFlightEntry)
+        if (idx >= 0) inFlightTrackedCalls.splice(idx, 1)
         budgetTracker.recordCall({
-          inputTokens: traceState.inputTokens,
-          outputTokens: traceState.outputTokens,
+          inputTokens: traceState.inputTokens ?? inFlightEntry.traceInputTokens,
+          outputTokens: traceState.outputTokens ?? inFlightEntry.traceOutputTokens,
           fallbackInputChars: inputChars,
           fallbackOutputChars: traceState.outputChars,
         })
@@ -449,9 +474,14 @@ const STAGE7_LEADING_H1_RE = /^#[ \t]+[^\n]*(?:\n+|$)/
 const STAGE7_LEADING_CHAPTER_LABEL_RE = /^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*章(?:[：:\s][^\n]{0,40})?(?:\n+|$)/
 const STAGE7_MINOR_COSMETIC_MIN_CHARS = 600
 const STAGE7_MINOR_COSMETIC_MIN_PARAGRAPHS = 4
-const STAGE7_MINOR_COSMETIC_MAX_RATIO = 0.02
+const STAGE7_MINOR_COSMETIC_MAX_RATIO = 0.01
+const STAGE7_MINOR_COSMETIC_MAX_NON_PUNCT_CHARS = 12
 const STAGE7_MINOR_COSMETIC_MAX_CHANGED_PARAGRAPHS = 2
-const LEVENSHTEIN_MAX_CELLS = 40_000
+const STAGE7_PUNCT_OR_SPACE_RE = /[\s\u3000，,。\.！？!?；;：:、…—·\-()（）【】\[\]「」『』“”"'《》<>]/g
+const STAGE7_CLAUSE_PUNCT_RE = /[，,。\.！？!?；;：:]/
+const STAGE7_NUMERAL_RE = /[0-9０-９零〇一二两三四五六七八九十百千万亿半]/
+const STAGE7_SUBSTANTIVE_EDIT_RE =
+  /(?:杀|斩|死|亡|灭|诛|活|生|救|放|逃|俘|捕|擒|降|叛|盟|战|胜|败|伤|残|废|毒|治|愈|醒|昏|毁|断|碎|破|裂|封|解|夺|赠|予|失|得|丢|捡|偷|买|卖|借|还|婚|嫁|娶|离|孕|产|拜|逐|升|跌|落|突|晋|阶|层|境|期|重|品|级|榜|宗|门|派|宫|阁|殿|府|城|州|界|国|朝|军|营|卫|长|老|主|王|帝|尊|圣|仙|魔|妖|鬼|神|剑|刀|枪|鼎|炉|丹|药|符|阵|印|令|玉|碑|诀|功|法|术|道|魂|脉|骨|血|命|契|约|誓|仇|恩|爱|恨|信|疑|谎|真|假|对|错|是|非|有|无|能|否|敢|肯|愿|必|须|绝|永|未|没|不|别|勿|禁|许|准|早|晚|先|后|前|昨|今|明|年|月|日|天|时|刻|辰|秒|分|里|丈|尺|寸|斤|钱|银|金|灵|币|元|块|[A-Z][a-zA-Z0-9_-]*)/
 
 function stripLeadingTitleHeading(text: string): string {
   const normalized = text.replace(/\r\n/g, "\n").trimStart()
@@ -472,54 +502,59 @@ function splitNormalizedBodyParagraphs(bodyText: string): string[] {
     .filter((line) => line.length > 0)
 }
 
-function computeLineCharEditDistance(a: string, b: string): number {
-  if (a === b) return 0
-  let prefix = 0
-  const minLen = Math.min(a.length, b.length)
-  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) {
-    prefix += 1
-  }
-  let suffix = 0
-  const maxSuffix = minLen - prefix
-  while (
-    suffix < maxSuffix
-    && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
-  ) {
-    suffix += 1
-  }
-  const remA = a.slice(prefix, a.length - suffix)
-  const remB = b.slice(prefix, b.length - suffix)
-  const n = remA.length
-  const m = remB.length
-  if (n === 0) return m
-  if (m === 0) return n
-  if (n * m > LEVENSHTEIN_MAX_CELLS) {
-    return Math.max(n, m)
-  }
-  let prev = new Int32Array(m + 1)
-  let curr = new Int32Array(m + 1)
-  for (let j = 0; j <= m; j += 1) prev[j] = j
-  for (let i = 1; i <= n; i += 1) {
-    curr[0] = i
-    const ca = remA.charCodeAt(i - 1)
-    for (let j = 1; j <= m; j += 1) {
-      const cost = ca === remB.charCodeAt(j - 1) ? 0 : 1
-      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
-    }
-    const tmp = prev
-    prev = curr
-    curr = tmp
-  }
-  return prev[m]!
+function tokenHasSubstantiveRisk(raw: string, nonPunct: string, isUnpaired: boolean): boolean {
+  if (!nonPunct) return false
+  if (STAGE7_NUMERAL_RE.test(nonPunct) || STAGE7_SUBSTANTIVE_EDIT_RE.test(nonPunct)) return true
+  if (STAGE7_CLAUSE_PUNCT_RE.test(raw)) return true
+  return isUnpaired && nonPunct.length >= 4
 }
 
-function measureParagraphDiffMetrics(
+function inspectSingleParagraphDiff(
+  beforeLine: string,
+  afterLine: string,
+): { changedChars: number; changedNonPunctChars: number; hasSubstantiveToken: boolean } {
+  if (beforeLine === afterLine) {
+    return { changedChars: 0, changedNonPunctChars: 0, hasSubstantiveToken: false }
+  }
+  const chunks = fastDiff(beforeLine, afterLine)
+  let changedChars = 0
+  let changedNonPunctChars = 0
+  let hasSubstantiveToken = false
+  for (let i = 0; i < chunks.length; i += 1) {
+    const [op, text] = chunks[i]!
+    if (op === fastDiff.EQUAL) continue
+    const next = chunks[i + 1]
+    if (op === fastDiff.DELETE && next?.[0] === fastDiff.INSERT) {
+      const insText = next[1]
+      const delNonPunct = text.replace(STAGE7_PUNCT_OR_SPACE_RE, "")
+      const insNonPunct = insText.replace(STAGE7_PUNCT_OR_SPACE_RE, "")
+      changedChars += Math.max(text.length, insText.length)
+      changedNonPunctChars += Math.max(delNonPunct.length, insNonPunct.length)
+      if (tokenHasSubstantiveRisk(text, delNonPunct, false) || tokenHasSubstantiveRisk(insText, insNonPunct, false)) {
+        hasSubstantiveToken = true
+      }
+      i += 1
+      continue
+    }
+    const nonPunct = text.replace(STAGE7_PUNCT_OR_SPACE_RE, "")
+    changedChars += text.length
+    changedNonPunctChars += nonPunct.length
+    if (tokenHasSubstantiveRisk(text, nonPunct, true)) {
+      hasSubstantiveToken = true
+    }
+  }
+  return { changedChars, changedNonPunctChars, hasSubstantiveToken }
+}
+
+function measureParagraphDiffTokens(
   beforeLines: readonly string[],
   afterLines: readonly string[],
-): { changedChars: number; changedParagraphCount: number } {
+): { changedChars: number; changedNonPunctChars: number; changedParagraphCount: number; hasSubstantiveToken: boolean } {
   const diff = computeMyersDiff(beforeLines.join("\n"), afterLines.join("\n"))
   let changedChars = 0
+  let changedNonPunctChars = 0
   let changedParagraphCount = 0
+  let hasSubstantiveToken = false
   for (let i = 0; i < diff.length; i += 1) {
     const hunk = diff[i]!
     if (hunk.type === "equal") continue
@@ -527,28 +562,42 @@ function measureParagraphDiffMetrics(
     if (hunk.type === "delete" && next?.type === "insert") {
       const delLines = hunk.text.split("\n")
       const insLines = next.text.split("\n")
+      if (delLines.length !== insLines.length) hasSubstantiveToken = true
       const pairCount = Math.min(delLines.length, insLines.length)
       changedParagraphCount += Math.max(delLines.length, insLines.length)
       for (let p = 0; p < pairCount; p += 1) {
-        changedChars += computeLineCharEditDistance(delLines[p]!, insLines[p]!)
+        const res = inspectSingleParagraphDiff(delLines[p]!, insLines[p]!)
+        changedChars += res.changedChars
+        changedNonPunctChars += res.changedNonPunctChars
+        if (res.hasSubstantiveToken) hasSubstantiveToken = true
       }
-      for (let p = pairCount; p < delLines.length; p += 1) changedChars += delLines[p]!.length
-      for (let p = pairCount; p < insLines.length; p += 1) changedChars += insLines[p]!.length
+      for (let p = pairCount; p < delLines.length; p += 1) {
+        changedChars += delLines[p]!.length
+        changedNonPunctChars += delLines[p]!.replace(STAGE7_PUNCT_OR_SPACE_RE, "").length
+      }
+      for (let p = pairCount; p < insLines.length; p += 1) {
+        changedChars += insLines[p]!.length
+        changedNonPunctChars += insLines[p]!.replace(STAGE7_PUNCT_OR_SPACE_RE, "").length
+      }
       i += 1
       continue
     }
     const lines = hunk.text.split("\n")
+    hasSubstantiveToken = true
     changedParagraphCount += lines.length
-    for (const line of lines) changedChars += line.length
+    for (const line of lines) {
+      changedChars += line.length
+      changedNonPunctChars += line.replace(STAGE7_PUNCT_OR_SPACE_RE, "").length
+    }
   }
-  return { changedChars, changedParagraphCount }
+  return { changedChars, changedNonPunctChars, changedParagraphCount, hasSubstantiveToken }
 }
 
-function collectStage7MechanicalP0Violations(
+function collectStage7MechanicalChecks(
   beforeReviewed: string,
   afterDelivered: string,
   knownProperNouns?: readonly string[],
-): string[] {
+): { mechanicalP0Violations: string[]; semanticViolationCount: number } {
   const violations: string[] = []
   const nouns = knownProperNouns ?? []
   const properNounCheck = verifyProperNounInvariance(beforeReviewed, afterDelivered, nouns)
@@ -579,7 +628,10 @@ function collectStage7MechanicalP0Violations(
   if (detectGarbledTextFault(afterDelivered)) {
     violations.push("garbled_text_fault")
   }
-  return violations
+  return {
+    mechanicalP0Violations: violations,
+    semanticViolationCount: semanticPreservation.violations.length,
+  }
 }
 
 /** 确定性评估阶段7改动范围与机械 P0 完整性（零 LLM），用于阶段7.6 差异分级快速通道。 */
@@ -587,8 +639,9 @@ function classifyStage7ChangeScope(
   beforeReviewed: string,
   afterDelivered: string,
   knownProperNouns?: readonly string[],
+  properNounGuardReliable = true,
 ): Stage7ChangeScopeAnalysis {
-  const mechanicalP0Violations = collectStage7MechanicalP0Violations(
+  const { mechanicalP0Violations, semanticViolationCount } = collectStage7MechanicalChecks(
     beforeReviewed,
     afterDelivered,
     knownProperNouns,
@@ -609,13 +662,20 @@ function classifyStage7ChangeScope(
     }
   }
 
-  const { changedChars, changedParagraphCount } = measureParagraphDiffMetrics(beforeLines, afterLines)
+  const { changedChars, changedNonPunctChars, changedParagraphCount, hasSubstantiveToken } =
+    measureParagraphDiffTokens(beforeLines, afterLines)
   const totalChars = Math.max(1, bodyBefore.length, bodyAfter.length)
   const changeRatio = changedChars / totalChars
+  const nouns = knownProperNouns ?? []
+  const nounGuardSatisfied = properNounGuardReliable && (changedNonPunctChars === 0 || nouns.length > 0)
   const isMinorCosmetic =
-    bodyBefore.length >= STAGE7_MINOR_COSMETIC_MIN_CHARS
+    nounGuardSatisfied
+    && semanticViolationCount === 0
+    && !hasSubstantiveToken
+    && bodyBefore.length >= STAGE7_MINOR_COSMETIC_MIN_CHARS
     && bodyAfter.length >= STAGE7_MINOR_COSMETIC_MIN_CHARS
     && totalParagraphs >= STAGE7_MINOR_COSMETIC_MIN_PARAGRAPHS
+    && changedNonPunctChars <= STAGE7_MINOR_COSMETIC_MAX_NON_PUNCT_CHARS
     && changeRatio <= STAGE7_MINOR_COSMETIC_MAX_RATIO
     && changedParagraphCount <= STAGE7_MINOR_COSMETIC_MAX_CHANGED_PARAGRAPHS
 
@@ -636,12 +696,17 @@ async function tryFastPassStage76(params: RunStage76Params): Promise<Stage76Stat
   if (stage45.semanticallyReviewedContent !== stage45.currentContent) {
     return null
   }
-  const { knownProperNouns } = await loadCharacterProperNounContext(
+  const { knownProperNouns, characterStatesReliable } = await loadCharacterProperNounContextDetailed(
     input.projectPath,
     input.chapterNumber,
     contextPack,
   )
-  const analysis = classifyStage7ChangeScope(stage45.currentContent, deliveredContent, knownProperNouns)
+  const analysis = classifyStage7ChangeScope(
+    stage45.currentContent,
+    deliveredContent,
+    knownProperNouns,
+    characterStatesReliable,
+  )
   if (analysis.scope === "substantive") {
     return null
   }

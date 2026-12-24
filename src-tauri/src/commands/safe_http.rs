@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,32 +68,37 @@ pub fn set_air_gap_mode_enabled(enabled: bool) {
 
 #[derive(Default)]
 pub struct SafeHttpState {
-    active: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    active: Arc<Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>>,
+    next_seq: AtomicU64,
 }
 
 impl SafeHttpState {
     pub fn stop_sync(&self) {
         let mut guard = lock_recover(&self.active);
-        for (_, handle) in guard.drain() {
+        for (_, (_, handle)) in guard.drain() {
             handle.abort();
         }
     }
 
-    fn insert(&self, request_id: String, handle: tokio::task::AbortHandle) {
+    fn insert(&self, request_id: String, handle: tokio::task::AbortHandle) -> u64 {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let mut guard = lock_recover(&self.active);
-        if let Some(prev) = guard.insert(request_id, handle) {
+        if let Some((_, prev)) = guard.insert(request_id, (seq, handle)) {
             prev.abort();
         }
+        seq
     }
 
-    fn remove(&self, request_id: &str) {
+    fn remove(&self, request_id: &str, seq: u64) {
         let mut guard = lock_recover(&self.active);
-        guard.remove(request_id);
+        if guard.get(request_id).is_some_and(|(s, _)| *s == seq) {
+            guard.remove(request_id);
+        }
     }
 
     fn cancel(&self, request_id: &str) -> bool {
         let mut guard = lock_recover(&self.active);
-        if let Some(handle) = guard.remove(request_id) {
+        if let Some((_, handle)) = guard.remove(request_id) {
             handle.abort();
             true
         } else {
@@ -192,7 +197,7 @@ fn is_cloud_metadata_host(host: &str) -> bool {
 }
 
 /// 判断主机名或 IP 字面量是否为严格本地回环地址（`localhost` / `127.0.0.0/8` / `[::1]`）。
-fn is_loopback_http_hostname(host: &str) -> bool {
+pub(crate) fn is_loopback_http_hostname(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if trimmed == "localhost" || trimmed == "[::1]" || trimmed == "::1" {
         return true;
@@ -565,16 +570,15 @@ where
     execute_safe_http_request_dyn(req, &mut boxed, &mut emit).await
 }
 
-/// Enforces physical Air-Gap / offline transport blocking for a request hop.
+/// Enforces physical Air-Gap / offline transport blocking for a parsed URL.
 ///
 /// When Air-Gap mode is active, only strict loopback hosts (`localhost`, `127.0.0.0/8`, `[::1]`)
 /// are permitted; every public HTTPS host and non-loopback LAN/RFC1918/mDNS host is rejected.
-fn enforce_air_gap_policy(validated: &ValidatedOutboundUrl) -> Result<(), String> {
+pub(crate) fn enforce_air_gap_url(url: &reqwest::Url) -> Result<(), String> {
     if !is_air_gap_mode_enabled() {
         return Ok(());
     }
-    let raw_host = validated
-        .url
+    let raw_host = url
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
@@ -587,6 +591,11 @@ fn enforce_air_gap_policy(validated: &ValidatedOutboundUrl) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// Enforces physical Air-Gap / offline transport blocking for a request hop.
+fn enforce_air_gap_policy(validated: &ValidatedOutboundUrl) -> Result<(), String> {
+    enforce_air_gap_url(&validated.url)
 }
 
 /// Strictly resolves a `vault_auth` descriptor into a `(header_name, header_value)` pair.
@@ -756,14 +765,28 @@ async fn execute_safe_http_request_dyn(
         .trim()
         .to_ascii_uppercase();
     let mut current_headers = req.headers.unwrap_or_default();
-    if let Some(vault_auth) = req.vault_auth {
+    let vault_auth_plaintext_loopback = if let Some(vault_auth) = req.vault_auth {
+        let is_https = current_validated.url.scheme() == "https";
+        let is_loopback = current_validated
+            .url
+            .host_str()
+            .is_some_and(is_loopback_http_hostname);
+        if !is_https && !is_loopback {
+            return Err(
+                "[SEC-VAULT-AUTH] Refusing to send vault credentials over plaintext non-loopback HTTP (use https:// or a loopback host)."
+                    .to_string(),
+            );
+        }
         let (hdr_name, hdr_val) =
             crate::panic_guard::run_guarded_blocking("safe_http_vault_auth", move || {
                 resolve_vault_auth_header(&vault_auth)
             })
             .await?;
         apply_vault_auth_header(&mut current_headers, hdr_name, hdr_val);
-    }
+        !is_https
+    } else {
+        false
+    };
     let mut current_body = match req.body_base64 {
         Some(b64) if !b64.is_empty() => Some(
             base64::engine::general_purpose::STANDARD
@@ -780,7 +803,19 @@ async fn execute_safe_http_request_dyn(
             validate_proxy_hop_policy(&current_validated)?;
             None
         } else {
-            resolve_and_validate_addrs_dyn(&current_validated, resolver).await?
+            let addrs = resolve_and_validate_addrs_dyn(&current_validated, resolver).await?;
+            if hop == 0
+                && vault_auth_plaintext_loopback
+                && addrs
+                    .as_deref()
+                    .is_some_and(|list| list.iter().any(|addr| !addr.ip().is_loopback()))
+            {
+                return Err(
+                    "[SEC-VAULT-AUTH] Refusing to send vault credentials over plaintext HTTP when DNS resolves to a non-loopback IP."
+                        .to_string(),
+                );
+            }
+            addrs
         };
         let client = build_hop_client(&current_validated, pinned.as_deref(), req.timeout_ms)?;
         let request_builder = build_hop_request(
@@ -868,9 +903,9 @@ pub async fn safe_http_fetch(
             }
             result
         });
-        state.insert(request_id.clone(), join.abort_handle());
+        let seq = state.insert(request_id.clone(), join.abort_handle());
         let outcome = join.await;
-        state.remove(&request_id);
+        state.remove(&request_id, seq);
         match outcome {
             Ok(inner) => inner,
             Err(join_err) if join_err.is_cancelled() => Err("AbortError: request cancelled".into()),
@@ -896,6 +931,7 @@ pub async fn safe_http_cancel(
 #[tauri::command]
 pub async fn set_air_gap_mode(enabled: bool) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("set_air_gap_mode", async move {
+        crate::app_lock::require_unlocked_async().await?;
         set_air_gap_mode_enabled(enabled);
         Ok(is_air_gap_mode_enabled())
     })
@@ -909,6 +945,42 @@ pub async fn get_air_gap_mode() -> Result<bool, String> {
         Ok(is_air_gap_mode_enabled())
     })
     .await
+}
+
+#[cfg(test)]
+static SHARED_AIR_GAP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) struct AirGapTestGuard {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl AirGapTestGuard {
+    pub(crate) async fn enabled_async() -> Self {
+        let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
+        set_air_gap_mode_enabled(true);
+        Self { _lock: lock }
+    }
+
+    pub(crate) fn enabled_sync() -> Self {
+        let lock = SHARED_AIR_GAP_TEST_LOCK.blocking_lock();
+        set_air_gap_mode_enabled(true);
+        Self { _lock: lock }
+    }
+
+    pub(crate) async fn lock_async() -> Self {
+        let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
+        set_air_gap_mode_enabled(false);
+        Self { _lock: lock }
+    }
+}
+
+#[cfg(test)]
+impl Drop for AirGapTestGuard {
+    fn drop(&mut self) {
+        set_air_gap_mode_enabled(false);
+    }
 }
 
 #[cfg(test)]

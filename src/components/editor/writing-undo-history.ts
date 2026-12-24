@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type RefObject } from "react"
 import { isImeComposing } from "@/lib/keyboard-utils"
+import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export type WritingRafKey = "autoFocus" | "highlight" | "enter" | "valueResize"
@@ -18,6 +20,8 @@ export interface RecordSnapshotOptions {
 interface ChapterUndoStacks {
   undo: WritingUndoSnapshot[]
   redo: WritingUndoSnapshot[]
+  /** 刚被磁盘重载/采纳刷新/项目切换清空时置位，防止紧随其后的受控内容同步把旧正文压回撤销栈。 */
+  justCleared: boolean
 }
 
 interface RecordedBurstState {
@@ -35,15 +39,54 @@ const BOUNDARY_CHAR_RE = /[\n。！？!?]/
 
 const chapterUndoCache = new Map<string, ChapterUndoStacks>()
 
+function matchesUndoCacheKey(cacheKey: string, targetPath: string, normalizedTarget: string): boolean {
+  if (cacheKey === targetPath || normalizePath(cacheKey) === normalizedTarget) return true
+  const sepIndex = cacheKey.indexOf("::")
+  if (sepIndex >= 0) {
+    const suffix = cacheKey.slice(sepIndex + 2)
+    if (suffix === targetPath || normalizePath(suffix) === normalizedTarget) return true
+  }
+  return false
+}
+
+/**
+ * 清空指定章节或全量章节的撤销/重做栈（供磁盘重载、采纳刷新与项目切换调用）：
+ * 同步原地清空数组以立即失效已挂载编辑器的引用，并置位 `justCleared` 阻断重载回写污染。
+ */
+export function clearChapterUndoHistory(filePath?: string): void {
+  if (!filePath) {
+    for (const stacks of chapterUndoCache.values()) {
+      stacks.undo.length = 0
+      stacks.redo.length = 0
+      stacks.justCleared = true
+    }
+    chapterUndoCache.clear()
+    return
+  }
+  const normalizedTarget = normalizePath(filePath)
+  for (const [key, stacks] of [...chapterUndoCache.entries()]) {
+    if (matchesUndoCacheKey(key, filePath, normalizedTarget)) {
+      stacks.undo.length = 0
+      stacks.redo.length = 0
+      stacks.justCleared = true
+      chapterUndoCache.delete(key)
+    }
+  }
+}
+
+registerProjectResetCallback("writing-undo-history", () => {
+  clearChapterUndoHistory()
+})
+
 function getOrCreateChapterStacks(filePath: string | null | undefined): ChapterUndoStacks {
-  if (!filePath) return { undo: [], redo: [] }
+  if (!filePath) return { undo: [], redo: [], justCleared: false }
   const existing = chapterUndoCache.get(filePath)
   if (existing) {
     chapterUndoCache.delete(filePath)
     chapterUndoCache.set(filePath, existing)
     return existing
   }
-  const created: ChapterUndoStacks = { undo: [], redo: [] }
+  const created: ChapterUndoStacks = { undo: [], redo: [], justCleared: false }
   chapterUndoCache.set(filePath, created)
   while (chapterUndoCache.size > MAX_CACHED_UNDO_CHAPTERS) {
     const oldestKey = chapterUndoCache.keys().next().value
@@ -53,12 +96,18 @@ function getOrCreateChapterStacks(filePath: string | null | undefined): ChapterU
   return created
 }
 
-function touchChapterCache(filePath: string | null | undefined): void {
-  if (!filePath) return
-  const existing = chapterUndoCache.get(filePath)
-  if (!existing) return
+function touchChapterCache(
+  filePath: string | null | undefined,
+  stacks: ChapterUndoStacks | null,
+): void {
+  if (!filePath || !stacks) return
   chapterUndoCache.delete(filePath)
-  chapterUndoCache.set(filePath, existing)
+  chapterUndoCache.set(filePath, stacks)
+  while (chapterUndoCache.size > MAX_CACHED_UNDO_CHAPTERS) {
+    const oldestKey = chapterUndoCache.keys().next().value
+    if (oldestKey === undefined) break
+    chapterUndoCache.delete(oldestKey)
+  }
 }
 
 function measureTextDelta(prev: string, next: string): { changedChars: number; hasBoundary: boolean } {
@@ -142,6 +191,42 @@ export function applyProgrammaticTextareaReplace(
   }
 }
 
+function insertIndentedParagraphBreak(params: {
+  target: HTMLTextAreaElement
+  currentValue: string
+  start: number
+  end: number
+  suppressNextChangeRef: MutableRefObject<boolean>
+  valueRef: MutableRefObject<string>
+  headingRef: MutableRefObject<string>
+  textareaRef: RefObject<HTMLTextAreaElement | null>
+  setValue: (next: string) => void
+  markDirty: () => void
+  rebuild: (h: string, b: string) => void
+  scheduleRaf: (key: WritingRafKey, task: () => void) => () => void
+  resize: (forceFullReflow?: boolean) => void
+}): void {
+  const {
+    target, currentValue, start, end, suppressNextChangeRef,
+    valueRef, headingRef, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize,
+  } = params
+  const replaced = applyProgrammaticTextareaReplace(target, "\n　　", start, end, "insertText", suppressNextChangeRef)
+  const next = replaced.applied ? replaced.nextValue : `${currentValue.slice(0, start)}\n　　${currentValue.slice(end)}`
+  valueRef.current = next
+  setValue(next)
+  markDirty()
+  rebuild(headingRef.current, next)
+  scheduleRaf("enter", () => {
+    if (!textareaRef.current) return
+    if (target.value === next) {
+      const caret = start + 3
+      target.selectionStart = caret
+      target.selectionEnd = caret
+    }
+    resize()
+  })
+}
+
 export function useWritingUndoHistory(params: {
   filePath?: string | null
   textareaRef: RefObject<HTMLTextAreaElement | null>
@@ -175,6 +260,8 @@ export function useWritingUndoHistory(params: {
   }, [filePath])
 
   const recordSnapshot = useCallback((snapshot: WritingUndoSnapshot, options?: RecordSnapshotOptions) => {
+    const stacks = activeStacksRef.current
+    if (stacks) stacks.justCleared = false
     const stack = undoStackRef.current
     const now = Date.now()
     const top = stack[stack.length - 1]
@@ -185,15 +272,29 @@ export function useWritingUndoHistory(params: {
     if (stack.length > 0 && shouldCoalesceSnapshot(lastRecordedRef.current, snapshot, now, options)) {
       lastRecordedRef.current = { ...snapshot, timestamp: now }
       redoStackRef.current.length = 0
-      touchChapterCache(activeFilePathRef.current)
+      touchChapterCache(activeFilePathRef.current, stacks)
       return
     }
     stack.push(snapshot)
     if (stack.length > MAX_WRITING_UNDO_ENTRIES) stack.shift()
     redoStackRef.current.length = 0
     lastRecordedRef.current = { ...snapshot, timestamp: now }
-    touchChapterCache(activeFilePathRef.current)
+    touchChapterCache(activeFilePathRef.current, stacks)
   }, [])
+
+  /** 同文件非重载外部替换（如采纳内联 AI 选区改写）前留存快照，使 Ctrl+Z 可直接撤回。 */
+  const recordExternalReplacement = useCallback(
+    (snapshot: WritingUndoSnapshot) => {
+      const stacks = activeStacksRef.current
+      if (stacks?.justCleared) {
+        stacks.justCleared = false
+        lastRecordedRef.current = null
+        return
+      }
+      recordSnapshot(snapshot, { forceCommit: true })
+    },
+    [recordSnapshot],
+  )
 
   const applySnapshot = useCallback(
     (target: HTMLTextAreaElement, snap: WritingUndoSnapshot, inputType: "historyUndo" | "historyRedo") => {
@@ -241,7 +342,7 @@ export function useWritingUndoHistory(params: {
       })
       if (destStack.length > MAX_WRITING_UNDO_ENTRIES) destStack.shift()
       lastRecordedRef.current = null
-      touchChapterCache(activeFilePathRef.current)
+      touchChapterCache(activeFilePathRef.current, activeStacksRef.current)
       applySnapshot(target, snap, isUndo ? "historyUndo" : "historyRedo")
       return true
     },
@@ -259,33 +360,13 @@ export function useWritingUndoHistory(params: {
       const end = target.selectionEnd
       const currentValue = valueRef.current
       recordSnapshot({ value: currentValue, start, end }, { forceCommit: true })
-      const replaced = applyProgrammaticTextareaReplace(
-        target,
-        "\n　　",
-        start,
-        end,
-        "insertText",
-        suppressNextChangeRef,
-      )
-      const next = replaced.applied
-        ? replaced.nextValue
-        : `${currentValue.slice(0, start)}\n　　${currentValue.slice(end)}`
-      valueRef.current = next
-      setValue(next)
-      markDirty()
-      rebuild(headingRef.current, next)
-      scheduleRaf("enter", () => {
-        if (!textareaRef.current) return
-        if (target.value === next) {
-          const caret = start + 3
-          target.selectionStart = caret
-          target.selectionEnd = caret
-        }
-        resize()
+      insertIndentedParagraphBreak({
+        target, currentValue, start, end, suppressNextChangeRef,
+        valueRef, headingRef, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize,
       })
     },
     [headingRef, markDirty, rebuild, recordSnapshot, resize, scheduleRaf, setValue, textareaRef, valueRef],
   )
 
-  return { recordSnapshot, handleUndoRedoKeyDown, handleEnterKeyDown, suppressNextChangeRef }
+  return { recordSnapshot, recordExternalReplacement, handleUndoRedoKeyDown, handleEnterKeyDown, suppressNextChangeRef }
 }

@@ -1091,3 +1091,13 @@ fn scheduler_step_and_loop_cover_all_gate_error_and_cycle_outcomes() {
         assert_eq!(inner.last_outcome.as_deref(), Some("skip:disabled"));
     });
 }
+
+#[test]
+fn air_gap_makes_network_reachable_return_false_immediately() {
+    let _serial = global_test_serial();
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_sync();
+    assert!(!network_reachable("https://dav.example.com/dav"));
+    assert!(!network_reachable("github"));
+    assert!(!network_reachable("http://127.0.0.1:8080/dav"));
+    assert!(!network_reachable("local"));
+}

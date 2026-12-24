@@ -509,7 +509,11 @@ function NovelChapterBudgetEstimateBadge({
   const deepChapterReview = novelConfig.deepChapterReview ?? DEFAULT_NOVEL_CONFIG.deepChapterReview
   const enableL9Lift = novelConfig.l9AutoLiftEnabled === true
   const l9MaxRounds = novelConfig.l9MaxLiftRounds ?? L9_MAX_LIFT_ROUNDS_DEFAULT
-  const contextChars = novelConfig.contextTokenBudget ?? DEFAULT_NOVEL_CONFIG.contextTokenBudget
+  const rawContextTokenBudget = novelConfig.contextTokenBudget ?? DEFAULT_NOVEL_CONFIG.contextTokenBudget
+  const contextTokens =
+    typeof rawContextTokenBudget === "number" && Number.isFinite(rawContextTokenBudget) && rawContextTokenBudget > 0
+      ? rawContextTokenBudget
+      : undefined
 
   const estimate = useMemo(
     () =>
@@ -519,13 +523,13 @@ function NovelChapterBudgetEstimateBadge({
         enableStage6Polish: true,
         enableL9Lift,
         l9MaxRounds,
-        contextChars,
+        contextTokens,
       }),
-    [targetWords, deepChapterReview, enableL9Lift, l9MaxRounds, contextChars],
+    [targetWords, deepChapterReview, enableL9Lift, l9MaxRounds, contextTokens],
   )
 
   const minTokensK = Math.max(1, Math.round(estimate.estimatedMinTokens / 1000))
-  const maxTokensK = Math.max(minTokensK, Math.round(estimate.estimatedMaxTokens / 1000))
+  const maxTokensK = Math.max(minTokensK, Math.round(estimate.effectiveMaxTokens / 1000))
   const capTokensK = Math.round(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens / 1000)
 
   return (
@@ -543,7 +547,7 @@ function NovelChapterBudgetEstimateBadge({
           defaultValue:
             "{{minCalls}}-{{maxCalls}} LLM calls · ~{{minTokens}}k-{{maxTokens}}k tokens (cap {{capCalls}} calls / {{capTokens}}k tokens)",
           minCalls: estimate.estimatedMinCalls,
-          maxCalls: estimate.estimatedMaxCalls,
+          maxCalls: estimate.effectiveMaxCalls,
           minTokens: minTokensK,
           maxTokens: maxTokensK,
           capCalls: DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls,

@@ -512,6 +512,12 @@ impl GitHubTarget {
         body: Option<serde_json::Value>,
         max_response_bytes: usize,
     ) -> Result<GitHubResponse, String> {
+        if crate::commands::safe_http::is_air_gap_mode_enabled() {
+            return Err(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound GitHub sync request."
+                    .to_string(),
+            );
+        }
         let url = self.api_url(suffix);
         let url_ref = url.as_str();
         let redacted_url = redact_sync_url(&url);

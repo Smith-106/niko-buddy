@@ -120,5 +120,16 @@ describe("ExternalControlClipperCard", () => {
       expect(screen.getByTestId("clipper-card-error")).toBeTruthy()
     })
     expect(invokeMock).not.toHaveBeenCalledWith("mcp_clipper_allowed_extensions_add", expect.anything())
+
+    // 下划线 `_` 与 Rust clipper_auth.rs 保持一致，同样在前端直接拦截
+    fireEvent.change(screen.getByTestId("clipper-extension-input"), {
+      target: { value: "abcdefghijklmnop_qrst" },
+    })
+    fireEvent.click(screen.getByTestId("clipper-extension-add"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("clipper-card-error")).toBeTruthy()
+    })
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_clipper_allowed_extensions_add", expect.anything())
   })
 })

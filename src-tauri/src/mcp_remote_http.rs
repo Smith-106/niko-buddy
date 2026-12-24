@@ -225,44 +225,7 @@ fn evict_cached_pinned_client(key: &PinnedClientCacheKey) {
 }
 
 #[cfg(test)]
-pub(crate) fn exercise_pinned_client_cache_for_test() {
-    let mut guard = lock_recover(pinned_client_cache());
-    guard.clear();
-    drop(guard);
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let make_key = |port: u16| PinnedClientCacheKey {
-        host: "example.com".to_string(),
-        raw_host: "example.com".to_string(),
-        port,
-        allow_loopback: false,
-        allow_plaintext_http: false,
-        proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
-        timeout_ms: Some(1_000),
-    };
-    // Hit and miss
-    let k0 = make_key(1000);
-    assert!(get_cached_pinned_client(&k0).is_none());
-    store_cached_pinned_client(k0.clone(), client.clone());
-    assert!(get_cached_pinned_client(&k0).is_some());
-    // Expired TTL eviction
-    {
-        let mut guard = lock_recover(pinned_client_cache());
-        if let Some(entry) = guard.get_mut(&k0) {
-            entry.created_at = Instant::now() - PINNED_CLIENT_CACHE_TTL - Duration::from_secs(1);
-        }
-    }
-    assert!(get_cached_pinned_client(&k0).is_none());
-    // Max-entries eviction (> PINNED_CLIENT_CACHE_MAX_ENTRIES)
-    for idx in 0..=PINNED_CLIENT_CACHE_MAX_ENTRIES {
-        store_cached_pinned_client(make_key(2000 + idx as u16), client.clone());
-    }
-    assert!(lock_recover(pinned_client_cache()).len() <= PINNED_CLIENT_CACHE_MAX_ENTRIES);
-    // Explicit evict
-    let last_k = make_key(2000 + PINNED_CLIENT_CACHE_MAX_ENTRIES as u16);
-    evict_cached_pinned_client(&last_k);
-    assert!(get_cached_pinned_client(&last_k).is_none());
-    lock_recover(pinned_client_cache()).clear();
-}
+pub(crate) use w3c2_tests::exercise_pinned_client_cache_for_test;
 
 #[cfg(test)]
 pub(crate) async fn build_pinned_client_for_test(
@@ -289,106 +252,7 @@ pub(crate) fn extract_header_session_id_for_test(
 }
 
 #[cfg(test)]
-pub(crate) fn exercise_rpc_serde_visitors_for_test() {
-    use serde::de::IntoDeserializer;
-    // Expecting error formatting
-    let err1 = serde_json::from_str::<MaybeString>("[1")
-        .err()
-        .expect("expected parse error for MaybeString");
-    let _ = err1.to_string();
-    // MaybeString all visitor arms
-    for val in [
-        "\"abc\"",
-        "true",
-        "-1",
-        "1",
-        "1.5",
-        "null",
-        "[1,2]",
-        "{\"a\":1}",
-    ] {
-        let _ = serde_json::from_str::<MaybeString>(val).unwrap();
-    }
-    let _ = MaybeString::deserialize("owned".to_string().into_deserializer()
-        as serde::de::value::StringDeserializer<serde::de::value::Error>)
-    .unwrap();
-    let _ = MaybeString::deserialize(
-        serde::de::value::UnitDeserializer::<serde::de::value::Error>::new(),
-    )
-    .unwrap();
-    let _ = MinimalInitParams::deserialize(serde::de::value::UnitDeserializer::<
-        serde::de::value::Error,
-    >::new())
-    .unwrap();
-    // InitParamKey + MinimalInitParams all visitor arms
-    for val in [
-        "{\"protocolVersion\":\"2025-03-26\",\"extra\":1}",
-        "{\"protocolVersion\":123}",
-        "true",
-        "-1",
-        "1",
-        "1.5",
-        "\"str\"",
-        "null",
-        "[1,2]",
-    ] {
-        let _ = serde_json::from_str::<MinimalInitParams>(val).unwrap();
-    }
-    let _ = serde_json::from_str::<MinimalInitParams>("[1")
-        .err()
-        .expect("expected parse error for MinimalInitParams");
-    // MinimalRpcRequestMeta all branches
-    let _ = serde_json::from_str::<MinimalRpcRequestMeta>("[]")
-        .err()
-        .expect("expected parse error for MinimalRpcRequestMeta");
-    let m = parse_minimal_rpc_request(
-        r#"{"method":"initialize","id":null,"params":{"protocolVersion":"2025-03-26"},"unknown":true}"#,
-    );
-    assert!(m.is_initialize);
-    assert!(m.id.is_none());
-    assert_eq!(m.request_protocol_version("fallback"), "2025-03-26");
-    let m_long = parse_minimal_rpc_request(&format!(
-        r#"{{"method":"initialize","params":{{"protocolVersion":"{}"}}}}"#,
-        "x".repeat(70)
-    ));
-    assert_eq!(m_long.request_protocol_version("fallback"), "fallback");
-    // visit_none via Option deserializer
-    struct NoneDe;
-    impl<'de> serde::Deserializer<'de> for NoneDe {
-        type Error = serde::de::value::Error;
-        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
-            v.visit_none()
-        }
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-            bytes byte_buf option unit unit_struct newtype_struct seq tuple
-            tuple_struct map struct enum identifier ignored_any
-        }
-    }
-    assert!(MaybeString::deserialize(NoneDe).unwrap().0.is_none());
-    assert!(MinimalInitParams::deserialize(NoneDe)
-        .unwrap()
-        .protocol_version
-        .is_none());
-    // expecting() messages on identifier/map visitors
-    struct BadTypeDe;
-    impl<'de> serde::Deserializer<'de> for BadTypeDe {
-        type Error = serde::de::value::Error;
-        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
-            v.visit_bytes(b"bad")
-        }
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-            bytes byte_buf option unit unit_struct newtype_struct seq tuple
-            tuple_struct map struct enum identifier ignored_any
-        }
-    }
-    assert!(MaybeString::deserialize(BadTypeDe).is_err());
-    assert!(InitParamKey::deserialize(BadTypeDe).is_err());
-    assert!(MinimalInitParams::deserialize(BadTypeDe).is_err());
-    assert!(RpcReqKey::deserialize(BadTypeDe).is_err());
-    assert!(MinimalRpcRequestMeta::deserialize(BadTypeDe).is_err());
-}
+pub(crate) use w3c2_tests::exercise_rpc_serde_visitors_for_test;
 
 #[cfg(test)]
 pub(crate) async fn read_vault_token_for_test(
@@ -436,6 +300,13 @@ where
         )));
     }
     for addr in &resolved {
+        if crate::commands::safe_http::is_air_gap_mode_enabled() && !addr.ip().is_loopback() {
+            return Err(McpError::Transport(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: remote endpoint {} resolved to non-loopback IP {}",
+                redact_endpoint(endpoint),
+                addr.ip()
+            )));
+        }
         if crate::commands::web_fetch::is_blocked_ip(addr.ip())
             && !(allow_loopback && addr.ip().is_loopback())
         {
@@ -467,6 +338,15 @@ async fn build_pinned_client_with_timeout(
     allow_plaintext_http: bool,
     timeout_ms: Option<u64>,
 ) -> Result<(reqwest::Client, PinnedClientCacheKey), McpError> {
+    if crate::commands::safe_http::is_air_gap_mode_enabled() {
+        let parsed_ep = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
+            McpError::Transport(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: invalid remote endpoint {}",
+                redact_endpoint(endpoint)
+            ))
+        })?;
+        crate::commands::safe_http::enforce_air_gap_url(&parsed_ep).map_err(McpError::Transport)?;
+    }
     validate_remote_endpoint_with_policy(endpoint, allow_loopback, allow_plaintext_http)?;
     let validated_url = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
         McpError::Transport(format!(
@@ -1047,6 +927,30 @@ async fn resolve_accepted_response(
     })
 }
 
+fn enforce_plan_air_gap(plan: &RemoteRequestPlan) -> Result<(), McpError> {
+    if !crate::commands::safe_http::is_air_gap_mode_enabled() {
+        return Ok(());
+    }
+    let parsed_ep = reqwest::Url::parse(plan.endpoint.trim()).map_err(|_| {
+        McpError::Transport(format!(
+            "[SEC-AIRGAP] Air-gap/offline mode is enabled: invalid remote endpoint {}",
+            redact_endpoint(&plan.endpoint)
+        ))
+    })?;
+    crate::commands::safe_http::enforce_air_gap_url(&parsed_ep).map_err(McpError::Transport)?;
+    if let Some(ref msg_ep) = plan.message_endpoint {
+        let parsed_msg = reqwest::Url::parse(msg_ep.trim()).map_err(|_| {
+            McpError::Transport(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: invalid remote message endpoint {}",
+                redact_endpoint(msg_ep)
+            ))
+        })?;
+        crate::commands::safe_http::enforce_air_gap_url(&parsed_msg)
+            .map_err(McpError::Transport)?;
+    }
+    Ok(())
+}
+
 /// 按计划发送一次请求（强制 SSRF 校验、DNS 钉扎、`no_proxy`、禁重定向、超时、Vault Bearer、限长）。
 pub(crate) async fn send_plan_outcome(
     plan: &RemoteRequestPlan,
@@ -1055,7 +959,8 @@ pub(crate) async fn send_plan_outcome(
 ) -> Result<RemoteSendOutcome, McpError> {
     let allow_loopback = plan.allow_loopback || override_loopback;
     let allow_plaintext_http = plan.allow_plaintext_http || override_plaintext_http;
-    // 纵深防御：先执行 SSRF / 端点策略校验，禁止在未校验目标前读取 OS 凭据库令牌。
+    // 纵深防御：先执行 Air-Gap 与 SSRF / 端点策略校验，禁止在未校验目标前读取 OS 凭据库令牌。
+    enforce_plan_air_gap(plan)?;
     validate_remote_endpoint_with_policy(&plan.endpoint, allow_loopback, allow_plaintext_http)?;
     if let Some(ref msg_ep) = plan.message_endpoint {
         validate_remote_endpoint_with_policy(msg_ep, allow_loopback, allow_plaintext_http)?;
@@ -1211,111 +1116,6 @@ async fn read_http_response_body(
     String::from_utf8(buf)
         .ctx("response is not utf-8")
         .map_err(McpError::Transport)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn minimal_rpc_request_parses_metadata_without_full_dom() {
-        let big_arg = "a".repeat(64 * 1024);
-        let tool_call = format!(
-            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write","arguments":{{"content":"{big_arg}"}}}}}}"#
-        );
-        let meta = parse_minimal_rpc_request(&tool_call);
-        assert!(!meta.is_initialize);
-        assert_eq!(meta.id, Some(serde_json::json!(7)));
-        assert_eq!(meta.request_protocol_version("2025-06-18"), "2025-06-18");
-
-        let init_req = r#"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
-        let init_meta = parse_minimal_rpc_request(init_req);
-        assert!(init_meta.is_initialize);
-        assert_eq!(init_meta.id, Some(serde_json::json!("init-1")));
-        assert_eq!(
-            init_meta.request_protocol_version("2025-06-18"),
-            "2025-03-26"
-        );
-
-        // 非对象 params（如数组）也应安全容错。
-        let array_params = r#"{"jsonrpc":"2.0","id":9,"method":"ping","params":[1,2,3]}"#;
-        let array_meta = parse_minimal_rpc_request(array_params);
-        assert_eq!(array_meta.id, Some(serde_json::json!(9)));
-    }
-
-    #[test]
-    fn remote_credential_cache_supports_update_evict_clear_and_redacted_debug() {
-        let _serial = crate::credential_vault::vault_test_serial();
-        let server_id = format!("test-cred-{}", uuid::Uuid::new_v4().simple());
-        let z = ZeroizingString::new("super-secret-token".to_string());
-        assert!(!format!("{z:?}").contains("super-secret-token"));
-        drop(z);
-
-        update_cached_remote_credential(
-            &server_id,
-            Some(ZeroizingString::new("tok-1".to_string())),
-        );
-        assert_eq!(
-            get_cached_remote_credential(&server_id)
-                .flatten()
-                .map(|v| v.as_str().to_string())
-                .as_deref(),
-            Some("tok-1")
-        );
-
-        // 缓存 None（缺失凭据）同样命中，避免重复访问 OS 凭据库。
-        update_cached_remote_credential(&server_id, None);
-        assert!(matches!(
-            get_cached_remote_credential(&server_id),
-            Some(None)
-        ));
-
-        evict_cached_remote_credential(&server_id);
-        assert!(get_cached_remote_credential(&server_id).is_none());
-
-        update_cached_remote_credential(
-            &server_id,
-            Some(ZeroizingString::new("tok-2".to_string())),
-        );
-        clear_remote_credential_cache();
-        assert!(get_cached_remote_credential(&server_id).is_none());
-
-        // TTL（5 分钟）过期淘汰：读路径与插入路径均自动清除过期凭据。
-        let t0 = Instant::now();
-        let expired_srv = format!("test-cred-exp-{}", uuid::Uuid::new_v4().simple());
-        let expired_srv2 = format!("test-cred-exp2-{}", uuid::Uuid::new_v4().simple());
-        let fresh_srv = format!("test-cred-fresh-{}", uuid::Uuid::new_v4().simple());
-        update_cached_remote_credential_at(
-            &expired_srv,
-            Some(ZeroizingString::new("tok-exp-1".to_string())),
-            t0,
-        );
-        update_cached_remote_credential_at(
-            &expired_srv2,
-            Some(ZeroizingString::new("tok-exp-2".to_string())),
-            t0,
-        );
-        let t_before = t0 + REMOTE_CREDENTIAL_CACHE_TTL - Duration::from_secs(1);
-        assert!(get_cached_remote_credential_at(&expired_srv, t_before).is_some());
-        let t_after = t0 + REMOTE_CREDENTIAL_CACHE_TTL;
-        assert!(
-            get_cached_remote_credential_at(&expired_srv, t_after).is_none(),
-            "超过 5 分钟 TTL 后读取必须视作未命中并淘汰"
-        );
-        // 另一过期项在后续插入时也被同步淘汰。
-        update_cached_remote_credential_at(
-            &fresh_srv,
-            Some(ZeroizingString::new("tok-fresh".to_string())),
-            t_after,
-        );
-        {
-            let guard = lock_recover(remote_credential_cache());
-            assert!(!guard.contains_key(&expired_srv));
-            assert!(!guard.contains_key(&expired_srv2));
-            assert!(guard.contains_key(&fresh_srv));
-        }
-        clear_remote_credential_cache();
-    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ import { logger } from "@/lib/utils"
 import {
   HOT_FIX_PATCH_PROTOCOL_DIRECTIVE,
   applyHotFixParagraphPatches,
+  looksLikeMalformedHotFixPatch,
   parseHotFixParagraphPatches,
 } from "./hot-fix-paragraph-patch"
 
@@ -21,7 +22,24 @@ describe("parseHotFixParagraphPatches", () => {
     expect(parseHotFixParagraphPatches(fenced)).toEqual([
       { paragraph_index: 2, original_excerpt: "旧句", replacement: "新句", reason: "去AI腔" },
     ])
+    const prefixedFenced = "好的，以下是局部修改补丁：\n```json\n" + raw + "\n```\n已完成修改。"
+    expect(parseHotFixParagraphPatches(prefixedFenced)).toEqual([
+      { paragraph_index: 2, original_excerpt: "旧句", replacement: "新句", reason: "去AI腔" },
+    ])
+    const prefixedBare = "说明[注]如下：" + raw + " 以上。"
+    expect(parseHotFixParagraphPatches(prefixedBare)).toEqual([
+      { paragraph_index: 2, original_excerpt: "旧句", replacement: "新句", reason: "去AI腔" },
+    ])
     expect(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE).toContain("paragraph_index")
+  })
+
+  it("looksLikeMalformedHotFixPatch 识别截断/损坏补丁协议并放行正常小说正文", () => {
+    expect(looksLikeMalformedHotFixPatch('[{"paragraph_index": 2, "original_excerpt": "未闭合')).toBe(true)
+    expect(looksLikeMalformedHotFixPatch("好的：\n```json\n[{\"replacement\":\"新\"")).toBe(true)
+    expect(looksLikeMalformedHotFixPatch('{"original_excerpt":"旧句"}')).toBe(true)
+    expect(looksLikeMalformedHotFixPatch("   [{\"broken\":")).toBe(true)
+    expect(looksLikeMalformedHotFixPatch("林渊推开旧屋木门，听见雨水顺着檐角滴落。")).toBe(false)
+    expect(looksLikeMalformedHotFixPatch("   ")).toBe(false)
   })
 
   it("普通正文、空串、空数组、字段缺失或畸形 JSON 均返回 null 以安全回退全稿路径", () => {

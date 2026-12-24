@@ -58,6 +58,8 @@ import {
   grantCloudAiConsent,
   hasCloudAiConsent,
   isCloudAiEndpointUrl,
+  markCloudAiConsentHostFailed,
+  markCloudAiConsentHostMounted,
   registerCloudAiConsentPromptHandler,
   revokeCloudAiConsent,
   subscribeCloudAiConsent,
@@ -186,6 +188,8 @@ describe("ensureCloudAiConsentForUrl", () => {
   afterEach(() => {
     unregister?.()
     unregister = null
+    markCloudAiConsentHostMounted(false)
+    vi.useRealTimers()
   })
 
   it("passes safely in headless environments when no prompt handler is registered", async () => {
@@ -258,6 +262,62 @@ describe("ensureCloudAiConsentForUrl", () => {
     ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
     expect(hasCloudAiConsent()).toBe(false)
     expect(mocks.loggerWarn).toHaveBeenCalled()
+  })
+
+  it("AI-P0-1: awaits delayed prompt handler registration when UI host is mounted and prompts user", async () => {
+    markCloudAiConsentHostMounted(true)
+
+    const consentPromise = ensureCloudAiConsentForUrl("https://api.openai.com/v1/chat/completions")
+    // 注册前必须保持挂起（严禁 fail-open 放行）
+    let settled = false
+    void consentPromise.then(
+      () => { settled = true },
+      () => { settled = true },
+    )
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    // 模拟懒加载 CloudAiConsentDialog chunk 加载完成并注册处理器
+    const delayedHandler = vi.fn(async () => true)
+    unregister = registerCloudAiConsentPromptHandler(delayedHandler)
+
+    await expect(consentPromise).resolves.toBeUndefined()
+    expect(delayedHandler).toHaveBeenCalledTimes(1)
+    expect(delayedHandler).toHaveBeenCalledWith({
+      endpointHost: "api.openai.com",
+      endpointUrl: "https://api.openai.com/v1/chat/completions",
+    })
+    expect(hasCloudAiConsent()).toBe(true)
+  })
+
+  it("AI-P0-1: fails closed with CloudAiConsentDeclinedError when UI host is mounted but handler registration times out", async () => {
+    vi.useFakeTimers()
+    markCloudAiConsentHostMounted(true)
+
+    const consentPromise = ensureCloudAiConsentForUrl("https://api.openai.com/v1/chat/completions")
+    const caught = consentPromise.catch((err: unknown) => err)
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    const err = await caught
+    expect(err).toBeInstanceOf(CloudAiConsentDeclinedError)
+    expect((err as CloudAiConsentDeclinedError).endpointHost).toBe("api.openai.com")
+    expect(hasCloudAiConsent()).toBe(false)
+    expect(mocks.loggerWarn).toHaveBeenCalled()
+  })
+
+  it("AI-P0-1: fails closed immediately when markCloudAiConsentHostFailed is called after chunk load error", async () => {
+    markCloudAiConsentHostMounted(true)
+
+    const pendingConsent = ensureCloudAiConsentForUrl("https://api.anthropic.com/v1/messages")
+    markCloudAiConsentHostFailed()
+
+    await expect(pendingConsent).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+    // 后续调用也不再等待超时，直接 fail-closed
+    await expect(
+      ensureCloudAiConsentForUrl("https://api.openai.com/v1/embeddings"),
+    ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+    expect(hasCloudAiConsent()).toBe(false)
   })
 })
 

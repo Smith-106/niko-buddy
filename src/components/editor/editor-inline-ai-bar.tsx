@@ -149,9 +149,9 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
   if (!controller.isOpen || !controller.activeSelection) return null
 
   const presets = [
-    t("editor.inlineAi.presetTension", { defaultValue: "增强压迫感" }),
-    t("editor.inlineAi.presetDialogue", { defaultValue: "改成对话驱动" }),
-    t("editor.inlineAi.presetConcise", { defaultValue: "精简节奏" }),
+    t("editor.inlineAi.presetTension"),
+    t("editor.inlineAi.presetDialogue"),
+    t("editor.inlineAi.presetConcise"),
   ]
 
   const pos = controller.anchorPosition
@@ -168,7 +168,7 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
       role="dialog"
       data-inline-ai-bar="true"
       data-testid="editor-inline-ai-bar"
-      aria-label={t("editor.inlineAi.dialogAria", { defaultValue: "AI 自由改写指令栏" })}
+      aria-label={t("editor.inlineAi.dialogAria")}
       className={
         pos
           ? "fixed z-30 flex w-[min(28rem,calc(100vw-2rem))] flex-col gap-1.5 rounded-xl border border-border/80 bg-popover/95 p-2.5 text-xs text-popover-foreground elevation-3 backdrop-blur"
@@ -199,9 +199,7 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
               controller.submit()
             }
           }}
-          placeholder={t("editor.inlineAi.placeholder", {
-            defaultValue: "输入改写指令，如：增强压迫感、改成对话驱动…",
-          })}
+          placeholder={t("editor.inlineAi.placeholder")}
           className="min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
         />
         <button
@@ -211,12 +209,12 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
           onClick={() => controller.submit()}
           className="shrink-0 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {t("editor.inlineAi.submit", { defaultValue: "生成改写" })}
+          {t("editor.inlineAi.submit")}
         </button>
         <button
           type="button"
           data-testid="inline-ai-cancel-btn"
-          aria-label={t("editor.inlineAi.cancel", { defaultValue: "取消" })}
+          aria-label={t("editor.inlineAi.cancel")}
           onClick={() => controller.close(true)}
           className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -239,7 +237,7 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
           ))}
         </div>
         <span className="text-[10px] text-muted-foreground">
-          {t("editor.inlineAi.draftFirstBadge", { defaultValue: "Draft-first 预览后采纳" })}
+          {t("editor.inlineAi.draftFirstBadge")}
         </span>
       </div>
     </div>

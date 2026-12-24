@@ -903,28 +903,38 @@ describe("CreateProjectDialog", () => {
     await flushAsync()
 
     expect(mocks.createProject).toHaveBeenCalledWith(zhLocale.project.untitledName, "C:/QM-BOOK")
-    expect(mocks.createDirectory).toHaveBeenCalledWith("C:/books/novel/QM/chapters")
-    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
-      "C:/books/novel/QM/chapters/ch-001.md",
-      "# 第一章\n\n",
+    expect(mocks.createDirectory).toHaveBeenCalledWith("C:/books/novel/wiki/chapters")
+    const chWriteCall = (mocks.writeFileAtomic.mock.calls as unknown as Array<[string, string]>).find(
+      ([filePath]) => filePath === "C:/books/novel/wiki/chapters/chapter-001.md",
     )
+    expect(chWriteCall).toBeDefined()
+    expect(chWriteCall?.[1]).toContain("---\n")
+    expect(chWriteCall?.[1]).toContain("type: chapter")
+    expect(chWriteCall?.[1]).toContain("chapter_number: 1")
+    expect(chWriteCall?.[1]).toContain("chapter_status: draft")
+    expect(chWriteCall?.[1]).toMatch(/title: (第一章|Chapter 1)/)
     expect(mocks.onCreated).toHaveBeenCalledWith(
       { id: "proj-1", name: "Novel", path: "C:\\books\\novel" },
       { landingView: "wiki" },
     )
     expect(mocks.wikiState.setSelectedFile).toHaveBeenCalledWith(
-      "C:/books/novel/QM/chapters/ch-001.md",
+      "C:/books/novel/wiki/chapters/chapter-001.md",
     )
     expect(mocks.onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it("Wave 4B：模板已预置 QM/chapters/ch-001.md 时，极速开写保留模板正文不覆写", async () => {
+  it("Wave 4B：模板已预置 wiki/chapters/chapter-001.md 时，极速开写保留模板正文不覆写", async () => {
     mocks.getTemplate.mockReturnValueOnce({
       id: "novel-demo",
       schema: "# schema",
       purpose: "# purpose",
-      extraDirs: ["QM/chapters"],
-      seedFiles: [{ path: "QM/chapters/ch-001.md", content: "# 第一章 模板开篇\n\n已有正文" }],
+      extraDirs: ["wiki/chapters"],
+      seedFiles: [
+        {
+          path: "wiki/chapters/chapter-001.md",
+          content: "---\ntype: chapter\nchapter_number: 1\nchapter_status: draft\ntitle: 模板开篇\n---\n\n# 第一章 模板开篇\n\n已有正文",
+        },
+      ],
     } as never)
 
     renderDialog(true)
@@ -933,12 +943,12 @@ describe("CreateProjectDialog", () => {
     await flushAsync()
 
     const chCalls = (mocks.writeFileAtomic.mock.calls as unknown as Array<[string, string]>).filter(
-      ([filePath]) => filePath === "C:/books/novel/QM/chapters/ch-001.md",
+      ([filePath]) => filePath === "C:/books/novel/wiki/chapters/chapter-001.md",
     )
     expect(chCalls).toHaveLength(1)
-    expect(chCalls[0]?.[1]).toBe("# 第一章 模板开篇\n\n已有正文")
+    expect(chCalls[0]?.[1]).toContain("# 第一章 模板开篇\n\n已有正文")
     expect(mocks.wikiState.setSelectedFile).toHaveBeenCalledWith(
-      "C:/books/novel/QM/chapters/ch-001.md",
+      "C:/books/novel/wiki/chapters/chapter-001.md",
     )
   })
 })

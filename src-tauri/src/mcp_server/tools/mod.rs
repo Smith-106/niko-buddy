@@ -40,6 +40,9 @@ mod steward_world_character;
 mod world_mutations_lore;
 mod world_mutations_outline;
 
+#[cfg(test)]
+pub(crate) use meta_and_l9::validate_arguments_against_schema;
+
 use std::sync::{Arc, OnceLock};
 
 pub use app_settings::{

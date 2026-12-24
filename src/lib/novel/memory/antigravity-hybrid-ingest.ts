@@ -363,6 +363,7 @@ function isSnapshotSemanticallyEmpty(snapshot: ChapterSnapshot): boolean {
 async function runInteractiveSnapshotPreviewValidation(
   pp: string,
   canonicalized: ChapterSnapshot,
+  chapterContent?: string,
 ): Promise<{ validationClone: ChapterSnapshot; warnings: string[]; validationWarnings: ValidationWarning[] }> {
   // 在独立克隆体上执行只读实体/正史冲突预览校验（绝不触发磁盘写或污染提交对象）。
   const validationClone = JSON.parse(JSON.stringify(canonicalized)) as ChapterSnapshot
@@ -371,7 +372,9 @@ async function runInteractiveSnapshotPreviewValidation(
   try {
     const linkWarnings = await linkSnapshotEntities(pp, validationClone)
     const entityWarnings = await validateEntityReferences(pp, validationClone)
-    const canonWarnings = await validateCanonConflicts(pp, validationClone)
+    const canonWarnings = chapterContent !== undefined
+      ? await validateCanonConflicts(pp, validationClone, { chapterContent })
+      : await validateCanonConflicts(pp, validationClone)
     const truthAuthorityWarnings = runTruthAuthorityCheck(validationClone)
     validationWarnings = [
       ...linkWarnings,
@@ -576,6 +579,7 @@ export async function prepareInteractiveChapterSnapshot(
   const { validationClone, warnings, validationWarnings } = await runInteractiveSnapshotPreviewValidation(
     target.pp,
     canonicalized,
+    target.body,
   )
 
   const preview = buildSnapshotMemorySyncPreview(validationClone)

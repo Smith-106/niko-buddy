@@ -98,6 +98,7 @@ export type TrackL9LiftStoppedReason =
   | "no_debt"
   | "gate_blocked"
   | "empty_output"
+  | "budget_exceeded"
 
 export interface TrackL9LiftRoundTrace {
   round: number
@@ -658,6 +659,16 @@ async function executeTrackL9LiftLoop(params: {
   let surgeryUsed = false
 
   for (let round = 1; round <= maxRounds; round += 1) {
+    if (ctx.params.runtime.budgetTracker?.isExceeded()) {
+      const summary = ctx.params.runtime.budgetTracker.getSummary()
+      ctx.params.callbacks.onThinking?.(formatStageThinking(
+        "阶段5.7：预算上限熔断",
+        `${summary.trippedReason ?? "已触发单章预算上限"}，在第 ${round}/${maxRounds} 轮前停止 Track L9 自动抬分并保留当前最佳草稿。`,
+      ))
+      restoreBestSnapshot(state, best)
+      stoppedReason = "budget_exceeded"
+      break
+    }
     const structuralDiagnosis = detectL9StructuralSignals(best.content, namesForDiagnosis)
     const plateauStep = resolveL9PlateauStep({
       autoLiftMode, round, overallHistory, surgeryUsed, structuralDiagnosis,
@@ -695,6 +706,49 @@ async function executeTrackL9LiftLoop(params: {
   return { best, rounds, stoppedReason }
 }
 
+function resolveL9SelfJudgingSetup(
+  writerModelName: string,
+  reviewModelName: string,
+  explicitOffsets?: readonly L9JudgeCalibrationOffset[],
+): {
+  effectiveJudgeOffsets: readonly L9JudgeCalibrationOffset[] | undefined
+  hasExplicitOffsets: boolean
+  sameModelFamilyWarning: NonNullable<ReturnType<typeof detectSameModelFamilyWarning>> | undefined
+  selfJudgingWarning: string | undefined
+} {
+  const selfJudging = detectSameFamilySelfJudging(writerModelName, reviewModelName)
+  const hasExplicitOffsets = Boolean(explicitOffsets && explicitOffsets.length > 0)
+  const effectiveJudgeOffsets = hasExplicitOffsets
+    ? explicitOffsets
+    : selfJudging.isSameFamily
+      ? [buildDefaultSelfJudgeCalibrationOffset(reviewModelName)]
+      : undefined
+  return {
+    effectiveJudgeOffsets,
+    hasExplicitOffsets,
+    sameModelFamilyWarning: detectSameModelFamilyWarning(writerModelName, [reviewModelName]) ?? undefined,
+    selfJudgingWarning: selfJudging.warning,
+  }
+}
+
+function announceL9SelfJudgingWarning(
+  callbacks: ReviewRepairSharedContext["params"]["callbacks"],
+  setup: ReturnType<typeof resolveL9SelfJudgingSetup>,
+): void {
+  if (setup.selfJudgingWarning) {
+    const calibrationNote = setup.hasExplicitOffsets
+      ? ""
+      : "（已启用保守自评偏置保护：主观文学四维校准 -0.10，P0 事实维保持不变）"
+    callbacks.onThinking?.(
+      formatStageThinking("阶段5.7：同族评审提示", `${setup.selfJudgingWarning}${calibrationNote}`),
+    )
+    return
+  }
+  if (setup.sameModelFamilyWarning) {
+    callbacks.onThinking?.(formatStageThinking("阶段5.7：同族评审提示", setup.sameModelFamilyWarning.message))
+  }
+}
+
 /**
  * 阶段 5.7 主编排入口：支持传统单轮文学抛光与多轮 Track L9 自动抬分闭环。
  */
@@ -722,13 +776,8 @@ export async function runTrackL9AutoLifter(
   const literaryIssues = collectLiteraryPolishIssues(state.decisionGates)
   const writerModelName = input.llmConfig.model
   const reviewModelName = novelConfig.reviewModel || input.llmConfig.model
-  const selfJudging = detectSameFamilySelfJudging(writerModelName, reviewModelName)
-  const hasExplicitOffsets = Boolean(input.l9JudgeCalibrationOffsets && input.l9JudgeCalibrationOffsets.length > 0)
-  const effectiveJudgeOffsets = hasExplicitOffsets
-    ? input.l9JudgeCalibrationOffsets
-    : selfJudging.isSameFamily
-      ? [buildDefaultSelfJudgeCalibrationOffset(reviewModelName)]
-      : undefined
+  const selfJudgingSetup = resolveL9SelfJudgingSetup(writerModelName, reviewModelName, input.l9JudgeCalibrationOffsets)
+  const { effectiveJudgeOffsets, sameModelFamilyWarning, selfJudgingWarning } = selfJudgingSetup
 
   const initialSnapshot = computeSixDimL9Snapshot(state.latestDimensionResults, targetOverall, {
     judgeModel: reviewModelName,
@@ -738,18 +787,7 @@ export async function runTrackL9AutoLifter(
     return undefined
   }
 
-  const sameModelFamilyWarning = detectSameModelFamilyWarning(writerModelName, [reviewModelName]) ?? undefined
-  const selfJudgingWarning = selfJudging.warning
-  if (selfJudgingWarning) {
-    const calibrationNote = hasExplicitOffsets
-      ? ""
-      : "（已启用保守自评偏置保护：主观文学四维校准 -0.10，P0 事实维保持不变）"
-    callbacks.onThinking?.(
-      formatStageThinking("阶段5.7：同族评审提示", `${selfJudgingWarning}${calibrationNote}`),
-    )
-  } else if (sameModelFamilyWarning) {
-    callbacks.onThinking?.(formatStageThinking("阶段5.7：同族评审提示", sameModelFamilyWarning.message))
-  }
+  announceL9SelfJudgingWarning(callbacks, selfJudgingSetup)
 
   const initialBest = captureBestSnapshot(state, initialSnapshot, 0)
   if (autoLiftMode && initialSnapshot.targetMet) {

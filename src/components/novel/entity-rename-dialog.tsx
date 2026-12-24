@@ -318,7 +318,6 @@ function RenameApplyResultBanner({ summary }: { summary: EntityRenameApplySummar
         )}
         <span>
           {t("novel.entityRename.applySummary", {
-            defaultValue: "已更新 {{updated}} 个文件（跳过 {{skipped}} 个，冲突 {{conflicts}} 个）",
             updated: summary.updatedFiles.length,
             skipped: summary.skippedCount,
             conflicts: summary.conflicts.length,
@@ -330,7 +329,6 @@ function RenameApplyResultBanner({ summary }: { summary: EntityRenameApplySummar
           {summary.conflicts.map((conflictPath) => (
             <li key={conflictPath} className="break-all">
               {t("novel.entityRename.conflictItem", {
-                defaultValue: "{{path}}（文件已变动或不可写，已安全跳过）",
                 path: conflictPath,
               })}
             </li>
@@ -366,7 +364,6 @@ function RenamePreviewFileCard({
         </span>
         <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
           {t("novel.entityRename.fileHunkCount", {
-            defaultValue: "{{count}} 处变更",
             count: change.hunks.length,
           })}
         </span>
@@ -380,11 +377,9 @@ function RenamePreviewFileCard({
             <div className="mb-0.5 text-[10px] text-muted-foreground">
               {hunk.field
                 ? t("novel.entityRename.hunkFieldLabel", {
-                    defaultValue: "字段 {{field}}",
                     field: hunk.field,
                   })
                 : t("novel.entityRename.hunkLineLabel", {
-                    defaultValue: "第 {{line}} 行",
                     line: hunk.line,
                   })}
             </div>
@@ -395,7 +390,6 @@ function RenamePreviewFileCard({
         {hiddenCount > 0 ? (
           <li className="text-muted-foreground">
             {t("novel.entityRename.moreHunks", {
-              defaultValue: "其余 {{count}} 处变更已折叠",
               count: hiddenCount,
             })}
           </li>
@@ -422,7 +416,6 @@ function RenamePreviewSection({
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/35 px-3 py-2 text-xs">
         <span className="font-medium text-foreground" data-testid="entity-rename-summary-counts">
           {t("novel.entityRename.previewSummary", {
-            defaultValue: "影响 {{files}} 个文件，共 {{matches}} 处命中",
             files: preview.fileChanges.length,
             matches: preview.totalMatches,
           })}
@@ -430,7 +423,6 @@ function RenamePreviewSection({
         {scanSkippedCount > 0 ? (
           <span className="text-muted-foreground" data-testid="entity-rename-skipped-count">
             {t("novel.entityRename.scanSkipped", {
-              defaultValue: "（已跳过 {{count}} 个不可读或超大文件）",
               count: scanSkippedCount,
             })}
           </span>
@@ -438,7 +430,6 @@ function RenamePreviewSection({
         {scanTruncated ? (
           <span className="text-warning-foreground">
             {t("novel.entityRename.scanTruncated", {
-              defaultValue: "已按上限扫描前 {{limit}} 个文件",
               limit: MAX_SCAN_FILES,
             })}
           </span>
@@ -448,7 +439,6 @@ function RenamePreviewSection({
       {preview.fileChanges.length === 0 ? (
         <p data-testid="entity-rename-no-matches" className="rounded-lg border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
           {t("novel.entityRename.noMatches", {
-            defaultValue: "未在项目文档或设定文件中找到匹配的「{{name}}」。",
             name: preview.oldName,
           })}
         </p>
@@ -508,26 +498,26 @@ function EntityRenameFormControls({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="entity-rename-old-name">
-            {t("novel.entityRename.oldNameLabel", { defaultValue: "原名称" })}
+            {t("novel.entityRename.oldNameLabel")}
           </Label>
           <Input
             id="entity-rename-old-name"
             data-testid="entity-rename-old-input"
             value={oldName}
             onChange={(e) => onOldNameChange(e.target.value)}
-            placeholder={t("novel.entityRename.oldNamePlaceholder", { defaultValue: "输入要替换的角色或设定名" })}
+            placeholder={t("novel.entityRename.oldNamePlaceholder")}
           />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="entity-rename-new-name">
-            {t("novel.entityRename.newNameLabel", { defaultValue: "新名称" })}
+            {t("novel.entityRename.newNameLabel")}
           </Label>
           <Input
             id="entity-rename-new-name"
             data-testid="entity-rename-new-input"
             value={newName}
             onChange={(e) => onNewNameChange(e.target.value)}
-            placeholder={t("novel.entityRename.newNamePlaceholder", { defaultValue: "输入更名后的新名称" })}
+            placeholder={t("novel.entityRename.newNamePlaceholder")}
           />
         </div>
       </div>
@@ -535,8 +525,8 @@ function EntityRenameFormControls({
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[11px] text-muted-foreground">
           {normalizedRoot
-            ? t("novel.entityRename.scopeHint", { defaultValue: "扫描范围：章节正文、角色/世界设定与结构化 JSON" })
-            : t("novel.entityRename.noProjectError", { defaultValue: "请先打开一个本地小说项目后再执行全局更名。" })}
+            ? t("novel.entityRename.scopeHint")
+            : t("novel.entityRename.noProjectError")}
         </span>
         <Button
           type="button"
@@ -552,8 +542,8 @@ function EntityRenameFormControls({
             <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
           )}
           {scanning
-            ? t("novel.entityRename.scanning", { defaultValue: "正在扫描影响范围..." })
-            : t("novel.entityRename.previewAction", { defaultValue: "预览影响范围" })}
+            ? t("novel.entityRename.scanning")
+            : t("novel.entityRename.previewAction")}
         </Button>
       </div>
     </>
@@ -566,12 +556,10 @@ function EntityRenameDialogHeader() {
     <DialogHeader className="shrink-0">
       <DialogTitle className="flex items-center gap-2">
         <Replace className="h-4 w-4 text-primary" aria-hidden="true" />
-        {t("novel.entityRename.title", { defaultValue: "实体安全全局更名" })}
+        {t("novel.entityRename.title")}
       </DialogTitle>
       <DialogDescription>
-        {t("novel.entityRename.description", {
-          defaultValue: "先扫描全书章节与设定并预览逐行变更，确认后再原子写回；若文件在预览后被修改会自动跳过以防覆盖。",
-        })}
+        {t("novel.entityRename.description")}
       </DialogDescription>
     </DialogHeader>
   )
@@ -607,8 +595,8 @@ function EntityRenameDialogFooter({
       >
         {applying ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
         {applying
-          ? t("novel.entityRename.applying", { defaultValue: "正在原子写回..." })
-          : t("novel.entityRename.applyAction", { defaultValue: "确认全局更名" })}
+          ? t("novel.entityRename.applying")
+          : t("novel.entityRename.applyAction")}
       </Button>
     </DialogFooter>
   )
@@ -655,14 +643,14 @@ export function EntityRenameDialog({
   async function handlePreview() {
     if (!normalizedRoot) {
       setErrorState({
-        message: t("novel.entityRename.noProjectError", { defaultValue: "请先打开一个本地小说项目后再执行全局更名。" }),
+        message: t("novel.entityRename.noProjectError"),
         guidance: null,
       })
       return
     }
     if (!trimmedOld || !trimmedNew || trimmedOld === trimmedNew) {
       setErrorState({
-        message: t("novel.entityRename.sameNameError", { defaultValue: "请输入非空且与原名称不同的新名称。" }),
+        message: t("novel.entityRename.sameNameError"),
         guidance: null,
       })
       return
@@ -679,7 +667,7 @@ export function EntityRenameDialog({
       logger.warn("EntityRenameDialog", "preview scan failed", { error: toErrorMessage(err) })
       setPreview(null)
       setErrorState({
-        message: formatOperationError(t, err, t("novel.entityRename.previewFailedPrefix", { defaultValue: "扫描预览失败" })),
+        message: formatOperationError(t, err, t("novel.entityRename.previewFailedPrefix")),
         guidance: resolveOperationErrorGuidance(t, err),
       })
     } finally {
@@ -699,7 +687,7 @@ export function EntityRenameDialog({
     } catch (err) {
       logger.warn("EntityRenameDialog", "apply rename failed", { error: toErrorMessage(err) })
       setErrorState({
-        message: formatOperationError(t, err, t("novel.entityRename.applyFailedPrefix", { defaultValue: "全局更名失败" })),
+        message: formatOperationError(t, err, t("novel.entityRename.applyFailedPrefix")),
         guidance: resolveOperationErrorGuidance(t, err),
       })
     } finally {

@@ -259,13 +259,13 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
           ) : null}
           {p.onToggleSplitReference ? (
             <CompactMenuItem
-              label={t("editor.splitReference.toggleLabel", { defaultValue: "分屏对照" })}
+              label={t("editor.splitReference.toggleLabel")}
               onSelect={runAndClose(p.onToggleSplitReference)}
             />
           ) : null}
           {p.onOpenShortcuts ? (
             <CompactMenuItem
-              label={t("editor.shortcuts.toolbarLabel", { defaultValue: "快捷键" })}
+              label={t("editor.shortcuts.toolbarLabel")}
               onSelect={runAndClose(p.onOpenShortcuts)}
             />
           ) : null}
@@ -421,11 +421,11 @@ function ChapterToolbarExpandedActions({ p }: { p: ChapterToolbarHeaderProps }) 
           data-testid="chapter-toolbar-split-ref-btn"
           aria-pressed={Boolean(p.splitReferenceOpen)}
           onClick={p.onToggleSplitReference}
-          title={t("editor.splitReference.toggleTitle", { defaultValue: "开启或关闭右侧只读对照视图" })}
+          title={t("editor.splitReference.toggleTitle")}
           className={`${secondaryBtn} inline-flex items-center gap-1 ${p.splitReferenceOpen ? "bg-accent font-medium" : ""}`}
         >
           <Columns2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{t("editor.splitReference.toggleLabel", { defaultValue: "分屏对照" })}</span>
+          <span>{t("editor.splitReference.toggleLabel")}</span>
         </button>
       ) : null}
       {p.onOpenShortcuts ? (
@@ -433,8 +433,8 @@ function ChapterToolbarExpandedActions({ p }: { p: ChapterToolbarHeaderProps }) 
           type="button"
           data-testid="chapter-toolbar-shortcuts-btn"
           onClick={p.onOpenShortcuts}
-          aria-label={t("editor.shortcuts.toolbarTitle", { defaultValue: "查看编辑器快捷键说明 (Shift+? / Ctrl+/)" })}
-          title={t("editor.shortcuts.toolbarTitle", { defaultValue: "查看编辑器快捷键说明 (Shift+? / Ctrl+/)" })}
+          aria-label={t("editor.shortcuts.toolbarTitle")}
+          title={t("editor.shortcuts.toolbarTitle")}
           className={secondaryBtn}
         >
           <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

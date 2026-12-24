@@ -472,3 +472,26 @@ async fn w3c10_webdav_list_rejects_non_utf8_content_type() {
         .expect_err("invalid UTF-8 Content-Type header must fail PROPFIND");
     assert!(!err.is_empty());
 }
+
+#[tokio::test]
+async fn air_gap_blocks_non_loopback_webdav_target_and_dns_pin() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+
+    let remote = WebDavTarget::new("https://dav.example.com", "root", "nb:webdav:airgap")
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err = remote
+        .list("")
+        .await
+        .expect_err("air-gap must block non-loopback WebDAV endpoint");
+    assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
+
+    let dns_err = pinned_http_client_with_addrs(
+        "dav.example.com",
+        443,
+        "https://dav.example.com",
+        vec!["93.184.216.34:443".parse().unwrap()],
+    )
+    .expect_err("air-gap must block non-loopback pinned IP");
+    assert!(dns_err.contains("[SEC-AIRGAP]"), "got: {dns_err}");
+}

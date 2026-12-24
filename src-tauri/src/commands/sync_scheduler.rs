@@ -191,6 +191,9 @@ fn endpoint_host_port(endpoint: &str) -> Option<(String, u16)> {
 ///
 /// 只做一次带超时的 TCP connect：不解析业务响应、不携带凭据。
 pub fn network_reachable(endpoint: &str) -> bool {
+    if crate::commands::safe_http::is_air_gap_mode_enabled() {
+        return false;
+    }
     if endpoint.trim().is_empty() || is_local_endpoint(endpoint) {
         return true;
     }

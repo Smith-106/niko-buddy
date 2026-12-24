@@ -126,4 +126,30 @@ describe("EditorSplitReferencePane", () => {
       "permission denied",
     )
   })
+
+  it("P2: 过滤关键词将当前选中文档过滤掉时，自动同步 selectedRefPath 与 select 至首个匹配文档", async () => {
+    render(
+      <EditorSplitReferencePane
+        currentFilePath="/proj/wiki/chapters/ch1.md"
+        onClose={vi.fn()}
+      />,
+    )
+
+    // 初始选中 ch2.md
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toBe("第二章对照正文")
+    })
+    const select = screen.getByTestId("split-reference-select") as HTMLSelectElement
+    expect(select.value).toBe("/proj/wiki/chapters/ch2.md")
+
+    // 输入过滤词 "outline" 滤掉 ch2.md → 自动切换并加载 outline.md
+    fireEvent.change(screen.getByTestId("split-reference-filter-input"), {
+      target: { value: "outline" },
+    })
+
+    await waitFor(() => {
+      expect(select.value).toBe("/proj/wiki/outline.md")
+      expect(screen.getByTestId("mock-wiki-reader").textContent).toContain("核心主线大纲")
+    })
+  })
 })

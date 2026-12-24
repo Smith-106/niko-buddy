@@ -368,17 +368,30 @@ function useAppLockStateSync(
 
   useEffect(() => {
     if (!desktopRuntime || typeof window === "undefined") return
+    let cancelled = false
     const handleStateChanged = (event: Event) => {
       const next = (event as CustomEvent<LockState>).detail
       if (next === "locked" || next === "not_configured" || next === "unlocked") {
         setState(next)
-        if (next !== "unlocked") {
+        if (next === "unlocked") {
+          void probeVaultApiKeyPresence()
+            .then((present) => {
+              if (!cancelled) setVaultSecretStored(present)
+            })
+            .catch((err) => {
+              logger.warn("AppLockSection", "probeVaultApiKeyPresence failed on unlock event", {
+                error: toErrorMessage(err),
+              })
+              if (!cancelled) setVaultSecretStored(null)
+            })
+        } else {
           setVaultSecretStored(null)
         }
       }
     }
     window.addEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged)
     return () => {
+      cancelled = true
       window.removeEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged)
     }
   }, [desktopRuntime, setState, setVaultSecretStored])

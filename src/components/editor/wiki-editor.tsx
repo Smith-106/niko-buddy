@@ -378,9 +378,9 @@ function SelectionFloatingToolbar({
         className="rounded-full px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => onOpenInlineAi(selection)}
-        title={t("editor.selectionToolbar.customRewriteTitle", { defaultValue: "输入自由指令改写选中内容 (Ctrl+Shift+K)" })}
+        title={t("editor.selectionToolbar.customRewriteTitle")}
       >
-        {t("editor.selectionToolbar.customRewrite", { defaultValue: "AI改写" })}
+        {t("editor.selectionToolbar.customRewrite")}
       </button>
     </div>
   )
@@ -458,6 +458,7 @@ function WritingTextareaOverlays({
 
 function useSyncWritingDraft(params: {
   content: string
+  filePath?: string | null
   parsedContent: { heading: string; body: string }
   autoFocus: boolean
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
@@ -465,6 +466,7 @@ function useSyncWritingDraft(params: {
   valueRef: React.MutableRefObject<string>
   previousBodyRef: React.MutableRefObject<string>
   lastEmittedContentRef: React.MutableRefObject<string | null>
+  recordExternalReplacement: (snapshot: { value: string; start: number; end: number }) => void
   setHeading: (next: string) => void
   setValue: (next: string) => void
   setSelection: (next: ChapterBodySelection | null) => void
@@ -473,6 +475,7 @@ function useSyncWritingDraft(params: {
 }) {
   const {
     content,
+    filePath,
     parsedContent,
     autoFocus,
     textareaRef,
@@ -480,6 +483,7 @@ function useSyncWritingDraft(params: {
     valueRef,
     previousBodyRef,
     lastEmittedContentRef,
+    recordExternalReplacement,
     setHeading,
     setValue,
     setSelection,
@@ -487,16 +491,19 @@ function useSyncWritingDraft(params: {
     scheduleRaf,
   } = params
   const didInitialSyncRef = useRef(false)
+  const lastSyncedFilePathRef = useRef<string | null | undefined>(filePath)
   const cachedNormalizedRef = useRef<{ source: string; heading: string; body: string } | null>(null)
 
   useEffect(() => {
     const { heading: h, body: b } = parsedContent
     const isInitialSync = !didInitialSyncRef.current
+    const isSameFile = lastSyncedFilePathRef.current === filePath
     didInitialSyncRef.current = true
+    lastSyncedFilePathRef.current = filePath
 
+    const currentValue = valueRef.current
     if (!isInitialSync) {
       const currentHeading = headingRef.current
-      const currentValue = valueRef.current
       // 自触发回环短路：本地输入经 onSave 传回同构 content 时跳过 setState、格式重算与 autoFocus 调度
       if (
         (lastEmittedContentRef.current === content && currentHeading === h && currentValue === b)
@@ -518,6 +525,12 @@ function useSyncWritingDraft(params: {
           return
         }
       }
+      if (isSameFile && b !== currentValue) {
+        const ta = textareaRef.current
+        const start = ta?.selectionStart ?? currentValue.length
+        const end = ta?.selectionEnd ?? currentValue.length
+        recordExternalReplacement({ value: currentValue, start, end })
+      }
     }
 
     lastEmittedContentRef.current = null
@@ -535,12 +548,14 @@ function useSyncWritingDraft(params: {
   }, [
     parsedContent,
     content,
+    filePath,
     autoFocus,
     textareaRef,
     headingRef,
     valueRef,
     previousBodyRef,
     lastEmittedContentRef,
+    recordExternalReplacement,
     setHeading,
     setValue,
     setSelection,
@@ -671,22 +686,6 @@ function WritingTextarea({
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
   const { cancelRafKey, scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
 
-  useSyncWritingDraft({
-    content,
-    parsedContent,
-    autoFocus,
-    textareaRef,
-    headingRef,
-    valueRef,
-    previousBodyRef,
-    lastEmittedContentRef,
-    setHeading,
-    setValue,
-    setSelection,
-    setToolbarPosition,
-    scheduleRaf,
-  })
-
   const rebuild = useCallback((h: string, b: string) => {
     const nextMarkdown = h ? `# ${h}\n\n${b}` : b
     lastEmittedContentRef.current = nextMarkdown
@@ -694,8 +693,26 @@ function WritingTextarea({
   }, [onSave])
 
   const resize = useAutoResizeTextarea(textareaRef, value, scheduleRaf)
-  const { recordSnapshot, handleUndoRedoKeyDown, handleEnterKeyDown, suppressNextChangeRef } =
+  const { recordSnapshot, recordExternalReplacement, handleUndoRedoKeyDown, handleEnterKeyDown, suppressNextChangeRef } =
     useWritingUndoHistory({ filePath, textareaRef, headingRef, valueRef, setValue, markDirty, rebuild, scheduleRaf, resize })
+
+  useSyncWritingDraft({
+    content,
+    filePath,
+    parsedContent,
+    autoFocus,
+    textareaRef,
+    headingRef,
+    valueRef,
+    previousBodyRef,
+    lastEmittedContentRef,
+    recordExternalReplacement,
+    setHeading,
+    setValue,
+    setSelection,
+    setToolbarPosition,
+    scheduleRaf,
+  })
 
   const refreshSelection = useCallback(() => {
     const el = textareaRef.current

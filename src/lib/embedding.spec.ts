@@ -42,6 +42,10 @@ import {
   triggerIdleCompaction,
 } from "./embedding"
 import { ChunkFingerprintIndex, chunkFingerprint } from "@/lib/chunk-fingerprint"
+import {
+  registerCloudAiConsentPromptHandler,
+  revokeCloudAiConsent,
+} from "@/lib/privacy-consent"
 import { chunkMarkdown } from "@/lib/text-chunker"
 import { useWikiStore } from "@/stores/wiki-store"
 
@@ -1082,5 +1086,57 @@ describe("W17 coverage — indexCommunitySummary & Retry-After / abort branches"
     const processed = await embedAllPages("/P", cfg(), undefined, { signal: controller.signal })
     expect(processed).toBe(0)
     expect(getLastReconcileOutcome()).toEqual({ status: "skipped", failedPageIds: [] })
+  })
+})
+
+describe("fetchEmbedding — cloud AI consent gate (AI-P0-1)", () => {
+  afterEach(() => {
+    revokeCloudAiConsent()
+  })
+
+  it("invokes ensureCloudAiConsentForUrl for cloud endpoints and aborts without retries when declined", async () => {
+    revokeCloudAiConsent()
+    const handler = vi.fn(async () => false)
+    const unregister = registerCloudAiConsentPromptHandler(handler)
+    const onError = vi.fn()
+    try {
+      const vec = await fetchEmbedding(
+        "secret manuscript chunk",
+        cfg({ endpoint: "https://api.openai.com/v1/embeddings" }),
+        3,
+        onError,
+      )
+      expect(vec).toBeNull()
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledWith({
+        endpointHost: "api.openai.com",
+        endpointUrl: "https://api.openai.com/v1/embeddings",
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(onError).toHaveBeenCalledTimes(1)
+      expect(onError.mock.calls[0]?.[0]).toContain("api.openai.com")
+    } finally {
+      unregister()
+    }
+  })
+
+  it("proceeds to httpFetch once consent is granted and skips prompt for local loopback endpoints", async () => {
+    revokeCloudAiConsent()
+    const handler = vi.fn(async () => true)
+    const unregister = registerCloudAiConsentPromptHandler(handler)
+    try {
+      fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [0.42] }] }))
+      const localVec = await fetchEmbedding("local chunk", cfg({ endpoint: "http://127.0.0.1:1234/v1/embeddings" }))
+      expect(localVec).toEqual([0.42])
+      expect(handler).not.toHaveBeenCalled()
+
+      fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: [0.88] }] }))
+      const cloudVec = await fetchEmbedding("cloud chunk", cfg({ endpoint: "https://api.openai.com/v1/embeddings" }))
+      expect(cloudVec).toEqual([0.88])
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      unregister()
+    }
   })
 })

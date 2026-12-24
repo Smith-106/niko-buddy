@@ -783,7 +783,7 @@ function CharacterStationHeader({
             className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Replace className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-            <span>{t("novel.workstation.cascadeRename", { defaultValue: "全局更名" })}</span>
+            <span>{t("novel.workstation.cascadeRename")}</span>
           </button>
         ) : null}
         <span

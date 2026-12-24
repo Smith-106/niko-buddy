@@ -370,3 +370,18 @@ async fn w3c8_github_missing_json_fields_depth_limit_non_array_and_git_data_api(
         .await
         .expect(">1 MiB put via GitDataApi should succeed");
 }
+
+#[tokio::test]
+async fn air_gap_blocks_github_target_call() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+
+    let target = GitHubTarget::new(&gh_cfg(), "nb:github:airgap")
+        .unwrap()
+        .with_test_endpoint("http://127.0.0.1:1".to_string(), "tok");
+    let err = target
+        .list("")
+        .await
+        .expect_err("air-gap must block GitHubTarget::call");
+    assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
+}

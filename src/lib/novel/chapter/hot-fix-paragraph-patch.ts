@@ -41,18 +41,79 @@ export const HOT_FIX_PATCH_PROTOCOL_DIRECTIVE = [
   "3. 未涉事段落严禁包含在补丁数组中；仅修改真正存在问题的局部片段。",
 ].join("\n")
 
-const FENCED_JSON_RE = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i
+const FENCED_JSON_BLOCK_RE = /```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gi
 const NEWLINE_SEP_RE = /^\r?\n+$/
+const MALFORMED_PATCH_KEY_RE = /"(?:original_excerpt|paragraph_index)"\s*:|\b(?:original_excerpt|paragraph_index)\b/i
+const MALFORMED_PATCH_FENCE_RE = /```json\b|```[\s\S]*[\[{]/i
+const LEADING_JSON_ENVELOPE_RE = /^\s*[\[{]/
+
+function extractBalancedJsonArray(text: string): string | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    return trimmed
+  }
+  for (let start = 0; start < trimmed.length; start += 1) {
+    if (trimmed[start] !== "[") continue
+    let probe = start + 1
+    while (probe < trimmed.length && /\s/.test(trimmed[probe]!)) probe += 1
+    if (trimmed[probe] !== "{") continue
+    let depth = 0
+    let inString = false
+    let escaped = false
+    for (let i = start; i < trimmed.length; i += 1) {
+      const ch = trimmed[i]!
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === "\\") {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === "[") {
+        depth += 1
+      } else if (ch === "]") {
+        depth -= 1
+        if (depth === 0) {
+          return trimmed.slice(start, i + 1)
+        }
+      }
+    }
+    return null
+  }
+  return null
+}
 
 function extractCandidateJsonArray(rawOutput: string): string | null {
   const trimmed = rawOutput.trim()
   if (!trimmed) return null
-  const fenced = FENCED_JSON_RE.exec(trimmed)
-  const candidate = fenced ? fenced[1]!.trim() : trimmed
-  if (!candidate.startsWith("[") || !candidate.endsWith("]")) {
-    return null
+  const fenceRe = new RegExp(FENCED_JSON_BLOCK_RE.source, FENCED_JSON_BLOCK_RE.flags)
+  let match: RegExpExecArray | null
+  while ((match = fenceRe.exec(trimmed)) !== null) {
+    const inner = (match[1] ?? "").trim()
+    const extracted = extractBalancedJsonArray(inner)
+    if (extracted) return extracted
   }
-  return candidate
+  return extractBalancedJsonArray(trimmed)
+}
+
+/**
+ * 判断 Stage 5 `hot_fix` 模型输出是否疑似被截断或格式损坏的结构化补丁协议文本，
+ * 避免解析失败后把半截 JSON 片段误当作全章正文覆盖原文。
+ */
+export function looksLikeMalformedHotFixPatch(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  return (
+    MALFORMED_PATCH_KEY_RE.test(trimmed)
+    || MALFORMED_PATCH_FENCE_RE.test(trimmed)
+    || LEADING_JSON_ENVELOPE_RE.test(trimmed)
+  )
 }
 
 function isValidParagraphPatchOp(item: unknown): item is ParagraphPatchOp {

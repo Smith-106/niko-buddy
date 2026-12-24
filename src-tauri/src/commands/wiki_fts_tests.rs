@@ -1160,7 +1160,13 @@ fn self_heal_upsert_mid_rebuild_and_helpers_cover_corruption_paths() {
     assert!(is_sqlite_corruption_error("file is not a database"));
     assert!(is_sqlite_corruption_error("SQLITE_CORRUPT error"));
     assert!(is_sqlite_corruption_error("SQLITE_NOTADB"));
-    assert!(is_sqlite_corruption_error("SQLite quick_check 检测到损坏"));
+    assert!(is_sqlite_corruption_error(&format!(
+        "{SQLITE_CORRUPT_QUICK_CHECK_MARKER} btree page error"
+    )));
+    assert!(!is_sqlite_corruption_error(
+        "SQLite quick_check 执行失败: database is locked"
+    ));
+    assert!(!is_sqlite_corruption_error("SQLITE_BUSY"));
     assert!(!is_sqlite_corruption_error(
         "attempt to write a readonly database"
     ));
@@ -1201,8 +1207,9 @@ fn self_heal_upsert_mid_rebuild_and_helpers_cover_corruption_paths() {
         evict_wiki_fts_ro_pool_for_project(&proj);
         fs::write(&db_path, b"BAD_DB_OPEN_CHECK").expect("corrupt for direct open");
         {
-            let conn = open_write_connection_with_self_heal(&db_path)
+            let (conn, healed) = open_write_connection_with_self_heal(&db_path)
                 .expect("open_write_connection_with_self_heal recovers");
+            assert!(healed);
             verify_sqlite_quick_check(&conn).expect("recovered conn quick_check ok");
         }
         assert_eq!(
@@ -1234,6 +1241,172 @@ fn self_heal_upsert_mid_rebuild_and_helpers_cover_corruption_paths() {
             .expect("q1 ok")
             .expect("q1 path");
         assert!(q1.is_file());
+
+        evict_wiki_fts_ro_pool_for_project(&proj);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn self_heal_transient_lock_no_quarantine_atomic_wal_rollback_and_full_rebuild_restore() {
+    let dir = make_temp_wiki_project("sec_p0_2_regression");
+    fs::write(
+        dir.join("QM/chapters/ch-001.md"),
+        "# 第一章\n\n星陨剑法破晓而出。",
+    )
+    .expect("write ch-001");
+    fs::write(
+        dir.join("QM/chapters/ch-002.md"),
+        "# 第二章\n\n太虚心诀运转周天。",
+    )
+    .expect("write ch-002");
+    fs::write(
+        dir.join("QM/entities/青霜剑.md"),
+        "# 青霜剑\n\n上古寒铁铸就的灵剑。",
+    )
+    .expect("write entity");
+    let proj = dir.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        let meta_dir = dir.join(".niko-buddy");
+        let db_path = meta_dir.join("wiki-fts.sqlite");
+        let wal_path = meta_dir.join("wiki-fts.sqlite-wal");
+        let shm_path = meta_dir.join("wiki-fts.sqlite-shm");
+
+        // (a) database is locked during quick_check does NOT match corruption & does NOT quarantine
+        let init = wiki_fts_rebuild_sync(&proj).expect("initial rebuild");
+        assert_eq!(init.indexed, 3);
+        evict_wiki_fts_ro_pool_for_project(&proj);
+        {
+            let locker = rusqlite::Connection::open(&db_path).expect("open locker conn");
+            // WAL 模式下仅 BEGIN EXCLUSIVE 仍允许并发只读快照，必须切到 EXCLUSIVE locking_mode 才会让其它连接的 quick_check 命中 SQLITE_BUSY / database is locked
+            locker
+                .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+                .expect("exclusive lock");
+
+            let probe = rusqlite::Connection::open(&db_path).expect("open probe conn");
+            probe
+                .busy_timeout(std::time::Duration::from_millis(20))
+                .expect("short busy timeout");
+            let lock_err = verify_sqlite_quick_check(&probe)
+                .expect_err("quick_check under exclusive lock must fail");
+            assert!(
+                !is_sqlite_corruption_error(&lock_err),
+                "transient lock error must NOT be misclassified as corruption: {lock_err}"
+            );
+            assert!(
+                !lock_err.contains(SQLITE_CORRUPT_QUICK_CHECK_MARKER),
+                "lock error must NOT carry corruption marker: {lock_err}"
+            );
+
+            locker
+                .execute_batch("ROLLBACK; PRAGMA locking_mode = NORMAL;")
+                .expect("release lock");
+        }
+        let transient_err = run_with_self_heal::<(), _>(&db_path, "lock-test", |_conn| {
+            Err("SQLite quick_check 执行失败: database is locked".to_string())
+        })
+        .expect_err("transient lock must propagate");
+        assert!(transient_err.contains("database is locked"));
+        assert!(
+            list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-").is_empty(),
+            "transient lock must never quarantine healthy db"
+        );
+
+        // (b) stale WAL/SHM rename failure fails closed and rolls back primary db rename
+        let atomic_dir = make_temp_wiki_project("sec_p0_2_wal_rollback");
+        let a_meta = atomic_dir.join(".niko-buddy");
+        fs::create_dir_all(&a_meta).unwrap();
+        let a_db = a_meta.join("wiki-fts.sqlite");
+        let a_wal = a_meta.join("wiki-fts.sqlite-wal");
+        let a_shm = a_meta.join("wiki-fts.sqlite-shm");
+        fs::write(&a_db, b"CORRUPT_PRIMARY_BYTES").unwrap();
+        fs::write(&a_wal, b"STALE_WAL_BYTES").unwrap();
+        fs::write(&a_shm, b"STALE_SHM_BYTES").unwrap();
+
+        let wal_fail = quarantine_corrupt_wiki_fts_files_with(&a_db, |src, dst| {
+            if src.to_string_lossy().ends_with("-wal") {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated wal lock",
+                ))
+            } else {
+                fs::rename(src, dst)
+            }
+        })
+        .expect_err("wal rename failure must fail closed");
+        assert!(wal_fail.contains("已回滚主库"), "got: {wal_fail}");
+        assert_eq!(fs::read(&a_db).unwrap(), b"CORRUPT_PRIMARY_BYTES");
+        assert_eq!(fs::read(&a_wal).unwrap(), b"STALE_WAL_BYTES");
+        assert!(list_quarantined_fts_files(&a_meta, "wiki-fts.sqlite.corrupt-").is_empty());
+
+        // SHM rename failure after WAL succeeded rolls back BOTH WAL and primary DB
+        let shm_fail = quarantine_corrupt_wiki_fts_files_with(&a_db, |src, dst| {
+            if src.to_string_lossy().ends_with("-shm") {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated shm lock",
+                ))
+            } else {
+                fs::rename(src, dst)
+            }
+        })
+        .expect_err("shm rename failure must fail closed");
+        assert!(shm_fail.contains("已回滚主库"), "got: {shm_fail}");
+        assert_eq!(fs::read(&a_db).unwrap(), b"CORRUPT_PRIMARY_BYTES");
+        assert_eq!(fs::read(&a_wal).unwrap(), b"STALE_WAL_BYTES");
+        assert_eq!(fs::read(&a_shm).unwrap(), b"STALE_SHM_BYTES");
+        assert!(list_quarantined_fts_files(&a_meta, "wiki-fts.sqlite.corrupt-").is_empty());
+        assert!(list_quarantined_fts_files(&a_meta, "wiki-fts.sqlite-wal.corrupt-").is_empty());
+        let _ = fs::remove_dir_all(&atomic_dir);
+
+        // (c) upsert after corruption quarantines and triggers full rebuild restoring N-1 sibling docs
+        evict_wiki_fts_ro_pool_for_project(&proj);
+        fs::write(&db_path, b"CORRUPT_BEFORE_UPSERT_FULL_REBUILD").unwrap();
+        let _ = fs::remove_file(&wal_path);
+        let _ = fs::remove_file(&shm_path);
+        let up = wiki_fts_upsert_sync(&proj, "QM/entities/青霜剑.md")
+            .expect("upsert self-heal + full rebuild must succeed");
+        assert!(up.updated);
+        assert_eq!(
+            list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-").len(),
+            1
+        );
+        assert_eq!(
+            wiki_fts_search_sync(&proj, "上古寒铁", Some(5))
+                .expect("search upserted doc")
+                .len(),
+            1
+        );
+        assert_eq!(
+            wiki_fts_search_sync(&proj, "星陨剑法", Some(5))
+                .expect("sibling doc ch-001 must be restored")
+                .len(),
+            1
+        );
+        assert_eq!(
+            wiki_fts_search_sync(&proj, "太虚心诀", Some(5))
+                .expect("sibling doc ch-002 must be restored")
+                .len(),
+            1
+        );
+
+        // (d) delete after corruption restores surviving sibling docs while keeping deleted doc removed
+        evict_wiki_fts_ro_pool_for_project(&proj);
+        fs::remove_file(dir.join("QM/chapters/ch-002.md")).expect("remove ch-002 from disk");
+        fs::write(&db_path, b"CORRUPT_BEFORE_DELETE_FULL_REBUILD").unwrap();
+        let _ = wiki_fts_delete_sync(&proj, "QM/chapters/ch-002.md")
+            .expect("delete self-heal + full rebuild must succeed");
+        assert_eq!(
+            wiki_fts_search_sync(&proj, "星陨剑法", Some(5))
+                .expect("surviving sibling ch-001 restored after delete self-heal")
+                .len(),
+            1
+        );
+        assert!(wiki_fts_search_sync(&proj, "太虚心诀", Some(5))
+            .expect("deleted doc ch-002 absent")
+            .is_empty());
 
         evict_wiki_fts_ro_pool_for_project(&proj);
     });

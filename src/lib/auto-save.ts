@@ -34,9 +34,34 @@ let lastSavedChatFingerprint: string | null = null
 let pendingChatFingerprint: string | null = null
 let autoSaveEpoch = 0
 
+const FAST_SCALAR_ITEM_KEYS = new Set([
+  "id",
+  "type",
+  "role",
+  "conversationId",
+  "sourcePath",
+  "createdAt",
+  "content",
+  "title",
+  "description",
+  "status",
+  "resolved",
+  "resolvedAction",
+  "discarded",
+  "updatedAt",
+  "timestamp",
+])
+
+const STRUCTURAL_DIGEST_MAX_DEPTH = 8
+
 interface CachedItemDigest {
   digest: string
   id: unknown
+  type: unknown
+  role: unknown
+  conversationId: unknown
+  sourcePath: unknown
+  createdAt: unknown
   content: unknown
   title: unknown
   description: unknown
@@ -46,10 +71,7 @@ interface CachedItemDigest {
   discarded: unknown
   updatedAt: unknown
   timestamp: unknown
-  references: unknown
-  options: unknown
-  affectedPages: unknown
-  searchQueries: unknown
+  extraAndNestedDigest: string
 }
 
 interface CachedConversationDigest {
@@ -100,15 +122,112 @@ function serializePersistedRecordWithoutDraft(item: unknown): string {
   return JSON.stringify(normalized)
 }
 
+function mixStructuralValue(
+  state: { h1: number; h2: number },
+  value: unknown,
+  depth: number,
+  seen: Set<object>,
+): void {
+  if (value === null) {
+    mixHashText(state, "null")
+    return
+  }
+  const kind = typeof value
+  if (kind === "undefined") {
+    mixHashText(state, "u")
+    return
+  }
+  if (kind === "boolean") {
+    mixHashText(state, value ? "b1" : "b0")
+    return
+  }
+  if (kind === "number") {
+    mixHashText(state, `n:${String(value)}`)
+    return
+  }
+  if (kind === "string") {
+    mixHashText(state, `s:${value as string}`)
+    return
+  }
+  if (kind !== "object") {
+    mixHashText(state, `x:${String(value)}`)
+    return
+  }
+  const obj = value as object
+  if (depth >= STRUCTURAL_DIGEST_MAX_DEPTH || seen.has(obj)) {
+    mixHashText(state, "cyc")
+    return
+  }
+  seen.add(obj)
+  try {
+    if (Array.isArray(obj)) {
+      mixHashText(state, `[:${obj.length}`)
+      for (let i = 0; i < obj.length; i += 1) {
+        mixStructuralValue(state, obj[i], depth + 1, seen)
+      }
+      mixHashText(state, "]")
+      return
+    }
+    const rec = obj as Record<string, unknown>
+    const keys = Object.keys(rec).sort()
+    mixHashText(state, `{:${keys.length}`)
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i]!
+      mixHashText(state, k)
+      mixStructuralValue(state, rec[k], depth + 1, seen)
+    }
+    mixHashText(state, "}")
+  } finally {
+    seen.delete(obj)
+  }
+}
+
+/**
+ * 零 JSON.stringify 的结构化指纹：对常见标量字段走 O(1) 恒等快路径，
+ * 对所有嵌套对象/数组（如 references/options/affectedPages/searchQueries）以及未列出扩展字段
+ * 做递归内容哈希，确保原地 `.push()` 或嵌套属性变更必定触发缓存失效与重新落盘。
+ */
+function computeExtraAndNestedDigest(record: Record<string, unknown>): string {
+  let ownKeyCount = 0
+  let extraKeys: string[] | null = null
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue
+    ownKeyCount += 1
+    const val = record[key]
+    if (!FAST_SCALAR_ITEM_KEYS.has(key) || (val !== null && typeof val === "object")) {
+      if (!extraKeys) extraKeys = []
+      extraKeys.push(key)
+    }
+  }
+  if (!extraKeys) {
+    return `0:${ownKeyCount}`
+  }
+  if (extraKeys.length > 1) extraKeys.sort()
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b1 }
+  const seen = new Set<object>()
+  for (let i = 0; i < extraKeys.length; i += 1) {
+    const key = extraKeys[i]!
+    mixHashText(state, key)
+    mixStructuralValue(state, record[key], 0, seen)
+  }
+  return `${ownKeyCount}:${extraKeys.length}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
+}
+
 function getItemDigest(item: unknown): string {
   if (!item || typeof item !== "object") {
     return hashText(JSON.stringify(item) ?? "undefined")
   }
   const record = item as Record<string, unknown>
+  const extraAndNestedDigest = computeExtraAndNestedDigest(record)
   const cached = itemDigestCache.get(record)
   if (
     cached
     && record.id === cached.id
+    && record.type === cached.type
+    && record.role === cached.role
+    && record.conversationId === cached.conversationId
+    && record.sourcePath === cached.sourcePath
+    && record.createdAt === cached.createdAt
     && record.content === cached.content
     && record.title === cached.title
     && record.description === cached.description
@@ -118,10 +237,7 @@ function getItemDigest(item: unknown): string {
     && record.discarded === cached.discarded
     && record.updatedAt === cached.updatedAt
     && record.timestamp === cached.timestamp
-    && record.references === cached.references
-    && record.options === cached.options
-    && record.affectedPages === cached.affectedPages
-    && record.searchQueries === cached.searchQueries
+    && extraAndNestedDigest === cached.extraAndNestedDigest
   ) {
     return cached.digest
   }
@@ -129,6 +245,11 @@ function getItemDigest(item: unknown): string {
   itemDigestCache.set(record, {
     digest,
     id: record.id,
+    type: record.type,
+    role: record.role,
+    conversationId: record.conversationId,
+    sourcePath: record.sourcePath,
+    createdAt: record.createdAt,
     content: record.content,
     title: record.title,
     description: record.description,
@@ -138,10 +259,7 @@ function getItemDigest(item: unknown): string {
     discarded: record.discarded,
     updatedAt: record.updatedAt,
     timestamp: record.timestamp,
-    references: record.references,
-    options: record.options,
-    affectedPages: record.affectedPages,
-    searchQueries: record.searchQueries,
+    extraAndNestedDigest,
   })
   return digest
 }

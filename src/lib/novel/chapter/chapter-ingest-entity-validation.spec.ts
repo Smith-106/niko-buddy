@@ -179,4 +179,29 @@ describe("Wave 6: validateCanonConflicts 真实解析 wiki/canon.md 与原文引
       message: expect.stringContaining("天明之前全城铁骑必将倒戈归降北境"),
     })
   })
+
+  it("AI-P1-6: 埋葬/祭奠/击杀语境不误标同行主角为已故（仅标真正已故角色）", async () => {
+    const canonMd = [
+      "# 正史铁律",
+      "- 林远亲手埋葬了已故的师父老周",
+      "- 林长风：已故（被林远安葬于黑风崖）",
+      "- 林远在城外安葬了已故的护法沈默",
+    ].join("\n")
+
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const warnings = await validateCanonConflicts("/proj", {
+      characters: ["林远", "老周", "林长风", "沈默"],
+      events: [
+        "林远在客栈中清点行囊准备北上",
+        "老周突然推开客栈大门与众人对饮",
+        "沈默提刀拦住山道",
+      ],
+    } as unknown as ChapterSnapshot)
+
+    // 老周、林长风、沈默均被准确标为已故冲突；主角林远绝不被误标已故
+    expect(warnings.some((w) => w.type === "canon_conflict" && w.message.includes("老周"))).toBe(true)
+    expect(warnings.some((w) => w.type === "canon_conflict" && w.message.includes("林长风"))).toBe(true)
+    expect(warnings.some((w) => w.type === "canon_conflict" && w.message.includes("沈默"))).toBe(true)
+    expect(warnings.some((w) => w.message.includes('"林远"'))).toBe(false)
+  })
 })

@@ -223,6 +223,15 @@ impl WebDavTarget {
     async fn pinned_http_client(
         &self,
     ) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
+        if crate::commands::safe_http::is_air_gap_mode_enabled() {
+            let parsed = reqwest::Url::parse(self.endpoint.trim()).map_err(|_| {
+                format!(
+                    "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked WebDAV request to invalid endpoint {}",
+                    redact_sync_url(&self.endpoint)
+                )
+            })?;
+            crate::commands::safe_http::enforce_air_gap_url(&parsed)?;
+        }
         #[cfg(test)]
         if self.allow_loopback_for_test {
             return Ok((build_sync_http_client(None)?, None));
@@ -256,6 +265,13 @@ fn pinned_http_client_with_addrs(
         ));
     }
     for addr in &resolved {
+        if crate::commands::safe_http::is_air_gap_mode_enabled() && !addr.ip().is_loopback() {
+            return Err(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked WebDAV connection to non-loopback IP ({}): {}",
+                addr.ip(),
+                redact_sync_url(endpoint)
+            ));
+        }
         if is_blocked_ip(addr.ip()) {
             return Err(format!(
                 "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",

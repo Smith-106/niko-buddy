@@ -228,6 +228,7 @@ function evaluateCoreRuleStackPostSixDim(params: {
   reviewResults: readonly NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   capturedStackResult?: StackRunResult
+  genre?: string
   isFinale?: boolean
   onRuleStackResult?: (stackResult: StackRunResult) => void
 }): {
@@ -252,6 +253,7 @@ function evaluateCoreRuleStackPostSixDim(params: {
         gateOverrides: params.reviewResults.map(() => undefined),
         llmFindings,
         sixDimResults: params.dimensionResults,
+        ...(params.genre ? { genre: params.genre } : {}),
         isFinale: params.isFinale,
       })
     : null
@@ -369,6 +371,7 @@ async function runCircuitBreakerReviewBranch(params: {
     reviewResults: result.reviewResults,
     dimensionResults: result.dimensionResults,
     capturedStackResult: capturedReviewStack,
+    genre: typeof params.reviewOptions.genre === "string" ? params.reviewOptions.genre : undefined,
     isFinale: params.runtimeConfig.isFinale,
     onRuleStackResult: params.runtimeConfig.onRuleStackResult,
   })
@@ -448,6 +451,7 @@ function finalizePostSixDimReview(params: {
   sixDimOutcome: SixDimOutcome
   semanticReviewCompleted: boolean
   capturedReviewStack: StackRunResult | undefined
+  genre?: string
   runtimeConfig?: {
     isFinale?: boolean
     onRuleStackResult?: (stackResult: StackRunResult) => void
@@ -481,6 +485,7 @@ function finalizePostSixDimReview(params: {
     reviewResults,
     dimensionResults,
     capturedStackResult: params.capturedReviewStack,
+    genre: params.genre,
     isFinale: params.runtimeConfig?.isFinale,
     onRuleStackResult: params.runtimeConfig?.onRuleStackResult,
   })
@@ -621,6 +626,7 @@ export async function runFullReviewWithSixDim(
     sixDimOutcome: await sixDimP,
     semanticReviewCompleted,
     capturedReviewStack,
+    genre,
     runtimeConfig,
   })
 }

@@ -76,7 +76,6 @@ export function UpdateAvailableBanner() {
       toast.error(
         t("updater.openReleasesFailed", {
           error: msg,
-          defaultValue: `无法打开下载页面：${msg}`,
         }),
       )
     }
@@ -85,11 +84,9 @@ export function UpdateAvailableBanner() {
   const message = isPortable
     ? t("updater.bannerPortableAvailable", {
         version: availableVersion,
-        defaultValue: `发现新版本 v${availableVersion}（便携版请前往 GitHub Releases 手动下载）`,
       })
     : t("updater.bannerAvailable", {
         version: availableVersion,
-        defaultValue: `发现新版本 v${availableVersion}`,
       })
 
   return (
@@ -119,7 +116,7 @@ export function UpdateAvailableBanner() {
             className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            {t("updater.downloadPortable", { defaultValue: "下载便携包" })}
+            {t("updater.downloadPortable")}
           </button>
         ) : (
           <button
@@ -128,14 +125,14 @@ export function UpdateAvailableBanner() {
             onClick={handleOpenChangelogSettings}
             className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {t("updater.bannerViewAndUpdate", { defaultValue: "立即查看与更新" })}
+            {t("updater.bannerViewAndUpdate")}
           </button>
         )}
 
         <button
           type="button"
           onClick={dismissCurrentUpdate}
-          aria-label={t("updater.bannerDismiss", { defaultValue: "忽略此版本提醒" })}
+          aria-label={t("updater.bannerDismiss")}
           data-testid="update-available-banner-dismiss"
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >

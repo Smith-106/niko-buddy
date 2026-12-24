@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import type { KeyboardEvent as ReactKeyboardEvent } from "react"
-import { useWritingUndoHistory } from "./writing-undo-history"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
+import { clearChapterUndoHistory, useWritingUndoHistory } from "./writing-undo-history"
 
 function makeTextarea(initial = "hello", withSetRangeText = true) {
   const ta = document.createElement("textarea")
@@ -262,5 +263,76 @@ describe("useWritingUndoHistory (full branch coverage)", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("AI-P1-3: clearChapterUndoHistory clears targeted/composite chapter stacks, guards post-reload sync, supports recordExternalReplacement, and resets on project switch", () => {
+    const ta = makeTextarea("原文内容")
+    const textareaRef: { current: HTMLTextAreaElement | null } = { current: ta }
+    const headingRef = { current: "H1" }
+    const valueRef = { current: "原文内容" }
+    const setValue = vi.fn((next: string) => {
+      valueRef.current = next
+    })
+    const markDirty = vi.fn()
+    const rebuild = vi.fn()
+    const resize = vi.fn()
+    const scheduleRaf = vi.fn((_k, task: () => void) => {
+      task()
+      return () => {}
+    })
+
+    const { result, rerender } = renderHook(
+      ({ filePath }: { filePath: string }) =>
+        useWritingUndoHistory({
+          filePath,
+          textareaRef,
+          headingRef,
+          valueRef,
+          setValue,
+          markDirty,
+          rebuild,
+          scheduleRaf,
+          resize,
+        }),
+      { initialProps: { filePath: "proj-A::/proj/wiki/chapters/chapter-001.md" } },
+    )
+
+    // 1) 同文件外部 AI 改写前调用 recordExternalReplacement，Ctrl+Z 应干净回退到改写前原文
+    act(() => {
+      result.current.recordExternalReplacement({ value: "原文内容", start: 0, end: 4 })
+    })
+    valueRef.current = "AI 改写后的正文"
+    ta.value = "AI 改写后的正文"
+    expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+    expect(valueRef.current).toBe("原文内容")
+
+    // 2) clearChapterUndoHistory 按路径匹配清理复合键（proj-A::path），同时不误伤另一章节
+    act(() => {
+      result.current.recordSnapshot({ value: "待清理草稿", start: 0, end: 0 }, { forceCommit: true })
+    })
+    rerender({ filePath: "proj-A::/proj/wiki/chapters/chapter-002.md" })
+    act(() => {
+      result.current.recordSnapshot({ value: "第二章保留草稿", start: 0, end: 0 }, { forceCommit: true })
+    })
+    rerender({ filePath: "proj-A::/proj/wiki/chapters/chapter-001.md" })
+
+    clearChapterUndoHistory("/proj/wiki/chapters/chapter-001.md")
+    // 刚清理后紧随一次磁盘重载同步，recordExternalReplacement 必须跳过避免重新压入陈旧文本
+    act(() => {
+      result.current.recordExternalReplacement({ value: "重载前陈旧文本", start: 0, end: 0 })
+    })
+    expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(false)
+
+    // 第二章撤销栈不受单章清理影响
+    rerender({ filePath: "proj-A::/proj/wiki/chapters/chapter-002.md" })
+    expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+    expect(valueRef.current).toBe("第二章保留草稿")
+
+    // 3) 切换项目触发 project-reset-registry 回调时清空所有章节撤销历史
+    act(() => {
+      result.current.recordSnapshot({ value: "切换项目前草稿", start: 0, end: 0 }, { forceCommit: true })
+    })
+    runRegisteredProjectResetCallbacks()
+    expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(false)
   })
 })

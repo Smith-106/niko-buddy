@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Columns2, Pencil, Rows3 } from "lucide-react"
 import { computeMyersDiff } from "@/lib/novel/tools"
@@ -29,7 +29,14 @@ interface DiffToolbarProps {
 }
 
 const INLINE_DIFF_MAX_CHARS = 2000
+const INLINE_DIFF_CHAPTER_CHAR_BUDGET = 12_000
+const INLINE_DIFF_MAX_REPLACE_LINES = 80
 const INLINE_TOKEN_RE = /[A-Za-z0-9_]+|\s+|./gu
+
+interface InlineDiffBudget {
+  charsUsed: number
+  replacedLines: number
+}
 const MONO_LANGUAGES = new Set(["json", "javascript", "typescript", "yaml", "xml", "css", "html"])
 
 export interface MonacoDiffEditorProps {
@@ -88,14 +95,30 @@ function expandRawLineChanges(original: string, modified: string): Array<{ type:
   return expanded
 }
 
-function appendChangeGroup(rows: DiffRow[], deletes: readonly string[], inserts: readonly string[], c: LineCounters): void {
+function appendChangeGroup(
+  rows: DiffRow[],
+  deletes: readonly string[],
+  inserts: readonly string[],
+  c: LineCounters,
+  budget: InlineDiffBudget,
+): void {
   const pairCount = Math.min(deletes.length, inserts.length)
   for (let p = 0; p < pairCount; p += 1) {
     c.origLine += 1; c.modLine += 1; c.added += 1; c.removed += 1
+    const pairChars = deletes[p].length + inserts[p].length
+    let inlineSegments: InlineSegment[] | undefined
+    if (
+      budget.replacedLines < INLINE_DIFF_MAX_REPLACE_LINES &&
+      budget.charsUsed + pairChars <= INLINE_DIFF_CHAPTER_CHAR_BUDGET
+    ) {
+      inlineSegments = computeInlineSegments(deletes[p], inserts[p])
+      budget.charsUsed += pairChars
+      budget.replacedLines += 1
+    }
     rows.push({
       id: `diff-replace-${c.origLine}-${c.modLine}-${rows.length}`, type: "replace",
       originalLine: c.origLine, modifiedLine: c.modLine, originalText: deletes[p], modifiedText: inserts[p],
-      inlineSegments: computeInlineSegments(deletes[p], inserts[p]),
+      inlineSegments,
     })
   }
   for (let d = pairCount; d < deletes.length; d += 1) {
@@ -118,6 +141,7 @@ function buildDiffComputation(original: string, modified: string): DiffComputati
   const rawItems = expandRawLineChanges(original, modified)
   const rows: DiffRow[] = []
   const c: LineCounters = { origLine: 0, modLine: 0, added: 0, removed: 0 }
+  const budget: InlineDiffBudget = { charsUsed: 0, replacedLines: 0 }
   let idx = 0
 
   while (idx < rawItems.length) {
@@ -142,7 +166,7 @@ function buildDiffComputation(original: string, modified: string): DiffComputati
       else inserts.push(rawItems[idx].text)
       idx += 1
     }
-    appendChangeGroup(rows, deletes, inserts, c)
+    appendChangeGroup(rows, deletes, inserts, c, budget)
   }
 
   return { rows, added: c.added, removed: c.removed }
@@ -243,18 +267,18 @@ function DiffToolbar({ added, removed, language, readOnly, viewMode, isEditing, 
         <span data-testid="diff-stats-added" className="rounded border border-success/35 bg-success/10 px-1.5 py-0.5 font-mono font-semibold text-success-foreground">+{added}</span>
         <span data-testid="diff-stats-removed" className="rounded border border-destructive/35 bg-destructive/10 px-1.5 py-0.5 font-mono font-semibold text-destructive">-{removed}</span>
         <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{language}</span>
-        {readOnly && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{t("diffEditor.readOnlyBadge", "只读")}</span>}
+        {readOnly && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{t("diffEditor.readOnlyBadge")}</span>}
       </div>
 
       <div className="flex items-center gap-1.5">
-        <div role="group" aria-label={t("diffEditor.viewModeAria", "差异视图模式")} className="inline-flex rounded-md border border-border/70 bg-card p-0.5">
+        <div role="group" aria-label={t("diffEditor.viewModeAria")} className="inline-flex rounded-md border border-border/70 bg-card p-0.5">
           <button type="button" data-testid="diff-view-side-by-side" aria-pressed={viewMode === "side-by-side"} onClick={() => onViewModeChange("side-by-side")} className={btnCls(viewMode === "side-by-side")}>
             <Columns2 className="h-3 w-3" aria-hidden="true" />
-            {t("diffEditor.sideBySide", "并排对比")}
+            {t("diffEditor.sideBySide")}
           </button>
           <button type="button" data-testid="diff-view-unified" aria-pressed={viewMode === "unified"} onClick={() => onViewModeChange("unified")} className={btnCls(viewMode === "unified")}>
             <Rows3 className="h-3 w-3" aria-hidden="true" />
-            {t("diffEditor.unified", "统一视图")}
+            {t("diffEditor.unified")}
           </button>
         </div>
 
@@ -270,7 +294,7 @@ function DiffToolbar({ added, removed, language, readOnly, viewMode, isEditing, 
             )}
           >
             <Pencil className="h-3 w-3" aria-hidden="true" />
-            {isEditing ? t("diffEditor.exitEditMode", "收起编辑") : t("diffEditor.editMode", "编辑改写")}
+            {isEditing ? t("diffEditor.exitEditMode") : t("diffEditor.editMode")}
           </button>
         )}
       </div>
@@ -311,7 +335,8 @@ export function MonacoDiffEditor({
     return () => observer.disconnect()
   }, [])
 
-  const diff = useMemo(() => buildDiffComputation(original, currentModified), [original, currentModified])
+  const deferredModified = useDeferredValue(currentModified)
+  const diff = useMemo(() => buildDiffComputation(original, deferredModified), [original, deferredModified])
   const textClass = MONO_LANGUAGES.has(language.toLowerCase()) ? "font-mono text-xs leading-relaxed" : "font-sans text-sm leading-relaxed"
   const showEditorPane = !readOnly && isEditing
 
@@ -339,13 +364,13 @@ export function MonacoDiffEditor({
       <div className="min-h-0 flex-1 overflow-auto divide-y divide-border/40">
         {viewMode === "side-by-side" && (
           <div className="sticky top-0 z-10 grid grid-cols-2 divide-x divide-border/60 border-b border-border/60 bg-muted/50 text-xs font-semibold text-muted-foreground">
-            <div className="px-3 py-1">{t("diffEditor.originalHeading", "原稿")}</div>
-            <div className="px-3 py-1">{t("diffEditor.modifiedHeading", "修改后")}</div>
+            <div className="px-3 py-1">{t("diffEditor.originalHeading")}</div>
+            <div className="px-3 py-1">{t("diffEditor.modifiedHeading")}</div>
           </div>
         )}
         {diff.rows.length === 0 ? (
           <div data-testid="diff-empty-state" className="px-4 py-8 text-center text-sm text-muted-foreground">
-            {t("diffEditor.noChanges", "两版内容完全一致，无差异。")}
+            {t("diffEditor.noChanges")}
           </div>
         ) : (
           diff.rows.map((row) =>
@@ -359,11 +384,11 @@ export function MonacoDiffEditor({
       {showEditorPane && (
         <div className="flex h-[40%] min-h-[120px] shrink-0 flex-col border-t border-border bg-muted/20">
           <div className="border-b border-border/60 bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-            {t("diffEditor.modifiedEditorLabel", "编辑修改后内容")}
+            {t("diffEditor.modifiedEditorLabel")}
           </div>
           <textarea
             data-testid="diff-modified-textarea"
-            aria-label={t("diffEditor.modifiedEditorLabel", "编辑修改后内容")}
+            aria-label={t("diffEditor.modifiedEditorLabel")}
             value={currentModified}
             onChange={(event) => {
               const nextValue = event.target.value

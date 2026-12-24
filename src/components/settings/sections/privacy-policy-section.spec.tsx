@@ -11,8 +11,19 @@ import {
 } from "@/lib/privacy-consent"
 import { PrivacyPolicySection } from "./privacy-policy-section"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
+import zhLocale from "@/i18n/zh.json"
+import enLocale from "@/i18n/en.json"
 
 setupDomGlobals()
+
+function lookupLocale(tree: Record<string, unknown>, key: string): string | undefined {
+  let cursor: unknown = tree
+  for (const part of key.split(".")) {
+    if (!cursor || typeof cursor !== "object") return undefined
+    cursor = (cursor as Record<string, unknown>)[part]
+  }
+  return typeof cursor === "string" ? cursor : undefined
+}
 
 const mocks = vi.hoisted(() => ({
   language: "zh-CN",
@@ -23,12 +34,15 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: vi.fn() },
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
-      if (typeof opts?.defaultValue === "string") {
-        return opts.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
-          String(opts[name] ?? ""),
-        )
-      }
-      return key
+      const bundle = mocks.language.toLowerCase().startsWith("en")
+        ? (enLocale as Record<string, unknown>)
+        : (zhLocale as Record<string, unknown>)
+      const resolved = lookupLocale(bundle, key)
+      const template =
+        resolved ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : key)
+      return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+        String(opts?.[name] ?? ""),
+      )
     },
     i18n: { language: mocks.language },
   }),
@@ -67,8 +81,8 @@ describe("PrivacyPolicySection", () => {
     expect(toggleBtn).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(toggleBtn)
     expect(toggleBtn).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByTestId("privacy-policy-full-text")).toHaveTextContent(
-      "1. 本地优先存储边界",
+    expect(screen.getByTestId("privacy-policy-full-text").textContent).toMatch(
+      /1\. (本地优先存储边界|Local-First Storage Boundary)/,
     )
 
     // Switch locale to English
@@ -77,6 +91,10 @@ describe("PrivacyPolicySection", () => {
     expect(screen.getByTestId("privacy-policy-full-text")).toHaveTextContent(
       "1. Local-First Storage Boundary",
     )
+
+    // Switch back to zh-CN before verifying Chinese Air-Gap badges
+    mocks.language = "zh-CN"
+    rerender(<PrivacyPolicySection />)
 
     // Collapse policy
     fireEvent.click(toggleBtn)

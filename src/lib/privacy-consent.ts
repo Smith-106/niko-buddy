@@ -42,10 +42,28 @@ export class CloudAiConsentDeclinedError extends Error {
   }
 }
 
+const DEFAULT_CONSENT_HOST_WAIT_MS = 5_000
+
+interface ConsentHandlerWaiter {
+  resolve: (handler: CloudAiConsentPromptHandler | null) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
 const listeners = new Set<CloudAiConsentListener>()
 let memoryFallbackRecord: CloudAiConsentRecord | null = null
 let activePromptHandler: CloudAiConsentPromptHandler | null = null
 let inFlightConsentPrompt: Promise<boolean> | null = null
+let hostMounted = false
+let hostFailed = false
+const handlerWaiters = new Set<ConsentHandlerWaiter>()
+
+function settleHandlerWaiters(handler: CloudAiConsentPromptHandler | null): void {
+  for (const waiter of [...handlerWaiters]) {
+    handlerWaiters.delete(waiter)
+    clearTimeout(waiter.timer)
+    waiter.resolve(handler)
+  }
+}
 
 function getConsentStorage(): Storage | null {
   try {
@@ -273,11 +291,56 @@ export function subscribeCloudAiConsent(listener: CloudAiConsentListener): () =>
   }
 }
 
+/** 标记前端应用 UI 宿主是否已挂载：宿主挂载但弹窗懒块尚未就绪时须等待并在超时/异常时 fail-closed。 */
+export function markCloudAiConsentHostMounted(mounted: boolean): void {
+  hostMounted = mounted
+  hostFailed = false
+  if (!mounted) {
+    settleHandlerWaiters(null)
+  }
+}
+
+/** 标记知情同意弹窗懒块加载或渲染失败，立即唤醒等待方并按 fail-closed 拒绝云端外发。 */
+export function markCloudAiConsentHostFailed(): void {
+  hostFailed = true
+  settleHandlerWaiters(null)
+}
+
+/**
+ * 等待全局云端 AI 知情同意弹窗处理器注册完成：
+ * - 处理器已就绪时立即返回；
+ * - 宿主未挂载或已标记崩溃时立即返回 `null`；
+ * - 宿主已挂载但懒块仍在加载时最多等待 `timeoutMs`，超时返回 `null`。
+ */
+function waitForCloudAiConsentHandler(
+  timeoutMs = DEFAULT_CONSENT_HOST_WAIT_MS,
+): Promise<CloudAiConsentPromptHandler | null> {
+  if (activePromptHandler) {
+    return Promise.resolve(activePromptHandler)
+  }
+  if (!hostMounted || hostFailed) {
+    return Promise.resolve(null)
+  }
+  const safeTimeout = Math.max(0, timeoutMs)
+  return new Promise<CloudAiConsentPromptHandler | null>((resolve) => {
+    const waiter: ConsentHandlerWaiter = {
+      resolve,
+      timer: setTimeout(() => {
+        handlerWaiters.delete(waiter)
+        resolve(null)
+      }, safeTimeout),
+    }
+    handlerWaiters.add(waiter)
+  })
+}
+
 /** 注册全局云端 AI 知情同意交互弹窗处理器，返回清理函数（严格校验句柄防 StrictMode 误清）。 */
 export function registerCloudAiConsentPromptHandler(
   handler: CloudAiConsentPromptHandler,
 ): () => void {
   activePromptHandler = handler
+  hostFailed = false
+  settleHandlerWaiters(handler)
   return () => {
     if (activePromptHandler === handler) {
       activePromptHandler = null
@@ -288,19 +351,40 @@ export function registerCloudAiConsentPromptHandler(
 /**
  * 在发起云端 AI HTTP 请求前校验首次外发知情同意：
  * - 本地/内网端点或已授权时立即放行；
- * - 已挂载交互弹窗宿主时发起并发去重（coalesced）弹窗询问；用户同意即持久化并放行，拒绝抛 `CloudAiConsentDeclinedError`；
+ * - 弹窗处理器已注册时立即发起并发去重（coalesced）弹窗询问；
+ * - UI 宿主已挂载但弹窗懒块尚未注册时等待就绪，若超时或加载异常则严格 fail-closed 抛出 `CloudAiConsentDeclinedError`；
  * - 未挂载交互宿主（无头单测/非交互环境）时安全放行，不破坏无头测试。
  */
 export async function ensureCloudAiConsentForUrl(url: string): Promise<void> {
   if (!isCloudAiEndpointUrl(url)) return
   if (hasCloudAiConsent()) return
-  if (!activePromptHandler) return
 
   const req = extractSafeEndpointInfo(url)
+  let handler = activePromptHandler
+  if (!handler) {
+    if (!hostMounted) return
+    if (hostFailed) {
+      logger.warn("privacy-consent", "cloud AI consent dialog host failed (fail-closed)", {
+        endpointHost: req.endpointHost,
+      })
+      throw new CloudAiConsentDeclinedError(req.endpointHost)
+    }
+    handler = await waitForCloudAiConsentHandler()
+    if (!handler) {
+      if (hasCloudAiConsent()) return
+      logger.warn("privacy-consent", "cloud AI consent dialog handler unavailable while host mounted (fail-closed)", {
+        endpointHost: req.endpointHost,
+        hostFailed,
+      })
+      throw new CloudAiConsentDeclinedError(req.endpointHost)
+    }
+  }
+
+  if (hasCloudAiConsent()) return
   if (!inFlightConsentPrompt) {
-    const handler = activePromptHandler
+    const resolvedHandler = handler
     inFlightConsentPrompt = Promise.resolve()
-      .then(() => handler(req))
+      .then(() => resolvedHandler(req))
       .then(Boolean)
       .catch((err) => {
         logger.warn("privacy-consent", "cloud AI consent prompt failed (fail-closed)", {
@@ -323,11 +407,19 @@ export async function ensureCloudAiConsentForUrl(url: string): Promise<void> {
   }
 }
 
+let localAirGapEnabled = false
+
+/** 返回前端已知的最近一次离线/物理断网（Air-Gap）同步状态（供 shared 层模块无跨层依赖查询）。 */
+export function isLocalAirGapEnabled(): boolean {
+  return localAirGapEnabled
+}
+
 /**
  * 将离线/纯本地断网模式（Air-Gap）状态同步至桌面端 Rust 物理传输层。
  * 非 Tauri 环境跳过；IPC 异常记录告警且不阻断前端 UI。
  */
 export async function syncAirGapModeToRust(enabled: boolean): Promise<void> {
+  localAirGapEnabled = Boolean(enabled)
   if (!isTauri()) return
   try {
     await setRustAirGapMode(enabled)

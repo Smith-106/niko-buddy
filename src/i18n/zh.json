@@ -1938,6 +1938,20 @@
           "controlPoint": "随时撤回：您可随时在「设置 → 数据管理 → 隐私与本地数据声明」撤销本次授权，或切换至本机回环模型（Ollama / LM Studio）与物理断网模式。",
           "acceptButton": "同意并继续发送",
           "declineButton": "取消（改用本地模型）"
+        },
+        "policyBlocks": {
+          "storageHeading": "1. 本地优先存储边界",
+          "storageBody": "书稿正文、大纲、角色设定、.novel/ 状态文件与本地向量/全文索引均存储在用户本机目录，Niko Buddy 不运营云端书稿托管服务器。",
+          "credentialsHeading": "2. API 密钥与凭据保护",
+          "credentialsBody": "桌面端优先存入操作系统凭据库（Windows Credential Manager / macOS Keychain / Linux Secret Service）；降级时 Windows 采用 DPAPI、其他平台采用设备绑定加密（enc::v2::），绝不上传至 Niko Buddy 官方服务器。",
+          "cloudBoundaryHeading": "3. 第三方云端 AI 服务传输边界",
+          "cloudBoundaryBody": "仅当您主动配置公网 LLM / Embedding / Rerank / 搜索端点并知情同意后，相关提示词与书稿片段才会由本机直连发往该第三方服务商（不经 Niko Buddy 中转）。开启离线/物理断网模式后，Rust 传输层将物理阻断一切非本机回环出站请求。",
+          "telemetryHeading": "4. 反馈与可选匿名统计",
+          "telemetryBody": "匿名活跃统计默认关闭（strict opt-in），反馈仅经用户显式提交触发，绝不收集任何书稿正文、标题或 API 密钥。",
+          "localControlHeading": "5. 本地控制面与扩展安全",
+          "localControlBody": "内置 MCP 服务与 Web Clipper 仅监听 127.0.0.1 回环地址，并受独立 Bearer Token、受控来源/扩展白名单与工作区路径白名单保护。",
+          "userControlHeading": "6. 用户控制权",
+          "userControlBody": "您可随时导出/备份书稿、删除本地项目目录、清除凭据库密钥，并在本面板撤回云端 AI 传输授权。"
         }
       },
       "dataManagement": {
@@ -8751,7 +8765,8 @@
       "hideDiff": "收起差异",
       "diffLegendDisk": "- 磁盘外部版本",
       "diffLegendLocal": "+ 当前编辑器未保存版本",
-      "diffIdentical": "两端正文行级内容一致。"
+      "diffIdentical": "两端正文行级内容一致。",
+      "leaveConflictRetained": "离开章节时检测到磁盘文件已被外部修改，您的未保存正文已保留，切回该章后可恢复或覆盖。"
     },
     "shortcuts": {
       "toolbarLabel": "快捷键",

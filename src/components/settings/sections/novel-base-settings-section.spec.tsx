@@ -534,5 +534,49 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(highOpts.minCalls).toBeGreaterThan(lowOpts.minCalls)
     expect(highOpts.maxCalls).toBeGreaterThan(lowOpts.maxCalls)
     expect(highOpts.maxTokens).toBeGreaterThan(lowOpts.maxTokens)
+    expect(highOpts.maxCalls).toBeLessThanOrEqual(28)
+    expect(highOpts.maxTokens).toBeLessThanOrEqual(280)
+  })
+
+  it("AI-P1-7: contextTokenBudget=0（自动模式）回退默认估算而非极小底值，且显著高于显式低预算", () => {
+    const autoZeroDraft = buildDraft()
+    renderFull({
+      ...autoZeroDraft,
+      novelConfig: {
+        ...(autoZeroDraft.novelConfig as Record<string, unknown>),
+        contextTokenBudget: 0,
+      },
+    })
+    const zeroCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
+    const zeroOpts = zeroCall?.[1] as { minTokens: number; maxTokens: number }
+
+    cleanup()
+    t.mockClear()
+    const autoUndefDraft = buildDraft()
+    renderFull({
+      ...autoUndefDraft,
+      novelConfig: {
+        ...(autoUndefDraft.novelConfig as Record<string, unknown>),
+        contextTokenBudget: undefined,
+      },
+    })
+    const undefCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
+    const undefOpts = undefCall?.[1] as { minTokens: number; maxTokens: number }
+    expect(zeroOpts.minTokens).toBe(undefOpts.minTokens)
+    expect(zeroOpts.maxTokens).toBe(undefOpts.maxTokens)
+
+    cleanup()
+    t.mockClear()
+    const tinyBudgetDraft = buildDraft()
+    renderFull({
+      ...tinyBudgetDraft,
+      novelConfig: {
+        ...(tinyBudgetDraft.novelConfig as Record<string, unknown>),
+        contextTokenBudget: 1000,
+      },
+    })
+    const tinyCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
+    const tinyOpts = tinyCall?.[1] as { minTokens: number; maxTokens: number }
+    expect(zeroOpts.minTokens).toBeGreaterThan(tinyOpts.minTokens)
   })
 })

@@ -94,14 +94,10 @@ function ChangelogUpdateStatusPanel({
               <p className="text-sm font-medium text-foreground">
                 {t("settings.sections.changelog.portableUpdateAvailable", {
                   version: latestVersion,
-                  defaultValue: `发现新版本：v${latestVersion}（便携版）`,
                 })}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {t("settings.sections.changelog.portableUpdateHint", {
-                  defaultValue:
-                    "当前为便携版分发形态，不支持应用内自动覆盖安装。请前往 GitHub Releases 下载最新便携包并替换程序目录。",
-                })}
+                {t("settings.sections.changelog.portableUpdateHint")}
               </p>
               {updateNotes && (
                 <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{updateNotes}</p>
@@ -114,9 +110,7 @@ function ChangelogUpdateStatusPanel({
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalLink className="h-4 w-4" aria-hidden="true" />
-              {t("settings.sections.changelog.downloadPortable", {
-                defaultValue: "下载便携包",
-              })}
+              {t("settings.sections.changelog.downloadPortable")}
             </button>
           </div>
         </div>
@@ -326,7 +320,6 @@ export function ChangelogSection() {
       setErrorMessage(
         t("updater.openReleasesFailed", {
           error: rawMsg,
-          defaultValue: `无法打开下载页面：${rawMsg}`,
         }),
       )
     }
@@ -393,7 +386,6 @@ export function ChangelogSection() {
       setErrorMessage(
         t("settings.sections.changelog.installFailed", {
           error: rawMsg,
-          defaultValue: `安装更新失败：${rawMsg}`,
         }),
       )
     }

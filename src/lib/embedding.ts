@@ -28,6 +28,7 @@ import type { EmbeddingConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
 import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
+import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
 import { chunkMarkdown, type Chunk } from "@/lib/text-chunker"
 import { ChunkFingerprintIndex, chunkFingerprint } from "@/lib/chunk-fingerprint"
 import {
@@ -313,6 +314,10 @@ export async function fetchEmbedding(
   const timeoutMs = options?.timeoutMs ?? EMBEDDING_DEFAULT_TIMEOUT_MS
   const retryBaseDelayMs = options?.retryBaseDelayMs ?? EMBEDDING_RETRY_BASE_DELAY_MS
 
+  if (!(await ensureEmbeddingCloudConsent(endpoint, reportError))) {
+    return null
+  }
+
   let current = text
   let attempts = 0
   while (attempts <= maxRetries) {
@@ -416,6 +421,22 @@ export async function fetchEmbedding(
   // the retry branch and then the loop condition ended).
   reportError(`Embedding endpoint rejected every size down to ${current.length} chars — the server's context is smaller than ${current.length * 2}. Lower Settings → Embedding → Max Chunk Chars.`)
   return null
+}
+
+async function ensureEmbeddingCloudConsent(
+  endpoint: string,
+  reportError: (msg: string) => void,
+): Promise<boolean> {
+  try {
+    await ensureCloudAiConsentForUrl(endpoint)
+    return true
+  } catch (err) {
+    if (err instanceof CloudAiConsentDeclinedError) {
+      logger.info("Embedding", "cloud AI consent declined; skipping embedding request", { endpoint })
+    }
+    reportError(toErrorMessage(err))
+    return false
+  }
 }
 
 function isNonEmptyNumberArray(value: unknown): value is number[] {

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState, useEffect, useRef, useCallback } from "react"
+import { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef, useCallback } from "react"
 import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
@@ -17,6 +17,10 @@ import { toast } from "@/lib/toast"
 import { formatOperationError } from "@/lib/format-operation-error"
 import type { WikiProject } from "@/types/wiki"
 import { applyTheme, watchSystemTheme } from "@/lib/theme-utils"
+import {
+  markCloudAiConsentHostFailed,
+  markCloudAiConsentHostMounted,
+} from "@/lib/privacy-consent"
 
 // AUD-P01：将主工作台、写入确认门宿主与模型配置弹窗切到按需懒加载，
 // 避免冷启动首屏预载整个 novel 运行时、Milkdown/KaTeX 编辑器与大型设置视图。
@@ -114,9 +118,7 @@ function GateHostErrorBanner({ onReload }: { onReload: () => void }) {
       className="fixed top-10 inset-x-0 z-[70] flex items-center justify-between gap-3 border-b border-destructive/40 bg-destructive/15 px-4 py-2 text-xs text-destructive backdrop-blur-sm"
     >
       <span className="min-w-0 flex-1">
-        {i18n.t("gate.hostCrashed.message", {
-          defaultValue: "写入确认门异常中断，AI 写入确认暂不可用，请重新加载确认门以恢复。",
-        })}
+        {i18n.t("gate.hostCrashed.message")}
       </span>
       <button
         type="button"
@@ -124,9 +126,7 @@ function GateHostErrorBanner({ onReload }: { onReload: () => void }) {
         onClick={onReload}
         className="shrink-0 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
       >
-        {i18n.t("gate.hostCrashed.reload", {
-          defaultValue: "重新加载确认门",
-        })}
+        {i18n.t("gate.hostCrashed.reload")}
       </button>
     </div>
   )
@@ -345,6 +345,17 @@ function App() {
   const handleReloadGateHost = useCallback(() => {
     setGateHostRetryKey((prev) => prev + 1)
   }, [])
+  const handleConsentDialogError = useCallback(() => {
+    markCloudAiConsentHostFailed()
+  }, [])
+
+  // 同步声明云端 AI 知情同意 UI 宿主已挂载，确保懒块加载期间出站请求必须等待或 fail-closed。
+  useLayoutEffect(() => {
+    markCloudAiConsentHostMounted(true)
+    return () => {
+      markCloudAiConsentHostMounted(false)
+    }
+  }, [])
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${Math.round(uiFontSizeScale * 100)}%`
@@ -432,9 +443,11 @@ function App() {
         </ErrorBoundary>
       ) : null}
       <DeferredConfirmDialogHost />
-      <Suspense fallback={null}>
-        <LazyCloudAiConsentDialog />
-      </Suspense>
+      <ErrorBoundary fallback={null} onError={handleConsentDialogError}>
+        <Suspense fallback={null}>
+          <LazyCloudAiConsentDialog />
+        </Suspense>
+      </ErrorBoundary>
     </>
   )
 }

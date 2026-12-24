@@ -80,6 +80,7 @@ import type { ChapterBudgetTracker } from "./chapter-budget-guard"
 import {
   HOT_FIX_PATCH_PROTOCOL_DIRECTIVE,
   applyHotFixParagraphPatches,
+  looksLikeMalformedHotFixPatch,
   parseHotFixParagraphPatches,
 } from "./hot-fix-paragraph-patch"
 import {
@@ -177,6 +178,7 @@ export interface ReviewRepairRuntimeState {
   currentContent: string
   revised: boolean
   resettled?: boolean
+  escalateHotFixToRevise?: boolean
   lastRepairScope: ArbiterInterventionScope | undefined
   latestStyleDrift: PostRewriteDriftBundle | undefined
   blockingIssues: NovelReviewResult[]
@@ -230,16 +232,19 @@ function resolveStage5TriagePrompt(
   thrillPacing: string,
   issues: readonly NovelReviewResult[],
   currentContent: string,
+  forceRevise = false,
 ): { scope: ArbiterInterventionScope; prompt: string; stageLabel: string } {
-  const totalParagraphs = currentContent.split(/\n+/).filter((p) => p.trim().length > 0).length
-  const triage = triageInterventionScope({ issues, totalParagraphs })
-  if (triage.scope === "hot_fix" && triage.directive) {
-    return {
-      scope: "hot_fix",
-      prompt: [basePrompt, triage.directive, HOT_FIX_PATCH_PROTOCOL_DIRECTIVE, thrillPacing]
-        .filter(Boolean)
-        .join("\n\n"),
-      stageLabel: "阶段5：自动返修（局部热修 hot_fix）",
+  if (!forceRevise) {
+    const totalParagraphs = currentContent.split(/\n+/).filter((p) => p.trim().length > 0).length
+    const triage = triageInterventionScope({ issues, totalParagraphs })
+    if (triage.scope === "hot_fix" && triage.directive) {
+      return {
+        scope: "hot_fix",
+        prompt: [basePrompt, triage.directive, HOT_FIX_PATCH_PROTOCOL_DIRECTIVE, thrillPacing]
+          .filter(Boolean)
+          .join("\n\n"),
+        stageLabel: "阶段5：自动返修（局部热修 hot_fix）",
+      }
     }
   }
   return {
@@ -327,15 +332,21 @@ export function mergeDimensionResultsIntoState(
   }
 }
 
-export async function loadCharacterProperNounContext(
+export async function loadCharacterProperNounContextDetailed(
   projectPath: string,
   chapterNumber: number | undefined,
   contextPack: ContextPack,
-): Promise<{ plateauCharacterNames: string[]; knownProperNouns: string[] }> {
+): Promise<{
+  plateauCharacterNames: string[]
+  knownProperNouns: string[]
+  characterStatesReliable: boolean
+  characterStatesMissing: boolean
+}> {
   let plateauCharacterNames: string[] = []
   let activeCharacterNames: string[] = []
   let deceasedCharacterNames: string[] = []
   let characterStatesUnreliable = false
+  let characterStatesMissing = false
   try {
     const charStore = await loadCharacterStates(projectPath)
     const chars = charStore.characters ?? []
@@ -351,6 +362,7 @@ export async function loadCharacterProperNounContext(
         error: toErrorMessage(err),
       })
     } else {
+      characterStatesMissing = true
       logger.warn("DeepChapterReviewRepair", "loadCharacterProperNounContext missing character-states; degrading to activeEntities only", {
         projectPath,
         chapterNumber,
@@ -364,6 +376,24 @@ export async function loadCharacterProperNounContext(
     ? contextPack.activeEntities.map((e) => (e?.name ?? "").trim()).filter((n) => n.length > 0 && !deceasedSet.has(n))
     : []
   const knownProperNouns = [...new Set([...activeCharacterNames, ...entityNames].map((n) => n.trim()).filter((n) => n.length > 0))]
+  return {
+    plateauCharacterNames,
+    knownProperNouns,
+    characterStatesReliable: !characterStatesUnreliable,
+    characterStatesMissing,
+  }
+}
+
+export async function loadCharacterProperNounContext(
+  projectPath: string,
+  chapterNumber: number | undefined,
+  contextPack: ContextPack,
+): Promise<{ plateauCharacterNames: string[]; knownProperNouns: string[] }> {
+  const { plateauCharacterNames, knownProperNouns } = await loadCharacterProperNounContextDetailed(
+    projectPath,
+    chapterNumber,
+    contextPack,
+  )
   return { plateauCharacterNames, knownProperNouns }
 }
 
@@ -592,7 +622,7 @@ export async function runResumedStage55Review(
   }
 }
 
-async function tripCircuitBreaker(
+export async function tripCircuitBreaker(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
   title: string,
@@ -772,11 +802,66 @@ export async function evaluateRepairCircuitBreakers(
   return null
 }
 
+function resolveHotFixRevisedContent(
+  currentContent: string,
+  rawRevisedContent: string,
+  stageLabel: string,
+  callbacks: DeepChapterGenerationCallbacks,
+): { status: "applied" | "prose_fallback"; content: string } | { status: "rejected" } {
+  const parsedPatches = parseHotFixParagraphPatches(rawRevisedContent)
+  if (parsedPatches) {
+    const patchOutcome = applyHotFixParagraphPatches(currentContent, parsedPatches)
+    if (patchOutcome.applied) {
+      callbacks.onThinking?.(formatStageThinking(
+        stageLabel,
+        `已应用 ${patchOutcome.appliedCount} 处段落级结构化补丁（未涉事段落逐字节原样保留）。`,
+      ))
+      return { status: "applied", content: patchOutcome.content }
+    }
+    logger.warn("DeepChapterReviewRepair", "hot_fix paragraph patch rejected; preserving current chapter text and escalating to revise", {
+      reason: patchOutcome.reason,
+      rejectedCount: patchOutcome.rejectedCount,
+    })
+    callbacks.onThinking?.(formatStageThinking(
+      stageLabel,
+      `局部段落补丁校验未通过（${patchOutcome.reason ?? "片段未唯一命中"}），已拒绝局部损坏并保留修前正文，跳过无效复审并在下一轮升级为整章返修 (revise)。`,
+    ))
+    return { status: "rejected" }
+  }
+
+  const trimmedRawLen = rawRevisedContent.trim().length
+  const trimmedCurrentLen = currentContent.trim().length
+  const malformedPatch = looksLikeMalformedHotFixPatch(rawRevisedContent)
+  const severelyTruncated = trimmedCurrentLen > 0 && trimmedRawLen < trimmedCurrentLen * 0.5
+  if (malformedPatch || severelyTruncated) {
+    const reasonText = malformedPatch
+      ? "检测到畸形/截断的局部补丁协议输出"
+      : `输出长度 (${trimmedRawLen}) 不足原文 50% (${trimmedCurrentLen})，疑似截断`
+    logger.warn("DeepChapterReviewRepair", "hot_fix unparseable/truncated output rejected to protect chapter prose; escalating to revise", {
+      malformedPatch,
+      severelyTruncated,
+      rawLength: trimmedRawLen,
+      currentLength: trimmedCurrentLen,
+    })
+    callbacks.onThinking?.(formatStageThinking(
+      stageLabel,
+      `${reasonText}，已拒绝覆盖并保留修前正文，跳过无效复审并在下一轮升级为整章返修 (revise)。`,
+    ))
+    return { status: "rejected" }
+  }
+  return { status: "prose_fallback", content: rawRevisedContent }
+}
+
 export async function generateAndSelectRevision(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
   knownProperNouns: readonly string[],
-): Promise<{ revisionSnapshot: RevisionSnapshot; revisionAdopted: boolean; plateauEligible: boolean }> {
+): Promise<{
+  revisionSnapshot: RevisionSnapshot
+  revisionAdopted: boolean
+  plateauEligible: boolean
+  skipStage55Recheck?: boolean
+}> {
   const { generation, prompts, runtime, callbacks } = ctx.params
   const { input, draftContent } = generation
   const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, canonPoolText } = prompts
@@ -797,7 +882,13 @@ export async function generateAndSelectRevision(
     input.userRequest, input.chapterNumber, input.goldenThreeChapter, ctx.writingTaskExtra,
     input.novelConfig.autoGenerateChapterTitle, await ctx.getRevisionOverride(),
   )
-  const stage5Triage = resolveStage5TriagePrompt(stage5BasePrompt, stage5ThrillPacing, revisionIssues, state.currentContent)
+  const stage5Triage = resolveStage5TriagePrompt(
+    stage5BasePrompt,
+    stage5ThrillPacing,
+    revisionIssues,
+    state.currentContent,
+    state.escalateHotFixToRevise === true,
+  )
   state.lastRepairScope = stage5Triage.scope
   const rawRevisedContent = await collectModelText(
     ctx.polishConfig, [{ role: "user", content: stage5Triage.prompt }], deps, signal,
@@ -808,27 +899,23 @@ export async function generateAndSelectRevision(
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   let revisedContent = rawRevisedContent
   if (stage5Triage.scope === "hot_fix") {
-    const parsedPatches = parseHotFixParagraphPatches(rawRevisedContent)
-    if (parsedPatches) {
-      const patchOutcome = applyHotFixParagraphPatches(state.currentContent, parsedPatches)
-      if (patchOutcome.applied) {
-        revisedContent = patchOutcome.content
-        callbacks.onThinking?.(formatStageThinking(
-          stage5Triage.stageLabel,
-          `已应用 ${patchOutcome.appliedCount} 处段落级结构化补丁（未涉事段落逐字节原样保留）。`,
-        ))
-      } else {
-        logger.warn("DeepChapterReviewRepair", "hot_fix paragraph patch rejected; preserving current chapter text", {
-          reason: patchOutcome.reason,
-          rejectedCount: patchOutcome.rejectedCount,
-        })
-        callbacks.onThinking?.(formatStageThinking(
-          stage5Triage.stageLabel,
-          `局部段落补丁校验未通过（${patchOutcome.reason ?? "片段未唯一命中"}），已拒绝局部损坏并保留修前正文。`,
-        ))
-        revisedContent = state.currentContent
+    const resolved = resolveHotFixRevisedContent(state.currentContent, rawRevisedContent, stage5Triage.stageLabel, callbacks)
+    if (resolved.status === "rejected") {
+      await emitPipelineStageEvent({
+        projectPath: input.projectPath, kind: "retry", actor: "reviser", chapterId: input.chapterNumber,
+        modulePath: "src/lib/novel/chapter/deep-chapter-review-repair.ts", detail: `局部热修第 ${nextRetryCount} 次补丁拒绝并升级 revise`,
+        payload: { retryCount: nextRetryCount, blockingCount: state.blockingIssues.length, hotFixRejected: true },
+      })
+      state.escalateHotFixToRevise = true
+      state.retryCount = nextRetryCount
+      const unchangedSnapshot: RevisionSnapshot = {
+        currentContent: state.currentContent, revised: state.revised, reviewResults: state.reviewResults,
+        decisionGates: state.decisionGates, semanticallyReviewedContent: state.semanticallyReviewedContent,
+        prevCandidate: state.prevCandidate, latestDimensionResults: state.latestDimensionResults,
       }
+      return { revisionSnapshot: unchangedSnapshot, revisionAdopted: false, plateauEligible: false, skipStage55Recheck: true }
     }
+    revisedContent = resolved.content
   }
   await emitPipelineStageEvent({
     projectPath: input.projectPath, kind: "retry", actor: "reviser", chapterId: input.chapterNumber,

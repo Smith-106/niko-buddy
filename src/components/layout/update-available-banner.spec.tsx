@@ -14,6 +14,16 @@ import {
 import { UpdateAvailableBanner } from "./update-available-banner"
 import { useUpdaterStore } from "@/stores/updater-store"
 import { GITHUB_RELEASES_URL, UPDATE_AVAILABLE_EVENT } from "@/lib/app-updater"
+import zhLocale from "@/i18n/zh.json"
+
+function lookupLocale(tree: Record<string, unknown>, key: string): string | undefined {
+  let cursor: unknown = tree
+  for (const part of key.split(".")) {
+    if (!cursor || typeof cursor !== "object") return undefined
+    cursor = (cursor as Record<string, unknown>)[part]
+  }
+  return typeof cursor === "string" ? cursor : undefined
+}
 
 const mocks = vi.hoisted(() => ({
   setActiveView: vi.fn(),
@@ -22,7 +32,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   loggerWarn: vi.fn(),
   t: vi.fn((key: string, params?: Record<string, unknown>) => {
-    const template = typeof params?.defaultValue === "string" ? params.defaultValue : key
+    const resolved = lookupLocale(zhLocale as Record<string, unknown>, key)
+    const template = resolved ?? (typeof params?.defaultValue === "string" ? params.defaultValue : key)
     return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) =>
       params && k in params ? String(params[k]) : m,
     )

@@ -27,6 +27,8 @@ import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { loadEnvLlmDefault } from "@/lib/env-llm-defaults"
 import { applyTheme } from "@/lib/theme-utils"
+import { syncAirGapModeToRust } from "@/lib/privacy-consent"
+import { getRustAirGapMode } from "@/lib/tauri-fetch"
 import { startWikiFtsRetryScheduler, stopWikiFtsRetryScheduler } from "@/lib/wiki-fts-sync"
 import type { WikiProject } from "@/types/wiki"
 import { logger, todayStamp, toErrorMessage } from "./utils"
@@ -130,24 +132,29 @@ function runNonBlockingTask(label: string, fn: () => unknown): void {
   }
 }
 
-function runSilentStartupUpdateCheck(): Promise<void> {
-  return checkForAppUpdate({ mode: "silent" }).then((result) => {
-    if (
-      result &&
-      (result.status === "update_available" || result.status === "portable_redirect") &&
-      result.version
-    ) {
-      useUpdaterStore.getState().setAvailableUpdate({
-        version: result.version,
-        releaseNotes: result.releaseNotes ?? null,
-        isPortable: result.status === "portable_redirect",
-      })
-    }
-  })
+async function runSilentStartupUpdateCheck(): Promise<void> {
+  const offline = Boolean(useWikiStore.getState().offlineMode)
+  if (offline || (await getRustAirGapMode())) {
+    return
+  }
+  const result = await checkForAppUpdate({ mode: "silent" })
+  if (
+    result &&
+    (result.status === "update_available" || result.status === "portable_redirect") &&
+    result.version
+  ) {
+    useUpdaterStore.getState().setAvailableUpdate({
+      version: result.version,
+      releaseNotes: result.releaseNotes ?? null,
+      isPortable: result.status === "portable_redirect",
+    })
+  }
 }
 
 async function runInitializeApp(): Promise<void> {
   registerNovelHostPortsFromStores()
+  // SEC-P0-1：在任何可能发起网络请求的初始化任务前，先将离线/Air-Gap 状态同步至 Rust 传输层。
+  await syncAirGapModeToRust(Boolean(useWikiStore.getState().offlineMode))
   performance.mark("app-init-start") // bench: startup latency anchor
   try {
     // 独立读取类 IPC 并发执行，仅按依赖顺序回填 store 与派生预设解析

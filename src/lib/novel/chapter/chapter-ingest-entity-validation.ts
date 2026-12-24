@@ -176,6 +176,10 @@ export async function validateEntityReferences(
 
 const DECEASED_LINE_RE = /(?:已故|死亡|阵亡|陨落|身亡|去世|战死|处决|伏诛|逝世|deceased|dead)/i
 const DECEASED_NEGATION_RE = /(?:未死|没死|假死|复活|重生|并未死|尚在人世|存活|alive)/i
+const DECEASED_NON_VICTIM_VERB_RE =
+  /(?:埋葬|安葬|下葬|祭奠|悼念|缅怀|追忆|追悼|守墓|立碑|斩杀|击杀|杀死|杀害|刺杀|处决|害死|逼死|打死|亲手|目睹|听闻|得知|发现|看见|见到|提起|提及|回忆|想起|击败|战胜|追杀|埋了|葬了|killed|buried|mourned|witnessed)/i
+const DECEASED_CLAUSE_BREAK_RE = /[，,。\.！？!?；;：:（）()【】]/
+const DECEASED_ADJACENCY_MAX_GAP = 6
 const FLASHBACK_MARKER_RE =
   /(?:回忆|往事|梦境|梦中|梦见|遗物|遗书|遗言|墓碑|灵位|祭奠|追忆|提起|提及|想起|悼念|缅怀|生前|昔日|当年|故人|flashback|memory|recalled)/i
 const PROHIBITION_LINE_RE =
@@ -202,20 +206,88 @@ function stripCanonLinePrefix(line: string): string {
   return line.replace(/^\s*(?:[#>*\-•·]+|\d+[.)、])\s*/, "").trim()
 }
 
+function isValidDeceasedSubjectCandidate(
+  cleanedLine: string,
+  candidate: string,
+  subjectEnd: number,
+  markerStart: number,
+  markerIsAttributive: boolean,
+): boolean {
+  if (!candidate || GENERIC_ENTITY_STOPWORDS.has(candidate)) return false
+  if (subjectEnd > markerStart || markerIsAttributive) return false
+  const gapToMarker = cleanedLine.slice(subjectEnd, markerStart)
+  // 排除把施动者/祭奠者误抓为已故主语（如「林远在城外安葬了已故的师父老周」或「林远：埋葬了已故老周」）
+  return !DECEASED_NON_VICTIM_VERB_RE.test(gapToMarker) && !/[，,。\.！？!?；;]/.test(gapToMarker)
+}
+
 function extractEntityFromDeceasedLine(cleanedLine: string): string | null {
+  const markerMatch = cleanedLine.match(DECEASED_LINE_RE)
+  if (!markerMatch || markerMatch.index === undefined) return null
+  const markerStart = markerMatch.index
+  const markerEnd = markerStart + markerMatch[0].length
+  const markerIsAttributive = /^\s*[的之]/.test(cleanedLine.slice(markerEnd))
+
   const bracketed = cleanedLine.match(/(?:【([^】]{2,16})】|\*\*([^*]{2,16})\*\*)/)
-  if (bracketed) {
+  if (bracketed && bracketed.index !== undefined) {
     const candidate = (bracketed[1] ?? bracketed[2] ?? "").trim()
-    if (candidate && !GENERIC_ENTITY_STOPWORDS.has(candidate)) return candidate
+    const bracketEnd = bracketed.index + bracketed[0].length
+    if (isValidDeceasedSubjectCandidate(cleanedLine, candidate, bracketEnd, markerStart, markerIsAttributive)) {
+      return candidate
+    }
   }
+
   const leading = cleanedLine.match(
     /^([\u4e00-\u9fff]{2,6}|[A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{2,20})?)(?=\s*(?:[:：—\-（(]|已故|于|在|死亡|阵亡|陨落|身亡|去世|战死|deceased|dead))/i,
   )
   if (leading) {
     const candidate = leading[1]!.trim()
-    if (candidate && !GENERIC_ENTITY_STOPWORDS.has(candidate)) return candidate
+    if (isValidDeceasedSubjectCandidate(cleanedLine, candidate, leading[0].length, markerStart, markerIsAttributive)) {
+      return candidate
+    }
   }
   return null
+}
+
+function isCandidateAdjacentToDeceasedMarker(cleanedLine: string, candidateName: string): boolean {
+  const markerRe = new RegExp(DECEASED_LINE_RE.source, "gi")
+  let markerMatch: RegExpExecArray | null
+  while ((markerMatch = markerRe.exec(cleanedLine)) !== null) {
+    const mStart = markerMatch.index
+    const mEnd = mStart + markerMatch[0].length
+    const isAttributive = /^\s*[的之]/.test(cleanedLine.slice(mEnd))
+
+    let searchFrom = 0
+    while (searchFrom <= cleanedLine.length - candidateName.length) {
+      const idx = cleanedLine.indexOf(candidateName, searchFrom)
+      if (idx === -1) break
+      searchFrom = idx + 1
+      const nEnd = idx + candidateName.length
+
+      if (nEnd <= mStart) {
+        // 定语前置修饰（如「已故的师父老周」）仅修饰后方名词，绝不回溯绑定前方主语（如「林远」）
+        if (isAttributive) continue
+        const gap = cleanedLine.slice(nEnd, mStart)
+        if (/^\s*[（(]\s*$/.test(gap)) return true
+        if (
+          gap.length <= DECEASED_ADJACENCY_MAX_GAP
+          && !DECEASED_CLAUSE_BREAK_RE.test(gap)
+          && !DECEASED_NON_VICTIM_VERB_RE.test(gap)
+        ) {
+          return true
+        }
+      } else if (idx >= mEnd) {
+        const gap = cleanedLine.slice(mEnd, idx)
+        if (
+          gap.length <= DECEASED_ADJACENCY_MAX_GAP
+          && !DECEASED_CLAUSE_BREAK_RE.test(gap)
+          && !DECEASED_NON_VICTIM_VERB_RE.test(gap)
+        ) {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 function extractDeceasedCanonFacts(
@@ -229,12 +301,27 @@ function extractDeceasedCanonFacts(
       continue
     }
     const extracted = extractEntityFromDeceasedLine(cleaned)
-    if (extracted && !deceasedMap.has(extracted)) {
-      deceasedMap.set(extracted, cleaned)
+    if (extracted) {
+      if (!deceasedMap.has(extracted)) {
+        deceasedMap.set(extracted, cleaned)
+      }
+      // 显式抽取出已故主语后，不再盲扫同行其他人物（避免把「林长风：已故（被林远埋葬）」里的林远误标已故）；
+      // 仅对属于主语称谓后缀的候选名（如「师父老周」→「老周」）做归并。
+      for (const name of candidateNames) {
+        const trimmed = name.trim()
+        if (trimmed.length >= 2 && extracted.endsWith(trimmed) && !deceasedMap.has(trimmed)) {
+          deceasedMap.set(trimmed, cleaned)
+        }
+      }
+      continue
     }
     for (const name of candidateNames) {
       const trimmed = name.trim()
-      if (trimmed.length >= 2 && cleaned.includes(trimmed) && !deceasedMap.has(trimmed)) {
+      if (
+        trimmed.length >= 2
+        && !deceasedMap.has(trimmed)
+        && isCandidateAdjacentToDeceasedMarker(cleaned, trimmed)
+      ) {
         deceasedMap.set(trimmed, cleaned)
       }
     }
@@ -311,6 +398,75 @@ function extractUngroundedQuoteWarnings(
   return warnings
 }
 
+const CANON_CONFLICT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/推翻|打破|改写了|不再是/, "设定推翻"],
+  [/之前.+错误|误解|记错|搞错/, "历史修正"],
+  [/实际上.+不是|真相是|真正.*是/, "真相揭示"],
+]
+
+function evaluateEventProhibitionConflicts(
+  event: string,
+  prohibitionRules: readonly CanonProhibitionRule[],
+  warnings: ValidationWarning[],
+): void {
+  if (EVENT_NEGATION_RE.test(event)) return
+  const lowerEvent = event.toLowerCase()
+  for (const rule of prohibitionRules) {
+    const subjectMatched =
+      rule.subjectTokens.length === 0
+      || rule.subjectTokens.some((tok) => eventMatchesToken(event, lowerEvent, tok))
+    if (!subjectMatched) continue
+    const matchedActionCount = rule.actionTokens.filter((tok) =>
+      eventMatchesToken(event, lowerEvent, tok),
+    ).length
+    const requiredActionHits =
+      rule.subjectTokens.length === 0 && rule.actionTokens.length >= 2 ? 2 : 1
+    if (matchedActionCount >= requiredActionHits) {
+      warnings.push({
+        type: "canon_conflict",
+        message: `违反正典禁令「${rule.ruleLine}」: "${event}"`,
+      })
+    }
+  }
+}
+
+function evaluateSingleEventCanonConflicts(
+  event: string,
+  deceasedFacts: ReadonlyMap<string, string>,
+  prohibitionRules: readonly CanonProhibitionRule[],
+  flaggedDeceased: Set<string>,
+  deceasedFlashbackOnly: Map<string, boolean>,
+  warnings: ValidationWarning[],
+): void {
+  for (const [regex, label] of CANON_CONFLICT_PATTERNS) {
+    if (regex.test(event)) {
+      warnings.push({
+        type: "canon_conflict",
+        message: `${label}: "${event}" 可能与正史规则存在潜在冲突`,
+      })
+      break
+    }
+  }
+
+  for (const [name, canonLine] of deceasedFacts) {
+    if (!event.includes(name)) continue
+    if (FLASHBACK_MARKER_RE.test(event)) {
+      if (!deceasedFlashbackOnly.has(name)) deceasedFlashbackOnly.set(name, true)
+      continue
+    }
+    deceasedFlashbackOnly.set(name, false)
+    if (!flaggedDeceased.has(name)) {
+      flaggedDeceased.add(name)
+      warnings.push({
+        type: "canon_conflict",
+        message: `已故角色复现冲突: "${name}" 在正史中已记为死亡（${canonLine}），但事件 "${event}" 未标明回忆/遗物语境`,
+      })
+    }
+  }
+
+  evaluateEventProhibitionConflicts(event, prohibitionRules, warnings)
+}
+
 export async function validateCanonConflicts(
   projectPath: string,
   snapshot: ChapterSnapshot,
@@ -336,12 +492,6 @@ export async function validateCanonConflicts(
     throw err
   }
 
-  const conflictPatterns: [RegExp, string][] = [
-    [/推翻|打破|改写了|不再是/, "设定推翻"],
-    [/之前.+错误|误解|记错|搞错/, "历史修正"],
-    [/实际上.+不是|真相是|真正.*是/, "真相揭示"],
-  ]
-
   const characters = Array.isArray(snapshot.characters) ? snapshot.characters : []
   const deceasedFacts = extractDeceasedCanonFacts(canonContent, characters)
   const prohibitionRules = extractCanonProhibitionRules(canonContent)
@@ -349,52 +499,14 @@ export async function validateCanonConflicts(
   const deceasedFlashbackOnly = new Map<string, boolean>()
 
   for (const event of snapshot.events) {
-    for (const [regex, label] of conflictPatterns) {
-      if (regex.test(event)) {
-        warnings.push({
-          type: "canon_conflict",
-          message: `${label}: "${event}" 可能与正史规则存在潜在冲突`,
-        })
-        break
-      }
-    }
-
-    for (const [name, canonLine] of deceasedFacts) {
-      if (!event.includes(name)) continue
-      if (FLASHBACK_MARKER_RE.test(event)) {
-        if (!deceasedFlashbackOnly.has(name)) deceasedFlashbackOnly.set(name, true)
-      } else {
-        deceasedFlashbackOnly.set(name, false)
-        if (!flaggedDeceased.has(name)) {
-          flaggedDeceased.add(name)
-          warnings.push({
-            type: "canon_conflict",
-            message: `已故角色复现冲突: "${name}" 在正史中已记为死亡（${canonLine}），但事件 "${event}" 未标明回忆/遗物语境`,
-          })
-        }
-      }
-    }
-
-    if (!EVENT_NEGATION_RE.test(event)) {
-      const lowerEvent = event.toLowerCase()
-      for (const rule of prohibitionRules) {
-        const subjectMatched =
-          rule.subjectTokens.length === 0
-          || rule.subjectTokens.some((tok) => eventMatchesToken(event, lowerEvent, tok))
-        if (!subjectMatched) continue
-        const matchedActionCount = rule.actionTokens.filter((tok) =>
-          eventMatchesToken(event, lowerEvent, tok),
-        ).length
-        const requiredActionHits =
-          rule.subjectTokens.length === 0 && rule.actionTokens.length >= 2 ? 2 : 1
-        if (matchedActionCount >= requiredActionHits) {
-          warnings.push({
-            type: "canon_conflict",
-            message: `违反正典禁令「${rule.ruleLine}」: "${event}"`,
-          })
-        }
-      }
-    }
+    evaluateSingleEventCanonConflicts(
+      event,
+      deceasedFacts,
+      prohibitionRules,
+      flaggedDeceased,
+      deceasedFlashbackOnly,
+      warnings,
+    )
   }
 
   for (const name of characters) {

@@ -541,22 +541,14 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
                   data-testid="embedding-air-gap-active-badge"
                   className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
                 >
-                  {t("settings.sections.privacy.embeddingAirGapActiveBadge", {
-                    defaultValue: "Rust 物理断网已生效",
-                  })}
+                  {t("settings.sections.privacy.embeddingAirGapActiveBadge")}
                 </span>
               ) : null}
             </div>
             <span id={`${ids}-offline-hint`} className="text-xs text-muted-foreground">
               {offlineMode
-                ? t("settings.sections.privacy.embeddingAirGapActiveHint", {
-                    defaultValue:
-                      "物理断网已生效：Rust 传输层正在阻断一切非本机回环的出站连接，仅放行本机回环 Ollama / LM Studio，语义检索自动降级为本地关键词匹配。",
-                  })
-                : t("settings.sections.privacy.embeddingAirGapHint", {
-                    defaultValue:
-                      "开启后不仅短路语义检索/重排等可选网络调用，Rust 底层网络层也将物理阻断公网与局域网外联，仅放行本机回环服务（Ollama / LM Studio）。",
-                  })}
+                ? t("settings.sections.privacy.embeddingAirGapActiveHint")
+                : t("settings.sections.privacy.embeddingAirGapHint")}
             </span>
           </div>
           <SettingsSwitch
@@ -571,10 +563,7 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
             data-testid="embedding-air-gap-cloud-warning"
             className="rounded-md border border-warning/50 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
           >
-            {t("settings.sections.privacy.embeddingAirGapCloudWarning", {
-              defaultValue:
-                "当前 Embedding 端点为公网地址；物理断网开启期间，向该端点的请求将被 Rust 传输层物理阻断，请改用本机回环端点或关闭离线模式。",
-            })}
+            {t("settings.sections.privacy.embeddingAirGapCloudWarning")}
           </p>
         ) : null}
       </div>

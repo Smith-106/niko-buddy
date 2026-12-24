@@ -1045,6 +1045,7 @@ describe("TASK-005：技能预加载、apply_skill 空参列表与系统提示�
     ]) {
       expect(MAIN_CONTROL_SYSTEM_PROMPT).toContain(toolName)
     }
+    expect(MAIN_CONTROL_SYSTEM_PROMPT).toContain("tool_search")
     expect(MAIN_CONTROL_SYSTEM_PROMPT).toContain("草稿区")
     expect(MAIN_CONTROL_SYSTEM_PROMPT).toContain("严禁直写正式记忆")
   })

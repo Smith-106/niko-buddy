@@ -78,70 +78,70 @@ export function EditorShortcutsDialog({ open, onOpenChange }: EditorShortcutsDia
 
   const groups: ShortcutGroup[] = [
     {
-      title: t("editor.shortcuts.groupEditing", { defaultValue: "编辑与查找" }),
+      title: t("editor.shortcuts.groupEditing"),
       rows: [
         {
           keys: ["Ctrl", "Z"],
-          description: t("editor.shortcuts.undo", { defaultValue: "撤销（支持按停顿合并，最多 500 步）" }),
+          description: t("editor.shortcuts.undo"),
         },
         {
           keys: ["Ctrl", "Shift", "Z"],
-          description: t("editor.shortcuts.redo", { defaultValue: "重做" }),
+          description: t("editor.shortcuts.redo"),
         },
         {
           keys: ["Ctrl", "F"],
-          description: t("editor.shortcuts.find", { defaultValue: "章节内查找" }),
+          description: t("editor.shortcuts.find"),
         },
         {
           keys: ["Ctrl", "H"],
-          description: t("editor.shortcuts.replace", { defaultValue: "章节内查找并替换" }),
+          description: t("editor.shortcuts.replace"),
         },
       ],
     },
     {
-      title: t("editor.shortcuts.groupFormatting", { defaultValue: "Markdown 格式" }),
+      title: t("editor.shortcuts.groupFormatting"),
       rows: [
         {
           keys: ["Ctrl", "B"],
-          description: t("editor.shortcuts.bold", { defaultValue: "加粗选区 (**text**)" }),
+          description: t("editor.shortcuts.bold"),
         },
         {
           keys: ["Ctrl", "I"],
-          description: t("editor.shortcuts.italic", { defaultValue: "斜体选区 (*text*)" }),
+          description: t("editor.shortcuts.italic"),
         },
       ],
     },
     {
-      title: t("editor.shortcuts.groupAiCommands", { defaultValue: "AI 与快捷命令" }),
+      title: t("editor.shortcuts.groupAiCommands"),
       rows: [
         {
           keys: ["Ctrl", "Shift", "K"],
-          description: t("editor.shortcuts.inlineAi", { defaultValue: "选中正文自由指令 AI 改写 (Draft-first)" }),
+          description: t("editor.shortcuts.inlineAi"),
         },
         {
           keys: ["/"],
-          description: t("editor.shortcuts.slashCommands", { defaultValue: "呼出斜杠写作命令菜单" }),
+          description: t("editor.shortcuts.slashCommands"),
         },
         {
           keys: ["[["],
-          description: t("editor.shortcuts.wikilink", { defaultValue: "呼出双链百科联想补全" }),
+          description: t("editor.shortcuts.wikilink"),
         },
       ],
     },
     {
-      title: t("editor.shortcuts.groupView", { defaultValue: "视图与导航" }),
+      title: t("editor.shortcuts.groupView"),
       rows: [
         {
           keys: ["Split"],
-          description: t("editor.shortcuts.splitReference", { defaultValue: "分屏对照（工具栏开关）" }),
+          description: t("editor.shortcuts.splitReference"),
         },
         {
           keys: ["Focus"],
-          description: t("editor.shortcuts.focusMode", { defaultValue: "专注模式（工具栏/标题栏开关）" }),
+          description: t("editor.shortcuts.focusMode"),
         },
         {
           keys: ["Shift", "?"],
-          description: t("editor.shortcuts.cheatsheet", { defaultValue: "打开快捷键说明" }),
+          description: t("editor.shortcuts.cheatsheet"),
         },
       ],
     },
@@ -156,12 +156,10 @@ export function EditorShortcutsDialog({ open, onOpenChange }: EditorShortcutsDia
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Keyboard className="h-4 w-4 text-primary" aria-hidden="true" />
-            {t("editor.shortcuts.dialogTitle", { defaultValue: "编辑器与写作快捷键" })}
+            {t("editor.shortcuts.dialogTitle")}
           </DialogTitle>
           <DialogDescription>
-            {t("editor.shortcuts.dialogDescription", {
-              defaultValue: "在 macOS 上可使用 ⌘ 替代 Ctrl。在非输入状态下按 Shift+? 或在编辑区按 Ctrl+/ 可随时呼出。",
-            })}
+            {t("editor.shortcuts.dialogDescription")}
           </DialogDescription>
         </DialogHeader>
 

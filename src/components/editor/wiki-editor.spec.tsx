@@ -83,9 +83,14 @@ vi.mock("@milkdown/kit/plugin/listener", () => ({
 }))
 vi.mock("@milkdown/plugin-math", () => ({ math: vi.fn() }))
 vi.mock("@milkdown/theme-nord", () => ({ nord: vi.fn() }))
-vi.mock("@/lib/wikilink-index", () => ({
-  loadBacklinksForPage: mocks.loadBacklinksForPage,
-}))
+vi.mock("@/lib/wikilink-index", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/wikilink-index")>()
+  return {
+    ...actual,
+    loadBacklinksForPage: mocks.loadBacklinksForPage,
+    extractWikilinkCandidates: vi.fn(async () => []),
+  }
+})
 
 vi.mock("@milkdown/react", async () => {
   const React = await import("react")
@@ -1129,5 +1134,40 @@ describe("WikiEditor", () => {
       { customInstruction: "增强压迫感" },
     )
     expect(textarea.value).toBe("林渊握紧长剑，林渊看向雨幕。")
+  })
+
+  it("AI-P1-3: 同文件接受外部 AI 改写替换正文后，Ctrl+Z 可一键撤回至改写前正文", async () => {
+    mocks.storeState.project = { id: "p1", name: "Book", path: "/book" }
+    mocks.storeState.selectedFile = "/book/wiki/chapters/chapter-001.md"
+    const onSave = vi.fn()
+    const { container, rerender } = render(
+      <WikiEditor
+        content={"# 第1章\n\n原始未改写正文。"}
+        onSave={onSave}
+        immersiveWriting
+      />,
+    )
+    const textarea = queryTextarea(container)
+    expect(textarea.value).toBe("原始未改写正文。")
+
+    // 模拟采纳 AI 选区改写：同文件外部 content  prop 替换正文
+    rerender(
+      <WikiEditor
+        content={"# 第1章\n\nAI 润色后的全新正文。"}
+        onSave={onSave}
+        immersiveWriting
+      />,
+    )
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("AI 润色后的全新正文。")
+
+    // 按 Ctrl+Z 应干净回退到改写前正文
+    fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("原始未改写正文。")
   })
 })

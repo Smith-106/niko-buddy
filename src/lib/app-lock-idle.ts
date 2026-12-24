@@ -113,9 +113,11 @@ export function startAppLockIdleMonitor(options: AppLockIdleMonitorOptions): () 
   }
 
   const throttleMs = Math.max(0, options.throttleMs ?? DEFAULT_THROTTLE_MS)
+  const docTarget = typeof document !== "undefined" ? document : null
   let disposed = false
   let timerId: ReturnType<typeof setTimeout> | null = null
   let lastResetAt = Date.now()
+  let lastActivityAt = lastResetAt
 
   const clearTimer = () => {
     if (timerId !== null) {
@@ -132,6 +134,19 @@ export function startAppLockIdleMonitor(options: AppLockIdleMonitorOptions): () 
       target.removeEventListener(eventName, handleActivity)
     }
     target.removeEventListener(APP_LOCK_IDLE_CONFIG_CHANGED_EVENT, handleConfigChanged)
+    target.removeEventListener("focus", handleWakeCheck)
+    docTarget?.removeEventListener("visibilitychange", handleVisibilityChange)
+  }
+
+  const armTimerWithDelay = (delayMs: number) => {
+    clearTimer()
+    if (disposed) return
+    timerId = setTimeout(() => {
+      timerId = null
+      if (disposed) return
+      stop()
+      options.onIdleLock()
+    }, Math.max(0, delayMs))
   }
 
   const armTimer = () => {
@@ -139,13 +154,26 @@ export function startAppLockIdleMonitor(options: AppLockIdleMonitorOptions): () 
     if (disposed) return
     const minutes = options.getIdleMinutes()
     if (!Number.isFinite(minutes) || minutes <= 0) return
-    const delayMs = Math.round(minutes * MS_PER_MINUTE)
-    timerId = setTimeout(() => {
-      timerId = null
-      if (disposed) return
+    armTimerWithDelay(Math.round(minutes * MS_PER_MINUTE))
+  }
+
+  const handleWakeCheck = () => {
+    if (disposed) return
+    const minutes = options.getIdleMinutes()
+    if (!Number.isFinite(minutes) || minutes <= 0) return
+    const timeoutMs = Math.round(minutes * MS_PER_MINUTE)
+    const elapsed = Date.now() - lastActivityAt
+    if (elapsed >= timeoutMs) {
       stop()
       options.onIdleLock()
-    }, delayMs)
+      return
+    }
+    armTimerWithDelay(timeoutMs - elapsed)
+  }
+
+  const handleVisibilityChange = () => {
+    if (docTarget && docTarget.visibilityState === "hidden") return
+    handleWakeCheck()
   }
 
   const handleActivity = () => {
@@ -153,12 +181,15 @@ export function startAppLockIdleMonitor(options: AppLockIdleMonitorOptions): () 
     const now = Date.now()
     if (now - lastResetAt < throttleMs) return
     lastResetAt = now
+    lastActivityAt = now
     armTimer()
   }
 
   const handleConfigChanged = () => {
     if (disposed) return
-    lastResetAt = Date.now()
+    const now = Date.now()
+    lastResetAt = now
+    lastActivityAt = now
     armTimer()
   }
 
@@ -166,6 +197,8 @@ export function startAppLockIdleMonitor(options: AppLockIdleMonitorOptions): () 
     target.addEventListener(eventName, handleActivity, { passive: true })
   }
   target.addEventListener(APP_LOCK_IDLE_CONFIG_CHANGED_EVENT, handleConfigChanged)
+  target.addEventListener("focus", handleWakeCheck)
+  docTarget?.addEventListener("visibilitychange", handleVisibilityChange)
   armTimer()
 
   return stop

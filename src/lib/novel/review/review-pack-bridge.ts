@@ -73,6 +73,7 @@ export interface PostReviewCorePackEvalInput {
   readonly gateOverrides: ReadonlyArray<GateKey | undefined>
   readonly llmFindings: readonly NovelReviewResult[]
   readonly sixDimResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  readonly genre?: string
   readonly isFinale?: boolean
 }
 
@@ -409,6 +410,7 @@ export function evaluatePostReviewWithCorePacks(
     },
     llmFindings: antiAiLlmInputs,
     sixDimResults: input.sixDimResults ?? {},
+    ...(input.genre ? { genre: input.genre } : {}),
     antiAiMode: "off",
   })
 

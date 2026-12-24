@@ -8,7 +8,9 @@ import { formatOperationError } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { toast } from "@/lib/toast"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
+import { clearChapterUndoHistory } from "@/components/editor/writing-undo-history"
 import {
   computeContentDigest,
   type DiskConflictState,
@@ -396,6 +398,7 @@ function useDiskConflictResolvers(params: {
         })
       }
       if (!mountedRef.current) return
+      clearChapterUndoHistory(conflict.path)
       fileContentRef.current = freshContent
       lastLoadedRef.current = freshContent
       loadedPathSeqRef.current = { path: conflict.path, seq: writeCoordinator.currentSequence() }
@@ -422,6 +425,7 @@ function useChapterSaveCallbacks(
 ) {
   const {
     adoptionStartsRef,
+    chapterTitleInputRef,
     committedInputPathRef,
     finalChapterSave,
     loadedFilePathRef,
@@ -431,6 +435,7 @@ function useChapterSaveCallbacks(
     saveTimerRef,
     selectedFile,
     setFileContent,
+    tRef,
     writeCoordinator,
   } = params
 
@@ -447,11 +452,26 @@ function useChapterSaveCallbacks(
     const intent = writeCoordinator.captureIntent("leave-flush", path, observedSeq)
     const outcome = await commitChapter(intent, path, markdown)
     if (outcome.status === "failed") {
-      if (outcome.error instanceof ExternalDiskConflictError) return
+      if (outcome.error instanceof ExternalDiskConflictError) {
+        const conflictMessage = tRef.current("editor.diskConflict.leaveConflictRetained", {
+          defaultValue: "External disk change detected when leaving chapter; unsaved edits were preserved for recovery.",
+        })
+        const pendingTitle = chapterTitleInputRef.current
+        const hasPendingTitle = pendingTitle.path === path
+        writeCoordinator.retainRecovery({
+          path,
+          buffer: markdown,
+          titleDraft: hasPendingTitle ? pendingTitle.draft : "",
+          titleEditing: hasPendingTitle ? pendingTitle.editing : false,
+          message: conflictMessage,
+        })
+        toast.error(conflictMessage)
+        return
+      }
       if (outcome.error instanceof ChapterAdoptionUnavailableError && outcome.error.reason === "relocated") return
       console.error(LIFECYCLE_MESSAGES.leaveFlushFailedPrefix, outcome.error)
     }
-  }, [commitChapter, finalChapterSave, lastLoadedRef, loadedFilePathRef, observedSeqFor, recoveredInputRef, saveTimerRef, writeCoordinator])
+  }, [chapterTitleInputRef, commitChapter, finalChapterSave, lastLoadedRef, loadedFilePathRef, observedSeqFor, recoveredInputRef, saveTimerRef, tRef, writeCoordinator])
 
   const handleSave = useCallback((markdown: string, explicitSave = false) => {
     /* v8 ignore next -- async unmount/selection race guard before committing chapter input */
@@ -486,56 +506,6 @@ function useChapterSaveCallbacks(
   }, [adoptionStartsRef, committedInputPathRef, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, recoveredInputRef, saveTimerRef, scheduleSave, selectedFile, setFileContent, writeCoordinator])
 
   return { flushChapterBeforeLeave, handleSave }
-}
-
-function useGuardedDebouncedSave(
-  params: UsePreviewChapterLifecycleParams,
-  diskGuard: DiskConflictGuardActions,
-  lastLoadedRef: RefObject<string>,
-  selectedFileRef: RefObject<string | null>,
-) {
-  const { writeCoordinator } = params
-  const pendingDebouncedMarkdownRef = useRef<Map<string, string>>(new Map())
-
-  const debouncedWriteCoordinator = useMemo(() => {
-    const guardedAdmit: typeof writeCoordinator.admitMutation = <T,>(
-      intent: Parameters<typeof writeCoordinator.admitMutation>[0],
-      paths: Parameters<typeof writeCoordinator.admitMutation>[1],
-      task: () => Promise<T>,
-    ) =>
-      writeCoordinator.admitMutation<T>(intent, paths, async () => {
-        const targetPath = paths[0]
-        const normKey = targetPath ? normalizePath(targetPath) : ""
-        const pendingMarkdown = normKey ? pendingDebouncedMarkdownRef.current.get(normKey) : undefined
-        if (targetPath && pendingMarkdown !== undefined) {
-          const safe = await diskGuard.verifyBeforeWrite(targetPath, pendingMarkdown, false)
-          if (!safe) return undefined as T
-        }
-        const outcome = await task()
-        if (targetPath && pendingMarkdown !== undefined) {
-          diskGuard.recordBaseline(targetPath, pendingMarkdown)
-          diskGuard.clearDiskConflictForPath(targetPath)
-        }
-        return outcome
-      })
-    return new Proxy(writeCoordinator, {
-      get(target, prop, receiver) {
-        if (prop === "admitMutation") return guardedAdmit
-        return Reflect.get(target, prop, receiver)
-      },
-    })
-  }, [diskGuard, writeCoordinator])
-
-  const rawScheduleSave = useChapterDebouncedSave(
-    { ...params, writeCoordinator: debouncedWriteCoordinator },
-    lastLoadedRef,
-    selectedFileRef,
-  )
-
-  return useCallback((path: string, persistedMarkdown: string, observedSeq?: number) => {
-    pendingDebouncedMarkdownRef.current.set(normalizePath(path), persistedMarkdown)
-    rawScheduleSave(path, persistedMarkdown, observedSeq)
-  }, [rawScheduleSave])
 }
 
 /** 预览区章节生命周期编排 hook：统一管理装载、防抖保存、离开刷盘、恢复与采纳写入门。 */
@@ -630,7 +600,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
   }, [diskGuard, setLoadedFilePath])
 
   const commitChapter = useCommitChapter(params, selectedFileRef, lastLoadedRef, fileContentRef, diskGuard)
-  const scheduleSave = useGuardedDebouncedSave(params, diskGuard, lastLoadedRef, selectedFileRef)
+  const scheduleSave = useChapterDebouncedSave(params, lastLoadedRef, selectedFileRef, diskGuard)
   const { flushChapterBeforeLeave, handleSave } = useChapterSaveCallbacks(params, commitChapter, scheduleSave, lastLoadedRef, fileContentRef)
   const { diskConflictResolving, resolveDiskConflictKeepLocal, resolveDiskConflictReloadDisk } = useDiskConflictResolvers({
     diskGuard, commitChapter, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef,

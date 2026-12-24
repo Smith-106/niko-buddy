@@ -66,17 +66,17 @@ function SplitReferenceHeader({
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
           <BookOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate">
-            {t("editor.splitReference.toggleLabel", { defaultValue: "分屏对照" })}
+            {t("editor.splitReference.toggleLabel")}
           </span>
           <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
-            {t("editor.splitReference.readOnlyBadge", { defaultValue: "只读" })}
+            {t("editor.splitReference.readOnlyBadge")}
           </span>
         </div>
         <button
           type="button"
           data-testid="split-reference-close-btn"
-          aria-label={t("editor.splitReference.close", { defaultValue: "关闭分屏对照" })}
-          title={t("editor.splitReference.close", { defaultValue: "关闭分屏对照" })}
+          aria-label={t("editor.splitReference.close")}
+          title={t("editor.splitReference.close")}
           onClick={onClose}
           className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -95,22 +95,22 @@ function SplitReferenceHeader({
             data-testid="split-reference-filter-input"
             value={filterText}
             onChange={(e) => onFilterChange(e.target.value)}
-            placeholder={t("editor.splitReference.filterPlaceholder", { defaultValue: "筛选文档名…" })}
-            aria-label={t("editor.splitReference.filterPlaceholder", { defaultValue: "筛选文档名…" })}
+            placeholder={t("editor.splitReference.filterPlaceholder")}
+            aria-label={t("editor.splitReference.filterPlaceholder")}
             className="w-full rounded border border-input bg-background py-1 pl-6 pr-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
         </div>
         <select
           data-testid="split-reference-select"
-          aria-label={t("editor.splitReference.selectAria", { defaultValue: "选择对照文档" })}
-          value={selectedRefPath}
+          aria-label={t("editor.splitReference.selectAria")}
+          value={filteredDocs.length === 0 ? "" : selectedRefPath}
           onChange={(e) => onSelectRefPath(e.target.value)}
           disabled={filteredDocs.length === 0}
           className="max-w-[60%] min-w-0 flex-1 truncate rounded border border-input bg-background px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
         >
           {filteredDocs.length === 0 ? (
             <option value="">
-              {t("editor.splitReference.noDocs", { defaultValue: "当前工作区暂无可对照的 Markdown 文档" })}
+              {t("editor.splitReference.noDocs")}
             </option>
           ) : (
             filteredDocs.map((doc) => (
@@ -156,18 +156,19 @@ export function EditorSplitReferencePane({
     )
   }, [allDocs, filterText])
 
-  // 初次打开时自动选择一篇非当前编辑文件的参考文档，减少点击成本
+  // 初次打开或筛选条件变化使当前选中文档被过滤掉时，同步切到候选列表中优先的非当前文档，避免下拉与正文失配。
   useEffect(() => {
-    if (selectedRefPath && allDocs.some((d) => d.path === selectedRefPath)) return
     if (allDocs.length === 0) {
-      setSelectedRefPath("")
+      if (selectedRefPath) setSelectedRefPath("")
       return
     }
+    if (filteredDocs.length === 0) return
+    if (selectedRefPath && filteredDocs.some((d) => d.path === selectedRefPath)) return
     const normalizedCurrent = currentFilePath ? normalizePath(currentFilePath) : ""
     const preferred =
-      allDocs.find((d) => normalizePath(d.path) !== normalizedCurrent) ?? allDocs[0]
+      filteredDocs.find((d) => normalizePath(d.path) !== normalizedCurrent) ?? filteredDocs[0]
     setSelectedRefPath(preferred?.path ?? "")
-  }, [allDocs, currentFilePath, selectedRefPath])
+  }, [allDocs.length, currentFilePath, filteredDocs, selectedRefPath])
 
   useEffect(() => {
     if (!selectedRefPath) {
@@ -203,7 +204,7 @@ export function EditorSplitReferencePane({
   return (
     <aside
       data-testid="editor-split-reference-pane"
-      aria-label={t("editor.splitReference.paneAria", { defaultValue: "只读分屏对照视图" })}
+      aria-label={t("editor.splitReference.paneAria")}
       className="flex h-full min-h-0 flex-col bg-muted/15"
     >
       <SplitReferenceHeader
@@ -218,7 +219,7 @@ export function EditorSplitReferencePane({
       <div className="subtle-scroll min-h-0 flex-1 overflow-auto px-5 py-4">
         {loading ? (
           <div data-testid="split-reference-loading" className="py-8 text-center text-xs text-muted-foreground">
-            {t("editor.splitReference.loading", { defaultValue: "正在加载对照文档…" })}
+            {t("editor.splitReference.loading")}
           </div>
         ) : readError ? (
           <div
@@ -229,16 +230,13 @@ export function EditorSplitReferencePane({
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
               {t("editor.splitReference.readError", {
-                defaultValue: "无法读取对照文档：{{detail}}",
                 detail: readError,
               })}
             </span>
           </div>
         ) : !selectedRefPath ? (
           <div data-testid="split-reference-empty" className="py-8 text-center text-xs text-muted-foreground">
-            {t("editor.splitReference.emptyHint", {
-              defaultValue: "请从上方下拉列表选择前章、大纲或人物/世界观设定作为只读对照。",
-            })}
+            {t("editor.splitReference.emptyHint")}
           </div>
         ) : (
           <WikiReader body={parsedBody} />

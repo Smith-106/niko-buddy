@@ -228,6 +228,7 @@ fn format_expected_schema_params(schema: &Value) -> String {
 
 fn matches_json_schema_type(expected: &str, value: &Value) -> bool {
     match expected {
+        "null" => value.is_null(),
         "string" => value.is_string(),
         "integer" => value.is_i64() || value.is_u64(),
         "number" => value.is_number(),
@@ -238,7 +239,33 @@ fn matches_json_schema_type(expected: &str, value: &Value) -> bool {
     }
 }
 
-fn validate_arguments_against_schema(
+fn validate_prop_type_schema(prop_schema: &Value, value: &Value) -> Option<String> {
+    match prop_schema.get("type") {
+        None => None,
+        Some(Value::String(expected)) => {
+            if matches_json_schema_type(expected, value) {
+                None
+            } else {
+                Some(expected.clone())
+            }
+        }
+        Some(Value::Array(types)) => {
+            let expected_names: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
+            if expected_names.is_empty()
+                || expected_names
+                    .iter()
+                    .any(|t| matches_json_schema_type(t, value))
+            {
+                None
+            } else {
+                Some(expected_names.join("|"))
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn validate_arguments_against_schema(
     display_name: &str,
     schema: &Value,
     args: &Value,
@@ -259,7 +286,7 @@ fn validate_arguments_against_schema(
     let mut missing: Vec<&str> = required_keys
         .iter()
         .copied()
-        .filter(|key| matches!(arg_map.get(*key), None | Some(Value::Null)))
+        .filter(|key| !arg_map.contains_key(*key))
         .collect();
     if !missing.is_empty() {
         missing.sort_unstable();
@@ -294,14 +321,12 @@ fn validate_arguments_against_schema(
             if value.is_null() && !required_keys.contains(&key.as_str()) {
                 continue;
             }
-            if let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) {
-                if !matches_json_schema_type(expected_type, value) {
-                    let expected_hint = format_expected_schema_params(schema);
-                    return Err(ToolError::invalid_params(format!(
-                        "tools.invoke({display_name}): 参数 `{key}` 期望类型 {expected_type}，实际收到 {}。有效参数: {expected_hint}",
-                        json_value_type_name(value)
-                    )));
-                }
+            if let Some(expected_type) = validate_prop_type_schema(prop_schema, value) {
+                let expected_hint = format_expected_schema_params(schema);
+                return Err(ToolError::invalid_params(format!(
+                    "tools.invoke({display_name}): 参数 `{key}` 期望类型 {expected_type}，实际收到 {}。有效参数: {expected_hint}",
+                    json_value_type_name(value)
+                )));
             }
             if let Some(allowed_values) = prop_schema
                 .get("enum")

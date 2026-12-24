@@ -805,4 +805,101 @@ describe("deep-chapter-stage6-polish", () => {
     expect(moralizingRes.overcorrectionDelta?.regressed).toBe(true)
     expect(plainNotices.join("\n")).toContain("反矫枉过正门控触发并自动回滚")
   })
+
+  it("AI-P1-2: warn->high 升级与 3.0 满上限后新增 high 命中触发回滚；既有 high + 微小 warn (<0.45) 不误回滚", async () => {
+    // 1) warn -> high 升级（4 碎句升级为 7 碎句）→ addedHighHitsCount=1 触发回滚
+    const warnContent =
+      "林远停住脚步。风声起。灯影晃。门轴响。随后他沿着潮湿的青石阶梯缓步走入空荡荡的密室大厅。"
+    const escalatePlan = JSON.stringify([
+      {
+        original_text: "门轴响。随后他沿着潮湿的青石阶梯缓步走入空荡荡的密室大厅。",
+        replacement_text: "门轴响。夜色沉。寒意生。他站住。随后他缓步走入密室大厅。",
+        note: "过度切碎升级为high",
+      },
+    ])
+    const escalateRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: warnContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(escalatePlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(escalateRes.rolledBack).toBe(true)
+    expect(escalateRes.content).toBe(warnContent)
+    expect(escalateRes.overcorrectionDelta?.addedHighHitsCount).toBe(1)
+    expect(escalateRes.rolledBackReason).toContain("addedHigh=1")
+
+    // 2) 满 3.0 惩罚上限（4 个 high = raw 3.20）后新增第 5 个 high (raw 4.00) → penaltyDelta=0 但 rawPenaltyDelta=0.80 触发回滚
+    const cappedContent = [
+      "林远抬头。风声紧。雨点落。屋檐湿。青石滑。油灯暗。",
+      "门闩响。锁芯冷。阴影动。灰尘落。木阶颤。夜风吹。",
+      "刀鞘震。手心凉。脚步近。心跳急。呼吸沉。视线定。",
+      "茶杯倾。茶水冷。窗纸破。冷雾进。灯芯晃。黑影现。",
+      "随后他沿着湿冷的青石阶梯缓步走进长廊深处。",
+    ].join("\n")
+    const cappedPlan = JSON.stringify([
+      {
+        original_text: "随后他沿着湿冷的青石阶梯缓步走进长廊深处。",
+        replacement_text: "石阶冷。长廊暗。寒风吹。脚步停。黑影动。呼吸沉。随后他缓步走进长廊深处。",
+        note: "满上限后新增high",
+      },
+    ])
+    const cappedRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: cappedContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(cappedPlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(cappedRes.rolledBack).toBe(true)
+    expect(cappedRes.content).toBe(cappedContent)
+    expect(cappedRes.overcorrectionDelta?.penaltyDelta).toBe(0)
+    expect(cappedRes.overcorrectionDelta?.rawPenaltyDelta).toBe(0.8)
+    expect(cappedRes.overcorrectionDelta?.addedHighHitsCount).toBe(1)
+
+    // 3) 润色前已有 2 high (1.60)，润色后保留 1 high + 降级 1 warn + 轻增 1 warn (1.70, rawPenaltyDelta=0.10 < 0.45, addedHighHitsCount=0) → 不误回滚
+    const preHighContent = [
+      "林远抬头。风声紧。雨点落。屋檐湿。青石滑。油灯暗。",
+      "门闩响。锁芯冷。阴影动。灰尘落。木阶颤。夜风吹。",
+      "随后他提着油灯沿着青石长廊缓步走进密室，检查木箱表面留下的细密划痕。",
+    ].join("\n")
+    const minorEditPlan = JSON.stringify([
+      {
+        original_text: "木阶颤。夜风吹。",
+        replacement_text: "随后木阶在夜风里微微发颤，带来潮湿的铁锈气息。",
+        note: "缓和第2段碎句",
+      },
+      {
+        original_text: "随后他提着油灯沿着青石长廊缓步走进密室，检查木箱表面留下的细密划痕。",
+        replacement_text: "油灯晃。长廊暗。密室静。木箱旧。随后他俯下身仔细检查木箱表面留下的细密划痕。",
+        note: "轻微节奏调整",
+      },
+    ])
+    const minorRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: preHighContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(minorEditPlan),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(minorRes.rolledBack).toBe(false)
+    expect(minorRes.mode).toBe("span_edits")
+    expect(minorRes.overcorrectionDelta?.addedHighHitsCount).toBe(0)
+    expect(minorRes.overcorrectionDelta?.rawPenaltyDelta).toBe(0.1)
+  })
 })

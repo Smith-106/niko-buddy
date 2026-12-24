@@ -104,7 +104,7 @@ function normalizeQualityGenreBucket(genre?: string): QualityGenreBucket | undef
   if (/(?:悬疑|推理|刑侦|犯罪|谍战|惊悚|破案|mystery|crime|detective|thriller)/.test(normalized)) {
     return "mystery"
   }
-  if (/(?:都市|现代|现实|商战|职场|校园|医疗|律政|言情|urban|modern|contemporary|realistic)/.test(normalized)) {
+  if (/(?:都市|现代|现实|商战|职场|校园|医疗|律政|言情|urban|modern|contemporary|realistic|romance)/.test(normalized)) {
     return "urban"
   }
   if (/(?:玄幻|仙侠|修真|武侠|奇幻|历史|古言|架空|宫斗|权谋|xianxia|wuxia|fantasy|historical)/.test(normalized)) {

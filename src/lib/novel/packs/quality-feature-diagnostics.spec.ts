@@ -71,6 +71,8 @@ describe("quality-feature-diagnostics multi-genre anchors", () => {
 
     expect(extractCount(evalRuleMessage(urbanSpecialized, "quality-feature.scene-craft", "都市"))).toBeGreaterThanOrEqual(2)
     expect(extractCount(evalRuleMessage(urbanSpecialized, "quality-feature.worldbuilding-immersion", "urban"))).toBeGreaterThanOrEqual(3)
+    expect(extractCount(evalRuleMessage(urbanSpecialized, "quality-feature.scene-craft", "romance"))).toBeGreaterThanOrEqual(2)
+    expect(extractCount(evalRuleMessage(urbanSpecialized, "quality-feature.worldbuilding-immersion", "romance"))).toBeGreaterThanOrEqual(3)
 
     expect(extractCount(evalRuleMessage(scifiSpecialized, "quality-feature.scene-craft", "科幻"))).toBeGreaterThanOrEqual(2)
     expect(extractCount(evalRuleMessage(scifiSpecialized, "quality-feature.worldbuilding-immersion", "sci-fi"))).toBeGreaterThanOrEqual(3)

@@ -130,7 +130,6 @@ async fn w3c3_claude_detect_from_covers_missing_and_spawn_error() {
 #[tokio::test]
 async fn w3c3_claude_spawn_stdin_write_failure_on_immediate_exit() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
-    crate::agent_gate::__reset_state_for_test();
 
     let dir = std::env::temp_dir().join(format!(
         "nb-claude-w3c3-{}-{}",
@@ -139,6 +138,7 @@ async fn w3c3_claude_spawn_stdin_write_failure_on_immediate_exit() {
     ));
     std::fs::create_dir_all(&dir).expect("mkdir");
     crate::agent_gate::set_gate_project_root(dir.clone());
+    crate::agent_gate::__reset_state_for_test();
 
     #[cfg(windows)]
     let fast_exit = {
@@ -203,6 +203,6 @@ async fn w3c3_claude_spawn_stdin_write_failure_on_immediate_exit() {
     .await;
 
     state.stop_sync();
-    crate::agent_gate::__reset_state_for_test();
     let _ = std::fs::remove_dir_all(&dir);
+    crate::agent_gate::__reset_state_for_test();
 }

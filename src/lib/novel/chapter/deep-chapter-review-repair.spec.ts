@@ -2570,4 +2570,241 @@ describe("Wave 6A: Stage 5 hot_fix 段落级结构化补丁与预算硬熔断", 
     expect(polishSkipRes.currentContent).toBe(draft)
     expect(thinking2.join("\n")).toContain("阶段5.7：预算上限熔断")
   })
+
+  it("AI-P0-2: hot_fix 返回截断/畸形 JSON 补丁时绝不覆盖正文，跳过无效 Stage 5.5 并在下一轮升级 revise", async () => {
+    const p1 = "第一段：雨水沿着青瓦屋檐滴落，林渊站在回廊外停了半步。"
+    const p2 = "第二段：总而言之，这一切令人印象深刻，他不由自主地推开了门。"
+    const p3 = "第三段：油灯火苗晃动了一下，桌角的铜钥匙泛着冷光。"
+    const draft = [p1, p2, p3].join("\n\n")
+    const fullReviseDraft = [
+      p1,
+      "第二段：他收紧衣袖，抬手推开了虚掩的木门。",
+      p3,
+    ].join("\n\n")
+    const antiAiError: NovelReviewResult = {
+      severity: "error",
+      type: "anti_ai",
+      message: "第2段出现模板套话",
+      evidence: "第2段",
+      relatedMemory: "",
+      suggestion: "删除套话",
+    }
+    const prompts: string[] = []
+    let streamCalls = 0
+    let reviewCalls = 0
+    const { callbacks, thinking } = makeCallbacks()
+
+    const res = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+            opts?.onSemanticReviewCompleted?.()
+            reviewCalls += 1
+            return reviewCalls === 1 ? [antiAiError] : []
+          }),
+          streamChat: vi.fn(async (_cfg: LlmConfig, msgs: ChatMessage[], cbs: StreamCallbacks) => {
+            prompts.push(msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+            streamCalls += 1
+            if (streamCalls === 1) {
+              // 截断的半截 JSON 补丁，绝不能覆盖整章正文
+              cbs.onToken('```json\n[{"paragraph_index": 2, "original_excerpt": "总而言之')
+            } else {
+              cbs.onToken(fullReviseDraft)
+            }
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
+      callbacks,
+    })
+
+    expect(streamCalls).toBe(2)
+    // 跳过第 1 轮无效 Stage 5.5：仅 Stage 4 + 第 2 轮 Stage 5.5 共 2 次审稿
+    expect(reviewCalls).toBe(2)
+    expect(prompts[0]).toContain(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE)
+    expect(prompts[1]).not.toContain(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE)
+    expect(res.currentContent).toBe(fullReviseDraft)
+    expect(res.currentContent).not.toContain("paragraph_index")
+    expect(res.repairScope).toBe("revise")
+    expect(thinking.join("\n")).toContain("已拒绝覆盖并保留修前正文")
+  })
+
+  it("AI-P0-2: hot_fix 补丁原子拒绝（片段不匹配）时不置 revised=true，跳过无效 Stage 5.5 并升级 revise", async () => {
+    const draft = [
+      "第一段：雨夜静谧，林渊站在青石巷口。",
+      "第二段：屋里油灯摇晃，墙角木箱紧锁。",
+      "第三段：他转身看向长廊尽头的暗影。",
+    ].join("\n\n")
+    const antiAiError: NovelReviewResult = {
+      severity: "error",
+      type: "anti_ai",
+      message: "局部措辞重复",
+      evidence: "第2段",
+      relatedMemory: "",
+      suggestion: "微调措辞",
+    }
+    const prompts: string[] = []
+    let streamCalls = 0
+    let reviewCalls = 0
+    const { callbacks } = makeCallbacks()
+
+    const res = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+            opts?.onSemanticReviewCompleted?.()
+            reviewCalls += 1
+            return [antiAiError]
+          }),
+          streamChat: vi.fn(async (_cfg: LlmConfig, msgs: ChatMessage[], cbs: StreamCallbacks) => {
+            prompts.push(msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+            streamCalls += 1
+            if (streamCalls === 1) {
+              // 合法 JSON 补丁但 excerpt 不存在 → patchOutcome.applied === false
+              cbs.onToken(JSON.stringify([{ paragraph_index: 2, original_excerpt: "根本不存在的句子", replacement: "替换句" }]))
+            } else {
+              // 第 2 轮升级 revise 但预算耗尽前测试：直接返回截断触发继续或用 budget 停在 1 轮检查
+              cbs.onToken(draft)
+            }
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+        budgetTracker: new ChapterBudgetTracker({ maxLlmCalls: 1 }),
+      },
+      callbacks,
+    })
+
+    // 注意：仅 1 次预算会在首轮进入前触发熔断，因此再单独验证无预算限制下的 1 轮拒绝 + 升级 revise
+    expect(res.manualHandoff).toBe(true)
+    expect(res.decisionGates.overall).toBe("manual_review")
+    expect(res.decisionGates.anti_ai.manual_review_required).toBe(true)
+
+    // 完整验证原子拒绝路径：第 1 轮 patch 拒绝不触发 reviewChapter，第 2 轮升级 revise
+    prompts.length = 0
+    streamCalls = 0
+    reviewCalls = 0
+    const checkpoints: unknown[] = []
+    const rejectedRes = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: {
+          buildContextPack: vi.fn(async () => ({})),
+          contextPackToPrompt: vi.fn(() => ""),
+          reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
+            opts?.onSemanticReviewCompleted?.()
+            reviewCalls += 1
+            return reviewCalls === 1 ? [antiAiError] : []
+          }),
+          streamChat: vi.fn(async (_cfg: LlmConfig, msgs: ChatMessage[], cbs: StreamCallbacks) => {
+            prompts.push(msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+            streamCalls += 1
+            if (streamCalls === 1) {
+              cbs.onToken(JSON.stringify([{ paragraph_index: 2, original_excerpt: "不存在片段", replacement: "替换" }]))
+            } else {
+              cbs.onToken(draft.replace("油灯摇晃", "油灯微颤"))
+            }
+            cbs.onDone()
+          }),
+        } as unknown as DeepChapterGenerationDeps,
+        notePartial: vi.fn(),
+      },
+      callbacks: {
+        onCheckpoint: (cp) => { checkpoints.push(cp) },
+      },
+    })
+
+    expect(streamCalls).toBe(2)
+    expect(reviewCalls).toBe(2)
+    expect(prompts[0]).toContain(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE)
+    expect(prompts[1]).not.toContain(HOT_FIX_PATCH_PROTOCOL_DIRECTIVE)
+    expect(rejectedRes.currentContent).toContain("油灯微颤")
+  })
+
+  it("AI-P0-3: Stage 5 预算熔断调用 tripCircuitBreaker，原子重建 decisionGates.manual_review_required 并写检查点", async () => {
+    const draft = chapterText("预算熔断检查点验证正文，")
+    const budgetTracker = new ChapterBudgetTracker({ maxLlmCalls: 1 })
+    budgetTracker.recordCall({ inputTokens: 100, outputTokens: 100 })
+    const checkpoints: Array<Record<string, unknown>> = []
+    const reviewChapter = vi.fn(async (_pp, _c, _ch, opts) => {
+      opts?.onSemanticReviewCompleted?.()
+      return [ERR_FINDING]
+    })
+
+    const res = await runReviewAndRepair({
+      generation: {
+        input: makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+        novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲提示",
+        contextPrompt: "上下文提示",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, vi.fn(async () => undefined) as unknown as ReturnType<typeof makeStreamChat>),
+        notePartial: vi.fn(),
+        budgetTracker,
+      },
+      callbacks: {
+        onCheckpoint: (cp) => { checkpoints.push(cp as unknown as Record<string, unknown>) },
+      },
+    })
+
+    expect(res.manualHandoff).toBe(true)
+    expect(res.manualReviewRequired).toBe(true)
+    expect(res.decisionGates.overall).toBe("manual_review")
+    expect(res.decisionGates.consistency.manual_review_required).toBe(true)
+    expect(checkpoints.length).toBeGreaterThanOrEqual(2)
+    const lastCheckpoint = checkpoints[checkpoints.length - 1]!
+    expect(lastCheckpoint.manualReviewRequired).toBe(true)
+    expect((lastCheckpoint.decisionGates as { overall?: string })?.overall).toBe("manual_review")
+  })
 })

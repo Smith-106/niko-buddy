@@ -910,7 +910,7 @@ const PreviewDialogs = memo(function PreviewDialogs({
         open={deAi.selectionTransformOpen}
         title={
           deAi.selectionTransformInstruction
-            ? t("editor.inlineAi.previewTitle", { defaultValue: "AI 自由改写预览" })
+            ? t("editor.inlineAi.previewTitle")
             : deAi.selectionTransformAction === "polish"
               ? t("preview.aiPolishPreview")
               : t("preview.deAiPreview")
@@ -918,7 +918,6 @@ const PreviewDialogs = memo(function PreviewDialogs({
         description={
           deAi.selectionTransformInstruction
             ? t("editor.inlineAi.previewDescription", {
-                defaultValue: "改写指令：{{instruction}}",
                 instruction: deAi.selectionTransformInstruction,
               })
             : t("preview.transformDesc")
@@ -927,7 +926,7 @@ const PreviewDialogs = memo(function PreviewDialogs({
         sourceLabel={t("preview.sourceFragment")}
         candidateLabel={
           deAi.selectionTransformInstruction
-            ? t("editor.inlineAi.candidateLabel", { defaultValue: "改写结果" })
+            ? t("editor.inlineAi.candidateLabel")
             : deAi.selectionTransformAction === "polish"
               ? t("preview.polishResult")
               : t("preview.deAiResult")
@@ -937,7 +936,7 @@ const PreviewDialogs = memo(function PreviewDialogs({
         onCandidateContentChange={deAi.setSelectionTransformCandidateContent}
         applyLabel={
           deAi.selectionTransformInstruction
-            ? t("editor.inlineAi.acceptReplace", { defaultValue: "采纳替换" })
+            ? t("editor.inlineAi.acceptReplace")
             : t("preview.replaceSelection")
         }
         secondaryActionLabel={t("preview.copyTransformResult")}

@@ -99,6 +99,31 @@ describe("estimateChapterGenerationBudget", () => {
     expect(Number.isFinite(clamped.estimatedMaxTokens)).toBe(true)
     expect(clamped.breakdown.some((s) => s.stage === "stage5_repair_max")).toBe(false)
   })
+
+  it("AI-P1-7: contextTokens=0 走自动默认回退，正数直用且有效上限对齐 DEFAULT_CHAPTER_BUDGET_LIMITS", () => {
+    const autoDefault = estimateChapterGenerationBudget()
+    const autoZero = estimateChapterGenerationBudget({ contextTokens: 0 })
+    expect(autoZero).toEqual(autoDefault)
+
+    const byTokens = estimateChapterGenerationBudget({ contextTokens: 12_000 })
+    const byChars = estimateChapterGenerationBudget({ contextChars: 12_000 })
+    expect(byTokens.estimatedMinTokens).toBeGreaterThan(byChars.estimatedMinTokens)
+    expect(byTokens.estimatedMaxTokens).toBeGreaterThan(byChars.estimatedMaxTokens)
+
+    const heavy = estimateChapterGenerationBudget({
+      targetWords: 5000,
+      deepChapterReview: true,
+      maxRetries: 3,
+      enableStage6Polish: true,
+      enableL9Lift: true,
+      l9MaxRounds: 4,
+      contextTokens: 20_000,
+    })
+    expect(heavy.estimatedMaxCalls).toBeGreaterThan(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls)
+    expect(heavy.effectiveMaxCalls).toBe(DEFAULT_CHAPTER_BUDGET_LIMITS.maxLlmCalls)
+    expect(heavy.effectiveMaxTokens).toBeLessThanOrEqual(DEFAULT_CHAPTER_BUDGET_LIMITS.maxTotalTokens)
+    expect(heavy.cappedByBudgetLimit).toBe(true)
+  })
 })
 
 describe("ChapterBudgetTracker", () => {

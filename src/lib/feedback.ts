@@ -171,7 +171,7 @@ async function sendFeedbackRequest(request: RequestInit): Promise<Response> {
     return await sendWithTauri(request)
   } catch (tauriError) {
     const message = toErrorMessage(tauriError)
-    if (message.includes("[SEC-02]")) {
+    if (message.includes("[SEC-02]") || message.includes("[SEC-AIRGAP]")) {
       throw tauriError
     }
     try {

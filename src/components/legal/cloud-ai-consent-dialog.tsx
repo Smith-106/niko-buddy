@@ -80,17 +80,10 @@ export function CloudAiConsentDialog() {
         <DialogHeader>
           <DialogTitle id={titleId} className="flex items-center gap-2 text-base">
             <ShieldAlert className="h-5 w-5 shrink-0 text-warning-foreground" aria-hidden="true" />
-            <span>
-              {t("settings.sections.privacy.consentDialog.title", {
-                defaultValue: "首次向第三方云端 AI 发送书稿上下文确认",
-              })}
-            </span>
+            <span>{t("settings.sections.privacy.consentDialog.title")}</span>
           </DialogTitle>
           <DialogDescription id={descId}>
-            {t("settings.sections.privacy.consentDialog.description", {
-              defaultValue:
-                "检测到您即将连接公网第三方 AI 端点。为保护您的书稿隐私，请在首次外发前确认已知悉以下传输边界：",
-            })}
+            {t("settings.sections.privacy.consentDialog.description")}
           </DialogDescription>
         </DialogHeader>
 
@@ -99,11 +92,7 @@ export function CloudAiConsentDialog() {
             <div className="rounded-md border border-border bg-muted/40 px-3 py-2">
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {t("settings.sections.privacy.consentDialog.targetHostLabel", {
-                    defaultValue: "即将连接的第三方主机",
-                  })}
-                </span>
+                <span>{t("settings.sections.privacy.consentDialog.targetHostLabel")}</span>
               </div>
               <p
                 data-testid="cloud-ai-consent-host"
@@ -114,24 +103,9 @@ export function CloudAiConsentDialog() {
             </div>
 
             <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-muted-foreground">
-              <li>
-                {t("settings.sections.privacy.consentDialog.scopePoint", {
-                  defaultValue:
-                    "外发范围：仅将当前写作、检索或审查所需的提示词与相关书稿片段由本机直连发往您配置的第三方接口，绝不经 Niko Buddy 服务器中转。",
-                })}
-              </li>
-              <li>
-                {t("settings.sections.privacy.consentDialog.policyPoint", {
-                  defaultValue:
-                    "服务商条款：第三方服务商的数据保留与模型训练策略由该服务商决定，请务必提前核对所选服务商的隐私政策。",
-                })}
-              </li>
-              <li>
-                {t("settings.sections.privacy.consentDialog.controlPoint", {
-                  defaultValue:
-                    "随时撤回：您可随时在「设置 → 数据管理 → 隐私与本地数据声明」撤销本次授权，或切换至本机回环模型（Ollama / LM Studio）与物理断网模式。",
-                })}
-              </li>
+              <li>{t("settings.sections.privacy.consentDialog.scopePoint")}</li>
+              <li>{t("settings.sections.privacy.consentDialog.policyPoint")}</li>
+              <li>{t("settings.sections.privacy.consentDialog.controlPoint")}</li>
             </ul>
           </div>
         ) : null}
@@ -144,9 +118,7 @@ export function CloudAiConsentDialog() {
             data-testid="cloud-ai-consent-decline"
             onClick={() => settlePrompt(false)}
           >
-            {t("settings.sections.privacy.consentDialog.declineButton", {
-              defaultValue: "取消（改用本地模型）",
-            })}
+            {t("settings.sections.privacy.consentDialog.declineButton")}
           </Button>
           <Button
             type="button"
@@ -154,9 +126,7 @@ export function CloudAiConsentDialog() {
             data-testid="cloud-ai-consent-accept"
             onClick={() => settlePrompt(true)}
           >
-            {t("settings.sections.privacy.consentDialog.acceptButton", {
-              defaultValue: "同意并继续发送",
-            })}
+            {t("settings.sections.privacy.consentDialog.acceptButton")}
           </Button>
         </DialogFooter>
       </DialogContent>

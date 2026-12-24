@@ -790,8 +790,8 @@ fn extract_and_validate_outline_volumes(
         });
         indexed.push((vol_num, summary, ch_list));
     }
-    let volumes_summary = indexed.iter().map(|(_, s, _)| s.clone()).collect();
     indexed.sort_by_key(|(vol_num, _, _)| *vol_num);
+    let volumes_summary = indexed.iter().map(|(_, s, _)| s.clone()).collect();
     let all_chapters = indexed
         .into_iter()
         .flat_map(|(_, _, chs)| chs.into_iter().map(|(_, ch)| ch))

@@ -788,6 +788,7 @@ ${langReminder}`,
       gateOverrides: combinedGates,
       llmFindings,
       sixDimResults: options.sixDimResults,
+      ...(options.genre ? { genre: options.genre } : {}),
       isFinale: options.isFinale,
     })
     options.onRuleStackResult?.(postEval.stackResult)

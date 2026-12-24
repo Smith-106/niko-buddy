@@ -26,6 +26,7 @@ import {
   runInitialStage4Review,
   runResettleOnlyPhase,
   runResumedStage55Review,
+  tripCircuitBreaker,
   type ReviewAndRepairGenerationInput,
   type ReviewAndRepairPromptBundle,
   type ReviewAndRepairResult,
@@ -65,6 +66,7 @@ function createInitialReviewRepairState(
     currentContent: draftContent,
     revised: false,
     resettled: false,
+    escalateHotFixToRevise: false,
     lastRepairScope: undefined,
     latestStyleDrift: undefined,
     blockingIssues: [],
@@ -168,17 +170,15 @@ export async function runReviewAndRepair(
   while (novelConfig.deepChapterReview && state.blockingIssues.length > 0 && state.retryCount <= MAX_GATE_RETRY) {
     if (params.runtime.budgetTracker?.isExceeded()) {
       const summary = params.runtime.budgetTracker.getSummary()
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段5：预算上限熔断",
-        `${summary.trippedReason ?? "已触发单章预算上限"}，停止后续自动返修迭代并保留当前最佳已审草稿。`,
-      ))
       finalizeParetoSelection(ctx, state, knownProperNouns)
-      state.manualReviewRequired = true
-      return buildManualHandoffResult(state)
+      return tripCircuitBreaker(ctx, state, "阶段5：预算上限熔断", [
+        `${summary.trippedReason ?? "已触发单章预算上限"}，停止后续自动返修迭代并保留当前最佳已审草稿。`,
+      ])
     }
     const cbHandoff = await evaluateRepairCircuitBreakers(ctx, state)
     if (cbHandoff) return cbHandoff
     const stepMeta = await generateAndSelectRevision(ctx, state, knownProperNouns)
+    if (stepMeta.skipStage55Recheck) continue
     const recheck = await recheckAfterRevisionAndGuard(ctx, state, stepMeta, plateauCharacterNames)
     if (recheck.handoff) return recheck.handoff
     if (recheck.shouldBreak) break

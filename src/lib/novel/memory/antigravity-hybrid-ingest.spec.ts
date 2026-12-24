@@ -308,6 +308,11 @@ describe("prepareInteractiveChapterSnapshot (Watchlist #9 只读两段式)", () 
     expect(res.prepared.prepared.snapshot.characters).toContain("陈砚")
     // 预览与校验警告来自克隆体，不污染 prepared.snapshot.entityIsNew
     expect(res.prepared.validationWarnings).toHaveLength(2)
+    expect(mocks.validateCanonConflicts).toHaveBeenCalledWith(
+      "/proj",
+      expect.objectContaining({ chapterNumber: 5 }),
+      { chapterContent: sampleBody },
+    )
     expect(res.prepared.snapshot.entityIsNew).toEqual({ 陈砚: true })
     expect(res.prepared.prepared.snapshot.entityIsNew).toEqual({})
     expect(res.prepared.preview).toContain("陈砚")

@@ -220,10 +220,9 @@ fn w3c2_state_wrappers_propagate_agent_gate_halt_denials() {
         .unwrap_err();
         assert!(!rest_err.is_empty());
 
+        let _ = fs::remove_dir_all(&proj);
         crate::agent_gate::__reset_state_for_test();
     });
-
-    let _ = fs::remove_dir_all(&proj);
 }
 
 #[cfg(unix)]

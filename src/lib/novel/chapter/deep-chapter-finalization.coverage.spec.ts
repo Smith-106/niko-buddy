@@ -616,4 +616,152 @@ describe("Wave 6A: Smart Diff-Scoped Stage 7.6 & Budget Session Tracking", () =>
     expect(res.deliveredContent).toBe(after)
     expect(res.finalSemanticallyReviewedContent).toBe(after)
   })
+
+  it("AI-P0-3: subscribeLlmRequestTrace 将绕过 streamChat 的直连调用计入 budgetTracker，且不对 trackedDeps.streamChat 重复计次", async () => {
+    const listeners = new Set<(trace: import("@/lib/llm-request-trace").LlmRequestCacheTrace) => void>()
+    const { buildLlmRequestCacheTrace } = await import("@/lib/llm-request-trace")
+
+    const session = createTrackedGenerationSession(
+      makeDeps({
+        subscribeLlmRequestTrace: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        streamChat: async (cfg, _msgs, cb, _sig, overrides) => {
+          // 模拟真实 llm-client：在 streamChat 完成前同步触发 trace listener 并上报 usage
+          const trace = buildLlmRequestCacheTrace({
+            config: cfg,
+            traceRunId: overrides?.traceRunId,
+            startedAt: 100,
+            finishedAt: 120,
+            usage: { inputTokens: 120, outputTokens: 80 },
+            status: "success",
+          })
+          for (const l of listeners) l(trace)
+          cb.onUsage?.({ input: 120, output: 80 })
+          cb.onDone()
+        },
+      }),
+      7,
+      { maxLlmCalls: 5, maxTotalTokens: 10_000 },
+    )
+
+    // 1) trackedDeps.streamChat：仅计 1 次（绝不双倍计数）
+    await session.trackedDeps.streamChat(
+      LLM,
+      [{ role: "user", content: "draft prompt" }],
+      { onToken: () => undefined, onDone: () => undefined, onError: () => undefined },
+    )
+    expect(session.budgetTracker.getSummary()).toMatchObject({
+      llmCalls: 1,
+      inputTokens: 120,
+      outputTokens: 80,
+      totalTokens: 200,
+    })
+
+    // 2) 绕过 trackedDeps.streamChat 的直连调用（如 reviewChapter / 6-dim / title）→ 经 trace 准确记账
+    const directTrace = buildLlmRequestCacheTrace({
+      config: LLM,
+      traceRunId: session.llmTraceRunId,
+      startedAt: 200,
+      finishedAt: 240,
+      usage: { inputTokens: 300, outputTokens: 150 },
+      status: "success",
+    })
+    const foreignTrace = buildLlmRequestCacheTrace({
+      config: LLM,
+      traceRunId: "other-run-id",
+      startedAt: 250,
+      finishedAt: 260,
+      usage: { inputTokens: 999, outputTokens: 999 },
+      status: "success",
+    })
+    for (const l of listeners) {
+      l(directTrace)
+      l(foreignTrace)
+    }
+
+    expect(session.budgetTracker.getSummary()).toMatchObject({
+      llmCalls: 2,
+      inputTokens: 420,
+      outputTokens: 230,
+      totalTokens: 650,
+      tripped: false,
+    })
+    session.unsubscribeLlmTrace?.()
+  })
+
+  it("AI-P1-1: 收紧 minor_cosmetic 快审门，实质剧情/境界数字/p1_warn 逻辑改动或专名库不可靠均强制回落全量 7.6 复审，纯标点/空白仍快过", async () => {
+    const baseParas = buildMultiParagraphChapter(12).split("\n\n")
+    baseParas[2] = "第3段：林远斩杀赵虎，跌落筑基三层，冷雨沿着屋檐滑落。"
+    const beforePlot = baseParas.join("\n\n")
+    const afterPlot = beforePlot.replace("林远斩杀赵虎，跌落筑基三层", "林远放走赵虎，突破筑基九层")
+
+    runFullReviewWithSixDimMock.mockResolvedValue({
+      reviewParseFailed: false,
+      semanticReviewCompleted: true,
+      reviewResults: [],
+      dimensionResults: {},
+    })
+
+    // 1) 剧情/境界/数字实质篡改（仅改 1 段且字数极短）绝不走 minor_cosmetic 快过，必须触发全量复审
+    const plotCase = makeStage76BaseParams({
+      currentContent: beforePlot,
+      deliveredContent: afterPlot,
+      contextPack: {
+        activeEntities: [
+          { entityId: "c1", name: "林远", type: "character" },
+          { entityId: "c2", name: "赵虎", type: "character" },
+        ],
+      } as unknown as ContextPack,
+    })
+    await runStage76FinalConsistencyReview(plotCase.params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
+
+    // 2) 条件逻辑词 p1_warn（只要 -> 只有）阻止 minor_cosmetic 快过，触发全量复审
+    runFullReviewWithSixDimMock.mockClear()
+    const condParas = buildMultiParagraphChapter(12).split("\n\n")
+    condParas[1] = "第2段：林渊低声提醒，只要天明便立刻启程离开南街。"
+    const beforeCond = condParas.join("\n\n")
+    const afterCond = beforeCond.replace("只要天明便立刻启程", "只有天明才立刻启程")
+    const condCase = makeStage76BaseParams({
+      currentContent: beforeCond,
+      deliveredContent: afterCond,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    await runStage76FinalConsistencyReview(condCase.params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
+
+    // 3) character-states 读取异常（非 ENOENT）导致专名不可靠 → 阻止 minor_cosmetic 快过，触发全量复审
+    runFullReviewWithSixDimMock.mockClear()
+    loadCharacterStatesMock.mockRejectedValueOnce(new Error("EACCES: permission denied"))
+    const beforeCosmetic = buildMultiParagraphChapter(12)
+    const afterCosmetic = beforeCosmetic.replace("火把在寒风中轻轻摇晃", "火把在夜风中微微晃动")
+    const unreliableCase = makeStage76BaseParams({
+      currentContent: beforeCosmetic,
+      deliveredContent: afterCosmetic,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    await runStage76FinalConsistencyReview(unreliableCase.params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
+
+    // 4) 纯标点/标题微调依然走零 LLM 快速通道
+    runFullReviewWithSixDimMock.mockClear()
+    const afterPunct = `# 第3章 雨夜来客\n\n${beforeCosmetic.replace("轻轻摇晃。", "轻轻摇晃；")}`
+    const punctCase = makeStage76BaseParams({
+      currentContent: beforeCosmetic,
+      deliveredContent: afterPunct,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    const punctRes = await runStage76FinalConsistencyReview(punctCase.params)
+    expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
+    expect(punctRes.deliveredContent).toBe(afterPunct)
+    expect(punctRes.finalSemanticallyReviewedContent).toBe(afterPunct)
+  })
 })

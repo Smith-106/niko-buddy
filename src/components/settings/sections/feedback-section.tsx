@@ -130,15 +130,10 @@ export function FeedbackSection() {
             />
             <span className="space-y-1">
               <span className="block font-medium">
-                {t("settings.feedback.attachDiagnostics", {
-                  defaultValue: "附加脱敏诊断摘要（仅含版本、平台与错误计数，不含正文与路径）",
-                })}
+                {t("settings.feedback.attachDiagnostics")}
               </span>
               <span className="block text-xs text-muted-foreground">
-                {t("settings.feedback.attachDiagnosticsHint", {
-                  defaultValue:
-                    "勾选后将在提交反馈时附带应用版本、运行平台、近期崩溃次数与错误分类计数，绝不包含任何小说正文、提示词、文件路径或凭据。",
-                })}
+                {t("settings.feedback.attachDiagnosticsHint")}
               </span>
             </span>
           </label>

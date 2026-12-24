@@ -977,3 +977,259 @@ async fn w3c10_resolve_and_pin_addrs_with_handles_empty_blocked_and_dedup() {
         ]
     );
 }
+
+pub(crate) fn exercise_pinned_client_cache_for_test() {
+    let mut guard = lock_recover(pinned_client_cache());
+    guard.clear();
+    drop(guard);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let make_key = |port: u16| PinnedClientCacheKey {
+        host: "example.com".to_string(),
+        raw_host: "example.com".to_string(),
+        port,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
+        timeout_ms: Some(1_000),
+    };
+    let k0 = make_key(1000);
+    assert!(get_cached_pinned_client(&k0).is_none());
+    store_cached_pinned_client(k0.clone(), client.clone());
+    assert!(get_cached_pinned_client(&k0).is_some());
+    {
+        let mut guard = lock_recover(pinned_client_cache());
+        if let Some(entry) = guard.get_mut(&k0) {
+            entry.created_at = Instant::now() - PINNED_CLIENT_CACHE_TTL - Duration::from_secs(1);
+        }
+    }
+    assert!(get_cached_pinned_client(&k0).is_none());
+    for idx in 0..=PINNED_CLIENT_CACHE_MAX_ENTRIES {
+        store_cached_pinned_client(make_key(2000 + idx as u16), client.clone());
+    }
+    assert!(lock_recover(pinned_client_cache()).len() <= PINNED_CLIENT_CACHE_MAX_ENTRIES);
+    let last_k = make_key(2000 + PINNED_CLIENT_CACHE_MAX_ENTRIES as u16);
+    evict_cached_pinned_client(&last_k);
+    assert!(get_cached_pinned_client(&last_k).is_none());
+    lock_recover(pinned_client_cache()).clear();
+}
+
+pub(crate) fn exercise_rpc_serde_visitors_for_test() {
+    use serde::de::IntoDeserializer;
+    let err1 = serde_json::from_str::<MaybeString>("[1")
+        .err()
+        .expect("expected parse error for MaybeString");
+    let _ = err1.to_string();
+    for val in [
+        "\"abc\"",
+        "true",
+        "-1",
+        "1",
+        "1.5",
+        "null",
+        "[1,2]",
+        "{\"a\":1}",
+    ] {
+        let _ = serde_json::from_str::<MaybeString>(val).unwrap();
+    }
+    let _ = MaybeString::deserialize("owned".to_string().into_deserializer()
+        as serde::de::value::StringDeserializer<serde::de::value::Error>)
+    .unwrap();
+    let _ = MaybeString::deserialize(
+        serde::de::value::UnitDeserializer::<serde::de::value::Error>::new(),
+    )
+    .unwrap();
+    let _ = MinimalInitParams::deserialize(serde::de::value::UnitDeserializer::<
+        serde::de::value::Error,
+    >::new())
+    .unwrap();
+    for val in [
+        "{\"protocolVersion\":\"2025-03-26\",\"extra\":1}",
+        "{\"protocolVersion\":123}",
+        "true",
+        "-1",
+        "1",
+        "1.5",
+        "\"str\"",
+        "null",
+        "[1,2]",
+    ] {
+        let _ = serde_json::from_str::<MinimalInitParams>(val).unwrap();
+    }
+    let _ = serde_json::from_str::<MinimalInitParams>("[1")
+        .err()
+        .expect("expected parse error for MinimalInitParams");
+    let _ = serde_json::from_str::<MinimalRpcRequestMeta>("[]")
+        .err()
+        .expect("expected parse error for MinimalRpcRequestMeta");
+    let m = parse_minimal_rpc_request(
+        r#"{"method":"initialize","id":null,"params":{"protocolVersion":"2025-03-26"},"unknown":true}"#,
+    );
+    assert!(m.is_initialize);
+    assert!(m.id.is_none());
+    assert_eq!(m.request_protocol_version("fallback"), "2025-03-26");
+    let m_long = parse_minimal_rpc_request(&format!(
+        r#"{{"method":"initialize","params":{{"protocolVersion":"{}"}}}}"#,
+        "x".repeat(70)
+    ));
+    assert_eq!(m_long.request_protocol_version("fallback"), "fallback");
+    struct NoneDe;
+    impl<'de> serde::Deserializer<'de> for NoneDe {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+            v.visit_none()
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert!(MaybeString::deserialize(NoneDe).unwrap().0.is_none());
+    assert!(MinimalInitParams::deserialize(NoneDe)
+        .unwrap()
+        .protocol_version
+        .is_none());
+    struct BadTypeDe;
+    impl<'de> serde::Deserializer<'de> for BadTypeDe {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+            v.visit_bytes(b"bad")
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert!(MaybeString::deserialize(BadTypeDe).is_err());
+    assert!(InitParamKey::deserialize(BadTypeDe).is_err());
+    assert!(MinimalInitParams::deserialize(BadTypeDe).is_err());
+    assert!(RpcReqKey::deserialize(BadTypeDe).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(BadTypeDe).is_err());
+}
+
+#[test]
+fn minimal_rpc_request_parses_metadata_without_full_dom() {
+    let big_arg = "a".repeat(64 * 1024);
+    let tool_call = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write","arguments":{{"content":"{big_arg}"}}}}}}"#
+    );
+    let meta = parse_minimal_rpc_request(&tool_call);
+    assert!(!meta.is_initialize);
+    assert_eq!(meta.id, Some(serde_json::json!(7)));
+    assert_eq!(meta.request_protocol_version("2025-06-18"), "2025-06-18");
+
+    let init_req = r#"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
+    let init_meta = parse_minimal_rpc_request(init_req);
+    assert!(init_meta.is_initialize);
+    assert_eq!(init_meta.id, Some(serde_json::json!("init-1")));
+    assert_eq!(
+        init_meta.request_protocol_version("2025-06-18"),
+        "2025-03-26"
+    );
+
+    let array_params = r#"{"jsonrpc":"2.0","id":9,"method":"ping","params":[1,2,3]}"#;
+    let array_meta = parse_minimal_rpc_request(array_params);
+    assert_eq!(array_meta.id, Some(serde_json::json!(9)));
+}
+
+#[test]
+fn remote_credential_cache_supports_update_evict_clear_and_redacted_debug() {
+    let _serial = crate::credential_vault::vault_test_serial();
+    let server_id = format!("test-cred-{}", uuid::Uuid::new_v4().simple());
+    let z = ZeroizingString::new("super-secret-token".to_string());
+    assert!(!format!("{z:?}").contains("super-secret-token"));
+    drop(z);
+
+    update_cached_remote_credential(&server_id, Some(ZeroizingString::new("tok-1".to_string())));
+    assert_eq!(
+        get_cached_remote_credential(&server_id)
+            .flatten()
+            .map(|v| v.as_str().to_string())
+            .as_deref(),
+        Some("tok-1")
+    );
+
+    update_cached_remote_credential(&server_id, None);
+    assert!(matches!(
+        get_cached_remote_credential(&server_id),
+        Some(None)
+    ));
+
+    evict_cached_remote_credential(&server_id);
+    assert!(get_cached_remote_credential(&server_id).is_none());
+
+    update_cached_remote_credential(&server_id, Some(ZeroizingString::new("tok-2".to_string())));
+    clear_remote_credential_cache();
+    assert!(get_cached_remote_credential(&server_id).is_none());
+
+    let t0 = Instant::now();
+    let expired_srv = format!("test-cred-exp-{}", uuid::Uuid::new_v4().simple());
+    let expired_srv2 = format!("test-cred-exp2-{}", uuid::Uuid::new_v4().simple());
+    let fresh_srv = format!("test-cred-fresh-{}", uuid::Uuid::new_v4().simple());
+    update_cached_remote_credential_at(
+        &expired_srv,
+        Some(ZeroizingString::new("tok-exp-1".to_string())),
+        t0,
+    );
+    update_cached_remote_credential_at(
+        &expired_srv2,
+        Some(ZeroizingString::new("tok-exp-2".to_string())),
+        t0,
+    );
+    let t_before = t0 + REMOTE_CREDENTIAL_CACHE_TTL - Duration::from_secs(1);
+    assert!(get_cached_remote_credential_at(&expired_srv, t_before).is_some());
+    let t_after = t0 + REMOTE_CREDENTIAL_CACHE_TTL;
+    assert!(
+        get_cached_remote_credential_at(&expired_srv, t_after).is_none(),
+        "超过 5 分钟 TTL 后读取必须视作未命中并淘汰"
+    );
+    update_cached_remote_credential_at(
+        &fresh_srv,
+        Some(ZeroizingString::new("tok-fresh".to_string())),
+        t_after,
+    );
+    {
+        let guard = lock_recover(remote_credential_cache());
+        assert!(!guard.contains_key(&expired_srv));
+        assert!(!guard.contains_key(&expired_srv2));
+        assert!(guard.contains_key(&fresh_srv));
+    }
+    clear_remote_credential_cache();
+}
+
+#[tokio::test]
+async fn air_gap_blocks_non_loopback_mcp_remote_http_and_allows_loopback() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+
+    let err = build_pinned_client_with_timeout("https://mcp.example.com/rpc", false, false, None)
+        .await
+        .expect_err("air-gap must block public remote MCP endpoint");
+    match err {
+        McpError::Transport(msg) => assert!(msg.contains("[SEC-AIRGAP]"), "got: {msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let dns_err = resolve_and_pin_addrs_with(
+        "localhost",
+        443,
+        "https://localhost/rpc",
+        true,
+        |_, _| async { Ok(vec!["93.184.216.34:443".parse().unwrap()]) },
+    )
+    .await
+    .expect_err("air-gap must block non-loopback resolved IP");
+    match dns_err {
+        McpError::Transport(msg) => assert!(msg.contains("[SEC-AIRGAP]"), "got: {msg}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let loopback_ok =
+        build_pinned_client_with_timeout("http://127.0.0.1:9999/rpc", true, true, Some(1_000))
+            .await;
+    assert!(
+        loopback_ok.is_ok(),
+        "air-gap must permit loopback remote MCP endpoint: {loopback_ok:?}"
+    );
+}

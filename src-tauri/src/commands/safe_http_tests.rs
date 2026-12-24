@@ -279,23 +279,26 @@ fn safe_http_state_insert_replace_remove_cancel_and_stop_sync() {
         let t3 = tokio::spawn(async {
             tokio::time::sleep(Duration::from_secs(60)).await;
         });
-        state.insert("dup".into(), t1.abort_handle());
-        state.insert("dup".into(), t2.abort_handle());
+        let seq1 = state.insert("dup".into(), t1.abort_handle());
+        let seq2 = state.insert("dup".into(), t2.abort_handle());
+        assert_ne!(seq1, seq2);
         assert!(t1.await.unwrap_err().is_cancelled());
 
+        // Stale seq from superseded request must NOT remove newer concurrent request entry.
+        state.remove("dup", seq1);
         assert!(!state.cancel("missing"));
         assert!(state.cancel("dup"));
         assert!(t2.await.unwrap_err().is_cancelled());
 
-        state.insert("rem".into(), t3.abort_handle());
-        state.remove("rem");
+        let seq3 = state.insert("rem".into(), t3.abort_handle());
+        state.remove("rem", seq3);
         assert!(!state.cancel("rem"));
         t3.abort();
 
         let t4 = tokio::spawn(async {
             tokio::time::sleep(Duration::from_secs(60)).await;
         });
-        state.insert("stop".into(), t4.abort_handle());
+        let _seq4 = state.insert("stop".into(), t4.abort_handle());
         state.stop_sync();
         assert!(t4.await.unwrap_err().is_cancelled());
     });
@@ -1389,16 +1392,6 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
     );
 }
 
-static AIR_GAP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-struct AirGapResetGuard;
-
-impl Drop for AirGapResetGuard {
-    fn drop(&mut self) {
-        set_air_gap_mode_enabled(false);
-    }
-}
-
 #[derive(Default)]
 struct SafeHttpTestVault {
     entries: Mutex<HashMap<(String, String), String>>,
@@ -1447,8 +1440,7 @@ impl Drop for SafeHttpVaultGuard {
 #[tokio::test]
 async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
     let _serial = global_test_serial_async().await;
-    let _air_gap_lock = AIR_GAP_TEST_LOCK.lock().await;
-    let _reset = AirGapResetGuard;
+    let _air_gap_guard = AirGapTestGuard::lock_async().await;
     let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
 
     assert!(!get_air_gap_mode().await.unwrap());
@@ -1738,4 +1730,83 @@ async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirec
     hop1_srv.await.unwrap();
     hop2_srv.await.unwrap();
     assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
+
+    // 6) SEC-P1-4: 明文非回环 HTTP（LAN/mDNS）严禁携带 vault_auth 凭据
+    for plaintext_lan_url in [
+        "http://192.168.1.10:11434/v1/chat",
+        "http://10.0.0.5:8080/v1/chat",
+        "http://ollama.local:11434/v1/chat",
+    ] {
+        let lan_err = execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "vault-auth-plaintext-lan".into(),
+                url: plaintext_lan_url.into(),
+                method: Some("POST".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(1_000),
+                vault_auth: Some(SafeHttpVaultAuth {
+                    vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
+                    header_name: "authorization".to_string(),
+                    value_prefix: Some("Bearer ".to_string()),
+                }),
+            },
+            |_, _| async {
+                Err("resolver must not be called for blocked plaintext vault_auth".into())
+            },
+            |_| Ok(()),
+        )
+        .await
+        .expect_err("plaintext non-loopback HTTP with vault_auth must fail closed");
+        assert!(
+            lan_err.contains("[SEC-VAULT-AUTH]"),
+            "unexpected err for {plaintext_lan_url}: {lan_err}"
+        );
+    }
+
+    // 7) SEC-P1-4: http://localhost + vault_auth 若 DNS 重绑定至非回环 IP，仍拒绝发送凭据
+    let rebind_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "vault-auth-localhost-rebind".into(),
+            url: "http://localhost:11434/v1/chat".into(),
+            method: Some("POST".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+            vault_auth: Some(SafeHttpVaultAuth {
+                vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
+                header_name: "authorization".to_string(),
+                value_prefix: Some("Bearer ".to_string()),
+            }),
+        },
+        |_, p| async move {
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
+                p,
+            )])
+        },
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("localhost DNS rebinding to LAN IP with vault_auth must fail closed");
+    assert!(
+        rebind_err.contains("[SEC-VAULT-AUTH]"),
+        "unexpected rebind err: {rebind_err}"
+    );
+}
+
+#[tokio::test]
+async fn set_air_gap_mode_rejects_when_app_is_locked() {
+    let _serial = global_test_serial_async().await;
+    let _air_gap_guard = AirGapTestGuard::lock_async().await;
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+
+    let err = set_air_gap_mode(true)
+        .await
+        .expect_err("set_air_gap_mode must reject while locked");
+    assert!(
+        err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "unexpected lock error: {err}"
+    );
+    assert!(!is_air_gap_mode_enabled());
 }

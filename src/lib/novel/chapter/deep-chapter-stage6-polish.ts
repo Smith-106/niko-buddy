@@ -307,13 +307,15 @@ function evaluateOvercorrectionRollback(
   if (currentContent.trim().length < 30 || detectStage6MetaCommentaryLeak(currentContent).leaked) {
     return { rollback: false }
   }
-  const hasHighHit = delta.after.hits.some((hit) => hit.severity === "high")
-  if (delta.penaltyDelta < STAGE6_OVERCORRECTION_PENALTY_ROLLBACK_THRESHOLD && !hasHighHit) {
+  const hasGenuineRegression =
+    delta.addedHighHitsCount > 0
+    || delta.rawPenaltyDelta >= STAGE6_OVERCORRECTION_PENALTY_ROLLBACK_THRESHOLD
+  if (!hasGenuineRegression) {
     return { rollback: false }
   }
   const kinds = [...new Set(delta.after.hits.map((hit) => hit.kind))].join(",")
   const reason =
-    `overcorrection_degradation:delta=+${delta.penaltyDelta.toFixed(2)},added=${delta.addedHitsCount}`
+    `overcorrection_degradation:delta=+${delta.rawPenaltyDelta.toFixed(2)},added=${delta.addedHitsCount},addedHigh=${delta.addedHighHitsCount}`
     + (kinds ? `,kinds=${kinds}` : "")
   return { rollback: true, reason }
 }

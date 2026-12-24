@@ -232,6 +232,7 @@ fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
         || !(input.contains("sk-")
             || input.contains("AIza")
             || input.contains("gh")
+            || input.contains("github_pat_")
             || input.contains("ya29."))
     {
         return Cow::Borrowed(input);
@@ -241,6 +242,7 @@ fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
         ("sk-", 8),
         ("AIza", 16),
         ("ya29.", 12),
+        ("github_pat_", 8),
         ("ghp_", 16),
         ("gho_", 16),
         ("ghu_", 16),
@@ -323,19 +325,33 @@ fn redact_embedded_url_userinfo_cow(input: &str) -> Cow<'_, str> {
 }
 
 fn redact_x_api_key_header_cow(input: &str) -> Cow<'_, str> {
+    const HEADER_NAMES: &[&[u8]] = &[b"x-goog-api-key", b"x-auth-token", b"x-api-key", b"api-key"];
     let bytes = input.as_bytes();
     let len = bytes.len();
-    if len < 11 {
+    if len < 10
+        || !(contains_ascii_ignore_case(bytes, b"api-key")
+            || contains_ascii_ignore_case(bytes, b"x-auth-token"))
+    {
         return Cow::Borrowed(input);
     }
     let mut out: Option<String> = None;
     let mut last_copied = 0usize;
     let mut i = 0usize;
-    while i + 9 < len {
-        if bytes[i..i + 9].eq_ignore_ascii_case(b"x-api-key")
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        {
-            let mut sep = i + 9;
+    while i < len {
+        let prev_ok = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'-'));
+        let matched_len = if prev_ok {
+            HEADER_NAMES
+                .iter()
+                .find(|name| {
+                    i + name.len() < len && bytes[i..i + name.len()].eq_ignore_ascii_case(name)
+                })
+                .map(|name| name.len())
+        } else {
+            None
+        };
+        if let Some(hdr_len) = matched_len {
+            let mut sep = i + hdr_len;
             while sep < len && matches!(bytes[sep], b' ' | b'\t' | b'"' | b'\'') {
                 sep += 1;
             }
@@ -380,8 +396,138 @@ fn redact_x_api_key_header_cow(input: &str) -> Cow<'_, str> {
     }
 }
 
+fn is_home_path_boundary_before_slash(bytes: &[u8], i: usize) -> bool {
+    if i == 0 {
+        return true;
+    }
+    if i >= 7 && bytes[i - 7..i].eq_ignore_ascii_case(b"file://") {
+        return true;
+    }
+    matches!(
+        bytes[i - 1],
+        b' ' | b'\t'
+            | b'\n'
+            | b'\r'
+            | b'"'
+            | b'\''
+            | b'`'
+            | b'('
+            | b'['
+            | b'{'
+            | b'='
+            | b':'
+            | b';'
+            | b','
+            | b'<'
+    )
+}
+
+fn is_home_username_stop_char(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '/' | '\\' | '"' | '\'' | '`' | ',' | ';' | '}' | ']' | ')' | '>' | '<'
+        )
+}
+
+fn redact_home_user_paths_cow(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    if len < 8
+        || !(contains_ascii_ignore_case(bytes, b"users")
+            || contains_ascii_ignore_case(bytes, b"/home/"))
+    {
+        return Cow::Borrowed(input);
+    }
+
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+
+    while i < len {
+        let mut user_start: Option<usize> = None;
+
+        // Windows home path: C:\Users\<name>\..., C:/Users/<name>/..., or JSON-escaped C:\\Users\\<name>\\...
+        if i + 9 <= len
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let sep1_len = if bytes[i + 2..].starts_with(b"\\\\") {
+                2
+            } else if matches!(bytes[i + 2], b'\\' | b'/') {
+                1
+            } else {
+                0
+            };
+            if sep1_len > 0 {
+                let u_pos = i + 2 + sep1_len;
+                if u_pos + 5 < len && bytes[u_pos..u_pos + 5].eq_ignore_ascii_case(b"users") {
+                    let s2_pos = u_pos + 5;
+                    let sep2_len = if bytes[s2_pos..].starts_with(b"\\\\") {
+                        2
+                    } else if matches!(bytes[s2_pos], b'\\' | b'/') {
+                        1
+                    } else {
+                        0
+                    };
+                    if sep2_len > 0 && s2_pos + sep2_len < len {
+                        user_start = Some(s2_pos + sep2_len);
+                    }
+                }
+            }
+        }
+
+        // POSIX home path: /Users/<name>/... or /home/<name>/...
+        if user_start.is_none() && bytes[i] == b'/' && is_home_path_boundary_before_slash(bytes, i)
+        {
+            if i + 7 < len && bytes[i..i + 7].eq_ignore_ascii_case(b"/users/") {
+                user_start = Some(i + 7);
+            } else if i + 6 < len && bytes[i..i + 6].eq_ignore_ascii_case(b"/home/") {
+                user_start = Some(i + 6);
+            }
+        }
+
+        if let Some(u_start) = user_start {
+            if input[u_start..].starts_with("[REDACTED]") {
+                i = u_start + "[REDACTED]".len();
+                continue;
+            }
+            let mut seg_len = 0usize;
+            for ch in input[u_start..].chars() {
+                if is_home_username_stop_char(ch) {
+                    break;
+                }
+                seg_len += ch.len_utf8();
+            }
+            if seg_len > 0 {
+                let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                buf.push_str(&input[last_copied..u_start]);
+                buf.push_str("[REDACTED]");
+                i = u_start + seg_len;
+                last_copied = i;
+                continue;
+            }
+        }
+
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
 /// Zero-alloc fast-path sensitive text redaction across Bearer, Basic auth, provider API keys,
-/// x-api-key headers, and embedded URL userinfo credentials.
+/// API-key / auth-token headers, embedded URL userinfo credentials, and local home user paths.
 pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
     let mut current = redact_bearer_tokens_cow(input);
     let next = match redact_basic_auth_tokens_cow(current.as_ref()) {
@@ -406,6 +552,13 @@ pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
         current = Cow::Owned(o);
     }
     let next = match redact_embedded_url_userinfo_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    let next = match redact_home_user_paths_cow(current.as_ref()) {
         Cow::Borrowed(_) => None,
         Cow::Owned(o) => Some(o),
     };
@@ -660,7 +813,13 @@ fn is_sensitive_header_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "x-niko-channel-secret"
+        "authorization"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "api-key"
+            | "x-auth-token"
+            | "x-niko-channel-secret"
     )
 }
 
@@ -681,7 +840,12 @@ fn is_sensitive_json_key(key: &str) -> bool {
             | "clientsecret"
             | "api_key"
             | "apikey"
+            | "api-key"
             | "x-api-key"
+            | "x-goog-api-key"
+            | "x_goog_api_key"
+            | "x-auth-token"
+            | "x_auth_token"
             | "x-niko-channel-secret"
             | "secret"
     )

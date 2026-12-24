@@ -275,10 +275,10 @@ pub(crate) fn build_safe_cli_command(
     args: &[String],
     cwd: Option<&Path>,
 ) -> Result<tokio::process::Command, String> {
-    // 生产构建强制校验显式 cwd（防止项目目录内 CWD 劫持）；单测中保留既有 temp workspace 夹具兼容，
-    // 但始终拦截危险脚本垫片、悬空符号链接、进程 CWD 劫持与符号链接逃逸至临时目录。
+    // 生产构建强制校验显式 cwd 与临时目录直接执行拦截（防止项目目录/temp 劫持）；单测中保留既有 temp workspace
+    // 夹具兼容，但始终拦截危险脚本垫片、悬空符号链接、进程 CWD 劫持与符号链接逃逸至临时目录。
     let canonical_program =
-        validate_resolved_cli_binary_with_policy(program, cwd, !cfg!(test), false)?;
+        validate_resolved_cli_binary_with_policy(program, cwd, !cfg!(test), !cfg!(test))?;
 
     #[cfg(windows)]
     {

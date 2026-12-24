@@ -24,6 +24,10 @@ export interface ChapterBudgetEstimateParams {
   enableL9Lift?: boolean
   l9MaxRounds?: number
   contextChars?: number
+  /** 上下文 Token 预算（正有限数时直接按 Token 计，不乘 0.85；<=0 或省略时按自动模式回退默认上下文规模）。 */
+  contextTokens?: number
+  /** 可选运行期硬预算上限（缺省采用 DEFAULT_CHAPTER_BUDGET_LIMITS 计算受熔断封顶的有效上界）。 */
+  limits?: ChapterBudgetLimits
 }
 
 export interface ChapterBudgetEstimateStage {
@@ -37,6 +41,12 @@ export interface ChapterBudgetEstimate {
   estimatedMaxCalls: number
   estimatedMinTokens: number
   estimatedMaxTokens: number
+  /** 受单章硬预算熔断上限约束后的有效最大调用次数（供 UI 与熔断口径对齐）。 */
+  effectiveMaxCalls: number
+  /** 受单章硬预算熔断上限约束后的有效最大 Token 消耗（供 UI 与熔断口径对齐）。 */
+  effectiveMaxTokens: number
+  /** 理论全展开上限是否已触达单章硬预算熔断封顶。 */
+  cappedByBudgetLimit: boolean
   breakdown: ChapterBudgetEstimateStage[]
 }
 
@@ -92,6 +102,40 @@ function resolveUsageTokens(reported: number | undefined, fallbackChars: number 
   return 0
 }
 
+function resolveBaseContextTokens(params: ChapterBudgetEstimateParams): number {
+  const defaultTokens = Math.round(DEFAULT_CONTEXT_CHARS * 0.85)
+  if (typeof params.contextTokens === "number" && Number.isFinite(params.contextTokens) && params.contextTokens > 0) {
+    return clampFiniteInt(params.contextTokens, defaultTokens, 400, 200_000)
+  }
+  if (typeof params.contextChars === "number" && Number.isFinite(params.contextChars) && params.contextChars > 0) {
+    return Math.max(400, Math.round(clampFiniteInt(params.contextChars, DEFAULT_CONTEXT_CHARS, 0, 200_000) * 0.85))
+  }
+  return Math.max(400, defaultTokens)
+}
+
+function resolveCappedBudgetBounds(
+  estimatedMinCalls: number,
+  estimatedMaxCalls: number,
+  estimatedMinTokens: number,
+  estimatedMaxTokens: number,
+  limits?: ChapterBudgetLimits,
+): { effectiveMaxCalls: number; effectiveMaxTokens: number; cappedByBudgetLimit: boolean } {
+  const effectiveLimits = limits === undefined ? DEFAULT_CHAPTER_BUDGET_LIMITS : limits
+  const limitCalls = sanitizeCap(effectiveLimits.maxLlmCalls)
+  const limitTotalTokens = sanitizeCap(effectiveLimits.maxTotalTokens)
+  const effectiveMaxCalls = limitCalls !== undefined
+    ? Math.max(estimatedMinCalls, Math.min(estimatedMaxCalls, limitCalls))
+    : estimatedMaxCalls
+  const effectiveMaxTokens = limitTotalTokens !== undefined
+    ? Math.max(estimatedMinTokens, Math.min(estimatedMaxTokens, limitTotalTokens))
+    : estimatedMaxTokens
+  return {
+    effectiveMaxCalls,
+    effectiveMaxTokens,
+    cappedByBudgetLimit: effectiveMaxCalls < estimatedMaxCalls || effectiveMaxTokens < estimatedMaxTokens,
+  }
+}
+
 /**
  * 确定性写前成本预估器（零 LLM）：
  * 估算深章生成主链在不同开关配置下的最小/最大 LLM 调用次数与 Token 消耗。
@@ -109,9 +153,7 @@ export function estimateChapterGenerationBudget(
   const l9MaxRounds = enableL9Lift
     ? clampFiniteInt(params.l9MaxRounds, DEFAULT_L9_MAX_ROUNDS, 1, 5)
     : 0
-  const contextChars = clampFiniteInt(params.contextChars, DEFAULT_CONTEXT_CHARS, 0, 200_000)
-
-  const contextTokens = Math.max(400, Math.round(contextChars * 0.85)) + SYSTEM_PROMPT_OVERHEAD_TOKENS
+  const contextTokens = resolveBaseContextTokens(params) + SYSTEM_PROMPT_OVERHEAD_TOKENS
   const draftTokens = Math.max(300, Math.round(targetWords * 1.05))
   const briefOutputTokens = Math.max(350, Math.round(draftTokens * 0.35))
   const reviewPassTokens = REVIEW_CALLS_PER_PASS * (Math.round(contextTokens * 0.45) + draftTokens + REVIEW_OUTPUT_TOKENS_PER_CALL)
@@ -161,12 +203,22 @@ export function estimateChapterGenerationBudget(
 
   const estimatedMaxCalls = breakdown.reduce((sum, item) => sum + item.calls, 0)
   const estimatedMaxTokens = breakdown.reduce((sum, item) => sum + item.tokens, 0)
+  const { effectiveMaxCalls, effectiveMaxTokens, cappedByBudgetLimit } = resolveCappedBudgetBounds(
+    estimatedMinCalls,
+    estimatedMaxCalls,
+    estimatedMinTokens,
+    estimatedMaxTokens,
+    params.limits,
+  )
 
   return {
     estimatedMinCalls,
     estimatedMaxCalls,
     estimatedMinTokens,
     estimatedMaxTokens,
+    effectiveMaxCalls,
+    effectiveMaxTokens,
+    cappedByBudgetLimit,
     breakdown,
   }
 }

@@ -19,6 +19,7 @@ use crate::err_ctx::ResultCtxExt;
 use super::{bump_write_gen_and_evict, init_write_connection, wiki_fts_lock_key};
 
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+pub(super) const SQLITE_CORRUPT_QUICK_CHECK_MARKER: &str = "SQLITE_CORRUPT_QUICK_CHECK:";
 
 fn has_corrupt_sqlite_header(db_path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(db_path) else {
@@ -40,38 +41,49 @@ fn has_corrupt_sqlite_header(db_path: &Path) -> bool {
 
 pub(super) fn is_sqlite_corruption_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("database disk image is malformed")
+    if lower.contains("database is locked")
+        || lower.contains("sqlite_busy")
+        || lower.contains("database table is locked")
+        || lower.contains("database schema is locked")
+        || lower.contains("locked")
+    {
+        return false;
+    }
+    lower.contains("sqlite_corrupt_quick_check")
+        || lower.contains("database disk image is malformed")
         || lower.contains("file is not a database")
         || lower.contains("malformed database schema")
         || lower.contains("malformed inverted index")
         || lower.contains("database corruption")
         || lower.contains("sqlite_corrupt")
         || lower.contains("sqlite_notadb")
-        || lower.contains("quick_check")
+        || lower.contains("malformed")
 }
 
 pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String> {
     let mut stmt = conn
         .prepare("PRAGMA quick_check(1)")
-        .ctx("SQLite quick_check 准备失败")?;
+        .ctx("SQLite 完整性校验准备失败")?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(0))
-        .ctx("SQLite quick_check 执行失败")?;
+        .ctx("SQLite 完整性校验执行失败")?;
     let mut issues = Vec::new();
     let mut row_count = 0usize;
     for item in rows {
-        let val = item.ctx("SQLite quick_check 读取结果失败")?;
+        let val = item.ctx("SQLite 完整性校验读取结果失败")?;
         row_count += 1;
         if !val.eq_ignore_ascii_case("ok") {
             issues.push(val);
         }
     }
     if row_count == 0 {
-        return Err("SQLite quick_check 未返回任何结果".to_string());
+        return Err(format!(
+            "{SQLITE_CORRUPT_QUICK_CHECK_MARKER} PRAGMA quick_check returned no rows"
+        ));
     }
     if !issues.is_empty() {
         return Err(format!(
-            "SQLite quick_check 检测到损坏: {}",
+            "{SQLITE_CORRUPT_QUICK_CHECK_MARKER} {}",
             issues.join("; ")
         ));
     }
@@ -79,6 +91,16 @@ pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String>
 }
 
 pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option<PathBuf>, String> {
+    quarantine_corrupt_wiki_fts_files_with(db_path, |src, dst| fs::rename(src, dst))
+}
+
+pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
+    db_path: &Path,
+    mut rename_fn: F,
+) -> Result<Option<PathBuf>, String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
     bump_write_gen_and_evict(&wiki_fts_lock_key(db_path));
 
     let meta = match fs::symlink_metadata(db_path) {
@@ -124,7 +146,30 @@ pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option
             .ok_or_else(|| "隔离文件名序号溢出".to_string())?;
     }
 
-    fs::rename(db_path, &candidate).ctx_path("隔离损坏 wiki-fts 数据库失败", db_path)?;
+    rename_fn(db_path, &candidate).ctx_path("隔离损坏 wiki-fts 数据库失败", db_path)?;
+
+    let mut renamed_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let rollback = |renamed_sidecars: &[(PathBuf, PathBuf)],
+                    candidate: &Path,
+                    db_path: &Path,
+                    rename_fn: &mut F| {
+        for (orig, dst) in renamed_sidecars.iter().rev() {
+            if let Err(rb_err) = rename_fn(dst, orig) {
+                log::error!(
+                    "[wiki-fts] rollback failed for sidecar {} -> {}: {rb_err}",
+                    dst.display(),
+                    orig.display()
+                );
+            }
+        }
+        if let Err(rb_err) = rename_fn(candidate, db_path) {
+            log::error!(
+                "[wiki-fts] rollback failed for primary db {} -> {}: {rb_err}",
+                candidate.display(),
+                db_path.display()
+            );
+        }
+    };
 
     for sidecar_ext in ["-wal", "-shm"] {
         let sidecar_src = parent.join(format!("{file_name}{sidecar_ext}"));
@@ -133,27 +178,30 @@ pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option
                 if metadata_is_symlink_or_reparse_point(&sidecar_meta)
                     || !sidecar_meta.file_type().is_file()
                 {
-                    log::warn!(
-                        "[wiki-fts] skipping non-regular sidecar during quarantine: {}",
+                    rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                    return Err(format!(
+                        "拒绝隔离非普通文件或符号链接 wiki-fts 伴随文件（已回滚主库）: {}",
                         sidecar_src.display()
-                    );
-                    continue;
+                    ));
                 }
                 let sidecar_dst = parent.join(format!("{file_name}{sidecar_ext}.{suffix}"));
-                if let Err(err) = fs::rename(&sidecar_src, &sidecar_dst) {
-                    log::warn!(
-                        "[wiki-fts] failed to quarantine sidecar {} -> {}: {err}",
+                if let Err(err) = rename_fn(&sidecar_src, &sidecar_dst) {
+                    rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                    return Err(format!(
+                        "隔离 wiki-fts 伴随文件失败（已回滚主库，拒绝遗留陈旧 WAL/SHM） {} -> {}: {err}",
                         sidecar_src.display(),
                         sidecar_dst.display()
-                    );
+                    ));
                 }
+                renamed_sidecars.push((sidecar_src, sidecar_dst));
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                log::warn!(
-                    "[wiki-fts] failed to inspect sidecar {}: {err}",
+                rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                return Err(format!(
+                    "检查 wiki-fts 伴随文件元数据失败（已回滚主库） {}: {err}",
                     sidecar_src.display()
-                );
+                ));
             }
         }
     }
@@ -168,7 +216,9 @@ pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option
     Ok(Some(candidate))
 }
 
-pub(super) fn open_write_connection_with_self_heal(db_path: &Path) -> Result<Connection, String> {
+pub(super) fn open_write_connection_with_self_heal(
+    db_path: &Path,
+) -> Result<(Connection, bool), String> {
     if has_corrupt_sqlite_header(db_path) {
         log::warn!(
             "[wiki-fts] detected corrupt SQLite header before open; quarantining DB and sidecars"
@@ -176,7 +226,7 @@ pub(super) fn open_write_connection_with_self_heal(db_path: &Path) -> Result<Con
         let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
         let fresh = init_write_connection(db_path)?;
         verify_sqlite_quick_check(&fresh)?;
-        return Ok(fresh);
+        return Ok((fresh, true));
     }
 
     let first_attempt = (|| -> Result<Connection, String> {
@@ -189,7 +239,7 @@ pub(super) fn open_write_connection_with_self_heal(db_path: &Path) -> Result<Con
     })();
 
     match first_attempt {
-        Ok(conn) => Ok(conn),
+        Ok(conn) => Ok((conn, false)),
         Err(err) if is_sqlite_corruption_error(&err) => {
             log::warn!(
                 "[wiki-fts] detected SQLite corruption on open/quick_check ({err}); quarantining and recreating clean DB"
@@ -197,19 +247,23 @@ pub(super) fn open_write_connection_with_self_heal(db_path: &Path) -> Result<Con
             let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
             let fresh = init_write_connection(db_path)?;
             verify_sqlite_quick_check(&fresh)?;
-            Ok(fresh)
+            Ok((fresh, true))
         }
         Err(err) => Err(err),
     }
 }
 
-pub(super) fn run_with_self_heal<T, F>(db_path: &Path, op_name: &str, mut f: F) -> Result<T, String>
+pub(super) fn run_with_self_heal<T, F>(
+    db_path: &Path,
+    op_name: &str,
+    mut f: F,
+) -> Result<(T, bool), String>
 where
     F: FnMut(&mut Connection) -> Result<T, String>,
 {
-    let mut conn = open_write_connection_with_self_heal(db_path)?;
+    let (mut conn, opened_healed) = open_write_connection_with_self_heal(db_path)?;
     match f(&mut conn) {
-        Ok(val) => Ok(val),
+        Ok(val) => Ok((val, opened_healed)),
         Err(err) if is_sqlite_corruption_error(&err) => {
             drop(conn);
             log::warn!(
@@ -218,7 +272,8 @@ where
             let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
             let mut fresh = init_write_connection(db_path)?;
             verify_sqlite_quick_check(&fresh)?;
-            f(&mut fresh)
+            let val = f(&mut fresh)?;
+            Ok((val, true))
         }
         Err(err) => Err(err),
     }

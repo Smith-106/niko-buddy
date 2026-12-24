@@ -2535,6 +2535,20 @@
           "controlPoint": "Revoke anytime: you can revoke this consent at any time under Settings -> Data Management -> Privacy & Local Data Notice, or switch to loopback local models (Ollama / LM Studio) and physical Air-Gap mode.",
           "acceptButton": "Agree & Continue",
           "declineButton": "Cancel (Use Local Model)"
+        },
+        "policyBlocks": {
+          "storageHeading": "1. Local-First Storage Boundary",
+          "storageBody": "Manuscripts, outlines, character profiles, .novel/ runtime state, and local vector/full-text indexes are stored in your local directories. Niko Buddy does not operate a cloud manuscript hosting server.",
+          "credentialsHeading": "2. API Key & Credential Protection",
+          "credentialsBody": "On desktop, API keys are stored in the OS credential vault (Windows Credential Manager / macOS Keychain / Linux Secret Service). On fallback, Windows uses DPAPI and other platforms use device-bound encryption (enc::v2::). Credentials are never uploaded to Niko Buddy servers.",
+          "cloudBoundaryHeading": "3. Third-Party Cloud AI Transmission Boundary",
+          "cloudBoundaryBody": "Only after you configure a public LLM, Embedding, Rerank, or search endpoint and grant consent are prompts and relevant manuscript excerpts sent directly from your device to that provider without Niko Buddy relay. Enabling Offline / Air-Gap mode physically blocks all non-loopback outbound traffic in the Rust transport layer.",
+          "telemetryHeading": "4. Feedback & Optional Anonymous Telemetry",
+          "telemetryBody": "Anonymous usage telemetry is strictly opt-in and disabled by default. In-app feedback is sent only when explicitly submitted, and never includes manuscript text, titles, or API keys.",
+          "localControlHeading": "5. Local Control Plane & Extension Security",
+          "localControlBody": "The built-in MCP server and Web Clipper bind exclusively to 127.0.0.1 and enforce independent Bearer Token authentication, origin/extension allowlists, and workspace path allowlists.",
+          "userControlHeading": "6. Your Controls",
+          "userControlBody": "You can export or back up your work, delete local project directories, clear stored credentials, and revoke cloud AI consent from this panel at any time."
         }
       },
       "dataManagement": {
@@ -8751,7 +8765,8 @@
       "hideDiff": "Hide Diff",
       "diffLegendDisk": "- External disk version",
       "diffLegendLocal": "+ Current unsaved editor version",
-      "diffIdentical": "Line contents are identical."
+      "diffIdentical": "Line contents are identical.",
+      "leaveConflictRetained": "External disk change detected when leaving chapter; unsaved edits were preserved for recovery."
     },
     "shortcuts": {
       "toolbarLabel": "Shortcuts",

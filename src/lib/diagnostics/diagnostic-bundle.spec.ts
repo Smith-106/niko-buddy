@@ -75,6 +75,42 @@ describe("diagnostic-bundle (logs, rust diagnostics, global export)", () => {
     expect(out).toContain("C:\\Users\\[user]\\book")
   })
 
+  it("SEC-P0-3: completely redacts Authorization Bearer/Basic/Digest, auth/cookie headers, and provider keys with zero token leakage", () => {
+    const secrets = [
+      "gsk_LiveSecretKey123456",
+      "dXNlcjpwYXNz",
+      "DigestSecretNonce999",
+      "AIzaSyLiveGoogleApiKey1234567890",
+      "xAuthSecretValue9876",
+      "sid_secret_cookie_val",
+      "auth_set_cookie_val",
+      "github_pat_11ABCDEF1234567890abcdef",
+      "nvapi-LiveNvidiaSecretKey123456",
+      "xai-LiveXaiSecretKey123456",
+    ]
+    const sample = [
+      `Authorization: Bearer ${secrets[0]}`,
+      `Authorization: Basic ${secrets[1]}`,
+      `Proxy-Authorization: Digest ${secrets[2]}`,
+      `x-goog-api-key: ${secrets[3]}`,
+      `x-auth-token: ${secrets[4]}`,
+      `Cookie: sid=${secrets[5]}; theme=dark`,
+      `Set-Cookie: session=${secrets[6]}; HttpOnly`,
+      `bare keys: ${secrets[7]} ${secrets[8]} ${secrets[9]}`,
+    ].join("\n")
+
+    const out = sanitizeForBundle(sample)
+    for (const secret of secrets) {
+      expect(out, `secret leaked: ${secret}`).not.toContain(secret)
+    }
+    expect(out).not.toContain("LiveSecretKey")
+    expect(out).not.toContain("gsk_")
+    expect(out).not.toContain("nvapi-")
+    expect(out).not.toContain("xai-")
+    expect(out).not.toContain("github_pat_")
+    expect(out).toContain("[redacted]")
+  })
+
   it("buildDiagnosticBundle auto-captures last 80 ring-buffer logs and sanitizes all extended sections", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})

@@ -165,11 +165,17 @@ function invokeCanonDualWriteHook(params: CommitIngestSnapshotParams, committedS
   return params.runCanonDualWriteHook(params.canonDualWriteDeps, params.pp, params.fm, committedSnapshot, Date.now(), ...tailArgs)
 }
 
-async function runCommitSnapshotValidation(pp: string, snapshot: ChapterSnapshot): Promise<void> {
+async function runCommitSnapshotValidation(
+  pp: string,
+  snapshot: ChapterSnapshot,
+  chapterContent?: string,
+): Promise<void> {
   try {
     const linkWarnings = await linkSnapshotEntities(pp, snapshot)
     const entityWarnings = await validateEntityReferences(pp, snapshot)
-    const canonWarnings = await validateCanonConflicts(pp, snapshot)
+    const canonWarnings = chapterContent !== undefined
+      ? await validateCanonConflicts(pp, snapshot, { chapterContent })
+      : await validateCanonConflicts(pp, snapshot)
     // 48号报告 §六-① truth-authority 生产接线（孤儿激活）:
     // validateCanonConflicts 后、runCanonDualWriteHook 前插入纯机械冲突检测。
     // 冲突转 NovelReviewResult[] 追加到 validationWarnings（可见不阻断 Track A 门控）。
@@ -267,7 +273,8 @@ async function syncSnapshotToFactsStore(pp: string, committedSnapshot: ChapterSn
 export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): Promise<CommitIngestSnapshotResult> {
   const { pp, snapshot, fm, sourceRead, signal, verifySourceIdentity, onPersistenceStart, onPersistenceFailure } = params
   const sourceReadRef = sourceRead ? toSourceBinding(sourceRead) : null
-  await runCommitSnapshotValidation(pp, snapshot)
+  const chapterContent = sourceRead ? (sourceRead.body ?? sourceRead.originalContent) : undefined
+  await runCommitSnapshotValidation(pp, snapshot, chapterContent)
 
   // 提交前源守卫：锁内同路径完整内容严格比对 + 同一 AbortSignal 检查。
   // 仅覆盖本次章节提取提交；不含之后 syncSnapshotToMemory、跨进程 CAS 或 ABA。

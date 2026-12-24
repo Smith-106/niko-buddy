@@ -99,9 +99,30 @@ async function resolveDefaultParentDir(): Promise<string> {
   return defaultPath
 }
 
-const FAST_START_CHAPTER_DIR = "QM/chapters"
-const FAST_START_CHAPTER_REL_PATH = `${FAST_START_CHAPTER_DIR}/ch-001.md`
-const DEFAULT_FAST_START_CHAPTER_CONTENT = "# 第一章\n\n"
+const FAST_START_CHAPTER_DIR = "wiki/chapters"
+const FAST_START_CHAPTER_REL_PATH = `${FAST_START_CHAPTER_DIR}/chapter-001.md`
+const DEFAULT_FAST_START_CHAPTER_HEADING = "# Chapter 1\n\n"
+
+function buildFastStartChapterContent(seedHeadingRaw: string): string {
+  const trimmed = seedHeadingRaw.trimStart()
+  if (trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")) {
+    return seedHeadingRaw
+  }
+  const headingLine = trimmed.split(/\r?\n/, 1)[0] ?? ""
+  const title = headingLine.replace(/^#+\s*/, "").trim() || "Chapter 1"
+  const yamlTitle = /[:#[\]{}&*!|>'"%@`]/.test(title) ? JSON.stringify(title) : title
+  const body = trimmed ? (seedHeadingRaw.endsWith("\n") ? seedHeadingRaw : `${seedHeadingRaw}\n`) : DEFAULT_FAST_START_CHAPTER_HEADING
+  return [
+    "---",
+    "type: chapter",
+    "chapter_number: 1",
+    "chapter_status: draft",
+    `title: ${yamlTitle}`,
+    "---",
+    "",
+    body,
+  ].join("\n")
+}
 
 function resolveDefaultOutputLanguage(language?: string): OutputLanguage {
   return language?.toLowerCase().startsWith("en") ? "English" : "Chinese"
@@ -127,7 +148,9 @@ async function scaffoldProjectFiles(
     if (!hasStarter) {
       seedFiles.push({
         path: FAST_START_CHAPTER_REL_PATH,
-        content: options.starterChapterContent ?? DEFAULT_FAST_START_CHAPTER_CONTENT,
+        content: buildFastStartChapterContent(
+          options.starterChapterContent ?? DEFAULT_FAST_START_CHAPTER_HEADING,
+        ),
       })
     }
     starterChapterPath = `${projectPath}/${FAST_START_CHAPTER_REL_PATH}`
@@ -159,12 +182,10 @@ function CreateProjectFastStartCard({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Zap className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-          <span>{t("project.fastStartTitle", { defaultValue: "15 秒极速开写" })}</span>
+          <span>{t("project.fastStartTitle")}</span>
         </div>
         <p className="mt-0.5 text-[11px] text-muted-foreground">
-          {t("project.fastStartDesc", {
-            defaultValue: "无需先配模型或复杂设定，自动建书并直达可编辑的第 1 章。",
-          })}
+          {t("project.fastStartDesc")}
         </p>
       </div>
       <Button
@@ -176,7 +197,7 @@ function CreateProjectFastStartCard({
         className="shrink-0"
       >
         <Zap className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-        {t("project.fastStartAction", { defaultValue: "15 秒极速开写（直达第 1 章）" })}
+        {t("project.fastStartAction")}
       </Button>
     </div>
   )
@@ -298,7 +319,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       const purposeContent = appendWizardToneToPurpose(template.purpose, wizardTone, wizardToneLabel)
       const starterChapterPath = await scaffoldProjectFiles(pp, template, purposeContent, {
         fastStart: isFastStart,
-        starterChapterContent: t("project.fastStartChapterSeed", { defaultValue: DEFAULT_FAST_START_CHAPTER_CONTENT }),
+        starterChapterContent: t("project.fastStartChapterSeed", { defaultValue: DEFAULT_FAST_START_CHAPTER_HEADING }),
       })
 
       const lang: OutputLanguage = resolveDefaultOutputLanguage(i18n?.language)

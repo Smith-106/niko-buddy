@@ -145,6 +145,16 @@ describe("submitFeedback", () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it("SEC-P0-1: does not fall back to globalThis.fetch when [SEC-AIRGAP] blocks sendWithTauri", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.tauriFetch.mockRejectedValue(
+      new Error("[SEC-AIRGAP] Outbound request blocked while air-gap mode is active"),
+    )
+
+    await expect(submitFeedback(validInput())).rejects.toThrow("[SEC-AIRGAP]")
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it("surfaces a combined error when both Tauri and fetch fail", async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.tauriFetch.mockRejectedValue(new Error("plugin crash"))

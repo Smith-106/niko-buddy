@@ -219,11 +219,17 @@ async fn fetch_web_page_with_policy(
     is_ip_allowed: fn(IpAddr) -> bool,
     mut resolver: ResolveFn<'_>,
 ) -> Result<SafeWebPageResponse, String> {
+    if crate::commands::safe_http::is_air_gap_mode_enabled() {
+        let parsed_entry =
+            reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("无效的 URL: {e}"))?;
+        crate::commands::safe_http::enforce_air_gap_url(&parsed_entry)?;
+    }
     let hop_limit = max_redirects.min(HARD_MAX_REDIRECTS);
     let mut current_url = validate_url(raw_url)?;
 
     for hop in 0..=hop_limit {
         let validated = validate_url(current_url.as_str())?;
+        crate::commands::safe_http::enforce_air_gap_url(&validated)?;
         let port = validated
             .port_or_known_default()
             .ok_or_msg("无法确定目标端口")?;
@@ -240,6 +246,13 @@ async fn fetch_web_page_with_policy(
                 return Err(format!("域名 {domain} DNS 解析结果为空，拒绝请求"));
             }
             for addr in &addrs {
+                if crate::commands::safe_http::is_air_gap_mode_enabled() && !addr.ip().is_loopback()
+                {
+                    return Err(format!(
+                        "[SEC-AIRGAP] Air-gap/offline mode is enabled: domain {domain} resolved to non-loopback address {}.",
+                        addr.ip()
+                    ));
+                }
                 if !is_ip_allowed(addr.ip()) {
                     return Err(format!(
                         "域名 {domain} 解析到受限地址 {}（防 DNS 重绑定 SSRF 拦截）",

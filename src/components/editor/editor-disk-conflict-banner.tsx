@@ -173,12 +173,10 @@ export function EditorDiskConflictBanner({
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-foreground" aria-hidden="true" />
           <div className="min-w-0">
             <div className="font-semibold">
-              {t("editor.diskConflict.title", { defaultValue: "检测到磁盘文件已被外部程序修改" })}
+              {t("editor.diskConflict.title")}
             </div>
             <p className="mt-0.5 text-[11px] opacity-90">
-              {t("editor.diskConflict.description", {
-                defaultValue: "当前章节在磁盘上已被外部工具（如 Obsidian、VS Code 或云同步）改动，已暂停自动覆盖以保护内容。",
-              })}
+              {t("editor.diskConflict.description")}
             </p>
           </div>
         </div>
@@ -191,7 +189,7 @@ export function EditorDiskConflictBanner({
             className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Save className="h-3 w-3" aria-hidden="true" />
-            {t("editor.diskConflict.keepLocal", { defaultValue: "保留我的版本并覆盖" })}
+            {t("editor.diskConflict.keepLocal")}
           </button>
           <button
             type="button"
@@ -201,7 +199,7 @@ export function EditorDiskConflictBanner({
             className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
-            {t("editor.diskConflict.reloadDisk", { defaultValue: "重载磁盘版本" })}
+            {t("editor.diskConflict.reloadDisk")}
           </button>
           <button
             type="button"
@@ -212,8 +210,8 @@ export function EditorDiskConflictBanner({
           >
             <FileDiff className="h-3 w-3" aria-hidden="true" />
             {showDiff
-              ? t("editor.diskConflict.hideDiff", { defaultValue: "收起差异" })
-              : t("editor.diskConflict.toggleDiff", { defaultValue: "对比差异" })}
+              ? t("editor.diskConflict.hideDiff")
+              : t("editor.diskConflict.toggleDiff")}
           </button>
         </div>
       </div>
@@ -225,15 +223,15 @@ export function EditorDiskConflictBanner({
         >
           <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground">
             <span className="text-destructive">
-              {t("editor.diskConflict.diffLegendDisk", { defaultValue: "- 磁盘外部版本" })}
+              {t("editor.diskConflict.diffLegendDisk")}
             </span>
             <span className="text-success-foreground">
-              {t("editor.diskConflict.diffLegendLocal", { defaultValue: "+ 当前编辑器未保存版本" })}
+              {t("editor.diskConflict.diffLegendLocal")}
             </span>
           </div>
           {!hasChanges ? (
             <div className="px-3 py-2 text-[11px] text-muted-foreground">
-              {t("editor.diskConflict.diffIdentical", { defaultValue: "两端正文行级内容一致。" })}
+              {t("editor.diskConflict.diffIdentical")}
             </div>
           ) : (
             <pre className="max-h-56 overflow-auto p-2 font-mono text-[11px] leading-5">

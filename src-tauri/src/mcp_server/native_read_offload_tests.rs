@@ -667,3 +667,56 @@ async fn bridge_query_headless_and_reload_fallback_work_without_bypassing_drift(
         .expect_err("business error must NOT fall back");
     assert!(biz_err.message.contains("前端业务拒绝"));
 }
+
+#[tokio::test]
+async fn outline_read_sorts_volumes_summary_when_outline_json_is_out_of_order() {
+    let proj = TempProjectGuard::new("outline-vol-sort");
+    let unsorted_model = json!({
+        "schemaVersion": 2,
+        "updatedAt": "2026-12-24T00:00:00Z",
+        "volumes": [
+            {
+                "number": 3,
+                "title": "第三卷 终局",
+                "arc": "决战",
+                "chapters": [{ "chapter": 30, "title": "终章", "status": "draft", "pov": "主角", "summary": "终" }]
+            },
+            {
+                "number": 1,
+                "title": "第一卷 起势",
+                "arc": "开篇",
+                "chapters": [{ "chapter": 1, "title": "序幕", "status": "draft", "pov": "主角", "summary": "起" }]
+            },
+            {
+                "number": 2,
+                "title": "第二卷 承转",
+                "arc": "中盘",
+                "chapters": [{ "chapter": 15, "title": "暗涌", "status": "draft", "pov": "主角", "summary": "承" }]
+            }
+        ]
+    });
+    proj.write_rel(".novel/outline-model.json", &unsorted_model.to_string());
+    let trusted = trusted_store_for(proj.path());
+
+    let overview = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read"),
+        Some(trusted),
+    )
+    .await
+    .expect("outline-read overview succeeds");
+    assert_eq!(
+        overview["modelLoaded"],
+        json!(true),
+        "outline model must load cleanly: {overview}"
+    );
+    let vols = overview["volumes"]
+        .as_array()
+        .expect("volumes array present");
+    let vol_nums: Vec<u64> = vols.iter().filter_map(|v| v["number"].as_u64()).collect();
+    assert_eq!(
+        vol_nums,
+        vec![1, 2, 3],
+        "volumes_summary must be sorted by volume number"
+    );
+}

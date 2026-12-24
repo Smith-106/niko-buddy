@@ -4166,7 +4166,42 @@ async fn http_mcp_returns_423_when_app_is_locked_and_allows_after_unlock() {
         .expect("build loopback reqwest client");
     let url = format!("http://127.0.0.1:{}/mcp", server.port);
 
-    // 1. 锁定态 POST /mcp 与 DELETE /mcp 一律返回 423 Locked
+    // 1a. SEC-P1-5: 锁定态下未认证 / 伪造 Origin / 错令牌探测必须先返回 401/403，绝不通过 423 泄露锁状态
+    let unauth_post = client
+        .post(&url)
+        .json(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize" }))
+        .send()
+        .await
+        .expect("unauth locked POST /mcp");
+    assert_eq!(unauth_post.status().as_u16(), 401);
+
+    let wrong_tok_post = client
+        .post(&url)
+        .bearer_auth("wrong-token")
+        .json(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize" }))
+        .send()
+        .await
+        .expect("wrong token locked POST /mcp");
+    assert_eq!(wrong_tok_post.status().as_u16(), 401);
+
+    let evil_origin_post = client
+        .post(&url)
+        .header("Origin", "https://evil.example")
+        .bearer_auth("secret-token")
+        .json(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize" }))
+        .send()
+        .await
+        .expect("evil origin locked POST /mcp");
+    assert_eq!(evil_origin_post.status().as_u16(), 403);
+
+    let unauth_delete = client
+        .delete(&url)
+        .send()
+        .await
+        .expect("unauth locked DELETE /mcp");
+    assert_eq!(unauth_delete.status().as_u16(), 401);
+
+    // 1b. 已认证请求在锁定态下 POST /mcp 与 DELETE /mcp 一律返回 423 Locked
     let locked_post = client
         .post(&url)
         .bearer_auth("secret-token")

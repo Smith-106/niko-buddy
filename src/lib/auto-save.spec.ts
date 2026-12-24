@@ -790,4 +790,111 @@ describe("W5A 增量指纹缓存与主线程性能", () => {
       cleanup()
     }
   })
+
+  it("SEC-P1-2: 原地修改嵌套数组/对象（references/affectedPages/options）及 type/sourcePath/role/conversationId/createdAt 均可靠触发保存", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+    try {
+      // 1) Review item 原地修改 affectedPages、options 与 type/sourcePath/createdAt
+      const reviewItem = {
+        id: "r-sec",
+        type: "consistency",
+        sourcePath: "wiki/chapters/ch1.md",
+        createdAt: 100,
+        title: "设定冲突",
+        affectedPages: ["wiki/characters/hero.md"],
+        options: [{ id: "opt-1", label: "保留旧版" }],
+      }
+      mocks.reviewItems = [reviewItem]
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(1)
+
+      // 嵌套数组原地 push
+      reviewItem.affectedPages.push("wiki/chapters/ch2.md")
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
+
+      // 嵌套数组内对象属性原地修改
+      reviewItem.options[0]!.label = "采用新版"
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(3)
+
+      // sourcePath / type / createdAt 原地变更
+      reviewItem.sourcePath = "wiki/chapters/ch2.md"
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(4)
+
+      reviewItem.type = "style"
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(5)
+
+      reviewItem.createdAt = 200
+      mocks.reviewListener()?.({ items: [reviewItem] })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(6)
+
+      // 2) Chat message 原地修改 references、searchQueries、role 与 conversationId
+      const chatMsg = {
+        id: "m-sec",
+        role: "assistant",
+        conversationId: "c1",
+        content: "回答正文",
+        timestamp: 10,
+        references: [{ path: "wiki/a.md", title: "A" }],
+        searchQueries: ["灵剑"],
+      }
+      mocks.chatConvs = [{ id: "c1", title: "对话" }]
+      mocks.chatMsgs = [chatMsg]
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: [chatMsg],
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+      chatMsg.references.push({ path: "wiki/b.md", title: "B" })
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: [chatMsg],
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
+
+      chatMsg.searchQueries.push("宗门")
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: [chatMsg],
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(3)
+
+      chatMsg.role = "user"
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: [chatMsg],
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(4)
+
+      chatMsg.conversationId = "c2"
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: [chatMsg],
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(5)
+    } finally {
+      cleanup()
+    }
+  })
 })

@@ -94,6 +94,8 @@ export default defineConfig(async () => ({
             { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-raw\.ts$/, priority: 60, includeDependenciesRecursively: false },
             { name: "character-aura-data", test: /[\\/]character-aura-builtin\.ts$/, priority: 60, includeDependenciesRecursively: false },
+            { name: "novel-packs-data", test: /[\\/]src[\\/]lib[\\/]novel[\\/]packs[\\/]/, priority: 55, includeDependenciesRecursively: false },
+            { name: "novel-deai-lexicons", test: /[\\/]src[\\/]lib[\\/]novel[\\/]de-ai[\\/](?:mechanical-slop-|avoid-ai-|anti-overcorrection-|rhythm-|de-ai-semantic-)/, priority: 55, includeDependenciesRecursively: false },
           ],
         },
       },

@@ -88,6 +88,41 @@ describe("anti-overcorrection-detector (W1-4)", () => {
     const cleanDelta = compareOvercorrectionDelta(before, before)
     expect(cleanDelta.regressed).toBe(false)
     expect(cleanDelta.addedHitsCount).toBe(0)
+    expect(cleanDelta.rawPenaltyDelta).toBe(0)
+    expect(cleanDelta.addedHighHitsCount).toBe(0)
+  })
+
+  it("AI-P1-2: 精准识别 warn->high 升级、3.0 上限后的新增 high 命中与未增 high 的微小 rawPenaltyDelta", () => {
+    // 1) warn (4 碎句 = 0.45) 升级为 high (6 碎句 = 0.80): addedHitsCount=0 但 addedHighHitsCount=1, rawPenaltyDelta=0.35
+    const warnBefore = "风起了。雨落了。灯灭了。门开了。随后林渊缓步走进大厅。"
+    const highAfter = "风起了。雨落了。灯灭了。门开了。夜色沉。寒意生。随后林渊缓步走进大厅。"
+    const escalated = compareOvercorrectionDelta(warnBefore, highAfter)
+    expect(escalated.addedHitsCount).toBe(0)
+    expect(escalated.addedHighHitsCount).toBe(1)
+    expect(escalated.rawPenaltyDelta).toBe(0.35)
+    expect(escalated.regressed).toBe(true)
+
+    // 2) 满 3.0 惩罚上限（4 个 high = raw 3.20, capped 3.00）后再添 1 个 high (raw 4.00, capped 3.00)
+    const pHigh = (seed: string) => `${seed}一。${seed}二。${seed}三。${seed}四。${seed}五。${seed}六。`
+    const cappedBefore = [pHigh("甲"), pHigh("乙"), pHigh("丙"), pHigh("丁"), "随后林渊沿着青石长廊缓步走进密室。"].join("\n")
+    const cappedAfter = [pHigh("甲"), pHigh("乙"), pHigh("丙"), pHigh("丁"), pHigh("戊")].join("\n")
+    const cappedDelta = compareOvercorrectionDelta(cappedBefore, cappedAfter)
+    expect(cappedDelta.penaltyDelta).toBe(0)
+    expect(cappedDelta.rawPenaltyDelta).toBe(0.8)
+    expect(cappedDelta.addedHighHitsCount).toBe(1)
+    expect(cappedDelta.regressed).toBe(true)
+
+    // 3) 润色前已有 2 high (1.60)，润色后保留 1 high + 降级 1 warn + 新增 1 warn (1.70)：rawPenaltyDelta=0.10, addedHighHitsCount=0
+    const preHighBefore = [pHigh("甲"), pHigh("乙"), "随后林渊提着油灯缓步检查墙角木箱。"].join("\n")
+    const preHighAfter = [
+      pHigh("甲"),
+      "乙一。乙二。乙三。乙四。随后走廊里传来一阵轻微的脚步声。",
+      "灯晃。廊暗。室静。箱旧。随后林渊俯身检查墙角木箱。",
+    ].join("\n")
+    const minorDelta = compareOvercorrectionDelta(preHighBefore, preHighAfter)
+    expect(minorDelta.addedHighHitsCount).toBe(0)
+    expect(minorDelta.rawPenaltyDelta).toBe(0.1)
+    expect(minorDelta.regressed).toBe(true)
   })
 
   it("slopScore 仅通过可选字段挂载 overcorrectionPenalty/Hits，不污染 slopPenalty 基线", () => {

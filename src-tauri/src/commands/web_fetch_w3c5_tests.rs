@@ -136,3 +136,23 @@ async fn w3c7_trailing_dot_host_pinning_and_invalid_dns_label() {
         assert!(res.is_err(), "expected overlong invalid DNS label to fail");
     }
 }
+
+#[tokio::test]
+async fn air_gap_blocks_non_loopback_web_fetch() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+
+    let resolver: ResolveFn<'_> = Box::new(|_, _| {
+        Box::pin(async { Err("resolver must not be called in air-gap mode".to_string()) })
+    });
+    let err = fetch_web_page_with_policy(
+        "https://example.com/article",
+        0,
+        validate_public_web_url,
+        |ip| !is_blocked_ip(ip),
+        resolver,
+    )
+    .await
+    .expect_err("air-gap must block public web_fetch");
+    assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
+}

@@ -11,6 +11,7 @@ import type { WikiProject } from "@/types/wiki"
 const mocks = vi.hoisted(() => {
   const wikiState: Record<string, unknown> = {
     llmConfig: null,
+    offlineMode: false,
     scheduledImportConfig: null,
     setTheme: vi.fn(),
     setLlmConfig: vi.fn(),
@@ -82,6 +83,8 @@ const mocks = vi.hoisted(() => {
     loadChatHistory: vi.fn(),
     checkForAppUpdate: vi.fn(),
     initAnalytics: vi.fn(),
+    syncAirGapModeToRust: vi.fn(async () => {}),
+    getRustAirGapMode: vi.fn(async () => false),
     restoreIngestQueue: vi.fn(),
     hydrateChat: vi.fn(),
     resetProjectState: vi.fn(),
@@ -180,6 +183,20 @@ vi.mock("@/lib/persist", () => ({
 }))
 vi.mock("@/lib/app-updater", () => ({ checkForAppUpdate: mocks.checkForAppUpdate }))
 vi.mock("@/lib/analytics", () => ({ initAnalytics: mocks.initAnalytics }))
+vi.mock("@/lib/privacy-consent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/privacy-consent")>()
+  return {
+    ...actual,
+    syncAirGapModeToRust: mocks.syncAirGapModeToRust,
+  }
+})
+vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/tauri-fetch")>()
+  return {
+    ...actual,
+    getRustAirGapMode: mocks.getRustAirGapMode,
+  }
+})
 vi.mock("@/lib/ingest-queue", () => ({ restoreQueue: mocks.restoreIngestQueue }))
 vi.mock("@/lib/chat/resume", () => ({
   hydrateChatHistoryWithInterruptedDeepChapter: mocks.hydrateChat,
@@ -308,9 +325,12 @@ const flushDynamicImports = async () => {
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.wikiState.llmConfig = null
+  mocks.wikiState.offlineMode = false
   mocks.wikiState.novelMode = undefined
   mocks.wikiState.scheduledImportConfig = null
   mocks.isTauri.mockReturnValue(false)
+  mocks.syncAirGapModeToRust.mockResolvedValue(undefined)
+  mocks.getRustAirGapMode.mockResolvedValue(false)
   mocks.loadTaskSummaries.mockResolvedValue([])
   mocks.attachTaskPersistence.mockReturnValue(() => {})
   mocks.reconcileStartupVectorsOnOpen.mockResolvedValue({
@@ -629,12 +649,57 @@ describe("initializeApp", () => {
 
       for (const cb of idleCallbacks) cb()
       expect(mocks.migratePlaintextApiKeys).toHaveBeenCalledTimes(1)
-      expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      await vi.waitFor(() => {
+        expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
+      })
       expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
       expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it("SEC-P0-1: awaits syncAirGapModeToRust before any startup work and skips silent update check in offline/air-gap mode", async () => {
+    const order: string[] = []
+    let releaseAirGapSync!: () => void
+    mocks.wikiState.offlineMode = true
+    mocks.syncAirGapModeToRust.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          order.push("syncAirGap:start")
+          releaseAirGapSync = () => {
+            order.push("syncAirGap:done")
+            resolve()
+          }
+        }),
+    )
+    mocks.loadTheme.mockImplementationOnce(async () => {
+      order.push("loadTheme")
+      return "light"
+    })
+    mocks.getLastProject.mockResolvedValue(null)
+    mocks.checkForAppUpdate.mockResolvedValue(undefined)
+    mocks.initAnalytics.mockResolvedValue(undefined)
+
+    const initPromise = initializeApp()
+    await Promise.resolve()
+    // 未完成 Rust Air-Gap 同步前，不允许继续初始化读取或更新检查
+    expect(mocks.syncAirGapModeToRust).toHaveBeenCalledWith(true)
+    expect(mocks.loadTheme).not.toHaveBeenCalled()
+    expect(mocks.checkForAppUpdate).not.toHaveBeenCalled()
+
+    releaseAirGapSync()
+    await initPromise
+
+    expect(order).toEqual(["syncAirGap:start", "syncAirGap:done", "loadTheme"])
+    expect(mocks.checkForAppUpdate).not.toHaveBeenCalled()
+
+    // 即使前端 offlineMode=false，只要 Rust Air-Gap 生效也必须跳过静默更新检查
+    mocks.wikiState.offlineMode = false
+    mocks.getRustAirGapMode.mockResolvedValueOnce(true)
+    await initializeApp()
+    await Promise.resolve()
+    expect(mocks.checkForAppUpdate).not.toHaveBeenCalled()
   })
 })
 
@@ -1373,7 +1438,9 @@ describe("W7-1 initializeApp single-flight 与 pagehide 单次绑定", () => {
 
     const p1 = initializeApp()
     const p2 = initializeApp()
-    expect(mocks.loadTheme).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(mocks.loadTheme).toHaveBeenCalledTimes(1)
+    })
 
     releaseTheme("dark")
     await Promise.all([p1, p2])

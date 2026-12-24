@@ -19,23 +19,8 @@ import { resolveDefaultModel } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import type { SelectionTransformOptions } from "@/components/editor/editor-inline-ai-bar"
+import { buildCustomInstructionMessages } from "@/lib/selection-transform-prompt"
 import { DE_AI_SELECTION_TIMEOUT_MS, selectionTimeoutMessage } from "./preview-panel-helpers"
-
-const CUSTOM_REWRITE_SYSTEM_PROMPT = [
-  "你是长篇小说写作编辑助手。请严格遵循作者给出的自由改写指令改写选中的小说正文片段。",
-  "除非指令明确要求调整，否则请保留既有剧情事实、人物设定与时间线一致性。",
-  "输出仅返回改写后的正文片段，不要添加任何解释、前缀或 Markdown 围栏。",
-].join("\n")
-
-function buildCustomInstructionMessages(text: string, instruction: string): ChatMessage[] {
-  return [
-    { role: "system", content: CUSTOM_REWRITE_SYSTEM_PROMPT },
-    {
-      role: "user",
-      content: `改写指令：${instruction}\n\n请仅返回改写后的正文片段，不要解释。\n\n待改写正文：\n\n${text}`,
-    },
-  ]
-}
 
 function sanitizeTransformError(error: unknown): { raw: string; safe: string } {
   const raw = toErrorMessage(error)
@@ -180,7 +165,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     const customInstruction = options?.customInstruction?.trim() || null
     const actionFile = selectedFileRef.current
     const actionLabel = customInstruction
-      ? t("editor.inlineAi.actionLabel", { defaultValue: "AI改写" })
+      ? t("editor.inlineAi.actionLabel")
       : t(action === "polish" ? "components.layout.usePreviewSelectionTransform.actionPolish" : "components.layout.usePreviewSelectionTransform.actionDeAi")
 
     selectionActionInFlightRef.current = true

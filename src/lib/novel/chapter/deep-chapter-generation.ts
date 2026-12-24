@@ -440,13 +440,13 @@ async function runPolishAndTitlePhase(params: {
   notePartial: (reason: string) => void
   watchdog: WatchdogState | undefined
   llmTraceRunId: string
-  budgetTracker: ChapterBudgetTracker
+  budgetTracker?: ChapterBudgetTracker
 }): Promise<string> {
   const {
     input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
     prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId, budgetTracker,
   } = params
-  if (budgetTracker.isExceeded()) {
+  if (budgetTracker?.isExceeded()) {
     const summary = budgetTracker.getSummary()
     callbacks.onThinking?.(formatStageThinking(
       "阶段6：预算上限熔断",
@@ -545,7 +545,7 @@ async function runPolishAndFinalDeliveryPhase(params: {
   llmTraceRunId: string
   recheckStateDelta: (content: string) => Promise<NovelReviewResult[]>
   pipelineGuard: ReturnType<typeof createChapterPipelineGuard>
-  budgetTracker: ChapterBudgetTracker
+  budgetTracker?: ChapterBudgetTracker
   collectRunLlmCacheTelemetry: () => ReturnType<ReturnType<typeof createTrackedGenerationSession>["collectRunLlmCacheTelemetry"]>
 }): Promise<DeepChapterGenerationResult> {
   const {
@@ -590,7 +590,7 @@ async function runPolishAndFinalDeliveryPhase(params: {
     llmCacheTelemetry: collectRunLlmCacheTelemetry(),
     pipelineTimings: pipelineGuard.snapshot(),
     dimensionResults: stage76State.finalDimensionResults,
-    budgetSummary: budgetTracker.getSummary(),
+    budgetSummary: budgetTracker?.getSummary(),
     finalConsistencyReviewed:
       stage76State.finalSemanticallyReviewedContent === stage76State.deliveredContent && !finalManualReviewRequired,
   })
@@ -705,7 +705,7 @@ export async function runDeepChapterGeneration(
         llmCacheTelemetry: collectRunLlmCacheTelemetry(),
         pipelineTimings: pipelineGuard.snapshot(),
         dimensionResults: stage45.dimensionResults,
-        budgetSummary: budgetTracker.getSummary(),
+        budgetSummary: budgetTracker?.getSummary(),
       })
     }
     await advanceStageBoundary()

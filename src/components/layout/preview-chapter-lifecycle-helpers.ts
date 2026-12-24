@@ -9,6 +9,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
+import { clearChapterUndoHistory } from "@/components/editor/writing-undo-history"
 import {
   ChapterAdoptionUnavailableError,
   extractChapterNumberFromMarkdown,
@@ -309,6 +310,9 @@ async function readAndInstallChapterFile(params: {
     errorMessage = formatOperationError(tRef.current, error)
   }
   if (!isCurrentRead()) return
+  if (adoptionSameFileRefresh && !errorMessage) {
+    clearChapterUndoHistory(selectedFile)
+  }
   localRefs.fileContentRef.current = content
   localRefs.lastLoadedRef.current = content
   loadedPathSeqRef.current = { path: selectedFile, seq: readSeq }
@@ -624,6 +628,12 @@ export function useChapterLifecycleGuards(
   }, [localRefs.fileContentRef, localRefs.flushChapterRef, localRefs.selectedFileRef])
 }
 
+export interface DebouncedSaveDiskGuard {
+  verifyBeforeWrite: (path: string, localContent: string, forceOverwrite?: boolean) => Promise<boolean>
+  recordBaseline: (path: string, content: string) => void
+  clearDiskConflictForPath: (path: string) => void
+}
+
 /** 创建 1s 防抖写盘回调（准入协调层并在失败时记录告警与提示用户）。 */
 export function useChapterDebouncedSave(
   params: Pick<
@@ -640,6 +650,7 @@ export function useChapterDebouncedSave(
   >,
   lastLoadedRef: RefObject<string>,
   selectedFileRef: RefObject<string | null>,
+  diskGuard?: DebouncedSaveDiskGuard,
 ) {
   const {
     bumpDataVersion,
@@ -662,8 +673,16 @@ export function useChapterDebouncedSave(
       saveTimerRef.current = null
       if (writeCoordinator.wasRelocatedSince(path, effectiveObservedSeq)) return
       const admission = writeCoordinator.admitMutation(intent, [path], async () => {
+        if (diskGuard) {
+          const safe = await diskGuard.verifyBeforeWrite(path, persistedMarkdown, false)
+          if (!safe) return
+        }
         const contentChanged = persistedMarkdown !== lastLoadedRef.current
         await writeFileAtomic(path, persistedMarkdown)
+        if (diskGuard) {
+          diskGuard.recordBaseline(path, persistedMarkdown)
+          diskGuard.clearDiskConflictForPath(path)
+        }
         void syncWikiFtsAfterWrite(project?.path, [path])
         clearFinalChapterSaveForPath?.(path)
         if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(path)) {
@@ -684,7 +703,7 @@ export function useChapterDebouncedSave(
         setSaveStatus(formatOperationError(t, err))
       })
     }, 1000)
-  }, [bumpDataVersion, clearFinalChapterSaveForPath, lastLoadedRef, mountedRef, observedSeqFor, project, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
+  }, [bumpDataVersion, clearFinalChapterSaveForPath, diskGuard, lastLoadedRef, mountedRef, observedSeqFor, project, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
 }
 
 /** 构造同文件采纳写入静默门（G2 统一写入协议）。 */

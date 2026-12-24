@@ -558,4 +558,24 @@ describe("commitIngestSnapshot — facts-store 段", () => {
       }),
     ])
   })
+
+  it("AI-P1-6: 传入 sourceRead 时将章节正文透传给 validateCanonConflicts 执行原文引用接地校验", async () => {
+    const snapshot = mkSnapshot({ newCanonFacts: [] })
+    const sourceRead = {
+      ...mkSourceRead(),
+      body: "林渊按住刀柄，冷声道：今夜谁也不许越过石桥。",
+    }
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (String(path) === sourceRead.readPath) return sourceRead.originalContent
+      throw new Error("ENOENT: no facts.json")
+    })
+    const { params } = mkParams(snapshot, { sourceRead })
+    const result = await commitIngestSnapshot(params)
+    expect(result.status).toBe("committed")
+    expect(validationMocks.validateCanonConflicts).toHaveBeenCalledWith(
+      params.pp,
+      snapshot,
+      { chapterContent: sourceRead.body },
+    )
+  })
 })

@@ -88,7 +88,9 @@ vi.mock("@/i18n", async (importOriginal) => {
     ...actual,
       default: {
         t: (key: string, opts?: unknown) =>
-          key.startsWith("common.") ? actual.default.t(key, opts as never) : mocks.t(key, opts as never),
+          key.startsWith("common.") || key.startsWith("gate.")
+            ? actual.default.t(key, opts as never)
+            : mocks.t(key, opts as never),
       },
     
   }

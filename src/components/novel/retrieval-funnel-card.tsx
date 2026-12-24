@@ -43,13 +43,13 @@ const LOSS_STAGE_ORDER: readonly Exclude<EvidenceLossStage, "retained">[] = [
   "budget",
 ]
 
-const LOSS_STAGE_META: Record<EvidenceLossStage, { key: string; defaultLabel: string }> = {
-  not_retrieved: { key: "novel.replay.funnel.stageNotRetrieved", defaultLabel: "召回未命中" },
-  dedup: { key: "novel.replay.funnel.stageDedup", defaultLabel: "去重阶段" },
-  filter: { key: "novel.replay.funnel.stageFilter", defaultLabel: "过滤阶段" },
-  rerank: { key: "novel.replay.funnel.stageRerank", defaultLabel: "重排阶段" },
-  budget: { key: "novel.replay.funnel.stageBudget", defaultLabel: "预算裁剪" },
-  retained: { key: "novel.replay.funnel.stageRetained", defaultLabel: "完整保留" },
+const LOSS_STAGE_KEYS: Record<EvidenceLossStage, string> = {
+  not_retrieved: "novel.replay.funnel.stageNotRetrieved",
+  dedup: "novel.replay.funnel.stageDedup",
+  filter: "novel.replay.funnel.stageFilter",
+  rerank: "novel.replay.funnel.stageRerank",
+  budget: "novel.replay.funnel.stageBudget",
+  retained: "novel.replay.funnel.stageRetained",
 }
 
 const MAX_PREVIEW_IDS = 6
@@ -185,15 +185,12 @@ function FunnelMonotonicViolationsBox({
       className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive"
     >
       <div className="font-medium">
-        {t("novel.replay.funnel.monotonicViolationHeading", {
-          defaultValue: "检测到漏斗单调性异常（后续阶段凭空出现上游不存在的证据）：",
-        })}
+        {t("novel.replay.funnel.monotonicViolationHeading")}
       </div>
       <ul className="mt-1 list-disc space-y-0.5 pl-4">
         {violations.map((v) => (
           <li key={`${v.previousStage}->${v.stage}`} className="break-words">
             {t("novel.replay.funnel.monotonicViolationItem", {
-              defaultValue: "{{prev}} → {{stage}} 新增未召回 ID：{{ids}}",
               prev: v.previousStage,
               stage: v.stage,
               ids: v.unexpectedIds.slice(0, MAX_PREVIEW_IDS).join(", "),
@@ -218,7 +215,6 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>
           {t("novel.replay.funnel.allRetained", {
-            defaultValue: "全部 {{total}} 条预期证据均完整留存至最终上下文。",
             total: report.totalGold,
           })}
         </span>
@@ -226,8 +222,7 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
     )
   }
 
-  const primaryMeta = LOSS_STAGE_META[primaryStage]
-  const primaryLabel = t(primaryMeta.key, { defaultValue: primaryMeta.defaultLabel })
+  const primaryLabel = t(LOSS_STAGE_KEYS[primaryStage])
   const lostItems = report.items.filter((item) => item.stage !== "retained")
   const previewIds = lostItems.slice(0, MAX_PREVIEW_IDS).map((item) => item.goldId)
 
@@ -240,7 +235,6 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>
           {t("novel.replay.funnel.primaryLossCallout", {
-            defaultValue: "首失主因：{{stage}}（共流失 {{lost}}/{{total}} 条预期证据）",
             stage: primaryLabel,
             lost: report.lostCount,
             total: report.totalGold,
@@ -248,22 +242,18 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
         </span>
       </div>
       <div className="flex flex-wrap gap-1.5 text-[11px]">
-        {LOSS_STAGE_ORDER.filter((stage) => report.byStage[stage] > 0).map((stage) => {
-          const meta = LOSS_STAGE_META[stage]
-          return (
-            <span
-              key={stage}
-              data-testid={`retrieval-funnel-loss-chip-${stage}`}
-              className="rounded bg-background/70 px-1.5 py-0.5 tabular-nums"
-            >
-              {t(meta.key, { defaultValue: meta.defaultLabel })}: {report.byStage[stage]}
-            </span>
-          )
-        })}
+        {LOSS_STAGE_ORDER.filter((stage) => report.byStage[stage] > 0).map((stage) => (
+          <span
+            key={stage}
+            data-testid={`retrieval-funnel-loss-chip-${stage}`}
+            className="rounded bg-background/70 px-1.5 py-0.5 tabular-nums"
+          >
+            {t(LOSS_STAGE_KEYS[stage])}: {report.byStage[stage]}
+          </span>
+        ))}
       </div>
       <p className="break-words text-[11px] text-muted-foreground">
         {t("novel.replay.funnel.lostIdsPreview", {
-          defaultValue: "受影响证据：{{ids}}",
           ids: previewIds.join(", "),
         })}
         {lostItems.length > MAX_PREVIEW_IDS ? ` (+${lostItems.length - MAX_PREVIEW_IDS})` : ""}
@@ -278,7 +268,7 @@ export function RetrievalFunnelCard({
   title,
 }: RetrievalFunnelCardProps) {
   const { t } = useTranslation()
-  const resolvedTitle = title ?? t("novel.replay.funnel.title", { defaultValue: "检索漏斗与证据流失诊断" })
+  const resolvedTitle = title ?? t("novel.replay.funnel.title")
 
   if (stages.length === 0) {
     return (
@@ -291,7 +281,7 @@ export function RetrievalFunnelCard({
           <span>{resolvedTitle}</span>
         </div>
         <p data-testid="retrieval-funnel-empty" className="text-muted-foreground">
-          {t("novel.replay.funnel.empty", { defaultValue: "当前上下文包暂无可分析的检索漏斗阶段记录。" })}
+          {t("novel.replay.funnel.empty")}
         </p>
       </div>
     )
@@ -331,9 +321,8 @@ export function RetrievalFunnelCard({
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
           )}
           {report.monotonicValid
-            ? t("novel.replay.funnel.monotonicPass", { defaultValue: "漏斗单调性健康" })
+            ? t("novel.replay.funnel.monotonicPass")
             : t("novel.replay.funnel.monotonicFail", {
-                defaultValue: "发现 {{count}} 处单调性异常",
                 count: report.monotonicViolations.length,
               })}
         </span>
@@ -348,7 +337,6 @@ export function RetrievalFunnelCard({
                 <span className="font-medium text-foreground">{st.stage}</span>
                 <span className="tabular-nums text-muted-foreground">
                   {t("novel.replay.funnel.stageCounts", {
-                    defaultValue: "保留 {{kept}} · 折损 {{dropped}} ({{pct}}%)",
                     kept: st.keptIds.length,
                     dropped: st.droppedCount,
                     pct,

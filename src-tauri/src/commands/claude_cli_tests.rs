@@ -1079,8 +1079,9 @@ async fn write_claude_cli_stdin_and_debug_spec_cover_all_branches() {
 #[tokio::test]
 async fn do_claude_cli_spawn_with_binary_covers_happy_path_spawn_err_and_gate_trip() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
-    crate::agent_gate::__reset_state_for_test();
     let dir = TempDirGuard::new("spawn");
+    crate::agent_gate::set_gate_project_root(dir.path.clone());
+    crate::agent_gate::__reset_state_for_test();
     let fake_cli = write_fake_script(
         &dir.path,
         "claude_stream",
@@ -1171,6 +1172,10 @@ async fn do_claude_cli_spawn_with_binary_covers_happy_path_spawn_err_and_gate_tr
     .await
     .expect_err("3rd identical spawn trips loop breaker");
     assert!(!gate_err.contains("Failed to spawn claude"), "{gate_err}");
+
+    // 先清理触发熔断落盘的临时目录再重置 agent_gate，避免将 gate-halt.json 泄漏给后续并发测试
+    drop(dir);
+    crate::agent_gate::__reset_state_for_test();
 }
 
 #[tokio::test]
@@ -1447,8 +1452,9 @@ fn tauri_cli_emitter_clone_emits_data_and_done_without_panic() {
 #[tokio::test]
 async fn g24_claude_cli_ipc_policy_ignores_isolate_false_and_spawns_with_strict_flags() {
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
-    crate::agent_gate::__reset_state_for_test();
     let dir = TempDirGuard::new("g24-isolation");
+    crate::agent_gate::set_gate_project_root(dir.path.clone());
+    crate::agent_gate::__reset_state_for_test();
     let echo_args_cli = write_fake_script(
         &dir.path,
         "claude_echo_args",

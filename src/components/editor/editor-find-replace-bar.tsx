@@ -311,7 +311,7 @@ function FindReplaceQueryRow({
       <button
         type="button"
         data-testid="find-replace-toggle-replace"
-        aria-label={t("editor.findReplace.toggleReplace", { defaultValue: "展开或收起替换栏" })}
+        aria-label={t("editor.findReplace.toggleReplace")}
         aria-expanded={controller.showReplace}
         onClick={() => controller.setShowReplace((prev) => !prev)}
         className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -326,8 +326,8 @@ function FindReplaceQueryRow({
         ref={queryInputRef}
         type="text"
         data-testid="find-replace-query-input"
-        aria-label={t("editor.findReplace.findAria", { defaultValue: "查找关键词" })}
-        placeholder={t("editor.findReplace.findPlaceholder", { defaultValue: "查找内容…" })}
+        aria-label={t("editor.findReplace.findAria")}
+        placeholder={t("editor.findReplace.findPlaceholder")}
         value={controller.query}
         onChange={(e) => controller.setQuery(e.target.value)}
         onKeyDown={(e) => {
@@ -343,8 +343,8 @@ function FindReplaceQueryRow({
         type="button"
         data-testid="find-replace-case-btn"
         aria-pressed={controller.caseSensitive}
-        aria-label={t("editor.findReplace.caseSensitive", { defaultValue: "区分大小写" })}
-        title={t("editor.findReplace.caseSensitive", { defaultValue: "区分大小写" })}
+        aria-label={t("editor.findReplace.caseSensitive")}
+        title={t("editor.findReplace.caseSensitive")}
         onClick={controller.toggleCaseSensitive}
         className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
           controller.caseSensitive
@@ -358,8 +358,8 @@ function FindReplaceQueryRow({
         type="button"
         data-testid="find-replace-regex-btn"
         aria-pressed={controller.useRegex}
-        aria-label={t("editor.findReplace.useRegex", { defaultValue: "使用正则表达式" })}
-        title={t("editor.findReplace.useRegex", { defaultValue: "使用正则表达式" })}
+        aria-label={t("editor.findReplace.useRegex")}
+        title={t("editor.findReplace.useRegex")}
         onClick={controller.toggleUseRegex}
         className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
           controller.useRegex
@@ -379,8 +379,8 @@ function FindReplaceQueryRow({
         type="button"
         data-testid="find-replace-prev-btn"
         disabled={totalMatches === 0}
-        aria-label={t("editor.findReplace.prevMatch", { defaultValue: "上一处 (Shift+Enter)" })}
-        title={t("editor.findReplace.prevMatch", { defaultValue: "上一处 (Shift+Enter)" })}
+        aria-label={t("editor.findReplace.prevMatch")}
+        title={t("editor.findReplace.prevMatch")}
         onClick={() => controller.navigate(-1, queryInputRef.current)}
         className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
       >
@@ -390,8 +390,8 @@ function FindReplaceQueryRow({
         type="button"
         data-testid="find-replace-next-btn"
         disabled={totalMatches === 0}
-        aria-label={t("editor.findReplace.nextMatch", { defaultValue: "下一处 (Enter)" })}
-        title={t("editor.findReplace.nextMatch", { defaultValue: "下一处 (Enter)" })}
+        aria-label={t("editor.findReplace.nextMatch")}
+        title={t("editor.findReplace.nextMatch")}
         onClick={() => controller.navigate(1, queryInputRef.current)}
         className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
       >
@@ -400,8 +400,8 @@ function FindReplaceQueryRow({
       <button
         type="button"
         data-testid="find-replace-close-btn"
-        aria-label={t("editor.findReplace.close", { defaultValue: "关闭查找栏 (Esc)" })}
-        title={t("editor.findReplace.close", { defaultValue: "关闭查找栏 (Esc)" })}
+        aria-label={t("editor.findReplace.close")}
+        title={t("editor.findReplace.close")}
         onClick={controller.close}
         className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
       >
@@ -424,8 +424,8 @@ function FindReplaceActionRow({
       <input
         type="text"
         data-testid="find-replace-replacement-input"
-        aria-label={t("editor.findReplace.replaceAria", { defaultValue: "替换为" })}
-        placeholder={t("editor.findReplace.replacePlaceholder", { defaultValue: "替换为…" })}
+        aria-label={t("editor.findReplace.replaceAria")}
+        placeholder={t("editor.findReplace.replacePlaceholder")}
         value={controller.replaceText}
         onChange={(e) => controller.setReplaceText(e.target.value)}
         onKeyDown={(e) => {
@@ -442,22 +442,22 @@ function FindReplaceActionRow({
         data-testid="find-replace-one-btn"
         disabled={totalMatches === 0}
         onClick={controller.replaceCurrent}
-        title={t("editor.findReplace.replaceCurrent", { defaultValue: "替换" })}
+        title={t("editor.findReplace.replaceCurrent")}
         className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
       >
         <Replace className="h-3 w-3" aria-hidden="true" />
-        {t("editor.findReplace.replaceCurrent", { defaultValue: "替换" })}
+        {t("editor.findReplace.replaceCurrent")}
       </button>
       <button
         type="button"
         data-testid="find-replace-all-btn"
         disabled={totalMatches === 0}
         onClick={controller.replaceAll}
-        title={t("editor.findReplace.replaceAll", { defaultValue: "全部替换" })}
+        title={t("editor.findReplace.replaceAll")}
         className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
       >
         <ReplaceAll className="h-3 w-3" aria-hidden="true" />
-        {t("editor.findReplace.replaceAll", { defaultValue: "全部替换" })}
+        {t("editor.findReplace.replaceAll")}
       </button>
     </div>
   )
@@ -481,7 +481,7 @@ export function EditorFindReplaceBar({ controller }: EditorFindReplaceBarProps) 
       role="search"
       data-find-replace-bar="true"
       data-testid="editor-find-replace-bar"
-      aria-label={t("editor.findReplace.regionAria", { defaultValue: "章节内查找与替换" })}
+      aria-label={t("editor.findReplace.regionAria")}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault()
@@ -498,7 +498,6 @@ export function EditorFindReplaceBar({ controller }: EditorFindReplaceBarProps) 
       {controller.regexError ? (
         <div role="alert" data-testid="find-replace-regex-error" className="pl-6 text-[11px] text-destructive">
           {t("editor.findReplace.invalidRegex", {
-            defaultValue: "正则表达式语法有误：{{detail}}",
             detail: controller.regexError,
           })}
         </div>

@@ -587,11 +587,17 @@ async fn open_table_v2_if_exists(
         .map(|cached| cached.table))
 }
 
-async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, usize>, String> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
+#[derive(Debug, Default)]
+struct PageChunkScan {
+    total_rows: usize,
+    unique_indexes: HashSet<u32>,
+}
+
+async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, PageChunkScan>, String> {
+    let mut scans: HashMap<String, PageChunkScan> = HashMap::new();
     let mut stream = table
         .query()
-        .select(Select::columns(&["page_id"]))
+        .select(Select::columns(&["page_id", "chunk_index"]))
         .execute()
         .await
         .ctx("Scan error")?;
@@ -600,16 +606,30 @@ async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, usize>,
             .column_by_name("page_id")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>())
             .ok_or("Missing page_id column")?;
+        let indexes = batch
+            .column_by_name("chunk_index")
+            .and_then(|c| c.as_any().downcast_ref::<UInt32Array>())
+            .ok_or("Missing chunk_index column")?;
         for i in 0..batch.num_rows() {
             let pid = page_ids.value(i);
-            if let Some(cnt) = counts.get_mut(pid) {
-                *cnt += 1;
+            let chunk_idx = indexes.value(i);
+            if let Some(entry) = scans.get_mut(pid) {
+                entry.total_rows += 1;
+                entry.unique_indexes.insert(chunk_idx);
             } else {
-                counts.insert(pid.to_string(), 1);
+                let mut unique_indexes = HashSet::new();
+                unique_indexes.insert(chunk_idx);
+                scans.insert(
+                    pid.to_string(),
+                    PageChunkScan {
+                        total_rows: 1,
+                        unique_indexes,
+                    },
+                );
             }
         }
     }
-    Ok(counts)
+    Ok(scans)
 }
 
 /// 仅投影 `page_id` 列流式采集当前已落盘去重页 ID 集合；缺失表返回空集。
@@ -754,13 +774,13 @@ pub(super) async fn build_startup_reconcile_workset(
         })
         .collect();
 
-    let mut expected_unique_counts: HashMap<String, usize> =
+    let mut expected_indexes_by_page: HashMap<String, HashSet<u32>> =
         HashMap::with_capacity(expected_by_page.len());
     let mut unique_expected_total = 0usize;
     for (page_id, items) in &expected_by_page {
         let seen_idx: HashSet<u32> = items.iter().map(|i| i.chunk_index).collect();
         unique_expected_total += seen_idx.len();
-        expected_unique_counts.insert(page_id.clone(), seen_idx.len());
+        expected_indexes_by_page.insert(page_id.clone(), seen_idx);
     }
 
     let mut re_provision_pages: HashSet<String> = HashSet::new();
@@ -774,13 +794,13 @@ pub(super) async fn build_startup_reconcile_workset(
         if total_rows == 0 {
             re_provision_pages.extend(expected_by_page.keys().cloned());
         } else {
-            let actual_page_counts = scan_table_page_counts(&table).await?;
-            let scanned_total: usize = actual_page_counts.values().sum();
+            let actual_page_scans = scan_table_page_counts(&table).await?;
+            let scanned_total: usize = actual_page_scans.values().map(|s| s.total_rows).sum();
             let mid_scan_mutation = total_rows != scanned_total;
-            let mut count_mismatch_pages: Vec<String> = Vec::new();
+            let mut rescan_pages: Vec<String> = Vec::new();
 
-            for page_id in actual_page_counts.keys() {
-                if !expected_unique_counts.contains_key(page_id) {
+            for page_id in actual_page_scans.keys() {
+                if !expected_indexes_by_page.contains_key(page_id) {
                     if is_reconcile_exempt_page(page_id) {
                         unchanged_pages.push(page_id.clone());
                     } else {
@@ -789,41 +809,61 @@ pub(super) async fn build_startup_reconcile_workset(
                 }
             }
 
-            let mut all_expected_counts_exact = !mid_scan_mutation;
-            for (page_id, &exp_count) in &expected_unique_counts {
-                match actual_page_counts.get(page_id) {
+            let mut all_expected_exact = !mid_scan_mutation;
+            for (page_id, exp_indexes) in &expected_indexes_by_page {
+                match actual_page_scans.get(page_id) {
                     None => {
-                        all_expected_counts_exact = false;
+                        all_expected_exact = false;
                         re_provision_pages.insert(page_id.clone());
                     }
-                    Some(&act_count) if mid_scan_mutation || act_count != exp_count => {
-                        all_expected_counts_exact = false;
-                        count_mismatch_pages.push(page_id.clone());
+                    Some(_) if mid_scan_mutation => {
+                        all_expected_exact = false;
+                        rescan_pages.push(page_id.clone());
+                    }
+                    Some(scan)
+                        if scan.total_rows != exp_indexes.len()
+                            || scan.unique_indexes != *exp_indexes =>
+                    {
+                        all_expected_exact = false;
+                        re_provision_pages.insert(page_id.clone());
                     }
                     Some(_) => unchanged_pages.push(page_id.clone()),
                 }
             }
 
-            let extra_rows: usize = actual_page_counts
+            let extra_rows: usize = actual_page_scans
                 .iter()
-                .filter(|(p, _)| !expected_unique_counts.contains_key(*p))
-                .map(|(_, c)| *c)
+                .filter(|(p, _)| !expected_indexes_by_page.contains_key(*p))
+                .map(|(_, scan)| scan.total_rows)
                 .sum();
-            let fast_path_ok = all_expected_counts_exact
+            let fast_path_ok = all_expected_exact
                 && deletes.is_empty()
                 && total_rows == unique_expected_total + extra_rows;
-            if !fast_path_ok && !count_mismatch_pages.is_empty() {
-                let mismatch_set: HashSet<&str> =
-                    count_mismatch_pages.iter().map(String::as_str).collect();
+            if !fast_path_ok && !rescan_pages.is_empty() {
+                let mismatch_set: HashSet<&str> = rescan_pages.iter().map(String::as_str).collect();
                 let mismatch_expected: Vec<ExpectedChunk> = expected_ids
                     .iter()
                     .filter(|e| mismatch_set.contains(e.page_id.as_str()))
                     .cloned()
                     .collect();
                 let mismatch_actual =
-                    scan_actual_chunks_for_pages(project_path, &count_mismatch_pages).await?;
+                    scan_actual_chunks_for_pages(project_path, &rescan_pages).await?;
+                let mut dup_pages: HashSet<String> = HashSet::new();
+                let mut seen_pair: HashSet<(&str, u32)> =
+                    HashSet::with_capacity(mismatch_actual.len());
+                for c in &mismatch_actual {
+                    if !seen_pair.insert((c.page_id.as_str(), c.chunk_index)) {
+                        dup_pages.insert(c.page_id.clone());
+                    }
+                }
                 let sub_plan = reconcile_chunks(&mismatch_expected, &mismatch_actual);
-                unchanged_pages.extend(sub_plan.unchanged_pages);
+                unchanged_pages.extend(
+                    sub_plan
+                        .unchanged_pages
+                        .into_iter()
+                        .filter(|p| !dup_pages.contains(p)),
+                );
+                re_provision_pages.extend(dup_pages);
                 re_provision_pages.extend(sub_plan.to_reupsert_pages);
                 re_provision_pages.extend(sub_plan.to_upsert.into_iter().map(|c| c.page_id));
             }
@@ -862,6 +902,12 @@ pub(super) async fn measure_post_reconcile_drift(
     let final_plan = reconcile_chunks(&affected_expected, &rescanned);
     let mut drifted: HashSet<String> = final_plan.to_reupsert_pages.into_iter().collect();
     drifted.extend(final_plan.to_delete_pages);
+    let mut seen_actual: HashSet<(&str, u32)> = HashSet::with_capacity(rescanned.len());
+    for chunk in &rescanned {
+        if !seen_actual.insert((chunk.page_id.as_str(), chunk.chunk_index)) {
+            drifted.insert(chunk.page_id.clone());
+        }
+    }
     Ok(drifted)
 }
 

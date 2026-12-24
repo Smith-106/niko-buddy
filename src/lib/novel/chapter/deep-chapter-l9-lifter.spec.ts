@@ -14,6 +14,7 @@ import { estimateJudgeCalibrationOffsets } from "../governance/l9-pairwise-calib
 import { SlopHistoryTracker } from "../kernel/plateau-stop"
 import { createDefaultTrackBMultiObjectivePolicy } from "../kernel/track-b-multi-objective"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import { ChapterBudgetTracker } from "./chapter-budget-guard"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
 import {
   buildL9DebtTargetedDirective,
@@ -76,6 +77,7 @@ function makeHarness(overrides?: {
   l9JudgeCalibrationOffsets?: ReturnType<typeof estimateJudgeCalibrationOffsets>
   withParetoBaseline?: boolean
   literaryWarning?: boolean
+  budgetTracker?: ChapterBudgetTracker
 }) {
   const outputs = [...(overrides?.streamOutputs ?? [])]
   let callIndex = 0
@@ -198,6 +200,7 @@ function makeHarness(overrides?: {
           streamChat,
         },
         notePartial: vi.fn(),
+        ...(overrides?.budgetTracker ? { budgetTracker: overrides.budgetTracker } : {}),
       },
       callbacks: {
         onThinking: (msg) => thinkingEvents.push(msg),
@@ -1105,5 +1108,42 @@ describe("deep-chapter-l9-lifter", () => {
     expect(crossReport?.initialOverall).toBe(9.0)
     expect(crossReport?.roundsExecuted).toBe(0)
     expect(crossReport?.targetMet).toBe(true)
+  })
+
+  it("AI-P0-3: L9 抬分循环每轮开始校验 budgetTracker.isExceeded()，中途中止并保留当前最佳候选稿", async () => {
+    const budgetTracker = new ChapterBudgetTracker({ maxLlmCalls: 1 })
+    const { ctx, state, streamChat, thinkingEvents } = makeHarness({
+      initialDims: makeDimResults({ consistency: 8.6, continuity: 8.6, character: 8.5, pacing: 8.2, thrill: 8.1, pull: 8.2 }),
+      l9MaxLiftRounds: 3,
+      streamOutputs: [
+        "林渊反手锁死铁门，沈清把钥匙卡进齿轮缝隙，门外脚步声逼近。",
+        "第2轮绝不应执行",
+        "第3轮绝不应执行",
+      ],
+      budgetTracker,
+    })
+
+    // 第 1 轮调用后触发预算超限
+    mockRunFullReviewWithSixDim.mockImplementationOnce(async () => {
+      budgetTracker.recordCall({ inputTokens: 1000, outputTokens: 500 })
+      return {
+        reviewResults: [],
+        dimensionResults: makeDimResults({ consistency: 8.8, continuity: 8.8, character: 8.7, pacing: 8.6, thrill: 8.6, pull: 8.7 }),
+        semanticReviewCompleted: true,
+        reviewParseFailed: false,
+        sixDimStatus: "complete",
+        sixDimCoreFailed: false,
+      }
+    })
+
+    const report = await runTrackL9AutoLifter(ctx, state, ["林渊", "沈清"])
+    expect(report).toBeDefined()
+    expect(report!.stoppedReason).toBe("budget_exceeded")
+    expect(report!.roundsExecuted).toBe(1)
+    expect(report!.acceptedRounds).toBe(1)
+    expect(report!.bestRound).toBe(1)
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    expect(state.currentContent).toContain("齿轮缝隙")
+    expect(thinkingEvents.join("\n")).toContain("预算上限熔断")
   })
 })

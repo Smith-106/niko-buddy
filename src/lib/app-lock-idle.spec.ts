@@ -169,4 +169,47 @@ describe("startAppLockIdleMonitor", () => {
     vi.advanceTimersByTime(10 * 60_000)
     expect(onIdleLock).not.toHaveBeenCalled()
   })
+
+  it("系统休眠唤醒（visibilitychange / focus）时若 wall-clock 已超时立即锁屏，未超时则按剩余时间重武装", () => {
+    vi.useFakeTimers()
+    let wallNow = 1_000_000
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => wallNow)
+    const onIdleLock = vi.fn()
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, "visibilityState")
+
+    try {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      })
+      const stop = startAppLockIdleMonitor({
+        getIdleMinutes: () => 5,
+        onIdleLock,
+      })
+
+      // 模拟休眠 2 分钟（timer 冻结未推进，但 wall-clock 前进 2 分钟）→ focus 唤醒后仅需再过 3 分钟锁屏
+      wallNow += 2 * 60_000
+      window.dispatchEvent(new Event("focus"))
+      expect(onIdleLock).not.toHaveBeenCalled()
+
+      // 再推进 2 分 59 秒仍未到剩余 3 分钟
+      wallNow += 3 * 60_000 - 1_000
+      vi.advanceTimersByTime(3 * 60_000 - 1_000)
+      expect(onIdleLock).not.toHaveBeenCalled()
+
+      // 模拟再次休眠跨过 5 分钟阈值 → visibilitychange 切回 visible 立即触发锁屏
+      wallNow += 60_000
+      document.dispatchEvent(new Event("visibilitychange"))
+      expect(onIdleLock).toHaveBeenCalledTimes(1)
+
+      stop()
+    } finally {
+      nowSpy.mockRestore()
+      if (origVisDesc) {
+        Object.defineProperty(document, "visibilityState", origVisDesc)
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState
+      }
+    }
+  })
 })

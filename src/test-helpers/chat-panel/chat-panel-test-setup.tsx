@@ -1194,34 +1194,38 @@ vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
     ...actual, resolveResidualCampaignFields: mocks.resolveResidualCampaignFields 
   }
 })
-vi.mock("@/lib/novel/context", () => ({
-  buildContextPack: mocks.buildContextPack,
-  contextPackToPrompt: mocks.contextPackToPrompt,
-  renderCanonRulesBaseForStablePrefix: () => "",
-  createEmptyContextPackWithGap: (task: string, ref: string, reason = "datasource_error") => ({
-    task,
-    chapterGoal: "",
-    outline: "",
-    recentSummaries: [],
-    previousChapterEnding: "",
-    characterStates: "",
-    soulDoc: "",
-    characterAuras: "",
-    cognitionStates: "",
-    foreshadowingStates: "",
-    timeline: "",
-    relatedSettings: "",
-    canonRules: "",
-    writingStyle: "",
-    searchResults: "",
-    graphSearchResults: "",
-    mustDo: "",
-    mustAvoid: "",
-    nextChapterAdvice: "",
-    revisionDirectives: "",
-    gaps: [{ type: "load_failed", ref, reason, originalLength: 0, retainedLength: 0 }],
-  }),
-}))
+vi.mock("@/lib/novel/context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/context")>()
+  return {
+    ...actual,
+    buildContextPack: mocks.buildContextPack,
+    contextPackToPrompt: mocks.contextPackToPrompt,
+    renderCanonRulesBaseForStablePrefix: () => "",
+    createEmptyContextPackWithGap: (task: string, ref: string, reason = "datasource_error") => ({
+      task,
+      chapterGoal: "",
+      outline: "",
+      recentSummaries: [],
+      previousChapterEnding: "",
+      characterStates: "",
+      soulDoc: "",
+      characterAuras: "",
+      cognitionStates: "",
+      foreshadowingStates: "",
+      timeline: "",
+      relatedSettings: "",
+      canonRules: "",
+      writingStyle: "",
+      searchResults: "",
+      graphSearchResults: "",
+      mustDo: "",
+      mustAvoid: "",
+      nextChapterAdvice: "",
+      revisionDirectives: "",
+      gaps: [{ type: "load_failed", ref, reason, originalLength: 0, retainedLength: 0 }],
+    }),
+  }
+})
 vi.mock("@/lib/graph-relevance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/graph-relevance")>()
   return {

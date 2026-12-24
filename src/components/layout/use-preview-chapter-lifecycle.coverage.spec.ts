@@ -12,6 +12,7 @@ import {
   type PreviewPanelWriteGateSnapshot,
   type UsePreviewChapterLifecycleParams,
 } from "./use-preview-chapter-lifecycle"
+import { toast } from "@/lib/toast"
 
 const mocks = vi.hoisted(() => ({
   wikiState: {
@@ -25,7 +26,16 @@ const mocks = vi.hoisted(() => ({
   fileExists: vi.fn<() => Promise<boolean>>(async () => false),
   syncWikiFtsAfterWrite: vi.fn(async () => {}),
   syncWikiFtsAfterDelete: vi.fn(async () => {}),
+  clearChapterUndoHistory: vi.fn(),
 }))
+
+vi.mock("@/components/editor/writing-undo-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/editor/writing-undo-history")>()
+  return {
+    ...actual,
+    clearChapterUndoHistory: mocks.clearChapterUndoHistory,
+  }
+})
 
 vi.mock("@/stores/wiki-store", () => ({
   useWikiStore: {
@@ -897,11 +907,13 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
       expect(result.current.diskConflict?.diskContent).toBe(externalDisk2)
 
       mocks.readFile.mockResolvedValueOnce(externalDisk2)
+      mocks.clearChapterUndoHistory.mockClear()
       await act(async () => {
         await result.current.resolveDiskConflictReloadDisk()
       })
       expect(result.current.diskConflict).toBeNull()
       expect(params.setFileContent).toHaveBeenLastCalledWith(externalDisk2)
+      expect(mocks.clearChapterUndoHistory).toHaveBeenCalledWith(path)
 
       // 5) pre-check readFile 异常时记录日志并放行写盘（不阻断用户正常保存）
       mocks.readFile.mockRejectedValueOnce(new Error("transient read err"))
@@ -914,6 +926,99 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
     } finally {
       delete win.__TAURI_INTERNALS__
       warnSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it("AI-P1-3 & AI-P1-4: leave-flush disk conflict retains recovery + toasts error, and concurrent V1/V2 debounced saves isolate disk baselines", async () => {
+    const win = window as unknown as Record<string, unknown>
+    win.__TAURI_INTERNALS__ = {}
+    const toastErrorSpy = vi.spyOn(toast, "error").mockImplementation(() => "")
+    try {
+      const coordinator = createChapterWriteCoordinator()
+      const pathA = "/proj/wiki/chapters/第1章.md"
+      const pathB = "/proj/wiki/chapters/第2章.md"
+      const initialDisk = "# 第1章\n\n初始磁盘内容"
+      const v1Content = "# 第1章\n\n防抖版本V1"
+      const v2Content = "# 第1章\n\n防抖版本V2"
+      mocks.wikiState.selectedFile = pathA
+      mocks.readFile.mockResolvedValueOnce(initialDisk)
+
+      const params = makeParams(coordinator, { selectedFile: pathA })
+      const { result, rerender, unmount } = renderHook(
+        (p: UsePreviewChapterLifecycleParams) => usePreviewChapterLifecycle(p),
+        { initialProps: params },
+      )
+      await waitFor(() => {
+        expect(params.setLoadedFilePath).toHaveBeenCalledWith(pathA)
+      })
+
+      // 1) 并发防抖 V1/V2 基线隔离：V1 在途写盘期间排期 V2，V1 完成后记录的基线必须是 V1（绝不能误记为 V2）
+      vi.useFakeTimers()
+      let releaseV1Write!: () => void
+      mocks.readFile.mockResolvedValueOnce(initialDisk)
+      mocks.writeFileAtomic.mockImplementationOnce(
+        () => new Promise<void>((resolve) => { releaseV1Write = resolve }),
+      )
+
+      act(() => {
+        result.current.handleSave(v1Content, true)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1050)
+      })
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+
+      // V1 尚未完成时用户输入 V2（旧单槽 ref 会把 pending 覆盖为 V2）
+      act(() => {
+        result.current.handleSave(v2Content, true)
+      })
+
+      // V1 完成写盘：此时磁盘基线应记录为 V1，而非 V2
+      await act(async () => {
+        releaseV1Write()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // 触发 V2 写盘前：模拟外部工具把磁盘改成了与 V2 相同的文本（但相对基线 V1 已变化）
+      // 若 V1 误记 V2 为基线则会漏检冲突；基线隔离正确时会检出 disk(V2) !== baseline(V1) 并阻断覆盖！
+      mocks.readFile.mockResolvedValueOnce(v2Content)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1050)
+      })
+      vi.useRealTimers()
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+      expect(result.current.diskConflict?.diskContent).toBe(v2Content)
+
+      // 2) 离开章节刷盘命中 ExternalDiskConflictError：必须 retainRecovery 并弹出 toast.error
+      await act(async () => {
+        await result.current.resolveDiskConflictKeepLocal()
+      })
+      expect(result.current.diskConflict).toBeNull()
+
+      const unsavedBeforeLeave = "# 第1章\n\n离开前未保存修改"
+      const externalBeforeLeave = "# 第1章\n\n离开瞬间外部修改"
+      act(() => {
+        result.current.fileContentRef.current = unsavedBeforeLeave
+      })
+      mocks.readFile.mockImplementation(async (targetPath?: string) =>
+        targetPath === pathB ? "# 第2章\n\n第二章磁盘内容" : externalBeforeLeave,
+      )
+      mocks.wikiState.selectedFile = pathB
+      rerender({ ...params, selectedFile: pathB })
+
+      await waitFor(() => {
+        expect(toastErrorSpy).toHaveBeenCalledTimes(1)
+      })
+      const retained = coordinator.peekRecovery(pathA)
+      expect(retained).not.toBeNull()
+      expect(retained?.buffer).toBe(unsavedBeforeLeave)
+
+      unmount()
+    } finally {
+      delete win.__TAURI_INTERNALS__
+      toastErrorSpy.mockRestore()
       vi.useRealTimers()
     }
   })

@@ -35,7 +35,11 @@ export interface AntiOvercorrectionResult {
 
 export interface OvercorrectionDeltaReport {
   readonly penaltyDelta: number
+  /** 未经 3.0 上限截断的原始惩罚差值，用于识别满上限后的继续退化与 warn -> high 升级。 */
+  readonly rawPenaltyDelta: number
   readonly addedHitsCount: number
+  /** 新增的 high 级矫枉过正命中数（包含 warn -> high 升级与新引入的 high 命中）。 */
+  readonly addedHighHitsCount: number
   readonly regressed: boolean
   readonly after: AntiOvercorrectionResult
 }
@@ -144,6 +148,14 @@ function detectMoralizingEndingInParagraph(
   return false
 }
 
+function computeRawOvercorrectionPenalty(hits: readonly OvercorrectionHit[]): number {
+  let rawPenalty = 0
+  for (const hit of hits) {
+    rawPenalty += hit.severity === "high" ? 0.8 : 0.45
+  }
+  return Math.round(rawPenalty * 100) / 100
+}
+
 /**
  * 机械层反矫枉过正检测（零 LLM）：识别连续碎句塌陷与段/章尾说教金句。
  */
@@ -174,10 +186,7 @@ export function detectAntiOvercorrection(rawText: string): AntiOvercorrectionRes
     }
   }
 
-  let rawPenalty = 0
-  for (const hit of hits) {
-    rawPenalty += hit.severity === "high" ? 0.8 : 0.45
-  }
+  const rawPenalty = computeRawOvercorrectionPenalty(hits)
   const penalty = Math.round(Math.min(MAX_OVERCORRECTION_PENALTY, rawPenalty) * 100) / 100
 
   return {
@@ -189,7 +198,7 @@ export function detectAntiOvercorrection(rawText: string): AntiOvercorrectionRes
 }
 
 /**
- * 对比润色前后的反矫枉过正增量，判断本次润色是否引入了新的碎片化或说教金句退化。
+ * 对比润色前后的反矫枉过正增量，判断本次润色是否引入了新的碎片化、说教金句或严重度升级退化。
  */
 export function compareOvercorrectionDelta(
   beforeText: string,
@@ -198,11 +207,19 @@ export function compareOvercorrectionDelta(
   const before = detectAntiOvercorrection(beforeText)
   const after = detectAntiOvercorrection(afterText)
   const penaltyDelta = Math.round((after.penalty - before.penalty) * 100) / 100
+  const rawPenaltyDelta = Math.round(
+    (computeRawOvercorrectionPenalty(after.hits) - computeRawOvercorrectionPenalty(before.hits)) * 100,
+  ) / 100
   const addedHitsCount = Math.max(0, after.hits.length - before.hits.length)
+  const beforeHighCount = before.hits.filter((hit) => hit.severity === "high").length
+  const afterHighCount = after.hits.filter((hit) => hit.severity === "high").length
+  const addedHighHitsCount = Math.max(0, afterHighCount - beforeHighCount)
   return {
     penaltyDelta,
+    rawPenaltyDelta,
     addedHitsCount,
-    regressed: penaltyDelta > 0 && addedHitsCount > 0,
+    addedHighHitsCount,
+    regressed: rawPenaltyDelta > 0 || addedHighHitsCount > 0,
     after,
   }
 }

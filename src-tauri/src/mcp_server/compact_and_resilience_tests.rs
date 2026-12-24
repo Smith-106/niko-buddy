@@ -2157,3 +2157,126 @@ async fn tools_invoke_prevalidates_target_schema_with_actionable_hints() {
         .expect("valid tools.describe args must pass through");
     assert!(ok_describe["invokeTool"].is_string());
 }
+
+#[tokio::test]
+async fn tools_invoke_allows_explicit_null_for_untyped_or_nullable_required_params() {
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::tools::{validate_arguments_against_schema, ToolsInvokeTool};
+
+    let temp_root = std::env::temp_dir().join(format!(
+        "nb-sec-p1-1-settings-null-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&temp_root).expect("create temp project dir");
+
+    let temp_root_str = temp_root.to_string_lossy().to_string();
+    let bridge = StateBridgeState::with_timeout(Duration::from_secs(2));
+    let bridge_clone = bridge.clone();
+    let emitter_proj_path = temp_root_str.clone();
+    let emitter: BridgeEmitter = Arc::new(move |_event, payload| {
+        let id = payload["id"].as_str().unwrap_or("").to_string();
+        let b = bridge_clone.clone();
+        let val = if payload["op"].as_str() == Some("project") {
+            json!({ "projectPath": emitter_proj_path })
+        } else {
+            json!({
+                "before": "gpt-4o",
+                "after": payload["value"].clone(),
+                "key": payload["key"].clone(),
+                "storage": "localStorage",
+            })
+        };
+        tokio::spawn(async move {
+            b.resolve(
+                &id,
+                BridgeOutcome {
+                    ok: true,
+                    value: Some(val),
+                    error: None,
+                },
+            );
+        });
+        Ok(())
+    });
+    let mut ctx_settings = ToolContext::for_test();
+    ctx_settings.bridge = bridge;
+    ctx_settings.emit_event = Some(emitter);
+    ctx_settings.caller_scope = SessionScope::Settings;
+    ctx_settings.caller_profile = ToolProfile::FullLegacy;
+    ctx_settings.registry = Some(Arc::new(build_registry()));
+
+    let inv_tool = ToolsInvokeTool;
+
+    // 1) settings.set 的 `value` 无 type 约束但为 required：显式 null 必须放行
+    let cleared = inv_tool
+        .call(
+            &ctx_settings,
+            &json!({
+                "name": "settings.set",
+                "arguments": { "key": "aiChatModel", "value": null }
+            }),
+        )
+        .await
+        .expect("tools.invoke(settings.set) must allow explicit null for untyped required `value`");
+    assert_eq!(cleared["after"], Value::Null);
+
+    // 2) 省略 required `value` 仍报缺少必填参数
+    let omitted_err = inv_tool
+        .call(
+            &ctx_settings,
+            &json!({
+                "name": "settings.set",
+                "arguments": { "key": "aiChatModel" }
+            }),
+        )
+        .await
+        .expect_err("omitting required `value` must fail");
+    assert_eq!(omitted_err.code, -32602);
+    assert!(omitted_err.message.contains("value"));
+
+    // 3) Schema 级校验：数组 nullable type、显式 null type 与非空 typed required 行为
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "untyped": { "description": "any" },
+            "nullableStr": { "type": ["string", "null"] },
+            "onlyNull": { "type": "null" },
+            "strictObj": { "type": "object" }
+        },
+        "required": ["untyped", "nullableStr", "onlyNull", "strictObj"],
+        "additionalProperties": false
+    });
+    assert!(validate_arguments_against_schema(
+        "demo.tool",
+        &schema,
+        &json!({ "untyped": null, "nullableStr": null, "onlyNull": null, "strictObj": {} })
+    )
+    .is_ok());
+    assert!(validate_arguments_against_schema(
+        "demo.tool",
+        &schema,
+        &json!({ "untyped": 1, "nullableStr": "ok", "onlyNull": null, "strictObj": {} })
+    )
+    .is_ok());
+    let bad_nullable = validate_arguments_against_schema(
+        "demo.tool",
+        &schema,
+        &json!({ "untyped": null, "nullableStr": 42, "onlyNull": null, "strictObj": {} }),
+    )
+    .expect_err("integer must fail [\"string\", \"null\"]");
+    assert_eq!(bad_nullable.code, -32602);
+    assert!(bad_nullable.message.contains("string|null"));
+
+    let bad_strict = validate_arguments_against_schema(
+        "demo.tool",
+        &schema,
+        &json!({ "untyped": null, "nullableStr": null, "onlyNull": null, "strictObj": null }),
+    )
+    .expect_err("null must fail required object type");
+    assert_eq!(bad_strict.code, -32602);
+    assert!(bad_strict.message.contains("strictObj"));
+    assert!(bad_strict.message.contains("object"));
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

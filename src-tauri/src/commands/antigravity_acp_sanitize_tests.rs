@@ -307,3 +307,83 @@ async fn bounded_readers_cover_interrupted_split_crlf_eof_error_and_oversized_pr
     let mut l_err = ScriptedBufRead::new(vec![ScriptStep::Err(io::ErrorKind::BrokenPipe)]);
     assert!(read_bounded_line(&mut l_err, 16).await.is_err());
 }
+
+#[test]
+fn sec_p2_redacts_github_pat_extra_api_headers_and_home_user_paths() {
+    // 1) GitHub fine-grained PAT
+    let pat_input = "token=github_pat_11ABCDEFG0123456789_xyz987654321 done";
+    let pat_out = redact_sensitive_text(pat_input);
+    assert_eq!(pat_out, "token=[REDACTED] done");
+    assert_eq!(redact_sensitive_text(&pat_out), pat_out);
+
+    // 2) x-goog-api-key / api-key / x-auth-token headers (case-insensitive)
+    for (raw, expected) in [
+        (
+            "X-Goog-Api-Key: secret_goog_key_12345",
+            "X-Goog-Api-Key: [REDACTED]",
+        ),
+        ("api-key=azure_secret_987654", "api-key=[REDACTED]"),
+        (
+            "x-auth-token: custom_tok_abcdef",
+            "x-auth-token: [REDACTED]",
+        ),
+    ] {
+        let out = redact_sensitive_text(raw);
+        assert_eq!(out, expected, "raw={raw}");
+        assert!(matches!(redact_sensitive_text_cow(&out), Cow::Borrowed(_)));
+    }
+
+    // Structured JSON headers / keys also redact new header names
+    let structured = sanitize_rpc_payload(json!({
+        "headers": [
+            { "name": "x-goog-api-key", "value": "goog-secret-val" },
+            { "name": "api-key", "value": "azure-secret-val" },
+            { "name": "x-auth-token", "value": "auth-tok-val" }
+        ],
+        "x-auth-token": "direct-secret"
+    }));
+    assert_eq!(structured["headers"][0]["value"], "[REDACTED]");
+    assert_eq!(structured["headers"][1]["value"], "[REDACTED]");
+    assert_eq!(structured["headers"][2]["value"], "[REDACTED]");
+    assert_eq!(structured["x-auth-token"], "[REDACTED]");
+
+    // 3) Windows & POSIX home user paths (and JSON-escaped Windows paths + idempotency + URL safety)
+    assert_eq!(
+        redact_sensitive_text(r"open C:\Users\niko\Desktop\novel.md failed"),
+        r"open C:\Users\[REDACTED]\Desktop\novel.md failed"
+    );
+    assert_eq!(
+        redact_sensitive_text("open c:/users/Alice/notes.md"),
+        "open c:/users/[REDACTED]/notes.md"
+    );
+    assert_eq!(
+        redact_sensitive_text(r#"{"path":"C:\\Users\\niko\\book.md"}"#),
+        r#"{"path":"C:\\Users\\[REDACTED]\\book.md"}"#
+    );
+    assert_eq!(
+        redact_sensitive_text("failed at /Users/alice/Documents/ch1.md"),
+        "failed at /Users/[REDACTED]/Documents/ch1.md"
+    );
+    assert_eq!(
+        redact_sensitive_text("failed at /home/bob/.config/niko-buddy"),
+        "failed at /home/[REDACTED]/.config/niko-buddy"
+    );
+    assert_eq!(
+        redact_sensitive_text("file:///Users/carol/project/ch2.md"),
+        "file:///Users/[REDACTED]/project/ch2.md"
+    );
+
+    // Idempotent and zero-alloc on already-redacted and non-path URLs
+    assert!(matches!(
+        redact_sensitive_text_cow(r"C:\Users\[REDACTED]\Desktop\novel.md"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_sensitive_text_cow("/home/[REDACTED]/work"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_sensitive_text_cow("https://example.com/home/guide"),
+        Cow::Borrowed(_)
+    ));
+}
