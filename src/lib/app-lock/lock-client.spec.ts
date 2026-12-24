@@ -18,7 +18,7 @@ import {
   toLockState,
   vaultDeleteSecret,
   vaultGetSecret,
-  vaultHasSecret,
+  vaultHasAnyLlmKey,
   vaultPutSecret,
   vaultStatus,
   verifyPassphrase,
@@ -124,8 +124,14 @@ describe("lock-client / 凭据库", () => {
     expect(invokeMock).toHaveBeenCalledWith("vault_get_secret", { key: "api-key" });
 
     invokeMock.mockResolvedValue(true);
-    await expect(vaultHasSecret("api-key")).resolves.toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith("vault_has_secret", { key: "api-key" });
+    await expect(vaultHasAnyLlmKey()).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("vault_has_any_llm_key");
+
+    invokeMock.mockResolvedValue(false);
+    await expect(vaultHasAnyLlmKey(["llm-key:providerConfigs:custom-a.apiKey"])).resolves.toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith("vault_has_any_llm_key", {
+      extraKeys: ["llm-key:providerConfigs:custom-a.apiKey"],
+    });
 
     invokeMock.mockResolvedValue(false);
     await expect(vaultDeleteSecret("api-key")).resolves.toBe(false);

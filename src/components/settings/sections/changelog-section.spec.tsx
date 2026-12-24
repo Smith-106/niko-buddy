@@ -15,6 +15,8 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { ChangelogSection } from "./changelog-section"
 import type { ChangelogEntry } from "@/lib/changelog"
+import { GITHUB_RELEASES_URL } from "@/lib/app-updater"
+import { useUpdaterStore } from "@/stores/updater-store"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -45,13 +47,21 @@ const mocks = vi.hoisted(() => {
   const langState = { language: "zh" }
   return {
     langState,
-    t: vi.fn((key: string, params?: Record<string, unknown>) =>
-      (lookupZhLocale(key) ?? key).replace(/\{\{(\w+)\}\}/g, (m, k: string) => (params && k in params ? String(params[k]) : m)),
-    ),
+    t: vi.fn((key: string, params?: Record<string, unknown>) => {
+      const template =
+        lookupZhLocale(key) ?? (typeof params?.defaultValue === "string" ? params.defaultValue : key)
+      return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) =>
+        params && k in params ? String(params[k]) : m,
+      )
+    }),
     allChangelog: vi.fn<() => ChangelogEntry[]>(() => []),
     isTauri: vi.fn(() => false),
+    isPortableRuntime: vi.fn(async () => false),
+    openExternalUrl: vi.fn(async (_url: string) => {}),
     formatUpdateErrorMessage: vi.fn((_err: unknown) => "formatted-update-error"),
     checkUpdate: vi.fn<() => Promise<MockUpdate | null>>(async () => null),
+    loggerError: vi.fn(),
+    loggerInfo: vi.fn(),
   }
 })
 
@@ -68,8 +78,31 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/platform")>()
   return {
     ...actual,
-      isTauri: mocks.isTauri,
-    
+    isTauri: mocks.isTauri,
+  }
+})
+
+vi.mock("@/lib/app-updater", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/app-updater")>()
+  return {
+    ...actual,
+    isPortableRuntime: mocks.isPortableRuntime,
+  }
+})
+
+vi.mock("@/lib/open-external-url", () => ({
+  openExternalUrl: mocks.openExternalUrl,
+}))
+
+vi.mock("@/lib/utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/utils")>()
+  return {
+    ...actual,
+    logger: {
+      ...actual.logger,
+      error: mocks.loggerError,
+      info: mocks.loggerInfo,
+    },
   }
 })
 
@@ -110,14 +143,21 @@ afterEach(() => {
 
 beforeEach(() => {
   setupDomGlobals()
+  useUpdaterStore.getState().clearUpdate()
   mocks.langState.language = "zh"
   mocks.allChangelog.mockClear()
   mocks.allChangelog.mockReturnValue(ENTRIES)
   mocks.isTauri.mockClear()
   mocks.isTauri.mockReturnValue(false)
+  mocks.isPortableRuntime.mockClear()
+  mocks.isPortableRuntime.mockResolvedValue(false)
+  mocks.openExternalUrl.mockClear()
+  mocks.openExternalUrl.mockResolvedValue(undefined)
   mocks.formatUpdateErrorMessage.mockClear()
   mocks.checkUpdate.mockClear()
   mocks.checkUpdate.mockResolvedValue(null)
+  mocks.loggerError.mockClear()
+  mocks.loggerInfo.mockClear()
 })
 
 describe("ChangelogSection", () => {
@@ -348,10 +388,10 @@ describe("ChangelogSection", () => {
     })
   })
 
-  it("立即安装：install 抛错被吞掉", async () => {
+  it("立即安装：正常重启退出语义不报错且记录 info 日志", async () => {
     mocks.isTauri.mockReturnValue(true)
     const install = vi.fn(async () => {
-      throw new Error("restart-expected")
+      throw new Error("process exited with code 0")
     })
     mocks.checkUpdate.mockResolvedValue({
       version: "3.6.0",
@@ -372,7 +412,111 @@ describe("ChangelogSection", () => {
     await waitFor(() => {
       expect(install).toHaveBeenCalled()
     })
-    // 错误被吞：不出现错误提示
-    expect(screen.queryByText("formatted-update-error")).not.toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(mocks.loggerInfo).toHaveBeenCalledWith(
+      "changelog-section",
+      "updater install triggered expected app exit",
+      { detail: "process exited with code 0" },
+    )
+    expect(mocks.loggerError).not.toHaveBeenCalled()
+  })
+
+  it("立即安装：真实安装失败设置 error 状态、显示错误并记录 logger.error（绝不吞错）", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    const install = vi.fn(async () => {
+      throw new Error("signature mismatch")
+    })
+    mocks.checkUpdate.mockResolvedValue({
+      version: "3.6.1",
+      body: "b",
+      download: vi.fn(async () => {}),
+      install,
+    })
+    render(<ChangelogSection />)
+    fireEvent.click(screen.getByText("检查更新"))
+    await waitFor(() => {
+      expect(screen.getByText("下载更新")).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByText("下载更新"))
+    await waitFor(() => {
+      expect(screen.getByText("立即安装")).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByText("立即安装"))
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("安装更新失败：signature mismatch")
+    })
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      "changelog-section",
+      "failed to install downloaded update",
+      { error: "signature mismatch" },
+    )
+  })
+
+  it("便携版发现新版：展示便携版提示与外链按钮，禁止下载与安装，并同步 updater-store", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.isPortableRuntime.mockResolvedValue(true)
+    const download = vi.fn(async () => {})
+    const install = vi.fn(async () => {})
+    mocks.checkUpdate.mockResolvedValue({
+      version: "3.7.0",
+      body: "便携版更新说明",
+      download,
+      install,
+    })
+
+    render(<ChangelogSection />)
+    fireEvent.click(screen.getByText("检查更新"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("changelog-portable-update-notice")).toBeInTheDocument()
+    })
+    expect(screen.getByTestId("changelog-portable-update-notice").textContent).toContain("v3.7.0")
+    expect(screen.getByText("便携版更新说明")).toBeInTheDocument()
+    expect(screen.queryByText("下载更新")).not.toBeInTheDocument()
+    expect(download).not.toHaveBeenCalled()
+    expect(install).not.toHaveBeenCalled()
+    expect(useUpdaterStore.getState().availableVersion).toBe("3.7.0")
+    expect(useUpdaterStore.getState().isPortable).toBe(true)
+
+    fireEvent.click(screen.getByTestId("changelog-open-portable-releases"))
+    await waitFor(() => {
+      expect(mocks.openExternalUrl).toHaveBeenCalledWith(GITHUB_RELEASES_URL)
+    })
+  })
+
+  it("便携版打开外链失败时显示错误并记录 logger.error；无更新时清空 updater-store", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.isPortableRuntime.mockResolvedValue(true)
+    mocks.openExternalUrl.mockRejectedValueOnce(new Error("opener denied"))
+    mocks.checkUpdate.mockResolvedValueOnce({
+      version: "3.8.0",
+      body: "",
+      download: vi.fn(),
+      install: vi.fn(),
+    })
+
+    render(<ChangelogSection />)
+    fireEvent.click(screen.getByText("检查更新"))
+    await waitFor(() => {
+      expect(screen.getByTestId("changelog-open-portable-releases")).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId("changelog-open-portable-releases"))
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("opener denied")
+    })
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      "changelog-section",
+      "failed to open portable releases page",
+      { error: "opener denied" },
+    )
+
+    // 再次检查无更新时应清空 store
+    mocks.checkUpdate.mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByText("检查更新"))
+    await waitFor(() => {
+      expect(screen.getByText("当前已是最新版本")).toBeInTheDocument()
+    })
+    expect(useUpdaterStore.getState().availableVersion).toBeNull()
+    expect(useUpdaterStore.getState().status).toBe("idle")
   })
 })

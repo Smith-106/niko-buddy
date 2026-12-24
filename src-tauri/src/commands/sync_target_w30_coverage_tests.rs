@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::sync_target_config::assert_artifact_outside_protected_data_zone;
 use crate::commands::sync_target_local::assert_sync_path_chain_has_no_symlink;
 
 struct TempDirGuard {

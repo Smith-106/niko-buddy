@@ -38,13 +38,12 @@ use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
-use super::sync_target_config::{
-    assert_artifact_outside_protected_data_zone, check_snapshot_dir_present, now_ts,
-    open_target_file, record_pull_items, unique_run_token,
-};
 #[cfg(test)]
 use super::sync_target_config::{
     assert_config_no_secret_plaintext, load_config, validate_schedule, SyncScheduleFile,
+};
+use super::sync_target_config::{
+    check_snapshot_dir_present, now_ts, open_target_file, record_pull_items, unique_run_token,
 };
 pub(crate) use super::sync_target_config::{
     conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,
@@ -60,12 +59,18 @@ use super::sync_target_github::{
     CONTENTS_API_MAX_BYTES, GITHUB_ENDPOINT,
 };
 
-use super::sync_target_local::{assert_local_target_scope, local_test, LOCAL_WALK_MAX_DEPTH};
+use super::sync_target_local::{assert_local_target_scope, local_test};
 pub(crate) use super::sync_target_local::{
     is_local_endpoint, validate_local_config, LocalFolderTarget,
 };
 #[cfg(test)]
-pub(crate) use super::sync_target_local::{LocalFolderConfig, LOCAL_ENDPOINT};
+pub(crate) use super::sync_target_local::{
+    LocalFolderConfig, LOCAL_ENDPOINT, LOCAL_WALK_MAX_DEPTH,
+};
+
+#[path = "sync_target_retry.rs"]
+pub(crate) mod sync_target_retry;
+use sync_target_retry::copy_dir;
 
 pub(crate) use super::sync_target_webdav::WebDavTarget;
 #[cfg(test)]
@@ -105,6 +110,10 @@ pub trait SyncTarget: Sync {
     fn get(&self, path: &str) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     /// 写入单个对象。
     fn put(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<(), String>> + Send;
+    /// 检查远端对象是否已存在（默认返回 `Ok(false)` 保持既有目标与测试实现向后兼容）。
+    fn exists(&self, _path: &str) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Ok(false) }
+    }
 }
 
 type SyncBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -117,6 +126,7 @@ trait SyncTargetDyn: Sync {
         path: &'a str,
         bytes: &'a [u8],
     ) -> SyncBoxFuture<'a, Result<(), String>>;
+    fn exists_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<bool, String>>;
 }
 
 impl<T: SyncTarget + Sync> SyncTargetDyn for T {
@@ -132,6 +142,9 @@ impl<T: SyncTarget + Sync> SyncTargetDyn for T {
         bytes: &'a [u8],
     ) -> SyncBoxFuture<'a, Result<(), String>> {
         Box::pin(self.put(path, bytes))
+    }
+    fn exists_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<bool, String>> {
+        Box::pin(self.exists(path))
     }
 }
 
@@ -164,6 +177,13 @@ impl SyncTarget for ConfiguredTarget {
             ConfiguredTarget::WebDav(t) => t.put(path, bytes).await,
             ConfiguredTarget::GitHub(t) => t.put(path, bytes).await,
             ConfiguredTarget::Local(t) => t.put(path, bytes).await,
+        }
+    }
+    async fn exists(&self, path: &str) -> Result<bool, String> {
+        match self {
+            ConfiguredTarget::WebDav(t) => t.exists(path).await,
+            ConfiguredTarget::GitHub(t) => t.exists(path).await,
+            ConfiguredTarget::Local(t) => t.exists(path).await,
         }
     }
 }
@@ -534,40 +554,8 @@ async fn push_impl_dyn(
     }
     let project_for_check = project_path.to_path_buf();
     let artifact_for_check = artifact_path.to_path_buf();
-    crate::panic_guard::run_guarded_blocking("sync_push_inspect_artifact", move || -> Result<(), String> {
-        let meta = fs::symlink_metadata(&artifact_for_check).map_err(|_| {
-            format!(
-                "[sync_target] export artifact not found: {} (run an export first)",
-                artifact_for_check.display()
-            )
-        })?;
-        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-            return Err(format!(
-                "[sync_target] export artifact must not be a symlink or reparse point: {}",
-                artifact_for_check.display()
-            ));
-        }
-        if !meta.is_file() {
-            return Err(format!(
-                "[sync_target] export artifact not found: {} (run an export first)",
-                artifact_for_check.display()
-            ));
-        }
-        if let Ok(rel) = artifact_for_check.strip_prefix(&project_for_check) {
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                &project_for_check,
-                &artifact_for_check,
-            )?;
-            let rel_posix = rel.to_string_lossy().replace('\\', "/");
-            if crate::agent_gate::is_protected_target(&rel_posix) {
-                return Err(format!(
-                    "[sync_target] export artifact must not reside in a protected truth surface: {}",
-                    artifact_for_check.display()
-                ));
-            }
-        }
-        assert_artifact_outside_protected_data_zone(&artifact_for_check)?;
-        Ok(())
+    crate::panic_guard::run_guarded_blocking("sync_push_inspect_artifact", move || {
+        sync_target_retry::inspect_push_artifact(&project_for_check, &artifact_for_check)
     })
     .await?;
 
@@ -607,6 +595,43 @@ async fn remove_staging_dir(label: &'static str, dir: PathBuf) {
         Ok(())
     })
     .await;
+}
+
+async fn upload_missing_blocks_dyn(
+    target: &dyn SyncTargetDyn,
+    staging: &Path,
+    prefix: &str,
+    manifest: &archive::ArchiveManifest,
+) -> Result<u64, String> {
+    let mut total_bytes = 0u64;
+    let mut uploaded_hashes = std::collections::HashSet::new();
+    for block in &manifest.blocks {
+        if !uploaded_hashes.insert(block.hash.as_str()) {
+            continue;
+        }
+        let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
+        assert_remote_key_allowed(&key)?;
+        match target.exists_dyn(&key).await {
+            Ok(true) => {
+                log::info!("[sync_target] remote block already exists, skipping upload: {key}");
+                continue;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                log::warn!(
+                    "[sync_target] remote block existence check failed for {key}, continuing upload: {err}"
+                );
+            }
+        }
+        let block_path = staging.join(REMOTE_BLOCKS_DIR).join(&block.hash);
+        let bytes = crate::panic_guard::run_guarded_blocking("sync_push_read_block", move || {
+            fs::read(&block_path).ctx("[sync_target] read staged block failed")
+        })
+        .await?;
+        total_bytes += bytes.len() as u64;
+        target.put_dyn(&key, &bytes).await?;
+    }
+    Ok(total_bytes)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -672,18 +697,7 @@ async fn push_staged_dyn(
     let revision = next_revision;
     let prefix = remote_revision_dir(manifest_id, revision);
 
-    let mut total_bytes = 0u64;
-    for block in &manifest.blocks {
-        let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
-        assert_remote_key_allowed(&key)?;
-        let block_path = staging.join(REMOTE_BLOCKS_DIR).join(&block.hash);
-        let bytes = crate::panic_guard::run_guarded_blocking("sync_push_read_block", move || {
-            fs::read(&block_path).ctx("[sync_target] read staged block failed")
-        })
-        .await?;
-        total_bytes += bytes.len() as u64;
-        target.put_dyn(&key, &bytes).await?;
-    }
+    let total_bytes = upload_missing_blocks_dyn(target, staging, &prefix, &manifest).await?;
     // 清单最后写（提交点）。
     let manifest_key = format!("{prefix}/{REMOTE_MANIFEST_FILE}");
     assert_remote_key_allowed(&manifest_key)?;
@@ -1010,10 +1024,29 @@ fn commit_pull_decision(
                 .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
             let manifest_dest = snapshot_dir.join(REMOTE_MANIFEST_FILE);
             assert_local_target_allowed(&manifest_dest)?;
+            // BUG-02：落盘前先在暂存区安全预检并提取 ZIP 备份内的白名单状态文件（含 Zip Slip / 上限防线）。
+            let projected_states = sync_target_retry::extract_whitelisted_state_files_from_blocks(
+                ctx.remote_staging,
+                ctx.manifest,
+                false,
+                sync_target_retry::ZipExtractLimits::default(),
+            )?;
             let _mutation = crate::commands::fs::lock_file_mutations()?;
             prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
             crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
                 .ctx("[sync_target] write snapshot manifest failed")?;
+            let projected_count = sync_target_retry::write_projected_state_files(
+                project_path,
+                &snapshot_dir,
+                &projected_states,
+            )?;
+            if projected_count > 0 {
+                log::info!(
+                    "[sync_target] projected {} whitelisted state file(s) into {}",
+                    projected_count,
+                    snapshot_dir.display()
+                );
+            }
             record_pull_commit_outcome(ctx, remote_revision, "pull", ITEM_STATUS_APPLIED)?;
             Ok(SyncPullResult {
                 manifest_id: manifest_id.to_string(),
@@ -1083,47 +1116,6 @@ async fn pull_verified_dyn(
         },
     )
     .await
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
-    for entry in walkdir::WalkDir::new(from)
-        .follow_links(false)
-        .max_depth(LOCAL_WALK_MAX_DEPTH)
-    {
-        let entry = entry.ctx("[sync_target] walk failed")?;
-        if entry.path_is_symlink()
-            || crate::agent_gate_policy::is_symlink_or_reparse_point(entry.path())
-        {
-            return Err(format!(
-                "[sync_target] refusing to copy symlink entry: {}",
-                entry.path().display()
-            ));
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(from)
-            .ctx("[sync_target] strip_prefix failed")?;
-        let destination = to.join(relative);
-        crate::agent_gate_policy::assert_no_symlink_in_ancestors(to, &destination)?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).ctx_fmt(format_args!(
-                "[sync_target] create {} failed",
-                parent.display()
-            ))?;
-        }
-        crate::agent_gate_policy::assert_no_symlink_in_ancestors(to, &destination)?;
-        let bytes = fs::read(entry.path()).ctx_fmt(format_args!(
-            "[sync_target] read {} failed",
-            entry.path().display()
-        ))?;
-        crate::commands::fs::write_atomic_physical_bytes(&destination, &bytes).ctx_fmt(
-            format_args!("[sync_target] copy {} failed", destination.display()),
-        )?;
-    }
-    Ok(())
 }
 
 // ── 冲突裁决 ───────────────────────────────────────────────────────────────

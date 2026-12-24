@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-24（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**194**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**197**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（194）
+## 注册命令（197）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -29,9 +29,11 @@
 | `antigravity_cli_detect` | antigravity_cli | ✓ |
 | `antigravity_subagent_cancel` | antigravity_subagent | ✓ |
 | `antigravity_subagent_run` | antigravity_subagent | ✓ |
+| `app_lock_lock_now` | app_lock::api | ✓ |
 | `app_lock_set_passphrase` | app_lock::api | ✓ |
 | `app_lock_state` | app_lock::api | ✓ |
 | `app_lock_verify` | app_lock::api | ✓ |
+| `get_app_runtime_info` | app_runtime_info | ✓ |
 | `cancel_backup` | backup | ✓ |
 | `export_backup` | backup | ✓ |
 | `import_backup` | backup | ✓ |
@@ -62,6 +64,7 @@
 | `codex_cli_spawn` | codex_cli | ✓ |
 | `vault_delete_secret` | credential_vault::api | ✓ |
 | `vault_get_secret` | credential_vault::api | ✓ |
+| `vault_has_any_llm_key` | credential_vault::api | ✓ |
 | `vault_has_secret` | credential_vault::api | ✓ |
 | `vault_put_secret` | credential_vault::api | ✓ |
 | `vault_status` | credential_vault::api | ✓ |

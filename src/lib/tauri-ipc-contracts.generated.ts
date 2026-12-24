@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 194 as const
+export const TAURI_IPC_COMMAND_COUNT = 197 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -28,6 +28,7 @@ export const TAURI_IPC_COMMANDS = [
   "antigravity_cli_detect",
   "antigravity_subagent_cancel",
   "antigravity_subagent_run",
+  "app_lock_lock_now",
   "app_lock_set_passphrase",
   "app_lock_state",
   "app_lock_verify",
@@ -82,6 +83,7 @@ export const TAURI_IPC_COMMANDS = [
   "find_related_wiki_pages",
   "fs_pick_open",
   "fs_pick_save",
+  "get_app_runtime_info",
   "get_device_fingerprint_cmd",
   "get_device_key_material_v2_cmd",
   "get_executable_dir",
@@ -177,6 +179,7 @@ export const TAURI_IPC_COMMANDS = [
   "trusted_workspace_roots_remove",
   "vault_delete_secret",
   "vault_get_secret",
+  "vault_has_any_llm_key",
   "vault_has_secret",
   "vault_put_secret",
   "vault_status",
@@ -208,7 +211,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (170 types transitively referenced by IPC commands)
+// Rust Serde DTOs (171 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -393,6 +396,12 @@ export interface AntigravitySubagentUsage {
   "thinkingTokens": number | null
   "cacheReadTokens": number | null
   "totalTokens": number | null
+}
+
+export interface AppRuntimeInfo {
+  "is_portable": boolean
+  "distribution_mode": string
+  "version_info_path": string | null
 }
 
 export interface ApplyReport {
@@ -1658,7 +1667,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (194 commands)
+// Tauri IPC Command Contract Map (197 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1681,6 +1690,7 @@ export interface TauriIpcCommandContracts {
   "antigravity_cli_detect": { args: Record<string, never>; result: DetectResult }
   "antigravity_subagent_cancel": { args: { "runId": string }; result: boolean }
   "antigravity_subagent_run": { args: { "task": string; "role"?: string | null; "workspacePath"?: string | null; "contextExcerpt"?: string | null; "model"?: string | null; "effort"?: string | null; "sandbox"?: boolean | null; "timeoutSecs"?: number | null; "runId"?: string | null }; result: AntigravitySubagentResult }
+  "app_lock_lock_now": { args: Record<string, never>; result: LockState }
   "app_lock_set_passphrase": { args: { "passphrase": string; "currentPassphrase"?: string | null }; result: LockState }
   "app_lock_state": { args: Record<string, never>; result: LockState }
   "app_lock_verify": { args: { "passphrase": string }; result: boolean }
@@ -1735,6 +1745,7 @@ export interface TauriIpcCommandContracts {
   "find_related_wiki_pages": { args: { "projectPath": string; "sourceName": string }; result: string[] }
   "fs_pick_open": { args: { "options"?: FsPickOpenOptions | null }; result: FsPickOpenResult | null }
   "fs_pick_save": { args: { "options"?: FsPickSaveOptions | null }; result: string | null }
+  "get_app_runtime_info": { args: Record<string, never>; result: AppRuntimeInfo }
   "get_device_fingerprint_cmd": { args: Record<string, never>; result: string }
   "get_device_key_material_v2_cmd": { args: Record<string, never>; result: string }
   "get_executable_dir": { args: Record<string, never>; result: string }
@@ -1830,6 +1841,7 @@ export interface TauriIpcCommandContracts {
   "trusted_workspace_roots_remove": { args: { "path": string }; result: string[] }
   "vault_delete_secret": { args: { "key": string }; result: boolean }
   "vault_get_secret": { args: { "key": string }; result: string | null }
+  "vault_has_any_llm_key": { args: { "extraKeys"?: string[] | null }; result: boolean }
   "vault_has_secret": { args: { "key": string }; result: boolean }
   "vault_put_secret": { args: { "key": string; "secret": string }; result: string }
   "vault_status": { args: Record<string, never>; result: boolean }

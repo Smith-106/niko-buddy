@@ -42,8 +42,28 @@ export function resolvePortableSources({
   }
 }
 
+const REQUIRED_LEGAL_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt"]
+
+function copyRequiredLegalFiles({ root, outDir, exists, cp, error }) {
+  for (const fileName of REQUIRED_LEGAL_FILES) {
+    const src = resolve(root, fileName)
+    const dest = resolve(outDir, fileName)
+    if (!exists(src)) {
+      error(`[build-portable] 缺少必需开源合规声明文件 ${fileName}（${src}）`)
+      return false
+    }
+    try {
+      cp(src, dest)
+    } catch (err) {
+      error(`[build-portable] 复制开源合规声明文件失败（${src} -> ${dest}）：${formatErr(err)}`)
+      return false
+    }
+  }
+  return true
+}
+
 /**
- * 构建便携版目录（fail-closed：缺失 EXE 或任意 cpSync 失败返回非零退出码 1）。
+ * 构建便携版目录（fail-closed：缺失 EXE、开源声明文件或任意 cpSync 失败返回非零退出码 1）。
  */
 export async function buildPortable({
   root = DEFAULT_ROOT,
@@ -159,6 +179,10 @@ export async function buildPortable({
     }
   }
 
+  if (!copyRequiredLegalFiles({ root, outDir, exists, cp, error })) {
+    return 1
+  }
+
   let exeStat
   try {
     exeStat = stat(outExe)
@@ -178,6 +202,8 @@ export async function buildPortable({
       exeBytes: exeStat.size,
       includesPdfium: exists(outPdfium),
       includesSkills: exists(outSkillDir),
+      includesLicense: exists(resolve(outDir, "LICENSE")),
+      includesThirdPartyNotices: exists(resolve(outDir, "THIRD-PARTY-NOTICES.txt")),
     }, null, 2), "utf8")
   } catch (err) {
     error(`[build-portable] 写入版本清单失败（${manifest}）：${formatErr(err)}`)
@@ -219,8 +245,8 @@ export function hasZipMagicBytes(buffer) {
 }
 
 /**
- * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`、`version-info.json`）。
- * fail-closed：核心文件缺失或压缩失败时返回 `{ ok: false, error }`。
+ * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`version-info.json`）。
+ * fail-closed：核心文件或开源声明文件缺失、或压缩失败时返回 `{ ok: false, error }`。
  */
 export function packPortableZip({
   root = DEFAULT_ROOT,
@@ -245,11 +271,15 @@ export function packPortableZip({
   const manifestPath = resolve(outDir, "version-info.json")
   const skillsDir = resolve(outDir, "skills")
   const pdfiumPath = resolve(outDir, "pdfium/pdfium.dll")
+  const licensePath = resolve(outDir, "LICENSE")
+  const noticesPath = resolve(outDir, "THIRD-PARTY-NOTICES.txt")
 
   const requiredEntries = [
     [exePath, "niko-buddy.exe"],
     [manifestPath, "version-info.json"],
     [skillsDir, "skills/"],
+    [licensePath, "LICENSE"],
+    [noticesPath, "THIRD-PARTY-NOTICES.txt"],
   ]
   if (requirePdfium) {
     requiredEntries.push([pdfiumPath, "pdfium/pdfium.dll"])

@@ -9,6 +9,8 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
   const repoPdfium = resolve(root, "src-tauri/pdfium/pdfium.dll")
   const devExe = resolve(root, "src-tauri/target/portable-dev/niko-buddy.exe")
   const devPdfium = resolve(root, "src-tauri/target/portable-dev/pdfium/pdfium.dll")
+  const repoLicense = resolve(root, "LICENSE")
+  const repoNotices = resolve(root, "THIRD-PARTY-NOTICES.txt")
 
   it("defaults strictly to release profile even when stale portable-dev artifacts exist", () => {
     const res = resolvePortableSources({
@@ -48,6 +50,8 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
 
     const outExe = resolve(root, "release-portable/niko-buddy.exe")
     const outPdfium = resolve(root, "release-portable/pdfium/pdfium.dll")
+    const outLicense = resolve(root, "release-portable/LICENSE")
+    const outNotices = resolve(root, "release-portable/THIRD-PARTY-NOTICES.txt")
     const copiedPairs = []
     const written = new Map()
     const code = await buildPortable({
@@ -55,7 +59,9 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       argv: [],
       env: {},
       fsOps: {
-        existsSync: (p) => [releaseExe, repoPdfium].includes(p) || copiedPairs.some(([, d]) => d === p),
+        existsSync: (p) =>
+          [releaseExe, repoPdfium, repoLicense, repoNotices].includes(p) ||
+          copiedPairs.some(([, d]) => d === p),
         mkdirSync: vi.fn(),
         rmSync: vi.fn(),
         renameSync: vi.fn(),
@@ -76,8 +82,12 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     expect(code).toBe(0)
     expect(copiedPairs).toContainEqual([releaseExe, outExe])
     expect(copiedPairs).toContainEqual([repoPdfium, outPdfium])
+    expect(copiedPairs).toContainEqual([repoLicense, outLicense])
+    expect(copiedPairs).toContainEqual([repoNotices, outNotices])
     const manifest = JSON.parse(written.get(resolve(root, "release-portable/version-info.json")))
     expect(manifest.includesPdfium).toBe(true)
+    expect(manifest.includesLicense).toBe(true)
+    expect(manifest.includesThirdPartyNotices).toBe(true)
   })
 
   it("fails closed (exit 1) when target profile exe does not exist", async () => {
@@ -98,14 +108,16 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     expect(errors.join("\n")).toContain("release")
   })
 
-  it("fails closed (exit 1) when exe, pdfium, or skills cpSync throws", async () => {
+  it("fails closed (exit 1) when exe, pdfium, skills, LICENSE, or THIRD-PARTY-NOTICES cpSync throws", async () => {
     const skillsDir = resolve(root, "skills")
     const outExe = resolve(root, "release-portable/niko-buddy.exe")
     const outPdfium = resolve(root, "release-portable/pdfium/pdfium.dll")
     const outSkills = resolve(root, "release-portable/skills")
+    const outLicense = resolve(root, "release-portable/LICENSE")
+    const outNotices = resolve(root, "release-portable/THIRD-PARTY-NOTICES.txt")
 
     const makeFs = (failDest) => ({
-      existsSync: (p) => [releaseExe, releasePdfium, skillsDir].includes(p),
+      existsSync: (p) => [releaseExe, releasePdfium, skillsDir, repoLicense, repoNotices].includes(p),
       mkdirSync: vi.fn(),
       rmSync: vi.fn(),
       renameSync: vi.fn(),
@@ -117,7 +129,7 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       }),
     })
 
-    for (const failDest of [outExe, outPdfium, outSkills]) {
+    for (const failDest of [outExe, outPdfium, outSkills, outLicense, outNotices]) {
       const errors = []
       const fsOps = makeFs(failDest)
       const code = await buildPortable({
@@ -135,11 +147,41 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     }
   })
 
+  it("SEC-09: fails closed (exit 1) when repo LICENSE or THIRD-PARTY-NOTICES.txt is missing", async () => {
+    for (const missingFile of [repoLicense, repoNotices]) {
+      const errors = []
+      const present = new Set([releaseExe, releasePdfium, repoLicense, repoNotices])
+      present.delete(missingFile)
+      const code = await buildPortable({
+        root,
+        argv: [],
+        env: {},
+        fsOps: {
+          existsSync: (p) => present.has(p),
+          mkdirSync: vi.fn(),
+          rmSync: vi.fn(),
+          renameSync: vi.fn(),
+          cpSync: vi.fn(),
+          statSync: vi.fn(() => ({ size: 1024 })),
+          writeFileSync: vi.fn(),
+          readFile: vi.fn(async () => JSON.stringify({ version: "2.51.0" })),
+        },
+        log: () => {},
+        warn: () => {},
+        error: (m) => errors.push(m),
+      })
+      expect(code).toBe(1)
+      expect(errors.join("\n")).toContain("缺少必需开源合规声明文件")
+    }
+  })
+
   it("writes version-info.json with profile metadata on full success", async () => {
     const skillsDir = resolve(root, "skills")
     const outExe = resolve(root, "release-portable/niko-buddy.exe")
     const outPdfium = resolve(root, "release-portable/pdfium/pdfium.dll")
     const outSkills = resolve(root, "release-portable/skills")
+    const outLicense = resolve(root, "release-portable/LICENSE")
+    const outNotices = resolve(root, "release-portable/THIRD-PARTY-NOTICES.txt")
     const written = new Map()
     const copied = new Set()
 
@@ -148,7 +190,8 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       argv: [],
       env: {},
       fsOps: {
-        existsSync: (p) => [releaseExe, releasePdfium, skillsDir].includes(p) || copied.has(p),
+        existsSync: (p) =>
+          [releaseExe, releasePdfium, skillsDir, repoLicense, repoNotices].includes(p) || copied.has(p),
         mkdirSync: vi.fn(),
         rmSync: vi.fn(),
         renameSync: vi.fn(),
@@ -170,6 +213,8 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     expect(copied.has(outExe)).toBe(true)
     expect(copied.has(outPdfium)).toBe(true)
     expect(copied.has(outSkills)).toBe(true)
+    expect(copied.has(outLicense)).toBe(true)
+    expect(copied.has(outNotices)).toBe(true)
     const manifest = JSON.parse(written.get(resolve(root, "release-portable/version-info.json")))
     expect(manifest).toMatchObject({
       productName: "Niko Buddy",
@@ -180,12 +225,14 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       exeBytes: 42000,
       includesPdfium: true,
       includesSkills: true,
+      includesLicense: true,
+      includesThirdPartyNotices: true,
     })
   })
 
   it("fails closed with controlled exit code 1 when mkdir, stat, or writeFile throws", async () => {
     const baseFs = () => ({
-      existsSync: (p) => p === releaseExe,
+      existsSync: (p) => [releaseExe, repoLicense, repoNotices].includes(p),
       mkdirSync: vi.fn(),
       rmSync: vi.fn(),
       renameSync: vi.fn(),
@@ -219,11 +266,13 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     }
   })
 
-  it("packPortableZip fails closed when required files or PDFium dll are missing and accepts valid directory zip", () => {
+  it("packPortableZip fails closed when required files, legal notices, or PDFium dll are missing and accepts valid directory zip", () => {
     const outDir = resolve(root, "release-portable")
     const exe = resolve(outDir, "niko-buddy.exe")
     const manifest = resolve(outDir, "version-info.json")
     const skills = resolve(outDir, "skills")
+    const license = resolve(outDir, "LICENSE")
+    const notices = resolve(outDir, "THIRD-PARTY-NOTICES.txt")
     const pdfium = resolve(outDir, "pdfium/pdfium.dll")
     const zipOut = resolve(root, "release-github/niko-buddy_2.37.0_windows_X64_portable.zip")
 
@@ -235,18 +284,40 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       root,
       outDir,
       zipPath: zipOut,
-      exists: (p) => [exe, manifest, pdfium].includes(p),
+      exists: (p) => [exe, manifest, license, notices, pdfium].includes(p),
       error: () => {},
     })
     expect(missingSkills.ok).toBe(false)
     expect(missingSkills.error).toContain("skills/")
+
+    // Missing LICENSE -> fail closed (SEC-09)
+    const missingLicense = packPortableZip({
+      root,
+      outDir,
+      zipPath: zipOut,
+      exists: (p) => [exe, manifest, skills, notices, pdfium].includes(p),
+      error: () => {},
+    })
+    expect(missingLicense.ok).toBe(false)
+    expect(missingLicense.error).toContain("LICENSE")
+
+    // Missing THIRD-PARTY-NOTICES.txt -> fail closed (SEC-09)
+    const missingNotices = packPortableZip({
+      root,
+      outDir,
+      zipPath: zipOut,
+      exists: (p) => [exe, manifest, skills, license, pdfium].includes(p),
+      error: () => {},
+    })
+    expect(missingNotices.ok).toBe(false)
+    expect(missingNotices.error).toContain("THIRD-PARTY-NOTICES.txt")
 
     // Missing pdfium -> fail closed even if manifest.includesPdfium is false
     const missingPdfium = packPortableZip({
       root,
       outDir,
       zipPath: zipOut,
-      exists: (p) => [exe, manifest, skills].includes(p),
+      exists: (p) => [exe, manifest, skills, license, notices].includes(p),
       readText: () => JSON.stringify({ version: "2.37.0", includesPdfium: false }),
       error: () => {},
     })
@@ -259,7 +330,7 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
       outDir,
       zipPath: zipOut,
       platform: "win32",
-      exists: (p) => [exe, manifest, skills, pdfium, zipOut].includes(p),
+      exists: (p) => [exe, manifest, skills, license, notices, pdfium, zipOut].includes(p),
       readText: () => JSON.stringify({ version: "2.37.0", includesPdfium: true }),
       mkdir: vi.fn(),
       rm: vi.fn(),

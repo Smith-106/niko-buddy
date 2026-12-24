@@ -3,6 +3,7 @@
 
 import { create } from "zustand"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 /** Discriminator for the kind of content being imported. */
 export type ImportProgressKind = "chapter" | "outline" | "outline_generation" | "outline_refinement" | "batch_extraction"
@@ -139,3 +140,17 @@ export const useImportProgressStore = create<ImportProgressState>((set, get) => 
     return candidates[0] ?? null
   },
 }))
+
+registerProjectResetCallback("stores:import-progress", () => {
+  const { tasks } = useImportProgressStore.getState()
+  for (const task of tasks) {
+    if (
+      (task.status === "running" || task.status === "pending") &&
+      task.abortController &&
+      !task.abortController.signal.aborted
+    ) {
+      task.abortController.abort()
+    }
+  }
+  useImportProgressStore.setState({ tasks: [] })
+})

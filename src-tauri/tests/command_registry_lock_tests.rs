@@ -83,6 +83,7 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ),
         ("vault_get_secret", json!({"key": "llm-key:demo"})),
         ("vault_has_secret", json!({"key": "llm-key:demo"})),
+        ("vault_has_any_llm_key", json!({})),
         ("vault_delete_secret", json!({"key": "llm-key:demo"})),
         ("mcp_server_start", json!({})),
         ("mcp_server_stop", json!({})),

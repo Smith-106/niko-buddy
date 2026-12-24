@@ -8,6 +8,10 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::sync_target::sync_target_retry::{
+    is_retryable_http_status, is_retryable_reqwest_error, retry_async_with_backoff, RetryPolicy,
+    RetryStep,
+};
 use super::sync_target::{assert_remote_key_allowed, SyncTarget, REMOTE_MANIFEST_FILE};
 use super::sync_target_decision::redact_sync_url;
 use super::sync_target_decision_config::validate_webdav_endpoint_url;
@@ -141,6 +145,7 @@ pub struct WebDavTarget {
     credential_ref: String,
     /// 单次同步周期内的瞬态内存凭据缓存（随 WebDavTarget 实例生命周期销毁，避免周期内百次重复 Keyring RPC）。
     cached_auth: tokio::sync::OnceCell<String>,
+    retry_policy: RetryPolicy,
     #[cfg(test)]
     allow_loopback_for_test: bool,
     #[cfg(test)]
@@ -155,11 +160,18 @@ impl WebDavTarget {
             root: root.trim_matches('/').to_string(),
             credential_ref: credential_ref.to_string(),
             cached_auth: tokio::sync::OnceCell::new(),
+            retry_policy: RetryPolicy::default(),
             #[cfg(test)]
             allow_loopback_for_test: false,
             #[cfg(test)]
             auth_override_for_test: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = policy;
+        self
     }
 
     #[cfg(test)]
@@ -565,89 +577,285 @@ pub(crate) fn parse_propfind_hrefs(xml: &str, endpoint: &str) -> Result<Vec<Stri
 
 impl SyncTarget for WebDavTarget {
     async fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        // 先校验端点与 DNS/SSRF，再读取凭据，防止 SSRF 端点触发凭据库访问。
+        let _ = self.pinned_http_client().await?;
         let method =
             reqwest::Method::from_bytes(b"PROPFIND").ctx("[sync_target] PROPFIND method failed")?;
+        let method_ref = &method;
         let url = self.url_for(path);
+        let url_ref = url.as_str();
         let redacted = redact_sync_url(&url);
-        let (client, cache_key) = self.pinned_http_client().await?;
+        let redacted_ref = redacted.as_str();
         let auth = self.authorization().await?;
-        let response = client
-            .request(method, &url)
-            .header("Authorization", auth)
-            .header("Depth", "1")
-            .send()
-            .await
-            .map_err(|e| {
-                evict_cached_webdav_client(&cache_key);
-                format!(
-                    "[sync_target] PROPFIND {redacted} failed: {}",
-                    e.without_url()
+        let auth_ref = auth.as_str();
+        let endpoint_ref = self.endpoint.as_str();
+        retry_async_with_backoff(
+            self.retry_policy.max_attempts,
+            self.retry_policy.base_delay_ms,
+            move |attempt| async move {
+                let (client, cache_key) = match self.pinned_http_client().await {
+                    Ok(pair) => pair,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                let response = match client
+                    .request(method_ref.clone(), url_ref)
+                    .header("Authorization", auth_ref)
+                    .header("Depth", "1")
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        evict_cached_webdav_client(&cache_key);
+                        let retryable = is_retryable_reqwest_error(&e);
+                        let msg = format!(
+                            "[sync_target] PROPFIND {redacted_ref} failed: {}",
+                            e.without_url()
+                        );
+                        return if retryable {
+                            log::warn!(
+                                "[sync_target] transient WebDAV PROPFIND error (attempt {attempt}): {msg}"
+                            );
+                            RetryStep::Retry(msg)
+                        } else {
+                            RetryStep::FailFast(msg)
+                        };
+                    }
+                };
+                let status = response.status();
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                if let Err(err) =
+                    validate_propfind_response(status, content_type.as_deref(), redacted_ref)
+                {
+                    return if is_retryable_http_status(status.as_u16()) {
+                        log::warn!(
+                            "[sync_target] retryable WebDAV PROPFIND status {} (attempt {attempt}): {err}",
+                            status.as_u16()
+                        );
+                        RetryStep::Retry(err)
+                    } else {
+                        RetryStep::FailFast(err)
+                    };
+                }
+                let bytes = match read_response_bounded(
+                    response,
+                    SYNC_MAX_METADATA_BYTES,
+                    "PROPFIND",
                 )
-            })?;
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        validate_propfind_response(status, content_type.as_deref(), &redacted)?;
-        let bytes = read_response_bounded(response, SYNC_MAX_METADATA_BYTES, "PROPFIND").await?;
-        let body = String::from_utf8(bytes).ctx("[sync_target] PROPFIND body is not UTF-8")?;
-        parse_propfind_hrefs(&body, &self.endpoint)
+                .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                let body = match String::from_utf8(bytes)
+                    .ctx("[sync_target] PROPFIND body is not UTF-8")
+                {
+                    Ok(body) => body,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                match parse_propfind_hrefs(&body, endpoint_ref) {
+                    Ok(hrefs) => RetryStep::Done(hrefs),
+                    Err(err) => RetryStep::FailFast(err),
+                }
+            },
+        )
+        .await
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        let _ = self.pinned_http_client().await?;
         let url = self.url_for(path);
+        let url_ref = url.as_str();
         let redacted = redact_sync_url(&url);
-        let (client, cache_key) = self.pinned_http_client().await?;
+        let redacted_ref = redacted.as_str();
         let auth = self.authorization().await?;
-        let response = client
-            .get(&url)
-            .header("Authorization", auth)
-            .send()
-            .await
-            .map_err(|e| {
-                evict_cached_webdav_client(&cache_key);
-                format!("[sync_target] GET {redacted} failed: {}", e.without_url())
-            })?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "[sync_target] GET {redacted} returned {}",
-                response.status()
-            ));
-        }
+        let auth_ref = auth.as_str();
         let max_bytes = if path.ends_with(REMOTE_MANIFEST_FILE) {
             SYNC_MAX_METADATA_BYTES
         } else {
             SYNC_MAX_BLOB_BYTES
         };
-        read_response_bounded(response, max_bytes, "GET").await
+        retry_async_with_backoff(
+            self.retry_policy.max_attempts,
+            self.retry_policy.base_delay_ms,
+            move |attempt| async move {
+                let (client, cache_key) = match self.pinned_http_client().await {
+                    Ok(pair) => pair,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                let response = match client
+                    .get(url_ref)
+                    .header("Authorization", auth_ref)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        evict_cached_webdav_client(&cache_key);
+                        let retryable = is_retryable_reqwest_error(&e);
+                        let msg = format!(
+                            "[sync_target] GET {redacted_ref} failed: {}",
+                            e.without_url()
+                        );
+                        return if retryable {
+                            log::warn!(
+                                "[sync_target] transient WebDAV GET error (attempt {attempt}): {msg}"
+                            );
+                            RetryStep::Retry(msg)
+                        } else {
+                            RetryStep::FailFast(msg)
+                        };
+                    }
+                };
+                let status = response.status();
+                if !status.is_success() {
+                    let msg = format!("[sync_target] GET {redacted_ref} returned {status}");
+                    return if is_retryable_http_status(status.as_u16()) {
+                        log::warn!(
+                            "[sync_target] retryable WebDAV GET status {} (attempt {attempt}): {msg}",
+                            status.as_u16()
+                        );
+                        RetryStep::Retry(msg)
+                    } else {
+                        RetryStep::FailFast(msg)
+                    };
+                }
+                match read_response_bounded(response, max_bytes, "GET").await {
+                    Ok(bytes) => RetryStep::Done(bytes),
+                    Err(err) => RetryStep::FailFast(err),
+                }
+            },
+        )
+        .await
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         assert_remote_key_allowed(path)?;
+        let _ = self.pinned_http_client().await?;
         let url = self.url_for(path);
+        let url_ref = url.as_str();
         let redacted = redact_sync_url(&url);
-        let (client, cache_key) = self.pinned_http_client().await?;
+        let redacted_ref = redacted.as_str();
         let auth = self.authorization().await?;
-        let response = client
-            .put(&url)
-            .header("Authorization", auth)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .map_err(|e| {
-                evict_cached_webdav_client(&cache_key);
-                format!("[sync_target] PUT {redacted} failed: {}", e.without_url())
-            })?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "[sync_target] PUT {redacted} returned {}",
-                response.status()
-            ));
-        }
-        Ok(())
+        let auth_ref = auth.as_str();
+        retry_async_with_backoff(
+            self.retry_policy.max_attempts,
+            self.retry_policy.base_delay_ms,
+            move |attempt| async move {
+                let (client, cache_key) = match self.pinned_http_client().await {
+                    Ok(pair) => pair,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                let response = match client
+                    .put(url_ref)
+                    .header("Authorization", auth_ref)
+                    .header("Content-Type", "application/octet-stream")
+                    .body(bytes.to_vec())
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        evict_cached_webdav_client(&cache_key);
+                        let retryable = is_retryable_reqwest_error(&e);
+                        let msg = format!(
+                            "[sync_target] PUT {redacted_ref} failed: {}",
+                            e.without_url()
+                        );
+                        return if retryable {
+                            log::warn!(
+                                "[sync_target] transient WebDAV PUT error (attempt {attempt}): {msg}"
+                            );
+                            RetryStep::Retry(msg)
+                        } else {
+                            RetryStep::FailFast(msg)
+                        };
+                    }
+                };
+                let status = response.status();
+                if !status.is_success() {
+                    let msg = format!("[sync_target] PUT {redacted_ref} returned {status}");
+                    return if is_retryable_http_status(status.as_u16()) {
+                        log::warn!(
+                            "[sync_target] retryable WebDAV PUT status {} (attempt {attempt}): {msg}",
+                            status.as_u16()
+                        );
+                        RetryStep::Retry(msg)
+                    } else {
+                        RetryStep::FailFast(msg)
+                    };
+                }
+                RetryStep::Done(())
+            },
+        )
+        .await
+    }
+
+    async fn exists(&self, path: &str) -> Result<bool, String> {
+        assert_remote_key_allowed(path)?;
+        let _ = self.pinned_http_client().await?;
+        let url = self.url_for(path);
+        let url_ref = url.as_str();
+        let redacted = redact_sync_url(&url);
+        let redacted_ref = redacted.as_str();
+        let auth = self.authorization().await?;
+        let auth_ref = auth.as_str();
+        retry_async_with_backoff(
+            self.retry_policy.max_attempts,
+            self.retry_policy.base_delay_ms,
+            move |attempt| async move {
+                let (client, cache_key) = match self.pinned_http_client().await {
+                    Ok(pair) => pair,
+                    Err(err) => return RetryStep::FailFast(err),
+                };
+                let response = match client
+                    .head(url_ref)
+                    .header("Authorization", auth_ref)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        evict_cached_webdav_client(&cache_key);
+                        let retryable = is_retryable_reqwest_error(&e);
+                        let msg = format!(
+                            "[sync_target] HEAD {redacted_ref} failed: {}",
+                            e.without_url()
+                        );
+                        return if retryable {
+                            log::warn!(
+                                "[sync_target] transient WebDAV HEAD error (attempt {attempt}): {msg}"
+                            );
+                            RetryStep::Retry(msg)
+                        } else {
+                            RetryStep::FailFast(msg)
+                        };
+                    }
+                };
+                let status = response.status();
+                if status.is_success() {
+                    return RetryStep::Done(true);
+                }
+                if matches!(status.as_u16(), 404 | 405 | 501) {
+                    return RetryStep::Done(false);
+                }
+                let msg = format!("[sync_target] HEAD {redacted_ref} returned {status}");
+                if is_retryable_http_status(status.as_u16()) {
+                    log::warn!(
+                        "[sync_target] retryable WebDAV HEAD status {} (attempt {attempt}): {msg}",
+                        status.as_u16()
+                    );
+                    RetryStep::Retry(msg)
+                } else {
+                    RetryStep::FailFast(msg)
+                }
+            },
+        )
+        .await
     }
 }
 

@@ -1103,3 +1103,102 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
         Some(ext_origin)
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn clipper_returns_423_with_cors_when_app_is_locked_and_allows_after_unlock() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    assert!(crate::app_lock::is_currently_locked());
+
+    let proj_dir = make_temp_project("app-lock-423");
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted
+        .add_root(&proj_dir.to_string_lossy())
+        .expect("register trusted workspace");
+    let srv = spawn_clipper_server("clip-lock-token", trusted).await;
+    let ext_origin = "chrome-extension://dddddddddddddddddddddddddddddddd";
+
+    // 1. 锁定态下 /clipper/status、/clipper/projects、/clipper/clip 均返回 423 并保留合法 CORS 头
+    let resp_status = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer clip-lock-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_status.status().as_u16(), 423);
+    assert_eq!(
+        resp_status
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(ext_origin)
+    );
+    let status_body: serde_json::Value = resp_status.json().await.unwrap();
+    assert_eq!(status_body["ok"], json!(false));
+    assert_eq!(
+        status_body["error"],
+        json!("APP_LOCKED: application is locked")
+    );
+
+    let resp_projects = srv
+        .client
+        .get(format!("{}/clipper/projects", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer clip-lock-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_projects.status().as_u16(), 423);
+    assert_eq!(
+        resp_projects
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(ext_origin)
+    );
+
+    let resp_clip = srv
+        .client
+        .post(format!("{}/clipper/clip", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer clip-lock-token")
+        .json(&json!({
+            "title": "Blocked While Locked",
+            "url": "https://example.com/locked",
+            "content": "must not be written",
+            "projectPath": proj_dir.to_string_lossy(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_clip.status().as_u16(), 423);
+    assert!(!proj_dir.join("sources").exists());
+
+    // 2. 恶意第三方 Origin 在锁定态仍返回 403，不泄露锁定状态
+    let resp_evil = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", "https://evil.example")
+        .header("Authorization", "Bearer clip-lock-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_evil.status().as_u16(), 403);
+
+    // 3. 解锁后放行
+    crate::app_lock::__set_unlocked_for_test(true);
+    let resp_ok = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", ext_origin)
+        .header("Authorization", "Bearer clip-lock-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_ok.status().as_u16(), 200);
+    let ok_body: serde_json::Value = resp_ok.json().await.unwrap();
+    assert_eq!(ok_body["ok"], json!(true));
+
+    let _ = fs::remove_dir_all(&proj_dir);
+}

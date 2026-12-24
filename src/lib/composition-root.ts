@@ -12,6 +12,7 @@ import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { loadReviewItems, loadChatHistory } from "@/lib/persist"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
+import { useUpdaterStore } from "@/stores/updater-store"
 import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
 import { checkForAppUpdate } from "@/lib/app-updater"
 import { initAnalytics } from "@/lib/analytics"
@@ -122,6 +123,22 @@ function runNonBlockingTask(label: string, fn: () => unknown): void {
   } catch (err) {
     logger.warn("composition-root", `${label} failed`, { error: toErrorMessage(err) })
   }
+}
+
+function runSilentStartupUpdateCheck(): Promise<void> {
+  return checkForAppUpdate({ mode: "silent" }).then((result) => {
+    if (
+      result &&
+      (result.status === "update_available" || result.status === "portable_redirect") &&
+      result.version
+    ) {
+      useUpdaterStore.getState().setAvailableUpdate({
+        version: result.version,
+        releaseNotes: result.releaseNotes ?? null,
+        isPortable: result.status === "portable_redirect",
+      })
+    }
+  })
 }
 
 async function runInitializeApp(): Promise<void> {
@@ -256,7 +273,7 @@ async function runInitializeApp(): Promise<void> {
   } finally {
     performance.mark("app-init-end") // bench: startup latency anchor
     scheduleIdleTask(() => {
-      runNonBlockingTask("checkForAppUpdate", () => checkForAppUpdate({ mode: "silent" }))
+      runNonBlockingTask("checkForAppUpdate", () => runSilentStartupUpdateCheck())
       // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
       runNonBlockingTask("initAnalytics", () => initAnalytics())
       runNonBlockingTask("cleanupStaleProjectsAndConfigs", () => cleanupStaleProjectsAndConfigs())

@@ -254,7 +254,8 @@ async fn w3c7_webdav_pinned_client_dns_failure_and_http_matrix() {
         spawn_webdav_one_shot("500 Internal Server Error", "text/plain", b"err".to_vec()).await;
     let t_put_err = WebDavTarget::new(&u_put_err, "root", "nb:webdav:w3c7")
         .allow_loopback_for_test()
-        .with_test_auth("Basic dXNlcjpwYXNz");
+        .with_test_auth("Basic dXNlcjpwYXNz")
+        .with_retry_policy(RetryPolicy::new(1, 0));
     assert!(t_put_err.put("b/rev-1/blocks/abc", b"data").await.is_err());
 
     // 5) list() error branches: non-207, non-XML, invalid UTF-8, missing multistatus, unsafe href, cross-origin

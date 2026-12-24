@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** AppLockOverlay 行为测试（TASK-028：替代 C4 空壳）。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import {
   fireEvent,
   render,
@@ -10,10 +10,17 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils";
 import { AppLockOverlay } from "./AppLockOverlay";
+import {
+  dispatchAppLockNow,
+  notifyAppLockStateChanged,
+} from "@/lib/app-lock-idle";
+
+const APP_LOCK_IDLE_STORAGE_KEY = "niko.appLock.idleMinutes";
 
 const mocks = vi.hoisted(() => ({
   lockState: vi.fn<() => Promise<string>>(),
   verifyPassphrase: vi.fn<(p: string) => Promise<boolean>>(),
+  lockAppNow: vi.fn<() => Promise<string>>(),
   isTauri: vi.fn<() => boolean>(() => false),
 }));
 
@@ -27,6 +34,15 @@ vi.mock("@/lib/app-lock/lock-client", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/app-lock-idle", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/app-lock-idle")>();
+  return {
+    ...actual,
+    lockAppNow: mocks.lockAppNow,
+  };
+});
+
 vi.mock("@/lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/platform")>();
   return { ...actual, isTauri: mocks.isTauri };
@@ -35,12 +51,16 @@ vi.mock("@/lib/platform", async (importOriginal) => {
 beforeEach(() => {
   setupDomGlobals();
   localStorage.removeItem("qmai-app-lock-configured");
+  localStorage.removeItem(APP_LOCK_IDLE_STORAGE_KEY);
   mocks.isTauri.mockReturnValue(false);
   mocks.lockState.mockReset();
   mocks.verifyPassphrase.mockReset();
+  mocks.lockAppNow.mockReset();
+  mocks.lockAppNow.mockResolvedValue("locked");
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -312,5 +332,65 @@ describe("AppLockOverlay — 提交流程", () => {
     await waitFor(() => {
       expect(onReadyC).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("收到 niko:app-lock-now 事件时调用 app_lock_lock_now 并切回 locked 遮罩，可再次验证解锁", async () => {
+    mocks.lockAppNow.mockResolvedValueOnce("locked");
+    mocks.verifyPassphrase.mockResolvedValueOnce(true);
+    render(<AppLockOverlay initialState="unlocked" />);
+    expect(screen.queryByTestId("app-lock-overlay")).toBeNull();
+
+    dispatchAppLockNow();
+    await waitFor(() => {
+      expect(mocks.lockAppNow).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId("app-lock-input"), { target: { value: "passok12" } });
+    fireEvent.click(screen.getByTestId("app-lock-unlock"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("app-lock-overlay")).toBeNull();
+    });
+  });
+
+  it("niko:app-lock-now 调用失败时在解锁态 fail-closed 切入阻断错误遮罩", async () => {
+    mocks.lockAppNow.mockRejectedValueOnce(new Error("lock ipc failed"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    render(<AppLockOverlay initialState="unlocked" />);
+
+    dispatchAppLockNow();
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
+      expect(screen.getByTestId("app-lock-retry")).toBeTruthy();
+    });
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("解锁态挂载闲置监听器：配置 5 分钟超时后自动触发锁屏，初次设密广播后亦可自动武装", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem(APP_LOCK_IDLE_STORAGE_KEY, "5");
+    mocks.lockAppNow.mockResolvedValue("locked");
+    render(<AppLockOverlay initialState="not_configured" />);
+    expect(screen.queryByTestId("app-lock-overlay")).toBeNull();
+
+    // 模拟用户在设置页初次配置口令后进入 unlocked 态
+    act(() => {
+      notifyAppLockStateChanged("unlocked");
+    });
+
+    // 4 分钟内按键重置计时器，不锁屏
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      window.dispatchEvent(new Event("keydown"));
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+    });
+    expect(mocks.lockAppNow).not.toHaveBeenCalled();
+
+    // 再过 3 分钟无操作到达 5 分钟阈值 → 自动锁屏
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+    });
+    expect(mocks.lockAppNow).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
   });
 });

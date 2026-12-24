@@ -301,6 +301,62 @@ pub fn vault_has_secret(key: String) -> Result<bool, String> {
     Ok(vault_get_secret(key)?.is_some())
 }
 
+/// 前端经 `credential-ref-helpers.ts` 持久化至 OS 凭据库的标准 LLM / 模型 API Key 探针键集合。
+/// 仅用于只读存在性探测，绝不返回或记录任何明文密钥。
+pub const KNOWN_LLM_VAULT_PROBE_KEYS: &[&str] = &[
+    "llm-key:llmConfig:apiKey",
+    "llm-key:providerConfigs:openai.apiKey",
+    "llm-key:providerConfigs:anthropic.apiKey",
+    "llm-key:providerConfigs:google.apiKey",
+    "llm-key:providerConfigs:azure.apiKey",
+    "llm-key:providerConfigs:custom.apiKey",
+    "llm-key:providerConfigs:minimax.apiKey",
+    "llm-key:embeddingConfig:apiKey",
+    "llm-key:multimodalConfig:apiKey",
+    "llm-key:rerankConfig:apiKey",
+    "llm-key:searchApiConfig:apiKey",
+];
+
+/// 单次 `vault_has_any_llm_key` 探针允许附加的自定义 provider 候选键上限（防滥用 DoS）。
+const MAX_EXTRA_LLM_PROBE_KEYS: usize = 64;
+
+/// 安全只读查询：探测 OS 凭据库中是否存在至少一条已托管的 LLM / 模型 API Key（不泄露任何明文）。
+///
+/// 先对调用方可选提供的额外候选键逐条执行 `validate_webview_vault_key` 白名单校验，
+/// 再按候选键与 `KNOWN_LLM_VAULT_PROBE_KEYS` 顺序探测存在性。
+pub fn vault_has_any_llm_key_with_extra(extra_keys: Option<&[String]>) -> Result<bool, String> {
+    if let Some(keys) = extra_keys {
+        if keys.len() > MAX_EXTRA_LLM_PROBE_KEYS {
+            return Err(format!(
+                "[credential_vault] too many extra probe keys (max {MAX_EXTRA_LLM_PROBE_KEYS})"
+            ));
+        }
+        for key in keys {
+            validate_webview_vault_key(key)?;
+        }
+    }
+    let mut checked = std::collections::HashSet::new();
+    if let Some(keys) = extra_keys {
+        for key in keys {
+            let trimmed = key.trim();
+            if checked.insert(trimmed) && vault_has_secret(trimmed.to_string())? {
+                return Ok(true);
+            }
+        }
+    }
+    for &key in KNOWN_LLM_VAULT_PROBE_KEYS {
+        if checked.insert(key) && vault_has_secret(key.to_string())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 安全只读查询：探测内置标准 LLM / 模型 API Key 命名空间中是否存在任意已托管凭据。
+pub fn vault_has_any_llm_key() -> Result<bool, String> {
+    vault_has_any_llm_key_with_extra(None)
+}
+
 /// 删除凭据；不存在返回 `false`。
 pub fn vault_delete_secret(key: String) -> Result<bool, String> {
     let account = account_for(&key)?;
@@ -345,6 +401,29 @@ pub mod api {
             super::validate_webview_vault_key(&key)?;
             crate::panic_guard::run_guarded_blocking("vault_has_secret", move || {
                 super::vault_has_secret(key)
+            })
+            .await
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn vault_has_any_llm_key(extra_keys: Option<Vec<String>>) -> Result<bool, String> {
+        crate::panic_guard::run_guarded_async("vault_has_any_llm_key", async move {
+            crate::app_lock::require_unlocked_async().await?;
+            if let Some(ref keys) = extra_keys {
+                if keys.len() > super::MAX_EXTRA_LLM_PROBE_KEYS {
+                    return Err(format!(
+                        "[credential_vault] too many extra probe keys (max {})",
+                        super::MAX_EXTRA_LLM_PROBE_KEYS
+                    ));
+                }
+                for key in keys {
+                    super::validate_webview_vault_key(key)?;
+                }
+            }
+            crate::panic_guard::run_guarded_blocking("vault_has_any_llm_key", move || {
+                super::vault_has_any_llm_key_with_extra(extra_keys.as_deref())
             })
             .await
         })

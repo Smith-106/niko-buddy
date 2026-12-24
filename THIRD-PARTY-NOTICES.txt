@@ -1,0 +1,168 @@
+================================================================================
+Niko Buddy — Third-Party Software Notices and Attribution
+================================================================================
+
+Application: niko-buddy 2.51.0
+Application License: GPL-3.0-only (see accompanying LICENSE file)
+Generator: scripts/gen-third-party-notices.mjs (deterministic; regenerate via node scripts/gen-third-party-notices.mjs)
+
+This distribution incorporates or bundles third-party open-source software
+components. Each component remains subject to its respective license terms and
+copyright notices summarized below.
+
+--------------------------------------------------------------------------------
+1. Bundled Prebuilt Native Library: PDFium (bblanchon/pdfium-binaries)
+--------------------------------------------------------------------------------
+Component: pdfium-binaries
+Release Tag: chromium/8206
+License: Apache-2.0
+Upstream Sources:
+  - https://pdfium.googlesource.com/pdfium/
+  - https://github.com/bblanchon/pdfium-binaries
+Pinned Windows x64 pdfium.dll SHA-256: 5a0723ec5688592620ffa437f60a018aedaa0cf112c2ccd9504427c14f20033f
+Pinned Release Archive SHA-256 Digests:
+  - pdfium-linux-x64.tgz: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
+  - pdfium-mac-arm64.tgz: ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45
+  - pdfium-mac-x64.tgz: db2e919b147fb3135ee7a8c4ee6266facf0639c29c15f4b057b13d57a0101122
+  - pdfium-win-x64.tgz: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
+
+Apache License 2.0 Notice (PDFium):
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at:
+    http://www.apache.org/licenses/LICENSE-2.0
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+PDFium Embedded Third-Party Attributions:
+  * Chromium / PDFium (Apache-2.0 / BSD-3-Clause)
+    Upstream: https://pdfium.googlesource.com/pdfium/
+    Notice: Copyright 2014 The PDFium Authors / The Chromium Authors. All rights reserved.
+  * FreeType (FTL (FreeType License) / GPL-2.0-or-later)
+    Upstream: https://freetype.org/
+    Notice: Portions of this software are copyright The FreeType Project (www.freetype.org). All rights reserved.
+  * OpenJPEG (BSD-2-Clause)
+    Upstream: https://www.openjpeg.org/
+    Notice: Copyright (c) 2002-2014 Universite catholique de Louvain (UCL) and OpenJPEG Contributors.
+  * Little CMS (LCMS / lcms2) (MIT)
+    Upstream: https://www.littlecms.com/
+    Notice: Copyright (c) 1998-2024 Marti Maria Saguer. Permission granted under the MIT License.
+  * libjpeg-turbo (IJG / BSD-3-Clause / Zlib)
+    Upstream: https://libjpeg-turbo.org/
+    Notice: Copyright (c) The libjpeg-turbo Project and the Independent JPEG Group (IJG).
+  * libpng (libpng-2.0)
+    Upstream: http://www.libpng.org/pub/png/libpng.html
+    Notice: Copyright (c) PNG Reference Library Authors.
+  * zlib (Zlib)
+    Upstream: https://zlib.net/
+    Notice: Copyright (c) 1995-2024 Jean-loup Gailly and Mark Adler.
+  * Anti-Grain Geometry (AGG) (BSD-3-Clause / MIT)
+    Upstream: https://sourceforge.net/projects/agg/
+    Notice: Copyright (c) 2002-2005 Maxim Shemanarev (McSeem).
+
+--------------------------------------------------------------------------------
+2. Frontend / JavaScript Runtime Dependencies (package.json, 48 direct packages)
+--------------------------------------------------------------------------------
+- @base-ui/react @ 1.3.0 (range: ^1.3.0) | License: MIT
+- @dnd-kit/core @ 6.3.1 (range: ^6.3.1) | License: MIT
+- @dnd-kit/sortable @ 8.0.0 (range: ^8.0.0) | License: MIT
+- @dnd-kit/utilities @ 3.2.2 (range: ^3.2.2) | License: MIT
+- @fontsource-variable/geist @ 5.2.8 (range: ^5.2.8) | License: OFL-1.1
+- @milkdown/kit @ 7.22.3 (range: ^7.20.0) | License: MIT
+- @milkdown/plugin-math @ 7.5.9 (range: ^7.5.9) | License: MIT
+- @milkdown/react @ 7.22.3 (range: ^7.20.0) | License: MIT
+- @milkdown/theme-nord @ 7.20.0 (range: ^7.20.0) | License: MIT
+- @monaco-editor/react @ 4.6.0 (range: ^4.6.0) | License: MIT
+- @radix-ui/react-dialog @ 1.1.19 (range: ^1.1.19) | License: MIT
+- @react-sigma/core @ 5.0.6 (range: ^5.0.6) | License: MIT
+- @sigma/edge-curve @ 3.1.0 (range: ^3.1.0) | License: MIT
+- @tanstack/react-virtual @ 3.14.6 (range: ^3.14.6) | License: MIT
+- @tauri-apps/api @ 2.12.5 (range: ~2.12.0) | License: Apache-2.0 OR MIT
+- @tauri-apps/plugin-opener @ 2.5.4 (range: ^2.5.4) | License: MIT OR Apache-2.0
+- @tauri-apps/plugin-store @ 2.4.3 (range: ^2.4.3) | License: MIT OR Apache-2.0
+- @tauri-apps/plugin-updater @ 2.14.1 (range: ~2.14.1) | License: MIT OR Apache-2.0
+- @xyflow/react @ 13.1.0 (range: ^13.1.0) | License: MIT
+- class-variance-authority @ 0.7.1 (range: ^0.7.1) | License: Apache-2.0
+- clsx @ 2.1.1 (range: ^2.1.1) | License: MIT
+- echarts @ 6.1.0 (range: ^6.1.0) | License: Apache-2.0
+- fast-diff @ 1.3.0 (range: ^1.3.0) | License: Apache-2.0
+- graphology @ 0.26.0 (range: ^0.26.0) | License: MIT
+- graphology-communities-louvain @ 2.0.2 (range: ^2.0.2) | License: MIT
+- graphology-layout-forceatlas2 @ 0.10.1 (range: ^0.10.1) | License: MIT
+- i18next @ 26.7.2 (range: ^26.0.3) | License: MIT
+- js-yaml @ 4.3.2 (range: ^4.1.1) | License: MIT
+- jsonrepair @ 3.15.0 (range: ^3.15.0) | License: ISC
+- katex @ 0.18.2 (range: 0.18.2) | License: MIT
+- lucide-react @ 1.7.0 (range: ^1.7.0) | License: ISC
+- mermaid @ 11.17.2 (range: ^11.14.0) | License: MIT
+- monaco-editor @ 0.52.0 (range: ^0.52.0) | License: MIT
+- pangu @ 11.0.0 (range: ^11.0.0) | License: MIT
+- pinyin-pro @ 3.28.1 (range: ^3.28.1) | License: MIT
+- react @ 19.2.4 (range: ^19.0.0) | License: MIT
+- react-dom @ 19.2.4 (range: ^19.0.0) | License: MIT
+- react-i18next @ 17.0.2 (range: ^17.0.2) | License: MIT
+- react-markdown @ 10.1.0 (range: ^10.1.0) | License: MIT
+- rehype-katex @ 7.0.1 (range: ^7.0.1) | License: MIT
+- remark-gfm @ 4.0.1 (range: ^4.0.1) | License: MIT
+- remark-math @ 6.0.0 (range: ^6.0.0) | License: MIT
+- sigma @ 3.0.2 (range: ^3.0.2) | License: MIT
+- tailwind-merge @ 3.5.0 (range: ^3.5.0) | License: MIT
+- tailwindcss @ 4.3.1 (range: ^4.3.1) | License: MIT
+- tw-animate-css @ 1.4.0 (range: ^1.4.0) | License: MIT
+- zod @ 4.6.7 (range: 4.6.7) | License: MIT
+- zustand @ 5.1.0 (range: ^5.0.12) | License: MIT
+
+--------------------------------------------------------------------------------
+3. Desktop / Rust Runtime Dependencies (src-tauri/Cargo.toml, 43 direct crates)
+--------------------------------------------------------------------------------
+- arrow-array @ 57.3.1 (range: 57)
+- arrow-schema @ 57.3.1 (range: 57)
+- axum @ 0.8.9 (range: 0.8)
+- base64 @ 0.21.7, 0.22.1, 0.23.1 (range: 0.22)
+- calamine @ 0.39.0 (range: 0.39.0)
+- cfb @ 0.14.0, 0.16.0, 0.7.3 (range: 0.7.3)
+- chrono @ 0.4.44 (range: 0.4)
+- encoding_rs @ 0.8.35 (range: 0.8.35)
+- flate2 @ 1.1.9 (range: 1)
+- futures @ 0.3.32 (range: 0.3)
+- half @ 2.7.1 (range: 2)
+- image @ 0.25.10 (range: 0.25)
+- keepawake @ 0.6.1 (range: 0.6) [target: cfg(target_os = "macos")]
+- keyring @ 4.2.0 (range: 4.2.0)
+- lancedb @ 0.27.2 (range: 0.27.2)
+- log @ 0.4.29 (range: 0.4)
+- md-5 @ 0.10.6 (range: 0.10)
+- notify @ 8.2.0 (range: 8)
+- pdfium-render @ 0.9.1 (range: 0.9)
+- petgraph @ 0.8.3 (range: 0.8)
+- reqwest @ 0.12.28, 0.13.3 (range: 0.12)
+- ring @ 0.17.14 (range: 0.17)
+- rusqlite @ 0.43.0 (range: 0.43)
+- serde @ 1.0.228 (range: 1)
+- serde_json @ 1.0.157 (range: 1.0.157)
+- sha2 @ 0.10.9, 0.11.0 (range: 0.10)
+- subtle @ 2.6.1 (range: 2.6)
+- tauri @ 2.12.7 (range: 2)
+- tauri-plugin-dialog @ 2.7.1 (range: 2.7.1)
+- tauri-plugin-log @ 2.9.0 (range: 2)
+- tauri-plugin-mcp-bridge @ 0.13.3 (range: 0.13.3) [optional]
+- tauri-plugin-opener @ 2.5.4 (range: 2)
+- tauri-plugin-single-instance @ 2.4.2 (range: 2)
+- tauri-plugin-store @ 2.4.3 (range: 2.4.2)
+- tauri-plugin-updater @ 2.14.1 (range: 2.14.1)
+- tauri-plugin-window-state @ 2.4.1 (range: 2)
+- tokio @ 1.54.1 (range: 1)
+- toml @ 0.8.2, 1.1.2+spec-1.1.0 (range: 0.8)
+- uuid @ 1.23.1 (range: 1)
+- walkdir @ 2.5.0 (range: 2)
+- which @ 7.0.3 (range: 7)
+- windows @ 0.61.3, 0.62.2 (range: 0.62) [target: cfg(windows)]
+- zip @ 9.1.2 (range: 9)
+
+--------------------------------------------------------------------------------
+4. License Compliance & Source Offer
+--------------------------------------------------------------------------------
+The complete GPL-3.0-only license text for Niko Buddy is distributed alongside
+this file in LICENSE. For full transitive dependency inventories, refer to the
+repository package-lock.json, src-tauri/Cargo.lock, and SPDX SBOM artifacts.

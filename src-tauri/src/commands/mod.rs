@@ -13,6 +13,7 @@ pub(crate) mod antigravity_acp_types;
 pub(crate) mod antigravity_cli;
 pub(crate) mod antigravity_subagent;
 pub(crate) mod antigravity_subagent_path;
+pub(crate) mod app_runtime_info;
 pub(crate) mod backup;
 pub(crate) mod backup_sanitize;
 pub(crate) mod backup_stage;

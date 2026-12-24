@@ -4153,3 +4153,75 @@ async fn underscore_naming_rewrites_text_results_errors_and_rejects_bad_http_par
 
     server.stop();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn http_mcp_returns_423_when_app_is_locked_and_allows_after_unlock() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    assert!(crate::app_lock::is_currently_locked());
+
+    let server = start_test_server().await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback reqwest client");
+    let url = format!("http://127.0.0.1:{}/mcp", server.port);
+
+    // 1. 锁定态 POST /mcp 与 DELETE /mcp 一律返回 423 Locked
+    let locked_post = client
+        .post(&url)
+        .bearer_auth("secret-token")
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+        .send()
+        .await
+        .expect("locked POST /mcp");
+    assert_eq!(locked_post.status().as_u16(), 423);
+    let locked_post_body: Value = locked_post.json().await.expect("locked post body");
+    assert_eq!(locked_post_body["ok"], json!(false));
+    assert_eq!(
+        locked_post_body["error"],
+        json!("APP_LOCKED: application is locked")
+    );
+
+    let locked_delete = client
+        .delete(&url)
+        .bearer_auth("secret-token")
+        .send()
+        .await
+        .expect("locked DELETE /mcp");
+    assert_eq!(locked_delete.status().as_u16(), 423);
+    let locked_delete_body: Value = locked_delete.json().await.expect("locked delete body");
+    assert_eq!(locked_delete_body["ok"], json!(false));
+    assert_eq!(
+        locked_delete_body["error"],
+        json!("APP_LOCKED: application is locked")
+    );
+
+    // 2. 解锁后恢复正常放行
+    crate::app_lock::__set_unlocked_for_test(true);
+    assert!(!crate::app_lock::is_currently_locked());
+    let unlocked_post = client
+        .post(&url)
+        .bearer_auth("secret-token")
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize" }))
+        .send()
+        .await
+        .expect("unlocked POST /mcp");
+    assert_eq!(unlocked_post.status().as_u16(), 200);
+    assert!(unlocked_post.headers().get("mcp-session-id").is_some());
+
+    // 3. 主动调用 app_lock_lock_now 后立即再次阻断为 423
+    assert_eq!(
+        crate::app_lock::app_lock_lock_now().unwrap(),
+        crate::app_lock::LockState::Locked
+    );
+    let relocked_post = client
+        .post(&url)
+        .bearer_auth("secret-token")
+        .json(&json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }))
+        .send()
+        .await
+        .expect("relocked POST /mcp");
+    assert_eq!(relocked_post.status().as_u16(), 423);
+
+    server.stop();
+}

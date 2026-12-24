@@ -3,20 +3,32 @@
 
 import { useCallback, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react"
+import { KeyRound, Lock, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { buildVaultSecretKey } from "@/lib/credential-ref-helpers"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { useWikiStore } from "@/stores/wiki-store"
 import {
   MIN_PASSPHRASE_LEN,
   isPassphraseAcceptable,
   lockState,
   setPassphrase,
-  vaultHasSecret,
+  vaultHasAnyLlmKey,
   type LockState,
 } from "@/lib/app-lock/lock-client"
+import {
+  APP_LOCK_IDLE_OPTIONS,
+  APP_LOCK_STATE_CHANGED_EVENT,
+  dispatchAppLockNow,
+  getAppLockIdleMinutes,
+  normalizeAppLockIdleMinutes,
+  notifyAppLockStateChanged,
+  setAppLockIdleMinutes,
+  type AppLockIdleMinutes,
+} from "@/lib/app-lock-idle"
 
 type UiLockState = LockState | "loading" | "unavailable"
 
@@ -148,12 +160,33 @@ function AppLockPassphraseForm({
   )
 }
 
-/** 探测 vault 中是否已存有主 API 密钥（仅 unlocked 状态调用，失败安全降级为 null）。 */
+const BUILTIN_PROVIDER_KEYS = new Set([
+  "openai",
+  "anthropic",
+  "google",
+  "azure",
+  "custom",
+  "minimax",
+])
+
+function collectCustomProviderVaultKeys(): string[] {
+  const providerConfigs = useWikiStore.getState().providerConfigs ?? {}
+  const keys: string[] = []
+  for (const providerId of Object.keys(providerConfigs)) {
+    if (!providerId || BUILTIN_PROVIDER_KEYS.has(providerId)) continue
+    keys.push(buildVaultSecretKey("providerConfigs", `${providerId}.apiKey`))
+    if (keys.length >= 32) break
+  }
+  return keys
+}
+
+/** 探测 vault 中是否已存有任意已托管的 LLM / 模型 API 密钥（仅 unlocked 状态调用，失败安全降级为 null）。 */
 async function probeVaultApiKeyPresence(): Promise<boolean | null> {
   try {
-    return await vaultHasSecret("llm_api_key")
+    const extraKeys = collectCustomProviderVaultKeys()
+    return await vaultHasAnyLlmKey(extraKeys)
   } catch (err) {
-    logger.warn("AppLockSection", "vaultHasSecret check failed", {
+    logger.warn("AppLockSection", "vault_has_any_llm_key check failed", {
       error: toErrorMessage(err),
     })
     return null
@@ -183,6 +216,105 @@ function AppLockVaultStatusBadge({
   )
 }
 
+function AppLockHeaderStatus({
+  state,
+  vaultSecretStored,
+  onRetry,
+}: {
+  state: UiLockState
+  vaultSecretStored: boolean | null
+  onRetry: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      <span className="text-muted-foreground">
+        {t("settings.sections.dataManagement.appLock.statusLabel")}:
+      </span>
+      <span data-testid="app-lock-section-status" className="font-medium">
+        {state === "loading"
+          ? "..."
+          : state === "unavailable"
+            ? t("settings.sections.dataManagement.appLock.statusUnavailable")
+            : t(STATUS_KEY[state])}
+      </span>
+      <AppLockVaultStatusBadge
+        visible={state === "unlocked"}
+        stored={vaultSecretStored}
+        protectedText={t("settings.sections.dataManagement.appLock.vaultProtected")}
+        emptyText={t("settings.sections.dataManagement.appLock.vaultEmpty")}
+      />
+      {state === "unavailable" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="app-lock-section-retry"
+          onClick={onRetry}
+        >
+          <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
+          {t("settings.sections.dataManagement.appLock.retry")}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function AppLockUnlockedControls({
+  baseId,
+  idleMinutes,
+  onIdleMinutesChange,
+  onLockNow,
+}: {
+  baseId: string
+  idleMinutes: AppLockIdleMinutes
+  onIdleMinutesChange: (minutes: AppLockIdleMinutes) => void
+  onLockNow: () => void
+}) {
+  const { t } = useTranslation()
+  const selectId = `${baseId}-idle-minutes`
+  return (
+    <div
+      data-testid="app-lock-unlocked-controls"
+      className="flex flex-wrap items-end justify-between gap-3 rounded-md border border-border/70 bg-muted/30 p-3"
+    >
+      <div className="space-y-1">
+        <Label htmlFor={selectId}>
+          {t("settings.sections.dataManagement.appLock.idleLockLabel")}
+        </Label>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sections.dataManagement.appLock.idleLockHint")}
+        </p>
+        <select
+          id={selectId}
+          data-testid="app-lock-idle-select"
+          value={String(idleMinutes)}
+          onChange={(e) => onIdleMinutesChange(normalizeAppLockIdleMinutes(e.target.value))}
+          className="w-44 rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {APP_LOCK_IDLE_OPTIONS.map((minutes) => (
+            <option key={minutes} value={String(minutes)}>
+              {minutes === 0
+                ? t("settings.sections.dataManagement.appLock.idleLockOff")
+                : t("settings.sections.dataManagement.appLock.idleLockMinutes", { minutes })}
+            </option>
+          ))}
+        </select>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        data-testid="app-lock-lock-now"
+        onClick={onLockNow}
+      >
+        <Lock className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+        {t("settings.sections.dataManagement.appLock.lockNow")}
+      </Button>
+    </div>
+  )
+}
+
 /** 校验口令表单输入并返回错误文案（无错返回 null）。 */
 function validatePassphraseInputs(
   state: UiLockState,
@@ -205,22 +337,11 @@ function validatePassphraseInputs(
   return null
 }
 
-/**
- * 应用锁设置区：在「数据管理」设置页中查看锁状态，并在配置/轮换口令时传递 currentPassphrase。
- */
-export function AppLockSection() {
-  const { t } = useTranslation()
-  const baseId = useId()
-
-  const desktopRuntime = isTauri()
-  const [state, setState] = useState<UiLockState>(desktopRuntime ? "loading" : "not_configured")
-  const [currentPhrase, setCurrentPhrase] = useState("")
-  const [nextPhrase, setNextPhrase] = useState("")
-  const [confirmPhrase, setConfirmPhrase] = useState("")
-  const [saving, setSaving] = useState(false)
-  const [feedback, setFeedback] = useState<FeedbackState | null>(null)
-  const [vaultSecretStored, setVaultSecretStored] = useState<boolean | null>(null)
-
+function useAppLockStateSync(
+  desktopRuntime: boolean,
+  setState: React.Dispatch<React.SetStateAction<UiLockState>>,
+  setVaultSecretStored: React.Dispatch<React.SetStateAction<boolean | null>>,
+) {
   const refreshState = useCallback(async () => {
     if (!desktopRuntime) return
     setState("loading")
@@ -236,13 +357,56 @@ export function AppLockSection() {
       setState("unavailable")
       setVaultSecretStored(null)
     }
-  }, [desktopRuntime])
+  }, [desktopRuntime, setState, setVaultSecretStored])
 
   useEffect(() => {
     void refreshState()
   }, [refreshState])
 
+  useEffect(() => {
+    if (!desktopRuntime || typeof window === "undefined") return
+    const handleStateChanged = (event: Event) => {
+      const next = (event as CustomEvent<LockState>).detail
+      if (next === "locked" || next === "not_configured" || next === "unlocked") {
+        setState(next)
+        if (next !== "unlocked") {
+          setVaultSecretStored(null)
+        }
+      }
+    }
+    window.addEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged)
+    return () => {
+      window.removeEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged)
+    }
+  }, [desktopRuntime, setState, setVaultSecretStored])
+
+  return refreshState
+}
+
+/**
+ * 应用锁设置区：在「数据管理」设置页中查看锁状态，并在配置/轮换口令时传递 currentPassphrase。
+ */
+export function AppLockSection() {
+  const { t } = useTranslation()
+  const baseId = useId()
+
+  const desktopRuntime = isTauri()
+  const [state, setState] = useState<UiLockState>(desktopRuntime ? "loading" : "not_configured")
+  const [currentPhrase, setCurrentPhrase] = useState("")
+  const [nextPhrase, setNextPhrase] = useState("")
+  const [confirmPhrase, setConfirmPhrase] = useState("")
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null)
+  const [vaultSecretStored, setVaultSecretStored] = useState<boolean | null>(null)
+  const [idleMinutes, setIdleMinutes] = useState<AppLockIdleMinutes>(() => getAppLockIdleMinutes())
+
+  const refreshState = useAppLockStateSync(desktopRuntime, setState, setVaultSecretStored)
+
   const requiresCurrentInput = state === "locked" || state === "unlocked"
+
+  function handleIdleMinutesChange(minutes: AppLockIdleMinutes) {
+    setIdleMinutes(setAppLockIdleMinutes(minutes))
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -260,6 +424,7 @@ export function AppLockSection() {
       const currentArg = currentPhrase.trim() ? currentPhrase : undefined
       const updated = await setPassphrase(nextPhrase, currentArg)
       setState(updated)
+      notifyAppLockStateChanged(updated)
       if (updated === "unlocked") {
         setVaultSecretStored(await probeVaultApiKeyPresence())
       }
@@ -300,36 +465,11 @@ export function AppLockSection() {
           </p>
         </div>
         {desktopRuntime ? (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">
-              {t("settings.sections.dataManagement.appLock.statusLabel")}:
-            </span>
-            <span data-testid="app-lock-section-status" className="font-medium">
-              {state === "loading"
-                ? "..."
-                : state === "unavailable"
-                  ? t("settings.sections.dataManagement.appLock.statusUnavailable")
-                  : t(STATUS_KEY[state])}
-            </span>
-            <AppLockVaultStatusBadge
-              visible={state === "unlocked"}
-              stored={vaultSecretStored}
-              protectedText={t("settings.sections.dataManagement.appLock.vaultProtected")}
-              emptyText={t("settings.sections.dataManagement.appLock.vaultEmpty")}
-            />
-            {state === "unavailable" ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="app-lock-section-retry"
-                onClick={() => void refreshState()}
-              >
-                <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
-                {t("settings.sections.dataManagement.appLock.retry")}
-              </Button>
-            ) : null}
-          </div>
+          <AppLockHeaderStatus
+            state={state}
+            vaultSecretStored={vaultSecretStored}
+            onRetry={() => void refreshState()}
+          />
         ) : null}
       </div>
 
@@ -338,20 +478,30 @@ export function AppLockSection() {
           {t("settings.sections.dataManagement.appLock.desktopOnly")}
         </p>
       ) : (
-        <AppLockPassphraseForm
-          baseId={baseId}
-          state={state}
-          requiresCurrentInput={requiresCurrentInput}
-          currentPhrase={currentPhrase}
-          nextPhrase={nextPhrase}
-          confirmPhrase={confirmPhrase}
-          saving={saving}
-          feedback={feedback}
-          onCurrentChange={setCurrentPhrase}
-          onNextChange={setNextPhrase}
-          onConfirmChange={setConfirmPhrase}
-          onSubmit={(e) => void handleSubmit(e)}
-        />
+        <>
+          {state === "unlocked" ? (
+            <AppLockUnlockedControls
+              baseId={baseId}
+              idleMinutes={idleMinutes}
+              onIdleMinutesChange={handleIdleMinutesChange}
+              onLockNow={dispatchAppLockNow}
+            />
+          ) : null}
+          <AppLockPassphraseForm
+            baseId={baseId}
+            state={state}
+            requiresCurrentInput={requiresCurrentInput}
+            currentPhrase={currentPhrase}
+            nextPhrase={nextPhrase}
+            confirmPhrase={confirmPhrase}
+            saving={saving}
+            feedback={feedback}
+            onCurrentChange={setCurrentPhrase}
+            onNextChange={setNextPhrase}
+            onConfirmChange={setConfirmPhrase}
+            onSubmit={(e) => void handleSubmit(e)}
+          />
+        </>
       )}
     </section>
   )

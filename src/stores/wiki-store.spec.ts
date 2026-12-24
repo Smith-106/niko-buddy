@@ -490,3 +490,103 @@ describe("P0-1: setProject 跨项目 novelConfig 权限隔离（防 opt-in 开�
     expect(state().novelConfig.mainControlAutonomyMode).toBe("standard")
   })
 })
+
+describe("BUG-06: wiki-store 切项目重置补漏与全局配置保护", () => {
+  it("clearTransientTaskState 在清空 reviewRun 前先中止 reviewRunAbortController", () => {
+    const ac = new AbortController()
+    reset({
+      reviewRun: {
+        runId: "rev-bug06-1",
+        running: true,
+        chapterNumber: 4,
+        chapterTitle: "第四章",
+        startedAt: 100,
+        results: [],
+      } as never,
+      reviewRunAbortController: ac,
+    })
+
+    state().clearTransientTaskState()
+
+    expect(ac.signal.aborted).toBe(true)
+    expect(state().reviewRun).toBeNull()
+    expect(state().reviewRunAbortController).toBeNull()
+  })
+
+  it("setProject 切项目与项目重置回调均先中止审查并清空项目遗留态，同时保留 llmConfig 与 theme", async () => {
+    const { runRegisteredProjectResetCallbacks } = await import("@/lib/project-reset-registry")
+    const ac1 = new AbortController()
+    const savedLlm = {
+      ...state().llmConfig,
+      provider: "anthropic" as const,
+      model: "claude-opus-4-6",
+      apiKey: "sk-keep-me",
+    }
+
+    reset({
+      project: { id: "a", name: "书A", path: "C:/novels/a" } as never,
+      fileContent: "项目 A 的正文内容",
+      selectedReviewFilePath: "chapters/ch01.md",
+      thrilSoftGateAcknowledgedByChapter: { "1": true, "2": true },
+      selectedDismantlingProjectId: "dismantle-a",
+      reviewRun: {
+        runId: "rev-a",
+        running: true,
+        chapterNumber: 1,
+        chapterTitle: "第一章",
+        startedAt: 1,
+        results: [],
+      } as never,
+      reviewRunAbortController: ac1,
+      llmConfig: savedLlm,
+      theme: "paper-ink",
+    })
+
+    // 1) 通过项目重置注册表触发清理
+    runRegisteredProjectResetCallbacks()
+
+    expect(ac1.signal.aborted).toBe(true)
+    expect(state().reviewRun).toBeNull()
+    expect(state().reviewRunAbortController).toBeNull()
+    expect(state().fileContent).toBe("")
+    expect(state().selectedReviewFilePath).toBe("")
+    expect(state().thrilSoftGateAcknowledgedByChapter).toEqual({})
+    expect(state().selectedDismantlingProjectId).toBeNull()
+    // 应用级全局配置不受影响
+    expect(state().llmConfig).toEqual(savedLlm)
+    expect(state().theme).toBe("paper-ink")
+
+    // 2) 通过 setProject 切换到另一项目同样完整清理并中止在途审查
+    const ac2 = new AbortController()
+    reset({
+      project: { id: "a", name: "书A", path: "C:/novels/a" } as never,
+      fileContent: "再次残留的正文",
+      selectedReviewFilePath: "chapters/ch02.md",
+      thrilSoftGateAcknowledgedByChapter: { "2": true },
+      selectedDismantlingProjectId: "dismantle-a2",
+      reviewRun: {
+        runId: "rev-a2",
+        running: true,
+        chapterNumber: 2,
+        chapterTitle: "第二章",
+        startedAt: 2,
+        results: [],
+      } as never,
+      reviewRunAbortController: ac2,
+      llmConfig: savedLlm,
+      theme: "deep-blue",
+    })
+
+    state().setProject({ id: "b", name: "书B", path: "C:/novels/b" } as never)
+
+    expect(ac2.signal.aborted).toBe(true)
+    expect(state().reviewRun).toBeNull()
+    expect(state().reviewRunAbortController).toBeNull()
+    expect(state().fileContent).toBe("")
+    expect(state().selectedReviewFilePath).toBe("")
+    expect(state().thrilSoftGateAcknowledgedByChapter).toEqual({})
+    expect(state().selectedDismantlingProjectId).toBeNull()
+    expect(state().llmConfig).toEqual(savedLlm)
+    expect(state().theme).toBe("deep-blue")
+  })
+})

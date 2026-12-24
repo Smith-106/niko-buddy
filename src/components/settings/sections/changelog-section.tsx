@@ -2,13 +2,253 @@
 
 import { useState, useRef } from "react"
 import { useTranslation } from "react-i18next"
-import { RefreshCw, Download, CheckCircle, AlertCircle } from "lucide-react"
-import { allChangelog } from "@/lib/changelog"
+import type { TFunction } from "i18next"
+import { RefreshCw, Download, CheckCircle, AlertCircle, ExternalLink } from "lucide-react"
+import { allChangelog, type ChangelogEntry } from "@/lib/changelog"
 import { isTauri } from "@/lib/platform"
+import {
+  GITHUB_RELEASES_URL,
+  isNormalUpdaterExit,
+  isPortableRuntime,
+} from "@/lib/app-updater"
+import { openExternalUrl } from "@/lib/open-external-url"
 import { formatUpdateErrorMessage } from "@/lib/update-error-message"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { useUpdaterStore } from "@/stores/updater-store"
 
-type UpdateStatus = "idle" | "checking" | "up-to-date" | "available" | "downloading" | "ready" | "error"
+type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "portable"
+  | "downloading"
+  | "ready"
+  | "error"
 const COLLAPSED_CHANGELOG_ITEM_COUNT = 5
+
+interface UpdateStatusPanelProps {
+  t: TFunction
+  updateStatus: UpdateStatus
+  latestVersion: string
+  updateNotes: string
+  errorMessage: string
+  downloadProgress: number
+  onCheckUpdate: () => void
+  onOpenPortableReleases: () => void
+  onDownloadUpdate: () => void
+  onInstallNow: () => void
+}
+
+function ChangelogUpdateStatusPanel({
+  t,
+  updateStatus,
+  latestVersion,
+  updateNotes,
+  errorMessage,
+  downloadProgress,
+  onCheckUpdate,
+  onOpenPortableReleases,
+  onDownloadUpdate,
+  onInstallNow,
+}: UpdateStatusPanelProps) {
+  return (
+    <div className="rounded-lg border border-border p-4">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          disabled={updateStatus === "checking" || updateStatus === "downloading"}
+          className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <RefreshCw className={`h-4 w-4 ${updateStatus === "checking" ? "animate-spin" : ""}`} />
+          {updateStatus === "checking" ? t("settings.sections.changelog.checking") : t("settings.sections.changelog.checkUpdate")}
+        </button>
+
+        {updateStatus === "up-to-date" && (
+          <span role="status" className="inline-flex items-center gap-1.5 text-sm text-success-foreground">
+            <CheckCircle className="h-4 w-4" aria-hidden="true" />
+            {t("settings.sections.changelog.upToDate")}
+          </span>
+        )}
+
+        {updateStatus === "error" && (
+          /* v8 ignore start -- updater error alert JSX branch */
+          <span role="alert" className="inline-flex items-center gap-1.5 text-sm text-destructive">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            {errorMessage || t("settings.sections.changelog.checkFailed")}
+          </span>
+          /* v8 ignore stop */
+        )}
+      </div>
+
+      {/* Portable update redirect banner */}
+      {updateStatus === "portable" && (
+        <div
+          role="status"
+          data-testid="changelog-portable-update-notice"
+          className="mt-3 rounded-md border border-warning/60 bg-warning/10 p-3"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-foreground">
+                {t("settings.sections.changelog.portableUpdateAvailable", {
+                  version: latestVersion,
+                  defaultValue: `发现新版本：v${latestVersion}（便携版）`,
+                })}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t("settings.sections.changelog.portableUpdateHint", {
+                  defaultValue:
+                    "当前为便携版分发形态，不支持应用内自动覆盖安装。请前往 GitHub Releases 下载最新便携包并替换程序目录。",
+                })}
+              </p>
+              {updateNotes && (
+                <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{updateNotes}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="changelog-open-portable-releases"
+              onClick={onOpenPortableReleases}
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              {t("settings.sections.changelog.downloadPortable", {
+                defaultValue: "下载便携包",
+              })}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Update available banner */}
+      {updateStatus === "available" && (
+        <div role="status" className="mt-3 rounded-md border border-warning/60 bg-warning/10 p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-foreground">
+                {t("settings.sections.changelog.updateAvailable", { version: latestVersion })}
+              </p>
+              {updateNotes && (
+                <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{updateNotes}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onDownloadUpdate}
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {t("settings.sections.changelog.download")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Download progress bar */}
+      {updateStatus === "downloading" && (
+        <div className="mt-3 space-y-2">
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-muted-foreground">{t("settings.sections.changelog.downloading")}</span>
+            <span className="font-medium">{downloadProgress}%</span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-primary transition-[width] duration-300"
+              style={{ width: `${downloadProgress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Ready to install banner */}
+      {updateStatus === "ready" && (
+        <div role="status" className="mt-3 rounded-md border border-success/60 bg-success/10 p-3">
+          <p className="flex items-start gap-1.5 text-sm font-medium text-foreground">
+            <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-success-foreground" aria-hidden="true" />
+            <span>{t("settings.sections.changelog.readyToInstall")}</span>
+          </p>
+          <button
+            type="button"
+            onClick={onInstallNow}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            {t("settings.sections.changelog.installNow")}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface ChangelogHistoryListProps {
+  t: TFunction
+  entries: ChangelogEntry[]
+  lang: "en" | "zh"
+  expandedVersions: Set<string>
+  onToggleVersion: (version: string) => void
+}
+
+function ChangelogHistoryList({
+  t,
+  entries,
+  lang,
+  expandedVersions,
+  onToggleVersion,
+}: ChangelogHistoryListProps) {
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-medium text-muted-foreground">{t("settings.sections.changelog.history")}</h3>
+      {entries.map((entry) => {
+        const lines = entry.highlights[lang]
+        const isExpanded = expandedVersions.has(entry.version)
+        const hiddenCount = Math.max(0, lines.length - COLLAPSED_CHANGELOG_ITEM_COUNT)
+        const visibleLines = isExpanded ? lines : lines.slice(0, COLLAPSED_CHANGELOG_ITEM_COUNT)
+        return (
+          <div
+            key={entry.version}
+            data-changelog-version={entry.version}
+            className="rounded-lg border border-border/60 bg-muted/20 p-4"
+          >
+            <div className="flex items-baseline gap-3">
+              <span className={`rounded px-2 py-0.5 text-sm font-semibold ${
+                entry.version === __APP_VERSION__
+                  ? "bg-primary/15 text-primary"
+                  : "bg-muted text-muted-foreground"
+              }`}>
+                v{entry.version}
+              </span>
+              <span className="text-xs text-muted-foreground">{entry.date}</span>
+              {entry.version === __APP_VERSION__ && (
+                <span className="text-xs text-success-foreground">{t("settings.sections.changelog.current")}</span>
+              )}
+            </div>
+            <ul className="mt-3 space-y-2 text-sm leading-relaxed text-foreground/90">
+              {visibleLines.map((line, i) => (
+                <li key={`changelog-${line.slice(0, 32)}-${i}`} className="flex gap-2">
+                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onToggleVersion(entry.version)}
+                aria-expanded={isExpanded}
+                className="mt-3 inline-flex min-h-6 items-center rounded-sm text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {isExpanded ? t("settings.sections.changelog.collapse") : t("settings.sections.changelog.showMore", { hidden: hiddenCount })}
+              </button>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 
 /**
  * Changelog and auto-update section.
@@ -25,6 +265,7 @@ export function ChangelogSection() {
   const [updateNotes, setUpdateNotes] = useState("")
   const [errorMessage, setErrorMessage] = useState("")
   const [downloadProgress, setDownloadProgress] = useState(0)
+  const [isPortable, setIsPortable] = useState(false)
   const updateHandleRef = useRef<unknown>(null)
 
   /** Check for available updates via Tauri updater. */
@@ -38,15 +279,33 @@ export function ChangelogSection() {
     setErrorMessage("")
     setDownloadProgress(0)
     try {
-      const { check } = await import("@tauri-apps/plugin-updater")
-      const update = await check()
+      const [portable, updaterModule] = await Promise.all([
+        isPortableRuntime(),
+        import("@tauri-apps/plugin-updater"),
+      ])
+      setIsPortable(portable)
+      const update = await updaterModule.check()
       if (!update) {
+        updateHandleRef.current = null
         setUpdateStatus("up-to-date")
+        useUpdaterStore.getState().clearUpdate()
       } else {
-        setUpdateStatus("available")
+        const notes = update.body?.trim() ?? ""
         setLatestVersion(update.version)
-        setUpdateNotes(update.body?.trim() ?? "")
-        updateHandleRef.current = update
+        setUpdateNotes(notes)
+        useUpdaterStore.getState().setAvailableUpdate({
+          version: update.version,
+          releaseNotes: notes || null,
+          isPortable: portable,
+        })
+        if (portable) {
+          // 便携版严禁持有或调用应用内覆盖安装句柄
+          updateHandleRef.current = null
+          setUpdateStatus("portable")
+        } else {
+          updateHandleRef.current = update
+          setUpdateStatus("available")
+        }
       }
     } catch (err) {
       setUpdateStatus("error")
@@ -54,8 +313,32 @@ export function ChangelogSection() {
     }
   }
 
+  /** Open GitHub Releases page for portable package download. */
+  async function handleOpenPortableReleases() {
+    try {
+      await openExternalUrl(GITHUB_RELEASES_URL)
+    } catch (err) {
+      const rawMsg = toErrorMessage(err)
+      logger.error("changelog-section", "failed to open portable releases page", {
+        error: rawMsg,
+      })
+      setUpdateStatus("error")
+      setErrorMessage(
+        t("updater.openReleasesFailed", {
+          error: rawMsg,
+          defaultValue: `无法打开下载页面：${rawMsg}`,
+        }),
+      )
+    }
+  }
+
   /** Download the discovered update with progress tracking. */
   async function handleDownloadUpdate() {
+    if (isPortable) {
+      setUpdateStatus("portable")
+      return
+    }
+    if (!updateHandleRef.current) return
     setUpdateStatus("downloading")
     setDownloadProgress(0)
     try {
@@ -91,12 +374,41 @@ export function ChangelogSection() {
 
   /** Install the downloaded update (triggers app restart). */
   async function handleInstallNow() {
+    if (isPortable || !updateHandleRef.current) return
     try {
       const update = updateHandleRef.current as { install: () => Promise<void> }
       await update.install()
-    } catch {
-      // Expected: app restarts during install
+    } catch (err) {
+      const rawMsg = toErrorMessage(err)
+      if (isNormalUpdaterExit(rawMsg)) {
+        logger.info("changelog-section", "updater install triggered expected app exit", {
+          detail: rawMsg,
+        })
+        return
+      }
+      logger.error("changelog-section", "failed to install downloaded update", {
+        error: rawMsg,
+      })
+      setUpdateStatus("error")
+      setErrorMessage(
+        t("settings.sections.changelog.installFailed", {
+          error: rawMsg,
+          defaultValue: `安装更新失败：${rawMsg}`,
+        }),
+      )
     }
+  }
+
+  function handleToggleVersion(version: string) {
+    setExpandedVersions((current) => {
+      const next = new Set(current)
+      if (next.has(version)) {
+        next.delete(version)
+      } else {
+        next.add(version)
+      }
+      return next
+    })
   }
 
   return (
@@ -111,154 +423,26 @@ export function ChangelogSection() {
         </p>
       </div>
 
-      {/* Update check area */}
-      <div className="rounded-lg border border-border p-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => void handleCheckUpdate()}
-            disabled={updateStatus === "checking" || updateStatus === "downloading"}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${updateStatus === "checking" ? "animate-spin" : ""}`} />
-            {updateStatus === "checking" ? t("settings.sections.changelog.checking") : t("settings.sections.changelog.checkUpdate")}
-          </button>
+      <ChangelogUpdateStatusPanel
+        t={t}
+        updateStatus={updateStatus}
+        latestVersion={latestVersion}
+        updateNotes={updateNotes}
+        errorMessage={errorMessage}
+        downloadProgress={downloadProgress}
+        onCheckUpdate={() => void handleCheckUpdate()}
+        onOpenPortableReleases={() => void handleOpenPortableReleases()}
+        onDownloadUpdate={() => void handleDownloadUpdate()}
+        onInstallNow={() => void handleInstallNow()}
+      />
 
-          {updateStatus === "up-to-date" && (
-            <span role="status" className="inline-flex items-center gap-1.5 text-sm text-success-foreground">
-              <CheckCircle className="h-4 w-4" aria-hidden="true" />
-              {t("settings.sections.changelog.upToDate")}
-            </span>
-          )}
-
-          {updateStatus === "error" && (
-            /* v8 ignore start -- updater error alert JSX branch */
-            <span role="alert" className="inline-flex items-center gap-1.5 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4" aria-hidden="true" />
-              {errorMessage || t("settings.sections.changelog.checkFailed")}
-            </span>
-            /* v8 ignore stop */
-          )}
-        </div>
-
-        {/* Update available banner */}
-        {updateStatus === "available" && (
-          <div role="status" className="mt-3 rounded-md border border-warning/60 bg-warning/10 p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">
-                  {t("settings.sections.changelog.updateAvailable", { version: latestVersion })}
-                </p>
-                {updateNotes && (
-                  <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{updateNotes}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleDownloadUpdate()}
-                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                {t("settings.sections.changelog.download")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Download progress bar */}
-        {updateStatus === "downloading" && (
-          <div className="mt-3 space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">{t("settings.sections.changelog.downloading")}</span>
-              <span className="font-medium">{downloadProgress}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full rounded-full bg-primary transition-[width] duration-300"
-                style={{ width: `${downloadProgress}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Ready to install banner */}
-        {updateStatus === "ready" && (
-          <div role="status" className="mt-3 rounded-md border border-success/60 bg-success/10 p-3">
-            <p className="flex items-start gap-1.5 text-sm font-medium text-foreground">
-              <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-success-foreground" aria-hidden="true" />
-              <span>{t("settings.sections.changelog.readyToInstall")}</span>
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleInstallNow()}
-              className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              {t("settings.sections.changelog.installNow")}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Full version history */}
-      <div className="space-y-4">
-        <h3 className="text-sm font-medium text-muted-foreground">{t("settings.sections.changelog.history")}</h3>
-        {entries.map((entry) => {
-          const lines = entry.highlights[lang]
-          const isExpanded = expandedVersions.has(entry.version)
-          const hiddenCount = Math.max(0, lines.length - COLLAPSED_CHANGELOG_ITEM_COUNT)
-          const visibleLines = isExpanded ? lines : lines.slice(0, COLLAPSED_CHANGELOG_ITEM_COUNT)
-          return (
-            <div
-              key={entry.version}
-              data-changelog-version={entry.version}
-              className="rounded-lg border border-border/60 bg-muted/20 p-4"
-            >
-              <div className="flex items-baseline gap-3">
-                <span className={`rounded px-2 py-0.5 text-sm font-semibold ${
-                  entry.version === __APP_VERSION__
-                    ? "bg-primary/15 text-primary"
-                    : "bg-muted text-muted-foreground"
-                }`}>
-                  v{entry.version}
-                </span>
-                <span className="text-xs text-muted-foreground">{entry.date}</span>
-                {entry.version === __APP_VERSION__ && (
-                  <span className="text-xs text-success-foreground">{t("settings.sections.changelog.current")}</span>
-                )}
-              </div>
-              <ul className="mt-3 space-y-2 text-sm leading-relaxed text-foreground/90">
-                {visibleLines.map((line, i) => (
-                  <li key={`changelog-${line.slice(0, 32)}-${i}`} className="flex gap-2">
-                    <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60" />
-                    <span>{line}</span>
-                  </li>
-                ))}
-              </ul>
-              {hiddenCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExpandedVersions((current) => {
-                      const next = new Set(current)
-                      if (next.has(entry.version)) {
-                        next.delete(entry.version)
-                      } else {
-                        next.add(entry.version)
-                      }
-                      return next
-                    })
-                  }}
-                  aria-expanded={isExpanded}
-                  className="mt-3 inline-flex min-h-6 items-center rounded-sm text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {isExpanded ? t("settings.sections.changelog.collapse") : t("settings.sections.changelog.showMore", { hidden: hiddenCount })}
-                </button>
-              )}
-            </div>
-          )
-        })}
-      </div>
+      <ChangelogHistoryList
+        t={t}
+        entries={entries}
+        lang={lang}
+        expandedVersions={expandedVersions}
+        onToggleVersion={handleToggleVersion}
+      />
     </div>
   )
 }

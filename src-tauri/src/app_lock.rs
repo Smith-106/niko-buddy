@@ -710,6 +710,33 @@ pub fn app_lock_state() -> LockState {
     }
 }
 
+/// 主动立即锁屏：若已配置应用锁口令，则原子撤销解锁态、清空远端 MCP 凭据缓存并返回 `Locked`；
+/// 若未配置口令，则返回 `NotConfigured`。凭据库读取异常时仍 fail-closed 撤销解锁态并清缓存。
+pub fn app_lock_lock_now() -> Result<LockState, String> {
+    match stored_verifier() {
+        Ok(Some(_)) => {
+            UNLOCKED.store(false, Ordering::SeqCst);
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::CONFIGURED);
+            crate::mcp_remote_http::clear_remote_credential_cache();
+            Ok(LockState::Locked)
+        }
+        Ok(None) => {
+            UNLOCKED.store(false, Ordering::SeqCst);
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::NOT_CONFIGURED);
+            Ok(LockState::NotConfigured)
+        }
+        Err(err) => {
+            UNLOCKED.store(false, Ordering::SeqCst);
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::UNKNOWN);
+            crate::mcp_remote_http::clear_remote_credential_cache();
+            Err(err)
+        }
+    }
+}
+
 /// 敏感 IPC 同步门禁：`NotConfigured` / `Unlocked` 放行，`Locked` 拒绝。
 pub fn require_unlocked() -> Result<(), String> {
     #[cfg(test)]
@@ -738,6 +765,14 @@ pub fn require_unlocked() -> Result<(), String> {
 /// 返回当前进程是否处于应用锁定态（复用 `require_unlocked` 与测试线程门禁）。
 pub fn is_locked() -> bool {
     require_unlocked().is_err()
+}
+
+/// 毫秒级查询应用当前是否已配置口令且尚未解锁（供本地 HTTP `/mcp` 与 `/clipper/*` 入口守卫使用）。
+///
+/// 生产构建复用 `UNLOCKED` + `prod_cache` 原子快路径；测试构建受 `TEST_ENFORCE_LOCK_GATE`
+/// 线程局部开关与测试凭据库注入状态隔离，避免并行执行的既有 HTTP 单测误触发锁门禁。
+pub fn is_currently_locked() -> bool {
+    is_locked()
 }
 
 /// 敏感 IPC 异步门禁：快速路径无阻塞；仅首次未知态将凭据库探测转入阻塞线程池。
@@ -806,6 +841,12 @@ pub mod api {
     #[tauri::command]
     pub async fn app_lock_state() -> Result<LockState, String> {
         crate::panic_guard::run_guarded_blocking("app_lock_state", || Ok(super::app_lock_state()))
+            .await
+    }
+
+    #[tauri::command]
+    pub async fn app_lock_lock_now() -> Result<LockState, String> {
+        crate::panic_guard::run_guarded_blocking("app_lock_lock_now", super::app_lock_lock_now)
             .await
     }
 }

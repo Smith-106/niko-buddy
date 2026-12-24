@@ -135,7 +135,8 @@ async fn w3c5_github_transport_eof_errors_across_contents_git_data_and_probe() {
     let u_contents = spawn_eof_after_ok_count(vec![(404, br#"{}"#.to_vec())]);
     let t_contents = GitHubTarget::new(&gh_cfg(), "nb:github:a")
         .unwrap()
-        .with_test_endpoint(u_contents, "tok");
+        .with_test_endpoint(u_contents, "tok")
+        .with_retry_policy(RetryPolicy::new(1, 0));
     assert!(t_contents.put_via_contents("k", b"v").await.is_err());
 
     // 2) put_via_git_data fails at steps 1, 2, 3, 4, 5 (L687/L701/L723/L736)
@@ -160,7 +161,8 @@ async fn w3c5_github_transport_eof_errors_across_contents_git_data_and_probe() {
         let url = spawn_eof_after_ok_count(steps);
         let target = GitHubTarget::new(&gh_cfg(), "nb:github:a")
             .unwrap()
-            .with_test_endpoint(url, "tok");
+            .with_test_endpoint(url, "tok")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         assert!(target.put_via_git_data("k", b"payload").await.is_err());
     }
 
@@ -168,7 +170,8 @@ async fn w3c5_github_transport_eof_errors_across_contents_git_data_and_probe() {
     let u_probe = spawn_eof_after_ok_count(vec![(200, br#"{"private":true}"#.to_vec())]);
     let t_probe = GitHubTarget::new(&gh_cfg(), "nb:github:a")
         .unwrap()
-        .with_test_endpoint(u_probe, "tok");
+        .with_test_endpoint(u_probe, "tok")
+        .with_retry_policy(RetryPolicy::new(1, 0));
     assert!(t_probe
         .verify_repo_and_branch_reachable("backup")
         .await

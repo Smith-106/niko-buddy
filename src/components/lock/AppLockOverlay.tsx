@@ -10,6 +10,15 @@ import {
   verifyPassphrase,
   type LockState,
 } from "@/lib/app-lock/lock-client";
+import {
+  APP_LOCK_NOW_EVENT,
+  APP_LOCK_STATE_CHANGED_EVENT,
+  dispatchAppLockNow,
+  getAppLockIdleMinutes,
+  lockAppNow,
+  notifyAppLockStateChanged,
+  startAppLockIdleMonitor,
+} from "@/lib/app-lock-idle";
 
 import { formatOperationError } from "@/lib/format-operation-error";
 import { isTauri } from "@/lib/platform";
@@ -136,6 +145,66 @@ function AppLockPassphraseForm({
   );
 }
 
+function useAppLockAutoLock(
+  state: OverlayState,
+  mountedRef: React.MutableRefObject<boolean>,
+  setState: React.Dispatch<React.SetStateAction<OverlayState>>,
+  clearLockInputs: () => void,
+) {
+  const stateRef = useRef<OverlayState>(state);
+  stateRef.current = state;
+  const lockingRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStateChanged = (event: Event) => {
+      const next = (event as CustomEvent<LockState>).detail;
+      if (next === "unlocked" && stateRef.current !== "locked") {
+        syncLockConfiguredMarker("unlocked");
+        setState("unlocked");
+      }
+    };
+    const handleLockNow = () => {
+      if (lockingRef.current || stateRef.current === "locked") return;
+      lockingRef.current = true;
+      void lockAppNow()
+        .then((next) => {
+          if (!mountedRef.current) return;
+          syncLockConfiguredMarker(next);
+          if (next === "locked") {
+            clearLockInputs();
+          }
+          setState(next);
+          notifyAppLockStateChanged(next);
+        })
+        .catch((e) => {
+          console.warn("[AppLock] app_lock_lock_now invoke failed:", e);
+          if (!mountedRef.current) return;
+          if (stateRef.current === "unlocked") {
+            setState("ipc_error");
+          }
+        })
+        .finally(() => {
+          lockingRef.current = false;
+        });
+    };
+    window.addEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged);
+    window.addEventListener(APP_LOCK_NOW_EVENT, handleLockNow);
+    return () => {
+      window.removeEventListener(APP_LOCK_STATE_CHANGED_EVENT, handleStateChanged);
+      window.removeEventListener(APP_LOCK_NOW_EVENT, handleLockNow);
+    };
+  }, [clearLockInputs, mountedRef, setState]);
+
+  useEffect(() => {
+    if (state !== "unlocked") return;
+    return startAppLockIdleMonitor({
+      getIdleMinutes: getAppLockIdleMinutes,
+      onIdleLock: dispatchAppLockNow,
+    });
+  }, [state]);
+}
+
 /**
  * 启动遮挡层（F-004）。
  *
@@ -207,6 +276,13 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
     probeLockState();
   }, [initialState, probeLockState]);
 
+  const clearLockInputs = useCallback(() => {
+    setPassphrase("");
+    setError(null);
+  }, []);
+
+  useAppLockAutoLock(state, mountedRef, setState, clearLockInputs);
+
   const submit = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -219,6 +295,7 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
       setPassphrase("");
       syncLockConfiguredMarker("unlocked");
       setState("unlocked");
+      notifyAppLockStateChanged("unlocked");
       onUnlocked?.();
     } catch (e) {
       setError(formatOperationError(t, e));

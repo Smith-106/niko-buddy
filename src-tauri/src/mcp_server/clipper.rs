@@ -175,6 +175,14 @@ fn verify_clipper_guards(
         log::warn!("[clipper] req_id={req_id} outcome=reject_origin status=403");
         Box::new(json_error(StatusCode::FORBIDDEN, "forbidden origin header"))
     })?;
+    if crate::app_lock::is_currently_locked() {
+        log::warn!("[clipper] req_id={req_id} outcome=app_locked status=423");
+        return Err(reject_with_cors(
+            StatusCode::LOCKED,
+            super::APP_LOCKED_HTTP_ERROR,
+            origin.as_deref(),
+        ));
+    }
 
     let now = Instant::now();
     if let Err(retry_after) = state.rate_limiter.check_and_record_request(now) {

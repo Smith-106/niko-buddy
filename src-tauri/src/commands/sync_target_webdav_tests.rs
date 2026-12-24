@@ -663,7 +663,8 @@ async fn webdav_target_sync_target_list_get_put_success_and_error_paths() {
         let (ep_err, h_err) = spawn_one_shot_bytes(status_line.as_bytes().to_vec()).await;
         let t = WebDavTarget::new(&ep_err, "", "nb:webdav:test")
             .allow_loopback_for_test()
-            .with_test_auth("Basic dXNlcjpwYXNz");
+            .with_test_auth("Basic dXNlcjpwYXNz")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         let err = t.list("rev-1").await.expect_err("non-207 list must fail");
         assert!(err.contains("expected 207 Multi-Status"), "{err}");
         let _ = h_err.await.expect("server");
@@ -733,7 +734,8 @@ async fn webdav_target_sync_target_list_get_put_success_and_error_paths() {
         let (ep_e, h_e) = spawn_one_shot_bytes(status_line.as_bytes().to_vec()).await;
         let t_e = WebDavTarget::new(&ep_e, "", "nb:webdav:test")
             .allow_loopback_for_test()
-            .with_test_auth("Basic dXNlcjpwYXNz");
+            .with_test_auth("Basic dXNlcjpwYXNz")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         let err = t_e.get("rev-1/blocks/b1").await.expect_err("get error");
         assert!(err.contains(code), "{err}");
         let _ = h_e.await.expect("server");
@@ -796,7 +798,8 @@ async fn webdav_target_sync_target_list_get_put_success_and_error_paths() {
         let (ep_pe, h_pe) = spawn_one_shot_bytes(status_line.as_bytes().to_vec()).await;
         let t_pe = WebDavTarget::new(&ep_pe, "", "nb:webdav:test")
             .allow_loopback_for_test()
-            .with_test_auth("Bearer put-tok");
+            .with_test_auth("Bearer put-tok")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         let err = t_pe
             .put("rev-1/blocks/x", b"abc")
             .await
@@ -809,7 +812,8 @@ async fn webdav_target_sync_target_list_get_put_success_and_error_paths() {
     let dead_ep = closed_loopback_endpoint().await;
     let t_dead = WebDavTarget::new(&dead_ep, "", "nb:webdav:test")
         .allow_loopback_for_test()
-        .with_test_auth("Basic dXNlcjpwYXNz");
+        .with_test_auth("Basic dXNlcjpwYXNz")
+        .with_retry_policy(RetryPolicy::new(3, 0));
     let err_l = t_dead.list("rev-1").await.expect_err("list conn refused");
     assert!(
         err_l.contains("PROPFIND") && err_l.contains("failed"),

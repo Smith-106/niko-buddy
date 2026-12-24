@@ -57,7 +57,8 @@ fn w3c3_github_git_data_and_contents_failure_matrix() {
         let u_sha_err = spawn_http_sequence(vec![(500, vec![], br#"{"message":"boom"}"#.to_vec())]);
         let t_sha = GitHubTarget::new(&gh_cfg(), "nb:github:a")
             .unwrap()
-            .with_test_endpoint(u_sha_err, "tok");
+            .with_test_endpoint(u_sha_err, "tok")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         assert!(t_sha
             .put("m/rev-1/blocks/a", b"abc")
             .await
@@ -91,7 +92,8 @@ fn w3c3_github_git_data_and_contents_failure_matrix() {
             let url = spawn_http_sequence(responses);
             let target = GitHubTarget::new(&gh_cfg(), "nb:github:a")
                 .unwrap()
-                .with_test_endpoint(url, "tok");
+                .with_test_endpoint(url, "tok")
+                .with_retry_policy(RetryPolicy::new(1, 0));
             let err = target
                 .put_via_git_data("m/rev-1/blocks/big", b"payload")
                 .await
@@ -280,7 +282,8 @@ fn w3c4_github_transport_journal_success_retryable_and_git_data_edges() {
         let t_429 = GitHubTarget::new(&gh_cfg(), "nb:github:a")
             .unwrap()
             .with_journal_root(&proj)
-            .with_test_endpoint(u_429, "secret-token-should-not-leak");
+            .with_test_endpoint(u_429, "secret-token-should-not-leak")
+            .with_retry_policy(RetryPolicy::new(1, 0));
         let err_429 = t_429.list("").await.unwrap_err();
         assert!(err_429.contains("status=429"), "got: {err_429}");
         assert!(err_429.contains("12345"), "got: {err_429}");

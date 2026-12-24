@@ -1964,7 +1964,12 @@
           "saveFailed": "设置失败：{{message}}",
           "desktopOnly": "应用锁仅在桌面端运行时生效。",
           "vaultProtected": "密钥库已加密托管 API Key",
-          "vaultEmpty": "密钥库尚未存储 API Key"
+          "vaultEmpty": "密钥库尚未存储 API Key",
+          "lockNow": "立即锁屏",
+          "idleLockLabel": "闲置自动锁屏",
+          "idleLockHint": "在指定时间内无键鼠操作时自动锁定应用，重新输入口令后继续使用。",
+          "idleLockOff": "关闭",
+          "idleLockMinutes": "{{minutes}} 分钟"
         }
       },
       "changelog": {
@@ -1983,6 +1988,10 @@
         "download": "下载更新",
         "readyToInstall": "更新已下载完成！安装时会关闭当前软件，请确保已保存编辑内容。",
         "installNow": "立即安装",
+        "portableUpdateAvailable": "发现新版本：v{{version}}（便携版）",
+        "portableUpdateHint": "当前为便携版分发形态，不支持应用内自动覆盖安装。请前往 GitHub Releases 下载最新便携包并替换程序目录。",
+        "downloadPortable": "下载便携包",
+        "installFailed": "安装更新失败：{{error}}",
         "collapse": "收起",
         "showMore": "查看更多 {{hidden}} 条"
       },
@@ -7676,6 +7685,10 @@
     "halt": {
       "banner": "循环熔断已触发，需人工解除后才能继续",
       "resume": "解除熔断"
+    },
+    "hostCrashed": {
+      "message": "写入确认门异常中断，AI 写入确认暂不可用，请重新加载确认门以恢复。",
+      "reload": "重新加载确认门"
     }
   },
   "extract": {
@@ -11834,6 +11847,14 @@
     "installLater": "稍后安装",
     "installFailedTitle": "安装失败",
     "installFailedMessage": "安装更新失败：{{error}}\n\n请稍后重试或前往 GitHub 手动下载安装包。",
-    "gotIt": "知道了"
+    "gotIt": "知道了",
+    "portableRedirectTitle": "发现新版本（便携版）",
+    "portableRedirectMessage": "检测到新版本 v{{version}}。当前为便携版，不支持应用内覆盖更新，请前往 GitHub Releases 手动下载最新便携包：{{url}}",
+    "downloadPortable": "下载便携包",
+    "bannerAvailable": "发现新版本 v{{version}}",
+    "bannerPortableAvailable": "发现新版本 v{{version}}（便携版请前往 GitHub Releases 手动下载）",
+    "bannerViewAndUpdate": "立即查看与更新",
+    "bannerDismiss": "忽略此版本提醒",
+    "openReleasesFailed": "无法打开下载页面：{{error}}"
   }
 }

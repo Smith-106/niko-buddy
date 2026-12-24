@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::sync_target::sync_target_retry::{
+    is_retryable_http_status, is_retryable_reqwest_error, retry_async_with_backoff, RetryPolicy,
+    RetryStep,
+};
 use super::sync_target::{
     assert_remote_key_allowed, SyncTarget, SyncTestResult, REMOTE_MANIFEST_FILE, SYNC_JOURNAL_FILE,
 };
@@ -387,6 +391,7 @@ pub struct GitHubTarget {
     cached_token: tokio::sync::OnceCell<String>,
     /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
     journal_root: Option<PathBuf>,
+    retry_policy: RetryPolicy,
     #[cfg(test)]
     api_base_override: Option<String>,
     #[cfg(test)]
@@ -409,11 +414,18 @@ impl GitHubTarget {
             client,
             cached_token: tokio::sync::OnceCell::new(),
             journal_root: None,
+            retry_policy: RetryPolicy::default(),
             #[cfg(test)]
             api_base_override: None,
             #[cfg(test)]
             token_override: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = policy;
+        self
     }
 
     #[cfg(test)]
@@ -491,7 +503,8 @@ impl GitHubTarget {
             .cloned()
     }
 
-    /// 发一次 API 调用（不做状态映射；调用方决定 404 等语义；响应体严格受 `max_response_bytes` 限制）。
+    /// 发一次 API 调用（对 429 / 5xx / 瞬态传输错误按退避重试；401/403/404 等立即 fail-fast；
+    /// 响应体严格受 `max_response_bytes` 限制）。
     async fn call(
         &self,
         method: &str,
@@ -500,50 +513,96 @@ impl GitHubTarget {
         max_response_bytes: usize,
     ) -> Result<GitHubResponse, String> {
         let url = self.api_url(suffix);
+        let url_ref = url.as_str();
         let redacted_url = redact_sync_url(&url);
+        let redacted_ref = redacted_url.as_str();
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .ctx("[sync_target] github method is invalid")?;
+        let method_ref = &method;
         let token = self.token().await?;
-        let mut request = self
-            .client
-            .request(method, &url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            // token 只进请求头：**永不**进 journal / 错误文案 / 配置文件。
-            .header("Authorization", format!("Bearer {token}"));
-        if let Some(body) = body {
-            let encoded =
-                serde_json::to_string(&body).ctx("[sync_target] github request encode failed")?;
-            request = request
-                .header("Content-Type", "application/json")
-                .body(encoded);
+        let token_ref = token.as_str();
+        let encoded_body = body
+            .map(|value| {
+                serde_json::to_string(&value).ctx("[sync_target] github request encode failed")
+            })
+            .transpose()?;
+        let body_ref = encoded_body.as_deref();
+        let outcome = retry_async_with_backoff(
+            self.retry_policy.max_attempts,
+            self.retry_policy.base_delay_ms,
+            move |attempt| async move {
+                let mut request = self
+                    .client
+                    .request(method_ref.clone(), url_ref)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                    // token 只进请求头：**永不**进 journal / 错误文案 / 配置文件。
+                    .header("Authorization", format!("Bearer {token_ref}"));
+                if let Some(encoded) = body_ref {
+                    request = request
+                        .header("Content-Type", "application/json")
+                        .body(encoded.to_string());
+                }
+                let response = match request.send().await {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        let retryable = is_retryable_reqwest_error(&e);
+                        let msg = format!(
+                            "[sync_target] github request {redacted_ref} failed: {}",
+                            e.without_url()
+                        );
+                        return if retryable {
+                            log::warn!(
+                                "[sync_target] transient GitHub transport error (attempt {attempt}): {msg}"
+                            );
+                            RetryStep::Retry(Err(msg))
+                        } else {
+                            RetryStep::FailFast(Err(msg))
+                        };
+                    }
+                };
+                let status = response.status().as_u16();
+                let rate_limit_remaining = response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .and_then(|value| value.to_str().ok())
+                    .map(|value| value.to_string());
+                let rate_limit_reset = response
+                    .headers()
+                    .get("x-ratelimit-reset")
+                    .and_then(|value| value.to_str().ok())
+                    .map(|value| value.to_string());
+                let raw_bytes =
+                    match read_response_bounded(response, max_response_bytes, "github").await {
+                        Ok(bytes) => bytes,
+                        Err(err) => return RetryStep::FailFast(Err(err)),
+                    };
+                let body = match String::from_utf8(raw_bytes)
+                    .ctx("[sync_target] github response is not UTF-8")
+                {
+                    Ok(text) => text,
+                    Err(err) => return RetryStep::FailFast(Err(err)),
+                };
+                let gh_resp = GitHubResponse {
+                    status,
+                    body,
+                    rate_limit_remaining,
+                    rate_limit_reset,
+                };
+                if is_retryable_http_status(status) {
+                    log::warn!(
+                        "[sync_target] retryable GitHub HTTP status {status} on {redacted_ref} (attempt {attempt})"
+                    );
+                    RetryStep::Retry(Ok(gh_resp))
+                } else {
+                    RetryStep::Done(Ok(gh_resp))
+                }
+            },
+        )
+        .await;
+        match outcome {
+            Ok(res) | Err(res) => res,
         }
-        let response = request.send().await.map_err(|e| {
-            format!(
-                "[sync_target] github request {redacted_url} failed: {}",
-                e.without_url()
-            )
-        })?;
-        let status = response.status().as_u16();
-        let rate_limit_remaining = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.to_string());
-        let rate_limit_reset = response
-            .headers()
-            .get("x-ratelimit-reset")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.to_string());
-        let raw_bytes = read_response_bounded(response, max_response_bytes, "github").await?;
-        let body =
-            String::from_utf8(raw_bytes).ctx("[sync_target] github response is not UTF-8")?;
-        Ok(GitHubResponse {
-            status,
-            body,
-            rate_limit_remaining,
-            rate_limit_reset,
-        })
     }
 
     /// 状态映射：可重试错误同时落传输 journal（含 `x-ratelimit-reset`）。
@@ -945,6 +1004,15 @@ impl SyncTarget for GitHubTarget {
         }
         // 两路共用：manifest 写后读回校验 content_hash（写成功 ≠ 内容正确）。
         self.verify_manifest_write_back(path, bytes).await
+    }
+
+    async fn exists(&self, path: &str) -> Result<bool, String> {
+        assert_remote_key_allowed(path)?;
+        let remote = self.remote_path(path);
+        if remote.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.contents_sha(&remote, path).await?.is_some())
     }
 }
 

@@ -1105,4 +1105,32 @@ describe("useAntigravityAcpStore", () => {
     expect(useAntigravityAcpStore.getState().slots.writer.resumableSource).toBeNull()
     expect(localStorage.length).toBe(0)
   })
+
+  it("BUG-06: registers project reset callback so switching projects calls reset() cleanly", async () => {
+    const { runRegisteredProjectResetCallbacks } = await import("@/lib/project-reset-registry")
+    const store = useAntigravityAcpStore.getState()
+    store.hydratePersistedSlotSessions({
+      slots: {
+        writer: {
+          slot: "writer",
+          sessionId: "sess-proj-a",
+          cwd: "C:\\books\\proj-a",
+          attachLocalMcp: true,
+          mcpProfile: "writer-sub",
+          updatedAt: 2000,
+        },
+      },
+      history: { writer: [], reviewer: [], architect: [] },
+    })
+    store.setAllowWriterFullLegacy(true)
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSessionId).toBe("sess-proj-a")
+    expect(useAntigravityAcpStore.getState().allowWriterFullLegacy).toBe(true)
+
+    runRegisteredProjectResetCallbacks()
+
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSessionId).toBeNull()
+    expect(useAntigravityAcpStore.getState().allowWriterFullLegacy).toBe(false)
+    expect(useAntigravityAcpStore.getState().transcript).toEqual([])
+    expect(useAntigravityAcpStore.getState().slots.writer.sessionHistory).toEqual([])
+  })
 })

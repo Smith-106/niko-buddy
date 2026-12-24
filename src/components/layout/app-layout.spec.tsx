@@ -849,3 +849,60 @@ describe("窗口退出防丢保护集成", () => {
     view.unmount()
   })
 })
+
+describe("BUG-06: 大纲浮动通知项目路径归属校验", () => {
+  it("忽略不属于当前打开项目的大纲浮动通知，仅渲染同项目（含 Windows 路径归一）通知", () => {
+    mocks.wikiState.project = { id: "p-b", name: "ProjectB", path: "E:/Novels/ProjectB" }
+    mocks.outlineState.tasks = [
+      {
+        id: "outline-old-project",
+        projectPath: "E:/Novels/ProjectA",
+        kind: "outline",
+        status: "error",
+        message: "项目 A 残留大纲错误",
+        displayTitle: "项目A卷纲",
+        createdAt: 100,
+        updatedAt: 999,
+      },
+    ]
+
+    const view1 = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(screen.queryByText("项目 A 残留大纲错误")).toBeNull()
+    expect(screen.queryByText("novel.outlineGenerator.error")).toBeNull()
+    view1.unmount()
+
+    // 同一项目 Windows 反斜杠路径归一后正常展示；更新时间戳更晚的异项目任务不得抢占
+    mocks.outlineState.tasks = [
+      {
+        id: "outline-current-project",
+        projectPath: "E:\\Novels\\ProjectB",
+        kind: "outline",
+        status: "error",
+        message: "项目 B 大纲错误提示",
+        displayTitle: "项目B卷纲",
+        createdAt: 100,
+        updatedAt: 1000,
+      },
+      {
+        id: "outline-other-newer",
+        projectPath: "E:/Novels/ProjectA",
+        kind: "outline",
+        status: "error",
+        message: "项目 A 错误不应抢占展示",
+        displayTitle: "项目A错误",
+        createdAt: 100,
+        updatedAt: 2000,
+      },
+    ]
+    const view2 = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(screen.getByText("项目 B 大纲错误提示")).toBeInTheDocument()
+    expect(screen.queryByText("项目 A 错误不应抢占展示")).toBeNull()
+    view2.unmount()
+
+    // 当前无打开项目时，带 projectPath 的通知不渲染
+    mocks.wikiState.project = null
+    const view3 = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(screen.queryByText("项目 B 大纲错误提示")).toBeNull()
+    view3.unmount()
+  })
+})

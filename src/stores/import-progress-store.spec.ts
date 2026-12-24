@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi, afterEach } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { useImportProgressStore } from "./import-progress-store"
 
 describe("import progress store", () => {
@@ -207,5 +208,26 @@ describe("cancelTask unified cancelling transition", () => {
 
     useImportProgressStore.getState().finishTask(batchId, "cancelled", { completed: 0, total: 2, currentTitle: "", message: "" })
     expect(useImportProgressStore.getState().tasks.find(t => t.id === outlineId)?.status).toBe("running")
+  })
+
+  it("BUG-06: 项目重置回调中止所有活跃 AbortController 并清空任务列表", () => {
+    const runningAc = new AbortController()
+    const pendingAc = new AbortController()
+    const doneAc = new AbortController()
+    const doneAbortSpy = vi.spyOn(doneAc, "abort")
+
+    const store = useImportProgressStore.getState()
+    store.startTask({ projectPath: "E:/ProjectA", kind: "chapter", total: 5, abortController: runningAc })
+    const pendingId = store.startTask({ projectPath: "E:/ProjectA", kind: "outline", total: 2, abortController: pendingAc })
+    store.updateTask(pendingId, { status: "pending" })
+    const doneId = store.startTask({ projectPath: "E:/ProjectA", kind: "chapter", total: 1, abortController: doneAc })
+    store.finishTask(doneId, "done")
+
+    runRegisteredProjectResetCallbacks()
+
+    expect(runningAc.signal.aborted).toBe(true)
+    expect(pendingAc.signal.aborted).toBe(true)
+    expect(doneAbortSpy).not.toHaveBeenCalled()
+    expect(useImportProgressStore.getState().tasks).toEqual([])
   })
 })

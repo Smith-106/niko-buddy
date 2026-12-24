@@ -837,7 +837,8 @@ async fn wave2b_github_full_http_mock_covers_call_list_contents_git_data_get_blo
     let bad_target = GitHubTarget::new(&cfg, &cred)
         .expect("target")
         .with_journal_root(&journal_tmp.path)
-        .with_test_endpoint(&bad_base, "ghp_mock_secret");
+        .with_test_endpoint(&bad_base, "ghp_mock_secret")
+        .with_retry_policy(RetryPolicy::new(1, 0));
     assert!(bad_target
         .call("BAD METHOD", "/x", None, SYNC_MAX_METADATA_BYTES)
         .await
@@ -1008,7 +1009,8 @@ async fn wave2b_github_full_http_mock_covers_call_list_contents_git_data_get_blo
 
     let ok_target = GitHubTarget::new(&cfg, &cred)
         .expect("target")
-        .with_test_endpoint(&ok_base, "ghp_mock_secret");
+        .with_test_endpoint(&ok_base, "ghp_mock_secret")
+        .with_retry_policy(RetryPolicy::new(1, 0));
 
     // list happy path (dir recursion, dedup, sort, skip outside prefix & empty key)
     let listed = ok_target.list("").await.expect("list ok");
@@ -1233,7 +1235,8 @@ async fn w3b_github_error_propagation_dead_port_and_git_data_failures() {
     drop(dead_listener);
     let dead_target = GitHubTarget::new(&cfg, &cred)
         .unwrap()
-        .with_test_endpoint(format!("http://{dead_addr}/repos"), "ghp_tok");
+        .with_test_endpoint(format!("http://{dead_addr}/repos"), "ghp_tok")
+        .with_retry_policy(RetryPolicy::new(3, 0));
     let send_err = dead_target
         .call("GET", "", None, SYNC_MAX_METADATA_BYTES)
         .await
@@ -1283,7 +1286,8 @@ async fn w3b_github_error_propagation_dead_port_and_git_data_failures() {
     .await;
     let err_t = GitHubTarget::new(&cfg, &cred)
         .unwrap()
-        .with_test_endpoint(&err_base, "ghp_tok");
+        .with_test_endpoint(&err_base, "ghp_tok")
+        .with_retry_policy(RetryPolicy::new(1, 0));
     assert!(err_t
         .call("GET", "/oversized", None, SYNC_MAX_METADATA_BYTES)
         .await

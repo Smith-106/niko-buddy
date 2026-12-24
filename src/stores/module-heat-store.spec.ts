@@ -608,4 +608,36 @@ describe("module-heat-store", () => {
     expect(totals.calledModules).toBe(0)
     expect(totals.coverage).toBe(0)
   })
+
+  it("BUG-06: 项目重置回调清空窗口与聚焦态、作废在飞回填并保留 sink 安装标记", async () => {
+    const { runRegisteredProjectResetCallbacks } = await import("@/lib/project-reset-registry")
+    const gate = deferred<string>()
+    mocks.readFile.mockImplementationOnce(() => gate.promise)
+
+    const store = useModuleHeatStore.getState()
+    store.install()
+    recordModuleHit({ path: "proj-a.ts", at: 100, ok: true })
+    store.setFocusStage("writing")
+    const pendingHydrate = store.hydrate("/projA")
+
+    runRegisteredProjectResetCallbacks()
+
+    // 即使旧项目回填稍后返回，也必须被代际守卫丢弃
+    gate.resolve(
+      JSON.stringify({
+        fileVersion: 1,
+        sessionStartedAt: 1,
+        savedAt: 2,
+        hits: [{ path: "stale-a.ts", at: 50, ok: true }],
+      }),
+    )
+    await pendingHydrate
+
+    const next = useModuleHeatStore.getState()
+    expect(next.installed).toBe(true)
+    expect(next.hits).toEqual([])
+    expect(next.pendingSinceFlush).toBe(0)
+    expect(next.hydratedFor).toBeNull()
+    expect(next.focusStage).toBeNull()
+  })
 })

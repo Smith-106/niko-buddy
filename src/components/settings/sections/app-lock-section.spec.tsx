@@ -3,12 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { AppLockSection } from "./app-lock-section"
+import { APP_LOCK_NOW_EVENT } from "@/lib/app-lock-idle"
+import { useWikiStore } from "@/stores/wiki-store"
+
+const APP_LOCK_IDLE_STORAGE_KEY = "niko.appLock.idleMinutes"
 
 const mocks = vi.hoisted(() => ({
   isTauri: vi.fn(),
   lockState: vi.fn(),
   setPassphrase: vi.fn(),
-  vaultHasSecret: vi.fn(),
+  invokeTyped: vi.fn(),
   t: vi.fn((key: string) => key),
 }))
 
@@ -25,6 +29,10 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/tauri-ipc-contracts.generated", () => ({
+  invokeTyped: (...args: unknown[]) => mocks.invokeTyped(...args),
+}))
+
 vi.mock("@/lib/app-lock/lock-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/app-lock/lock-client")>()
   return {
@@ -32,16 +40,17 @@ vi.mock("@/lib/app-lock/lock-client", async (importOriginal) => {
     lockState: () => mocks.lockState(),
     setPassphrase: (passphrase: string, currentPassphrase?: string) =>
       mocks.setPassphrase(passphrase, currentPassphrase),
-    vaultHasSecret: (key: string) => mocks.vaultHasSecret(key),
   }
 })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
+  useWikiStore.setState({ providerConfigs: {} })
   mocks.isTauri.mockReturnValue(true)
   mocks.lockState.mockResolvedValue("not_configured")
   mocks.setPassphrase.mockResolvedValue("unlocked")
-  mocks.vaultHasSecret.mockResolvedValue(true)
+  mocks.invokeTyped.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -136,30 +145,67 @@ describe("AppLockSection", () => {
     })
   })
 
-  it("解锁态查询 vaultHasSecret 并展示密钥库托管状态（含空态与异常降级）", async () => {
+  it("解锁态查询 vault_has_any_llm_key 并展示密钥库托管状态（含自定义 provider 探针、空态与异常降级）", async () => {
     mocks.lockState.mockResolvedValueOnce("unlocked")
-    mocks.vaultHasSecret.mockResolvedValueOnce(true)
+    mocks.invokeTyped.mockResolvedValueOnce(true)
     const { unmount } = render(<AppLockSection />)
     await waitFor(() => {
       expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultProtected")
     })
-    expect(mocks.vaultHasSecret).toHaveBeenCalledWith("llm_api_key")
+    expect(mocks.invokeTyped).toHaveBeenCalledWith("vault_has_any_llm_key")
     unmount()
 
+    useWikiStore.setState({
+      providerConfigs: {
+        openai: { apiKey: "" },
+        "custom-deepseek": { apiKey: "" },
+      },
+    })
     mocks.lockState.mockResolvedValueOnce("unlocked")
-    mocks.vaultHasSecret.mockResolvedValueOnce(false)
+    mocks.invokeTyped.mockResolvedValueOnce(false)
     const second = render(<AppLockSection />)
     await waitFor(() => {
       expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultEmpty")
     })
+    expect(mocks.invokeTyped).toHaveBeenLastCalledWith("vault_has_any_llm_key", {
+      extraKeys: ["llm-key:providerConfigs:custom-deepseek.apiKey"],
+    })
     second.unmount()
 
     mocks.lockState.mockResolvedValueOnce("unlocked")
-    mocks.vaultHasSecret.mockRejectedValueOnce(new Error("vault unavailable"))
+    mocks.invokeTyped.mockRejectedValueOnce(new Error("vault unavailable"))
     render(<AppLockSection />)
     await waitFor(() => {
       expect(screen.getByTestId("app-lock-section-status")).toHaveTextContent("statusUnlocked")
     })
     expect(screen.queryByTestId("app-lock-vault-status")).toBeNull()
+  })
+
+  it("仅解锁态渲染「立即锁屏」按钮与「闲置自动锁屏」下拉框并正确联动", async () => {
+    mocks.lockState.mockResolvedValueOnce("not_configured")
+    const first = render(<AppLockSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-section-status")).toHaveTextContent("statusNotConfigured")
+    })
+    expect(screen.queryByTestId("app-lock-unlocked-controls")).toBeNull()
+    first.unmount()
+
+    mocks.lockState.mockResolvedValueOnce("unlocked")
+    render(<AppLockSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-unlocked-controls")).toBeInTheDocument()
+    })
+
+    const select = screen.getByTestId("app-lock-idle-select") as HTMLSelectElement
+    expect(select.value).toBe("0")
+    fireEvent.change(select, { target: { value: "15" } })
+    expect(select.value).toBe("15")
+    expect(localStorage.getItem(APP_LOCK_IDLE_STORAGE_KEY)).toBe("15")
+
+    const onLockNow = vi.fn()
+    window.addEventListener(APP_LOCK_NOW_EVENT, onLockNow)
+    fireEvent.click(screen.getByTestId("app-lock-lock-now"))
+    expect(onLockNow).toHaveBeenCalledTimes(1)
+    window.removeEventListener(APP_LOCK_NOW_EVENT, onLockNow)
   })
 })

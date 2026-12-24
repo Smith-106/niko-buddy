@@ -2561,7 +2561,12 @@
           "saveFailed": "Failed to update passphrase: {{message}}",
           "desktopOnly": "App lock is only enforced in the desktop runtime.",
           "vaultProtected": "Vault protects stored API key",
-          "vaultEmpty": "No API key stored in vault yet"
+          "vaultEmpty": "No API key stored in vault yet",
+          "lockNow": "Lock Now",
+          "idleLockLabel": "Auto-lock when idle",
+          "idleLockHint": "Automatically lock the app after a period of inactivity and require the passphrase to resume.",
+          "idleLockOff": "Off",
+          "idleLockMinutes": "{{minutes}} minutes"
         }
       },
       "changelog": {
@@ -2580,6 +2585,10 @@
         "download": "Download update",
         "readyToInstall": "Update downloaded. Installing closes the app, so save your work first.",
         "installNow": "Install now",
+        "portableUpdateAvailable": "New version available: v{{version}} (Portable)",
+        "portableUpdateHint": "You are running a portable build, which does not support in-app overwrite installation. Please download the latest portable package from GitHub Releases.",
+        "downloadPortable": "Download portable package",
+        "installFailed": "Failed to install update: {{error}}",
         "collapse": "Show less",
         "showMore": "Show {{hidden}} more"
       },
@@ -7676,6 +7685,10 @@
     "halt": {
       "banner": "Loop breaker tripped; a human must resume before work continues",
       "resume": "Resume"
+    },
+    "hostCrashed": {
+      "message": "The write-confirmation gate encountered an error and AI write approvals are temporarily unavailable. Reload the gate to recover.",
+      "reload": "Reload Gate"
     }
   },
   "extract": {
@@ -11834,6 +11847,14 @@
     "installLater": "Install Later",
     "installFailedTitle": "Installation Failed",
     "installFailedMessage": "Failed to install update: {{error}}\n\nPlease try again later or download the installer manually from GitHub.",
-    "gotIt": "OK"
+    "gotIt": "OK",
+    "portableRedirectTitle": "Update Available (Portable)",
+    "portableRedirectMessage": "A new version (v{{version}}) is available. In-app updates are not supported in portable builds. Please download the latest portable package from GitHub Releases: {{url}}",
+    "downloadPortable": "Download Portable",
+    "bannerAvailable": "New version v{{version}} is available",
+    "bannerPortableAvailable": "New version v{{version}} is available (download portable package from GitHub Releases)",
+    "bannerViewAndUpdate": "View & Update",
+    "bannerDismiss": "Dismiss this version",
+    "openReleasesFailed": "Failed to open releases page: {{error}}"
   }
 }

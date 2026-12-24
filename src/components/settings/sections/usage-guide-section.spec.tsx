@@ -63,8 +63,19 @@ describe("UsageGuideSection", () => {
     expect(openLinks).toHaveLength(3)
     expect(openLinks[0].closest("a")).toHaveAttribute(
       "href",
-      "https://tcnk9ik08e1c.feishu.cn/wiki/EgjtwCVpCiuOISky1HMcRCQhnhf?from=from_copylink",
+      "https://smith-106.github.io/niko-buddy/quickstart/",
     )
+    expect(openLinks[1].closest("a")).toHaveAttribute(
+      "href",
+      "https://smith-106.github.io/niko-buddy/features/writing-workspace/",
+    )
+    expect(openLinks[2].closest("a")).toHaveAttribute(
+      "href",
+      "https://smith-106.github.io/niko-buddy/features/continuity-engine/",
+    )
+    for (const link of openLinks) {
+      expect(link.closest("a")?.getAttribute("href")).not.toContain("feishu.cn")
+    }
   })
 
   it("uses distinct icon components per link", () => {

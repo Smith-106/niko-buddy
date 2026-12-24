@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // outline-generation-store 全口径覆盖：createTask / updateTask / getLatestTaskByProject / removeTask
 import { beforeEach, describe, expect, it } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { useOutlineGenerationStore } from "./outline-generation-store"
 
 beforeEach(() => {
@@ -133,5 +134,17 @@ describe("outline generation store", () => {
     const tasks = useOutlineGenerationStore.getState().tasks
     expect(tasks).toHaveLength(1)
     expect(tasks[0]!.id).toBe(id2)
+  })
+
+  it("BUG-06: 项目重置回调清空所有任务并关闭面板", () => {
+    useOutlineGenerationStore.getState().createTask({ projectPath: "E:/ProjectA", status: "generating" })
+    useOutlineGenerationStore.getState().setPanelOpen(true)
+    expect(useOutlineGenerationStore.getState().tasks).toHaveLength(1)
+    expect(useOutlineGenerationStore.getState().panelOpen).toBe(true)
+
+    runRegisteredProjectResetCallbacks()
+
+    expect(useOutlineGenerationStore.getState().tasks).toEqual([])
+    expect(useOutlineGenerationStore.getState().panelOpen).toBe(false)
   })
 })

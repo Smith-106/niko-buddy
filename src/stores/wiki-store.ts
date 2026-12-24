@@ -7,7 +7,7 @@ import type { WikiProject, FileNode } from "@/types/wiki"
 import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import { normalizePath } from "@/lib/path-utils"
-import { markProjectSessionActive } from "@/lib/project-reset-registry"
+import { markProjectSessionActive, registerProjectResetCallback } from "@/lib/project-reset-registry"
 import type { TrashItem } from "@/lib/trash"
 import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_SCALE_KEY } from "./wiki-store-config"
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -314,6 +314,31 @@ function transitionActiveView(
   })
 }
 
+function buildProjectTransientResetPatch(): Partial<WikiState> {
+  return {
+    fileTreeProjectPath: null,
+    fileContent: "",
+    pendingEditorHighlight: null,
+    pendingScrollImageSrc: null,
+    selectedTrashItem: null,
+    selectedMemoryCenterEntry: null,
+    selectedSoulId: null,
+    finalChapterSave: null,
+    lintRun: null,
+    reviewRun: null,
+    reviewRunAbortController: null,
+    returnContext: null,
+    worldLibraryTarget: null,
+    pendingBookOptimizationPreset: null,
+    selectedReviewDimension: null,
+    selectedReviewFilePath: "",
+    thrilSoftGateAcknowledgedByChapter: {},
+    selectedDismantlingProjectId: null,
+    searchTrigger: null,
+    communitySummaryError: null,
+  }
+}
+
 export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Project & file state ───────────────────────────────────────────────────────
   project: null,
@@ -448,28 +473,25 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     set((state) => {
       const prevPath = state.project?.path ? normalizePath(state.project.path) : null
       const nextPath = project?.path ? normalizePath(project.path) : null
-      return prevPath === nextPath
-        ? { project }
-        : {
-            project,
-            // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
-            novelConfig:
-              prevPath !== null
-                ? { ...DEFAULT_NOVEL_CONFIG }
-                : {
-                    ...state.novelConfig,
-                    enableProjectLifecycleTools: false,
-                    enableAntigravitySubagentTool: false,
-                    enableUserMcpTools: false,
-                    mainControlAutonomyMode: "standard",
-                  },
-            fileTreeProjectPath: null,
-            finalChapterSave: null,
-            returnContext: null,
-            worldLibraryTarget: null,
-            pendingBookOptimizationPreset: null,
-            selectedReviewDimension: null,
-          }
+      if (prevPath === nextPath) {
+        return { project }
+      }
+      state.reviewRunAbortController?.abort()
+      return {
+        project,
+        // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
+        novelConfig:
+          prevPath !== null
+            ? { ...DEFAULT_NOVEL_CONFIG }
+            : {
+                ...state.novelConfig,
+                enableProjectLifecycleTools: false,
+                enableAntigravitySubagentTool: false,
+                enableUserMcpTools: false,
+                mainControlAutonomyMode: "standard",
+              },
+        ...buildProjectTransientResetPatch(),
+      }
     })
   },
   setFileTree: (fileTree) =>
@@ -681,12 +703,16 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     return { reviewRun: { ...prev.reviewRun, running: false, error: undefined } }
   }),
   clearTransientTaskState: () =>
-    set({
-      finalChapterSave: null,
-      lintRun: null,
-      reviewRun: null,
-      pendingBookOptimizationPreset: null,
-      selectedReviewDimension: null,
+    set((prev) => {
+      prev.reviewRunAbortController?.abort()
+      return {
+        finalChapterSave: null,
+        lintRun: null,
+        reviewRun: null,
+        reviewRunAbortController: null,
+        pendingBookOptimizationPreset: null,
+        selectedReviewDimension: null,
+      }
     }),
   setTheme: (theme) => set({ theme }),
   setUiFontSizeScale: (scale) => {
@@ -709,3 +735,10 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   bumpDataVersion: () => set((prev) => ({ dataVersion: prev.dataVersion + 1 })),
   requestChapterCreate: () => set((prev) => ({ chapterCreateNonce: prev.chapterCreateNonce + 1 })),
 }))
+
+registerProjectResetCallback("stores:wiki-project-state", () => {
+  useWikiStore.setState((state) => {
+    state.reviewRunAbortController?.abort()
+    return buildProjectTransientResetPatch()
+  })
+})

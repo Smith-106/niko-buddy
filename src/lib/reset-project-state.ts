@@ -9,6 +9,7 @@
  */
 
 import { runWithAutoSaveSuspended } from "@/lib/auto-save"
+import { isTauri } from "@/lib/platform"
 import {
   getActivityStorePort,
   getChatStorePort,
@@ -134,7 +135,7 @@ export async function resetProjectState(): Promise<void> {
   }
 
   // 并发执行全部后台子系统清理，消除串行等待瓶颈；任一失败则保留活跃态以供下次重试。
-  const results = await Promise.all([
+  const cleanupTasks: Promise<boolean>[] = [
     runDynamicSubsystemReset(
       () => import("@/lib/scheduled-import"),
       "scheduled-import",
@@ -206,7 +207,29 @@ export async function resetProjectState(): Promise<void> {
         },
       ],
     ),
-  ])
+  ]
+
+  // Tauri 桌面环境下同步停止旧项目 Rust 后台调度器与 ACP 子进程会话（均经 invokeTyped 幂等清理）。
+  if (isTauri()) {
+    cleanupTasks.push(
+      runDynamicSubsystemReset(
+        () => import("@/commands/sync"),
+        "sync-scheduler",
+        async (mod) => {
+          await mod.syncSchedulerStopCommand()
+        },
+        "syncSchedulerStopCommand",
+      ),
+      runDynamicSubsystemReset(
+        () => import("@/lib/antigravity-acp-client"),
+        "antigravity-acp-client",
+        (mod) => mod.disconnectAntigravityAcp(),
+        "disconnectAntigravityAcp",
+      ),
+    )
+  }
+
+  const results = await Promise.all(cleanupTasks)
 
   if (results.every(Boolean)) {
     clearProjectSessionActive()

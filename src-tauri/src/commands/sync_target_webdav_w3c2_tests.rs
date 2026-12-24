@@ -49,13 +49,15 @@ fn webdav_list_get_put_cover_http_error_statuses_redirects_and_bad_xml() {
             let list_url = spawn_raw_http(http_resp(status, &extra, b"err"));
             let t_list = WebDavTarget::new(&list_url, "", "nb:webdav:t")
                 .allow_loopback_for_test()
-                .with_test_auth("Basic dTpw");
+                .with_test_auth("Basic dTpw")
+                .with_retry_policy(RetryPolicy::new(1, 0));
             assert!(t_list.list("").await.is_err(), "list {status} must fail");
 
             let get_url = spawn_raw_http(http_resp(status, &extra, b"err"));
             let t_get = WebDavTarget::new(&get_url, "root", "nb:webdav:t")
                 .allow_loopback_for_test()
-                .with_test_auth("Basic dTpw");
+                .with_test_auth("Basic dTpw")
+                .with_retry_policy(RetryPolicy::new(1, 0));
             assert!(
                 t_get.get("blocks/x").await.is_err(),
                 "get {status} must fail"
@@ -64,7 +66,8 @@ fn webdav_list_get_put_cover_http_error_statuses_redirects_and_bad_xml() {
             let put_url = spawn_raw_http(http_resp(status, &extra, b"err"));
             let t_put = WebDavTarget::new(&put_url, "root", "nb:webdav:t")
                 .allow_loopback_for_test()
-                .with_test_auth("Basic dTpw");
+                .with_test_auth("Basic dTpw")
+                .with_retry_policy(RetryPolicy::new(1, 0));
             assert!(
                 t_put.put("m/rev-1/blocks/x", b"abc").await.is_err(),
                 "put {status} must fail"

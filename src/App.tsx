@@ -99,23 +99,85 @@ function WorkspaceLoadingFallback() {
   )
 }
 
-function releaseCurrentProjectBeforeSwitch(): void {
+const SWITCH_RELEASE_TIMEOUT_MS = 2_000
+
+function GateHostErrorBanner({ onReload }: { onReload: () => void }) {
+  return (
+    <div
+      role="alert"
+      data-testid="gate-host-error-banner"
+      className="fixed top-10 inset-x-0 z-[70] flex items-center justify-between gap-3 border-b border-destructive/40 bg-destructive/15 px-4 py-2 text-xs text-destructive backdrop-blur-sm"
+    >
+      <span className="min-w-0 flex-1">
+        {i18n.t("gate.hostCrashed.message", {
+          defaultValue: "写入确认门异常中断，AI 写入确认暂不可用，请重新加载确认门以恢复。",
+        })}
+      </span>
+      <button
+        type="button"
+        data-testid="gate-host-reload"
+        onClick={onReload}
+        className="shrink-0 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+      >
+        {i18n.t("gate.hostCrashed.reload", {
+          defaultValue: "重新加载确认门",
+        })}
+      </button>
+    </div>
+  )
+}
+
+async function releaseCurrentProjectBeforeSwitch(): Promise<void> {
   // 立即推进代际令牌，令旧项目尚未完成的 fire-and-forget 后台同步任务失效。
   advanceProjectGeneration()
-  // Stop scheduled import before switching projects
-  import("@/lib/scheduled-import").then(({ stopScheduledImport }) => {
-    stopScheduledImport()
-  }).catch((err) => { logger.warn("App", "stopScheduledImport failed on switch", { error: toErrorMessage(err) }) })
 
-  // Save current project's scheduled import config before clearing
+  const tasks: Promise<unknown>[] = [
+    import("@/lib/scheduled-import")
+      .then(({ stopScheduledImport }) => stopScheduledImport())
+      .catch((err) => {
+        logger.warn("App", "stopScheduledImport failed on switch", { error: toErrorMessage(err) })
+      }),
+  ]
+
+  // Save current project's scheduled import config and release ownership before clearing
   const currentProject = useWikiStore.getState().project
   if (currentProject) {
     const currentConfig = useWikiStore.getState().scheduledImportConfig
-    saveScheduledImportConfig(currentProject.path, currentConfig).catch((err) => { logger.warn("App", "saveScheduledImportConfig failed on switch", { error: toErrorMessage(err) }) })
-    // 54 号设计隐患 1: 切换项目时释放占用 (仅释放本应用记录, fire-and-forget)
-    import("@/lib/project-owner").then(({ releaseProjectOwnership }) =>
-      releaseProjectOwnership(currentProject.path),
-    ).catch((err) => { logger.warn("App", "releaseProjectOwnership failed on switch", { error: toErrorMessage(err) }) })
+    tasks.push(
+      saveScheduledImportConfig(currentProject.path, currentConfig).catch((err) => {
+        logger.warn("App", "saveScheduledImportConfig failed on switch", {
+          error: toErrorMessage(err),
+        })
+      }),
+    )
+    // 54 号设计隐患 1: 切换项目时有序释放占用（含 2000ms 超时兜底防止卡死切屏）
+    tasks.push(
+      import("@/lib/project-owner")
+        .then(({ releaseProjectOwnership }) => releaseProjectOwnership(currentProject.path))
+        .catch((err) => {
+          logger.warn("App", "releaseProjectOwnership failed on switch", {
+            error: toErrorMessage(err),
+          })
+        }),
+    )
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<"timeout">((resolve) => {
+    timeoutId = setTimeout(() => resolve("timeout"), SWITCH_RELEASE_TIMEOUT_MS)
+  })
+  try {
+    const outcome = await Promise.race([
+      Promise.allSettled(tasks).then(() => "settled" as const),
+      timeoutPromise,
+    ])
+    if (outcome === "timeout") {
+      logger.warn("App", "releaseCurrentProjectBeforeSwitch timed out; proceeding with switch", {
+        timeoutMs: SWITCH_RELEASE_TIMEOUT_MS,
+      })
+    }
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
   }
 }
 
@@ -193,7 +255,7 @@ function AppWorkspaceShell() {
   }
 
   async function handleSwitchProject() {
-    releaseCurrentProjectBeforeSwitch()
+    await releaseCurrentProjectBeforeSwitch()
     // Clear all per-project state BEFORE flipping back to the welcome screen
     // so old data cannot leak in via any async render pass.
     await resetProjectState()
@@ -267,12 +329,16 @@ function App() {
   const communitySummaryError = useWikiStore((s) => s.communitySummaryError)
   const setCommunitySummaryError = useWikiStore((s) => s.setCommunitySummaryError)
   const [loading, setLoading] = useState(true)
+  const [gateHostRetryKey, setGateHostRetryKey] = useState(0)
   // 桌面端或曾配置过应用锁时先保持锁定未就绪，待 AppLockOverlay 验证/确认未配置后再初始化与写盘。
   const [lockReady, setLockReady] = useState(
     () => !isTauri() && safeStorageGet(APP_LOCK_CONFIGURED_STORAGE_KEY) !== "1",
   )
   const handleLockReady = useCallback(() => {
     setLockReady(true)
+  }, [])
+  const handleReloadGateHost = useCallback(() => {
+    setGateHostRetryKey((prev) => prev + 1)
   }, [])
 
   useEffect(() => {
@@ -350,9 +416,13 @@ function App() {
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
       <AppLockOverlay onReady={handleLockReady} />
       {lockReady && !loading && Boolean(project) && isTauri() ? (
-        <ErrorBoundary fallback={null}>
+        <ErrorBoundary
+          key={gateHostRetryKey}
+          resetKeys={[gateHostRetryKey, project?.path]}
+          fallback={<GateHostErrorBanner onReload={handleReloadGateHost} />}
+        >
           <Suspense fallback={null}>
-            <GateHost />
+            <GateHost key={gateHostRetryKey} />
           </Suspense>
         </ErrorBoundary>
       ) : null}

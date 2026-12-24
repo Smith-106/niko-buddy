@@ -18,6 +18,7 @@ import { clampSidebarWidth } from "@/lib/workspace-layout"
 import { recordRecentView } from "./workbench-helpers"
 import { TitleBar } from "./title-bar"
 import { NetworkStatusBanner } from "./network-status-banner"
+import { UpdateAvailableBanner } from "./update-available-banner"
 import { VaultStatusBanner } from "@/components/settings/sections/vault-status-banner"
 import { CommandPalette } from "./command-palette"
 import { AppLayoutFloatingNotifications } from "./notification-stack"
@@ -137,6 +138,7 @@ function resolveBookAnalysisCopy(
  */
 function AppLayoutNotificationsHost() {
   const { t } = useTranslation()
+  const projectPath = useWikiStore((s) => s.project?.path ?? null)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const outlineTasks = useOutlineGenerationStore((s: OutlineGenerationState) => s.tasks)
   const removeOutlineTask = useOutlineGenerationStore((s: OutlineGenerationState) => s.removeTask)
@@ -148,12 +150,23 @@ function AppLayoutNotificationsHost() {
     () => new Set(),
   )
 
+  const normalizedProjectPath = projectPath ? normalizePath(projectPath) : null
   const latestOutlineTask = outlineTasks
-    .filter((task: OutlineGenerationTask) => (
-      task.status === "generating" ||
-      task.status === "generated" ||
-      task.status === "error"
-    ))
+    .filter((task: OutlineGenerationTask) => {
+      if (
+        task.status !== "generating" &&
+        task.status !== "generated" &&
+        task.status !== "error"
+      ) {
+        return false
+      }
+      // BUG-06: 仅渲染归属于当前打开项目的大纲浮动通知，防止切项目后旧任务通知串扰
+      if (task.projectPath) {
+        if (!normalizedProjectPath) return false
+        if (normalizePath(task.projectPath) !== normalizedProjectPath) return false
+      }
+      return true
+    })
     .sort((a: OutlineGenerationTask, b: OutlineGenerationTask) => b.updatedAt - a.updatedAt)[0] ?? null
 
   // 拆书分析后台任务：运行中若被用户手动关闭则隐藏，完成或出错时重新弹出
@@ -180,6 +193,7 @@ function AppLayoutNotificationsHost() {
   return (
     <>
       <NetworkStatusBanner />
+      <UpdateAvailableBanner />
       <VaultStatusBanner />
       <AppLayoutFloatingNotifications
       latestOutlineTask={latestOutlineTask}

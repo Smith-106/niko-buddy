@@ -14,6 +14,7 @@ import { create } from "zustand"
 import type { UnlistenFn } from "@tauri-apps/api/event"
 import { safeUnlisten } from "@/lib/safe-unlisten"
 import { isTauri } from "@/lib/platform"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import {
   ACP_ROLE_SLOTS,
   isAcpRoleSlotId,
@@ -1007,6 +1008,10 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
     set(createInitialDataState())
   },
 }))
+
+registerProjectResetCallback("stores:antigravity-acp", () => {
+  useAntigravityAcpStore.getState().reset()
+})
 
 // StrictMode-safe singleton Tauri event subscription
 let activeUnlisten: UnlistenFn | null = null

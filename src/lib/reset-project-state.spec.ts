@@ -20,6 +20,13 @@ const mocks = vi.hoisted(() => ({
   clearOutlineFrontmatterCache: vi.fn(),
   clearOpenKbLinterCache: vi.fn(),
   flushClosureTelemetry: vi.fn(),
+  isTauri: vi.fn(() => false),
+  syncSchedulerStopCommand: vi.fn(),
+  disconnectAntigravityAcp: vi.fn(),
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isTauri: mocks.isTauri,
 }))
 
 vi.mock("@/stores/chat-store", () => ({
@@ -61,6 +68,8 @@ const DYNAMIC_MODULES = [
   "@/lib/mcp/real-connector",
   "@/lib/agent/tools/outline-list-helpers",
   "@/lib/novel/review",
+  "@/commands/sync",
+  "@/lib/antigravity-acp-client",
 ]
 
 beforeEach(async () => {
@@ -81,6 +90,9 @@ beforeEach(async () => {
   mocks.clearOutlineFrontmatterCache.mockImplementation(() => undefined)
   mocks.clearOpenKbLinterCache.mockImplementation(() => undefined)
   mocks.flushClosureTelemetry.mockResolvedValue(undefined)
+  mocks.isTauri.mockReturnValue(false)
+  mocks.syncSchedulerStopCommand.mockResolvedValue({ running: false, sync_enabled: false })
+  mocks.disconnectAntigravityAcp.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -102,6 +114,12 @@ function registerWorkingModules() {
   vi.doMock("@/lib/novel/review", () => ({
     clearOpenKbLinterCache: mocks.clearOpenKbLinterCache,
     flushClosureTelemetry: mocks.flushClosureTelemetry,
+  }))
+  vi.doMock("@/commands/sync", () => ({
+    syncSchedulerStopCommand: mocks.syncSchedulerStopCommand,
+  }))
+  vi.doMock("@/lib/antigravity-acp-client", () => ({
+    disconnectAntigravityAcp: mocks.disconnectAntigravityAcp,
   }))
 }
 
@@ -410,6 +428,44 @@ describe("resetProjectState", () => {
     )
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("Failed to load novel-review:"),
+      expect.any(Error),
+    )
+  })
+
+  it("BUG-06: Tauri 环境下调用真实 Rust 后台清理命令，非 Tauri 环境跳过", async () => {
+    registerWorkingModules()
+    const { hasActiveProjectSession, markProjectSessionActive } = await import("./project-reset-registry")
+    const { resetProjectState } = await import("./reset-project-state")
+
+    // 非 Tauri 环境不触发桌面专属 Rust 清理命令
+    mocks.isTauri.mockReturnValue(false)
+    markProjectSessionActive()
+    await resetProjectState()
+    expect(mocks.syncSchedulerStopCommand).not.toHaveBeenCalled()
+    expect(mocks.disconnectAntigravityAcp).not.toHaveBeenCalled()
+    expect(hasActiveProjectSession()).toBe(false)
+
+    // Tauri 桌面环境并发调用 sync_scheduler_stop 与 antigravity_acp_disconnect
+    mocks.isTauri.mockReturnValue(true)
+    markProjectSessionActive()
+    await resetProjectState()
+    expect(mocks.syncSchedulerStopCommand).toHaveBeenCalledTimes(1)
+    expect(mocks.disconnectAntigravityAcp).toHaveBeenCalledTimes(1)
+    expect(hasActiveProjectSession()).toBe(false)
+    expect(warnSpy).not.toHaveBeenCalled()
+
+    // 若 Rust 清理命令失败则记录 warn 并保留活跃态以便后续重试
+    mocks.syncSchedulerStopCommand.mockRejectedValueOnce(new Error("sync stop failed"))
+    mocks.disconnectAntigravityAcp.mockRejectedValueOnce(new Error("acp disconnect failed"))
+    markProjectSessionActive()
+    await resetProjectState()
+    expect(hasActiveProjectSession()).toBe(true)
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("syncSchedulerStopCommand failed:"),
+      expect.any(Error),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("disconnectAntigravityAcp failed:"),
       expect.any(Error),
     )
   })

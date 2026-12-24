@@ -311,6 +311,95 @@ async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_
     crate::app_lock::__set_unlocked_for_test(false);
 }
 
+#[tokio::test]
+async fn vault_has_any_llm_key_probes_known_and_extra_keys_without_bypassing_guards() {
+    let _guard = Guard::new_async().await;
+    let _lock_gate = crate::app_lock::TestLockGateGuard::enable();
+    crate::app_lock::__set_unlocked_for_test(false);
+
+    // 1. 空凭据库与仅含内部保留凭据时均返回 false。
+    assert!(!vault_has_any_llm_key().unwrap());
+    assert!(!api::vault_has_any_llm_key(None).await.unwrap());
+    vault_put_secret(
+        "mcp-server:bearer-token".to_string(),
+        "internal-mcp-token".to_string(),
+    )
+    .unwrap();
+    assert!(!vault_has_any_llm_key().unwrap());
+
+    // 2. 应用锁已配置且处于锁定态时，WebView IPC 入口 fail-closed 拒绝。
+    vault_put_secret(
+        "applock:passphrase".to_string(),
+        "stub-verifier".to_string(),
+    )
+    .unwrap();
+    let locked_err = api::vault_has_any_llm_key(None).await.unwrap_err();
+    assert!(locked_err.contains("[app_lock]"), "{locked_err}");
+
+    // 3. 解锁后探测主 LLM Key 与内置 Provider Key。
+    crate::app_lock::__set_unlocked_for_test(true);
+    assert!(!api::vault_has_any_llm_key(None).await.unwrap());
+
+    vault_put_secret(
+        "llm-key:llmConfig:apiKey".to_string(),
+        "sk-primary-secret".to_string(),
+    )
+    .unwrap();
+    assert!(vault_has_any_llm_key().unwrap());
+    assert!(api::vault_has_any_llm_key(None).await.unwrap());
+    vault_delete_secret("llm-key:llmConfig:apiKey".to_string()).unwrap();
+
+    vault_put_secret(
+        "llm-key:providerConfigs:anthropic.apiKey".to_string(),
+        "sk-ant-secret".to_string(),
+    )
+    .unwrap();
+    assert!(api::vault_has_any_llm_key(None).await.unwrap());
+    vault_delete_secret("llm-key:providerConfigs:anthropic.apiKey".to_string()).unwrap();
+
+    // 4. 自定义 Provider Key 通过 extra_keys 安全命中；未传 extra_keys 时为 false。
+    vault_put_secret(
+        "llm-key:providerConfigs:custom-deepseek.apiKey".to_string(),
+        "sk-custom-secret".to_string(),
+    )
+    .unwrap();
+    assert!(!api::vault_has_any_llm_key(None).await.unwrap());
+    assert!(api::vault_has_any_llm_key(Some(vec![
+        "llm-key:providerConfigs:custom-deepseek.apiKey".to_string(),
+    ]))
+    .await
+    .unwrap());
+
+    // 5. 含非法或保留命名空间的 extra_keys 一律 fail-closed 拒绝（即使同批包含合法已存在键）。
+    for bad_key in [
+        "llm_api_key",
+        "applock:passphrase",
+        "mcp-server:bearer-token",
+    ] {
+        let err = api::vault_has_any_llm_key(Some(vec![
+            "llm-key:providerConfigs:custom-deepseek.apiKey".to_string(),
+            bad_key.to_string(),
+        ]))
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("Access denied"),
+            "expected Access denied for {bad_key}, got: {err}"
+        );
+    }
+
+    // 6. 超出 extra_keys 上限拒绝。
+    let too_many: Vec<String> = (0..=MAX_EXTRA_LLM_PROBE_KEYS)
+        .map(|idx| format!("llm-key:providerConfigs:custom-{idx}.apiKey"))
+        .collect();
+    let cap_err = api::vault_has_any_llm_key(Some(too_many))
+        .await
+        .unwrap_err();
+    assert!(cap_err.contains("too many extra probe keys"), "{cap_err}");
+
+    crate::app_lock::__set_unlocked_for_test(false);
+}
+
 #[cfg(feature = "test-vault-stub")]
 #[test]
 fn integration_stub_install_is_idempotent_and_restorable() {

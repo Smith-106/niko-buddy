@@ -380,28 +380,21 @@ fn flatten(value: &Value, prefix: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+fn parse_snapshot_json_str(label: &str, raw: &str) -> Result<BTreeMap<String, String>, String> {
+    let value = serde_json::from_str::<Value>(raw)
+        .map_err(|e| format!("corrupt snapshot json '{label}': {e}"))?;
+    let mut out = BTreeMap::new();
+    flatten(&value, "", &mut out);
+    Ok(out)
+}
+
 fn try_read_snapshot_json(path: &Path) -> Result<Option<BTreeMap<String, String>>, String> {
     if !is_safe_regular_file(path) {
         return Ok(None);
     }
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(format!(
-                "read snapshot json '{}' failed: {e}",
-                path.display()
-            ));
-        }
-    };
-    let value = match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(format!("corrupt snapshot json '{}': {e}", path.display()));
-        }
-    };
-    let mut out = BTreeMap::new();
-    flatten(&value, "", &mut out);
-    Ok(Some(out))
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("read snapshot json '{}' failed: {e}", path.display()))?;
+    parse_snapshot_json_str(&path.display().to_string(), &raw).map(Some)
 }
 
 fn read_snapshot_json(path: &Path) -> BTreeMap<String, String> {
@@ -452,8 +445,25 @@ fn world_state_path(root: &Path, candidates: &[&str]) -> Option<PathBuf> {
         .find(|p| is_safe_regular_file(p))
 }
 
+fn read_preview_state_map(
+    snap: &Path,
+    fallback: &BTreeMap<String, Vec<u8>>,
+    file_name: &str,
+) -> Result<Option<BTreeMap<String, String>>, String> {
+    if let Some(map) = try_read_snapshot_json(&snap.join(file_name))? {
+        return Ok(Some(map));
+    }
+    let Some(bytes) = fallback.get(file_name) else {
+        return Ok(None);
+    };
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|e| format!("read snapshot json '{file_name}' failed: {e}"))?;
+    parse_snapshot_json_str(file_name, raw).map(Some)
+}
+
 /// 两点前后对照：快照点 = before，当前状态 = after。
 /// 合法快照会签发单次有效、绑定 `(canonical_root, snapshot_id)` 的 UUID 恢复挑战令牌。
+/// 若为历史拉回、仅含 `manifest.json` + `blocks/` 的 `remote-*` 旧快照，透明安全解包 ZIP 兜底预览。
 fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
     let Ok((canonical_root, snap)) = resolve_safe_snapshot_dir(root, snapshot_id) else {
         return SnapshotDiff {
@@ -466,7 +476,22 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
     };
 
     let mut snapshot_corrupt = false;
-    let snap_status = match try_read_snapshot_json(&snap.join("status.json")) {
+    let fallback_states = if !restore_targets(&canonical_root, &snap).is_empty() {
+        BTreeMap::new()
+    } else {
+        match crate::commands::sync_target::sync_target_retry::extract_state_files_from_remote_snapshot_dir(&snap) {
+            Ok(map) => map,
+            Err(err) => {
+                log::warn!(
+                    "[snapshot_timemachine] preview rejected corrupt remote snapshot archive: {err}"
+                );
+                snapshot_corrupt = true;
+                BTreeMap::new()
+            }
+        }
+    };
+
+    let snap_status = match read_preview_state_map(&snap, &fallback_states, "status.json") {
         Ok(map) => map.unwrap_or_default(),
         Err(err) => {
             log::warn!("[snapshot_timemachine] preview rejected corrupt snapshot status: {err}");
@@ -479,7 +504,8 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
         &read_snapshot_json(&abs(&canonical_root, STATUS_FILE)),
     );
 
-    let snap_proj = match try_read_snapshot_json(&snap.join("projection-status.json")) {
+    let snap_proj = match read_preview_state_map(&snap, &fallback_states, "projection-status.json")
+    {
         Ok(map) => map.unwrap_or_default(),
         Err(err) => {
             log::warn!(
@@ -496,15 +522,15 @@ fn do_preview_point(root: &Path, snapshot_id: &str) -> SnapshotDiff {
 
     let mut world_state_diffs = Vec::new();
     for (state, candidates) in WORLD_STATE_FILES.iter() {
-        let snapshot_file = candidates
+        let selected_name = candidates
             .iter()
-            .map(|n| snap.join(n))
-            .find(|p| is_safe_regular_file(p));
+            .copied()
+            .find(|n| is_safe_regular_file(&snap.join(n)) || fallback_states.contains_key(*n));
         let live_file = world_state_path(&canonical_root, candidates);
-        let Some(sf) = snapshot_file else {
+        let Some(name) = selected_name else {
             continue;
         };
-        let before = match try_read_snapshot_json(&sf) {
+        let before = match read_preview_state_map(&snap, &fallback_states, name) {
             Ok(map) => map.unwrap_or_default(),
             Err(err) => {
                 log::warn!(
@@ -653,7 +679,25 @@ fn do_restore_atomic(
     )?;
 
     let targets = restore_targets(&canonical_root, &snap);
-    if targets.is_empty() {
+    let fallback_targets = if targets.is_empty() {
+        match crate::commands::sync_target::sync_target_retry::extract_state_files_from_remote_snapshot_dir(&snap) {
+            Ok(extracted) => {
+                crate::commands::sync_target::sync_target_retry::map_remote_snapshot_restore_targets(
+                    &canonical_root,
+                    &extracted,
+                )
+            }
+            Err(err) => {
+                return Err(format!(
+                    "refusing to restore corrupt snapshot {}: {}",
+                    snapshot_id, err
+                ));
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if targets.is_empty() && fallback_targets.is_empty() {
         return Err(format!(
             "snapshot {} contains no restorable state file",
             snapshot_id
@@ -674,21 +718,35 @@ fn do_restore_atomic(
     log::info!(
         "[snapshot_timemachine] restore start: snapshot_id={}, targets={}",
         snapshot_id,
-        targets.len()
+        if targets.is_empty() {
+            fallback_targets.len()
+        } else {
+            targets.len()
+        }
     );
     let mut tracker = AtomicRestoreTracker::default();
+    let abort_restore = |tracker: &AtomicRestoreTracker, target: &Path, reason: &str| {
+        let rollback_failures = tracker.rollback();
+        format_restore_abort_error(
+            target,
+            reason,
+            &rollback_failures,
+            started.elapsed().as_millis(),
+        )
+    };
 
     for (source, target) in &targets {
         if let Err(reason) =
             tracker.apply_target(&canonical_root, source, target, pid, &SNAP_TMP_SEQ)
         {
-            let rollback_failures = tracker.rollback();
-            return Err(format_restore_abort_error(
-                target,
-                &reason,
-                &rollback_failures,
-                started.elapsed().as_millis(),
-            ));
+            return Err(abort_restore(&tracker, target, &reason));
+        }
+    }
+    for (bytes, target) in &fallback_targets {
+        if let Err(reason) =
+            tracker.apply_target_bytes(&canonical_root, bytes, target, pid, &SNAP_TMP_SEQ)
+        {
+            return Err(abort_restore(&tracker, target, &reason));
         }
     }
 
@@ -718,11 +776,50 @@ struct AtomicRestoreTracker {
     created_tmps: Vec<PathBuf>,
 }
 
+enum RestorePayload<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
 impl AtomicRestoreTracker {
     fn apply_target(
         &mut self,
         canonical_root: &Path,
         source: &Path,
+        target: &Path,
+        pid: u32,
+        tmp_seq: &AtomicU64,
+    ) -> Result<(), String> {
+        self.apply_target_payload(
+            canonical_root,
+            RestorePayload::File(source),
+            target,
+            pid,
+            tmp_seq,
+        )
+    }
+
+    fn apply_target_bytes(
+        &mut self,
+        canonical_root: &Path,
+        bytes: &[u8],
+        target: &Path,
+        pid: u32,
+        tmp_seq: &AtomicU64,
+    ) -> Result<(), String> {
+        self.apply_target_payload(
+            canonical_root,
+            RestorePayload::Bytes(bytes),
+            target,
+            pid,
+            tmp_seq,
+        )
+    }
+
+    fn apply_target_payload(
+        &mut self,
+        canonical_root: &Path,
+        source: RestorePayload<'_>,
         target: &Path,
         pid: u32,
         tmp_seq: &AtomicU64,
@@ -746,7 +843,10 @@ impl AtomicRestoreTracker {
         let tmp = parent.join(format!(".nb-snap-{pid}-{seq}.tmp"));
         let backup = parent.join(format!(".nb-snap-{pid}-{seq}.bak"));
 
-        let body = std::fs::read(source).ctx("read snapshot file failed")?;
+        let body = match source {
+            RestorePayload::File(path) => std::fs::read(path).ctx("read snapshot file failed")?,
+            RestorePayload::Bytes(bytes) => bytes.to_vec(),
+        };
         let mut created_backup: Option<PathBuf> = None;
         if target_is_regular {
             let existing_bytes = std::fs::read(target).ctx("read existing target failed")?;

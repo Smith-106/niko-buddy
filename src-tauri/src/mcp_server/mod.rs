@@ -664,6 +664,23 @@ fn resolve_audit_tool_label(req: &JsonRpcRequest) -> Option<String> {
     Some(tool_name.to_string())
 }
 
+/// 应用锁定期间拒绝本地 HTTP `/mcp` 与 `/clipper/*` 请求的统一错误文案。
+pub(super) const APP_LOCKED_HTTP_ERROR: &str = "APP_LOCKED: application is locked";
+
+fn reject_if_app_locked(req_id: u64) -> Option<Response> {
+    if crate::app_lock::is_currently_locked() {
+        log::warn!("[mcp_server] req_id={req_id} outcome=app_locked status=423");
+        return Some(
+            (
+                StatusCode::LOCKED,
+                axum::Json(json!({ "ok": false, "error": APP_LOCKED_HTTP_ERROR })),
+            )
+                .into_response(),
+        );
+    }
+    None
+}
+
 /// HTTP 入口（MCP Streamable HTTP `POST /mcp`）。
 async fn handle_mcp(
     State(state): State<Arc<ServerState>>,
@@ -673,6 +690,9 @@ async fn handle_mcp(
 ) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
+    if let Some(resp) = reject_if_app_locked(req_id) {
+        return resp;
+    }
     if body.len() > MAX_BODY_BYTES {
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=payload_too_large status=413 bytes={}",
@@ -814,6 +834,9 @@ async fn handle_mcp_delete(
 ) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
+    if let Some(resp) = reject_if_app_locked(req_id) {
+        return resp;
+    }
     let (verified_auth, _requested_profile) =
         match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
             Ok(pair) => pair,

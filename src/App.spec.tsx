@@ -66,6 +66,9 @@ const mocks = vi.hoisted(() => {
     lockState: vi.fn(async () => "not_configured" as const),
     verifyPassphrase: vi.fn(async () => false),
     claimProjectOwnership: vi.fn(async () => ({ ok: true, conflict: false, tookOver: false })),
+    releaseProjectOwnership: vi.fn(async () => {}),
+    gateHostShouldThrow: false,
+    gateHostRenderCount: 0,
     // project-owner 锁 (54 号设计隐患 1): 打开项目时读/写 .niko-buddy/owner.json
     readFile: vi.fn(async () => {
       throw new Error("ENOENT: no owner.json")
@@ -117,6 +120,17 @@ vi.mock("@/lib/platform", async (importOriginal) => {
 // 显式 mock 保证 openProject→claim→hydrate 链路确定性。
 vi.mock("@/lib/project-owner", () => ({
   claimProjectOwnership: mocks.claimProjectOwnership,
+  releaseProjectOwnership: mocks.releaseProjectOwnership,
+}))
+
+vi.mock("@/components/gate/GateHost", () => ({
+  GateHost: () => {
+    mocks.gateHostRenderCount += 1
+    if (mocks.gateHostShouldThrow) {
+      throw new Error("gate host boom")
+    }
+    return <div data-testid="gate-host-mock">gate-host</div>
+  },
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -881,6 +895,150 @@ describe("W11 A-04 AppLockOverlay 阻断宿主初始化与自动保存", () => {
     expect(mocks.initializeApp).not.toHaveBeenCalled()
     expect(mocks.setupAutoSave).not.toHaveBeenCalled()
     expect(container.querySelector('[data-testid="app-lock-retry"]')).not.toBeNull()
+    cleanup()
+  })
+})
+
+describe("BUG-06: GateHost 可恢复错误浮条与切项目有序释放", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.removeItem("qmai-app-lock-configured")
+    mocks.state.project = { id: "p-bug06", name: "Bug06Book", path: "/p/bug06" }
+    mocks.getStateSnapshot.project = { id: "p-bug06", name: "Bug06Book", path: "/p/bug06" }
+    mocks.state.theme = "light"
+    mocks.isTauri.mockReturnValue(true)
+    mocks.lockState.mockResolvedValue("not_configured")
+    mocks.initializeApp.mockResolvedValue(undefined)
+    mocks.saveScheduledImportConfig.mockResolvedValue(undefined)
+    mocks.releaseProjectOwnership.mockResolvedValue(undefined)
+    mocks.resetProjectState.mockResolvedValue(undefined)
+    mocks.gateHostShouldThrow = false
+    mocks.gateHostRenderCount = 0
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    mocks.gateHostShouldThrow = false
+  })
+
+  it("GateHost 崩溃后渲染 role=alert 浮条，点击重新加载确认门后重挂载恢复", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      mocks.gateHostShouldThrow = true
+      const { container, cleanup } = renderApp()
+      await flushAsync()
+
+      const banner = container.querySelector('[data-testid="gate-host-error-banner"]')
+      expect(banner).not.toBeNull()
+      expect(banner?.getAttribute("role")).toBe("alert")
+      expect(banner?.textContent).toContain("写入确认门异常中断")
+      const reloadBtn = container.querySelector('[data-testid="gate-host-reload"]')
+      expect(reloadBtn).not.toBeNull()
+      expect(reloadBtn?.textContent).toContain("重新加载确认门")
+      expect(container.querySelector('[data-testid="gate-host-mock"]')).toBeNull()
+
+      // 修复故障后点击「重新加载确认门」，通过 gateHostRetryKey 重挂载恢复 GateHost
+      mocks.gateHostShouldThrow = false
+      await clickAndFlush(reloadBtn)
+      await flushAsync()
+
+      expect(container.querySelector('[data-testid="gate-host-error-banner"]')).toBeNull()
+      expect(container.querySelector('[data-testid="gate-host-mock"]')).not.toBeNull()
+      expect(mocks.gateHostRenderCount).toBeGreaterThanOrEqual(2)
+      cleanup()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it("handleSwitchProject 等待配置落盘与占用释放完成后再 resetProjectState 与清项目", async () => {
+    const events: string[] = []
+    let resolveSave!: () => void
+    let resolveRelease!: () => void
+    mocks.saveScheduledImportConfig.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          events.push("save:start")
+          resolveSave = () => {
+            events.push("save:done")
+            resolve()
+          }
+        }),
+    )
+    mocks.releaseProjectOwnership.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          events.push("release:start")
+          resolveRelease = () => {
+            events.push("release:done")
+            resolve()
+          }
+        }),
+    )
+    mocks.resetProjectState.mockImplementation(async () => {
+      events.push("resetProjectState")
+    })
+    mocks.state.setProject.mockImplementation(() => {
+      events.push("setProject")
+    })
+
+    const { container, cleanup } = renderApp()
+    await flushAsync()
+
+    const switchBtn = container.querySelector('[data-testid="layout-switch"]') as HTMLElement
+    expect(switchBtn).not.toBeNull()
+
+    await act(async () => {
+      switchBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 落盘与占用释放尚未完成前，绝不能提前 resetProjectState 或 setProject(null)
+    expect(events).toContain("save:start")
+    expect(events).toContain("release:start")
+    expect(mocks.resetProjectState).not.toHaveBeenCalled()
+    expect(mocks.state.setProject).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveSave()
+      resolveRelease()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.resetProjectState).toHaveBeenCalledTimes(1)
+    expect(mocks.state.setProject).toHaveBeenCalledWith(null)
+    expect(events.indexOf("save:done")).toBeLessThan(events.indexOf("resetProjectState"))
+    expect(events.indexOf("release:done")).toBeLessThan(events.indexOf("resetProjectState"))
+    cleanup()
+  })
+
+  it("清理挂起超过 2000ms 时超时兜底放行切项目，防止界面永久卡死", async () => {
+    vi.useFakeTimers()
+    mocks.saveScheduledImportConfig.mockImplementation(() => new Promise<void>(() => {}))
+    mocks.releaseProjectOwnership.mockImplementation(() => new Promise<void>(() => {}))
+
+    const { container, cleanup } = renderApp()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    const switchBtn = container.querySelector('[data-testid="layout-switch"]') as HTMLElement
+    expect(switchBtn).not.toBeNull()
+
+    await act(async () => {
+      switchBtn.click()
+      await vi.advanceTimersByTimeAsync(1_900)
+    })
+    expect(mocks.resetProjectState).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(mocks.resetProjectState).toHaveBeenCalledTimes(1)
+    expect(mocks.state.setProject).toHaveBeenCalledWith(null)
     cleanup()
   })
 })

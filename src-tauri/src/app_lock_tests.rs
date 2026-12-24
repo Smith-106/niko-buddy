@@ -574,8 +574,84 @@ fn w3c4_hmac_long_key_invalid_dk_min_iters_and_is_locked_helpers() {
     // `is_locked()` & `__set_unlocked_for_test(false)`.
     let _guard = Guard::new();
     assert!(!is_locked());
+    assert!(!is_currently_locked());
     app_lock_set_passphrase("correct-horse".into(), None).expect("set passphrase");
     assert!(!is_locked());
+    assert!(!is_currently_locked());
     __set_unlocked_for_test(false);
     assert!(is_locked());
+    assert!(is_currently_locked());
+}
+
+#[test]
+fn app_lock_lock_now_transitions_configured_unlocked_to_locked_and_handles_not_configured_and_errors(
+) {
+    let _guard = Guard::new();
+
+    // 1. 未配置口令时返回 NotConfigured，不进入锁定态。
+    assert_eq!(app_lock_lock_now().unwrap(), LockState::NotConfigured);
+    assert!(!is_currently_locked());
+
+    // 2. 配置口令后处于 Unlocked，调用 app_lock_lock_now 立即转为 Locked 并清缓存。
+    assert_eq!(
+        app_lock_set_passphrase("correct-horse".into(), None).unwrap(),
+        LockState::Unlocked
+    );
+    assert!(!is_currently_locked());
+    assert_eq!(app_lock_lock_now().unwrap(), LockState::Locked);
+    assert_eq!(app_lock_state(), LockState::Locked);
+    assert!(is_currently_locked());
+    assert!(require_unlocked().is_err());
+
+    // 3. 重新验证口令后恢复 Unlocked。
+    assert!(app_lock_verify("correct-horse".into()).unwrap());
+    assert!(!is_currently_locked());
+
+    // 4. 凭据库读取异常时仍 fail-closed 置 UNLOCKED=false 并向上返回错误。
+    __set_test_backend(Some(Arc::new(FailingVault {
+        fail_get: true,
+        fail_set: false,
+        fail_delete: false,
+        inner: MemoryVault::default(),
+    })));
+    assert!(app_lock_lock_now().is_err());
+    assert!(!UNLOCKED.load(Ordering::SeqCst));
+    assert!(is_currently_locked());
+}
+
+#[tokio::test]
+async fn api_app_lock_lock_now_roundtrip() {
+    let lock = crate::credential_vault::vault_test_serial_async().await;
+    let _lock_gate = TestLockGateGuard::enable();
+    __set_test_backend(Some(Arc::new(MemoryVault::default())));
+    TEST_PBKDF2_ITERATIONS.store(1_000, Ordering::SeqCst);
+    UNLOCKED.store(false, Ordering::SeqCst);
+    __reset_rate_limit_for_test();
+
+    assert_eq!(
+        api::app_lock_lock_now().await.unwrap(),
+        LockState::NotConfigured
+    );
+    assert!(!is_currently_locked());
+
+    assert_eq!(
+        api::app_lock_set_passphrase("correct-horse".into(), None)
+            .await
+            .unwrap(),
+        LockState::Unlocked
+    );
+    assert!(!is_currently_locked());
+
+    assert_eq!(api::app_lock_lock_now().await.unwrap(), LockState::Locked);
+    assert!(is_currently_locked());
+    assert!(require_unlocked_async().await.is_err());
+
+    assert!(api::app_lock_verify("correct-horse".into()).await.unwrap());
+    assert!(!is_currently_locked());
+
+    TEST_PBKDF2_ITERATIONS.store(PBKDF2_ITERATIONS, Ordering::SeqCst);
+    __reset_rate_limit_for_test();
+    __set_test_backend(None);
+    UNLOCKED.store(false, Ordering::SeqCst);
+    drop(lock);
 }

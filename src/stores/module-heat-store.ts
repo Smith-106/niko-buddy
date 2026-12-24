@@ -17,6 +17,7 @@
  */
 
 import { create } from "zustand"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { DEFAULT_HEAT_CAPACITY, aggregateHeat, appendHit, loadHeatSnapshot, saveHeatSnapshot, setModuleHeatSink } from "@/lib/novel/telemetry"
 import type { ModuleHeat, ModuleHit } from "@/lib/novel/telemetry"
 
@@ -106,12 +107,15 @@ export const useModuleHeatStore = create<ModuleHeatState>((set, get) => ({
   },
 
   reset: () => {
+    hydrateSeq += 1
+    hydrateInFlight = null
     set({
       hits: [],
       sessionStartedAt: Date.now(),
       lastFlushAt: Date.now(),
       pendingSinceFlush: 0,
       hydratedFor: null,
+      focusStage: null,
     })
   },
 
@@ -188,6 +192,10 @@ export const useModuleHeatStore = create<ModuleHeatState>((set, get) => ({
   focusStage: null,
   setFocusStage: (focusStage) => set({ focusStage }),
 }))
+
+registerProjectResetCallback("stores:module-heat", () => {
+  useModuleHeatStore.getState().reset()
+})
 
 /** 是否该触发一次节流落盘（供视图/定时器判断）。 */
 export function shouldFlushHeat(state: {

@@ -2,6 +2,7 @@
 // Outline generation task tracking store.
 
 import { create } from "zustand"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 /** Lifecycle status for an outline generation task. */
 export type OutlineTaskStatus = "generating" | "generated" | "ingesting" | "done" | "error"
@@ -125,3 +126,7 @@ export const useOutlineGenerationStore = create<OutlineGenerationState>((set) =>
       tasks: prev.tasks.filter((t) => t.id !== taskId),
     })),
 }))
+
+registerProjectResetCallback("stores:outline-generation", () => {
+  useOutlineGenerationStore.setState({ tasks: [], panelOpen: false })
+})
