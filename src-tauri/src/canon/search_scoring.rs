@@ -444,5 +444,42 @@ mod w1_5_pipeline_tests {
         assert!(recent_same_score > ancient_score);
         // temporal_weight == 0.0（未来章/撤回边）严格归零
         assert_eq!(channel_separated_temporal_score(1.0, 0.0), 0.0);
+        assert_eq!(channel_separated_temporal_score(0.0, 1.0), 0.0);
+        assert_eq!(channel_separated_temporal_score(-0.5, 1.0), 0.0);
+        assert_eq!(channel_separated_temporal_score(f64::NAN, 1.0), 0.0);
+        assert_eq!(channel_separated_temporal_score(1.0, f64::NAN), 0.0);
+        assert_eq!(channel_separated_temporal_score(1.0, -0.2), 0.0);
+    }
+
+    #[test]
+    fn stage2_pure_rrf_candidates_truncates_and_breaks_ties_deterministically() {
+        let fts = vec![
+            RecallItem::new("doc::z", RecallSource::Fts, 0, 1.0, Some(1)),
+            RecallItem::new("doc::b", RecallSource::Fts, 1, 0.5, Some(1)),
+        ];
+        let vector = vec![
+            RecallItem::new("doc::a", RecallSource::Vector, 0, 1.0, Some(1)),
+            RecallItem::new("doc::c", RecallSource::Vector, 1, 0.5, Some(1)),
+        ];
+        // doc::a and doc::z tie at fusion_score=1.0; doc::b and doc::c tie at 0.5; recall_limit=2 truncates
+        let top2 = stage2_pure_rrf_candidates(1.0, &fts, &vector, 2);
+        assert_eq!(top2.len(), 2);
+        assert_eq!(top2[0].0, "doc::a");
+        assert_eq!(top2[1].0, "doc::z");
+
+        // Cover BitemporalValidity & TemporalIndexStatus as_str variants
+        use crate::canon::bitemporal::{BitemporalValidity, TemporalIndexStatus};
+        assert_eq!(BitemporalValidity::Active.as_str(), "active");
+        assert_eq!(
+            BitemporalValidity::StoryInvalidated.as_str(),
+            "story_invalidated"
+        );
+        assert_eq!(
+            BitemporalValidity::TransactionRetracted.as_str(),
+            "transaction_retracted"
+        );
+        assert_eq!(BitemporalValidity::NotYetValid.as_str(), "not_yet_valid");
+        assert_eq!(TemporalIndexStatus::Verified.as_str(), "verified");
+        assert_eq!(TemporalIndexStatus::Unavailable.as_str(), "unavailable");
     }
 }

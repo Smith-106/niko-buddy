@@ -25,6 +25,20 @@ fn w3c7_append_profile_query_handles_empty_fragments_and_existing_params() {
         frag_only,
         "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1#top"
     );
+
+    let keep_compact_zero =
+        append_profile_query("http://127.0.0.1:45871/mcp?compact=0", "writer-sub");
+    assert_eq!(
+        keep_compact_zero,
+        "http://127.0.0.1:45871/mcp?compact=0&profile=writer-sub"
+    );
+
+    let keep_exposure_full =
+        append_profile_query("http://127.0.0.1:45871/mcp?exposure=full", "reviewer");
+    assert_eq!(
+        keep_exposure_full,
+        "http://127.0.0.1:45871/mcp?exposure=full&profile=reviewer"
+    );
 }
 
 #[test]

@@ -22,6 +22,7 @@ const wiki = vi.hoisted(() => {
     setSelectedMemoryCenterEntry: vi.fn((value: string | null) => {
       state.selectedMemoryCenterEntry = value
     }),
+    setActiveView: vi.fn(),
     bumpDataVersion: vi.fn(),
   }
   return { state }
@@ -31,10 +32,24 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: Record<string, unknown>) => unknown) => selector(wiki.state),
-    
+    useWikiStore: Object.assign(
+      (selector: (s: Record<string, unknown>) => unknown) => selector(wiki.state),
+      { getState: () => wiki.state },
+    ),
   }
 })
+
+vi.mock("@/components/novel/staged-snapshots-panel", () => ({
+  StagedSnapshotsPanel: ({ onOpenSnapshotIngest }: { onOpenSnapshotIngest?: () => void }) => (
+    <button
+      type="button"
+      data-testid="memory-center-staged-open-ingest"
+      onClick={() => onOpenSnapshotIngest?.()}
+    >
+      staged-ingest
+    </button>
+  ),
+}))
 
 const fsMock = vi.hoisted(() => ({
   readFile: vi.fn(async () => "---\ntitle: 记忆\n---\n正文内容\n"),
@@ -809,5 +824,48 @@ describe("R4-A10 MemoryCenterView — 异步竞态与 rAF 卸载清理", () => {
     const previewBox = await screen.findByTestId("delete-lineage-preview")
     expect(within(previewBox).getByText("novel.memoryCenter.deleteLineageTitle")).toBeTruthy()
     expect(within(previewBox).getByText(/novel\.memoryCenter\.deleteLineageSummary/)).toBeTruthy()
+  })
+
+  it("W2-2: 覆盖重建取消/失败/进行中态、删除血缘预览异常降级与暂存面板跳转 ACP", async () => {
+    // 1. 重建取消（requestConfirm -> false）
+    wiki.state.selectedMemoryCenterEntry = null
+    confirmDialogMock.requestConfirm.mockResolvedValueOnce(false)
+    const view1 = render(<MemoryCenterView />)
+    const rebuildBtn1 = document.getElementById("memory-center-staged-rebuild") as HTMLElement
+    fireEvent.click(rebuildBtn1)
+    await waitFor(() => {
+      expect(confirmDialogMock.requestConfirm).toHaveBeenCalledTimes(1)
+    })
+    expect(ingestMock.rebuildFromCommittedSnapshotStaged).not.toHaveBeenCalled()
+
+    // 2. 重建失败（rebuildFromCommittedSnapshotStaged reject -> 显示错误并清空 statusMessage）
+    confirmDialogMock.requestConfirm.mockResolvedValueOnce(true)
+    ingestMock.rebuildFromCommittedSnapshotStaged.mockRejectedValueOnce(new Error("staging disk full"))
+    fireEvent.click(rebuildBtn1)
+    expect(await screen.findByText(/staging disk full/)).toBeInTheDocument()
+
+    // 3. StagedSnapshotsPanel onOpenSnapshotIngest 触发切换到 antigravityAcp 视图
+    fireEvent.click(screen.getByTestId("memory-center-staged-open-ingest"))
+    expect(wiki.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+    view1.unmount()
+
+    // 4. useDeleteSnapshotLineagePreview 异常降级（console.warn + 不渲染预览盒）
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      memoryCenter.previewDeleteNovelSourceMemory.mockRejectedValueOnce(new Error("lineage db locked"))
+      wiki.state.selectedMemoryCenterEntry = "snapshots"
+      render(<MemoryCenterView />)
+      fireEvent.click(await screen.findByText("novel.memoryCenter.delete"))
+      await screen.findByText("novel.memoryCenter.deleteConfirmTitle")
+      await waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[MemoryCenter] delete lineage preview unavailable:",
+          "lineage db locked",
+        )
+      })
+      expect(screen.queryByTestId("delete-lineage-preview")).not.toBeInTheDocument()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

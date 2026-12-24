@@ -1319,3 +1319,80 @@ async fn p1_2_subagent_safe_cli_rejects_ps1_non_npm_cmd_and_unpacks_npm_shim() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn subagent_recursion_depth_guard_and_concurrency_cap_fail_closed() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+
+    struct DepthEnvGuard(Option<String>);
+    impl Drop for DepthEnvGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prev) => std::env::set_var(SUBAGENT_DEPTH_ENV_VAR, prev),
+                None => std::env::remove_var(SUBAGENT_DEPTH_ENV_VAR),
+            }
+        }
+    }
+
+    let state = AntigravitySubagentState::default();
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+
+    // 1) NIKO_BUDDY_SUBAGENT_DEPTH >= 1 immediately blocks nested subagent recursion
+    {
+        let _guard = DepthEnvGuard(std::env::var(SUBAGENT_DEPTH_ENV_VAR).ok());
+        std::env::set_var(SUBAGENT_DEPTH_ENV_VAR, "1");
+        let rec_err = do_antigravity_subagent_run_inner(
+            AntigravitySubagentRunInput {
+                task: "Nested check".to_string(),
+                role: Some("reviewer".to_string()),
+                workspace_path: None,
+                context_excerpt: None,
+                model: None,
+                effort: None,
+                sandbox: Some(true),
+                timeout_secs: Some(15),
+                run_id: None,
+                state: &state,
+                trusted_workspaces: Some(Arc::clone(&store)),
+                active_project_root: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("nested subagent recursion must be blocked");
+        assert!(
+            rec_err.contains("nested subagent recursion is blocked"),
+            "got: {rec_err}"
+        );
+    }
+
+    // 2) Exhausting MAX_CONCURRENT_SUBAGENTS permits blocks additional concurrent spawns
+    let _permits = state
+        .concurrency
+        .acquire_many(MAX_CONCURRENT_SUBAGENTS as u32)
+        .await
+        .expect("acquire all concurrency permits");
+    let cap_err = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "Overflow check".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: None,
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(15),
+            run_id: None,
+            state: &state,
+            trusted_workspaces: Some(store),
+            active_project_root: None,
+        },
+        None,
+    )
+    .await
+    .expect_err("concurrency cap must reject excess subagent runs");
+    assert!(
+        cap_err.contains("too many concurrent subagent runs"),
+        "got: {cap_err}"
+    );
+}

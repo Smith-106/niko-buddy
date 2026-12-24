@@ -1431,6 +1431,55 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn plan_local_mcp_attachment_with_channel_secret_and_permission_timeout_event() {
+        use crate::mcp_server::session::SessionScope;
+
+        let binding = LocalMcpBinding {
+            port: 45871,
+            scope: SessionScope::Project,
+            token_fingerprint: "fp-123".to_string(),
+            generation: 2,
+        };
+        let with_secret = plan_local_mcp_attachment_with_channel_secret(
+            Some(true),
+            true,
+            Some(true),
+            Some((45871, "tok-writer".to_string(), binding.clone())),
+            ToolProfile::WriterSub,
+            Some("  chan-secret-xyz  "),
+        );
+        let headers = with_secret.mcp_servers[0]["headers"]
+            .as_array()
+            .expect("headers array");
+        assert!(headers
+            .iter()
+            .any(|h| { h["name"] == "X-Niko-Channel-Secret" && h["value"] == "chan-secret-xyz" }));
+
+        let blank_secret = plan_local_mcp_attachment_with_channel_secret(
+            Some(true),
+            true,
+            Some(true),
+            Some((45871, "tok-writer".to_string(), binding)),
+            ToolProfile::WriterSub,
+            Some("   "),
+        );
+        let blank_headers = blank_secret.mcp_servers[0]["headers"]
+            .as_array()
+            .expect("headers array");
+        assert!(!blank_headers
+            .iter()
+            .any(|h| h["name"] == "X-Niko-Channel-Secret"));
+
+        let evt = build_permission_timeout_resolved_event("req-99", Some("sid-1"), Some("writer"));
+        assert_eq!(evt["kind"], "permission_resolved");
+        assert_eq!(evt["requestId"], "req-99");
+        assert_eq!(evt["sessionId"], "sid-1");
+        assert_eq!(evt["slot"], "writer");
+        assert_eq!(evt["timedOut"], true);
+        assert_eq!(evt["reason"], "permission_timeout");
+    }
 }
 
 #[cfg(test)]

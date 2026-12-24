@@ -24,6 +24,7 @@ import {
   type StateBridgeDeps,
   type StateRequestPayload,
 } from "./state-bridge"
+import { BRIDGE_UNLOADING_SIGNAL_ID } from "./state-bridge-types"
 import { collectRulesSnapshotReadOnly, parseRulesSections } from "./state-bridge-rules"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import {
@@ -1529,6 +1530,78 @@ describe("installStateBridge", () => {
       expect(detail).not.toContain("dXNlcjpwYXNz")
     } finally {
       err.mockRestore()
+    }
+  })
+
+  it("Tauri 环境下发送 ready/unloading 生命周期信号、防重复卸载、卸载清理监听并脱敏信号错误", async () => {
+    const listeners = new Map<string, Set<() => void>>()
+    const origWindow = globalThis.window
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {},
+        addEventListener: (evt: string, fn: () => void) => {
+          if (!listeners.has(evt)) listeners.set(evt, new Set())
+          listeners.get(evt)!.add(fn)
+        },
+        removeEventListener: (evt: string, fn: () => void) => {
+          listeners.get(evt)?.delete(fn)
+        },
+      },
+    })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      // 1. ready 信号回传异常时记录脱敏 warn，且卸载移除监听器
+      tauriInvoke.mockRejectedValueOnce(new Error("ready failed Bearer secret-ready-1"))
+      const off1 = await installStateBridge()
+      await vi.waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[mcp-state-bridge] 生命周期信号回传异常",
+          "ready failed Bearer ***",
+        )
+      })
+      expect(listeners.get("beforeunload")?.size).toBe(1)
+      expect(listeners.get("pagehide")?.size).toBe(1)
+      off1()
+      expect(listeners.get("beforeunload")?.size).toBe(0)
+      expect(listeners.get("pagehide")?.size).toBe(0)
+
+      // 2. 双事件 beforeunload + pagehide 触发只发送一次 unloading 信号
+      tauriInvoke.mockReset()
+      tauriInvoke.mockResolvedValue(undefined)
+      const off2 = await installStateBridge()
+      for (const fn of [...(listeners.get("beforeunload") ?? [])]) fn()
+      for (const fn of [...(listeners.get("pagehide") ?? [])]) fn()
+      const unloadCalls = tauriInvoke.mock.calls.filter(
+        (c) => c[0] === "mcp_state_respond" && (c[1] as { id?: string })?.id === BRIDGE_UNLOADING_SIGNAL_ID,
+      )
+      expect(unloadCalls).toHaveLength(1)
+      off2()
+
+      // 3. null payload 回传空 id；window 缺失 addEventListener / removeEventListener 时安全降级
+      captured({ payload: null })
+      await vi.waitFor(() => {
+        expect(tauriInvoke).toHaveBeenCalledWith(
+          "mcp_state_respond",
+          expect.objectContaining({ id: "", ok: false }),
+        )
+      })
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: { __TAURI_INTERNALS__: {} },
+      })
+      const offNoAdd = await installStateBridge()
+      offNoAdd()
+
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: { __TAURI_INTERNALS__: {}, addEventListener: () => {} },
+      })
+      const offNoRemove = await installStateBridge()
+      offNoRemove()
+    } finally {
+      warnSpy.mockRestore()
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow })
     }
   })
 })
@@ -3472,5 +3545,185 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
       deps({ readProjectPath: () => "c:/books/projecta", readPipeline }),
     )
     expect(sameRes).toEqual({ ok: true, value: taskSnapshot })
+  })
+})
+
+describe("handleStateRequest — 默认依赖全回调与 meta/l9 handlers 完整分发", () => {
+  afterEach(() => {
+    useWikiStore.getState().setProject(null)
+    tauriInvoke.mockReset()
+  })
+
+  function mockVirtualFsTauriInvoke() {
+    const vfs = new Map<string, string>()
+    tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      const p = typeof args?.path === "string" ? args.path : ""
+      if (cmd === "file_exists") return vfs.has(p)
+      if (cmd === "read_file") {
+        if (vfs.has(p)) return vfs.get(p)!
+        throw new Error(`ENOENT: no such file ${p}`)
+      }
+      if (cmd === "write_file" || cmd === "write_file_atomic") {
+        vfs.set(p, String(args?.contents ?? args?.content ?? ""))
+        return undefined
+      }
+      if (cmd === "write_files_atomic") {
+        const entries = (args?.files as Array<[string, string]>) ?? []
+        for (const [filePath, contents] of entries) {
+          vfs.set(filePath, String(contents))
+        }
+        return undefined
+      }
+      if (cmd === "list_directory") return []
+      return undefined
+    })
+    return vfs
+  }
+
+  it("覆盖 defaultDeps 未触达回调（batch/director/outline/character/draft/inspect/status/formal-path）", async () => {
+    useWikiStore.getState().setProject(null)
+    expect((await handleStateRequest({ id: "d1", op: "pipeline-start-batch", params: { requests: [] } })).ok).toBe(false)
+    expect((await handleStateRequest({ id: "d2", op: "director-advance", params: {} })).ok).toBe(false)
+    expect((await handleStateRequest({ id: "d3", op: "outline-generate", params: {} })).ok).toBe(false)
+
+    useWikiStore.getState().setProject({ id: "p-def", name: "DefBook", path: "/proj-def" })
+    mockVirtualFsTauriInvoke()
+
+    // loadStatus + formal-path + draft-list + draft-read + character-upsert + draft-write + onDraftWritten + inspectContext
+    const undefProjRes = await handleStateRequest(
+      request({ op: "project" }),
+      deps({ readProjectPath: () => undefined as unknown as string }),
+    )
+    expect(undefProjRes.ok).toBe(false)
+
+    const stRes = await handleStateRequest({ id: "d4", op: "project-state" })
+    expect(stRes.ok).toBe(true)
+
+    const fpRes = await handleStateRequest({
+      id: "d5",
+      op: "formal-path",
+      params: { kind: "chapter", name: "第一章" },
+    })
+    expect(fpRes.ok).toBe(true)
+
+    const dlRes = await handleStateRequest({ id: "d6", op: "draft-list" })
+    expect(dlRes.ok).toBe(true)
+
+    const drRes = await handleStateRequest({ id: "d7", op: "draft-read", params: { draftId: "draft_nope" } })
+    expect(drRes.ok).toBe(false)
+
+    const charRes = await handleStateRequest({ id: "d8", op: "character-upsert", params: {} })
+    expect(charRes.ok).toBe(false)
+
+    const dwRes = await handleStateRequest({
+      id: "d9",
+      op: "draft-write",
+      params: { chapterName: "chapter-01.md", content: "默认草稿正文内容" },
+    })
+    expect(dwRes.ok).toBe(true)
+
+    tauriInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_directory") return [{ name: "chapter-01.md" }]
+      if (cmd === "read_file") return "第1章正文"
+      return undefined
+    })
+    const ciRes = await handleStateRequest({
+      id: "d10",
+      op: "context-inspect",
+      params: { chapter: "1", includePack: false },
+    })
+    expect(typeof ciRes.ok).toBe("boolean")
+  })
+
+  it("分发全部 5 个 meta/l9 op（注入 runner + 默认 fallback runner，含 readDraft/runMechanicalGate/writeRollbackDraft/onDraftWritten）", async () => {
+    const onDraftWritten = vi.fn()
+    const injected = deps({
+      onDraftWritten,
+      workflowPrepareChapterBundle: vi.fn(async () => ({ ok: "prep-inj" })),
+      reviewAuditBundle: vi.fn(async () => ({ ok: "audit-inj" })),
+      reviewL9Diagnose: vi.fn(async () => ({ ok: "diag-inj" })),
+      draftRollbackIfRegressed: vi.fn(async () => ({ ok: "rb-inj" })),
+      snapshotStageCandidate: vi.fn(async () => ({ ok: "stage-inj" })),
+    })
+
+    for (const op of [
+      "workflow-prepare-chapter-bundle",
+      "review-audit-bundle",
+      "review-l9-diagnose",
+      "draft-rollback-if-regressed",
+      "snapshot-stage-candidate",
+    ] as const) {
+      const r = await handleStateRequest(request({ op, params: {} }), injected)
+      expect(r.ok).toBe(true)
+    }
+    expect(onDraftWritten).toHaveBeenCalledTimes(2)
+
+    // 默认 fallback 分支：review-l9-diagnose + draft-rollback-if-regressed + snapshot-stage-candidate
+    const baseDraft: ChapterDraft = {
+      id: "draft-rb-1",
+      chapterName: "chapter-01.md",
+      content: "基线干净正文。",
+      createdAt: 1000,
+      status: "draft",
+    }
+    const candDraft: ChapterDraft = {
+      id: "draft-rb-2",
+      chapterName: "chapter-01.md",
+      content: "候选修改正文。",
+      createdAt: 2000,
+      status: "draft",
+      parentDraftId: "draft-rb-1",
+    }
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
+    const candSha = await computeCheckpointDigest(candDraft.content)
+    const loadStatus = vi.fn(async () => null)
+    const onDraftWrittenDefault = vi.fn()
+    const readDraft = vi.fn(async (_pp: string, id: string) =>
+      id === baseDraft.id ? baseDraft : id === candDraft.id ? candDraft : null,
+    )
+    const runMechanicalGate = vi.fn(async () => ({
+      verdict: "pass",
+      summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+      metricsSummary: { slopPenalty: 0.05, slopClassification: "low" },
+      issues: [],
+    }) as never)
+
+    mockVirtualFsTauriInvoke()
+
+    const fallbackDeps = deps({
+      loadStatus,
+      readDraft,
+      runMechanicalGate,
+      onDraftWritten: onDraftWrittenDefault,
+      listDrafts: async () => [baseDraft, candDraft],
+    })
+
+    const diagRes = await handleStateRequest(
+      request({ op: "review-l9-diagnose", params: { draftId: candDraft.id } }),
+      fallbackDeps,
+    )
+    expect(diagRes.ok).toBe(true)
+    expect(loadStatus).toHaveBeenCalled()
+
+    const rbRes = await handleStateRequest(
+      request({
+        op: "draft-rollback-if-regressed",
+        params: { draftId: candDraft.id, expectedSha256: candSha, force: true },
+      }),
+      fallbackDeps,
+    )
+    expect(rbRes.ok).toBe(true)
+    expect((rbRes.value as { rolledBack: boolean }).rolledBack).toBe(true)
+
+    const stageRes = await handleStateRequest(
+      request({
+        op: "snapshot-stage-candidate",
+        params: { chapterNumber: 1, snapshot: { summary: "第1章摘要" } },
+      }),
+      fallbackDeps,
+    )
+    expect(stageRes.ok).toBe(true)
+    expect((stageRes.value as { staged: boolean }).staged).toBe(true)
+    expect(onDraftWrittenDefault).toHaveBeenCalledTimes(2)
   })
 })

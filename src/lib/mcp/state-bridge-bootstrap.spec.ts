@@ -377,4 +377,123 @@ describe("state-bridge-bootstrap", () => {
       Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow })
     }
   })
+
+  it("宿主端口 getState 抛错时快路径 project 与漂移校验均脱敏回传错误，生命周期信号失败记录 warn", async () => {
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => {
+          throw new Error("store crashed Bearer secret-port-1")
+        },
+        setState: vi.fn(),
+      } as never,
+    })
+
+    const origWindow = globalThis.window
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {},
+      },
+    })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      mocks.invoke.mockRejectedValueOnce(new Error("signal ipc failed Bearer secret-sig-1"))
+      const unlisten = await installStateBridge()
+      await vi.waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[mcp-state-bridge] 生命周期信号回传跳过",
+          "signal ipc failed Bearer ***",
+        )
+      })
+
+      listener!({ payload: { id: "req-port-proj-err", op: "project" } })
+      await vi.waitFor(() => {
+        expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+          id: "req-port-proj-err",
+          ok: false,
+          value: null,
+          error: "store crashed Bearer ***",
+        })
+      })
+
+      listener!({
+        payload: { id: "req-port-drift-err", op: "chapter-list", expectedProjectPath: "D:/BookA" },
+      })
+      await vi.waitFor(() => {
+        expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+          id: "req-port-drift-err",
+          ok: false,
+          value: null,
+          error: "store crashed Bearer ***",
+        })
+      })
+      unlisten()
+    } finally {
+      warnSpy.mockRestore()
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow })
+    }
+  })
+
+  it("动态导入 state-bridge 瞬时失败时清除缓存并允许后续重试成功", async () => {
+    let isolatedListener: ((event: { payload: StateRequestPayload }) => Promise<void>) | null = null
+    const isolatedInvoke = vi.fn().mockResolvedValue(undefined)
+    const isolatedListen = vi.fn(async (_evt: string, cb: (event: { payload: StateRequestPayload }) => Promise<void>) => {
+      isolatedListener = cb
+      return () => {}
+    })
+    let shouldFailImport = true
+
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: isolatedInvoke }))
+    vi.doMock("@tauri-apps/api/event", () => ({ listen: isolatedListen }))
+    vi.doMock("./state-bridge", () => {
+      if (shouldFailImport) {
+        throw new Error("chunk load failed Bearer secret-chunk-1")
+      }
+      return {
+        handleStateRequest: vi.fn(async () => ({ ok: true, value: { recovered: true } })),
+      }
+    })
+
+    try {
+      const freshBootstrap = await import("./state-bridge-bootstrap")
+      const unlisten = await freshBootstrap.installStateBridge()
+      expect(isolatedListener).not.toBeNull()
+
+      // 首次动态导入抛错 → 清除 stateBridgeModulePromise 并脱敏回报
+      isolatedListener!({ payload: { id: "req-chunk-fail", op: "chapter-list" } })
+      await vi.waitFor(() => {
+        expect(isolatedInvoke).toHaveBeenLastCalledWith(
+          "mcp_state_respond",
+          expect.objectContaining({
+            id: "req-chunk-fail",
+            ok: false,
+            value: null,
+            error: expect.any(String),
+          }),
+        )
+      })
+
+      // 再次请求时可重新加载恢复，不永久锁死
+      shouldFailImport = false
+      vi.doMock("./state-bridge", () => ({
+        handleStateRequest: vi.fn(async () => ({ ok: true, value: { recovered: true } })),
+      }))
+      isolatedListener!({ payload: { id: "req-chunk-ok", op: "chapter-list" } })
+      await vi.waitFor(() => {
+        expect(isolatedInvoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+          id: "req-chunk-ok",
+          ok: true,
+          value: { recovered: true },
+          error: null,
+        })
+      })
+      unlisten()
+    } finally {
+      vi.doUnmock("./state-bridge")
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.doUnmock("@tauri-apps/api/event")
+      vi.resetModules()
+    }
+  })
 })

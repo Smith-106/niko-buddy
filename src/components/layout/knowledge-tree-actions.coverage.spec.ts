@@ -19,6 +19,8 @@ const treeMocks = vi.hoisted(() => ({
   writeFileAtomic: vi.fn(async () => {}),
   requestConfirm: vi.fn(async () => true),
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
+  previewDeleteNovelSourceMemory: vi.fn(),
   moveFileToTrash: vi.fn(async () => {}),
   syncWikiFtsAfterWrite: vi.fn(async () => {}),
   syncWikiFtsAfterDelete: vi.fn(async () => {}),
@@ -61,10 +63,19 @@ vi.mock("@/lib/confirm-dialog", () => ({
 vi.mock("@/lib/toast", () => ({
   toast: {
     error: treeMocks.toastError,
+    warning: treeMocks.toastWarning,
     success: vi.fn(),
     info: vi.fn(),
   },
 }))
+
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    previewDeleteNovelSourceMemory: treeMocks.previewDeleteNovelSourceMemory,
+  }
+})
 
 vi.mock("@/lib/trash", () => ({
   moveFileToTrash: treeMocks.moveFileToTrash,
@@ -393,5 +404,107 @@ describe("knowledge-tree-actions branch coverage", () => {
     })
     expect(r2).toBe(false)
     expect(treeMocks.toastError).toHaveBeenCalledWith("部分章节正在被保存或采纳，请稍后重试")
+  })
+
+  it("deletePageCore arms chapter delete with lineage preview warning toast, no-op states, and catch fallback warning", async () => {
+    const baseParams = {
+      project,
+      armedPath: null as string | null,
+      selectedFile: null,
+      setArmedPath: vi.fn(),
+      setDeletingPath: vi.fn(),
+      setSelectedFile: vi.fn(),
+      loadPages: vi.fn(async () => {}),
+      setFileTree: vi.fn(),
+      bumpDataVersion: vi.fn(),
+    }
+
+    // 1. Chapter armed with non-zero lineage impact -> emits toast.warning
+    treeMocks.previewDeleteNovelSourceMemory.mockResolvedValueOnce({
+      lineagePreview: {
+        lineageAvailable: true,
+        removedEntityIds: ["e1", "e2"],
+        removedEdgeIds: ["edge1"],
+        removedWithEndpointRelations: ["m1"],
+      },
+    })
+    await deletePageCore({
+      ...baseParams,
+      pagePath: "/proj/wiki/chapters/chapter-01.md",
+      filterType: "chapter",
+    })
+    expect(baseParams.setArmedPath).toHaveBeenCalledWith("/proj/wiki/chapters/chapter-01.md")
+    await vi.waitFor(() => {
+      expect(treeMocks.toastWarning).toHaveBeenCalledTimes(1)
+    })
+
+    // 2. Chapter armed with zero impacted entities/edges/manualEdges -> no toast
+    treeMocks.toastWarning.mockClear()
+    treeMocks.previewDeleteNovelSourceMemory.mockResolvedValueOnce({
+      lineagePreview: {
+        lineageAvailable: true,
+        removedEntityIds: [],
+        removedEdgeIds: [],
+        removedWithEndpointRelations: [],
+      },
+    })
+    await deletePageCore({
+      ...baseParams,
+      pagePath: "/proj/wiki/chapters/chapter-02.md",
+      filterType: "chapter",
+    })
+    await vi.waitFor(() => {
+      expect(treeMocks.previewDeleteNovelSourceMemory).toHaveBeenCalledTimes(2)
+    })
+    await Promise.resolve()
+    expect(treeMocks.toastWarning).not.toHaveBeenCalled()
+
+    // 3. Chapter armed with lineageAvailable=false -> no toast
+    treeMocks.previewDeleteNovelSourceMemory.mockResolvedValueOnce({
+      lineagePreview: {
+        lineageAvailable: false,
+        removedEntityIds: ["e1"],
+        removedEdgeIds: [],
+        removedWithEndpointRelations: [],
+      },
+    })
+    await deletePageCore({
+      ...baseParams,
+      pagePath: "/proj/wiki/chapters/chapter-03.md",
+      filterType: "chapter",
+    })
+    await vi.waitFor(() => {
+      expect(treeMocks.previewDeleteNovelSourceMemory).toHaveBeenCalledTimes(3)
+    })
+    await Promise.resolve()
+    expect(treeMocks.toastWarning).not.toHaveBeenCalled()
+
+    // 4. previewDeleteNovelSourceMemory rejects -> logs console.warn
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      treeMocks.previewDeleteNovelSourceMemory.mockRejectedValueOnce(new Error("lineage offline"))
+      await deletePageCore({
+        ...baseParams,
+        pagePath: "/proj/wiki/chapters/chapter-04.md",
+        filterType: "chapter",
+      })
+      await vi.waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[KnowledgeTree] delete lineage preview unavailable:",
+          "lineage offline",
+        )
+      })
+    } finally {
+      warnSpy.mockRestore()
+    }
+
+    // 5. Outline armed -> skips lineage preview completely
+    treeMocks.previewDeleteNovelSourceMemory.mockClear()
+    await deletePageCore({
+      ...baseParams,
+      pagePath: "/proj/wiki/outlines/o1.md",
+      filterType: "outline",
+    })
+    expect(treeMocks.previewDeleteNovelSourceMemory).not.toHaveBeenCalled()
   })
 })

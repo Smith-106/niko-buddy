@@ -2,9 +2,50 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { MAX_MECHANICAL_GATE_TEXT_CHARS, type StateBridgeDeps } from "./state-bridge-types"
+
+const mocked = vi.hoisted(() => ({
+  workflowNextOverride: null as null | ((pp: string, p: Record<string, unknown>, deps: { loadStatus: (path: string) => Promise<unknown> }) => Promise<unknown>),
+  prepareWriteContextOverride: null as null | ((pp: string, p: Record<string, unknown>, deps: Record<string, unknown>) => Promise<unknown>),
+  listBindableNovelCharacters: vi.fn<() => Promise<string[]>>(async () => []),
+  loadCharacterStates: vi.fn<() => Promise<{ characters: Array<{ characterName: string }> }>>(async () => ({ characters: [] })),
+}))
+
+vi.mock("./workflow-draft-tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./workflow-draft-tools")>()
+  return {
+    ...actual,
+    runWorkflowNext: async (pp: string, p: Record<string, unknown>, deps: { loadStatus: (path: string) => Promise<unknown> }) => {
+      if (mocked.workflowNextOverride) return mocked.workflowNextOverride(pp, p, deps)
+      return actual.runWorkflowNext(pp, p, deps as never)
+    },
+  }
+})
+
+vi.mock("./context-inspection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./context-inspection")>()
+  return {
+    ...actual,
+    runPrepareWriteContext: async (pp: string, p: Record<string, unknown>, deps: Record<string, unknown>) => {
+      if (mocked.prepareWriteContextOverride) return mocked.prepareWriteContextOverride(pp, p, deps)
+      return actual.runPrepareWriteContext(pp, p, deps as never)
+    },
+  }
+})
+
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
+  return {
+    ...actual,
+    listBindableNovelCharacters: mocked.listBindableNovelCharacters,
+    loadCharacterStates: mocked.loadCharacterStates,
+  }
+})
+
+import { runReviewAuditBundle, runWorkflowPrepareChapterBundle } from "./bundle-tools"
 import { runDraftRollbackIfRegressed, runReviewL9Diagnose } from "./l9-diagnose-tool"
 import {
   listStagedSnapshots,
@@ -12,7 +53,6 @@ import {
   runSnapshotStageCandidate,
 } from "./snapshot-staging-tool"
 import { handleStateRequest } from "./state-bridge"
-import type { StateBridgeDeps } from "./state-bridge-types"
 
 function makeDraft(overrides: Partial<ChapterDraft> = {}): ChapterDraft {
   return {
@@ -27,6 +67,15 @@ function makeDraft(overrides: Partial<ChapterDraft> = {}): ChapterDraft {
 }
 
 describe("meta-and-l9 zero-LLM MCP tools", () => {
+  beforeEach(() => {
+    mocked.workflowNextOverride = null
+    mocked.prepareWriteContextOverride = null
+    mocked.listBindableNovelCharacters.mockReset()
+    mocked.listBindableNovelCharacters.mockResolvedValue([])
+    mocked.loadCharacterStates.mockReset()
+    mocked.loadCharacterStates.mockResolvedValue({ characters: [] })
+  })
+
   it("review.l9_diagnose detects structural signals and builds targeted Track L9 directive", async () => {
     const draft = makeDraft()
     const res = await runReviewL9Diagnose(
@@ -332,5 +381,556 @@ describe("meta-and-l9 zero-LLM MCP tools", () => {
     )
     expect(rollbackRes.rolledBack).toBe(true)
     expect(writeRollbackDraft).toHaveBeenCalledTimes(1)
+  })
+})
+
+function makeBaseBridgeDeps(overrides: Partial<StateBridgeDeps> = {}): StateBridgeDeps {
+  return {
+    readProjectPath: () => "/novel",
+    loadStatus: async () => null,
+    listChapters: async () => [
+      { name: "chapter-01.md", path: "/novel/wiki/chapters/chapter-01.md" },
+      { name: "chapter-02.md", path: "/novel/wiki/chapters/chapter-02.md" },
+    ],
+    readFileText: async (path: string) => {
+      if (path.endsWith("chapter-01.md")) return "第一章正文：林清推开窗，听见雨打青石板的声音。"
+      throw new Error("ENOENT")
+    },
+    readSetting: () => null,
+    writeSetting: async () => null,
+    startPipeline: () => ({ ok: false, error: "off" }),
+    startPipelineBatch: () => ({ ok: false, error: "off" }),
+    startDirectorAdvance: () => ({ ok: false, error: "off" }),
+    startOutlineGeneration: () => ({ ok: false, error: "off" }),
+    upsertCharacter: async () => ({}),
+    readPipeline: () => null,
+    writeChapterDraft: async () => ({}),
+    resolveFormalPath: () => ({}),
+    inspectContext: async () => ({}),
+    ...overrides,
+  }
+}
+
+describe("bundle-tools full branch & fallback coverage", () => {
+  beforeEach(() => {
+    mocked.workflowNextOverride = null
+    mocked.prepareWriteContextOverride = null
+    mocked.listBindableNovelCharacters.mockReset()
+    mocked.listBindableNovelCharacters.mockResolvedValue([])
+    mocked.loadCharacterStates.mockReset()
+    mocked.loadCharacterStates.mockResolvedValue({ characters: [] })
+  })
+
+  it("runWorkflowPrepareChapterBundle covers default fallback runners, target/limit clamping, task, includeDrafts=false, and >12 draft tie sorting", async () => {
+    const loadStatus = vi.fn(async () => ({ current_chapter: 2 }))
+    mocked.workflowNextOverride = async (pp, p, extraDeps) => {
+      await extraDeps.loadStatus(pp)
+      return p.targetChapter !== undefined ? { nextChapter: p.targetChapter } : {}
+    }
+    mocked.prepareWriteContextOverride = async (_pp, p, extraDeps) => ({
+      targetChapter: p.targetChapter,
+      limit: p.limit,
+      task: p.task,
+      hasReadDraft: typeof extraDeps.readDraft === "function",
+    })
+
+    // 14 drafts with ties on createdAt to cover tie-breaker & .slice(0, 12)
+    const manyDrafts: ChapterDraft[] = Array.from({ length: 14 }, (_, idx) =>
+      makeDraft({
+        id: `draft-${String(idx).padStart(2, "0")}`,
+        createdAt: idx < 4 ? 5000 : 1000 + idx,
+      }),
+    )
+    const fallbackListDrafts = vi.fn(async () => manyDrafts)
+
+    // Default fallback path: omits workflowNext / prepareWriteContext / readRulesSnapshot / listDrafts, adds readDraft + task + limit clamping
+    const res1 = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      { targetChapter: 3, limit: 200, task: "  写第3章冲突  " },
+      makeBaseBridgeDeps({ loadStatus, readDraft: async () => manyDrafts[0]! }),
+      fallbackListDrafts,
+    )
+    expect(loadStatus).toHaveBeenCalledWith("/novel")
+    expect(res1.targetChapter).toBe(3)
+    expect(res1.preparedContext).toEqual({
+      targetChapter: 3,
+      limit: 1_000,
+      task: "写第3章冲突",
+      hasReadDraft: true,
+    })
+    const draftsRes = res1.drafts as { total: number; items: Array<{ draftId: string }> }
+    expect(draftsRes.total).toBe(14)
+    expect(draftsRes.items).toHaveLength(12)
+    expect(draftsRes.items[0]?.draftId).toBe("draft-03")
+    expect(draftsRes.items[3]?.draftId).toBe("draft-00")
+
+    // Fallback targetChapter -> 1 when workflowNext omits numeric nextChapter, clamp max limit, includeDrafts=false skips listDrafts
+    fallbackListDrafts.mockClear()
+    const res2 = await runWorkflowPrepareChapterBundle(
+      "/novel",
+      { limit: 999_999, task: "   ", includeDrafts: false },
+      makeBaseBridgeDeps({ loadStatus }),
+      fallbackListDrafts,
+    )
+    expect(res2.targetChapter).toBe(1)
+    expect(res2.preparedContext).toEqual({
+      targetChapter: 1,
+      limit: 50_000,
+      task: undefined,
+      hasReadDraft: false,
+    })
+    expect((res2.drafts as { total: number }).total).toBe(0)
+    expect(fallbackListDrafts).not.toHaveBeenCalled()
+  })
+
+  it("runReviewAuditBundle covers validation errors, draft via readDraft/listDrafts, chapter mode, and default gate/rules fallbacks", async () => {
+    const draft = makeDraft({ id: "draft-audit-1", chapterName: "chapter-01.md" })
+    const fallbackListDrafts = vi.fn(async () => [draft])
+    const baseDeps = makeBaseBridgeDeps()
+
+    // Neither draftId nor chapter / both provided
+    await expect(runReviewAuditBundle("/novel", {}, baseDeps, fallbackListDrafts)).rejects.toThrow("必须且只能提供")
+    await expect(
+      runReviewAuditBundle("/novel", { draftId: draft.id, chapter: "1" }, baseDeps, fallbackListDrafts),
+    ).rejects.toThrow("必须且只能提供")
+
+    // Invalid draftId format
+    await expect(
+      runReviewAuditBundle("/novel", { draftId: "../evil" }, baseDeps, fallbackListDrafts),
+    ).rejects.toThrow("非法 draftId")
+
+    // Draft not found via fallback listDrafts & via deps.readDraft
+    await expect(
+      runReviewAuditBundle("/novel", { draftId: "draft-missing" }, baseDeps, fallbackListDrafts),
+    ).rejects.toThrow("找不到草稿")
+    await expect(
+      runReviewAuditBundle(
+        "/novel",
+        { draftId: "draft-missing" },
+        makeBaseBridgeDeps({ readDraft: async () => null }),
+        fallbackListDrafts,
+      ),
+    ).rejects.toThrow("找不到草稿")
+
+    // Chapter mode when project has no chapters
+    await expect(
+      runReviewAuditBundle(
+        "/novel",
+        { chapter: "1" },
+        makeBaseBridgeDeps({ listChapters: async () => [] }),
+        fallbackListDrafts,
+      ),
+    ).rejects.toThrow("项目下没有正式章节")
+
+    // Chapter mode with default mechanicalGate + default rulesSnapshot + explicit L9 params
+    const chAudit = await runReviewAuditBundle(
+      "/novel",
+      {
+        chapter: "1",
+        targetOverall: 9.3,
+        dimensionScores: { consistency: 9.5, pull: 8.5 },
+        characterNames: ["林清"],
+      },
+      baseDeps,
+      fallbackListDrafts,
+    )
+    expect((chAudit.target as { kind: string; number: number }).kind).toBe("chapter")
+    expect(chAudit.content).toContain("林清推开窗")
+    expect(chAudit.singleRoundtrip).toBe(true)
+
+    // Draft mode using deps.readDraft + default loadStatus callback inside l9Diagnosis
+    const loadStatus = vi.fn(async () => null)
+    const draftAudit = await runReviewAuditBundle(
+      "/novel",
+      { draftId: draft.id },
+      makeBaseBridgeDeps({ readDraft: async () => draft, loadStatus }),
+      fallbackListDrafts,
+    )
+    expect((draftAudit.target as { kind: string }).kind).toBe("draft")
+    expect(loadStatus).toHaveBeenCalledWith("/novel")
+  })
+})
+
+describe("l9-diagnose-tool full branch coverage", () => {
+  beforeEach(() => {
+    mocked.listBindableNovelCharacters.mockReset()
+    mocked.listBindableNovelCharacters.mockResolvedValue([])
+    mocked.loadCharacterStates.mockReset()
+    mocked.loadCharacterStates.mockResolvedValue({ characters: [] })
+  })
+
+  it("covers resolveProjectCastNames, extractPersistedScoresFromStatus variants, resolveTargetProse branches, and clamping", async () => {
+    const baseDeps = {
+      listDrafts: async () => [makeDraft({ id: "d-ok", content: "林清推门走进雨夜，听见瓦片轻响。" })],
+      listChapters: async () => [{ name: "chapter-01.md", path: "/novel/wiki/chapters/chapter-01.md" }],
+      readFileText: async () => "林清举起油灯，照亮石阶上的脚印。",
+    }
+
+    // 1. Validation errors in resolveTargetProse
+    await expect(runReviewL9Diagnose("/novel", { draftId: "bad/id" }, baseDeps)).rejects.toThrow("非法 draftId")
+    await expect(
+      runReviewL9Diagnose("/novel", { text: "字".repeat(MAX_MECHANICAL_GATE_TEXT_CHARS + 1) }, baseDeps),
+    ).rejects.toThrow("文本长度超过上限")
+    await expect(runReviewL9Diagnose("/novel", { draftId: "missing-draft" }, baseDeps)).rejects.toThrow("找不到草稿")
+    await expect(
+      runReviewL9Diagnose("/novel", { chapter: "1" }, { ...baseDeps, listChapters: async () => [] }),
+    ).rejects.toThrow("项目下没有正式章节")
+    await expect(runReviewL9Diagnose("/novel", {}, baseDeps)).rejects.toThrow("必须提供 draftId / chapter / text 之一")
+
+    // 2. Explicit text + caller characterNames + array persisted scores ignored when caller scores provided + clamping
+    const callerRes = await runReviewL9Diagnose(
+      "/novel",
+      {
+        text: "林清站在石阶上望向长街尽头，冷雨顺着帽檐滑落。",
+        characterNames: ["林清", "  ", 42],
+        targetOverall: 4.0,
+        round: 99,
+        dimensionScores: {
+          consistency: 12,
+          continuity: 8,
+          character: 5,
+          thrill: -2,
+          pacing: Number.NaN,
+        },
+      },
+      baseDeps,
+    )
+    expect(callerRes.targetOverall).toBe(6.0)
+    expect(callerRes.round).toBe(5)
+    expect(callerRes.characterNamesSource).toBe("caller")
+    expect(callerRes.dimensionScoresSource).toBe("caller")
+    expect((callerRes.target as { kind: string }).kind).toBe("text")
+
+    // 3. Explicit text WITH draftId + loadCharacterNames returning valid names + status.draft array dimension_results
+    const arrayScoreRes = await runReviewL9Diagnose(
+      "/novel",
+      {
+        text: "林清回身拔剑，雨水在刃口炸开细雾。",
+        draftId: "d-arr",
+        characterNames: ["   "],
+      },
+      {
+        ...baseDeps,
+        loadCharacterNames: async () => ["林清", "一", " 林清 ", "沈微"],
+        loadStatus: async () =>
+          ({
+            draft: { draft_id: "d-arr" },
+            dimension_results: [
+              null,
+              { dimensionKey: "unknown", score: 9 },
+              { dimensionKey: "consistency", score: Number.NaN },
+              { dimensionKey: "pull", score: 8.1 },
+            ],
+          }) as never,
+      },
+    )
+    expect((arrayScoreRes.target as { kind: string }).kind).toBe("draft")
+    expect(arrayScoreRes.characterNamesSource).toBe("auto_project_cast")
+    expect(arrayScoreRes.characterNamesCount).toBe(2)
+    expect(arrayScoreRes.dimensionScoresSource).toBe("persisted_review")
+
+    // 4. loadCharacterNames returning only short names -> "none"; empty persisted scores -> "none"; chapter target
+    const chRes = await runReviewL9Diagnose(
+      "/novel",
+      { chapter: "1", targetOverall: 15, round: -2, dimensionScores: [] },
+      {
+        ...baseDeps,
+        loadCharacterNames: async () => ["甲"],
+      },
+    )
+    expect(chRes.targetOverall).toBe(10.0)
+    expect(chRes.round).toBe(1)
+    expect(chRes.characterNamesSource).toBe("none")
+    expect((chRes.target as { kind: string }).kind).toBe("chapter")
+
+    // 5. loadCharacterNames throws -> outer catch fallback to "none"; loadStatus throws -> safeLoadStatusForL9 fallback
+    const catchRes = await runReviewL9Diagnose(
+      "/novel",
+      { draftId: "d-ok" },
+      {
+        ...baseDeps,
+        readDraft: async (_pp, id) => (id === "d-ok" ? makeDraft({ id: "d-ok", content: "短句。" }) : null),
+        loadCharacterNames: async () => {
+          throw new Error("cast loader failed")
+        },
+        loadStatus: async () => {
+          throw new Error("status broken")
+        },
+      },
+    )
+    expect(catchRes.characterNamesSource).toBe("none")
+    expect(catchRes.dimensionScoresSource).toBe("none")
+
+    // 6. Default auto-cast success & failure branches (listBindableNovelCharacters + loadCharacterStates)
+    mocked.listBindableNovelCharacters.mockResolvedValueOnce(["陆明", "甲"])
+    mocked.loadCharacterStates.mockResolvedValueOnce({ characters: [{ characterName: "谢安" }, { characterName: "陆明" }] })
+    const autoOk = await runReviewL9Diagnose("/novel", { text: "陆明与谢安对坐饮茶。" }, baseDeps)
+    expect(autoOk.characterNamesSource).toBe("auto_project_cast")
+    expect(autoOk.characterNamesCount).toBe(2)
+
+    mocked.listBindableNovelCharacters.mockRejectedValueOnce(new Error("bindable err"))
+    mocked.loadCharacterStates.mockRejectedValueOnce(new Error("states err"))
+    const autoFail = await runReviewL9Diagnose(
+      "/novel",
+      { draftId: "d-empty-scores" },
+      {
+        ...baseDeps,
+        listDrafts: async () => [makeDraft({ id: "d-empty-scores", content: "正文。" })],
+        loadStatus: async () =>
+          ({
+            external_draft_states: {
+              "d-empty-scores": { dimension_results: { consistency: { score: "not-a-num" } } },
+            },
+          }) as never,
+      },
+    )
+    expect(autoFail.characterNamesSource).toBe("none")
+    expect(autoFail.dimensionScoresSource).toBe("none")
+  })
+
+  it("covers runDraftRollbackIfRegressed validation errors, verdict/P1 regression, metrics.slop, no-regression, force=true, default gate, and missing writer", async () => {
+    const baseline = makeDraft({
+      id: "draft-base",
+      chapterName: "chapter-05.md",
+      content: "林清推开木门，走入微凉的庭院，抬眼看见檐角挂着半轮残月。",
+      parentDraftId: undefined,
+    })
+    const candidate = makeDraft({
+      id: "draft-cand",
+      chapterName: "chapter-05.md",
+      content: "林清轻轻推开木门，缓步走入微凉的庭院，抬眼看见檐角挂着半轮残月。",
+      parentDraftId: "draft-base",
+    })
+    const orphan = makeDraft({
+      id: "draft-orphan",
+      chapterName: "chapter-05.md",
+      content: "无父草稿。",
+      parentDraftId: undefined,
+    })
+    const candSha = await computeCheckpointDigest(candidate.content)
+    const orphanSha = await computeCheckpointDigest(orphan.content)
+
+    const baseDeps = {
+      listDrafts: async () => [baseline, candidate, orphan],
+      listChapters: async () => [],
+      readFileText: async () => {
+        throw new Error("ENOENT")
+      },
+    }
+
+    // 1. Validation failures
+    await expect(
+      runDraftRollbackIfRegressed("/novel", { draftId: "bad/id", expectedSha256: candSha }, baseDeps),
+    ).rejects.toThrow("非法 draftId")
+    await expect(
+      runDraftRollbackIfRegressed("/novel", { draftId: "draft-none", expectedSha256: candSha }, baseDeps),
+    ).rejects.toThrow("找不到草稿")
+    await expect(
+      runDraftRollbackIfRegressed("/novel", { draftId: orphan.id, expectedSha256: orphanSha }, baseDeps),
+    ).rejects.toThrow("缺少 parentDraftId")
+    await expect(
+      runDraftRollbackIfRegressed(
+        "/novel",
+        { draftId: candidate.id, baselineDraftId: "draft-missing-base", expectedSha256: candSha },
+        baseDeps,
+      ),
+    ).rejects.toThrow("找不到基线草稿")
+
+    // 2a. No regression & force=false using default mechanical gate runner (identical clean text -> no delta)
+    const cleanCand = makeDraft({
+      id: "draft-cand-clean",
+      chapterName: "chapter-05.md",
+      content: baseline.content,
+      parentDraftId: "draft-base",
+    })
+    const cleanCandSha = await computeCheckpointDigest(cleanCand.content)
+    const noRollbackDefaultGate = await runDraftRollbackIfRegressed(
+      "/novel",
+      {
+        draftId: cleanCand.id,
+        expectedSha256: cleanCandSha,
+      },
+      {
+        ...baseDeps,
+        listDrafts: async () => [baseline, cleanCand],
+      },
+    )
+    expect(noRollbackDefaultGate.rolledBack).toBe(false)
+    expect(noRollbackDefaultGate.regressed).toBe(false)
+
+    // 2b. Improving 6-dim scores with clean passing mechanical gate -> evaluateL9CandidateAcceptance accepts (no rollback)
+    const noRollbackImproved = await runDraftRollbackIfRegressed(
+      "/novel",
+      {
+        draftId: cleanCand.id,
+        expectedSha256: cleanCandSha,
+        beforeScores: { consistency: 9.0, continuity: 9.0, character: 8.5, thrill: 8.5, pacing: 8.5, pull: 8.5 },
+        afterScores: { consistency: 9.2, continuity: 9.2, character: 9.1, thrill: 9.0, pacing: 9.0, pull: 9.1 },
+      },
+      {
+        ...baseDeps,
+        listDrafts: async () => [baseline, cleanCand],
+        runMechanicalGate: async () =>
+          ({
+            verdict: "pass",
+            summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+            metricsSummary: { slopPenalty: 0.1, slopClassification: "low" },
+          }) as never,
+      },
+    )
+    expect(noRollbackImproved.rolledBack).toBe(false)
+    expect(noRollbackImproved.regressed).toBe(false)
+
+    // 3. No regression & force=true -> forced rollback using writeChapterDraft; missing both writers throws
+    await expect(
+      runDraftRollbackIfRegressed(
+        "/novel",
+        { draftId: candidate.id, expectedSha256: candSha, force: true },
+        {
+          ...baseDeps,
+          runMechanicalGate: async () =>
+            ({
+              verdict: "warning",
+              summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+              metrics: { slop: { penalty: 0.2 } },
+            }) as never,
+        },
+      ),
+    ).rejects.toThrow("缺少草稿写入依赖")
+
+    const forced = await runDraftRollbackIfRegressed(
+      "/novel",
+      {
+        draftId: candidate.id,
+        expectedSha256: candSha,
+        force: true,
+        beforeScores: { consistency: 9.0, continuity: 9.0, character: 8.5, thrill: 8.5, pacing: 8.5, pull: 8.5 },
+        afterScores: { consistency: 9.2, continuity: 9.2, character: 9.1, thrill: 9.0, pacing: 9.0, pull: 9.1 },
+      },
+      {
+        ...baseDeps,
+        runMechanicalGate: async () =>
+          ({
+            verdict: "warning",
+            summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
+            // Neither metricsSummary nor metrics -> extractSlopPenalty returns 0 (L153)
+          }) as never,
+        writeChapterDraft: async () => ({ draftId: "draft-forced" }),
+      },
+    )
+    expect(forced.rolledBack).toBe(true)
+    expect(forced.forced).toBe(true)
+    expect(forced.reasons).toEqual(["调用方显式指定 force=true 回滚至基线草稿"])
+
+    // 4. P1 error increase + warning->fail + metrics.slop penalty path
+    let gateCall = 0
+    const p1Regressed = await runDraftRollbackIfRegressed(
+      "/novel",
+      {
+        draftId: candidate.id,
+        expectedSha256: candSha,
+        beforeScores: { consistency: 9.2, continuity: 9.1, character: 9.0, thrill: 9.0, pacing: 9.0, pull: 9.0 },
+        afterScores: { consistency: 9.2, continuity: 9.1, character: 9.0, thrill: 9.0, pacing: 9.0, pull: 9.0 },
+      },
+      {
+        ...baseDeps,
+        runMechanicalGate: async () => {
+          gateCall += 1
+          const isBefore = gateCall === 1
+          return {
+            verdict: isBefore ? "warning" : "fail",
+            summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: isBefore ? 0 : 2, p1WarningCount: 0 },
+            metrics: { slop: { penalty: isBefore ? 0.1 : 1.2 } },
+          } as never
+        },
+        writeRollbackDraft: async () => ({ draftId: "draft-p1-restored" }),
+      },
+    )
+    expect(p1Regressed.rolledBack).toBe(true)
+    expect((p1Regressed.reasons as string[]).some((r) => r.includes("P1 Anti-AI 错误增加"))).toBe(true)
+  })
+})
+
+describe("snapshot-staging-tool full branch & error coverage", () => {
+  it("validates chapterNumber, snapshot object/signals, handles blank paths, malformed files, truncation, sorting, and delete errors", async () => {
+    const files = new Map<string, string>()
+    const fsDeps = {
+      createDirectory: vi.fn(async () => {}),
+      writeFileAtomic: vi.fn(async (p: string, c: string) => {
+        files.set(p, c)
+      }),
+      listDirectory: vi.fn(async () => [] as Array<{ name: string; path: string; is_dir?: boolean }>),
+      readFile: vi.fn(async (p: string) => files.get(p) ?? ""),
+      deleteFile: vi.fn(async () => {}),
+    }
+
+    // Invalid chapterNumber values
+    for (const bad of [0, -1, 1.5, 100_001, "7", null]) {
+      await expect(
+        runSnapshotStageCandidate("/novel", { chapterNumber: bad, snapshot: { summary: "ok" } }, fsDeps),
+      ).rejects.toThrow("chapterNumber")
+    }
+
+    // Invalid snapshot shapes
+    for (const badSnap of [null, "str", [], {}]) {
+      await expect(
+        runSnapshotStageCandidate("/novel", { chapterNumber: 1, snapshot: badSnap }, fsDeps),
+      ).rejects.toThrow("snapshot.stage_candidate")
+    }
+
+    // Valid alternative signals + blank sourceDraftId omitted
+    const staged = await runSnapshotStageCandidate(
+      "/novel/",
+      { chapterNumber: 2, sourceDraftId: "   ", snapshot: { worldFacts: ["灵气潮汐"] } },
+      fsDeps,
+    )
+    expect(staged.path).toBe("/novel/.novel/staging/snapshots/ch-2.json")
+
+    // Empty projectPath returns [] without listing
+    expect(await listStagedSnapshots("   ", fsDeps)).toEqual([])
+
+    // listDirectory error returns []
+    fsDeps.listDirectory.mockRejectedValueOnce(new Error("dir missing"))
+    expect(await listStagedSnapshots("/novel", fsDeps)).toEqual([])
+
+    // Mixed directory entries: dir, non-matching name, malformed JSON, invalid envelope, long summary > 80 chars, missing fields, descending sort
+    const longSummary = "甲".repeat(90)
+    files.set("/novel/.novel/staging/snapshots/ch-1.json", "not-json{")
+    files.set("/novel/.novel/staging/snapshots/ch-3.json", JSON.stringify({ chapterNumber: 3, snapshot: null }))
+    files.set(
+      "/novel/.novel/staging/snapshots/ch-4.json",
+      JSON.stringify({ snapshot: { summary: longSummary } }),
+    )
+    files.set(
+      "/novel/.novel/staging/snapshots/ch-12.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        chapterNumber: 12,
+        stagedAt: "2026-12-20T00:00:00Z",
+        sha256: "deadbeef",
+        sourceDraftId: "draft-12",
+        snapshot: { events: ["决战"] },
+      }),
+    )
+    fsDeps.listDirectory.mockResolvedValueOnce([
+      { name: "subdir", path: "/novel/.novel/staging/snapshots/subdir", is_dir: true },
+      { name: "notes.txt", path: "/novel/.novel/staging/snapshots/notes.txt", is_dir: false },
+      { name: "ch-1.json", path: "/novel/.novel/staging/snapshots/ch-1.json", is_dir: false },
+      { name: "ch-3.json", path: "/novel/.novel/staging/snapshots/ch-3.json", is_dir: false },
+      { name: "ch-4.json", path: "/novel/.novel/staging/snapshots/ch-4.json", is_dir: false },
+      { name: "ch-12.json", path: "/novel/.novel/staging/snapshots/ch-12.json", is_dir: false },
+    ])
+
+    const listed = await listStagedSnapshots("/novel", fsDeps)
+    expect(listed.map((x) => x.chapterNumber)).toEqual([12, 4])
+    expect(listed[0]?.sourceDraftId).toBe("draft-12")
+    expect(listed[0]?.summaryPreview).toBe("")
+    expect(listed[1]?.stagedAt).toBe("")
+    expect(listed[1]?.sha256).toBe("")
+    expect(listed[1]?.summaryPreview).toBe(`${"甲".repeat(80)}…`)
+
+    // removeStagedSnapshot swallows deleteFile error gracefully
+    fsDeps.deleteFile.mockRejectedValueOnce(new Error("already gone"))
+    await expect(removeStagedSnapshot("/novel", 99, fsDeps)).resolves.toBeUndefined()
   })
 })

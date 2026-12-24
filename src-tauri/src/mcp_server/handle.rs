@@ -406,6 +406,49 @@ mod handle_ratchet_tests {
         assert!(agg.configured);
         assert_eq!(agg.profiles.as_ref().map(|m| m.len()), Some(4));
     }
+
+    #[tokio::test]
+    async fn poisoned_mutex_recovery_and_panicking_writer_join_error() {
+        let poisoned = std::sync::Arc::new(McpServerHandle::default());
+        let cloned = std::sync::Arc::clone(&poisoned);
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.inner.lock().unwrap();
+            panic!("intentional handle mutex poison");
+        })
+        .join();
+
+        assert_eq!(poisoned.port(), None);
+        assert_eq!(poisoned.scope(), None);
+        assert!(poisoned.current_tokens().is_none());
+        assert!(poisoned.embedded_channel_secret().is_none());
+        assert!(!poisoned.rotate_tokens_in_place(
+            auth::ProfileTokens {
+                writer_sub: "w".into(),
+                reviewer: "r".into(),
+                architect: "a".into(),
+                full_legacy: "f".into(),
+            },
+            60,
+        ));
+        assert!(poisoned.running_binding_fingerprint().await.is_none());
+        assert!(poisoned
+            .running_connection_info_with_binding_for_profile(session::ToolProfile::WriterSub)
+            .await
+            .is_none());
+        assert!(poisoned.running_connection_info_with_scope().is_none());
+        assert!(poisoned.sessions().is_empty());
+        assert!(poisoned.with_state(|_| 1u8).is_none());
+        poisoned.replace(None);
+
+        let join_err = write_antigravity_config_with_handle(
+            &poisoned,
+            Some("writer-sub".into()),
+            Box::new(|_, _| panic!("intentional writer panic")),
+        )
+        .await
+        .expect_err("panicking blocking writer must surface join error");
+        assert!(join_err.contains("join error"), "got: {join_err}");
+    }
 }
 
 #[cfg(test)]

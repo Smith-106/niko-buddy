@@ -443,3 +443,115 @@ fn pure_rust_pdf_enforces_file_size_and_cumulative_decompression_budget() {
     );
     assert!(capped[0].text.contains("Page One Content"));
 }
+
+#[test]
+fn pdfium_resource_hint_fallback_binder_stream_budget_and_probe_edges() {
+    let tmp = TempDirGuard::new("pdf-ratchet");
+    set_resource_dir_hint(tmp.path.clone());
+    let candidates = pdfium_candidate_paths();
+    assert!(!candidates.is_empty());
+
+    // bind_pdfium_with_fallback: 2nd candidate ok, system ok, empty candidates err, non-empty candidates err
+    let second_ok = bind_pdfium_with_fallback(
+        &["first".into(), "second".into()],
+        &mut |p| {
+            if p == "second" {
+                Ok("from-second")
+            } else {
+                Err("nope".into())
+            }
+        },
+        &mut || Err("sys-nope".into()),
+    )
+    .expect("second candidate succeeds");
+    assert_eq!(second_ok, "from-second");
+
+    let sys_ok =
+        bind_pdfium_with_fallback(&["first".into()], &mut |_| Err("nope".into()), &mut || {
+            Ok("from-system")
+        })
+        .expect("system fallback succeeds");
+    assert_eq!(sys_ok, "from-system");
+
+    let empty_err = bind_pdfium_with_fallback::<()>(&[], &mut |_| Err("nope".into()), &mut || {
+        Err("sys-fail".into())
+    })
+    .expect_err("empty candidates fail");
+    assert!(empty_err.contains("(no candidates)"), "got: {empty_err}");
+
+    let non_empty_err = bind_pdfium_with_fallback::<()>(
+        &["a".into(), "b".into()],
+        &mut |_| Err("nope".into()),
+        &mut || Err("sys-fail".into()),
+    )
+    .expect_err("all candidates fail");
+    assert!(non_empty_err.contains("a, b"), "got: {non_empty_err}");
+
+    // PurePdfPage Debug + render_pure_pdf_pages_markdown bad RGB / max_images / min_width
+    let dbg_page = PurePdfPage {
+        text: "hello".into(),
+        images: vec![
+            (1, 1, vec![0u8; 3]), // filtered by min_width/min_height
+            (4, 4, vec![0u8; 3]), // malformed RGB length -> RgbImage::from_raw == None
+        ],
+    };
+    assert!(format!("{dbg_page:?}").contains("hello"));
+    let md = render_pure_pdf_pages_markdown(
+        vec![dbg_page],
+        Some(&tmp.path),
+        "/media",
+        &crate::commands::extract_images::ExtractOptions {
+            min_width: 2,
+            min_height: 2,
+            max_images: 1,
+        },
+    );
+    assert!(md.contains("hello"));
+    let md_zero_max = render_pure_pdf_pages_markdown(
+        vec![PurePdfPage {
+            text: "cap".into(),
+            images: vec![(4, 4, vec![0u8; 48])],
+        }],
+        Some(&tmp.path),
+        "/media",
+        &crate::commands::extract_images::ExtractOptions {
+            min_width: 1,
+            min_height: 1,
+            max_images: 0,
+        },
+    );
+    assert!(!md_zero_max.contains("img-1.png"));
+
+    // extract_pdf_stream_bytes_with_budget & find_subslice edge cases
+    let mut zero_budget = 0u64;
+    assert!(
+        extract_pdf_stream_bytes_with_budget(b"stream\nabc\nendstream", &mut zero_budget).is_none()
+    );
+    let mut tiny_budget = 2u64;
+    assert!(
+        extract_pdf_stream_bytes_with_budget(b"stream\nabcdef\nendstream", &mut tiny_budget)
+            .is_none()
+    );
+    assert_eq!(find_subslice(b"abc", b""), None);
+    assert_eq!(find_subslice(b"ab", b"abcd"), None);
+
+    // probe_pdf_unicode_map_errors paths when PDFium dynamic library is available (Linux/macOS/Windows CI)
+    if pdfium().is_ok() {
+        let _guard = lock_pdfium();
+        let missing = tmp.path.join("no-such-file.pdf");
+        assert!(probe_pdf_unicode_map_errors(missing.to_str().unwrap(), 1).is_none());
+
+        let corrupt = tmp.path.join("corrupt.pdf");
+        std::fs::write(&corrupt, b"not a valid pdf payload").expect("write corrupt");
+        assert!(probe_pdf_unicode_map_errors(corrupt.to_str().unwrap(), 1).is_none());
+
+        // Valid blank 1-page PDF: page 0 has 0 chars (char_count <= 0), page 1 is out-of-bounds (FPDF_LoadPage NULL)
+        let blank_pdf = tmp.path.join("blank.pdf");
+        let blank_bytes = build_synthetic_pdf("", "", &[]);
+        std::fs::write(&blank_pdf, &blank_bytes).expect("write blank pdf");
+        if let Some(stats) = probe_pdf_unicode_map_errors(blank_pdf.to_str().unwrap(), 3) {
+            assert_eq!(stats.len(), 3);
+            assert_eq!(stats[2], (0, 0));
+        }
+    }
+}

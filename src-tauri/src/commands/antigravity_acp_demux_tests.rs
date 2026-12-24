@@ -1924,3 +1924,91 @@ async fn w0_6_extension_notification_passthrough_sanitizes_and_suppresses_replay
     drop(replay_guard);
     assert!(!container.runtime.is_replaying_session_load());
 }
+
+#[tokio::test]
+async fn w0_6_mcp_attachment_source_channel_secret_and_stale_extension_notification() {
+    struct DefaultSecretMcpSource;
+    impl McpAttachmentSource for DefaultSecretMcpSource {
+        fn running_binding_fingerprint<'a>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Option<LocalMcpBinding>> + Send + 'a>> {
+            Box::pin(async { None })
+        }
+        fn running_connection_info_with_binding(
+            &self,
+            _profile: ToolProfile,
+        ) -> RunningConnectionFuture<'_> {
+            Box::pin(async { None })
+        }
+    }
+
+    let default_src = DefaultSecretMcpSource;
+    assert_eq!(default_src.embedded_channel_secret(), None);
+    let idle_handle = crate::mcp_server::McpServerHandle::default();
+    assert_eq!(
+        <crate::mcp_server::McpServerHandle as McpAttachmentSource>::embedded_channel_secret(
+            &idle_handle
+        ),
+        None
+    );
+
+    // Extension notification dropped if epoch becomes stale after resolve_slot_for_session
+    struct FlipExtSink {
+        checks: Arc<AtomicUsize>,
+        events: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+    impl DemuxSessionSink for FlipExtSink {
+        fn is_epoch_active(&self) -> bool {
+            self.checks.fetch_add(1, Ordering::AcqRel) == 0
+        }
+        fn resolve_rpc_response<'a>(
+            &'a self,
+            _key: String,
+            _result: Result<Value, AcpRpcError>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write_client_reply<'a>(&'a self, _payload: Value) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn insert_pending_permission<'a>(
+            &'a self,
+            _req_key: String,
+            _entry: PendingPermissionEntry,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn update_config_options<'a>(
+            &'a self,
+            _evt_sid: Option<String>,
+            _opts: Vec<Value>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn resolve_slot_for_session<'a>(
+            &'a self,
+            _session_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("writer".to_string()) })
+        }
+        fn emit_event(&self, payload: Value) {
+            self.events.lock().unwrap().push(payload);
+        }
+        fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let ext_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let flip_sink = FlipExtSink {
+        checks: Arc::new(AtomicUsize::new(0)),
+        events: Arc::clone(&ext_events),
+    };
+    handle_demux_extension_notification(
+        "session/progress",
+        json!({ "sessionId": "s1" }),
+        &flip_sink,
+    )
+    .await;
+    assert!(ext_events.lock().unwrap().is_empty());
+}

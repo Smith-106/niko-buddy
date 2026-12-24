@@ -1173,3 +1173,422 @@ async fn registry_guards_tokens_and_bridge_cover_remaining_resilience_branches()
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     server.stop();
 }
+
+#[tokio::test]
+async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_edges() {
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::session::ToolNamingStyle;
+    use crate::mcp_server::tools::{
+        DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
+        SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
+        WorkflowPrepareChapterBundleTool,
+    };
+
+    // 1) LocalMcpBinding Debug redaction + poisoned ServerState::live_tokens recovery
+    let binding = super::LocalMcpBinding {
+        port: 45871,
+        scope: SessionScope::Project,
+        token_fingerprint: "super-secret-sha256-digest".to_string(),
+        generation: 7,
+    };
+    let dbg_binding = format!("{binding:?}");
+    assert!(dbg_binding.contains("<redacted>"), "got: {dbg_binding}");
+    assert!(!dbg_binding.contains("super-secret-sha256-digest"));
+
+    let cur_tok = test_tokens("poison-cur");
+    let poisoned_state = Arc::new(make_state(cur_tok.clone(), None, SessionScope::Project));
+    let state_clone = Arc::clone(&poisoned_state);
+    let _ = std::thread::spawn(move || {
+        let _w = state_clone.live_tokens.write().unwrap();
+        panic!("intentional live_tokens RwLock poison");
+    })
+    .join();
+    assert_eq!(
+        poisoned_state.current_tokens().writer_sub,
+        cur_tok.writer_sub
+    );
+    assert!(poisoned_state
+        .authenticate_bearer(
+            Some(&format!("Bearer {}", cur_tok.writer_sub)),
+            Instant::now()
+        )
+        .is_some());
+    poisoned_state.rotate_tokens_in_place(test_tokens("poison-rot"), 60);
+    poisoned_state.clear_grace_tokens();
+
+    // 2) format_tool_names_in_text, rewrite_tool_result_names, resolve_audit_tool_label edge cases
+    let reg = build_registry();
+    assert_eq!(
+        super::format_tool_names_in_text("draft.list", &reg, ToolNamingStyle::Dot),
+        "draft.list"
+    );
+    assert_eq!(
+        super::format_tool_names_in_text("nodots", &reg, ToolNamingStyle::Underscore),
+        "nodots"
+    );
+    let formatted_dots = super::format_tool_names_in_text(
+        "Use draft.list.. then unknown.tool. 中文!",
+        &reg,
+        ToolNamingStyle::Underscore,
+    );
+    assert!(
+        formatted_dots.contains("draft_list.."),
+        "got: {formatted_dots}"
+    );
+    assert!(formatted_dots.contains("unknown.tool."));
+
+    let mut dot_val = json!({"hint": "call draft.list"});
+    super::rewrite_tool_result_names(&mut dot_val, &reg, ToolNamingStyle::Dot);
+    assert_eq!(dot_val["hint"], "call draft.list");
+
+    let mut arr_val = json!([
+        {
+            "recommendedTools": ["draft.list", "not.real", 42],
+            "replacementTools": ["app.ping"],
+            "workflowHint": "next draft.list.",
+            "nested": { "hint": "see app.ping" }
+        },
+        "primitive-ignored"
+    ]);
+    super::rewrite_tool_result_names(&mut arr_val, &reg, ToolNamingStyle::Underscore);
+    assert_eq!(arr_val[0]["recommendedTools"][0], "draft_list");
+    assert_eq!(arr_val[0]["replacementTools"][0], "app_ping");
+    assert_eq!(arr_val[0]["nested"]["hint"], "see app_ping");
+    let mut scalar_val = json!("leaf");
+    super::rewrite_tool_result_names(&mut scalar_val, &reg, ToolNamingStyle::Underscore);
+
+    let req_ping = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(1)),
+        method: "ping".into(),
+        params: None,
+    };
+    assert_eq!(super::resolve_audit_tool_label(&req_ping), None);
+    let req_invoke_no_arg = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(2)),
+        method: "tools/call".into(),
+        params: Some(json!({ "name": "tools_invoke", "arguments": {} })),
+    };
+    assert_eq!(
+        super::resolve_audit_tool_label(&req_invoke_no_arg).as_deref(),
+        Some("tools_invoke")
+    );
+    let req_invoke_inner = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(3)),
+        method: "tools/call".into(),
+        params: Some(json!({ "name": "tools_invoke", "arguments": { "name": "app.ping" } })),
+    };
+    assert_eq!(
+        super::resolve_audit_tool_label(&req_invoke_inner).as_deref(),
+        Some("tools.invoke->app.ping")
+    );
+
+    // 3) Direct handle_mcp 413 Payload Too Large + HTTP DELETE /mcp (valid & missing session)
+    let resp_413 = super::handle_mcp(
+        axum::extract::State(Arc::clone(&poisoned_state)),
+        axum::extract::RawQuery(None),
+        HeaderMap::new(),
+        axum::body::Bytes::from(vec![b' '; super::MAX_BODY_BYTES + 1]),
+    )
+    .await;
+    assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let del_tok = test_tokens("del");
+    let server = serve(make_state(del_tok.clone(), None, SessionScope::Project), 0)
+        .await
+        .expect("serve for delete");
+    let del_url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let client = reqwest::Client::new();
+    let init = client
+        .post(&del_url)
+        .bearer_auth(&del_tok.writer_sub)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .expect("init for delete");
+    let sid = init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let del_ok = client
+        .delete(&del_url)
+        .bearer_auth(&del_tok.writer_sub)
+        .header("mcp-session-id", &sid)
+        .send()
+        .await
+        .expect("delete existing session");
+    assert_eq!(del_ok.status(), StatusCode::NO_CONTENT);
+    let del_missing = client
+        .delete(&del_url)
+        .bearer_auth(&del_tok.writer_sub)
+        .send()
+        .await
+        .expect("delete without session");
+    assert_eq!(del_missing.status(), StatusCode::NO_CONTENT);
+    server.stop();
+
+    // 4) meta_and_l9: fallback_registry (registry = None) + remaining validation branches
+    let mut ctx_no_reg = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    ctx_no_reg.registry = None;
+    let desc_tool = ToolsDescribeTool;
+    let inv_tool = ToolsInvokeTool;
+    let fallback_desc = desc_tool
+        .call(&ctx_no_reg, &json!({ "names": ["app.ping"] }))
+        .await
+        .expect("fallback registry describe");
+    assert_eq!(fallback_desc["tools"][0]["name"], "app.ping");
+    let fallback_inv = inv_tool
+        .call(&ctx_no_reg, &json!({ "name": "app.ping", "arguments": {} }))
+        .await
+        .expect("fallback registry invoke");
+    assert_eq!(fallback_inv["pong"], true);
+
+    let ctx_proj = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "query": "q".repeat(121) }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "domain": "d".repeat(49) }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": ["n".repeat(81)] }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": ["bad\x00name"] }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "n".repeat(81) }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "bad\x00name" }))
+        .await
+        .is_err());
+    let mut ctx_us = make_echo_bridge_ctx(SessionScope::Read, ToolProfile::WriterSub);
+    ctx_us.caller_tool_naming = ToolNamingStyle::Underscore;
+    assert!(inv_tool
+        .call(&ctx_us, &json!({ "name": "draft.record_review" }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_us, &json!({ "name": "snapshot.stage_candidate" }))
+        .await
+        .is_err());
+
+    let prep = WorkflowPrepareChapterBundleTool;
+    assert!(prep.call(&ctx_proj, &json!({ "task": "" })).await.is_err());
+    assert!(prep
+        .call(&ctx_proj, &json!({ "targetChapter": 0 }))
+        .await
+        .is_err());
+    assert!(prep
+        .call(&ctx_proj, &json!({ "limit": 100 }))
+        .await
+        .is_err());
+
+    let audit = ReviewAuditBundleTool;
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "includeContent": true })
+        )
+        .await
+        .is_ok());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": "d1", "targetOverall": 5.0 }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": ["a\0b"] })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": ["x".repeat(41)] })
+        )
+        .await
+        .is_err());
+
+    let l9 = ReviewL9DiagnoseTool;
+    assert!(l9.call(&ctx_proj, &json!({ "text": "" })).await.is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "draftId": "d1", "round": 6 }))
+        .await
+        .is_err());
+    assert!(l9
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "targetOverall": 11.0 })
+        )
+        .await
+        .is_err());
+
+    let rb = DraftRollbackIfRegressedTool;
+    assert!(rb
+        .call(&ctx_proj, &json!({ "draftId": 123 }))
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "expectedSha256": 123 })
+        )
+        .await
+        .is_err());
+
+    let st = SnapshotStageCandidateTool;
+    assert!(st
+        .call(&ctx_proj, &json!({ "chapterNumber": 0, "snapshot": {} }))
+        .await
+        .is_err());
+
+    // 5) antigravity_config::entry_requests_compact header fallback & query edge cases via sync
+    let cfg_dir = std::env::temp_dir().join(format!(
+        "nb-compact-hdr-fb-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let cfg_path = cfg_dir.join("mcp_config.json");
+    let seed = json!({
+        "mcpServers": {
+            "niko-buddy": {
+                "serverUrl": "http://127.0.0.1:45871/mcp",
+                "headers": {
+                    "Authorization": "Bearer old",
+                    "X-Niko-Profile": "writer-sub",
+                    "X-Niko-Compact": "1"
+                }
+            },
+            "niko-buddy-writer": {
+                "serverUrl": "http://127.0.0.1:45871/mcp?flag&profile=writer-sub&exposure=compact#sec",
+                "headers": { "Authorization": "Bearer old" }
+            },
+            "niko-buddy-reviewer": {
+                "serverUrl": "http://127.0.0.1:45871/mcp?profile=reviewer",
+                "headers": {
+                    "Authorization": "Bearer old",
+                    "X-Niko-Compact": "0"
+                }
+            }
+        }
+    });
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
+    let sync_toks = test_tokens("hdrfb");
+    assert!(sync_existing_mcp_config_token(&cfg_dir, &cfg_path, 45871, &sync_toks).unwrap());
+    let synced_doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert!(synced_doc["mcpServers"]["niko-buddy"]["serverUrl"]
+        .as_str()
+        .unwrap()
+        .contains("compact=1"));
+    assert!(synced_doc["mcpServers"]["niko-buddy-writer"]["serverUrl"]
+        .as_str()
+        .unwrap()
+        .contains("compact=1"));
+    assert!(
+        !synced_doc["mcpServers"]["niko-buddy-reviewer"]["serverUrl"]
+            .as_str()
+            .unwrap()
+            .contains("compact=1")
+    );
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+
+    // 6) http_guards: blocked_until retention closure + expiry reset + non-UTF8 header + query edges
+    let limiter = RateLimiter::new(Duration::from_secs(60), 10);
+    let now = Instant::now();
+    for _ in 0..5 {
+        let _ = limiter.record_auth_failure_for_bucket("b-blocked", now);
+    }
+    for i in 0..70 {
+        let _ = limiter
+            .record_auth_failure_for_bucket(&format!("b-ev-{i}"), now + Duration::from_millis(i));
+    }
+    for _ in 0..5 {
+        let _ = limiter.record_auth_failure_for_bucket("b-exp", now + Duration::from_secs(1));
+    }
+    assert!(limiter
+        .check_and_record_request_for_bucket("b-exp", now + Duration::from_secs(2))
+        .is_err());
+    assert!(limiter
+        .check_and_record_request_for_bucket("b-exp", now + Duration::from_secs(600))
+        .is_ok());
+
+    let mut non_utf8_hdr = HeaderMap::new();
+    non_utf8_hdr.insert(
+        "x-niko-compact",
+        HeaderValue::from_bytes(&[0xFF]).expect("raw header bytes"),
+    );
+    assert!(resolve_requested_exposure_mode(None, &non_utf8_hdr).is_err());
+    let empty_hdr = HeaderMap::new();
+    assert!(resolve_requested_exposure_mode(Some("compact"), &empty_hdr).is_err());
+    assert_eq!(
+        resolve_requested_exposure_mode(Some("a=1&&exposure=full"), &empty_hdr).unwrap(),
+        Some(ToolExposureMode::Full)
+    );
+
+    // 7) state_bridge unloading fail-fast inside register_and_emit_dyn + require_non_empty_string_field
+    let bridge = StateBridgeState::with_timeout(Duration::from_millis(200));
+    let unloaded = bridge.signal_webview_unloading();
+    assert_eq!(unloaded, 0);
+    let unload_err = bridge
+        .request_with(
+            |_| Ok(()),
+            StateQuery {
+                op: "draft-write".to_string(),
+                key: None,
+                path: None,
+                offset: None,
+                limit: None,
+                value: None,
+                params: None,
+                expected_project_path: None,
+            },
+        )
+        .await
+        .expect_err("unloading state must fail-fast inside register_and_emit_dyn");
+    assert!(unload_err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX));
+    assert!(bridge.signal_webview_ready() >= 3);
+
+    assert!(super::state_bridge::require_non_empty_string_field(&json!(1), "id").is_err());
+    assert!(super::state_bridge::require_non_empty_string_field(&json!({}), "id").is_err());
+    assert!(
+        super::state_bridge::require_non_empty_string_field(&json!({"id": "   "}), "id").is_err()
+    );
+    assert_eq!(
+        super::state_bridge::require_non_empty_string_field(&json!({"id": " ok "}), "id").unwrap(),
+        "ok"
+    );
+
+    // 8) McpTokenRotateResult derives & error warning path
+    let rot_ok = super::commands::build_rotate_token_result_with_grace(
+        super::build_token_status(Some("nb_secret_token_12345")),
+        Ok(true),
+        60,
+    );
+    assert_eq!(rot_ok, rot_ok.clone());
+    assert!(format!("{rot_ok:?}").contains("ide_config_synced"));
+    let rot_err = super::commands::build_rotate_token_result_with_grace(
+        super::build_token_status(None),
+        Err("disk error".to_string()),
+        0,
+    );
+    assert!(!rot_err.ide_config_synced);
+    assert!(rot_err
+        .ide_sync_warning
+        .as_deref()
+        .unwrap_or("")
+        .contains("disk error"));
+}

@@ -1266,3 +1266,82 @@ async fn w0_8_bitemporal_blocks_future_edges_and_enforces_fail_closed_contract()
         .unwrap_err()
         .contains("bitemporal_index_unavailable"));
 }
+
+#[tokio::test]
+async fn w1_5_stage4_tie_break_zero_fusion_and_finalize_strict_edges_degraded() {
+    use crate::canon::search_scoring::FusedAccum;
+
+    // 1) score_stage4_bitemporal_channel_separated: equal decayed_score tie-break + fusion_score == 0.0
+    let stage2 = vec![
+        (
+            "entity::z".to_string(),
+            FusedAccum {
+                fusion_score: 0.5,
+                fts_rank: Some(0),
+                vector_rank: None,
+                reference_chapter: Some(1),
+            },
+        ),
+        (
+            "entity::a".to_string(),
+            FusedAccum {
+                fusion_score: 0.5,
+                fts_rank: Some(0),
+                vector_rank: None,
+                reference_chapter: Some(1),
+            },
+        ),
+        (
+            "entity::zero".to_string(),
+            FusedAccum {
+                fusion_score: 0.0,
+                fts_rank: None,
+                vector_rank: None,
+                reference_chapter: Some(1),
+            },
+        ),
+    ];
+    let scored = score_stage4_bitemporal_channel_separated(
+        stage2,
+        &HashMap::new(),
+        Some(1),
+        &SearchConfig::default(),
+    );
+    assert_eq!(scored.len(), 3);
+    assert_eq!(scored[0].id, "entity::a");
+    assert_eq!(scored[1].id, "entity::z");
+    assert_eq!(scored[2].id, "entity::zero");
+    assert_eq!(scored[2].decayed_score, 0.0);
+
+    // 2) finalize_canon_search_with_graph: edges_degraded=true + strict_mode=true with None temporal_index_error
+    let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
+    let state = FaultCanonBackend::state_for(backend.clone());
+    let cache_key = build_search_cache_key("q", None, None, Some(5), 5, None, None, false, true, 0);
+    let err = finalize_canon_search_with_graph(
+        FinalizeGraphSearchParams {
+            state: &state,
+            backend: backend.as_ref(),
+            project_id: "mem://strict-degraded",
+            cache_key,
+            rev: 0,
+            entity_type_norm: None,
+            chapter_min: None,
+            chapter_max: Some(5),
+            pov_norm: None,
+            include_invalidated: false,
+            strict_mode: true,
+            budget_ms: None,
+            top_k: 5,
+            base_degraded: false,
+            edges_degraded: true,
+        },
+        SeedHitsBundle {
+            hits: Vec::new(),
+            fused_kept: Vec::new(),
+            seed_entity_ids: Vec::new(),
+        },
+    )
+    .await
+    .expect_err("edges_degraded + strict_mode must fail closed");
+    assert!(err.contains("bitemporal edge index degraded or unavailable"));
+}

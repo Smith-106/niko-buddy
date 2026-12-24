@@ -8,6 +8,12 @@ import {
   MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
   createMainControlAntigravitySubagentTools,
 } from "./main-control-antigravity-tool"
+import {
+  SubagentBudgetTracker,
+  SubagentMemoCache,
+  buildSubagentMemoKey,
+  getOrCreateSharedProjectSubagentState,
+} from "./main-control-antigravity-cache"
 
 function makeResult(partial?: Partial<AntigravitySubagentResult>): AntigravitySubagentResult {
   return {
@@ -390,5 +396,127 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
     const recovered = JSON.parse(await tool.execute({ task: "任务三" })) as Record<string, unknown>
     expect(recovered.ok).toBe(true)
     expect(runSubagent).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("main-control-antigravity-cache — LRU、TTL、累计耗时熔断与共享池淘汰", () => {
+  it("buildSubagentMemoKey 区分所有规范化字段并在 null/undefined 缺省下确定性稳定", () => {
+    const k1 = buildSubagentMemoKey({
+      workspacePath: null,
+      role: "reviewer",
+      model: null,
+      effort: null,
+      task: "检查第1章",
+      contextExcerpt: null,
+    })
+    const k2 = buildSubagentMemoKey({
+      workspacePath: "",
+      role: "reviewer",
+      model: "",
+      effort: "",
+      task: "检查第1章",
+      contextExcerpt: "",
+      dataVersion: 0,
+    })
+    const k3 = buildSubagentMemoKey({
+      workspacePath: "D:/Books/A",
+      role: "reviewer",
+      model: "gemini-3.8-flash-high",
+      effort: "high",
+      task: "检查第1章",
+      contextExcerpt: "片段",
+      dataVersion: 2,
+    })
+    expect(k1).toBe(k2)
+    expect(k1).not.toBe(k3)
+  })
+
+  it("SubagentMemoCache 支持默认构造、覆盖更新同键、LRU 淘汰与 ttlMs<=0 / !ok 忽略", () => {
+    const defaultCache = new SubagentMemoCache()
+    expect(defaultCache.has("missing")).toBe(false)
+
+    let clock = 10_000
+    const lru = new SubagentMemoCache({ maxEntries: 2, ttlMs: 5_000, now: () => clock })
+    const rA = makeResult({ response: "A" })
+    const rA2 = makeResult({ response: "A2" })
+    const rB = makeResult({ response: "B" })
+    const rC = makeResult({ response: "C" })
+    const rFail = makeResult({ ok: false, response: "" })
+
+    lru.set("fail", rFail)
+    expect(lru.has("fail")).toBe(false)
+
+    lru.set("kA", rA)
+    lru.set("kB", rB)
+    // 覆盖已有键刷新顺序（kB 成为最旧，kA 刷新到最新）
+    lru.set("kA", rA2)
+    expect(lru.get("kA")?.response).toBe("A2")
+    // 写入 kC 触发容量上限淘汰最旧键 kB
+    lru.set("kC", rC)
+    expect(lru.has("kB")).toBe(false)
+    expect(lru.has("kA")).toBe(true)
+    expect(lru.has("kC")).toBe(true)
+
+    // 过期后 get/has 自动清除
+    clock += 5_000
+    expect(lru.has("kA")).toBe(false)
+
+    // ttlMs <= 0 不缓存任何结果
+    const disabled = new SubagentMemoCache({ maxEntries: 0, ttlMs: -10 })
+    disabled.set("k1", rA)
+    expect(disabled.get("k1")).toBeNull()
+  })
+
+  it("SubagentBudgetTracker 覆盖默认构造、累计耗时上限熔断、release/finalize 零值防护与非有限耗时归一", () => {
+    const defaultTracker = new SubagentBudgetTracker()
+    defaultTracker.recordCacheHit()
+    expect(defaultTracker.snapshot().cacheHits).toBe(1)
+    // inFlight 为 0 时调用 releaseReservation / finalizeReservation 不变负
+    defaultTracker.releaseReservation()
+    defaultTracker.finalizeReservation(Number.NaN)
+    defaultTracker.recordDelegation(-5)
+    expect(defaultTracker.snapshot().inFlightDelegations).toBe(0)
+    expect(defaultTracker.snapshot().cumulativeDurationSecs).toBe(0)
+
+    let clock = 50_000
+    const durationTracker = new SubagentBudgetTracker({
+      maxDelegationsPerRun: 10,
+      maxCumulativeTimeoutSecs: 20,
+      windowMs: 5_000,
+      now: () => clock,
+    })
+    const res1 = durationTracker.tryReserve()
+    expect(res1.reserved).toBe(true)
+    expect(res1.snapshot.inFlightDelegations).toBe(1)
+    durationTracker.releaseReservation()
+    expect(durationTracker.snapshot().inFlightDelegations).toBe(0)
+
+    // 累计耗时达到 20s 触发耗时上限熔断
+    const res2 = durationTracker.tryReserve()
+    expect(res2.reserved).toBe(true)
+    durationTracker.finalizeReservation(20.5)
+    const snap = durationTracker.snapshot()
+    expect(snap.exhausted).toBe(true)
+    expect(snap.exhaustedReason).toContain("本轮累计子智能体耗时已达上限")
+    expect(durationTracker.tryReserve().reserved).toBe(false)
+
+    // 滑动窗口过期后恢复
+    clock += 5_001
+    expect(durationTracker.snapshot().exhausted).toBe(false)
+  })
+
+  it("getOrCreateSharedProjectSubagentState 支持 null 默认键、LRU 刷新与超过 16 池淘汰最旧项目", () => {
+    const nullPool1 = getOrCreateSharedProjectSubagentState(null)
+    const nullPool2 = getOrCreateSharedProjectSubagentState("  __default__  ")
+    expect(nullPool1).toBe(nullPool2)
+
+    const prefix = `D:/Books/PoolEvict-${Math.random().toString(36).slice(2)}`
+    const first = getOrCreateSharedProjectSubagentState(`${prefix}/p0`)
+    for (let i = 1; i <= 18; i += 1) {
+      getOrCreateSharedProjectSubagentState(`${prefix}/p${i}`)
+    }
+    // 超过 MAX_SHARED_PROJECT_POOLS (16) 后 p0 已被淘汰，再次获取将创建新实例
+    const recreated = getOrCreateSharedProjectSubagentState(`${prefix}/p0`)
+    expect(recreated).not.toBe(first)
   })
 })

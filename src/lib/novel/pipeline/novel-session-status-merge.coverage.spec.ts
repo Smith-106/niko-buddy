@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { NovelSessionStatus } from "../novel-session-status"
 import {
   MAX_STATUS_CAS_RETRIES,
   computeStatusCasRetryDelayMs,
   isStatusCasConflictError,
   mergeConcurrentStatusUpdates,
+  runWithCasConflictRetry,
 } from "./novel-session-status-merge"
 
 function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {
@@ -39,6 +40,8 @@ describe("novel-session-status-merge full branch coverage", () => {
     expect(computeStatusCasRetryDelayMs(2, () => 1)).toBe(32)
     expect(computeStatusCasRetryDelayMs(99, () => 0)).toBe(200)
     expect(computeStatusCasRetryDelayMs(99, () => 1)).toBe(400)
+    // Non-finite rng falls back to 0.5 -> Math.round(8 * 0.75) = 6
+    expect(computeStatusCasRetryDelayMs(0, () => Number.NaN)).toBe(6)
     // Default Math.random stays strictly within [0.5*base, base]
     for (let i = 0; i < 20; i += 1) {
       const d = computeStatusCasRetryDelayMs(3)
@@ -288,5 +291,177 @@ describe("novel-session-status-merge full branch coverage", () => {
     expect(merged.active_step_index).toBe(5)
     expect(merged.step_digest).toBe("updated-by-sibling")
     expect(merged.book_completed).toBe(true)
+
+    // local changed step_digest and deleted current_task while latest left them equal to base
+    const sampleTask: NonNullable<NovelSessionStatus["current_task"]> = {
+      task_id: "t-ch1",
+      conversation_id: "conv-1",
+      user_request: "write-ch1",
+      checkpoint_stage: "started",
+      status: "running",
+    }
+    const baseWithTask = makeStatus({
+      updated_at: "2026-12-18T01:00:00.000Z",
+      step_digest: "base-digest",
+      current_task: sampleTask,
+      active_step_index: 1,
+    })
+    const latestSameTask = makeStatus({
+      updated_at: "2026-12-18T02:00:00.000Z",
+      step_digest: "base-digest",
+      current_task: sampleTask,
+      active_step_index: 3,
+    })
+    const localEditAndDelete = makeStatus({
+      updated_at: "2026-12-18T03:00:00.000Z",
+      step_digest: "local-digest",
+      current_task: undefined,
+      active_step_index: 4,
+    })
+    const mergedEdit = mergeConcurrentStatusUpdates(baseWithTask, localEditAndDelete, latestSameTask)
+    expect(mergedEdit.step_digest).toBe("local-digest")
+    expect("current_task" in mergedEdit).toBe(false)
+    // Both changed active_step_index and local is newer -> local wins
+    expect(mergedEdit.active_step_index).toBe(4)
+
+    // Both changed active_step_index and latest is newer -> latest wins
+    const mergedLatestWins = mergeConcurrentStatusUpdates(
+      baseWithTask,
+      makeStatus({ updated_at: "2026-12-18T01:30:00.000Z", active_step_index: 9 }),
+      latestSameTask,
+    )
+    expect(mergedLatestWins.active_step_index).toBe(3)
+
+    // base=null: localNewer=true vs localNewer=false + one-sided collections + equal-ts without baseEntry
+    const noBaseLocalOlder = mergeConcurrentStatusUpdates(
+      null,
+      makeStatus({
+        updated_at: "2026-12-18T01:00:00.000Z",
+        status: "running",
+        external_draft_states: {
+          d_eq: {
+            draft_id: "d_eq",
+            file_path: ".novel/drafts/d_eq.md",
+            chapter_name: "ch-local.md",
+            draft_status: "pending",
+            decision_gates: {} as never,
+            updated_at: "2026-12-18T01:00:00.000Z",
+          },
+        },
+        external_draft_revisions: { invalid: -1 },
+        stage_metrics: [{ stage: "s-local" }],
+        pending_rewrites: [4],
+      }),
+      makeStatus({
+        updated_at: "2026-12-18T02:00:00.000Z",
+        status: "paused",
+        external_draft_states: {
+          d_eq: {
+            draft_id: "d_eq",
+            file_path: ".novel/drafts/d_eq.md",
+            chapter_name: "ch-latest.md",
+            draft_status: "pending",
+            decision_gates: {} as never,
+            updated_at: "2026-12-18T01:00:00.000Z",
+          },
+        },
+      }),
+    )
+    expect(noBaseLocalOlder.status).toBe("paused")
+    expect(noBaseLocalOlder.external_draft_states?.d_eq?.chapter_name).toBe("ch-latest.md")
+    expect(noBaseLocalOlder.external_draft_revisions).toEqual({ invalid: -1 })
+    expect(noBaseLocalOlder.stage_metrics).toEqual([{ stage: "s-local" }])
+    expect(noBaseLocalOlder.pending_rewrites).toEqual([4])
+
+    // latest-only external_draft_states & arc_settlements & stage_metrics & pending_rewrites
+    const latestOnly = mergeConcurrentStatusUpdates(
+      null,
+      makeStatus({ updated_at: "2026-12-18T03:00:00.000Z" }),
+      makeStatus({
+        updated_at: "2026-12-18T02:00:00.000Z",
+        external_draft_states: {
+          d1: {
+            draft_id: "d1",
+            file_path: ".novel/drafts/d1.md",
+            chapter_name: "ch1.md",
+            draft_status: "pending",
+            decision_gates: {} as never,
+            updated_at: "2026-12-18T02:00:00.000Z",
+          },
+        },
+        stage_metrics: [{ stage: "s-latest" }],
+        arc_settlement_completed: { a1: { arc_review: true, arc_summary: false, volume_summary: false } },
+        pending_rewrites: [2],
+      }),
+    )
+    expect(latestOnly.external_draft_states?.d1?.chapter_name).toBe("ch1.md")
+    expect(latestOnly.stage_metrics).toEqual([{ stage: "s-latest" }])
+    expect(latestOnly.arc_settlement_completed?.a1?.arc_review).toBe(true)
+    expect(latestOnly.pending_rewrites).toEqual([2])
+  })
+
+  it("runWithCasConflictRetry retries CAS conflicts, rethrows non-CAS errors immediately, and throws exhausted after MAX_STATUS_CAS_RETRIES", async () => {
+    vi.useFakeTimers()
+    try {
+      // 1. Immediate success
+      const ok = await runWithCasConflictRetry(
+        "/proj/.novel/status.json",
+        "save",
+        async () => "saved",
+        (e) => String(e),
+      )
+      expect(ok).toBe("saved")
+
+      // 2. Retries CAS conflict twice then succeeds
+      let tries = 0
+      const retryPromise = runWithCasConflictRetry(
+        "/proj/.novel/status.json",
+        "update",
+        async () => {
+          tries += 1
+          if (tries <= 2) throw new Error("expected bytes mismatch")
+          return "recovered"
+        },
+        (e) => String(e),
+      )
+      await vi.runAllTimersAsync()
+      await expect(retryPromise).resolves.toBe("recovered")
+      expect(tries).toBe(3)
+
+      // 3. Non-CAS error rethrows immediately without retry
+      let nonCasTries = 0
+      await expect(
+        runWithCasConflictRetry(
+          "/proj/.novel/status.json",
+          "write",
+          async () => {
+            nonCasTries += 1
+            throw new Error("EACCES permission denied")
+          },
+          (e) => String(e),
+        ),
+      ).rejects.toThrow("EACCES permission denied")
+      expect(nonCasTries).toBe(1)
+
+      // 4. Exhausting MAX_STATUS_CAS_RETRIES throws STATUS_CAS_CONFLICT_EXHAUSTED
+      let exhaustTries = 0
+      const exhaustPromise = runWithCasConflictRetry(
+        "/proj/.novel/status.json",
+        "patch",
+        async () => {
+          exhaustTries += 1
+          throw new Error("STATUS_CAS_CONFLICT: concurrent writer")
+        },
+        (e) => `fmt:${(e as Error).message}`,
+      )
+      const exhaustAssertion = expect(exhaustPromise).rejects.toThrow(
+        /STATUS_CAS_CONFLICT_EXHAUSTED:.*patch.*fmt:STATUS_CAS_CONFLICT/,
+      )
+      await vi.runAllTimersAsync()
+      await exhaustAssertion
+      expect(exhaustTries).toBe(MAX_STATUS_CAS_RETRIES + 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

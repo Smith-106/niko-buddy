@@ -1072,4 +1072,122 @@ endcmap
         assert!(fallback_ocr.starts_with("<!-- pdf:ocr-recommended page=1"));
         assert!(!fallback_ocr.contains('\n'));
     }
+
+    #[test]
+    fn covers_remaining_cmap_stream_and_assessment_branches() {
+        // 1) PdfCMap::insert invalid byte_width > 4, overwrite at capacity, decode_bytes edge cases
+        let mut cmap = PdfCMap::default();
+        assert!(cmap.insert(5, 1, "x".into()));
+        assert!(cmap.insert(4, 0x0000_0001, "甲".into()));
+        assert_eq!(cmap.decode_bytes(&[]), (String::new(), 0));
+        // 4-byte mapping on 2-byte input hits `i + w > bytes.len()`; non-ASCII 0x80 skipped
+        assert_eq!(cmap.decode_bytes(&[0x80, 0x81]), (String::new(), 0));
+        // Fill to capacity then verify overwriting existing key returns true while new key returns false
+        for code in 0..MAX_CMAP_MAPPINGS as u32 {
+            let _ = cmap.insert(2, code, "A".into());
+        }
+        assert!(cmap.is_at_capacity());
+        assert!(cmap.insert(2, 0, "B".into()));
+        assert!(!cmap.insert(4, 0x1234_5678, "C".into()));
+
+        // 2) UTF-16BE / code hex edge cases
+        assert_eq!(decode_utf16be_hex("D800"), None);
+        assert_eq!(increment_utf16be_bytes(&[1, 2, 3], 1), None);
+        assert_eq!(increment_utf16be_bytes(&[0xDB, 0xFF, 0xDF, 0xFF], 1), None);
+        assert_eq!(increment_utf16be_bytes(&[0xD7, 0xFF], 1), None);
+        assert_eq!(parse_code_hex("0102030405"), None);
+
+        // 3) tokenize_cmap unclosed hex, stray '>', EOF comment without newline
+        let toks_eof = tokenize_cmap("word > %eof_no_newline");
+        assert!(toks_eof
+            .iter()
+            .any(|t| matches!(t, CMapToken::Word(w) if w == "word")));
+        let toks_unclosed = tokenize_cmap("<1234");
+        assert!(toks_unclosed
+            .iter()
+            .any(|t| matches!(t, CMapToken::Hex(h) if h == "1234")));
+
+        // 4) parse_tounicode_cmap malformed entries & empty cmap
+        assert!(parse_tounicode_cmap(b"begincmap endcmap").is_none());
+        let malformed = br#"
+begincmap
+beginbfchar
+nothex
+<01> <4E2D>
+endbfchar
+beginbfrange
+<01> <0002> <4E00>
+endbfrange
+beginbfrange
+<0005> <0002> <4E00>
+endbfrange
+beginbfrange
+<0010> <0011> nothex
+endbfrange
+beginbfrange
+<0020> <0020> [junk <4E2D> <6587>]
+endbfrange
+endcmap
+"#;
+        let parsed = parse_tounicode_cmap(malformed).expect("valid entries still parsed");
+        assert_eq!(parsed.decode_bytes(&[0x01]).0, "中");
+        assert_eq!(parsed.decode_bytes(&[0x00, 0x20]).0, "中");
+
+        // 5) Helper & decoder edges
+        assert_eq!(find_subslice_local(b"abc", b""), None);
+        assert_eq!(find_subslice_local(b"ab", b"abcd"), None);
+        assert_eq!(
+            parse_indirect_ref_after_key(b"/ToUnicode 5 0 X", b"/ToUnicode"),
+            None
+        );
+        assert_eq!(decode_hex_string_with_cmap("ZZ", None), "");
+        assert_eq!(decode_hex_string_with_cmap("804181", None), "A");
+        assert_eq!(decode_literal_bytes(&[0x01], Some(&parsed)), "中");
+
+        // 6) Content stream edge cases: beginbfchar/beginbfrange skip, unclosed hex/literal,
+        //    stray delimiters, small TJ kern & non-float word, Tf without /Font, '/"/TD, octal escapes
+        assert_eq!(
+            extract_pdf_content_stream_text_with_cmaps(
+                b"beginbfchar <01> <4E2D> endbfchar",
+                &PdfFontCMapRegistry::default(),
+            ),
+            ""
+        );
+        assert_eq!(
+            extract_pdf_content_stream_text_with_cmaps(
+                b"beginbfrange <01> <02> <4E2D> endbfrange",
+                &PdfFontCMapRegistry::default(),
+            ),
+            ""
+        );
+        let weird_stream = b"BT 12 Tf ) > [foo -50 (A\\1\\12\\101)] TJ (B) ' (C) \" 0 0 TD <4142";
+        let weird_out = extract_pdf_content_stream_text_with_cmaps(
+            weird_stream,
+            &PdfFontCMapRegistry::default(),
+        );
+        assert!(weird_out.contains('A'), "got: {weird_out}");
+        assert!(weird_out.contains("AB"), "got: {weird_out}");
+        let unclosed_lit = b"BT (unclosed\\";
+        assert!(extract_pdf_content_stream_text_with_cmaps(
+            unclosed_lit,
+            &PdfFontCMapRegistry::default(),
+        )
+        .contains("unclosed"));
+
+        // 7) assess_page_broken_glyphs & repair_or_annotate_broken_pdf_page remaining arms
+        let empty_a = assess_page_broken_glyphs(None, "   ");
+        assert!(!empty_a.is_broken);
+        assert_eq!(empty_a.total_chars, 0);
+        let raw_lower = assess_page_broken_glyphs(
+            Some((1, 20)),
+            "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}ok",
+        );
+        assert!(raw_lower.is_broken);
+        assert!(raw_lower.broken_ratio > 0.5);
+
+        let ws_repair = repair_or_annotate_broken_pdf_page(1, "bad", &raw_lower, Some("   "));
+        assert!(ws_repair.starts_with("<!-- pdf:ocr-recommended"));
+        let short_repair = repair_or_annotate_broken_pdf_page(1, "bad", &raw_lower, Some("短"));
+        assert!(short_repair.starts_with("<!-- pdf:ocr-recommended"));
+    }
 }

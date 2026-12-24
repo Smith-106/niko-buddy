@@ -872,4 +872,212 @@ mod tests {
             .unwrap_or("")
             .contains("为空"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn covers_dto_derives_edge_branches_corrupt_db_and_app_lock() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let (dir, proj) = setup_project();
+
+        // 1) DTO Debug/Clone/Serialize derives
+        let input_dto = ChunkKgRefInput {
+            chunk_id: "c-dbg".into(),
+            doc_rel_path: "chapters/chapter-001.md".into(),
+            chapter_num: Some(1),
+            entity_id: Some("ent:a".into()),
+            edge_id: None,
+        };
+        let input_clone = input_dto.clone();
+        assert!(format!("{input_clone:?}").contains("c-dbg"));
+
+        // 2) Replace-only upsert (empty refs) + blank doc_rel_path skip + edge-only row + manual chunk prefix
+        let replace_only = wiki_upsert_chunk_kg_refs_sync(
+            &proj,
+            Some(vec!["chapters/chapter-001.md".into(), "  ".into()]),
+            vec![],
+        )
+        .expect("replace-only upsert");
+        assert_eq!(replace_only.upserted, 0);
+        assert_eq!(replace_only.replaced_docs, 1);
+        assert!(format!("{:?}", replace_only.clone()).contains("replaced_docs"));
+
+        let mixed = wiki_upsert_chunk_kg_refs_sync(
+            &proj,
+            None,
+            vec![
+                ChunkKgRefInput {
+                    chunk_id: "skip-blank-doc".into(),
+                    doc_rel_path: "   ".into(),
+                    chapter_num: Some(1),
+                    entity_id: Some("ent:ignored".into()),
+                    edge_id: None,
+                },
+                ChunkKgRefInput {
+                    chunk_id: "ch1-edge-only".into(),
+                    doc_rel_path: "chapters/chapter-001.md".into(),
+                    chapter_num: Some(1),
+                    entity_id: None,
+                    edge_id: Some("edge:only".into()),
+                },
+                ChunkKgRefInput {
+                    chunk_id: "ch1-ent".into(),
+                    doc_rel_path: "chapters/chapter-001.md".into(),
+                    chapter_num: Some(1),
+                    entity_id: Some("ent:e1".into()),
+                    edge_id: None,
+                },
+                ChunkKgRefInput {
+                    chunk_id: "ch2-keep".into(),
+                    doc_rel_path: "chapters/chapter-002.md".into(),
+                    chapter_num: Some(2),
+                    entity_id: Some("ent:keep".into()),
+                    edge_id: None,
+                },
+                ChunkKgRefInput {
+                    chunk_id: "manual:chunk-only-prefix".into(),
+                    doc_rel_path: "notes/custom.md".into(),
+                    chapter_num: None,
+                    entity_id: Some("ent:e1".into()),
+                    edge_id: Some("edge:m-chunk".into()),
+                },
+                ChunkKgRefInput {
+                    chunk_id: "m-no-edge".into(),
+                    doc_rel_path: "manual/incomplete.md".into(),
+                    chapter_num: None,
+                    entity_id: Some("ent:e1".into()),
+                    edge_id: None,
+                },
+                ChunkKgRefInput {
+                    chunk_id: "m-keep".into(),
+                    doc_rel_path: "manual/surviving.md".into(),
+                    chapter_num: None,
+                    entity_id: Some("ent:keep".into()),
+                    edge_id: Some("edge:m-keep".into()),
+                },
+            ],
+        )
+        .expect("mixed upsert");
+        assert_eq!(mixed.upserted, 6);
+
+        // apply_delete: None defaults to false; captures manual: chunk-only prefix collateral
+        let preview_none = wiki_preview_delete_chunk_kg_refs_sync(
+            &proj,
+            vec!["chapters/chapter-001.md".into()],
+            None,
+            None,
+        )
+        .expect("preview apply_delete=None");
+        assert!(preview_none.lineage_available);
+        assert_eq!(preview_none.removed_entity_ids, vec!["ent:e1"]);
+        assert_eq!(preview_none.removed_edge_ids, vec!["edge:only"]);
+        assert_eq!(
+            preview_none.removed_with_endpoint_relations,
+            vec!["edge:m-chunk"]
+        );
+        assert!(format!("{:?}", preview_none.clone()).contains("lineage_available"));
+
+        // apply_delete: Some(true) when target is untracked (lineage_available == false)
+        let untracked_apply = wiki_preview_delete_chunk_kg_refs_sync(
+            &proj,
+            vec!["chapters/chapter-099.md".into()],
+            Some(99),
+            Some(true),
+        )
+        .expect("untracked apply");
+        assert!(!untracked_apply.lineage_available);
+
+        // doc_paths with blank entries normalizes to empty; non-matching doc_paths filters out all
+        let blank_docs_scoped = wiki_query_scoped_kg_ids_sync(&proj, None, Some(vec!["  ".into()]))
+            .expect("blank doc_paths");
+        assert!(blank_docs_scoped.lineage_available);
+        assert!(blank_docs_scoped
+            .edge_ids
+            .contains(&"edge:only".to_string()));
+        assert!(format!("{:?}", blank_docs_scoped.clone()).contains("matched_chunk_count"));
+
+        let unmatched_scoped = wiki_query_scoped_kg_ids_sync(
+            &proj,
+            None,
+            Some(vec!["chapters/nonexistent.md".into()]),
+        )
+        .expect("unmatched doc_paths");
+        assert!(unmatched_scoped.lineage_available);
+        assert_eq!(unmatched_scoped.matched_chunk_count, 0);
+
+        // 3) Legacy DB without chunk_kg_refs with apply_delete: Some(true)
+        let (legacy_dir, legacy_proj) = setup_project();
+        let legacy_db = legacy_dir.path().join(".niko-buddy/wiki-fts.sqlite");
+        fs::create_dir_all(legacy_db.parent().expect("parent")).expect("mkdir");
+        {
+            let conn = Connection::open(&legacy_db).expect("open legacy");
+            conn.execute_batch(
+                "CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY, rel_path TEXT, virtual_path TEXT, title TEXT, content TEXT, updated_at INTEGER);",
+            )
+            .expect("create legacy table");
+        }
+        let legacy_apply = wiki_preview_delete_chunk_kg_refs_sync(
+            &legacy_proj,
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(true),
+        )
+        .expect("legacy apply delete");
+        assert!(!legacy_apply.lineage_available);
+
+        // 4) Invalid project path & corrupt SQLite DB errors
+        assert!(wiki_upsert_chunk_kg_refs_sync("", None, vec![]).is_err());
+        assert!(
+            wiki_preview_delete_chunk_kg_refs_sync("", vec!["a.md".into()], None, None).is_err()
+        );
+        assert!(wiki_query_scoped_kg_ids_sync("", None, None).is_err());
+
+        let db_path = dir.path().join(".niko-buddy/wiki-fts.sqlite");
+        let lock_key = wiki_fts_lock_key(&db_path);
+        bump_write_gen_and_evict(&lock_key);
+        fs::write(&db_path, b"not a valid sqlite database file").expect("corrupt db");
+        assert!(wiki_upsert_chunk_kg_refs_sync(
+            &proj,
+            Some(vec!["chapters/chapter-001.md".into()]),
+            vec![],
+        )
+        .is_err());
+        let corrupt_preview = wiki_preview_delete_chunk_kg_refs_sync(
+            &proj,
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(false),
+        );
+        assert!(
+            corrupt_preview.is_err() || !corrupt_preview.unwrap().lineage_available,
+            "corrupt db read-only preview must either error or fail-closed"
+        );
+        assert!(wiki_preview_delete_chunk_kg_refs_sync(
+            &proj,
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(true),
+        )
+        .is_err());
+        let corrupt_scoped = wiki_query_scoped_kg_ids_sync(&proj, Some(1), None);
+        assert!(
+            corrupt_scoped.is_err() || !corrupt_scoped.unwrap().lineage_available,
+            "corrupt db read-only scoped query must either error or fail-closed"
+        );
+
+        // 5) Locked app rejects all 3 Tauri commands
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(wiki_upsert_chunk_kg_refs(proj.clone(), None, vec![])
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+        assert!(
+            wiki_preview_delete_chunk_kg_refs(proj.clone(), vec!["a.md".into()], None, None)
+                .await
+                .unwrap_err()
+                .contains("[app_lock]")
+        );
+        assert!(wiki_query_scoped_kg_ids(proj, None, None)
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+    }
 }
