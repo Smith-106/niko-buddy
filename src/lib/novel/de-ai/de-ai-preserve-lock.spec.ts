@@ -192,4 +192,28 @@ describe("de-ai-preserve-lock（P0-2b：extraProperNouns / 重复专名全量加
     const noChap = partitionProperNounCharacters([{ characterName: "前辈", deathChapter: 4 }])
     expect(noChap).toEqual({ activeNames: ["前辈"], deceasedNames: [] })
   })
+
+  it("成对引号栈扫描：处理换行重置、孤立闭引号、嵌套引号、过短/超长引号与同类多片段报告", () => {
+    const longInner = "甲".repeat(805)
+    const raw = [
+      "“未闭合第一行",
+      "孤立闭引号”与」以及』还有’后面接“有效对白”。",
+      `他低语“啊”又念了一段“${longInner}”`,
+      "外层“他说「青铜古剑」在此”收尾\r「回车后引用」",
+    ].join("\n")
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["青铜古剑"] })
+    const quotes = lock.spans.filter((s) => s.kind === "quote").map((s) => s.original)
+    expect(quotes).toContain("“有效对白”")
+    expect(quotes).toContain("「回车后引用」")
+    expect(quotes).not.toContain("“啊”")
+    expect(quotes.some((q) => q.length > 800)).toBe(false)
+    expect(lock.restore(lock.maskedText)).toBe(raw)
+    expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
+
+    // 多个同类片段（2 个角色名 + 2 个引用）覆盖 preserveLockToText 的累计数分支
+    const multiLock = lockProtectedSpans("白砚与苏未晞听见“前一句”和“后一句”。")
+    const report = preserveLockToText(multiLock)
+    expect(report).toContain("characterName:2")
+    expect(report).toContain("quote:2")
+  })
 })

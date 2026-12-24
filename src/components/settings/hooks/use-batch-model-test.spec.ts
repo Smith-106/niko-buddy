@@ -241,4 +241,31 @@ describe("useBatchModelTest", () => {
     await pending
     expect(mocks.testSettingsLlmModel).toHaveBeenCalledTimes(1)
   })
+
+  it("no-ops safely when invoked after unmount on empty, non-empty, or throwing progress paths", async () => {
+    const { result, unmount } = renderHook(() => useBatchModelTest(t))
+    const runRef = result.current.runBatchTest
+    unmount()
+    await act(async () => {
+      await runRef([], makeConfig)
+      await runRef(["m1"], makeConfig)
+    })
+    expect(mocks.testSettingsLlmModel).not.toHaveBeenCalled()
+
+    // Loop & outer-catch cancellation when unmounted mid-invocation inside throwing t()
+    let unmountLate!: () => void
+    const lateThrowT = vi.fn((key: string) => {
+      if (key === "settings.sections.llm.testingModelProgress") {
+        unmountLate()
+        throw new Error("after-unmount-boom")
+      }
+      return key
+    })
+    const lateHook = renderHook(() => useBatchModelTest(lateThrowT))
+    unmountLate = lateHook.unmount
+    await act(async () => {
+      await lateHook.result.current.runBatchTest(["m1"], makeConfig)
+    })
+    expect(mocks.testSettingsLlmModel).not.toHaveBeenCalled()
+  })
 })

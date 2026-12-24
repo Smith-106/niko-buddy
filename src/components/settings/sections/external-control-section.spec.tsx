@@ -1877,5 +1877,43 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       '"url": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
   })
+
+  it("复制端点挂起期间卸载组件时，迟到的 resolve 与 reject 均安全静默忽略", async () => {
+    invokeMock.mockResolvedValue(RUNNING_STATUS)
+
+    let resolveCopy!: () => void
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn(() => new Promise<void>((res) => { resolveCopy = res })) },
+      configurable: true,
+    })
+    const first = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy")).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByTestId("external-control-copy"))
+    first.unmount()
+    resolveCopy()
+    await new Promise((r) => setTimeout(r, 20))
+
+    let rejectCopy!: (err: Error) => void
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn(() => new Promise<void>((_res, rej) => { rejectCopy = rej })) },
+      configurable: true,
+    })
+    const second = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy")).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByTestId("external-control-copy"))
+    second.unmount()
+    rejectCopy(new Error("late clipboard failure"))
+    await new Promise((r) => setTimeout(r, 20))
+
+    try {
+      delete (navigator as unknown as Record<string, unknown>).clipboard
+    } catch {
+      /* ignore */
+    }
+  })
 })
 

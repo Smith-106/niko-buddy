@@ -209,4 +209,35 @@ describe("buildMcpRuntime", () => {
       { query: "lore" },
     )
   })
+
+  it("handles null/undefined config, blank descriptor serverId/serverName fallbacks, and write operation strict-only capability", () => {
+    expect(buildMcpRuntime(null)).toEqual({ mcpTools: [], mcpCapabilities: [], warnings: [] })
+    expect(buildMcpRuntime(undefined)).toEqual({ mcpTools: [], mcpCapabilities: [], warnings: [] })
+
+    const fallbackConfig: McpConfig = {
+      servers: [
+        {
+          id: "srv-fallback",
+          name: "Fallback Server",
+          enabled: true,
+          transport: "stdio",
+          tools: [
+            { ...descriptor("suggestion", "suggest_plot"), serverId: "", serverName: "" },
+            { ...descriptor("read", "explicit_srv"), serverId: "custom-id", serverName: "Custom Name" },
+          ],
+        },
+      ],
+    }
+    const rt = buildMcpRuntime(fallbackConfig)
+    expect(rt.mcpTools).toHaveLength(2)
+    expect(rt.mcpCapabilities[0]).toMatchObject({
+      id: "mcp:srv-fallback:suggest_plot",
+      name: "Fallback Server / suggest_plot",
+      modes: ["standard", "strict"],
+    })
+    expect(rt.mcpCapabilities[1]).toMatchObject({
+      id: "mcp:custom-id:explicit_srv",
+      name: "Custom Name / explicit_srv",
+    })
+  })
 })

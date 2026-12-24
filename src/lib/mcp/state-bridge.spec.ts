@@ -24,7 +24,17 @@ import {
   type StateBridgeDeps,
   type StateRequestPayload,
 } from "./state-bridge"
-import { BRIDGE_UNLOADING_SIGNAL_ID } from "./state-bridge-types"
+import {
+  BRIDGE_UNLOADING_SIGNAL_ID,
+  PROJECT_DRIFT_ERROR_PREFIX,
+  areProjectPathsEqual,
+  checkExpectedProjectDrift,
+} from "./state-bridge-types"
+import {
+  errorMessageOf,
+  readOptionalFiniteNumberInRange,
+  resolveChapterFileNumber,
+} from "./phase3-read-tools-shared"
 import { collectRulesSnapshotReadOnly, parseRulesSections } from "./state-bridge-rules"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import {
@@ -3725,5 +3735,37 @@ describe("handleStateRequest — 默认依赖全回调与 meta/l9 handlers 完�
     expect(stageRes.ok).toBe(true)
     expect((stageRes.value as { staged: boolean }).staged).toBe(true)
     expect(onDraftWrittenDefault).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("state-bridge-types path normalization & project drift guard", () => {
+  it("normalizes Windows drive, UNC, //?/ extended prefix, trailing slashes, and POSIX case sensitivity", () => {
+    expect(areProjectPathsEqual("", "/proj")).toBe(false)
+    expect(areProjectPathsEqual("   ", "   ")).toBe(false)
+    expect(areProjectPathsEqual("//?/UNC/Server/Share/Book/", "\\\\server\\share\\book")).toBe(true)
+    expect(areProjectPathsEqual("//?/C:/Novel///", "c:\\novel")).toBe(true)
+    expect(areProjectPathsEqual("C:/", "c:\\")).toBe(true)
+    expect(areProjectPathsEqual("/", "/")).toBe(true)
+    expect(areProjectPathsEqual("/Users/Alice/Book/", "/Users/Alice/Book")).toBe(true)
+    expect(areProjectPathsEqual("/Users/Alice/Book/", "/Users/alice/Book")).toBe(false)
+  })
+
+  it("detects expectedProjectPath drift or returns null when absent/matching", () => {
+    expect(checkExpectedProjectDrift(null, undefined)).toBeNull()
+    expect(checkExpectedProjectDrift("/proj", "   ")).toBeNull()
+    expect(checkExpectedProjectDrift(null, "/proj")).toBe(PROJECT_DRIFT_ERROR_PREFIX)
+    expect(checkExpectedProjectDrift("/other", "/proj")).toBe(`${PROJECT_DRIFT_ERROR_PREFIX}/other`)
+    expect(checkExpectedProjectDrift("C:\\Book\\", "//?/c:/book")).toBeNull()
+  })
+
+  it("covers phase3-read-tools-shared chapter number fallback, -0 normalization, and errorMessageOf", () => {
+    expect(resolveChapterFileNumber("第03章.md")).toBe(3)
+    expect(resolveChapterFileNumber("draft_chapter_5.md")).toBe(5)
+    expect(resolveChapterFileNumber("part-07-extra.md")).toBe(7)
+    expect(resolveChapterFileNumber("part-0.md")).toBeUndefined()
+    expect(resolveChapterFileNumber("prologue.md")).toBeUndefined()
+    expect(readOptionalFiniteNumberInRange({ n: -0 }, "n", 0, 10, "t")).toBe(0)
+    expect(errorMessageOf(new Error("boom"))).toBe("boom")
+    expect(errorMessageOf("raw-error")).toBe("raw-error")
   })
 })

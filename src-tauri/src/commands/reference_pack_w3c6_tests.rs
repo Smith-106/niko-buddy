@@ -527,5 +527,27 @@ fn w3c10_exact_sql_fallback_collections_and_struct_derives() {
         let hit_clone = res_clone.hits[0].clone();
         assert!(format!("{res_clone:?}").contains("shadow"));
         assert!(format!("{hit_clone:?}").contains("d1"));
+
+        // Exercise Serialize + Deserialize roundtrips on ReferencePack* DTOs.
+        let insp_json = serde_json::to_value(&inspected_clone).expect("serialize inspect result");
+        let insp_rt: ReferencePackInspectResult =
+            serde_json::from_value(insp_json).expect("deserialize inspect result");
+        assert_eq!(insp_rt.schema_version, "reference-pack/1.0");
+        assert!(
+            serde_json::from_value::<ReferencePackInspectResult>(serde_json::json!({})).is_err()
+        );
+
+        let hit_json = serde_json::to_value(&hit_clone).expect("serialize hit");
+        let hit_rt: ReferencePackHit = serde_json::from_value(hit_json).expect("deserialize hit");
+        assert_eq!(hit_rt.id, "d1");
+        assert!(serde_json::from_value::<ReferencePackHit>(serde_json::json!({})).is_err());
+
+        let search_json = serde_json::to_value(&res_clone).expect("serialize search result");
+        let search_rt: ReferencePackSearchResult =
+            serde_json::from_value(search_json).expect("deserialize search result");
+        assert_eq!(search_rt.hits.len(), 1);
+        assert!(
+            serde_json::from_value::<ReferencePackSearchResult>(serde_json::json!({})).is_err()
+        );
     });
 }

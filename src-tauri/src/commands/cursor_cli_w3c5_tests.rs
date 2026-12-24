@@ -492,3 +492,59 @@ async fn w3c10_spawn_proxy_process_with_launcher_res_fails_when_cache_base_is_fi
         "got: {err}"
     );
 }
+
+#[tokio::test]
+async fn w3c10_detect_proxy_status_serialize_and_stop_sync_branches() {
+    let det_ok = DetectResult {
+        installed: true,
+        version: Some("1.7.0".to_string()),
+        path: Some("/usr/local/bin/agent".to_string()),
+        model: Some("auto".to_string()),
+        error: None,
+    };
+    let det_val = serde_json::to_value(&det_ok).expect("serialize DetectResult");
+    assert_eq!(det_val["installed"], true);
+    assert_eq!(det_val["version"], "1.7.0");
+
+    let st_err = ProxyStatus {
+        healthy: false,
+        base_url: "http://127.0.0.1:8765".to_string(),
+        managed: false,
+        error: Some("offline".to_string()),
+    };
+    let st_val = serde_json::to_value(&st_err).expect("serialize ProxyStatus");
+    assert_eq!(st_val["healthy"], false);
+    assert_eq!(st_val["error"], "offline");
+
+    let state = CursorProxyState::default();
+    {
+        let mut guard = state.managed.lock().await;
+        guard.base_url = Some("http://127.0.0.1:18785".to_string());
+        // Lock held -> stop_sync try_lock fails gracefully without modifying base_url
+        state.stop_sync();
+        assert!(guard.base_url.is_some());
+    }
+    // Uncontested -> stop_sync clears base_url
+    state.stop_sync();
+    assert!(state.managed.lock().await.base_url.is_none());
+
+    #[cfg(unix)]
+    {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 2"])
+            .spawn()
+            .expect("spawn short sleep child");
+        let tree = child.id().and_then(process_tree::attach_pid);
+        {
+            let mut guard = state.managed.lock().await;
+            guard.child = Some(child);
+            guard.tree = tree;
+            guard.base_url = Some("http://127.0.0.1:18786".to_string());
+        }
+        state.stop_sync();
+        let guard = state.managed.lock().await;
+        assert!(guard.child.is_none());
+        assert!(guard.tree.is_none());
+        assert!(guard.base_url.is_none());
+    }
+}

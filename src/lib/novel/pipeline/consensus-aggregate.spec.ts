@@ -112,6 +112,25 @@ describe("pickBestDraft", () => {
   it("空候选集 fail-loud：不给幽灵稿胜出", () => {
     expect(() => pickBestDraft([], [])).toThrow("consensus aggregate: no candidates")
   })
+
+  it("rationaleDigest sorts winner peer evaluations descending and caps at top 3", () => {
+    const four = [
+      { anonymousId: "A", content: "dA" },
+      { anonymousId: "B", content: "dB" },
+      { anonymousId: "C", content: "dC" },
+      { anonymousId: "D", content: "dD" },
+      { anonymousId: "E", content: "dE" },
+    ]
+    const evals = [
+      { voter: "B", candidate: "A", score: 7.5, rationale: "r-low" },
+      { voter: "C", candidate: "A", score: 9.8, rationale: "r-top1" },
+      { voter: "D", candidate: "A", score: 8.6, rationale: "r-top3" },
+      { voter: "E", candidate: "A", score: 9.2, rationale: "r-top2" },
+    ]
+    const out = pickBestDraft(four, evals)
+    expect(out.winner.anonymousId).toBe("A")
+    expect(out.rationaleDigest).toBe("C(9.8): r-top1；E(9.2): r-top2；D(8.6): r-top3")
+  })
 })
 
 describe("buildConsensusCanonDigest", () => {
@@ -120,6 +139,20 @@ describe("buildConsensusCanonDigest", () => {
     expect(buildConsensusCanonDigest({})).toBe("")
     expect(buildConsensusCanonDigest({ taskBrief: "tb" })).toBe("")
     expect(buildConsensusCanonDigest({ canonRules: "   ", taskBrief: "短占位" })).toBe("")
+    expect(buildConsensusCanonDigest({ taskBrief: "aa\nbb\ncc\ndd\nee" })).toBe("")
+    expect(buildConsensusCanonDigest({ canonRules: "x" }, Number.NaN)).toBe("")
+    expect(buildConsensusCanonDigest({ canonRules: "x" }, -10)).toBe("")
+  })
+
+  it("falls back to canonRules/outline when base/blueprint absent and plain taskBrief lines when no hint keyword matches", () => {
+    const digest = buildConsensusCanonDigest({
+      canonRules: "基础正典条目",
+      outline: "第9章追查账册",
+      taskBrief: "第一行纯情节描述不含关键词\n第二行人物心理活动同样无关键词",
+    })
+    expect(digest).toContain("[正典规则] 基础正典条目")
+    expect(digest).toContain("[计划/大纲] 第9章追查账册")
+    expect(digest).toContain("[任务书约束] 第一行纯情节描述不含关键词 第二行人物心理活动同样无关键词")
   })
 
   it("assembles priority sections (canonRulesBase > canonRules, worldBlueprint, mustAvoid, planBlueprint > outline, taskBrief)", () => {
@@ -157,5 +190,14 @@ describe("buildConsensusCanonDigest", () => {
     const customBound = buildConsensusCanonDigest({ canonRules: huge }, 120)
     expect(customBound.length).toBeLessThanOrEqual(120)
     expect(buildConsensusCanonDigest({ canonRules: huge }, 0)).toBe("")
+    // remaining <= prefix.length + 1 立即跳出（"[正典规则] " 长度为 7）
+    expect(buildConsensusCanonDigest({ canonRules: "正典内容" }, 8)).toBe("")
+    // 首段即耗尽预算（usedChars >= limit）时停止追加后续段落
+    const exactFit = buildConsensusCanonDigest(
+      { canonRules: "正典内容很长很长很长", worldBlueprint: "世界设定" },
+      12,
+    )
+    expect(exactFit.length).toBeLessThanOrEqual(12)
+    expect(exactFit).not.toContain("[世界蓝图]")
   })
 })

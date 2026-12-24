@@ -130,6 +130,7 @@ beforeEach(() => {
   mocks.setSelectedFile.mockReset()
   mocks.setActiveView.mockReset()
   mocks.bumpDataVersion.mockReset()
+  mocks.runMechanicalGateForMcp.mockReset()
 
   const innerAccept = vi.fn(async (_path: string) => {})
   mocks.createMainControlAcceptSeam.mockReset()
@@ -404,6 +405,122 @@ describe("AntigravityAcpDraftDrawer", () => {
     })
     await waitFor(() => {
       expect(screen.queryByTestId("acp-draft-drawer-staged-snapshots")).toBeNull()
+    })
+  })
+
+  it("handles mechanical gate empty-draft error, rejection error, and pass/warning/fail verdict badges", async () => {
+    mocks.listChapterDrafts.mockResolvedValue([
+      { ...SAMPLE_DRAFT, id: "saved_only", status: "saved" },
+    ])
+
+    const { rerender } = render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo"
+        selectedFile={null}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.listChapterDrafts).toHaveBeenCalled()
+    })
+
+    // 1) 无 pending 草稿 -> 展示错误提示且不调用门控
+    fireEvent.click(screen.getByTestId("acp-draft-drawer-run-gate-btn"))
+    expect(await screen.findByTestId("acp-draft-drawer-gate-error")).toBeInTheDocument()
+    expect(mocks.runMechanicalGateForMcp).not.toHaveBeenCalled()
+
+    // 2) listChapterDrafts 抛错 -> 捕获并展示错误
+    mocks.listChapterDrafts.mockRejectedValueOnce(new Error("draft io failure"))
+    fireEvent.click(screen.getByTestId("acp-draft-drawer-run-gate-btn"))
+    expect(await screen.findByTestId("acp-draft-drawer-gate-error")).toHaveTextContent("draft io failure")
+
+    // 3) 依次覆盖 fail / warning / pass 三个小写 verdict 徽标分支（含无 issues 列表）
+    mocks.listChapterDrafts.mockResolvedValue([SAMPLE_DRAFT])
+    for (const verdict of ["fail", "warning", "pass"] as const) {
+      mocks.runMechanicalGateForMcp.mockResolvedValueOnce({
+        detailLevel: "compact",
+        verdict,
+        summary: {
+          p0ErrorCount: verdict === "fail" ? 1 : 0,
+          p0WarningCount: verdict === "warning" ? 1 : 0,
+          p1ErrorCount: 0,
+          p1WarningCount: 0,
+          totalIssues: 0,
+        },
+        metricsSummary: { slopClassification: "clean", charCount: 1200 },
+        issues: [],
+        pinpointHits: [],
+      })
+      fireEvent.click(screen.getByTestId("acp-draft-drawer-run-gate-btn"))
+      await waitFor(() => {
+        expect(screen.getByTestId("acp-draft-drawer-gate-result")).toHaveTextContent(verdict)
+      })
+    }
+
+    // 切换项目路径重置 zeroKeyAdopted，并验证 zero-key 记忆闭环横幅的预填与关闭动作
+    const onPrefillFixPrompt = vi.fn()
+    mocks.listChapterDrafts.mockResolvedValue([SAMPLE_DRAFT])
+    mocks.acceptDraftAndIngest.mockImplementationOnce(
+      async (input: { formalChapterPath: string; accept: (path: string) => Promise<void> }) => {
+        await input.accept(input.formalChapterPath)
+        return {
+          formalChapterPath: input.formalChapterPath,
+          ingest: "skipped-no-model" as const,
+        }
+      },
+    )
+    rerender(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo-zero-key"
+        selectedFile={null}
+        onPrefillFixPrompt={onPrefillFixPrompt}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+
+    const banner = await screen.findByTestId("acp-draft-drawer-zero-key-memory-closure")
+    expect(banner).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("acp-draft-drawer-zero-key-snapshot-btn"))
+    expect(onPrefillFixPrompt).toHaveBeenCalledWith(
+      expect.stringContaining("C:/books/demo/wiki/chapters/第4章.md"),
+    )
+    // 点横幅右上角关闭按钮销毁横幅
+    const closeBannerBtn = banner.querySelector("button[aria-label]") as HTMLButtonElement
+    fireEvent.click(closeBannerBtn)
+    expect(screen.queryByTestId("acp-draft-drawer-zero-key-memory-closure")).toBeNull()
+  })
+
+  it("releases adoption coordinator lease when inner accept seam rejects", async () => {
+    mocks.createMainControlAcceptSeam.mockReturnValueOnce(
+      vi.fn(async () => {
+        throw new Error("atomic write denied")
+      }),
+    )
+
+    render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo-err"
+        selectedFile={null}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => {
+      expect(mocks.acceptDraftAndIngest).toHaveBeenCalledTimes(1)
+    })
+    // 租约已释放，再次采纳可正常完成
+    mocks.createMainControlAcceptSeam.mockReturnValueOnce(vi.fn(async () => {}))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => {
+      expect(mocks.setSelectedFile).toHaveBeenCalledWith("C:/books/demo/wiki/chapters/第4章.md")
     })
   })
 })

@@ -449,6 +449,86 @@ mod handle_ratchet_tests {
         .expect_err("panicking blocking writer must surface join error");
         assert!(join_err.contains("join error"), "got: {join_err}");
     }
+
+    #[tokio::test]
+    async fn running_handle_accessors_rotate_and_replace_cover_all_running_closures() {
+        let tokens1 = auth::ProfileTokens {
+            writer_sub: "run-handle-writer-token-0001".to_string(),
+            reviewer: "run-handle-reviewer-token-0002".to_string(),
+            architect: "run-handle-architect-token-0003".to_string(),
+            full_legacy: "run-handle-full-legacy-token-0004".to_string(),
+        };
+        let tokens2 = auth::ProfileTokens {
+            writer_sub: "run-handle-writer-token-rot1".to_string(),
+            reviewer: "run-handle-reviewer-token-rot2".to_string(),
+            architect: "run-handle-architect-token-rot3".to_string(),
+            full_legacy: "run-handle-full-legacy-token-rot4".to_string(),
+        };
+        let server1 = crate::mcp_server::start_headless_for_test(
+            tokens1.clone(),
+            session::SessionScope::Project,
+        )
+        .await
+        .expect("start headless server 1");
+        let port1 = server1.port;
+
+        let handle = McpServerHandle::default();
+        handle.replace(Some(server1));
+
+        assert_eq!(handle.port(), Some(port1));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Project));
+        assert_eq!(
+            handle
+                .current_tokens()
+                .as_ref()
+                .map(|t| t.writer_sub.as_str()),
+            Some("run-handle-writer-token-0001")
+        );
+        assert!(handle.embedded_channel_secret().is_some());
+        assert!(handle.running_binding_fingerprint().await.is_some());
+        let (p_b, tok_b, _bind) = handle
+            .running_connection_info_with_binding()
+            .await
+            .expect("running binding");
+        assert_eq!(p_b, port1);
+        assert_eq!(tok_b, "run-handle-writer-token-0001");
+        let (p_s, tok_s, sc_s) = handle
+            .running_connection_info_with_scope()
+            .expect("running scope info");
+        assert_eq!(p_s, port1);
+        assert_eq!(tok_s, "run-handle-writer-token-0001");
+        assert_eq!(sc_s, session::SessionScope::Project);
+        let (p_i, tok_i) = handle.running_connection_info().expect("running conn info");
+        assert_eq!(p_i, port1);
+        assert_eq!(tok_i, "run-handle-writer-token-0001");
+        assert!(handle.sessions().is_empty());
+        assert_eq!(
+            handle.with_state(|s| s.granted_scope),
+            Some(session::SessionScope::Project)
+        );
+
+        assert!(handle.rotate_tokens_in_place(tokens2.clone(), 60));
+        let agg = build_profile_tokens_status(&tokens2);
+        assert!(agg.configured);
+        assert_eq!(
+            handle
+                .current_tokens()
+                .as_ref()
+                .map(|t| t.writer_sub.as_str()),
+            Some("run-handle-writer-token-rot1")
+        );
+
+        let server2 =
+            crate::mcp_server::start_headless_for_test(tokens2, session::SessionScope::Read)
+                .await
+                .expect("start headless server 2");
+        let port2 = server2.port;
+        handle.replace(Some(server2));
+        assert_eq!(handle.port(), Some(port2));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Read));
+        handle.stop();
+        assert_eq!(handle.port(), None);
+    }
 }
 
 #[cfg(test)]

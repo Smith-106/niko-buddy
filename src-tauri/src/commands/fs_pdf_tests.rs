@@ -555,3 +555,104 @@ fn pdfium_resource_hint_fallback_binder_stream_budget_and_probe_edges() {
         }
     }
 }
+
+#[test]
+fn pure_rust_pdf_image_stream_text_and_error_edge_cases() {
+    let tmp = TempDirGuard::new("pdf-edge");
+
+    // 1) extract_pdf_image_object: grayscale 1-byte/px, RGB, invalid dims, short payload
+    let gray_body =
+        b"<< /Subtype /Image /Width 2 /Height 2 >>\nstream\n\x10\x20\x30\x40\nendstream";
+    let (gw, gh, grgb) = extract_pdf_image_object(gray_body).expect("grayscale image");
+    assert_eq!((gw, gh), (2, 2));
+    assert_eq!(
+        grgb,
+        vec![0x10, 0x10, 0x10, 0x20, 0x20, 0x20, 0x30, 0x30, 0x30, 0x40, 0x40, 0x40]
+    );
+
+    let rgb_body = b"<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x01\x02\x03\nendstream";
+    assert_eq!(
+        extract_pdf_image_object(rgb_body),
+        Some((1, 1, vec![1, 2, 3]))
+    );
+    assert!(extract_pdf_image_object(b"<< /Width 0 /Height 1 >>stream\nabc\nendstream").is_none());
+    assert!(extract_pdf_image_object(b"<< /Width 1 /Height 0 >>stream\nabc\nendstream").is_none());
+    assert!(
+        extract_pdf_image_object(b"<< /Width 20000 /Height 1 >>stream\nabc\nendstream").is_none()
+    );
+    assert!(extract_pdf_image_object(b"<< /Height 1 >>stream\nabc\nendstream").is_none());
+    assert!(
+        extract_pdf_image_object(b"<< /Width 2 /Height 2 >>stream\n\x01\x02\nendstream").is_none()
+    );
+
+    // 2) extract_pdf_stream_bytes: \r\n, \r, invalid FlateDecode, missing endstream
+    assert_eq!(
+        extract_pdf_stream_bytes(b"<<>>stream\r\nhello\r\nendstream"),
+        Some(b"hello".to_vec())
+    );
+    assert_eq!(
+        extract_pdf_stream_bytes(b"<<>>stream\rworld\rendstream"),
+        Some(b"world".to_vec())
+    );
+    assert!(
+        extract_pdf_stream_bytes(b"<< /Filter /FlateDecode >>stream\nnot-zlib\nendstream")
+            .is_none()
+    );
+    assert!(extract_pdf_stream_bytes(b"<<>>stream\nunterminated").is_none());
+
+    // 3) extract_pdf_content_stream_text: non-text stream, nested parens & escapes
+    assert_eq!(extract_pdf_content_stream_text(b"0 0 100 100 re f"), "");
+    let parsed_txt =
+        extract_pdf_content_stream_text(b"BT (hi (nested) \\n\\r\\t\\\\\\)) Tj (next) TJ ET");
+    assert!(parsed_txt.contains("hi (nested)"));
+    assert!(parsed_txt.contains("next"));
+
+    // 4) parse_pure_rust_pdf_pages_with_limits error guards & orphan image attachment
+    let missing = tmp.path.join("missing.pdf");
+    assert!(parse_pure_rust_pdf_pages(missing.to_str().unwrap())
+        .unwrap_err()
+        .contains("PDF_READ_ERROR"));
+
+    let invalid = tmp.path.join("invalid.pdf");
+    std::fs::write(&invalid, b"not a pdf").expect("write invalid");
+    assert!(parse_pure_rust_pdf_pages(invalid.to_str().unwrap())
+        .unwrap_err()
+        .contains("PDF_INVALID"));
+
+    let encrypted = tmp.path.join("encrypted.pdf");
+    std::fs::write(
+        &encrypted,
+        b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n",
+    )
+    .expect("write encrypted");
+    assert!(parse_pure_rust_pdf_pages(encrypted.to_str().unwrap())
+        .unwrap_err()
+        .contains("PDF_ENCRYPTED"));
+
+    // Orphan image before text page + trailing image after text page
+    let orphan_then_text = tmp.path.join("orphan-then-text.pdf");
+    let mut raw_mix = Vec::new();
+    raw_mix.extend_from_slice(b"%PDF-1.4\n");
+    raw_mix.extend_from_slice(
+        b"1 0 obj\n<< /Subtype/Image /Width 1 /Height 1 >>\nstream\n\x11\x22\x33\nendstream\nendobj\n",
+    );
+    raw_mix.extend_from_slice(b"2 0 obj\n<<>>\nstream\nBT (First Page) Tj ET\nendstream\nendobj\n");
+    raw_mix.extend_from_slice(
+        b"3 0 obj\n<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x44\x55\x66\nendstream\nendobj\n",
+    );
+    std::fs::write(&orphan_then_text, &raw_mix).expect("write mix pdf");
+    let mix_pages =
+        parse_pure_rust_pdf_pages(orphan_then_text.to_str().unwrap()).expect("parse mix pdf");
+    assert_eq!(mix_pages.len(), 1);
+    assert_eq!(mix_pages[0].images.len(), 2);
+
+    // Image-only PDF (zero text pages -> pages.is_empty() branch creates blank page with orphan images)
+    let img_only = tmp.path.join("img-only.pdf");
+    let raw_img_only = b"%PDF-1.4\n1 0 obj\n<< /Subtype /Image /Width 1 /Height 1 >>\nstream\n\x77\x88\x99\nendstream\nendobj\n";
+    std::fs::write(&img_only, raw_img_only).expect("write img-only pdf");
+    let only_pages =
+        parse_pure_rust_pdf_pages(img_only.to_str().unwrap()).expect("parse img-only pdf");
+    assert_eq!(only_pages.len(), 1);
+    assert!(only_pages[0].text.is_empty());
+    assert_eq!(only_pages[0].images.len(), 1);
+}

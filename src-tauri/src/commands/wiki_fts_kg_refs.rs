@@ -878,7 +878,7 @@ mod tests {
         let _serial = crate::tauri_test_harness::global_test_serial_async().await;
         let (dir, proj) = setup_project();
 
-        // 1) DTO Debug/Clone/Serialize derives
+        // 1) DTO Debug/Clone/Serialize/Deserialize derives
         let input_dto = ChunkKgRefInput {
             chunk_id: "c-dbg".into(),
             doc_rel_path: "chapters/chapter-001.md".into(),
@@ -888,6 +888,22 @@ mod tests {
         };
         let input_clone = input_dto.clone();
         assert!(format!("{input_clone:?}").contains("c-dbg"));
+        let de_full: ChunkKgRefInput = serde_json::from_value(serde_json::json!({
+            "chunkId": "c-de",
+            "docRelPath": "chapters/ch-1.md",
+            "chapterNum": 1,
+            "entityId": "ent:de",
+            "edgeId": "edge:de"
+        }))
+        .expect("deserialize full ChunkKgRefInput");
+        assert_eq!(de_full.chunk_id, "c-de");
+        let de_min: ChunkKgRefInput = serde_json::from_value(serde_json::json!({
+            "chunkId": "c-min",
+            "docRelPath": "chapters/ch-2.md"
+        }))
+        .expect("deserialize minimal ChunkKgRefInput");
+        assert!(de_min.chapter_num.is_none());
+        assert!(serde_json::from_value::<ChunkKgRefInput>(serde_json::json!({})).is_err());
 
         // 2) Replace-only upsert (empty refs) + blank doc_rel_path skip + edge-only row + manual chunk prefix
         let replace_only = wiki_upsert_chunk_kg_refs_sync(
@@ -899,6 +915,10 @@ mod tests {
         assert_eq!(replace_only.upserted, 0);
         assert_eq!(replace_only.replaced_docs, 1);
         assert!(format!("{:?}", replace_only.clone()).contains("replaced_docs"));
+        assert_eq!(
+            serde_json::to_value(&replace_only).expect("serialize upsert result")["replacedDocs"],
+            1
+        );
 
         let mixed = wiki_upsert_chunk_kg_refs_sync(
             &proj,
@@ -974,6 +994,11 @@ mod tests {
             vec!["edge:m-chunk"]
         );
         assert!(format!("{:?}", preview_none.clone()).contains("lineage_available"));
+        assert_eq!(
+            serde_json::to_value(&preview_none).expect("serialize delete preview")
+                ["lineageAvailable"],
+            true
+        );
 
         // apply_delete: Some(true) when target is untracked (lineage_available == false)
         let untracked_apply = wiki_preview_delete_chunk_kg_refs_sync(
@@ -993,6 +1018,11 @@ mod tests {
             .edge_ids
             .contains(&"edge:only".to_string()));
         assert!(format!("{:?}", blank_docs_scoped.clone()).contains("matched_chunk_count"));
+        assert_eq!(
+            serde_json::to_value(&blank_docs_scoped).expect("serialize scoped kg result")
+                ["lineageAvailable"],
+            true
+        );
 
         let unmatched_scoped = wiki_query_scoped_kg_ids_sync(
             &proj,

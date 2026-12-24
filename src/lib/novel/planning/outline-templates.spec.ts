@@ -50,4 +50,20 @@ describe("outline-templates.ts smoke", () => {
     expect(chap).toContain("### 附加工作流模板规则\n\n保持双线时间锚点一致")
     expect(chap).toContain("### 角色动机校验")
   })
+
+  it("covers empty title branches and single-override variants (instructions-only vs sections-only)", () => {
+    const untitledVol = getVolumeOutlineTemplate(1, "", "第1-10章", {
+      customVolumeSections: ["独立章节规划"],
+    })
+    expect(untitledVol).toContain("# 卷纲_第1卷.md")
+    expect(untitledVol).not.toContain("附加工作流模板规则")
+    expect(untitledVol).toContain("## 独立章节规划")
+
+    const untitledChap = getChapterOutlineTemplate(0, "", {
+      chapterExtraInstructions: "仅追加规则",
+    })
+    expect(untitledChap).toContain("# 章纲（第001章）")
+    expect(untitledChap).toContain("- 章节标题：第0章")
+    expect(untitledChap).toContain("### 附加工作流模板规则\n\n仅追加规则")
+  })
 })

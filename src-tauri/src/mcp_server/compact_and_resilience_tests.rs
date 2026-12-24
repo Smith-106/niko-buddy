@@ -1572,7 +1572,7 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
         "ok"
     );
 
-    // 8) McpTokenRotateResult derives & error warning path
+    // 8) McpTokenRotateResult derives, serde & error warning path + remaining meta_and_l9 validation arms
     let rot_ok = super::commands::build_rotate_token_result_with_grace(
         super::build_token_status(Some("nb_secret_token_12345")),
         Ok(true),
@@ -1580,6 +1580,17 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
     );
     assert_eq!(rot_ok, rot_ok.clone());
     assert!(format!("{rot_ok:?}").contains("ide_config_synced"));
+    let rot_ok_json = serde_json::to_value(&rot_ok).expect("serialize rot_ok");
+    assert_eq!(rot_ok_json["ideConfigSynced"], true);
+    let rot_default = super::commands::build_rotate_token_result(
+        super::build_token_status(Some("nb_secret_token_12345")),
+        Ok(false),
+    );
+    assert!(!rot_default.ide_config_synced);
+    assert_eq!(
+        serde_json::to_value(&rot_default).expect("serialize rot_default")["ideConfigSynced"],
+        false
+    );
     let rot_err = super::commands::build_rotate_token_result_with_grace(
         super::build_token_status(None),
         Err("disk error".to_string()),
@@ -1591,4 +1602,193 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
         .as_deref()
         .unwrap_or("")
         .contains("disk error"));
+    let rot_err_json = serde_json::to_value(&rot_err).expect("serialize rot_err");
+    assert!(rot_err_json["ideSyncWarning"]
+        .as_str()
+        .unwrap_or("")
+        .contains("disk error"));
+
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "includeSchema": "yes" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "limit": 999 }))
+        .await
+        .is_err());
+    assert!(inv_tool.call(&ctx_proj, &json!({})).await.is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "   " }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(
+            &ctx_proj,
+            &json!({ "name": "app.ping", "arguments": "bad" })
+        )
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "tools.invoke" }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "nonexistent.tool" }))
+        .await
+        .is_err());
+    assert!(prep
+        .call(&ctx_proj, &json!({ "includeDrafts": "yes" }))
+        .await
+        .is_err());
+    assert!(prep.call(&ctx_proj, &json!({ "task": 123 })).await.is_err());
+    assert!(audit.call(&ctx_proj, &json!({})).await.is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": "d1", "chapter": "1" }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": 123 }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": "bad/id" }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "chapter": 123 }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "chapter": "" }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "dimensionScores": "bad" })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "includeContent": "yes" })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": "bad" })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": [123] })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": vec!["a"; 31] })
+        )
+        .await
+        .is_err());
+    assert!(l9.call(&ctx_proj, &json!({})).await.is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "draftId": "d1", "chapter": "1" }))
+        .await
+        .is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "draftId": 123 }))
+        .await
+        .is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "draftId": "bad/id" }))
+        .await
+        .is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "chapter": 123 }))
+        .await
+        .is_err());
+    assert!(l9.call(&ctx_proj, &json!({ "chapter": "" })).await.is_err());
+    assert!(l9.call(&ctx_proj, &json!({ "text": 123 })).await.is_err());
+    assert!(l9
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": "bad" })
+        )
+        .await
+        .is_err());
+    let valid_sha = "a".repeat(64);
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "bad/id", "expectedSha256": valid_sha })
+        )
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "expectedSha256": valid_sha, "baselineDraftId": 123 })
+        )
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "expectedSha256": valid_sha, "baselineDraftId": "bad/id" })
+        )
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "expectedSha256": valid_sha, "force": "yes" })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": "bad", "snapshot": {} })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(&ctx_proj, &json!({ "chapterNumber": 1, "snapshot": "bad" }))
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 1, "snapshot": { "big": "x".repeat(260 * 1024) } })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 1, "snapshot": {}, "sourceDraftId": 123 })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 1, "snapshot": {}, "sourceDraftId": "bad/id" })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 1, "snapshot": { "summary": "ok" }, "sourceDraftId": "d1" })
+        )
+        .await
+        .is_ok());
 }

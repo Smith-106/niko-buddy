@@ -635,6 +635,106 @@ mod w30_coverage_tests {
         );
         assert_ne!(resolved.hash, initial_meta.hash);
     }
+
+    #[test]
+    fn fast_meta_snapshot_safety_hydrate_and_cached_reuse_branches() {
+        let tmp = TempDirGuard::new("fast-meta-reuse");
+        let fast = FileMeta {
+            hash: None,
+            size: 10,
+            mtime_ms: 10_000,
+        };
+        // old=None, size mismatch, mtime mismatch, inside racy window, outside window
+        assert!(!fast_meta_matches_snapshot_safely(
+            None, &fast, 20_000, 20_000
+        ));
+        let diff_size = FileMeta {
+            hash: Some("h".into()),
+            size: 11,
+            mtime_ms: 10_000,
+        };
+        assert!(!fast_meta_matches_snapshot_safely(
+            Some(&diff_size),
+            &fast,
+            20_000,
+            20_000
+        ));
+        let diff_mtime = FileMeta {
+            hash: Some("h".into()),
+            size: 10,
+            mtime_ms: 9_999,
+        };
+        assert!(!fast_meta_matches_snapshot_safely(
+            Some(&diff_mtime),
+            &fast,
+            20_000,
+            20_000
+        ));
+        let same = FileMeta {
+            hash: Some("h".into()),
+            size: 10,
+            mtime_ms: 10_000,
+        };
+        assert!(!fast_meta_matches_snapshot_safely(
+            Some(&same),
+            &fast,
+            10_500,
+            20_000
+        ));
+        assert!(fast_meta_matches_snapshot_safely(
+            Some(&same),
+            &fast,
+            20_000,
+            20_000
+        ));
+
+        // hydrate_meta_hash: missing file, oversized fast meta, normal file
+        assert!(hydrate_meta_hash(&tmp.path, "absent.md", fast.clone())
+            .unwrap()
+            .is_none());
+        let huge_fast = FileMeta {
+            hash: None,
+            size: MAX_HASH_BYTES + 1,
+            mtime_ms: 10_000,
+        };
+        let huge_out = hydrate_meta_hash(&tmp.path, "absent-huge.bin", huge_fast)
+            .unwrap()
+            .expect("oversized skips md5");
+        assert!(huge_out.hash.is_none());
+
+        let rel = "wiki/ch-old.md";
+        let full = tmp.path.join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, b"cached body").unwrap();
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&full)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let fast_real = read_meta_fast(&tmp.path, rel).unwrap().unwrap();
+        let hydrated = hydrate_meta_hash(&tmp.path, rel, fast_real.clone())
+            .unwrap()
+            .unwrap();
+        assert!(hydrated.hash.is_some());
+
+        // resolve_task_meta_reuse_or_hash: missing file returns None; outside racy window reuses cached hash
+        let missing_task = make_task("t-miss", "p1", "wiki/no-such.md", "pending", false, None);
+        assert!(resolve_task_meta_reuse_or_hash(&tmp.path, &missing_task)
+            .unwrap()
+            .is_none());
+
+        let mut cached_task = make_task("t-reuse", "p1", rel, "processing", false, None);
+        cached_task.hash_after = Some("precomputed-reuse-digest".to_string());
+        cached_task.size = Some(fast_real.size);
+        cached_task.mtime_ms = Some(fast_real.mtime_ms);
+        cached_task.updated_at = now_ms();
+        let reused = resolve_task_meta_reuse_or_hash(&tmp.path, &cached_task)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reused.hash.as_deref(), Some("precomputed-reuse-digest"));
+    }
 }
 
 #[cfg(test)]
