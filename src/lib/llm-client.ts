@@ -12,6 +12,7 @@ import {
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
 import { NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
+import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "./privacy-consent"
 import {
   fetchWithBrowserFallback,
   readResponseErrorDetail,
@@ -144,6 +145,7 @@ export function makeRequestCancelledError(): Error {
 function classifyLlmError(err: unknown): string {
   if (isAbortError(err)) return "abort"
   if (isIncompleteStreamError(err)) return "incomplete_stream"
+  if (err instanceof CloudAiConsentDeclinedError) return "consent_declined"
   if (err instanceof Error) {
     if (err.name === NETWORK_OFFLINE_ERROR_NAME) return "offline"
     if (err.name === ENDPOINT_UNREACHABLE_ERROR_NAME) return "endpoint_unreachable"
@@ -1128,8 +1130,9 @@ async function streamChatHeld(
       }
       return { method: "POST", headers, body: serialized, signal: timeoutGuard.combinedSignal }
     }
-    const sendRequest = (requestInit: RequestInit): Promise<Response> =>
-      sendRequestWithRetries(
+    const sendRequest = async (requestInit: RequestInit): Promise<Response> => {
+      await ensureCloudAiConsentForUrl(providerConfig.url)
+      return sendRequestWithRetries(
         {
           url: providerConfig.url, capacityLimit, signal, combinedSignal: timeoutGuard.combinedSignal,
           timeoutFired: timeoutGuard.isTimeoutFired, streamIdleSignal: streamIdleController.signal,
@@ -1140,6 +1143,7 @@ async function streamChatHeld(
         },
         requestInit,
       )
+    }
 
     const response = await executeHttpRequestWithResilience({
       runtimeConfig: mutableRuntimeConfig, providerConfig, messages,

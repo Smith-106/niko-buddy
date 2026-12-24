@@ -37,7 +37,8 @@
     "resources": {
       "../skills/**/*": "skills/",
       "../LICENSE": "LICENSE",
-      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "../PRIVACY.md": "PRIVACY.md"
     },
     "icon": [
       "icons/32x32.png",

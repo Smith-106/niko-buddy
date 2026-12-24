@@ -15,6 +15,7 @@ import { bytesToHex, safeStorageGet, toErrorMessage } from "@/lib/utils"
 
 const ENCRYPTED_PREFIX_V1 = "enc::v1::"
 const ENCRYPTED_PREFIX = "enc::v2::"
+const ENCRYPTED_PREFIX_V3 = "enc::v3::"
 const FALLBACK_INSTALL_SALT_KEY = "niko_buddy_install_salt_v2"
 export const VAULT_REF_PREFIX = "vault::"
 
@@ -23,6 +24,7 @@ let cachedKey: CryptoKey | null = null
 let cachedFingerprint: string | null = null
 let cachedKeyV2: CryptoKey | null = null
 let cachedKeyMaterialV2: string | null = null
+let cachedDpapiSupported: boolean | null = null
 let ephemeralWebFingerprint: string | null = null
 let ephemeralWebSalt: string | null = null
 
@@ -158,13 +160,33 @@ async function getDeviceKeyV2(): Promise<CryptoKey> {
   return key
 }
 
+async function isDpapiSupported(): Promise<boolean> {
+  if (!isTauri()) return false
+  if (cachedDpapiSupported !== null) return cachedDpapiSupported
+  try {
+    const supported = await invokeTyped("dpapi_is_supported_cmd")
+    cachedDpapiSupported = supported === true
+  } catch (e) {
+    console.warn(
+      "[crypto] DPAPI capability probe failed, falling back to AES-256-GCM:",
+      e instanceof Error ? e.message : toErrorMessage(e),
+    )
+    cachedDpapiSupported = false
+  }
+  return cachedDpapiSupported
+}
+
 /**
- * Check if a value is encrypted with our prefix format (`enc::v2::` or legacy `enc::v1::`).
+ * Check if a value is encrypted with our prefix format (`enc::v3::`, `enc::v2::`, or legacy `enc::v1::`).
  */
 export function isEncrypted(value: string): boolean {
   return (
     typeof value === "string"
-    && (value.startsWith(ENCRYPTED_PREFIX) || value.startsWith(ENCRYPTED_PREFIX_V1))
+    && (
+      value.startsWith(ENCRYPTED_PREFIX_V3)
+      || value.startsWith(ENCRYPTED_PREFIX)
+      || value.startsWith(ENCRYPTED_PREFIX_V1)
+    )
   )
 }
 
@@ -176,12 +198,20 @@ export function isVaultRef(value: string): boolean {
 }
 
 /**
- * @deprecated Legacy device-bound AES-256-GCM helper kept for Web fallback and decrypting
- * pre-vault `enc::v1::` secrets; desktop primary persistence uses `sealApiKeysInObject`.
+ * @deprecated Legacy device-bound encryption helper kept for fallback and decrypting
+ * pre-vault `enc::v1::`/`enc::v2::`/`enc::v3::` secrets; desktop primary persistence uses `sealApiKeysInObject`.
  */
 export async function encryptString(plaintext: string): Promise<string> {
   if (!plaintext) return plaintext
   if (isEncrypted(plaintext)) return plaintext // Avoid double encryption
+
+  if (await isDpapiSupported()) {
+    const dpapiCipher = await invokeTyped("dpapi_encrypt_secret_cmd", { plaintext })
+    if (typeof dpapiCipher !== "string" || !dpapiCipher.startsWith(ENCRYPTED_PREFIX_V3)) {
+      throw new Error("DPAPI encryption returned invalid ciphertext format")
+    }
+    return dpapiCipher
+  }
 
   const key = await getDeviceKeyV2()
 
@@ -211,12 +241,23 @@ export async function encryptString(plaintext: string): Promise<string> {
 }
 
 /**
- * Decrypt an encrypted string using device-bound AES-256-GCM.
+ * Decrypt an encrypted string (`enc::v3::` Windows DPAPI or `enc::v2::`/`enc::v1::` AES-256-GCM).
  * @param ciphertext Encrypted string with prefix
  * @returns Decrypted plaintext (or original if not encrypted)
  */
 export async function decryptString(ciphertext: string): Promise<string> {
   if (!ciphertext) return ciphertext
+  if (ciphertext.startsWith(ENCRYPTED_PREFIX_V3)) {
+    if (!isTauri()) {
+      throw new Error("DPAPI ciphertext (enc::v3::) can only be decrypted in Tauri desktop runtime")
+    }
+    const decrypted = await invokeTyped("dpapi_decrypt_secret_cmd", { ciphertext })
+    if (typeof decrypted !== "string") {
+      throw new Error("DPAPI decryption returned invalid plaintext")
+    }
+    return decrypted
+  }
+
   const isV2 = ciphertext.startsWith(ENCRYPTED_PREFIX)
   const isV1 = !isV2 && ciphertext.startsWith(ENCRYPTED_PREFIX_V1)
   if (!isV2 && !isV1) {

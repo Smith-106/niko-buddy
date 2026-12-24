@@ -19,6 +19,7 @@ import { runCanonHistoryBackfill } from "@/lib/novel/canon"
 import type { CanonBackfillReport } from "@/lib/novel/canon"
 import { useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
+import { PrivacyPolicySection } from "./privacy-policy-section"
 import type {
   ExportResult,
   ImportResult,
@@ -518,6 +519,9 @@ export function DataManagementSection() {
         importResult={transfer.importResult}
         onImport={transfer.handleImport}
       />
+
+      {/* Privacy policy, cloud AI consent & Rust air-gap compliance card */}
+      <PrivacyPolicySection />
 
       {/* Security warning */}
       <div role="note" className="rounded-lg border border-warning/60 bg-warning/10 p-3 text-sm text-warning-foreground">

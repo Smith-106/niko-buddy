@@ -13,6 +13,7 @@ import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
+import { syncAirGapModeToRust } from "@/lib/privacy-consent"
 import { DEFAULT_MULTIMODAL_CONCURRENCY, DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 
 import type { AppActiveView } from "@/types/app-config"
@@ -338,6 +339,9 @@ function buildProjectTransientResetPatch(): Partial<WikiState> {
     communitySummaryError: null,
   }
 }
+
+const initialOfflineMode =
+  typeof localStorage !== "undefined" && localStorage.getItem(OFFLINE_MODE_KEY) === "1"
 
 export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Project & file state ───────────────────────────────────────────────────────
@@ -722,19 +726,21 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     }
     set({ uiFontSizeScale: clamped })
   },
-  offlineMode: (() => {
-    if (typeof localStorage === "undefined") return false
-    return localStorage.getItem(OFFLINE_MODE_KEY) === "1"
-  })(),
+  offlineMode: initialOfflineMode,
   setOfflineMode: (enabled) => {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(OFFLINE_MODE_KEY, enabled ? "1" : "0")
     }
     set({ offlineMode: enabled })
+    void syncAirGapModeToRust(enabled)
   },
   bumpDataVersion: () => set((prev) => ({ dataVersion: prev.dataVersion + 1 })),
   requestChapterCreate: () => set((prev) => ({ chapterCreateNonce: prev.chapterCreateNonce + 1 })),
 }))
+
+if (initialOfflineMode) {
+  void syncAirGapModeToRust(true)
+}
 
 registerProjectResetCallback("stores:wiki-project-state", () => {
   useWikiStore.setState((state) => {

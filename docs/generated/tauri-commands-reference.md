@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-24（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**197**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**208**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（197）
+## 注册命令（208）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -68,6 +68,9 @@
 | `vault_has_secret` | credential_vault::api | ✓ |
 | `vault_put_secret` | credential_vault::api | ✓ |
 | `vault_status` | credential_vault::api | ✓ |
+| `dpapi_decrypt_secret_cmd` | crypto | ✓ |
+| `dpapi_encrypt_secret_cmd` | crypto | ✓ |
+| `dpapi_is_supported_cmd` | crypto | ✓ |
 | `get_device_fingerprint_cmd` | crypto | ✓ |
 | `get_device_key_material_v2_cmd` | crypto | ✓ |
 | `cursor_cli_detect` | cursor_cli | ✓ |
@@ -119,6 +122,12 @@
 | `mcp_transport_get_mode` | mcp_remote::api | ✓ |
 | `mcp_transport_set_mode` | mcp_remote::api | ✓ |
 | `mcp_transport_set_server_override` | mcp_remote::api | ✓ |
+| `mcp_clipper_allowed_extensions_add` | mcp_server | ✓ |
+| `mcp_clipper_allowed_extensions_get` | mcp_server | ✓ |
+| `mcp_clipper_allowed_extensions_remove` | mcp_server | ✓ |
+| `mcp_clipper_get_pairing_token` | mcp_server | ✓ |
+| `mcp_clipper_rotate_token` | mcp_server | ✓ |
+| `mcp_clipper_token_status` | mcp_server | ✓ |
 | `mcp_server_rotate_token` | mcp_server | ✓ |
 | `mcp_server_start` | mcp_server | ✓ |
 | `mcp_server_status` | mcp_server | ✓ |
@@ -153,8 +162,10 @@
 | `open_project_folder` | project | ✓ |
 | `reference_pack_inspect` | reference_pack | ✓ |
 | `reference_pack_search` | reference_pack | ✓ |
+| `get_air_gap_mode` | safe_http | ✓ |
 | `safe_http_cancel` | safe_http | ✓ |
 | `safe_http_fetch` | safe_http | ✓ |
+| `set_air_gap_mode` | safe_http | ✓ |
 | `secret_available` | secret_store | ✓ |
 | `secret_delete` | secret_store | ✓ |
 | `secret_put` | secret_store | ✓ |

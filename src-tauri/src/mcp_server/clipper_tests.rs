@@ -7,14 +7,26 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::mcp_server::{
-    auth::ProfileTokens, http_guards::RateLimiter, router, session::SessionRegistry,
-    session::SessionScope, tools::build_registry, tools::ToolContext,
-    trusted_workspaces::TrustedWorkspacesStore, ServerState,
+    auth::ProfileTokens,
+    clipper_auth::{
+        is_valid_extension_id, normalize_extension_id, parse_browser_extension_origin,
+        ClipperExtensionAllowlist, CLIPPER_ALLOWED_EXTENSIONS_FILENAME,
+        MAX_ALLOWED_CLIPPER_EXTENSIONS,
+    },
+    http_guards::RateLimiter,
+    router,
+    session::SessionRegistry,
+    session::SessionScope,
+    tools::build_registry,
+    tools::ToolContext,
+    trusted_workspaces::TrustedWorkspacesStore,
+    ServerState,
 };
 
 struct TestClipperServer {
     base_url: String,
     client: reqwest::Client,
+    state: Arc<ServerState>,
     handle: JoinHandle<()>,
 }
 
@@ -33,8 +45,9 @@ fn test_tokens(writer: &str) -> ProfileTokens {
     }
 }
 
-async fn spawn_clipper_server(
-    token: &str,
+async fn spawn_clipper_server_with_extensions(
+    clipper_token: &str,
+    allowed_extensions: &[&str],
     trusted: Arc<TrustedWorkspacesStore>,
 ) -> TestClipperServer {
     let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -42,7 +55,8 @@ async fn spawn_clipper_server(
         .expect("bind loopback ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
     let state = Arc::new(ServerState {
-        tokens: test_tokens(token),
+        // MCP 4 档令牌与 Clipper 专属令牌严格物理隔离（绝不相同）
+        tokens: test_tokens(&format!("mcp-profile-{clipper_token}")),
         port,
         registry: Arc::new(build_registry()),
         ctx: Arc::new(ToolContext::for_test()),
@@ -55,7 +69,11 @@ async fn spawn_clipper_server(
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
-    let app = router(state);
+    let allowlist = Arc::new(ClipperExtensionAllowlist::in_memory_with_ids(
+        allowed_extensions.iter().copied(),
+    ));
+    state.configure_clipper_auth(clipper_token.to_string(), allowlist);
+    let app = router(Arc::clone(&state));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -66,8 +84,16 @@ async fn spawn_clipper_server(
     TestClipperServer {
         base_url: format!("http://127.0.0.1:{port}"),
         client,
+        state,
         handle,
     }
+}
+
+async fn spawn_clipper_server(
+    clipper_token: &str,
+    trusted: Arc<TrustedWorkspacesStore>,
+) -> TestClipperServer {
+    spawn_clipper_server_with_extensions(clipper_token, &[], trusted).await
 }
 
 fn make_temp_project(label: &str) -> PathBuf {
@@ -116,12 +142,42 @@ async fn clipper_status_rejects_missing_and_invalid_bearer_tokens() {
         .unwrap();
     assert_eq!(resp_bad_origin.status().as_u16(), 403);
 
-    // 4. 合法 chrome-extension Origin + 正确 Token → 200 且回显 CORS 头
-    let ext_origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // 4. 默认白名单为空（fail-closed）：未登记的 chrome-extension Origin 必须被拒（403），GET 与 OPTIONS 均拒绝
+    let ext_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let ext_origin = format!("chrome-extension://{ext_id}");
+    let resp_unreg_ext = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Origin", &ext_origin)
+        .header("Authorization", "Bearer clip-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_unreg_ext.status().as_u16(), 403);
+    assert!(resp_unreg_ext
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+
+    let resp_unreg_opt = srv
+        .client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/clipper/clip", srv.base_url),
+        )
+        .header("Origin", &ext_origin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_unreg_opt.status().as_u16(), 403);
+
+    // 5. 登记扩展 ID 进入白名单后，精确 Origin 返回 200/204 且下发 CORS 头，其他未登记扩展仍 403
+    srv.state
+        .sync_clipper_allowed_extensions(vec![ext_id.to_string()]);
     let resp_ok = srv
         .client
         .get(format!("{}/clipper/status", srv.base_url))
-        .header("Origin", ext_origin)
+        .header("Origin", &ext_origin)
         .header("Authorization", "Bearer clip-secret-token")
         .send()
         .await
@@ -132,20 +188,35 @@ async fn clipper_status_rejects_missing_and_invalid_bearer_tokens() {
             .headers()
             .get("access-control-allow-origin")
             .and_then(|v| v.to_str().ok()),
-        Some(ext_origin)
+        Some(ext_origin.as_str())
     );
     let body_ok: serde_json::Value = resp_ok.json().await.unwrap();
     assert_eq!(body_ok["ok"], json!(true));
+    assert_eq!(body_ok["profile"], json!("clipper"));
+    assert_eq!(body_ok["scope"], json!("clipper-only"));
     assert_eq!(body_ok["maxBodyBytes"], json!(CLIPPER_MAX_BODY_BYTES));
 
-    // 5. OPTIONS 预检 → 204
+    let resp_other_ext = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header(
+            "Origin",
+            "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        )
+        .header("Authorization", "Bearer clip-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_other_ext.status().as_u16(), 403);
+
+    // 6. 已登记扩展的 OPTIONS 预检 → 204 并精确回显 CORS 头
     let resp_opt = srv
         .client
         .request(
             reqwest::Method::OPTIONS,
             format!("{}/clipper/clip", srv.base_url),
         )
-        .header("Origin", ext_origin)
+        .header("Origin", &ext_origin)
         .send()
         .await
         .unwrap();
@@ -155,7 +226,7 @@ async fn clipper_status_rejects_missing_and_invalid_bearer_tokens() {
             .headers()
             .get("access-control-allow-origin")
             .and_then(|v| v.to_str().ok()),
-        Some(ext_origin)
+        Some(ext_origin.as_str())
     );
 }
 
@@ -311,64 +382,116 @@ async fn clipper_clip_writes_sanitized_markdown_with_yaml_frontmatter() {
 }
 
 #[tokio::test]
-async fn clipper_clip_rejects_readonly_reviewer_token_while_allowing_reads() {
-    let proj_dir = make_temp_project("reviewer-readonly");
+async fn clipper_rejects_all_mcp_profile_tokens_and_enforces_clipper_only_token() {
+    let proj_dir = make_temp_project("clipper-token-isolation");
     let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
     trusted
         .add_root(&proj_dir.to_string_lossy())
         .expect("register trusted workspace");
-    let srv = spawn_clipper_server("clip-role-token", trusted).await;
-    let reviewer_bearer = "Bearer clip-role-token-reviewer";
+    let srv = spawn_clipper_server("clip-only-dedicated-token", Arc::clone(&trusted)).await;
 
-    // 1. 只读接口 GET /clipper/status 放行 Reviewer 令牌
-    let resp_status = srv
+    // 1. 全部 4 档高权限 MCP profile 令牌（writer-sub / reviewer / architect / full-legacy）
+    //    访问任意 /clipper/* 端点均必须返回 401 且零文件写入
+    //    （逐 profile 启独立测试实例，避免 4×3=12 次连续 401 触发单实例认证限流 429）
+    let profiles_and_tokens: Vec<_> = srv
+        .state
+        .tokens
+        .entries()
+        .into_iter()
+        .map(|(p, t)| (p, t.to_string()))
+        .collect();
+    for (profile, mcp_tok) in profiles_and_tokens {
+        let iso_srv = spawn_clipper_server("clip-only-dedicated-token", trusted.clone()).await;
+        // 确保测试用 MCP profile 令牌确实是该实例上的有效 MCP 令牌（仅因域隔离在 /clipper/* 被拒）
+        let mcp_tok = iso_srv
+            .state
+            .tokens
+            .entries()
+            .into_iter()
+            .find(|(p, _)| *p == profile)
+            .map(|(_, t)| t.to_string())
+            .unwrap_or(mcp_tok);
+        let bearer = format!("Bearer {mcp_tok}");
+        let resp_status = iso_srv
+            .client
+            .get(format!("{}/clipper/status", iso_srv.base_url))
+            .header("Authorization", &bearer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp_status.status().as_u16(),
+            401,
+            "MCP {profile:?} token must be rejected on /clipper/status"
+        );
+
+        let resp_projects = iso_srv
+            .client
+            .get(format!("{}/clipper/projects", iso_srv.base_url))
+            .header("Authorization", &bearer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp_projects.status().as_u16(),
+            401,
+            "MCP {profile:?} token must be rejected on /clipper/projects"
+        );
+
+        let resp_clip = iso_srv
+            .client
+            .post(format!("{}/clipper/clip", iso_srv.base_url))
+            .header("Authorization", &bearer)
+            .json(&json!({
+                "title": "Should Not Write",
+                "url": "https://example.com/rejected",
+                "content": "mcp token must never clip",
+                "projectPath": proj_dir.to_string_lossy(),
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp_clip.status().as_u16(),
+            401,
+            "MCP {profile:?} token must be rejected on /clipper/clip"
+        );
+    }
+    assert!(
+        !proj_dir.join("sources").exists(),
+        "MCP 令牌被拒后绝不能创建 sources 目录或写入任何文件"
+    );
+
+    // 2. 专属 Clipper 令牌可正常访问 status / projects / clip
+    let clip_bearer = "Bearer clip-only-dedicated-token";
+    let resp_ok = srv
         .client
         .get(format!("{}/clipper/status", srv.base_url))
-        .header("Authorization", reviewer_bearer)
+        .header("Authorization", clip_bearer)
         .send()
         .await
         .unwrap();
-    assert_eq!(resp_status.status().as_u16(), 200);
-    let body_status: serde_json::Value = resp_status.json().await.unwrap();
-    assert_eq!(body_status["ok"], json!(true));
-    assert_eq!(body_status["profile"], json!("reviewer"));
+    assert_eq!(resp_ok.status().as_u16(), 200);
+    let body_ok: serde_json::Value = resp_ok.json().await.unwrap();
+    assert_eq!(body_ok["ok"], json!(true));
+    assert_eq!(body_ok["profile"], json!("clipper"));
+    assert_eq!(body_ok["scope"], json!("clipper-only"));
 
-    // 2. 只读接口 GET /clipper/projects 放行 Reviewer 令牌
-    let resp_projects = srv
-        .client
-        .get(format!("{}/clipper/projects", srv.base_url))
-        .header("Authorization", reviewer_bearer)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp_projects.status().as_u16(), 200);
-    let body_projects: serde_json::Value = resp_projects.json().await.unwrap();
-    assert_eq!(body_projects["ok"], json!(true));
-    assert_eq!(body_projects["projects"].as_array().map(Vec::len), Some(1));
-
-    // 3. 写接口 POST /clipper/clip 拒绝只读 Reviewer 令牌返回 403 且零文件写入
-    let resp_clip = srv
+    let resp_clip_ok = srv
         .client
         .post(format!("{}/clipper/clip", srv.base_url))
-        .header("Authorization", reviewer_bearer)
+        .header("Authorization", clip_bearer)
         .json(&json!({
-            "title": "Unauthorized Write",
-            "url": "https://example.com/readonly",
-            "content": "should never be written",
+            "title": "Allowed Clip",
+            "url": "https://example.com/ok",
+            "content": "dedicated clipper token succeeds",
             "projectPath": proj_dir.to_string_lossy(),
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(resp_clip.status().as_u16(), 403);
-    let body_clip: serde_json::Value = resp_clip.json().await.unwrap();
-    assert_eq!(body_clip["ok"], json!(false));
-    assert_eq!(body_clip["code"], json!("MCP_PROFILE_ESCALATION_FORBIDDEN"));
-    assert_eq!(body_clip["tokenProfile"], json!("reviewer"));
-    assert!(
-        !proj_dir.join("sources").exists(),
-        "Reviewer 令牌被拒后绝不能创建 sources 目录或写入任何文件"
-    );
+    assert_eq!(resp_clip_ok.status().as_u16(), 200);
+    assert!(proj_dir.join("sources").join("clipped").is_dir());
 
     let _ = fs::remove_dir_all(&proj_dir);
 }
@@ -400,32 +523,76 @@ fn sanitize_clip_filename_slug_strips_traversal_controls_and_reserved_names() {
 
 #[test]
 fn clipper_origin_yaml_markdown_and_dir_helpers_cover_edge_branches() {
-    // 1. is_browser_extension_origin 分支覆盖
-    assert!(!is_browser_extension_origin("no-scheme-origin"));
-    assert!(!is_browser_extension_origin("https://example.com"));
-    assert!(is_browser_extension_origin(
-        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ));
-    assert!(is_browser_extension_origin(
-        "moz-extension://12345678-1234-1234-1234-1234567890ab"
-    ));
-    assert!(is_browser_extension_origin(
-        "safari-web-extension://ABCDEF1234567890"
-    ));
-    assert!(!is_browser_extension_origin("chrome-extension://short"));
-    assert!(!is_browser_extension_origin(
-        "chrome-extension://aaaaaaaaaaaaaaaaa/bad"
-    ));
+    // 1. parse_browser_extension_origin 分支覆盖
+    assert_eq!(parse_browser_extension_origin("no-scheme-origin"), None);
+    assert_eq!(parse_browser_extension_origin("https://example.com"), None);
+    assert_eq!(
+        parse_browser_extension_origin("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(
+        parse_browser_extension_origin("moz-extension://12345678-1234-1234-1234-1234567890ab"),
+        Some("12345678-1234-1234-1234-1234567890ab")
+    );
+    assert_eq!(
+        parse_browser_extension_origin("safari-web-extension://ABCDEF1234567890"),
+        Some("ABCDEF1234567890")
+    );
+    assert_eq!(
+        parse_browser_extension_origin("chrome-extension://short"),
+        None
+    );
+    assert_eq!(
+        parse_browser_extension_origin("chrome-extension://aaaaaaaaaaaaaaaaa/bad"),
+        None
+    );
 
-    // 2. validated_clipper_origin：空头、合法回环、重复 Origin、非 UTF-8、非法外部 Origin
+    let state = ServerState {
+        tokens: test_tokens("origin-mcp-tok"),
+        port: 18440,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::new(TrustedWorkspacesStore::in_memory()),
+        granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    };
+    state.configure_clipper_auth(
+        "origin-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
+
+    // 2. validated_clipper_origin：空头、合法回环、未登记扩展拒绝、登记扩展放行、重复 Origin、非 UTF-8
     let empty_headers = HeaderMap::new();
-    assert_eq!(validated_clipper_origin(&empty_headers), Ok(None));
+    assert_eq!(validated_clipper_origin(&state, &empty_headers), Ok(None));
 
     let mut loopback_headers = HeaderMap::new();
     loopback_headers.insert(ORIGIN, HeaderValue::from_static("http://127.0.0.1:1420"));
     assert_eq!(
-        validated_clipper_origin(&loopback_headers),
+        validated_clipper_origin(&state, &loopback_headers),
         Ok(Some("http://127.0.0.1:1420".to_string()))
+    );
+
+    let mut ext_headers = HeaderMap::new();
+    ext_headers.insert(
+        ORIGIN,
+        HeaderValue::from_static("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    assert_eq!(
+        validated_clipper_origin(&state, &ext_headers),
+        Err(()),
+        "空白名单时浏览器扩展 Origin 必须 fail-closed 拒绝"
+    );
+    state.sync_clipper_allowed_extensions(vec!["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()]);
+    assert_eq!(
+        validated_clipper_origin(&state, &ext_headers),
+        Ok(Some(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()
+        ))
     );
 
     let mut dup_headers = HeaderMap::new();
@@ -437,11 +604,11 @@ fn clipper_origin_yaml_markdown_and_dir_helpers_cover_edge_branches() {
         ORIGIN,
         HeaderValue::from_static("chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
     );
-    assert_eq!(validated_clipper_origin(&dup_headers), Err(()));
+    assert_eq!(validated_clipper_origin(&state, &dup_headers), Err(()));
 
     let mut non_utf8_headers = HeaderMap::new();
     non_utf8_headers.insert(ORIGIN, HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
-    assert_eq!(validated_clipper_origin(&non_utf8_headers), Err(()));
+    assert_eq!(validated_clipper_origin(&state, &non_utf8_headers), Err(()));
 
     // 3. yaml_double_quoted 与 render_clipped_markdown 边界分支
     assert_eq!(
@@ -465,7 +632,10 @@ fn clipper_origin_yaml_markdown_and_dir_helpers_cover_edge_branches() {
     assert!(!key.is_empty());
 }
 
-async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipperServer {
+async fn spawn_clipper_server_with_state(
+    state: Arc<ServerState>,
+    clipper_token: &str,
+) -> TestClipperServer {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind loopback ephemeral port");
@@ -486,7 +656,11 @@ async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipper
         ),
         rate_limiter: RateLimiter::default_policy(),
     });
-    let app = router(patched_state);
+    patched_state.configure_clipper_auth(
+        clipper_token.to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
+    let app = router(Arc::clone(&patched_state));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -497,6 +671,7 @@ async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipper
     TestClipperServer {
         base_url: format!("http://127.0.0.1:{port}"),
         client,
+        state: patched_state,
         handle,
     }
 }
@@ -505,9 +680,9 @@ async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipper
 async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_backoff() {
     let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
 
-    // 1. 直接验证 verify_clipper_guards 的 Host 拒绝、撤销令牌、速率限制与认证退避
+    // 1. 直接验证 verify_clipper_guards 的 Host 拒绝、MCP 令牌拒绝、撤销令牌、速率限制与认证退避
     let state_limited = ServerState {
-        tokens: test_tokens("guard-tok"),
+        tokens: test_tokens("guard-mcp-tok"),
         port: 18444,
         registry: Arc::new(build_registry()),
         ctx: Arc::new(ToolContext::for_test()),
@@ -520,6 +695,10 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 1),
     };
+    state_limited.configure_clipper_auth(
+        "guard-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
 
     let mut bad_host = HeaderMap::new();
     bad_host.insert(
@@ -534,7 +713,10 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         axum::http::header::HOST,
         HeaderValue::from_static("127.0.0.1:18444"),
     );
-    ok_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer guard-tok"));
+    ok_headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer guard-clip-tok"),
+    );
     assert!(verify_clipper_guards(&state_limited, &ok_headers, 2).is_ok());
     // 超过单窗口 1 次配额 → 429 rate_limited
     let err_rl = verify_clipper_guards(&state_limited, &ok_headers, 3).unwrap_err();
@@ -542,7 +724,7 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
 
     // 2. 令牌撤销 → 401 auth_revoked
     let state_revoked = ServerState {
-        tokens: test_tokens("guard-tok"),
+        tokens: test_tokens("guard-mcp-tok"),
         port: 18444,
         registry: Arc::new(build_registry()),
         ctx: Arc::new(ToolContext::for_test()),
@@ -555,12 +737,16 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         revoked: std::sync::atomic::AtomicBool::new(true),
         rate_limiter: RateLimiter::default_policy(),
     };
+    state_revoked.configure_clipper_auth(
+        "guard-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
     let err_revoked = verify_clipper_guards(&state_revoked, &ok_headers, 4).unwrap_err();
     assert_eq!(err_revoked.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. 连续认证失败触发 429 auth_backoff
+    // 3. 连续认证失败（含使用高权限 MCP 令牌尝试越权）触发 401 及 429 auth_backoff
     let state_backoff = ServerState {
-        tokens: test_tokens("guard-tok"),
+        tokens: test_tokens("guard-mcp-tok"),
         port: 18444,
         registry: Arc::new(build_registry()),
         ctx: Arc::new(ToolContext::for_test()),
@@ -573,6 +759,22 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 100),
     };
+    state_backoff.configure_clipper_auth(
+        "guard-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
+    let mut mcp_auth = HeaderMap::new();
+    mcp_auth.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:18444"),
+    );
+    mcp_auth.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer guard-mcp-tok"),
+    );
+    let err_mcp_tok = verify_clipper_guards(&state_backoff, &mcp_auth, 9).unwrap_err();
+    assert_eq!(err_mcp_tok.status(), StatusCode::UNAUTHORIZED);
+
     let mut bad_auth = HeaderMap::new();
     bad_auth.insert(
         axum::http::header::HOST,
@@ -692,12 +894,12 @@ async fn clipper_projects_merges_active_bridge_project_and_dedups_trusted_roots(
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
-    let srv = spawn_clipper_server_with_state(state).await;
+    let srv = spawn_clipper_server_with_state(state, "bridge-clip-tok").await;
 
     let resp = srv
         .client
         .get(format!("{}/clipper/projects", srv.base_url))
-        .header("Authorization", "Bearer bridge-tok")
+        .header("Authorization", "Bearer bridge-clip-tok")
         .send()
         .await
         .unwrap();
@@ -1072,14 +1274,15 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
     );
     let _ = fs::remove_dir_all(ssh_dir.parent().unwrap());
 
-    // 5. OPTIONS /clipper/status 与 /clipper/projects + 带扩展 Origin 的 POST 错误回显 CORS
-    let srv = spawn_clipper_server("clip-cors-tok", trusted).await;
-    let ext_origin = "chrome-extension://cccccccccccccccccccccccccccccccc";
+    // 5. OPTIONS /clipper/status 与 /clipper/projects + 带已登记扩展 Origin 的 POST 错误回显 CORS
+    let ext_id = "cccccccccccccccccccccccccccccccc";
+    let srv = spawn_clipper_server_with_extensions("clip-cors-tok", &[ext_id], trusted).await;
+    let ext_origin = format!("chrome-extension://{ext_id}");
     for route in ["/clipper/status", "/clipper/projects"] {
         let resp = srv
             .client
             .request(reqwest::Method::OPTIONS, format!("{}{route}", srv.base_url))
-            .header("Origin", ext_origin)
+            .header("Origin", &ext_origin)
             .send()
             .await
             .unwrap();
@@ -1088,7 +1291,7 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
     let resp_bad = srv
         .client
         .post(format!("{}/clipper/clip", srv.base_url))
-        .header("Origin", ext_origin)
+        .header("Origin", &ext_origin)
         .header("Authorization", "Bearer clip-cors-tok")
         .body("not-json")
         .send()
@@ -1100,7 +1303,7 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
             .headers()
             .get("access-control-allow-origin")
             .and_then(|v| v.to_str().ok()),
-        Some(ext_origin)
+        Some(ext_origin.as_str())
     );
 }
 
@@ -1114,7 +1317,8 @@ async fn clipper_returns_423_with_cors_when_app_is_locked_and_allows_after_unloc
     trusted
         .add_root(&proj_dir.to_string_lossy())
         .expect("register trusted workspace");
-    let srv = spawn_clipper_server("clip-lock-token", trusted).await;
+    let ext_id = "dddddddddddddddddddddddddddddddd";
+    let srv = spawn_clipper_server_with_extensions("clip-lock-token", &[ext_id], trusted).await;
     let ext_origin = "chrome-extension://dddddddddddddddddddddddddddddddd";
 
     // 1. 锁定态下 /clipper/status、/clipper/projects、/clipper/clip 均返回 423 并保留合法 CORS 头
@@ -1201,4 +1405,157 @@ async fn clipper_returns_423_with_cors_when_app_is_locked_and_allows_after_unloc
     assert_eq!(ok_body["ok"], json!(true));
 
     let _ = fs::remove_dir_all(&proj_dir);
+}
+
+#[tokio::test]
+async fn g23_clipper_token_rotation_grace_window_and_clear_grace() {
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    let srv = spawn_clipper_server("clip-tok-v1", trusted).await;
+
+    srv.state
+        .rotate_clipper_token_in_place("clip-tok-v2".to_string(), 60);
+
+    // 宽限窗内旧 Clipper 令牌放行并附带 x-niko-token-rotated: true
+    let resp_old = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Authorization", "Bearer clip-tok-v1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_old.status().as_u16(), 200);
+    assert_eq!(
+        resp_old
+            .headers()
+            .get("x-niko-token-rotated")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    // 新 Clipper 令牌正常放行且不含旋转告警头
+    let resp_new = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Authorization", "Bearer clip-tok-v2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_new.status().as_u16(), 200);
+    assert!(resp_new.headers().get("x-niko-token-rotated").is_none());
+
+    // 清理宽限窗后旧令牌立即失效（401），新令牌继续有效
+    srv.state.clear_grace_tokens();
+    let resp_old_after = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Authorization", "Bearer clip-tok-v1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_old_after.status().as_u16(), 401);
+
+    let resp_new_after = srv
+        .client
+        .get(format!("{}/clipper/status", srv.base_url))
+        .header("Authorization", "Bearer clip-tok-v2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_new_after.status().as_u16(), 200);
+}
+
+#[test]
+fn g23_clipper_extension_allowlist_validation_persistence_and_symlink_rejection() {
+    // 1. 合法/非法 ID 校验与规范化
+    assert!(is_valid_extension_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(is_valid_extension_id(
+        "12345678-1234-1234-1234-1234567890ab"
+    ));
+    assert!(!is_valid_extension_id("too-short"));
+    assert!(!is_valid_extension_id(&"a".repeat(65)));
+    assert!(!is_valid_extension_id("aaaaaaaaaaaaaaaa/bad"));
+    assert_eq!(
+        normalize_extension_id("  ABCDEF1234567890  ").unwrap(),
+        "abcdef1234567890"
+    );
+    assert!(normalize_extension_id("bad_underscore_12345").is_err());
+
+    // 2. 磁盘持久化往返、大小写归一化、去重与删除
+    let dir = make_temp_project("allowlist-persist");
+    let store = ClipperExtensionAllowlist::load_from_app_data_dir(&dir);
+    assert!(store.list().is_empty());
+    assert!(!store.is_allowed_origin("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+
+    let id_a = "ABCDEF1234567890ABCDEF1234567890";
+    let id_b = "12345678-1234-1234-1234-1234567890ab";
+    let after_add = store.add_id(id_a).expect("add valid extension id");
+    assert_eq!(after_add, vec![id_a.to_ascii_lowercase()]);
+    assert_eq!(
+        store.add_id(id_a).expect("idempotent duplicate add"),
+        vec![id_a.to_ascii_lowercase()]
+    );
+    store.add_id(id_b).expect("add firefox uuid id");
+    assert!(dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME).is_file());
+
+    // 重新从磁盘加载，验证持久化生效与多浏览器协议支持
+    let reloaded = ClipperExtensionAllowlist::load_from_app_data_dir(&dir);
+    assert!(reloaded.is_allowed_origin(&format!("chrome-extension://{id_a}")));
+    assert!(reloaded.is_allowed_origin(&format!("moz-extension://{id_b}")));
+    assert!(reloaded.is_allowed_origin(&format!("safari-web-extension://{id_a}")));
+    assert!(!reloaded.is_allowed_origin("https://example.com"));
+    assert!(format!("{reloaded:?}").contains("ClipperExtensionAllowlist"));
+
+    let after_rm = reloaded.remove_id(id_a).expect("remove id_a");
+    assert_eq!(after_rm, vec![id_b.to_string()]);
+    assert!(!reloaded.is_allowed_origin(&format!("chrome-extension://{id_a}")));
+
+    // 3. 上限保护（MAX_ALLOWED_CLIPPER_EXTENSIONS）
+    let full = ClipperExtensionAllowlist::in_memory();
+    for i in 0..MAX_ALLOWED_CLIPPER_EXTENSIONS {
+        let id = format!("ext-allowlist-id-{i:04}");
+        full.add_id(&id).expect("under max limit");
+    }
+    let overflow_err = full
+        .add_id("ext-allowlist-id-9999")
+        .expect_err("exceeding max extension count must fail");
+    assert!(overflow_err.contains("limit reached"));
+
+    // 4. 损坏 JSON 文件时 fail-closed 返回空白名单
+    let corrupt_dir = make_temp_project("allowlist-corrupt");
+    fs::write(
+        corrupt_dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME),
+        b"{not valid json",
+    )
+    .expect("write corrupt json");
+    let corrupt_store = ClipperExtensionAllowlist::load_from_app_data_dir(&corrupt_dir);
+    assert!(corrupt_store.list().is_empty());
+
+    // 5. Unix 下拒绝符号链接配置文件（加载 fail-closed、写入返回 Err）
+    #[cfg(unix)]
+    {
+        let sym_dir = make_temp_project("allowlist-symlink");
+        let real_target = sym_dir.join("real.json");
+        fs::write(
+            &real_target,
+            br#"{"version":1,"allowedExtensionIds":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}"#,
+        )
+        .expect("write target");
+        let sym_file = sym_dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME);
+        std::os::unix::fs::symlink(&real_target, &sym_file).expect("symlink allowlist");
+        let sym_store = ClipperExtensionAllowlist::load_from_app_data_dir(&sym_dir);
+        assert!(
+            sym_store.list().is_empty(),
+            "symlink allowlist must fail closed on load"
+        );
+        assert!(
+            sym_store
+                .add_id("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                .is_err(),
+            "symlink allowlist must reject writes"
+        );
+        let _ = fs::remove_dir_all(&sym_dir);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&corrupt_dir);
 }

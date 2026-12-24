@@ -209,6 +209,12 @@ fn build_mcp_mock_app(
                 trusted_workspace_roots_add,
                 trusted_workspace_roots_remove,
                 trusted_workspace_is_trusted,
+                mcp_clipper_token_status,
+                mcp_clipper_rotate_token,
+                mcp_clipper_get_pairing_token,
+                mcp_clipper_allowed_extensions_get,
+                mcp_clipper_allowed_extensions_add,
+                mcp_clipper_allowed_extensions_remove,
                 state_bridge::mcp_state_respond,
             ])
     })
@@ -1293,6 +1299,28 @@ async fn mcp_server_commands_reject_when_app_is_locked() {
     )
     .await
     .is_err());
+    assert!(mcp_clipper_token_status().await.is_err());
+    assert!(mcp_clipper_rotate_token(app.state::<McpServerHandle>())
+        .await
+        .is_err());
+    assert!(mcp_clipper_get_pairing_token().await.is_err());
+    assert!(mcp_clipper_allowed_extensions_get(app.handle().clone())
+        .await
+        .is_err());
+    assert!(mcp_clipper_allowed_extensions_add(
+        app.handle().clone(),
+        app.state::<McpServerHandle>(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+    )
+    .await
+    .is_err());
+    assert!(mcp_clipper_allowed_extensions_remove(
+        app.handle().clone(),
+        app.state::<McpServerHandle>(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+    )
+    .await
+    .is_err());
 }
 
 #[test]
@@ -1388,4 +1416,140 @@ fn w3c10_mcp_server_commands_reject_missing_managed_state() {
             "{cmd} must fail when required Tauri State is not managed"
         );
     }
+}
+
+#[test]
+fn g23_mcp_clipper_commands_token_isolation_rotation_and_allowlist_via_mock_ipc() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let vault_guard = VaultStubGuard::install();
+    let _home = EnvHomeGuard::with_temp_home("clipper-ipc");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    // 1. 启动前未配置 Clipper 令牌
+    let before = invoke_ipc_json(&win, "mcp_clipper_token_status", json!({}))
+        .expect("clipper token status before start");
+    assert_eq!(before["configured"], json!(false));
+
+    // 2. 启动 MCP 服务端同步生成独立的 Web Clipper 专属令牌
+    let port = invoke_ipc_json(&win, "mcp_server_start", json!({}))
+        .expect("start mcp server")
+        .as_u64()
+        .expect("port");
+    assert_eq!(port, u64::from(DEFAULT_PORT));
+
+    let after = invoke_ipc_json(&win, "mcp_clipper_token_status", json!({}))
+        .expect("clipper token status after start");
+    assert_eq!(after["configured"], json!(true));
+    let preview = after["maskedPreview"].as_str().unwrap_or_default();
+    assert!(!preview.is_empty());
+
+    let pairing_token = invoke_ipc_json(&win, "mcp_clipper_get_pairing_token", json!({}))
+        .expect("get clipper pairing token")
+        .as_str()
+        .expect("token string")
+        .to_string();
+    assert_eq!(pairing_token.len(), 64);
+    assert!(
+        !preview.contains(&pairing_token),
+        "token status must never expose raw clipper token"
+    );
+
+    // 验证 Clipper 令牌落在独立凭据键且与 4 档 MCP profile 令牌严格互异
+    let vault_entries = lock_recover(&vault_guard.vault.entries).clone();
+    assert_eq!(
+        vault_entries
+            .get(auth::CLIPPER_TOKEN_VAULT_KEY)
+            .map(String::as_str),
+        Some(pairing_token.as_str())
+    );
+    for profile in session::ToolProfile::ALL {
+        let mcp_tok = vault_entries
+            .get(auth::vault_key_for_profile(profile))
+            .expect("mcp profile token present");
+        assert_ne!(
+            mcp_tok, &pairing_token,
+            "clipper token must be distinct from MCP {profile:?} token"
+        );
+    }
+
+    // 3. 轮换 Clipper 令牌：返回脱敏状态、更新凭据库并保留宽限窗
+    let rotated_status =
+        invoke_ipc_json(&win, "mcp_clipper_rotate_token", json!({})).expect("rotate clipper token");
+    assert_eq!(rotated_status["configured"], json!(true));
+    let rotated_token = invoke_ipc_json(&win, "mcp_clipper_get_pairing_token", json!({}))
+        .expect("get rotated clipper token")
+        .as_str()
+        .expect("rotated token string")
+        .to_string();
+    assert_ne!(rotated_token, pairing_token);
+    let rot_preview = rotated_status["maskedPreview"].as_str().unwrap_or_default();
+    assert!(!rot_preview.contains(&rotated_token));
+
+    // 4. 浏览器扩展白名单 CRUD：拒绝非法 ID、持久化并热同步运行态
+    let bad_ext = invoke_ipc_json(
+        &win,
+        "mcp_clipper_allowed_extensions_add",
+        json!({ "extensionId": "../evil" }),
+    )
+    .expect_err("invalid extension ID must be rejected");
+    assert!(bad_ext
+        .as_str()
+        .unwrap_or_default()
+        .contains("Invalid browser extension ID"));
+
+    let test_ext_id = uuid::Uuid::new_v4().simple().to_string();
+    let test_origin = format!("chrome-extension://{test_ext_id}");
+    assert_eq!(
+        app.state::<McpServerHandle>()
+            .with_state(|s| s.is_clipper_extension_origin_allowed(&test_origin)),
+        Some(false)
+    );
+
+    let added = invoke_ipc_json(
+        &win,
+        "mcp_clipper_allowed_extensions_add",
+        json!({ "extensionId": test_ext_id.to_ascii_uppercase() }),
+    )
+    .expect("add extension id");
+    assert!(added
+        .as_array()
+        .expect("array")
+        .iter()
+        .any(|v| v.as_str() == Some(test_ext_id.as_str())));
+    assert_eq!(
+        app.state::<McpServerHandle>()
+            .with_state(|s| s.is_clipper_extension_origin_allowed(&test_origin)),
+        Some(true)
+    );
+
+    let listed = invoke_ipc_json(&win, "mcp_clipper_allowed_extensions_get", json!({}))
+        .expect("list extension ids");
+    assert!(listed
+        .as_array()
+        .expect("array")
+        .iter()
+        .any(|v| v.as_str() == Some(test_ext_id.as_str())));
+
+    let removed = invoke_ipc_json(
+        &win,
+        "mcp_clipper_allowed_extensions_remove",
+        json!({ "extensionId": test_ext_id }),
+    )
+    .expect("remove extension id");
+    assert!(!removed
+        .as_array()
+        .expect("array")
+        .iter()
+        .any(|v| v.as_str() == Some(test_ext_id.as_str())));
+    assert_eq!(
+        app.state::<McpServerHandle>()
+            .with_state(|s| s.is_clipper_extension_origin_allowed(&test_origin)),
+        Some(false)
+    );
+
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop server");
 }

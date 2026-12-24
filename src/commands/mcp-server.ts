@@ -178,3 +178,33 @@ export async function removeTrustedWorkspaceRoot(path: string): Promise<string[]
 export async function isWorkspaceTrusted(path: string): Promise<boolean> {
   return invokeTyped("trusted_workspace_is_trusted", { path })
 }
+
+/** 查询 Web Clipper 最小权限专属 Bearer Token 脱敏状态（不含明文）。 */
+export async function getClipperTokenStatus(): Promise<McpTokenStatus> {
+  return (await invokeTyped("mcp_clipper_token_status")) as unknown as McpTokenStatus
+}
+
+/** 轮换 Web Clipper 专属 Bearer Token（保留短宽限期，仅返回脱敏状态）。 */
+export async function rotateClipperToken(): Promise<McpTokenStatus> {
+  return (await invokeTyped("mcp_clipper_rotate_token")) as unknown as McpTokenStatus
+}
+
+/** 仅在用户显式点击“复制”时读取一次性 Web Clipper 专属配对令牌（不用于常规展示）。 */
+export async function getClipperPairingToken(): Promise<string> {
+  return invokeTyped("mcp_clipper_get_pairing_token")
+}
+
+/** 查询已授权访问 `/clipper/*` 的浏览器扩展 ID 白名单。 */
+export async function getClipperAllowedExtensions(): Promise<string[]> {
+  return invokeTyped("mcp_clipper_allowed_extensions_get")
+}
+
+/** 向 Web Clipper CORS 白名单添加浏览器扩展 ID，返回最新白名单。 */
+export async function addClipperAllowedExtension(extensionId: string): Promise<string[]> {
+  return invokeTyped("mcp_clipper_allowed_extensions_add", { extensionId })
+}
+
+/** 从 Web Clipper CORS 白名单移除浏览器扩展 ID，返回最新白名单。 */
+export async function removeClipperAllowedExtension(extensionId: string): Promise<string[]> {
+  return invokeTyped("mcp_clipper_allowed_extensions_remove", { extensionId })
+}

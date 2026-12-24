@@ -472,3 +472,158 @@ fn p2_tokens_match_constant_time_handles_equal_mismatch_and_varying_lengths() {
     assert!(!tokens_match("", "non-empty"));
     assert!(!tokens_match("non-empty", ""));
 }
+
+#[test]
+fn g23_clipper_token_verify_load_rotate_and_mcp_collision_isolation() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    assert_eq!(CLIPPER_TOKEN_VAULT_KEY, "mcp-server:bearer-token:clipper");
+
+    // 1. verify_clipper_authorization: fail-closed on empty/whitespace, exact constant-time match
+    assert!(!verify_clipper_authorization(Some("Bearer anything"), ""));
+    assert!(!verify_clipper_authorization(
+        Some("Bearer anything"),
+        "   \t  "
+    ));
+    let clip_tok = generate_token();
+    assert!(verify_clipper_authorization(
+        Some(&format!("Bearer {clip_tok}")),
+        &clip_tok
+    ));
+    assert!(verify_clipper_authorization(
+        Some(&format!("bearer {clip_tok}")),
+        &format!("  {clip_tok}  ")
+    ));
+    assert!(!verify_clipper_authorization(
+        Some("Basic wrong"),
+        &clip_tok
+    ));
+    assert!(!verify_clipper_authorization(
+        Some("Bearer wrong-token"),
+        &clip_tok
+    ));
+    assert!(!verify_clipper_authorization(None, &clip_tok));
+
+    // 2. read_clipper_token_with: empty / blank -> None, value -> Some
+    let store = RefCell::new(HashMap::<String, String>::new());
+    assert_eq!(
+        read_clipper_token_with(|k| Ok(store.borrow().get(&k).cloned())).unwrap(),
+        None
+    );
+    store
+        .borrow_mut()
+        .insert(CLIPPER_TOKEN_VAULT_KEY.to_string(), "   ".to_string());
+    assert_eq!(
+        read_clipper_token_with(|k| Ok(store.borrow().get(&k).cloned())).unwrap(),
+        None
+    );
+    store.borrow_mut().clear();
+
+    // 3. load_or_create_clipper_token_with_gen avoids MCP profile & legacy tokens and is idempotent
+    store
+        .borrow_mut()
+        .insert(WRITER_SUB_TOKEN_VAULT_KEY.to_string(), "mcp-w".to_string());
+    store
+        .borrow_mut()
+        .insert(REVIEWER_TOKEN_VAULT_KEY.to_string(), "mcp-r".to_string());
+    store
+        .borrow_mut()
+        .insert(ARCHITECT_TOKEN_VAULT_KEY.to_string(), "mcp-a".to_string());
+    store
+        .borrow_mut()
+        .insert(FULL_LEGACY_TOKEN_VAULT_KEY.to_string(), "mcp-f".to_string());
+    store
+        .borrow_mut()
+        .insert(LEGACY_TOKEN_VAULT_KEY.to_string(), "mcp-old".to_string());
+
+    let mut seq = ["  ", "mcp-w", "mcp-old", "clipper-tok-v1"].into_iter();
+    let created = load_or_create_clipper_token_with_gen(
+        |k| Ok(store.borrow().get(&k).cloned()),
+        |k, v| {
+            store.borrow_mut().insert(k, v);
+            Ok(String::new())
+        },
+        || seq.next().unwrap_or("fallback").to_string(),
+    )
+    .expect("clipper token created distinct from all MCP tokens");
+    assert_eq!(created, "clipper-tok-v1");
+    assert_eq!(
+        read_clipper_token_with(|k| Ok(store.borrow().get(&k).cloned())).unwrap(),
+        Some("clipper-tok-v1".to_string())
+    );
+
+    // 幂等读取
+    let again = load_or_create_clipper_token_with_gen(
+        |k| Ok(store.borrow().get(&k).cloned()),
+        |_, _| panic!("should not rewrite existing clipper token"),
+        || panic!("should not regenerate existing clipper token"),
+    )
+    .expect("idempotent load");
+    assert_eq!(again, "clipper-tok-v1");
+
+    // 4. rotate_clipper_token_with_gen skips old clipper token and MCP tokens
+    let mut rot_seq = ["clipper-tok-v1", "mcp-a", "clipper-tok-v2"].into_iter();
+    let rotated = rotate_clipper_token_with_gen(
+        |k| Ok(store.borrow().get(&k).cloned()),
+        |k, v| {
+            store.borrow_mut().insert(k, v);
+            Ok(String::new())
+        },
+        || rot_seq.next().unwrap_or("fallback").to_string(),
+    )
+    .expect("rotate clipper token succeeds");
+    assert_eq!(rotated, "clipper-tok-v2");
+    assert_eq!(
+        store
+            .borrow()
+            .get(CLIPPER_TOKEN_VAULT_KEY)
+            .map(String::as_str),
+        Some("clipper-tok-v2")
+    );
+
+    // 5. 若凭据库中已存 clipper token 与 MCP profile token 碰撞，load 必须 fail-closed 报错且不泄露明文
+    store
+        .borrow_mut()
+        .insert(CLIPPER_TOKEN_VAULT_KEY.to_string(), "mcp-a".to_string());
+    let collision_err = load_or_create_clipper_token_with_gen(
+        |k| Ok(store.borrow().get(&k).cloned()),
+        |k, v| {
+            store.borrow_mut().insert(k, v);
+            Ok(String::new())
+        },
+        generate_token,
+    )
+    .expect_err("colliding clipper token must fail closed");
+    assert!(collision_err.contains("collides with MCP profile token"));
+    assert!(!collision_err.contains("mcp-a"));
+
+    // 6. 卡死生成器（连续 8 次碰撞）必须 fail-closed，且 vault 读/写错误向上透传
+    let exhaust_err = rotate_clipper_token_with_gen(
+        |k| Ok(store.borrow().get(&k).cloned()),
+        |_, _| Ok(String::new()),
+        || "mcp-w".to_string(),
+    )
+    .expect_err("stuck clipper token generator must fail closed");
+    assert!(exhaust_err.contains("failed to generate distinct clipper bearer token"));
+
+    assert!(read_clipper_token_with(|_| Err("vault read err".into())).is_err());
+    assert!(load_or_create_clipper_token_with_gen(
+        |_| Err("vault read err".into()),
+        |_, _| Ok(String::new()),
+        generate_token,
+    )
+    .is_err());
+    assert!(load_or_create_clipper_token_with_gen(
+        |_| Ok(None),
+        |_, _| Err("vault put err".into()),
+        generate_token,
+    )
+    .is_err());
+    assert!(rotate_clipper_token_with_gen(
+        |_| Ok(None),
+        |_, _| Err("vault rotate put err".into()),
+        generate_token,
+    )
+    .is_err());
+}

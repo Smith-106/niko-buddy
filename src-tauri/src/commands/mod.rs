@@ -23,6 +23,7 @@ pub(crate) mod cli_emit;
 mod cli_resolver;
 pub(crate) mod codex_cli;
 pub(crate) mod crypto;
+pub(crate) mod crypto_dpapi;
 pub(crate) mod cursor_cli;
 pub(crate) mod docx_export;
 pub(crate) mod epub_export;

@@ -7,6 +7,7 @@ import { AlertTriangle } from "lucide-react"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ExternalControlTrustedRootsCard } from "./external-control-trusted-roots-card"
+import { ExternalControlClipperCard } from "./external-control-clipper-card"
 import {
   ExternalControlAccessCard,
   ExternalControlCredentialsCard,
@@ -162,6 +163,8 @@ export function ExternalControlSection() {
       />
 
       <ExternalControlTrustedRootsCard loadEnabled={server.initialStatusSettled} />
+
+      <ExternalControlClipperCard loadEnabled={server.initialStatusSettled} />
 
       <ExternalControlSessionsCard
         toolCount={server.status?.tool_count ?? 0}

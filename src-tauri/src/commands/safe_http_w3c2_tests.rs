@@ -72,6 +72,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
         headers: None,
         body_base64: Some("!!!not-base64!!!".into()),
         timeout_ms: Some(1000),
+        vault_auth: None,
     };
     assert!(
         execute_safe_http_request(bad_b64, |_, _| async { Ok(vec![]) }, |_| Ok(()))
@@ -86,6 +87,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
         headers: None,
         body_base64: None,
         timeout_ms: Some(1000),
+        vault_auth: None,
     };
     assert!(
         execute_safe_http_request(bad_method, |_, _| async { Ok(vec![]) }, |_| Ok(()))
@@ -100,6 +102,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
         headers: Some(vec![("Bad Header".into(), "v".into())]),
         body_base64: None,
         timeout_ms: Some(1000),
+        vault_auth: None,
     };
     assert!(
         execute_safe_http_request(bad_hdr, |_, _| async { Ok(vec![]) }, |_| Ok(()))
@@ -145,6 +148,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
         ]),
         body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"body")),
         timeout_ms: Some(5000),
+        vault_auth: None,
     };
     execute_safe_http_request(
         req,
@@ -186,6 +190,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
         headers: None,
         body_base64: None,
         timeout_ms: Some(5000),
+        vault_auth: None,
     };
     let err = execute_safe_http_request(loop_req, |_, _| async { Ok(vec![]) }, |_| Ok(()))
         .await
@@ -220,6 +225,7 @@ async fn w3c2_execute_safe_http_streams_and_handles_redirects_and_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5000),
+            vault_auth: None,
         };
         assert!(
             execute_safe_http_request(req, |_, _| async { Ok(vec![]) }, |_| Ok(()))

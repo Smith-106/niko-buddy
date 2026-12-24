@@ -98,6 +98,19 @@ pub(crate) fn input_mode_label(input_mode: &ClaudeCliInputMode) -> &'static str 
     }
 }
 
+/// G-24: 服务端强制锁定 Claude CLI IPC 隔离模式。
+/// 无论前端是否传入 `isolate_local_config = false`，经由 IPC 启动 Claude CLI 时始终强制启用
+/// `--strict-mcp-config`、`--mcp-config <empty>`、`--disable-slash-commands`、`--tools ""`、
+/// `--no-session-persistence`、`--prompt-suggestions false`，收到降级请求时记录安全告警并忽略。
+pub(crate) fn enforce_ipc_claude_isolation(requested_isolate: bool) -> bool {
+    if !requested_isolate {
+        log::warn!(
+            "[claude-cli] security policy (G-24): ignoring isolate_local_config=false from IPC; enforcing strict isolated launch flags"
+        );
+    }
+    true
+}
+
 /// Claude CLI working directory: the dedicated app-owned workspace, never
 /// `$HOME`. Claude Code auto-approves read-only tools (file reads, Grep) inside
 /// its working directory, so the old `$HOME` cwd let a prompt-injected model

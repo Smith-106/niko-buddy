@@ -70,6 +70,7 @@ fn w3c3_safe_http_fetch_rejects_when_app_locked() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: None,
+                vault_auth: None,
             },
             channel,
         ))
@@ -148,6 +149,7 @@ async fn w3c3_resolve_and_validate_addrs_dyn_and_execute_direct_dyn() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(3_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| match ev {
@@ -221,6 +223,7 @@ async fn w3c7_trailing_dot_host_non_utf8_header_and_chunk_emit_error() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(3_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| match ev {
@@ -312,6 +315,7 @@ fn w3c7_safe_http_fetch_happy_path_unlocked() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(3_000),
+                vault_auth: None,
             },
             channel,
         )

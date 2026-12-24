@@ -1443,3 +1443,70 @@ fn tauri_cli_emitter_clone_emits_data_and_done_without_panic() {
     cloned.emit_data("w3b-stream", "chunk".to_string());
     cloned.emit_done("w3b-stream", Some(0), String::new());
 }
+
+#[tokio::test]
+async fn g24_claude_cli_ipc_policy_ignores_isolate_false_and_spawns_with_strict_flags() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    crate::agent_gate::__reset_state_for_test();
+    let dir = TempDirGuard::new("g24-isolation");
+    let echo_args_cli = write_fake_script(
+        &dir.path,
+        "claude_echo_args",
+        "@echo off\r\necho ARGS:%*\r\nexit /b 0\r\n",
+        "#!/bin/sh\nprintf 'ARGS:%s\\n' \"$*\"\nexit 0\n",
+    );
+
+    let state = ClaudeCliState::default();
+    let em = MockCliEmitter::default();
+    let messages = parse_msgs(serde_json::json!([{ "role": "user", "content": "hi" }]));
+    let (turns, input_mode) = build_claude_cli_turns(&messages).expect("turns");
+
+    // 模拟前端传入 isolate_local_config = false，经过 IPC 策略函数后必须锁定为 true
+    let enforced = enforce_ipc_claude_isolation(false);
+    assert!(enforced);
+
+    let notified = em.notify.notified();
+    do_claude_cli_spawn_with_binary(
+        &state,
+        em.clone(),
+        ClaudeCliSpawnParams {
+            stream_id: "g24-enforced-iso".to_string(),
+            model: format!("g24-m-{}", uuid::Uuid::new_v4().simple()),
+            messages,
+            isolate_local_config: enforced,
+            json_schema: None,
+            retry_attempt: 0,
+        },
+        turns,
+        input_mode,
+        echo_args_cli,
+    )
+    .await
+    .expect("spawn succeeds");
+
+    tokio::time::timeout(Duration::from_secs(10), notified)
+        .await
+        .expect("done notified");
+
+    let combined: String = em
+        .data
+        .lock()
+        .expect("data lock")
+        .iter()
+        .map(|(_, chunk)| chunk.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for required_flag in [
+        "--strict-mcp-config",
+        "--mcp-config",
+        "--disable-slash-commands",
+        "--tools",
+        "--no-session-persistence",
+        "--prompt-suggestions",
+    ] {
+        assert!(
+            combined.contains(required_flag),
+            "enforced Claude CLI launch missing {required_flag}; captured: {combined}"
+        );
+    }
+}

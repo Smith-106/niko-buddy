@@ -372,3 +372,139 @@ fn w3c4_unix_run_quiet_command_and_readonly_salt_dir() {
     drop(_restore);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn dpapi_is_supported_cmd_matches_target_platform() {
+    let supported = dpapi_is_supported_cmd()
+        .await
+        .expect("dpapi_is_supported_cmd must succeed");
+    assert_eq!(supported, cfg!(windows));
+    assert_eq!(crypto_dpapi::is_dpapi_supported(), cfg!(windows));
+}
+
+#[tokio::test]
+async fn dpapi_cmds_reject_when_app_locked() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+
+    let supported = dpapi_is_supported_cmd()
+        .await
+        .expect("dpapi_is_supported_cmd probe works while locked");
+    assert_eq!(supported, cfg!(windows));
+
+    let err_enc = dpapi_encrypt_secret_cmd("sk-secret".to_string())
+        .await
+        .expect_err("locked app must reject dpapi_encrypt_secret_cmd");
+    assert!(err_enc.contains("[app_lock]"), "got: {err_enc}");
+
+    let err_dec = dpapi_decrypt_secret_cmd("enc::v3::AQID".to_string())
+        .await
+        .expect_err("locked app must reject dpapi_decrypt_secret_cmd");
+    assert!(err_dec.contains("[app_lock]"), "got: {err_dec}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dpapi_roundtrip_tamper_and_prefix_validation() {
+    use base64::Engine as _;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    assert!(crypto_dpapi::is_dpapi_supported());
+
+    // 空明文直接返回空串
+    assert_eq!(
+        crypto_dpapi::dpapi_encrypt_secret("").expect("empty plaintext ok"),
+        ""
+    );
+
+    // ASCII 与 Unicode 密钥往返加解密，且每次加密带随机盐/IV
+    let secret = "sk-niko-dpapi-测试-v3-secret-123456";
+    let cipher1 = crypto_dpapi::dpapi_encrypt_secret(secret).expect("dpapi encrypt 1");
+    let cipher2 = crypto_dpapi::dpapi_encrypt_secret(secret).expect("dpapi encrypt 2");
+    assert!(
+        cipher1.starts_with(crypto_dpapi::DPAPI_PREFIX_V3),
+        "got: {cipher1}"
+    );
+    assert_ne!(cipher1, cipher2, "DPAPI ciphertexts must be randomized");
+    assert_eq!(
+        crypto_dpapi::dpapi_decrypt_secret(&cipher1).expect("dpapi decrypt 1"),
+        secret
+    );
+    assert_eq!(
+        crypto_dpapi::dpapi_decrypt_secret(&cipher2).expect("dpapi decrypt 2"),
+        secret
+    );
+
+    // 篡改密文字节必须被 DPAPI 拒绝
+    let b64_part = cipher1
+        .strip_prefix(crypto_dpapi::DPAPI_PREFIX_V3)
+        .expect("v3 prefix");
+    let mut raw = base64::engine::general_purpose::STANDARD
+        .decode(b64_part.as_bytes())
+        .expect("valid base64");
+    let flip_idx = raw.len() / 2;
+    raw[flip_idx] ^= 0xff;
+    let tampered = format!(
+        "{}{}",
+        crypto_dpapi::DPAPI_PREFIX_V3,
+        base64::engine::general_purpose::STANDARD.encode(&raw)
+    );
+    let tamper_err = crypto_dpapi::dpapi_decrypt_secret(&tampered)
+        .expect_err("tampered DPAPI ciphertext must be rejected");
+    assert!(
+        tamper_err.contains("dpapi_unprotect_failed"),
+        "got: {tamper_err}"
+    );
+
+    // 非 v3 前缀、空载荷与非法 Base64 必须拒绝
+    for bad_prefix in ["", "plain-text", "enc::v1::AAAA", "enc::v2::AAAA"] {
+        let err = crypto_dpapi::dpapi_decrypt_secret(bad_prefix)
+            .expect_err("non-v3 prefix must be rejected");
+        assert!(err.contains("dpapi_invalid_prefix"), "got: {err}");
+    }
+    assert_eq!(
+        crypto_dpapi::dpapi_decrypt_secret(crypto_dpapi::DPAPI_PREFIX_V3).unwrap_err(),
+        "dpapi_empty_ciphertext"
+    );
+    assert_eq!(
+        crypto_dpapi::dpapi_decrypt_secret("enc::v3::!!!not-base64!!!").unwrap_err(),
+        "dpapi_invalid_base64"
+    );
+
+    // Tauri 命令往返校验
+    let cmd_cipher = dpapi_encrypt_secret_cmd(secret.to_string())
+        .await
+        .expect("dpapi_encrypt_secret_cmd ok");
+    assert!(cmd_cipher.starts_with(crypto_dpapi::DPAPI_PREFIX_V3));
+    let cmd_plain = dpapi_decrypt_secret_cmd(cmd_cipher)
+        .await
+        .expect("dpapi_decrypt_secret_cmd ok");
+    assert_eq!(cmd_plain, secret);
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn dpapi_returns_unsupported_platform_on_non_windows() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    assert!(!crypto_dpapi::is_dpapi_supported());
+    assert_eq!(
+        crypto_dpapi::dpapi_encrypt_secret("sk-secret").unwrap_err(),
+        "dpapi_unsupported_platform"
+    );
+    assert_eq!(
+        crypto_dpapi::dpapi_decrypt_secret("enc::v3::AQID").unwrap_err(),
+        "dpapi_unsupported_platform"
+    );
+    assert_eq!(
+        dpapi_encrypt_secret_cmd("sk-secret".to_string())
+            .await
+            .unwrap_err(),
+        "dpapi_unsupported_platform"
+    );
+    assert_eq!(
+        dpapi_decrypt_secret_cmd("enc::v3::AQID".to_string())
+            .await
+            .unwrap_err(),
+        "dpapi_unsupported_platform"
+    );
+}

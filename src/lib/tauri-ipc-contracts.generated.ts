@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 197 as const
+export const TAURI_IPC_COMMAND_COUNT = 208 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -73,6 +73,9 @@ export const TAURI_IPC_COMMANDS = [
   "cursor_proxy_stop",
   "delete_file",
   "delete_style_exemplar",
+  "dpapi_decrypt_secret_cmd",
+  "dpapi_encrypt_secret_cmd",
+  "dpapi_is_supported_cmd",
   "export_backup",
   "export_novel_docx",
   "export_novel_epub",
@@ -83,6 +86,7 @@ export const TAURI_IPC_COMMANDS = [
   "find_related_wiki_pages",
   "fs_pick_open",
   "fs_pick_save",
+  "get_air_gap_mode",
   "get_app_runtime_info",
   "get_device_fingerprint_cmd",
   "get_device_key_material_v2_cmd",
@@ -97,6 +101,12 @@ export const TAURI_IPC_COMMANDS = [
   "load_style_exemplars",
   "log_diagnostic",
   "mark_style_exemplar",
+  "mcp_clipper_allowed_extensions_add",
+  "mcp_clipper_allowed_extensions_get",
+  "mcp_clipper_allowed_extensions_remove",
+  "mcp_clipper_get_pairing_token",
+  "mcp_clipper_rotate_token",
+  "mcp_clipper_token_status",
   "mcp_remote_close",
   "mcp_remote_connect",
   "mcp_remote_delete_credential",
@@ -145,6 +155,7 @@ export const TAURI_IPC_COMMANDS = [
   "secret_available",
   "secret_delete",
   "secret_put",
+  "set_air_gap_mode",
   "set_proxy_env",
   "skill_bundle_add_trusted_publisher",
   "skill_bundle_export",
@@ -211,7 +222,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (171 types transitively referenced by IPC commands)
+// Rust Serde DTOs (172 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -1188,9 +1199,16 @@ export interface SafeHttpRequest {
   "headers"?: [string, string][] | null
   "bodyBase64"?: string | null
   "timeoutMs"?: number | null
+  "vaultAuth"?: SafeHttpVaultAuth | null
 }
 
 export type SafeHttpStreamEvent = { "event": "headers"; "status": number; "statusText": string; "finalUrl": string; "headers": [string, string][] } | { "event": "chunk"; "dataBase64": string } | { "event": "end" } | { "event": "error"; "message": string }
+
+export interface SafeHttpVaultAuth {
+  "vaultKey": string
+  "headerName": string
+  "valuePrefix"?: string | null
+}
 
 export interface SafeWebPageResponse {
   "status": number
@@ -1667,7 +1685,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (197 commands)
+// Tauri IPC Command Contract Map (208 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1735,6 +1753,9 @@ export interface TauriIpcCommandContracts {
   "cursor_proxy_stop": { args: Record<string, never>; result: void }
   "delete_file": { args: { "path": string; "expectedContent"?: string | null }; result: void }
   "delete_style_exemplar": { args: { "projectPath": string; "exemplarId": string }; result: void }
+  "dpapi_decrypt_secret_cmd": { args: { "ciphertext": string }; result: string }
+  "dpapi_encrypt_secret_cmd": { args: { "plaintext": string }; result: string }
+  "dpapi_is_supported_cmd": { args: Record<string, never>; result: boolean }
   "export_backup": { args: { "params": ExportParams }; result: ExportResult }
   "export_novel_docx": { args: { "chapters": NovelChapter[]; "exportPath": string }; result: DocxExportResult }
   "export_novel_epub": { args: { "chapters": NovelChapter[]; "exportPath": string; "meta"?: EpubMeta | null }; result: EpubExportResult }
@@ -1745,6 +1766,7 @@ export interface TauriIpcCommandContracts {
   "find_related_wiki_pages": { args: { "projectPath": string; "sourceName": string }; result: string[] }
   "fs_pick_open": { args: { "options"?: FsPickOpenOptions | null }; result: FsPickOpenResult | null }
   "fs_pick_save": { args: { "options"?: FsPickSaveOptions | null }; result: string | null }
+  "get_air_gap_mode": { args: Record<string, never>; result: boolean }
   "get_app_runtime_info": { args: Record<string, never>; result: AppRuntimeInfo }
   "get_device_fingerprint_cmd": { args: Record<string, never>; result: string }
   "get_device_key_material_v2_cmd": { args: Record<string, never>; result: string }
@@ -1759,6 +1781,12 @@ export interface TauriIpcCommandContracts {
   "load_style_exemplars": { args: { "projectPath": string }; result: StyleExemplarRecord[] }
   "log_diagnostic": { args: { "message": string; "level"?: string | null }; result: void }
   "mark_style_exemplar": { args: { "projectPath": string; "mark": MarkStyleExemplarInput }; result: void }
+  "mcp_clipper_allowed_extensions_add": { args: { "extensionId": string }; result: string[] }
+  "mcp_clipper_allowed_extensions_get": { args: Record<string, never>; result: string[] }
+  "mcp_clipper_allowed_extensions_remove": { args: { "extensionId": string }; result: string[] }
+  "mcp_clipper_get_pairing_token": { args: Record<string, never>; result: string }
+  "mcp_clipper_rotate_token": { args: Record<string, never>; result: McpTokenStatus }
+  "mcp_clipper_token_status": { args: Record<string, never>; result: McpTokenStatus }
   "mcp_remote_close": { args: { "projectPath"?: string | null; "serverId": string }; result: boolean }
   "mcp_remote_connect": { args: { "projectPath": string; "serverId": string; "transport"?: string | null; "endpoint"?: string | null }; result: RemoteSession }
   "mcp_remote_delete_credential": { args: { "serverId": string }; result: boolean }
@@ -1807,6 +1835,7 @@ export interface TauriIpcCommandContracts {
   "secret_available": { args: Record<string, never>; result: boolean }
   "secret_delete": { args: { "service": string; "account": string }; result: boolean }
   "secret_put": { args: { "service": string; "account": string; "secret": string }; result: string }
+  "set_air_gap_mode": { args: { "enabled": boolean }; result: boolean }
   "set_proxy_env": { args: { "config": ProxyConfig }; result: string }
   "skill_bundle_add_trusted_publisher": { args: { "destRoot"?: string | null; "publisherId": string; "keyId": string; "publicKeyBase64": string; "confirmed": boolean }; result: TrustedPublisherKey[] }
   "skill_bundle_export": { args: { "skillIds": string[]; "sourceRoot": string; "destPath": string }; result: SkillBundleExportResult }

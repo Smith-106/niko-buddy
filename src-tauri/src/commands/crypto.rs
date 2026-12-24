@@ -20,6 +20,8 @@
 //! - Primary desktop credential storage MUST use the OS keyring (`credential_vault`), and
 //!   app-lock passphrase verification must use the salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
 
+use super::crypto_dpapi;
+
 use crate::err_ctx::ResultCtxExt;
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
@@ -313,6 +315,41 @@ pub async fn get_device_key_material_v2_cmd<R: tauri::Runtime>(
         let app_data_dir = app.path().app_data_dir().ctx("无法获取 app_data_dir")?;
         crate::panic_guard::run_guarded_blocking("get_device_key_material_v2_cmd", move || {
             get_device_key_material_v2_in_dir(&app_data_dir)
+        })
+        .await
+    })
+    .await
+}
+
+/// Return whether current-user Windows DPAPI fallback encryption (`enc::v3::`) is supported.
+#[tauri::command]
+pub async fn dpapi_is_supported_cmd() -> Result<bool, String> {
+    crate::panic_guard::run_guarded_async("dpapi_is_supported_cmd", async move {
+        Ok(crypto_dpapi::is_dpapi_supported())
+    })
+    .await
+}
+
+/// Encrypt a secret using current-user Windows DPAPI (`enc::v3::`).
+#[tauri::command]
+pub async fn dpapi_encrypt_secret_cmd(plaintext: String) -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("dpapi_encrypt_secret_cmd", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("dpapi_encrypt_secret_cmd", move || {
+            crypto_dpapi::dpapi_encrypt_secret(&plaintext)
+        })
+        .await
+    })
+    .await
+}
+
+/// Decrypt a current-user Windows DPAPI ciphertext (`enc::v3::`).
+#[tauri::command]
+pub async fn dpapi_decrypt_secret_cmd(ciphertext: String) -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("dpapi_decrypt_secret_cmd", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("dpapi_decrypt_secret_cmd", move || {
+            crypto_dpapi::dpapi_decrypt_secret(&ciphertext)
         })
         .await
     })

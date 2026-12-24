@@ -56,12 +56,14 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     useWikiStore: (
       selector: (s: {
         project: { path: string; name: string } | null
+        offlineMode: boolean
         setActiveView: typeof mocks.setActiveView
         setActiveSettingsCategory: typeof mocks.setActiveSettingsCategory
       }) => unknown,
     ) =>
       selector({
         project: mocks.project,
+        offlineMode: false,
         setActiveView: mocks.setActiveView,
         setActiveSettingsCategory: mocks.setActiveSettingsCategory,
       }),
@@ -116,11 +118,12 @@ afterEach(() => {
 })
 
 describe("DataManagementSection", () => {
-  it("renders header, export/import cards, full strategy checked, enabled buttons", () => {
+  it("renders header, export/import cards, privacy policy section, full strategy checked, enabled buttons", () => {
     render(<DataManagementSection />)
     expect(screen.getByText("settings.sections.dataManagement.title")).toBeInTheDocument()
     expect(screen.getByText("settings.sections.dataManagement.exportTitle")).toBeInTheDocument()
     expect(screen.getByText("settings.sections.dataManagement.importTitle")).toBeInTheDocument()
+    expect(screen.getByTestId("privacy-policy-section")).toBeInTheDocument()
     expect(screen.getByText("settings.sections.dataManagement.securityWarning")).toBeInTheDocument()
     const fullRadio = screen.getByRole("radio", { name: "settings.sections.dataManagement.importStrategyFull" }) as HTMLInputElement
     expect(fullRadio.checked).toBe(true)

@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +33,14 @@ use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 const MAX_REDIRECT_HOPS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 15 * 60 * 1000;
+const MAX_VAULT_AUTH_PREFIX_LEN: usize = 32;
+const VAULT_AUTH_ALLOWED_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-goog-api-key",
+    "x-auth-token",
+];
 const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -41,6 +50,21 @@ const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
     "x-goog-api-key",
     "x-auth-token",
 ];
+
+static AIR_GAP_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Returns whether Rust transport-layer physical Air-Gap / offline blocking is enabled.
+pub fn is_air_gap_mode_enabled() -> bool {
+    AIR_GAP_MODE.load(Ordering::Acquire)
+}
+
+/// Sets Rust transport-layer physical Air-Gap / offline blocking.
+///
+/// When enabled, only strict loopback hosts (`localhost` / `127.0.0.0/8` / `[::1]`) are allowed;
+/// all public HTTPS and non-loopback LAN/RFC1918/mDNS targets are physically rejected.
+pub fn set_air_gap_mode_enabled(enabled: bool) {
+    AIR_GAP_MODE.store(enabled, Ordering::Release);
+}
 
 #[derive(Default)]
 pub struct SafeHttpState {
@@ -80,6 +104,14 @@ impl SafeHttpState {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SafeHttpVaultAuth {
+    pub vault_key: String,
+    pub header_name: String,
+    pub value_prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SafeHttpRequest {
     pub request_id: String,
     pub url: String,
@@ -87,6 +119,8 @@ pub struct SafeHttpRequest {
     pub headers: Option<Vec<(String, String)>>,
     pub body_base64: Option<String>,
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub vault_auth: Option<SafeHttpVaultAuth>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -405,6 +439,11 @@ async fn resolve_and_validate_addrs_dyn(
 
     for addr in &resolved {
         let ip = addr.ip();
+        if is_air_gap_mode_enabled() && !ip.is_loopback() {
+            return Err(format!(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound request to {domain}."
+            ));
+        }
         if validated.is_local_http {
             if !is_allowed_local_http_ip(ip) {
                 return Err(format!(
@@ -526,12 +565,190 @@ where
     execute_safe_http_request_dyn(req, &mut boxed, &mut emit).await
 }
 
+/// Enforces physical Air-Gap / offline transport blocking for a request hop.
+///
+/// When Air-Gap mode is active, only strict loopback hosts (`localhost`, `127.0.0.0/8`, `[::1]`)
+/// are permitted; every public HTTPS host and non-loopback LAN/RFC1918/mDNS host is rejected.
+fn enforce_air_gap_policy(validated: &ValidatedOutboundUrl) -> Result<(), String> {
+    if !is_air_gap_mode_enabled() {
+        return Ok(());
+    }
+    let raw_host = validated
+        .url
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            "[SEC-AIRGAP] Air-gap/offline mode is enabled: URL missing hostname.".to_string()
+        })?;
+    if !is_loopback_http_hostname(raw_host) {
+        return Err(format!(
+            "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound request to {raw_host}."
+        ));
+    }
+    Ok(())
+}
+
+/// Strictly resolves a `vault_auth` descriptor into a `(header_name, header_value)` pair.
+///
+/// Fail-closed invariants:
+/// 1. Only `llm-key:*` vault keys without control chars/whitespace/path separators are permitted.
+/// 2. Only explicit auth header names (`VAULT_AUTH_ALLOWED_HEADERS`) are accepted.
+/// 3. Optional `value_prefix` must be <= 32 bytes and contain no `\r`/`\n`/control characters.
+/// 4. Missing/empty vault entries or invalid header characters fail without leaking plaintext.
+pub(crate) fn resolve_vault_auth_header(
+    auth: &SafeHttpVaultAuth,
+) -> Result<(String, String), String> {
+    let key = auth.vault_key.as_str();
+    if !key.starts_with("llm-key:")
+        || key.len() <= "llm-key:".len()
+        || key.chars().any(|c| c.is_control() || c.is_whitespace())
+        || key.contains('/')
+        || key.contains('\\')
+    {
+        return Err(
+            "[SEC-VAULT-AUTH] Rejected unauthorized or malformed vault_key (only 'llm-key:*' is allowed)."
+                .to_string(),
+        );
+    }
+    crate::credential_vault::validate_webview_vault_key(key)?;
+
+    let normalized_header = auth.header_name.trim().to_ascii_lowercase();
+    if !VAULT_AUTH_ALLOWED_HEADERS.contains(&normalized_header.as_str()) {
+        let safe_name: String = auth
+            .header_name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        return Err(format!(
+            "[SEC-VAULT-AUTH] Header '{safe_name}' is not allowed for vault_auth injection."
+        ));
+    }
+
+    let prefix = match auth.value_prefix.as_deref() {
+        Some(p) => {
+            if p.len() > MAX_VAULT_AUTH_PREFIX_LEN
+                || p.chars().any(|c| c == '\r' || c == '\n' || c.is_control())
+            {
+                return Err(
+                    "[SEC-VAULT-AUTH] Invalid value_prefix (must be <= 32 bytes without control characters)."
+                        .to_string(),
+                );
+            }
+            p
+        }
+        None => "",
+    };
+
+    let secret = crate::credential_vault::vault_get_secret(key.to_string())
+        .map_err(|err| format!("[SEC-VAULT-AUTH] Failed to read vault credential: {err}"))?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("[SEC-VAULT-AUTH] Vault credential '{key}' is missing or empty."))?;
+    if secret
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c.is_control())
+    {
+        return Err(
+            "[SEC-VAULT-AUTH] Vault credential contains invalid header control characters."
+                .to_string(),
+        );
+    }
+
+    let header_value = format!("{prefix}{secret}");
+    reqwest::header::HeaderValue::from_str(&header_value).map_err(|_| {
+        "[SEC-VAULT-AUTH] Resolved vault credential cannot be encoded as a valid HTTP header value."
+            .to_string()
+    })?;
+    Ok((normalized_header, header_value))
+}
+
+fn apply_vault_auth_header(
+    headers: &mut Vec<(String, String)>,
+    header_name: String,
+    header_value: String,
+) {
+    headers.retain(|(name, _)| !name.trim().eq_ignore_ascii_case(&header_name));
+    headers.push((header_name, header_value));
+}
+
+fn build_hop_request(
+    client: &reqwest::Client,
+    current_method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let method = reqwest::Method::from_bytes(current_method.as_bytes())
+        .ctx_fmt(format_args!("Invalid HTTP method '{current_method}'"))?;
+    let mut request_builder = client.request(method, url);
+    for (name, value) in headers {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            continue;
+        }
+        let header_name = reqwest::header::HeaderName::from_bytes(trimmed_name.as_bytes())
+            .ctx_fmt(format_args!("Invalid header name '{trimmed_name}'"))?;
+        let header_val = reqwest::header::HeaderValue::from_str(value)
+            .ctx_fmt(format_args!("Invalid header value for '{trimmed_name}'"))?;
+        request_builder = request_builder.header(header_name, header_val);
+    }
+    if let Some(body_bytes) = body {
+        request_builder = request_builder.body(body_bytes.to_vec());
+    }
+    Ok(request_builder)
+}
+
+async fn stream_http_response(
+    mut response: reqwest::Response,
+    final_url: String,
+    emit: &mut (dyn FnMut(SafeHttpStreamEvent) -> Result<(), String> + Send),
+) -> Result<(), String> {
+    let status = response.status();
+    let status_code = status.as_u16();
+    let mut resp_headers: Vec<(String, String)> = Vec::new();
+    for (k, v) in response.headers().iter() {
+        if let Ok(s) = v.to_str() {
+            resp_headers.push((k.as_str().to_string(), s.to_string()));
+        }
+    }
+    emit(SafeHttpStreamEvent::Headers {
+        status: status_code,
+        status_text: status.canonical_reason().unwrap_or("").to_string(),
+        final_url,
+        headers: resp_headers,
+    })?;
+
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(e) => {
+                return Err(format!(
+                    "network error reading response body: {}",
+                    e.without_url()
+                ));
+            }
+        };
+        if !chunk.is_empty() {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&chunk);
+            emit(SafeHttpStreamEvent::Chunk {
+                data_base64: encoded,
+            })?;
+        }
+    }
+    emit(SafeHttpStreamEvent::End)
+}
+
 async fn execute_safe_http_request_dyn(
     req: SafeHttpRequest,
     resolver: &mut (dyn FnMut(String, u16) -> BoxedDnsFuture + Send),
     emit: &mut (dyn FnMut(SafeHttpStreamEvent) -> Result<(), String> + Send),
 ) -> Result<(), String> {
     let mut current_validated = validate_outbound_url_policy(&req.url)?;
+    enforce_air_gap_policy(&current_validated)?;
+
     let mut current_method = req
         .method
         .as_deref()
@@ -539,6 +756,14 @@ async fn execute_safe_http_request_dyn(
         .trim()
         .to_ascii_uppercase();
     let mut current_headers = req.headers.unwrap_or_default();
+    if let Some(vault_auth) = req.vault_auth {
+        let (hdr_name, hdr_val) =
+            crate::panic_guard::run_guarded_blocking("safe_http_vault_auth", move || {
+                resolve_vault_auth_header(&vault_auth)
+            })
+            .await?;
+        apply_vault_auth_header(&mut current_headers, hdr_name, hdr_val);
+    }
     let mut current_body = match req.body_base64 {
         Some(b64) if !b64.is_empty() => Some(
             base64::engine::general_purpose::STANDARD
@@ -549,6 +774,7 @@ async fn execute_safe_http_request_dyn(
     };
 
     for hop in 0..=MAX_REDIRECT_HOPS {
+        enforce_air_gap_policy(&current_validated)?;
         let use_proxy = should_use_proxy_for_url(&current_validated);
         let pinned = if use_proxy {
             validate_proxy_hop_policy(&current_validated)?;
@@ -557,26 +783,15 @@ async fn execute_safe_http_request_dyn(
             resolve_and_validate_addrs_dyn(&current_validated, resolver).await?
         };
         let client = build_hop_client(&current_validated, pinned.as_deref(), req.timeout_ms)?;
+        let request_builder = build_hop_request(
+            &client,
+            &current_method,
+            current_validated.url.as_str(),
+            &current_headers,
+            current_body.as_deref(),
+        )?;
 
-        let method = reqwest::Method::from_bytes(current_method.as_bytes())
-            .ctx_fmt(format_args!("Invalid HTTP method '{current_method}'"))?;
-        let mut request_builder = client.request(method, current_validated.url.as_str());
-        for (name, value) in &current_headers {
-            let trimmed_name = name.trim();
-            if trimmed_name.is_empty() {
-                continue;
-            }
-            let header_name = reqwest::header::HeaderName::from_bytes(trimmed_name.as_bytes())
-                .ctx_fmt(format_args!("Invalid header name '{trimmed_name}'"))?;
-            let header_val = reqwest::header::HeaderValue::from_str(value)
-                .ctx_fmt(format_args!("Invalid header value for '{trimmed_name}'"))?;
-            request_builder = request_builder.header(header_name, header_val);
-        }
-        if let Some(body_bytes) = current_body.as_ref() {
-            request_builder = request_builder.body(body_bytes.clone());
-        }
-
-        let mut response = match request_builder.send().await {
+        let response = match request_builder.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 return Err(format!(
@@ -586,33 +801,27 @@ async fn execute_safe_http_request_dyn(
             }
         };
 
-        let status = response.status();
-        let status_code = status.as_u16();
+        let status_code = response.status().as_u16();
         let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if is_redirect {
             if let Some(location_val) = response.headers().get(reqwest::header::LOCATION) {
-                let location_str = match location_val.to_str() {
-                    Ok(s) => s,
-                    Err(_) => {
-                        return Err(
-                            "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
-                        );
-                    }
-                };
+                let location_str = location_val.to_str().map_err(|_| {
+                    "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
+                })?;
                 if hop >= MAX_REDIRECT_HOPS {
                     return Err(format!(
                         "[SEC-02] Too many redirects (max {MAX_REDIRECT_HOPS})."
                     ));
                 }
-                let next_url = match current_validated.url.join(location_str.trim()) {
-                    Ok(url) => url,
-                    Err(_) => {
-                        return Err(format!(
+                let next_url = current_validated
+                    .url
+                    .join(location_str.trim())
+                    .map_err(|_| {
+                        format!(
                             "[SEC-02] Invalid redirect Location: {}",
                             location_str.chars().take(120).collect::<String>()
-                        ));
-                    }
-                };
+                        )
+                    })?;
                 let next_validated = validate_redirect_hop(&current_validated, &next_url)?;
                 let cross_origin = is_cross_origin(&current_validated.url, &next_validated.url);
                 let downgrade_to_get = status_code == 303
@@ -628,39 +837,7 @@ async fn execute_safe_http_request_dyn(
             }
         }
 
-        let mut resp_headers: Vec<(String, String)> = Vec::new();
-        for (k, v) in response.headers().iter() {
-            if let Ok(s) = v.to_str() {
-                resp_headers.push((k.as_str().to_string(), s.to_string()));
-            }
-        }
-        emit(SafeHttpStreamEvent::Headers {
-            status: status_code,
-            status_text: status.canonical_reason().unwrap_or("").to_string(),
-            final_url: current_validated.url.to_string(),
-            headers: resp_headers,
-        })?;
-
-        loop {
-            let chunk = match response.chunk().await {
-                Ok(Some(c)) => c,
-                Ok(None) => break,
-                Err(e) => {
-                    return Err(format!(
-                        "network error reading response body: {}",
-                        e.without_url()
-                    ));
-                }
-            };
-            if !chunk.is_empty() {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(&chunk);
-                emit(SafeHttpStreamEvent::Chunk {
-                    data_base64: encoded,
-                })?;
-            }
-        }
-        emit(SafeHttpStreamEvent::End)?;
-        return Ok(());
+        return stream_http_response(response, current_validated.url.to_string(), emit).await;
     }
 
     Err(format!(
@@ -711,6 +888,25 @@ pub async fn safe_http_cancel(
 ) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("safe_http_cancel", async move {
         Ok(state.cancel(&request_id))
+    })
+    .await
+}
+
+/// Updates the Rust transport-layer physical Air-Gap gate.
+#[tauri::command]
+pub async fn set_air_gap_mode(enabled: bool) -> Result<bool, String> {
+    crate::panic_guard::run_guarded_async("set_air_gap_mode", async move {
+        set_air_gap_mode_enabled(enabled);
+        Ok(is_air_gap_mode_enabled())
+    })
+    .await
+}
+
+/// Returns whether the Rust transport-layer physical Air-Gap gate is currently active.
+#[tauri::command]
+pub async fn get_air_gap_mode() -> Result<bool, String> {
+    crate::panic_guard::run_guarded_async("get_air_gap_mode", async move {
+        Ok(is_air_gap_mode_enabled())
     })
     .await
 }

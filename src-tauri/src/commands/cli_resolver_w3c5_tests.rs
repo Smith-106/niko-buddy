@@ -246,4 +246,144 @@ mod unix_w3c5 {
         assert!(is_powershell_script_path(Path::new(" \"script.ps1 \" ")));
         assert!(!is_powershell_script_path(Path::new("agent")));
     }
+
+    #[test]
+    fn g24_unix_rejects_dangling_symlink_cwd_hijack_and_temp_dir_on_path() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let _restore_path = RestoreEnv::new("PATH");
+        let _restore_shell = RestoreEnv::new("SHELL");
+        let tmp = TempDir::new("g24-sec");
+
+        // 1. 悬空符号链接必须被 validate_resolved_cli_binary 与 build_safe_cli_command 拒绝
+        let dangling = tmp.0.join("dangling-cli");
+        std::os::unix::fs::symlink(tmp.0.join("missing-target-xyz"), &dangling)
+            .expect("create dangling symlink");
+        let dang_err = validate_resolved_cli_binary(&dangling, None)
+            .expect_err("dangling symlink must be rejected");
+        assert!(dang_err.contains("dangling symlink"), "got: {dang_err}");
+        let dang_cmd_err = build_safe_cli_command(&dangling, &[], None)
+            .expect_err("build_safe_cli_command must reject dangling symlink");
+        assert!(
+            dang_cmd_err.contains("dangling symlink"),
+            "got: {dang_cmd_err}"
+        );
+
+        // 2. 符号链接指向危险脚本垫片（.vbs / .js / .hta 等）同样拒绝
+        let evil_vbs = tmp.0.join("hidden.vbs");
+        std::fs::write(&evil_vbs, "WScript.Echo 1\n").expect("write vbs");
+        let vbs_link = tmp.0.join("disguised-vbs-cli");
+        std::os::unix::fs::symlink(&evil_vbs, &vbs_link).expect("symlink to vbs");
+        let vbs_err = build_safe_cli_command(&vbs_link, &[], None)
+            .expect_err("symlink resolving to .vbs must be rejected");
+        assert!(vbs_err.contains("dangerous script shim"), "got: {vbs_err}");
+
+        // 3. PATH 劫持：fake_cwd 位于 PATH 首位时，仅存在 fake_cwd 下同名文件必须被拒；
+        //    若后续 safe_bin 存在合法文件则跳过 fake_cwd 返回 safe_bin；
+        //    开启 reject_direct_temp_dir=true 时，落于 temp_dir 的二进制必须被拒。
+        let fake_cwd = tmp.0.join("untrusted-project");
+        let safe_bin = tmp.0.join("safe-bin");
+        std::fs::create_dir_all(&fake_cwd).expect("mkdir fake_cwd");
+        std::fs::create_dir_all(&safe_bin).expect("mkdir safe_bin");
+        let tool_name = format!("niko-g24-hijack-{}", uuid::Uuid::new_v4().simple());
+        let _cwd_evil = write_exec_script(&fake_cwd, &tool_name, "#!/bin/sh\nexit 0\n");
+
+        std::env::set_var("SHELL", "/nonexistent-g24-shell/sh");
+        std::env::set_var("PATH", fake_cwd.as_os_str());
+        let only_cwd_err =
+            find_cli_command_uncached_with_policy(&tool_name, &[], Some(&fake_cwd), false)
+                .expect_err("binary found only in cwd must be rejected");
+        assert!(
+            only_cwd_err.contains("working directory"),
+            "got: {only_cwd_err}"
+        );
+
+        let real_tool = write_exec_script(&safe_bin, &tool_name, "#!/bin/sh\nexit 0\n");
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fake_cwd.display(), safe_bin.display()),
+        );
+        let skipped_cwd =
+            find_cli_command_uncached_with_policy(&tool_name, &[], Some(&fake_cwd), false)
+                .expect("should skip cwd hijack and resolve safe_bin");
+        assert_eq!(skipped_cwd, real_tool);
+
+        let temp_rejected =
+            find_cli_command_uncached_with_policy(&tool_name, &[], Some(&fake_cwd), true)
+                .expect_err("production policy must reject binary inside temp_dir");
+        assert!(
+            temp_rejected.contains("temporary directory"),
+            "got: {temp_rejected}"
+        );
+    }
+}
+
+#[cfg(windows)]
+mod windows_g24 {
+    use super::*;
+
+    struct RestorePath(Option<std::ffi::OsString>);
+    impl Drop for RestorePath {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("PATH", v),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+
+    #[test]
+    fn g24_windows_find_cli_command_rejects_cwd_hijack_and_temp_dir_policy() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let _restore_path = RestorePath(std::env::var_os("PATH"));
+
+        let base = std::env::temp_dir().join(format!(
+            "nb-cli-res-g24-win-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fake_cwd = base.join("untrusted-project");
+        let safe_bin = base.join("safe-bin");
+        std::fs::create_dir_all(&fake_cwd).expect("mkdir fake_cwd");
+        std::fs::create_dir_all(&safe_bin).expect("mkdir safe_bin");
+
+        let tool = format!("niko-g24-win-{}", uuid::Uuid::new_v4().simple());
+        let cmd_name = format!("{tool}.cmd");
+        std::fs::write(fake_cwd.join(&cmd_name), "@echo off\r\n").expect("write cwd cmd");
+
+        // 1. PATH 仅包含 fake_cwd 时，必须拒绝（防止 CWD PATH 劫持）
+        std::env::set_var("PATH", fake_cwd.as_os_str());
+        let only_cwd_err = find_cli_command_uncached_with_policy(
+            &tool,
+            std::slice::from_ref(&cmd_name),
+            Some(&fake_cwd),
+            false,
+        )
+        .expect_err("binary in cwd must be rejected");
+        assert!(
+            only_cwd_err.contains("working directory"),
+            "got: {only_cwd_err}"
+        );
+
+        // 2. fake_cwd 排在 safe_bin 之前时，自动跳过 fake_cwd 并解析 safe_bin
+        let real_cmd = safe_bin.join(&cmd_name);
+        std::fs::write(&real_cmd, "@echo off\r\n").expect("write safe cmd");
+        let joined = std::env::join_paths([&fake_cwd, &safe_bin]).expect("join paths");
+        std::env::set_var("PATH", &joined);
+        let resolved = find_cli_command_uncached_with_policy(
+            &tool,
+            std::slice::from_ref(&cmd_name),
+            Some(&fake_cwd),
+            false,
+        )
+        .expect("should skip cwd hijack and resolve safe_bin");
+        assert_eq!(resolved, real_cmd);
+
+        // 3. 生产策略（reject_direct_temp_dir = true）拒绝落于 temp_dir 的可执行文件
+        std::env::set_var("PATH", safe_bin.as_os_str());
+        let temp_err =
+            find_cli_command_uncached_with_policy(&tool, &[cmd_name], Some(&fake_cwd), true)
+                .expect_err("production policy must reject binary inside temp_dir");
+        assert!(temp_err.contains("temporary directory"), "got: {temp_err}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

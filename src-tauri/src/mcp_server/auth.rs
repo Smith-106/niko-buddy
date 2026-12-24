@@ -35,6 +35,9 @@ pub const REVIEWER_TOKEN_VAULT_KEY: &str = "mcp-server:bearer-token:reviewer";
 pub const ARCHITECT_TOKEN_VAULT_KEY: &str = "mcp-server:bearer-token:architect";
 pub const FULL_LEGACY_TOKEN_VAULT_KEY: &str = "mcp-server:bearer-token:full-legacy";
 
+/// Web Clipper 最小权限专属 Bearer token 在 OS 凭据库中的逻辑键（位于 `mcp-server:` 保留命名空间内）。
+pub const CLIPPER_TOKEN_VAULT_KEY: &str = "mcp-server:bearer-token:clipper";
+
 /// 返回指定 `ToolProfile` 对应的 OS 凭据库逻辑键。
 pub fn vault_key_for_profile(profile: ToolProfile) -> &'static str {
     match profile {
@@ -228,6 +231,18 @@ pub fn verify_authorization(header: Option<&str>, expected: &str) -> bool {
     }
     match parse_bearer(header) {
         Some(provided) => tokens_match(provided, expected),
+        None => false,
+    }
+}
+
+/// 校验 Web Clipper 专属 `Authorization` Bearer 头（常量时间比对；空或纯空白预期令牌一律 fail-closed）。
+pub fn verify_clipper_authorization(header: Option<&str>, expected: &str) -> bool {
+    let trimmed = expected.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match parse_bearer(header) {
+        Some(provided) => tokens_match(provided, trimmed),
         None => false,
     }
 }
@@ -496,6 +511,149 @@ pub fn rotate_profile_tokens() -> Result<ProfileTokens, String> {
     let mut put = vault_put_secret;
     let mut delete = vault_delete_secret;
     rotate_profile_tokens_with_dyn(&mut put, &mut delete)
+}
+
+fn collect_forbidden_mcp_tokens(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let mut forbidden = Vec::with_capacity(5);
+    for profile in ToolProfile::ALL {
+        if let Some(tok) =
+            get(vault_key_for_profile(profile).to_string())?.filter(|s| !s.trim().is_empty())
+        {
+            forbidden.push(tok);
+        }
+    }
+    if let Some(legacy) = get(LEGACY_TOKEN_VAULT_KEY.to_string())?.filter(|s| !s.trim().is_empty())
+    {
+        forbidden.push(legacy);
+    }
+    Ok(forbidden)
+}
+
+fn generate_distinct_clipper_token_with_dyn(
+    forbidden: &[String],
+    gen_token: &mut dyn FnMut() -> String,
+) -> Result<String, String> {
+    for _ in 0..8 {
+        let candidate = gen_token();
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        let collides = forbidden
+            .iter()
+            .any(|f| tokens_match(&candidate, f) || tokens_match(candidate.trim(), f.trim()));
+        if !collides {
+            return Ok(candidate);
+        }
+    }
+    Err("[mcp_server] failed to generate distinct clipper bearer token".to_string())
+}
+
+#[cfg(test)]
+fn read_clipper_token_with<G>(mut get: G) -> Result<Option<String>, String>
+where
+    G: FnMut(String) -> Result<Option<String>, String>,
+{
+    read_clipper_token_with_dyn(&mut get)
+}
+
+fn read_clipper_token_with_dyn(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    let _guard = lock_recover(&TOKEN_LOCK);
+    Ok(get(CLIPPER_TOKEN_VAULT_KEY.to_string())?.filter(|s| !s.trim().is_empty()))
+}
+
+#[cfg(test)]
+fn load_or_create_clipper_token_with_gen<G, P, F>(
+    mut get: G,
+    mut put: P,
+    mut gen_token: F,
+) -> Result<String, String>
+where
+    G: FnMut(String) -> Result<Option<String>, String>,
+    P: FnMut(String, String) -> Result<String, String>,
+    F: FnMut() -> String,
+{
+    load_or_create_clipper_token_with_gen_dyn(&mut get, &mut put, &mut gen_token)
+}
+
+fn load_or_create_clipper_token_with_gen_dyn(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+    put: &mut dyn FnMut(String, String) -> Result<String, String>,
+    gen_token: &mut dyn FnMut() -> String,
+) -> Result<String, String> {
+    let _guard = lock_recover(&TOKEN_LOCK);
+    let forbidden = collect_forbidden_mcp_tokens(get)?;
+    if let Some(existing) =
+        get(CLIPPER_TOKEN_VAULT_KEY.to_string())?.filter(|s| !s.trim().is_empty())
+    {
+        if forbidden
+            .iter()
+            .any(|f| tokens_match(&existing, f) || tokens_match(existing.trim(), f.trim()))
+        {
+            return Err(
+                "[mcp_server] clipper bearer token collides with MCP profile token; rotate clipper token to recover"
+                    .to_string(),
+            );
+        }
+        return Ok(existing);
+    }
+    let next = generate_distinct_clipper_token_with_dyn(&forbidden, gen_token)?;
+    let _ = put(CLIPPER_TOKEN_VAULT_KEY.to_string(), next.clone())?;
+    Ok(next)
+}
+
+#[cfg(test)]
+fn rotate_clipper_token_with_gen<G, P, F>(
+    mut get: G,
+    mut put: P,
+    mut gen_token: F,
+) -> Result<String, String>
+where
+    G: FnMut(String) -> Result<Option<String>, String>,
+    P: FnMut(String, String) -> Result<String, String>,
+    F: FnMut() -> String,
+{
+    rotate_clipper_token_with_gen_dyn(&mut get, &mut put, &mut gen_token)
+}
+
+fn rotate_clipper_token_with_gen_dyn(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+    put: &mut dyn FnMut(String, String) -> Result<String, String>,
+    gen_token: &mut dyn FnMut() -> String,
+) -> Result<String, String> {
+    let _guard = lock_recover(&TOKEN_LOCK);
+    let mut forbidden = collect_forbidden_mcp_tokens(get)?;
+    if let Some(prev) = get(CLIPPER_TOKEN_VAULT_KEY.to_string())?.filter(|s| !s.trim().is_empty()) {
+        forbidden.push(prev);
+    }
+    let next = generate_distinct_clipper_token_with_dyn(&forbidden, gen_token)?;
+    let _ = put(CLIPPER_TOKEN_VAULT_KEY.to_string(), next.clone())?;
+    Ok(next)
+}
+
+/// 在 `TOKEN_LOCK` 保护下只读查询 OS 凭据库中的 Web Clipper 专属令牌（未初始化返回 `Ok(None)`）。
+pub fn read_clipper_token() -> Result<Option<String>, String> {
+    let mut get = vault_get_secret;
+    read_clipper_token_with_dyn(&mut get)
+}
+
+/// 读取或创建最小权限 Web Clipper 专属 Bearer token（严格与 4 档 MCP profile 令牌物理隔离）。
+pub fn load_or_create_clipper_token() -> Result<String, String> {
+    let mut get = vault_get_secret;
+    let mut put = vault_put_secret;
+    let mut gen_token = generate_token;
+    load_or_create_clipper_token_with_gen_dyn(&mut get, &mut put, &mut gen_token)
+}
+
+/// 原子轮换 Web Clipper 专属 Bearer token（生成与全部 MCP 令牌及旧 Clipper 令牌互异的新 64-hex CSPRNG 值）。
+pub fn rotate_clipper_token() -> Result<String, String> {
+    let mut get = vault_get_secret;
+    let mut put = vault_put_secret;
+    let mut gen_token = generate_token;
+    rotate_clipper_token_with_gen_dyn(&mut get, &mut put, &mut gen_token)
 }
 
 #[cfg(test)]

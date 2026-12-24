@@ -22,6 +22,7 @@ pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
 pub mod clipper;
+pub mod clipper_auth;
 mod handle;
 mod http_guards;
 pub mod project_lifecycle_tools;
@@ -44,8 +45,8 @@ pub use auth::ProfileTokens;
 use handle::write_antigravity_config_with_handle;
 pub use handle::{
     build_profile_token_statuses, build_profile_tokens_status, build_token_status,
-    token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle, McpServerStatus,
-    McpTokenStatus,
+    clipper_token_status_sync, token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle,
+    McpServerStatus, McpTokenStatus,
 };
 #[cfg(test)]
 use http_guards::{
@@ -93,10 +94,12 @@ pub const DEFAULT_PORT: u16 = 45871;
 /// 单次 HTTP 请求体硬上限（4 MiB）。
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// 运行中原地 Token 热切换覆盖层（受 `RwLock` 守护，避免轮换时重启服务端与清空活跃会话表）。
+/// 运行中原地 Token 热切换覆盖层（受 `RwLock` 守护，避免轮换时重启服务端与清空活跃会话表），
+/// 并承载 Web Clipper 专属最小权限令牌与浏览器扩展白名单（G-23）。
 pub(super) struct LiveTokenOverlay {
-    current: auth::ProfileTokens,
-    previous: Option<(auth::ProfileTokens, std::time::Instant)>,
+    pub(super) current: Option<auth::ProfileTokens>,
+    pub(super) previous: Option<(auth::ProfileTokens, std::time::Instant)>,
+    pub(super) clipper: Option<clipper_auth::ClipperLiveAuth>,
 }
 
 /// 生成进程内 256-bit 随机通道鉴权密钥（仅驻留 Rust 内存，绝不落盘、绝不透传 WebView）。
@@ -137,13 +140,15 @@ impl ServerState {
     pub(super) fn current_tokens(&self) -> auth::ProfileTokens {
         let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
         if let Some(ref overlay) = *guard {
-            overlay.current.clone()
-        } else {
-            self.tokens.clone()
+            if let Some(ref current) = overlay.current {
+                return current.clone();
+            }
         }
+        self.tokens.clone()
     }
 
-    /// 校验 Authorization Bearer 头（先比对当前有效 Token，未命中时检查未过期 60s 平滑宽限 Token）。
+    /// 校验 `/mcp` 请求的 Authorization Bearer 头（仅接受 4 档 MCP profile 令牌与未过期宽限令牌；
+    /// 绝不接受 Web Clipper 专属令牌）。
     pub(in crate::mcp_server) fn authenticate_bearer(
         &self,
         auth_header: Option<&str>,
@@ -151,7 +156,10 @@ impl ServerState {
     ) -> Option<VerifiedAuth> {
         let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
         let (current, previous) = match *guard {
-            Some(ref overlay) => (&overlay.current, overlay.previous.as_ref()),
+            Some(ref overlay) => (
+                overlay.current.as_ref().unwrap_or(&self.tokens),
+                overlay.previous.as_ref().or(self.previous_tokens.as_ref()),
+            ),
             None => (&self.tokens, self.previous_tokens.as_ref()),
         };
         if let Some(token_profile) = auth::authenticate_authorization(auth_header, current) {
@@ -178,13 +186,17 @@ impl ServerState {
         None
     }
 
-    /// 运行中原地热切换 Token 并为上一代 Token 开启平滑宽限窗（零停服、零会话表清空）。
+    /// 运行中原地热切换 MCP 4 档 Token 并开启平滑宽限窗（保留 Clipper 专属鉴权状态）。
     pub(super) fn rotate_tokens_in_place(&self, new_tokens: auth::ProfileTokens, grace_secs: u64) {
         let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
         let prev = match *guard {
-            Some(ref overlay) => overlay.current.clone(),
+            Some(ref overlay) => overlay
+                .current
+                .clone()
+                .unwrap_or_else(|| self.tokens.clone()),
             None => self.tokens.clone(),
         };
+        let existing_clipper = guard.as_mut().and_then(|overlay| overlay.clipper.take());
         let previous = (grace_secs > 0).then(|| {
             (
                 prev,
@@ -192,16 +204,20 @@ impl ServerState {
             )
         });
         *guard = Some(LiveTokenOverlay {
-            current: new_tokens,
+            current: Some(new_tokens),
             previous,
+            clipper: existing_clipper,
         });
     }
 
-    /// 停服/急停时立即清除宽限窗 Token。
+    /// 停服/急停时立即清除宽限窗 Token（含 MCP 与 Clipper 宽限令牌）。
     pub(super) fn clear_grace_tokens(&self) {
         let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut overlay) = *guard {
             overlay.previous = None;
+            if let Some(ref mut clipper) = overlay.clipper {
+                clipper.clear_grace();
+            }
         }
     }
 }
@@ -967,6 +983,31 @@ pub async fn start_with_previous_tokens<R: tauri::Runtime>(
     previous_tokens: Option<(auth::ProfileTokens, std::time::Instant)>,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
+    start_with_clipper_auth(
+        app,
+        bridge,
+        trusted_workspaces,
+        port,
+        tokens,
+        previous_tokens,
+        None,
+        granted_scope,
+    )
+    .await
+}
+
+/// 生产内部启动入口：支持同时注入 Web Clipper 专属最小权限令牌并从应用数据目录加载扩展 ID 白名单。
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    bridge: state_bridge::StateBridgeState,
+    trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
+    port: u16,
+    tokens: auth::ProfileTokens,
+    previous_tokens: Option<(auth::ProfileTokens, std::time::Instant)>,
+    clipper_token: Option<String>,
+    granted_scope: session::SessionScope,
+) -> Result<RunningServer, String> {
     let wry_app = (&app as &dyn std::any::Any)
         .downcast_ref::<tauri::AppHandle>()
         .cloned();
@@ -974,13 +1015,24 @@ pub async fn start_with_previous_tokens<R: tauri::Runtime>(
     let canon_state = app
         .try_state::<crate::canon::commands::CanonCommandState>()
         .map(|s| s.inner().clone());
+    let clipper_allowlist = Arc::new(
+        app.path()
+            .app_data_dir()
+            .map(|dir| clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&dir))
+            .unwrap_or_else(|_| clipper_auth::ClipperExtensionAllowlist::in_memory()),
+    );
+    let initial_overlay = clipper_token.map(|tok| LiveTokenOverlay {
+        current: None,
+        previous: None,
+        clipper: Some(clipper_auth::ClipperLiveAuth::new(tok, clipper_allowlist)),
+    });
     let emit_event = state_bridge::emitter_from_app(app.clone());
     let sessions = Arc::new(session::SessionRegistry::new());
     let registry = Arc::new(tools::build_registry());
     let state = ServerState {
         tokens,
         previous_tokens,
-        live_tokens: std::sync::RwLock::new(None),
+        live_tokens: std::sync::RwLock::new(initial_overlay),
         embedded_channel_secret: generate_embedded_channel_secret(),
         port,
         registry: Arc::clone(&registry),

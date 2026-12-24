@@ -18,6 +18,18 @@ Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
 })
 
+const privacyMocks = vi.hoisted(() => ({
+  syncAirGapModeToRust: vi.fn(async (_enabled: boolean) => {}),
+}))
+
+vi.mock("@/lib/privacy-consent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/privacy-consent")>()
+  return {
+    ...actual,
+    syncAirGapModeToRust: privacyMocks.syncAirGapModeToRust,
+  }
+})
+
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import { useWikiStore } from "./wiki-store"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, TASK_PROMPT_KEYS } from "./wiki-store"
@@ -32,6 +44,7 @@ function reset(keys: Record<string, unknown>) {
 
 beforeEach(() => {
   for (const k of Object.keys(mem)) delete mem[k]
+  privacyMocks.syncAirGapModeToRust.mockClear()
   resetConfirmDialogForTests()
   vi.unstubAllGlobals()
   reset({
@@ -254,13 +267,15 @@ describe("cancelReviewRun", () => {
 })
 
 describe("setOfflineMode", () => {
-  it("开/关同步写 localStorage 并更新 state", () => {
+  it("开/关同步写 localStorage、更新 state 并同步至 Rust 物理断网层", () => {
     state().setOfflineMode(true)
     expect(state().offlineMode).toBe(true)
     expect(mem["niko-buddy-offline-mode"]).toBe("1")
+    expect(privacyMocks.syncAirGapModeToRust).toHaveBeenCalledWith(true)
     state().setOfflineMode(false)
     expect(state().offlineMode).toBe(false)
     expect(mem["niko-buddy-offline-mode"]).toBe("0")
+    expect(privacyMocks.syncAirGapModeToRust).toHaveBeenCalledWith(false)
   })
 })
 
@@ -588,5 +603,16 @@ describe("BUG-06: wiki-store 切项目重置补漏与全局配置保护", () => 
     expect(state().selectedDismantlingProjectId).toBeNull()
     expect(state().llmConfig).toEqual(savedLlm)
     expect(state().theme).toBe("deep-blue")
+  })
+})
+
+describe("Wave 2C: 启动时持久化 offlineMode 自动同步 Rust Air-Gap", () => {
+  it("冷启动读到 offlineMode=1 时自动调用 syncAirGapModeToRust(true)", async () => {
+    mem["niko-buddy-offline-mode"] = "1"
+    privacyMocks.syncAirGapModeToRust.mockClear()
+    vi.resetModules()
+    const freshMod = await import("./wiki-store")
+    expect(freshMod.useWikiStore.getState().offlineMode).toBe(true)
+    expect(privacyMocks.syncAirGapModeToRust).toHaveBeenCalledWith(true)
   })
 })

@@ -21,6 +21,7 @@ import { ModelSelectInput } from "../model-select-input"
 import { ResourceLink } from "../resource-link"
 import { SettingsSwitch } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
+import { isCloudAiEndpointUrl } from "@/lib/privacy-consent"
 import { toErrorMessage } from "@/lib/utils"
 
 const SILICONFLOW_RESOURCE_URL = "https://cloud.siliconflow.cn/i/1lKTd7hi"
@@ -526,25 +527,56 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
         <h2 className="text-xl font-semibold">{t("settings.sections.embedding.title")}</h2>
       </div>
 
-      {/* G10 (39 号修复): 统一离线模式开关 — 短路 embedding/rerank 等可选网络依赖 */}
-      <div className="flex items-center justify-between rounded-lg border px-3 py-2.5">
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium">{t("settings.sections.embedding.offlineMode")}</span>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {t("settings.sections.embedding.instantBadge")}
+      {/* G10 (39 号修复) + Wave 2 Air-Gap: 统一离线模式开关 — 同步 Rust 底层物理断网（仅放行本机回环） */}
+      <div className="space-y-2 rounded-lg border px-3 py-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">{t("settings.sections.embedding.offlineMode")}</span>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                {t("settings.sections.embedding.instantBadge")}
+              </span>
+              {offlineMode ? (
+                <span
+                  data-testid="embedding-air-gap-active-badge"
+                  className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                >
+                  {t("settings.sections.privacy.embeddingAirGapActiveBadge", {
+                    defaultValue: "Rust 物理断网已生效",
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <span id={`${ids}-offline-hint`} className="text-xs text-muted-foreground">
+              {offlineMode
+                ? t("settings.sections.privacy.embeddingAirGapActiveHint", {
+                    defaultValue:
+                      "物理断网已生效：Rust 传输层正在阻断一切非本机回环的出站连接，仅放行本机回环 Ollama / LM Studio，语义检索自动降级为本地关键词匹配。",
+                  })
+                : t("settings.sections.privacy.embeddingAirGapHint", {
+                    defaultValue:
+                      "开启后不仅短路语义检索/重排等可选网络调用，Rust 底层网络层也将物理阻断公网与局域网外联，仅放行本机回环服务（Ollama / LM Studio）。",
+                  })}
             </span>
           </div>
-          <span id={`${ids}-offline-hint`} className="text-xs text-muted-foreground">
-            {t("settings.sections.embedding.offlineModeHint")}
-          </span>
+          <SettingsSwitch
+            checked={offlineMode}
+            onCheckedChange={(next) => setOfflineMode(next)}
+            label={t("settings.sections.embedding.offlineMode")}
+            describedBy={`${ids}-offline-hint`}
+          />
         </div>
-        <SettingsSwitch
-          checked={offlineMode}
-          onCheckedChange={(next) => setOfflineMode(next)}
-          label={t("settings.sections.embedding.offlineMode")}
-          describedBy={`${ids}-offline-hint`}
-        />
+        {offlineMode && isCloudAiEndpointUrl(draft.embeddingEndpoint) ? (
+          <p
+            data-testid="embedding-air-gap-cloud-warning"
+            className="rounded-md border border-warning/50 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+          >
+            {t("settings.sections.privacy.embeddingAirGapCloudWarning", {
+              defaultValue:
+                "当前 Embedding 端点为公网地址；物理断网开启期间，向该端点的请求将被 Rust 传输层物理阻断，请改用本机回环端点或关闭离线模式。",
+            })}
+          </p>
+        ) : null}
       </div>
 
       <div className={`rounded-lg border transition-colors ${draft.embeddingEnabled ? "border-primary/60 bg-primary/5" : "border-border"}`}>

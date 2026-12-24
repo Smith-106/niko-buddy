@@ -364,6 +364,7 @@ async fn streams_chunks_over_local_loopback_http() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -407,6 +408,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: None,
             body_base64: Some("!!!not-base64!!!".into()),
             timeout_ms: None,
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -424,6 +426,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: None,
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -444,6 +447,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             ]),
             body_base64: None,
             timeout_ms: None,
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -461,6 +465,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             headers: Some(vec![("X-Test".into(), "bad\r\nvalue".into())]),
             body_base64: None,
             timeout_ms: None,
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -484,6 +489,7 @@ async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
             ]),
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"payload")),
             timeout_ms: Some(2_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -537,6 +543,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             ]),
             body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -571,6 +578,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -599,6 +607,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -627,6 +636,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -655,6 +665,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Err("channel dead".into()),
@@ -684,6 +695,7 @@ async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -849,6 +861,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            vault_auth: None,
         },
         |_, _| async { Err("resolver must be skipped when proxy configured".into()) },
         |_| Ok(()),
@@ -870,6 +883,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            vault_auth: None,
         },
         |_, _| async { Err("simulated dns failure".into()) },
         |_| Ok(()),
@@ -898,6 +912,7 @@ async fn execute_safe_http_request_covers_proxy_and_redirect_guards() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |ev| {
@@ -939,6 +954,7 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
             headers: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            vault_auth: None,
         },
         |_, _| async { Ok(vec![]) },
         |_| Ok(()),
@@ -968,6 +984,7 @@ async fn execute_safe_http_request_covers_blocked_redirect_and_chunk_end_emit_er
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(5_000),
+                vault_auth: None,
             },
             |_, _| async { Ok(vec![]) },
             |ev| match ev {
@@ -1139,6 +1156,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(1_000),
+                vault_auth: None,
             },
             |_, _| async { Err("resolver must not be called".into()) },
             |_| Ok(()),
@@ -1192,6 +1210,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
                 headers: None,
                 body_base64: None,
                 timeout_ms: Some(5_000),
+                vault_auth: None,
             },
             |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
             |ev| {
@@ -1309,6 +1328,7 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
             headers: None,
             body_base64: None,
             timeout_ms: Some(1_000),
+            vault_auth: None,
         },
         |_, _| async { Err("direct DNS resolver must be skipped in proxy mode".into()) },
         |_| Ok(()),
@@ -1367,4 +1387,355 @@ async fn p1_3_proxy_mode_blocks_metadata_and_non_loopback_rfc1918_ssrf() {
         hostless_err.contains("URL missing hostname"),
         "unexpected err: {hostless_err}"
     );
+}
+
+static AIR_GAP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct AirGapResetGuard;
+
+impl Drop for AirGapResetGuard {
+    fn drop(&mut self) {
+        set_air_gap_mode_enabled(false);
+    }
+}
+
+#[derive(Default)]
+struct SafeHttpTestVault {
+    entries: Mutex<HashMap<(String, String), String>>,
+}
+
+impl crate::credential_vault::VaultBackend for SafeHttpTestVault {
+    fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+        let mut guard = lock_recover(&self.entries);
+        guard.insert(
+            (service.to_string(), account.to_string()),
+            secret.to_string(),
+        );
+        Ok(())
+    }
+
+    fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let guard = lock_recover(&self.entries);
+        Ok(guard
+            .get(&(service.to_string(), account.to_string()))
+            .cloned())
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+        let mut guard = lock_recover(&self.entries);
+        Ok(guard
+            .remove(&(service.to_string(), account.to_string()))
+            .is_some())
+    }
+}
+
+struct SafeHttpVaultGuard;
+
+impl SafeHttpVaultGuard {
+    fn install() -> Self {
+        crate::credential_vault::__set_test_backend(Some(Arc::new(SafeHttpTestVault::default())));
+        Self
+    }
+}
+
+impl Drop for SafeHttpVaultGuard {
+    fn drop(&mut self) {
+        crate::credential_vault::__set_test_backend(None);
+    }
+}
+
+#[tokio::test]
+async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
+    let _serial = global_test_serial_async().await;
+    let _air_gap_lock = AIR_GAP_TEST_LOCK.lock().await;
+    let _reset = AirGapResetGuard;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    assert!(!get_air_gap_mode().await.unwrap());
+    assert!(set_air_gap_mode(true).await.unwrap());
+    assert!(get_air_gap_mode().await.unwrap());
+    assert!(is_air_gap_mode_enabled());
+
+    // 公网 HTTPS 与非回环 RFC1918 / mDNS 地址必须被物理拦截且不触发 DNS 解析
+    for blocked_url in [
+        "https://api.openai.com/v1/chat/completions",
+        "http://192.168.1.10:11434/v1/models",
+        "http://10.0.0.5:8080/v1/chat",
+        "http://172.16.0.10:8080/v1/chat",
+        "http://ollama.local:11434/api/tags",
+    ] {
+        let err = execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "airgap-block".into(),
+                url: blocked_url.into(),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(1_000),
+                vault_auth: None,
+            },
+            |_, _| async { Err("resolver must not be called in air-gap mode".into()) },
+            |_| Ok(()),
+        )
+        .await
+        .expect_err("air-gap must block non-loopback target");
+        assert!(
+            err.contains(
+                "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound request to"
+            ),
+            "unexpected err for {blocked_url}: {err}"
+        );
+    }
+
+    // 严格回环主机（127.0.0.1 与 localhost）在 Air-Gap 模式下允许直连
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+    });
+    for loopback_url in [
+        format!("http://127.0.0.1:{port}/health"),
+        format!("http://localhost:{port}/health"),
+    ] {
+        let mut events = Vec::new();
+        execute_safe_http_request(
+            SafeHttpRequest {
+                request_id: "airgap-loopback-ok".into(),
+                url: loopback_url.clone(),
+                method: Some("GET".into()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(5_000),
+                vault_auth: None,
+            },
+            |_, p| async move { Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]) },
+            |ev| {
+                events.push(ev);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("air-gap must allow loopback {loopback_url}: {e}"));
+        assert!(matches!(
+            events.first(),
+            Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+        ));
+    }
+    srv.await.unwrap();
+
+    // 从回环服务发起的 302 跳转至公网/非回环局域网地址在下一跳前也必须被 Air-Gap 阻断
+    let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_port = redir_listener.local_addr().unwrap().port();
+    let redir_srv = tokio::spawn(async move {
+        let (mut s, _) = redir_listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: https://api.openai.com/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    });
+    let redir_err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "airgap-redir-block".into(),
+            url: format!("http://127.0.0.1:{redir_port}/jump"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            vault_auth: None,
+        },
+        |_, _| async { Err("resolver must not be called on air-gap blocked redirect".into()) },
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("air-gap must block redirect hop to public origin");
+    redir_srv.await.unwrap();
+    assert!(
+        redir_err.contains("[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound request to api.openai.com."),
+        "got: {redir_err}"
+    );
+
+    assert!(!set_air_gap_mode(false).await.unwrap());
+    assert!(!get_air_gap_mode().await.unwrap());
+}
+
+#[tokio::test]
+async fn vault_auth_enforces_allowlist_and_strips_header_on_cross_origin_redirect() {
+    let _serial = global_test_serial_async().await;
+    let _vault_serial = crate::credential_vault::vault_test_serial_async().await;
+    let _vault_guard = SafeHttpVaultGuard::install();
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    crate::credential_vault::vault_put_secret(
+        "llm-key:providerConfigs:openai.apiKey".to_string(),
+        "sk-vault-secret-998877".to_string(),
+    )
+    .expect("seed llm key");
+    crate::credential_vault::vault_put_secret(
+        "applock:passphrase".to_string(),
+        "super-secret-passphrase".to_string(),
+    )
+    .expect("seed applock secret");
+    crate::credential_vault::vault_put_secret(
+        "mcp-server:bearer-token:architect".to_string(),
+        "mcp-secret-token".to_string(),
+    )
+    .expect("seed mcp token");
+
+    // 1) 严禁读取非 llm-key: 命名空间及畸形键
+    for forbidden_key in [
+        "applock:passphrase",
+        "mcp-server:bearer-token:architect",
+        "mcp-remote:github",
+        "llm-key:",
+        "llm-key:bad\r\nkey",
+        " llm-key:openai",
+        "llm-key:dir/escape",
+    ] {
+        let err = resolve_vault_auth_header(&SafeHttpVaultAuth {
+            vault_key: forbidden_key.to_string(),
+            header_name: "authorization".to_string(),
+            value_prefix: Some("Bearer ".to_string()),
+        })
+        .expect_err("forbidden vault_key must fail closed");
+        assert!(
+            !err.contains("super-secret-passphrase") && !err.contains("mcp-secret-token"),
+            "error must never leak secret: {err}"
+        );
+    }
+
+    // 2) 严禁注入白名单外的任意 HTTP 头
+    for forbidden_header in [
+        "host",
+        "cookie",
+        "proxy-authorization",
+        "x-custom-secret",
+        "",
+    ] {
+        let err = resolve_vault_auth_header(&SafeHttpVaultAuth {
+            vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
+            header_name: forbidden_header.to_string(),
+            value_prefix: None,
+        })
+        .expect_err("disallowed header_name must be rejected");
+        assert!(err.contains("[SEC-VAULT-AUTH]"), "got: {err}");
+        assert!(!err.contains("sk-vault-secret-998877"));
+    }
+
+    // 3) 拒绝含 CRLF / 控制字符或超长 (>32) 的 value_prefix
+    for bad_prefix in [
+        "Bearer \r\nX-Injected: 1",
+        "Bearer \nInjected",
+        "Bearer\x00",
+        "012345678901234567890123456789012",
+    ] {
+        let err = resolve_vault_auth_header(&SafeHttpVaultAuth {
+            vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
+            header_name: "authorization".to_string(),
+            value_prefix: Some(bad_prefix.to_string()),
+        })
+        .expect_err("invalid value_prefix must be rejected");
+        assert!(err.contains("Invalid value_prefix"), "got: {err}");
+    }
+
+    // 4) 缺失密钥返回明确错误且不泄露明文
+    let missing_err = resolve_vault_auth_header(&SafeHttpVaultAuth {
+        vault_key: "llm-key:missing:key".to_string(),
+        header_name: "x-api-key".to_string(),
+        value_prefix: None,
+    })
+    .expect_err("missing vault secret must error");
+    assert!(
+        missing_err.contains("missing or empty"),
+        "got: {missing_err}"
+    );
+
+    // 5) 端到端：初始跳替换同名旧头并注入 Vault 密钥，跨源 302（不同端口）自动剥离该头
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target.local_addr().unwrap().port();
+    let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_port = redirector.local_addr().unwrap().port();
+
+    let hop1_srv = tokio::spawn(async move {
+        let (mut s, _) = redirector.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = s.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+        let lower = req_text.to_ascii_lowercase();
+        assert!(
+            req_text.contains("Bearer sk-vault-secret-998877"),
+            "hop 1 must receive vault-injected secret, got: {req_text}"
+        );
+        assert!(
+            !req_text.contains("stale-placeholder"),
+            "old duplicate Authorization header must be replaced, got: {req_text}"
+        );
+        assert_eq!(
+            lower.matches("authorization:").count(),
+            1,
+            "Authorization header must not be duplicated, got: {req_text}"
+        );
+        let resp = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        s.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let hop2_srv = tokio::spawn(async move {
+        let (mut s, _) = target.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = s.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(
+            !req_text.to_ascii_lowercase().contains("authorization:"),
+            "cross-origin redirect hop must strip vault-injected Authorization header, got: {req_text}"
+        );
+        assert!(
+            !req_text.contains("sk-vault-secret-998877"),
+            "cross-origin redirect hop must never leak vault secret, got: {req_text}"
+        );
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+
+    let mut events = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "vault-auth-e2e".into(),
+            url: format!("http://127.0.0.1:{redir_port}/v1/chat"),
+            method: Some("POST".into()),
+            headers: Some(vec![
+                ("Authorization".into(), "Bearer stale-placeholder".into()),
+                ("X-Trace".into(), "keep-me".into()),
+            ]),
+            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
+            timeout_ms: Some(5_000),
+            vault_auth: Some(SafeHttpVaultAuth {
+                vault_key: "llm-key:providerConfigs:openai.apiKey".to_string(),
+                header_name: " Authorization ".to_string(),
+                value_prefix: Some("Bearer ".to_string()),
+            }),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .expect("vault_auth request with cross-origin redirect must succeed");
+
+    hop1_srv.await.unwrap();
+    hop2_srv.await.unwrap();
+    assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
 }

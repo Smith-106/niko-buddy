@@ -30,6 +30,7 @@ const popupApi = loadPopupApi() as {
   normalizePort: (raw: unknown) => number | null
   buildBridgeBaseUrl: (port: unknown) => string
   buildAuthHeaders: (token: string, includeJson: boolean) => Record<string, string>
+  getExtensionId: (chromeApi?: unknown) => string
   loadConfig: (
     chromeApi?: unknown,
     storageOverride?: { get: (keys: string[], cb?: (res: Record<string, unknown>) => void) => unknown },
@@ -60,11 +61,14 @@ const popupApi = loadPopupApi() as {
       locale: "zh" | "en"
       port: number
       token: string
+      extensionId: string
+      extensionIdCopied: boolean
       submitted: boolean
     }
     submit: () => Promise<void>
     savePairing: () => Promise<boolean>
     toggleLocale: () => Promise<void>
+    copyExtensionId: () => Promise<boolean>
   }>
 }
 
@@ -254,5 +258,71 @@ describe("Web Clipper extension security & pairing invariants", () => {
     expect(ctrl.state.submitted).toBe(true)
     expect(doc.getElementById("statusBar")?.getAttribute("data-status")).toBe("success")
     expect(doc.getElementById("statusText")?.textContent).toContain("sources/clipped/clip.md")
+  })
+
+  it("displays chrome.runtime.id with one-click copy and surfaces HTTP 403 allowlist guidance", async () => {
+    const html = fs.readFileSync(path.join(EXT_DIR, "popup.html"), "utf8")
+    const dom = new JSDOM(html, { url: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html" })
+    const doc = dom.window.document
+    const extId = "abcdefghijklmnopabcdefghijklmnop"
+    const storage = createMemoryStorage({
+      [popupApi.STORAGE_KEY_CONFIG]: { port: 45871, token: "dedicated-clipper-token", locale: "zh" },
+    })
+    const copiedTexts: string[] = []
+    const clipboard = {
+      writeText: vi.fn(async (text: string) => {
+        copiedTexts.push(text)
+      }),
+    }
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ ok: false, error: "forbidden or unregistered origin header" }),
+        { status: 403 },
+      )
+    }) as unknown as typeof fetch
+
+    expect(popupApi.getExtensionId({ runtime: { id: `  ${extId}  ` } })).toBe(extId)
+    expect(popupApi.getExtensionId({})).toBe("")
+
+    const probe403 = await popupApi.checkBridgeStatus(fetchMock, {
+      port: 45871,
+      token: "dedicated-clipper-token",
+    })
+    expect(probe403).toEqual({ connected: false, reason: "forbidden_origin", statusCode: 403 })
+
+    const ctrl = await popupApi.initPopup({
+      document: doc,
+      fetch: fetchMock,
+      chrome: { runtime: { id: extId } },
+      clipboard,
+      storage,
+      extractTab: async () => ({
+        tabTitle: "示例页面",
+        title: "示例页面",
+        url: "https://example.com/demo",
+        excerpt: "",
+        content: "正文",
+        usedFallback: true,
+      }),
+    })
+
+    // 403 未登记扩展 ID 时自动展示配对面板与白名单引导，且展示当前扩展 ID 供一键复制
+    expect(ctrl.state.connected).toBe(false)
+    expect(ctrl.state.pairingOpen).toBe(true)
+    expect(doc.getElementById("statusBar")?.getAttribute("data-status")).toBe("error")
+    expect(doc.getElementById("statusText")?.textContent).toContain("403")
+    expect(doc.getElementById("pairingHint")?.textContent).toContain("Web Clipper")
+    expect((doc.getElementById("extensionIdValue") as HTMLInputElement | null)?.value).toBe(extId)
+
+    const copied = await ctrl.copyExtensionId()
+    expect(copied).toBe(true)
+    expect(copiedTexts).toEqual([extId])
+    expect(doc.getElementById("copyExtensionIdBtn")?.textContent).toBe("已复制")
+
+    // 切换英文后同步更新 403 提示与复制状态文案
+    await ctrl.toggleLocale()
+    expect(doc.getElementById("statusText")?.textContent).toContain("allowlist")
+    expect(doc.getElementById("copyExtensionIdBtn")?.textContent).toBe("Copied")
+    expect(doc.getElementById("pairingHint")?.textContent).toContain("Web Clipper Token")
   })
 })

@@ -7,6 +7,7 @@ import { saveScheduledImportConfig } from "@/lib/project-store"
 import { setupAutoSave } from "@/lib/auto-save"
 import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
+import { CloudAiConsentDialog } from "@/components/legal/cloud-ai-consent-dialog"
 import { logger, safeStorageGet, toErrorMessage } from "@/lib/utils"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { requestConfirm, subscribeConfirmDialog } from "@/lib/confirm-dialog"
@@ -427,6 +428,7 @@ function App() {
         </ErrorBoundary>
       ) : null}
       <DeferredConfirmDialogHost />
+      <CloudAiConsentDialog />
     </>
   )
 }

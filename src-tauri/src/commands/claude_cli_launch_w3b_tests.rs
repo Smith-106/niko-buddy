@@ -111,3 +111,36 @@ fn build_claude_cli_args_and_prepare_reject_invalid_inputs() {
             .unwrap_err();
     assert!(!err_prep.is_empty());
 }
+
+#[test]
+fn g24_enforce_ipc_claude_isolation_always_forces_strict_flags() {
+    // 无论前端传入 false 还是 true，IPC 隔离策略函数一律锁定为 true（禁止降级）。
+    assert!(enforce_ipc_claude_isolation(false));
+    assert!(enforce_ipc_claude_isolation(true));
+
+    let enforced = enforce_ipc_claude_isolation(false);
+    let launch =
+        prepare_claude_cli_launch("sonnet", enforced, None, &ClaudeCliInputMode::StreamJson)
+            .expect("enforced isolated launch config");
+
+    assert_eq!(launch.temp_files.len(), 1);
+    let mcp_cfg_path = launch.temp_files[0].path();
+    let cfg_bytes = std::fs::read(mcp_cfg_path).expect("empty mcp config file exists");
+    assert_eq!(cfg_bytes, EMPTY_MCP_CONFIG_JSON);
+
+    assert!(launch.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(launch
+        .args
+        .windows(2)
+        .any(|w| { w[0] == "--mcp-config" && w[1] == mcp_cfg_path.to_string_lossy() }));
+    assert!(launch.args.iter().any(|a| a == "--disable-slash-commands"));
+    assert!(launch
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--tools" && w[1].is_empty()));
+    assert!(launch.args.iter().any(|a| a == "--no-session-persistence"));
+    assert!(launch
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--prompt-suggestions" && w[1] == "false"));
+}

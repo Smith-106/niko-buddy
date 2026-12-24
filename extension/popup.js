@@ -39,9 +39,13 @@
       localeToggle: "EN",
       localeToggleAria: "切换到英文界面",
       portLabel: "本机端口",
-      tokenLabel: "Bearer Token",
-      tokenPlaceholder: "粘贴设置页「外部控制」令牌",
-      pairingHint: "在 Niko Buddy「设置 → 外部控制（MCP）」开启本地服务并复制 Bearer Token（仅连接 127.0.0.1 回环）。",
+      tokenLabel: "Web Clipper 专属令牌",
+      tokenPlaceholder: "粘贴设置页「外部控制 → Web Clipper 令牌」",
+      pairingHint:
+        "在 Niko Buddy「设置 → 外部控制」开启本地服务，使用专属 Web Clipper 令牌（非全权 MCP 令牌），并将本扩展 ID 加入白名单（仅连接 127.0.0.1 回环）。",
+      extensionIdLabel: "当前扩展 ID（需加入桌面端白名单）",
+      copyExtensionId: "复制 ID",
+      copiedExtensionId: "已复制",
       saveAndTest: "保存并测试连接",
       projectLabel: "目标项目",
       loadingProjects: "加载项目中…",
@@ -56,13 +60,14 @@
       modeReadability: "Readability + Markdown",
       charsUnit: "字符",
       checking: "正在检测本地 Niko Buddy 服务…",
-      needPairing: "请先配置本机端口与 Bearer Token 后再连接",
+      needPairing: "请先配置本机端口与 Web Clipper 专属令牌后再连接",
       connected: "已通过鉴权连接本地 Niko Buddy 服务（127.0.0.1:",
       connectedEnd: "）",
-      authFailed: "鉴权失败：请检查 Bearer Token 是否有效（HTTP 401）",
+      authFailed: "鉴权失败：请检查是否填写了专属 Web Clipper 令牌（非全权 MCP 令牌，HTTP 401）",
+      originForbidden: "扩展未授权：请在 Niko Buddy「设置 → 外部控制」将当前扩展 ID 加入白名单（HTTP 403）",
       disconnected: "未连接到 Niko Buddy 桌面端（仅本地预览，不可保存）",
       invalidPort: "端口无效：请输入 1024–65535 之间的整数",
-      needToken: "请填写 Bearer Token 后再测试连接",
+      needToken: "请填写 Web Clipper 专属令牌后再测试连接",
       submitBtn: "投递到 Niko Buddy",
       submitDisconnected: "桌面端未连接（不可保存）",
       submitDone: "已投递",
@@ -83,9 +88,13 @@
       localeToggle: "中文",
       localeToggleAria: "Switch to Chinese UI",
       portLabel: "Local Port",
-      tokenLabel: "Bearer Token",
-      tokenPlaceholder: "Paste token from Settings → External Control",
-      pairingHint: "Enable local MCP server in Niko Buddy (Settings → External Control) and paste its Bearer Token (127.0.0.1 loopback only).",
+      tokenLabel: "Web Clipper Token",
+      tokenPlaceholder: "Paste dedicated Web Clipper token from Settings",
+      pairingHint:
+        "Enable the local service in Niko Buddy (Settings → External Control), use the dedicated Web Clipper Token (not full MCP token), and register this Extension ID in the allowlist (127.0.0.1 loopback only).",
+      extensionIdLabel: "Extension ID (register in desktop allowlist)",
+      copyExtensionId: "Copy ID",
+      copiedExtensionId: "Copied",
       saveAndTest: "Save & Test",
       projectLabel: "Target Project",
       loadingProjects: "Loading projects…",
@@ -100,13 +109,14 @@
       modeReadability: "Readability + Markdown",
       charsUnit: "chars",
       checking: "Checking local Niko Buddy service…",
-      needPairing: "Configure local port & Bearer Token to connect",
+      needPairing: "Configure local port & dedicated Web Clipper Token to connect",
       connected: "Authenticated with local Niko Buddy (127.0.0.1:",
       connectedEnd: ")",
-      authFailed: "Authentication failed: check your Bearer Token (HTTP 401)",
+      authFailed: "Authentication failed: use the dedicated Web Clipper Token (not full MCP token, HTTP 401)",
+      originForbidden: "Extension not allowlisted: register this Extension ID in Niko Buddy Settings → External Control (HTTP 403)",
       disconnected: "Niko Buddy desktop not connected (local preview only)",
       invalidPort: "Invalid port: enter an integer between 1024 and 65535",
-      needToken: "Enter a Bearer Token before testing connection",
+      needToken: "Enter the dedicated Web Clipper Token before testing connection",
       submitBtn: "Clip to Niko Buddy",
       submitDisconnected: "Desktop not connected",
       submitDone: "Clipped",
@@ -164,6 +174,17 @@
       headers["Content-Type"] = "application/json";
     }
     return headers;
+  }
+
+  function getExtensionId(chromeApi) {
+    if (
+      chromeApi &&
+      chromeApi.runtime &&
+      typeof chromeApi.runtime.id === "string"
+    ) {
+      return chromeApi.runtime.id.trim();
+    }
+    return "";
   }
 
   function getStorageArea(chromeApi, storageOverride) {
@@ -524,8 +545,11 @@
         headers: buildAuthHeaders(token, false),
       });
       if (!response) return { connected: false, reason: "network", statusCode: 0 };
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         return { connected: false, reason: "unauthorized", statusCode: response.status };
+      }
+      if (response.status === 403) {
+        return { connected: false, reason: "forbidden_origin", statusCode: response.status };
       }
       if (!response.ok) {
         return { connected: false, reason: "http_error", statusCode: response.status };
@@ -713,8 +737,13 @@
     const doc = options.document || globalScope.document;
     const fetchFn = options.fetch || globalScope.fetch;
     const chromeApi = options.chrome || globalScope.chrome;
+    const clipboardApi =
+      options.clipboard ||
+      (globalScope && globalScope.navigator && globalScope.navigator.clipboard) ||
+      null;
     const storageOverride = options.storage || null;
     const extractFn = options.extractTab || (() => extractActiveTabViaChrome(chromeApi));
+    const extensionId = getExtensionId(chromeApi);
 
     const statusBar = doc.getElementById("statusBar");
     const statusText = doc.getElementById("statusText");
@@ -748,11 +777,47 @@
       locale: config.locale,
       port: config.port,
       token: config.token,
+      extensionId,
+      extensionIdCopied: false,
       url: "",
       content: "",
       usedFallback: true,
       projects: [],
     };
+
+    let extensionIdLabel = doc.getElementById("extensionIdLabel");
+    let extensionIdInput = doc.getElementById("extensionIdValue");
+    let copyExtensionIdBtn = doc.getElementById("copyExtensionIdBtn");
+    if (extensionId && pairingPanel && !extensionIdInput) {
+      const extField = doc.createElement("div");
+      extField.id = "extensionIdField";
+      extField.className = "field";
+      extensionIdLabel = doc.createElement("label");
+      extensionIdLabel.id = "extensionIdLabel";
+      extensionIdLabel.setAttribute("for", "extensionIdValue");
+      const extRow = doc.createElement("div");
+      extRow.className = "pairing-actions";
+      extensionIdInput = doc.createElement("input");
+      extensionIdInput.id = "extensionIdValue";
+      extensionIdInput.type = "text";
+      extensionIdInput.readOnly = true;
+      extensionIdInput.value = extensionId;
+      copyExtensionIdBtn = doc.createElement("button");
+      copyExtensionIdBtn.id = "copyExtensionIdBtn";
+      copyExtensionIdBtn.type = "button";
+      copyExtensionIdBtn.className = "mini-btn";
+      extRow.appendChild(extensionIdInput);
+      extRow.appendChild(copyExtensionIdBtn);
+      extField.appendChild(extensionIdLabel);
+      extField.appendChild(extRow);
+      if (pairingHint && pairingHint.parentNode === pairingPanel) {
+        pairingPanel.insertBefore(extField, pairingHint);
+      } else {
+        pairingPanel.appendChild(extField);
+      }
+    } else if (extensionIdInput && extensionId) {
+      extensionIdInput.value = extensionId;
+    }
 
     const t = () => I18N[state.locale === "en" ? "en" : "zh"];
 
@@ -791,6 +856,12 @@
       if (portLabel) portLabel.textContent = dict.portLabel;
       if (tokenLabel) tokenLabel.textContent = dict.tokenLabel;
       if (tokenInput) tokenInput.placeholder = dict.tokenPlaceholder;
+      if (extensionIdLabel) extensionIdLabel.textContent = dict.extensionIdLabel;
+      if (copyExtensionIdBtn) {
+        copyExtensionIdBtn.textContent = state.extensionIdCopied
+          ? dict.copiedExtensionId
+          : dict.copyExtensionId;
+      }
       if (pairingHint) pairingHint.textContent = dict.pairingHint;
       if (savePairingBtn) savePairingBtn.textContent = dict.saveAndTest;
       if (projectLabel) projectLabel.textContent = dict.projectLabel;
@@ -855,6 +926,9 @@
       if (projectSelect) renderProjectOptions(doc, projectSelect, [], dict.noProjects);
       if (probe.reason === "unauthorized") {
         setStatus("error", dict.authFailed);
+        setPairingVisible(true);
+      } else if (probe.reason === "forbidden_origin") {
+        setStatus("error", dict.originForbidden);
         setPairingVisible(true);
       } else {
         setStatus("disconnected", dict.disconnected);
@@ -938,8 +1012,26 @@
         setStatus("disconnected", dict.needPairing);
       } else if (state.connectionReason === "unauthorized") {
         setStatus("error", dict.authFailed);
+      } else if (state.connectionReason === "forbidden_origin") {
+        setStatus("error", dict.originForbidden);
       } else {
         setStatus("disconnected", dict.disconnected);
+      }
+    };
+
+    const handleCopyExtensionId = async () => {
+      if (!state.extensionId || !clipboardApi || typeof clipboardApi.writeText !== "function") {
+        return false;
+      }
+      try {
+        await clipboardApi.writeText(state.extensionId);
+        state.extensionIdCopied = true;
+        if (copyExtensionIdBtn) {
+          copyExtensionIdBtn.textContent = t().copiedExtensionId;
+        }
+        return true;
+      } catch (_err) {
+        return false;
       }
     };
 
@@ -1008,6 +1100,11 @@
         void handleToggleLocale();
       });
     }
+    if (copyExtensionIdBtn) {
+      copyExtensionIdBtn.addEventListener("click", () => {
+        void handleCopyExtensionId();
+      });
+    }
     if (clipButton) {
       clipButton.addEventListener("click", () => {
         void handleClipSubmit();
@@ -1019,6 +1116,7 @@
       submit: handleClipSubmit,
       savePairing: handleSavePairing,
       toggleLocale: handleToggleLocale,
+      copyExtensionId: handleCopyExtensionId,
       refreshConnection,
     };
   }
@@ -1036,6 +1134,7 @@
     normalizePort,
     buildBridgeBaseUrl,
     buildAuthHeaders,
+    getExtensionId,
     loadConfig,
     saveConfig,
     extractProjectName,

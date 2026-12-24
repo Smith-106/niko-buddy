@@ -39,7 +39,7 @@ use super::http_guards::{
 };
 use super::state_bridge::StateQuery;
 use super::trusted_workspaces::{clean_display_path, strip_verbatim_prefix};
-use super::{session, ServerState};
+use super::ServerState;
 
 /// 单次剪藏请求体硬上限（2 MiB）。
 pub const CLIPPER_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -96,20 +96,12 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
         )
 }
 
-fn is_browser_extension_origin(origin: &str) -> bool {
-    let Some((scheme, auth)) = origin.split_once("://") else {
-        return false;
-    };
-    let ok_scheme = scheme.eq_ignore_ascii_case("chrome-extension")
-        || scheme.eq_ignore_ascii_case("moz-extension")
-        || scheme.eq_ignore_ascii_case("safari-web-extension");
-    ok_scheme
-        && (16..=64).contains(&auth.len())
-        && auth.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// 校验 Clipper 请求的 `Origin`：放行无 Origin、回环/Tauri Origin 与浏览器扩展 Origin。
-fn validated_clipper_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
+/// 校验 Clipper 请求的 `Origin`：放行无 Origin、合法回环/Tauri Origin 以及已在白名单内登记的浏览器扩展 Origin；
+/// 任何未登记的 `chrome-extension://` / `moz-extension://` / `safari-web-extension://` Origin 一律 fail-closed 拒绝（403）。
+fn validated_clipper_origin(
+    state: &ServerState,
+    headers: &HeaderMap,
+) -> Result<Option<String>, ()> {
     let mut all = headers.get_all(ORIGIN).iter();
     let Some(first) = all.next() else {
         return Ok(None);
@@ -118,7 +110,7 @@ fn validated_clipper_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
         return Err(());
     }
     let raw = first.to_str().map_err(|_| ())?;
-    if is_allowed_origin(headers) || is_browser_extension_origin(raw) {
+    if is_allowed_origin(headers) || state.is_clipper_extension_origin_allowed(raw) {
         Ok(Some(raw.to_string()))
     } else {
         Err(())
@@ -142,6 +134,16 @@ fn attach_cors(mut resp: Response, origin: Option<&str>) -> Response {
     resp
 }
 
+fn attach_clipper_headers(mut resp: Response, origin: Option<&str>, used_grace: bool) -> Response {
+    if used_grace {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-niko-token-rotated"),
+            HeaderValue::from_static("true"),
+        );
+    }
+    attach_cors(resp, origin)
+}
+
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
@@ -158,12 +160,12 @@ fn reject_with_cors(
     Box::new(attach_cors(json_error(status, msg), origin))
 }
 
-/// 复用 MCP HTTP 安全闸门与 `auth.rs` 常量时间 Bearer Token 鉴权。
+/// 复用 MCP HTTP 安全闸门，并强制仅接受最小权限 Web Clipper 专属 Bearer 令牌（拒绝全部高权限 MCP profile 令牌）。
 fn verify_clipper_guards(
     state: &ServerState,
     headers: &HeaderMap,
     req_id: u64,
-) -> Result<(session::ToolProfile, Option<String>), Box<Response>> {
+) -> Result<(bool, Option<String>), Box<Response>> {
     if !is_allowed_host(headers, state.port) {
         log::warn!("[clipper] req_id={req_id} outcome=reject_host status=403");
         return Err(Box::new(json_error(
@@ -171,9 +173,12 @@ fn verify_clipper_guards(
             "forbidden host header",
         )));
     }
-    let origin = validated_clipper_origin(headers).map_err(|()| {
+    let origin = validated_clipper_origin(state, headers).map_err(|()| {
         log::warn!("[clipper] req_id={req_id} outcome=reject_origin status=403");
-        Box::new(json_error(StatusCode::FORBIDDEN, "forbidden origin header"))
+        Box::new(json_error(
+            StatusCode::FORBIDDEN,
+            "forbidden or unregistered origin header",
+        ))
     })?;
     if crate::app_lock::is_currently_locked() {
         log::warn!("[clipper] req_id={req_id} outcome=app_locked status=423");
@@ -198,13 +203,13 @@ fn verify_clipper_guards(
         log::warn!("[clipper] req_id={req_id} outcome=auth_revoked status=401");
         return Err(reject_with_cors(
             StatusCode::UNAUTHORIZED,
-            "missing or invalid bearer token",
+            "missing or invalid clipper bearer token",
             origin.as_deref(),
         ));
     }
 
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let Some(verified) = state.authenticate_bearer(auth_header, now) else {
+    let Some(used_grace) = state.authenticate_clipper(auth_header, now) else {
         if let Some(retry_after) = state.rate_limiter.record_auth_failure(now) {
             log::warn!("[clipper] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}");
             return Err(Box::new(attach_cors(
@@ -218,13 +223,12 @@ fn verify_clipper_guards(
         );
         return Err(reject_with_cors(
             StatusCode::UNAUTHORIZED,
-            "missing or invalid bearer token",
+            "missing or invalid clipper bearer token",
             origin.as_deref(),
         ));
     };
-    let profile = verified.token_profile;
     state.rate_limiter.record_auth_success();
-    Ok((profile, origin))
+    Ok((used_grace, origin))
 }
 
 async fn handle_clipper_options(
@@ -234,9 +238,12 @@ async fn handle_clipper_options(
     if !is_allowed_host(&headers, state.port) {
         return json_error(StatusCode::FORBIDDEN, "forbidden host header");
     }
-    match validated_clipper_origin(&headers) {
+    match validated_clipper_origin(&state, &headers) {
         Ok(origin) => attach_cors(StatusCode::NO_CONTENT.into_response(), origin.as_deref()),
-        Err(()) => json_error(StatusCode::FORBIDDEN, "forbidden origin header"),
+        Err(()) => json_error(
+            StatusCode::FORBIDDEN,
+            "forbidden or unregistered origin header",
+        ),
     }
 }
 
@@ -245,7 +252,7 @@ async fn handle_clipper_status(
     headers: HeaderMap,
 ) -> Response {
     let req_id = next_mcp_request_id();
-    let (profile, origin) = match verify_clipper_guards(&state, &headers, req_id) {
+    let (used_grace, origin) = match verify_clipper_guards(&state, &headers, req_id) {
         Ok(ok) => ok,
         Err(resp) => return *resp,
     };
@@ -253,12 +260,14 @@ async fn handle_clipper_status(
         "ok": true,
         "service": "niko-buddy-clipper",
         "port": state.port,
-        "profile": profile.as_str(),
+        "profile": "clipper",
+        "scope": "clipper-only",
         "maxBodyBytes": CLIPPER_MAX_BODY_BYTES,
     });
-    attach_cors(
+    attach_clipper_headers(
         (StatusCode::OK, axum::Json(body)).into_response(),
         origin.as_deref(),
+        used_grace,
     )
 }
 
@@ -405,18 +414,19 @@ async fn handle_clipper_projects(
     headers: HeaderMap,
 ) -> Response {
     let req_id = next_mcp_request_id();
-    let (_profile, origin) = match verify_clipper_guards(&state, &headers, req_id) {
+    let (used_grace, origin) = match verify_clipper_guards(&state, &headers, req_id) {
         Ok(ok) => ok,
         Err(resp) => return *resp,
     };
     let projects = collect_registered_projects(&state).await;
-    attach_cors(
+    attach_clipper_headers(
         (
             StatusCode::OK,
             axum::Json(json!({ "ok": true, "projects": projects })),
         )
             .into_response(),
         origin.as_deref(),
+        used_grace,
     )
 }
 
@@ -603,49 +613,32 @@ async fn handle_clipper_clip(
     body: Bytes,
 ) -> Response {
     let req_id = next_mcp_request_id();
-    let (profile, origin) = match verify_clipper_guards(&state, &headers, req_id) {
+    let (used_grace, origin) = match verify_clipper_guards(&state, &headers, req_id) {
         Ok(ok) => ok,
         Err(resp) => return *resp,
     };
-    if matches!(profile, session::ToolProfile::Reviewer) {
-        log::warn!(
-            "[clipper] req_id={req_id} outcome=reject_readonly_profile status=403 profile={}",
-            profile.as_str()
-        );
-        return attach_cors(
-            (
-                StatusCode::FORBIDDEN,
-                axum::Json(json!({
-                    "ok": false,
-                    "code": "MCP_PROFILE_ESCALATION_FORBIDDEN",
-                    "error": "MCP_PROFILE_ESCALATION_FORBIDDEN: read-only `reviewer` profile token is not permitted to invoke POST /clipper/clip",
-                    "tokenProfile": profile.as_str(),
-                })),
-            )
-                .into_response(),
-            origin.as_deref(),
-        );
-    }
     if body.len() > CLIPPER_MAX_BODY_BYTES {
         log::warn!(
             "[clipper] req_id={req_id} outcome=payload_too_large status=413 bytes={}",
             body.len()
         );
-        return attach_cors(
+        return attach_clipper_headers(
             json_error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "clip payload exceeds 2 MiB limit",
             ),
             origin.as_deref(),
+            used_grace,
         );
     }
     let payload: ClipPayload = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(err) => {
             log::warn!("[clipper] req_id={req_id} outcome=invalid_json status=400");
-            return attach_cors(
+            return attach_clipper_headers(
                 json_error(StatusCode::BAD_REQUEST, format!("invalid clip JSON: {err}")),
                 origin.as_deref(),
+                used_grace,
             );
         }
     };
@@ -675,7 +668,7 @@ async fn handle_clipper_clip(
             )
         }
     };
-    attach_cors(resp, origin.as_deref())
+    attach_clipper_headers(resp, origin.as_deref(), used_grace)
 }
 
 #[cfg(test)]

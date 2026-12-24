@@ -67,6 +67,28 @@ impl McpServerHandle {
         true
     }
 
+    /// 运行中原地热切换 Web Clipper 专属令牌（零停服、零 MCP 会话中断）。
+    pub(super) fn rotate_clipper_token_in_place(&self, new_token: String, grace_secs: u64) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(server) = guard.as_ref() else {
+            return false;
+        };
+        server
+            .state
+            .rotate_clipper_token_in_place(new_token, grace_secs);
+        true
+    }
+
+    /// 同步运行中服务端的 Web Clipper 浏览器扩展 ID 白名单。
+    pub(super) fn sync_clipper_allowed_extensions(&self, ids: Vec<String>) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(server) = guard.as_ref() else {
+            return false;
+        };
+        server.state.sync_clipper_allowed_extensions(ids);
+        true
+    }
+
     /// 返回当前运行实例的脱敏绑定指纹（端口、scope、token SHA-256 摘要、单调代数）。
     /// 绝不暴露明文 Bearer token。
     pub async fn running_binding_fingerprint(&self) -> Option<LocalMcpBinding> {
@@ -277,6 +299,12 @@ pub fn token_status_sync() -> Result<McpTokenStatus, String> {
     Ok(build_profile_token_statuses(&slots))
 }
 
+/// 同步读取 OS Vault 中 Web Clipper 专属 Bearer Token 的非明文脱敏状态。
+pub fn clipper_token_status_sync() -> Result<McpTokenStatus, String> {
+    let token = auth::read_clipper_token()?;
+    Ok(build_token_status(token.as_deref()))
+}
+
 pub(super) type AntigravityConfigWriter = Box<
     dyn FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
         + Send
@@ -438,6 +466,8 @@ mod handle_ratchet_tests {
         assert!(poisoned.running_connection_info_with_scope().is_none());
         assert!(poisoned.sessions().is_empty());
         assert!(poisoned.with_state(|_| 1u8).is_none());
+        assert!(!poisoned.rotate_clipper_token_in_place("clip".into(), 60));
+        assert!(!poisoned.sync_clipper_allowed_extensions(Vec::new()));
         poisoned.replace(None);
 
         let join_err = write_antigravity_config_with_handle(
@@ -534,6 +564,16 @@ mod handle_ratchet_tests {
         );
 
         assert!(handle.rotate_tokens_in_place(tokens2.clone(), 60));
+        assert!(handle.rotate_clipper_token_in_place("clip-tok-1".into(), 60));
+        assert!(handle.sync_clipper_allowed_extensions(vec![
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        ]));
+        assert_eq!(
+            handle.with_state(|s| s.is_clipper_extension_origin_allowed(
+                "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            )),
+            Some(true)
+        );
         let agg = build_profile_tokens_status(&tokens2);
         assert!(agg.configured);
         assert_eq!(

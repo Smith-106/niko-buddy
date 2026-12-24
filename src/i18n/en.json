@@ -2469,6 +2469,42 @@
         "analyticsHint": "Disabled by default; requires manual opt-in. When enabled, sends only an anonymous random device ID and app open/heartbeat signals to measure active usage; never includes your writing, file names, or API keys. Takes effect immediately without restarting.",
         "analyticsError": "Failed to save telemetry setting: {{message}}"
       },
+      "privacy": {
+        "title": "Privacy & Local Data Notice",
+        "description": "Review Niko Buddy's local-first storage boundaries, credential protection, third-party cloud AI consent, and physical air-gap status.",
+        "summaryLocalStorage": "Local-first storage: manuscripts, outlines, character profiles, .novel/ runtime state, and local vector indexes stay on your device. Niko Buddy operates no cloud manuscript server.",
+        "summaryCredentials": "Isolated credentials: desktop API keys are stored in the OS credential vault (Windows Credential Manager / macOS Keychain / Linux Secret Service), falling back to Windows DPAPI or device-bound encryption — never uploaded to Niko Buddy servers.",
+        "summaryCloudBoundary": "Direct third-party cloud AI: prompts and relevant manuscript excerpts are sent directly from your device to your configured public provider only after explicit consent, without Niko Buddy relay.",
+        "expandPolicy": "Show Full Privacy Notice",
+        "collapsePolicy": "Hide Full Privacy Notice",
+        "consentTitle": "Cloud AI Manuscript Transmission Consent",
+        "consentGrantedBadge": "Granted",
+        "consentPendingBadge": "Not Granted",
+        "consentGrantedAt": "Granted at: {{time}}",
+        "consentLastHost": "Last authorized host: {{host}}",
+        "consentPendingHint": "A consent confirmation dialog appears before the first request to a public cloud AI endpoint; loopback and LAN models (e.g. Ollama, LM Studio) do not prompt.",
+        "revokeConsent": "Revoke Consent",
+        "grantConsent": "Review & Grant",
+        "airGapTitle": "Rust Physical Air-Gap Status",
+        "airGapActiveBadge": "Air-Gap Active",
+        "airGapInactiveBadge": "Off (Configured Outbound Allowed)",
+        "airGapActiveHint": "Offline / Air-Gap mode is enabled. The Rust transport layer is physically blocking all non-loopback outbound HTTP/HTTPS requests, allowing only loopback services (e.g. Ollama / LM Studio).",
+        "airGapInactiveHint": "Physical Air-Gap mode is currently off. To physically block all public and LAN outbound traffic, enable Offline Mode in Settings -> Embedding & Vector Search.",
+        "embeddingAirGapActiveBadge": "Rust Air-Gap Active",
+        "embeddingAirGapHint": "When enabled, optional semantic search/rerank network calls are bypassed and the Rust transport layer physically blocks all public and LAN outbound requests, allowing only loopback services (Ollama / LM Studio).",
+        "embeddingAirGapActiveHint": "Air-Gap active: the Rust transport layer is blocking all non-loopback outbound connections, allowing only loopback Ollama / LM Studio, while semantic search degrades to local keyword matching.",
+        "embeddingAirGapCloudWarning": "Current Embedding endpoint points to a public host; while Air-Gap mode is active, requests to it are physically blocked by the Rust transport layer. Switch to a loopback endpoint or disable Offline Mode.",
+        "consentDialog": {
+          "title": "Confirm First Cloud AI Manuscript Transmission",
+          "description": "You are about to connect to a public third-party AI endpoint. Before sending manuscript context for the first time, please confirm you understand these data boundaries:",
+          "targetHostLabel": "Target Third-Party Host",
+          "scopePoint": "Transmission scope: only prompts and relevant manuscript excerpts needed for your current writing, retrieval, or review action are sent directly from your device to your configured provider — never relayed through Niko Buddy servers.",
+          "policyPoint": "Provider terms: data retention and model-training policies are governed by your chosen provider. Please review that provider's privacy terms before proceeding.",
+          "controlPoint": "Revoke anytime: you can revoke this consent at any time under Settings -> Data Management -> Privacy & Local Data Notice, or switch to loopback local models (Ollama / LM Studio) and physical Air-Gap mode.",
+          "acceptButton": "Agree & Continue",
+          "declineButton": "Cancel (Use Local Model)"
+        }
+      },
       "dataManagement": {
         "vectorCleanFailed": "Failed to clean the legacy vector table",
         "title": "Data Management",
@@ -2832,6 +2868,18 @@
         "envJsonObjectError": "Environment variables must be a JSON object (string key-value pairs)"
       },
       "externalControl": {
+        "clipper": {
+          "title": "Web Clipper Dedicated Credentials",
+          "description": "Browser clipper extensions may only use this least-privilege dedicated token (cannot call MCP tools) and must be allowlisted by extension ID.",
+          "copyToken": "Copy Clipper Token",
+          "copiedToken": "Clipper Token Copied",
+          "rotateToken": "Rotate Clipper Token",
+          "allowlistTitle": "Allowed Browser Extension IDs",
+          "allowlistPlaceholder": "Paste browser extension ID (16-64 letters, digits, or hyphens)",
+          "allowlistAdd": "Add Extension ID",
+          "allowlistEmpty": "No extension IDs registered yet (all browser extension origins denied by default)",
+          "allowlistRemove": "Remove"
+        },
         "title": "External Control",
         "description": "Let an external agent (Antigravity, Claude Code, PI) connect to this app over a loopback-only MCP endpoint. Read-only by default; write actions follow the scope and per-session grants below. The app must stay running.",
         "enable": "Allow external control",

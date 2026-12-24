@@ -43,11 +43,12 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 // M7-2: launch纯层已剥离至 `claude_cli_launch.rs`—file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use super::claude_cli_launch::{
     append_capped_line, append_launch_debug_context, cap_output_text, claude_content_blocks,
-    claude_content_text_only, format_launch_debug_context, format_startup_io_failure_message,
-    prefer_direct_claude_exe, prepare_claude_cli_launch, read_current_claude_local_config,
-    resolve_claude_cli_working_dir, resolve_startup_output_timeout_secs,
-    select_claude_cli_input_mode, suppress_windows_console, ClaudeCliInputMode, ClaudeContent,
-    TempFileGuard, CLAUDE_STDERR_LIMIT_BYTES, CLAUDE_STDOUT_LIMIT_BYTES,
+    claude_content_text_only, enforce_ipc_claude_isolation, format_launch_debug_context,
+    format_startup_io_failure_message, prefer_direct_claude_exe, prepare_claude_cli_launch,
+    read_current_claude_local_config, resolve_claude_cli_working_dir,
+    resolve_startup_output_timeout_secs, select_claude_cli_input_mode, suppress_windows_console,
+    ClaudeCliInputMode, ClaudeContent, TempFileGuard, CLAUDE_STDERR_LIMIT_BYTES,
+    CLAUDE_STDOUT_LIMIT_BYTES,
 };
 // M7-2: 仅单测命名的 launch 符号放 cfg(test) 导入，保非 test 构建零 unused-imports 警告。
 #[cfg(test)]
@@ -199,7 +200,7 @@ pub struct ClaudeMessage {
 }
 
 async fn find_claude_command() -> Result<PathBuf, String> {
-    let path = find_cli_command("claude", &["claude.exe", "claude.cmd", "claude.ps1"]).await?;
+    let path = find_cli_command("claude", &["claude.exe", "claude.cmd"]).await?;
     Ok(prefer_direct_claude_exe(path))
 }
 
@@ -994,6 +995,7 @@ pub async fn claude_cli_spawn<R: tauri::Runtime>(
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("claude_cli_spawn", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let enforced_isolate = enforce_ipc_claude_isolation(isolate_local_config);
         let emitter = TauriCliEmitter::new(app);
         do_claude_cli_spawn(
             &state,
@@ -1002,7 +1004,7 @@ pub async fn claude_cli_spawn<R: tauri::Runtime>(
                 stream_id,
                 model,
                 messages,
-                isolate_local_config,
+                isolate_local_config: enforced_isolate,
                 json_schema,
                 retry_attempt: retry_attempt.unwrap_or(0),
             },

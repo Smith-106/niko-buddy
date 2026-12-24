@@ -157,6 +157,7 @@ describe("EmbeddingSection", () => {
     vi.clearAllMocks()
     mocks.state.project = null
     mocks.state.embeddingConfig = {}
+    mocks.state.offlineMode = false
     mocks.getEmbeddingCount.mockResolvedValue(0)
     mocks.legacyVectorRowCount.mockResolvedValue(0)
     mocks.getLastEmbeddingError.mockReturnValue(null)
@@ -676,15 +677,50 @@ describe("EmbeddingSection", () => {
 })
 
 describe("离线模式开关", () => {
-  it("点击开关 → setDraft 收到 offlineMode 取反后的 draft", () => {
+  beforeEach(() => {
+    mocks.state.offlineMode = false
     mocks.t.mockImplementation((k: string) => k)
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it("点击开关 → setDraft 收到 offlineMode 取反后的 draft", () => {
     const draft = makeDraft()
     render(<EmbeddingSection draft={draft} setDraft={mocks.setDraft} />)
     const sw = screen.getByRole("switch", { name: "settings.sections.embedding.offlineMode" })
     expect(sw.getAttribute("aria-checked")).toBe("false")
+    expect(screen.queryByTestId("embedding-air-gap-active-badge")).toBeNull()
+    expect(screen.getByText("settings.sections.privacy.embeddingAirGapHint")).toBeTruthy()
     fireEvent.click(sw)
     // 开关直连 store 的 setOfflineMode（不经过 setDraft）
     expect(mocks.state.offlineMode).toBe(true)
     expect(draft.embeddingEnabled).toBe(false)
+  })
+
+  it("开启离线模式后显示 Rust 物理断网徽标，且公网端点显示阻断告警、回环端点不告警", () => {
+    mocks.state.offlineMode = true
+    const { rerender } = render(
+      <EmbeddingSection
+        draft={makeDraft({ embeddingEndpoint: "https://api.openai.com/v1/embeddings" })}
+        setDraft={mocks.setDraft}
+      />,
+    )
+    expect(screen.getByTestId("embedding-air-gap-active-badge")).toHaveTextContent(
+      "settings.sections.privacy.embeddingAirGapActiveBadge",
+    )
+    expect(screen.getByText("settings.sections.privacy.embeddingAirGapActiveHint")).toBeTruthy()
+    expect(screen.getByTestId("embedding-air-gap-cloud-warning")).toHaveTextContent(
+      "settings.sections.privacy.embeddingAirGapCloudWarning",
+    )
+
+    rerender(
+      <EmbeddingSection
+        draft={makeDraft({ embeddingEndpoint: "http://127.0.0.1:11434/v1/embeddings" })}
+        setDraft={mocks.setDraft}
+      />,
+    )
+    expect(screen.queryByTestId("embedding-air-gap-cloud-warning")).toBeNull()
   })
 })

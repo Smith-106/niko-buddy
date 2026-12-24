@@ -4225,3 +4225,104 @@ async fn http_mcp_returns_423_when_app_is_locked_and_allows_after_unlock() {
 
     server.stop();
 }
+
+#[tokio::test]
+async fn g23_http_clipper_token_is_rejected_on_mcp_and_mcp_tokens_rejected_on_clipper() {
+    let mcp_tokens = test_tokens();
+    let clipper_token = "clipper-only-token-g23-isolated-0123456789abcdef";
+    let state = ServerState {
+        tokens: mcp_tokens.clone(),
+        port: 0,
+        registry: Arc::new(tools::build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(session::SessionRegistry::new()),
+        trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+        granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    };
+    state.configure_clipper_auth(
+        clipper_token.to_string(),
+        Arc::new(clipper_auth::ClipperExtensionAllowlist::in_memory()),
+    );
+    let server = serve(state, 0).await.expect("start server");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+    let mcp_url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let clipper_url = format!("http://127.0.0.1:{}/clipper/status", server.port);
+
+    // 1. Clipper 专属令牌访问 /clipper/status 成功（200）
+    let clip_ok = client
+        .get(&clipper_url)
+        .bearer_auth(clipper_token)
+        .send()
+        .await
+        .expect("GET /clipper/status with clipper token");
+    assert_eq!(clip_ok.status().as_u16(), 200);
+
+    // 2. Clipper 专属令牌访问 POST /mcp（initialize / tools/list）与 DELETE /mcp 必须被拒（401）
+    for payload in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    ] {
+        let mcp_post_rejected = client
+            .post(&mcp_url)
+            .bearer_auth(clipper_token)
+            .json(&payload)
+            .send()
+            .await
+            .expect("POST /mcp with clipper token");
+        assert_eq!(
+            mcp_post_rejected.status().as_u16(),
+            401,
+            "Clipper token MUST NEVER be accepted on POST /mcp"
+        );
+    }
+
+    let mcp_del_rejected = client
+        .delete(&mcp_url)
+        .bearer_auth(clipper_token)
+        .send()
+        .await
+        .expect("DELETE /mcp with clipper token");
+    assert_eq!(
+        mcp_del_rejected.status().as_u16(),
+        401,
+        "Clipper token MUST NEVER be accepted on DELETE /mcp"
+    );
+
+    // 3. 全部 4 档 MCP profile 令牌访问 POST /mcp 成功（200），但访问 /clipper/status 均被拒（401）
+    for (profile, tok) in mcp_tokens.entries() {
+        let mcp_ok = client
+            .post(&mcp_url)
+            .bearer_auth(tok)
+            .json(&json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} }))
+            .send()
+            .await
+            .expect("POST /mcp with MCP profile token");
+        assert_eq!(
+            mcp_ok.status().as_u16(),
+            200,
+            "MCP {profile:?} token should work on /mcp"
+        );
+
+        let clip_rejected = client
+            .get(&clipper_url)
+            .bearer_auth(tok)
+            .send()
+            .await
+            .expect("GET /clipper/status with MCP profile token");
+        assert_eq!(
+            clip_rejected.status().as_u16(),
+            401,
+            "MCP {profile:?} token MUST NEVER be accepted on /clipper/*"
+        );
+    }
+
+    server.stop();
+}

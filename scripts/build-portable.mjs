@@ -42,7 +42,7 @@ export function resolvePortableSources({
   }
 }
 
-const REQUIRED_LEGAL_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt"]
+const REQUIRED_LEGAL_FILES = ["LICENSE", "THIRD-PARTY-NOTICES.txt", "PRIVACY.md"]
 
 function copyRequiredLegalFiles({ root, outDir, exists, cp, error }) {
   for (const fileName of REQUIRED_LEGAL_FILES) {
@@ -204,6 +204,7 @@ export async function buildPortable({
       includesSkills: exists(outSkillDir),
       includesLicense: exists(resolve(outDir, "LICENSE")),
       includesThirdPartyNotices: exists(resolve(outDir, "THIRD-PARTY-NOTICES.txt")),
+      includesPrivacyPolicy: exists(resolve(outDir, "PRIVACY.md")),
     }, null, 2), "utf8")
   } catch (err) {
     error(`[build-portable] 写入版本清单失败（${manifest}）：${formatErr(err)}`)
@@ -245,8 +246,8 @@ export function hasZipMagicBytes(buffer) {
 }
 
 /**
- * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`version-info.json`）。
- * fail-closed：核心文件或开源声明文件缺失、或压缩失败时返回 `{ ok: false, error }`。
+ * 将完整的 `release-portable/` 目录打包为整目录 `.zip`（含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`PRIVACY.md`、`version-info.json`）。
+ * fail-closed：核心文件或开源/隐私声明文件缺失、或压缩失败时返回 `{ ok: false, error }`。
  */
 export function packPortableZip({
   root = DEFAULT_ROOT,
@@ -273,6 +274,7 @@ export function packPortableZip({
   const pdfiumPath = resolve(outDir, "pdfium/pdfium.dll")
   const licensePath = resolve(outDir, "LICENSE")
   const noticesPath = resolve(outDir, "THIRD-PARTY-NOTICES.txt")
+  const privacyPath = resolve(outDir, "PRIVACY.md")
 
   const requiredEntries = [
     [exePath, "niko-buddy.exe"],
@@ -280,6 +282,7 @@ export function packPortableZip({
     [skillsDir, "skills/"],
     [licensePath, "LICENSE"],
     [noticesPath, "THIRD-PARTY-NOTICES.txt"],
+    [privacyPath, "PRIVACY.md"],
   ]
   if (requirePdfium) {
     requiredEntries.push([pdfiumPath, "pdfium/pdfium.dll"])

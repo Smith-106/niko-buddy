@@ -1872,6 +1872,42 @@
           "refresh": "刷新"
         }
       },
+      "privacy": {
+        "title": "隐私与本地数据声明",
+        "description": "了解 Niko Buddy 的本地存储边界、密钥保护方式、第三方云端 AI 传输授权与物理断网状态。",
+        "summaryLocalStorage": "本地优先存储：书稿正文、大纲、角色档案、.novel/ 状态与本地向量索引仅保存在本机目录，无云端书稿托管服务器。",
+        "summaryCredentials": "凭据隔离保护：桌面端 API 密钥优先存入系统凭据库（Windows Credential Manager / macOS Keychain / Linux Secret Service），降级时采用 Windows DPAPI 或设备绑定加密，绝不上传官方服务器。",
+        "summaryCloudBoundary": "第三方云端 AI 直连：仅在您主动配置公网接口并确认授权后，所需提示词与书稿片段才会由本机直连发往该服务商，不经 Niko Buddy 中转。",
+        "expandPolicy": "展开完整隐私声明",
+        "collapsePolicy": "收起完整隐私声明",
+        "consentTitle": "云端 AI 书稿外发知情同意",
+        "consentGrantedBadge": "已授权",
+        "consentPendingBadge": "尚未授权",
+        "consentGrantedAt": "授权时间：{{time}}",
+        "consentLastHost": "最近授权端点：{{host}}",
+        "consentPendingHint": "首次连接公网云端 AI 端点前将弹出知情同意确认框；本机回环/局域网模型（如 Ollama、LM Studio）免弹窗。",
+        "revokeConsent": "撤销授权",
+        "grantConsent": "立即查看并授权",
+        "airGapTitle": "Rust 物理断网（Air-Gap）状态",
+        "airGapActiveBadge": "物理断网已生效",
+        "airGapInactiveBadge": "未开启（允许已配置外联）",
+        "airGapActiveHint": "离线/纯本地断网模式已开启，Rust 传输层正在物理阻断所有非本机回环的出站 HTTP/HTTPS 请求，仅放行本机回环服务（如 Ollama / LM Studio）。",
+        "airGapInactiveHint": "当前未开启物理断网模式。如需完全阻断公网与局域网外联，可在「设置 → 向量检索/Embedding模型」开启离线模式。",
+        "embeddingAirGapActiveBadge": "Rust 物理断网已生效",
+        "embeddingAirGapHint": "开启后不仅短路语义检索/重排等可选网络调用，Rust 底层网络层也将物理阻断公网与局域网外联，仅放行本机回环服务（Ollama / LM Studio）。",
+        "embeddingAirGapActiveHint": "物理断网已生效：Rust 传输层正在阻断一切非本机回环的出站连接，仅放行本机回环 Ollama / LM Studio，语义检索自动降级为本地关键词匹配。",
+        "embeddingAirGapCloudWarning": "当前 Embedding 端点为公网地址；物理断网开启期间，向该端点的请求将被 Rust 传输层物理阻断，请改用本机回环端点或关闭离线模式。",
+        "consentDialog": {
+          "title": "首次向第三方云端 AI 发送书稿上下文确认",
+          "description": "检测到您即将连接公网第三方 AI 端点。为保护您的书稿隐私，请在首次外发前确认已知悉以下传输边界：",
+          "targetHostLabel": "即将连接的第三方主机",
+          "scopePoint": "外发范围：仅将当前写作、检索或审查所需的提示词与相关书稿片段由本机直连发往您配置的第三方接口，绝不经 Niko Buddy 服务器中转。",
+          "policyPoint": "服务商条款：第三方服务商的数据保留与模型训练策略由该服务商决定，请务必提前核对所选服务商的隐私政策。",
+          "controlPoint": "随时撤回：您可随时在「设置 → 数据管理 → 隐私与本地数据声明」撤销本次授权，或切换至本机回环模型（Ollama / LM Studio）与物理断网模式。",
+          "acceptButton": "同意并继续发送",
+          "declineButton": "取消（改用本地模型）"
+        }
+      },
       "dataManagement": {
         "vectorCleanFailed": "清理遗留向量表失败",
         "title": "数据管理",
@@ -2063,6 +2099,18 @@
         "envJsonObjectError": "环境变量必须是 JSON 对象（键值均为字符串）"
       },
       "externalControl": {
+        "clipper": {
+          "title": "Web Clipper 独立访问凭据",
+          "description": "浏览器剪藏扩展仅可使用此最小权限专属令牌，无法调用 MCP 工具；并需登记扩展 ID 白名单后方可跨域访问。",
+          "copyToken": "复制 Clipper 专属令牌",
+          "copiedToken": "已复制 Clipper 令牌",
+          "rotateToken": "轮换 Clipper 令牌",
+          "allowlistTitle": "已授权浏览器扩展 ID 白名单",
+          "allowlistPlaceholder": "粘贴浏览器扩展 ID（16-64 位字母、数字或连字符）",
+          "allowlistAdd": "添加扩展 ID",
+          "allowlistEmpty": "尚未登记任何扩展 ID（默认拒绝所有浏览器扩展跨域请求）",
+          "allowlistRemove": "移除"
+        },
         "title": "外部控制",
         "description": "允许外部 Agent（Antigravity / Claude Code / PI）通过仅回环地址的 MCP 端点连入本应用。默认只读，可按下方权限域与会话授权放开写操作；应用必须保持运行。",
         "enable": "允许外部控制",

@@ -11,7 +11,22 @@
  * back to `globalThis.fetch` so imports never crash at load time.
  */
 
-let cachedFetchPromise: Promise<typeof globalThis.fetch> | null = null
+export interface SafeHttpVaultAuth {
+  vaultKey: string
+  headerName: string
+  valuePrefix?: string
+}
+
+export interface SafeHttpRequestInit extends RequestInit {
+  vaultAuth?: SafeHttpVaultAuth
+}
+
+export type SafeHttpFetchFn = (
+  input: RequestInfo | URL,
+  init?: SafeHttpRequestInit,
+) => Promise<Response>
+
+let cachedFetchPromise: Promise<SafeHttpFetchFn> | null = null
 
 /** True when no browser `window` is available (Node, vitest, SSR). */
 const isNodeRuntime = typeof window === "undefined"
@@ -167,8 +182,8 @@ function buildSafeHttpHeadersResponse(
   })
 }
 
-export function createRustSafeHttpFetch(): typeof globalThis.fetch {
-  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+export function createRustSafeHttpFetch(): SafeHttpFetchFn {
+  return async (input: RequestInfo | URL, init?: SafeHttpRequestInit): Promise<Response> => {
     assertSafeUrl(input as string | URL | Request)
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     if (signal?.aborted) {
@@ -182,6 +197,7 @@ export function createRustSafeHttpFetch(): typeof globalThis.fetch {
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
     const headers = collectRequestHeaders(input, init)
     const bodyBase64 = await encodeRequestBodyBase64(input, init)
+    const vaultAuth = init?.vaultAuth
     const requestId = `safe-http-${Date.now()}-${++rustSafeHttpSeq}`
 
     return await new Promise<Response>((resolveResponse, rejectResponse) => {
@@ -294,6 +310,7 @@ export function createRustSafeHttpFetch(): typeof globalThis.fetch {
           method,
           headers,
           ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+          ...(vaultAuth !== undefined ? { vaultAuth } : {}),
         },
         onEvent: channel,
       }).catch((err) => {
@@ -307,7 +324,7 @@ export function createRustSafeHttpFetch(): typeof globalThis.fetch {
         }
       })
     })
-  }) as typeof globalThis.fetch
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +746,13 @@ async function fetchWithSafeRedirects(
   }
 }
 
+function stripVaultAuthInit(init?: SafeHttpRequestInit): RequestInit | undefined {
+  if (!init || !("vaultAuth" in init)) return init
+  const rest: SafeHttpRequestInit = { ...init }
+  delete rest.vaultAuth
+  return rest
+}
+
 /**
  * Wrap a fetch implementation with the SEC-02 URL validation & safe redirect guard.
  * Every outbound hop is checked before being forwarded.
@@ -736,11 +760,11 @@ async function fetchWithSafeRedirects(
 export function withUrlGuard(
   innerFetch: typeof globalThis.fetch,
   disablePluginRedirects = false,
-): typeof globalThis.fetch {
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
+): SafeHttpFetchFn {
+  return (input: RequestInfo | URL, init?: SafeHttpRequestInit) => {
     assertSafeUrl(input as string | URL | Request)
-    return fetchWithSafeRedirects(innerFetch, input, init, disablePluginRedirects)
-  }) as typeof globalThis.fetch
+    return fetchWithSafeRedirects(innerFetch, input, stripVaultAuthInit(init), disablePluginRedirects)
+  }
 }
 
 /**
@@ -757,7 +781,7 @@ export function withUrlGuard(
  *   const httpFetch = await getHttpFetch()
  *   const res = await httpFetch(url, opts)
  */
-export function getHttpFetch(): Promise<typeof globalThis.fetch> {
+export function getHttpFetch(): Promise<SafeHttpFetchFn> {
   if (!cachedFetchPromise) {
     if (isNodeRuntime || !hasTauriBridge()) {
       cachedFetchPromise = Promise.resolve(
@@ -781,7 +805,7 @@ export function getHttpFetch(): Promise<typeof globalThis.fetch> {
  * `cachedFetchPromise` untouched so callers with custom fallback or epoch guards preserve
  * exact propagation semantics.
  */
-export async function getTauriPluginFetch(): Promise<typeof globalThis.fetch> {
+export async function getTauriPluginFetch(): Promise<SafeHttpFetchFn> {
   if (hasRustSafeHttpBridge()) {
     return createRustSafeHttpFetch()
   }
@@ -793,9 +817,21 @@ export async function getTauriPluginFetch(): Promise<typeof globalThis.fetch> {
 }
 
 /** Obtain a dynamically-bound guarded browser fetch (manual redirects, no SSRF bypass). */
-export function getGuardedBrowserFetch(): typeof globalThis.fetch | undefined {
+export function getGuardedBrowserFetch(): SafeHttpFetchFn | undefined {
   if (typeof globalThis.fetch !== "function") return undefined
   return withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false)
+}
+
+/**
+ * Synchronize offline/air-gap mode to the Rust `safe_http` physical transport gate.
+ * In non-Tauri environments (Web / Vitest), returns `enabled` directly.
+ */
+export async function setRustAirGapMode(enabled: boolean): Promise<boolean> {
+  if (!hasRustSafeHttpBridge()) {
+    return enabled
+  }
+  const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
+  return await invokeTyped("set_air_gap_mode", { enabled })
 }
 
 /** Clear the cached fetch promise (test helper). */

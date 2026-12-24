@@ -9,6 +9,8 @@ import {
   isPrivateOrReservedHostname,
   resetHttpFetchForTests,
   setAllowHttpLoopbackForTests,
+  setRustAirGapMode,
+  withUrlGuard,
 } from "./tauri-fetch"
 
 /**
@@ -952,6 +954,118 @@ describe("manual 3xx redirect SSRF guard", () => {
       expect(freshFetchMod.isPrivateOrReservedHostname("[2606:4700:4700:0:0:0:0:1111]")).toBe(false)
     } finally {
       warnSpy.mockRestore()
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.resetModules()
+    }
+  })
+
+  it("Wave 2A: forwards vaultAuth to Rust safe_http_fetch and strips it cleanly in withUrlGuard", async () => {
+    // 1) Non-Tauri withUrlGuard strips vaultAuth without mutating caller init
+    const nativeStub = vi.fn<typeof globalThis.fetch>(async () => new Response("ok", { status: 200 }))
+    const guarded = withUrlGuard(nativeStub)
+    const callerInit = {
+      method: "POST",
+      body: '{"hello":1}',
+      vaultAuth: {
+        vaultKey: "llm-key:providerConfigs:openai.apiKey",
+        headerName: "authorization",
+        valuePrefix: "Bearer ",
+      },
+    }
+    const resBrowser = await guarded("https://api.example.com/v1/chat", callerInit)
+    expect(await resBrowser.text()).toBe("ok")
+    expect(nativeStub).toHaveBeenCalledTimes(1)
+    const forwardedInit = nativeStub.mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    expect(forwardedInit).toEqual({
+      method: "POST",
+      body: '{"hello":1}',
+      redirect: "manual",
+    })
+    expect("vaultAuth" in (forwardedInit ?? {})).toBe(false)
+    expect(callerInit.vaultAuth.vaultKey).toBe("llm-key:providerConfigs:openai.apiKey")
+
+    // 2) Tauri createRustSafeHttpFetch forwards vaultAuth inside req payload
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "safe_http_fetch") {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({
+          event: "headers",
+          status: 200,
+          statusText: "OK",
+          finalUrl: "https://api.example.com/v1/chat",
+          headers: [],
+        })
+        ch.onmessage?.({ event: "chunk", dataBase64: btoa("vault-ok") })
+        ch.onmessage?.({ event: "end" })
+        return undefined
+      }
+      throw new Error(`unexpected cmd: ${cmd}`)
+    })
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({
+      Channel: class MockChannel<T> {
+        onmessage: ((msg: T) => void) | null = null
+      },
+      invoke: invokeMock,
+    }))
+    try {
+      const freshMod = await import("./tauri-fetch")
+      const rustFetch = freshMod.createRustSafeHttpFetch()
+      const resRust = await rustFetch("https://api.example.com/v1/chat", {
+        method: "POST",
+        body: "{}",
+        vaultAuth: {
+          vaultKey: "llm-key:providerConfigs:anthropic.apiKey",
+          headerName: "x-api-key",
+        },
+      })
+      expect(await resRust.text()).toBe("vault-ok")
+      expect(invokeMock).toHaveBeenCalledWith(
+        "safe_http_fetch",
+        expect.objectContaining({
+          req: expect.objectContaining({
+            url: "https://api.example.com/v1/chat",
+            vaultAuth: {
+              vaultKey: "llm-key:providerConfigs:anthropic.apiKey",
+              headerName: "x-api-key",
+            },
+          }),
+        }),
+      )
+    } finally {
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.resetModules()
+    }
+  })
+
+  it("Wave 2A: setRustAirGapMode returns enabled outside Tauri and invokes set_air_gap_mode inside Tauri", async () => {
+    expect(await setRustAirGapMode(true)).toBe(true)
+    expect(await setRustAirGapMode(false)).toBe(false)
+
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "set_air_gap_mode") return Boolean(args?.enabled)
+      throw new Error(`unexpected cmd: ${cmd}`)
+    })
+    vi.stubGlobal("window", {
+      __TAURI_INTERNALS__: {
+        invoke: invokeMock,
+      },
+    })
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({
+      Channel: class MockChannel<T> {
+        onmessage: ((msg: T) => void) | null = null
+      },
+      invoke: invokeMock,
+    }))
+    try {
+      const freshMod = await import("./tauri-fetch")
+      expect(await freshMod.setRustAirGapMode(true)).toBe(true)
+      expect(await freshMod.setRustAirGapMode(false)).toBe(false)
+      expect(invokeMock).toHaveBeenNthCalledWith(1, "set_air_gap_mode", { enabled: true })
+      expect(invokeMock).toHaveBeenNthCalledWith(2, "set_air_gap_mode", { enabled: false })
+    } finally {
+      vi.unstubAllGlobals()
       vi.doUnmock("@tauri-apps/api/core")
       vi.resetModules()
     }

@@ -65,14 +65,21 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
                 auth::ensure_profile_tokens,
             )
             .await?;
+        let clipper_token = crate::panic_guard::run_guarded_blocking(
+            "mcp_server_start_ensure_clipper_token",
+            auth::load_or_create_clipper_token,
+        )
+        .await?;
         let tokens_for_sync = migrated_from_legacy.then(|| tokens.clone());
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
-        let server = start(
+        let server = start_with_clipper_auth(
             app,
             bridge.inner().clone(),
             trusted_workspaces.inner().clone(),
             DEFAULT_PORT,
             tokens,
+            None,
+            Some(clipper_token),
             granted,
         )
         .await?;
@@ -465,6 +472,137 @@ pub async fn trusted_workspace_is_trusted(
             trusted_workspace_is_trusted_inner(&store, &path)
         })
         .await
+    })
+    .await
+}
+
+/// 查询 Web Clipper 专属最小权限 Bearer Token 的非明文脱敏状态（绝不返回明文）。
+#[tauri::command]
+pub async fn mcp_clipper_token_status() -> Result<McpTokenStatus, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_token_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking(
+            "mcp_clipper_token_status",
+            clipper_token_status_sync,
+        )
+        .await
+    })
+    .await
+}
+
+/// 轮换 Web Clipper 专属最小权限 Bearer Token；服务端运行时原地热切换并保留 60s 宽限窗，仅返回脱敏状态。
+#[tauri::command]
+pub async fn mcp_clipper_rotate_token(
+    handle: tauri::State<'_, McpServerHandle>,
+) -> Result<McpTokenStatus, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_rotate_token", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let _lifecycle = handle.lifecycle.lock().await;
+        let next_token = crate::panic_guard::run_guarded_blocking(
+            "mcp_clipper_rotate_token",
+            auth::rotate_clipper_token,
+        )
+        .await?;
+        let status = build_token_status(Some(&next_token));
+        handle.rotate_clipper_token_in_place(next_token, TOKEN_ROTATION_GRACE_SECS);
+        Ok(status)
+    })
+    .await
+}
+
+/// 供设置页显式配对按钮复制的 Web Clipper 最小权限专属令牌（严格仅限 `/clipper/*`，绝不可访问 `/mcp`；不落盘、不记日志）。
+#[tauri::command]
+pub async fn mcp_clipper_get_pairing_token() -> Result<String, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_get_pairing_token", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let token = crate::panic_guard::run_guarded_blocking(
+            "mcp_clipper_get_pairing_token",
+            auth::load_or_create_clipper_token,
+        )
+        .await?;
+        log::info!("[mcp_server] clipper pairing token retrieved for explicit copy (redacted)");
+        Ok(token)
+    })
+    .await
+}
+
+/// 查询已登记的 Web Clipper 浏览器扩展 ID 白名单（fail-closed：空列表拒绝所有浏览器扩展 Origin）。
+#[tauri::command]
+pub async fn mcp_clipper_allowed_extensions_get<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<String>, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_allowed_extensions_get", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        use tauri::Manager;
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        crate::panic_guard::run_guarded_blocking("mcp_clipper_allowed_extensions_get", move || {
+            Ok(
+                clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir)
+                    .list(),
+            )
+        })
+        .await
+    })
+    .await
+}
+
+/// 校验并登记一个允许跨域访问 `/clipper/*` 的浏览器扩展 ID（持久化至 `clipper-allowed-extensions.json` 并热同步运行态）。
+#[tauri::command]
+pub async fn mcp_clipper_allowed_extensions_add<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: tauri::State<'_, McpServerHandle>,
+    extension_id: String,
+) -> Result<Vec<String>, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_allowed_extensions_add", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        use tauri::Manager;
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        let updated = crate::panic_guard::run_guarded_blocking(
+            "mcp_clipper_allowed_extensions_add",
+            move || {
+                let store =
+                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir);
+                store.add_id(&extension_id)
+            },
+        )
+        .await?;
+        handle.sync_clipper_allowed_extensions(updated.clone());
+        Ok(updated)
+    })
+    .await
+}
+
+/// 移除一个已登记的 Web Clipper 浏览器扩展 ID 并立即热同步运行态。
+#[tauri::command]
+pub async fn mcp_clipper_allowed_extensions_remove<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: tauri::State<'_, McpServerHandle>,
+    extension_id: String,
+) -> Result<Vec<String>, String> {
+    crate::panic_guard::run_guarded_async("mcp_clipper_allowed_extensions_remove", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        use tauri::Manager;
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        let updated = crate::panic_guard::run_guarded_blocking(
+            "mcp_clipper_allowed_extensions_remove",
+            move || {
+                let store =
+                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir);
+                store.remove_id(&extension_id)
+            },
+        )
+        .await?;
+        handle.sync_clipper_allowed_extensions(updated.clone());
+        Ok(updated)
     })
     .await
 }

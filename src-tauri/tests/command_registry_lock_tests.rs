@@ -95,6 +95,18 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ("mcp_session_grant_auto", json!({"sessionId": "s1"})),
         ("mcp_session_revoke_auto", json!({"sessionId": "s1"})),
         ("mcp_server_rotate_token", json!({})),
+        ("mcp_clipper_token_status", json!({})),
+        ("mcp_clipper_rotate_token", json!({})),
+        ("mcp_clipper_get_pairing_token", json!({})),
+        ("mcp_clipper_allowed_extensions_get", json!({})),
+        (
+            "mcp_clipper_allowed_extensions_add",
+            json!({"extensionId": "abcdefghijklmnop"}),
+        ),
+        (
+            "mcp_clipper_allowed_extensions_remove",
+            json!({"extensionId": "abcdefghijklmnop"}),
+        ),
         ("trusted_workspace_roots_get", json!({})),
         ("trusted_workspace_roots_add", json!({"path": "/tmp/none"})),
         (
@@ -396,6 +408,11 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ),
         ("get_device_fingerprint_cmd", json!({})),
         ("get_device_key_material_v2_cmd", json!({})),
+        ("dpapi_encrypt_secret_cmd", json!({"plaintext": "s"})),
+        (
+            "dpapi_decrypt_secret_cmd",
+            json!({"ciphertext": "enc::v3::AA=="}),
+        ),
         ("acquire_wake_lock", json!({})),
         ("release_wake_lock", json!({})),
         (

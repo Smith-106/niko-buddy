@@ -233,11 +233,19 @@ describe("encrypt/decrypt round trips", () => {
 
   it("W5-3: Tauri v2 key material unavailable or too short fails closed without falling back", async () => {
     vi.mocked(isTauri).mockReturnValue(true)
-    vi.mocked(invoke).mockResolvedValueOnce("short")
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "dpapi_is_supported_cmd") return false
+      if (cmd === "get_device_key_material_v2_cmd") return "short"
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
     const cryptoA = await loadCrypto()
     await expect(cryptoA.encryptString("secret")).rejects.toThrow("v2 key material")
 
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("salt store offline"))
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "dpapi_is_supported_cmd") return false
+      if (cmd === "get_device_key_material_v2_cmd") throw new Error("salt store offline")
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
     const cryptoB = await loadCrypto()
     await expect(cryptoB.encryptString("secret")).rejects.toThrow("salt store offline")
   })
@@ -409,5 +417,117 @@ describe("countApiKeyStatus", () => {
       other: 1,
     })
     expect(status).toEqual({ total: 5, encrypted: 2, plaintext: 3 })
+  })
+})
+
+describe("Windows DPAPI fallback encryption (enc::v3::)", () => {
+  it("recognizes enc::v3:: in isEncrypted, avoids double encryption, and counts it as encrypted", async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    const crypto = await loadCrypto()
+    expect(crypto.isEncrypted("enc::v3::AQID")).toBe(true)
+    expect(await crypto.encryptString("enc::v3::existing")).toBe("enc::v3::existing")
+    expect(
+      crypto.countApiKeyStatus({
+        apiKey: "enc::v3::AQID",
+        nested: { apiKey: "enc::v2::BBBB" },
+      }),
+    ).toEqual({ total: 2, encrypted: 2, plaintext: 0 })
+  })
+
+  it("uses DPAPI commands when supported on Windows Tauri, caches capability probe, and preserves v1/v2 decrypt", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    let probeCalls = 0
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === "dpapi_is_supported_cmd") {
+        probeCalls += 1
+        return true
+      }
+      if (cmd === "dpapi_encrypt_secret_cmd") {
+        const plain = (args as { plaintext: string }).plaintext
+        return `enc::v3::${btoa(plain)}`
+      }
+      if (cmd === "dpapi_decrypt_secret_cmd") {
+        const cipher = (args as { ciphertext: string }).ciphertext
+        if (!cipher.startsWith("enc::v3::")) throw new Error("dpapi_invalid_prefix")
+        return atob(cipher.slice("enc::v3::".length))
+      }
+      if (cmd === "get_device_fingerprint_cmd") return hex64
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
+
+    const crypto = await loadCrypto()
+    const c1 = await crypto.encryptString("sk-dpapi-one")
+    const c2 = await crypto.encryptString("sk-dpapi-two")
+    expect(c1.startsWith("enc::v3::")).toBe(true)
+    expect(c2.startsWith("enc::v3::")).toBe(true)
+    expect(probeCalls).toBe(1)
+
+    expect(await crypto.decryptString(c1)).toBe("sk-dpapi-one")
+    expect(await crypto.decryptString(c2)).toBe("sk-dpapi-two")
+
+    // Legacy v1 remains decryptable even while DPAPI v3 is active
+    const legacyV1 = await makeLegacyV1Ciphertext("sk-legacy-still-ok", hex64)
+    expect(await crypto.decryptString(legacyV1)).toBe("sk-legacy-still-ok")
+  })
+
+  it("falls back to enc::v2:: when dpapi_is_supported_cmd returns false or throws", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    let probeCallsA = 0
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "dpapi_is_supported_cmd") {
+        probeCallsA += 1
+        return false
+      }
+      if (cmd === "get_device_key_material_v2_cmd") return hex64b
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
+
+    const cryptoA = await loadCrypto()
+    const encA1 = await cryptoA.encryptString("sk-fallback-false-1")
+    const encA2 = await cryptoA.encryptString("sk-fallback-false-2")
+    expect(encA1.startsWith("enc::v2::")).toBe(true)
+    expect(encA2.startsWith("enc::v2::")).toBe(true)
+    expect(probeCallsA).toBe(1)
+    expect(await cryptoA.decryptString(encA1)).toBe("sk-fallback-false-1")
+
+    let probeCallsB = 0
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "dpapi_is_supported_cmd") {
+        probeCallsB += 1
+        throw new Error("command not registered")
+      }
+      if (cmd === "get_device_key_material_v2_cmd") return hex64b
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
+
+    const cryptoB = await loadCrypto()
+    const encB1 = await cryptoB.encryptString("sk-fallback-err-1")
+    const encB2 = await cryptoB.encryptString("sk-fallback-err-2")
+    expect(encB1.startsWith("enc::v2::")).toBe(true)
+    expect(encB2.startsWith("enc::v2::")).toBe(true)
+    expect(probeCallsB).toBe(1)
+  })
+
+  it("rejects enc::v3:: decryption outside Tauri and fails closed on tampered or invalid DPAPI payloads", async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    const webCrypto = await loadCrypto()
+    await expect(webCrypto.decryptString("enc::v3::AQID")).rejects.toThrow("Tauri desktop runtime")
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      expect(await webCrypto.safeDecryptApiKey("enc::v3::AQID")).toBe("")
+    } finally {
+      warnSpy.mockRestore()
+    }
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "dpapi_is_supported_cmd") return true
+      if (cmd === "dpapi_encrypt_secret_cmd") return "enc::v2::wrong-prefix"
+      if (cmd === "dpapi_decrypt_secret_cmd") throw new Error("dpapi_unprotect_failed")
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
+    const tauriCrypto = await loadCrypto()
+    await expect(tauriCrypto.encryptString("sk-bad-out")).rejects.toThrow("invalid ciphertext format")
+    await expect(tauriCrypto.decryptString("enc::v3::tampered")).rejects.toThrow("dpapi_unprotect_failed")
   })
 })
