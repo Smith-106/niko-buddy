@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.50.7-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.51.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,12 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.50.7（2026-12-23 同步，当前主干版本）
+## v2.51.0（2026-12-24 同步，当前主干版本）
 
-**当前主干版本（2026-12-23 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.50.7` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.50.7_windows_X64.exe` / 便携版 `niko-buddy_2.50.7_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-24 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.51.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.51.0_windows_X64.exe` / 便携版 `niko-buddy_2.51.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
-- 将 Windows 发布流水线开源未签名提示字符串内的中文弯引号替换为直角引号，彻底消除 PowerShell 语法解析失败，确保打包与 Draft Release 阶段顺利完成。
-- 统一同步全部版本单源清单、双语下载文档与模块图谱生成产物，完成纯 Windows x64 未签名开源正式 Release 交付。
+- 完成 AGY 订阅写作三模式全栈升级与 MCP 105 工具韧性底座：新增 7 项打包检索、快照暂存与 Track L9 诊断工具，支持 compact 精简模式、60 秒令牌轮换宽限窗、分桶限流与 StateBridge 纪元快速失败。
+- 交付 Stage 0-2 长篇记忆、检索、反 AI 与卷级峰谷升级并补接三项高价值 UI：记忆中心与知识树删除血缘预览、可断点续跑的暂存式记忆重建入口，以及机械门控报告中的反矫枉过正信息提示。
+- 修复 PDFium 原始句柄绑定顺序以恢复生产态乱码探针与 OCR 兜底，根治纯 Rust PDF CMap 内容流扫描死循环缺陷，并为 PDF 读取与解压补齐严格资源上限。
+- 升级 es-toolkit、css-select 与 domutils 清零高危依赖漏洞（零新增豁免），加固 MCP 审计日志防注入、Antigravity 配置过期头清理与 StateBridge 卸载监听器回收。
+- 在不放松任何质量基线的前提下补齐 Rust 与 TypeScript 跨模块覆盖率单测，完成纯 Windows x64 开源发行清单、安全支持周期与工程文档同步。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

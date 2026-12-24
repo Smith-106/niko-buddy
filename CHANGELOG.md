@@ -7,6 +7,29 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.51.0] - 2026-12-24
+
+> AGY 订阅写作三模式全栈升级、Stage 0–2 记忆/检索/反 AI/PDF 深度加固、高价值 UI 补接与供应链安全收口：面向纯 Windows x64 未签名开源发行（保留 Tauri Ed25519 `.exe.sig`、PDFium SHA-256、`SHA256SUMS.txt`、CycloneDX 1.5 SBOM 与 SLSA 溯源证明）。
+
+### Added
+
+- **AGY 写作三模式全栈升级与 MCP 105 工具韧性底座**：新增 7 项元工具、打包检索、快照暂存与 Track L9 诊断工具（全量工具面升级至 105 项，支持 `?compact=1` 精简模式）；落地 60 秒 Bearer Token 轮换宽限窗、按路由/槽位分桶限流、StateBridge 纪元快速失败（epoch fail-fast）、主控 AGY 步骤缓存与 ACP 草稿抽屉/暂存快照面板 UI。
+- **Stage 0–2 长篇引擎核心升级与三项高价值 UI 补接**：
+  - 记忆中心与知识树接入 `chunk_kg_refs` 删除血缘级联预览提示，删除来源前可提前查看受影响的图谱边与分块；
+  - 记忆中心新增可断点续跑的暂存式记忆重建入口（`rebuildFromCommittedSnapshotStaged`），失败不污染正式记忆库；
+  - 机械门控与去 AI 报告显性展示反矫枉过正保护信息提示（`info` 级），同时接入卷级爽点峰谷图、分阶段红线诊断、画布无障碍与性能拆分优化；
+  - 补充说明：`entity-rename-propagation`、`multiHopTokenBudget`、`retrieval-funnel-diagnostics` 与写侧确定性记忆巩固等 Stage 1A/2A 底层模块已作为受测引擎 API 就绪，其独立 UI 交互将于后续版本按需接线。
+
+### Changed
+
+- **构建产物体积拆分与工程文档同步**：拆分 `character-aura-data` 与 `mermaid-vendor` 独立 chunk 以守住包体预算；同步更新 190 条 Tauri IPC 命令、164 个 DTO、105 项 MCP 工具文档与 Windows 桌面烟测矩阵，并将 `SECURITY.md` 支持窗口推进至 `2.51.x`。
+
+### Fixed
+
+- **依赖安全漏洞清零（零新增豁免）**：通过 `overrides` 升级 `es-toolkit`、`css-select` 与 `domutils`，消除根包与 `docs-site` 高危安全通告，全套 `audit-gate`、`sca:licenses` 与 `cargo-deny` 零告警通过。
+- **PDFium 乱码探针与纯 Rust PDF CMap 关键缺陷修复**：修正 `pdfium()` 原始句柄绑定顺序以恢复生产态 W1-7 乱码/PUA 探针与 OCR 兜底；修复纯 Rust PDF CMap 内容流扫描遇到 `>>` / `)` 分隔符时的死循环缺陷，并为纯 Rust PDF 路径补齐文件体积、累计解压与 CMap 映射上限。
+- **MCP 配置重写、审计日志与前端状态桥稳定性加固**：重写 Antigravity `mcp_config.json` 时自动剥离过期 `x-niko-profile`/`x-niko-compact` 请求头；MCP 审计日志对控制字符与换行执行清洗防注入；修复 `StateBridge` 卸载时未移除 `beforeunload`/`pagehide` 监听器及重复发信号问题，并在不放松任何基线的前提下补齐 Rust/TS 覆盖率单测。
+
 ## [2.50.7] - 2026-12-23
 
 > 面向 `v2.50.6` 的发布流水线收口补丁（fix-forward）：修正 `.github/workflows/build.yml` 中 PowerShell 双引号字符串内中文弯引号引发的语法解析失败，在全部 14 项 `Release CI Gate` 全绿的基础上闭合纯 Windows x64 未签名开源打包与正式 Release 交付。

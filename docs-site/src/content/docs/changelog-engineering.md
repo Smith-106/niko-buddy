@@ -7,7 +7,18 @@ description: Niko Buddy 各版本完整工程变更、质量门禁与技术演�
 
 本页归档 Niko Buddy 各版本的工程向详细变更记录（涵盖架构重构、质量门禁、测试与发布语义）。若你是小说作者，想快速了解如何下载、安装和升级，请直接前往 [下载安装](/niko-buddy/download/)。
 
-> **当前稳定版 v2.49.0（2026-12-22）**：十维工程架构升级（`src/lib/novel/` 域模块化重组、187 条 Tauri IPC 强类型契约生成、双库路由与本地混合重排、SSRF/CSP/ACL/Ed25519 纵深安全加固）、路线 B 八项选择性回流、51 篇 `web-novel-craft` 写作手册接入、Rust 双平台高覆盖率基线收紧，并收敛至纯 Windows x64 签名交付。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+> **当前稳定版 v2.51.0（2026-12-24）**：AGY 订阅写作三模式全栈升级（105 项 MCP 工具、`?compact=1`、60 秒令牌轮换宽限、分桶限流、StateBridge 纪元快速失败）、Stage 0–2 长篇引擎加固与三项高价值 UI 补接（删除血缘预览、断点续跑暂存记忆重建、机械门控反矫枉过正提示）、190 条 Tauri IPC 命令 / 164 个 DTO 契约同步、高危依赖与 PDF/MCP 稳定性缺陷清零，并维持纯 Windows x64 未签名开源交付（Ed25519 `.sig` + `SHA256SUMS.txt` + CycloneDX SBOM + SLSA 溯源）。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+
+## v2.51.0（2026-12-24，stable）
+
+- **AGY 写作三模式与 MCP 105 工具韧性升级**：新增 7 项元工具、打包检索、快照暂存与 Track L9 诊断工具，工具面扩展至 105 项并支持 `?compact=1`；Rust MCP 后端补齐 60 秒 Bearer Token 轮换宽限窗、按路由/槽位分桶限流、审计日志控制字符清洗与 Antigravity 配置过期请求头清理，前端补齐 `StateBridge` 纪元快速失败与卸载监听器清理、主控步骤缓存及 ACP 草稿/暂存面板交互。
+- **Stage 0–2 引擎升级与三项高价值 UI 补接**：覆盖文档解析与 ACP/MCP 纵深防线（Stage 0A）、LLM 流韧性与双时态 Fail-Closed（Stage 0B）、检索重排/记忆巩固/漏斗诊断（Stage 1A）、审阅定位归一化与 PDF CMap/Map-Reduce（Stage 1B）、暂存重建与 `chunk_kg_refs` 血缘（Stage 2A）以及卷级爽点峰谷图/分阶段红线/画布无障碍优化（Stage 2B）；记忆中心与知识树删除血缘预览、可断点续跑暂存记忆重建与机械门控反矫枉过正提示已接入正式 UI（其余 Stage 1A/2A 引擎模块作为受测底层 API 就绪）。
+- **供应链安全清零与 PDF 生产缺陷修复**：升级 `es-toolkit` / `css-select` / `domutils` 清零高危审计通告（零新增豁免）；修复 `pdfium()` 原始句柄绑定顺序恢复生产态乱码探针、根治纯 Rust PDF CMap 内容流 `>>` / `)` 死循环缺陷并实施文件与解压预算上限；拆分 `character-aura-data` 与 `mermaid-vendor` 守住包体预算，在不放松基线的前提下补强 Linux/Windows 双栈覆盖率。
+
+## v2.50.7 – v2.50.0（2026-12-22 – 12-23，stable）
+
+- **质量闭环与开源合规里程碑（`v2.50.0`）**：上线 Track L9 有界多轮自动抬分闭环、反 AI 真实语料嵌入式索引 `block` 档硬挡、Rust MCP Web Clipper、37 维审阅接线、全站中英双语/GPLv3 声明与 SPDX 许可头守卫，并落地阶段性未签名纯 Windows x64 开源发行流水线。
+- **CI 全绿与发行流水线收口补丁链（`v2.50.1` – `v2.50.7`）**：连续修复跨平台 `.ps1` 守卫、搜索缓存 FIFO 单项淘汰、`exemplar_commands` 串行隔离、Unix/Linux Rust 覆盖率余量、TS 四维覆盖率棘轮与 `build.yml` PowerShell 弯引号解析问题，闭合全部 14 项 `Release CI Gate`。
 
 ## v2.49.0（2026-12-22，stable）
 

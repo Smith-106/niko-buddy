@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.51.0（2026-12-24）：AGY 订阅写作三模式全栈升级、Stage 0-2 引擎与三项高价值 UI 补接、安全漏洞清零与 PDF/MCP 稳定性加固。
+    version: "2.51.0",
+    date: "2026-12-24",
+    highlights: {
+      en: [
+        "Upgraded AGY three-mode writing and the MCP server to 105 tools with compact query mode, 7 new bundle, snapshot-staging, and Track L9 diagnosis tools, 60-second Bearer token rotation grace, bucketed rate limiting, and StateBridge epoch fail-fast.",
+        "Shipped Stage 0-2 memory, retrieval, anti-AI, and volume-pacing upgrades with three new live UI integrations: delete lineage previews in Memory Center and Knowledge Tree, resumable staged memory rebuild, and anti-overcorrection guidance hints in mechanical gate reports.",
+        "Fixed PDFium raw-binding initialization so broken-glyph OCR probing runs in production, resolved an infinite-loop bug in pure-Rust PDF CMap content scanning, and enforced strict PDF file, decompression, and CMap budgets.",
+        "Cleared high-severity npm audit advisories in es-toolkit, css-select, and domutils with zero new exceptions, sanitized MCP audit logs against newline injection, stripped stale Antigravity MCP config headers on rewrite, and fixed StateBridge unload listener cleanup.",
+        "Expanded Rust and TypeScript coverage across PDF, wiki FTS, MCP resilience, and ACP paths without relaxing any ratchet baseline, and synchronized Windows x64 open-source release manifests and docs.",
+      ],
+      zh: [
+        "完成 AGY 订阅写作三模式全栈升级与 MCP 105 工具韧性底座：新增 7 项打包检索、快照暂存与 Track L9 诊断工具，支持 compact 精简模式、60 秒令牌轮换宽限窗、分桶限流与 StateBridge 纪元快速失败。",
+        "交付 Stage 0-2 长篇记忆、检索、反 AI 与卷级峰谷升级并补接三项高价值 UI：记忆中心与知识树删除血缘预览、可断点续跑的暂存式记忆重建入口，以及机械门控报告中的反矫枉过正信息提示。",
+        "修复 PDFium 原始句柄绑定顺序以恢复生产态乱码探针与 OCR 兜底，根治纯 Rust PDF CMap 内容流扫描死循环缺陷，并为 PDF 读取与解压补齐严格资源上限。",
+        "升级 es-toolkit、css-select 与 domutils 清零高危依赖漏洞（零新增豁免），加固 MCP 审计日志防注入、Antigravity 配置过期头清理与 StateBridge 卸载监听器回收。",
+        "在不放松任何质量基线的前提下补齐 Rust 与 TypeScript 跨模块覆盖率单测，完成纯 Windows x64 开源发行清单、安全支持周期与工程文档同步。",
+      ],
+    },
+  },
+  {
     // 2.50.7（2026-12-23）：fix-forward 发布流水线收口补丁，修正 build.yml PowerShell 双引号字符串内的中文弯引号解析错误并同步发行清单与模块图谱，完成纯 Windows x64 未签名开源正式 Release 交付。
     version: "2.50.7",
     date: "2026-12-23",
