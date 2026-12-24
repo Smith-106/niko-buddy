@@ -2252,7 +2252,9 @@
       "submitted": "反馈已提交，谢谢。",
       "description": "反馈会发送到Niko Buddy的 Cloudflare D1 后台，用于排查问题和改进体验。",
       "other": "其他",
-      "privacyHint": "请勿提交 API Key、项目原文或隐私信息。"
+      "privacyHint": "请勿提交 API Key、项目原文或隐私信息。",
+      "attachDiagnostics": "附加脱敏诊断摘要（仅含版本、平台与错误计数，不含正文与路径）",
+      "attachDiagnosticsHint": "勾选后将在提交反馈时附带应用版本、运行平台、近期崩溃次数与错误分类计数，绝不包含任何小说正文、提示词、文件路径或凭据。"
     },
     "saving": "正在保存…",
     "unsavedHint": "有未保存的改动。",
@@ -11477,6 +11479,10 @@
         "errorCode": "错误码：{{code}}",
         "technicalDetail": "技术详情：{{detail}}",
         "autoRecoverableYes": "可自动恢复：是",
+        "globalBundleButton": "导出全局诊断包（无项目模式）",
+        "globalBundleCardTitle": "全局诊断包预览（无项目模式）",
+        "globalBundleMetaSummary": "前端日志 {{frontendCount}} 条 · Rust 日志 {{rustLogCount}} 条 · 崩溃记录 {{panicCount}} 条",
+        "globalBundleBrowserDownloaded": "已触发浏览器下载：{{filename}}",
         "recoverConfirmTitle": "需二次确认后执行",
         "recoverAutoTitle": "安全自动恢复（幂等）",
         "running": "执行中…",
@@ -11613,7 +11619,16 @@
             "impactUnreadable": "无法读取写作会话状态",
             "suggestInterrupted": "打开项目恢复会话（自动降级已生效）",
             "suggestCheckStatus": "检查项目 .novel/status.json 是否损坏",
-            "recoverResume": "恢复被中断的会话"
+            "recoverResume": "恢复被中断的会话",
+            "recoverFromSnapshot": "前往快照时间机或备份恢复 status.json"
+          },
+          "canonStore": {
+            "objectName": "设定库 (Canon LanceDB)",
+            "impactWebMode": "Web 预览模式跳过原生设定库探测",
+            "impactHealthy": "设定库读写正常",
+            "impactDegraded": "设定库暂不可用，事实检索可能降级",
+            "suggestRecheckOrRestore": "尝试重新检测或从备份恢复设定库",
+            "recoverRecheck": "重新检测设定库"
           },
           "history": {
             "objectName": "导出历史与源资产",

@@ -308,6 +308,33 @@ jobs:
       - name: Verify Windows release files
         run: node scripts/verify-windows-release-assets.mjs release-assets
 
+      - name: Collect Windows crash-symbolication artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $symDir = "debug-symbols"
+          if (Test-Path -LiteralPath $symDir) {
+            Remove-Item -LiteralPath $symDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $symDir | Out-Null
+          $pdbFiles = @(Get-ChildItem -Path "src-tauri/target/release" -File -Filter "*.pdb" -ErrorAction SilentlyContinue)
+          foreach ($f in $pdbFiles) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $symDir $f.Name) -Force
+          }
+          $mapFiles = @(Get-ChildItem -Path "dist/assets" -File -Filter "*.map" -ErrorAction SilentlyContinue)
+          foreach ($f in $mapFiles) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $symDir $f.Name) -Force
+          }
+          Write-Host "Collected debug symbol artifacts: pdb=$($pdbFiles.Count), map=$($mapFiles.Count)"
+
+      - name: Upload Windows debug symbols
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-debug-symbols
+          path: debug-symbols/
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Stage verified release files
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

@@ -73,7 +73,7 @@ pub fn install_global_panic_hook() {
             let raw_msg = extract_panic_payload(info.payload());
             let safe_msg = crate::commands::antigravity_acp::redact_sensitive_text(&raw_msg);
             let location = format_panic_location(info.location());
-            let bt_raw = Backtrace::capture().to_string();
+            let bt_raw = Backtrace::force_capture().to_string();
             let bt_safe = crate::commands::antigravity_acp::redact_sensitive_text(&bt_raw);
             let bt_bounded = truncate_utf8_bytes(&bt_safe, MAX_BACKTRACE_BYTES);
             let summary = format!("[panic_hook] panic at {location}: {safe_msg}");
@@ -263,6 +263,34 @@ mod tests {
         assert!(summaries.iter().any(|s| s.contains("[panic_hook]")
             && s.contains("hook-captured")
             && !s.contains("sk-proj-9876543210abcdef")));
+    }
+
+    #[test]
+    fn force_capture_backtrace_is_active_and_hook_redacts_secrets() {
+        let bt = Backtrace::force_capture();
+        assert_ne!(bt.status(), std::backtrace::BacktraceStatus::Disabled);
+        let bt_text = bt.to_string();
+        assert!(
+            !bt_text.trim().is_empty(),
+            "forced backtrace must not be empty"
+        );
+        let bounded = truncate_utf8_bytes(
+            &crate::commands::antigravity_acp::redact_sensitive_text(&bt_text),
+            MAX_BACKTRACE_BYTES,
+        );
+        assert!(bounded.len() <= MAX_BACKTRACE_BYTES + "...(truncated)".len());
+
+        install_global_panic_hook();
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            panic!("forced-hook Bearer secret-tok-xyz sk-ant-abcdef1234567890");
+        }));
+        let summaries = recent_panic_summaries();
+        assert!(summaries.iter().any(|s| {
+            s.contains("[panic_hook]")
+                && s.contains("forced-hook")
+                && !s.contains("secret-tok-xyz")
+                && !s.contains("sk-ant-abcdef1234567890")
+        }));
     }
 
     #[tokio::test]

@@ -48,6 +48,8 @@ import {
   getWikiFtsSyncFailures,
   getWikiFtsSyncStats,
   retryFailedWikiFtsSync,
+  startWikiFtsRetryScheduler,
+  stopWikiFtsRetryScheduler,
   syncWikiFtsAfterDelete,
   syncWikiFtsAfterWrite,
 } from "./wiki-fts-sync"
@@ -308,5 +310,179 @@ describe("wiki-fts-sync 处理器校验与按项目清理边界", () => {
       clearWikiFtsSyncFailures()
       warnSpy.mockRestore()
     }
+  })
+})
+
+describe("startWikiFtsRetryScheduler / stopWikiFtsRetryScheduler 有界自动退避重试", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    stopWikiFtsRetryScheduler()
+    clearWikiFtsSyncFailures()
+    mocks.upsertWikiFtsNative.mockReset()
+    mocks.deleteWikiFtsNative.mockReset()
+    mocks.isTauri.mockReset()
+    mocks.isTauri.mockReturnValue(false)
+    mocks.failImport = false
+  })
+
+  afterEach(() => {
+    stopWikiFtsRetryScheduler()
+    clearWikiFtsSyncFailures()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it("队列为空时不立即触发重试；入队失败后按 2x 退避直至上限，恢复后重置退避间隔", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("sqlite busy"))
+
+    const stop = startWikiFtsRetryScheduler("/p-backoff", {
+      baseIntervalMs: 1_000,
+      maxBackoffMs: 4_000,
+      maxAttemptsPerEntry: 6,
+    })
+
+    // 启动时队列为空，不立即执行重试
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.upsertWikiFtsNative).not.toHaveBeenCalled()
+
+    // 写入失败入队（attempts = 1）
+    await syncWikiFtsAfterWrite("/p-backoff", ["/p-backoff/QM/a.md"])
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+    mocks.upsertWikiFtsNative.mockClear()
+
+    // 第 1 次周期触发（+1000ms）→ 失败（attempts = 2），退避变为 2000ms
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+    expect(getWikiFtsSyncFailures("/p-backoff")[0]?.attempts).toBe(2)
+
+    // 仅过 1000ms 不应触发，再过 1000ms（累计 2000ms）触发第 2 次 → 失败（attempts = 3），退避变为 4000ms
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(2)
+    expect(getWikiFtsSyncFailures("/p-backoff")[0]?.attempts).toBe(3)
+
+    // 退避上限为 4000ms：再过 3999ms 未触发，满 4000ms 触发第 3 次 → 恢复成功，退避重置回 1000ms
+    mocks.upsertWikiFtsNative.mockResolvedValue({
+      updated: true,
+      skippedDraft: false,
+      relPath: "a.md",
+      virtualPath: "/p-backoff/QM/a.md",
+    })
+    await vi.advanceTimersByTimeAsync(3_999)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(3)
+    expect(getWikiFtsSyncFailures("/p-backoff")).toHaveLength(0)
+
+    // 恢复后再次出现新失败，应在重置后的 baseIntervalMs (1000ms) 内被重试
+    mocks.upsertWikiFtsNative.mockRejectedValueOnce(new Error("transient"))
+    await syncWikiFtsAfterWrite("/p-backoff", ["/p-backoff/QM/b.md"])
+    mocks.upsertWikiFtsNative.mockClear()
+    mocks.upsertWikiFtsNative.mockResolvedValueOnce({
+      updated: true,
+      skippedDraft: false,
+      relPath: "b.md",
+      virtualPath: "/p-backoff/QM/b.md",
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+    expect(getWikiFtsSyncFailures("/p-backoff")).toHaveLength(0)
+
+    stop()
+  })
+
+  it("启动时若已有可重试失败项立即非阻塞重试，达到 maxAttemptsPerEntry 后停止自动重试并仅告警一次", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("corrupt db"))
+
+    // 预置 1 条失败记录（attempts = 1）
+    await syncWikiFtsAfterWrite("/p-cap-auto", ["/p-cap-auto/QM/ch1.md"])
+    mocks.upsertWikiFtsNative.mockClear()
+    warnSpy.mockClear()
+
+    // maxAttemptsPerEntry = 3：启动立即重试（attempts -> 2），下个周期重试（attempts -> 3 触顶）
+    const stop = startWikiFtsRetryScheduler("/p-cap-auto", {
+      baseIntervalMs: 1_000,
+      maxBackoffMs: 2_000,
+      maxAttemptsPerEntry: 3,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+    expect(getWikiFtsSyncFailures("/p-cap-auto")[0]?.attempts).toBe(2)
+
+    // 失败后退避为 2000ms，触发第 3 次（attempts -> 3 达到上限）
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(2)
+    expect(getWikiFtsSyncFailures("/p-cap-auto")[0]?.attempts).toBe(3)
+
+    // 后续多个周期不再自动重试该达上限项，记录仍保留在失败队列与统计中，且上限提示只告警一次
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(2)
+    expect(getWikiFtsSyncFailures("/p-cap-auto")).toHaveLength(1)
+    expect(getWikiFtsSyncStats().pendingFailureCount).toBeGreaterThanOrEqual(1)
+
+    const exhaustedWarns = warnSpy.mock.calls.filter(
+      (args) => typeof args[0] === "string" && args[0].includes("自动补偿重试已达上限"),
+    )
+    expect(exhaustedWarns).toHaveLength(1)
+
+    stop()
+  })
+
+  it("切换项目会替换旧调度器且旧 stop 句柄不影响新调度器，同时具备在途防重入保护", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("io err"))
+
+    await syncWikiFtsAfterWrite("/proj-a", ["/proj-a/QM/a.md"])
+    await syncWikiFtsAfterWrite("/proj-b", ["/proj-b/QM/b.md"])
+    mocks.upsertWikiFtsNative.mockClear()
+
+    let releaseSlow!: () => void
+    const slowPromise = new Promise<null>((resolve) => {
+      releaseSlow = () => resolve(null)
+    })
+    mocks.upsertWikiFtsNative.mockImplementationOnce(() => slowPromise)
+
+    const stopA = startWikiFtsRetryScheduler("/proj-a", {
+      baseIntervalMs: 1_000,
+      maxBackoffMs: 4_000,
+      maxAttemptsPerEntry: 5,
+    })
+
+    // 首次重试正在进行中时推进时间，不应触发并发重叠重试
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.upsertWikiFtsNative).toHaveBeenCalledTimes(1)
+
+    // 切换至项目 B，替换旧调度器；随后再调过期 stopA 不得停掉项目 B 调度器
+    mocks.upsertWikiFtsNative.mockResolvedValue({
+      updated: true,
+      skippedDraft: false,
+      relPath: "b.md",
+      virtualPath: "/proj-b/QM/b.md",
+    })
+    const stopB = startWikiFtsRetryScheduler("/proj-b", {
+      baseIntervalMs: 1_000,
+      maxBackoffMs: 4_000,
+      maxAttemptsPerEntry: 5,
+    })
+    stopA()
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getWikiFtsSyncFailures("/proj-b")).toHaveLength(0)
+
+    // 放行旧项目 A 的慢请求，确保旧调度器已停不会继续排期
+    releaseSlow()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(
+      mocks.upsertWikiFtsNative.mock.calls.filter((c) => c[0] === "/proj-a"),
+    ).toHaveLength(1)
+
+    // 空项目路径直接停止旧调度器并返回无副作用停止句柄
+    const noopStop = startWikiFtsRetryScheduler("   ")
+    noopStop()
+    stopB()
   })
 })

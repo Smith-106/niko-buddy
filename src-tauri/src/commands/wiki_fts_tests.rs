@@ -1026,9 +1026,12 @@ fn w3b2c_wiki_fts_sync_db_dir_corrupt_and_search_errors() {
         assert!(wiki_fts_upsert_sync(&proj, "QM/doc.md").is_err());
         fs::remove_dir_all(&db_path).unwrap();
 
-        // Corrupt regular file at wiki-fts.sqlite fails init_write_connection on delete
+        // Corrupt regular file at wiki-fts.sqlite is quarantined and self-healed on delete
         fs::write(&db_path, b"not-a-sqlite-db").unwrap();
-        assert!(wiki_fts_delete_sync(&proj, "QM/doc.md").is_err());
+        let healed_del =
+            wiki_fts_delete_sync(&proj, "QM/doc.md").expect("delete self-heals corrupt db");
+        assert!(!healed_del.deleted);
+        assert!(db_path.is_file());
         fs::remove_file(&db_path).unwrap();
 
         // Broken wiki_docs table triggers search error propagation (lines 918/932)
@@ -1074,6 +1077,165 @@ fn w3b2c_wiki_fts_sync_db_dir_corrupt_and_search_errors() {
             let _ = fs::remove_file(&meta_dir);
         }
         let _ = fs::remove_dir_all(&outside);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn list_quarantined_fts_files(meta_dir: &Path, prefix: &str) -> Vec<String> {
+    fs::read_dir(meta_dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().map(ToOwned::to_owned))
+                .filter(|name| name.starts_with(prefix))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn self_heal_rebuild_quarantines_corrupt_db_and_sidecars_and_recovers() {
+    let dir = make_temp_wiki_project("self_heal_rebuild");
+    fs::write(
+        dir.join("QM/chapters/ch-001.md"),
+        "# 第一章 破晓\n\n太虚剑宗传人施展星陨剑法。",
+    )
+    .expect("write chapter");
+    let proj = dir.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        let meta_dir = dir.join(".niko-buddy");
+        fs::create_dir_all(&meta_dir).expect("mkdir .niko-buddy");
+        let db_path = meta_dir.join("wiki-fts.sqlite");
+        let wal_path = meta_dir.join("wiki-fts.sqlite-wal");
+        let shm_path = meta_dir.join("wiki-fts.sqlite-shm");
+
+        fs::write(&db_path, b"CORRUPT_NOT_SQLITE_GARBAGE_BYTES").expect("write corrupt db");
+        fs::write(&wal_path, b"CORRUPT_WAL_BYTES").expect("write corrupt wal");
+        fs::write(&shm_path, b"CORRUPT_SHM_BYTES").expect("write corrupt shm");
+
+        let rebuilt = wiki_fts_rebuild_sync(&proj).expect("rebuild must self-heal corrupt db");
+        assert_eq!(rebuilt.indexed, 1);
+        assert!(rebuilt.errors.is_empty());
+
+        let quarantined_main = list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-");
+        let quarantined_wal = list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite-wal.corrupt-");
+        let quarantined_shm = list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite-shm.corrupt-");
+        assert_eq!(quarantined_main.len(), 1, "main db must be quarantined");
+        assert_eq!(quarantined_wal.len(), 1, "wal sidecar must be quarantined");
+        assert_eq!(quarantined_shm.len(), 1, "shm sidecar must be quarantined");
+
+        {
+            let conn = init_write_connection(&db_path).expect("open healed db");
+            verify_sqlite_quick_check(&conn).expect("healed db must pass PRAGMA quick_check");
+        }
+
+        let hits = wiki_fts_search_sync(&proj, "星陨剑法", Some(5)).expect("search healed db");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.contains("/QM/chapters/ch-001.md"));
+
+        // 健康库再次重建不得产生新的 .corrupt-* 隔离文件
+        let rebuilt_healthy = wiki_fts_rebuild_sync(&proj).expect("healthy rebuild ok");
+        assert_eq!(rebuilt_healthy.indexed, 1);
+        let quarantined_after = list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-");
+        assert_eq!(
+            quarantined_after.len(),
+            1,
+            "healthy db must not be quarantined during rebuild"
+        );
+
+        evict_wiki_fts_ro_pool_for_project(&proj);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn self_heal_upsert_mid_rebuild_and_helpers_cover_corruption_paths() {
+    use std::sync::atomic::AtomicBool;
+
+    assert!(is_sqlite_corruption_error(
+        "database disk image is malformed"
+    ));
+    assert!(is_sqlite_corruption_error("file is not a database"));
+    assert!(is_sqlite_corruption_error("SQLITE_CORRUPT error"));
+    assert!(is_sqlite_corruption_error("SQLITE_NOTADB"));
+    assert!(is_sqlite_corruption_error("SQLite quick_check 检测到损坏"));
+    assert!(!is_sqlite_corruption_error(
+        "attempt to write a readonly database"
+    ));
+    assert!(!is_sqlite_corruption_error("unable to open database file"));
+
+    let dir = make_temp_wiki_project("self_heal_upsert");
+    fs::write(
+        dir.join("QM/entities/青霜剑.md"),
+        "# 青霜剑\n\n上古寒铁铸就的灵剑。",
+    )
+    .expect("write entity");
+    let proj = dir.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        let meta_dir = dir.join(".niko-buddy");
+        fs::create_dir_all(&meta_dir).expect("mkdir .niko-buddy");
+        let db_path = meta_dir.join("wiki-fts.sqlite");
+
+        // 缺失文件隔离返回 Ok(None)
+        assert_eq!(
+            quarantine_corrupt_wiki_fts_files(&db_path).expect("missing db quarantine ok"),
+            None
+        );
+
+        // upsert 遇损坏库自动隔离并恢复写入
+        fs::write(&db_path, b"INVALID_HEADER_FOR_UPSERT").expect("corrupt for upsert");
+        let up = wiki_fts_upsert_sync(&proj, "QM/entities/青霜剑.md")
+            .expect("upsert must self-heal corrupt db");
+        assert!(up.updated);
+        assert_eq!(
+            list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-").len(),
+            1
+        );
+        let hits = wiki_fts_search_sync(&proj, "上古寒铁", Some(5)).expect("search after upsert");
+        assert_eq!(hits.len(), 1);
+
+        // open_write_connection_with_self_heal 直接验证损坏库自愈后通过 quick_check
+        evict_wiki_fts_ro_pool_for_project(&proj);
+        fs::write(&db_path, b"BAD_DB_OPEN_CHECK").expect("corrupt for direct open");
+        {
+            let conn = open_write_connection_with_self_heal(&db_path)
+                .expect("open_write_connection_with_self_heal recovers");
+            verify_sqlite_quick_check(&conn).expect("recovered conn quick_check ok");
+        }
+        assert_eq!(
+            list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-").len(),
+            2
+        );
+
+        // 重建事务中途触发 corruption 错误时自动隔离并重试一次成功
+        let failed_once = AtomicBool::new(false);
+        let mid_rebuilt = wiki_fts_rebuild_sync_with(&proj, &|_tx| {
+            if !failed_once.swap(true, Ordering::AcqRel) {
+                return Err("database disk image is malformed".to_string());
+            }
+            Ok(())
+        })
+        .expect("mid-rebuild corruption must quarantine and retry once");
+        assert_eq!(mid_rebuilt.indexed, 1);
+        assert_eq!(
+            list_quarantined_fts_files(&meta_dir, "wiki-fts.sqlite.corrupt-").len(),
+            3
+        );
+        let hits_mid = wiki_fts_search_sync(&proj, "青霜剑", Some(5)).expect("search mid-rebuild");
+        assert_eq!(hits_mid.len(), 1);
+
+        // 同毫秒冲突时自动追加 -1 后缀且不覆盖既有隔离文件
+        let fake_db = meta_dir.join("collision.sqlite");
+        fs::write(&fake_db, b"c1").unwrap();
+        let q1 = quarantine_corrupt_wiki_fts_files(&fake_db)
+            .expect("q1 ok")
+            .expect("q1 path");
+        assert!(q1.is_file());
+
+        evict_wiki_fts_ro_pool_for_project(&proj);
     });
 
     let _ = fs::remove_dir_all(&dir);

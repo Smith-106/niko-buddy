@@ -16,10 +16,18 @@ import { FeedbackSection } from "./feedback-section"
 
 const mocks = vi.hoisted(() => ({
   submitFeedback: vi.fn(),
+  collectFeedbackDiagnosticSummary: vi.fn(),
+  project: null as null | { id: string; name: string; path: string },
 }))
 
 vi.mock("@/lib/feedback", () => ({
   submitFeedback: mocks.submitFeedback,
+  collectFeedbackDiagnosticSummary: mocks.collectFeedbackDiagnosticSummary,
+}))
+
+vi.mock("@/stores/wiki-store", () => ({
+  useWikiStore: (selector: (s: { project: typeof mocks.project }) => unknown) =>
+    selector({ project: mocks.project }),
 }))
 
 async function flushAsync(): Promise<void> {
@@ -29,12 +37,23 @@ async function flushAsync(): Promise<void> {
 }
 
 beforeEach(() => {
+  mocks.project = null
   mocks.submitFeedback.mockReset()
   mocks.submitFeedback.mockResolvedValue(undefined)
+  mocks.collectFeedbackDiagnosticSummary.mockReset()
+  mocks.collectFeedbackDiagnosticSummary.mockResolvedValue({
+    appVersion: "2.51.0",
+    platform: "windows/x86_64",
+    recentPanicCount: 1,
+    recentErrorCount: 3,
+    errorCategories: { llm: 2, network: 1 },
+    hasOpenProject: false,
+  })
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
 
 describe("FeedbackSection", () => {
@@ -144,5 +163,77 @@ describe("FeedbackSection", () => {
     render(<FeedbackSection />)
     fireEvent.change(screen.getByLabelText("反馈内容"), { target: { value: "   " } })
     expect(screen.getByRole("button", { name: "提交反馈" })).toBeDisabled()
+  })
+
+  it("opt-in diagnostics checkbox defaults to unchecked and skips collection when left unchecked", async () => {
+    render(<FeedbackSection />)
+    const checkbox = screen.getByRole("checkbox") as HTMLInputElement
+    expect(checkbox.checked).toBe(false)
+
+    fireEvent.change(screen.getByLabelText("反馈内容"), { target: { value: "simple bug" } })
+    fireEvent.click(screen.getByRole("button", { name: "提交反馈" }))
+
+    await waitFor(() => {
+      expect(screen.getByText("反馈已提交，谢谢。")).toBeInTheDocument()
+    })
+    expect(mocks.collectFeedbackDiagnosticSummary).not.toHaveBeenCalled()
+    expect(mocks.submitFeedback).toHaveBeenCalledWith({
+      type: "suggestion",
+      message: "simple bug",
+      contact: "",
+    })
+  })
+
+  it("collects and attaches redacted diagnostic summary when opt-in checkbox is checked and resets after submit", async () => {
+    mocks.project = { id: "p1", name: "Demo", path: "C:/proj" }
+    const expectedSummary = {
+      appVersion: "2.51.0",
+      platform: "windows/x86_64",
+      recentPanicCount: 0,
+      recentErrorCount: 2,
+      errorCategories: { llm: 2 },
+      hasOpenProject: true,
+    }
+    mocks.collectFeedbackDiagnosticSummary.mockResolvedValueOnce(expectedSummary)
+
+    render(<FeedbackSection />)
+    const checkbox = screen.getByRole("checkbox") as HTMLInputElement
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+
+    fireEvent.change(screen.getByLabelText("反馈类型"), { target: { value: "bug" } })
+    fireEvent.change(screen.getByLabelText("反馈内容"), { target: { value: "stream stalled" } })
+    fireEvent.click(screen.getByRole("button", { name: "提交反馈" }))
+
+    await waitFor(() => {
+      expect(screen.getByText("反馈已提交，谢谢。")).toBeInTheDocument()
+    })
+    expect(mocks.collectFeedbackDiagnosticSummary).toHaveBeenCalledWith({ hasOpenProject: true })
+    expect(mocks.submitFeedback).toHaveBeenCalledWith({
+      type: "bug",
+      message: "stream stalled",
+      contact: "",
+      diagnosticSummary: expectedSummary,
+    })
+    expect(checkbox.checked).toBe(false)
+  })
+
+  it("logs via console.warn and displays alert when collecting diagnostic summary fails", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.collectFeedbackDiagnosticSummary.mockRejectedValueOnce(new Error("diag collect failed"))
+
+    render(<FeedbackSection />)
+    fireEvent.click(screen.getByRole("checkbox"))
+    fireEvent.change(screen.getByLabelText("反馈内容"), { target: { value: "crash" } })
+    fireEvent.click(screen.getByRole("button", { name: "提交反馈" }))
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("diag collect failed")
+    })
+    expect(warnSpy).toHaveBeenCalledWith(
+      "[feedback-section] Failed to submit feedback:",
+      "diag collect failed",
+    )
+    expect(mocks.submitFeedback).not.toHaveBeenCalled()
   })
 })

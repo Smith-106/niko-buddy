@@ -465,6 +465,7 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("export_novel_docx", serde_json::json!({})),
         ("export_novel_epub", serde_json::json!({})),
         ("log_diagnostic", serde_json::json!({})),
+        ("get_recent_diagnostic_logs", serde_json::json!({})),
         ("canon_query", serde_json::json!({})),
         ("canon_query_batch", serde_json::json!({})),
         ("canon_facts_known_by", serde_json::json!({})),
@@ -746,6 +747,7 @@ fn multi_arg_serde_probes_group_b() -> Vec<(&'static str, serde_json::Value)> {
             json!({"projectPath": "p", "sourceName": 123}),
         ),
         ("log_diagnostic", json!({"message": "m", "level": 123})),
+        ("get_recent_diagnostic_logs", json!({"maxLines": "bad"})),
         (
             "mcp_stdio_unregister",
             json!({"tupleSha256": "abc", "options": "bad"}),

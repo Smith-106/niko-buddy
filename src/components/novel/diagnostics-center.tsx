@@ -52,6 +52,10 @@ import { collectKbMetricsLive } from "@/lib/novel/governance"
 import type { KbMetrics } from "@/lib/novel/governance"
 import type { RunEventLedger } from "@/lib/novel/pipeline"
 import { DiagnosticsVisualCockpit } from "./diagnostics-visual-cockpit"
+import {
+  collectDiagnosticsRuntimeContext,
+  GlobalDiagnosticsBundleGate,
+} from "./diagnostics-global-bundle"
 import type { RedactedDiagnosticBundle } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 import { normalizePath } from "@/lib/path-utils"
@@ -615,7 +619,11 @@ async function collectAuthorizedHealthAttachment(
       excludedCategories: authorized.payload.metadata.excludedCategories,
       ...(authorized.payload.doctorExtras ? { doctorExtras: authorized.payload.doctorExtras } : {}),
     }
-  } catch {
+  } catch (err) {
+    console.warn(
+      "[diagnostics-center] collectUserAuthorizedDiagnosticBundle failed:",
+      toErrorMessage(err),
+    )
     return undefined
   }
 }
@@ -628,6 +636,15 @@ async function createAuthorizedBundlePreview(params: {
   pendingTargetPath: string
 }): Promise<DiagnosticBundlePreview> {
   const { projectPath, report, sessionStatus, exportEntryCount, pendingTargetPath } = params
+  const [authorizedHealthBundle, runtimeCtx] = await Promise.all([
+    collectAuthorizedHealthAttachment(
+      projectPath,
+      report,
+      exportEntryCount,
+      Boolean(sessionStatus),
+    ),
+    collectDiagnosticsRuntimeContext(),
+  ])
   const baseBundle = buildDiagnosticBundle({
     report,
     appVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
@@ -637,13 +654,10 @@ async function createAuthorizedBundlePreview(params: {
       ? { status: sessionStatus.status, sessionId: sessionStatus.session_id, hasCurrentTask: sessionStatus.current_task != null }
       : null,
     exportEntryCount,
+    rustDiagnostics: runtimeCtx.rustDiagnostics,
+    updaterStatus: runtimeCtx.updaterStatus,
+    llmErrorSummary: runtimeCtx.llmErrorSummary,
   })
-  const authorizedHealthBundle = await collectAuthorizedHealthAttachment(
-    projectPath,
-    report,
-    exportEntryCount,
-    Boolean(sessionStatus),
-  )
   const bundle: EnrichedDiagnosticBundle = authorizedHealthBundle
     ? { ...baseBundle, authorizedHealthBundle }
     : baseBundle
@@ -668,16 +682,7 @@ function DiagnosticsCenterStateGate({
 }) {
   const { t } = useTranslation()
   if (!hasProject) {
-    return (
-      <section data-testid="diagnostics-center-empty" className="flex h-full w-full flex-col">
-        <EditorialEmptyState
-          className="flex-1"
-          icon={<FileSearch className="h-5 w-5" />}
-          title={t("components.novelFinal.diagnosticsCenter.title")}
-          description={noProjectText}
-        />
-      </section>
-    )
+    return <GlobalDiagnosticsBundleGate noProjectText={noProjectText} />
   }
   if (loadError) {
     return (
@@ -708,6 +713,54 @@ function DiagnosticsCenterStateGate({
       />
     </section>
   )
+}
+
+async function collectKbMetricsSafe(projectPath: string): Promise<KbMetrics | null> {
+  return collectKbMetricsLive({ projectPath }).catch((err) => {
+    console.warn("[diagnostics-center] collectKbMetricsLive failed:", toErrorMessage(err))
+    return null
+  })
+}
+
+async function loadSessionStatusSafe(
+  projectPath: string,
+): Promise<Awaited<ReturnType<typeof loadNovelSessionStatus>>> {
+  return loadNovelSessionStatus(projectPath).catch((err) => {
+    console.warn("[diagnostics-center] loadNovelSessionStatus failed:", toErrorMessage(err))
+    return null
+  })
+}
+
+async function saveProjectDiagnosticBundle(params: {
+  bundle: DiagnosticBundle
+  isSameProject: () => boolean
+  t: (key: string, opts?: Record<string, unknown>) => string
+  onSaved: (path: string) => void
+  onNote: (note: string) => void
+}): Promise<void> {
+  const { bundle, isSameProject, t, onSaved, onNote } = params
+  const out = await pickSave({
+    defaultPath: "diagnostic-bundle.json",
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  })
+  if (!isSameProject()) return
+  if (!out) {
+    onNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
+    return
+  }
+  const confirmed = await requestConfirm({
+    title: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmTitle"),
+    message: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmMessage"),
+  })
+  if (!isSameProject()) return
+  if (!confirmed) {
+    onNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
+    return
+  }
+  await writeFileAtomic(out, serializeDiagnosticBundle(bundle))
+  if (!isSameProject()) return
+  onSaved(out)
+  onNote(t("components.novelFinal.diagnosticsCenter.bundleExportSuccess", { path: out }))
 }
 
 export function DiagnosticsCenterView() {
@@ -771,7 +824,7 @@ export function DiagnosticsCenterView() {
       const llmCfg = useWikiStore.getState().llmConfig
       const r = await collectHealthReport({ projectPath, llmCfg })
       if (!isCurrent()) return
-      const metrics = await collectKbMetricsLive({ projectPath }).catch(() => null)
+      const metrics = await collectKbMetricsSafe(projectPath)
       if (!isCurrent()) return
       const history = await loadExportHistoryView(projectPath)
       if (!isCurrent()) return
@@ -852,7 +905,7 @@ export function DiagnosticsCenterView() {
       previewRequestIdRef.current === requestId &&
       normalizePath(useWikiStore.getState().project?.path ?? "") === startedProject
     try {
-      const st = await loadNovelSessionStatus(projectPath).catch(() => null)
+      const st = await loadSessionStatusSafe(projectPath)
       if (!isCurrent()) return
       const preview = await createAuthorizedBundlePreview({
         projectPath,
@@ -879,28 +932,13 @@ export function DiagnosticsCenterView() {
       mountedRef.current && normalizePath(useWikiStore.getState().project?.path ?? "") === startedProject
     bundleExportInFlight.current = true
     try {
-      const out = await pickSave({
-        defaultPath: "diagnostic-bundle.json",
-        filters: [{ name: "JSON", extensions: ["json"] }],
+      await saveProjectDiagnosticBundle({
+        bundle: activePreview.bundle,
+        isSameProject,
+        t: (key, opts) => t(key, opts),
+        onSaved: (out) => setBundlePreview((p) => (p ? { ...p, targetPath: out } : p)),
+        onNote: setBundleNote,
       })
-      if (!isSameProject()) return
-      if (!out) {
-        setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
-        return
-      }
-      const confirmed = await requestConfirm({
-        title: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmTitle"),
-        message: t("components.novelFinal.diagnosticsCenter.bundleExportConfirmMessage"),
-      })
-      if (!isSameProject()) return
-      if (!confirmed) {
-        setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportCancelled"))
-        return
-      }
-      await writeFileAtomic(out, serializeDiagnosticBundle(activePreview.bundle))
-      if (!isSameProject()) return
-      setBundlePreview((p) => (p ? { ...p, targetPath: out } : p))
-      setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportSuccess", { path: out }))
     } catch (e) {
       if (isSameProject()) {
         setBundleNote(t("components.novelFinal.diagnosticsCenter.bundleExportFailed", { error: toErrorMessage(e) }))

@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 208 as const
+export const TAURI_IPC_COMMAND_COUNT = 209 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -94,6 +94,7 @@ export const TAURI_IPC_COMMANDS = [
   "get_file_md5",
   "get_file_modified_time",
   "get_file_size",
+  "get_recent_diagnostic_logs",
   "get_resource_dir",
   "ignore_file_change_task",
   "import_backup",
@@ -222,7 +223,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (172 types transitively referenced by IPC commands)
+// Rust Serde DTOs (173 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -1106,6 +1107,14 @@ export interface ProxyStatus {
 
 export type RebuildClass = "rebuildable" | "derived_rebuildable" | "irreversible"
 
+export interface RecentDiagnosticLogsResponse {
+  "appVersion": string
+  "os": string
+  "arch": string
+  "recentPanics": string[]
+  "logLines": string[]
+}
+
 export interface ReconcileReport {
   "upserted_pages": string[]
   "deleted_pages": string[]
@@ -1685,7 +1694,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (208 commands)
+// Tauri IPC Command Contract Map (209 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1774,6 +1783,7 @@ export interface TauriIpcCommandContracts {
   "get_file_md5": { args: { "path": string }; result: string }
   "get_file_modified_time": { args: { "path": string }; result: number }
   "get_file_size": { args: { "path": string }; result: number }
+  "get_recent_diagnostic_logs": { args: { "maxLines"?: number | null }; result: RecentDiagnosticLogsResponse }
   "get_resource_dir": { args: Record<string, never>; result: string }
   "ignore_file_change_task": { args: { "projectId": string; "projectPath": string; "taskId": string }; result: FileChangeQueue }
   "import_backup": { args: { "params": ImportParams }; result: ImportResult }

@@ -15,6 +15,9 @@
  * 脱敏复用——不散布各自为政的正则。
  */
 
+import { getRecentDiagnosticLogs, type RecentDiagnosticLogsResponse } from "@/commands/diagnostics"
+import { isTauri } from "@/lib/platform"
+import { getRecentLogs, toErrorMessage, type LogEntry } from "@/lib/utils"
 import type { HealthReport, HealthItem } from "./health-check"
 
 // ── 脱敏器（统一，承接 MAJOR-3） ────────────────────────────────────────────
@@ -34,7 +37,7 @@ export function sanitizeForBundle(input: string): string {
   // POSIX 家目录 /home/<name>/ /Users/<name>/
   s = s.replace(/(\/(?:home|Users)\/)[^\/\s"'`]+/g, "$1[user]")
   // 裸 Bearer token / JWT-ish 长串
-  s = s.replace(/\b(eyJ[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9]{8,}|[A-Fa-f0-9]{32,})\b/g, "[redacted]")
+  s = s.replace(/\b(eyJ[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{8,}|[A-Fa-f0-9]{32,})\b/g, "[redacted]")
   return s
 }
 
@@ -57,6 +60,34 @@ export function sanitizeDeep<T>(value: T): T {
 }
 
 // ── 诊断包内容 ──────────────────────────────────────────────────────────────
+
+/** 诊断包内的脱敏前端日志条目。 */
+export interface DiagnosticFrontendLogEntry {
+  ts: string
+  level: string
+  scope: string
+  message: string
+}
+
+/** 诊断包内的脱敏 Rust 后端崩溃与日志尾部快照。 */
+export interface DiagnosticRustSnapshot {
+  os: string
+  arch: string
+  recentPanics: string[]
+  logLines: string[]
+}
+
+/** 诊断包内的应用更新状态摘要。 */
+export interface DiagnosticUpdaterStatus {
+  status: string
+  latestVersion?: string
+}
+
+/** 诊断包内的 LLM 错误分类计数摘要（仅计数，不含请求/响应正文）。 */
+export interface DiagnosticLlmErrorSummary {
+  totalErrors: number
+  byCategory: Record<string, number>
+}
 
 /** 默认包含的字段（最小化）。 */
 export interface DiagnosticBundle {
@@ -94,6 +125,14 @@ export interface DiagnosticBundle {
   historyCounts: Record<string, number>
   /** 导出记录条目数（非内容）。 */
   exportEntryCount: number
+  /** 近期脱敏前端日志（环形缓冲尾部，上限 80 条）。 */
+  recentFrontendLogs?: DiagnosticFrontendLogEntry[]
+  /** Rust 后端崩溃摘要与已脱敏日志尾部（仅桌面运行时可选附带）。 */
+  rustDiagnostics?: DiagnosticRustSnapshot
+  /** 应用更新检查状态摘要。 */
+  updaterStatus?: DiagnosticUpdaterStatus
+  /** 近期 LLM 错误分类计数摘要。 */
+  llmErrorSummary?: DiagnosticLlmErrorSummary
 }
 
 /** 导出前预览：告知用户将包含/排除/脱敏了什么、保存到哪。 */
@@ -162,6 +201,87 @@ function maskProjectRoot(s: string, projectPath: string): string {
   return out
 }
 
+const MAX_BUNDLE_FRONTEND_LOGS = 80
+
+function sanitizeFrontendLogs(
+  entries: ReadonlyArray<LogEntry | DiagnosticFrontendLogEntry>,
+  clean: (s: string) => string,
+): DiagnosticFrontendLogEntry[] {
+  return entries.slice(-MAX_BUNDLE_FRONTEND_LOGS).map((entry) =>
+    sanitizeDeep({
+      ts: clean(entry.ts),
+      level: clean(entry.level),
+      scope: clean(entry.scope),
+      message: clean(entry.message),
+    }),
+  )
+}
+
+function sanitizeRustDiagnostics(
+  rustDiagnostics: DiagnosticRustSnapshot,
+  clean: (s: string) => string,
+): DiagnosticRustSnapshot {
+  return sanitizeDeep({
+    os: clean(rustDiagnostics.os),
+    arch: clean(rustDiagnostics.arch),
+    recentPanics: rustDiagnostics.recentPanics.map((line) => clean(line)),
+    logLines: rustDiagnostics.logLines.map((line) => clean(line)),
+  })
+}
+
+function sanitizeUpdaterStatus(
+  updaterStatus: DiagnosticUpdaterStatus,
+  clean: (s: string) => string,
+): DiagnosticUpdaterStatus {
+  const base: DiagnosticUpdaterStatus = {
+    status: clean(updaterStatus.status),
+  }
+  if (updaterStatus.latestVersion !== undefined) {
+    base.latestVersion = clean(updaterStatus.latestVersion)
+  }
+  return sanitizeDeep(base)
+}
+
+function sanitizeLlmErrorSummary(
+  summary: DiagnosticLlmErrorSummary,
+  clean: (s: string) => string,
+): DiagnosticLlmErrorSummary {
+  const byCategory: Record<string, number> = {}
+  for (const [category, count] of Object.entries(summary.byCategory)) {
+    const safeCategory = clean(category)
+    if (!safeCategory) continue
+    if (typeof count === "number" && Number.isFinite(count) && count >= 0) {
+      byCategory[safeCategory] = (byCategory[safeCategory] ?? 0) + Math.floor(count)
+    }
+  }
+  const totalErrors =
+    typeof summary.totalErrors === "number" &&
+    Number.isFinite(summary.totalErrors) &&
+    summary.totalErrors >= 0
+      ? Math.floor(summary.totalErrors)
+      : 0
+  return sanitizeDeep({ totalErrors, byCategory })
+}
+
+/**
+ * 仅在 Tauri 桌面运行时采集 Rust 后端近期脱敏日志与崩溃摘要。
+ * 非 Tauri 环境返回 null；IPC 失败时输出 console.warn 并降级返回 null。
+ */
+export async function collectRecentRustDiagnosticLogs(
+  maxLines?: number,
+): Promise<RecentDiagnosticLogsResponse | null> {
+  if (!isTauri()) return null
+  try {
+    return await getRecentDiagnosticLogs(maxLines)
+  } catch (err) {
+    console.warn(
+      "[diagnostic-bundle] Failed to collect recent Rust diagnostic logs:",
+      toErrorMessage(err),
+    )
+    return null
+  }
+}
+
 /**
  * 构建脱敏诊断包。输入 HealthReport 已由 collectHealthReport 产出；
  * 本函数再做一遍深脱敏（纵深防御：即使上游某字段漏脱敏，包内也不出明文）。
@@ -173,6 +293,10 @@ export function buildDiagnosticBundle(input: {
   projectMarkers: string[]
   run?: { status: string; sessionId: string; hasCurrentTask: boolean } | null
   exportEntryCount: number
+  recentFrontendLogs?: ReadonlyArray<LogEntry | DiagnosticFrontendLogEntry>
+  rustDiagnostics?: DiagnosticRustSnapshot | null
+  updaterStatus?: DiagnosticUpdaterStatus | null
+  llmErrorSummary?: DiagnosticLlmErrorSummary | null
 }): DiagnosticBundle {
   const { report } = input
   // 纵深防御第二层：先项目根掩码，再通用脱敏（顺序固定——掩码后的
@@ -211,6 +335,11 @@ export function buildDiagnosticBundle(input: {
       })
     : null
 
+  const recentFrontendLogs = sanitizeFrontendLogs(
+    input.recentFrontendLogs ?? getRecentLogs(),
+    clean,
+  )
+
   return {
     schema: "niko-buddy/diagnostic-bundle@1",
     generatedAt: new Date().toISOString(),
@@ -224,6 +353,58 @@ export function buildDiagnosticBundle(input: {
     run,
     historyCounts,
     exportEntryCount: input.exportEntryCount,
+    recentFrontendLogs,
+    ...(input.rustDiagnostics
+      ? { rustDiagnostics: sanitizeRustDiagnostics(input.rustDiagnostics, clean) }
+      : {}),
+    ...(input.updaterStatus
+      ? { updaterStatus: sanitizeUpdaterStatus(input.updaterStatus, clean) }
+      : {}),
+    ...(input.llmErrorSummary
+      ? { llmErrorSummary: sanitizeLlmErrorSummary(input.llmErrorSummary, clean) }
+      : {}),
+  }
+}
+
+/**
+ * 构建无项目模式的全局脱敏诊断包（启动失败或未打开项目时亦可导出日志与崩溃现场）。
+ */
+export function buildGlobalDiagnosticBundle(input: {
+  appVersion: string
+  platform: string
+  recentFrontendLogs?: ReadonlyArray<LogEntry | DiagnosticFrontendLogEntry>
+  rustDiagnostics?: DiagnosticRustSnapshot | null
+  updaterStatus?: DiagnosticUpdaterStatus | null
+  llmErrorSummary?: DiagnosticLlmErrorSummary | null
+}): DiagnosticBundle {
+  const clean = (s: string) => sanitizeForBundle(s)
+  const recentFrontendLogs = sanitizeFrontendLogs(
+    input.recentFrontendLogs ?? getRecentLogs(),
+    clean,
+  )
+  return {
+    schema: "niko-buddy/diagnostic-bundle@1",
+    generatedAt: new Date().toISOString(),
+    appVersion: clean(input.appVersion),
+    platform: clean(input.platform),
+    project: {
+      present: false,
+      markers: [],
+    },
+    health: [],
+    run: null,
+    historyCounts: {},
+    exportEntryCount: 0,
+    recentFrontendLogs,
+    ...(input.rustDiagnostics
+      ? { rustDiagnostics: sanitizeRustDiagnostics(input.rustDiagnostics, clean) }
+      : {}),
+    ...(input.updaterStatus
+      ? { updaterStatus: sanitizeUpdaterStatus(input.updaterStatus, clean) }
+      : {}),
+    ...(input.llmErrorSummary
+      ? { llmErrorSummary: sanitizeLlmErrorSummary(input.llmErrorSummary, clean) }
+      : {}),
   }
 }
 
@@ -233,8 +414,21 @@ export function previewDiagnosticBundle(input: {
   targetPath: string
 }): DiagnosticBundlePreview {
   const json = JSON.stringify(input.bundle, null, 2)
+  const included = [...INCLUDED_FIELDS]
+  if (input.bundle.recentFrontendLogs && input.bundle.recentFrontendLogs.length > 0) {
+    included.push("近期脱敏前端日志（上限 80 条）")
+  }
+  if (input.bundle.rustDiagnostics) {
+    included.push("Rust 后端崩溃摘要与脱敏日志尾部")
+  }
+  if (input.bundle.updaterStatus) {
+    included.push("应用更新检查状态摘要")
+  }
+  if (input.bundle.llmErrorSummary) {
+    included.push("LLM 错误分类计数摘要")
+  }
   return {
-    included: INCLUDED_FIELDS,
+    included,
     excluded: EXCLUDED_FIELDS,
     sanitizedFields: SANITIZED_FIELD_CLASSES,
     targetPath: input.targetPath,

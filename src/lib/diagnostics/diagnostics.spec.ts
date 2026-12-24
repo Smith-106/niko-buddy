@@ -89,7 +89,7 @@ describe("collectHealthReport — 统一健康聚合(读真源)", () => {
       llmCfg: { provider: "claude-code", apiKey: "", model: "claude" },
     })
     expect(report.projectPath).toBe(PROJECT)
-    expect(report.items).toHaveLength(7)
+    expect(report.items).toHaveLength(8)
     const byId = Object.fromEntries(report.items.map((i) => [i.id, i]))
     expect(byId.project_fs.status).toBe("healthy")
     expect(byId.run.status).toBe("healthy")

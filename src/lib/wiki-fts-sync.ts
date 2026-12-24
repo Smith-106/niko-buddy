@@ -21,12 +21,37 @@ export interface WikiFtsSyncStats {
   evictedCount: number
 }
 
+export interface WikiFtsRetrySchedulerOptions {
+  baseIntervalMs?: number
+  maxBackoffMs?: number
+  maxAttemptsPerEntry?: number
+}
+
 const MAX_FTS_FAILURE_QUEUE = 200
 const WIKI_FTS_SYNC_CONCURRENCY = 12
+const DEFAULT_RETRY_BASE_INTERVAL_MS = 15_000
+const DEFAULT_RETRY_MAX_BACKOFF_MS = 300_000
+const DEFAULT_RETRY_MAX_ATTEMPTS = 5
 const failureQueue = new Map<string, WikiFtsSyncFailure>()
 let totalFailuresRecorded = 0
 let totalRecovered = 0
 let evictedCount = 0
+
+interface ActiveRetryScheduler {
+  id: number
+  projectPath: string
+  baseIntervalMs: number
+  maxBackoffMs: number
+  maxAttemptsPerEntry: number
+  currentDelayMs: number
+  timer: ReturnType<typeof setTimeout> | null
+  inFlight: boolean
+  stopped: boolean
+  warnedExhaustedKeys: Set<string>
+}
+
+let nextSchedulerId = 0
+let activeRetryScheduler: ActiveRetryScheduler | null = null
 
 function normalizeFtsProjectPath(projectPath: string): string {
   return projectPath.replace(/\\/g, "/").replace(/\/+$/, "")
@@ -66,6 +91,7 @@ function clearFailureOnSuccess(projectPath: string, op: WikiFtsSyncOp, filePath:
   const key = buildFailureKey(projectPath, op, filePath.trim())
   if (failureQueue.delete(key)) {
     totalRecovered += 1
+    activeRetryScheduler?.warnedExhaustedKeys.delete(key)
   }
 }
 
@@ -185,6 +211,7 @@ export function clearWikiFtsSyncFailures(projectPath?: string): number {
   if (!projectPath) {
     const count = failureQueue.size
     failureQueue.clear()
+    activeRetryScheduler?.warnedExhaustedKeys.clear()
     return count
   }
   const normFilter = normalizeFtsProjectPath(projectPath)
@@ -192,23 +219,22 @@ export function clearWikiFtsSyncFailures(projectPath?: string): number {
   for (const [key, entry] of failureQueue.entries()) {
     if (entry.projectPath === normFilter) {
       failureQueue.delete(key)
+      activeRetryScheduler?.warnedExhaustedKeys.delete(key)
       removed += 1
     }
   }
   return removed
 }
 
-/** 对失败队列执行一次按 (projectPath, op) 分组的补偿重试，返回尝试、恢复与剩余数。 */
-export async function retryFailedWikiFtsSync(
-  projectPath?: string,
-): Promise<{ attempted: number; succeeded: number; remaining: number }> {
-  const snapshot = getWikiFtsSyncFailures(projectPath)
-  if (snapshot.length === 0) {
-    return { attempted: 0, succeeded: 0, remaining: 0 }
+async function retryWikiFtsFailureEntries(
+  entries: readonly WikiFtsSyncFailure[],
+): Promise<{ attempted: number; succeeded: number }> {
+  if (entries.length === 0) {
+    return { attempted: 0, succeeded: 0 }
   }
   const recoveredBefore = totalRecovered
   const groups = new Map<string, { pp: string; op: WikiFtsSyncOp; files: string[] }>()
-  for (const item of snapshot) {
+  for (const item of entries) {
     const groupKey = `${item.projectPath}\0${item.op}`
     let group = groups.get(groupKey)
     if (!group) {
@@ -225,6 +251,180 @@ export async function retryFailedWikiFtsSync(
     }
   }
   const succeeded = Math.max(0, totalRecovered - recoveredBefore)
+  return { attempted: entries.length, succeeded }
+}
+
+/** 对失败队列执行一次按 (projectPath, op) 分组的补偿重试，返回尝试、恢复与剩余数。 */
+export async function retryFailedWikiFtsSync(
+  projectPath?: string,
+): Promise<{ attempted: number; succeeded: number; remaining: number }> {
+  const snapshot = getWikiFtsSyncFailures(projectPath)
+  if (snapshot.length === 0) {
+    return { attempted: 0, succeeded: 0, remaining: 0 }
+  }
+  const { attempted, succeeded } = await retryWikiFtsFailureEntries(snapshot)
   const remaining = getWikiFtsSyncFailures(projectPath).length
-  return { attempted: snapshot.length, succeeded, remaining }
+  return { attempted, succeeded, remaining }
+}
+
+function unrefTimerIfSupported(timer: ReturnType<typeof setTimeout>): void {
+  if (
+    typeof timer === "object" &&
+    timer !== null &&
+    "unref" in timer &&
+    typeof (timer as { unref?: unknown }).unref === "function"
+  ) {
+    ;(timer as { unref: () => void }).unref()
+  }
+}
+
+function warnNewlyExhaustedEntries(
+  scheduler: ActiveRetryScheduler,
+  entries: readonly WikiFtsSyncFailure[],
+): void {
+  for (const entry of entries) {
+    if (
+      entry.attempts >= scheduler.maxAttemptsPerEntry &&
+      !scheduler.warnedExhaustedKeys.has(entry.key)
+    ) {
+      scheduler.warnedExhaustedKeys.add(entry.key)
+      console.warn(
+        `[wiki-fts] 自动补偿重试已达上限 (${entry.attempts}/${scheduler.maxAttemptsPerEntry})，已跳过 ${entry.filePath}，建议重建 FTS 索引`,
+      )
+    }
+  }
+}
+
+function scheduleNextRetryTick(scheduler: ActiveRetryScheduler): void {
+  if (scheduler.stopped || activeRetryScheduler?.id !== scheduler.id) return
+  if (scheduler.timer !== null) {
+    clearTimeout(scheduler.timer)
+    scheduler.timer = null
+  }
+  const timer = setTimeout(() => {
+    scheduler.timer = null
+    void runRetrySchedulerCycle(scheduler).catch((err) => {
+      console.warn("[wiki-fts] 自动补偿重试调度异常:", toErrorMessage(err))
+    })
+  }, scheduler.currentDelayMs)
+  unrefTimerIfSupported(timer)
+  scheduler.timer = timer
+}
+
+async function runRetrySchedulerCycle(scheduler: ActiveRetryScheduler): Promise<void> {
+  if (scheduler.stopped || activeRetryScheduler?.id !== scheduler.id || scheduler.inFlight) {
+    return
+  }
+  scheduler.inFlight = true
+  try {
+    const allEntries = getWikiFtsSyncFailures(scheduler.projectPath)
+    warnNewlyExhaustedEntries(scheduler, allEntries)
+
+    const retryable = allEntries.filter((entry) => entry.attempts < scheduler.maxAttemptsPerEntry)
+    if (retryable.length === 0) {
+      if (allEntries.length === 0) {
+        scheduler.currentDelayMs = scheduler.baseIntervalMs
+        scheduler.warnedExhaustedKeys.clear()
+      }
+      return
+    }
+
+    const result = await retryWikiFtsFailureEntries(retryable)
+    const afterEntries = getWikiFtsSyncFailures(scheduler.projectPath)
+    warnNewlyExhaustedEntries(scheduler, afterEntries)
+
+    if (afterEntries.length === 0 || result.succeeded > 0) {
+      scheduler.currentDelayMs = scheduler.baseIntervalMs
+    } else {
+      scheduler.currentDelayMs = Math.min(scheduler.currentDelayMs * 2, scheduler.maxBackoffMs)
+    }
+  } catch (err) {
+    console.warn("[wiki-fts] 自动补偿重试周期执行失败:", toErrorMessage(err))
+    scheduler.currentDelayMs = Math.min(scheduler.currentDelayMs * 2, scheduler.maxBackoffMs)
+  } finally {
+    scheduler.inFlight = false
+    if (!scheduler.stopped && activeRetryScheduler?.id === scheduler.id) {
+      scheduleNextRetryTick(scheduler)
+    }
+  }
+}
+
+/** 停止当前活跃的项目级 FTS 同步自动重试调度器（若存在）。 */
+export function stopWikiFtsRetryScheduler(): void {
+  const current = activeRetryScheduler
+  if (!current) return
+  current.stopped = true
+  if (current.timer !== null) {
+    clearTimeout(current.timer)
+    current.timer = null
+  }
+  activeRetryScheduler = null
+}
+
+/**
+ * 启动单活、项目作用域的有界指数退避 FTS 同步重试调度器。
+ * 重复调用或切换项目时会先停止既有调度器；若当前项目已存在未达重试上限的失败项，
+ * 会立即非阻塞触发一次补偿重试，并在无恢复时以 2x 指数退避直至上限。
+ */
+export function startWikiFtsRetryScheduler(
+  projectPath: string,
+  options?: WikiFtsRetrySchedulerOptions,
+): () => void {
+  stopWikiFtsRetryScheduler()
+
+  const normalizedProject = normalizeFtsProjectPath(projectPath.trim())
+  if (!normalizedProject) {
+    return () => {}
+  }
+
+  const baseIntervalMs =
+    typeof options?.baseIntervalMs === "number" &&
+    Number.isFinite(options.baseIntervalMs) &&
+    options.baseIntervalMs > 0
+      ? Math.floor(options.baseIntervalMs)
+      : DEFAULT_RETRY_BASE_INTERVAL_MS
+  const rawMaxBackoff =
+    typeof options?.maxBackoffMs === "number" &&
+    Number.isFinite(options.maxBackoffMs) &&
+    options.maxBackoffMs > 0
+      ? Math.floor(options.maxBackoffMs)
+      : DEFAULT_RETRY_MAX_BACKOFF_MS
+  const maxBackoffMs = Math.max(baseIntervalMs, rawMaxBackoff)
+  const maxAttemptsPerEntry =
+    typeof options?.maxAttemptsPerEntry === "number" &&
+    Number.isFinite(options.maxAttemptsPerEntry) &&
+    options.maxAttemptsPerEntry >= 1
+      ? Math.floor(options.maxAttemptsPerEntry)
+      : DEFAULT_RETRY_MAX_ATTEMPTS
+
+  const scheduler: ActiveRetryScheduler = {
+    id: ++nextSchedulerId,
+    projectPath: normalizedProject,
+    baseIntervalMs,
+    maxBackoffMs,
+    maxAttemptsPerEntry,
+    currentDelayMs: baseIntervalMs,
+    timer: null,
+    inFlight: false,
+    stopped: false,
+    warnedExhaustedKeys: new Set(),
+  }
+  activeRetryScheduler = scheduler
+
+  const initialEntries = getWikiFtsSyncFailures(normalizedProject)
+  const hasRetryable = initialEntries.some((entry) => entry.attempts < maxAttemptsPerEntry)
+  if (hasRetryable) {
+    void runRetrySchedulerCycle(scheduler).catch((err) => {
+      console.warn("[wiki-fts] 首次自动补偿重试启动失败:", toErrorMessage(err))
+    })
+  } else {
+    warnNewlyExhaustedEntries(scheduler, initialEntries)
+    scheduleNextRetryTick(scheduler)
+  }
+
+  return () => {
+    if (activeRetryScheduler?.id === scheduler.id) {
+      stopWikiFtsRetryScheduler()
+    }
+  }
 }

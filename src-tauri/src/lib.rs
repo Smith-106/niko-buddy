@@ -776,6 +776,7 @@ macro_rules! app_invoke_handler {
             commands::docx_export::export_novel_docx,
             commands::epub_export::export_novel_epub,
             commands::log_diagnostic::log_diagnostic,
+            commands::log_diagnostic::get_recent_diagnostic_logs,
             // T13 canon 数据面 IPC 命令（TASK-P1-08 / T13 增强）
             canon::commands::canon_query,
             canon::commands::canon_query_batch,

@@ -476,6 +476,7 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ),
         ("wiki_fts_search", json!({"projectPath": "p", "query": "q"})),
         ("wiki_fts_stats", json!({"projectPath": "p"})),
+        ("get_recent_diagnostic_logs", json!({"maxLines": 10})),
     ];
 
     let mut failures = Vec::new();

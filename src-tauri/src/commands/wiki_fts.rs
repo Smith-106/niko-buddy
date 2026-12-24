@@ -11,10 +11,19 @@ use serde::Serialize;
 use crate::canon::store_state::{tokenize_fts_cjk, tokenize_fts_query};
 use crate::commands::wiki_paths::{
     is_draft_markdown_name, normalize_to_virtual_wiki_path, resolve_wiki_file_and_db_path,
-    resolve_wiki_root, wiki_fts_db_path_from_root,
+    resolve_wiki_root, wiki_fts_db_path_from_root, ResolvedWikiRoot,
 };
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::fs_scope::Access;
+
+#[path = "wiki_fts_repair.rs"]
+mod wiki_fts_repair;
+use wiki_fts_repair::run_with_self_heal;
+#[cfg(test)]
+use wiki_fts_repair::{
+    is_sqlite_corruption_error, open_write_connection_with_self_heal,
+    quarantine_corrupt_wiki_fts_files, verify_sqlite_quick_check,
+};
 
 const SCHEMA_VERSION: &str = "1";
 const MAX_SNIPPET_CHARS: usize = 300;
@@ -755,51 +764,13 @@ fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, Str
     wiki_fts_rebuild_sync_with(project_path, &|_| Ok(()))
 }
 
-fn wiki_fts_rebuild_sync_with(
-    project_path: &str,
+fn execute_wiki_fts_rebuild_tx(
+    conn: &mut Connection,
+    root: &ResolvedWikiRoot,
+    first_doc: Option<&(String, String, String, String)>,
+    remaining_files: &[(String, PathBuf)],
     post_schema: &PostSchemaHook<'_>,
-) -> Result<WikiFtsRebuildResult, String> {
-    let started = Instant::now();
-    let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
-    let CollectedWikiFiles {
-        files,
-        skipped_drafts,
-        mut errors,
-    } = collect_wiki_markdown_files(&root.wiki_root);
-
-    // 流式读取首篇可用文档以在 DROP 旧索引前验证至少存在可读文档，同时避免全量章节正文驻留内存。
-    let mut files_iter = files.into_iter();
-    let mut first_doc: Option<(String, String, String, String)> = None;
-    for (rel_path, phys_path) in files_iter.by_ref() {
-        match fs::read_to_string(&phys_path) {
-            Ok(content) => {
-                let title = extract_markdown_title(&rel_path, &content);
-                let vpath = normalize_to_virtual_wiki_path(
-                    &root.normalized_project,
-                    root.wiki_dir_name,
-                    &rel_path,
-                );
-                first_doc = Some((rel_path, vpath, title, content));
-                break;
-            }
-            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
-        }
-    }
-
-    if first_doc.is_none() && !errors.is_empty() {
-        return Err(format!(
-            "wiki-fts 重建中止（未清理既有索引）：未能读取任何有效文档，共 {} 项错误（首条：{}）",
-            errors.len(),
-            errors[0]
-        ));
-    }
-
-    let lock_key = wiki_fts_lock_key(&db_path);
-    let write_lock = wiki_fts_write_lock(&db_path);
-    let _write_guard = lock_recover(&write_lock);
-    bump_write_gen_and_evict(&lock_key);
-    let mut conn = init_write_connection(&db_path)?;
+) -> Result<(usize, Vec<String>), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .ctx("开启 wiki-fts 重建事务失败")?;
@@ -815,23 +786,24 @@ fn wiki_fts_rebuild_sync_with(
 
     let now = unix_timestamp_secs();
     let mut indexed = 0usize;
+    let mut tx_errors = Vec::new();
     if let Some((rel_path, vpath, title, content)) = first_doc {
-        insert_doc_fresh_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
+        insert_doc_fresh_in_tx(&tx, rel_path, vpath, title, content, now)?;
         indexed += 1;
     }
-    for (rel_path, phys_path) in files_iter {
-        match fs::read_to_string(&phys_path) {
+    for (rel_path, phys_path) in remaining_files {
+        match fs::read_to_string(phys_path) {
             Ok(content) => {
-                let title = extract_markdown_title(&rel_path, &content);
+                let title = extract_markdown_title(rel_path, &content);
                 let vpath = normalize_to_virtual_wiki_path(
                     &root.normalized_project,
                     root.wiki_dir_name,
-                    &rel_path,
+                    rel_path,
                 );
-                insert_doc_fresh_in_tx(&tx, &rel_path, &vpath, &title, &content, now)?;
+                insert_doc_fresh_in_tx(&tx, rel_path, &vpath, &title, &content, now)?;
                 indexed += 1;
             }
-            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
+            Err(e) => tx_errors.push(format!("读取失败 {}: {e}", phys_path.display())),
         }
     }
 
@@ -841,6 +813,65 @@ fn wiki_fts_rebuild_sync_with(
     )
     .ctx("写入 wiki-fts 元数据失败")?;
     tx.commit().ctx("提交 wiki-fts 重建事务失败")?;
+    Ok((indexed, tx_errors))
+}
+
+fn wiki_fts_rebuild_sync_with(
+    project_path: &str,
+    post_schema: &PostSchemaHook<'_>,
+) -> Result<WikiFtsRebuildResult, String> {
+    let started = Instant::now();
+    let root = resolve_wiki_root(project_path)?;
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
+    let CollectedWikiFiles {
+        files,
+        skipped_drafts,
+        mut errors,
+    } = collect_wiki_markdown_files(&root.wiki_root);
+
+    // 流式读取首篇可用文档以在 DROP 旧索引前验证至少存在可读文档，同时避免全量章节正文驻留内存。
+    let mut first_doc: Option<(String, String, String, String)> = None;
+    let mut next_idx = 0usize;
+    for (idx, (rel_path, phys_path)) in files.iter().enumerate() {
+        next_idx = idx + 1;
+        match fs::read_to_string(phys_path) {
+            Ok(content) => {
+                let title = extract_markdown_title(rel_path, &content);
+                let vpath = normalize_to_virtual_wiki_path(
+                    &root.normalized_project,
+                    root.wiki_dir_name,
+                    rel_path,
+                );
+                first_doc = Some((rel_path.clone(), vpath, title, content));
+                break;
+            }
+            Err(e) => errors.push(format!("读取失败 {}: {e}", phys_path.display())),
+        }
+    }
+
+    if first_doc.is_none() && !errors.is_empty() {
+        return Err(format!(
+            "wiki-fts 重建中止（未清理既有索引）：未能读取任何有效文档，共 {} 项错误（首条：{}）",
+            errors.len(),
+            errors[0]
+        ));
+    }
+
+    let remaining_files = files.get(next_idx..).unwrap_or(&[]);
+    let lock_key = wiki_fts_lock_key(&db_path);
+    let write_lock = wiki_fts_write_lock(&db_path);
+    let _write_guard = lock_recover(&write_lock);
+    bump_write_gen_and_evict(&lock_key);
+    let (indexed, tx_errors) = run_with_self_heal(&db_path, "rebuild", |conn| {
+        execute_wiki_fts_rebuild_tx(
+            conn,
+            &root,
+            first_doc.as_ref(),
+            remaining_files,
+            post_schema,
+        )
+    })?;
+    errors.extend(tx_errors);
     bump_write_gen_and_evict(&lock_key);
 
     Ok(WikiFtsRebuildResult {
@@ -850,6 +881,28 @@ fn wiki_fts_rebuild_sync_with(
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         db_path: db_path.to_string_lossy().to_string(),
     })
+}
+
+fn execute_wiki_fts_upsert_tx(
+    conn: &mut Connection,
+    rel_path: &str,
+    virtual_path: &str,
+    title: &str,
+    content: &str,
+    now: i64,
+) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .ctx("开启 wiki-fts 增量更新事务失败")?;
+    ensure_schema(&tx)?;
+    upsert_doc_in_tx(&tx, rel_path, virtual_path, title, content, now)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1), ('updated_at', ?2)",
+        params![SCHEMA_VERSION, now.to_string()],
+    )
+    .ctx("更新 wiki-fts 时间戳失败")?;
+    tx.commit().ctx("提交 wiki-fts 增量更新失败")?;
+    Ok(())
 }
 
 fn wiki_fts_upsert_sync(
@@ -877,25 +930,16 @@ fn wiki_fts_upsert_sync(
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
-    let mut conn = init_write_connection(&db_path)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .ctx("开启 wiki-fts 增量更新事务失败")?;
-    ensure_schema(&tx)?;
-    upsert_doc_in_tx(
-        &tx,
-        &resolved.rel_path,
-        &resolved.virtual_path,
-        &title,
-        &content,
-        now,
-    )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1), ('updated_at', ?2)",
-        params![SCHEMA_VERSION, now.to_string()],
-    )
-    .ctx("更新 wiki-fts 时间戳失败")?;
-    tx.commit().ctx("提交 wiki-fts 增量更新失败")?;
+    run_with_self_heal(&db_path, "upsert", |conn| {
+        execute_wiki_fts_upsert_tx(
+            conn,
+            &resolved.rel_path,
+            &resolved.virtual_path,
+            &title,
+            &content,
+            now,
+        )
+    })?;
     bump_write_gen_and_evict(&lock_key);
 
     Ok(WikiFtsUpsertResult {
@@ -904,6 +948,15 @@ fn wiki_fts_upsert_sync(
         rel_path: resolved.rel_path,
         virtual_path: resolved.virtual_path,
     })
+}
+
+fn execute_wiki_fts_delete_tx(conn: &mut Connection, rel_path: &str) -> Result<bool, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .ctx("开启 wiki-fts 删除事务失败")?;
+    let deleted = delete_doc_in_tx(&tx, rel_path)?;
+    tx.commit().ctx("提交 wiki-fts 删除事务失败")?;
+    Ok(deleted)
 }
 
 fn wiki_fts_delete_sync(
@@ -922,18 +975,12 @@ fn wiki_fts_delete_sync(
         });
     }
 
-    let mut conn = init_write_connection(&db_path)?;
-    if !has_expected_tables(&conn) {
-        return Ok(WikiFtsDeleteResult {
-            deleted: false,
-            rel_path: resolved.rel_path,
-        });
-    }
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .ctx("开启 wiki-fts 删除事务失败")?;
-    let deleted = delete_doc_in_tx(&tx, &resolved.rel_path)?;
-    tx.commit().ctx("提交 wiki-fts 删除事务失败")?;
+    let deleted = run_with_self_heal(&db_path, "delete", |conn| {
+        if !has_expected_tables(conn) {
+            return Ok(false);
+        }
+        execute_wiki_fts_delete_tx(conn, &resolved.rel_path)
+    })?;
     if deleted {
         bump_write_gen_and_evict(&lock_key);
     }

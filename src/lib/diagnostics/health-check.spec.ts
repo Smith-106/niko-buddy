@@ -34,6 +34,10 @@ vi.mock("@/lib/novel/fts-index", async (importOriginal) => {
 
 vi.mock("@/lib/platform", () => ({ isTauri: vi.fn(() => false) }))
 
+vi.mock("@/lib/tauri-ipc-contracts.generated", () => ({
+  invokeTyped: vi.fn(async () => ({ edges: [], total: 0, max_revision: 0 })),
+}))
+
 vi.mock("@/lib/quality/golden-baseline", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/quality/golden-baseline")>()
   return { ...actual, structuralFingerprint: vi.fn((...args: []) => actual.structuralFingerprint(...args)) }
@@ -44,6 +48,7 @@ import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { loadExportHistoryView } from "@/lib/export/export-history-view"
 import { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
 import { isTauri } from "@/lib/platform"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { structuralFingerprint } from "@/lib/quality/golden-baseline"
 import { collectHealthReport } from "./health-check"
 
@@ -59,20 +64,32 @@ beforeEach(() => {
   vi.mocked(rebuildWikiFtsIndex).mockResolvedValue({ indexed: 5, errors: [] })
   vi.mocked(getWikiFtsStatsNative).mockResolvedValue(null)
   vi.mocked(isTauri).mockReturnValue(false)
+  vi.mocked(invokeTyped).mockResolvedValue({ edges: [], total: 0, max_revision: 0 } as never)
   vi.mocked(structuralFingerprint).mockImplementation(() => '["Consistency(P0)","Anti-AI(P1)","Quality(P2)"]')
 })
 
 describe("collectHealthReport 全健康基线", () => {
-  it("七项齐全、run 空会话诚实 healthy（llm 未配置 → overall 随最差项为 degraded）", async () => {
+  it("八项齐全、run 空会话诚实 healthy（llm 未配置 → overall 随最差项为 degraded）", async () => {
     const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    expect(report.items).toHaveLength(8)
     expect(report.items.map((i) => i.id)).toEqual(
-      expect.arrayContaining(["llm", "run", "history", "search_index", "project_fs", "version", "runtime"]),
+      expect.arrayContaining([
+        "llm",
+        "run",
+        "history",
+        "search_index",
+        "project_fs",
+        "version",
+        "runtime",
+        "canon_store",
+      ]),
     )
     // worst 聚合：llm 未配置=degraded 拉低 overall（门禁：最差项决定）
     expect(itemOf(report, "llm").status).toBe("degraded")
     expect(report.overall).toBe("degraded")
     expect(itemOf(report, "run").status).toBe("healthy")
     expect(itemOf(report, "version").status).toBe("healthy")
+    expect(itemOf(report, "canon_store").status).toBe("healthy")
   })
 })
 
@@ -150,17 +167,37 @@ describe("分支补齐：run/history/version 状态分岔（读成功路径）",
 })
 
 describe("各检测器读失败 → unknown/unavailable（门禁4）", () => {
-  it("status.json 读取抛错 → run=unknown(RUN_STATUS_UNREADABLE)，version 内层同步 attention", async () => {
-    vi.mocked(loadNovelSessionStatus).mockRejectedValue(new Error("status corrupt"))
-    const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
-    const run = itemOf(report, "run")
-    expect(run.status).toBe("unknown")
-    expect(run.errorCode).toBe("RUN_STATUS_UNREADABLE")
-    expect(run.userImpact).toContain("无法读取写作会话状态")
-    // 同一故障同步命中 version 内层 catch：schemaOk=false → attention_required
-    const version = itemOf(report, "version")
-    expect(version.status).toBe("attention_required")
-    expect(version.errorCode).toBe("SCHEMA_VERSION_MISMATCH")
+  it("status.json 读取抛错 → run=unknown(RUN_STATUS_UNREADABLE) 带快照恢复指引，version 内层同步 attention", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      vi.mocked(loadNovelSessionStatus).mockRejectedValue(new Error("status corrupt"))
+      const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+      const run = itemOf(report, "run")
+      expect(run.status).toBe("unknown")
+      expect(run.errorCode).toBe("RUN_STATUS_UNREADABLE")
+      expect(run.userImpact).toContain("无法读取写作会话状态")
+      expect(run.recoveries).toEqual([
+        {
+          id: "restore-status-from-snapshot",
+          label: "前往快照时间机或备份恢复 status.json",
+          labelKey: "components.novelFinal.runtimeLabels.healthCheck.run.recoverFromSnapshot",
+          level: "confirm",
+          idempotent: true,
+          reversible: true,
+          run: null,
+        },
+      ])
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[health-check] Failed to read .novel/status.json:",
+        "status corrupt",
+      )
+      // 同一故障同步命中 version 内层 catch：schemaOk=false → attention_required
+      const version = itemOf(report, "version")
+      expect(version.status).toBe("attention_required")
+      expect(version.errorCode).toBe("SCHEMA_VERSION_MISMATCH")
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 
   it("导出历史读取抛错 → history=unknown(HISTORY_UNREADABLE)", async () => {
@@ -292,5 +329,89 @@ describe("W17 health-check 分支补齐", () => {
     const runtime = itemOf(report, "runtime")
     expect(runtime.status).toBe("healthy")
     expect(runtime.technicalDetail).toContain("probeOk=true")
+  })
+})
+
+describe("canon_store 第八项健康探测与恢复动作", () => {
+  it("Web 模式跳过原生设定库探测并返回 healthy，不调用 invokeTyped", async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+    const canon = itemOf(report, "canon_store")
+    expect(canon.status).toBe("healthy")
+    expect(canon.objectNameKey).toBe(
+      "components.novelFinal.runtimeLabels.healthCheck.canonStore.objectName",
+    )
+    expect(canon.userImpactKey).toBe(
+      "components.novelFinal.runtimeLabels.healthCheck.canonStore.impactWebMode",
+    )
+    expect(canon.suggestedActionKey).toBe(
+      "components.novelFinal.runtimeLabels.healthCheck.noAction",
+    )
+    expect(canon.technicalDetail).toBe("isTauri=false; native probe skipped")
+    expect(canon.recoveries).toEqual([])
+    expect(invokeTyped).not.toHaveBeenCalled()
+  })
+
+  it("Tauri 模式探测 canon_get_revision 成功 → healthy 并记录 maxRevision", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invokeTyped).mockResolvedValueOnce({
+      edges: [],
+      total: 3,
+      max_revision: 42,
+    } as never)
+    const report = await collectHealthReport({ projectPath: "C:\\books\\demo", llmCfg: null })
+    const canon = itemOf(report, "canon_store")
+    expect(invokeTyped).toHaveBeenCalledWith("canon_get_revision", { projectId: "C:/books/demo" })
+    expect(canon.status).toBe("healthy")
+    expect(canon.errorCode).toBeUndefined()
+    expect(canon.userImpact).toBe("设定库读写正常")
+    expect(canon.technicalDetail).toBe("maxRevision=42")
+    expect(canon.recoveries).toEqual([])
+  })
+
+  it("Tauri 模式探测失败 → degraded(CANON_STORE_UNAVAILABLE) 且 recheck-canon-store 恢复动作可重测", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      vi.mocked(isTauri).mockReturnValue(true)
+      vi.mocked(invokeTyped).mockRejectedValueOnce(new Error("lancedb table corrupt"))
+      const report = await collectHealthReport({ projectPath: "/p/book", llmCfg: null })
+      const canon = itemOf(report, "canon_store")
+      expect(canon.status).toBe("degraded")
+      expect(canon.errorCode).toBe("CANON_STORE_UNAVAILABLE")
+      expect(canon.autoRecoverable).toBe(false)
+      expect(canon.userImpact).toContain("设定库暂不可用")
+      expect(canon.technicalDetail).toBe("lancedb table corrupt")
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[health-check] Canon store probe failed:",
+        "lancedb table corrupt",
+      )
+
+      const recheck = canon.recoveries.find((r) => r.id === "recheck-canon-store")!
+      expect(recheck).toBeDefined()
+      expect(recheck.level).toBe("auto")
+      expect(recheck.idempotent).toBe(true)
+      expect(recheck.reversible).toBe(true)
+      expect(recheck.labelKey).toBe(
+        "components.novelFinal.runtimeLabels.healthCheck.canonStore.recoverRecheck",
+      )
+
+      vi.mocked(invokeTyped).mockResolvedValueOnce({
+        edges: [],
+        total: 0,
+        max_revision: 7,
+      } as never)
+      const okRes = await recheck.run!()
+      expect(okRes).toEqual({ ok: true, detail: "maxRevision=7" })
+
+      vi.mocked(invokeTyped).mockRejectedValueOnce(new Error("still unavailable"))
+      const failRes = await recheck.run!()
+      expect(failRes).toEqual({ ok: false, detail: "still unavailable" })
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[health-check] Canon store recheck failed:",
+        "still unavailable",
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

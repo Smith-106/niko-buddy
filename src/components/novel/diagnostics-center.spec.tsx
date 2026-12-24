@@ -338,12 +338,17 @@ import { DiagnosticsCenterView } from "./diagnostics-center"
 import type { HealthItem } from "@/lib/diagnostics/health-check"
 import type { KbMetrics } from "@/lib/novel/governance"
 
+import { clearRecentLogs, logger } from "@/lib/utils"
+import { useUpdaterStore } from "@/stores/updater-store"
+
 const diagStubs = vi.hoisted(() => ({
   collectHealthReport: vi.fn(),
   collectKbMetricsLive: vi.fn(),
   loadExportHistoryView: vi.fn(),
   loadNovelSessionStatus: vi.fn(),
   buildDiagnosticBundleOverride: null as null | ((...args: unknown[]) => unknown),
+  buildGlobalDiagnosticBundleOverride: null as null | ((...args: unknown[]) => unknown),
+  collectRecentRustDiagnosticLogsOverride: null as null | ((...args: unknown[]) => unknown),
   collectAuthorizedBundleOverride: null as null | ((...args: unknown[]) => unknown),
 }))
 
@@ -368,6 +373,16 @@ vi.mock("@/lib/diagnostics/diagnostic-bundle", async (importOriginal) => {
       diagStubs.buildDiagnosticBundleOverride
         ? diagStubs.buildDiagnosticBundleOverride(...args)
         : actual.buildDiagnosticBundle(...args)) as typeof actual.buildDiagnosticBundle,
+    buildGlobalDiagnosticBundle: ((...args: Parameters<typeof actual.buildGlobalDiagnosticBundle>) =>
+      diagStubs.buildGlobalDiagnosticBundleOverride
+        ? diagStubs.buildGlobalDiagnosticBundleOverride(...args)
+        : actual.buildGlobalDiagnosticBundle(...args)) as typeof actual.buildGlobalDiagnosticBundle,
+    collectRecentRustDiagnosticLogs: ((
+      ...args: Parameters<typeof actual.collectRecentRustDiagnosticLogs>
+    ) =>
+      diagStubs.collectRecentRustDiagnosticLogsOverride
+        ? diagStubs.collectRecentRustDiagnosticLogsOverride(...args)
+        : actual.collectRecentRustDiagnosticLogs(...args)) as typeof actual.collectRecentRustDiagnosticLogs,
   }
 })
 
@@ -1420,6 +1435,332 @@ describe("DiagnosticsCenterView — collectUserAuthorizedDiagnosticBundle 集成
       expect(parsed.authorizedHealthBundle).toBeUndefined()
     } finally {
       diagStubs.collectAuthorizedBundleOverride = null
+    }
+  })
+})
+
+describe("DiagnosticsCenterView — Rust 日志附带与无项目全局诊断包导出", () => {
+  afterEach(() => {
+    cleanup()
+    clearRecentLogs()
+    useUpdaterStore.getState().clearUpdate()
+    wikiState.project = null
+    diagStubs.buildGlobalDiagnosticBundleOverride = null
+    diagStubs.collectRecentRustDiagnosticLogsOverride = null
+    diagStubs.collectAuthorizedBundleOverride = null
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    vi.mocked(ask).mockReset()
+    vi.mocked(pickSave).mockReset()
+    vi.mocked(writeFileAtomic).mockReset()
+    vi.restoreAllMocks()
+  })
+
+  it("项目态导出诊断包自动附带 Rust 崩溃/日志尾部、更新态与 LLM 错误分类汇总", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      logger.warn("llm.client", "non-error ignored")
+      logger.error("ui.other", "non-llm scope ignored")
+      logger.error("llm.provider", "429 rate limit exceeded")
+      logger.error("llm.auth", "401 unauthorized key")
+      logger.error("agent.stream", "request timeout")
+      logger.error("provider.client", "503 service unavailable")
+      logger.error("llm.client", "unexpected parse failure")
+    } finally {
+      errSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+    useUpdaterStore.getState().setAvailableUpdate({ version: "2.52.0" })
+
+    wikiState.project = { id: "p-rust", name: "Book", path: "C:/proj" }
+    diagStubs.collectHealthReport.mockResolvedValue(makeReport())
+    diagStubs.collectKbMetricsLive.mockResolvedValue(nullMetrics)
+    diagStubs.loadExportHistoryView.mockResolvedValue([])
+    diagStubs.loadNovelSessionStatus.mockResolvedValue(null)
+    diagStubs.collectRecentRustDiagnosticLogsOverride = vi.fn(async () => ({
+      appVersion: "2.51.0",
+      os: "windows",
+      arch: "x86_64",
+      recentPanics: ["[panic_hook] panic at src/main.rs:10:1: boom"],
+      logLines: ["ERROR rust tail line"],
+    }))
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/with-rust.json")
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    vi.mocked(writeFileAtomic).mockResolvedValueOnce(undefined as never)
+
+    render(<DiagnosticsCenterView />)
+    await waitForHost(() => expect(screen.getByTestId("diagnostics-center")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("bundle-preview-btn"))
+    await waitForHost(() => expect(screen.getByTestId("bundle-preview")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("bundle-export-btn"))
+    await waitForHost(() => expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledTimes(1))
+
+    const parsed = JSON.parse(vi.mocked(writeFileAtomic).mock.calls[0]?.[1] ?? "{}")
+    expect(parsed.rustDiagnostics).toMatchObject({
+      os: "windows",
+      arch: "x86_64",
+      recentPanics: ["[panic_hook] panic at src/main.rs:10:1: boom"],
+      logLines: ["ERROR rust tail line"],
+    })
+    expect(parsed.updaterStatus).toEqual({ status: "available", latestVersion: "2.52.0" })
+    expect(parsed.llmErrorSummary).toEqual({
+      totalErrors: 5,
+      byCategory: { rate_limit: 1, auth: 1, timeout: 1, server: 1, other: 1 },
+    })
+  })
+
+  it("无项目模式：浏览器回落先预览再确认导出（含取消与 Blob 下载）", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {})
+    try {
+      logger.info("startup", "app initialized")
+    } finally {
+      infoSpy.mockRestore()
+    }
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:diag-global")
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+
+    diagStubs.collectRecentRustDiagnosticLogsOverride = vi.fn(async () => null)
+
+    render(<DiagnosticsCenterView />)
+    expect(screen.getByTestId("diagnostics-center-empty")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+    await waitForHost(() => expect(screen.getByTestId("global-bundle-preview")).toBeTruthy())
+    expect(screen.getByTestId("global-bundle-meta-summary").textContent).toContain("前端日志 1 条")
+
+    // 取消确认 → 不触发下载
+    vi.mocked(ask).mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("已取消导出"),
+    )
+    expect(createUrlSpy).not.toHaveBeenCalled()
+
+    // 确认后触发浏览器 Blob 下载并释放 ObjectURL
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("diagnostic-bundle-global.json"),
+    )
+    expect(createUrlSpy).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:diag-global")
+  })
+
+  it("无项目模式：Tauri 桌面导出支持取消保存、取消确认、原子写盘与失败告警", async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    diagStubs.collectRecentRustDiagnosticLogsOverride = vi.fn(async () => ({
+      appVersion: "2.51.0",
+      os: "windows",
+      arch: "x86_64",
+      recentPanics: ["[panic_hook] sample"],
+      logLines: ["INFO tail"],
+    }))
+
+    render(<DiagnosticsCenterView />)
+    fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+    await waitForHost(() => expect(screen.getByTestId("global-bundle-preview")).toBeTruthy())
+    expect(screen.getByTestId("global-bundle-meta-summary").textContent).toContain("Rust 日志 1 条")
+    expect(screen.getByTestId("global-bundle-meta-summary").textContent).toContain("崩溃记录 1 条")
+
+    // 1. pickSave 返回 null → 取消
+    vi.mocked(pickSave).mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("已取消导出"),
+    )
+
+    // 2. requestConfirm 返回 false → 取消
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/global.json")
+    vi.mocked(ask).mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("已取消导出"),
+    )
+    expect(vi.mocked(writeFileAtomic)).not.toHaveBeenCalled()
+
+    // 3. 确认写盘成功
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/global.json")
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    vi.mocked(writeFileAtomic).mockResolvedValueOnce(undefined as never)
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("C:/out/global.json"),
+    )
+    const written = JSON.parse(vi.mocked(writeFileAtomic).mock.calls[0]?.[1] ?? "{}")
+    expect(written.project).toEqual({ present: false, markers: [] })
+    expect(written.health).toEqual([])
+    expect(written.rustDiagnostics.recentPanics).toEqual(["[panic_hook] sample"])
+
+    // 4. writeFileAtomic 失败 → console.warn + 错误提示
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/fail.json")
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    vi.mocked(writeFileAtomic).mockRejectedValueOnce(new Error("permission denied"))
+    fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("permission denied"),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      "[diagnostics-global-bundle] Failed to export global bundle:",
+      "permission denied",
+    )
+  })
+
+  it("无项目模式：预览构建失败时输出 console.warn 并展示错误提示", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    diagStubs.buildGlobalDiagnosticBundleOverride = () => {
+      throw new Error("global preview boom")
+    }
+
+    render(<DiagnosticsCenterView />)
+    fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+    await waitForHost(() =>
+      expect(screen.getByTestId("global-bundle-note").textContent).toContain("global preview boom"),
+    )
+    expect(warnSpy).toHaveBeenCalledWith(
+      "[diagnostics-global-bundle] Failed to preview global bundle:",
+      "global preview boom",
+    )
+  })
+
+  it("无项目模式：覆盖重入保护、空 UA 回落与组件卸载期间异步守卫", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const origUa = Object.getOwnPropertyDescriptor(window.navigator, "userAgent")
+    Object.defineProperty(window.navigator, "userAgent", { value: "", configurable: true })
+
+    try {
+      // 1. 预览异步挂起期间卸载（resolve 与 reject 均安全静默，不报错）
+      let resolveRust!: (v: null) => void
+      diagStubs.collectRecentRustDiagnosticLogsOverride = () =>
+        new Promise<null>((res) => {
+          resolveRust = res
+        })
+      const v1 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      v1.unmount()
+      await act(async () => {
+        resolveRust(null)
+      })
+
+      let rejectRust!: (err: Error) => void
+      diagStubs.collectRecentRustDiagnosticLogsOverride = () =>
+        new Promise<null>((_res, rej) => {
+          rejectRust = rej
+        })
+      const v2 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      v2.unmount()
+      await act(async () => {
+        rejectRust(new Error("unmounted preview err"))
+      })
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[diagnostics-global-bundle] Failed to preview global bundle:",
+        "unmounted preview err",
+      )
+
+      // 2. 浏览器导出重入保护 + 卸载期间 confirm resolve / reject
+      diagStubs.collectRecentRustDiagnosticLogsOverride = async () => null
+      let resolveAsk!: (v: boolean) => void
+      vi.mocked(ask).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((res) => {
+            resolveAsk = res
+          }),
+      )
+      const v3 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("global-bundle-export-btn")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      // 第二次点击被重入保护拦截
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      expect(vi.mocked(ask)).toHaveBeenCalledTimes(1)
+      v3.unmount()
+      await act(async () => {
+        resolveAsk(true)
+      })
+
+      // 3. Tauri 导出：pickSave / ask / writeFileAtomic / reject 期间卸载均安全中止
+      ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+
+      let resolveSave!: (v: string | null) => void
+      vi.mocked(pickSave).mockImplementationOnce(
+        () =>
+          new Promise<string | null>((res) => {
+            resolveSave = res
+          }),
+      )
+      const v4 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("global-bundle-export-btn")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      v4.unmount()
+      await act(async () => {
+        resolveSave("C:/out/ignored.json")
+      })
+      expect(vi.mocked(writeFileAtomic)).not.toHaveBeenCalled()
+
+      let resolveTauriAsk!: (v: boolean) => void
+      vi.mocked(pickSave).mockResolvedValueOnce("C:/out/ignored2.json")
+      vi.mocked(ask).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((res) => {
+            resolveTauriAsk = res
+          }),
+      )
+      const v5 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("global-bundle-export-btn")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      await waitForHost(() => expect(vi.mocked(ask)).toHaveBeenCalledTimes(2))
+      v5.unmount()
+      await act(async () => {
+        resolveTauriAsk(true)
+      })
+      expect(vi.mocked(writeFileAtomic)).not.toHaveBeenCalled()
+
+      let resolveWrite!: () => void
+      vi.mocked(pickSave).mockResolvedValueOnce("C:/out/ignored3.json")
+      vi.mocked(ask).mockResolvedValueOnce(true)
+      vi.mocked(writeFileAtomic).mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveWrite = res
+          }) as never,
+      )
+      const v6 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("global-bundle-export-btn")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      await waitForHost(() => expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledTimes(1))
+      v6.unmount()
+      await act(async () => {
+        resolveWrite()
+      })
+
+      let rejectSave!: (err: Error) => void
+      vi.mocked(pickSave).mockImplementationOnce(
+        () =>
+          new Promise<string | null>((_res, rej) => {
+            rejectSave = rej
+          }),
+      )
+      const v7 = render(<DiagnosticsCenterView />)
+      fireEvent.click(screen.getByTestId("global-bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("global-bundle-export-btn")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("global-bundle-export-btn"))
+      v7.unmount()
+      await act(async () => {
+        rejectSave(new Error("unmounted export err"))
+      })
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[diagnostics-global-bundle] Failed to export global bundle:",
+        "unmounted export err",
+      )
+    } finally {
+      if (origUa) {
+        Object.defineProperty(window.navigator, "userAgent", origUa)
+      }
     }
   })
 })

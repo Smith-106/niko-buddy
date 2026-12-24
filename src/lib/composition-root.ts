@@ -27,6 +27,7 @@ import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { loadEnvLlmDefault } from "@/lib/env-llm-defaults"
 import { applyTheme } from "@/lib/theme-utils"
+import { startWikiFtsRetryScheduler, stopWikiFtsRetryScheduler } from "@/lib/wiki-fts-sync"
 import type { WikiProject } from "@/types/wiki"
 import { logger, todayStamp, toErrorMessage } from "./utils"
 
@@ -63,6 +64,10 @@ function isHydrateTokenCurrent(token: HydrateToken): boolean {
 registerProjectResetCallback("composition-root:task-persistence", () => {
   detachTaskPersistence?.()
   detachTaskPersistence = null
+})
+
+registerProjectResetCallback("composition-root:wiki-fts-retry-scheduler", () => {
+  stopWikiFtsRetryScheduler()
 })
 
 /**
@@ -250,6 +255,7 @@ async function runInitializeApp(): Promise<void> {
     }
     // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
     registerLifecycleFlush("composition-root:telemetry", async () => {
+      stopWikiFtsRetryScheduler()
       await Promise.allSettled([
         import("@/lib/novel/startup").then(({ shutdownAntiAiTelemetrySink }) =>
           shutdownAntiAiTelemetrySink(),
@@ -560,6 +566,7 @@ export async function hydrateProjectOnOpen(
     (opts?.fromCreate && useWikiStore.getState().novelMode ? "director" : "wiki")
   wikiStore.setActiveView(landingView)
   wikiStore.bumpDataVersion()
+  startWikiFtsRetryScheduler(proj.path)
 
   // 阶段 2：核心配置、遥测/指标目录、最近项目持久化、后台同步、文件树、审查项与聊天/拆书并发水合
   await Promise.all([

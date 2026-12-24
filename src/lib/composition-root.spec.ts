@@ -102,6 +102,8 @@ const mocks = vi.hoisted(() => {
     startScheduledImport: vi.fn(),
     startProjectFileSync: vi.fn(),
     stopProjectFileSync: vi.fn(),
+    startWikiFtsRetryScheduler: vi.fn(() => () => {}),
+    stopWikiFtsRetryScheduler: vi.fn(),
     loadTaskSummaries: vi.fn(),
     attachTaskPersistence: vi.fn(),
     activateCanonDualMigration: vi.fn(async () => ({ activated: false, reason: "already_dual" })),
@@ -246,6 +248,10 @@ vi.mock("@/lib/project-file-sync", () => ({
   startProjectFileSync: mocks.startProjectFileSync,
   stopProjectFileSync: mocks.stopProjectFileSync,
 }))
+vi.mock("@/lib/wiki-fts-sync", () => ({
+  startWikiFtsRetryScheduler: mocks.startWikiFtsRetryScheduler,
+  stopWikiFtsRetryScheduler: mocks.stopWikiFtsRetryScheduler,
+}))
 vi.mock("@/lib/novel/book-analysis/task-persistence", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/task-persistence")>()
   return {
@@ -272,6 +278,7 @@ vi.mock("@/lib/embedding", () => ({
 }))
 
 import { hydrateProjectOnOpen, initializeApp } from "./composition-root"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 
 function llmConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
@@ -1389,5 +1396,24 @@ describe("W7-1 initializeApp single-flight 与 pagehide 单次绑定", () => {
     const pagehideCalls = addEventListener.mock.calls.filter((c) => c[0] === "pagehide")
     expect(pagehideCalls).toHaveLength(1)
     vi.unstubAllGlobals()
+  })
+
+  it("hydrateProjectOnOpen 启动项目级 FTS 重试调度器，项目重置与 pagehide 均停止调度器", async () => {
+    mocks.resetProjectState.mockResolvedValue(undefined)
+    mocks.loadNovelConfig.mockResolvedValue(null)
+    mocks.loadRevisionFeedbackWindowConfig.mockResolvedValue(null)
+    mocks.saveLastProject.mockResolvedValue(undefined)
+    mocks.loadScheduledImportConfig.mockResolvedValue(null)
+    mocks.listDirectory.mockResolvedValue([])
+    mocks.loadReviewItems.mockResolvedValue([])
+    mocks.loadChatHistory.mockResolvedValue({ conversations: [], messages: [] })
+    mocks.loadNovelSessionStatus.mockResolvedValue(null)
+    mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
+
+    await hydrateProjectOnOpen(proj)
+    expect(mocks.startWikiFtsRetryScheduler).toHaveBeenCalledWith(proj.path)
+
+    runRegisteredProjectResetCallbacks()
+    expect(mocks.stopWikiFtsRetryScheduler).toHaveBeenCalled()
   })
 })

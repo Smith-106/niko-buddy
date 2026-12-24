@@ -32,6 +32,7 @@ import { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/
 import { loadExportHistoryView } from "@/lib/export/export-history-view"
 import { assessLlmHealth, type LlmHealthStatus } from "@/lib/llm-health"
 import { isTauri } from "@/lib/platform"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { toErrorMessage } from "@/lib/utils"
 
 // ── 健康状态机（J15 顶层聚合态） ─────────────────────────────────────────────
@@ -266,6 +267,8 @@ async function runHealthItem(projectPath: string): Promise<HealthItem> {
           : [],
     }
   } catch (e) {
+    const msg = toErrorMessage(e)
+    console.warn("[health-check] Failed to read .novel/status.json:", msg)
     return {
       id: "run",
       status: "unknown",
@@ -278,9 +281,19 @@ async function runHealthItem(projectPath: string): Promise<HealthItem> {
       suggestedAction: "检查项目 .novel/status.json 是否损坏",
       suggestedActionKey: "components.novelFinal.runtimeLabels.healthCheck.run.suggestCheckStatus",
       autoRecoverable: false,
-      technicalDetail: toErrorMessage(e),
+      technicalDetail: msg,
       errorCode: "RUN_STATUS_UNREADABLE",
-      recoveries: [],
+      recoveries: [
+        {
+          id: "restore-status-from-snapshot",
+          label: "前往快照时间机或备份恢复 status.json",
+          labelKey: "components.novelFinal.runtimeLabels.healthCheck.run.recoverFromSnapshot",
+          level: "confirm",
+          idempotent: true,
+          reversible: true,
+          run: null,
+        },
+      ],
     }
   }
 }
@@ -672,6 +685,94 @@ async function runtimeHealthItem(projectPath: string): Promise<HealthItem> {
   }
 }
 
+/** 设定库健康：探测原生 Canon LanceDB / SQLite 持久化修订号。 */
+async function canonStoreHealthItem(projectPath: string): Promise<HealthItem> {
+  const pp = normalizePath(projectPath)
+  const HC = "components.novelFinal.runtimeLabels.healthCheck"
+  const ev = "canon_get_revision (LanceDB / SQLite Canon)"
+  if (!isTauri()) {
+    return {
+      id: "canon_store",
+      status: "healthy",
+      objectName: "设定库 (Canon LanceDB)",
+      objectNameKey: `${HC}.canonStore.objectName`,
+      evidenceSource: ev,
+      checkedAt: nowIso(),
+      userImpact: "Web 预览模式跳过原生设定库探测",
+      userImpactKey: `${HC}.canonStore.impactWebMode`,
+      suggestedAction: "无需操作",
+      suggestedActionKey: `${HC}.noAction`,
+      autoRecoverable: false,
+      technicalDetail: "isTauri=false; native probe skipped",
+      recoveries: [],
+    }
+  }
+  try {
+    const res = await invokeTyped("canon_get_revision", { projectId: pp })
+    const maxRev =
+      typeof res?.max_revision === "number" && Number.isFinite(res.max_revision)
+        ? res.max_revision
+        : 0
+    return {
+      id: "canon_store",
+      status: "healthy",
+      objectName: "设定库 (Canon LanceDB)",
+      objectNameKey: `${HC}.canonStore.objectName`,
+      evidenceSource: ev,
+      checkedAt: nowIso(),
+      userImpact: "设定库读写正常",
+      userImpactKey: `${HC}.canonStore.impactHealthy`,
+      suggestedAction: "无需操作",
+      suggestedActionKey: `${HC}.noAction`,
+      autoRecoverable: false,
+      technicalDetail: `maxRevision=${maxRev}`,
+      recoveries: [],
+    }
+  } catch (e) {
+    const msg = toErrorMessage(e)
+    console.warn("[health-check] Canon store probe failed:", msg)
+    return {
+      id: "canon_store",
+      status: "degraded",
+      objectName: "设定库 (Canon LanceDB)",
+      objectNameKey: `${HC}.canonStore.objectName`,
+      evidenceSource: ev,
+      checkedAt: nowIso(),
+      userImpact: "设定库暂不可用，事实检索可能降级",
+      userImpactKey: `${HC}.canonStore.impactDegraded`,
+      suggestedAction: "尝试重新检测或从备份恢复设定库",
+      suggestedActionKey: `${HC}.canonStore.suggestRecheckOrRestore`,
+      autoRecoverable: false,
+      technicalDetail: msg,
+      errorCode: "CANON_STORE_UNAVAILABLE",
+      recoveries: [
+        {
+          id: "recheck-canon-store",
+          label: "重新检测设定库",
+          labelKey: `${HC}.canonStore.recoverRecheck`,
+          level: "auto",
+          idempotent: true,
+          reversible: true,
+          run: async () => {
+            try {
+              const probe = await invokeTyped("canon_get_revision", { projectId: pp })
+              const rev =
+                typeof probe?.max_revision === "number" && Number.isFinite(probe.max_revision)
+                  ? probe.max_revision
+                  : 0
+              return { ok: true, detail: `maxRevision=${rev}` }
+            } catch (retryErr) {
+              const retryMsg = toErrorMessage(retryErr)
+              console.warn("[health-check] Canon store recheck failed:", retryMsg)
+              return { ok: false, detail: retryMsg }
+            }
+          },
+        },
+      ],
+    }
+  }
+}
+
 // ── 聚合入口 ────────────────────────────────────────────────────────────────
 
 /**
@@ -691,6 +792,7 @@ export async function collectHealthReport(input: {
     projectFsHealthItem(pp),
     versionHealthItem(pp),
     runtimeHealthItem(pp),
+    canonStoreHealthItem(pp),
   ])
   return {
     checkedAt: nowIso(),

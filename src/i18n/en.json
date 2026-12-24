@@ -3003,7 +3003,9 @@
       "submitted": "Feedback submitted. Thank you.",
       "description": "Feedback is sent to Niko Buddy's Cloudflare D1 backend for troubleshooting and product improvements.",
       "other": "Other",
-      "privacyHint": "Do not include API keys, manuscript text, or private personal data."
+      "privacyHint": "Do not include API keys, manuscript text, or private personal data.",
+      "attachDiagnostics": "Attach redacted diagnostic summary (version, platform, and error counts only; no manuscript text or paths)",
+      "attachDiagnosticsHint": "When enabled, includes app version, platform, recent panic count, and error category counts with your feedback. Never includes manuscript prose, prompts, file paths, or credentials."
     },
     "saving": "Saving…",
     "unsavedHint": "You have unsaved changes.",
@@ -11477,6 +11479,10 @@
         "errorCode": "Error code: {{code}}",
         "technicalDetail": "Technical detail: {{detail}}",
         "autoRecoverableYes": "Auto-recoverable: Yes",
+        "globalBundleButton": "Export Global Diagnostic Bundle (No Project)",
+        "globalBundleCardTitle": "Global Diagnostic Bundle Preview (No Project)",
+        "globalBundleMetaSummary": "{{frontendCount}} frontend logs · {{rustLogCount}} Rust logs · {{panicCount}} panic records",
+        "globalBundleBrowserDownloaded": "Browser download started: {{filename}}",
         "recoverConfirmTitle": "Requires confirmation before running",
         "recoverAutoTitle": "Safe automatic recovery (idempotent)",
         "running": "Running…",
@@ -11613,7 +11619,16 @@
             "impactUnreadable": "Unable to read writing session status",
             "suggestInterrupted": "Open the project to resume the session (auto-downgrade active)",
             "suggestCheckStatus": "Check whether .novel/status.json is corrupted",
-            "recoverResume": "Resume interrupted session"
+            "recoverResume": "Resume interrupted session",
+            "recoverFromSnapshot": "Restore status.json from Snapshot Time Machine or backup"
+          },
+          "canonStore": {
+            "objectName": "Canon Store (Canon LanceDB)",
+            "impactWebMode": "Native canon store probe skipped in Web preview mode",
+            "impactHealthy": "Canon store read/write is healthy",
+            "impactDegraded": "Canon store is temporarily unavailable; fact retrieval may degrade",
+            "suggestRecheckOrRestore": "Try rechecking or restoring the canon store from backup",
+            "recoverRecheck": "Recheck canon store"
           },
           "history": {
             "objectName": "Export History & Source Assets",
