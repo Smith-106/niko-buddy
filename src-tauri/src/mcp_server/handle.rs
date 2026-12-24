@@ -448,6 +448,32 @@ mod handle_ratchet_tests {
         .await
         .expect_err("panicking blocking writer must surface join error");
         assert!(join_err.contains("join error"), "got: {join_err}");
+
+        // Poison a handle holding Some(RunningServer) so Err(poisoned) maps over Some(s).
+        let live_server = crate::mcp_server::start_headless_for_test(
+            auth::ProfileTokens {
+                writer_sub: "poison-live-writer-0001".into(),
+                reviewer: "poison-live-reviewer-0002".into(),
+                architect: "poison-live-architect-0003".into(),
+                full_legacy: "poison-live-full-0004".into(),
+            },
+            session::SessionScope::Read,
+        )
+        .await
+        .expect("start headless server for poisoned-some test");
+        let live_port = live_server.port;
+        let poisoned_live = std::sync::Arc::new(McpServerHandle::default());
+        poisoned_live.replace(Some(live_server));
+        let cloned_live = std::sync::Arc::clone(&poisoned_live);
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned_live.inner.lock().unwrap();
+            panic!("intentional poisoned-some handle mutex poison");
+        })
+        .join();
+        assert_eq!(poisoned_live.port(), Some(live_port));
+        assert!(poisoned_live.sessions().is_empty());
+        assert!(poisoned_live.with_state(|s| s.port).is_some());
+        poisoned_live.stop();
     }
 
     #[tokio::test]

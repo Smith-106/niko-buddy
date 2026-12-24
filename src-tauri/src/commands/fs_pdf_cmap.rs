@@ -1189,5 +1189,76 @@ endcmap
         assert!(ws_repair.starts_with("<!-- pdf:ocr-recommended"));
         let short_repair = repair_or_annotate_broken_pdf_page(1, "bad", &raw_lower, Some("短"));
         assert!(short_repair.starts_with("<!-- pdf:ocr-recommended"));
+
+        // 8) Additional registry, hex, bfrange, stream & assessment branches
+        assert_eq!(decode_hex_bytes("aF09"), Some(vec![0xAF, 0x09]));
+        assert_eq!(decode_hex_bytes("4G"), None);
+        assert_eq!(decode_hex_bytes("G4"), None);
+        assert_eq!(decode_utf16be_hex("   "), None);
+
+        // Multiple distinct CMaps => default_cmap is None; empty CMap & missing ref ignored
+        let cmap_a =
+            b"stream\nbegincmap\n1 beginbfchar\n<01> <4E2D>\nendbfchar\nendcmap\nendstream"
+                .to_vec();
+        let cmap_b =
+            b"stream\nbegincmap\n1 beginbfchar\n<02> <6587>\nendbfchar\nendcmap\nendstream"
+                .to_vec();
+        let cmap_empty = b"stream\nbegincmap\nendcmap\nendstream".to_vec();
+        let font_missing_ref = b"<< /Type /Font /ToUnicode 99 0 R >>".to_vec();
+        let page_multi =
+            b"<< /Font << /F1 1 0 R /F2 2 0 R /FMiss 4 0 R / /Bad a b R /Bad2 1 0 X >> >>".to_vec();
+        let multi_objs = vec![
+            (1u32, cmap_a),
+            (2u32, cmap_b),
+            (3u32, cmap_empty),
+            (4u32, font_missing_ref),
+            (5u32, page_multi),
+        ];
+        let multi_reg = PdfFontCMapRegistry::from_pdf_objects(&multi_objs, |b| {
+            let s = find_subslice_local(b, b"stream\n")? + 7;
+            let e = find_subslice_local(b, b"\nendstream")?;
+            Some(b[s..e].to_vec())
+        });
+        assert!(multi_reg.get(Some("F1")).is_some());
+        assert!(multi_reg.get(Some("F2")).is_some());
+        assert!(multi_reg.get(Some("FMiss")).is_none());
+        assert!(multi_reg.get(None).is_none());
+
+        // Header variants without begincmap + EOF-truncated bfchar/bfrange/array + invalid hex
+        assert!(parse_tounicode_cmap(b"beginbfchar <01> <4E2D> endbfchar").is_some());
+        assert!(parse_tounicode_cmap(b"beginbfrange <0001> <0002> <4E00> endbfrange").is_some());
+        assert!(parse_tounicode_cmap(b"beginbfchar <01>").is_none());
+        assert!(parse_tounicode_cmap(b"beginbfrange <0001> <0002>").is_none());
+        assert!(parse_tounicode_cmap(b"beginbfrange <ZZ> <0002> <4E00> endbfrange").is_none());
+        assert!(parse_tounicode_cmap(b"beginbfrange <0001> <0002> <ZZ> endbfrange").is_none());
+        let trunc_arr =
+            parse_tounicode_cmap(b"beginbfrange <0001> <0002> [<ZZ> <4E2D>").expect("partial");
+        assert_eq!(trunc_arr.decode_bytes(&[0x00, 0x02]).0, "中");
+
+        // decode_hex_string_with_cmap: CMap 0-hit fallback to UTF-16BE BOM, short & odd BOM
+        assert_eq!(
+            decode_hex_string_with_cmap("FEFF4E2D6587", Some(&parsed)),
+            "中文"
+        );
+        assert_eq!(decode_hex_string_with_cmap("FEFF", None), "");
+        assert_eq!(decode_hex_string_with_cmap("FEFF4E2D01", None), "N-");
+
+        // Content stream: Td/Tj/TJ when out empty, positive TJ kern, -250 kern on empty/space/newline, %EOF
+        let edge_stream =
+            b"BT Td Tj [-250 200] TJ (A) Tj (B) Tj [-250] TJ Td [-250] TJ (C) Tj %eof";
+        let edge_out = extract_pdf_content_stream_text_with_cmaps(
+            edge_stream,
+            &PdfFontCMapRegistry::default(),
+        );
+        assert!(
+            edge_out.contains("A B") && edge_out.contains('C'),
+            "got: {edge_out}"
+        );
+
+        // assess_page_broken_glyphs raw_total == 0 fallback & below-threshold small sample
+        let zero_raw = assess_page_broken_glyphs(Some((0, 0)), "normal text");
+        assert!(!zero_raw.is_broken);
+        let small_raw = assess_page_broken_glyphs(Some((1, 2)), "ok");
+        assert!(!small_raw.is_broken);
     }
 }

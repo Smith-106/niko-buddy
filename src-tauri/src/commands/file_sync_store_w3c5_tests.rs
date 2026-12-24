@@ -64,6 +64,47 @@ fn w3c5_read_meta_with_none_and_reset_processing_tasks_with_write_err() {
     })
     .expect_err("write error must propagate");
     assert_eq!(err, "injected write_queue failure");
+
+    // Additional error, directory, absent raw/sources & oversized (>MAX_HASH_BYTES) reuse paths
+    assert!(read_meta_with(&tmp.0, "chapter.md", |_| Err("injected hash err".into())).is_err());
+    assert!(read_meta_fast(&tmp.0, "").unwrap().is_none());
+    assert!(read_meta_fast(&tmp.0, "bad\0path").is_err());
+    assert!(md5_file_optional(Path::new("bad\0path")).is_err());
+
+    let watch_cfg = super::super::file_sync_watch::SourceWatchConfig::default();
+    let rules = SourceWatchRules::new(&watch_cfg);
+    assert_eq!(
+        relative_watch_path(&tmp.0, &tmp.0.join("raw/sources/absent.md"), &rules, None).as_deref(),
+        Some("raw/sources/absent.md")
+    );
+
+    let huge_rel = "wiki/huge.md";
+    let huge_path = tmp.0.join(huge_rel);
+    fs::create_dir_all(huge_path.parent().unwrap()).unwrap();
+    {
+        let f = fs::File::create(&huge_path).unwrap();
+        f.set_len(MAX_HASH_BYTES + 1).unwrap();
+    }
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&huge_path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let huge_read = read_meta(&tmp.0, huge_rel).unwrap().unwrap();
+    assert!(huge_read.hash.is_none());
+    let mut huge_task = processing_task("p1");
+    huge_task.path = huge_rel.to_string();
+    huge_task.hash_after = None;
+    huge_task.size = Some(huge_read.size);
+    huge_task.mtime_ms = Some(huge_read.mtime_ms);
+    huge_task.updated_at = super::super::file_sync_watch::now_ms();
+    let huge_reused = resolve_task_meta_reuse_or_hash(&tmp.0, &huge_task)
+        .unwrap()
+        .unwrap();
+    assert!(huge_reused.hash.is_none());
+    assert_eq!(huge_reused.size, MAX_HASH_BYTES + 1);
 }
 
 #[cfg(unix)]

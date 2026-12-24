@@ -474,6 +474,9 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("wiki_fts_delete", serde_json::json!({})),
         ("wiki_fts_search", serde_json::json!({})),
         ("wiki_fts_stats", serde_json::json!({})),
+        ("wiki_upsert_chunk_kg_refs", serde_json::json!({})),
+        ("wiki_preview_delete_chunk_kg_refs", serde_json::json!({})),
+        ("wiki_query_scoped_kg_ids", serde_json::json!({})),
     ];
     for (cmd, payload) in probes {
         let res = invoke_ipc_raw(&win, cmd, payload.clone());
@@ -842,6 +845,18 @@ fn multi_arg_serde_probes_group_c() -> Vec<(&'static str, serde_json::Value)> {
             json!({"projectPath": "p", "query": "q", "limit": "bad"}),
         ),
         (
+            "wiki_upsert_chunk_kg_refs",
+            json!({"projectPath": "p", "docRelPathsToReplace": [], "refs": "bad"}),
+        ),
+        (
+            "wiki_preview_delete_chunk_kg_refs",
+            json!({"projectPath": "p", "docRelPaths": [], "chapterNum": 1, "applyDelete": "bad"}),
+        ),
+        (
+            "wiki_query_scoped_kg_ids",
+            json!({"projectPath": "p", "maxChapter": 1, "docPaths": "bad"}),
+        ),
+        (
             "writer_plugin_sync_project",
             json!({"projectPath": "p", "includeClaudeMd": "bad"}),
         ),
@@ -869,6 +884,10 @@ fn multi_arg_serde_probes_group_c() -> Vec<(&'static str, serde_json::Value)> {
         (
             "mcp_server_write_antigravity_config",
             json!({"profile": "full", "dualProfile": "bad"}),
+        ),
+        (
+            "mcp_server_write_antigravity_config",
+            json!({"profile": "full", "dualProfile": false, "compact": "bad"}),
         ),
         (
             "mcp_state_respond",

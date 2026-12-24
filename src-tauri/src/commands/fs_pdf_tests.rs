@@ -27,6 +27,54 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn build_valid_pdfium_pdf() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut offsets = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+
+    offsets.push(out.len());
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    offsets.push(out.len());
+    out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n");
+
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    );
+
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+
+    let stream1 = b"BT /F1 12 Tf 72 720 Td (Hello PDFium) Tj ET";
+    offsets.push(out.len());
+    out.extend_from_slice(format!("5 0 obj\n<< /Length {} >>\nstream\n", stream1.len()).as_bytes());
+    out.extend_from_slice(stream1);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
+
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+    );
+
+    let xref_pos = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", offsets.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in &offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
 fn build_synthetic_pdf(plain_text: &str, flate_text: &str, imgs: &[(u32, u32)]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n");
@@ -537,22 +585,50 @@ fn pdfium_resource_hint_fallback_binder_stream_budget_and_probe_edges() {
 
     // probe_pdf_unicode_map_errors paths when PDFium dynamic library is available (Linux/macOS/Windows CI)
     if pdfium().is_ok() {
-        let _guard = lock_pdfium();
-        let missing = tmp.path.join("no-such-file.pdf");
-        assert!(probe_pdf_unicode_map_errors(missing.to_str().unwrap(), 1).is_none());
+        {
+            let _guard = lock_pdfium();
+            let missing = tmp.path.join("no-such-file.pdf");
+            assert!(probe_pdf_unicode_map_errors(missing.to_str().unwrap(), 1).is_none());
 
-        let corrupt = tmp.path.join("corrupt.pdf");
-        std::fs::write(&corrupt, b"not a valid pdf payload").expect("write corrupt");
-        assert!(probe_pdf_unicode_map_errors(corrupt.to_str().unwrap(), 1).is_none());
+            let empty = tmp.path.join("empty.pdf");
+            std::fs::write(&empty, b"").expect("write empty");
+            assert!(probe_pdf_unicode_map_errors(empty.to_str().unwrap(), 1).is_none());
 
-        // Valid blank 1-page PDF: page 0 has 0 chars (char_count <= 0), page 1 is out-of-bounds (FPDF_LoadPage NULL)
-        let blank_pdf = tmp.path.join("blank.pdf");
-        let blank_bytes = build_synthetic_pdf("", "", &[]);
-        std::fs::write(&blank_pdf, &blank_bytes).expect("write blank pdf");
-        if let Some(stats) = probe_pdf_unicode_map_errors(blank_pdf.to_str().unwrap(), 3) {
+            let corrupt = tmp.path.join("corrupt.pdf");
+            std::fs::write(&corrupt, b"not a valid pdf payload").expect("write corrupt");
+            assert!(probe_pdf_unicode_map_errors(corrupt.to_str().unwrap(), 1).is_none());
+
+            // Spec-compliant 2-page PDF: page 0 has text chars (>0), page 1 is blank (char_count<=0),
+            // page 2 is out-of-bounds (FPDF_LoadPage NULL); exercises all Raw*Guard Drop impls.
+            let valid_bytes = build_valid_pdfium_pdf();
+            let valid_pdf = tmp.path.join("valid-pdfium.pdf");
+            std::fs::write(&valid_pdf, &valid_bytes).expect("write valid pdf");
+            let stats = probe_pdf_unicode_map_errors(valid_pdf.to_str().unwrap(), 3)
+                .expect("valid PDFium 2-page PDF must probe");
             assert_eq!(stats.len(), 3);
-            assert_eq!(stats[2], (0, 0));
+            assert!(stats[0].1 > 0, "page 1 must contain chars: {stats:?}");
+            assert_eq!(stats[1], (0, 0), "blank page 2 must report (0, 0)");
+            assert_eq!(stats[2], (0, 0), "out-of-bounds page 3 must report (0, 0)");
+
+            // Non-ASCII filename exercises direct or FPDF_LoadMemDocument fallback cleanly.
+            let unicode_pdf = tmp.path.join("测试-中文.pdf");
+            std::fs::write(&unicode_pdf, &valid_bytes).expect("write unicode pdf");
+            let uni_stats = probe_pdf_unicode_map_errors(unicode_pdf.to_str().unwrap(), 2)
+                .expect("unicode filename PDF must probe");
+            assert_eq!(uni_stats.len(), 2);
+            assert!(uni_stats[0].1 > 0);
         }
+
+        // Also exercise extract_pdf_text with a valid PDFium document under raw/sources/.
+        let raw_sources = tmp.path.join("raw").join("sources");
+        std::fs::create_dir_all(&raw_sources).expect("mkdir raw/sources");
+        let valid_raw_pdf = raw_sources.join("valid-doc.pdf");
+        std::fs::write(&valid_raw_pdf, build_valid_pdfium_pdf()).expect("write raw valid pdf");
+        crate::fs_scope::with_test_scope_override(false, None, || {
+            let md = extract_pdf_text(valid_raw_pdf.to_str().unwrap())
+                .expect("extract_pdf_text on valid PDFium doc");
+            assert!(md.contains("Hello PDFium"), "got: {md}");
+        });
     }
 }
 

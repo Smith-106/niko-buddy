@@ -1791,4 +1791,216 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
         )
         .await
         .is_ok());
+
+    // 9) meta_and_l9: fallback_registry() when ctx.registry == None + remaining validation arms
+    let mut ctx_no_reg = ToolContext::for_test();
+    ctx_no_reg.caller_scope = SessionScope::Project;
+    ctx_no_reg.caller_profile = ToolProfile::WriterSub;
+    ctx_no_reg.registry = None;
+    let desc_fb = desc_tool
+        .call(&ctx_no_reg, &json!({ "domain": "app", "limit": 5 }))
+        .await
+        .expect("tools.describe fallback_registry must succeed");
+    assert!(desc_fb["tools"].is_array());
+    let inv_fb = inv_tool
+        .call(&ctx_no_reg, &json!({ "name": "app.ping" }))
+        .await
+        .expect("tools.invoke fallback_registry must succeed");
+    assert!(inv_fb.is_object());
+
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "query": 123 }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "query": "a\x01b" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "domain": 123 }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "domain": "a\x01b" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": "bad" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": vec!["a"; 21] }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": [123] }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": [""] }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "a\x01b" }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": [""] })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": ["x".repeat(41)] })
+        )
+        .await
+        .is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "text": "a\0b" }))
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": 123, "expectedSha256": valid_sha })
+        )
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "expectedSha256": 123 })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(&ctx_proj, &json!({ "chapterNumber": 0, "snapshot": {} }))
+        .await
+        .is_err());
+    assert!(st
+        .call(&ctx_proj, &json!({ "chapterNumber": 1 }))
+        .await
+        .is_err());
+
+    // 10) mcp_server/mod.rs: dispatch helpers, name rewriting, audit labels & HTTP error paths
+    assert!(!super::contains_write_like_tool(&reg).is_empty());
+    let mod_tokens = test_tokens("mod-ratchet");
+    let mod_state = Arc::new(make_state(mod_tokens.clone(), None, SessionScope::Read));
+    let ping_req = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(1)),
+        method: "ping".into(),
+        params: None,
+    };
+    assert!(super::dispatch_as_with_session(
+        &mod_state,
+        &ping_req,
+        SessionScope::Read,
+        ToolProfile::WriterSub,
+        Some("sid-mod"),
+    )
+    .await
+    .is_some());
+    assert!(super::dispatch_as_with_session_and_naming(
+        &mod_state,
+        &ping_req,
+        SessionScope::Read,
+        ToolProfile::WriterSub,
+        Some("sid-mod"),
+        crate::mcp_server::session::ToolNamingStyle::Underscore,
+    )
+    .await
+    .is_some());
+
+    let rewritten_txt = super::format_tool_names_in_text(
+        "中文 call app.ping. and foo.bar",
+        &reg,
+        crate::mcp_server::session::ToolNamingStyle::Underscore,
+    );
+    assert!(rewritten_txt.contains("app_ping."), "got: {rewritten_txt}");
+    assert!(rewritten_txt.contains("foo.bar"), "got: {rewritten_txt}");
+    let mut arr_val = json!([{
+        "recommendedTools": ["app.ping", "not.a.tool"],
+        "hint": "use app.ping.",
+        "nested": [{ "note": "app.ping" }]
+    }]);
+    super::rewrite_tool_result_names(
+        &mut arr_val,
+        &reg,
+        crate::mcp_server::session::ToolNamingStyle::Underscore,
+    );
+    assert_eq!(arr_val[0]["recommendedTools"][0], json!("app_ping"));
+    assert_eq!(arr_val[0]["nested"][0]["note"], json!("app_ping"));
+    let mut null_val = Value::Null;
+    super::rewrite_tool_result_names(
+        &mut null_val,
+        &reg,
+        crate::mcp_server::session::ToolNamingStyle::Underscore,
+    );
+
+    assert!(super::resolve_audit_tool_label(&ping_req).is_none());
+    let invoke_label_req = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(2)),
+        method: "tools/call".into(),
+        params: Some(json!({
+            "name": "tools.invoke",
+            "arguments": { "name": "app.ping" }
+        })),
+    };
+    assert_eq!(
+        super::resolve_audit_tool_label(&invoke_label_req).as_deref(),
+        Some("tools.invoke->app.ping")
+    );
+    let invoke_bare_req = super::protocol::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(3)),
+        method: "tools/call".into(),
+        params: Some(json!({ "name": "tools.invoke" })),
+    };
+    assert_eq!(
+        super::resolve_audit_tool_label(&invoke_bare_req).as_deref(),
+        Some("tools.invoke")
+    );
+
+    let mut auth_hdr = HeaderMap::new();
+    auth_hdr.insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {}", mod_tokens.writer_sub)).unwrap(),
+    );
+    auth_hdr.insert("host", HeaderValue::from_static("127.0.0.1:45871"));
+    let bad_naming_resp = super::handle_mcp(
+        axum::extract::State(Arc::clone(&mod_state)),
+        axum::extract::RawQuery(Some("tool_names=invalid".into())),
+        auth_hdr.clone(),
+        axum::body::Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(bad_naming_resp.status(), StatusCode::BAD_REQUEST);
+    let bad_exp_resp = super::handle_mcp(
+        axum::extract::State(Arc::clone(&mod_state)),
+        axum::extract::RawQuery(Some("compact=invalid".into())),
+        auth_hdr.clone(),
+        axum::body::Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(bad_exp_resp.status(), StatusCode::BAD_REQUEST);
+    let reject_sess_resp = super::handle_mcp(
+        axum::extract::State(Arc::clone(&mod_state)),
+        axum::extract::RawQuery(None),
+        auth_hdr,
+        axum::body::Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(reject_sess_resp.status(), StatusCode::UNAUTHORIZED);
+    let unauth_del_resp = super::handle_mcp_delete(
+        axum::extract::State(mod_state),
+        axum::extract::RawQuery(None),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(unauth_del_resp.status(), StatusCode::FORBIDDEN);
 }

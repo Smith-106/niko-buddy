@@ -1110,4 +1110,120 @@ mod tests {
             .unwrap_err()
             .contains("[app_lock]"));
     }
+
+    #[test]
+    fn tauri_commands_dispatch_via_mock_ipc_for_valid_and_invalid_payloads() {
+        use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+        let _serial = global_test_serial();
+        let (_dir, proj) = setup_project();
+        let (_app, win) = build_mock_app(|b| {
+            b.invoke_handler(tauri::generate_handler![
+                wiki_upsert_chunk_kg_refs,
+                wiki_preview_delete_chunk_kg_refs,
+                wiki_query_scoped_kg_ids,
+            ])
+        });
+
+        let upserted = invoke_ipc_json(
+            &win,
+            "wiki_upsert_chunk_kg_refs",
+            serde_json::json!({
+                "projectPath": proj,
+                "docRelPathsToReplace": ["chapters/chapter-001.md"],
+                "refs": [{
+                    "chunkId": "ipc-c1",
+                    "docRelPath": "chapters/chapter-001.md",
+                    "chapterNum": 1,
+                    "entityId": "ent:ipc-hero",
+                    "edgeId": "edge:ipc-bond"
+                }]
+            }),
+        )
+        .expect("ipc upsert");
+        assert_eq!(upserted["upserted"], 1);
+        assert_eq!(upserted["replacedDocs"], 1);
+
+        let scoped = invoke_ipc_json(
+            &win,
+            "wiki_query_scoped_kg_ids",
+            serde_json::json!({
+                "projectPath": proj,
+                "maxChapter": 1,
+                "docPaths": ["chapters/chapter-001.md"]
+            }),
+        )
+        .expect("ipc scoped");
+        assert_eq!(scoped["lineageAvailable"], true);
+        assert_eq!(scoped["entityIds"], serde_json::json!(["ent:ipc-hero"]));
+
+        let preview = invoke_ipc_json(
+            &win,
+            "wiki_preview_delete_chunk_kg_refs",
+            serde_json::json!({
+                "projectPath": proj,
+                "docRelPaths": ["chapters/chapter-001.md"],
+                "chapterNum": 1,
+                "applyDelete": true
+            }),
+        )
+        .expect("ipc preview delete");
+        assert_eq!(preview["lineageAvailable"], true);
+        assert_eq!(
+            preview["removedEntityIds"],
+            serde_json::json!(["ent:ipc-hero"])
+        );
+
+        // Cover Tauri command serde error arms for each parameter of all 3 commands.
+        assert!(invoke_ipc_json(&win, "wiki_upsert_chunk_kg_refs", serde_json::json!({})).is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_upsert_chunk_kg_refs",
+            serde_json::json!({"projectPath": proj, "docRelPathsToReplace": 123, "refs": []})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_upsert_chunk_kg_refs",
+            serde_json::json!({"projectPath": proj, "refs": "bad"})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_preview_delete_chunk_kg_refs",
+            serde_json::json!({})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_preview_delete_chunk_kg_refs",
+            serde_json::json!({"projectPath": proj, "docRelPaths": "bad"})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_preview_delete_chunk_kg_refs",
+            serde_json::json!({"projectPath": proj, "docRelPaths": [], "chapterNum": "bad"})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_preview_delete_chunk_kg_refs",
+            serde_json::json!({"projectPath": proj, "docRelPaths": [], "applyDelete": "bad"})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(&win, "wiki_query_scoped_kg_ids", serde_json::json!({})).is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_query_scoped_kg_ids",
+            serde_json::json!({"projectPath": proj, "maxChapter": "bad"})
+        )
+        .is_err());
+        assert!(invoke_ipc_json(
+            &win,
+            "wiki_query_scoped_kg_ids",
+            serde_json::json!({"projectPath": proj, "docPaths": "bad"})
+        )
+        .is_err());
+    }
 }
