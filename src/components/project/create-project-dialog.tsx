@@ -6,9 +6,9 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { FolderOpen } from "lucide-react"
+import { FolderOpen, Zap } from "lucide-react"
 import { createProject, writeFileAtomic, createDirectory, getExecutableDir, listDirectory } from "@/commands/fs"
-import { getTemplate } from "@/lib/templates"
+import { getTemplate, type WikiTemplate } from "@/lib/templates"
 import { TemplatePicker } from "./template-picker"
 import type { WikiProject } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
@@ -99,8 +99,123 @@ async function resolveDefaultParentDir(): Promise<string> {
   return defaultPath
 }
 
+const FAST_START_CHAPTER_DIR = "QM/chapters"
+const FAST_START_CHAPTER_REL_PATH = `${FAST_START_CHAPTER_DIR}/ch-001.md`
+const DEFAULT_FAST_START_CHAPTER_CONTENT = "# 第一章\n\n"
+
 function resolveDefaultOutputLanguage(language?: string): OutputLanguage {
   return language?.toLowerCase().startsWith("en") ? "English" : "Chinese"
+}
+
+async function scaffoldProjectFiles(
+  projectPath: string,
+  template: WikiTemplate,
+  purposeContent: string,
+  options?: { fastStart?: boolean; starterChapterContent?: string },
+): Promise<string | null> {
+  const extraDirs = [...template.extraDirs]
+  const seedFiles = [...(template.seedFiles ?? [])]
+  let starterChapterPath: string | null = null
+
+  if (options?.fastStart) {
+    if (!extraDirs.some((dir) => normalizePath(dir) === FAST_START_CHAPTER_DIR)) {
+      extraDirs.push(FAST_START_CHAPTER_DIR)
+    }
+    const hasStarter = seedFiles.some(
+      (seed) => normalizePath(seed.path) === FAST_START_CHAPTER_REL_PATH,
+    )
+    if (!hasStarter) {
+      seedFiles.push({
+        path: FAST_START_CHAPTER_REL_PATH,
+        content: options.starterChapterContent ?? DEFAULT_FAST_START_CHAPTER_CONTENT,
+      })
+    }
+    starterChapterPath = `${projectPath}/${FAST_START_CHAPTER_REL_PATH}`
+  }
+
+  // PAT-IM1: 独立路径并行写 —— schema/purpose/extraDirs/seedFiles 路径互异，Promise.all 并发，语义不变。
+  await Promise.all([
+    writeFileAtomic(`${projectPath}/schema.md`, template.schema),
+    writeFileAtomic(`${projectPath}/purpose.md`, purposeContent),
+    ...extraDirs.map((dir) => createDirectory(`${projectPath}/${dir}`)),
+    ...seedFiles.map((seed) => writeFileAtomic(`${projectPath}/${seed.path}`, seed.content)),
+  ])
+  return starterChapterPath
+}
+
+function CreateProjectFastStartCard({
+  creating,
+  onFastStart,
+}: {
+  creating: boolean
+  onFastStart: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-testid="create-project-fast-start-card"
+      className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Zap className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span>{t("project.fastStartTitle", { defaultValue: "15 秒极速开写" })}</span>
+        </div>
+        <p className="mt-0.5 text-[11px] text-muted-foreground">
+          {t("project.fastStartDesc", {
+            defaultValue: "无需先配模型或复杂设定，自动建书并直达可编辑的第 1 章。",
+          })}
+        </p>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        disabled={creating}
+        data-testid="create-project-fast-start"
+        onClick={onFastStart}
+        className="shrink-0"
+      >
+        <Zap className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+        {t("project.fastStartAction", { defaultValue: "15 秒极速开写（直达第 1 章）" })}
+      </Button>
+    </div>
+  )
+}
+
+function CreateProjectStepHeader({ currentStep }: { currentStep: number }) {
+  const { t } = useTranslation()
+  const steps = [
+    t("project.stepName"),
+    t("project.stepPath"),
+    t("project.stepLlm"),
+    t("project.stepCreate"),
+  ]
+  return (
+    <DialogHeader className="shrink-0">
+      <DialogTitle>{t("project.createTitle")}</DialogTitle>
+      {/* J01-T06：步骤进度指示（逻辑分区，非分页） */}
+      <div className="flex flex-wrap items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress")}>
+        {steps.map((label, i) => (
+          <span
+            key={`step-${label.slice(0, 24)}-${i}`}
+            className="flex items-center"
+            aria-current={i === currentStep ? "step" : undefined}
+            data-testid={`create-step-${i}`}
+          >
+            <span
+              className={i <= currentStep
+                ? "rounded-full bg-primary px-1.5 py-0.5 text-primary-foreground"
+                : "rounded-full bg-muted px-1.5 py-0.5"}
+            >
+              {i + 1}
+            </span>
+            <span className="ml-1 mr-2">{label}</span>
+            {i < steps.length - 1 && <span className="mr-2 text-border">→</span>}
+          </span>
+        ))}
+      </div>
+    </DialogHeader>
+  )
 }
 
 export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onConfigureLlm }: CreateProjectDialogProps) {
@@ -109,7 +224,6 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const [path, setPath] = useState("")
   const [error, setError] = useState("")
   const [creating, setCreating] = useState(false)
-  // ②-3 + P0-02：模板选择（TemplatePicker 接入）；默认随 novelMode 同步，用户手动选定后不再覆盖
   const novelMode = useWikiStore((s) => s.novelMode)
   const wizardTone = isOpen && novelMode ? readStoredWizardTone() : null
   const wizardToneLabel = wizardTone ? t(WIZARD_TONE_LABEL_KEYS[wizardTone]) : null
@@ -120,57 +234,30 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const pathTouchedRef = useRef(false)
   const setOutputLanguage = useWikiStore((s) => s.setOutputLanguage)
   const setNovelConfig = useWikiStore((s) => s.setNovelConfig)
-
-  useEffect(() => {
-    if (!templateTouchedRef.current) {
-      setSelectedTemplateId(defaultTemplateId)
-    }
-  }, [defaultTemplateId])
-  // J01-T01 (F-007)：模型服务健康检查——建项时可见 LLM 状态，可展开配置或明示跳过。
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  // 未配 key 时默认展开模型服务（第一小时：配了 key 的老用户保持折叠不打扰）。
   const [llmExpanded, setLlmExpanded] = useState(() => !assessLlmHealth(useWikiStore.getState().llmConfig).canWrite)
   const llmHealth = assessLlmHealth(llmConfig)
   const hasName = name.trim().length > 0
   const hasPath = path.trim().length > 0
   const currentStep = !hasName ? 0 : !hasPath ? 1 : llmHealth.canWrite || creating ? 3 : 2
-  const STEPS = [
-    t("project.stepName"),
-    t("project.stepPath"),
-    t("project.stepLlm"),
-    t("project.stepCreate"),
-  ]
+
+  useEffect(() => {
+    if (!templateTouchedRef.current) setSelectedTemplateId(defaultTemplateId)
+  }, [defaultTemplateId])
 
   useEffect(() => {
     if (!isOpen) {
-      // 用户未手动修改过路径时清空默认目录，便于下次打开刷新默认路径；
-      // 若用户已输入或选择过目录（如前往配置模型后返回），保留草稿输入不丢失。
-      if (!pathTouchedRef.current) {
-        setPath("")
-      }
+      if (!pathTouchedRef.current) setPath("")
       return
     }
-    if (path.trim()) {
-      return
-    }
-
+    if (path.trim()) return
     let cancelled = false
-
-    const initializePath = async () => {
-      const defaultPath = await resolveDefaultParentDir()
-
+    void resolveDefaultParentDir().then((defaultPath) => {
       /* v8 ignore next -- async effect unmount cancellation guard for default path resolution */
-      if (!cancelled) {
-        setPath((currentPath) => (currentPath.trim() ? currentPath : defaultPath))
-      }
-    }
-
-    void initializePath()
-
-    return () => {
-      cancelled = true
-    }
+      if (!cancelled) setPath((cur) => (cur.trim() ? cur : defaultPath))
+    })
+    return () => { cancelled = true }
   }, [isOpen, path])
 
   async function handleBrowse() {
@@ -181,13 +268,13 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
         setPath(dir)
       }
     } catch (err) {
-      // 本地化引导 + 原始诊断：目录选择失败不能静默无反馈。
       setError(formatOperationError(t, err))
     }
   }
 
-  async function handleCreate(landingView?: "antigravityAcp") {
+  async function handleCreate(opts?: { landingView?: "antigravityAcp"; fastStart?: boolean }) {
     const rawName = name.trim()
+    const isFastStart = Boolean(opts?.fastStart)
     setCreating(true)
     setError("")
     if (!isTauri()) {
@@ -201,11 +288,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
         setError(t("project.errorParentDirRequired"))
         return
       }
-
       setPath(parentDir)
-
-      // J01-T03 (F-003)：空名→生成不冲突暂名「未命名项目 N」，后续可改名/题目工坊回填。
-      // 冲突检测以父目录现有条目为准；序号从 2 起（首个直接「未命名项目」）。
       const finalName = rawName || await resolveUntitledName(parentDir, t("project.untitledName"))
       const project = await createProject(finalName, parentDir)
       recordOnboardingMilestone("firstProjectCreatedAt")
@@ -213,13 +296,10 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
 
       const template = getTemplate(selectedTemplateId)
       const purposeContent = appendWizardToneToPurpose(template.purpose, wizardTone, wizardToneLabel)
-      // PAT-IM1: 独立路径并行写 —— schema/purpose/extraDirs/seedFiles 路径互异，Promise.all 并发，语义不变。
-      await Promise.all([
-        writeFileAtomic(`${pp}/schema.md`, template.schema),
-        writeFileAtomic(`${pp}/purpose.md`, purposeContent),
-        ...template.extraDirs.map((dir) => createDirectory(`${pp}/${dir}`)),
-        ...(template.seedFiles ?? []).map((seed) => writeFileAtomic(`${pp}/${seed.path}`, seed.content)),
-      ])
+      const starterChapterPath = await scaffoldProjectFiles(pp, template, purposeContent, {
+        fastStart: isFastStart,
+        starterChapterContent: t("project.fastStartChapterSeed", { defaultValue: DEFAULT_FAST_START_CHAPTER_CONTENT }),
+      })
 
       const lang: OutputLanguage = resolveDefaultOutputLanguage(i18n?.language)
       setOutputLanguage(lang)
@@ -233,8 +313,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
         })
       }
 
-      if (landingView) {
-        onCreated(project, { landingView })
+      if (isFastStart && starterChapterPath) {
+        await Promise.resolve(onCreated(project, { landingView: "wiki" }))
+        useWikiStore.getState().setSelectedFile?.(starterChapterPath)
+      } else if (opts?.landingView) {
+        onCreated(project, { landingView: opts.landingView })
       } else {
         onCreated(project)
       }
@@ -246,7 +329,6 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       setSelectedTemplateId(defaultTemplateId)
       outOfBox.resetSelections()
     } catch (err) {
-      // 本地化引导 + 原始诊断：统一走 formatOperationError，避免 raw String(err) / [object Object]。
       setError(formatOperationError(t, err))
     } finally {
       setCreating(false)
@@ -256,40 +338,19 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[min(88dvh,760px)] flex-col overflow-hidden sm:max-w-2xl">
-        <DialogHeader className="shrink-0">
-          <DialogTitle>{t("project.createTitle")}</DialogTitle>
-          {/* J01-T06：步骤进度指示（逻辑分区，非分页） */}
-          <div className="flex flex-wrap items-center gap-1 pt-2 text-xs text-muted-foreground" aria-label={t("project.stepProgress")}>
-            {STEPS.map((label, i) => (
-              <span
-                key={`step-${label.slice(0, 24)}-${i}`}
-                className="flex items-center"
-                aria-current={i === currentStep ? "step" : undefined}
-                data-testid={`create-step-${i}`}
-              >
-                <span
-                  className={i <= currentStep
-                    ? "rounded-full bg-primary px-1.5 py-0.5 text-primary-foreground"
-                    : "rounded-full bg-muted px-1.5 py-0.5"}
-                >
-                  {i + 1}
-                </span>
-                <span className="ml-1 mr-2">{label}</span>
-                {i < STEPS.length - 1 && <span className="mr-2 text-border">→</span>}
-              </span>
-            ))}
-          </div>
-        </DialogHeader>
+        <CreateProjectStepHeader currentStep={currentStep} />
         <form
           className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!creating) {
-              void handleCreate()
-            }
+            if (!creating) void handleCreate()
           }}
         >
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3 pr-1 subtle-scroll">
+            <CreateProjectFastStartCard
+              creating={creating}
+              onFastStart={() => { if (!creating) void handleCreate({ fastStart: true }) }}
+            />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="name">{t("project.name")}</Label>
@@ -312,16 +373,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
-              <span id="project-template-label" className="text-sm font-medium leading-none">
-                {t("project.templateLabel")}
-              </span>
+              <span id="project-template-label" className="text-sm font-medium leading-none">{t("project.templateLabel")}</span>
               <TemplatePicker
                 ariaLabelledBy="project-template-label"
                 selected={selectedTemplateId}
-                onSelect={(id) => {
-                  templateTouchedRef.current = true
-                  setSelectedTemplateId(id)
-                }}
+                onSelect={(id) => { templateTouchedRef.current = true; setSelectedTemplateId(id) }}
               />
               {wizardToneLabel ? (
                 <p data-testid="create-project-wizard-tone" className="text-xs text-muted-foreground">
@@ -340,18 +396,14 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                 onSelectDepthProfile={outOfBox.selectDepthProfile}
               />
             ) : null}
-            {/* J01-T01：模型服务状态——可展开，不阻塞创建，但明示跳过后果 */}
             <CreateProjectLlmServiceSection
               llmHealth={llmHealth}
               expanded={llmExpanded}
               onToggleExpanded={() => setLlmExpanded((v) => !v)}
               onConfigureClick={() => {
                 onOpenChange(false)
-                if (onConfigureLlm) {
-                  onConfigureLlm()
-                } else {
-                  setActiveView("settings")
-                }
+                if (onConfigureLlm) onConfigureLlm()
+                else setActiveView("settings")
               }}
             />
             {error && <p className="text-sm text-destructive">{error}</p>}
@@ -364,11 +416,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                 variant="secondary"
                 disabled={creating}
                 data-testid="create-project-open-acp"
-                onClick={() => {
-                  if (!creating) {
-                    void handleCreate("antigravityAcp")
-                  }
-                }}
+                onClick={() => { if (!creating) void handleCreate({ landingView: "antigravityAcp" }) }}
               >
                 {t("project.createAndOpenAcp")}
               </Button>

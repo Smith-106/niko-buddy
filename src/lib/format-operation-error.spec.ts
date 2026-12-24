@@ -1,6 +1,10 @@
 /** C4 冒烟覆盖：src/lib/format-operation-error.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { formatOperationError } from "./format-operation-error"
+import {
+  formatOperationError,
+  resolveOperationErrorGuidance,
+  type OperationErrorCode,
+} from "./format-operation-error"
 describe("format-operation-error.ts", () => {
   const t = ((_k: string, def?: string) => def ?? "操作失败") as never
 
@@ -48,5 +52,43 @@ describe("format-operation-error.ts", () => {
       "Incubation failed: disk full",
     )
     expect(formatOperationError(tEn, new Error("disk full"))).not.toContain("：")
+  })
+
+  it("Wave 4B: resolveOperationErrorGuidance 识别全部 11 类高频错误码并附带作者恢复指引", () => {
+    const cases: Array<{ input: unknown; expectedCode: OperationErrorCode; hintKeyword: string }> = [
+      { input: new Error("[SEC-AIRGAP] outbound blocked"), expectedCode: "sec_airgap", hintKeyword: "离线模式" },
+      { input: new Error("[SEC-02] SSRF blocked by network policy"), expectedCode: "sec_ssrf", hintKeyword: "安全防护策略" },
+      { input: new Error("APP_LOCK: vault is locked"), expectedCode: "app_lock", hintKeyword: "口令解锁" },
+      { input: new Error("HTTP 401 Unauthorized auth_failed"), expectedCode: "auth_failed", hintKeyword: "API Key" },
+      { input: new Error("HTTP 403 Forbidden"), expectedCode: "auth_failed", hintKeyword: "API Key" },
+      { input: new Error("HTTP 429 rate_limit exceeded"), expectedCode: "rate_limit", hintKeyword: "备用模型" },
+      { input: new Error("request failed: ETIMEDOUT"), expectedCode: "timeout", hintKeyword: "网络连接" },
+      { input: new Error("PermissionDenied: EACCES writing file"), expectedCode: "permission_denied", hintKeyword: "写入权限" },
+      { input: new Error("ENOENT: no such file or directory /tmp/x.md"), expectedCode: "not_found", hintKeyword: "移动或删除" },
+      { input: new Error("SQLITE_CORRUPT: database disk image is malformed"), expectedCode: "sqlite_corrupt", hintKeyword: "索引重建" },
+      { input: new Error("consent_declined: cloud consent required"), expectedCode: "consent_declined", hintKeyword: "云端授权" },
+      { input: new Error("MCP_NOT_CONNECTED: transport is stdio"), expectedCode: "mcp_not_connected", hintKeyword: "外部控制服务" },
+    ]
+
+    for (const tc of cases) {
+      const guidance = resolveOperationErrorGuidance(t, tc.input)
+      expect(guidance).not.toBeNull()
+      expect(guidance?.code).toBe(tc.expectedCode)
+      expect(guidance?.title.length).toBeGreaterThan(0)
+      expect(guidance?.recoveryHint).toContain(tc.hintKeyword)
+
+      const formatted = formatOperationError(t, tc.input, "执行失败")
+      expect(formatted).toContain("执行失败：")
+      expect(formatted).toContain(guidance!.recoveryHint)
+    }
+
+    // 未知错误返回 null，不附加多余提示
+    expect(resolveOperationErrorGuidance(t, new Error("custom unknown glitch"))).toBeNull()
+    expect(formatOperationError(t, new Error("custom unknown glitch"))).toBe(
+      "操作失败：custom unknown glitch",
+    )
+    // 裸 ENOENT 与裸 {"code":"EACCES"} 仍被 resolveOperationErrorGuidance 识别
+    expect(resolveOperationErrorGuidance(t, new Error("ENOENT"))?.code).toBe("not_found")
+    expect(resolveOperationErrorGuidance(t, { code: "EACCES" })?.code).toBe("permission_denied")
   })
 })

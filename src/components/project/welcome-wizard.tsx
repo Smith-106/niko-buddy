@@ -308,6 +308,21 @@ function WizardStep2Panel({
           </div>
         </div>
       </div>
+      <details
+        data-testid="welcome-wizard-step2-tech-note"
+        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+      >
+        <summary className="cursor-pointer font-medium text-foreground/80">
+          {t("welcome.wizard.step2TechSummary", {
+            defaultValue: "查看连接方式技术说明（可选）",
+          })}
+        </summary>
+        <p className="mt-1.5 leading-relaxed">
+          {t("welcome.wizard.step2TechDetail", {
+            defaultValue: "外部协作模式由本地桌面端直连官方未修改 Antigravity (ACP) 进程（零 Node Gateway、零中转代理），每次写文件或调用工具均需作者逐条确认；也可随时在侧栏切换为「外部 Agent 协作 (ACP)」。",
+          })}
+        </p>
+      </details>
     </div>
   )
 }
@@ -328,6 +343,21 @@ function WizardStep3Panel() {
         <li>• {t("welcome.wizard.draftFirstRule2")}</li>
         <li>• {t("welcome.wizard.draftFirstRule3")}</li>
       </ul>
+      <details
+        data-testid="welcome-wizard-step3-tech-note"
+        className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+      >
+        <summary className="cursor-pointer font-medium text-foreground/80">
+          {t("welcome.wizard.step3TechSummary", {
+            defaultValue: "查看审校门控优先级说明（可选）",
+          })}
+        </summary>
+        <p className="mt-1.5 leading-relaxed">
+          {t("welcome.wizard.step3TechDetail", {
+            defaultValue: "底层质量防线固定按 Consistency (P0) > Anti-AI (P1) > Quality (P2) 执行：设定不穿帮永远排在第一，高文笔分不会掩盖剧情或人设冲突。",
+          })}
+        </p>
+      </details>
       <div
         data-testid="welcome-wizard-shortcuts-hint"
         className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-[11px] text-muted-foreground"

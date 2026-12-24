@@ -1063,4 +1063,71 @@ describe("WikiEditor", () => {
     expect(mocks.loadBacklinksForPage).toHaveBeenCalledTimes(1)
     expect(mocks.loadBacklinksForPage).toHaveBeenCalledWith("/book", "/book/wiki/page-1.md", 0)
   })
+
+  it("Wave 4: 沉浸写作支持 Ctrl+B/Ctrl+I 格式化、Ctrl+H 查找替换单步撤销及 AI改写自由指令", async () => {
+    const onSelectionAction = vi.fn()
+    const { container } = render(
+      <WikiEditor
+        content={"# 第1章\n\n林渊握紧长剑，林渊看向雨幕。"}
+        onSave={() => {}}
+        immersiveWriting
+        onSelectionAction={onSelectionAction}
+      />,
+    )
+    const textarea = queryTextarea(container)
+    textarea.focus()
+
+    // 1) Ctrl+B 加粗选区并支持 Ctrl+Z 一键还原
+    textarea.setSelectionRange(0, 2) // "林渊"
+    fireEvent.keyDown(textarea, { key: "b", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("**林渊**握紧长剑，林渊看向雨幕。")
+
+    fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("林渊握紧长剑，林渊看向雨幕。")
+
+    // 2) Ctrl+H 打开查找替换栏并全部替换，随后 Ctrl+Z 一步恢复全文
+    fireEvent.keyDown(textarea, { key: "h", ctrlKey: true })
+    fireEvent.change(screen.getByTestId("find-replace-query-input"), { target: { value: "林渊" } })
+    fireEvent.change(screen.getByTestId("find-replace-replacement-input"), { target: { value: "陆沉" } })
+    fireEvent.click(screen.getByTestId("find-replace-all-btn"))
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("陆沉握紧长剑，陆沉看向雨幕。")
+
+    fireEvent.keyDown(screen.getByTestId("find-replace-query-input"), { key: "Escape" })
+    expect(screen.queryByTestId("editor-find-replace-bar")).toBeNull()
+
+    fireEvent.keyDown(textarea, { key: "z", ctrlKey: true })
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(textarea.value).toBe("林渊握紧长剑，林渊看向雨幕。")
+
+    // 3) 选中文本通过浮动工具栏「AI改写」输入自定义指令，Draft-first 回调且正文零直接改写
+    textarea.setSelectionRange(0, 6)
+    fireEvent.mouseUp(textarea)
+    fireEvent.click(screen.getByTestId("selection-toolbar-custom-rewrite"))
+    const instructionInput = screen.getByTestId("inline-ai-instruction-input")
+    fireEvent.change(instructionInput, { target: { value: "增强压迫感" } })
+    fireEvent.click(screen.getByTestId("inline-ai-submit-btn"))
+
+    expect(onSelectionAction).toHaveBeenCalledWith(
+      "polish",
+      {
+        start: 0,
+        end: 6,
+        text: "林渊握紧长剑",
+        bodySnapshot: "林渊握紧长剑，林渊看向雨幕。",
+      },
+      { customInstruction: "增强压迫感" },
+    )
+    expect(textarea.value).toBe("林渊握紧长剑，林渊看向雨幕。")
+  })
 })

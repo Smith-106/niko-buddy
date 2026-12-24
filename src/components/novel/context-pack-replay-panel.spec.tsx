@@ -159,4 +159,39 @@ describe("ContextPackReplayPanel (render + interaction)", () => {
     expect(screen.getByTestId("replay-diag-skills")).toHaveTextContent("expert-satirical-capitalist-cultivation")
     expect(screen.getByTestId("replay-diag-skills")).toHaveTextContent("missing-skill")
   })
+
+  it("Wave 4B：在回放面板内挂载检索漏斗诊断卡片，展示派生与显式漏斗状态", () => {
+    const p = pack({
+      gaps: [
+        { type: "truncated", ref: "timeline", reason: "budget_exceeded", originalLength: 100, retainedLength: 40 },
+      ],
+      runtimeDiagnostics: {
+        runtimeSkills: {
+          loadedNames: ["core-skill"],
+          missingNames: ["missing-skill"],
+          truncatedNames: [],
+          droppedNames: ["overflow-skill"],
+          usedTokens: 1000,
+          budgetTokens: 2000,
+        },
+      },
+    })
+    const { rerender } = render(<ContextPackReplayPanel pack={p} />)
+    expect(screen.getByTestId("retrieval-funnel-card")).toBeInTheDocument()
+    expect(screen.getByTestId("retrieval-funnel-monotonic-badge").textContent).toContain("健康")
+    expect(screen.getByTestId("retrieval-funnel-loss-callout").textContent).toContain("首失主因")
+
+    // 支持直接透传显式阶段快照并暴露单调性违背
+    rerender(
+      <ContextPackReplayPanel
+        pack={p}
+        funnelStages={[
+          { stage: "recall", keptIds: ["doc-1"], droppedCount: 0 },
+          { stage: "rerank", keptIds: ["doc-1", "phantom-id"], droppedCount: 0 },
+        ]}
+        expectedEvidenceIds={["doc-1"]}
+      />,
+    )
+    expect(screen.getByTestId("retrieval-funnel-violations").textContent).toContain("phantom-id")
+  })
 })

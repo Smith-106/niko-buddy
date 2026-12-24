@@ -17,6 +17,9 @@ import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-gu
 import { WikiEditorInlineHints, type InlineSuggestionNote } from "./wiki-editor-inline-hints"
 import type { InlineHintDiagnostic } from "./wiki-editor-gutter-helpers"
 import { useWritingUndoHistory, type WritingRafKey } from "./writing-undo-history"
+import { EditorFindReplaceBar, useEditorFindReplace } from "./editor-find-replace-bar"
+import { EditorInlineAiBar, useEditorInlineAi, type SelectionTransformOptions } from "./editor-inline-ai-bar"
+import { handleMarkdownFormatKeyDown } from "./editor-markdown-hotkeys"
 import {
   rebuildChapterBody,
   splitChapterHeading,
@@ -36,7 +39,11 @@ interface WritingTextareaProps {
   filePath?: string | null
   onSave: (markdown: string) => void
   autoFocus?: boolean
-  onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  onSelectionAction?: (
+    action: ChapterSelectionAction,
+    selection: ChapterBodySelection,
+    options?: SelectionTransformOptions,
+  ) => void
   selectionActionDisabled?: boolean
   highlightRequest?: PendingEditorHighlight | null
   onHighlightHandled?: () => void
@@ -327,11 +334,13 @@ function SelectionFloatingToolbar({
   toolbarPosition,
   selectionActionDisabled,
   onTriggerAction,
+  onOpenInlineAi,
 }: {
   selection: ChapterBodySelection
   toolbarPosition: FloatingToolbarPosition
   selectionActionDisabled: boolean
   onTriggerAction: (action: ChapterSelectionAction, activeSelection: ChapterBodySelection) => void
+  onOpenInlineAi: (activeSelection: ChapterBodySelection) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -362,6 +371,17 @@ function SelectionFloatingToolbar({
       >
         {t("editor.selectionToolbar.deAi")}
       </button>
+      <button
+        type="button"
+        data-testid="selection-toolbar-custom-rewrite"
+        disabled={selectionActionDisabled}
+        className="rounded-full px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onOpenInlineAi(selection)}
+        title={t("editor.selectionToolbar.customRewriteTitle", { defaultValue: "输入自由指令改写选中内容 (Ctrl+Shift+K)" })}
+      >
+        {t("editor.selectionToolbar.customRewrite", { defaultValue: "AI改写" })}
+      </button>
     </div>
   )
 }
@@ -372,23 +392,33 @@ function WritingTextareaOverlays({
   selectionActionDisabled,
   onSelectionAction,
   onTriggerSelectionAction,
+  inlineAi,
   overlays,
 }: {
   selection: ChapterBodySelection | null
   toolbarPosition: FloatingToolbarPosition | null
   selectionActionDisabled: boolean
-  onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  onSelectionAction?: (
+    action: ChapterSelectionAction,
+    selection: ChapterBodySelection,
+    options?: SelectionTransformOptions,
+  ) => void
   onTriggerSelectionAction: (
     action: ChapterSelectionAction,
     activeSelection: ChapterBodySelection,
-    handler: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void,
+    handler: (
+      action: ChapterSelectionAction,
+      selection: ChapterBodySelection,
+      options?: SelectionTransformOptions,
+    ) => void,
   ) => void
+  inlineAi: ReturnType<typeof useEditorInlineAi>
   overlays: ReturnType<typeof useWritingAutocompleteOverlays>
 }) {
   const { wikilink, slash } = overlays
   return (
     <>
-      {selection && toolbarPosition && onSelectionAction ? (
+      {selection && toolbarPosition && onSelectionAction && !inlineAi.isOpen ? (
         <SelectionFloatingToolbar
           selection={selection}
           toolbarPosition={toolbarPosition}
@@ -396,8 +426,10 @@ function WritingTextareaOverlays({
           onTriggerAction={(action, activeSelection) =>
             onTriggerSelectionAction(action, activeSelection, onSelectionAction)
           }
+          onOpenInlineAi={(activeSelection) => inlineAi.openForSelection(activeSelection, toolbarPosition)}
         />
       ) : null}
+      <EditorInlineAiBar controller={inlineAi} disabled={selectionActionDisabled} />
       {wikilink.isOpen && wikilink.position ? (
         <WikilinkAutocompletePopover
           candidates={wikilink.candidates}
@@ -580,6 +612,37 @@ function useWritingHighlightRequest(params: {
   return releaseHighlightFocusLock
 }
 
+function useSelectionWindowListeners(
+  active: boolean,
+  refreshSelection: () => void,
+  onEscape: () => void,
+) {
+  useEffect(() => {
+    if (!active) return
+    let rafId: number | null = null
+    const handleWindowChange = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        refreshSelection()
+      })
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      onEscape()
+    }
+    document.addEventListener("scroll", handleWindowChange, { capture: true, passive: true })
+    window.addEventListener("resize", handleWindowChange, { passive: true })
+    window.addEventListener("keydown", handleEscape)
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      document.removeEventListener("scroll", handleWindowChange, true)
+      window.removeEventListener("resize", handleWindowChange)
+      window.removeEventListener("keydown", handleEscape)
+    }
+  }, [active, onEscape, refreshSelection])
+}
+
 function WritingTextarea({
   content,
   filePath,
@@ -677,36 +740,20 @@ function WritingTextarea({
     cancelRafKey,
   })
 
-  useEffect(() => {
-    if (!selection || !onSelectionAction) return
-    let rafId: number | null = null
-    const handleWindowChange = () => {
-      if (rafId !== null) return
-      rafId = requestAnimationFrame(() => {
-        rafId = null
-        refreshSelection()
-      })
-    }
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return
-      setSelection(null)
-      setToolbarPosition(null)
-    }
-    document.addEventListener("scroll", handleWindowChange, { capture: true, passive: true })
-    window.addEventListener("resize", handleWindowChange, { passive: true })
-    window.addEventListener("keydown", handleEscape)
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      document.removeEventListener("scroll", handleWindowChange, true)
-      window.removeEventListener("resize", handleWindowChange)
-      window.removeEventListener("keydown", handleEscape)
-    }
-  }, [selection, onSelectionAction, refreshSelection])
+  const dismissSelection = useCallback(() => {
+    setSelection(null)
+    setToolbarPosition(null)
+  }, [])
+  useSelectionWindowListeners(Boolean(selection && onSelectionAction), refreshSelection, dismissSelection)
 
   const triggerSelectionAction = useCallback((
     action: ChapterSelectionAction,
     activeSelection: ChapterBodySelection,
-    handler: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void,
+    handler: (
+      action: ChapterSelectionAction,
+      selection: ChapterBodySelection,
+      options?: SelectionTransformOptions,
+    ) => void,
   ) => {
     handler(action, activeSelection)
     setToolbarPosition(null)
@@ -720,28 +767,37 @@ function WritingTextarea({
     scrollWritingTextareaToLine(textarea, start, end, Math.max(0, hint.line - 1), refreshSelection)
   }, [refreshSelection])
 
+  const scrollToMatchRange = useCallback(
+    (textarea: HTMLTextAreaElement, text: string, start: number, end: number) => {
+      scrollWritingTextareaToRange(textarea, text, start, end, refreshSelection)
+    },
+    [refreshSelection],
+  )
+
+  const findReplace = useEditorFindReplace({
+    value, textareaRef, headingRef, valueRef, setValue, markDirty, rebuild,
+    recordSnapshot, suppressNextChangeRef, scheduleRaf, resize, scrollToRange: scrollToMatchRange,
+  })
+  const inlineAi = useEditorInlineAi({
+    textareaRef, valueRef, selection, toolbarPosition, selectionActionDisabled,
+    onSelectionAction, computeSelectionPosition: getTextareaSelectionToolbarPosition,
+  })
   const overlays = useWritingAutocompleteOverlays({
-    value,
-    heading,
-    textareaRef,
-    setValue,
-    markDirty,
-    rebuild,
-    scheduleRaf,
-    resize,
-    onSelectionAction,
-    selectionActionDisabled,
+    value, heading, textareaRef, setValue, markDirty, rebuild,
+    scheduleRaf, resize, onSelectionAction, selectionActionDisabled,
   })
 
   return (
     <div className="relative flex w-full flex-col">
       <WikiEditorInlineHints key={filePath ?? "inline-hints"} filePath={filePath} text={value} onLocateHint={locateHint} onAdoptHintNote={onAdoptHintNote} showWavyGutter />
+      <EditorFindReplaceBar controller={findReplace} />
       <WritingTextareaOverlays
         selection={selection}
         toolbarPosition={toolbarPosition}
         selectionActionDisabled={selectionActionDisabled}
         onSelectionAction={onSelectionAction}
         onTriggerSelectionAction={triggerSelectionAction}
+        inlineAi={inlineAi}
         overlays={overlays}
       />
       <textarea
@@ -752,7 +808,10 @@ function WritingTextarea({
           if (suppressNextChangeRef.current) return
           const next = e.target.value
           const cursor = e.currentTarget.selectionStart ?? valueRef.current.length
-          recordSnapshot({ value: valueRef.current, start: Math.min(cursor, valueRef.current.length), end: Math.min(cursor, valueRef.current.length) })
+          recordSnapshot(
+            { value: valueRef.current, start: Math.min(cursor, valueRef.current.length), end: Math.min(cursor, valueRef.current.length) },
+            { nextValue: next },
+          )
           setValue(next)
           setSelection(null)
           setToolbarPosition(null)
@@ -771,7 +830,7 @@ function WritingTextarea({
         onBlur={() => {
           scheduleBlurClear(() => {
             const active = document.activeElement
-            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-wikilink-autocomplete='true'], [data-slash-command-menu='true']")) {
+            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-inline-ai-bar='true'], [data-find-replace-bar='true'], [data-wikilink-autocomplete='true'], [data-slash-command-menu='true']")) {
               return
             }
             setSelection(null)
@@ -781,7 +840,13 @@ function WritingTextarea({
         }}
         onKeyDown={(event) => {
           releaseHighlightFocusLock()
-          if (overlays.handleKeyDown(event) || handleUndoRedoKeyDown(event)) return
+          if (
+            overlays.handleKeyDown(event) ||
+            findReplace.handleTextareaKeyDown(event) ||
+            inlineAi.handleTextareaKeyDown(event) ||
+            handleMarkdownFormatKeyDown(event, { textareaRef, headingRef, valueRef, setValue, markDirty, rebuild, recordSnapshot, suppressNextChangeRef, scheduleRaf, resize }) ||
+            handleUndoRedoKeyDown(event)
+          ) return
           handleEnterKeyDown(event)
         }}
         className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] leading-[1.95] tracking-[0.015em] text-foreground outline-none focus-visible:shadow-none"
@@ -797,7 +862,11 @@ interface WikiEditorProps {
   onSave: (markdown: string) => void
   defaultMode?: "read" | "edit"
   immersiveWriting?: boolean
-  onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  onSelectionAction?: (
+    action: ChapterSelectionAction,
+    selection: ChapterBodySelection,
+    options?: SelectionTransformOptions,
+  ) => void
   selectionActionDisabled?: boolean
   highlightRequest?: PendingEditorHighlight | null
   onHighlightHandled?: () => void

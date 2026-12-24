@@ -412,4 +412,23 @@ describe("受控 drafts 与 Draft-first 写入正式角色设定", () => {
     expect(restoredPanel).toHaveAttribute("aria-labelledby", suTab.id)
     expect(suTab).toHaveAttribute("aria-controls", "character-station-panel")
   })
+
+  it("Wave 4B：角色工位头部提供「全局更名」入口并预填当前角色名", () => {
+    render(
+      <CharacterWorkstationView
+        characters={characters}
+        projectPath="C:/books/test"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("station-rename-btn-char-linjing"))
+    expect(screen.getByTestId("entity-rename-dialog")).toBeInTheDocument()
+    expect(screen.getByTestId("entity-rename-old-input")).toHaveValue("林烬")
+
+    // 切换角色后再次打开，预填新角色名
+    fireEvent.click(screen.getByTestId("entity-rename-close-btn"))
+    fireEvent.click(screen.getByTestId("workstation-tab-char-su"))
+    fireEvent.click(screen.getByTestId("station-rename-btn-char-su"))
+    expect(screen.getByTestId("entity-rename-old-input")).toHaveValue("苏晚")
+  })
 })

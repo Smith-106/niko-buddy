@@ -13,6 +13,10 @@ import { restoreTrashItem } from "@/lib/trash"
 import { getFileCategory } from "@/lib/file-types"
 import { WikiEditor } from "@/components/editor/wiki-editor"
 import { FilePreview } from "@/components/editor/file-preview"
+import { EditorDiskConflictBanner } from "@/components/editor/editor-disk-conflict-banner"
+import { EditorShortcutsDialog, useEditorShortcutsHotkey } from "@/components/editor/editor-shortcuts-dialog"
+import { EditorSplitReferencePane } from "@/components/editor/editor-split-reference-pane"
+import type { SelectionTransformOptions } from "@/components/editor/editor-inline-ai-bar"
 import { TrashPreview } from "@/components/layout/trash-preview"
 import type { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { getCachedChapterEditorHeader, getCachedFrontmatter } from "./preview-chapter-lifecycle-helpers"
@@ -254,6 +258,7 @@ function usePreviewDeAiAndSelectionState() {
   const [deAiCandidateContent, setDeAiCandidateContent] = useState("")
   const [selectionTransformOpen, setSelectionTransformOpen] = useState(false)
   const [selectionTransformAction, setSelectionTransformAction] = useState<ChapterSelectionAction | null>(null)
+  const [selectionTransformInstruction, setSelectionTransformInstruction] = useState<string | null>(null)
   const [selectionTransformSelection, setSelectionTransformSelection] = useState<ChapterBodySelection | null>(null)
   const [selectionTransformSourceContent, setSelectionTransformSourceContent] = useState("")
   const [selectionTransformCandidateContent, setSelectionTransformCandidateContent] = useState("")
@@ -273,6 +278,7 @@ function usePreviewDeAiAndSelectionState() {
     batchChapters, setBatchChapters, batchAbortRef,
     deAiSourceContent, setDeAiSourceContent, deAiCandidateContent, setDeAiCandidateContent,
     selectionTransformOpen, setSelectionTransformOpen, selectionTransformAction, setSelectionTransformAction,
+    selectionTransformInstruction, setSelectionTransformInstruction,
     selectionTransformSelection, setSelectionTransformSelection,
     selectionTransformSourceContent, setSelectionTransformSourceContent,
     selectionTransformCandidateContent, setSelectionTransformCandidateContent,
@@ -297,6 +303,8 @@ function usePreviewUiState(selectedFile: string | null) {
   const [chapterTitleWidthPx, setChapterTitleWidthPx] = useState(CHAPTER_TITLE_MIN_WIDTH_PX)
   const [chapterToolbarCompact, setChapterToolbarCompact] = useState(true)
   const [chapterToolbarMoreOpen, setChapterToolbarMoreOpen] = useState(false)
+  const [splitReferenceOpen, setSplitReferenceOpen] = useState(false)
+  const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false)
 
   return {
     isSavingFinal, setIsSavingFinal, saveStatus, setSaveStatus,
@@ -307,6 +315,7 @@ function usePreviewUiState(selectedFile: string | null) {
     chapterTitleDraft, setChapterTitleDraft, chapterTitleEditing, setChapterTitleEditing,
     chapterTitleInputRef, chapterTitleWidthPx, setChapterTitleWidthPx,
     chapterToolbarCompact, setChapterToolbarCompact, chapterToolbarMoreOpen, setChapterToolbarMoreOpen,
+    splitReferenceOpen, setSplitReferenceOpen, shortcutsDialogOpen, setShortcutsDialogOpen,
   }
 }
 
@@ -644,6 +653,7 @@ function usePreviewSelectionWiring(
     setSaveStatus: ui.setSaveStatus,
     setSelectionActionPending: deAi.setSelectionActionPending,
     setSelectionTransformAction: deAi.setSelectionTransformAction,
+    setSelectionTransformInstruction: deAi.setSelectionTransformInstruction,
     setSelectionTransformCandidateContent: deAi.setSelectionTransformCandidateContent,
     setSelectionTransformConflict: deAi.setSelectionTransformConflict,
     setSelectionTransformOpen: deAi.setSelectionTransformOpen,
@@ -755,6 +765,8 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
   selectedFile,
   fileContent,
   isSelectedChapter,
+  splitReferenceOpen,
+  onCloseSplitReference,
   recoveredInputRef,
   fileContentRef,
   handleSave,
@@ -766,16 +778,22 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
   selectedFile: string
   fileContent: string
   isSelectedChapter: boolean
+  splitReferenceOpen: boolean
+  onCloseSplitReference: () => void
   recoveredInputRef: RefObject<ChapterWriteRecovery | null>
   fileContentRef: RefObject<string>
   handleSave: (markdown: string, explicitSave?: boolean) => void
-  handleSelectionAction: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
+  handleSelectionAction: (
+    action: ChapterSelectionAction,
+    selection: ChapterBodySelection,
+    options?: SelectionTransformOptions,
+  ) => void
   selectionActionPending: boolean
   activeHighlightRequest: WikiState["pendingEditorHighlight"]
   onHighlightHandled: () => void
 }) {
   const category = getFileCategory(selectedFile)
-  return (
+  const editorNode = (
     <div
       className={getPreviewContentContainerClass(isSelectedChapter)}
       onKeyDownCapture={(event) => {
@@ -802,6 +820,16 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
       ) : (
         <FilePreview key={selectedFile} filePath={selectedFile} textContent={fileContent} />
       )}
+    </div>
+  )
+  if (!splitReferenceOpen) return editorNode
+  return (
+    <div
+      data-testid="preview-split-reference-container"
+      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+    >
+      <div className="flex min-h-0 min-w-0 flex-col">{editorNode}</div>
+      <EditorSplitReferencePane currentFilePath={selectedFile} onClose={onCloseSplitReference} />
     </div>
   )
 })
@@ -880,19 +908,46 @@ const PreviewDialogs = memo(function PreviewDialogs({
       />
       <TextTransformPreviewDialog
         open={deAi.selectionTransformOpen}
-        title={deAi.selectionTransformAction === "polish" ? t("preview.aiPolishPreview") : t("preview.deAiPreview")}
-        description={t("preview.transformDesc")}
+        title={
+          deAi.selectionTransformInstruction
+            ? t("editor.inlineAi.previewTitle", { defaultValue: "AI 自由改写预览" })
+            : deAi.selectionTransformAction === "polish"
+              ? t("preview.aiPolishPreview")
+              : t("preview.deAiPreview")
+        }
+        description={
+          deAi.selectionTransformInstruction
+            ? t("editor.inlineAi.previewDescription", {
+                defaultValue: "改写指令：{{instruction}}",
+                instruction: deAi.selectionTransformInstruction,
+              })
+            : t("preview.transformDesc")
+        }
         warningMessage={deAi.selectionTransformConflict}
         sourceLabel={t("preview.sourceFragment")}
-        candidateLabel={deAi.selectionTransformAction === "polish" ? t("preview.polishResult") : t("preview.deAiResult")}
+        candidateLabel={
+          deAi.selectionTransformInstruction
+            ? t("editor.inlineAi.candidateLabel", { defaultValue: "改写结果" })
+            : deAi.selectionTransformAction === "polish"
+              ? t("preview.polishResult")
+              : t("preview.deAiResult")
+        }
         sourceContent={deAi.selectionTransformSourceContent}
         candidateContent={deAi.selectionTransformCandidateContent}
         onCandidateContentChange={deAi.setSelectionTransformCandidateContent}
-        applyLabel={t("preview.replaceSelection")}
+        applyLabel={
+          deAi.selectionTransformInstruction
+            ? t("editor.inlineAi.acceptReplace", { defaultValue: "采纳替换" })
+            : t("preview.replaceSelection")
+        }
         secondaryActionLabel={t("preview.copyTransformResult")}
         onSecondaryAction={() => void selectionHandlers.handleCopySelectionTransform?.()}
         onApply={selectionHandlers.handleApplySelectionTransform}
         onClose={selectionHandlers.handleCloseSelectionTransform}
+      />
+      <EditorShortcutsDialog
+        open={ui.shortcutsDialogOpen}
+        onOpenChange={ui.setShortcutsDialogOpen}
       />
     </>
   )
@@ -999,6 +1054,9 @@ function buildToolbarHeaderProps({
     inspectorProjectPath: store.project?.path ?? "",
     inspectorChapterId: selectedFile,
     inspectorRefreshKey: store.fileContent,
+    splitReferenceOpen: ui.splitReferenceOpen,
+    onToggleSplitReference: () => ui.setSplitReferenceOpen((open) => !open),
+    onOpenShortcuts: () => ui.setShortcutsDialogOpen(true),
   }
 }
 
@@ -1059,6 +1117,10 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   }, [store.fileContent, store.selectedTrashItem, trashPreviewCategory])
   const activeHighlightRequest = store.pendingEditorHighlight?.path === store.selectedFile ? store.pendingEditorHighlight : null
   const { setPendingEditorHighlight, setSelectedFile } = store
+  const { setShortcutsDialogOpen, setSplitReferenceOpen } = ui
+  const handleToggleShortcuts = useCallback(() => setShortcutsDialogOpen((open) => !open), [setShortcutsDialogOpen])
+  const handleCloseSplitReference = useCallback(() => setSplitReferenceOpen(false), [setSplitReferenceOpen])
+  useEditorShortcutsHotkey({ onToggle: handleToggleShortcuts })
   const handleHighlightHandled = useCallback(() => {
     if (activeHighlightRequest) setPendingEditorHighlight(null)
   }, [activeHighlightRequest, setPendingEditorHighlight])
@@ -1104,10 +1166,20 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   return (
     <div className="flex h-full flex-col">
       <ChapterToolbarHeader {...toolbarProps} />
+      {lifecycle.diskConflict ? (
+        <EditorDiskConflictBanner
+          conflict={lifecycle.diskConflict}
+          busy={Boolean(lifecycle.diskConflictResolving)}
+          onKeepLocalOverwrite={() => void lifecycle.resolveDiskConflictKeepLocal?.()}
+          onReloadDisk={() => void lifecycle.resolveDiskConflictReloadDisk?.()}
+        />
+      ) : null}
       <PreviewEditorBody
         selectedFile={store.selectedFile}
         fileContent={store.fileContent}
         isSelectedChapter={isSelectedChapter}
+        splitReferenceOpen={ui.splitReferenceOpen}
+        onCloseSplitReference={handleCloseSplitReference}
         recoveredInputRef={core.recoveredInputRef}
         fileContentRef={lifecycle.fileContentRef}
         handleSave={lifecycle.handleSave}

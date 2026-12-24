@@ -153,8 +153,114 @@ describe("useWritingUndoHistory (full branch coverage)", () => {
     rafTasks.pop()?.()
     expect(okTa.selectionStart).toBe(4)
 
-    // 7) Switching filePath clears stacks
+    // 7) Switching filePath restores independent stacks (per-chapter LRU)
     rerender({ filePath: "/b.md" })
     expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(okTa, { key: "z", ctrlKey: true }))).toBe(false)
+  })
+
+  it("coalesces rapid typing within 500ms, splits on sentence/newline boundaries, >12 delta, forceCommit, supports 500 entries and 16-chapter LRU", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
+    try {
+      const ta = makeTextarea("初")
+      const textareaRef: { current: HTMLTextAreaElement | null } = { current: ta }
+      const headingRef = { current: "H1" }
+      const valueRef = { current: "初" }
+      const setValue = vi.fn((next: string) => {
+        valueRef.current = next
+      })
+      const markDirty = vi.fn()
+      const rebuild = vi.fn()
+      const resize = vi.fn()
+      const scheduleRaf = vi.fn((_k, task: () => void) => {
+        task()
+        return () => {}
+      })
+
+      const { result, rerender } = renderHook(
+        ({ filePath }: { filePath: string }) =>
+          useWritingUndoHistory({
+            filePath,
+            textareaRef,
+            headingRef,
+            valueRef,
+            setValue,
+            markDirty,
+            rebuild,
+            scheduleRaf,
+            resize,
+          }),
+        { initialProps: { filePath: "/wave4-coalesce.md" } },
+      )
+
+      // 快速连续单字输入（<500ms）：仅保留起手基线 "初"，后续连续击键合并
+      act(() => {
+        result.current.recordSnapshot({ value: "初", start: 1, end: 1 }, { nextValue: "初一" })
+        vi.advanceTimersByTime(100)
+        result.current.recordSnapshot({ value: "初一", start: 2, end: 2 }, { nextValue: "初一二" })
+        vi.advanceTimersByTime(100)
+        result.current.recordSnapshot({ value: "初一二", start: 3, end: 3 }, { nextValue: "初一二三" })
+      })
+      valueRef.current = "初一二三"
+      ta.value = "初一二三"
+
+      // 遇到句末标点 `。` 或超过 500ms 停顿或大跨度 (>12 字) 或 forceCommit 均建立新撤销边界
+      act(() => {
+        vi.advanceTimersByTime(100)
+        result.current.recordSnapshot({ value: "初一二三。", start: 5, end: 5 }, { nextValue: "初一二三。次" })
+        vi.advanceTimersByTime(600)
+        result.current.recordSnapshot({ value: "初一二三。次", start: 6, end: 6 }, { nextValue: "初一二三。次段" })
+        vi.advanceTimersByTime(50)
+        result.current.recordSnapshot({ value: "初一二三。次段", start: 7, end: 7 }, { forceCommit: true })
+      })
+      valueRef.current = "初一二三。次段终"
+      ta.value = "初一二三。次段终"
+
+      // 连续 Ctrl+Z 应逐边界回退：forceCommit -> 600ms -> 句末边界 -> 起手基线 "初"
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+      expect(valueRef.current).toBe("初一二三。次段")
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+      expect(valueRef.current).toBe("初一二三。次")
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+      expect(valueRef.current).toBe("初一二三。")
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(true)
+      expect(valueRef.current).toBe("初")
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))).toBe(false)
+
+      // 切换至另一章节再切回，LRU 应完整恢复原章节 redo 栈
+      rerender({ filePath: "/wave4-other.md" })
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "y", ctrlKey: true }))).toBe(false)
+      rerender({ filePath: "/wave4-coalesce.md" })
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "y", ctrlKey: true }))).toBe(true)
+      expect(valueRef.current).toBe("初一二三。")
+
+      // 500 步容量上限验证：压入 505 步强制快照，保留最近 500 步
+      rerender({ filePath: "/wave4-cap-500.md" })
+      act(() => {
+        for (let i = 0; i < 505; i += 1) {
+          result.current.recordSnapshot({ value: `step-${i}`, start: 0, end: 0 }, { forceCommit: true })
+        }
+      })
+      valueRef.current = "step-505"
+      ta.value = "step-505"
+      let undoCount = 0
+      while (result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "z", ctrlKey: true }))) {
+        undoCount += 1
+      }
+      expect(undoCount).toBe(500)
+      expect(valueRef.current).toBe("step-5")
+
+      // 超过 16 章 LRU 容量时淘汰最久未访问章节
+      for (let i = 0; i < 17; i += 1) {
+        rerender({ filePath: `/wave4-lru-${i}.md` })
+        act(() => {
+          result.current.recordSnapshot({ value: `lru-${i}`, start: 0, end: 0 }, { forceCommit: true })
+        })
+      }
+      rerender({ filePath: "/wave4-coalesce.md" })
+      expect(result.current.handleUndoRedoKeyDown(makeKeyEvent(ta, { key: "y", ctrlKey: true }))).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

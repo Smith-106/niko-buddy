@@ -7,11 +7,16 @@
  *
  * MIT License — independently implemented.
  */
-import type { ContextPack, ContextPackRuntimeDiagnostics } from "@/lib/novel/context"
+import type {
+  ContextPack,
+  ContextPackRuntimeDiagnostics,
+  RetrievalFunnelStageSnapshot,
+} from "@/lib/novel/context"
 import type { ContextUsage } from "@/lib/context-usage"
 import { FileText } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
+import { deriveContextPackFunnelStages, RetrievalFunnelCard } from "./retrieval-funnel-card"
 
 export type GateStatus = "PASS" | "WARN"
 export interface GateVerdict { key: "consistency" | "anti_ai"; label: string; status: GateStatus; reason: string }
@@ -205,13 +210,26 @@ function ReplayRuntimeDiagnosticsSection({
   )
 }
 
-interface ContextPackReplayPanelProps { pack: ContextPack | null; title?: string }
+interface ContextPackReplayPanelProps {
+  pack: ContextPack | null
+  title?: string
+  funnelStages?: readonly RetrievalFunnelStageSnapshot[]
+  expectedEvidenceIds?: readonly string[]
+}
 
-export function ContextPackReplayPanel({ pack, title }: ContextPackReplayPanelProps) {
+export function ContextPackReplayPanel({
+  pack,
+  title,
+  funnelStages,
+  expectedEvidenceIds,
+}: ContextPackReplayPanelProps) {
   const { t } = useTranslation()
   const resolvedTitle = title ?? t("novel.replay.defaultTitle")
   const replay = buildPackReplay(pack)
   const selectedCount = replay.sources.filter((s) => s.selected).length
+  const derivedFunnel = funnelStages ? null : deriveContextPackFunnelStages(pack)
+  const resolvedFunnelStages = funnelStages ?? derivedFunnel?.stages ?? []
+  const resolvedExpectedIds = expectedEvidenceIds ?? derivedFunnel?.expectedIds
   return (
     <section
       data-testid="context-pack-replay-panel"
@@ -317,6 +335,10 @@ export function ContextPackReplayPanel({ pack, title }: ContextPackReplayPanelPr
           {replay.runtimeDiagnostics ? (
             <ReplayRuntimeDiagnosticsSection diagnostics={replay.runtimeDiagnostics} />
           ) : null}
+          <RetrievalFunnelCard
+            stages={resolvedFunnelStages}
+            expectedEvidenceIds={resolvedExpectedIds}
+          />
         </div>
       )}
     </section>

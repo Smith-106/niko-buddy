@@ -834,4 +834,87 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
     })
     vi.useRealTimers()
   })
+
+  it("blocks silent overwrite when disk file was modified externally in Tauri runtime and supports Keep Local & Reload Disk", async () => {
+    const win = window as unknown as Record<string, unknown>
+    win.__TAURI_INTERNALS__ = {}
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const coordinator = createChapterWriteCoordinator()
+      const path = "/proj/wiki/chapters/第1章.md"
+      const initialDisk = "# 第1章\n\n初始磁盘内容"
+      const externalDisk = "# 第1章\n\n外部编辑器改动内容"
+      mocks.wikiState.selectedFile = path
+      mocks.readFile.mockResolvedValueOnce(initialDisk)
+
+      const params = makeParams(coordinator, { selectedFile: path })
+      const { result, unmount } = renderHook(
+        (p: UsePreviewChapterLifecycleParams) => usePreviewChapterLifecycle(p),
+        { initialProps: params },
+      )
+      await waitFor(() => {
+        expect(params.setLoadedFilePath).toHaveBeenCalledWith(path)
+      })
+
+      // 1) 磁盘与基线一致时允许正常 commitChapter 写盘
+      mocks.readFile.mockResolvedValueOnce(initialDisk)
+      const okIntent = coordinator.captureIntent("title", path, 0)
+      const okOutcome = await result.current.commitChapter(okIntent, path, "# 第1章\n\n本地首次保存")
+      expect(okOutcome.status).toBe("committed")
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+      expect(result.current.diskConflict).toBeNull()
+
+      // 2) 磁盘被外部改写后，commitChapter 阻止静默覆盖并弹出冲突状态
+      mocks.readFile.mockResolvedValueOnce(externalDisk)
+      const conflictIntent = coordinator.captureIntent("title", path, 0)
+      const blockedOutcome = await result.current.commitChapter(conflictIntent, path, "# 第1章\n\n本地二次修改")
+      expect(blockedOutcome.status).toBe("failed")
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+      await waitFor(() => {
+        expect(result.current.diskConflict).not.toBeNull()
+      })
+      expect(result.current.diskConflict?.diskContent).toBe(externalDisk)
+
+      // 3) 选择「保留我的版本并覆盖」强制写盘并清除冲突
+      await act(async () => {
+        await result.current.resolveDiskConflictKeepLocal()
+      })
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+      expect(result.current.diskConflict).toBeNull()
+
+      // 4) 再次触发防抖自动保存冲突，验证拦截并通过「重载磁盘版本」恢复
+      vi.useFakeTimers()
+      const externalDisk2 = "# 第1章\n\n云同步最新版本"
+      mocks.readFile.mockResolvedValueOnce(externalDisk2)
+      act(() => {
+        result.current.handleSave("# 第1章\n\n防抖未落盘修改", true)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100)
+      })
+      vi.useRealTimers()
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+      expect(result.current.diskConflict?.diskContent).toBe(externalDisk2)
+
+      mocks.readFile.mockResolvedValueOnce(externalDisk2)
+      await act(async () => {
+        await result.current.resolveDiskConflictReloadDisk()
+      })
+      expect(result.current.diskConflict).toBeNull()
+      expect(params.setFileContent).toHaveBeenLastCalledWith(externalDisk2)
+
+      // 5) pre-check readFile 异常时记录日志并放行写盘（不阻断用户正常保存）
+      mocks.readFile.mockRejectedValueOnce(new Error("transient read err"))
+      const fallbackIntent = coordinator.captureIntent("title", path, 0)
+      const fallbackOutcome = await result.current.commitChapter(fallbackIntent, path, "# 第1章\n\n异常回退写入")
+      expect(fallbackOutcome.status).toBe("committed")
+      expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(3)
+
+      unmount()
+    } finally {
+      delete win.__TAURI_INTERNALS__
+      warnSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

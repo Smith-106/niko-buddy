@@ -315,3 +315,47 @@ describe("ChapterToolbarHeader — 展开态三槽位收敛与 Base UI 更多弹
     expect(screen.queryByTestId("chapter-toolbar-more-btn")).toBeNull()
   })
 })
+
+describe("ChapterToolbarHeader — 分屏对照与快捷键入口", () => {
+  it("展开态渲染分屏对照开关与快捷键按钮，支持切换与回调", () => {
+    const onToggleSplitReference = vi.fn()
+    const onOpenShortcuts = vi.fn()
+    render(
+      <ChapterToolbarHeader
+        {...makeProps({
+          splitReferenceOpen: true,
+          onToggleSplitReference,
+          onOpenShortcuts,
+        })}
+      />,
+    )
+
+    const splitBtn = screen.getByTestId("chapter-toolbar-split-ref-btn")
+    expect(splitBtn.getAttribute("aria-pressed")).toBe("true")
+    fireEvent.click(splitBtn)
+    expect(onToggleSplitReference).toHaveBeenCalledTimes(1)
+
+    const shortcutsBtn = screen.getByTestId("chapter-toolbar-shortcuts-btn")
+    fireEvent.click(shortcutsBtn)
+    expect(onOpenShortcuts).toHaveBeenCalledTimes(1)
+  })
+
+  it("紧凑态更多菜单内同样包含分屏对照与快捷键入口，点击先关菜单再回调", () => {
+    const onToggleSplitReference = vi.fn()
+    const onOpenShortcuts = vi.fn()
+    const props = compactMenuProps({
+      splitReferenceOpen: false,
+      onToggleSplitReference,
+      onOpenShortcuts,
+    })
+    render(<ChapterToolbarHeader {...props} />)
+
+    fireEvent.click(screen.getByText("editor.splitReference.toggleLabel"))
+    expect(props.onCloseMoreMenu).toHaveBeenCalledTimes(1)
+    expect(onToggleSplitReference).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByText("editor.shortcuts.toolbarLabel"))
+    expect(props.onCloseMoreMenu).toHaveBeenCalledTimes(2)
+    expect(onOpenShortcuts).toHaveBeenCalledTimes(1)
+  })
+})

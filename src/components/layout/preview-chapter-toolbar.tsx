@@ -2,7 +2,7 @@ import type { ReactNode, RefObject } from "react"
 import { useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Popover } from "@base-ui/react/popover"
-import { AlertTriangle, MoreHorizontal, X } from "lucide-react"
+import { AlertTriangle, Columns2, Keyboard, MoreHorizontal, X } from "lucide-react"
 import { InspectorPanel } from "@/components/inspector/inspector-panel"
 import type { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { isImeComposing } from "@/lib/keyboard-utils"
@@ -66,6 +66,9 @@ export interface ChapterToolbarHeaderProps {
   inspectorProjectPath: string
   inspectorChapterId: string
   inspectorRefreshKey: string
+  splitReferenceOpen?: boolean
+  onToggleSplitReference?: () => void
+  onOpenShortcuts?: () => void
 }
 
 interface CompactMenuItemProps {
@@ -254,6 +257,18 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
           {p.novelMode && p.hasProject ? (
             <CompactMenuItem label={t("novel.persona.title")} onSelect={runAndClose(p.onShowPersona)} />
           ) : null}
+          {p.onToggleSplitReference ? (
+            <CompactMenuItem
+              label={t("editor.splitReference.toggleLabel", { defaultValue: "分屏对照" })}
+              onSelect={runAndClose(p.onToggleSplitReference)}
+            />
+          ) : null}
+          {p.onOpenShortcuts ? (
+            <CompactMenuItem
+              label={t("editor.shortcuts.toolbarLabel", { defaultValue: "快捷键" })}
+              onSelect={runAndClose(p.onOpenShortcuts)}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -398,6 +413,31 @@ function ChapterToolbarExpandedActions({ p }: { p: ChapterToolbarHeaderProps }) 
           className={secondaryBtn}
         >
           {deAiLabel}
+        </button>
+      ) : null}
+      {p.onToggleSplitReference ? (
+        <button
+          type="button"
+          data-testid="chapter-toolbar-split-ref-btn"
+          aria-pressed={Boolean(p.splitReferenceOpen)}
+          onClick={p.onToggleSplitReference}
+          title={t("editor.splitReference.toggleTitle", { defaultValue: "开启或关闭右侧只读对照视图" })}
+          className={`${secondaryBtn} inline-flex items-center gap-1 ${p.splitReferenceOpen ? "bg-accent font-medium" : ""}`}
+        >
+          <Columns2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("editor.splitReference.toggleLabel", { defaultValue: "分屏对照" })}</span>
+        </button>
+      ) : null}
+      {p.onOpenShortcuts ? (
+        <button
+          type="button"
+          data-testid="chapter-toolbar-shortcuts-btn"
+          onClick={p.onOpenShortcuts}
+          aria-label={t("editor.shortcuts.toolbarTitle", { defaultValue: "查看编辑器快捷键说明 (Shift+? / Ctrl+/)" })}
+          title={t("editor.shortcuts.toolbarTitle", { defaultValue: "查看编辑器快捷键说明 (Shift+? / Ctrl+/)" })}
+          className={secondaryBtn}
+        >
+          <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         </button>
       ) : null}
 

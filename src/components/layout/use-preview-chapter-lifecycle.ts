@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
-import { writeFileAtomic } from "@/commands/fs"
+import { readFile, writeFileAtomic } from "@/commands/fs"
 import { getFileCategory } from "@/lib/file-types"
+import { formatOperationError } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
+import {
+  computeContentDigest,
+  type DiskConflictState,
+  type DiskContentDigest,
+} from "@/components/editor/editor-disk-conflict-banner"
 import {
   ChapterAdoptionUnavailableError,
   getCanonicalChapterPath,
@@ -140,12 +148,103 @@ const LIFECYCLE_MESSAGES: ChapterLifecycleMessages = {
   },
 }
 
+class ExternalDiskConflictError extends Error {
+  readonly path: string
+  constructor(path: string) {
+    super(`External disk modification detected for ${path}`)
+    this.name = "ExternalDiskConflictError"
+    this.path = path
+  }
+}
+
+function useDiskConflictGuard(
+  selectedFile: string | null,
+  selectedFileRef: RefObject<string | null>,
+  mountedRef: RefObject<boolean>,
+) {
+  const baselineDigestsRef = useRef<Map<string, DiskContentDigest>>(new Map())
+  const [diskConflict, setDiskConflict] = useState<DiskConflictState | null>(null)
+  const diskConflictRef = useRef<DiskConflictState | null>(null)
+  diskConflictRef.current = diskConflict
+
+  useEffect(() => {
+    if (!diskConflictRef.current) return
+    if (!selectedFile || normalizePath(diskConflictRef.current.path) !== normalizePath(selectedFile)) {
+      setDiskConflict(null)
+    }
+  }, [selectedFile])
+
+  const recordBaseline = useCallback((path: string, content: string) => {
+    baselineDigestsRef.current.set(normalizePath(path), computeContentDigest(content))
+  }, [])
+
+  const clearDiskConflictForPath = useCallback((path: string) => {
+    if (diskConflictRef.current && normalizePath(diskConflictRef.current.path) === normalizePath(path)) {
+      setDiskConflict(null)
+    }
+  }, [])
+
+  const verifyBeforeWrite = useCallback(async (
+    path: string,
+    localContent: string,
+    forceOverwrite = false,
+  ): Promise<boolean> => {
+    if (forceOverwrite || !isTauri()) return true
+    const normKey = normalizePath(path)
+    const baseline = baselineDigestsRef.current.get(normKey)
+    if (!baseline) return true
+
+    let diskContent: string
+    try {
+      diskContent = await readFile(path)
+    } catch (err) {
+      logger.warn("PreviewChapterLifecycle", "Disk conflict pre-check read failed; allowing save", {
+        path,
+        error: toErrorMessage(err),
+      })
+      return true
+    }
+
+    const diskDigest = computeContentDigest(diskContent)
+    if (diskDigest.hash === baseline.hash && diskDigest.byteLength === baseline.byteLength) {
+      return true
+    }
+    if (diskContent === localContent) {
+      baselineDigestsRef.current.set(normKey, diskDigest)
+      return true
+    }
+
+    if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normKey) {
+      setDiskConflict({
+        path,
+        diskContent,
+        localContent,
+        detectedAt: Date.now(),
+      })
+    }
+    return false
+  }, [mountedRef, selectedFileRef])
+
+  const guard = useMemo(() => ({
+    diskConflictRef,
+    setDiskConflict,
+    recordBaseline,
+    clearDiskConflictForPath,
+    verifyBeforeWrite,
+  }), [clearDiskConflictForPath, recordBaseline, verifyBeforeWrite])
+
+  return { diskConflict, guard }
+}
+
+type DiskConflictGuardActions = ReturnType<typeof useDiskConflictGuard>["guard"]
+
 /** 唯一实际正文写入入口 hook。 */
 function useCommitChapter(
   params: UsePreviewChapterLifecycleParams,
   selectedFileRef: RefObject<string | null>,
   lastLoadedRef: RefObject<string>,
   fileContentRef: RefObject<string>,
+  diskGuard: DiskConflictGuardActions,
 ) {
   const {
     bumpDataVersion,
@@ -168,7 +267,7 @@ function useCommitChapter(
     intent: ChapterWriteIntent,
     path: string,
     markdown: string,
-    options?: { verifyAfterWrite?: (targetPath: string, markdown: string) => Promise<void> },
+    options?: { verifyAfterWrite?: (targetPath: string, markdown: string) => Promise<void>; forceOverwrite?: boolean },
   ): Promise<ChapterCommitOutcome> => {
     if (selectedFileRef.current === null || normalizePath(selectedFileRef.current) === normalizePath(path)) {
       clearPendingSaveTimer(saveTimerRef)
@@ -177,10 +276,16 @@ function useCommitChapter(
     const targetPath = await getCanonicalChapterPath(path, normalized, getCachedChapterNumberFromMarkdown(normalized))
     let deleteIssued = false
     const admission = writeCoordinator.admitMutation(intent, [path, targetPath], async () => {
+      const isRelocation = normalizePath(targetPath) !== normalizePath(path)
+      if (!isRelocation && !options?.forceOverwrite) {
+        const safe = await diskGuard.verifyBeforeWrite(targetPath, normalized, false)
+        if (!safe) throw new ExternalDiskConflictError(targetPath)
+      }
       await writeFileAtomic(targetPath, normalized)
+      diskGuard.recordBaseline(targetPath, normalized)
+      diskGuard.clearDiskConflictForPath(targetPath)
       void syncWikiFtsAfterWrite(project?.path, [targetPath])
       if (options?.verifyAfterWrite) await options.verifyAfterWrite(targetPath, normalized)
-      const isRelocation = normalizePath(targetPath) !== normalizePath(path)
       if (isRelocation) {
         await executeChapterRelocation({
           intent,
@@ -228,7 +333,83 @@ function useCommitChapter(
       return { status: "failed", error, recoveryPath: deleteIssued ? targetPath : path }
     }
     return { status: "committed", targetPath, markdown: normalized, stillCurrent: admission.isCurrent() }
-  }, [bumpDataVersion, chapterTitleInputRef, clearFinalChapterSaveForPath, committedInputPathRef, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, project, recoveredInputRef, saveTimerRef, selectedFileRef, setFileContent, setFileTree, setLoadedFilePath, setSaveStatus, writeCoordinator])
+  }, [bumpDataVersion, chapterTitleInputRef, clearFinalChapterSaveForPath, committedInputPathRef, diskGuard, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, project, recoveredInputRef, saveTimerRef, selectedFileRef, setFileContent, setFileTree, setLoadedFilePath, setSaveStatus, writeCoordinator])
+}
+
+function useDiskConflictResolvers(params: {
+  diskGuard: DiskConflictGuardActions
+  commitChapter: ReturnType<typeof useCommitChapter>
+  fileContentRef: RefObject<string>
+  lastLoadedRef: RefObject<string>
+  loadedPathSeqRef: UsePreviewChapterLifecycleParams["loadedPathSeqRef"]
+  mountedRef: RefObject<boolean>
+  observedSeqFor: (path: string) => number | undefined
+  saveTimerRef: RefObject<ReturnType<typeof setTimeout> | null>
+  setFileContent: (content: string) => void
+  setSaveStatus: Dispatch<SetStateAction<string>>
+  bumpDataVersion: () => void
+  t: TFunction
+  writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>
+}) {
+  const {
+    diskGuard, commitChapter, fileContentRef, lastLoadedRef, loadedPathSeqRef,
+    mountedRef, observedSeqFor, saveTimerRef, setFileContent, setSaveStatus,
+    bumpDataVersion, t, writeCoordinator,
+  } = params
+  const [diskConflictResolving, setDiskConflictResolving] = useState(false)
+
+  const resolveDiskConflictKeepLocal = useCallback(async () => {
+    const conflict = diskGuard.diskConflictRef.current
+    if (!conflict) return
+    setDiskConflictResolving(true)
+    try {
+      const contentToWrite = fileContentRef.current || conflict.localContent
+      const intent = writeCoordinator.captureIntent("debounce-save", conflict.path, observedSeqFor(conflict.path))
+      const outcome = await commitChapter(intent, conflict.path, contentToWrite, { forceOverwrite: true })
+      if (outcome.status === "committed") {
+        diskGuard.setDiskConflict(null)
+      } else if (outcome.status === "failed") {
+        logger.warn("PreviewChapterLifecycle", "Force overwrite disk conflict failed", {
+          path: conflict.path,
+          error: toErrorMessage(outcome.error),
+        })
+        if (mountedRef.current) setSaveStatus(formatOperationError(t, outcome.error))
+      }
+    } finally {
+      if (mountedRef.current) setDiskConflictResolving(false)
+    }
+  }, [commitChapter, diskGuard, fileContentRef, mountedRef, observedSeqFor, setSaveStatus, t, writeCoordinator])
+
+  const resolveDiskConflictReloadDisk = useCallback(async () => {
+    const conflict = diskGuard.diskConflictRef.current
+    if (!conflict) return
+    clearPendingSaveTimer(saveTimerRef)
+    setDiskConflictResolving(true)
+    try {
+      let freshContent = conflict.diskContent
+      try {
+        freshContent = await readFile(conflict.path)
+      } catch (err) {
+        logger.warn("PreviewChapterLifecycle", "Reload disk conflict fallback to snapshot", {
+          path: conflict.path,
+          error: toErrorMessage(err),
+        })
+      }
+      if (!mountedRef.current) return
+      fileContentRef.current = freshContent
+      lastLoadedRef.current = freshContent
+      loadedPathSeqRef.current = { path: conflict.path, seq: writeCoordinator.currentSequence() }
+      diskGuard.recordBaseline(conflict.path, freshContent)
+      diskGuard.setDiskConflict(null)
+      setFileContent(freshContent)
+      setSaveStatus("")
+      bumpDataVersion()
+    } finally {
+      if (mountedRef.current) setDiskConflictResolving(false)
+    }
+  }, [bumpDataVersion, diskGuard, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, saveTimerRef, setFileContent, setSaveStatus, writeCoordinator])
+
+  return { diskConflictResolving, resolveDiskConflictKeepLocal, resolveDiskConflictReloadDisk }
 }
 
 /** 封装离开前刷盘与编辑器保存回调（保留既有覆盖率守卫）。 */
@@ -266,6 +447,7 @@ function useChapterSaveCallbacks(
     const intent = writeCoordinator.captureIntent("leave-flush", path, observedSeq)
     const outcome = await commitChapter(intent, path, markdown)
     if (outcome.status === "failed") {
+      if (outcome.error instanceof ExternalDiskConflictError) return
       if (outcome.error instanceof ChapterAdoptionUnavailableError && outcome.error.reason === "relocated") return
       console.error(LIFECYCLE_MESSAGES.leaveFlushFailedPrefix, outcome.error)
     }
@@ -304,6 +486,56 @@ function useChapterSaveCallbacks(
   }, [adoptionStartsRef, committedInputPathRef, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, recoveredInputRef, saveTimerRef, scheduleSave, selectedFile, setFileContent, writeCoordinator])
 
   return { flushChapterBeforeLeave, handleSave }
+}
+
+function useGuardedDebouncedSave(
+  params: UsePreviewChapterLifecycleParams,
+  diskGuard: DiskConflictGuardActions,
+  lastLoadedRef: RefObject<string>,
+  selectedFileRef: RefObject<string | null>,
+) {
+  const { writeCoordinator } = params
+  const pendingDebouncedMarkdownRef = useRef<Map<string, string>>(new Map())
+
+  const debouncedWriteCoordinator = useMemo(() => {
+    const guardedAdmit: typeof writeCoordinator.admitMutation = <T,>(
+      intent: Parameters<typeof writeCoordinator.admitMutation>[0],
+      paths: Parameters<typeof writeCoordinator.admitMutation>[1],
+      task: () => Promise<T>,
+    ) =>
+      writeCoordinator.admitMutation<T>(intent, paths, async () => {
+        const targetPath = paths[0]
+        const normKey = targetPath ? normalizePath(targetPath) : ""
+        const pendingMarkdown = normKey ? pendingDebouncedMarkdownRef.current.get(normKey) : undefined
+        if (targetPath && pendingMarkdown !== undefined) {
+          const safe = await diskGuard.verifyBeforeWrite(targetPath, pendingMarkdown, false)
+          if (!safe) return undefined as T
+        }
+        const outcome = await task()
+        if (targetPath && pendingMarkdown !== undefined) {
+          diskGuard.recordBaseline(targetPath, pendingMarkdown)
+          diskGuard.clearDiskConflictForPath(targetPath)
+        }
+        return outcome
+      })
+    return new Proxy(writeCoordinator, {
+      get(target, prop, receiver) {
+        if (prop === "admitMutation") return guardedAdmit
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+  }, [diskGuard, writeCoordinator])
+
+  const rawScheduleSave = useChapterDebouncedSave(
+    { ...params, writeCoordinator: debouncedWriteCoordinator },
+    lastLoadedRef,
+    selectedFileRef,
+  )
+
+  return useCallback((path: string, persistedMarkdown: string, observedSeq?: number) => {
+    pendingDebouncedMarkdownRef.current.set(normalizePath(path), persistedMarkdown)
+    rawScheduleSave(path, persistedMarkdown, observedSeq)
+  }, [rawScheduleSave])
 }
 
 /** 预览区章节生命周期编排 hook：统一管理装载、防抖保存、离开刷盘、恢复与采纳写入门。 */
@@ -391,9 +623,20 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
       : LIFECYCLE_MESSAGES.adoptionUnconfirmedFallback))
   }, [loadedPathSeqRef, mountedRef, recoveredInputRef, setFileContent, setLoadedFilePath, setSaveStatus, setTitleInput, writeCoordinator])
 
-  const commitChapter = useCommitChapter(params, selectedFileRef, lastLoadedRef, fileContentRef)
-  const scheduleSave = useChapterDebouncedSave(params, lastLoadedRef, selectedFileRef)
+  const { diskConflict, guard: diskGuard } = useDiskConflictGuard(selectedFile, selectedFileRef, mountedRef)
+  const handleFileLoaded = useCallback((path: string | null) => {
+    if (path) diskGuard.recordBaseline(path, lastLoadedRef.current)
+    setLoadedFilePath(path)
+  }, [diskGuard, setLoadedFilePath])
+
+  const commitChapter = useCommitChapter(params, selectedFileRef, lastLoadedRef, fileContentRef, diskGuard)
+  const scheduleSave = useGuardedDebouncedSave(params, diskGuard, lastLoadedRef, selectedFileRef)
   const { flushChapterBeforeLeave, handleSave } = useChapterSaveCallbacks(params, commitChapter, scheduleSave, lastLoadedRef, fileContentRef)
+  const { diskConflictResolving, resolveDiskConflictKeepLocal, resolveDiskConflictReloadDisk } = useDiskConflictResolvers({
+    diskGuard, commitChapter, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef,
+    observedSeqFor: params.observedSeqFor, saveTimerRef, setFileContent, setSaveStatus,
+    bumpDataVersion: params.bumpDataVersion, t: params.t, writeCoordinator,
+  })
 
   const flushChapterRef = useRef(flushChapterBeforeLeave)
   useEffect(() => {
@@ -402,7 +645,14 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
 
   const localRefs = { lastLoadedRef, fileContentRef, selectedFileRef, flushChapterRef }
   useChapterCoordinatorSubscription(params, selectedFileRef, restoreRecovery)
-  useChapterFileLoader(params, localRefs, LIFECYCLE_MESSAGES, setTitleInput, restoreRecovery, releaseOwnAdoption)
+  useChapterFileLoader(
+    { ...params, setLoadedFilePath: handleFileLoaded },
+    localRefs,
+    LIFECYCLE_MESSAGES,
+    setTitleInput,
+    restoreRecovery,
+    releaseOwnAdoption,
+  )
   useChapterLifecycleGuards(params, localRefs, releaseOwnAdoption)
 
   const writeGate = useMemo<PreviewPanelWriteGate>(() => buildPreviewPanelWriteGate({
@@ -433,5 +683,9 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     commitChapter,
     handleSave,
     writeGate,
+    diskConflict,
+    diskConflictResolving,
+    resolveDiskConflictKeepLocal,
+    resolveDiskConflictReloadDisk,
   }
 }

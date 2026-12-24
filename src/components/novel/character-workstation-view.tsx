@@ -37,10 +37,13 @@
 
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ArrowUpRight, Globe2, Network, ShieldCheck, User } from "lucide-react"
+import { ArrowUpRight, Globe2, Network, Replace, ShieldCheck, User } from "lucide-react"
 import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
 import { getTabId, useStudioTabs } from "@/components/ui/studio-tabs"
 import type { CastRow, RelationshipEdge } from "@/lib/novel/control-plane"
+import { normalizePath } from "@/lib/path-utils"
+import { useWikiStore } from "@/stores/wiki-store"
+import { EntityRenameDialog } from "./entity-rename-dialog"
 
 const CharacterRelationSection = lazy(() =>
   import("./character-relation-canvas").then((m) => ({ default: m.CharacterRelationSection })),
@@ -105,6 +108,8 @@ export interface CharacterWorkstationViewProps {
   relationEdges?: readonly RelationshipEdge[]
   /** 可选：来自关系资产库的结构化关系条目。 */
   structuredEntries?: readonly StructuredWorkstationRelation[]
+  /** 可选：项目根目录（缺省自动从 wiki-store 读取，供全局安全更名使用）。 */
+  projectPath?: string
 }
 
 function resolveCategoryLabel(
@@ -310,6 +315,97 @@ function CharacterWorkstationStudioMain({
   )
 }
 
+function CharacterWorkstationStudioView({
+  characters,
+  studioMode,
+  onStudioModeChange,
+  effectiveActiveId,
+  onSelect,
+  stationTabsPrefix,
+  panelMounted,
+  stationMain,
+  castRows,
+  relationEdges,
+  structuredEntries,
+  onJumpToWorldLibrary,
+  onJumpToReview,
+}: {
+  characters: CharacterWorkstationItem[]
+  studioMode: StudioPaneMode
+  onStudioModeChange: (mode: StudioPaneMode) => void
+  effectiveActiveId: string
+  onSelect: (id: string) => void
+  stationTabsPrefix: string
+  panelMounted: boolean
+  stationMain: React.ReactNode
+  castRows?: readonly CastRow[]
+  relationEdges?: readonly RelationshipEdge[]
+  structuredEntries?: readonly StructuredWorkstationRelation[]
+  onJumpToWorldLibrary?: () => void
+  onJumpToReview?: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <EditorialStudioShell
+      testId="character-workstation-studio"
+      header={
+        <>
+          <div className="flex items-center gap-2.5">
+            <User className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <h1 className="text-base font-semibold tracking-tight text-foreground">
+              {t("novel.characterWorkstation")}
+            </h1>
+            {characters.length > 0 ? (
+              <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                {t("novel.workstation.stationCount", { count: characters.length })}
+              </span>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {characters.length > 0 ? (
+              <CharacterWorkstationStudioModeTabs studioMode={studioMode} onChange={onStudioModeChange} />
+            ) : null}
+            <p className="text-xs text-muted-foreground">{t("novel.workstation.subtitle")}</p>
+          </div>
+        </>
+      }
+      leftRail={
+        <div className="flex flex-col gap-2">
+          <div className="px-3 text-xs font-medium text-muted-foreground">
+            {t("novel.workstation.studioRosterTitle")}
+          </div>
+          <CharacterStationSwitcher
+            characters={characters}
+            activeId={effectiveActiveId}
+            onSelect={onSelect}
+            orientation="vertical"
+            tabIdPrefix={stationTabsPrefix}
+            panelMounted={panelMounted}
+          />
+        </div>
+      }
+      main={
+        <CharacterWorkstationStudioMain
+          studioMode={studioMode}
+          stationMain={stationMain}
+          characters={characters}
+          castRows={castRows}
+          relationEdges={relationEdges}
+          structuredEntries={structuredEntries}
+          effectiveActiveId={effectiveActiveId}
+          onSelect={onSelect}
+        />
+      }
+      rightRail={
+        <CharacterWorkstationStudioRail
+          onJumpToWorldLibrary={onJumpToWorldLibrary}
+          onJumpToReview={onJumpToReview}
+        />
+      }
+    />
+  )
+}
+
 export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   const { t } = useTranslation()
   const {
@@ -317,8 +413,13 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     initialDrafts = {}, drafts: controlledDrafts, onCommitToCharacter,
     committingId = null, commitNotice = null, commitError = null,
     layout = "embedded", onOpenInStudio, onJumpToWorldLibrary, onJumpToReview,
-    castRows, relationEdges, structuredEntries,
+    castRows, relationEdges, structuredEntries, projectPath,
   } = props
+
+  const storeProjectPath = useWikiStore((s) => s.project?.path ?? "")
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const effectiveProjectPath = normalizePath(projectPath ?? storeProjectPath)
+  const [renameOpen, setRenameOpen] = useState(false)
 
   const hasGraphData = Boolean(
     (relationEdges && relationEdges.length > 0) || (structuredEntries && structuredEntries.length > 0),
@@ -366,6 +467,7 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
       draft={activeDraft}
       onDraftChange={handleDraft}
       onCommitToCharacter={onCommitToCharacter}
+      onOpenRename={() => setRenameOpen(true)}
       committing={committingId === activeCharacter.id}
       commitNotice={commitNotice}
       commitError={commitError}
@@ -382,78 +484,43 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     </div>
   )
 
-  if (layout === "studio") {
-    return (
-      <EditorialStudioShell
-        testId="character-workstation-studio"
-        header={
-          <>
-            <div className="flex items-center gap-2.5">
-              <User className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-              <h1 className="text-base font-semibold tracking-tight text-foreground">
-                {t("novel.characterWorkstation")}
-              </h1>
-              {characters.length > 0 ? (
-                <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs tabular-nums text-muted-foreground">
-                  {t("novel.workstation.stationCount", { count: characters.length })}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {characters.length > 0 ? (
-                <CharacterWorkstationStudioModeTabs studioMode={studioMode} onChange={setStudioMode} />
-              ) : null}
-              <p className="text-xs text-muted-foreground">{t("novel.workstation.subtitle")}</p>
-            </div>
-          </>
-        }
-        leftRail={
-          <div className="flex flex-col gap-2">
-            <div className="px-3 text-xs font-medium text-muted-foreground">
-              {t("novel.workstation.studioRosterTitle")}
-            </div>
-            <CharacterStationSwitcher
-              characters={characters}
-              activeId={effectiveActiveId}
-              onSelect={handleSelect}
-              orientation="vertical"
-              tabIdPrefix={stationTabsPrefix}
-              panelMounted={stationPanelMounted}
-            />
-          </div>
-        }
-        main={
-          <CharacterWorkstationStudioMain
-            studioMode={studioMode}
-            stationMain={stationMain}
-            characters={characters}
-            castRows={castRows}
-            relationEdges={relationEdges}
-            structuredEntries={structuredEntries}
-            effectiveActiveId={effectiveActiveId}
-            onSelect={handleSelect}
-          />
-        }
-        rightRail={
-          <CharacterWorkstationStudioRail
-            onJumpToWorldLibrary={onJumpToWorldLibrary}
-            onJumpToReview={onJumpToReview}
-          />
-        }
-      />
-    )
-  }
-
   return (
-    <CharacterWorkstationEmbeddedShell
-      characters={characters}
-      effectiveActiveId={effectiveActiveId}
-      onSelect={handleSelect}
-      onOpenInStudio={onOpenInStudio}
-      stationMain={stationMain}
-      tabIdPrefix={stationTabsPrefix}
-      panelMounted={stationPanelMounted}
-    />
+    <>
+      {layout === "studio" ? (
+        <CharacterWorkstationStudioView
+          characters={characters}
+          studioMode={studioMode}
+          onStudioModeChange={setStudioMode}
+          effectiveActiveId={effectiveActiveId}
+          onSelect={handleSelect}
+          stationTabsPrefix={stationTabsPrefix}
+          panelMounted={stationPanelMounted}
+          stationMain={stationMain}
+          castRows={castRows}
+          relationEdges={relationEdges}
+          structuredEntries={structuredEntries}
+          onJumpToWorldLibrary={onJumpToWorldLibrary}
+          onJumpToReview={onJumpToReview}
+        />
+      ) : (
+        <CharacterWorkstationEmbeddedShell
+          characters={characters}
+          effectiveActiveId={effectiveActiveId}
+          onSelect={handleSelect}
+          onOpenInStudio={onOpenInStudio}
+          stationMain={stationMain}
+          tabIdPrefix={stationTabsPrefix}
+          panelMounted={stationPanelMounted}
+        />
+      )}
+      <EntityRenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        projectPath={effectiveProjectPath}
+        initialOldName={activeCharacter?.name ?? ""}
+        onRenamed={() => { bumpDataVersion?.() }}
+      />
+    </>
   )
 }
 
@@ -663,11 +730,75 @@ interface CharacterStationProps {
   draft?: string
   onDraftChange: (draft: string) => void
   onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
+  onOpenRename?: () => void
   committing: boolean
   commitNotice: string | null
   commitError: string | null
   panelId?: string
   labelledBy?: string
+}
+
+function CharacterStationHeader({
+  character,
+  category,
+  draftText,
+  onOpenRename,
+}: {
+  character: CharacterWorkstationItem
+  category: string
+  draftText: string
+  onOpenRename?: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <header className="flex flex-wrap items-center gap-2.5 border-b border-border/65 pb-4">
+      <div className="flex items-center gap-2">
+        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-primary" aria-hidden="true">
+          <User className="h-4 w-4" />
+        </span>
+        <h3 className="text-lg font-semibold tracking-tight text-foreground">{character.name}</h3>
+        <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
+          {category}
+        </span>
+      </div>
+      {character.importanceScore !== undefined ? (
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {t("novel.workstation.importanceLabel", { score: character.importanceScore })}
+        </span>
+      ) : null}
+      {character.appearances !== undefined ? (
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {t("novel.workstation.appearancesLabel", { count: character.appearances })}
+        </span>
+      ) : null}
+      <span className="text-xs text-muted-foreground">
+        {t("novel.workstation.stationReady", { category })}
+      </span>
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        {onOpenRename ? (
+          <button
+            type="button"
+            data-testid={`station-rename-btn-${character.id}`}
+            onClick={onOpenRename}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Replace className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+            <span>{t("novel.workstation.cascadeRename", { defaultValue: "全局更名" })}</span>
+          </button>
+        ) : null}
+        <span
+          data-testid={`station-draft-indicator-${character.id}`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2.5 py-0.5 text-xs text-muted-foreground"
+          aria-label={t("novel.workstation.draftIndicatorAria")}
+        >
+          <span className={`inline-block h-1.5 w-1.5 rounded-full ${draftText.trim() ? "bg-success" : "bg-muted-foreground/40"}`} aria-hidden="true" />
+          {draftText.trim()
+            ? t("novel.workstation.draftSavedChars", { count: draftText.trim().length })
+            : t("novel.workstation.draftEmpty")}
+        </span>
+      </div>
+    </header>
+  )
 }
 
 /** 单个角色工位：专属草稿区 + 角色信息。由外层 key={id} 保证焦点隔离。 */
@@ -676,6 +807,7 @@ function CharacterStation({
   draft,
   onDraftChange,
   onCommitToCharacter,
+  onOpenRename,
   committing,
   commitNotice,
   commitError,
@@ -702,40 +834,12 @@ function CharacterStation({
       aria-labelledby={labelledBy}
       className="editorial-paper-sheet flex w-full flex-col gap-5 p-5 sm:p-6"
     >
-      <header className="flex flex-wrap items-center gap-2.5 border-b border-border/65 pb-4">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-primary" aria-hidden="true">
-            <User className="h-4 w-4" />
-          </span>
-          <h3 className="text-lg font-semibold tracking-tight text-foreground">{character.name}</h3>
-          <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
-            {category}
-          </span>
-        </div>
-        {character.importanceScore !== undefined ? (
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {t("novel.workstation.importanceLabel", { score: character.importanceScore })}
-          </span>
-        ) : null}
-        {character.appearances !== undefined ? (
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {t("novel.workstation.appearancesLabel", { count: character.appearances })}
-          </span>
-        ) : null}
-        <span className="text-xs text-muted-foreground">
-          {t("novel.workstation.stationReady", { category })}
-        </span>
-        <span
-          data-testid={`station-draft-indicator-${character.id}`}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2.5 py-0.5 text-xs text-muted-foreground"
-          aria-label={t("novel.workstation.draftIndicatorAria")}
-        >
-          <span className={`inline-block h-1.5 w-1.5 rounded-full ${draftText.trim() ? "bg-success" : "bg-muted-foreground/40"}`} aria-hidden="true" />
-          {draftText.trim()
-            ? t("novel.workstation.draftSavedChars", { count: draftText.trim().length })
-            : t("novel.workstation.draftEmpty")}
-        </span>
-      </header>
+      <CharacterStationHeader
+        character={character}
+        category={category}
+        draftText={draftText}
+        onOpenRename={onOpenRename}
+      />
 
       {character.description ? (
         <p className="text-sm leading-relaxed text-muted-foreground">{character.description}</p>

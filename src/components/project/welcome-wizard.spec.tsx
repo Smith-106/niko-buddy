@@ -252,4 +252,19 @@ describe("WelcomeWizard", () => {
       expect(screen.getByTestId("welcome-wizard-acp-status").textContent).toContain("agy")
     })
   })
+
+  it("Wave 4B：Step 2 与 Step 3 的底层技术说明默认折叠收纳，展开可见架构与门控优先级", () => {
+    render(<WelcomeWizard onCreateProject={vi.fn()} onOpenProject={vi.fn()} />)
+
+    fireEvent.click(screen.getByTestId("welcome-wizard-next"))
+    const step2Note = screen.getByTestId("welcome-wizard-step2-tech-note")
+    expect(step2Note).not.toHaveAttribute("open")
+    expect(step2Note.textContent).toContain("Antigravity (ACP)")
+    expect(step2Note.textContent).toContain("外部 Agent 协作 (ACP)")
+
+    fireEvent.click(screen.getByTestId("welcome-wizard-next"))
+    const step3Note = screen.getByTestId("welcome-wizard-step3-tech-note")
+    expect(step3Note).not.toHaveAttribute("open")
+    expect(step3Note.textContent).toContain("Consistency (P0) > Anti-AI (P1) > Quality (P2)")
+  })
 })
