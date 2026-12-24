@@ -12,6 +12,8 @@ import {
   subscribeCloudAiConsent,
   type CloudAiConsentRecord,
 } from "@/lib/privacy-consent"
+import { getRustAirGapMode } from "@/lib/tauri-fetch"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 
 interface PolicyBlock {
@@ -234,11 +236,28 @@ export function PrivacyPolicySection() {
   const baseId = useId()
   const policyPanelId = `${baseId}-policy-full`
   const offlineMode = useWikiStore((s) => Boolean(s?.offlineMode))
+  const [rustAirGapActive, setRustAirGapActive] = useState(false)
   const [consentRecord, setConsentRecord] = useState<CloudAiConsentRecord | null>(() =>
     getCloudAiConsentRecord(),
   )
   const [consentGranted, setConsentGranted] = useState<boolean>(() => hasCloudAiConsent())
   const [policyExpanded, setPolicyExpanded] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void getRustAirGapMode()
+      .then((active) => {
+        if (!cancelled) setRustAirGapActive(active)
+      })
+      .catch((err) => {
+        logger.warn("PrivacyPolicySection", "getRustAirGapMode probe failed", {
+          error: toErrorMessage(err),
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [offlineMode])
 
   useEffect(
     () =>
@@ -348,7 +367,7 @@ export function PrivacyPolicySection() {
         onRevoke={handleRevokeConsent}
       />
 
-      <PrivacyAirGapStatusRow offlineMode={offlineMode} />
+      <PrivacyAirGapStatusRow offlineMode={offlineMode || rustAirGapActive} />
     </section>
   )
 }

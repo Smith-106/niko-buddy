@@ -389,8 +389,8 @@ pub(crate) use super::vectorstore_reconcile::{
 };
 use super::vectorstore_reconcile::{
     build_startup_reconcile_workset, consume_checked_pending_entries_async,
-    measure_post_reconcile_drift, scan_existing_page_ids_for_pages, snapshot_pending_entries_async,
-    sql_page_in_filter,
+    is_manifest_only_chunk_set, measure_post_reconcile_drift, scan_existing_page_ids_for_pages,
+    snapshot_pending_entries_async, sql_page_in_filter,
 };
 #[cfg(test)]
 use super::vectorstore_reconcile::{
@@ -535,11 +535,15 @@ where
     let mut pages: Vec<&String> = workset.re_provision_pages.iter().collect();
     pages.sort_unstable();
     for page_id in pages {
-        let chunks = workset
+        let chunks: &[ExpectedChunkInput] = workset
             .expected_by_page
             .get(page_id)
-            .cloned()
-            .unwrap_or_default();
+            .map_or(&[], Vec::as_slice);
+        let chunk_refs: Vec<&ExpectedChunkInput> = chunks.iter().collect();
+        if is_manifest_only_chunk_set(&chunk_refs) {
+            report.failed_pages.push(page_id.clone());
+            continue;
+        }
         let upserts: Vec<ChunkUpsertInput> = chunks.iter().map(chunk_input_to_upsert).collect();
         match do_vector_upsert_chunks(project_path.clone(), page_id.clone(), upserts).await {
             Ok(()) => report.upserted_pages.push(page_id.clone()),

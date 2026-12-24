@@ -1044,6 +1044,7 @@ describe("manual 3xx redirect SSRF guard", () => {
 
     const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "set_air_gap_mode") return Boolean(args?.enabled)
+      if (cmd === "get_air_gap_mode") return true
       throw new Error(`unexpected cmd: ${cmd}`)
     })
     vi.stubGlobal("window", {
@@ -1062,8 +1063,10 @@ describe("manual 3xx redirect SSRF guard", () => {
       const freshMod = await import("./tauri-fetch")
       expect(await freshMod.setRustAirGapMode(true)).toBe(true)
       expect(await freshMod.setRustAirGapMode(false)).toBe(false)
+      expect(await freshMod.getRustAirGapMode()).toBe(true)
       expect(invokeMock).toHaveBeenNthCalledWith(1, "set_air_gap_mode", { enabled: true })
       expect(invokeMock).toHaveBeenNthCalledWith(2, "set_air_gap_mode", { enabled: false })
+      expect(invokeMock).toHaveBeenNthCalledWith(3, "get_air_gap_mode")
     } finally {
       vi.unstubAllGlobals()
       vi.doUnmock("@tauri-apps/api/core")

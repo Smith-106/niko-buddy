@@ -237,7 +237,29 @@ function collectStaticValueImportSpecifiers(relativeFilePath: string): string[] 
   return specifiers
 }
 
-describe("DISC-011: Lazy Monaco boundary regression guard", () => {
+function collectAllImportSpecifiers(relativeFilePath: string): string[] {
+  const fullPath = path.resolve(process.cwd(), relativeFilePath)
+  const sourceText = fs.readFileSync(fullPath, "utf-8")
+  const sf = ts.createSourceFile(fullPath, sourceText, ts.ScriptTarget.Latest, true)
+  const specifiers: string[] = []
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text)
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length === 1 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specifiers.push(node.arguments[0].text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return specifiers
+}
+
+describe("DISC-011: Lazy DiffEditor & zero Monaco dependency regression guard", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     pvMocks.lastSetLoadedFilePath = null
@@ -247,18 +269,29 @@ describe("DISC-011: Lazy Monaco boundary regression guard", () => {
     cleanup()
   })
 
-  it("preview-panel.tsx / de-ai-preview-dialog.tsx / snapshot-viewer.tsx have zero static top-level imports of de-ai-preview-dialog, monaco-diff-editor, or @monaco-editor/react", () => {
-    const forbiddenRe = /(?:^|\/)(?:de-ai-preview-dialog|monaco-diff-editor)$|^@monaco-editor\/react$/
-    const guardedFiles = [
+  it("preview-panel.tsx / de-ai-preview-dialog.tsx / snapshot-viewer.tsx keep lazy diff boundaries and all four files have zero @monaco-editor/react or monaco-editor imports", () => {
+    const forbiddenStaticRe = /(?:^|\/)(?:de-ai-preview-dialog|monaco-diff-editor)$|^@monaco-editor\/react$|^monaco-editor(?:\/|$)/
+    const forbiddenMonacoPkgRe = /^(?:@monaco-editor\/react|monaco-editor)(?:\/|$)/
+    const guardedLazyFiles = [
       "src/components/layout/preview-panel.tsx",
       "src/components/novel/de-ai-preview-dialog.tsx",
       "src/components/novel/snapshot-viewer.tsx",
     ]
+    const zeroMonacoFiles = [
+      ...guardedLazyFiles,
+      "src/components/novel/monaco-diff-editor.tsx",
+    ]
 
-    for (const file of guardedFiles) {
+    for (const file of guardedLazyFiles) {
       const staticImports = collectStaticValueImportSpecifiers(file)
-      const violations = staticImports.filter((spec) => forbiddenRe.test(spec))
-      expect(violations, `${file} must not statically import Monaco/DeAi dialog chunks`).toEqual([])
+      const violations = staticImports.filter((spec) => forbiddenStaticRe.test(spec))
+      expect(violations, `${file} must not statically import lazy diff/DeAi dialog chunks`).toEqual([])
+    }
+
+    for (const file of zeroMonacoFiles) {
+      const allImports = collectAllImportSpecifiers(file)
+      const pkgViolations = allImports.filter((spec) => forbiddenMonacoPkgRe.test(spec))
+      expect(pkgViolations, `${file} must have zero @monaco-editor/react or monaco-editor imports`).toEqual([])
     }
 
     // monaco-diff-editor.tsx must use narrow sub-barrel rather than top-level @/lib/novel

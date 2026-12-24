@@ -729,3 +729,96 @@ async fn w3c5_page_reconcile_failed_page_retention_and_pending_blocker() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn manifest_only_startup_reconcile_prunes_stale_and_flags_drift() {
+    let dir = make_temp_project("manifest-reconcile");
+    let pp = dir.to_string_lossy().into_owned();
+    let manifest = |page_id: &str, chunk_index: u32| ExpectedChunkInput {
+        page_id: page_id.to_string(),
+        chunk_index,
+        chunk_text: String::new(),
+        heading_path: String::new(),
+        embedding: Vec::new(),
+    };
+
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "keep-page".into(),
+        vec![
+            chunk_input(0, "keep zero", vec![1.0, 0.0]),
+            chunk_input(1, "keep one", vec![0.0, 1.0]),
+        ],
+    )
+    .await
+    .unwrap();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "stale-page".into(),
+        vec![chunk_input(0, "stale zero", vec![0.5, 0.5])],
+    )
+    .await
+    .unwrap();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "mismatch-page".into(),
+        vec![chunk_input(0, "mismatch zero", vec![0.6, 0.8])],
+    )
+    .await
+    .unwrap();
+
+    // (a) Unchanged matching pages stay untouched with drifted == 0; (b) stale pages are deleted.
+    let report = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            manifest("keep-page", 0),
+            manifest("keep-page", 1),
+            manifest("mismatch-page", 0),
+        ],
+    )
+    .await
+    .expect("manifest-only reconcile succeeds");
+    assert!(!report.skipped);
+    assert_eq!(report.drifted, 0);
+    assert!(report.upserted_pages.is_empty());
+    assert!(report.failed_pages.is_empty());
+    assert_eq!(report.deleted_pages, vec!["stale-page".to_string()]);
+    assert_eq!(
+        report.unchanged_pages,
+        vec!["keep-page".to_string(), "mismatch-page".to_string()]
+    );
+
+    // (c) Missing and chunk-count-mismatched pages are flagged in failed_pages with drifted > 0
+    // without attempting to upsert empty vectors or corrupting existing rows.
+    let drift_report = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            manifest("keep-page", 0),
+            manifest("keep-page", 1),
+            manifest("mismatch-page", 0),
+            manifest("mismatch-page", 1),
+            manifest("missing-page", 0),
+        ],
+    )
+    .await
+    .expect("manifest-only drift report succeeds");
+    assert!(drift_report.upserted_pages.is_empty());
+    assert_eq!(drift_report.unchanged_pages, vec!["keep-page".to_string()]);
+    assert_eq!(
+        drift_report.failed_pages,
+        vec!["mismatch-page".to_string(), "missing-page".to_string()]
+    );
+    assert_eq!(drift_report.drifted, 2);
+
+    // Table remains intact and searchable after manifest-only drift detection.
+    let actual = scan_actual_chunks(&pp).await.expect("scan actual chunks");
+    assert_eq!(actual.len(), 3);
+    assert!(actual.iter().all(|c| c.page_id != "stale-page"));
+    let hits = do_vector_search_chunks(pp.clone(), vec![1.0, 0.0], 5)
+        .await
+        .expect("search intact table");
+    assert!(hits.iter().any(|h| h.page_id == "keep-page"));
+    assert!(hits.iter().any(|h| h.page_id == "mismatch-page"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

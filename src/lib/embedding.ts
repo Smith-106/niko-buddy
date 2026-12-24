@@ -38,6 +38,17 @@ import {
   resolveEmbeddingTargetDim,
 } from "@/lib/vector-index-filter"
 import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  appendManifestChunkEntries,
+  runStartupReconcileWithDriftRepair,
+  upsertPageChunksAllowingDimRebuild,
+  type EmbeddingReconcileOutcome,
+  type ExpectedChunkInputWire,
+  type PageReconcileReport,
+  type VectorReconcileReport,
+} from "./embedding-reconcile-helper"
+
+export type { VectorReconcileReport, PageReconcileReport, EmbeddingReconcileOutcome }
 
 // ── Error surfacing ──────────────────────────────────────────────────────
 
@@ -865,27 +876,6 @@ export async function embedPage(
 
 // ── 重索引对账（B4）：embedAllPages 尾部对账 ──────────────────────────────
 
-/** Rust `ReconcileReport` 的线上形态（snake_case：该结构无 serde rename_all）。 */
-export interface VectorReconcileReport {
-  upserted_pages: string[]
-  deleted_pages: string[]
-  unchanged_pages: string[]
-  failed_pages: string[]
-  drifted: number
-  pending_consumed: number
-  skipped: boolean
-}
-
-export interface PageReconcileReport {
-  deleted_pages: string[]
-  missing_pages: string[]
-  unchanged_pages: string[]
-  failed_pages: string[]
-  drifted: number
-  pending_consumed: number
-  skipped: boolean
-}
-
 function collectWikiContentFiles(nodes: FileNode[], out: Array<{ id: string; path: string }>): void {
   for (const node of nodes) {
     if (node.is_dir && node.children) {
@@ -955,26 +945,6 @@ export async function reconcileStartupVectorsOnOpen(
   return vectorReconcilePages(pp, expectedPageIds, { pruneStale: true })
 }
 
-/** `ExpectedChunkInput` 的线上形态（Rust `Deserialize` 字段名即协议名）。 */
-interface ExpectedChunkInputWire {
-  page_id: string
-  chunk_index: number
-  chunk_text: string
-  heading_path: string
-  embedding: number[]
-}
-
-/**
- * 重索引尾部对账结果：
- *  - `ran`：Rust 侧已执行，`report` 为对账报告（含 skipped 无清单分支）；
- *  - `skipped`：本次有页读取/嵌入失败，清单不完整 → 不对账，避免把失败页误判为陈旧页删除；
- *  - `failed`：对账命令本身失败（可见，不静默）。
- */
-export type EmbeddingReconcileOutcome =
-  | { status: "ran"; report: VectorReconcileReport }
-  | { status: "skipped"; failedPageIds: string[] }
-  | { status: "failed"; error: string }
-
 let lastReconcileOutcome: EmbeddingReconcileOutcome | null = null
 
 /** 最近一次 `embedAllPages` 的对账结果（无则 null）；供设置页展示，失败不静默。 */
@@ -982,12 +952,22 @@ export function getLastReconcileOutcome(): EmbeddingReconcileOutcome | null {
   return lastReconcileOutcome
 }
 
-async function upsertPageChunksAllowingDimRebuild(pp: string, pageId: string, rows: Parameters<typeof vectorUpsertChunks>[2]): Promise<void> {
-  try {
-    await vectorUpsertChunks(pp, pageId, rows)
-  } catch (err) {
-    if (!/does not match existing Float(?:16|32) table dim/i.test(toErrorMessage(err))) throw err
-  }
+async function repairDriftedPage(
+  pp: string,
+  pageId: string,
+  filePath: string,
+  cfg: EmbeddingConfig,
+  options?: { signal?: AbortSignal; offlineMode?: boolean },
+): Promise<number[] | null> {
+  if (options?.signal?.aborted) return null
+  const content = await readFile(filePath)
+  if (options?.signal?.aborted) return null
+  const { frontmatter } = parseFrontmatter(content)
+  const title = (frontmatter?.title as string | undefined)?.trim() || pageId
+  const page = await collectPageChunkRows(pp, pageId, title, content, cfg, options)
+  if (options?.signal?.aborted || page.failedChunks > 0 || page.rows.length === 0) return null
+  await upsertPageChunksAllowingDimRebuild(pp, pageId, page.rows, vectorUpsertChunks)
+  return page.rows.map((row) => row.chunkIndex)
 }
 
 export async function embedAllPages(
@@ -1004,7 +984,6 @@ export async function embedAllPages(
   }
 
   const pp = normalizePath(projectPath)
-
   const tree = await listActiveWikiTree(pp)
   if (!tree) return 0
 
@@ -1012,6 +991,7 @@ export async function embedAllPages(
   collectWikiContentFiles(tree, mdFiles)
 
   const expected: ExpectedChunkInputWire[] = []
+  const pagePathById = new Map<string, string>()
   const failedPageIds: string[] = []
   let aborted = false
   let done = 0
@@ -1020,6 +1000,7 @@ export async function embedAllPages(
     try {
       for (const file of mdFiles) {
         if (options?.signal?.aborted) { aborted = true; break }
+        pagePathById.set(file.id, file.path)
         try {
           const content = await readFile(file.path)
           const { frontmatter } = parseFrontmatter(content)
@@ -1032,16 +1013,8 @@ export async function embedAllPages(
               `[Embedding] Indexed nothing for "${file.id}" — ${page.failedChunks} chunks failed, ${page.dedupedChunks} deduped. See getLastEmbeddingError().`,
             )
           } else if (page.rows.length > 0) {
-            for (const row of page.rows) {
-              expected.push({
-                page_id: file.id,
-                chunk_index: row.chunkIndex,
-                chunk_text: row.chunkText,
-                heading_path: row.headingPath,
-                embedding: row.embedding.map((v) => Math.fround(v)),
-              })
-            }
-            await upsertPageChunksAllowingDimRebuild(pp, file.id, page.rows)
+            appendManifestChunkEntries(expected, file.id, page.rows)
+            await upsertPageChunksAllowingDimRebuild(pp, file.id, page.rows, vectorUpsertChunks)
           }
           if (fingerprintBatch.index && fingerprintBatch.pendingPages >= FINGERPRINT_BATCH_FLUSH_EVERY) {
             await fingerprintBatch.index.save(pp)
@@ -1064,18 +1037,13 @@ export async function embedAllPages(
     // 清单不完整（失败页或中止批可能只是暂时不可用）→ 本批不对账，避免误删其向量。
     lastReconcileOutcome = { status: "skipped", failedPageIds: failedPageIds.slice().sort() }
   } else {
-    try {
-      const report = await invokeTyped("vector_run_startup_reconcile", {
-        projectPath: pp,
-        expected,
-      })
-      lastReconcileOutcome = { status: "ran", report }
-    } catch (error) {
-      lastReconcileOutcome = {
-        status: "failed",
-        error: toErrorMessage(error),
-      }
-    }
+    lastReconcileOutcome = await runStartupReconcileWithDriftRepair({
+      projectPath: pp,
+      expected,
+      pagePathById,
+      signal: options?.signal,
+      repairPage: (pageId, filePath) => repairDriftedPage(pp, pageId, filePath, cfg, options),
+    })
   }
 
   return done

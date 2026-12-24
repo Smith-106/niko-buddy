@@ -4,8 +4,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
+import "@testing-library/jest-dom/vitest"
 import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import type { MonacoDiffEditorProps } from "@/components/novel/monaco-diff-editor"
 import type { ReviewRewriteEdit } from "@/lib/review-rewrite-plan"
 import { FindingCompareBody, type FindingCompareBodyProps } from "./finding-compare-body"
 
@@ -31,24 +31,10 @@ const lazyState = vi.hoisted(() => {
   }
 })
 
-vi.mock("@/components/novel/monaco-diff-editor", async () => {
+vi.mock("@/components/novel/monaco-diff-editor", async (importOriginal) => {
   lazyState.markLoaded()
   await lazyState.waitReady()
-  return {
-    MonacoDiffEditor: ({ original, modified, onModifiedChange }: MonacoDiffEditorProps) => (
-      <div data-testid="lazy-monaco-editor">
-        <span data-testid="lazy-monaco-original">{original}</span>
-        <span data-testid="lazy-monaco-modified">{modified}</span>
-        <button
-          type="button"
-          data-testid="lazy-monaco-edit"
-          onClick={() => onModifiedChange?.("精修后的新文本")}
-        >
-          edit
-        </button>
-      </div>
-    ),
-  }
+  return importOriginal<typeof import("@/components/novel/monaco-diff-editor")>()
 })
 
 const SAMPLE_EDITS: readonly ReviewRewriteEdit[] = [
@@ -69,7 +55,7 @@ function makeProps(overrides: Partial<FindingCompareBodyProps> = {}): FindingCom
   }
 }
 
-describe("FindingCompareBody (REV2-038 lazy MonacoDiffEditor)", () => {
+describe("FindingCompareBody (REV2-038 lazy lightweight DiffEditor)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
@@ -78,9 +64,9 @@ describe("FindingCompareBody (REV2-038 lazy MonacoDiffEditor)", () => {
     cleanup()
   })
 
-  it("does not load monaco-diff-editor chunk while in default prose mode, and shows Suspense fallback until resolved in monaco mode", async () => {
+  it("does not load monaco-diff-editor chunk while in default prose mode, and renders real lightweight diff editor after resolving in monaco mode", async () => {
     const onModifiedChange = vi.fn()
-    const { rerender } = render(
+    const { rerender, container } = render(
       <FindingCompareBody {...makeProps({ compareMode: "prose", onModifiedChange })} />,
     )
 
@@ -95,20 +81,27 @@ describe("FindingCompareBody (REV2-038 lazy MonacoDiffEditor)", () => {
     // 显式切换到 monaco 模式：触发懒加载并展示 Suspense fallback
     rerender(<FindingCompareBody {...makeProps({ compareMode: "monaco", onModifiedChange })} />)
     expect(screen.getByTestId("finding-diff-monaco-loading")).toBeInTheDocument()
-    expect(screen.queryByTestId("lazy-monaco-editor")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("lightweight-diff-editor")).not.toBeInTheDocument()
     await waitFor(() => expect(lazyState.loaderCalls).toBe(1))
     expect(screen.getByTestId("finding-diff-monaco-loading")).toBeInTheDocument()
 
-    // 动态模块加载完成后挂载 MonacoDiffEditor 并透传回调
+    // 动态模块加载完成后挂载真实轻量 DiffEditor，展示差异高亮并透传编辑回调
     await act(async () => {
       lazyState.release()
       await Promise.resolve()
     })
 
-    expect(await screen.findByTestId("lazy-monaco-editor")).toBeInTheDocument()
-    expect(screen.getByTestId("lazy-monaco-original")).toHaveTextContent("旧段落内容")
-    expect(screen.getByTestId("lazy-monaco-modified")).toHaveTextContent("新段落内容")
-    fireEvent.click(screen.getByTestId("lazy-monaco-edit"))
+    const editor = await screen.findByTestId("lightweight-diff-editor", undefined, { timeout: 10000 })
+    expect(editor).toBeInTheDocument()
+    expect(editor).toHaveAttribute("data-view-mode", "side-by-side")
+    expect(editor).toHaveAttribute("data-readonly", "false")
+    expect(screen.getByTestId("diff-stats-added")).toHaveTextContent("+1")
+    expect(screen.getByTestId("diff-stats-removed")).toHaveTextContent("-1")
+    expect(container.querySelector("del")?.textContent).toBe("旧")
+    expect(container.querySelector("ins")?.textContent).toBe("新")
+
+    const textarea = screen.getByTestId("diff-modified-textarea")
+    fireEvent.change(textarea, { target: { value: "精修后的新文本" } })
     expect(onModifiedChange).toHaveBeenCalledWith("精修后的新文本")
   })
 })

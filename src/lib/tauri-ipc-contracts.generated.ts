@@ -779,9 +779,9 @@ export interface EpubMeta {
 export interface ExpectedChunkInput {
   "page_id": string
   "chunk_index": number
-  "chunk_text": string
-  "heading_path": string
-  "embedding": number[]
+  "chunk_text"?: string
+  "heading_path"?: string
+  "embedding"?: number[]
 }
 
 export interface ExportParams {

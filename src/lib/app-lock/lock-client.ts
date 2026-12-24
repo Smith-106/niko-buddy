@@ -83,6 +83,10 @@ export async function vaultGetSecret(key: string): Promise<string | null> {
   return invokeTyped("vault_get_secret", { key });
 }
 
+export async function vaultHasSecret(key: string): Promise<boolean> {
+  return Boolean(await invokeTyped("vault_has_secret", { key }));
+}
+
 export async function vaultHasAnyLlmKey(extraKeys?: string[]): Promise<boolean> {
   return extraKeys && extraKeys.length > 0
     ? invokeTyped("vault_has_any_llm_key", { extraKeys })

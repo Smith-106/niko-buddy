@@ -834,6 +834,18 @@ export async function setRustAirGapMode(enabled: boolean): Promise<boolean> {
   return await invokeTyped("set_air_gap_mode", { enabled })
 }
 
+/**
+ * Query whether the Rust `safe_http` physical air-gap gate is currently active.
+ * Returns `false` outside Tauri environments.
+ */
+export async function getRustAirGapMode(): Promise<boolean> {
+  if (!hasRustSafeHttpBridge()) {
+    return false
+  }
+  const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
+  return Boolean(await invokeTyped("get_air_gap_mode"))
+}
+
 /** Clear the cached fetch promise (test helper). */
 export function resetHttpFetchForTests(): void {
   cachedFetchPromise = null

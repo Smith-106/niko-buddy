@@ -200,6 +200,33 @@ async function readChapterIndexEntry(file: { name: string; path: string }): Prom
   return { name: file.name, path: file.path, byName, byFrontmatter, byTitle, isFinal }
 }
 
+const CHAPTER_INDEX_READ_CONCURRENCY = 8
+
+/**
+ * 以有界并发度并行映射数组并严格保持输入顺序。
+ * MIT licensed implementation.
+ */
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIndex
+      if (idx >= items.length) return
+      nextIndex += 1
+      results[idx] = await mapper(items[idx], idx)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 /**
  * 构建指定项目的章节元数据索引（一次 listDirectory + 每章一次 readFile）。
  * MIT licensed implementation.
@@ -207,8 +234,13 @@ async function readChapterIndexEntry(file: { name: string; path: string }): Prom
 async function loadChapterIndex(projectPath: string): Promise<ChapterIndex> {
   const tree = await listDirectory(`${projectPath}/wiki/chapters`)
   const files = flattenMdFiles(tree)
-  // PAT-IM1（ISS-20260709-024）：章节文件彼此独立，并行读取后按目录顺序回填。
-  const entries = await Promise.all(files.map((file) => readChapterIndexEntry(file)))
+  // PAT-IM1（ISS-20260709-024）：章节文件彼此独立，按有界并发度（<=8）并行读取并严格按目录顺序回填，
+  // 防止 500–2000 章大型长篇一次性并发打满 Tauri IPC 与文件描述符。
+  const entries = await mapWithBoundedConcurrency(
+    files,
+    CHAPTER_INDEX_READ_CONCURRENCY,
+    (file) => readChapterIndexEntry(file),
+  )
   return { entries }
 }
 

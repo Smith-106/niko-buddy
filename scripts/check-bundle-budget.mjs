@@ -19,14 +19,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 export const DEFAULT_BUNDLE_BUDGET = {
   /** Max gzipped size of all entry-linked JS modules referenced by dist/index.html (KiB). Baseline v2.48.2: ~445 KiB. */
   maxEntryJsGzipKiB: 495,
-  /** Max gzipped size of any single JS chunk under dist/assets/ (KiB). Baseline monaco-vendor: ~577 KiB. */
-  maxSingleJsChunkGzipKiB: 620,
-  /** Max gzipped size of any non-vendor business JS chunk under dist/assets/ (KiB). Baseline canon-dual-write (post pinyin-vendor split): ~464 KiB. */
+  /** Max gzipped size of any single JS chunk under dist/assets/ (KiB). Post-Monaco baseline canon-dual-write: ~481 KiB (mermaid-vendor: ~473 KiB). */
+  maxSingleJsChunkGzipKiB: 530,
+  /** Max gzipped size of any non-vendor business JS chunk under dist/assets/ (KiB). Baseline canon-dual-write (post pinyin-vendor split): ~481 KiB. */
   maxBusinessJsChunkGzipKiB: 490,
-  /** Max total gzipped size of all JS assets under dist/assets/ (KiB). Baseline: ~5655 KiB. */
-  maxTotalJsGzipKiB: 5_950,
-  /** Max total gzipped size of all CSS assets under dist/assets/ (KiB). Baseline: ~48 KiB. */
-  maxTotalCssGzipKiB: 65,
+  /** Max total gzipped size of all JS assets under dist/assets/ (KiB). Post-Monaco baseline: ~5435 KiB (locks out ~577 KiB monaco-vendor). */
+  maxTotalJsGzipKiB: 5_750,
+  /** Max total gzipped size of all CSS assets under dist/assets/ (KiB). Post-Monaco baseline: ~37.4 KiB. */
+  maxTotalCssGzipKiB: 48,
   /** Max raw size of any single non-JS/CSS static asset under dist/assets/ (KiB). Baseline KaTeX font: ~62 KiB (logo compressed 954 -> 9.2 KiB). */
   maxStaticAssetKiB: 100,
 }

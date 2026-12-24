@@ -116,14 +116,14 @@ describe("embedAllPages 尾部对账（B4）", () => {
     expect(args.projectPath).toBe("/P")
     expect(args.expected.length).toBeGreaterThan(0)
 
-    // 两个内容页都在清单内；每一行都带完整重投放载荷。
+    // 两个内容页都在清单内；每一行仅携带轻量定位清单（零正文、零 Float32 向量）。
     const expectedByPage = new Map<string, number[]>()
     for (const row of args.expected) {
       expect(typeof row.page_id).toBe("string")
       expect(typeof row.chunk_index).toBe("number")
-      expect(row.chunk_text.length).toBeGreaterThan(0)
-      expect(typeof row.heading_path).toBe("string")
-      expect(Array.isArray(row.embedding)).toBe(true)
+      expect(row.chunk_text).toBe("")
+      expect(row.heading_path).toBe("")
+      expect(row.embedding).toEqual([])
       const bucket = expectedByPage.get(row.page_id) ?? []
       bucket.push(row.chunk_index)
       expectedByPage.set(row.page_id, bucket)
@@ -249,5 +249,103 @@ describe("embedAllPages 尾部对账（B4）", () => {
       loadSpy.mockRestore()
       saveSpy.mockRestore()
     }
+  })
+
+  it("W5A: 检测到漂移 failed_pages 时仅定向重嵌补写漂移页并二次轻量对账收敛", async () => {
+    let reconcileCalls = 0
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vector_run_startup_reconcile") {
+        reconcileCalls += 1
+        if (reconcileCalls === 1) {
+          return { ...REPORT, unchanged_pages: ["alpha"], failed_pages: ["beta"], drifted: 1 }
+        }
+        return { ...REPORT, unchanged_pages: ["alpha", "beta"], failed_pages: [], drifted: 0 }
+      }
+      return undefined
+    })
+
+    expect(await embedAllPages("/P", cfg())).toBe(2)
+
+    const upsertedPages = invokeMock.mock.calls
+      .filter((call) => call[0] === "vector_upsert_chunks")
+      .map((call) => (call[1] as { pageId: string }).pageId)
+    // 初次全量写入 alpha + beta，漂移修复仅补写 beta（不重复写入未漂移的 alpha）
+    expect(upsertedPages).toEqual(["alpha", "beta", "beta"])
+
+    const reconcileCallsArgs = invokeMock.mock.calls.filter(
+      (call) => call[0] === "vector_run_startup_reconcile",
+    )
+    expect(reconcileCallsArgs).toHaveLength(2)
+    for (const call of reconcileCallsArgs) {
+      const payload = call[1] as {
+        expected: Array<{ chunk_text: string; heading_path: string; embedding: number[] }>
+      }
+      expect(payload.expected.length).toBeGreaterThan(0)
+      for (const row of payload.expected) {
+        expect(row.chunk_text).toBe("")
+        expect(row.heading_path).toBe("")
+        expect(row.embedding).toEqual([])
+      }
+    }
+
+    const outcome = getLastReconcileOutcome()
+    expect(outcome?.status).toBe("ran")
+    if (outcome?.status === "ran") {
+      expect(outcome.report.drifted).toBe(0)
+      expect(outcome.report.failed_pages).toEqual([])
+    }
+  })
+
+  it("W5A: failed_pages 仅含非本次扫描页（如删除失败的陈旧页）时不触发无效补写或二次对账", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vector_run_startup_reconcile") {
+        return { ...REPORT, failed_pages: ["stale-locked-page"], drifted: 1 }
+      }
+      return undefined
+    })
+
+    expect(await embedAllPages("/P", cfg())).toBe(2)
+
+    const upserts = invokeMock.mock.calls.filter((call) => call[0] === "vector_upsert_chunks")
+    const reconciles = invokeMock.mock.calls.filter(
+      (call) => call[0] === "vector_run_startup_reconcile",
+    )
+    expect(upserts).toHaveLength(2)
+    expect(reconciles).toHaveLength(1)
+    const outcome = getLastReconcileOutcome()
+    expect(outcome?.status).toBe("ran")
+    if (outcome?.status === "ran") {
+      expect(outcome.report.drifted).toBe(1)
+      expect(outcome.report.failed_pages).toEqual(["stale-locked-page"])
+    }
+  })
+
+  it("W5A: 维度不匹配时仅对触发页发送完整向量原子重建表，尾部仍走零向量轻量清单", async () => {
+    let firstUpsert = true
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vector_upsert_chunks" && firstUpsert) {
+        firstUpsert = false
+        throw new Error("Embedding dim 2 does not match existing Float16 table dim 4")
+      }
+      if (cmd === "vector_run_startup_reconcile") return { ...REPORT }
+      return undefined
+    })
+
+    expect(await embedAllPages("/P", cfg())).toBe(2)
+
+    const reconciles = invokeMock.mock.calls.filter(
+      (call) => call[0] === "vector_run_startup_reconcile",
+    )
+    expect(reconciles).toHaveLength(2)
+    const rebuildPayload = reconciles[0][1] as {
+      expected: Array<{ page_id: string; embedding: number[] }>
+    }
+    expect(rebuildPayload.expected.every((r) => r.page_id === "alpha" && r.embedding.length === 2)).toBe(true)
+
+    const tailPayload = reconciles[1][1] as {
+      expected: Array<{ page_id: string; chunk_text: string; embedding: number[] }>
+    }
+    expect(new Set(tailPayload.expected.map((r) => r.page_id))).toEqual(new Set(["alpha", "beta"]))
+    expect(tailPayload.expected.every((r) => r.chunk_text === "" && r.embedding.length === 0)).toBe(true)
   })
 })

@@ -326,3 +326,27 @@ async fn w3c4_update_reconcile_pending_async_and_blocked_parent_error() {
     let _ = std::fs::remove_dir_all(&ok_dir);
     let _ = std::fs::remove_dir_all(&err_dir);
 }
+
+#[test]
+fn expected_chunk_input_serde_defaults_and_manifest_only_detection() {
+    let manifest: ExpectedChunkInput =
+        serde_json::from_str(r#"{"page_id":"p1","chunk_index":2}"#).expect("manifest json");
+    assert_eq!(manifest.page_id, "p1");
+    assert_eq!(manifest.chunk_index, 2);
+    assert!(manifest.chunk_text.is_empty());
+    assert!(manifest.heading_path.is_empty());
+    assert!(manifest.embedding.is_empty());
+
+    let full = ExpectedChunkInput {
+        page_id: "p1".into(),
+        chunk_index: 0,
+        chunk_text: "body".into(),
+        heading_path: "# H".into(),
+        embedding: vec![0.5, 0.5],
+    };
+
+    assert!(!is_manifest_only_chunk_set(&[]));
+    assert!(!is_manifest_only_chunk_set(&[&full]));
+    assert!(is_manifest_only_chunk_set(&[&manifest]));
+    assert!(is_manifest_only_chunk_set(&[&full, &manifest]));
+}

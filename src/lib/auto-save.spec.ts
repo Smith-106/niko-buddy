@@ -2,11 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { __resetLifecycleFlushesForTest, runLifecycleFlushes } from "./lifecycle-flush"
 
 const mocks = vi.hoisted(() => {
-  let reviewListener: ((state: { items: unknown[] }) => void) | null = null
+  let reviewListener: ((state: { items: unknown[] }, prevState?: { items: unknown[] }) => void) | null = null
   let chatListener: ((state: {
     streamingContents: Record<string, string>
     conversations: unknown[]
     messages: unknown[]
+    maxHistoryMessages?: number
+  }, prevState?: {
+    streamingContents: Record<string, string>
+    conversations: unknown[]
+    messages: unknown[]
+    maxHistoryMessages?: number
   }) => void) | null = null
   return {
     reviewListener: () => reviewListener,
@@ -595,5 +601,193 @@ describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
     cleanup()
+  })
+})
+
+describe("W5A 增量指纹缓存与主线程性能", () => {
+  it("2000 条未变消息在 10s checkpoint 与追加单条消息时复用 WeakMap 缓存，不做全量 JSON.stringify", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+
+    const conv = {
+      id: "c1",
+      title: "长篇主线",
+      createdAt: 1,
+      updatedAt: 1,
+      deAiMode: false,
+      inputDraft: "",
+    }
+    const messages = Array.from({ length: 2000 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `第 ${i} 段正文内容`.repeat(20),
+      timestamp: 1000 + i,
+      conversationId: "c1",
+    }))
+    mocks.chatConvs = [conv]
+    mocks.chatMsgs = messages
+    mocks.chatStreaming = { c1: "streaming-token" }
+
+    const stringifySpy = vi.spyOn(JSON, "stringify")
+    try {
+      // 1) 首次 10s checkpoint：计算 2000 条消息 + 1 个会话的摘要并落盘
+      mocks.chatListener()?.({
+        streamingContents: mocks.chatStreaming,
+        conversations: mocks.chatConvs,
+        messages: mocks.chatMsgs,
+      })
+      await vi.advanceTimersByTimeAsync(10_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+      // 2) 下一次 10s checkpoint（消息与会话均未变）：命中 WeakMap 缓存，零次 JSON.stringify 且跳过写盘
+      stringifySpy.mockClear()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(stringifySpy).toHaveBeenCalledTimes(0)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+      // 3) 仅追加 1 条新消息（其余 2000 条保持引用不变）：仅对新增的 1 条消息调用 JSON.stringify，并触发落盘
+      const appendedMsg = {
+        id: "m-2000",
+        role: "assistant",
+        content: "新提交的章节段落",
+        timestamp: 3000,
+        conversationId: "c1",
+      }
+      mocks.chatMsgs = [...messages, appendedMsg]
+      stringifySpy.mockClear()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(stringifySpy).toHaveBeenCalledTimes(1)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
+    } finally {
+      stringifySpy.mockRestore()
+      cleanup()
+    }
+  })
+
+  it("仅修改 conversation.inputDraft 时仍跳过写盘且不重复序列化海量消息", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+
+    const conv1 = {
+      id: "c1",
+      title: "会话1",
+      createdAt: 1,
+      updatedAt: 1,
+      deAiMode: false,
+      inputDraft: "",
+    }
+    const messages = Array.from({ length: 500 }, (_, i) => ({
+      id: `m-${i}`,
+      role: "assistant",
+      content: `历史消息 ${i}`,
+      timestamp: i,
+      conversationId: "c1",
+    }))
+    mocks.chatConvs = [conv1]
+    mocks.chatMsgs = messages
+    mocks.chatStreaming = {}
+
+    const prevState = {
+      streamingContents: {},
+      conversations: [conv1],
+      messages,
+      maxHistoryMessages: 50,
+    }
+    mocks.chatListener()?.(prevState)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+    const stringifySpy = vi.spyOn(JSON, "stringify")
+    try {
+      // (a) 带 prevState：arePersistedConversationsEqual 识别仅 inputDraft 变更，直接早退
+      const convDraftA = { ...conv1, inputDraft: "正在输入的草稿 A" }
+      mocks.chatConvs = [convDraftA]
+      mocks.chatListener()?.(
+        {
+          streamingContents: {},
+          conversations: [convDraftA],
+          messages,
+          maxHistoryMessages: 50,
+        },
+        prevState,
+      )
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+      expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(2)
+
+      // (b) 不带 prevState：computeChatFingerprint 仍排除 inputDraft 且消息全命中缓存
+      stringifySpy.mockClear()
+      const convDraftB = { ...conv1, inputDraft: "正在输入的草稿 B" }
+      mocks.chatConvs = [convDraftB]
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: [convDraftB],
+        messages,
+        maxHistoryMessages: 50,
+      })
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+      expect(stringifySpy).toHaveBeenCalledTimes(1)
+    } finally {
+      stringifySpy.mockRestore()
+      cleanup()
+    }
+  })
+
+  it("新增、不可变替换或原地修改 review item / message 均可靠改变指纹并触发保存", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+
+    const r1 = { id: "r1", title: "冲突1", resolved: false, status: "open" }
+    const r2 = { id: "r2", title: "冲突2", resolved: false, status: "open" }
+    mocks.reviewItems = [r1, r2]
+    mocks.reviewListener()?.({ items: mocks.reviewItems })
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(1)
+
+    // 1) 不可变替换单条 item（仅重新序列化被替换的 1 条）
+    const stringifySpy = vi.spyOn(JSON, "stringify")
+    try {
+      const r2Resolved = { ...r2, resolved: true, resolvedAction: "accept" }
+      mocks.reviewItems = [r1, r2Resolved]
+      mocks.reviewListener()?.({ items: mocks.reviewItems })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
+      expect(stringifySpy).toHaveBeenCalledTimes(1)
+
+      // 2) 原地修改标量字段 + 新数组引用：标量守卫检测到变化并重新触发保存
+      stringifySpy.mockClear()
+      r1.status = "dismissed"
+      mocks.reviewItems = [r1, r2Resolved]
+      mocks.reviewListener()?.({ items: mocks.reviewItems })
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(mocks.saveReviewItems).toHaveBeenCalledTimes(3)
+      expect(stringifySpy).toHaveBeenCalledTimes(1)
+
+      // 3) 原地修改消息 content 也能被检测并触发聊天保存
+      const msg = { id: "m1", content: "初稿", timestamp: 1 }
+      mocks.chatConvs = [{ id: "c1", title: "主线" }]
+      mocks.chatMsgs = [msg]
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: mocks.chatMsgs,
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+      msg.content = "修订稿"
+      mocks.chatMsgs = [msg]
+      mocks.chatListener()?.({
+        streamingContents: {},
+        conversations: mocks.chatConvs,
+        messages: mocks.chatMsgs,
+      })
+      await vi.advanceTimersByTimeAsync(2_100)
+      expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
+    } finally {
+      stringifySpy.mockRestore()
+      cleanup()
+    }
   })
 })

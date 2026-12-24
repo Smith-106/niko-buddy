@@ -7994,7 +7994,7 @@
     "originalHeading": "Original",
     "modifiedHeading": "Modified",
     "modeProseDiff": "Prose Diff",
-    "modeMonacoEdit": "Edit in Monaco"
+    "modeMonacoEdit": "Edit Diff"
   },
   "titleBar": {
     "decreaseFont": "Decrease font size",
@@ -12078,5 +12078,17 @@
     "bannerViewAndUpdate": "View & Update",
     "bannerDismiss": "Dismiss this version",
     "openReleasesFailed": "Failed to open releases page: {{error}}"
+  },
+  "diffEditor": {
+    "sideBySide": "Side-by-Side",
+    "unified": "Unified",
+    "editMode": "Edit Modified",
+    "exitEditMode": "Hide Editor",
+    "originalHeading": "Original",
+    "modifiedHeading": "Modified",
+    "modifiedEditorLabel": "Edit modified content",
+    "noChanges": "No differences between original and modified.",
+    "readOnlyBadge": "Read-only",
+    "viewModeAria": "Diff view mode"
   }
 }

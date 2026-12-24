@@ -34,13 +34,59 @@ let lastSavedChatFingerprint: string | null = null
 let pendingChatFingerprint: string | null = null
 let autoSaveEpoch = 0
 
-function hashText(input: string): string {
-  let h = 0x811c9dc5
+interface CachedItemDigest {
+  digest: string
+  id: unknown
+  content: unknown
+  title: unknown
+  description: unknown
+  status: unknown
+  resolved: unknown
+  resolvedAction: unknown
+  discarded: unknown
+  updatedAt: unknown
+  timestamp: unknown
+  references: unknown
+  options: unknown
+  affectedPages: unknown
+  searchQueries: unknown
+}
+
+interface CachedConversationDigest {
+  digest: string
+  id: unknown
+  title: unknown
+  createdAt: unknown
+  updatedAt: unknown
+  deAiMode: unknown
+}
+
+const itemDigestCache = new WeakMap<object, CachedItemDigest>()
+const conversationDigestCache = new WeakMap<object, CachedConversationDigest>()
+
+function mixHashText(state: { h1: number; h2: number }, input: string): void {
+  let h1 = state.h1
+  let h2 = state.h2
   for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
+    const code = input.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= code + ((i & 0xff) << 8)
+    h2 = Math.imul(h2, 0x85ebca6b)
   }
-  return `${input.length}:${(h >>> 0).toString(36)}`
+  // 域分隔符，避免跨元素拼接产生边界碰撞
+  h1 ^= 0x1f
+  h1 = Math.imul(h1, 0x01000193)
+  h2 ^= 0x1f
+  h2 = Math.imul(h2, 0x85ebca6b)
+  state.h1 = h1
+  state.h2 = h2
+}
+
+function hashText(input: string): string {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b1 }
+  mixHashText(state, input)
+  return `${input.length}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
 }
 
 function serializePersistedRecordWithoutDraft(item: unknown): string {
@@ -54,6 +100,92 @@ function serializePersistedRecordWithoutDraft(item: unknown): string {
   return JSON.stringify(normalized)
 }
 
+function getItemDigest(item: unknown): string {
+  if (!item || typeof item !== "object") {
+    return hashText(JSON.stringify(item) ?? "undefined")
+  }
+  const record = item as Record<string, unknown>
+  const cached = itemDigestCache.get(record)
+  if (
+    cached
+    && record.id === cached.id
+    && record.content === cached.content
+    && record.title === cached.title
+    && record.description === cached.description
+    && record.status === cached.status
+    && record.resolved === cached.resolved
+    && record.resolvedAction === cached.resolvedAction
+    && record.discarded === cached.discarded
+    && record.updatedAt === cached.updatedAt
+    && record.timestamp === cached.timestamp
+    && record.references === cached.references
+    && record.options === cached.options
+    && record.affectedPages === cached.affectedPages
+    && record.searchQueries === cached.searchQueries
+  ) {
+    return cached.digest
+  }
+  const digest = hashText(JSON.stringify(record) ?? "undefined")
+  itemDigestCache.set(record, {
+    digest,
+    id: record.id,
+    content: record.content,
+    title: record.title,
+    description: record.description,
+    status: record.status,
+    resolved: record.resolved,
+    resolvedAction: record.resolvedAction,
+    discarded: record.discarded,
+    updatedAt: record.updatedAt,
+    timestamp: record.timestamp,
+    references: record.references,
+    options: record.options,
+    affectedPages: record.affectedPages,
+    searchQueries: record.searchQueries,
+  })
+  return digest
+}
+
+function getConversationDigest(item: unknown): string {
+  if (!item || typeof item !== "object") {
+    return hashText(String(item))
+  }
+  const record = item as Record<string, unknown>
+  const cached = conversationDigestCache.get(record)
+  if (
+    cached
+    && record.id === cached.id
+    && record.title === cached.title
+    && record.createdAt === cached.createdAt
+    && record.updatedAt === cached.updatedAt
+    && record.deAiMode === cached.deAiMode
+  ) {
+    return cached.digest
+  }
+  const digest = hashText(serializePersistedRecordWithoutDraft(record))
+  conversationDigestCache.set(record, {
+    digest,
+    id: record.id,
+    title: record.title,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    deAiMode: record.deAiMode,
+  })
+  return digest
+}
+
+function computeCollectionDigest(
+  items: readonly unknown[],
+  getElementDigest: (item: unknown) => string,
+): string {
+  if (items.length === 0) return "0:0:0"
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b1 }
+  for (let i = 0; i < items.length; i += 1) {
+    mixHashText(state, getElementDigest(items[i]))
+  }
+  return `${items.length}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
+}
+
 function arePersistedConversationsEqual(
   prev: readonly unknown[] | undefined,
   next: readonly unknown[],
@@ -63,7 +195,7 @@ function arePersistedConversationsEqual(
   if (prev.length !== next.length) return false
   for (let i = 0; i < prev.length; i += 1) {
     if (prev[i] === next[i]) continue
-    if (serializePersistedRecordWithoutDraft(prev[i]) !== serializePersistedRecordWithoutDraft(next[i])) {
+    if (getConversationDigest(prev[i]) !== getConversationDigest(next[i])) {
       return false
     }
   }
@@ -71,7 +203,7 @@ function arePersistedConversationsEqual(
 }
 
 function computeReviewFingerprint(projectPath: string, items: readonly unknown[]): string {
-  return `${projectPath}::${hashText(JSON.stringify(items))}`
+  return `${projectPath}::${computeCollectionDigest(items, getItemDigest)}`
 }
 
 function computeChatFingerprint(
@@ -80,9 +212,9 @@ function computeChatFingerprint(
   messages: readonly unknown[],
   maxHistoryMessages: number | undefined,
 ): string {
-  const convSig = conversations.map(serializePersistedRecordWithoutDraft).join("\u001f")
-  const msgSig = JSON.stringify(messages)
-  return `${projectPath}::${maxHistoryMessages ?? ""}::${hashText(convSig)}::${hashText(msgSig)}`
+  const convSig = computeCollectionDigest(conversations, getConversationDigest)
+  const msgSig = computeCollectionDigest(messages, getItemDigest)
+  return `${projectPath}::${maxHistoryMessages ?? ""}::${convSig}::${msgSig}`
 }
 
 function resetAutoSaveFingerprints(): void {

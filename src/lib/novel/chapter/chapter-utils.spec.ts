@@ -398,6 +398,54 @@ describe("project-scoped chapter index cache (ISS-20260724-005)", () => {
     fsMocks.readFile.mockResolvedValue("没有 frontmatter 的纯正文。")
     await expect(getNextChapterNumber("E:/Novel")).resolves.toBe(2)
   })
+
+  it("W5A: bounds loadChapterIndex readFile concurrency to <= 8 across 24 chapters while preserving exact file order", async () => {
+    const nodes = [
+      chapterNode("chapter-001-a.md"),
+      chapterNode("chapter-001-b.md"),
+      ...Array.from({ length: 22 }, (_, i) =>
+        chapterNode(`chapter-${String(i + 2).padStart(3, "0")}.md`),
+      ),
+    ]
+    fsMocks.listDirectory.mockResolvedValue(nodes)
+
+    let inflight = 0
+    let peakInflight = 0
+    const finishedOrder: string[] = []
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      inflight += 1
+      if (inflight > peakInflight) peakInflight = inflight
+      try {
+        // 让排序靠前的 chapter-001-a.md 晚于 chapter-001-b.md 完成，验证索引仍严格按 files 顺序回填
+        const delayMs = path.endsWith("chapter-001-a.md")
+          ? 24
+          : path.endsWith("chapter-001-b.md")
+            ? 1
+            : 4
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+        finishedOrder.push(path)
+        if (path.includes("chapter-001-")) {
+          return "---\nchapter_number: 1\nchapter_status: draft\n---\n# 第1章\n"
+        }
+        return chapterContent(numberFromPath(path))
+      } finally {
+        inflight -= 1
+      }
+    })
+
+    await expect(getNextChapterNumber("E:/Novel")).resolves.toBe(24)
+    expect(fsMocks.readFile).toHaveBeenCalledTimes(24)
+    expect(peakInflight).toBeLessThanOrEqual(8)
+    expect(peakInflight).toBe(8)
+
+    // 确认 chapter-001-b 确实先于 chapter-001-a 完成，但目录顺序中前者仍是 chapter-001-a
+    const idxA = finishedOrder.findIndex((p) => p.endsWith("chapter-001-a.md"))
+    const idxB = finishedOrder.findIndex((p) => p.endsWith("chapter-001-b.md"))
+    expect(idxB).toBeLessThan(idxA)
+    await expect(findChapterFileByNumber("E:/Novel", 1)).resolves.toBe(
+      "E:/Novel/wiki/chapters/chapter-001-a.md",
+    )
+  })
 })
 
 describe("ensureString / formatStageThinking", () => {

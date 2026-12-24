@@ -152,13 +152,26 @@ pub fn reconcile_chunks(expected: &[ExpectedChunk], actual: &[ActualChunk]) -> R
 /// Full expected chunk payload for the startup reconcile executor. The pure
 /// `reconcile_chunks` decides on identities; `run_startup_reconcile` needs
 /// the payload (text / heading / embedding) to re-provision pages.
+///
+/// Manifest-only callers (e.g. `embedAllPages` tail reconcile) may omit
+/// `chunk_text`, `heading_path`, and `embedding` (defaulting to empty) to avoid
+/// shipping tens of megabytes of Float32 vectors across IPC.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExpectedChunkInput {
     pub page_id: String,
     pub chunk_index: u32,
+    #[serde(default)]
     pub chunk_text: String,
+    #[serde(default)]
     pub heading_path: String,
+    #[serde(default)]
     pub embedding: Vec<f32>,
+}
+
+/// Returns `true` when any expected chunk in the page slice omits its embedding
+/// vector (lightweight manifest-only reconcile payload).
+pub(crate) fn is_manifest_only_chunk_set(chunks: &[&ExpectedChunkInput]) -> bool {
+    chunks.iter().any(|c| c.embedding.is_empty())
 }
 
 pub(crate) fn chunk_input_to_upsert(c: &ExpectedChunkInput) -> ChunkUpsertInput {

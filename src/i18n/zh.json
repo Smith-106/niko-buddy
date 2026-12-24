@@ -7994,7 +7994,7 @@
     "originalHeading": "原稿",
     "modifiedHeading": "改写稿",
     "modeProseDiff": "中文段落对照",
-    "modeMonacoEdit": "精修编辑 (Monaco)"
+    "modeMonacoEdit": "精修编辑"
   },
   "titleBar": {
     "decreaseFont": "减小字号",
@@ -12078,5 +12078,17 @@
     "bannerViewAndUpdate": "立即查看与更新",
     "bannerDismiss": "忽略此版本提醒",
     "openReleasesFailed": "无法打开下载页面：{{error}}"
+  },
+  "diffEditor": {
+    "sideBySide": "并排对比",
+    "unified": "统一视图",
+    "editMode": "编辑改写",
+    "exitEditMode": "收起编辑",
+    "originalHeading": "原稿",
+    "modifiedHeading": "修改后",
+    "modifiedEditorLabel": "编辑修改后内容",
+    "noChanges": "两版内容完全一致，无差异。",
+    "readOnlyBadge": "只读",
+    "viewModeAria": "差异视图模式"
   }
 }

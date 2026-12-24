@@ -17,6 +17,7 @@ import {
   lockState,
   setPassphrase,
   vaultHasAnyLlmKey,
+  vaultHasSecret,
   type LockState,
 } from "@/lib/app-lock/lock-client"
 import {
@@ -184,7 +185,9 @@ function collectCustomProviderVaultKeys(): string[] {
 async function probeVaultApiKeyPresence(): Promise<boolean | null> {
   try {
     const extraKeys = collectCustomProviderVaultKeys()
-    return await vaultHasAnyLlmKey(extraKeys)
+    const hasLlmKey = await vaultHasAnyLlmKey(extraKeys)
+    if (hasLlmKey) return true
+    return await vaultHasSecret(buildVaultSecretKey("embeddingConfig", "apiKey"))
   } catch (err) {
     logger.warn("AppLockSection", "vault_has_any_llm_key check failed", {
       error: toErrorMessage(err),

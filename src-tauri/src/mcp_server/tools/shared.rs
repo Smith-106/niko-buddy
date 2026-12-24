@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
+use crate::mcp_server::native_read_offload;
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::session::{SessionRegistry, SessionScope, ToolNamingStyle, ToolProfile};
 use crate::mcp_server::state_bridge::{self, StateBridgeState, StateQuery};
@@ -214,14 +215,28 @@ impl ToolContext {
         &self,
         query: StateQuery,
     ) -> Result<Value, ToolError> {
-        let emitter = self.event_emitter()?;
+        let emitter = match self.event_emitter() {
+            Ok(e) => e,
+            Err(e) => return native_read_offload::fallback_ctx(self, &query, e, false).await,
+        };
+        let fallback_query = if native_read_offload::supports_native_read_offload(&query.op) {
+            Some(query.clone())
+        } else {
+            None
+        };
         let bridge = self.bridge.clone();
         let mut send_dyn = |q: StateQuery| -> ToolFuture<'static, Result<Value, String>> {
             let emitter = Arc::clone(&emitter);
             let bridge = bridge.clone();
             Box::pin(async move { state_bridge::request_with_emitter(emitter, &bridge, q).await })
         };
-        self.bridge_query_with_dyn(query, &mut send_dyn).await
+        match self.bridge_query_with_dyn(query, &mut send_dyn).await {
+            Ok(val) => Ok(val),
+            Err(e) => match fallback_query {
+                Some(q) => native_read_offload::fallback_ctx(self, &q, e, true).await,
+                None => Err(e),
+            },
+        }
     }
 
     #[cfg(test)]

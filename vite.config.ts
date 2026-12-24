@@ -19,7 +19,7 @@ const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "packa
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|echarts-vendor|cytoscape-vendor|mermaid-vendor|pinyin-vendor|web-novel-craft-data|character-aura-data|canon|community-summary|thrill-echarts)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
@@ -28,7 +28,6 @@ const MILKDOWN_VENDOR_RE = /[\\/]node_modules[\\/](?:@milkdown|prosemirror-[^\\/
 const KATEX_VENDOR_RE = /[\\/]node_modules[\\/](?:katex|remark-math|rehype-katex)[\\/]/
 const GRAPHOLOGY_VENDOR_RE = /[\\/]node_modules[\\/](?:@react-sigma|sigma|graphology(?:-[^\\/]+)?)[\\/]/
 const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
-const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor|state-local)[\\/]/
 const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
 const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\/]/
 const MERMAID_VENDOR_RE = /[\\/]node_modules[\\/]mermaid[\\/]/
@@ -76,7 +75,7 @@ export default defineConfig(async () => ({
       output: {
         // 使用 Rolldown 原生 codeSplitting + priority 优先级：
         // 高优先级 react-vendor (100) / ui-core-vendor (90) 防止底层库被吸入业务/重型 vendor，
-        // 同时保持默认依赖归并避免跨 chunk 循环初始化（如 monaco-vendor <-> canon 导致 TDZ 崩溃）。
+        // 同时保持默认依赖归并避免跨 chunk 循环初始化导致 TDZ 崩溃。
         codeSplitting: {
           inlineChunks: {
             maxSize: 192 * 1024,
@@ -89,7 +88,6 @@ export default defineConfig(async () => ({
             { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "xyflow-vendor", test: XYFLOW_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
-            { name: "monaco-vendor", test: MONACO_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "mermaid-vendor", test: MERMAID_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },

@@ -746,6 +746,11 @@ describe("跨页去重与对账 覆盖补齐", () => {
 
     await embedAllPages("/P", cfg())
 
+    const reconcileCall = invokeMock.mock.calls.find((c) => c[0] === "vector_run_startup_reconcile")
+    expect(reconcileCall).toBeTruthy()
+    const expectedRows = (reconcileCall![1] as { expected: Array<{ chunk_text: string; embedding: number[] }> }).expected
+    expect(expectedRows.length).toBeGreaterThan(0)
+    expect(expectedRows.every((r) => r.chunk_text === "" && r.embedding.length === 0)).toBe(true)
     expect(getLastReconcileOutcome()).toEqual({ status: "ran", report })
   })
 

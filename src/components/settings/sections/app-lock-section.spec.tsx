@@ -163,12 +163,16 @@ describe("AppLockSection", () => {
     })
     mocks.lockState.mockResolvedValueOnce("unlocked")
     mocks.invokeTyped.mockResolvedValueOnce(false)
+    mocks.invokeTyped.mockResolvedValueOnce(false)
     const second = render(<AppLockSection />)
     await waitFor(() => {
       expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultEmpty")
     })
-    expect(mocks.invokeTyped).toHaveBeenLastCalledWith("vault_has_any_llm_key", {
+    expect(mocks.invokeTyped).toHaveBeenCalledWith("vault_has_any_llm_key", {
       extraKeys: ["llm-key:providerConfigs:custom-deepseek.apiKey"],
+    })
+    expect(mocks.invokeTyped).toHaveBeenLastCalledWith("vault_has_secret", {
+      key: "llm-key:embeddingConfig:apiKey",
     })
     second.unmount()
 
