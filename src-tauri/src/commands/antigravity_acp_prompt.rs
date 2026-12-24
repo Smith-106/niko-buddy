@@ -14,8 +14,8 @@ use super::antigravity_acp_demux::{send_rpc_request, McpAttachmentSource};
 use super::antigravity_acp_protocol::{
     build_permission_resolved_event, build_validated_extra_mcp_servers,
     compute_local_mcp_staleness, drain_session_permissions, parse_prompt_result,
-    plan_local_mcp_attachment, resolve_live_slot_for_command, resolve_slot_mcp_profile_with_opt_in,
-    write_jsonrpc_line,
+    plan_local_mcp_attachment_with_channel_secret, resolve_live_slot_for_command,
+    resolve_slot_mcp_profile_with_opt_in, write_jsonrpc_line, LocalMcpAttachmentPlan,
 };
 use super::antigravity_acp_resilience::SlotConnectionContainer;
 use super::antigravity_acp_sanitize::{redact_sensitive_text, sanitize_context_title};
@@ -115,6 +115,35 @@ async fn run_stale_mcp_session_load(
     Ok(refreshed_opts)
 }
 
+async fn commit_refreshed_mcp_slot_binding(
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    target_slot: AcpRoleSlot,
+    my_epoch: u64,
+    sid: &str,
+    plan: &LocalMcpAttachmentPlan,
+    refreshed_opts: Vec<Value>,
+) {
+    let effective_mcp_scope = plan
+        .attached_mcp_binding
+        .as_ref()
+        .map(|b| target_slot.effective_scope(b.scope).as_str().to_string());
+    let mut guard = container.conn.lock().await;
+    if let Some(active) = guard.as_mut().filter(|c| c.epoch == my_epoch) {
+        if let Some(slot_sess) = active.slots.get_mut(&target_slot) {
+            if slot_sess.session_id == sid {
+                slot_sess.attached_local_mcp = plan.attached_local_mcp;
+                slot_sess.local_mcp_scope = plan.local_mcp_scope.clone();
+                slot_sess.effective_mcp_scope = effective_mcp_scope;
+                slot_sess.local_mcp_profile = plan.local_mcp_profile.clone();
+                slot_sess.attached_mcp_binding = plan.attached_mcp_binding.clone();
+                if !refreshed_opts.is_empty() {
+                    slot_sess.config_options = refreshed_opts;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn refresh_stale_mcp_binding_if_needed(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
@@ -164,12 +193,14 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
     let running_info = mcp_source
         .running_connection_info_with_binding(resolved_profile)
         .await;
-    let plan = plan_local_mcp_attachment(
+    let channel_secret = mcp_source.embedded_channel_secret();
+    let mut plan = plan_local_mcp_attachment_with_channel_secret(
         Some(true),
         ctx.http_mcp_enabled,
         ctx.supports_http_mcp,
         running_info,
         resolved_profile,
+        channel_secret.as_deref(),
     );
     if !plan.attached_local_mcp || plan.attached_mcp_binding.is_none() {
         let skip = plan
@@ -193,7 +224,7 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
         conn.next_id.fetch_add(1, Ordering::Relaxed)
     };
 
-    let mut refresh_servers = plan.mcp_servers;
+    let mut refresh_servers = std::mem::take(&mut plan.mcp_servers);
     if !ctx.slot_extra_mcp_servers.is_empty() {
         match build_validated_extra_mcp_servers(
             Some(&ctx.slot_extra_mcp_servers),
@@ -228,27 +259,15 @@ pub(crate) async fn refresh_stale_mcp_binding_if_needed(
         }
     };
 
-    let effective_mcp_scope = plan
-        .attached_mcp_binding
-        .as_ref()
-        .map(|b| target_slot.effective_scope(b.scope).as_str().to_string());
-    {
-        let mut guard = container.conn.lock().await;
-        if let Some(active) = guard.as_mut().filter(|c| c.epoch == ctx.my_epoch) {
-            if let Some(slot_sess) = active.slots.get_mut(&target_slot) {
-                if slot_sess.session_id == sid {
-                    slot_sess.attached_local_mcp = plan.attached_local_mcp;
-                    slot_sess.local_mcp_scope = plan.local_mcp_scope.clone();
-                    slot_sess.effective_mcp_scope = effective_mcp_scope;
-                    slot_sess.local_mcp_profile = plan.local_mcp_profile.clone();
-                    slot_sess.attached_mcp_binding = plan.attached_mcp_binding.clone();
-                    if !refreshed_opts.is_empty() {
-                        slot_sess.config_options = refreshed_opts;
-                    }
-                }
-            }
-        }
-    }
+    commit_refreshed_mcp_slot_binding(
+        container,
+        target_slot,
+        ctx.my_epoch,
+        sid,
+        &plan,
+        refreshed_opts,
+    )
+    .await;
 
     let recheck_binding = mcp_source.running_binding_fingerprint().await;
     let (still_stale, still_reason) =

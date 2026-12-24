@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::mcp_server::registry::ToolError;
-use crate::mcp_server::session::{SessionRegistry, SessionScope, ToolProfile};
+use crate::mcp_server::session::{SessionRegistry, SessionScope, ToolNamingStyle, ToolProfile};
 use crate::mcp_server::state_bridge::{self, StateBridgeState, StateQuery};
 use crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore;
 
@@ -31,6 +31,8 @@ pub struct ToolContext {
     pub caller_scope: SessionScope,
     /// **本次请求**调用方冻结的工具曝光 Profile（`app.status` 如实回报它）。
     pub caller_profile: ToolProfile,
+    /// **本次请求**协商的工具命名风格（供 `tools.describe` / `tools.invoke` 返回匹配客户端的线名）。
+    pub caller_tool_naming: ToolNamingStyle,
     /// **本次请求**经校验的 MCP 会话 id（供会话级项目绑定一致性与切换使用）。
     pub session_id: Option<String>,
     /// MCP 会话注册表共享句柄（与请求局部 `session_id` 配合读取/刷新会话绑定）。
@@ -41,6 +43,8 @@ pub struct ToolContext {
     pub emit_event: Option<state_bridge::BridgeEmitter>,
     /// 运行时无关的 `CanonCommandState` 共享句柄（供 `canon.*` 工具在 `Wry` 与 `MockRuntime` 下共用）。
     pub canon_state: Option<crate::canon::commands::CanonCommandState>,
+    /// 共享只读工具注册表句柄（供 `tools.describe` 零 LLM 懒加载发现使用）。
+    pub registry: Option<Arc<crate::mcp_server::registry::ToolRegistry>>,
 }
 
 impl ToolContext {
@@ -53,11 +57,13 @@ impl ToolContext {
             port: 0,
             caller_scope: SessionScope::Read,
             caller_profile: ToolProfile::FullLegacy,
+            caller_tool_naming: ToolNamingStyle::Dot,
             session_id: None,
             sessions: None,
             trusted_workspaces: None,
             emit_event: None,
             canon_state: None,
+            registry: None,
         }
     }
 
@@ -112,12 +118,20 @@ impl ToolContext {
             port: self.port,
             caller_scope: caller,
             caller_profile: profile,
+            caller_tool_naming: self.caller_tool_naming,
             session_id,
             sessions,
             trusted_workspaces,
             emit_event: self.emit_event.clone(),
             canon_state: self.canon_state.clone(),
+            registry: self.registry.clone(),
         }
+    }
+
+    /// 绑定本次请求协商的工具命名风格（点号或下划线）。
+    pub fn with_tool_naming(mut self, naming: ToolNamingStyle) -> Self {
+        self.caller_tool_naming = naming;
+        self
     }
 
     pub(super) fn app(&self) -> Result<&AppHandle, ToolError> {

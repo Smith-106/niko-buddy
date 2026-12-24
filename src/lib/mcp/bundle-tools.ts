@@ -1,0 +1,208 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * 单往返读聚合工具（零 LLM）：
+ * - `workflow.prepare_chapter_bundle`：单次调用聚合 `workflow.next` + `context.prepare_write(limit=50000)` + `rules.get(compact)` + `draft.list`；
+ * - `review.audit_bundle`：单次调用聚合 `draft.read`/`chapter.read` + `gate.check_mechanical(compact)` + `rules.get(compact)` + `review.l9_diagnose`。
+ */
+
+import { readDraftChapterNumber } from "@/lib/novel/chapter"
+import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+
+import { runReviewL9Diagnose } from "./l9-diagnose-tool"
+import type { MechanicalGateInput } from "./mechanical-gate"
+import { selectChapter, summarizeDraftMetadata } from "./state-bridge-ops"
+import { DRAFT_ID_PATTERN, type StateBridgeDeps } from "./state-bridge-types"
+
+type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
+
+/** 单往返写前上下文聚合。 */
+export async function runWorkflowPrepareChapterBundle(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<Record<string, unknown>> {
+  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  const workflowNextRunner =
+    deps.workflowNext
+    ?? (async (pp: string, p: Record<string, unknown>) =>
+      (await import("./workflow-draft-tools")).runWorkflowNext(pp, p, {
+        loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+        listChapters: deps.listChapters,
+        listDrafts,
+      }))
+
+  const workflowNext = (await workflowNextRunner(
+    projectPath,
+    params.targetChapter !== undefined ? { targetChapter: params.targetChapter } : {},
+  )) as Record<string, unknown>
+
+  const inferredTarget =
+    typeof params.targetChapter === "number" && Number.isInteger(params.targetChapter)
+      ? params.targetChapter
+      : typeof workflowNext?.nextChapter === "number"
+        ? workflowNext.nextChapter
+        : 1
+
+  const limit =
+    typeof params.limit === "number" && Number.isInteger(params.limit)
+      ? Math.max(1_000, Math.min(50_000, params.limit))
+      : 50_000
+
+  const prepareRunner =
+    deps.prepareWriteContext
+    ?? (async (pp: string, p: Record<string, unknown>) =>
+      (await import("./context-inspection")).runPrepareWriteContext(pp, p, {
+        readProjectPath: deps.readProjectPath,
+        listChapters: deps.listChapters,
+        listDrafts,
+        ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+      }))
+
+  const rulesRunner = async () => {
+    if (deps.readRulesSnapshot) {
+      return deps.readRulesSnapshot(projectPath, ["bookRules", "writingStyle"], { compact: true })
+    }
+    const { collectRulesSnapshotReadOnly } = await import("./state-bridge-rules")
+    return collectRulesSnapshotReadOnly(projectPath, ["bookRules", "writingStyle"], deps.readFileText, {
+      compact: true,
+    })
+  }
+
+  const includeDrafts = params.includeDrafts !== false
+  const [preparedContext, rules, drafts] = await Promise.all([
+    prepareRunner(projectPath, {
+      targetChapter: inferredTarget,
+      includePlanningView: true,
+      retrievalMode: "local_only",
+      limit,
+      ...(typeof params.task === "string" && params.task.trim() ? { task: params.task.trim() } : {}),
+    }),
+    rulesRunner(),
+    includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
+  ])
+
+  const sortedDrafts = [...drafts]
+    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+    .slice(0, 12)
+    .map((d) => summarizeDraftMetadata(projectPath, d))
+
+  return {
+    projectPath,
+    targetChapter: inferredTarget,
+    workflowNext,
+    preparedContext,
+    rules,
+    drafts: {
+      total: drafts.length,
+      items: sortedDrafts,
+    },
+    singleRoundtrip: true,
+    zeroLlm: true,
+  }
+}
+
+/** 单往返只读审校聚合（含正文 + SHA-256 + 机械门控 + 紧凑书规 + Track L9 结构诊断）。 */
+export async function runReviewAuditBundle(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<Record<string, unknown>> {
+  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  const hasDraft = typeof params.draftId === "string" && params.draftId.trim().length > 0
+  const hasChapter = typeof params.chapter === "string" && params.chapter.trim().length > 0
+  if (hasDraft === hasChapter) {
+    throw new Error("review.audit_bundle: 必须且只能提供 `draftId` 或 `chapter` 之一")
+  }
+
+  let text = ""
+  let chapterNumber: number | undefined
+  let targetMeta: Record<string, unknown> = {}
+
+  if (hasDraft) {
+    const draftId = (params.draftId as string).trim()
+    if (!DRAFT_ID_PATTERN.test(draftId)) {
+      throw new Error(`review.audit_bundle: 非法 draftId：${draftId}`)
+    }
+    const matched = deps.readDraft
+      ? await deps.readDraft(projectPath, draftId)
+      : (await listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
+    if (!matched) throw new Error(`review.audit_bundle: 找不到草稿 ${draftId}`)
+    text = matched.content
+    chapterNumber = readDraftChapterNumber(matched.chapterName)
+    targetMeta = {
+      kind: "draft",
+      ...summarizeDraftMetadata(projectPath, matched),
+    }
+  } else {
+    const chapters = await deps.listChapters(projectPath)
+    if (chapters.length === 0) throw new Error("review.audit_bundle: 项目下没有正式章节")
+    const selected = selectChapter(chapters, (params.chapter as string).trim())
+    text = await deps.readFileText(selected.path)
+    chapterNumber = selected.number
+    targetMeta = {
+      kind: "chapter",
+      index: selected.index,
+      number: selected.number,
+      name: selected.name,
+      path: selected.path,
+    }
+  }
+
+  const gateRunner =
+    deps.runMechanicalGate
+    ?? (async (input: MechanicalGateInput) => {
+      const { runMechanicalGateForMcp } = await import("./mechanical-gate")
+      return runMechanicalGateForMcp(input, { readFileText: deps.readFileText })
+    })
+  const rulesRunner = async () => {
+    if (deps.readRulesSnapshot) {
+      return deps.readRulesSnapshot(projectPath, ["bookRules", "antiAi"], { compact: true })
+    }
+    const { collectRulesSnapshotReadOnly } = await import("./state-bridge-rules")
+    return collectRulesSnapshotReadOnly(projectPath, ["bookRules", "antiAi"], deps.readFileText, {
+      compact: true,
+    })
+  }
+
+  const includeContent = params.includeContent !== false
+  const [bodySha256, mechanicalGate, rules, l9Diagnosis] = await Promise.all([
+    computeCheckpointDigest(text),
+    gateRunner({ projectPath, text, chapterNumber, detailLevel: "compact" }),
+    rulesRunner(),
+    runReviewL9Diagnose(
+      projectPath,
+      {
+        text,
+        ...(hasDraft ? { draftId: (params.draftId as string).trim() } : {}),
+        ...(params.targetOverall !== undefined ? { targetOverall: params.targetOverall } : {}),
+        ...(params.dimensionScores !== undefined ? { dimensionScores: params.dimensionScores } : {}),
+        ...(params.characterNames !== undefined ? { characterNames: params.characterNames } : {}),
+      },
+      {
+        listDrafts,
+        ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+        listChapters: deps.listChapters,
+        readFileText: deps.readFileText,
+        loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+      },
+    ),
+  ])
+
+  return {
+    projectPath,
+    target: targetMeta,
+    bodySha256,
+    ...(includeContent ? { content: text } : { contentOmitted: true, contentChars: text.length }),
+    mechanicalGate,
+    rules,
+    l9Diagnosis,
+    singleRoundtrip: true,
+    zeroLlm: true,
+  }
+}

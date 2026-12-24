@@ -851,8 +851,18 @@ async fn w3c_stdout_reader_pump_emits_app_notification_callback() {
     });
     let pump =
         spawn_stdout_reader_pump(77, stdout, pending, legacy_tx, stderr, Some(emitter), None);
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let captured = emitted.lock().unwrap().clone();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let captured = loop {
+        let snap = emitted.lock().unwrap().clone();
+        if snap
+            .iter()
+            .any(|(evt, p)| evt == MCP_STDIO_NOTIFICATION_EVENT && p["pid"] == 77)
+            || tokio::time::Instant::now() >= deadline
+        {
+            break snap;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
     assert!(
         captured
             .iter()

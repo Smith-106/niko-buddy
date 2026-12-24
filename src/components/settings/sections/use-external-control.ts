@@ -63,43 +63,118 @@ export const SCOPES: {
 
 export const ANTIGRAVITY_PROFILE_META: Record<
   McpToolProfile,
-  { toolCount: number; descKey: string; descFallback: string }
+  { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 98,
+    toolCount: 105,
+    compactToolCount: 23,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 98 registered tools (including internal API pipelines, project lifecycle tools project.create / project.open / project.switch, 7-domain studio Steward tools, offline FTS5 reference pack tools reference.inspect_pack / reference.search_pack, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
+      "Full legacy profile: exposes all 105 registered tools (23 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
   },
   "writer-sub": {
-    toolCount: 83,
+    toolCount: 90,
+    compactToolCount: 17,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 83 tools — includes project.create / project.open / project.switch, workflow.next, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference pack tools reference.inspect_pack / reference.search_pack, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 90 tools (17 core tools in ?compact=1 mode, -75% schema bytes via tools.describe + tools.invoke on-demand discovery & dispatch) — includes project.create / project.open / project.switch, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
   },
   reviewer: {
-    toolCount: 59,
+    toolCount: 64,
+    compactToolCount: 13,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer profile: 58 read-only tools + draft.record_review (59 tools total) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools (reference.inspect_pack / reference.search_pack), foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
+      "Reviewer profile: 63 read-only tools + draft.record_review (64 tools total; 13 core tools in ?compact=1 mode, -66% schema bytes via tools.describe + tools.invoke) for isolated review — includes workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 74,
+    toolCount: 78,
+    compactToolCount: 17,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (74 tools) — includes project.create / project.open / project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs (reference.inspect_pack / reference.search_pack), foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (78 tools; 17 core tools in ?compact=1 mode via tools.describe + tools.invoke) — includes project.create / project.open / project.switch, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 
-export function buildProfiledEndpoint(baseEndpoint: string, profile: McpToolProfile): string {
+export type ExternalMcpClientTab = "antigravity" | "claude-code" | "codex" | "cursor"
+
+function buildExternalClientMcpSnippet(
+  client: ExternalMcpClientTab,
+  endpoint: string | undefined,
+  profile: McpToolProfile,
+  dualProfile: boolean,
+  compactMode: boolean,
+): string {
+  const baseEndpoint = endpoint ?? "http://127.0.0.1:45871/mcp"
+  if (client === "antigravity") {
+    return buildAntigravityMcpSnippet(endpoint, profile, dualProfile, compactMode)
+  }
+  const entries = dualProfile
+    ? [
+        {
+          name: "niko-buddy-writer",
+          url: buildProfiledEndpoint(baseEndpoint, "writer-sub", compactMode),
+        },
+        {
+          name: "niko-buddy-reviewer",
+          url: buildProfiledEndpoint(baseEndpoint, "reviewer", compactMode),
+        },
+      ]
+    : [
+        {
+          name: "niko-buddy",
+          url: buildProfiledEndpoint(baseEndpoint, profile, compactMode),
+        },
+      ]
+
+  if (client === "codex") {
+    return entries
+      .map((item) =>
+        [
+          `[mcp_servers."${item.name}"]`,
+          `url = "${item.url}"`,
+          `http_headers = { Authorization = "Bearer <YOUR_BEARER_TOKEN>" }`,
+          `tool_timeout_sec = 600`,
+        ].join("\n"),
+      )
+      .join("\n\n")
+  }
+
+  const mcpServers: Record<string, Record<string, unknown>> = {}
+  for (const item of entries) {
+    mcpServers[item.name] =
+      client === "claude-code"
+        ? {
+            type: "http",
+            url: item.url,
+            headers: { Authorization: "Bearer <YOUR_BEARER_TOKEN>" },
+          }
+        : {
+            url: item.url,
+            headers: { Authorization: "Bearer <YOUR_BEARER_TOKEN>" },
+          }
+  }
+  return JSON.stringify({ mcpServers }, null, 2)
+}
+
+export function buildProfiledEndpoint(
+  baseEndpoint: string,
+  profile: McpToolProfile,
+  compact = false,
+): string {
   try {
     const url = new URL(baseEndpoint)
     url.searchParams.set("profile", profile)
+    if (compact) {
+      url.searchParams.set("compact", "1")
+    } else {
+      url.searchParams.delete("compact")
+    }
     return url.toString()
   } catch (err) {
     logger.warn("ExternalControl", "buildProfiledEndpoint URL parse failed, falling back to concat", { error: toErrorMessage(err) })
     const separator = baseEndpoint.includes("?") ? "&" : "?"
-    return `${baseEndpoint}${separator}profile=${encodeURIComponent(profile)}`
+    const compactSuffix = compact ? "&compact=1" : ""
+    return `${baseEndpoint}${separator}profile=${encodeURIComponent(profile)}${compactSuffix}`
   }
 }
 
@@ -492,6 +567,53 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
   }
 }
 
+function buildAntigravityMcpSnippet(
+  endpoint: string | undefined,
+  antigravityProfile: McpToolProfile,
+  antigravityDualProfile: boolean,
+  antigravityCompactMode: boolean,
+): string {
+  const baseEndpoint = endpoint ?? "http://127.0.0.1:45871/mcp"
+  if (antigravityDualProfile) {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "niko-buddy-writer": {
+            serverUrl: buildProfiledEndpoint(baseEndpoint, "writer-sub", antigravityCompactMode),
+            headers: { Authorization: "Bearer <YOUR_BEARER_TOKEN>" },
+            timeoutSeconds: 600,
+          },
+          "niko-buddy-reviewer": {
+            serverUrl: buildProfiledEndpoint(baseEndpoint, "reviewer", antigravityCompactMode),
+            headers: { Authorization: "Bearer <YOUR_BEARER_TOKEN>" },
+            timeoutSeconds: 600,
+          },
+        },
+      },
+      null,
+      2,
+    )
+  }
+  const profiledEndpoint = buildProfiledEndpoint(
+    baseEndpoint,
+    antigravityProfile,
+    antigravityCompactMode,
+  )
+  return JSON.stringify(
+    {
+      mcpServers: {
+        "niko-buddy": {
+          serverUrl: profiledEndpoint,
+          headers: { Authorization: "Bearer <YOUR_BEARER_TOKEN>" },
+          timeoutSeconds: 600,
+        },
+      },
+    },
+    null,
+    2,
+  )
+}
+
 export function useExternalControlAntigravity(options: {
   endpoint: string | undefined
   running: boolean
@@ -500,8 +622,11 @@ export function useExternalControlAntigravity(options: {
 }) {
   const { endpoint, running, onError, onTokenStatus } = options
   const [copiedAntigravity, setCopiedAntigravity] = useState(false)
+  const [antigravityClientTab, setAntigravityClientTab] =
+    useState<ExternalMcpClientTab>("antigravity")
   const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
   const [antigravityDualProfile, setAntigravityDualProfile] = useState(false)
+  const [antigravityCompactMode, setAntigravityCompactMode] = useState(true)
   const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
     "stopped_and_masked" | "masked" | null
   >(null)
@@ -543,49 +668,24 @@ export function useExternalControlAntigravity(options: {
     setAntigravityCopyWarning(null)
   }, [])
 
-  const antigravityMcpSnippet = useMemo(() => {
-    const baseEndpoint = endpoint ?? "http://127.0.0.1:45871/mcp"
-    if (antigravityDualProfile) {
-      return JSON.stringify(
-        {
-          mcpServers: {
-            "niko-buddy-writer": {
-              serverUrl: buildProfiledEndpoint(baseEndpoint, "writer-sub"),
-              headers: {
-                Authorization: "Bearer <YOUR_BEARER_TOKEN>",
-              },
-              timeoutSeconds: 600,
-            },
-            "niko-buddy-reviewer": {
-              serverUrl: buildProfiledEndpoint(baseEndpoint, "reviewer"),
-              headers: {
-                Authorization: "Bearer <YOUR_BEARER_TOKEN>",
-              },
-              timeoutSeconds: 600,
-            },
-          },
-        },
-        null,
-        2,
-      )
-    }
-    const profiledEndpoint = buildProfiledEndpoint(baseEndpoint, antigravityProfile)
-    return JSON.stringify(
-      {
-        mcpServers: {
-          "niko-buddy": {
-            serverUrl: profiledEndpoint,
-            headers: {
-              Authorization: "Bearer <YOUR_BEARER_TOKEN>",
-            },
-            timeoutSeconds: 600,
-          },
-        },
-      },
-      null,
-      2,
-    )
-  }, [antigravityDualProfile, antigravityProfile, endpoint])
+  const selectAntigravityCompactMode = useCallback((compact: boolean) => {
+    setAntigravityCompactMode(compact)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
+    setAntigravityCopyWarning(null)
+  }, [])
+
+  const antigravityMcpSnippet = useMemo(
+    () =>
+      buildExternalClientMcpSnippet(
+        antigravityClientTab,
+        endpoint,
+        antigravityProfile,
+        antigravityDualProfile,
+        antigravityCompactMode,
+      ),
+    [antigravityClientTab, antigravityCompactMode, antigravityDualProfile, antigravityProfile, endpoint],
+  )
 
   const copyAntigravityConfig = useCallback(async () => {
     try {
@@ -610,8 +710,13 @@ export function useExternalControlAntigravity(options: {
     setWriteConfigError(null)
     try {
       const res = antigravityDualProfile
-        ? await writeAntigravityMcpConfig("writer-sub", { dualProfile: true })
-        : await writeAntigravityMcpConfig(antigravityProfile)
+        ? await writeAntigravityMcpConfig("writer-sub", {
+            dualProfile: true,
+            compact: antigravityCompactMode,
+          })
+        : await writeAntigravityMcpConfig(antigravityProfile, {
+            compact: antigravityCompactMode,
+          })
       if (!mountedRef.current) return
       setWriteConfigResult(res)
       if (isMcpTokenStatus(res?.tokenStatus)) {
@@ -622,14 +727,24 @@ export function useExternalControlAntigravity(options: {
     } finally {
       if (mountedRef.current) setWriteConfigBusy(false)
     }
-  }, [antigravityDualProfile, antigravityProfile, onTokenStatus, writeConfigBusy])
+  }, [
+    antigravityCompactMode,
+    antigravityDualProfile,
+    antigravityProfile,
+    onTokenStatus,
+    writeConfigBusy,
+  ])
 
   return {
     copiedAntigravity,
+    antigravityClientTab,
+    setAntigravityClientTab,
     antigravityProfile,
     setAntigravityProfile: selectAntigravityProfile,
     antigravityDualProfile,
     setAntigravityDualProfile: selectAntigravityDualProfile,
+    antigravityCompactMode,
+    setAntigravityCompactMode: selectAntigravityCompactMode,
     antigravityCopyWarning,
     writeConfigBusy,
     writeConfigResult,

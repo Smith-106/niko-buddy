@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react"
 import { isDraftChapterFile, parseChapterOrdinal } from "@/lib/novel/chapter"
+import { removeStagedSnapshot } from "@/lib/mcp/snapshot-staging-tool"
 import { buildInteractiveIngestPrompt, commitInteractiveChapterSnapshot, prepareInteractiveChapterSnapshot } from "@/lib/novel/memory"
 import type { CommitInteractiveSnapshotResult, PreparedInteractiveChapterSnapshot } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
@@ -401,6 +402,7 @@ async function executeSnapshotCommit(params: {
     refs.committedValidationIdRef.current = targetValidationId
     params.setCommittedValidationId(targetValidationId)
     params.setCommitResult(result)
+    await removeStagedSnapshot(projectPath, preparedState.chapterNumber)
     params.onCommitted?.(result)
   } catch (err) {
     if (!refs.mountedRef.current || gen !== refs.opGenRef.current) return

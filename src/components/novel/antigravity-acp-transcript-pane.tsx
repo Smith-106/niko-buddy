@@ -509,6 +509,7 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
           onOpenMemory={props.openMemoryCenter}
           onOpenExtractSettings={props.openNovelExtractSettings}
           onOpenSnapshotIngest={props.openManualSnapshotIngest}
+          onPreviewStagedSnapshot={props.openMessageSnapshotPreview}
           onPrefillFixPrompt={props.onPrefillFixPrompt ?? props.handleSelectQuickActionPrompt}
           onAdopted={props.handleDraftAdopted}
         />

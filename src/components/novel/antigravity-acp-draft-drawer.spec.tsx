@@ -17,6 +17,18 @@ const mocks = vi.hoisted(() => ({
   acceptDraftAndIngest: vi.fn(),
   createMainControlAcceptSeam: vi.fn(),
   runMechanicalGateForMcp: vi.fn(),
+  listStagedSnapshots: vi.fn(
+    async () =>
+      [] as Array<{
+        chapterNumber: number
+        path: string
+        stagedAt: string
+        sha256: string
+        summaryPreview: string
+        rawSnapshotJson: string
+      }>,
+  ),
+  removeStagedSnapshot: vi.fn(async () => true),
   fileExists: vi.fn(async () => false),
   setSelectedFile: vi.fn(),
   setActiveView: vi.fn(),
@@ -70,6 +82,15 @@ vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/mcp/snapshot-staging-tool", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/mcp/snapshot-staging-tool")>()
+  return {
+    ...actual,
+    listStagedSnapshots: (...args: unknown[]) => mocks.listStagedSnapshots(...(args as [])),
+    removeStagedSnapshot: (...args: unknown[]) => mocks.removeStagedSnapshot(...(args as [])),
+  }
+})
+
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   const stateProxy = () => ({
@@ -98,6 +119,10 @@ const SAMPLE_DRAFT: ChapterDraft = {
 beforeEach(() => {
   mocks.listChapterDrafts.mockReset()
   mocks.listChapterDrafts.mockResolvedValue([SAMPLE_DRAFT])
+  mocks.listStagedSnapshots.mockReset()
+  mocks.listStagedSnapshots.mockResolvedValue([])
+  mocks.removeStagedSnapshot.mockReset()
+  mocks.removeStagedSnapshot.mockResolvedValue(true)
   mocks.resolveChapterDraftAdoptionTarget.mockReset()
   mocks.resolveChapterDraftAdoptionTarget.mockResolvedValue("C:/books/demo/wiki/chapters/第4章.md")
   mocks.fileExists.mockReset()
@@ -333,5 +358,52 @@ describe("AntigravityAcpDraftDrawer", () => {
     expect(prompt).toContain("draft.patch")
     expect(prompt).toContain("gate.check_mechanical")
     expect(prompt).not.toContain("draft.accept")
+  })
+
+  it("lists staged snapshots from .novel/staging/snapshots/ and supports 1-click preview & dismiss", async () => {
+    const onPreviewStagedSnapshot = vi.fn()
+    mocks.listStagedSnapshots.mockResolvedValueOnce([
+      {
+        chapterNumber: 4,
+        path: "C:/books/demo/.novel/staging/snapshots/ch-4.json",
+        stagedAt: "2026-12-24T00:00:00Z",
+        sha256: "abc123",
+        summaryPreview: "林川于雨夜抵达北城驿站",
+        rawSnapshotJson: JSON.stringify(
+          { chapterNumber: 4, summary: "林川于雨夜抵达北城驿站" },
+          null,
+          2,
+        ),
+      },
+    ])
+
+    render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo"
+        selectedFile="C:/books/demo/wiki/chapters/ch01.md"
+        onPreviewStagedSnapshot={onPreviewStagedSnapshot}
+      />,
+    )
+
+    expect(await screen.findByTestId("acp-draft-drawer-staged-snapshots")).toBeInTheDocument()
+    expect(screen.getByTestId("acp-staged-snapshot-ch-4")).toHaveTextContent(
+      "林川于雨夜抵达北城驿站",
+    )
+
+    fireEvent.click(screen.getByTestId("acp-staged-snapshot-preview-4"))
+    expect(onPreviewStagedSnapshot).toHaveBeenCalledWith(
+      expect.stringContaining("林川于雨夜抵达北城驿站"),
+      4,
+    )
+
+    fireEvent.click(screen.getByTestId("acp-staged-snapshot-dismiss-4"))
+    await waitFor(() => {
+      expect(mocks.removeStagedSnapshot).toHaveBeenCalledWith("C:/books/demo", 4)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("acp-draft-drawer-staged-snapshots")).toBeNull()
+    })
   })
 })

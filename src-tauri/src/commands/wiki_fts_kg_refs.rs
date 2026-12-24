@@ -731,4 +731,145 @@ mod tests {
         .expect("legacy preview");
         assert!(!preview.lineage_available);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tauri_command_wrappers_and_edge_cases_cover_all_paths() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let (_dir, proj) = setup_project();
+
+        // 1) 未初始化库时：命令包装器返回 Fail-Closed 且不报错
+        let missing_scoped = wiki_query_scoped_kg_ids(proj.clone(), Some(3), None)
+            .await
+            .expect("missing db scoped");
+        assert!(!missing_scoped.lineage_available);
+        assert!(missing_scoped.warning.is_some());
+
+        let missing_preview = wiki_preview_delete_chunk_kg_refs(
+            proj.clone(),
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(false),
+        )
+        .await
+        .expect("missing db preview");
+        assert!(!missing_preview.lineage_available);
+        assert_eq!(
+            missing_preview.doc_rel_paths,
+            vec!["chapters/chapter-001.md"]
+        );
+
+        // 2) 空目标删除预览与无效/空行写入早退
+        let empty_preview =
+            wiki_preview_delete_chunk_kg_refs(proj.clone(), vec!["  ".into()], None, Some(false))
+                .await
+                .expect("empty preview");
+        assert!(!empty_preview.lineage_available);
+
+        let empty_upsert = wiki_upsert_chunk_kg_refs(
+            proj.clone(),
+            None,
+            vec![
+                ChunkKgRefInput {
+                    chunk_id: "   ".into(),
+                    doc_rel_path: "chapters/chapter-001.md".into(),
+                    chapter_num: Some(1),
+                    entity_id: Some("ent:a".into()),
+                    edge_id: None,
+                },
+                ChunkKgRefInput {
+                    chunk_id: "c1".into(),
+                    doc_rel_path: "chapters/chapter-001.md".into(),
+                    chapter_num: Some(1),
+                    entity_id: Some("  ".into()),
+                    edge_id: None,
+                },
+            ],
+        )
+        .await
+        .expect("empty upsert");
+        assert_eq!(empty_upsert.upserted, 0);
+        assert_eq!(empty_upsert.replaced_docs, 0);
+
+        // 3) 真实写入（含重复行去重、shared edge、manual: 前缀）+ 完整命令查询与删章
+        let dup_row = ChunkKgRefInput {
+            chunk_id: "c1".into(),
+            doc_rel_path: "\\chapters\\chapter-001.md".into(),
+            chapter_num: Some(1),
+            entity_id: Some("ent:hero".into()),
+            edge_id: Some("edge:shared".into()),
+        };
+        let upserted = wiki_upsert_chunk_kg_refs(
+            proj.clone(),
+            Some(vec!["chapters/chapter-001.md".into()]),
+            vec![
+                dup_row.clone(),
+                dup_row,
+                ChunkKgRefInput {
+                    chunk_id: "c2".into(),
+                    doc_rel_path: "chapters/chapter-002.md".into(),
+                    chapter_num: Some(2),
+                    entity_id: Some("ent:ally".into()),
+                    edge_id: Some("edge:shared".into()),
+                },
+                ChunkKgRefInput {
+                    chunk_id: "manual:m1".into(),
+                    doc_rel_path: "manual:bonds".into(),
+                    chapter_num: None,
+                    entity_id: Some("ent:hero".into()),
+                    edge_id: Some("edge:manual-hero".into()),
+                },
+            ],
+        )
+        .await
+        .expect("upsert via command");
+        assert_eq!(upserted.upserted, 3);
+
+        // doc_paths 精确过滤 + max_chapter=None
+        let filtered = wiki_query_scoped_kg_ids(
+            proj.clone(),
+            None,
+            Some(vec!["chapters/chapter-002.md".into()]),
+        )
+        .await
+        .expect("doc_paths filtered");
+        assert!(filtered.lineage_available);
+        assert_eq!(filtered.entity_ids, vec!["ent:ally"]);
+        assert_eq!(filtered.edge_ids, vec!["edge:shared"]);
+
+        // 删 ch1：edge:shared 因 ch2 存活而保留；manual:m1 因 ent:hero 删除进入 collateral
+        let del_ch1 = wiki_preview_delete_chunk_kg_refs(
+            proj.clone(),
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(true),
+        )
+        .await
+        .expect("delete ch1");
+        assert!(del_ch1.lineage_available);
+        assert_eq!(del_ch1.removed_entity_ids, vec!["ent:hero"]);
+        assert!(del_ch1.removed_edge_ids.is_empty());
+        assert_eq!(
+            del_ch1.removed_with_endpoint_relations,
+            vec!["edge:manual-hero"]
+        );
+
+        // 清空剩余行后，表存在但总行数为 0 -> Fail-Closed
+        let _ = wiki_preview_delete_chunk_kg_refs(
+            proj.clone(),
+            vec!["chapters/chapter-002.md".into(), "manual:bonds".into()],
+            None,
+            Some(true),
+        )
+        .await
+        .expect("clear all");
+        let empty_table_scoped = wiki_query_scoped_kg_ids(proj.clone(), None, None)
+            .await
+            .expect("empty table scoped");
+        assert!(!empty_table_scoped.lineage_available);
+        assert!(empty_table_scoped
+            .warning
+            .as_deref()
+            .unwrap_or("")
+            .contains("为空"));
+    }
 }

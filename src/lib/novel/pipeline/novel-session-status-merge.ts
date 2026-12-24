@@ -25,8 +25,8 @@ import type {
 } from "./novel-session-status-types"
 import { mergeEvidenceRefs } from "../kernel/novel-status-construction"
 
-export const MAX_STATUS_CAS_RETRIES = 6
-const STATUS_CAS_RETRY_BACKOFF_MS = [5, 10, 20, 40, 80] as const
+export const MAX_STATUS_CAS_RETRIES = 8
+const STATUS_CAS_RETRY_BACKOFF_MS = [8, 16, 32, 64, 128, 256, 400] as const
 const STAGE_METRICS_MAX = 1024
 
 const STATUS_CAS_CONFLICT_RE =
@@ -36,9 +36,19 @@ export function isStatusCasConflictError(err: unknown): boolean {
   return STATUS_CAS_CONFLICT_RE.test(toErrorMessage(err))
 }
 
-export function computeStatusCasRetryDelayMs(attempt: number): number {
+/**
+ * 计算带等幅抖动（Equal Jitter）的 CAS 冲突重试退避时长，打散多代理同步碰撞风暴。
+ * 取值区间：`[round(base * 0.5), base]`。
+ */
+export function computeStatusCasRetryDelayMs(
+  attempt: number,
+  rng: () => number = Math.random,
+): number {
   const idx = Math.max(0, Math.min(attempt, STATUS_CAS_RETRY_BACKOFF_MS.length - 1))
-  return STATUS_CAS_RETRY_BACKOFF_MS[idx]!
+  const base = STATUS_CAS_RETRY_BACKOFF_MS[idx]!
+  const raw = rng()
+  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.5
+  return Math.max(1, Math.round(base * (0.5 + 0.5 * clamped)))
 }
 
 function isTerminalDraftStatus(status: ExternalDraftStatusEntry["draft_status"]): boolean {
@@ -236,11 +246,53 @@ function mergeChaseDebt(
   }
 }
 
+const THREE_WAY_DIFF_KEYS = [
+  "status",
+  "active_step_index",
+  "current_task",
+  "draft",
+  "decision_gates",
+  "dimension_results",
+  "resume_checkpoint",
+  "step_digest",
+  "draft_auto_arm",
+  "avoid_ai_summary",
+  "review_job",
+  "l9_lift_report",
+] as const
+
+function mergeThreeWayTopLevelFields(
+  base: NovelSessionStatus | null,
+  local: NovelSessionStatus,
+  latest: NovelSessionStatus,
+  localNewer: boolean,
+): NovelSessionStatus {
+  if (!base) {
+    return localNewer ? { ...latest, ...local } : { ...local, ...latest }
+  }
+  // 三方按字段 diff：仅当 local 相对 base 确实修改了某字段时才覆写 latest；
+  // 否则保留 latest 的并发更新，避免旧快照的未改字段覆盖兄弟写入。
+  const merged: Record<string, unknown> = { ...latest }
+  const baseRec = base as unknown as Record<string, unknown>
+  const localRec = local as unknown as Record<string, unknown>
+  const latestRec = latest as unknown as Record<string, unknown>
+  for (const key of THREE_WAY_DIFF_KEYS) {
+    const localChanged = JSON.stringify(baseRec[key]) !== JSON.stringify(localRec[key])
+    const latestChanged = JSON.stringify(baseRec[key]) !== JSON.stringify(latestRec[key])
+    if (localChanged && (!latestChanged || localNewer)) {
+      if (localRec[key] === undefined) delete merged[key]
+      else merged[key] = localRec[key]
+    }
+  }
+  return merged as unknown as NovelSessionStatus
+}
+
 /**
  * 确定性三方合流：以 `latest`（磁盘最新真源）为底盘，叠加 `local` 相对 `base` 的并发增量。
  *
  * 保护核心多 Subagent 共享集合字段（外部草稿表、硬熔断修订计数、阶段指标、弧末结算、
- * 待改写章队列、证据引用与追读债务），确保任一并行 Subagent 写入永不覆盖兄弟 Subagent 产物。
+ * 待改写章队列、证据引用与追读债务），同时在 `base !== null` 时对顶层标量/对象字段执行三方 diff 合流，
+ * 确保任一并行 Subagent 写入永不覆盖兄弟 Subagent 产物。
  */
 export function mergeConcurrentStatusUpdates(
   base: NovelSessionStatus | null,
@@ -248,7 +300,7 @@ export function mergeConcurrentStatusUpdates(
   latest: NovelSessionStatus,
 ): NovelSessionStatus {
   const localNewer = compareIsoTimestamps(local.updated_at, latest.updated_at) >= 0
-  const primary = localNewer ? local : latest
+  const mergedBase = mergeThreeWayTopLevelFields(base, local, latest, localNewer)
   const externalStates = mergeExternalDraftStates(
     base?.external_draft_states,
     local.external_draft_states,
@@ -272,8 +324,7 @@ export function mergeConcurrentStatusUpdates(
   const evidenceRefs = mergeEvidenceRefs(...latest.evidence_refs, ...local.evidence_refs)
 
   return {
-    ...latest,
-    ...primary,
+    ...mergedBase,
     updated_at: localNewer ? local.updated_at : latest.updated_at,
     evidence_refs: evidenceRefs,
     ...(externalStates ? { external_draft_states: externalStates } : {}),
@@ -284,4 +335,29 @@ export function mergeConcurrentStatusUpdates(
     ...(chaseDebt ? { chase_debt: chaseDebt } : {}),
     ...(latest.book_completed || local.book_completed ? { book_completed: true } : {}),
   }
+}
+
+/** 通用 `.novel/status.json` CAS 冲突指数退避重试包装器（最多 `MAX_STATUS_CAS_RETRIES` 次）。 */
+export async function runWithCasConflictRetry<T>(
+  statusFilePath: string,
+  actionLabel: string,
+  task: () => Promise<T>,
+  formatError: (err: unknown) => string,
+): Promise<T> {
+  for (let attempt = 0; attempt <= MAX_STATUS_CAS_RETRIES; attempt += 1) {
+    try {
+      return await task()
+    } catch (err) {
+      if (!isStatusCasConflictError(err) || attempt >= MAX_STATUS_CAS_RETRIES) {
+        if (isStatusCasConflictError(err)) {
+          throw new Error(
+            `STATUS_CAS_CONFLICT_EXHAUSTED: .novel/status.json ${actionLabel} CAS 重试 ${MAX_STATUS_CAS_RETRIES} 次后仍冲突（${statusFilePath}）: ${formatError(err)}`,
+          )
+        }
+        throw err
+      }
+      await new Promise((resolve) => setTimeout(resolve, computeStatusCasRetryDelayMs(attempt)))
+    }
+  }
+  throw new Error(`STATUS_CAS_CONFLICT_EXHAUSTED: ${statusFilePath}`)
 }

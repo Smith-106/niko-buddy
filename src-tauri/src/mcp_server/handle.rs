@@ -32,6 +32,41 @@ impl McpServerHandle {
         guard.as_ref().map(|s| s.state.granted_scope)
     }
 
+    /// 读取当前运行实例的 4 档 Token 副本（仅 crate 内测试使用，绝不暴露给 WebView）。
+    #[cfg(test)]
+    pub(super) fn current_tokens(&self) -> Option<auth::ProfileTokens> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|s| s.state.current_tokens())
+    }
+
+    /// 读取同进程嵌入式 ACP 专属 256-bit 随机通道密钥（绝不暴露给 WebView 或落盘）。
+    pub(crate) fn embedded_channel_secret(&self) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|s| s.state.embedded_channel_secret.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 运行中原地热切换 Token：不停止 TCP 监听、不清空 `SessionRegistry`，同时递增 `generation` 通知 ACP 检测变更。
+    /// 若服务端当前在运行返回 `true`，未运行返回 `false`。
+    pub(super) fn rotate_tokens_in_place(
+        &self,
+        new_tokens: auth::ProfileTokens,
+        grace_secs: u64,
+    ) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(server) = guard.as_mut() else {
+            return false;
+        };
+        server.state.rotate_tokens_in_place(new_tokens, grace_secs);
+        server.generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        true
+    }
+
     /// 返回当前运行实例的脱敏绑定指纹（端口、scope、token SHA-256 摘要、单调代数）。
     /// 绝不暴露明文 Bearer token。
     pub async fn running_binding_fingerprint(&self) -> Option<LocalMcpBinding> {
@@ -50,7 +85,7 @@ impl McpServerHandle {
         guard.as_ref().map(|server| {
             (
                 server.port,
-                server.state.tokens.token_for(profile).to_string(),
+                server.state.current_tokens().token_for(profile).to_string(),
                 server.binding(),
             )
         })
@@ -78,7 +113,7 @@ impl McpServerHandle {
                 server.port,
                 server
                     .state
-                    .tokens
+                    .current_tokens()
                     .token_for(session::ToolProfile::WriterSub)
                     .to_string(),
                 server.state.granted_scope,
@@ -274,6 +309,17 @@ mod handle_ratchet_tests {
         let handle = McpServerHandle::default();
         assert_eq!(handle.port(), None);
         assert_eq!(handle.scope(), None);
+        assert!(handle.current_tokens().is_none());
+        assert!(handle.embedded_channel_secret().is_none());
+        assert!(!handle.rotate_tokens_in_place(
+            auth::ProfileTokens {
+                writer_sub: "w".into(),
+                reviewer: "r".into(),
+                architect: "a".into(),
+                full_legacy: "f".into(),
+            },
+            60,
+        ));
         assert!(handle.sessions().is_empty());
         assert!(handle.with_state(|_| 1u8).is_none());
         assert!(handle.running_binding_fingerprint().await.is_none());

@@ -35,7 +35,9 @@ pub mod writes;
 
 pub use antigravity_config::{
     sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path,
+    write_antigravity_mcp_config_to_path_with_options,
     write_dual_profile_antigravity_mcp_config_to_path,
+    write_dual_profile_antigravity_mcp_config_to_path_with_options,
 };
 pub use auth::ProfileTokens;
 #[cfg(test)]
@@ -52,13 +54,14 @@ use http_guards::{
 };
 use http_guards::{
     log_mcp_dispatch_audit, next_mcp_request_id, resolve_mcp_session_context,
-    resolve_requested_tool_naming, verify_mcp_guards_and_profile, McpSessionOutcome, RateLimiter,
+    resolve_requested_exposure_mode, resolve_requested_tool_naming, verify_mcp_guards_and_profile,
+    McpSessionOutcome, RateLimiter, VerifiedAuth, TOKEN_ROTATION_GRACE_SECS,
 };
 pub use http_guards::{
     AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
     RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
 };
-pub use session::ToolProfile;
+pub use session::{ToolExposureMode, ToolProfile};
 pub(crate) use tools::{ToolOptionCtxExt, ToolResultCtxExt};
 
 use std::sync::Arc;
@@ -90,10 +93,31 @@ pub const DEFAULT_PORT: u16 = 45871;
 /// 单次 HTTP 请求体硬上限（4 MiB）。
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// 运行中原地 Token 热切换覆盖层（受 `RwLock` 守护，避免轮换时重启服务端与清空活跃会话表）。
+pub(super) struct LiveTokenOverlay {
+    current: auth::ProfileTokens,
+    previous: Option<(auth::ProfileTokens, std::time::Instant)>,
+}
+
+/// 生成进程内 256-bit 随机通道鉴权密钥（仅驻留 Rust 内存，绝不落盘、绝不透传 WebView）。
+pub(super) fn generate_embedded_channel_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 /// 服务端运行态。
 pub struct ServerState {
-    /// 当前有效的 4 档 per-profile Bearer token。轮换后由上层替换整个 `ServerState`，不做原地变更。
+    /// 启动时初始 4 档 per-profile Bearer token（若运行中发生原地热切换，以 `live_tokens` 为准）。
     pub tokens: auth::ProfileTokens,
+    /// 可选的初始上一代 Token 与宽限期截止时刻（单测注入用；运行中原地轮换优先走 `live_tokens`）。
+    pub previous_tokens: Option<(auth::ProfileTokens, std::time::Instant)>,
+    /// 运行中原地 Token 热切换状态（避免停服重启清空 `SessionRegistry` 与造成 TCP 断流）。
+    pub(super) live_tokens: std::sync::RwLock<Option<LiveTokenOverlay>>,
+    /// 同进程嵌入式 ACP 专属 256-bit 随机通道密钥（用于常量时间验证 `X-Niko-Client-Channel: acp-embedded`）。
+    pub(super) embedded_channel_secret: String,
     pub port: u16,
     pub registry: Arc<ToolRegistry>,
     /// 工具执行上下文（状态桥句柄 + 可选 AppHandle）。
@@ -106,6 +130,80 @@ pub struct ServerState {
     pub granted_scope: session::SessionScope,
     revoked: std::sync::atomic::AtomicBool,
     rate_limiter: RateLimiter,
+}
+
+impl ServerState {
+    /// 读取当前生效的 4 档 per-profile Bearer Token（原地热切换后立即反映新值）。
+    pub(super) fn current_tokens(&self) -> auth::ProfileTokens {
+        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref overlay) = *guard {
+            overlay.current.clone()
+        } else {
+            self.tokens.clone()
+        }
+    }
+
+    /// 校验 Authorization Bearer 头（先比对当前有效 Token，未命中时检查未过期 60s 平滑宽限 Token）。
+    pub(in crate::mcp_server) fn authenticate_bearer(
+        &self,
+        auth_header: Option<&str>,
+        now: std::time::Instant,
+    ) -> Option<VerifiedAuth> {
+        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        let (current, previous) = match *guard {
+            Some(ref overlay) => (&overlay.current, overlay.previous.as_ref()),
+            None => (&self.tokens, self.previous_tokens.as_ref()),
+        };
+        if let Some(token_profile) = auth::authenticate_authorization(auth_header, current) {
+            return Some(VerifiedAuth {
+                token_profile,
+                used_grace_token: false,
+                grace_remaining_secs: None,
+            });
+        }
+        if let Some((prev_tokens, expires_at)) = previous {
+            if now < *expires_at {
+                if let Some(token_profile) =
+                    auth::authenticate_authorization(auth_header, prev_tokens)
+                {
+                    let remaining = expires_at.saturating_duration_since(now).as_secs().max(1);
+                    return Some(VerifiedAuth {
+                        token_profile,
+                        used_grace_token: true,
+                        grace_remaining_secs: Some(remaining),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// 运行中原地热切换 Token 并为上一代 Token 开启平滑宽限窗（零停服、零会话表清空）。
+    pub(super) fn rotate_tokens_in_place(&self, new_tokens: auth::ProfileTokens, grace_secs: u64) {
+        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
+        let prev = match *guard {
+            Some(ref overlay) => overlay.current.clone(),
+            None => self.tokens.clone(),
+        };
+        let previous = (grace_secs > 0).then(|| {
+            (
+                prev,
+                std::time::Instant::now() + std::time::Duration::from_secs(grace_secs),
+            )
+        });
+        *guard = Some(LiveTokenOverlay {
+            current: new_tokens,
+            previous,
+        });
+    }
+
+    /// 停服/急停时立即清除宽限窗 Token。
+    pub(super) fn clear_grace_tokens(&self) {
+        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut overlay) = *guard {
+            overlay.previous = None;
+        }
+    }
 }
 
 /// 本地回环 MCP 服务的运行期绑定指纹（供同进程 ACP 会话活体检测漂移/停机）。
@@ -151,6 +249,7 @@ impl RunningServer {
         self.state
             .revoked
             .store(true, std::sync::atomic::Ordering::Release);
+        self.state.clear_grace_tokens();
         self.abort.abort();
         // 监听一停，已握手会话就不该继续显示为「连着」。
         self.state.sessions.clear();
@@ -167,7 +266,7 @@ impl RunningServer {
         LocalMcpBinding {
             port: self.port,
             scope: self.state.granted_scope,
-            token_fingerprint: self.state.tokens.combined_fingerprint(),
+            token_fingerprint: self.state.current_tokens().combined_fingerprint(),
             generation: self.generation,
         }
     }
@@ -219,7 +318,7 @@ pub async fn dispatch_as_with_session(
     .await
 }
 
-/// 按调用方 `(SessionScope, ToolProfile, session_id, ToolNamingStyle)` 分发请求。
+/// 按调用方 `(SessionScope, ToolProfile, session_id, ToolNamingStyle)` 分发请求（默认 `ToolExposureMode::Full`）。
 pub async fn dispatch_as_with_session_and_naming(
     state: &ServerState,
     req: &JsonRpcRequest,
@@ -227,6 +326,28 @@ pub async fn dispatch_as_with_session_and_naming(
     profile: session::ToolProfile,
     session_id: Option<&str>,
     tool_naming: session::ToolNamingStyle,
+) -> Option<Value> {
+    dispatch_as_with_session_naming_and_mode(
+        state,
+        req,
+        caller,
+        profile,
+        session_id,
+        tool_naming,
+        session::ToolExposureMode::Full,
+    )
+    .await
+}
+
+/// 按调用方 `(SessionScope, ToolProfile, session_id, ToolNamingStyle, ToolExposureMode)` 分发请求。
+pub async fn dispatch_as_with_session_naming_and_mode(
+    state: &ServerState,
+    req: &JsonRpcRequest,
+    caller: session::SessionScope,
+    profile: session::ToolProfile,
+    session_id: Option<&str>,
+    tool_naming: session::ToolNamingStyle,
+    exposure_mode: session::ToolExposureMode,
 ) -> Option<Value> {
     if req.is_notification() {
         // 通知一律不回响应；`notifications/initialized` 就是唯一会来的那种。
@@ -246,7 +367,9 @@ pub async fn dispatch_as_with_session_and_naming(
         "ping" => Some(ok_response(id, json!({}))),
         "tools/list" => Some(ok_response(
             id,
-            state.registry.list_for_style(caller, profile, tool_naming),
+            state
+                .registry
+                .list_for_style_and_mode(caller, profile, tool_naming, exposure_mode),
         )),
         "tools/call" => Some(
             handle_tools_call(
@@ -433,13 +556,16 @@ async fn handle_tools_call(
 
     // 单个调用走请求局部上下文：把这一次的 caller + profile + 会话 id 与工作区白名单带进工具，
     // 共享 `state.ctx` 本身不被改写（它会被后续请求复用，写进去等于把授权或会话绑定串给别的会话）。
-    let ctx = state.ctx.for_caller_with_request_context(
-        caller,
-        profile,
-        session_id.map(str::to_string),
-        Some(Arc::clone(&state.sessions)),
-        Some(Arc::clone(&state.trusted_workspaces)),
-    );
+    let ctx = state
+        .ctx
+        .for_caller_with_request_context(
+            caller,
+            profile,
+            session_id.map(str::to_string),
+            Some(Arc::clone(&state.sessions)),
+            Some(Arc::clone(&state.trusted_workspaces)),
+        )
+        .with_tool_naming(tool_naming);
     match tool.call(&ctx, args).await {
         Ok(mut value) => {
             rewrite_tool_result_names(&mut value, &state.registry, tool_naming);
@@ -496,6 +622,48 @@ fn parse_mcp_jsonrpc_request(body: &Bytes, req_id: u64) -> Result<JsonRpcRequest
     Ok(req)
 }
 
+fn resolve_mcp_negotiation_headers(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    req_id: u64,
+) -> Result<
+    (
+        Option<session::ToolNamingStyle>,
+        Option<session::ToolExposureMode>,
+    ),
+    Box<Response>,
+> {
+    let tool_naming = resolve_requested_tool_naming(raw_query, headers).map_err(|msg| {
+        log::warn!("[mcp_server] req_id={req_id} outcome=invalid_tool_naming status=400");
+        Box::new((StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response())
+    })?;
+    let exposure_mode = resolve_requested_exposure_mode(raw_query, headers).map_err(|msg| {
+        log::warn!("[mcp_server] req_id={req_id} outcome=invalid_exposure_mode status=400");
+        Box::new((StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response())
+    })?;
+    Ok((tool_naming, exposure_mode))
+}
+
+/// 提取 HTTP 审计日志中的工具标签：对 `tools.invoke` / `tools_invoke` 附加实际委派目标名，保证审计可追溯。
+fn resolve_audit_tool_label(req: &JsonRpcRequest) -> Option<String> {
+    if req.method != "tools/call" {
+        return None;
+    }
+    let tool_name = req.params.as_ref()?.get("name")?.as_str()?;
+    if matches!(tool_name, "tools.invoke" | "tools_invoke") {
+        if let Some(inner) = req
+            .params
+            .as_ref()
+            .and_then(|p| p.get("arguments"))
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(format!("tools.invoke->{inner}"));
+        }
+    }
+    Some(tool_name.to_string())
+}
+
 /// HTTP 入口（MCP Streamable HTTP `POST /mcp`）。
 async fn handle_mcp(
     State(state): State<Arc<ServerState>>,
@@ -516,79 +684,80 @@ async fn handle_mcp(
         )
             .into_response();
     }
-    let (caller_token_profile, requested_profile) =
+    let (verified_auth, requested_profile) =
         match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
             Ok(pair) => pair,
             Err(resp) => return *resp,
         };
-    let requested_tool_naming = match resolve_requested_tool_naming(raw_query.as_deref(), &headers)
-    {
-        Ok(style) => style,
-        Err(msg) => {
-            log::warn!("[mcp_server] req_id={req_id} outcome=invalid_tool_naming status=400");
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response();
-        }
-    };
+    let caller_token_profile = verified_auth.token_profile;
+    let (requested_tool_naming, requested_exposure_mode) =
+        match resolve_mcp_negotiation_headers(raw_query.as_deref(), &headers, req_id) {
+            Ok(pair) => pair,
+            Err(resp) => return *resp,
+        };
     let req = match parse_mcp_jsonrpc_request(&body, req_id) {
         Ok(r) => r,
         Err(resp) => return *resp,
     };
 
-    // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile 与签发 Token 档位），
+    // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile、曝光密度与签发 Token 档位），
     // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed + D2 反预言机）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
     // - 未知 / 已过期 / 已吊销 / 跨 Token 均返回同一 404 Not Found（严禁降级到 Read 或隐式建会话）。
-    let (issued_session_id, active_session_id, caller_scope, caller_profile, caller_tool_naming) =
-        match resolve_mcp_session_context(
-            &state,
-            &headers,
-            &req,
-            caller_token_profile,
-            requested_profile,
-            requested_tool_naming,
-        ) {
-            McpSessionOutcome::Ready {
-                issued_session_id,
-                active_session_id,
-                caller_scope,
-                caller_profile,
-                caller_tool_naming,
-            } => (
-                issued_session_id,
-                active_session_id,
-                caller_scope,
-                caller_profile,
-                caller_tool_naming,
-            ),
-            McpSessionOutcome::Reject(resp) => {
-                log_mcp_dispatch_audit(
-                    req_id,
-                    &req.method,
-                    None,
-                    headers.get("mcp-session-id").and_then(|v| v.to_str().ok()),
-                    "session_rejected",
-                    started.elapsed().as_millis(),
-                    true,
-                );
-                return resp;
-            }
-        };
-
-    let tool_name = if req.method == "tools/call" {
-        req.params
-            .as_ref()
-            .and_then(|p| p.get("name"))
-            .and_then(|v| v.as_str())
-    } else {
-        None
+    let (
+        issued_session_id,
+        active_session_id,
+        caller_scope,
+        caller_profile,
+        caller_tool_naming,
+        caller_exposure_mode,
+    ) = match resolve_mcp_session_context(
+        &state,
+        &headers,
+        &req,
+        caller_token_profile,
+        requested_profile,
+        requested_tool_naming,
+        requested_exposure_mode,
+    ) {
+        McpSessionOutcome::Ready {
+            issued_session_id,
+            active_session_id,
+            caller_scope,
+            caller_profile,
+            caller_tool_naming,
+            caller_exposure_mode,
+        } => (
+            issued_session_id,
+            active_session_id,
+            caller_scope,
+            caller_profile,
+            caller_tool_naming,
+            caller_exposure_mode,
+        ),
+        McpSessionOutcome::Reject(resp) => {
+            log_mcp_dispatch_audit(
+                req_id,
+                &req.method,
+                None,
+                headers.get("mcp-session-id").and_then(|v| v.to_str().ok()),
+                "session_rejected",
+                started.elapsed().as_millis(),
+                true,
+            );
+            return resp;
+        }
     };
-    let dispatch_result = dispatch_as_with_session_and_naming(
+
+    let audit_tool_owned = resolve_audit_tool_label(&req);
+    let dispatch_result = dispatch_as_with_session_naming_and_mode(
         &state,
         &req,
         caller_scope,
         caller_profile,
         active_session_id.as_deref(),
         caller_tool_naming,
+        caller_exposure_mode,
     )
     .await;
     let sid_for_log = active_session_id
@@ -602,7 +771,7 @@ async fn handle_mcp(
     log_mcp_dispatch_audit(
         req_id,
         &req.method,
-        tool_name,
+        audit_tool_owned.as_deref(),
         sid_for_log,
         outcome,
         started.elapsed().as_millis(),
@@ -619,6 +788,20 @@ async fn handle_mcp(
                 .insert(axum::http::HeaderName::from_static("mcp-session-id"), value);
         }
     }
+    if verified_auth.used_grace_token {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-niko-token-rotated"),
+            axum::http::HeaderValue::from_static("true"),
+        );
+        if let Some(secs) = verified_auth.grace_remaining_secs {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(
+                    axum::http::HeaderName::from_static("x-niko-token-grace-remaining-secs"),
+                    val,
+                );
+            }
+        }
+    }
     resp
 }
 
@@ -631,11 +814,12 @@ async fn handle_mcp_delete(
 ) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
-    let (caller_token_profile, _requested_profile) =
+    let (verified_auth, _requested_profile) =
         match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
             Ok(pair) => pair,
             Err(resp) => return *resp,
         };
+    let caller_token_profile = verified_auth.token_profile;
     let sid = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
@@ -737,6 +921,29 @@ pub async fn start<R: tauri::Runtime>(
     tokens: auth::ProfileTokens,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
+    start_with_previous_tokens(
+        app,
+        bridge,
+        trusted_workspaces,
+        port,
+        tokens,
+        None,
+        granted_scope,
+    )
+    .await
+}
+
+/// 生产入口（支持轮换平滑宽限窗）：可选携带上一代 `previous_tokens`（仅 60s 宽限期，停服立即清空）。
+#[allow(clippy::too_many_arguments)]
+pub async fn start_with_previous_tokens<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    bridge: state_bridge::StateBridgeState,
+    trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
+    port: u16,
+    tokens: auth::ProfileTokens,
+    previous_tokens: Option<(auth::ProfileTokens, std::time::Instant)>,
+    granted_scope: session::SessionScope,
+) -> Result<RunningServer, String> {
     let wry_app = (&app as &dyn std::any::Any)
         .downcast_ref::<tauri::AppHandle>()
         .cloned();
@@ -746,10 +953,14 @@ pub async fn start<R: tauri::Runtime>(
         .map(|s| s.inner().clone());
     let emit_event = state_bridge::emitter_from_app(app.clone());
     let sessions = Arc::new(session::SessionRegistry::new());
+    let registry = Arc::new(tools::build_registry());
     let state = ServerState {
         tokens,
+        previous_tokens,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: generate_embedded_channel_secret(),
         port,
-        registry: Arc::new(tools::build_registry()),
+        registry: Arc::clone(&registry),
         ctx: Arc::new(ToolContext {
             app: wry_app,
             bridge,
@@ -758,11 +969,13 @@ pub async fn start<R: tauri::Runtime>(
             // `handle_tools_call` 用 `for_caller_with_request_context` 派生局部副本。
             caller_scope: session::SessionScope::Read,
             caller_profile: session::ToolProfile::WriterSub,
+            caller_tool_naming: session::ToolNamingStyle::Dot,
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
             emit_event: Some(emit_event),
             canon_state,
+            registry: Some(registry),
         }),
         sessions,
         trusted_workspaces,
@@ -781,21 +994,27 @@ pub async fn start_headless_for_test(
 ) -> Result<RunningServer, String> {
     let sessions = Arc::new(session::SessionRegistry::new());
     let trusted_workspaces = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
+    let registry = Arc::new(tools::build_registry());
     let state = ServerState {
         tokens,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: generate_embedded_channel_secret(),
         port: 0,
-        registry: Arc::new(tools::build_registry()),
+        registry: Arc::clone(&registry),
         ctx: Arc::new(ToolContext {
             app: None,
             bridge: state_bridge::StateBridgeState::new(),
             port: 0,
             caller_scope: session::SessionScope::Read,
             caller_profile: session::ToolProfile::WriterSub,
+            caller_tool_naming: session::ToolNamingStyle::Dot,
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
             emit_event: None,
             canon_state: None,
+            registry: Some(registry),
         }),
         sessions,
         trusted_workspaces,
@@ -842,5 +1061,7 @@ pub use commands::*;
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod commands_tests;
+#[cfg(test)]
+mod compact_and_resilience_tests;
 #[cfg(test)]
 mod tests;

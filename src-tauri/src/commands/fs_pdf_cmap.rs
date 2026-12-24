@@ -10,9 +10,12 @@
 //!   3. 统一评估 PDFium / 文本断码率，并在断码超阈值时优先用纯 Rust CMap 修复或输出结构化 OCR 标记。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// 单个 `beginbfrange` 允许展开的最大码位跨度（防止恶意/畸形 PDF 导致内存放大）。
 const MAX_BFRANGE_SPAN: u32 = 4096;
+/// 单份 `PdfCMap` 允许容纳的最大映射条目上限（防止多段堆叠引发 OOM）。
+const MAX_CMAP_MAPPINGS: usize = 65_536;
 
 /// 触发断码判定的最小样本字符数与断码占比阈值。
 pub(crate) const BROKEN_GLYPH_MIN_CHARS: usize = 8;
@@ -32,15 +35,25 @@ impl PdfCMap {
         self.mappings.is_empty()
     }
 
-    fn insert(&mut self, byte_width: u8, code: u32, unicode: String) {
+    fn is_at_capacity(&self) -> bool {
+        self.mappings.len() >= MAX_CMAP_MAPPINGS
+    }
+
+    fn insert(&mut self, byte_width: u8, code: u32, unicode: String) -> bool {
         if unicode.is_empty() || byte_width == 0 || byte_width > 4 {
-            return;
+            return true;
+        }
+        if self.mappings.len() >= MAX_CMAP_MAPPINGS
+            && !self.mappings.contains_key(&(byte_width, code))
+        {
+            return false;
         }
         self.mappings.insert((byte_width, code), unicode);
         if !self.byte_widths.contains(&byte_width) {
             self.byte_widths.push(byte_width);
             self.byte_widths.sort_by(|a, b| b.cmp(a));
         }
+        true
     }
 
     /// 按最长码位优先规则将原始字节序列解码为 UTF-8 文本，返回 `(解码结果, 命中字符数)`。
@@ -83,24 +96,24 @@ impl PdfCMap {
 /// PDF 字体资源名到 `PdfCMap` 的注册表。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PdfFontCMapRegistry {
-    by_font_name: HashMap<String, PdfCMap>,
-    default_cmap: Option<PdfCMap>,
+    by_font_name: HashMap<String, Arc<PdfCMap>>,
+    default_cmap: Option<Arc<PdfCMap>>,
 }
 
 impl PdfFontCMapRegistry {
     /// 从已解析的 PDF 对象表构建字体 → `ToUnicode` CMap 注册表。
-    pub(crate) fn from_pdf_objects(
-        objects: &[(u32, Vec<u8>)],
-        extract_stream: fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Self {
-        let mut cmaps_by_obj: HashMap<u32, PdfCMap> = HashMap::new();
+    pub(crate) fn from_pdf_objects<F>(objects: &[(u32, Vec<u8>)], mut extract_stream: F) -> Self
+    where
+        F: FnMut(&[u8]) -> Option<Vec<u8>>,
+    {
+        let mut cmaps_by_obj: HashMap<u32, Arc<PdfCMap>> = HashMap::new();
         let mut font_obj_to_cmap_obj: HashMap<u32, u32> = HashMap::new();
 
         for (obj_id, body) in objects {
             if let Some(stream) = extract_stream(body) {
                 if let Some(cmap) = parse_tounicode_cmap(&stream) {
                     if !cmap.is_empty() {
-                        cmaps_by_obj.insert(*obj_id, cmap);
+                        cmaps_by_obj.insert(*obj_id, Arc::new(cmap));
                     }
                 }
             }
@@ -109,16 +122,16 @@ impl PdfFontCMapRegistry {
             }
         }
 
-        let mut by_font_name: HashMap<String, PdfCMap> = HashMap::new();
+        let mut by_font_name: HashMap<String, Arc<PdfCMap>> = HashMap::new();
         if !cmaps_by_obj.is_empty() {
             for (_obj_id, body) in objects {
                 for (font_name, target_obj_id) in parse_font_name_refs(body) {
                     if let Some(&cmap_id) = font_obj_to_cmap_obj.get(&target_obj_id) {
                         if let Some(cmap) = cmaps_by_obj.get(&cmap_id) {
-                            by_font_name.insert(font_name, cmap.clone());
+                            by_font_name.insert(font_name, Arc::clone(cmap));
                         }
                     } else if let Some(cmap) = cmaps_by_obj.get(&target_obj_id) {
-                        by_font_name.insert(font_name, cmap.clone());
+                        by_font_name.insert(font_name, Arc::clone(cmap));
                     }
                 }
             }
@@ -139,10 +152,10 @@ impl PdfFontCMapRegistry {
     pub(crate) fn get(&self, font_name: Option<&str>) -> Option<&PdfCMap> {
         if let Some(name) = font_name {
             if let Some(cmap) = self.by_font_name.get(name) {
-                return Some(cmap);
+                return Some(cmap.as_ref());
             }
         }
-        self.default_cmap.as_ref()
+        self.default_cmap.as_deref()
     }
 }
 
@@ -374,10 +387,19 @@ pub(crate) fn parse_tounicode_cmap(raw: &[u8]) -> Option<PdfCMap> {
                                         CMapToken::Hex(dst_hex) => {
                                             if let Some(dst_bytes) = decode_hex_bytes(dst_hex) {
                                                 for offset in 0..=span {
+                                                    if cmap.is_at_capacity() {
+                                                        break;
+                                                    }
                                                     if let Some(uni) =
                                                         increment_utf16be_bytes(&dst_bytes, offset)
                                                     {
-                                                        cmap.insert(sw, start_code + offset, uni);
+                                                        if !cmap.insert(
+                                                            sw,
+                                                            start_code + offset,
+                                                            uni,
+                                                        ) {
+                                                            break;
+                                                        }
                                                     }
                                                 }
                                             }
@@ -693,6 +715,10 @@ pub(crate) fn extract_pdf_content_stream_text_with_cmaps(
         {
             i += 1;
         }
+        if i == start {
+            i += 1;
+            continue;
+        }
         let word = String::from_utf8_lossy(&stream[start..i]);
         if in_tj_array {
             if let Ok(kern) = word.parse::<f64>() {
@@ -883,8 +909,8 @@ endcmap
         )
         .unwrap();
         let mut by_font_name = HashMap::new();
-        by_font_name.insert("F1".to_string(), cmap1);
-        by_font_name.insert("F2".to_string(), cmap2);
+        by_font_name.insert("F1".to_string(), Arc::new(cmap1));
+        by_font_name.insert("F2".to_string(), Arc::new(cmap2));
         let registry = PdfFontCMapRegistry {
             by_font_name,
             default_cmap: None,
@@ -955,5 +981,95 @@ endcmap
         );
         // PDF 奇数长度 <HEX> 末尾隐式补 0：`<4E2>` -> `<4E20>`
         assert_eq!(decode_hex_bytes("4E2"), Some(vec![0x4E, 0x20]));
+    }
+
+    #[test]
+    fn cmap_mapping_count_is_capped_against_malformed_bfrange_stacking() {
+        // 堆叠 20 段各 4096 跨度的 beginbfrange（总计 81,920 > MAX_CMAP_MAPPINGS=65,536）
+        let mut raw = String::from("begincmap\n20 beginbfrange\n");
+        for seg in 0u32..20 {
+            let start = seg * 4096;
+            let end = start + 4095;
+            raw.push_str(&format!("<{start:08X}> <{end:08X}> <4E00>\n"));
+        }
+        raw.push_str("endbfrange\nendcmap\n");
+        let cmap = parse_tounicode_cmap(raw.as_bytes()).expect("parse capped cmap");
+        assert_eq!(cmap.mappings.len(), MAX_CMAP_MAPPINGS);
+        assert!(cmap.is_at_capacity());
+    }
+
+    #[test]
+    fn covers_cmap_registry_literal_escapes_utf16_bom_surrogates_and_fallbacks() {
+        // 1) decode_hex_bytes / decode_utf16be_hex / increment_utf16be_bytes edge cases
+        assert_eq!(decode_hex_bytes("   "), None);
+        assert_eq!(decode_hex_bytes("ZZ"), None);
+        assert_eq!(decode_utf16be_hex("41"), Some("A".to_string()));
+        assert_eq!(decode_utf16be_hex("414243"), None);
+        assert_eq!(
+            increment_utf16be_bytes(&[0xD8, 0x3D, 0xDE, 0x00], 2),
+            Some("\u{1F602}".to_string())
+        );
+        assert_eq!(increment_utf16be_bytes(&[0xFF, 0xFF], 1), None);
+        assert_eq!(increment_utf16be_bytes(&[0x01], 1), None);
+
+        // 2) PdfCMap empty, ASCII fallback, invalid width/empty unicode, comments & dict tokens
+        let mut empty_cmap = PdfCMap::default();
+        assert_eq!(empty_cmap.decode_bytes(b"AB"), (String::new(), 0));
+        assert!(empty_cmap.insert(0, 1, "x".into()));
+        assert!(empty_cmap.insert(1, 1, String::new()));
+        assert!(parse_tounicode_cmap(b"plain non-cmap stream").is_none());
+
+        let commented = br#"
+% comment line
+<< /Type /CMap >>
+begincmap
+1 beginbfchar
+<01> <4E2D>
+endbfchar
+1 beginbfrange
+<02> <03> <D83DDE00>
+endbfrange
+endcmap
+"#;
+        let parsed = parse_tounicode_cmap(commented).expect("commented cmap");
+        let (decoded_mix, hits) = parsed.decode_bytes(&[0x01, b'X', 0x00, 0x02, 0x03]);
+        assert_eq!(hits, 3);
+        assert!(decoded_mix.contains('中') && decoded_mix.contains('X'));
+        assert!(decoded_mix.contains('\u{1F600}') && decoded_mix.contains('\u{1F601}'));
+
+        // 3) PdfFontCMapRegistry::from_pdf_objects (indirect /ToUnicode + direct ref + single default)
+        let cmap_body = b"<< /Length 10 >>\nstream\nbegincmap\n1 beginbfchar\n<01> <6797>\nendbfchar\nendcmap\nendstream".to_vec();
+        let font_body = b"<< /Type /Font /ToUnicode 5 0 R >>".to_vec();
+        let page_res = b"<< /Font << /F1 4 0 R /F2 5 0 R /Parent 1 0 R >> >>".to_vec();
+        let objs = vec![(4u32, font_body), (5u32, cmap_body), (6u32, page_res)];
+        let reg = PdfFontCMapRegistry::from_pdf_objects(&objs, |b| {
+            let s = find_subslice_local(b, b"stream\n")? + 7;
+            let e = find_subslice_local(b, b"\nendstream")?;
+            Some(b[s..e].to_vec())
+        });
+        assert!(reg.get(Some("F1")).is_some());
+        assert!(reg.get(Some("F2")).is_some());
+        assert!(reg.get(Some("UnknownFont")).is_some()); // single-cmap default_cmap
+
+        // 4) Content stream: non-text returns empty; literal parens/escapes/octal + UTF-16BE BOM + ASCII hex + T*
+        assert_eq!(
+            extract_pdf_content_stream_text_with_cmaps(b"q 1 0 0 1 0 0 cm Q", &reg),
+            ""
+        );
+        let empty_reg = PdfFontCMapRegistry::default();
+        let stream = b"% header comment\n<< /K 1 >> BT /F9 12 Tf (hi(nested)\\n\\r\\t\\b\\f\\101\\() Tj T* <FEFF4E2D6587> Tj Td <4142> Tj ET";
+        let extracted = extract_pdf_content_stream_text_with_cmaps(stream, &empty_reg);
+        assert!(extracted.contains("hi(nested)"), "got: {extracted}");
+        assert!(extracted.contains("中文"), "got: {extracted}");
+        assert!(extracted.contains("AB"), "got: {extracted}");
+
+        // 5) Broken glyph PUA / NUL + short text >=50% + broken repair fallback + empty pdfium text
+        let pua_text = "\u{E001}\u{E002}\u{0000}\u{FFFD}ok";
+        let a = assess_page_broken_glyphs(Some((0, 6)), pua_text);
+        assert!(a.is_broken);
+        let fallback_ocr =
+            repair_or_annotate_broken_pdf_page(1, "", &a, Some("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"));
+        assert!(fallback_ocr.starts_with("<!-- pdf:ocr-recommended page=1"));
+        assert!(!fallback_ocr.contains('\n'));
     }
 }

@@ -17,17 +17,27 @@
 //! 会让上层（以及最终的外部 Agent）得出错误结论。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
 
 use crate::err_ctx::lock_recover;
 
 /// Rust → WebView 的请求事件名（与 `src/lib/mcp/state-bridge.ts` 必须一致）。
 pub const REQUEST_EVENT: &str = "mcp:state-request";
+/// WebView 即将重载/卸载时经 `mcp_state_respond` 回传的保留控制信号 ID（触发在途请求 <50ms fail-fast）。
+pub const BRIDGE_UNLOADING_SIGNAL_ID: &str = "__bridge_epoch_unloading__";
+/// WebView 重新挂载状态桥监听器后经 `mcp_state_respond` 回传的保留控制信号 ID（唤醒只读透明重试）。
+pub const BRIDGE_READY_SIGNAL_ID: &str = "__bridge_epoch_ready__";
+/// WebView 重载快速中止错误前缀（避免无谓等待 15s 超时；写操作严禁自动重放）。
+pub const STATE_BRIDGE_RELOAD_ERROR_PREFIX: &str = "STATE_BRIDGE_WEBVIEW_RELOADED:";
+/// 纯只读 op 命中重载后的最长等待恢复自愈窗口（覆盖中大型项目 WebView 冷重载耗时）。
+const READ_RETRY_WAIT_READY_TIMEOUT: Duration = Duration::from_millis(2200);
 /// 桥请求默认超时（15 秒）。
 ///
 /// 前端已挂载时正常往返在毫秒级；这个超时不是延迟预算，而是"前端卡死时请求不能永远挂着"的兜底。
@@ -133,6 +143,52 @@ impl StateQuery {
         self.expected_project_path = Some(path.into());
         self
     }
+
+    /// 严格判定该 op 是否 100% 只读无副作用（仅白名单内纯读 op 允许在 WebView 重载后透明重试 1 次）。
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self.op.as_str(),
+            "schema"
+                | "list"
+                | "get"
+                | "project"
+                | "project-state"
+                | "chapter-list"
+                | "chapter-read"
+                | "draft-list"
+                | "draft-read"
+                | "rules-get"
+                | "gate-check-mechanical"
+                | "formal-path"
+                | "context-inspect"
+                | "context-inspect-poll"
+                | "context-prepare-poll"
+                | "director-check"
+                | "workflow-next"
+                | "foreshadowing-list"
+                | "character-read"
+                | "outline-read"
+                | "style-exemplars"
+                | "chapter-search"
+                | "draft-diff"
+                | "audit-longform-health"
+                | "skills-list"
+                | "skills-get"
+                | "deduction-list"
+                | "deduction-read"
+                | "steward-planning-read"
+                | "steward-world-read"
+                | "steward-character-read"
+                | "steward-review-read"
+                | "steward-creative-read"
+                | "steward-ops-read"
+                | "reference-pack-inspect"
+                | "reference-pack-search"
+                | "workflow-prepare-chapter-bundle"
+                | "review-audit-bundle"
+                | "review-l9-diagnose"
+        )
+    }
 }
 
 /// 前端回传的结果。
@@ -214,11 +270,29 @@ impl Drop for PendingBridgeWaiterGuard<'_> {
 /// 内部用 `Arc` 包裹：`ToolContext` 需要把桥句柄带进每个工具，克隆必须是
 /// **共享同一张表**而不是复制一张——否则工具 resolve 的是另一份表，响应永远
 /// 落不到等待者手里。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StateBridgeState {
     pending: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<BridgeOutcome>>>>,
     /// 超时可覆盖（测试用短超时，生产用 [`DEFAULT_TIMEOUT`]）。
     timeout: Option<Duration>,
+    /// 单调递增的 WebView 桥接代际号（每次 unloading/ready 递增）。
+    bridge_epoch: Arc<AtomicU64>,
+    /// 标记 WebView 当前是否正处于重载/卸载窗口。
+    unloading: Arc<AtomicBool>,
+    /// WebView 重新就绪通知器，供纯只读 op 快速恢复自愈。
+    ready_notify: Arc<Notify>,
+}
+
+impl Default for StateBridgeState {
+    fn default() -> Self {
+        Self {
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            timeout: None,
+            bridge_epoch: Arc::new(AtomicU64::new(1)),
+            unloading: Arc::new(AtomicBool::new(false)),
+            ready_notify: Arc::new(Notify::new()),
+        }
+    }
 }
 
 impl StateBridgeState {
@@ -230,8 +304,8 @@ impl StateBridgeState {
     /// 指定超时（仅测试使用）。
     pub fn with_timeout(timeout: Duration) -> Self {
         Self {
-            pending: Arc::new(Mutex::new(HashMap::new())),
             timeout: Some(timeout),
+            ..Self::default()
         }
     }
 
@@ -239,8 +313,52 @@ impl StateBridgeState {
         self.timeout.unwrap_or(DEFAULT_TIMEOUT)
     }
 
-    /// 前端回传响应。返回 `true` 表示该 `id` 确实在等（迟到/重复响应返回 `false`）。
+    /// 读取当前桥接代际号（监控与单测用）。
+    pub fn epoch(&self) -> u64 {
+        self.bridge_epoch.load(Ordering::Acquire)
+    }
+
+    /// WebView 触发 `beforeunload` / `pagehide`：立即递增代际并 fail-fast 全部在途待决请求，
+    /// 消除 15s 静默假死；返回被快速中止的在途请求数。
+    pub fn signal_webview_unloading(&self) -> usize {
+        self.unloading.store(true, Ordering::Release);
+        let next_epoch = self.bridge_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let drained: Vec<tokio::sync::oneshot::Sender<BridgeOutcome>> = {
+            let mut guard = lock_recover(&self.pending);
+            guard.drain().map(|(_, tx)| tx).collect()
+        };
+        let count = drained.len();
+        for tx in drained {
+            let _ = tx.send(BridgeOutcome {
+                ok: false,
+                value: None,
+                error: Some(format!(
+                    "{STATE_BRIDGE_RELOAD_ERROR_PREFIX} WebView 正在重载（epoch={next_epoch}），在途请求已快速中止以避免 15s 阻塞；只读操作可安全重试，写操作请先核对草稿/状态。"
+                )),
+            });
+        }
+        count
+    }
+
+    /// 新 WebView 挂载状态桥监听器完毕：清除卸载标记、递增代际并唤醒等待自愈的纯只读请求。
+    pub fn signal_webview_ready(&self) -> u64 {
+        self.unloading.store(false, Ordering::Release);
+        let next_epoch = self.bridge_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.ready_notify.notify_waiters();
+        next_epoch
+    }
+
+    /// 前端回传响应（同时处理保留的 WebView 重载/就绪生命周期控制信号）。
+    /// 返回 `true` 表示该 `id` 确实在等或为已处理的控制信号（迟到/重复响应返回 `false`）。
     pub fn resolve(&self, id: &str, outcome: BridgeOutcome) -> bool {
+        if id == BRIDGE_UNLOADING_SIGNAL_ID {
+            self.signal_webview_unloading();
+            return true;
+        }
+        if id == BRIDGE_READY_SIGNAL_ID {
+            self.signal_webview_ready();
+            return true;
+        }
         let sender = {
             let mut guard = lock_recover(&self.pending);
             guard.remove(id)
@@ -287,6 +405,12 @@ impl StateBridgeState {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut guard = lock_recover(&self.pending);
+            // 与 `signal_webview_unloading` 共享同一 pending 锁内线性化检查，消除卸载竞态 TOCTOU。
+            if self.unloading.load(Ordering::Acquire) {
+                return Err(format!(
+                    "{STATE_BRIDGE_RELOAD_ERROR_PREFIX} WebView 正在重载（op={op}），请求快速中止"
+                ));
+            }
             if guard.len() >= MAX_PENDING_BRIDGE_REQUESTS {
                 return Err(format!(
                     "状态桥待决请求已满（上限 {MAX_PENDING_BRIDGE_REQUESTS}，op={op}），拒绝新请求"
@@ -361,19 +485,49 @@ impl StateBridgeState {
 pub type BridgeEmitter = Arc<dyn Fn(&str, Value) -> Result<(), String> + Send + Sync>;
 
 /// 经运行时无关的事件发射钩子发起一次状态桥请求。
+///
+/// 对纯只读 op（`query.is_read_only()`）：若遇 WebView 重载快速中止，自动在
+/// `READ_RETRY_WAIT_READY_TIMEOUT`（2200ms）内等待新 WebView 就绪信号后透明重试 1 次；
+/// 写 op 绝不自动重放，立即返回 `STATE_BRIDGE_WEBVIEW_RELOADED` 供调用方安全核对。
 pub async fn request_with_emitter(
     emitter: BridgeEmitter,
     bridge: &StateBridgeState,
     query: StateQuery,
 ) -> Result<Value, String> {
-    let prepared = {
-        let mut emit_dyn = |payload: StateRequestPayload| -> Result<(), String> {
-            let value = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
-            emitter(REQUEST_EVENT, value)
-        };
-        bridge.register_and_emit_dyn(&mut emit_dyn, query)
+    let can_retry_read = query.is_read_only();
+    let attempt_once = |q: StateQuery| {
+        let emitter = Arc::clone(&emitter);
+        async move {
+            if bridge.unloading.load(Ordering::Acquire) {
+                return Err(format!(
+                    "{STATE_BRIDGE_RELOAD_ERROR_PREFIX} WebView 正在重载（op={}），请求快速中止",
+                    q.op
+                ));
+            }
+            let prepared = {
+                let mut emit_dyn = |payload: StateRequestPayload| -> Result<(), String> {
+                    let value = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
+                    emitter(REQUEST_EVENT, value)
+                };
+                bridge.register_and_emit_dyn(&mut emit_dyn, q)
+            };
+            bridge.await_registered_request(prepared).await
+        }
     };
-    bridge.await_registered_request(prepared).await
+
+    match attempt_once(query.clone()).await {
+        Ok(val) => Ok(val),
+        Err(err) if can_retry_read && err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX) => {
+            if bridge.unloading.load(Ordering::Acquire) {
+                let notified = bridge.ready_notify.notified();
+                if bridge.unloading.load(Ordering::Acquire) {
+                    let _ = tokio::time::timeout(READ_RETRY_WAIT_READY_TIMEOUT, notified).await;
+                }
+            }
+            attempt_once(query).await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// 将 `AppHandle<R>` 适配为运行时无关的 [`BridgeEmitter`]（失败时记录 warn 并转字符串错误）。

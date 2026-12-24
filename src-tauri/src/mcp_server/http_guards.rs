@@ -3,7 +3,7 @@
 
 //! MCP HTTP 安全守卫、滑动窗口限流与 Profile 解析——自 `mcp_server/mod.rs` 剥离（M9 收敛拆分）。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -24,18 +24,40 @@ pub const AUTH_FAIL_BACKOFF_THRESHOLD: u32 = 5;
 pub const AUTH_FAIL_BASE_BACKOFF_SECS: u64 = 2;
 pub const AUTH_FAIL_MAX_BACKOFF_SECS: u64 = 60;
 
+/// 用户触发 Token 轮换后的平滑过渡宽限窗时长（秒）：仅在运行中轮换生效，停服/吊销立即清空。
+pub const TOKEN_ROTATION_GRACE_SECS: u64 = 60;
+
+/// 分通道鉴权退避桶常量：仅经进程内随机密钥认证的嵌入式 ACP 通道独占隔离桶，
+/// 其余所有外部客户端统一归口 `ext:global`，同时阻断 UA 轮换绕过与伪造通道 DoS。
+pub(super) const ACP_EMBEDDED_BUCKET: &str = "chan:acp-embedded";
+pub(super) const EXTERNAL_GLOBAL_BUCKET: &str = "ext:global";
+const MAX_AUTH_FAILURE_BUCKETS: usize = 64;
+const DEFAULT_AUTH_BUCKET: &str = "default";
+
+#[derive(Debug, Clone)]
+struct AuthFailureBucket {
+    consecutive_failures: u32,
+    blocked_until: Option<Instant>,
+    last_seen: Instant,
+}
+
 struct RateLimiterInner {
     window: Duration,
     max_requests: usize,
     timestamps: VecDeque<Instant>,
-    consecutive_auth_failures: u32,
-    auth_blocked_until: Option<Instant>,
+    acp_timestamps: VecDeque<Instant>,
+    auth_buckets: HashMap<String, AuthFailureBucket>,
 }
 
-/// T5 叶子限流器：滑动窗口限流 + 鉴权失败指数退避（锁绝不跨 `.await` 持有）。
+/// T5 叶子限流器：双独立滑动窗口限流 + 密钥认证分通道隔离鉴权失败指数退避（锁绝不跨 `.await` 持有）。
 ///
-/// 通过 `has_auth_failures` 原子标记，无连续鉴权失败的正常请求在 `record_auth_success`
-/// 上直接 O(1) 返回，无需二次加锁。
+/// 关键可靠性不变量：
+/// - 鉴权失败计数、`auth_blocked_until` 与 300 req/60s 滑动请求窗口均在「经进程内随机密钥认证的
+///   `chan:acp-embedded`」与「外部统一桶 `ext:global`」之间物理隔离：
+///   1) 外部异常客户端连续 401 或高频突发流量绝不波及同机健康 B2 ACP 会话；
+///   2) 外部进程伪造 `X-Niko-Client-Channel: acp-embedded` 缺少进程内随机密钥会被归入 `ext:global`，无法 DoS B2；
+///   3) 外部进程轮换 `User-Agent` 仍命中同一 `ext:global` 桶，无法绕过 5 次失败 429 锁定。
+/// - 通过 `has_auth_failures` 原子标记，无鉴权失败的正常请求在 `record_auth_success*` 上直接 O(1) 返回。
 pub(super) struct RateLimiter {
     inner: Mutex<RateLimiterInner>,
     has_auth_failures: AtomicBool,
@@ -48,8 +70,8 @@ impl RateLimiter {
                 window,
                 max_requests,
                 timestamps: VecDeque::new(),
-                consecutive_auth_failures: 0,
-                auth_blocked_until: None,
+                acp_timestamps: VecDeque::new(),
+                auth_buckets: HashMap::new(),
             }),
             has_auth_failures: AtomicBool::new(false),
         }
@@ -63,27 +85,42 @@ impl RateLimiter {
     }
 
     pub(super) fn check_and_record_request(&self, now: Instant) -> Result<(), u64> {
+        self.check_and_record_request_for_bucket(DEFAULT_AUTH_BUCKET, now)
+    }
+
+    pub(super) fn check_and_record_request_for_bucket(
+        &self,
+        bucket_key: &str,
+        now: Instant,
+    ) -> Result<(), u64> {
         let mut inner = crate::err_ctx::lock_recover(&self.inner);
-        if let Some(until) = inner.auth_blocked_until {
-            if now < until {
-                return Err(until.saturating_duration_since(now).as_secs().max(1));
+        if let Some(bucket) = inner.auth_buckets.get_mut(bucket_key) {
+            if let Some(until) = bucket.blocked_until {
+                if now < until {
+                    return Err(until.saturating_duration_since(now).as_secs().max(1));
+                }
+                bucket.blocked_until = None;
             }
-            inner.auth_blocked_until = None;
         }
-        while let Some(&front) = inner.timestamps.front() {
-            if now.saturating_duration_since(front) >= inner.window {
-                inner.timestamps.pop_front();
+        let window = inner.window;
+        let max_requests = inner.max_requests;
+        let queue = if bucket_key == ACP_EMBEDDED_BUCKET {
+            &mut inner.acp_timestamps
+        } else {
+            &mut inner.timestamps
+        };
+        while let Some(&front) = queue.front() {
+            if now.saturating_duration_since(front) >= window {
+                queue.pop_front();
             } else {
                 break;
             }
         }
-        if inner.timestamps.len() >= inner.max_requests {
-            let retry = inner
-                .timestamps
+        if queue.len() >= max_requests {
+            let retry = queue
                 .front()
                 .map(|oldest| {
-                    inner
-                        .window
+                    window
                         .saturating_sub(now.saturating_duration_since(*oldest))
                         .as_secs()
                         .max(1)
@@ -91,33 +128,110 @@ impl RateLimiter {
                 .unwrap_or(1);
             return Err(retry);
         }
-        inner.timestamps.push_back(now);
+        queue.push_back(now);
         Ok(())
     }
 
     pub(super) fn record_auth_failure(&self, now: Instant) -> Option<u64> {
+        self.record_auth_failure_for_bucket(DEFAULT_AUTH_BUCKET, now)
+    }
+
+    pub(super) fn record_auth_failure_for_bucket(
+        &self,
+        bucket_key: &str,
+        now: Instant,
+    ) -> Option<u64> {
         let mut inner = crate::err_ctx::lock_recover(&self.inner);
-        inner.consecutive_auth_failures = inner.consecutive_auth_failures.saturating_add(1);
+        if !inner.auth_buckets.contains_key(bucket_key)
+            && inner.auth_buckets.len() >= MAX_AUTH_FAILURE_BUCKETS
+        {
+            // 先清理已过期的旧桶；若仍满则淘汰最久未见的桶。
+            let stale_cutoff = Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS * 2);
+            inner.auth_buckets.retain(|_, b| {
+                b.blocked_until.is_some_and(|u| now < u)
+                    || now.saturating_duration_since(b.last_seen) < stale_cutoff
+            });
+            if inner.auth_buckets.len() >= MAX_AUTH_FAILURE_BUCKETS {
+                if let Some(oldest_key) = inner
+                    .auth_buckets
+                    .iter()
+                    .min_by_key(|(_, b)| b.last_seen)
+                    .map(|(k, _)| k.clone())
+                {
+                    inner.auth_buckets.remove(&oldest_key);
+                }
+            }
+        }
+        let bucket = inner
+            .auth_buckets
+            .entry(bucket_key.to_string())
+            .or_insert_with(|| AuthFailureBucket {
+                consecutive_failures: 0,
+                blocked_until: None,
+                last_seen: now,
+            });
+        bucket.last_seen = now;
+        bucket.consecutive_failures = bucket.consecutive_failures.saturating_add(1);
         self.has_auth_failures.store(true, Ordering::Release);
-        if inner.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
-            let shift = (inner.consecutive_auth_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
+        if bucket.consecutive_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
+            let shift = (bucket.consecutive_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
             let backoff_secs =
                 (AUTH_FAIL_BASE_BACKOFF_SECS << shift).min(AUTH_FAIL_MAX_BACKOFF_SECS);
-            inner.auth_blocked_until = Some(now + Duration::from_secs(backoff_secs));
+            bucket.blocked_until = Some(now + Duration::from_secs(backoff_secs));
             return Some(backoff_secs);
         }
         None
     }
 
     pub(super) fn record_auth_success(&self) {
+        self.record_auth_success_for_bucket(DEFAULT_AUTH_BUCKET);
+    }
+
+    pub(super) fn record_auth_success_for_bucket(&self, bucket_key: &str) {
         if !self.has_auth_failures.load(Ordering::Acquire) {
             return;
         }
         let mut inner = crate::err_ctx::lock_recover(&self.inner);
-        inner.consecutive_auth_failures = 0;
-        inner.auth_blocked_until = None;
-        self.has_auth_failures.store(false, Ordering::Release);
+        inner.auth_buckets.remove(bucket_key);
+        if inner.auth_buckets.is_empty() {
+            self.has_auth_failures.store(false, Ordering::Release);
+        }
     }
+}
+
+/// 为当前 HTTP 请求派生经进程内随机密钥认证的限流隔离桶键：
+/// - 仅当 `X-Niko-Client-Channel: acp-embedded` 且 `X-Niko-Channel-Secret` 与进程内随机密钥经定长 SHA-256 常量时间一致时，
+///   才归入独占的 `chan:acp-embedded`（含独立 300 req/60s 窗口与独立退避状态）；
+/// - 其余所有外部客户端（含伪造通道头或轮换 `User-Agent` 的客户端）一律归入统一 `ext:global` 桶，
+///   同时消除「外部伪造头 DoS B2」与「UA 轮换绕过 5 次失败锁定」两类红队风险。
+pub(super) fn resolve_auth_bucket_key_with_secret(
+    headers: &HeaderMap,
+    expected_secret: &str,
+) -> String {
+    if !expected_secret.is_empty() {
+        let is_acp_channel = headers
+            .get("x-niko-client-channel")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "acp-embedded");
+        if is_acp_channel {
+            if let Some(provided) = headers
+                .get("x-niko-channel-secret")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+            {
+                if auth::tokens_match(provided, expected_secret) {
+                    return ACP_EMBEDDED_BUCKET.to_string();
+                }
+            }
+        }
+    }
+    EXTERNAL_GLOBAL_BUCKET.to_string()
+}
+
+/// 兼容旧签名的默认测试辅助（无进程密钥时一律归入 `ext:global`，fail-closed 不信任未认证头）。
+#[cfg(test)]
+pub(super) fn resolve_auth_bucket_key(headers: &HeaderMap) -> String {
+    resolve_auth_bucket_key_with_secret(headers, "")
 }
 
 fn parse_strict_port(port_str: &str) -> Option<u16> {
@@ -242,6 +356,24 @@ pub(super) fn mask_session_id_prefix(session_id: Option<&str>) -> String {
     }
 }
 
+const MAX_AUDIT_TOKEN_CHARS: usize = 128;
+
+pub(super) fn sanitize_audit_token(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars().take(MAX_AUDIT_TOKEN_CHARS) {
+        if ch.is_control() || ch.is_whitespace() {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "-".to_string()
+    } else {
+        out
+    }
+}
+
 pub(super) fn format_mcp_audit_line(
     req_id: u64,
     method: &str,
@@ -250,10 +382,14 @@ pub(super) fn format_mcp_audit_line(
     outcome: &str,
     duration_ms: u128,
 ) -> String {
-    let tool_tag = tool.filter(|t| !t.is_empty()).unwrap_or("-");
+    let method_tag = sanitize_audit_token(method);
+    let tool_tag = tool
+        .filter(|t| !t.is_empty())
+        .map(sanitize_audit_token)
+        .unwrap_or_else(|| "-".to_string());
     let sid_tag = mask_session_id_prefix(session_id);
     format!(
-        "[mcp_server] req_id={req_id} method={method} tool={tool_tag} session={sid_tag} outcome={outcome} duration_ms={duration_ms}"
+        "[mcp_server] req_id={req_id} method={method_tag} tool={tool_tag} session={sid_tag} outcome={outcome} duration_ms={duration_ms}"
     )
 }
 
@@ -274,15 +410,24 @@ pub(super) fn log_mcp_dispatch_audit(
     }
 }
 
+/// 已通过 HTTP 安全与鉴权闸门的身份与轮换宽限信息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VerifiedAuth {
+    pub token_profile: session::ToolProfile,
+    pub used_grace_token: bool,
+    pub grace_remaining_secs: Option<u64>,
+}
+
 /// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
-/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 4 档 per-profile Bearer Token。
-/// 通过时返回已鉴权 Token 归属的 [`session::ToolProfile`]；
+/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、分通道限流/退避与 4 档 per-profile Bearer Token
+/// （含运行中轮换 60s 平滑宽限窗）。
+/// 通过时返回 [`VerifiedAuth`]；
 /// AUD-O04：所有拒绝与鉴权失败均写入结构化 `log::warn!`，绝不记录 Bearer Token 原文。
 pub(super) fn verify_mcp_http_guards_traced(
     state: &ServerState,
     headers: &HeaderMap,
     req_id: u64,
-) -> Result<session::ToolProfile, Box<Response>> {
+) -> Result<VerifiedAuth, Box<Response>> {
     if !is_allowed_host(headers, state.port) {
         log::warn!("[mcp_server] req_id={req_id} outcome=reject_host status=403");
         return Err(Box::new(
@@ -305,7 +450,11 @@ pub(super) fn verify_mcp_http_guards_traced(
     }
 
     let now = Instant::now();
-    if let Err(retry_after) = state.rate_limiter.check_and_record_request(now) {
+    let bucket_key = resolve_auth_bucket_key_with_secret(headers, &state.embedded_channel_secret);
+    if let Err(retry_after) = state
+        .rate_limiter
+        .check_and_record_request_for_bucket(&bucket_key, now)
+    {
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
         );
@@ -328,31 +477,41 @@ pub(super) fn verify_mcp_http_guards_traced(
                 .into_response(),
         ));
     }
-    let Some(token_profile) = auth::authenticate_authorization(auth_header, &state.tokens) else {
-        let backoff = state.rate_limiter.record_auth_failure(now);
-        if let Some(retry_after) = backoff {
-            log::warn!(
-                "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
+    if let Some(verified) = state.authenticate_bearer(auth_header, now) {
+        state
+            .rate_limiter
+            .record_auth_success_for_bucket(&bucket_key);
+        if verified.used_grace_token {
+            log::info!(
+                "[mcp_server] req_id={req_id} outcome=auth_grace_token remaining_secs={}",
+                verified.grace_remaining_secs.unwrap_or(1)
             );
-            return Err(Box::new(rate_limited_response(
-                "too many authentication failures",
-                retry_after,
-            )));
         }
+        return Ok(verified);
+    }
+    let backoff = state
+        .rate_limiter
+        .record_auth_failure_for_bucket(&bucket_key, now);
+    if let Some(retry_after) = backoff {
         log::warn!(
-            "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
-            auth_header.is_some()
+            "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
         );
-        return Err(Box::new(
-            (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({ "error": "missing or invalid bearer token" })),
-            )
-                .into_response(),
-        ));
-    };
-    state.rate_limiter.record_auth_success();
-    Ok(token_profile)
+        return Err(Box::new(rate_limited_response(
+            "too many authentication failures",
+            retry_after,
+        )));
+    }
+    log::warn!(
+        "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
+        auth_header.is_some()
+    );
+    Err(Box::new(
+        (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({ "error": "missing or invalid bearer token" })),
+        )
+            .into_response(),
+    ))
 }
 
 pub(super) const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
@@ -539,6 +698,69 @@ pub(super) fn detect_tool_naming_style(
     session::ToolNamingStyle::Dot
 }
 
+/// 解析并严格校验可选的工具曝光密度模式（`?compact=1|0|true|false`、`?exposure=compact|full`
+/// 与 `X-Niko-Compact: 1|0|true|false` 头）。冲突或非法值一律 fail-closed 返回 `Err`（400）。
+pub(super) fn resolve_requested_exposure_mode(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Option<session::ToolExposureMode>, String> {
+    let mut query_mode: Option<session::ToolExposureMode> = None;
+    if let Some(query) = raw_query {
+        for segment in query.split('&') {
+            if segment.is_empty() {
+                continue;
+            }
+            let (key, val_opt) = match segment.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (segment, None),
+            };
+            if key == "compact" || key == "exposure" {
+                if query_mode.is_some() {
+                    return Err(format!("duplicate `{key}` / exposure query parameter"));
+                }
+                let raw_val = val_opt.unwrap_or("");
+                let parsed = session::ToolExposureMode::parse_flag(raw_val).ok_or_else(|| {
+                    format!(
+                        "invalid MCP exposure mode in query `{key}`: `{raw_val}` (expected 1|0|true|false|compact|full)"
+                    )
+                })?;
+                query_mode = Some(parsed);
+            }
+        }
+    }
+
+    let mut header_values = headers.get_all("x-niko-compact").iter();
+    let header_mode = match header_values.next() {
+        None => None,
+        Some(first) => {
+            if header_values.next().is_some() {
+                return Err("duplicate `X-Niko-Compact` header".to_string());
+            }
+            let raw_val = match first.to_str() {
+                Ok(v) => v,
+                Err(_) => return Err("invalid `X-Niko-Compact` header encoding".to_string()),
+            };
+            let parsed = session::ToolExposureMode::parse_flag(raw_val).ok_or_else(|| {
+                format!(
+                    "invalid MCP exposure mode in `X-Niko-Compact` header: `{raw_val}` (expected 1|0|true|false|compact|full)"
+                )
+            })?;
+            Some(parsed)
+        }
+    };
+
+    match (query_mode, header_mode) {
+        (Some(q), Some(h)) if q != h => Err(format!(
+            "conflicting MCP exposure mode: query `{}` vs header `{}`",
+            q.as_str(),
+            h.as_str()
+        )),
+        (Some(q), _) => Ok(Some(q)),
+        (None, Some(h)) => Ok(Some(h)),
+        (None, None) => Ok(None),
+    }
+}
+
 pub(super) enum McpSessionOutcome {
     Ready {
         issued_session_id: Option<String>,
@@ -546,6 +768,7 @@ pub(super) enum McpSessionOutcome {
         caller_scope: session::SessionScope,
         caller_profile: session::ToolProfile,
         caller_tool_naming: session::ToolNamingStyle,
+        caller_exposure_mode: session::ToolExposureMode,
     },
     Reject(Response),
 }
@@ -576,8 +799,9 @@ pub(super) fn verify_mcp_guards_and_profile(
     raw_query: Option<&str>,
     headers: &HeaderMap,
     req_id: u64,
-) -> Result<(session::ToolProfile, Option<session::ToolProfile>), Box<Response>> {
-    let caller_token_profile = verify_mcp_http_guards_traced(state, headers, req_id)?;
+) -> Result<(VerifiedAuth, Option<session::ToolProfile>), Box<Response>> {
+    let verified_auth = verify_mcp_http_guards_traced(state, headers, req_id)?;
+    let caller_token_profile = verified_auth.token_profile;
     let requested_profile = match resolve_requested_profile(raw_query, headers) {
         Ok(p) => p,
         Err(msg) => {
@@ -598,11 +822,12 @@ pub(super) fn verify_mcp_guards_and_profile(
             forbidden,
         )));
     }
-    Ok((caller_token_profile, requested_profile))
+    Ok((verified_auth, requested_profile))
 }
 
-/// 解析 MCP 请求的会话上下文（`initialize` 校验 D1 profile 上限后新建并冻结 profile 与 token 归属；
+/// 解析 MCP 请求的会话上下文（`initialize` 校验 D1 profile 上限后新建并冻结 profile、曝光密度与 token 归属；
 /// 其余请求按 `Mcp-Session-Id` + `caller_token_profile` 校验，跨 Token 统一返回 404 防存在性预言机）。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_mcp_session_context(
     state: &ServerState,
     headers: &HeaderMap,
@@ -610,6 +835,7 @@ pub(super) fn resolve_mcp_session_context(
     caller_token_profile: session::ToolProfile,
     requested_profile: Option<session::ToolProfile>,
     requested_tool_naming: Option<session::ToolNamingStyle>,
+    requested_exposure_mode: Option<session::ToolExposureMode>,
 ) -> McpSessionOutcome {
     let effective_profile = match caller_token_profile.permits_requested_profile(requested_profile)
     {
@@ -639,20 +865,26 @@ pub(super) fn resolve_mcp_session_context(
         let frozen_profile = effective_profile;
         let frozen_tool_naming =
             detect_tool_naming_style(requested_tool_naming, client_name.as_deref(), headers);
-        let new_session_id = state.sessions.create_with_client_profile_token_and_naming(
-            state.granted_scope,
-            client_name,
-            client_version,
-            frozen_profile,
-            caller_token_profile,
-            frozen_tool_naming,
-        );
+        let frozen_exposure_mode =
+            requested_exposure_mode.unwrap_or(session::ToolExposureMode::Full);
+        let new_session_id = state
+            .sessions
+            .create_with_client_profile_token_naming_and_mode(
+                state.granted_scope,
+                client_name,
+                client_version,
+                frozen_profile,
+                caller_token_profile,
+                frozen_tool_naming,
+                frozen_exposure_mode,
+            );
         McpSessionOutcome::Ready {
             issued_session_id: Some(new_session_id.clone()),
             active_session_id: Some(new_session_id),
             caller_scope: state.granted_scope,
             caller_profile: frozen_profile,
             caller_tool_naming: frozen_tool_naming,
+            caller_exposure_mode: frozen_exposure_mode,
         }
     } else {
         let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
@@ -680,12 +912,14 @@ pub(super) fn resolve_mcp_session_context(
                 scope,
                 profile,
                 tool_naming,
+                exposure_mode,
             } => McpSessionOutcome::Ready {
                 issued_session_id: None,
                 active_session_id: Some(id.to_string()),
                 caller_scope: scope,
                 caller_profile: profile,
                 caller_tool_naming: requested_tool_naming.unwrap_or(tool_naming),
+                caller_exposure_mode: requested_exposure_mode.unwrap_or(exposure_mode),
             },
             session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
                 (

@@ -1115,6 +1115,11 @@ pub(crate) trait McpAttachmentSource: Sync {
         &self,
         profile: ToolProfile,
     ) -> RunningConnectionFuture<'_>;
+
+    /// 返回同进程嵌入式 ACP 专属随机通道密钥（用于常量时间验证 `X-Niko-Client-Channel: acp-embedded`）。
+    fn embedded_channel_secret(&self) -> Option<String> {
+        None
+    }
 }
 
 impl McpAttachmentSource for McpServerHandle {
@@ -1129,6 +1134,10 @@ impl McpAttachmentSource for McpServerHandle {
         profile: ToolProfile,
     ) -> RunningConnectionFuture<'_> {
         Box::pin(McpServerHandle::running_connection_info_with_binding_for_profile(self, profile))
+    }
+
+    fn embedded_channel_secret(&self) -> Option<String> {
+        McpServerHandle::embedded_channel_secret(self)
     }
 }
 

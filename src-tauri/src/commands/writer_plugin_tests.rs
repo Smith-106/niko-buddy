@@ -248,6 +248,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
             "review.update_anti_ai_rule",
             "ops.export_book",
             "ui.navigate",
+            "draft.rollback_if_regressed",
+            "snapshot.stage_candidate",
         ] {
             assert!(
                 !ro_agent.1.contains(write_tool),
@@ -314,7 +316,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         assert!(!ro_playbook.contains("25 read-only tools"));
         assert!(!ro_playbook.contains("27 read-only tools"));
         assert!(!ro_playbook.contains("56 read-only tools"));
-        assert!(ro_playbook.contains("58 read-only tools"));
+        assert!(!ro_playbook.contains("58 read-only tools"));
+        assert!(ro_playbook.contains("63 read-only tools"));
     }
     for handoff_doc in [
         RULES_AGENTS_MD,
@@ -338,11 +341,11 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
     let reviewer_entry = &dual_json["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME];
     assert_eq!(
         writer_entry["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?profile=writer-sub")
+        json!("http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1")
     );
     assert_eq!(
         reviewer_entry["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?profile=reviewer")
+        json!("http://127.0.0.1:45871/mcp?profile=reviewer&compact=1")
     );
     assert_eq!(
         writer_entry["headers"]["Authorization"],
@@ -698,11 +701,11 @@ fn dual_profile_antigravity_mcp_config_helper_strips_duplicate_profile_and_uses_
     assert_eq!(servers.len(), 2);
     assert_eq!(
         servers[DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:49999/mcp?profile=writer-sub")
+        json!("http://127.0.0.1:49999/mcp?profile=writer-sub&compact=1")
     );
     assert_eq!(
         servers[DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:49999/mcp?profile=reviewer")
+        json!("http://127.0.0.1:49999/mcp?profile=reviewer&compact=1")
     );
     assert_eq!(
         servers[DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["headers"]["Authorization"],
@@ -728,11 +731,11 @@ fn dual_profile_antigravity_mcp_config_helper_strips_duplicate_profile_and_uses_
     );
     assert_eq!(
         preserved["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?foo=bar&baz=1&profile=writer-sub")
+        json!("http://127.0.0.1:45871/mcp?foo=bar&baz=1&profile=writer-sub&compact=1")
     );
     assert_eq!(
         preserved["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?foo=bar&baz=1&profile=reviewer")
+        json!("http://127.0.0.1:45871/mcp?foo=bar&baz=1&profile=reviewer&compact=1")
     );
     assert_eq!(
         preserved["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["headers"]["Authorization"],
@@ -749,11 +752,11 @@ fn dual_profile_antigravity_mcp_config_helper_strips_duplicate_profile_and_uses_
     let parsed: Value = serde_json::from_str(&fallback_json).expect("valid rendered json");
     assert_eq!(
         parsed["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?profile=writer-sub")
+        json!("http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1")
     );
     assert_eq!(
         parsed["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["serverUrl"],
-        json!("http://127.0.0.1:45871/mcp?profile=reviewer")
+        json!("http://127.0.0.1:45871/mcp?profile=reviewer&compact=1")
     );
     assert_eq!(
         parsed["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["headers"]["Authorization"],

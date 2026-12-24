@@ -20,6 +20,9 @@ fn hg_test_state(port: u16, rate_limiter: RateLimiter, revoked: bool) -> ServerS
             crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
         ),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: AtomicBool::new(revoked),
         rate_limiter,
     }
@@ -289,10 +292,11 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             .status(),
         StatusCode::FORBIDDEN
     );
-    let (tok_p, req_p) =
+    let (auth, req_p) =
         verify_mcp_guards_and_profile(&ok_state, Some("profile=writer-sub"), &auth_headers, 9)
             .unwrap();
-    assert_eq!(tok_p, session::ToolProfile::WriterSub);
+    assert_eq!(auth.token_profile, session::ToolProfile::WriterSub);
+    assert!(!auth.used_grace_token);
     assert_eq!(req_p, Some(session::ToolProfile::WriterSub));
 
     // 3) resolve_mcp_session_context: escalation, initialize, missing/unknown/mismatch/valid
@@ -303,6 +307,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &hg_req("initialize", None),
             session::ToolProfile::WriterSub,
             Some(session::ToolProfile::FullLegacy),
+            None,
             None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::FORBIDDEN
@@ -321,6 +326,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         session::ToolProfile::WriterSub,
         Some(session::ToolProfile::WriterSub),
         None,
+        None,
     )
     else {
         panic!("expected initialize Ready");
@@ -332,6 +338,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &auth_headers,
             &hg_req("tools/list", None),
             session::ToolProfile::WriterSub,
+            None,
             None,
             None,
         ),
@@ -347,6 +354,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             session::ToolProfile::WriterSub,
             None,
             None,
+            None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::NOT_FOUND
     ));
@@ -360,6 +368,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         &hg_req("initialize", None),
         session::ToolProfile::FullLegacy,
         Some(session::ToolProfile::WriterSub),
+        None,
         None,
     )
     else {
@@ -378,6 +387,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             session::ToolProfile::FullLegacy,
             Some(session::ToolProfile::Reviewer),
             None,
+            None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::BAD_REQUEST
     ));
@@ -390,6 +400,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &hg_req("tools/list", None),
             session::ToolProfile::WriterSub,
             Some(session::ToolProfile::WriterSub),
+            None,
             None,
         ),
         McpSessionOutcome::Ready { .. }

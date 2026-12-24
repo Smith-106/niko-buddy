@@ -26,24 +26,20 @@ pub(crate) const MARKER_END: &str = "<!-- niko-buddy-writer:end -->";
 pub(crate) const ENABLE_GLOBAL_COMMAND: &str = "agy plugin enable niko-buddy-writer";
 pub(crate) const DISABLE_GLOBAL_COMMAND: &str = "agy plugin disable niko-buddy-writer";
 
-pub(crate) const RULES_AGENTS_MD: &str = r#"# Niko Buddy Writing Workspace Rules
+pub(crate) const RULES_AGENTS_MD: &str = r#"# Niko Buddy Novel Rules
 
-Managed by **Niko Buddy** (novel, not code). Stay in planning, drafting, editing, review.
+Managed by **Niko Buddy** (novel workspace). Stay in planning, drafting, editing, review.
 
 ## Boundaries
-- **AGY Names**: AGY uses `_` names (`chapter_write`, `draft_patch`, `draft_record_review`) 1:1 with `.` names.
-- **Draft-first**: `chapter.write`/`draft.patch` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `draft.record_review` (`reviewer` only, `pending->ready`, UI accept). Never edit formal chapters/memory or delete.
-- **Gates**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)` (Quality never overrides P0).
-- **Loop**: `workflow.next`->`context.prepare_write`(`prepareId`+`page`)+`rules.get(compact:true)`+`skills.list`/`skills.get`+`canon.facts_known_by`/`canon.episodes`+`foreshadowing.list`/`character.read`/`outline.read`/`style.exemplars`/`chapter.search`/`audit.longform_health`->`chapter.write`/`draft.patch`->`draft.diff`+`gate.check_mechanical`->`draft.record_review`.
-- **Steward**: `planning.list_scene_beats`, `world.inspect`, `character.list_auras`, `review.analyze_impact`, `creative.inspect_style_engine`, `ops.status_dashboard`, `ui.navigate`.
-- **Planning**: `director.upsert_world`, `director.commit_phase`, `rules.upsert_book_rules`, `compass.update`, `foreshadowing.upsert`, `subplot.upsert`, `outline.write`, `character.upsert`.
-- **Swarm Sharding**: Disjoint `targetChapter`; CAS `.novel/status.json`; RO fan-out `mcp(niko-buddy-reviewer/*)`.
+- **AGY**: `_` (`chapter_write`/`draft_patch`/`draft_record_review`) = `.`; `?compact=1`+`tools.describe`+`tools.invoke` (~75% smaller).
+- **Draft-first**: `chapter.write`/`draft.patch`/`draft.rollback_if_regressed` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `snapshot.stage_candidate` stages JSON; `draft.record_review` (`reviewer`, `pending->ready`, UI accept). Never edit formal chapters/memory/delete.
+- **Gates**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`.
+- **Loop**: `workflow.prepare_chapter_bundle` (`workflow.next`+`prepareId`/`page`+`limit=50000`+`rules.get`)->`chapter.write`/`draft.patch`->`review.audit_bundle` (`draft.diff`+`gate.check_mechanical`+`review.l9_diagnose`)->`draft.record_review`. More: `skills.list`/`skills.get`, `canon.facts_known_by`/`canon.episodes`, `foreshadowing.list`, `character.read`, `outline.read`, `style.exemplars`, `chapter.search`, `audit.longform_health`.
+- **Steward**: `planning.list_scene_beats`, `world.inspect`, `character.list_auras`, `review.analyze_impact`, `ui.navigate`; plan: `director.upsert_world`, `director.commit_phase`, `rules.upsert_book_rules`, `compass.update`, `foreshadowing.upsert`, `subplot.upsert`.
+- **Swarm Sharding**: Disjoint `targetChapter`; CAS `.novel/status.json`; RO `mcp(niko-buddy-reviewer/*)`.
 
-## Skills (`skills/*/SKILL.md`)
-`nb-book-architect`, `nb-chapter-draft`, `nb-consistency-audit`, `nb-de-ai-polish`, `nb-six-dim-review`, `nb-story-ops`
-
-## Playbooks (`playbooks/*.md`)
-`novel-architect`, `novel-writer`, `de-ai-stylist`, `canon-auditor`/`literary-critic` `[RO]` (`reviewer`+`SessionScope::Read`, `mcp_config.dual-profile.example.json`)
+## Skills & Playbooks
+`nb-book-architect`, `nb-chapter-draft`, `nb-consistency-audit`, `nb-de-ai-polish`, `nb-six-dim-review`, `nb-story-ops` | `novel-architect`, `novel-writer`, `de-ai-stylist`, `canon-auditor`/`literary-critic` `[RO]` (`reviewer`+`SessionScope::Read`, `mcp_config.dual-profile.example.json`)
 "#;
 
 pub(crate) const SKILL_BOOK_ARCHITECT: &str = r#"---
@@ -81,14 +77,14 @@ Use this skill to write a new chapter or revise an active draft with zero intern
 - `writer-sub` with `SessionScope::Project`.
 
 ## Steps
-1. Call `workflow.next(targetChapter: N)` to confirm the deterministic next action from `.novel/status.json`.
-2. Call `context.prepare_write(targetChapter: N, includePlanningView: true, retrievalMode: "local_only")`. Reuse the returned `prepareId` with 1-based `page` (mutually exclusive with `offset`) to page context without rebuilding.
+1. Prefer a single roundtrip via `workflow.prepare_chapter_bundle(targetChapter: N, limit: 50000)` (combines `workflow.next`, `context.prepare_write`, compact `rules.get`, and `draft.list`). Or call `workflow.next(targetChapter: N)` and `context.prepare_write(targetChapter: N, includePlanningView: true, retrievalMode: "local_only", limit: 50000)` individually; reuse `prepareId` + 1-based `page` to page without rebuilding.
+2. In `?compact=1` mode, discover long-tail studio schemas on demand via `tools.describe(names: [...])` and execute any allowed long-tail tool via `tools.invoke(name, arguments)`.
 3. Load pre-draft studio ledgers, character souls, offline reference packs, and canon references via `rules.get(compact: true)`, `skills.list(stage: "writing")` / `skills.get(stage: "writing")`, `planning.list_scene_beats(chapterNumber: N)`, `planning.list_storylines`, `planning.list_chronicle`, `planning.inspect_state_ledger`, `character.list_auras` / `character.get_aura`, `world.inspect`, `reference.inspect_pack` / `reference.search_pack` (zero-LLM offline FTS5 reference packs, K-11 isolated), `creative.inspect_style_engine`, `style.exemplars`, `outline.read`, `character.read`, `foreshadowing.list`, `canon.query`, `canon.facts_known_by(pov, atChapter)`, `canon.episodes(chapterNumber)`, and `chapter.search`.
 4. When revising an existing chapter or plot point, run `review.analyze_impact` BEFORE editing to identify affected downstream chapters, characters, and open threads.
 5. Draft the full chapter prose directly in the host subscription model while honoring voice, pacing, character aura cues, foreshadowing threads, and character knowledge constraints.
 6. Save the initial draft via `chapter.write(chapterName, content)`. This writes ONLY to `.qm-drafts/` (Draft-first).
-7. Run `gate.check_mechanical(draftId, detailLevel: "compact")` to verify zero-LLM P0 Continuity preflight, BookRules, and P1 Anti-AI checks.
-8. For targeted fixes, read the draft via `draft.read` to get `bodySha256` and 1-based line numbers, then apply surgical edits with `draft.patch(draftId, expectedSha256, edits)` (preserves `parentDraftId`, enforces `HARD_FUSE_LIMIT=5`). Re-run `gate.check_mechanical` and inspect `draft.diff` after patching.
+7. Run `review.audit_bundle(draftId)` or `gate.check_mechanical(draftId, detailLevel: "compact")` + `review.l9_diagnose(draftId)` to verify zero-LLM P0 Continuity preflight, BookRules, P1 Anti-AI checks, and Track L9 structural/calibration debt.
+8. For targeted fixes, read the draft via `draft.read` to get `bodySha256` and 1-based line numbers, then apply surgical edits with `draft.patch(draftId, expectedSha256, edits)` (preserves `parentDraftId`, enforces `HARD_FUSE_LIMIT=5`). Re-run `gate.check_mechanical` and inspect `draft.diff`; if a polish pass regresses mechanical gates or L9 score, revert safely inside `.qm-drafts/` via `draft.rollback_if_regressed(draftId, expectedSha256)`.
 9. After `gate.check_mechanical` passes, hand off the draft (`draftId` and `bodySha256` from `draft.read`) to `niko-buddy-reviewer` (`reviewer` profile) to persist verified P0/P1/P2 gate verdicts via `draft.record_review(draftId, expectedSha256, gates, ...)` (`writer-sub` isolates `draft.record_review`; promotes `.novel/status.json` `draft_status` at most `pending -> ready`, NEVER accepts).
 10. After drafting or polishing, optionally check `review.follow_up_queue` / `ops.export_readiness` and guide the author via `ui.navigate` (e.g., review/main-control view) to inspect and accept the draft inside Niko Buddy (formal acceptance happens exclusively via human click inside Niko Buddy UI; no MCP acceptance tool exists).
 11. **Parallel Swarm Sharding**: When multiple writers draft concurrently, assign strictly disjoint `targetChapter` numbers; on any `DRAFT_SHA256_MISMATCH` or target lock contention, re-read via `draft.read` and retry with the fresh `bodySha256`.
@@ -107,8 +103,8 @@ Use this skill to perform a strict P0 continuity and canon verification pass.
 - `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) — zero prose/plan writes (`SessionScope::Project` exposes `draft.record_review` for verified gate persistence; `SessionScope::Read` keeps strict zero writes; see `mcp_config.dual-profile.example.json`).
 
 ## Steps
-1. Call `workflow.next` and locate the target via `draft.list` + `draft.read` (note `bodySha256` and line numbers) or `chapter.list` + `chapter.read`.
-2. Run `gate.check_mechanical(draftId|chapter, detailLevel: "full")` to collect deterministic P0 Continuity preflight and BookRules diagnostics (when auditing raw `text`, always pass `chapterNumber`).
+1. Prefer a single roundtrip via `review.audit_bundle(draftId|chapter)` (combines `draft.read`, `gate.check_mechanical`, compact `rules.get`, and zero-LLM `review.l9_diagnose`); or call `workflow.next` + `draft.list` + `draft.read` (note `bodySha256`) + `gate.check_mechanical(draftId|chapter, detailLevel: "full")` individually.
+2. In `?compact=1` mode, discover and call long-tail read-only audit tools via `tools.describe` + `tools.invoke` (identical `[RO]` boundary).
 3. Run `review.analyze_impact`, `review.follow_up_queue`, and `review.memory_lint` to surface downstream edit ripple, unresolved blocking issues, and missing chapter snapshots.
 4. Audit POV cognition isolation via `canon.facts_known_by(pov, atChapter)`, check chapter provenance via `canon.episodes(chapterNumber)`, hydrate relevant review rules on demand via `skills.list` / `skills.get(stage: "review")`, and cross-check studio ledgers with `planning.list_scene_beats`, `planning.list_chronicle`, `planning.inspect_state_ledger`, `world.inspect`, `character.list_auras`, `character.inspect_states`, `character.read`, `foreshadowing.list`, `outline.read`, `canon.query`, `chapter.search`, and `context.inspect` / `context.prepare_write` (reusing `prepareId` + `page`).
 5. Report findings ordered strictly by `Consistency(P0) > Anti-AI(P1) > Quality(P2)` with exact line/quote locations and violated canon facts, then persist verified gate verdicts directly via `draft.record_review(draftId, expectedSha256, gates, reviewerRole: "canon_auditor", ...)` (promotes at most `pending -> ready`, never accepts or edits prose).
@@ -132,7 +128,7 @@ Use this skill to refine prose texture and eliminate AI writing habits without b
 2. Read the target draft via `draft.read` (capture `bodySha256` and 1-based line numbers), run `review.analyze_impact` when modifying key beats, verify POV knowledge bounds via `canon.facts_known_by`, and inspect flagged tells via `gate.check_mechanical(draftId, detailLevel: "full")`.
 3. When the author asks to add, tune, or toggle a project De-AI rule, use `review.update_anti_ai_rule` (`create`/`update`/`toggle` only; deletion stays UI-confirmed).
 4. Apply targeted rewrites via `draft.patch(draftId, expectedSha256, edits)` (preserving `parentDraftId`, respecting `HARD_FUSE_LIMIT=5`) to restore natural sentence cadence, concrete sensory detail, and character-specific dialogue while keeping every canon fact and plot beat intact.
-5. Verify surgical deltas via `draft.diff` and re-run `gate.check_mechanical(draftId, detailLevel: "compact")` to confirm both P0 Continuity and P1 Anti-AI pass — never trade P0 continuity for style.
+5. Verify surgical deltas via `draft.diff` and re-run `review.audit_bundle(draftId, includeContent: false)` or `gate.check_mechanical(draftId, detailLevel: "compact")` + `review.l9_diagnose` to confirm P0 Continuity, P1 Anti-AI, and Track L9 signals all improve — if any pass regresses, safely restore the baseline draft inside `.qm-drafts/` via `draft.rollback_if_regressed(draftId, expectedSha256)`. Never trade P0 continuity for style.
 6. Hand off the verified draft (`draftId` and updated `bodySha256` from `draft.read`) to `niko-buddy-reviewer` (`reviewer` profile) to record the updated review status via `draft.record_review(draftId, expectedSha256, gates, ...)` (`writer-sub` isolates `draft.record_review`; promotes at most `pending -> ready`, never accepts).
 "#;
 
@@ -149,7 +145,7 @@ Use this skill to produce a structured diagnostic review across Niko Buddy's six
 - `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) — zero prose/plan writes (`SessionScope::Project` exposes `draft.record_review` for verified gate persistence; `SessionScope::Read` keeps strict zero writes; see `mcp_config.dual-profile.example.json`).
 
 ## Steps
-1. Run `gate.check_mechanical(draftId|chapter, detailLevel: "compact")` first to establish the Track A hard gate (`Consistency(P0)` and `Anti-AI(P1)`).
+1. Prefer a single roundtrip via `review.audit_bundle(draftId|chapter)` (combines `draft.read`, `gate.check_mechanical`, compact `rules.get`, and zero-LLM `review.l9_diagnose` Track L9 structural diagnostics), or run `gate.check_mechanical(draftId|chapter, detailLevel: "compact")` + `review.l9_diagnose` individually to establish Track A hard gates (`Consistency(P0)` and `Anti-AI(P1)`) and Track L9 calibration debt.
 2. Read the chapter or draft via `chapter.read` / `draft.read` (note `bodySha256`) and load dimension prompts via `context.prepare_write` (reuse `prepareId` + `page` across all six dimensions: `thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`) or `context.inspect`.
 3. Hydrate style/De-AI rules on demand via `skills.list` / `skills.get(stage: "review")` and `review.list_anti_ai_rules`, then cross-reference impact, scene beats, storylines, character auras, style/market baselines, POV cognition, chapter provenance, revision deltas, and narrative ledgers via `review.analyze_impact`, `review.follow_up_queue`, `planning.list_scene_beats`, `planning.list_storylines`, `character.list_auras`, `creative.inspect_style_engine`, `creative.inspect_market_radar`, `canon.facts_known_by`, `canon.episodes`, `style.exemplars`, `draft.diff`, `foreshadowing.list`, `character.read`, `outline.read`, and `chapter.search`.
 4. Score each dimension with grounded textual evidence and persist structured `gates`, `overallScore`, `dimensionScores`, `summary`, and `blockingIssues` directly via `draft.record_review` (promotes at most `pending -> ready`, never accepts or edits prose).
@@ -173,7 +169,7 @@ Use this skill for fast situational awareness, studio ops/readiness diagnostics,
 1. Call `app.status`, `workflow.next`, `ops.workbench_overview`, and `ops.status_dashboard` to confirm active MCP `scope`, frozen `profile`, project completion progress, and deterministic next recommended step.
 2. Call `project.state`, `director.check`, `chapter.list`, `draft.list`, `review.follow_up_queue`, and `review.memory_lint` to inspect `.novel/status.json` progress, blocked director gates, pending/ready drafts awaiting author acceptance, and chapters missing memory snapshots.
 3. Inspect export/ops readiness, offline reference packs, and narrative health via `ops.export_readiness`, `ops.diagnostics` (secret-redacted), `ops.list_backups`, `ui.list_views`, `audit.longform_health`, `reference.inspect_pack`, `reference.search_pack`, `skills.list` / `skills.get`, `foreshadowing.list(includeDebt: true)`, `character.read(includeState: true)`, `outline.read(includeSummaryOnly: true)`, `canon.facts_known_by`, `canon.episodes`, and `chapter.search` as needed.
-4. **Interactive `ChapterSnapshot` JSON Preparation (Read-Only)**: When an author asks to ingest an already accepted formal chapter into formal memory without internal API LLM calls, read the chapter via `chapter.read` plus existing ledgers (`character.read`, `planning.inspect_state_ledger`, `foreshadowing.list`, `canon.query`, `canon.facts_known_by`, `canon.episodes`), then generate a clean structured `ChapterSnapshot` JSON candidate (summary, character state deltas, foreshadowing updates, new canon facts) for the human author to inspect and confirm inside Niko Buddy via `commitPreparedChapterIngest`.
+4. **Interactive `ChapterSnapshot` JSON Preparation & Staging**: When an author asks to ingest an already accepted formal chapter into formal memory without internal API LLM calls, read the chapter via `chapter.read` plus existing ledgers (`character.read`, `planning.inspect_state_ledger`, `foreshadowing.list`, `canon.query`, `canon.facts_known_by`, `canon.episodes`), generate a clean structured `ChapterSnapshot` JSON candidate (summary, character state deltas, foreshadowing updates, new canon facts), and optionally stage it via `snapshot.stage_candidate(chapterNumber, snapshot)` (writes ONLY to `.novel/staging/snapshots/`, zero formal memory mutation) so the human author can 1-click inspect and confirm inside Niko Buddy via `commitPreparedChapterIngest`.
 5. **Safe Navigation & Sandboxed Export (`writer-sub` / `architect`)**: When the author wants to jump to a workspace view or export a ready manuscript, use `ui.navigate` (only whitelisted app views/project files) or `ops.export_book` (`writer-sub` only, writes inside `exports/` sandbox after checking `ops.export_readiness`).
 6. Never write formal memory, accept drafts, restore backups, or execute destructive deletes from this workflow.
 "#;
@@ -207,12 +203,12 @@ Declarative editorial-room persona for scene-level long-form chapter drafting, s
 - MCP Scope: `project`
 
 ## Responsibilities
-- Start with `workflow.next` and assemble context via `context.prepare_write(targetChapter, includePlanningView:true)` (reuse `prepareId` + `page` instead of rebuilding), `rules.get(compact:true)`, and `skills.list`/`skills.get`.
+- Start with `workflow.prepare_chapter_bundle(targetChapter, limit: 50000)` (combines `workflow.next`, `context.prepare_write(limit: 50000)`, compact `rules.get`, and `draft.list` in 1 roundtrip); in `?compact=1` mode, use `tools.describe` + `tools.invoke` for long-tail studio tools.
 - Before drafting, inspect scene beats, storylines, chronicle, state ledger, character souls, world layers, offline reference packs, style engine, and canon edges via `planning.list_scene_beats`, `planning.list_storylines`, `planning.list_chronicle`, `planning.inspect_state_ledger`, `character.list_auras`, `character.get_aura`, `world.inspect`, `reference.inspect_pack`, `reference.search_pack`, `creative.inspect_style_engine`, `character.read`, `foreshadowing.list`, `outline.read`, `style.exemplars`, `chapter.search`, `canon.query`, `canon.facts_known_by`, and `canon.episodes`.
 - Before revising an existing chapter or key arc beat, call `review.analyze_impact` to check downstream continuity impact.
 - Draft full chapters in the host subscription model and save initial drafts strictly to `.qm-drafts/` via `chapter.write`.
-- Self-check every draft via `gate.check_mechanical(draftId, detailLevel:"compact")`, apply surgical fixes via `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`, using `bodySha256` from `draft.read`), verify changes via `draft.diff`, and hand off the clean draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to record verified outcomes via `draft.record_review` (promotes at most `pending -> ready`, never accepts).
-- Post-draft, inspect `review.follow_up_queue` / `ops.export_readiness` as needed, use `ui.navigate` to bring the author to the right studio view, and use `ops.export_book` only when the author explicitly asks for a sandboxed manuscript export.
+- Self-check every draft via `review.audit_bundle(draftId)` or `gate.check_mechanical(draftId, detailLevel:"compact")` + `review.l9_diagnose`, apply surgical fixes via `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`, using `bodySha256` from `draft.read`), verify changes via `draft.diff`, revert any regressed polish pass via `draft.rollback_if_regressed(draftId, expectedSha256)`, and hand off the clean draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to record verified outcomes via `draft.record_review` (promotes at most `pending -> ready`, never accepts).
+- Post-draft, optionally stage accepted-chapter `ChapterSnapshot` JSON via `snapshot.stage_candidate` (staging-only, human-confirmed in Niko Buddy UI), inspect `review.follow_up_queue` / `ops.export_readiness` as needed, use `ui.navigate` to bring the author to the right studio view, and use `ops.export_book` only when the author explicitly asks for a sandboxed manuscript export.
 
 ## Boundaries
 - Draft-first: never write formal chapters or formal memory directly; the human author accepts drafts in Niko Buddy.
@@ -224,10 +220,10 @@ pub(crate) const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [
 Strictly **read-only** editorial-room persona for P0 continuity, POV cognition isolation, canon ledger, and timeline verification.
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 58 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 58 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 63 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 63 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
-- Check routing via `workflow.next` / `ops.status_dashboard` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
+- Prefer `review.audit_bundle` for 1-roundtrip draft + mechanical gate + rules + `review.l9_diagnose` inspection, or check routing via `workflow.next` / `ops.status_dashboard` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
 - Audit POV cognition isolation strictly with `canon.facts_known_by(pov, atChapter)` (ensuring characters never act on unknown facts) and verify chapter provenance with `canon.episodes(chapterNumber)` alongside `canon.query`.
 - Surface edit ripples, blocking issues, and missing chapter snapshots via `review.analyze_impact`, `review.follow_up_queue`, and `review.memory_lint`.
 - Hydrate relevant writing/review rules on demand via `skills.list` and `skills.get` without loading unused skill bodies.
@@ -249,7 +245,7 @@ Declarative editorial-room persona for prose naturalness, voice differentiation,
 - Inspect draft text via `draft.read` (`bodySha256` + line numbers), check downstream ripple via `review.analyze_impact`, verify POV knowledge boundaries via `canon.facts_known_by`, and check mechanical tells via `gate.check_mechanical(draftId, detailLevel:"full")`.
 - Maintain project De-AI rules safely via `review.update_anti_ai_rule` (`create`/`update`/`toggle` only; never delete).
 - Rewrite AI clichés and monotonous cadence using surgical `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`) while preserving 100% of canon facts, character knowledge, and plot beats.
-- Inspect revision deltas via `draft.diff`, re-verify via `gate.check_mechanical(draftId, detailLevel:"compact")`, and hand off the verified draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to update draft status via `draft.record_review` (`writer-sub` isolates `draft.record_review`; never accepts).
+- Inspect revision deltas via `draft.diff`, re-verify via `review.audit_bundle(draftId, includeContent: false)` or `gate.check_mechanical(draftId, detailLevel:"compact")` + `review.l9_diagnose` (reverting any regression via `draft.rollback_if_regressed`), and hand off the verified draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to update draft status via `draft.record_review` (`writer-sub` isolates `draft.record_review`; never accepts).
 
 ## Boundaries
 - Never alter established canon facts for stylistic flair; `Consistency(P0)` always outranks `Anti-AI(P1)` and `Quality(P2)`.
@@ -260,10 +256,10 @@ pub(crate) const AGENT_LITERARY_CRITIC: &str = r#"# Role Playbook: Literary Crit
 Strictly **read-only** editorial-room persona for six-dimension literary critique (`thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 58 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 58 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 63 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 63 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
-- Verify Track A hard gate status first via `gate.check_mechanical(draftId|chapter, detailLevel:"compact")`.
+- Verify Track A hard gate and Track L9 structural diagnostics first via `review.audit_bundle` or `gate.check_mechanical(draftId|chapter, detailLevel:"compact")` + `review.l9_diagnose`.
 - Read chapter/draft text and dimension prompts via `chapter.read`, `draft.read` (`bodySha256`), `context.prepare_write` (reuse `prepareId` + `page` across dimensions), and `context.inspect`.
 - Hydrate style and De-AI review criteria on demand via `skills.list`, `skills.get(stage:"review")`, and `review.list_anti_ai_rules`, and verify character cognition and chapter beats via `canon.facts_known_by` and `canon.episodes`.
 - Ground critique in edit impact, scene beats, storylines, character auras, style/market baselines, author benchmarks, draft diffs, and story ledgers via `review.analyze_impact`, `review.follow_up_queue`, `planning.list_scene_beats`, `planning.list_storylines`, `character.list_auras`, `creative.inspect_style_engine`, `creative.inspect_market_radar`, `ops.status_dashboard`, `style.exemplars`, `draft.diff`, `foreshadowing.list`, `character.read`, `outline.read`, and `chapter.search`.
@@ -274,9 +270,9 @@ Strictly **read-only** editorial-room persona for six-dimension literary critiqu
 pub(crate) const PROJECT_AGENTS_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
 <!-- niko-buddy-writer:version=1.6.0 -->
 # Niko Buddy Novel Workspace
-Fiction workspace (not code). Use `niko-buddy-writer` & MCP (`writer-sub`/`reviewer`/`architect`): start with `workflow.next` + zero-LLM steward tools.
-- Draft-first: `chapter.write`/`draft.patch` (`writer-sub`); `niko-buddy-reviewer` for `draft.record_review` (no accept). AGY uses `_` names 1:1 with `.`.
-- Priority: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`; shard writers by disjoint `targetChapter`.
+Fiction workspace. Use `niko-buddy-writer` MCP (`?compact=1`, `writer-sub`/`reviewer`): `workflow.prepare_chapter_bundle`, `review.audit_bundle`, `tools.describe`/`tools.invoke`.
+- Draft-first: `chapter.write`/`draft.patch`/`snapshot.stage_candidate`; `niko-buddy-reviewer` for `draft.record_review` (no accept). AGY maps `.` <-> `_`.
+- `Consistency(P0) > Anti-AI(P1) > Quality(P2)`; shard by `targetChapter`.
 <!-- niko-buddy-writer:end -->"#;
 
 pub(crate) const PROJECT_CLAUDE_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
@@ -344,6 +340,7 @@ fn append_profile_query(base_endpoint: &str, profile: &str) -> String {
         None => (without_frag, None),
     };
     let mut kept_params: Vec<&str> = Vec::new();
+    let mut has_exposure_param = false;
     if let Some(q) = existing_query {
         for part in q.split('&') {
             if part.is_empty() {
@@ -352,6 +349,9 @@ fn append_profile_query(base_endpoint: &str, profile: &str) -> String {
             let key = part.split_once('=').map(|(k, _)| k).unwrap_or(part);
             if key.eq_ignore_ascii_case("profile") {
                 continue;
+            }
+            if key.eq_ignore_ascii_case("compact") || key.eq_ignore_ascii_case("exposure") {
+                has_exposure_param = true;
             }
             kept_params.push(part);
         }
@@ -364,6 +364,9 @@ fn append_profile_query(base_endpoint: &str, profile: &str) -> String {
     }
     out.push_str("profile=");
     out.push_str(profile);
+    if !has_exposure_param {
+        out.push_str("&compact=1");
+    }
     if let Some(f) = frag {
         out.push('#');
         out.push_str(f);

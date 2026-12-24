@@ -246,4 +246,149 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
       { signal: activeController.signal },
     )
   })
+
+  it("支持同参数确定性记忆缓存（跳过二次冷启动）与单轮预算熔断保护", async () => {
+    let clock = 1_000_000
+    const runSubagent = vi.fn(async (req: { task: string }) =>
+      makeResult({ response: `结果:${req.task}`, durationSeconds: 4.5 }),
+    )
+    const [tool] = createMainControlAntigravitySubagentTools("D:/Books/NovelA", {
+      isDesktop: () => true,
+      runSubagent,
+      maxDelegationsPerRun: 2,
+      cacheTtlMs: 60_000,
+      now: () => clock,
+    })
+
+    // 第 1 次真实调用
+    const first = JSON.parse(await tool.execute({ task: "核对伏笔A" })) as Record<string, unknown>
+    expect(first.ok).toBe(true)
+    expect(first.cached).toBe(false)
+    expect(runSubagent).toHaveBeenCalledTimes(1)
+
+    // 预览应预报缓存命中
+    const previewCached = await tool.generatePreview!({ task: "核对伏笔A" })
+    expect(previewCached).toContain("命中确定性缓存")
+
+    // 第 2 次同参数直接命中缓存，不消耗真实委派次数也不冷启动
+    const second = JSON.parse(await tool.execute({ task: "核对伏笔A" })) as Record<string, unknown>
+    expect(second.ok).toBe(true)
+    expect(second.cached).toBe(true)
+    expect(second.savedColdStart).toBe(true)
+    expect(runSubagent).toHaveBeenCalledTimes(1)
+
+    // 第 3 次不同任务消耗第 2 次真实委派（触及上限 2/2）
+    const third = JSON.parse(await tool.execute({ task: "核对伏笔B" })) as Record<string, unknown>
+    expect(third.ok).toBe(true)
+    expect(third.cached).toBe(false)
+    expect(runSubagent).toHaveBeenCalledTimes(2)
+
+    // 第 4 次新任务触发预算熔断，优雅引导切往 B2 ACP 面板
+    const fourth = JSON.parse(await tool.execute({ task: "核对伏笔C" })) as Record<string, unknown>
+    expect(fourth.ok).toBe(false)
+    expect(fourth.status).toBe("BUDGET_EXCEEDED")
+    expect(String(fourth.error)).toContain("Antigravity ACP 面板")
+    expect(runSubagent).toHaveBeenCalledTimes(2)
+
+    // 缓存过期后不再命中（且已熔断）
+    clock += 61_000
+    const afterExpire = JSON.parse(await tool.execute({ task: "核对伏笔A" })) as Record<string, unknown>
+    expect(afterExpire.status).toBe("BUDGET_EXCEEDED")
+  })
+
+  it("支持项目级共享预算/缓存池、并行 Promise.all 原子预扣防绕过、dataVersion 失效与 preview 前 3 行配额透出", async () => {
+    const sharedWorkspace = `D:/Books/SharedPoolBook-${Math.random().toString(36).slice(2)}`
+    let dataVersion = 1
+    let releaseFirst!: () => void
+    const runSubagent = vi.fn(
+      (req: { task: string }) =>
+        new Promise<AntigravitySubagentResult>((resolve) => {
+          if (req.task === "并发任务1") {
+            releaseFirst = () => resolve(makeResult({ response: `done:${req.task}` }))
+          } else {
+            resolve(makeResult({ response: `done:${req.task}` }))
+          }
+        }),
+    )
+
+    // 两个独立工具实例通过 useSharedPool: true 共享同一项目池（模拟 main-control 与 steward-ops-bridge）
+    const [toolA] = createMainControlAntigravitySubagentTools(sharedWorkspace, {
+      isDesktop: () => true,
+      runSubagent,
+      useSharedPool: true,
+      maxDelegationsPerRun: 1,
+      getDataVersion: () => dataVersion,
+    })
+    const [toolB] = createMainControlAntigravitySubagentTools(sharedWorkspace, {
+      isDesktop: () => true,
+      runSubagent,
+      useSharedPool: true,
+      maxDelegationsPerRun: 1,
+      getDataVersion: () => dataVersion,
+    })
+
+    // 预览前 3 行必须展示配额与缓存命中预报
+    const firstLines = (await toolA.generatePreview!({ task: "并发任务1" })).split("\n").slice(0, 3).join("\n")
+    expect(firstLines).toContain("0/1")
+
+    // 并发 Promise.all 发起两个不同任务，仅允许 1 个预扣成功，第 2 个立即 BUDGET_EXCEEDED
+    const p1 = toolA.execute({ task: "并发任务1" })
+    const p2 = toolB.execute({ task: "并发任务2" })
+    const r2 = JSON.parse(await p2) as Record<string, unknown>
+    expect(r2.status).toBe("BUDGET_EXCEEDED")
+    releaseFirst()
+    const r1 = JSON.parse(await p1) as Record<string, unknown>
+    expect(r1.ok).toBe(true)
+    expect(runSubagent).toHaveBeenCalledTimes(1)
+
+    // toolB 调用同参数任务在同 dataVersion 下命中共享缓存
+    const hit = JSON.parse(await toolB.execute({ task: "并发任务1" })) as Record<string, unknown>
+    expect(hit.cached).toBe(true)
+
+    // dataVersion 变更或 bypassCache=true 令缓存失效（触发已耗尽预算熔断）
+    dataVersion = 2
+    const afterVersionBump = JSON.parse(await toolB.execute({ task: "并发任务1" })) as Record<string, unknown>
+    expect(afterVersionBump.status).toBe("BUDGET_EXCEEDED")
+  })
+
+  it("recovers shared-pool budget automatically after the 15-minute sliding window expires", async () => {
+    let clock = 1_000_000
+    const runSubagent = vi.fn().mockResolvedValue({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "C:\\books\\window-recovery-book",
+      status: "ok",
+      conversationId: "conv-win",
+      durationSeconds: 1.5,
+      numTurns: 1,
+      usage: null,
+      response: "滑动窗口恢复测试通过",
+      error: null,
+      stderrSummary: null,
+      exitCode: 0,
+    })
+
+    const [tool] = createMainControlAntigravitySubagentTools("C:\\books\\window-recovery-book", {
+      isDesktop: () => true,
+      runSubagent,
+      useSharedPool: true,
+      maxDelegationsPerRun: 1,
+      budgetWindowMs: 15 * 60 * 1000,
+      cacheTtlMs: 0,
+      now: () => clock,
+    })
+
+    const first = JSON.parse(await tool.execute({ task: "任务一" })) as Record<string, unknown>
+    expect(first.ok).toBe(true)
+
+    const blocked = JSON.parse(await tool.execute({ task: "任务二" })) as Record<string, unknown>
+    expect(blocked.status).toBe("BUDGET_EXCEEDED")
+
+    // 推进时钟越过 15 分钟滑动窗口，共享池配额应自动恢复而不永久锁死
+    clock += 15 * 60 * 1000 + 1
+    const recovered = JSON.parse(await tool.execute({ task: "任务三" })) as Record<string, unknown>
+    expect(recovered.ok).toBe(true)
+    expect(runSubagent).toHaveBeenCalledTimes(2)
+  })
 })

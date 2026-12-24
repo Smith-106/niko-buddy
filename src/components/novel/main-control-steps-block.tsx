@@ -1,9 +1,11 @@
 import { memo } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
-import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
+import { Check, CheckCircle2, CircleAlert, ExternalLink, Loader2, ShieldAlert, Square, X } from "lucide-react"
 import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, resolveCanonicalProjectLifecycleAction } from "@/lib/novel/control-plane"
 import type { MainControlStep } from "@/lib/novel/control-plane"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { useWikiStore } from "@/stores/wiki-store"
 
 const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)
 const STEP_PARAMS_MAX_CHARS = 120
@@ -146,6 +148,34 @@ interface MainControlStepRowProps {
   t: TFunction
 }
 
+function isAntigravitySubagentStep(step: MainControlStep): boolean {
+  if (step.name === "delegate_antigravity_subagent") return true
+  return (
+    step.name === "maintenance_ops_studio"
+    && typeof step.params.action === "string"
+    && step.params.action === "delegate_antigravity_subagent"
+  )
+}
+
+function parseSubagentBudgetWarning(step: MainControlStep): string | null {
+  if (!isAntigravitySubagentStep(step) || !step.result) return null
+  if (!step.result.includes("BUDGET_EXCEEDED")) return null
+  try {
+    const parsed = JSON.parse(step.result) as { status?: unknown; error?: unknown }
+    if (parsed.status === "BUDGET_EXCEEDED") {
+      return typeof parsed.error === "string" && parsed.error.trim()
+        ? parsed.error.trim()
+        : step.result.slice(0, 400)
+    }
+  } catch (error) {
+    logger.warn("MainControlStepsBlock", "failed to parse subagent budget warning JSON", {
+      error: toErrorMessage(error),
+    })
+    return step.result.slice(0, 400)
+  }
+  return null
+}
+
 const MainControlStepRow = memo(function MainControlStepRow({
   step,
   busyThisStep,
@@ -153,26 +183,38 @@ const MainControlStepRow = memo(function MainControlStepRow({
   onRejectStep,
   t,
 }: MainControlStepRowProps) {
-  const badge = STEP_STATUS_BADGE[step.status]
+  const isSubagentStep = isAntigravitySubagentStep(step)
+  const budgetWarningMsg = parseSubagentBudgetWarning(step)
+  const effectiveBadge = budgetWarningMsg
+    ? {
+        key: "mainControl.stepStatusBudgetExceeded",
+        className: "border-warning/60 bg-warning/15 text-warning-foreground",
+      }
+    : STEP_STATUS_BADGE[step.status]
   const previewText = step.preview ?? step.result
   const targetWorkspacePath = resolveProjectLifecycleTargetWorkspace(step)
   const paramSummary = summarizeStepParams(step.params)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
 
   return (
     <li
       className="flex flex-col gap-1"
       data-testid={`main-control-step-${step.name}`}
-      data-step-status={step.status}
+      data-step-status={budgetWarningMsg ? "budget_exceeded" : step.status}
     >
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <StepIcon status={step.status} />
+        {budgetWarningMsg ? (
+          <ShieldAlert className="h-3 w-3 text-warning-foreground" />
+        ) : (
+          <StepIcon status={step.status} />
+        )}
         <code className="text-xs">{step.name}</code>
         <span
-          className={`rounded border px-1 py-0.5 text-[11px] leading-none ${badge.className}`}
+          className={`rounded border px-1 py-0.5 text-[11px] leading-none ${effectiveBadge.className}`}
           data-testid={`main-control-step-status-${step.callId}`}
-          data-status={step.status}
+          data-status={budgetWarningMsg ? "budget_exceeded" : step.status}
         >
-          {t(badge.key)}
+          {t(effectiveBadge.key, { defaultValue: "Budget exceeded" })}
         </span>
         <span className="truncate text-muted-foreground">{paramSummary}</span>
       </div>
@@ -182,8 +224,15 @@ const MainControlStepRow = memo(function MainControlStepRow({
           data-testid={`main-control-step-approval-${step.callId}`}
         >
           {previewText ? (
-            <p className="line-clamp-4 whitespace-pre-wrap text-muted-foreground">
-              {t("mainControl.stepPreviewLabel")}：{previewText.slice(0, 400)}
+            <p
+              className={
+                isSubagentStep
+                  ? "max-h-48 overflow-y-auto whitespace-pre-wrap text-muted-foreground"
+                  : "line-clamp-4 whitespace-pre-wrap text-muted-foreground"
+              }
+            >
+              {t("mainControl.stepPreviewLabel")}：
+              {isSubagentStep ? previewText.slice(0, 1600) : previewText.slice(0, 400)}
             </p>
           ) : null}
           {targetWorkspacePath ? (
@@ -197,7 +246,7 @@ const MainControlStepRow = memo(function MainControlStepRow({
               })}
             </p>
           ) : null}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={busyThisStep || !onApproveStep}
@@ -217,6 +266,39 @@ const MainControlStepRow = memo(function MainControlStepRow({
             >
               <X className="h-3 w-3" />
               {t("mainControl.stepReject")}
+            </button>
+            {isSubagentStep ? (
+              <button
+                type="button"
+                onClick={() => setActiveView?.("antigravityAcp")}
+                data-testid={`main-control-step-open-acp-${step.callId}`}
+                className="flex h-6 items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 text-xs text-primary hover:bg-primary/20"
+              >
+                <ExternalLink className="h-3 w-3" />
+                {t("mainControl.switchToAntigravityAcp", {
+                  defaultValue: "Switch to Antigravity ACP Panel (B2)",
+                })}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : budgetWarningMsg ? (
+        <div
+          className="ml-4 flex flex-col gap-1.5 rounded border border-warning/50 bg-warning/10 p-2 text-xs text-warning-foreground"
+          data-testid={`main-control-step-budget-warning-${step.callId}`}
+        >
+          <p className="whitespace-pre-wrap">{budgetWarningMsg}</p>
+          <div>
+            <button
+              type="button"
+              onClick={() => setActiveView?.("antigravityAcp")}
+              data-testid={`main-control-step-open-acp-${step.callId}`}
+              className="inline-flex h-6 items-center gap-1 rounded border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <ExternalLink className="h-3 w-3" />
+              {t("mainControl.switchToAntigravityAcp", {
+                defaultValue: "Switch to Antigravity ACP Panel (B2)",
+              })}
             </button>
           </div>
         </div>

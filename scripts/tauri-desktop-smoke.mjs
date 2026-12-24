@@ -2984,7 +2984,7 @@ async function main() {
       `deduction.read traversal rejection message mismatch: ${dedTraversalCall.textContent}`,
     )
 
-    // Profile tool count matrix: default(no ?profile=)=WriterSub(83), WriterSub=83, Architect=74, Reviewer=59, FullLegacy(?profile=full-legacy)=94->98
+    // Profile tool count matrix: default(no ?profile=)=WriterSub(90), WriterSub=90, Architect=78, Reviewer=64, FullLegacy(?profile=full-legacy)=101->105
     const defaultWriterSession = {
       ...(await mcpInitSession(null, bearerToken, "smoke-default-writer")),
       token: bearerToken,
@@ -3006,8 +3006,8 @@ async function main() {
 
     assert.equal(
       defaultWriterTools.length,
-      83,
-      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 83 tools, got ${defaultWriterTools.length}`,
+      90,
+      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 90 tools, got ${defaultWriterTools.length}`,
     )
     const defaultWriterToolNames = defaultWriterTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
@@ -3023,7 +3023,7 @@ async function main() {
       `Expected default session app.status profile === "writer-sub", got: ${defaultWriterStatus.textContent}`,
     )
 
-    assert.equal(writerTools.length, 83, `Expected WriterSub tool count 83, got ${writerTools.length}`)
+    assert.equal(writerTools.length, 90, `Expected WriterSub tool count 90, got ${writerTools.length}`)
     const writerToolNames = writerTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
       writerToolNames.includes("draft.record_review"),
@@ -3038,12 +3038,12 @@ async function main() {
       `Expected TOOL_HIDDEN_BY_PROFILE for writer-sub draft.record_review, got: ${writerHiddenReview.textContent}`,
     )
     assert.match(writerHiddenReview.textContent, /TOOL_HIDDEN_BY_PROFILE/)
-    assert.equal(architectTools.length, 74, `Expected Architect tool count 74, got ${architectTools.length}`)
-    assert.equal(reviewerTools.length, 59, `Expected Reviewer tool count 59, got ${reviewerTools.length}`)
+    assert.equal(architectTools.length, 78, `Expected Architect tool count 78, got ${architectTools.length}`)
+    assert.equal(reviewerTools.length, 64, `Expected Reviewer tool count 64, got ${reviewerTools.length}`)
     assert.equal(
       fullProjectScopeTools.length,
-      94,
-      `Expected FullLegacy (Project scope) tool count 94 before grant, got ${fullProjectScopeTools.length}`,
+      101,
+      `Expected FullLegacy (Project scope) tool count 101 before grant, got ${fullProjectScopeTools.length}`,
     )
     const fullLegacyStatus = await mcpCallTool(fullLegacySession, "app.status", {})
     assert.ok(!fullLegacyStatus.result.isError, `full-legacy app.status failed: ${fullLegacyStatus.textContent}`)
@@ -3055,7 +3055,7 @@ async function main() {
 
     await ui.invokeFromWebview("mcp_session_grant_full", { sessionId: fullLegacySession.sessionId })
     const fullGrantedTools = await mcpListTools(fullLegacySession)
-    assert.equal(fullGrantedTools.length, 98, `Expected FullLegacy (Full scope) tool count 98, got ${fullGrantedTools.length}`)
+    assert.equal(fullGrantedTools.length, 105, `Expected FullLegacy (Full scope) tool count 105, got ${fullGrantedTools.length}`)
 
     // Unregistered mcp_stdio_spawn must fail closed with MCP_STDIO_NOT_REGISTERED (never triggers register dialog)
     let unregisteredStdioErr = null

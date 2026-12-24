@@ -11,6 +11,7 @@
 
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { isTauri } from "@/lib/platform"
 
 import { readFile } from "@/commands/fs"
 import { listChapterDrafts, readChapterDraftById } from "@/lib/novel/chapter"
@@ -36,6 +37,8 @@ import {
   upsertCharacterEntityFromParams,
 } from "./state-bridge-ops"
 import {
+  BRIDGE_READY_SIGNAL_ID,
+  BRIDGE_UNLOADING_SIGNAL_ID,
   DEFAULT_CHAPTER_LIMIT,
   MAX_CHAPTER_LIMIT,
   MAX_MECHANICAL_GATE_TEXT_CHARS,
@@ -140,7 +143,7 @@ export async function handleStateRequest(
  * 安装状态桥监听器。应用启动时调用一次，返回卸载函数。
  */
 export async function installStateBridge(): Promise<UnlistenFn> {
-  return listen<StateRequestPayload>(STATE_REQUEST_EVENT, (event) => {
+  const unlisten = await listen<StateRequestPayload>(STATE_REQUEST_EVENT, (event) => {
     void (async () => {
       const payload = event.payload
       const response = await handleStateRequest(payload)
@@ -157,4 +160,35 @@ export async function installStateBridge(): Promise<UnlistenFn> {
       }
     })()
   })
+  let removeUnloadListeners: (() => void) | null = null
+  if (isTauri()) {
+    const emitSignal = (id: string): void => {
+      void Promise.resolve(
+        invokeTyped("mcp_state_respond", { id, ok: true, value: null, error: null }),
+      ).catch((error) => {
+        console.warn("[mcp-state-bridge] 生命周期信号回传异常", redactLogText(toErrorMessage(error)))
+      })
+    }
+    emitSignal(BRIDGE_READY_SIGNAL_ID)
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      let unloadSent = false
+      const onUnload = (): void => {
+        if (unloadSent) return
+        unloadSent = true
+        emitSignal(BRIDGE_UNLOADING_SIGNAL_ID)
+      }
+      window.addEventListener("beforeunload", onUnload, { once: true })
+      window.addEventListener("pagehide", onUnload, { once: true })
+      removeUnloadListeners = () => {
+        if (typeof window.removeEventListener === "function") {
+          window.removeEventListener("beforeunload", onUnload)
+          window.removeEventListener("pagehide", onUnload)
+        }
+      }
+    }
+  }
+  return () => {
+    removeUnloadListeners?.()
+    unlisten()
+  }
 }

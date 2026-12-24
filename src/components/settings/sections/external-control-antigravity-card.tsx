@@ -6,13 +6,20 @@ import { useTranslation } from "react-i18next"
 import { Check, Copy, Download, Loader2, RefreshCw, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { McpToolProfile, WriterPluginStatus } from "@/lib/antigravity-acp-client"
-import type { AntigravityMcpConfigWriteResult } from "@/commands/mcp-server"
+import type { AntigravityMcpConfigWriteResult, McpScope } from "@/commands/mcp-server"
 import {
   SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET,
   SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET,
 } from "@/components/novel/antigravity-acp-ecosystem-helpers"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { ANTIGRAVITY_PROFILE_META } from "./use-external-control"
+import { ANTIGRAVITY_PROFILE_META, type ExternalMcpClientTab } from "./use-external-control"
+
+const EXTERNAL_CLIENT_TABS: readonly { id: ExternalMcpClientTab; label: string }[] = [
+  { id: "antigravity", label: "Antigravity" },
+  { id: "claude-code", label: "Claude Code (.mcp.json)" },
+  { id: "codex", label: "Codex CLI (TOML)" },
+  { id: "cursor", label: "Cursor" },
+]
 
 function AntigravityStatusBanners({
   hasStatus,
@@ -88,12 +95,15 @@ function AntigravityStatusBanners({
 
 function AntigravitySingleProfileControls({
   antigravityProfile,
+  antigravityCompactMode,
   onSelectProfile,
 }: {
   antigravityProfile: McpToolProfile
+  antigravityCompactMode: boolean
   onSelectProfile: (profile: McpToolProfile) => void
 }) {
   const { t } = useTranslation()
+  const meta = ANTIGRAVITY_PROFILE_META[antigravityProfile]
 
   return (
     <>
@@ -115,22 +125,22 @@ function AntigravitySingleProfileControls({
         >
           <option value="full-legacy">
             {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-              defaultValue: "Full legacy (98 tools · ?profile=full-legacy)",
+              defaultValue: "Full legacy (105 tools · ?profile=full-legacy)",
             })}
           </option>
           <option value="writer-sub">
             {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-              defaultValue: "Recommended: Writer compact (83 tools · ?profile=writer-sub)",
+              defaultValue: "Recommended: Writer compact (90 tools · ?profile=writer-sub)",
             })}
           </option>
           <option value="reviewer">
             {t("settings.sections.externalControl.antigravityProfileReviewer", {
-              defaultValue: "Reviewer (59 tools · ?profile=reviewer)",
+              defaultValue: "Reviewer (64 tools · ?profile=reviewer)",
             })}
           </option>
           <option value="architect">
             {t("settings.sections.externalControl.antigravityProfileArchitect", {
-              defaultValue: "Architect / outline (74 tools · ?profile=architect)",
+              defaultValue: "Architect / outline (78 tools · ?profile=architect)",
             })}
           </option>
         </select>
@@ -143,14 +153,20 @@ function AntigravitySingleProfileControls({
           data-testid="external-control-antigravity-profile-count"
           className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border"
         >
-          {t("settings.sections.externalControl.antigravityProfileToolCount", {
-            count: ANTIGRAVITY_PROFILE_META[antigravityProfile].toolCount,
-            defaultValue: `${ANTIGRAVITY_PROFILE_META[antigravityProfile].toolCount} tools`,
-          })}
+          {antigravityCompactMode
+            ? t("settings.sections.externalControl.antigravityProfileToolCountCompact", {
+                compactCount: meta.compactToolCount,
+                count: meta.toolCount,
+                defaultValue: `${meta.compactToolCount} core / ${meta.toolCount} tools`,
+              })
+            : t("settings.sections.externalControl.antigravityProfileToolCount", {
+                count: meta.toolCount,
+                defaultValue: `${meta.toolCount} tools`,
+              })}
         </span>
         <span className="min-w-0 flex-1 leading-relaxed">
-          {t(ANTIGRAVITY_PROFILE_META[antigravityProfile].descKey, {
-            defaultValue: ANTIGRAVITY_PROFILE_META[antigravityProfile].descFallback,
+          {t(meta.descKey, {
+            defaultValue: meta.descFallback,
           })}
         </span>
       </div>
@@ -158,30 +174,167 @@ function AntigravitySingleProfileControls({
   )
 }
 
+function AntigravityCompactModeToggle({
+  antigravityCompactMode,
+  antigravityDualProfile,
+  onToggleCompactMode,
+}: {
+  antigravityCompactMode: boolean
+  antigravityDualProfile: boolean
+  onToggleCompactMode?: (compact: boolean) => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="space-y-1.5 text-xs">
+      {onToggleCompactMode ? (
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 text-muted-foreground">
+          <input
+            type="checkbox"
+            className="h-4 w-4 shrink-0"
+            checked={antigravityCompactMode}
+            onChange={(e) => onToggleCompactMode(e.target.checked)}
+            data-testid="external-control-antigravity-compact-toggle"
+          />
+          <span>
+            {t("settings.sections.externalControl.antigravityCompactToggleLabel", {
+              defaultValue:
+                "Compact schema mode (?compact=1, Recommended — trims ~72–75% tool schema bytes; full catalog discoverable & callable on demand via tools.describe + tools.invoke)",
+            })}
+          </span>
+        </label>
+      ) : null}
+      {antigravityDualProfile && !antigravityCompactMode ? (
+        <p
+          role="status"
+          data-testid="external-control-antigravity-dual-bloat-warning"
+          className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+        >
+          {t("settings.sections.externalControl.antigravityDualBloatWarning", {
+            defaultValue:
+              "Dual-profile without Compact mode exposes 154 schemas (~129 KB) per turn. Enable Compact schema mode (?compact=1) to shrink to 30 core schemas (~36.9 KB, -71.5%) while preserving 100% tool access via tools.describe + tools.invoke.",
+          })}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function AntigravityReadScopeAndClientTabs({
+  needsProjectScope,
+  scopeBusy,
+  onSwitchToProjectScope,
+  antigravityClientTab,
+  onSelectClientTab,
+}: {
+  needsProjectScope: boolean
+  scopeBusy: boolean
+  onSwitchToProjectScope?: () => void
+  antigravityClientTab: ExternalMcpClientTab
+  onSelectClientTab?: (tab: ExternalMcpClientTab) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {needsProjectScope ? (
+        <div
+          role="status"
+          data-testid="external-control-antigravity-read-scope-warning"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+        >
+          <span>
+            {t("settings.sections.externalControl.antigravityReadScopeWarning", {
+              defaultValue:
+                "External Control scope is currently Read-only; draft writes (chapter.write / draft.patch / snapshot.stage_candidate) require Project scope.",
+            })}
+          </span>
+          {onSwitchToProjectScope ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              disabled={scopeBusy}
+              onClick={onSwitchToProjectScope}
+              data-testid="external-control-antigravity-switch-project-scope"
+            >
+              {t("settings.sections.externalControl.antigravitySwitchToProjectScopeBtn", {
+                defaultValue: "Switch to Project Scope",
+              })}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {onSelectClientTab ? (
+        <div
+          role="tablist"
+          aria-label={t("settings.sections.externalControl.externalClientTabsLabel", {
+            defaultValue: "External MCP client format",
+          })}
+          className="flex flex-wrap items-center gap-1.5 text-xs"
+          data-testid="external-control-client-tabs"
+        >
+          {EXTERNAL_CLIENT_TABS.map((tab) => (
+            <Button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={antigravityClientTab === tab.id}
+              variant={antigravityClientTab === tab.id ? "secondary" : "ghost"}
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              data-testid={`external-control-client-tab-${tab.id}`}
+              onClick={() => onSelectClientTab(tab.id)}
+            >
+              {tab.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function AntigravityProfileSnippetSection({
+  antigravityClientTab = "antigravity",
   antigravityProfile,
   antigravityDualProfile,
+  antigravityCompactMode,
   antigravityMcpSnippet,
   hasStatus,
   running,
+  currentScope,
+  scopeBusy = false,
   antigravityCopyWarning,
   writeConfigResult,
   writeConfigError,
+  onSelectClientTab,
   onSelectProfile,
   onSelectDualProfile,
+  onToggleCompactMode,
+  onSwitchToProjectScope,
 }: {
+  antigravityClientTab?: ExternalMcpClientTab
   antigravityProfile: McpToolProfile
   antigravityDualProfile: boolean
+  antigravityCompactMode: boolean
   antigravityMcpSnippet: string
   hasStatus: boolean
   running: boolean
+  currentScope?: McpScope
+  scopeBusy?: boolean
   antigravityCopyWarning: "stopped_and_masked" | "masked" | null
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
+  onSelectClientTab?: (tab: ExternalMcpClientTab) => void
   onSelectProfile: (profile: McpToolProfile) => void
   onSelectDualProfile: (dual: boolean) => void
+  onToggleCompactMode?: (compact: boolean) => void
+  onSwitchToProjectScope?: () => void
 }) {
   const { t } = useTranslation()
+  const needsProjectScope =
+    currentScope === "read" && (antigravityDualProfile || antigravityProfile !== "reviewer")
 
   return (
     <>
@@ -219,15 +372,24 @@ function AntigravityProfileSnippetSection({
           })}
         </Button>
       </div>
+      <AntigravityCompactModeToggle
+        antigravityCompactMode={antigravityCompactMode}
+        antigravityDualProfile={antigravityDualProfile}
+        onToggleCompactMode={onToggleCompactMode}
+      />
       {antigravityDualProfile ? (
         <div
           data-testid="external-control-antigravity-dual-desc"
           className="flex flex-wrap items-start gap-2 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2 text-xs text-muted-foreground"
         >
           <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
-            {t("settings.sections.externalControl.antigravityDualBadge", {
-              defaultValue: "writer-sub (83) + reviewer (59)",
-            })}
+            {antigravityCompactMode
+              ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
+                  defaultValue: "writer-sub (17/90) + reviewer (13/64)",
+                })
+              : t("settings.sections.externalControl.antigravityDualBadge", {
+                  defaultValue: "writer-sub (90) + reviewer (64)",
+                })}
           </span>
           <span className="min-w-0 flex-1 leading-relaxed">
             {t("settings.sections.externalControl.antigravityDualDesc", {
@@ -239,9 +401,17 @@ function AntigravityProfileSnippetSection({
       ) : (
         <AntigravitySingleProfileControls
           antigravityProfile={antigravityProfile}
+          antigravityCompactMode={antigravityCompactMode}
           onSelectProfile={onSelectProfile}
         />
       )}
+      <AntigravityReadScopeAndClientTabs
+        needsProjectScope={needsProjectScope}
+        scopeBusy={scopeBusy}
+        onSwitchToProjectScope={onSwitchToProjectScope}
+        antigravityClientTab={antigravityClientTab}
+        onSelectClientTab={onSelectClientTab}
+      />
       <pre
         className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
         data-testid="external-control-antigravity-snippet"
@@ -585,9 +755,13 @@ export interface ExternalControlAntigravityCardProps {
   projectPath: string | null
   hasStatus: boolean
   running: boolean
+  currentScope?: McpScope
+  scopeBusy?: boolean
   copiedAntigravity: boolean
+  antigravityClientTab?: ExternalMcpClientTab
   antigravityProfile: McpToolProfile
   antigravityDualProfile: boolean
+  antigravityCompactMode?: boolean
   antigravityMcpSnippet: string
   antigravityCopyWarning: "stopped_and_masked" | "masked" | null
   writeConfigBusy: boolean
@@ -599,8 +773,11 @@ export interface ExternalControlAntigravityCardProps {
   pluginGlobalBusy: boolean
   pluginFeedback: string | null
   pluginError: string | null
+  onSelectClientTab?: (tab: ExternalMcpClientTab) => void
   onSelectProfile: (profile: McpToolProfile) => void
   onSelectDualProfile: (dual: boolean) => void
+  onToggleCompactMode?: (compact: boolean) => void
+  onSwitchToProjectScope?: () => void
   onWriteAntigravityConfig: () => void
   onCopyAntigravityConfig: () => void
   onOpenAntigravityAcp: () => void
@@ -609,14 +786,110 @@ export interface ExternalControlAntigravityCardProps {
   onInstallGlobalWriterPlugin: () => void
 }
 
+function AntigravityCardHeader({
+  hasProject,
+  copiedAntigravity,
+  writeConfigBusy,
+  onWriteAntigravityConfig,
+  onCopyAntigravityConfig,
+  onOpenAntigravityAcp,
+}: {
+  hasProject: boolean
+  copiedAntigravity: boolean
+  writeConfigBusy: boolean
+  onWriteAntigravityConfig: () => void
+  onCopyAntigravityConfig: () => void
+  onOpenAntigravityAcp: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div className="text-sm font-medium">
+          {t("settings.sections.externalControl.antigravityMcpTitle", {
+            defaultValue: "Google Antigravity (Official MCP Integration)",
+          })}
+        </div>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {t("settings.sections.externalControl.antigravityMcpHint", {
+            defaultValue:
+              "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and eligible models — zero credential extraction, no raw model proxy, following Google Antigravity's official MCP spec and Terms of Service.",
+          })}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          disabled={writeConfigBusy}
+          onClick={onWriteAntigravityConfig}
+          data-testid="external-control-write-antigravity-mcp"
+        >
+          {writeConfigBusy ? (
+            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {writeConfigBusy
+            ? t("settings.sections.externalControl.antigravityMcpWriting", {
+                defaultValue: "Writing...",
+              })
+            : t("settings.sections.externalControl.antigravityMcpWrite", {
+                defaultValue: "Write Global mcp_config.json",
+              })}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCopyAntigravityConfig}
+          data-testid="external-control-copy-antigravity-mcp"
+        >
+          <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          {copiedAntigravity
+            ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+            : t("settings.sections.externalControl.antigravityMcpCopy", {
+                defaultValue: "Copy mcp_config.json",
+              })}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!hasProject}
+          title={
+            !hasProject
+              ? t("settings.sections.externalControl.openAntigravityAcpRequiresProject", {
+                  defaultValue:
+                    "Create or open a novel project first before opening the Antigravity ACP Panel.",
+                })
+              : undefined
+          }
+          onClick={onOpenAntigravityAcp}
+          data-testid="external-control-open-acp"
+        >
+          {t("settings.sections.externalControl.openAntigravityAcp", {
+            defaultValue: "Open Antigravity ACP Panel",
+          })}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function ExternalControlAntigravityCard({
   hasProject,
   projectPath,
   hasStatus,
   running,
+  currentScope,
+  scopeBusy,
   copiedAntigravity,
+  antigravityClientTab = "antigravity",
   antigravityProfile,
   antigravityDualProfile,
+  antigravityCompactMode = false,
   antigravityMcpSnippet,
   antigravityCopyWarning,
   writeConfigBusy,
@@ -628,8 +901,11 @@ export function ExternalControlAntigravityCard({
   pluginGlobalBusy,
   pluginFeedback,
   pluginError,
+  onSelectClientTab,
   onSelectProfile,
   onSelectDualProfile,
+  onToggleCompactMode,
+  onSwitchToProjectScope,
   onWriteAntigravityConfig,
   onCopyAntigravityConfig,
   onOpenAntigravityAcp,
@@ -644,78 +920,14 @@ export function ExternalControlAntigravityCard({
       className="space-y-3 rounded-lg border border-border/60 bg-muted/15 p-4"
       data-testid="external-control-antigravity-card"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-sm font-medium">
-            {t("settings.sections.externalControl.antigravityMcpTitle", {
-              defaultValue: "Google Antigravity (Official MCP Integration)",
-            })}
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t("settings.sections.externalControl.antigravityMcpHint", {
-              defaultValue:
-                "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and eligible models — zero credential extraction, no raw model proxy, following Google Antigravity's official MCP spec and Terms of Service.",
-            })}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            disabled={writeConfigBusy}
-            onClick={onWriteAntigravityConfig}
-            data-testid="external-control-write-antigravity-mcp"
-          >
-            {writeConfigBusy ? (
-              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {writeConfigBusy
-              ? t("settings.sections.externalControl.antigravityMcpWriting", {
-                  defaultValue: "Writing...",
-                })
-              : t("settings.sections.externalControl.antigravityMcpWrite", {
-                  defaultValue: "Write Global mcp_config.json",
-                })}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onCopyAntigravityConfig}
-            data-testid="external-control-copy-antigravity-mcp"
-          >
-            <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            {copiedAntigravity
-              ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
-              : t("settings.sections.externalControl.antigravityMcpCopy", {
-                  defaultValue: "Copy mcp_config.json",
-                })}
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={!hasProject}
-            title={
-              !hasProject
-                ? t("settings.sections.externalControl.openAntigravityAcpRequiresProject", {
-                    defaultValue:
-                      "Create or open a novel project first before opening the Antigravity ACP Panel.",
-                  })
-                : undefined
-            }
-            onClick={onOpenAntigravityAcp}
-            data-testid="external-control-open-acp"
-          >
-            {t("settings.sections.externalControl.openAntigravityAcp", {
-              defaultValue: "Open Antigravity ACP Panel",
-            })}
-          </Button>
-        </div>
-      </div>
+      <AntigravityCardHeader
+        hasProject={hasProject}
+        copiedAntigravity={copiedAntigravity}
+        writeConfigBusy={writeConfigBusy}
+        onWriteAntigravityConfig={onWriteAntigravityConfig}
+        onCopyAntigravityConfig={onCopyAntigravityConfig}
+        onOpenAntigravityAcp={onOpenAntigravityAcp}
+      />
       {!hasProject ? (
         <p
           role="status"
@@ -729,16 +941,23 @@ export function ExternalControlAntigravityCard({
         </p>
       ) : null}
       <AntigravityProfileSnippetSection
+        antigravityClientTab={antigravityClientTab}
         antigravityProfile={antigravityProfile}
         antigravityDualProfile={antigravityDualProfile}
+        antigravityCompactMode={antigravityCompactMode}
         antigravityMcpSnippet={antigravityMcpSnippet}
         hasStatus={hasStatus}
         running={running}
+        currentScope={currentScope}
+        scopeBusy={scopeBusy}
         antigravityCopyWarning={antigravityCopyWarning}
         writeConfigResult={writeConfigResult}
         writeConfigError={writeConfigError}
+        onSelectClientTab={onSelectClientTab}
         onSelectProfile={onSelectProfile}
         onSelectDualProfile={onSelectDualProfile}
+        onToggleCompactMode={onToggleCompactMode}
+        onSwitchToProjectScope={onSwitchToProjectScope}
       />
       <ExternalControlWriterPluginRow
         projectPath={projectPath}

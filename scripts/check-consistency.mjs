@@ -1952,6 +1952,10 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/book-optimization-drafts/*.json": [
     "src/lib/novel/book-optimization/drafts.ts",
   ],
+  // 零 API Key 记忆闭环暂存区（仅写入 staging，绝不直写正式记忆）
+  ".novel/staging/snapshots/ch-*.json": [
+    "src/lib/mcp/snapshot-staging-tool.ts",
+  ],
 
   // projection-store 通用原子写实现自身（调用方经 createAtomicJsonStore 参数单独归口校验）
   ".novel/*.json": ["src/lib/novel/projection-store.ts"],

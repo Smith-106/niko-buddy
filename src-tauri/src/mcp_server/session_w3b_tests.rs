@@ -134,6 +134,7 @@ fn session_tool_naming_style_and_legacy_create_wrapper() {
             scope: SessionScope::Project,
             profile: ToolProfile::WriterSub,
             tool_naming: ToolNamingStyle::Dot,
+            exposure_mode: ToolExposureMode::Full,
         }
     );
 
@@ -151,6 +152,7 @@ fn session_tool_naming_style_and_legacy_create_wrapper() {
             scope: SessionScope::Read,
             profile: ToolProfile::Reviewer,
             tool_naming: ToolNamingStyle::Underscore,
+            exposure_mode: ToolExposureMode::Full,
         }
     );
 }

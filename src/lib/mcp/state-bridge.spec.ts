@@ -1469,7 +1469,7 @@ describe("installStateBridge", () => {
   it("注册 mcp:state-request 监听并把 schema 结果回传给 Rust", async () => {
     const off = await installStateBridge()
     expect(tauriListen).toHaveBeenCalledWith("mcp:state-request", expect.any(Function))
-    expect(off).toBe(unlisten)
+    expect(typeof off).toBe("function")
     captured({ payload: { id: "r1", op: "schema" } })
     await vi.waitFor(() => {
       expect(tauriInvoke).toHaveBeenCalledWith(
@@ -1480,6 +1480,8 @@ describe("installStateBridge", () => {
     const arg = tauriInvoke.mock.calls[0][1] as { value: unknown[] }
     expect(Array.isArray(arg.value)).toBe(true)
     expect(arg.value.length).toBe(SETTINGS_CATALOG.length)
+    off()
+    expect(unlisten).toHaveBeenCalledTimes(1)
   })
 
   it("缺 id 的请求回 error 响应", async () => {

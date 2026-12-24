@@ -23,18 +23,28 @@ function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionSt
 }
 
 describe("novel-session-status-merge full branch coverage", () => {
-  it("recognizes CAS conflict errors and clamps retry delays", () => {
-    expect(MAX_STATUS_CAS_RETRIES).toBe(6)
+  it("recognizes CAS conflict errors and clamps equal-jitter retry delays", () => {
+    expect(MAX_STATUS_CAS_RETRIES).toBe(8)
     expect(isStatusCasConflictError(new Error("changed before staging"))).toBe(true)
     expect(isStatusCasConflictError("expected bytes mismatch")).toBe(true)
     expect(isStatusCasConflictError("STATUS_CAS_CONFLICT")).toBe(true)
     expect(isStatusCasConflictError("cas conflict detected")).toBe(true)
     expect(isStatusCasConflictError(new Error("permission denied"))).toBe(false)
 
-    expect(computeStatusCasRetryDelayMs(-1)).toBe(5)
-    expect(computeStatusCasRetryDelayMs(0)).toBe(5)
-    expect(computeStatusCasRetryDelayMs(2)).toBe(20)
-    expect(computeStatusCasRetryDelayMs(99)).toBe(80)
+    // Equal jitter bounds: [0.5 * base, base] with deterministic injected rng
+    expect(computeStatusCasRetryDelayMs(-1, () => 1)).toBe(8)
+    expect(computeStatusCasRetryDelayMs(0, () => 0)).toBe(4)
+    expect(computeStatusCasRetryDelayMs(0, () => 1)).toBe(8)
+    expect(computeStatusCasRetryDelayMs(2, () => 0)).toBe(16)
+    expect(computeStatusCasRetryDelayMs(2, () => 1)).toBe(32)
+    expect(computeStatusCasRetryDelayMs(99, () => 0)).toBe(200)
+    expect(computeStatusCasRetryDelayMs(99, () => 1)).toBe(400)
+    // Default Math.random stays strictly within [0.5*base, base]
+    for (let i = 0; i < 20; i += 1) {
+      const d = computeStatusCasRetryDelayMs(3)
+      expect(d).toBeGreaterThanOrEqual(32)
+      expect(d).toBeLessThanOrEqual(64)
+    }
   })
 
   it("merges external_draft_states protecting terminal states, timestamps, and base diffs", () => {
@@ -252,5 +262,31 @@ describe("novel-session-status-merge full branch coverage", () => {
       arc_summary: true,
       volume_summary: false,
     })
+  })
+
+  it("performs 3-way top-level diff merge so unchanged local fields preserve concurrent latest updates", () => {
+    const base = makeStatus({
+      status: "running",
+      active_step_index: 2,
+      step_digest: "initial",
+    })
+    const latest = makeStatus({
+      status: "paused",
+      active_step_index: 5,
+      step_digest: "updated-by-sibling",
+    })
+    // local only changed book_completed; status / active_step_index / step_digest match base
+    const local = makeStatus({
+      status: "running",
+      active_step_index: 2,
+      step_digest: "initial",
+      book_completed: true,
+    })
+
+    const merged = mergeConcurrentStatusUpdates(base, local, latest)
+    expect(merged.status).toBe("paused")
+    expect(merged.active_step_index).toBe(5)
+    expect(merged.step_digest).toBe("updated-by-sibling")
+    expect(merged.book_completed).toBe(true)
   })
 })

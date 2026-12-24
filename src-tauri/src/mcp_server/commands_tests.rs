@@ -163,6 +163,9 @@ fn make_server_state(
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: scope,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     })
@@ -241,11 +244,13 @@ fn make_emitting_ctx(
         port: 0,
         caller_scope: scope,
         caller_profile: session::ToolProfile::FullLegacy,
+        caller_tool_naming: session::ToolNamingStyle::Dot,
         session_id,
         sessions,
         trusted_workspaces: None,
         emit_event: Some(emit_event),
         canon_state: None,
+        registry: None,
     }
 }
 
@@ -734,6 +739,9 @@ async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
             sessions: Arc::new(session::SessionRegistry::new()),
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
+            previous_tokens: None,
+            live_tokens: std::sync::RwLock::new(None),
+            embedded_channel_secret: String::new(),
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: RateLimiter::default_policy(),
         },
@@ -824,6 +832,9 @@ async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
             sessions: Arc::new(session::SessionRegistry::new()),
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
+            previous_tokens: None,
+            live_tokens: std::sync::RwLock::new(None),
+            embedded_channel_secret: String::new(),
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: RateLimiter::default_policy(),
         },
@@ -848,6 +859,9 @@ async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
             sessions: Arc::new(session::SessionRegistry::new()),
             trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
+            previous_tokens: None,
+            live_tokens: std::sync::RwLock::new(None),
+            embedded_channel_secret: String::new(),
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: RateLimiter::default_policy(),
         },
@@ -1244,7 +1258,7 @@ async fn mcp_server_commands_reject_when_app_is_locked() {
         .is_err());
     assert!(mcp_server_token_status().await.is_err());
     assert!(
-        mcp_server_write_antigravity_config(app.state::<McpServerHandle>(), None, None,)
+        mcp_server_write_antigravity_config(app.state::<McpServerHandle>(), None, None, None)
             .await
             .is_err()
     );
@@ -1337,22 +1351,17 @@ fn w3c10_mcp_server_start_and_rotate_fail_when_default_port_occupied() {
         "{start_err}"
     );
 
-    // L367: mcp_server_rotate_token stops running port-0 server then fails rebinding DEFAULT_PORT.
+    // In-place token rotation swaps tokens on the running server without rebinding DEFAULT_PORT.
     let temp_server = tauri::async_runtime::block_on(start_headless_for_test(
         test_tokens("w3c10-rot"),
         session::SessionScope::Read,
     ))
     .expect("start temp port-0 server");
     app.state::<McpServerHandle>().replace(Some(temp_server));
-    let rotate_err = invoke_ipc_json(&win, "mcp_server_rotate_token", json!({}))
-        .expect_err("rotate must fail when DEFAULT_PORT is occupied");
-    assert!(
-        rotate_err
-            .as_str()
-            .unwrap_or_default()
-            .contains("failed after retries"),
-        "{rotate_err}"
-    );
+    let rotated = invoke_ipc_json(&win, "mcp_server_rotate_token", json!({}))
+        .expect("in-place token rotation must succeed without rebinding DEFAULT_PORT");
+    assert_eq!(rotated["configured"], json!(true));
+    assert_eq!(rotated["graceWindowSeconds"], json!(60));
     app.state::<McpServerHandle>().stop();
 }
 

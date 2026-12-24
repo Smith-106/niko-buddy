@@ -860,7 +860,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       }
     }
     expect(parsed.mcpServers?.["niko-buddy"]?.serverUrl).toBe(
-      "http://127.0.0.1:45871/mcp?profile=writer-sub",
+      "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1",
     )
     expect(parsed.mcpServers?.["niko-buddy"]?.headers?.Authorization).toBe("Bearer <YOUR_BEARER_TOKEN>")
     expect(parsed.mcpServers?.["niko-buddy"]?.timeoutSeconds).toBe(600)
@@ -868,7 +868,9 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     fireEvent.click(screen.getByTestId("external-control-copy-antigravity-mcp"))
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining('"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"'),
+        expect.stringContaining(
+          '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
+        ),
       )
       expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Bearer <YOUR_BEARER_TOKEN>"))
     })
@@ -882,6 +884,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
         profile: "writer-sub",
+        compact: true,
       })
       expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
         "mcp_config.json",
@@ -1014,6 +1017,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
         profile: "reviewer",
+        compact: true,
       })
       expect(screen.getByTestId("external-control-antigravity-write-error")).toHaveTextContent(
         "permission denied writing mcp_config.json",
@@ -1163,12 +1167,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("83")
-    expect(select.selectedOptions[0]?.textContent).not.toContain("84")
+    expect(select.selectedOptions[0]?.textContent).toContain("90")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
-      '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
+      '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("83")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("90")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1178,7 +1181,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
 
     for (const profile of ["full-legacy", "reviewer", "architect"] as const) {
       fireEvent.change(select, { target: { value: profile } })
-      const expectedUrl = `"serverUrl": "http://127.0.0.1:45871/mcp?profile=${profile}"`
+      const expectedUrl = `"serverUrl": "http://127.0.0.1:45871/mcp?profile=${profile}&compact=1"`
       expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
         expectedUrl,
       )
@@ -1191,7 +1194,9 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     fireEvent.click(screen.getByTestId("external-control-copy-antigravity-mcp"))
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining('"serverUrl": "http://127.0.0.1:45871/mcp?profile=architect"'),
+        expect.stringContaining(
+          '"serverUrl": "http://127.0.0.1:45871/mcp?profile=architect&compact=1"',
+        ),
       )
     })
   })
@@ -1469,7 +1474,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 98,
+        count: 105,
         mustContain: [
           "project.create",
           "project.open",
@@ -1491,7 +1496,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 83,
+        count: 90,
         mustContain: [
           "project.create",
           "project.open",
@@ -1513,7 +1518,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "reviewer",
-        count: 59,
+        count: 64,
         mustContain: [
           "workflow.next",
           "foreshadowing.list",
@@ -1531,7 +1536,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 74,
+        count: 78,
         mustContain: [
           "project.create",
           "project.open",
@@ -1676,10 +1681,27 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
 
     const snippet = screen.getByTestId("external-control-antigravity-snippet").textContent ?? ""
     expect(snippet).toContain('"niko-buddy-writer"')
-    expect(snippet).toContain('"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"')
+    expect(snippet).toContain(
+      '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
+    )
     expect(snippet).toContain('"niko-buddy-reviewer"')
-    expect(snippet).toContain('"serverUrl": "http://127.0.0.1:45871/mcp?profile=reviewer"')
+    expect(snippet).toContain(
+      '"serverUrl": "http://127.0.0.1:45871/mcp?profile=reviewer&compact=1"',
+    )
     expect(snippet).toContain("Bearer <YOUR_BEARER_TOKEN>")
+    expect(screen.queryByTestId("external-control-antigravity-dual-bloat-warning")).toBeNull()
+
+    // 关闭紧凑模式：显示双配置 Schema 膨胀告警，并去掉 &compact=1
+    fireEvent.click(screen.getByTestId("external-control-antigravity-compact-toggle"))
+    expect(
+      screen.getByTestId("external-control-antigravity-dual-bloat-warning"),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
+    )
+    // 重新开启紧凑模式并写入
+    fireEvent.click(screen.getByTestId("external-control-antigravity-compact-toggle"))
+    expect(screen.queryByTestId("external-control-antigravity-dual-bloat-warning")).toBeNull()
 
     // 复制双配置脱敏片段
     fireEvent.click(screen.getByTestId("external-control-copy-antigravity-mcp"))
@@ -1687,12 +1709,13 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"niko-buddy-reviewer"'))
     })
 
-    // 一键写入：透传 dualProfile: true
+    // 一键写入：透传 dualProfile: true 与 compact: true
     fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
         profile: "writer-sub",
         dualProfile: true,
+        compact: true,
       })
     })
     expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
@@ -1814,6 +1837,45 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
         useWikiStore.setState({ project: null })
       })
     }
+  })
+
+  it("支持 4 客户端 MCP 模板切换（Antigravity/Claude Code/Codex TOML/Cursor）与只读 Scope 一键切至 Project", async () => {
+    invokeMock.mockImplementation((cmd: string, args?: { scope?: string }) => {
+      if (cmd === "mcp_server_start") {
+        return Promise.resolve({ ...RUNNING_STATUS, scope: args?.scope ?? "project" })
+      }
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      }
+      return Promise.resolve({ ...RUNNING_STATUS, scope: "read" })
+    })
+
+    render(<ExternalControlSection />)
+    await screen.findByTestId("external-control-antigravity-snippet")
+
+    // 只读 scope + writer-sub 展示护栏警告与一键切至 Project 按钮
+    expect(screen.getByTestId("external-control-antigravity-read-scope-warning")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("external-control-antigravity-switch-project-scope"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_start", { scope: "project" })
+    })
+
+    // 切换 4 个客户端模板标签
+    fireEvent.click(screen.getByTestId("external-control-client-tab-claude-code"))
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent('"type": "http"')
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      "?profile=writer-sub&compact=1",
+    )
+
+    fireEvent.click(screen.getByTestId("external-control-client-tab-codex"))
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      '[mcp_servers."niko-buddy"]',
+    )
+
+    fireEvent.click(screen.getByTestId("external-control-client-tab-cursor"))
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      '"url": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
+    )
   })
 })
 

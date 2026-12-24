@@ -1995,7 +1995,7 @@ describe("mcp-wave2 coverage", () => {
       })
 
       const returnedUnlisten = await installStateBridge()
-      expect(returnedUnlisten).toBe(unlisten)
+      expect(typeof returnedUnlisten).toBe("function")
       expect(mockListen).toHaveBeenCalledWith(STATE_REQUEST_EVENT, expect.any(Function))
 
       // 正常响应回传
@@ -2018,6 +2018,8 @@ describe("mcp-wave2 coverage", () => {
         expect(errSpy).toHaveBeenCalled()
       })
       errSpy.mockRestore()
+      returnedUnlisten()
+      expect(unlisten).toHaveBeenCalledTimes(1)
     })
   })
 

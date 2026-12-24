@@ -74,19 +74,14 @@ export function ExternalControlSection() {
     }
   }, [serverStatus, setServerError])
 
-  const handleOpenAntigravityAcp = useCallback(() => {
-    setActiveView("antigravityAcp")
-  }, [setActiveView])
-
+  const handleOpenAntigravityAcp = useCallback(() => setActiveView("antigravityAcp"), [setActiveView])
   const sessions = server.status?.sessions ?? []
 
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold">
-          {t("settings.sections.externalControl.title", {
-            defaultValue: "External Control",
-          })}
+          {t("settings.sections.externalControl.title", { defaultValue: "External Control" })}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("settings.sections.externalControl.description", {
@@ -135,9 +130,13 @@ export function ExternalControlSection() {
         projectPath={projectPath}
         hasStatus={Boolean(server.status)}
         running={server.running}
+        currentScope={server.currentScope}
+        scopeBusy={server.busy}
         copiedAntigravity={antigravity.copiedAntigravity}
+        antigravityClientTab={antigravity.antigravityClientTab}
         antigravityProfile={antigravity.antigravityProfile}
         antigravityDualProfile={antigravity.antigravityDualProfile}
+        antigravityCompactMode={antigravity.antigravityCompactMode}
         antigravityMcpSnippet={antigravity.antigravityMcpSnippet}
         antigravityCopyWarning={antigravity.antigravityCopyWarning}
         writeConfigBusy={antigravity.writeConfigBusy}
@@ -149,8 +148,11 @@ export function ExternalControlSection() {
         pluginGlobalBusy={plugin.pluginGlobalBusy}
         pluginFeedback={plugin.pluginFeedback}
         pluginError={plugin.pluginError}
+        onSelectClientTab={antigravity.setAntigravityClientTab}
         onSelectProfile={antigravity.setAntigravityProfile}
         onSelectDualProfile={antigravity.setAntigravityDualProfile}
+        onToggleCompactMode={antigravity.setAntigravityCompactMode}
+        onSwitchToProjectScope={() => void server.changeScope("project")}
         onWriteAntigravityConfig={() => void antigravity.writeAntigravityConfig()}
         onCopyAntigravityConfig={() => void antigravity.copyAntigravityConfig()}
         onOpenAntigravityAcp={handleOpenAntigravityAcp}

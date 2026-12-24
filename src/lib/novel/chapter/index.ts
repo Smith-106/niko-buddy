@@ -56,3 +56,10 @@ export {
 } from "./chapter-ingest-mapreduce"
 export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"
 export { rebuildFromCommittedSnapshotStaged } from "./chapter-ingest-fold-registry"
+export {
+  buildL9DebtTargetedDirective,
+  computeSixDimL9Snapshot,
+  detectL9StructuralSignals,
+  evaluateL9CandidateAcceptance,
+} from "./deep-chapter-l9-lifter-helpers"
+export type { L9StructuralDiagnosis } from "./deep-chapter-l9-lifter-helpers"

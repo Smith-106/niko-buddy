@@ -413,3 +413,33 @@ fn w1_7_pure_rust_pdf_tounicode_cmap_decodes_cjk_pages() {
     assert!(pages[0].text.contains("林渊"), "got: {}", pages[0].text);
     assert!(pages[0].text.contains("青 铜"), "got: {}", pages[0].text);
 }
+
+#[test]
+fn pure_rust_pdf_enforces_file_size_and_cumulative_decompression_budget() {
+    let tmp = TempDirGuard::new("budget");
+    let pdf_path = tmp.path.join("budget.pdf");
+    let pdf_bytes = build_synthetic_pdf("Page One Content", "Page Two Compressed", &[]);
+    std::fs::write(&pdf_path, &pdf_bytes).expect("write pdf");
+
+    let too_large = parse_pure_rust_pdf_pages_with_limits(
+        pdf_path.to_str().expect("utf8"),
+        16,
+        MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES,
+    )
+    .expect_err("oversized file must fail closed");
+    assert!(too_large.contains("PDF_TOO_LARGE"), "got: {too_large}");
+
+    // 累计解压预算收紧至 60 字节：仅允许首个文本流通过，后续流受总预算拦截但不崩溃
+    let capped = parse_pure_rust_pdf_pages_with_limits(
+        pdf_path.to_str().expect("utf8"),
+        MAX_PURE_PDF_FILE_BYTES,
+        60,
+    )
+    .expect("budget-capped parse must succeed without OOM");
+    assert_eq!(
+        capped.len(),
+        1,
+        "second stream must be dropped by cumulative budget"
+    );
+    assert!(capped[0].text.contains("Page One Content"));
+}

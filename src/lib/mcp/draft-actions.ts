@@ -105,6 +105,12 @@ async function loadStatusStrictForFuseCheck(projectPath: string) {
   }
 }
 
+export interface WriteChapterDraftOptions {
+  /** 仅限内部 `draft.rollback_if_regressed` 恢复基线草稿使用：不计入新修订轮次、不因已达 HARD_FUSE_LIMIT 拒写，绝不暴露给外部 `chapter.write` 参数。 */
+  allowRollbackAtFuse?: boolean
+  parentDraftId?: string
+}
+
 /**
  * 写一章草稿。复用 `writeDraft`，不自己拼 frontmatter。
  */
@@ -112,9 +118,11 @@ export async function writeChapterDraft(
   projectPath: string,
   params: { chapterName?: unknown; content?: unknown; partial?: unknown },
   trustedAdoptionGate?: DraftGateStatus,
+  options?: WriteChapterDraftOptions,
 ): Promise<ChapterDraftResult> {
   const chapterName = sanitizeName(requireText(params.chapterName, "chapterName"))
   const content = requireText(params.content, "content")
+  const allowRollbackAtFuse = options?.allowRollbackAtFuse === true
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
   // 同一 targetKey 加项目级 FIFO 互斥锁，避免多 Subagent 并发写同章绕过 HARD_FUSE_LIMIT；
@@ -127,19 +135,28 @@ export async function writeChapterDraft(
       existingStatus?.external_draft_revisions
       && Object.prototype.hasOwnProperty.call(existingStatus.external_draft_revisions, targetKey),
     )
-    if (persistedCount >= HARD_FUSE_LIMIT) {
+    if (!allowRollbackAtFuse && persistedCount >= HARD_FUSE_LIMIT) {
       throw new Error(
         `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）已达最大修订轮次（${persistedCount}/${HARD_FUSE_LIMIT}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
       )
     }
 
-    const nextRevisionRound = hasPriorRevisionRecord ? persistedCount + 1 : 0
-    const sourceConversationId = trustedAdoptionGate ? "mcp:deep-chapter" : "mcp:chapter.write"
+    const nextRevisionRound = allowRollbackAtFuse
+      ? persistedCount
+      : hasPriorRevisionRecord
+        ? persistedCount + 1
+        : 0
+    const sourceConversationId = allowRollbackAtFuse
+      ? "mcp:monotonic-rollback"
+      : trustedAdoptionGate
+        ? "mcp:deep-chapter"
+        : "mcp:chapter.write"
 
     const draft: ChapterDraft = await writeDraft(projectPath, chapterName, content, {
       sourceConversationId,
-      ...(trustedAdoptionGate && { adoptionGate: trustedAdoptionGate }),
+      ...(trustedAdoptionGate && !allowRollbackAtFuse && { adoptionGate: trustedAdoptionGate }),
       ...(params.partial === true ? { partial: true } : {}),
+      ...(options?.parentDraftId ? { parentDraftId: options.parentDraftId } : {}),
       ...(nextRevisionRound >= 1 ? { revisionRound: nextRevisionRound } : {}),
     })
 

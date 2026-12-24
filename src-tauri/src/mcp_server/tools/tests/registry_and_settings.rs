@@ -117,6 +117,13 @@ fn registry_contains_expected_tools() {
             "ui.navigate",
             "reference.inspect_pack",
             "reference.search_pack",
+            "tools.describe",
+            "tools.invoke",
+            "workflow.prepare_chapter_bundle",
+            "review.audit_bundle",
+            "review.l9_diagnose",
+            "draft.rollback_if_regressed",
+            "snapshot.stage_candidate",
         ]
     );
 }
@@ -661,6 +668,8 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "review.update_anti_ai_rule",
             "ops.export_book",
             "ui.navigate",
+            "draft.rollback_if_regressed",
+            "snapshot.stage_candidate",
         ]
     );
     assert_eq!(

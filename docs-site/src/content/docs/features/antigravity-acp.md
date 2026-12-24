@@ -12,7 +12,7 @@ Niko Buddy 通过官方 Antigravity Agent Client Protocol（ACP v1）在本地�
 | 维度 | 取值 | 说明 |
 |------|------|------|
 | 角色槽位（`ACP_ROLE_SLOTS`） | `writer` / `reviewer` / `architect` | 默认槽位为 `writer`，按槽位隔离会话、配置项与权限提示队列 |
-| 工具配置档（`MCP_TOOL_PROFILES`） | `writer-sub` / `reviewer` / `architect` / `full-legacy` | 创建/加载会话时按需绑定本地写作 MCP 服务与工具可见域 |
+| 工具配置档（`MCP_TOOL_PROFILES`） | `writer-sub` / `reviewer` / `architect` / `full-legacy` | 创建/加载会话时按需绑定本地写作 MCP 服务（105 项工具按档裁剪，支持 `?compact=1` 紧凑首屏曝光与 `tools.describe` / `tools.invoke` 懒加载发现） |
 | 事件总线主题 | `antigravity-acp:event` | 向前端推送消息块、思考流块、工具调用状态与权限审批请求 |
 
 ## 11 项注册 Tauri IPC 命令

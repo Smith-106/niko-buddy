@@ -15,11 +15,11 @@ use std::path::PathBuf;
 #[tokio::test]
 async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 98, "全量注册表应为 98 个工具");
+    assert_eq!(reg.len(), 105, "全量注册表应为 105 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        37,
-        "privileged 工具数必须严格锁定 37"
+        39,
+        "privileged 工具数必须严格锁定 39"
     );
     assert!(
         !reg.names().contains(&"draft.accept"),
@@ -305,11 +305,11 @@ async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_rea
 #[tokio::test]
 async fn wave3_deduction_read_tools_enforce_strict_schemas_null_tolerance_and_sec4_sandbox() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 98, "全量注册表应为 98 个工具");
+    assert_eq!(reg.len(), 105, "全量注册表应为 105 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        37,
-        "privileged 工具数必须严格锁定 37"
+        39,
+        "privileged 工具数必须严格锁定 39"
     );
     for name in ["deduction.list", "deduction.read"] {
         assert_eq!(

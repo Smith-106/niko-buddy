@@ -15,7 +15,9 @@ Niko Buddy 坚持**本地优先与显式授权**原则：应用默认不暴露�
   - `settings`：允许读写配置项。
   - `project`：允许写入草稿区与触发门控/管线（仍受 Draft-first 边界约束）。
   - `full`：仅允许逐会话显式授权，且可随时一键吊销；所有直写操作均带原子快照与 `undo_last` 回滚保护。
-- **兼容客户端**：支持标准 MCP `2025-06-18` 协议，可接入 Claude Code、Cursor、Antigravity 等外部 MCP 客户端。
+- **兼容客户端**：支持标准 MCP `2025-06-18` 协议，可接入 Claude Code、Cursor、Antigravity 等外部 MCP 客户端；全量注册 **105 项工具**（四档可见域：`writer-sub` 90 / `architect` 78 / `reviewer` 64 / `full-legacy` 105）。
+- **Compact 紧凑首屏曝光（`?compact=1`）与零 LLM 复合工具**：可在设置页开启 Compact 模式大幅缩减首屏 Schema 体积，并通过 `tools.describe` / `tools.invoke` 按需发现调用；同时内置单往返聚合（`workflow.prepare_chapter_bundle`、`review.audit_bundle`）、零 LLM Track L9 诊断与单调草稿回滚（`review.l9_diagnose`、`draft.rollback_if_regressed`）以及零 API Key 快照暂存（`snapshot.stage_candidate`）工具。
+- **60 秒 Token 热轮换宽限与通道隔离**：轮换 Bearer Token 时支持原地热切换与 60 秒平滑宽限窗，避免活跃客户端断连；内嵌 ACP 流量与外部客户端采用独立限流退避桶隔离。
 
 ## 2. Antigravity ACP 多角色协同
 

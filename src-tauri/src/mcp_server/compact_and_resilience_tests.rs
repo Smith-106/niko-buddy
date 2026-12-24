@@ -1,0 +1,1175 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! Compact exposure mode, `tools.describe` RBAC isolation, bucketed RateLimiter,
+//! 60s token rotation grace window, and StateBridge epoch fail-fast tests.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use serde_json::{json, Value};
+
+use crate::mcp_server::{
+    antigravity_config::{
+        sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path_with_options,
+        write_dual_profile_antigravity_mcp_config_to_path_with_options,
+    },
+    auth::ProfileTokens,
+    http_guards::{
+        resolve_auth_bucket_key, resolve_auth_bucket_key_with_secret,
+        resolve_requested_exposure_mode, RateLimiter, ACP_EMBEDDED_BUCKET, EXTERNAL_GLOBAL_BUCKET,
+    },
+    serve,
+    session::{SessionRegistry, SessionScope, ToolExposureMode, ToolProfile},
+    state_bridge::{
+        request_with_emitter, BridgeEmitter, BridgeOutcome, StateBridgeState, StateQuery,
+        BRIDGE_READY_SIGNAL_ID, BRIDGE_UNLOADING_SIGNAL_ID, STATE_BRIDGE_RELOAD_ERROR_PREFIX,
+    },
+    tools::{build_registry, ToolContext},
+    trusted_workspaces::TrustedWorkspacesStore,
+    ServerState,
+};
+
+fn test_tokens(prefix: &str) -> ProfileTokens {
+    ProfileTokens {
+        writer_sub: format!("{prefix}-writer-sub-token-0001"),
+        reviewer: format!("{prefix}-reviewer-token-0002"),
+        architect: format!("{prefix}-architect-token-0003"),
+        full_legacy: format!("{prefix}-full-legacy-token-0004"),
+    }
+}
+
+fn make_state(
+    tokens: ProfileTokens,
+    previous_tokens: Option<(ProfileTokens, Instant)>,
+    scope: SessionScope,
+) -> ServerState {
+    let registry = Arc::new(build_registry());
+    let sessions = Arc::new(SessionRegistry::new());
+    let trusted_workspaces = Arc::new(TrustedWorkspacesStore::in_memory());
+    let mut ctx = ToolContext::for_test();
+    ctx.registry = Some(Arc::clone(&registry));
+    ctx.sessions = Some(Arc::clone(&sessions));
+    ctx.trusted_workspaces = Some(Arc::clone(&trusted_workspaces));
+    ServerState {
+        tokens,
+        previous_tokens,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: "test-acp-secret-0123456789abcdef".to_string(),
+        port: 0,
+        registry,
+        ctx: Arc::new(ctx),
+        sessions,
+        trusted_workspaces,
+        granted_scope: scope,
+        revoked: AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    }
+}
+
+#[test]
+fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_describe_rbac() {
+    let reg = build_registry();
+
+    let writer_full = reg.list_for_style_and_mode(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Full,
+    );
+    let writer_compact = reg.list_for_style_and_mode(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Compact,
+    );
+    let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
+    let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
+    let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 90);
+    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 17);
+    assert!(
+        reduction_pct >= 72.0,
+        "WriterSub compact wire reduction must be >= 72%, got {reduction_pct:.1}% ({compact_bytes} vs {full_bytes} bytes)"
+    );
+
+    let rev_full = reg.list_for_style_and_mode(
+        SessionScope::Project,
+        ToolProfile::Reviewer,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Full,
+    );
+    let rev_compact = reg.list_for_style_and_mode(
+        SessionScope::Project,
+        ToolProfile::Reviewer,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Compact,
+    );
+    let rev_full_bytes = serde_json::to_string(&rev_full).unwrap().len();
+    let rev_compact_bytes = serde_json::to_string(&rev_compact).unwrap().len();
+    let rev_reduction_pct = 100.0 * (1.0 - (rev_compact_bytes as f64 / rev_full_bytes as f64));
+    let dual_full_bytes = full_bytes + rev_full_bytes;
+    let dual_compact_bytes = compact_bytes + rev_compact_bytes;
+    let dual_reduction_pct = 100.0 * (1.0 - (dual_compact_bytes as f64 / dual_full_bytes as f64));
+    assert_eq!(rev_compact["tools"].as_array().unwrap().len(), 13);
+    assert!(
+        rev_reduction_pct >= 60.0,
+        "Reviewer compact wire reduction must be >= 60%, got {rev_reduction_pct:.1}% ({rev_compact_bytes} vs {rev_full_bytes} bytes)"
+    );
+    assert!(
+        dual_reduction_pct >= 70.0,
+        "Dual (WriterSub+Reviewer) compact wire reduction must be >= 70%, got {dual_reduction_pct:.1}% ({dual_compact_bytes} vs {dual_full_bytes} bytes)"
+    );
+
+    let arch_compact = reg.list_for_style_and_mode(
+        SessionScope::Project,
+        ToolProfile::Architect,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Compact,
+    );
+    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 17);
+
+    let full_legacy_compact = reg.list_for_style_and_mode(
+        SessionScope::Full,
+        ToolProfile::FullLegacy,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        ToolExposureMode::Compact,
+    );
+    let full_legacy_names: Vec<&str> = full_legacy_compact["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
+    assert_eq!(full_legacy_names.len(), 23);
+    assert!(full_legacy_names.contains(&"pipeline.run_chapter"));
+    assert!(full_legacy_names.contains(&"pipeline.status"));
+    assert!(full_legacy_names.contains(&"gate.run"));
+    assert!(full_legacy_names.contains(&"tools.invoke"));
+    println!(
+        "[WIRE_METRICS] writer_full={full_bytes}B writer_compact={compact_bytes}B reduction={reduction_pct:.1}% | rev_full={rev_full_bytes}B rev_compact={rev_compact_bytes}B | dual_full={}B dual_compact={}B",
+        full_bytes + rev_full_bytes,
+        compact_bytes + rev_compact_bytes,
+    );
+
+    // tools.describe must strictly obey (caller_scope, caller_profile) intersection
+    let rev_names_req: Vec<String> = [
+        "chapter.write",
+        "draft.rollback_if_regressed",
+        "snapshot.stage_candidate",
+        "draft.record_review",
+        "planning.list_scene_beats",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let rev_desc = reg.describe_tools_for(
+        SessionScope::Project,
+        ToolProfile::Reviewer,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        None,
+        None,
+        &rev_names_req,
+        true,
+        20,
+    );
+    let rev_found: Vec<&str> = rev_desc["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
+    assert!(rev_found.contains(&"draft.record_review"));
+    assert!(rev_found.contains(&"planning.list_scene_beats"));
+    assert!(!rev_found.contains(&"chapter.write"));
+    assert!(!rev_found.contains(&"draft.rollback_if_regressed"));
+    assert!(!rev_found.contains(&"snapshot.stage_candidate"));
+
+    // WriterSub cannot discover draft.record_review via tools.describe
+    let writer_names_req: Vec<String> = [
+        "draft.record_review",
+        "draft.rollback_if_regressed",
+        "snapshot.stage_candidate",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let writer_desc = reg.describe_tools_for(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        crate::mcp_server::session::ToolNamingStyle::Dot,
+        None,
+        None,
+        &writer_names_req,
+        true,
+        20,
+    );
+    let writer_found: Vec<&str> = writer_desc["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
+    assert!(!writer_found.contains(&"draft.record_review"));
+    assert!(writer_found.contains(&"draft.rollback_if_regressed"));
+    assert!(writer_found.contains(&"snapshot.stage_candidate"));
+}
+
+#[test]
+fn resolve_exposure_mode_and_auth_bucket_key_isolate_channels() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(
+        resolve_requested_exposure_mode(Some("profile=writer-sub&compact=1"), &headers).unwrap(),
+        Some(ToolExposureMode::Compact)
+    );
+    headers.insert("x-niko-compact", HeaderValue::from_static("1"));
+    assert_eq!(
+        resolve_requested_exposure_mode(Some("profile=writer-sub"), &headers).unwrap(),
+        Some(ToolExposureMode::Compact)
+    );
+    // Conflicting query vs header fails closed
+    assert!(
+        resolve_requested_exposure_mode(Some("compact=0"), &headers).is_err(),
+        "conflicting compact query vs header must fail closed"
+    );
+
+    let mut acp_headers = HeaderMap::new();
+    acp_headers.insert(
+        "x-niko-client-channel",
+        HeaderValue::from_static("acp-embedded"),
+    );
+    // Spoofed ACP channel header without valid per-process secret MUST fall back to ext:global!
+    assert_eq!(
+        resolve_auth_bucket_key(&acp_headers),
+        EXTERNAL_GLOBAL_BUCKET
+    );
+    assert_eq!(
+        resolve_auth_bucket_key_with_secret(&acp_headers, "real-secret"),
+        EXTERNAL_GLOBAL_BUCKET
+    );
+    acp_headers.insert(
+        "x-niko-channel-secret",
+        HeaderValue::from_static("real-secret"),
+    );
+    assert_eq!(
+        resolve_auth_bucket_key_with_secret(&acp_headers, "real-secret"),
+        ACP_EMBEDDED_BUCKET
+    );
+
+    // Rotating User-Agent must still fold into the single ext:global bucket (no LRU bypass)
+    let mut ext_ua1 = HeaderMap::new();
+    ext_ua1.insert("user-agent", HeaderValue::from_static("attacker-1/1.0"));
+    let mut ext_ua2 = HeaderMap::new();
+    ext_ua2.insert("user-agent", HeaderValue::from_static("attacker-2/1.0"));
+    assert_eq!(
+        resolve_auth_bucket_key_with_secret(&ext_ua1, "real-secret"),
+        EXTERNAL_GLOBAL_BUCKET
+    );
+    assert_eq!(
+        resolve_auth_bucket_key_with_secret(&ext_ua2, "real-secret"),
+        EXTERNAL_GLOBAL_BUCKET
+    );
+}
+
+#[tokio::test]
+async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_rotation_stays_200()
+{
+    let old_tokens = test_tokens("old");
+    let new_tokens = test_tokens("new");
+    let server = serve(
+        make_state(
+            new_tokens.clone(),
+            Some((old_tokens.clone(), Instant::now() + Duration::from_secs(60))),
+            SessionScope::Project,
+        ),
+        0,
+    )
+    .await
+    .expect("serve");
+    let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let client = reqwest::Client::new();
+
+    // 1) Hammer external channel with rotating User-Agent + spoofed acp-embedded header (wrong secret)
+    let mut saw_429 = false;
+    for i in 0..8 {
+        let resp = client
+            .post(&base_url)
+            .bearer_auth("wrong-external-token")
+            .header("user-agent", format!("external-agy-rotating-{i}/1.0"))
+            .header("x-niko-client-channel", "acp-embedded")
+            .header("x-niko-channel-secret", "spoofed-wrong-secret")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+            .send()
+            .await
+            .expect("bad auth req");
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            saw_429 = true;
+            break;
+        }
+    }
+    assert!(
+        saw_429,
+        "external rotating-UA / spoofed-channel attacker must enter 429 backoff"
+    );
+
+    // 2) Authenticated embedded ACP channel with valid secret stays 200 OK (zero cross-channel blast radius!)
+    let acp_init = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("x-niko-profile", "writer-sub")
+        .header("x-niko-compact", "1")
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "antigravity-client", "version": "1.6.1" } }
+        }))
+        .send()
+        .await
+        .expect("acp init");
+    assert_eq!(acp_init.status(), StatusCode::OK);
+    let acp_sid = acp_init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // Compact tools/list returns 17 underscore-named tools on antigravity-client session
+    let list_resp: Value = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
+        .send()
+        .await
+        .expect("compact list")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 17);
+
+    // tools_describe honors negotiated Underscore naming style & points to tools_invoke
+    let desc_resp: Value = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": { "name": "tools_describe", "arguments": { "names": ["app.ping"] } }
+        }))
+        .send()
+        .await
+        .expect("tools_describe")
+        .json()
+        .await
+        .expect("json");
+    let desc_text = desc_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let desc_json: Value = serde_json::from_str(desc_text).unwrap();
+    assert_eq!(desc_json["tools"][0]["name"], json!("app_ping"));
+    assert_eq!(desc_json["invokeTool"], json!("tools_invoke"));
+
+    // tools_invoke executes long-tail allowed tool (app_ping) and blocks profile-hidden draft_record_review
+    let inv_ok: Value = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tools/call",
+            "params": { "name": "tools_invoke", "arguments": { "name": "app_ping", "arguments": {} } }
+        }))
+        .send()
+        .await
+        .expect("tools_invoke ok")
+        .json()
+        .await
+        .expect("json");
+    assert_ne!(inv_ok["result"]["isError"], json!(true));
+    assert!(inv_ok["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"pong\":true"));
+
+    let inv_blocked: Value = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "tools/call",
+            "params": { "name": "tools_invoke", "arguments": { "name": "draft.record_review", "arguments": {} } }
+        }))
+        .send()
+        .await
+        .expect("tools_invoke blocked")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(inv_blocked["result"]["isError"], json!(true));
+    assert!(inv_blocked["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("TOOL_HIDDEN_BY_PROFILE"));
+
+    // 3) In-place token rotation preserves existing Mcp-Session-Id with 200 OK + rotation headers!
+    let rotated_tokens = test_tokens("rot");
+    server
+        .state
+        .rotate_tokens_in_place(rotated_tokens.clone(), 60);
+    let in_flight_resp = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }))
+        .send()
+        .await
+        .expect("in-flight grace req");
+    assert_eq!(in_flight_resp.status(), StatusCode::OK);
+    assert_eq!(
+        in_flight_resp
+            .headers()
+            .get("x-niko-token-rotated")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert!(in_flight_resp
+        .headers()
+        .get("x-niko-token-grace-remaining-secs")
+        .is_some());
+
+    // Same Mcp-Session-Id also works seamlessly once client switches to rotated token!
+    let switched_resp = client
+        .post(&base_url)
+        .bearer_auth(&rotated_tokens.writer_sub)
+        .header("mcp-session-id", &acp_sid)
+        .header("x-niko-client-channel", "acp-embedded")
+        .header("x-niko-channel-secret", "test-acp-secret-0123456789abcdef")
+        .json(&json!({ "jsonrpc": "2.0", "id": 41, "method": "ping" }))
+        .send()
+        .await
+        .expect("switched token req");
+    assert_eq!(switched_resp.status(), StatusCode::OK);
+    assert!(switched_resp
+        .headers()
+        .get("x-niko-token-rotated")
+        .is_none());
+
+    // 4) Revoking server immediately kills even grace tokens
+    server.stop();
+    let after_stop = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .json(&json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }))
+        .send()
+        .await;
+    if let Ok(r) = after_stop {
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn state_bridge_unloading_fails_fast_and_retries_read_only_after_ready() {
+    let bridge = StateBridgeState::with_timeout(Duration::from_secs(5));
+    let bridge_for_emit = bridge.clone();
+
+    // Case 1: pending write request fails fast (<500ms) when WebView signals unloading
+    let emitter_unload: BridgeEmitter = Arc::new(move |_event, _payload| {
+        let b = bridge_for_emit.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            b.resolve(
+                BRIDGE_UNLOADING_SIGNAL_ID,
+                BridgeOutcome {
+                    ok: true,
+                    value: Some(Value::Null),
+                    error: None,
+                },
+            );
+        });
+        Ok(())
+    });
+    let start = Instant::now();
+    let err = request_with_emitter(
+        emitter_unload,
+        &bridge,
+        StateQuery {
+            op: "draft-write".to_string(),
+            key: None,
+            path: None,
+            offset: None,
+            limit: None,
+            value: None,
+            params: None,
+            expected_project_path: Some("/novel".to_string()),
+        },
+    )
+    .await
+    .expect_err("write op must fail fast on webview unload without replay");
+    assert!(
+        err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX),
+        "got: {err}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "must fail fast instead of waiting 5s timeout"
+    );
+
+    // Case 2: while unloading, a read-only op awaits BRIDGE_READY_SIGNAL_ID and succeeds on retry
+    let bridge_ready = bridge.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        bridge_ready.resolve(
+            BRIDGE_READY_SIGNAL_ID,
+            BridgeOutcome {
+                ok: true,
+                value: Some(Value::Null),
+                error: None,
+            },
+        );
+    });
+    let bridge_reply = bridge.clone();
+    let emitter_ok: BridgeEmitter = Arc::new(move |_event, payload| {
+        let id = payload["id"].as_str().unwrap().to_string();
+        let b = bridge_reply.clone();
+        tokio::spawn(async move {
+            b.resolve(
+                &id,
+                BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({ "recovered": true })),
+                    error: None,
+                },
+            );
+        });
+        Ok(())
+    });
+    let res = request_with_emitter(
+        emitter_ok,
+        &bridge,
+        StateQuery {
+            op: "workflow-next".to_string(),
+            key: None,
+            path: None,
+            offset: None,
+            limit: None,
+            value: None,
+            params: None,
+            expected_project_path: Some("/novel".to_string()),
+        },
+    )
+    .await
+    .expect("read-only op must recover after bridge ready");
+    assert_eq!(res["recovered"], json!(true));
+}
+
+#[test]
+fn antigravity_config_compact_option_and_token_sync_preserve_compact_flag() {
+    let dir =
+        std::env::temp_dir().join(format!("nb-compact-cfg-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let single_path = dir.join("single.json");
+    let dual_path = dir.join("dual.json");
+    let tokens = test_tokens("cfg");
+
+    write_antigravity_mcp_config_to_path_with_options(
+        &dir,
+        &single_path,
+        45871,
+        ToolProfile::WriterSub,
+        &tokens,
+        true,
+    )
+    .expect("write single compact");
+    let raw_single: Value =
+        serde_json::from_str(&std::fs::read_to_string(&single_path).unwrap()).unwrap();
+    assert_eq!(
+        raw_single["mcpServers"]["niko-buddy"]["serverUrl"],
+        "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"
+    );
+
+    // Rotating token must preserve compact=1
+    let new_tokens = test_tokens("cfg2");
+    let synced = sync_existing_mcp_config_token(&dir, &single_path, 45871, &new_tokens).unwrap();
+    assert!(synced);
+    let after_sync: Value =
+        serde_json::from_str(&std::fs::read_to_string(&single_path).unwrap()).unwrap();
+    assert_eq!(
+        after_sync["mcpServers"]["niko-buddy"]["serverUrl"],
+        "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"
+    );
+    assert_eq!(
+        after_sync["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+        format!("Bearer {}", new_tokens.writer_sub)
+    );
+
+    write_dual_profile_antigravity_mcp_config_to_path_with_options(
+        &dir, &dual_path, 45871, &tokens, true,
+    )
+    .expect("write dual compact");
+    let raw_dual: Value =
+        serde_json::from_str(&std::fs::read_to_string(&dual_path).unwrap()).unwrap();
+    assert_eq!(
+        raw_dual["mcpServers"]["niko-buddy-writer"]["serverUrl"],
+        "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"
+    );
+    assert_eq!(
+        raw_dual["mcpServers"]["niko-buddy-reviewer"]["serverUrl"],
+        "http://127.0.0.1:45871/mcp?profile=reviewer&compact=1"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn antigravity_config_strips_stale_profile_and_compact_headers_on_rewrite() {
+    let dir = std::env::temp_dir().join(format!("nb-stale-hdr-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("mcp_config.json");
+    let tokens = test_tokens("hdr");
+
+    // 预置带有旧 X-Niko-Profile / X-Niko-Compact 与自定义透传头的配置
+    let seed = json!({
+        "mcpServers": {
+            "niko-buddy": {
+                "serverUrl": "http://127.0.0.1:45871/mcp?profile=reviewer&compact=1",
+                "headers": {
+                    "Authorization": "Bearer old",
+                    "X-Niko-Profile": "reviewer",
+                    "x-niko-compact": "1",
+                    "X-Custom-Trace": "keep-me"
+                }
+            }
+        }
+    });
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
+
+    write_antigravity_mcp_config_to_path_with_options(
+        &dir,
+        &cfg_path,
+        45871,
+        ToolProfile::WriterSub,
+        &tokens,
+        false,
+    )
+    .expect("rewrite with new profile and compact=false");
+
+    let rewritten: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let entry = &rewritten["mcpServers"]["niko-buddy"];
+    assert_eq!(
+        entry["serverUrl"],
+        "http://127.0.0.1:45871/mcp?profile=writer-sub"
+    );
+    let headers = entry["headers"].as_object().expect("headers object");
+    assert_eq!(
+        headers.get("X-Custom-Trace").and_then(Value::as_str),
+        Some("keep-me")
+    );
+    assert!(
+        !headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("x-niko-profile")
+                || k.eq_ignore_ascii_case("x-niko-compact")),
+        "stale profile/compact headers must be stripped on rewrite: {headers:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_audit_line_sanitizes_control_chars_and_truncates_long_tokens() {
+    let long_method = format!("tools/call\r\nFAKE_LOG\x1b[31m_{}", "a".repeat(200));
+    let long_tool = format!("tools.invoke->bad\nline\tname_{}", "b".repeat(200));
+    let line = super::http_guards::format_mcp_audit_line(
+        42,
+        &long_method,
+        Some(&long_tool),
+        Some("abcdef1234567890"),
+        "ok",
+        7,
+    );
+    assert!(!line.contains('\n'), "must strip LF: {line}");
+    assert!(!line.contains('\r'), "must strip CR: {line}");
+    assert!(!line.contains('\x1b'), "must strip ANSI ESC: {line}");
+    assert!(!line.contains('\t'), "must strip tab: {line}");
+    assert!(line.contains("req_id=42"));
+    assert!(line.contains("session=abcdef12"));
+    let method_part = line
+        .split("method=")
+        .nth(1)
+        .unwrap()
+        .split(" tool=")
+        .next()
+        .unwrap();
+    let tool_part = line
+        .split("tool=")
+        .nth(1)
+        .unwrap()
+        .split(" session=")
+        .next()
+        .unwrap();
+    assert_eq!(method_part.chars().count(), 128);
+    assert_eq!(tool_part.chars().count(), 128);
+    assert_eq!(super::http_guards::sanitize_audit_token(""), "-");
+}
+
+fn make_echo_bridge_ctx(scope: SessionScope, profile: ToolProfile) -> ToolContext {
+    let bridge = StateBridgeState::with_timeout(Duration::from_secs(2));
+    let bridge_clone = bridge.clone();
+    let emitter: BridgeEmitter = Arc::new(move |_event, payload| {
+        let id = payload["id"].as_str().unwrap_or("").to_string();
+        let echo = json!({
+            "op": payload["op"],
+            "params": payload["params"],
+        });
+        let b = bridge_clone.clone();
+        tokio::spawn(async move {
+            b.resolve(
+                &id,
+                BridgeOutcome {
+                    ok: true,
+                    value: Some(echo),
+                    error: None,
+                },
+            );
+        });
+        Ok(())
+    });
+    let mut ctx = ToolContext::for_test();
+    ctx.bridge = bridge;
+    ctx.emit_event = Some(emitter);
+    ctx.caller_scope = scope;
+    ctx.caller_profile = profile;
+    ctx.registry = Some(Arc::new(build_registry()));
+    ctx
+}
+
+#[tokio::test]
+async fn meta_and_l9_tools_cover_all_seven_tools_happy_and_validation_paths() {
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::tools::{
+        DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
+        SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
+        WorkflowPrepareChapterBundleTool,
+    };
+
+    let ctx_proj = make_echo_bridge_ctx(SessionScope::Project, ToolProfile::WriterSub);
+    let ctx_read = make_echo_bridge_ctx(SessionScope::Read, ToolProfile::WriterSub);
+
+    // 1) ToolsDescribeTool: happy + validation errors
+    let desc_tool = ToolsDescribeTool;
+    let desc_ok = desc_tool
+        .call(
+            &ctx_proj,
+            &json!({ "query": "draft", "domain": "draft", "names": ["draft.list"], "includeSchema": false, "limit": 5 }),
+        )
+        .await
+        .expect("tools.describe ok");
+    assert!(desc_ok["invokeTool"].is_string());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "query": 123 }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "query": "bad\nline" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "domain": 123 }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "domain": "bad\x00" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": "not-arr" }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": [1] }))
+        .await
+        .is_err());
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": [""] }))
+        .await
+        .is_err());
+    let too_many_names: Vec<String> = (0..21).map(|i| format!("t{i}")).collect();
+    assert!(desc_tool
+        .call(&ctx_proj, &json!({ "names": too_many_names }))
+        .await
+        .is_err());
+
+    // 2) ToolsInvokeTool: recursive block, unknown tool, invalid args, insufficient scope
+    let inv_tool = ToolsInvokeTool;
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "" }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "app.ping", "arguments": 42 }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "no.such.tool" }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(&ctx_proj, &json!({ "name": "tools.invoke" }))
+        .await
+        .is_err());
+    assert!(inv_tool
+        .call(
+            &ctx_read,
+            &json!({ "name": "snapshot.stage_candidate", "arguments": {} })
+        )
+        .await
+        .is_err());
+
+    // 3) WorkflowPrepareChapterBundleTool
+    let prep = WorkflowPrepareChapterBundleTool;
+    let prep_ok = prep
+        .call(
+            &ctx_proj,
+            &json!({ "targetChapter": 3, "task": "推进冲突", "limit": 12000, "includeDrafts": false }),
+        )
+        .await
+        .expect("prepare bundle ok");
+    assert_eq!(prep_ok["op"], "workflow-prepare-chapter-bundle");
+    assert_eq!(prep_ok["params"]["targetChapter"], 3);
+    assert!(prep.call(&ctx_proj, &json!({ "task": 99 })).await.is_err());
+
+    // 4) ReviewAuditBundleTool
+    let audit = ReviewAuditBundleTool;
+    let audit_draft = audit
+        .call(
+            &ctx_proj,
+            &json!({
+                "draftId": "draft_01",
+                "targetOverall": 9.2,
+                "dimensionScores": { "thrill": 8.5 },
+                "characterNames": ["林渊"],
+                "includeContent": false
+            }),
+        )
+        .await
+        .expect("audit draft ok");
+    assert_eq!(audit_draft["op"], "review-audit-bundle");
+    let audit_ch = audit
+        .call(&ctx_proj, &json!({ "chapter": "1" }))
+        .await
+        .expect("audit chapter ok");
+    assert_eq!(audit_ch["params"]["chapter"], "1");
+    assert!(audit.call(&ctx_proj, &json!({})).await.is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": "d1", "chapter": "1" }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "draftId": 123 }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(&ctx_proj, &json!({ "chapter": 123 }))
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "dimensionScores": [] })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": "bad" })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": [1] })
+        )
+        .await
+        .is_err());
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": [""] })
+        )
+        .await
+        .is_err());
+    let too_many_chars: Vec<String> = (0..31).map(|i| format!("c{i}")).collect();
+    assert!(audit
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "characterNames": too_many_chars })
+        )
+        .await
+        .is_err());
+
+    // 5) ReviewL9DiagnoseTool
+    let l9 = ReviewL9DiagnoseTool;
+    assert_eq!(
+        l9.call(
+            &ctx_proj,
+            &json!({ "draftId": "d1", "targetOverall": 9.0, "round": 2 })
+        )
+        .await
+        .unwrap()["op"],
+        "review-l9-diagnose"
+    );
+    assert_eq!(
+        l9.call(&ctx_proj, &json!({ "chapter": "2" }))
+            .await
+            .unwrap()["op"],
+        "review-l9-diagnose"
+    );
+    assert_eq!(
+        l9.call(&ctx_proj, &json!({ "text": "林渊推开石门。" }))
+            .await
+            .unwrap()["op"],
+        "review-l9-diagnose"
+    );
+    assert!(l9.call(&ctx_proj, &json!({})).await.is_err());
+    assert!(l9
+        .call(&ctx_proj, &json!({ "draftId": "d1", "text": "x" }))
+        .await
+        .is_err());
+    assert!(l9.call(&ctx_proj, &json!({ "draftId": 1 })).await.is_err());
+    assert!(l9.call(&ctx_proj, &json!({ "chapter": 1 })).await.is_err());
+    assert!(l9.call(&ctx_proj, &json!({ "text": 1 })).await.is_err());
+
+    // 6) DraftRollbackIfRegressedTool
+    let rb = DraftRollbackIfRegressedTool;
+    let sha = "a".repeat(64);
+    let rb_ok = rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d2", "expectedSha256": sha, "baselineDraftId": "d1", "force": true }),
+        )
+        .await
+        .expect("rollback ok");
+    assert_eq!(rb_ok["op"], "draft-rollback-if-regressed");
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d2", "expectedSha256": "short" })
+        )
+        .await
+        .is_err());
+    assert!(rb
+        .call(
+            &ctx_proj,
+            &json!({ "draftId": "d2", "expectedSha256": sha, "baselineDraftId": 9 })
+        )
+        .await
+        .is_err());
+
+    // 7) SnapshotStageCandidateTool
+    let st = SnapshotStageCandidateTool;
+    let st_ok = st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 5, "snapshot": { "summary": "ok" }, "sourceDraftId": "d5" }),
+        )
+        .await
+        .expect("stage ok");
+    assert_eq!(st_ok["op"], "snapshot-stage-candidate");
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 5, "snapshot": "not-obj" })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 5, "snapshot": { "big": "x".repeat(260 * 1024) } })
+        )
+        .await
+        .is_err());
+    assert!(st
+        .call(
+            &ctx_proj,
+            &json!({ "chapterNumber": 5, "snapshot": {}, "sourceDraftId": 1 })
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn registry_guards_tokens_and_bridge_cover_remaining_resilience_branches() {
+    // 1) blocked_l9_and_staging_guidance all arms & describe_tools_for scoring/domain/limit
+    assert!(ToolProfile::Reviewer
+        .blocked_guidance("draft.rollback_if_regressed")
+        .1
+        .contains("reviewer"));
+    assert!(ToolProfile::Architect
+        .blocked_guidance("draft.rollback_if_regressed")
+        .1
+        .contains("architect"));
+    assert!(ToolProfile::FullLegacy
+        .blocked_guidance("draft.rollback_if_regressed")
+        .1
+        .contains("hidden"));
+    assert!(ToolProfile::Reviewer
+        .blocked_guidance("snapshot.stage_candidate")
+        .1
+        .contains("Snapshot staging"));
+    assert!(ToolProfile::Architect
+        .blocked_guidance("review.audit_bundle")
+        .1
+        .contains("architect"));
+    assert!(ToolProfile::Architect
+        .blocked_guidance("review.l9_diagnose")
+        .1
+        .contains("architect"));
+
+    let reg = build_registry();
+    let queried = reg.describe_tools_for(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        crate::mcp_server::session::ToolNamingStyle::Underscore,
+        Some("chapter bundle"),
+        Some("workflow"),
+        &[],
+        false,
+        3,
+    );
+    assert!(queried["tools"].as_array().unwrap().len() <= 3);
+    assert!(queried["tools"][0].get("inputSchema").is_none());
+
+    // 2) ToolExposureMode & resolve_requested_exposure_mode error branches
+    assert_eq!(
+        ToolExposureMode::parse_flag("compact"),
+        Some(ToolExposureMode::Compact)
+    );
+    assert_eq!(
+        ToolExposureMode::parse_flag("full"),
+        Some(ToolExposureMode::Full)
+    );
+    assert_eq!(ToolExposureMode::parse_flag("invalid"), None);
+    assert_eq!(ToolExposureMode::Compact.as_str(), "compact");
+    assert_eq!(ToolExposureMode::Full.as_str(), "full");
+
+    let mut hdrs = HeaderMap::new();
+    assert!(resolve_requested_exposure_mode(Some("compact=1&exposure=full"), &hdrs).is_err());
+    assert!(resolve_requested_exposure_mode(Some("compact=maybe"), &hdrs).is_err());
+    hdrs.append("x-niko-compact", HeaderValue::from_static("1"));
+    hdrs.append("x-niko-compact", HeaderValue::from_static("1"));
+    assert!(resolve_requested_exposure_mode(None, &hdrs).is_err());
+    let mut bad_hdr = HeaderMap::new();
+    bad_hdr.insert("x-niko-compact", HeaderValue::from_static("nope"));
+    assert!(resolve_requested_exposure_mode(None, &bad_hdr).is_err());
+
+    // 3) RateLimiter 64-bucket eviction + ACP embedded independent quota 429
+    let limiter = RateLimiter::new(Duration::from_secs(60), 2);
+    let now = Instant::now();
+    for i in 0..70 {
+        let _ = limiter
+            .record_auth_failure_for_bucket(&format!("b-{i}"), now + Duration::from_millis(i));
+    }
+    assert!(limiter
+        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .is_ok());
+    assert!(limiter
+        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .is_ok());
+    assert!(limiter
+        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .is_err());
+    // External bucket still has full independent quota
+    assert!(limiter
+        .check_and_record_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+        .is_ok());
+
+    // 4) ServerState::authenticate_bearer expired grace + clear_grace_tokens + HTTP 400 exposure error
+    let old_tok = test_tokens("exp-old");
+    let cur_tok = test_tokens("exp-cur");
+    let expired_state = make_state(
+        cur_tok.clone(),
+        Some((old_tok.clone(), Instant::now() - Duration::from_secs(5))),
+        SessionScope::Project,
+    );
+    assert!(expired_state
+        .authenticate_bearer(
+            Some(&format!("Bearer {}", old_tok.writer_sub)),
+            Instant::now()
+        )
+        .is_none());
+    assert!(expired_state
+        .authenticate_bearer(
+            Some(&format!("Bearer {}", cur_tok.writer_sub)),
+            Instant::now()
+        )
+        .is_some());
+    expired_state.rotate_tokens_in_place(test_tokens("exp-next"), 60);
+    expired_state.clear_grace_tokens();
+    assert!(expired_state
+        .authenticate_bearer(
+            Some(&format!("Bearer {}", cur_tok.writer_sub)),
+            Instant::now()
+        )
+        .is_none());
+
+    // 5) StateBridge epoch() increments on unloading & ready signals
+    let bridge = StateBridgeState::with_timeout(Duration::from_secs(1));
+    let e0 = bridge.epoch();
+    bridge.resolve(
+        BRIDGE_UNLOADING_SIGNAL_ID,
+        BridgeOutcome {
+            ok: true,
+            value: None,
+            error: None,
+        },
+    );
+    assert!(bridge.epoch() > e0);
+    let e1 = bridge.epoch();
+    bridge.resolve(
+        BRIDGE_READY_SIGNAL_ID,
+        BridgeOutcome {
+            ok: true,
+            value: None,
+            error: None,
+        },
+    );
+    assert!(bridge.epoch() > e1);
+
+    // 6) HTTP 400 on invalid ?compact=bad via resolve_mcp_negotiation_headers
+    let server = serve(make_state(cur_tok.clone(), None, SessionScope::Project), 0)
+        .await
+        .expect("serve");
+    let resp = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/mcp?compact=bad", server.port))
+        .bearer_auth(&cur_tok.writer_sub)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .expect("400 req");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    server.stop();
+}

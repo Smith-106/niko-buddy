@@ -265,8 +265,10 @@ pub async fn mcp_server_write_antigravity_config(
     handle: tauri::State<'_, McpServerHandle>,
     profile: Option<String>,
     dual_profile: Option<bool>,
+    compact: Option<bool>,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
     let write_dual = dual_profile.unwrap_or(false);
+    let use_compact = compact.unwrap_or(true);
     crate::panic_guard::run_guarded_async("mcp_server_write_antigravity_config", async move {
         crate::app_lock::require_unlocked_async().await?;
         write_antigravity_config_with_handle(
@@ -279,19 +281,21 @@ pub async fn mcp_server_write_antigravity_config(
                     let config_path = home.join(".gemini").join("config").join("mcp_config.json");
                     let (tokens, _migrated) = auth::ensure_profile_tokens()?;
                     if write_dual {
-                        write_dual_profile_antigravity_mcp_config_to_path(
+                        write_dual_profile_antigravity_mcp_config_to_path_with_options(
                             &home,
                             &config_path,
                             port,
                             &tokens,
+                            use_compact,
                         )
                     } else {
-                        write_antigravity_mcp_config_to_path(
+                        write_antigravity_mcp_config_to_path_with_options(
                             &home,
                             &config_path,
                             port,
                             parsed_profile,
                             &tokens,
+                            use_compact,
                         )
                     }
                 })
@@ -303,7 +307,7 @@ pub async fn mcp_server_write_antigravity_config(
 }
 
 /// Token 轮换结果：通过 `#[serde(flatten)]` 完整保留 `McpTokenStatus` 全部既有字段（向后兼容前端），
-/// 并向上透传 Antigravity `mcp_config.json` 同步状态与告警，避免静默吞错（DEF-W2-076）。
+/// 并向上透传 Antigravity `mcp_config.json` 同步状态与平滑过渡宽限时长，避免静默吞错（DEF-W2-076）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTokenRotateResult {
@@ -312,17 +316,28 @@ pub struct McpTokenRotateResult {
     pub ide_config_synced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ide_sync_warning: Option<String>,
+    pub grace_window_seconds: u64,
 }
 
+#[cfg(test)]
 pub(super) fn build_rotate_token_result(
     token_status: McpTokenStatus,
     sync_result: Result<bool, String>,
+) -> McpTokenRotateResult {
+    build_rotate_token_result_with_grace(token_status, sync_result, 0)
+}
+
+pub(super) fn build_rotate_token_result_with_grace(
+    token_status: McpTokenStatus,
+    sync_result: Result<bool, String>,
+    grace_window_seconds: u64,
 ) -> McpTokenRotateResult {
     match sync_result {
         Ok(synced) => McpTokenRotateResult {
             token_status,
             ide_config_synced: synced,
             ide_sync_warning: None,
+            grace_window_seconds,
         },
         Err(err) => McpTokenRotateResult {
             token_status,
@@ -330,24 +345,24 @@ pub(super) fn build_rotate_token_result(
             ide_sync_warning: Some(format!(
                 "Token rotated, but syncing Antigravity mcp_config.json failed (IDE may still hold the previous token; please re-write config manually): {err}"
             )),
+            grace_window_seconds,
         },
     }
 }
 
-/// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
+/// 轮换 bearer token；若服务端在运行，则原地热切换新 token 并为上一代 token 保留 60s 平滑过渡宽限窗
+/// （零停服、零 TCP 断流、完整保留在途 `Mcp-Session-Id` 会话表；停服/吊销立即失效；仅返回脱敏状态，不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+    _app: tauri::AppHandle<R>,
     handle: tauri::State<'_, McpServerHandle>,
-    bridge: tauri::State<'_, state_bridge::StateBridgeState>,
-    trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+    _bridge: tauri::State<'_, state_bridge::StateBridgeState>,
+    _trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenRotateResult, String> {
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
         crate::app_lock::require_unlocked_async().await?;
         let _lifecycle = handle.lifecycle.lock().await;
         let port = handle.port().unwrap_or(DEFAULT_PORT);
-        let previous_scope = handle.scope();
-        handle.replace(None);
         let tokens = crate::panic_guard::run_guarded_blocking(
             "mcp_server_rotate_token",
             auth::rotate_profile_tokens,
@@ -355,24 +370,21 @@ pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
         .await?;
         let status = build_profile_tokens_status(&tokens);
         let tokens_for_sync = tokens.clone();
-        if let Some(granted) = previous_scope {
-            let server = start(
-                app,
-                bridge.inner().clone(),
-                trusted_workspaces.inner().clone(),
-                DEFAULT_PORT,
-                tokens,
-                granted,
-            )
-            .await?;
-            handle.replace(Some(server));
-        }
+        let grace_secs = if handle.rotate_tokens_in_place(tokens, TOKEN_ROTATION_GRACE_SECS) {
+            TOKEN_ROTATION_GRACE_SECS
+        } else {
+            0
+        };
         let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
             port,
             tokens_for_sync,
         )
         .await;
-        Ok(build_rotate_token_result(status, sync_result))
+        Ok(build_rotate_token_result_with_grace(
+            status,
+            sync_result,
+            grace_secs,
+        ))
     })
     .await
 }

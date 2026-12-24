@@ -54,6 +54,7 @@ const SUBAGENT_PARAM_KEYS = [
   "model",
   "effort",
   "timeoutSecs",
+  "bypassCache",
 ] as const
 
 const PROJECT_LIFECYCLE_OPT_IN_REQUIRED_MSG =

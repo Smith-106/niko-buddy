@@ -25,6 +25,9 @@ fn state(token: &str) -> Arc<ServerState> {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     })
@@ -662,6 +665,9 @@ async fn start_test_server() -> RunningServer {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1175,6 +1181,9 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::new(Duration::from_secs(60), 3),
     };
@@ -1401,6 +1410,9 @@ async fn running_connection_info_with_scope_delegates_and_recovers_from_poison()
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1460,6 +1472,9 @@ async fn local_mcp_binding_tracks_generation_redacts_debug_and_recovers_from_poi
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1523,6 +1538,9 @@ async fn local_mcp_binding_tracks_generation_redacts_debug_and_recovers_from_poi
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1549,6 +1567,9 @@ async fn local_mcp_binding_tracks_generation_redacts_debug_and_recovers_from_poi
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1853,6 +1874,9 @@ async fn http_post_mcp_covers_six_zero_llm_read_tools_and_outline_write() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -1988,6 +2012,9 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -2057,7 +2084,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 83);
+    assert_eq!(list_names.len(), 90);
+    assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"workflow.next"));
     assert!(list_names.contains(&"draft.patch"));
@@ -2318,7 +2346,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 59);
+    assert_eq!(rev_names.len(), 64);
+    assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
     assert!(rev_names.contains(&"draft.diff"));
@@ -2414,7 +2443,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 74);
+    assert_eq!(arch_names.len(), 78);
+    assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"workflow.next"));
     assert!(arch_names.contains(&"outline.read"));
     assert!(arch_names.contains(&"character.read"));
@@ -2494,6 +2524,9 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Full,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -2523,8 +2556,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        83,
-        "bare initialize under Full scope must default to WriterSub (83 tools)"
+        90,
+        "bare initialize under Full scope must default to WriterSub (90 tools)"
     );
     assert!(!bare_names.contains(&"chapter.write_direct"));
     assert!(!bare_names.contains(&"settings.get"));
@@ -2572,7 +2605,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 98);
+    assert_eq!(full_names.len(), 105);
     assert!(full_names.contains(&"workflow.settle_arc"));
     assert!(full_names.contains(&"project.create"));
     assert!(full_names.contains(&"project.open"));
@@ -2778,6 +2811,9 @@ async fn http_post_mcp_covers_phase2_eight_tools_and_prepare_id() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Project,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -3312,6 +3348,9 @@ async fn handle_mcp_threads_session_id_registry_and_trusted_workspaces_per_sessi
         sessions: Arc::clone(&sessions),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: session::SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -3462,6 +3501,9 @@ async fn d1_d2_http_strict_profile_cap_and_anti_oracle_session_isolation() {
         sessions: Arc::new(session::SessionRegistry::new()),
         trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
         granted_scope: session::SessionScope::Full,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };

@@ -68,6 +68,7 @@
     "sca:cargo-deny": "cargo deny --manifest-path src-tauri/Cargo.toml check advisories licenses sources"
   },
   "overrides": {
+    "es-toolkit": "^1.54.0",
     "handlebars": "^4.7.10",
     "parse5": "^8.1.1",
     "@milkdown/ctx": "^7.22.3",

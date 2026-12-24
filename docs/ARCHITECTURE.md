@@ -34,7 +34,7 @@ app (src/components/**, src/App.tsx — feature views & orchestration)
 
 | Subsystem | Location | Responsibility |
 | :--- | :--- | :--- |
-| IPC Entry & Registration | `src-tauri/src/lib.rs` | Single source of truth `generate_handler![]` across 187 commands, panic guard, startup hooks |
+| IPC Entry & Registration | `src-tauri/src/lib.rs` | Single source of truth `generate_handler![]` across 190 commands, panic guard, startup hooks |
 | Outbound HTTP & SSRF Guard | `src-tauri/src/commands/safe_http.rs` | DNS-pinned outbound HTTP proxy (`safe_http_fetch`) blocking loopback/private/link-local/metadata IP ranges & redirect rebinding |
 | Credential Vault & Crypto | `src-tauri/src/credential_vault.rs`, `src-tauri/src/commands/crypto.rs`, `src-tauri/src/commands/backup_sanitize.rs` | OS Keyring primary storage, `enc::v2` fallback with 256-bit install salt + NTFS ACL, recursive backup secret stripping |
 | Canon Knowledge Graph & Storage Trait | `src-tauri/src/canon/{backend.rs,store.rs,search.rs,bitemporal.rs,rerank_local.rs}` | `CanonStorageBackend` trait (`LanceDbCanonBackend` + `InMemoryCanonBackend`), bitemporal edge queries, built-in local hybrid semantic/BM25 reranker (ON by default; no bundled ONNX runtime by design — optional external neural Cross-Encoder available via `/v1/rerank`) |

@@ -71,6 +71,38 @@ impl ToolNamingStyle {
     }
 }
 
+/// MCP 工具曝光密度模式（按会话在 `initialize` 时冻结，与 `ToolProfile` / `SessionScope` 正交）。
+///
+/// - `Full`（默认，向后兼容）：`tools/list` 返回当前 `(SessionScope, ToolProfile)` 下的全量工具 Schema；
+/// - `Compact`（`?compact=1` 或 `X-Niko-Compact: 1`）：`tools/list` 仅返回高频核心工具 + `tools.describe`
+///   惰性发现入口（将 WriterSub 80+ 工具 / ~20k tok 瘦身至 ~20 核心工具 / ~4.5k tok，削减 >74%），
+///   其余被同一 `(SessionScope, ToolProfile)` 放行的长尾工具仍可通过 `tools.describe` 查询后按需 `tools/call`，
+///   安全边界与全量模式 100% 等价（绝不越权）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolExposureMode {
+    #[default]
+    Full,
+    Compact,
+}
+
+impl ToolExposureMode {
+    pub fn parse_flag(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "compact" => Some(Self::Compact),
+            "0" | "false" | "no" | "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+        }
+    }
+}
+
 /// 单次加锁校验并刷新会话活跃时间的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateSessionOutcome {
@@ -79,6 +111,7 @@ pub enum ValidateSessionOutcome {
         scope: SessionScope,
         profile: ToolProfile,
         tool_naming: ToolNamingStyle,
+        exposure_mode: ToolExposureMode,
     },
     /// 会话不存在或已超过空闲 TTL（已顺带驱逐）。
     UnknownOrExpired,
@@ -260,6 +293,9 @@ pub struct SessionInfo {
     /// 该会话在 `initialize` 时确定的工具命名线格式（不参与序列化以保持前端 JSON 兼容）。
     #[serde(skip)]
     pub tool_naming: ToolNamingStyle,
+    /// 该会话在 `initialize` 时冻结的工具曝光密度模式（`Full` 或 `Compact`）。
+    #[serde(skip)]
+    pub exposure_mode: ToolExposureMode,
     /// 建立连接的时间（unix 毫秒）。
     pub connected_at: u64,
     /// 最近一次调用的时间（unix 毫秒）。
@@ -401,7 +437,30 @@ impl SessionRegistry {
         token_profile: ToolProfile,
         tool_naming: ToolNamingStyle,
     ) -> String {
-        self.create_at_with_client_profile_token_and_naming(
+        self.create_with_client_profile_token_naming_and_mode(
+            scope,
+            client_name,
+            client_version,
+            profile,
+            token_profile,
+            tool_naming,
+            ToolExposureMode::Full,
+        )
+    }
+
+    /// 新建带客户端身份元数据、冻结 `ToolProfile`、签发 Token 档位、工具命名风格与曝光密度的会话。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_client_profile_token_naming_and_mode(
+        &self,
+        scope: SessionScope,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
+        tool_naming: ToolNamingStyle,
+        exposure_mode: ToolExposureMode,
+    ) -> String {
+        self.create_at_with_client_profile_token_naming_and_mode(
             scope,
             now_ms(),
             client_name,
@@ -409,6 +468,7 @@ impl SessionRegistry {
             profile,
             token_profile,
             tool_naming,
+            exposure_mode,
         )
     }
 
@@ -502,6 +562,31 @@ impl SessionRegistry {
         token_profile: ToolProfile,
         tool_naming: ToolNamingStyle,
     ) -> String {
+        self.create_at_with_client_profile_token_naming_and_mode(
+            scope,
+            now,
+            client_name,
+            client_version,
+            profile,
+            token_profile,
+            tool_naming,
+            ToolExposureMode::Full,
+        )
+    }
+
+    /// 指定时间戳新建带客户端身份元数据、冻结 `ToolProfile`、签发 Token 档位、工具命名风格与曝光密度的会话。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_at_with_client_profile_token_naming_and_mode(
+        &self,
+        scope: SessionScope,
+        now: u64,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
+        tool_naming: ToolNamingStyle,
+        exposure_mode: ToolExposureMode,
+    ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let mut guard = self.lock();
         evict_expired_locked(&mut guard.entries, now);
@@ -530,6 +615,7 @@ impl SessionRegistry {
                 profile,
                 token_profile,
                 tool_naming,
+                exposure_mode,
                 connected_at: now,
                 last_call_at: now,
                 calls: 0,
@@ -603,6 +689,7 @@ impl SessionRegistry {
             scope: effective_scope_of(session),
             profile: session.profile,
             tool_naming: session.tool_naming,
+            exposure_mode: session.exposure_mode,
         }
     }
 
@@ -1471,6 +1558,7 @@ mod tests {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
                 tool_naming: ToolNamingStyle::Dot,
+                exposure_mode: ToolExposureMode::Full,
             }
         );
         let active_info = reg.list().into_iter().find(|s| s.id == active).unwrap();
@@ -1502,6 +1590,7 @@ mod tests {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
                 tool_naming: ToolNamingStyle::Dot,
+                exposure_mode: ToolExposureMode::Full,
             }
         );
         let just_expired = 10_000 + SESSION_IDLE_TTL_MS;
@@ -1524,6 +1613,7 @@ mod tests {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
                 tool_naming: ToolNamingStyle::Dot,
+                exposure_mode: ToolExposureMode::Full,
             }
         );
         assert_eq!(reg.scope_of(&idle_other), None);
@@ -1629,6 +1719,7 @@ mod tests {
                 scope: SessionScope::Project,
                 profile: ToolProfile::WriterSub,
                 tool_naming: ToolNamingStyle::Dot,
+                exposure_mode: ToolExposureMode::Full,
             }
         );
         let owner_info = reg

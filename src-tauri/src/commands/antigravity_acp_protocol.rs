@@ -481,12 +481,31 @@ pub(crate) struct LocalMcpAttachmentPlan {
 /// - `binding` carries the canonical 4-token `LocalMcpBinding.token_fingerprint` shared across
 ///   all slots so staleness checks match `running_binding_fingerprint()` identically with zero
 ///   false-positive `token_rotated` events while still detecting rotation of any profile token.
+#[cfg(test)]
 pub(crate) fn plan_local_mcp_attachment(
     attach_local_mcp: Option<bool>,
     http_mcp_enabled: bool,
     supports_http_mcp: Option<bool>,
     running_info: Option<(u16, String, LocalMcpBinding)>,
     mcp_profile: ToolProfile,
+) -> LocalMcpAttachmentPlan {
+    plan_local_mcp_attachment_with_channel_secret(
+        attach_local_mcp,
+        http_mcp_enabled,
+        supports_http_mcp,
+        running_info,
+        mcp_profile,
+        None,
+    )
+}
+
+pub(crate) fn plan_local_mcp_attachment_with_channel_secret(
+    attach_local_mcp: Option<bool>,
+    http_mcp_enabled: bool,
+    supports_http_mcp: Option<bool>,
+    running_info: Option<(u16, String, LocalMcpBinding)>,
+    mcp_profile: ToolProfile,
+    channel_secret: Option<&str>,
 ) -> LocalMcpAttachmentPlan {
     if attach_local_mcp != Some(true) {
         return LocalMcpAttachmentPlan {
@@ -522,15 +541,21 @@ pub(crate) fn plan_local_mcp_attachment(
         Some((port, token, binding)) => {
             let scope = binding.scope;
             let profile_id = mcp_profile.as_str();
+            let mut headers = vec![
+                json!({ "name": "Authorization", "value": format!("Bearer {token}") }),
+                json!({ "name": "X-Niko-Profile", "value": profile_id }),
+                json!({ "name": "X-Niko-Compact", "value": "1" }),
+                json!({ "name": "X-Niko-Client-Channel", "value": "acp-embedded" }),
+            ];
+            if let Some(secret) = channel_secret.map(str::trim).filter(|s| !s.is_empty()) {
+                headers.push(json!({ "name": "X-Niko-Channel-Secret", "value": secret }));
+            }
             LocalMcpAttachmentPlan {
                 mcp_servers: vec![json!({
                     "type": "http",
                     "name": "niko-buddy",
                     "url": format!("http://127.0.0.1:{port}/mcp?profile={profile_id}"),
-                    "headers": [
-                        { "name": "Authorization", "value": format!("Bearer {token}") },
-                        { "name": "X-Niko-Profile", "value": profile_id }
-                    ]
+                    "headers": headers,
                 })],
                 attached_local_mcp: true,
                 local_mcp_scope: Some(scope.as_str().to_string()),

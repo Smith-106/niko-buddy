@@ -13,6 +13,10 @@ import type { MechanicalGateAnyReport, MechanicalGateInput } from "./mechanical-
 
 /** Rust → WebView 的请求事件名（与 Rust 侧 `state_bridge::REQUEST_EVENT` 必须一致）。 */
 export const STATE_REQUEST_EVENT = "mcp:state-request"
+/** WebView 卸载前的快速中止控制信号 ID（与 Rust 侧 `state_bridge::BRIDGE_UNLOADING_SIGNAL_ID` 一致）。 */
+export const BRIDGE_UNLOADING_SIGNAL_ID = "__bridge_epoch_unloading__"
+/** WebView 监听器就绪的控制信号 ID（与 Rust 侧 `state_bridge::BRIDGE_READY_SIGNAL_ID` 一致）。 */
+export const BRIDGE_READY_SIGNAL_ID = "__bridge_epoch_ready__"
 
 /** 桥支持的操作。P0 只读 / P1 增单键写入 / P2 增项目动作 / P4 增一窗口全流程编排。 */
 export type StateOp =
@@ -79,6 +83,11 @@ export type StateOp =
   | "steward-ui-navigate"
   | "reference-pack-inspect"
   | "reference-pack-search"
+  | "workflow-prepare-chapter-bundle"
+  | "review-audit-bundle"
+  | "review-l9-diagnose"
+  | "draft-rollback-if-regressed"
+  | "snapshot-stage-candidate"
 
 export interface StateRequestPayload {
   id: string
@@ -299,6 +308,11 @@ export interface StateBridgeDeps {
   deductionList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   deductionRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  workflowPrepareChapterBundle?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  reviewAuditBundle?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  reviewL9Diagnose?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftRollbackIfRegressed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  snapshotStageCandidate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   /** 总管家 7 大域零 LLM / 受控桥接处理器（未注入时默认动态加载 `./steward-bridge`）。 */
   runStewardOp?: (
     op: StateOp,

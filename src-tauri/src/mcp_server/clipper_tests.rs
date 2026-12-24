@@ -49,6 +49,9 @@ async fn spawn_clipper_server(
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: trusted,
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
@@ -475,6 +478,9 @@ async fn spawn_clipper_server_with_state(state: Arc<ServerState>) -> TestClipper
         sessions: Arc::clone(&state.sessions),
         trusted_workspaces: Arc::clone(&state.trusted_workspaces),
         granted_scope: state.granted_scope,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(
             state.revoked.load(std::sync::atomic::Ordering::Acquire),
         ),
@@ -508,6 +514,9 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 1),
     };
@@ -540,6 +549,9 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(true),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -555,6 +567,9 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 100),
     };
@@ -671,6 +686,9 @@ async fn clipper_projects_merges_active_bridge_project_and_dedups_trusted_roots(
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: trusted,
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
@@ -731,6 +749,9 @@ async fn clipper_projects_merges_active_bridge_project_and_dedups_trusted_roots(
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: trusted2,
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
@@ -762,6 +783,9 @@ fn clipper_write_and_validate_cover_validation_collision_size_and_symlink_errors
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: trusted,
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     };
@@ -998,6 +1022,9 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });
@@ -1026,6 +1053,9 @@ async fn clipper_covers_derives_cors_options_bridge_fallbacks_and_reserved_stems
         sessions: Arc::new(SessionRegistry::new()),
         trusted_workspaces: Arc::clone(&trusted),
         granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: RateLimiter::default_policy(),
     });

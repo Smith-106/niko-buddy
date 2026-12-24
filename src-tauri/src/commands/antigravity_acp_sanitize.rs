@@ -660,7 +660,7 @@ fn is_sensitive_header_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key"
+        "authorization" | "proxy-authorization" | "x-api-key" | "x-niko-channel-secret"
     )
 }
 
@@ -682,6 +682,7 @@ fn is_sensitive_json_key(key: &str) -> bool {
             | "api_key"
             | "apikey"
             | "x-api-key"
+            | "x-niko-channel-secret"
             | "secret"
     )
 }

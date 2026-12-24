@@ -36,6 +36,7 @@ import {
   buildZeroKeySnapshotExtractionPrompt,
 } from "./antigravity-acp-handoff-helpers"
 import { AcpDraftDrawerReviewScorecard } from "./antigravity-acp-review-scorecard"
+import { StagedSnapshotsPanel } from "./staged-snapshots-panel"
 
 export interface AntigravityAcpDraftDrawerProps {
   open: boolean
@@ -47,6 +48,7 @@ export interface AntigravityAcpDraftDrawerProps {
   onOpenMemory?: () => void
   onOpenExtractSettings?: () => void
   onOpenSnapshotIngest?: () => void
+  onPreviewStagedSnapshot?: (rawJson: string, chapterNumber: number | null) => void
   onPrefillFixPrompt?: (prompt: string) => void
   onAdopted?: (formalChapterPath: string) => void
 }
@@ -301,24 +303,10 @@ function AcpZeroKeyMemoryClosureBanner({
   )
 }
 
-export function AntigravityAcpDraftDrawer({
-  open,
-  onClose,
-  projectPath,
-  selectedFile,
-  onOpenMainControlDrafts,
-  onOpenGateRerun,
-  onOpenMemory,
-  onOpenExtractSettings,
-  onOpenSnapshotIngest,
-  onPrefillFixPrompt,
-  onAdopted,
-}: AntigravityAcpDraftDrawerProps) {
-  const { t, i18n } = useTranslation()
+function useDraftDrawerAdoption(projectPath: string) {
+  const { t } = useTranslation()
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const llmConfig = useWikiStore((s) => s.llmConfig)
-  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const [zeroKeyAdopted, setZeroKeyAdopted] = useState<{
     formalChapterPath: string
     chapterNumber: number | null
@@ -394,6 +382,29 @@ export function AntigravityAcpDraftDrawer({
     [adoptionCoordinator, llmConfig, novelConfig, t],
   )
 
+  return { zeroKeyAdopted, setZeroKeyAdopted, adoptDraftAndIngest }
+}
+
+export function AntigravityAcpDraftDrawer({
+  open,
+  onClose,
+  projectPath,
+  selectedFile,
+  onOpenMainControlDrafts,
+  onOpenGateRerun,
+  onOpenMemory,
+  onOpenExtractSettings,
+  onOpenSnapshotIngest,
+  onPreviewStagedSnapshot,
+  onPrefillFixPrompt,
+  onAdopted,
+}: AntigravityAcpDraftDrawerProps) {
+  const { t, i18n } = useTranslation()
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const { zeroKeyAdopted, setZeroKeyAdopted, adoptDraftAndIngest } =
+    useDraftDrawerAdoption(projectPath)
+
   const handleAdopted = useCallback(
     (formalChapterPath: string) => {
       // Keep `activeView` on `antigravityAcp` while keeping selected file and dataVersion synced.
@@ -424,6 +435,14 @@ export function AntigravityAcpDraftDrawer({
         onPrefillFixPrompt={onPrefillFixPrompt}
       />
 
+      <StagedSnapshotsPanel
+        open={open}
+        projectPath={projectPath}
+        testIdPrefix="acp"
+        onPreviewStagedSnapshot={onPreviewStagedSnapshot}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />
+
       {zeroKeyAdopted && onPrefillFixPrompt && (
         <AcpZeroKeyMemoryClosureBanner
           formalChapterPath={zeroKeyAdopted.formalChapterPath}
@@ -444,6 +463,7 @@ export function AntigravityAcpDraftDrawer({
           onOpenMemory={onOpenMemory}
           onOpenExtractSettings={onOpenExtractSettings}
           onOpenSnapshotIngest={onOpenSnapshotIngest}
+          hideStagedSnapshots={true}
         />
       </div>
     </aside>

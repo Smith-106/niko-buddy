@@ -1133,3 +1133,100 @@ fn wave3c_extract_images_error_cap_and_rels_edges() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].page, Some(1));
 }
+
+/// 构造含 1 页断码 ToUnicode CMap（将 ASCII 映射为 U+FFFD）的标准 PDF，
+/// 用于在 PDFium 可用时真实触发 `probe_pdf_unicode_map_errors` 与 `assessment.is_broken` 修复/OCR 标注分支。
+fn build_broken_unicode_cmap_pdf() -> Vec<u8> {
+    let cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfrange\n<41> <4A> <E001>\nendbfrange\nendcmap\n";
+    let content = b"BT /F1 12 Tf 72 720 Td (ABCDEFGHIJ) Tj ET\n";
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [ 5 0 R ] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 4 0 R >>".to_vec(),
+        {
+            let mut b = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+            b.extend_from_slice(cmap);
+            b.extend_from_slice(b"\nendstream");
+            b
+        },
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        {
+            let mut b = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+            b.extend_from_slice(content);
+            b.extend_from_slice(b"\nendstream");
+            b
+        },
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (idx, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+#[test]
+fn w1_7_broken_glyph_pdf_triggers_pdfium_probe_and_ocr_annotation() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w17-broken");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+    let valid_pdf = tmp.path.join("clean.pdf");
+    std::fs::write(
+        &valid_pdf,
+        build_valid_multipage_pdf(&[("Clean Page Text", &[])]),
+    )
+    .expect("write clean pdf");
+    let broken_pdf = tmp.path.join("broken.pdf");
+    std::fs::write(&broken_pdf, build_broken_unicode_cmap_pdf()).expect("write broken pdf");
+
+    let has_pdfium = {
+        let _g = crate::commands::fs::lock_pdfium();
+        crate::commands::fs::pdfium().is_ok()
+    };
+    if has_pdfium {
+        {
+            let _g = crate::commands::fs::lock_pdfium();
+            let stats = crate::commands::fs_pdf::probe_pdf_unicode_map_errors(
+                &valid_pdf.to_string_lossy(),
+                1,
+            );
+            assert!(
+                stats.is_some(),
+                "PDFIUM_RAW_BINDINGS must initialize and probe clean PDF"
+            );
+            let missing_stats = crate::commands::fs_pdf::probe_pdf_unicode_map_errors(
+                &tmp.path.join("nonexistent.pdf").to_string_lossy(),
+                1,
+            );
+            assert!(missing_stats.is_none());
+        }
+        let md = extract_pdf_markdown(
+            &broken_pdf.to_string_lossy(),
+            None,
+            "/media",
+            &ExtractOptions::default(),
+        )
+        .expect("extract broken pdf");
+        assert!(
+            md.contains("<!-- pdf:ocr-recommended page=1"),
+            "broken ToUnicode PDF must trigger broken-glyph OCR marker, got: {md}"
+        );
+    }
+}

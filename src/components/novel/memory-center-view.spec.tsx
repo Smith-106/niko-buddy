@@ -72,6 +72,15 @@ vi.mock("@/components/editor/wiki-reader", () => ({
 
 const ingestMock = vi.hoisted(() => ({
   deleteChapterSnapshots: vi.fn(async () => {}),
+  rebuildFromCommittedSnapshotStaged: vi.fn(async () => ({
+    jobId: "staged-1",
+    resumedFromChapter: 0,
+    processedChapters: 3,
+    rebuiltProjectionIds: ["character_states", "timeline"],
+    writtenLivePaths: [],
+    manifestPath: "E:/Novel/.novel/.rebuild-staging/staged-1/manifest.json",
+    snapshots: [],
+  })),
 }))
 
 vi.mock("@/lib/novel/chapter", async (importOriginal) => {
@@ -79,9 +88,18 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
   return {
     ...actual,
       deleteChapterSnapshots: ingestMock.deleteChapterSnapshots,
+      rebuildFromCommittedSnapshotStaged: ingestMock.rebuildFromCommittedSnapshotStaged,
     
   }
 })
+
+const confirmDialogMock = vi.hoisted(() => ({
+  requestConfirm: vi.fn(async () => true),
+}))
+
+vi.mock("@/lib/confirm-dialog", () => ({
+  requestConfirm: confirmDialogMock.requestConfirm,
+}))
 
 const snapshotViewerMock = vi.hoisted(() => ({
   onCloseRef: { current: (() => {}) as () => void },
@@ -126,6 +144,18 @@ const memoryCenter = vi.hoisted(() => {
   return {
     snapshotCard,
     loadMemoryCenterData: vi.fn(async () => data),
+    previewDeleteNovelSourceMemory: vi.fn(async () => ({
+      snapshotNumber: 3,
+      docRelPaths: ["chapters/chapter-3.md"],
+      lineagePreview: null as {
+        docRelPaths: string[]
+        removedEntityIds: string[]
+        removedEdgeIds: string[]
+        retainedEntityIds: string[]
+        removedWithEndpointRelations: string[]
+        lineageAvailable: boolean
+      } | null,
+    })),
   }
 })
 
@@ -134,6 +164,7 @@ vi.mock("@/lib/novel/memory", async (importOriginal) => {
   return {
     ...actual,
       loadMemoryCenterData: memoryCenter.loadMemoryCenterData,
+      previewDeleteNovelSourceMemory: memoryCenter.previewDeleteNovelSourceMemory,
     
   }
 })
@@ -745,5 +776,38 @@ describe("R4-A10 MemoryCenterView — 异步竞态与 rAF 卸载清理", () => {
       rafSpy.mockRestore()
       cancelRafSpy.mockRestore()
     }
+  })
+
+  it("W2-1: 记忆中心支持安全重建记忆按钮与删除快照血缘影响预览", async () => {
+    wiki.state.selectedMemoryCenterEntry = null
+    confirmDialogMock.requestConfirm.mockResolvedValueOnce(true)
+    const view = render(<MemoryCenterView />)
+    const rebuildBtn = await screen.findByText("novel.memoryCenter.rebuildAction")
+    fireEvent.click(rebuildBtn)
+    await waitFor(() => {
+      expect(ingestMock.rebuildFromCommittedSnapshotStaged).toHaveBeenCalledWith("E:/Novel", { resume: true })
+    })
+    await screen.findByText(/novel\.memoryCenter\.rebuildSuccess/)
+    view.unmount()
+
+    memoryCenter.previewDeleteNovelSourceMemory.mockResolvedValueOnce({
+      snapshotNumber: 3,
+      docRelPaths: ["chapters/chapter-3.md"],
+      lineagePreview: {
+        docRelPaths: ["chapters/chapter-3.md"],
+        removedEntityIds: ["ent-1", "ent-2"],
+        removedEdgeIds: ["edge-1"],
+        retainedEntityIds: [],
+        removedWithEndpointRelations: ["manual-1"],
+        lineageAvailable: true,
+      },
+    })
+    wiki.state.selectedMemoryCenterEntry = "snapshots"
+    render(<MemoryCenterView />)
+    const delBtn = await screen.findByText("novel.memoryCenter.delete")
+    fireEvent.click(delBtn)
+    const previewBox = await screen.findByTestId("delete-lineage-preview")
+    expect(within(previewBox).getByText("novel.memoryCenter.deleteLineageTitle")).toBeTruthy()
+    expect(within(previewBox).getByText(/novel\.memoryCenter\.deleteLineageSummary/)).toBeTruthy()
   })
 })

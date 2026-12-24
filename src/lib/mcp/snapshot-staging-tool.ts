@@ -1,0 +1,201 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * 零 API Key 记忆闭环暂存器（Staging-first）。
+ *
+ * 将外部或内嵌 Antigravity 提取的 `ChapterSnapshot` JSON 候选校验并原子落盘至
+ * `<projectPath>/.novel/staging/snapshots/ch-<N>.json`，供用户在 Niko Buddy UI 中
+ * 一键预填、核对并人工确认提交（`commitPreparedChapterIngest`）。
+ * 绝不直写正式记忆（`.novel/memory/` / SQLite / Canon）。
+ */
+
+import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { projectRoot } from "./state-bridge-types"
+
+const STAGED_SNAPSHOT_FILENAME_RE = /^ch-(\d+)\.json$/
+
+export interface StagedSnapshotEnvelope {
+  schemaVersion: 1
+  chapterNumber: number
+  stagedAt: string
+  sha256: string
+  sourceDraftId?: string
+  snapshot: Record<string, unknown>
+}
+
+export interface StagedSnapshotSummary {
+  chapterNumber: number
+  path: string
+  stagedAt: string
+  sha256: string
+  sourceDraftId?: string
+  summaryPreview: string
+  rawSnapshotJson: string
+}
+
+export interface SnapshotStagingFsDeps {
+  createDirectory: (path: string) => Promise<void>
+  writeFileAtomic: (path: string, contents: string) => Promise<void>
+  listDirectory: (path: string) => Promise<Array<{ name: string; path: string; is_dir?: boolean }>>
+  readFile: (path: string) => Promise<string>
+  deleteFile: (path: string) => Promise<void>
+}
+
+const defaultFsDeps: SnapshotStagingFsDeps = {
+  createDirectory,
+  writeFileAtomic,
+  listDirectory,
+  readFile,
+  deleteFile,
+}
+
+function stagingDir(projectPath: string): string {
+  return `${projectRoot(projectPath)}/.novel/staging/snapshots`
+}
+
+function stagingFilePath(projectPath: string, chapterNumber: number): string {
+  return `${stagingDir(projectPath)}/ch-${chapterNumber}.json`
+}
+
+function assertValidSnapshotObject(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("snapshot.stage_candidate: `snapshot` 必须是 JSON 对象")
+  }
+  const obj = raw as Record<string, unknown>
+  const hasAnySignal =
+    typeof obj.summary === "string"
+    || Array.isArray(obj.characters)
+    || Array.isArray(obj.events)
+    || Array.isArray(obj.newCanonFacts)
+    || Array.isArray(obj.foreshadowingChanges)
+    || Array.isArray(obj.foreshadowings)
+    || Array.isArray(obj.worldFacts)
+  if (!hasAnySignal) {
+    throw new Error(
+      "snapshot.stage_candidate: `snapshot` 至少须包含 summary / characters / events / newCanonFacts / foreshadowingChanges 之一",
+    )
+  }
+  return obj
+}
+
+/** 校验并原子暂存 `ChapterSnapshot` 候选 JSON 到 `.novel/staging/snapshots/ch-<N>.json`。 */
+export async function runSnapshotStageCandidate(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: Partial<SnapshotStagingFsDeps> = {},
+): Promise<Record<string, unknown>> {
+  const fsDeps: SnapshotStagingFsDeps = { ...defaultFsDeps, ...deps }
+  const chapterNumber = params.chapterNumber
+  if (
+    typeof chapterNumber !== "number"
+    || !Number.isInteger(chapterNumber)
+    || chapterNumber < 1
+    || chapterNumber > 100_000
+  ) {
+    throw new Error("snapshot.stage_candidate: `chapterNumber` 必须是 1..=100000 的正整数")
+  }
+  const snapshotObj = assertValidSnapshotObject(params.snapshot)
+  const normalizedSnapshot: Record<string, unknown> = {
+    ...snapshotObj,
+    chapterNumber,
+  }
+  const rawSnapshotJson = JSON.stringify(normalizedSnapshot, null, 2)
+  const sha256 = await computeCheckpointDigest(rawSnapshotJson)
+  const sourceDraftId =
+    typeof params.sourceDraftId === "string" && params.sourceDraftId.trim()
+      ? params.sourceDraftId.trim()
+      : undefined
+  const envelope: StagedSnapshotEnvelope = {
+    schemaVersion: 1,
+    chapterNumber,
+    stagedAt: new Date().toISOString(),
+    sha256,
+    ...(sourceDraftId ? { sourceDraftId } : {}),
+    snapshot: normalizedSnapshot,
+  }
+  const dir = stagingDir(projectPath)
+  const filePath = stagingFilePath(projectPath, chapterNumber)
+  await fsDeps.createDirectory(dir)
+  await fsDeps.writeFileAtomic(filePath, `${JSON.stringify(envelope, null, 2)}\n`)
+  return {
+    staged: true,
+    chapterNumber,
+    path: filePath,
+    sha256,
+    stagedAt: envelope.stagedAt,
+    formalMemoryMutated: false,
+    nextAction:
+      "请在 Niko Buddy 草稿抽屉或记忆中心点击该暂存候选进行只读预览，确认后通过 commitPreparedChapterIngest 入库正式记忆。",
+  }
+}
+
+/** 列出当前项目 `.novel/staging/snapshots/` 下的全部暂存候选（供 B1/B2 UI 一键预览入库）。 */
+export async function listStagedSnapshots(
+  projectPath: string,
+  deps: Partial<SnapshotStagingFsDeps> = {},
+): Promise<StagedSnapshotSummary[]> {
+  const trimmed = projectPath.trim()
+  if (!trimmed) return []
+  const fsDeps: SnapshotStagingFsDeps = { ...defaultFsDeps, ...deps }
+  let entries: Array<{ name: string; path: string; is_dir?: boolean }>
+  try {
+    entries = await fsDeps.listDirectory(stagingDir(trimmed))
+  } catch (error) {
+    logger.info("SnapshotStaging", "staging directory unavailable", {
+      error: toErrorMessage(error),
+    })
+    return []
+  }
+  const results: StagedSnapshotSummary[] = []
+  for (const entry of entries) {
+    if (entry.is_dir) continue
+    const m = STAGED_SNAPSHOT_FILENAME_RE.exec(entry.name)
+    if (!m) continue
+    try {
+      const text = await fsDeps.readFile(entry.path)
+      const parsed = JSON.parse(text) as Partial<StagedSnapshotEnvelope>
+      if (!parsed || typeof parsed !== "object" || !parsed.snapshot || typeof parsed.snapshot !== "object") {
+        continue
+      }
+      const ch = typeof parsed.chapterNumber === "number" ? parsed.chapterNumber : Number.parseInt(m[1]!, 10)
+      const summaryText =
+        typeof parsed.snapshot.summary === "string" ? parsed.snapshot.summary.trim() : ""
+      results.push({
+        chapterNumber: ch,
+        path: entry.path,
+        stagedAt: typeof parsed.stagedAt === "string" ? parsed.stagedAt : "",
+        sha256: typeof parsed.sha256 === "string" ? parsed.sha256 : "",
+        ...(typeof parsed.sourceDraftId === "string" ? { sourceDraftId: parsed.sourceDraftId } : {}),
+        summaryPreview: summaryText.length > 80 ? `${summaryText.slice(0, 80)}…` : summaryText,
+        rawSnapshotJson: JSON.stringify(parsed.snapshot, null, 2),
+      })
+    } catch (error) {
+      logger.warn("SnapshotStaging", "skipping malformed staged snapshot file", {
+        file: entry.name,
+        error: toErrorMessage(error),
+      })
+    }
+  }
+  return results.sort((a, b) => b.chapterNumber - a.chapterNumber)
+}
+
+/** 提交或丢弃后清理对应章的暂存快照文件。 */
+export async function removeStagedSnapshot(
+  projectPath: string,
+  chapterNumber: number,
+  deps: Partial<SnapshotStagingFsDeps> = {},
+): Promise<void> {
+  const fsDeps: SnapshotStagingFsDeps = { ...defaultFsDeps, ...deps }
+  try {
+    await fsDeps.deleteFile(stagingFilePath(projectPath, chapterNumber))
+  } catch (error) {
+    logger.info("SnapshotStaging", "staged snapshot already removed or inaccessible", {
+      chapterNumber,
+      error: toErrorMessage(error),
+    })
+  }
+}

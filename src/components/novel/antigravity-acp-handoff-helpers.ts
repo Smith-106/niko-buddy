@@ -868,7 +868,7 @@ export function buildZeroKeySnapshotExtractionPrompt(params: {
     tLang(params.lang, "components.novelA.antigravityAcpHandoffHelpers.zeroKeySnapIntro", "This workspace runs in zero-API-key mode; please close the memory loop for the newly adopted chapter (never edit chapter prose):"),
     tLang(params.lang, "components.novelA.antigravityAcpHandoffHelpers.zeroKeySnapAdoptedLine", "- Adopted formal chapter: {{path}}{{chapterSuffix}}", { path: safePath, chapterSuffix }),
     tLang(params.lang, "components.novelA.antigravityAcpHandoffHelpers.zeroKeySnapStep1", "1. Read the formal chapter read-only (prefer chapter.read{{chapterArg}}).", { chapterArg }),
-    tLang(params.lang, "components.novelA.antigravityAcpHandoffHelpers.zeroKeySnapStep2", "2. Extract a structured ChapterSnapshot (chapterNumber, summary, character updates, foreshadowing planted/resolved, timeline events, worldFacts) and output ONLY a standard ```json block so I can verify and 1-click commit in Niko Buddy's Snapshot Ingest dialog (never modify chapter files directly)."),
+    tLang(params.lang, "components.novelA.antigravityAcpHandoffHelpers.zeroKeySnapStep2", "2. Extract a structured ChapterSnapshot (chapterNumber, summary, character updates, foreshadowing planted/resolved, timeline events, worldFacts): either stage it via snapshot.stage_candidate (staging-only, never mutates formal memory) or output a standard ```json block so I can 1-click preview & commit in Niko Buddy's Draft Drawer / Memory Center."),
   ].join("\n")
 }
 

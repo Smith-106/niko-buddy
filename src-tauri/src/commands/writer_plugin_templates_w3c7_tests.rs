@@ -8,7 +8,7 @@ fn w3c7_append_profile_query_handles_empty_fragments_and_existing_params() {
     let default_writer = append_profile_query("   ", "writer-sub");
     assert_eq!(
         default_writer,
-        format!("{DUAL_PROFILE_MCP_DEFAULT_ENDPOINT}?profile=writer-sub")
+        format!("{DUAL_PROFILE_MCP_DEFAULT_ENDPOINT}?profile=writer-sub&compact=1")
     );
 
     let merged = append_profile_query(
@@ -17,13 +17,13 @@ fn w3c7_append_profile_query_handles_empty_fragments_and_existing_params() {
     );
     assert_eq!(
         merged,
-        "http://127.0.0.1:45871/mcp?foo=1&flag&bar=2&profile=reviewer#sec"
+        "http://127.0.0.1:45871/mcp?foo=1&flag&bar=2&profile=reviewer&compact=1#sec"
     );
 
     let frag_only = append_profile_query("http://127.0.0.1:45871/mcp#top", "writer-sub");
     assert_eq!(
         frag_only,
-        "http://127.0.0.1:45871/mcp?profile=writer-sub#top"
+        "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1#top"
     );
 }
 
@@ -48,7 +48,7 @@ fn w3c7_dual_profile_mcp_and_plugin_bundle_builders() {
     let parsed: Value = serde_json::from_str(&rendered).expect("valid json");
     assert_eq!(
         parsed["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["serverUrl"],
-        "http://127.0.0.1:45871/mcp?a=1&profile=writer-sub#h"
+        "http://127.0.0.1:45871/mcp?a=1&profile=writer-sub&compact=1#h"
     );
     assert_eq!(
         parsed["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["headers"]["Authorization"],

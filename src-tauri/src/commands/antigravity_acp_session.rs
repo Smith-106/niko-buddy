@@ -28,7 +28,7 @@ use super::antigravity_acp_protocol::{
     build_acp_args, build_initialize_params, build_permission_resolved_event,
     build_validated_extra_mcp_servers, detect_parent_code_repo_warning, drain_session_permissions,
     drain_unmapped_session_permissions, merge_loopback_no_proxy, parse_agent_capabilities,
-    plan_local_mcp_attachment, resolve_acp_slot, resolve_live_slot_for_command,
+    plan_local_mcp_attachment_with_channel_secret, resolve_acp_slot, resolve_live_slot_for_command,
     resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd, suppress_windows_console,
     LocalMcpAttachmentPlan,
 };
@@ -632,12 +632,18 @@ async fn resolve_session_mcp_plan(
         } else {
             None
         };
-    let plan = plan_local_mcp_attachment(
+    let channel_secret = if running_info.is_some() {
+        mcp_source.embedded_channel_secret()
+    } else {
+        None
+    };
+    let plan = plan_local_mcp_attachment_with_channel_secret(
         attach_local_mcp,
         http_mcp_enabled,
         supports_http_mcp,
         running_info,
         resolved_profile,
+        channel_secret.as_deref(),
     );
     let effective_mcp_scope = plan
         .attached_mcp_binding

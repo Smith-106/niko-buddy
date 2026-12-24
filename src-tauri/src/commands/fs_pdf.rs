@@ -235,18 +235,20 @@ pub(crate) fn pdfium() -> Result<&'static pdfium_render::prelude::Pdfium, String
             bind_pdfium_with_fallback(
                 &candidates,
                 &mut |path| {
-                    let instance = Pdfium::bind_to_library(path)
-                        .map(Pdfium::new)
-                        .map_err(|e| e.to_string())?;
-                    // 同步缓存只读 raw bindings（不调 Pdfium::new，永不 Drop）
-                    let _ = PDFIUM_RAW_BINDINGS.set(Pdfium::bind_to_library(path).ok());
+                    let primary = Pdfium::bind_to_library(path).map_err(|e| e.to_string())?;
+                    // 必须在 Pdfium::new(primary) 写入全局 BINDINGS 之前绑定只读 raw bindings，
+                    // 否则 pdfium-render 0.9 会返回 PdfiumLibraryBindingsAlreadyInitialized；
+                    // raw 永不调用 Pdfium::new 也永不 Drop（由进程级 static 持有）。
+                    let raw = Pdfium::bind_to_library(path).ok();
+                    let instance = Pdfium::new(primary);
+                    let _ = PDFIUM_RAW_BINDINGS.set(raw);
                     Ok(instance)
                 },
                 &mut || {
-                    let instance = Pdfium::bind_to_system_library()
-                        .map(Pdfium::new)
-                        .map_err(|e| e.to_string())?;
-                    let _ = PDFIUM_RAW_BINDINGS.set(Pdfium::bind_to_system_library().ok());
+                    let primary = Pdfium::bind_to_system_library().map_err(|e| e.to_string())?;
+                    let raw = Pdfium::bind_to_system_library().ok();
+                    let instance = Pdfium::new(primary);
+                    let _ = PDFIUM_RAW_BINDINGS.set(raw);
                     Ok(instance)
                 },
             )
@@ -433,8 +435,13 @@ pub(crate) fn extract_pdf_text(path: &str) -> Result<String, String> {
 
 /// 纯 Rust PDF 1.4 兜底解压单流最大字节上限（32 MiB，防止畸形 FlateDecode 炸弹导致 OOM）。
 const MAX_PURE_PDF_STREAM_BYTES: u64 = 32 * 1024 * 1024;
+/// 纯 Rust PDF 1.4 整份文件最大读取字节上限（128 MiB，与 PDFium 内存加载上限一致）。
+const MAX_PURE_PDF_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// 纯 Rust PDF 1.4 整份文档累计解压/读取流字节预算上限（64 MiB，防止多流累加 OOM）。
+const MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 纯 Rust 轻量 PDF 1.4 文本流与栅格 `/Image` 对象提取结果（ADR-005 DEC-R4 洁净室回流）。
+#[derive(Debug)]
 pub(crate) struct PurePdfPage {
     pub(crate) text: String,
     pub(crate) images: Vec<(u32, u32, Vec<u8>)>,
@@ -536,6 +543,27 @@ fn render_pure_pdf_pages_markdown(
 }
 
 pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, String> {
+    parse_pure_rust_pdf_pages_with_limits(
+        path,
+        MAX_PURE_PDF_FILE_BYTES,
+        MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES,
+    )
+}
+
+pub(crate) fn parse_pure_rust_pdf_pages_with_limits(
+    path: &str,
+    max_file_bytes: u64,
+    max_total_stream_bytes: u64,
+) -> Result<Vec<PurePdfPage>, String> {
+    let meta = std::fs::metadata(path).ctx_quoted("PDF_READ_ERROR: failed to read", path)?;
+    if meta.len() > max_file_bytes {
+        return Err(format!(
+            "PDF_TOO_LARGE: '{}' is {} bytes, exceeds {} byte safety limit",
+            path,
+            meta.len(),
+            max_file_bytes
+        ));
+    }
     let raw = std::fs::read(path).ctx_quoted("PDF_READ_ERROR: failed to read", path)?;
     if !raw.starts_with(b"%PDF-") {
         return Err(format!("PDF_INVALID: '{path}' does not start with %PDF-"));
@@ -545,10 +573,17 @@ pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, 
     }
 
     let objects = parse_pdf_objects(&raw);
-    let cmap_registry = crate::commands::fs_pdf_cmap::PdfFontCMapRegistry::from_pdf_objects(
-        &objects,
-        extract_pdf_stream_bytes,
-    );
+    let mut cmap_budget = max_total_stream_bytes;
+    let cmap_registry =
+        crate::commands::fs_pdf_cmap::PdfFontCMapRegistry::from_pdf_objects(&objects, |body| {
+            if find_subslice(body, b"/Subtype /Image").is_some()
+                || find_subslice(body, b"/Subtype/Image").is_some()
+            {
+                return None;
+            }
+            extract_pdf_stream_bytes_with_budget(body, &mut cmap_budget)
+        });
+    let mut remaining_budget = max_total_stream_bytes;
     let mut pages: Vec<PurePdfPage> = Vec::new();
     let mut orphan_images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
 
@@ -556,7 +591,7 @@ pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, 
         if find_subslice(body, b"/Subtype /Image").is_some()
             || find_subslice(body, b"/Subtype/Image").is_some()
         {
-            if let Some(img) = extract_pdf_image_object(body) {
+            if let Some(img) = extract_pdf_image_object_with_budget(body, &mut remaining_budget) {
                 if let Some(last_page) = pages.last_mut() {
                     last_page.images.push(img);
                 } else {
@@ -566,7 +601,7 @@ pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, 
             continue;
         }
 
-        if let Some(stream) = extract_pdf_stream_bytes(body) {
+        if let Some(stream) = extract_pdf_stream_bytes_with_budget(body, &mut remaining_budget) {
             let text = crate::commands::fs_pdf_cmap::extract_pdf_content_stream_text_with_cmaps(
                 &stream,
                 &cmap_registry,
@@ -633,6 +668,20 @@ fn parse_pdf_objects(raw: &[u8]) -> Vec<(u32, Vec<u8>)> {
     result
 }
 
+fn extract_pdf_stream_bytes_with_budget(
+    obj_body: &[u8],
+    remaining_budget: &mut u64,
+) -> Option<Vec<u8>> {
+    if *remaining_budget == 0 {
+        return None;
+    }
+    let cap = (*remaining_budget).min(MAX_PURE_PDF_STREAM_BYTES);
+    let bytes = extract_pdf_stream_bytes_with_limit(obj_body, cap)?;
+    *remaining_budget = remaining_budget.saturating_sub(bytes.len() as u64);
+    Some(bytes)
+}
+
+#[cfg(test)]
 fn extract_pdf_stream_bytes(obj_body: &[u8]) -> Option<Vec<u8>> {
     extract_pdf_stream_bytes_with_limit(obj_body, MAX_PURE_PDF_STREAM_BYTES)
 }
@@ -681,7 +730,16 @@ fn parse_pdf_dict_u32(dict: &[u8], key: &[u8]) -> Option<u32> {
     num_str.parse::<u32>().ok()
 }
 
-fn extract_pdf_image_object(obj_body: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+#[cfg(test)]
+fn extract_pdf_image_object(body: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut budget = MAX_PURE_PDF_TOTAL_DECOMPRESSED_BYTES;
+    extract_pdf_image_object_with_budget(body, &mut budget)
+}
+
+fn extract_pdf_image_object_with_budget(
+    obj_body: &[u8],
+    remaining_budget: &mut u64,
+) -> Option<(u32, u32, Vec<u8>)> {
     let s_idx = find_subslice(obj_body, b"stream")?;
     let dict = &obj_body[..s_idx];
     let width = parse_pdf_dict_u32(dict, b"/Width")?;
@@ -689,7 +747,7 @@ fn extract_pdf_image_object(obj_body: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
         return None;
     }
-    let data = extract_pdf_stream_bytes(obj_body)?;
+    let data = extract_pdf_stream_bytes_with_budget(obj_body, remaining_budget)?;
     let pixel_count = (width as usize).checked_mul(height as usize)?;
     let expected_rgb = pixel_count.checked_mul(3)?;
     if data.len() >= expected_rgb {

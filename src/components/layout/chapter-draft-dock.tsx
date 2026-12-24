@@ -13,6 +13,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
+import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
@@ -136,6 +137,8 @@ export interface ChapterDraftDockProps {
   readonly onApprovePendingWrite?: (step: MainControlStep) => Promise<{ ok: boolean; message?: string } | void> | void
   /** W3-05：显式拒绝写入回调。 */
   readonly onRejectPendingWrite?: (step: MainControlStep) => Promise<{ ok: boolean; message?: string } | void> | void
+  /** 外部容器（如 ACP 抽屉）已独立挂载 StagedSnapshotsPanel 时隐藏内部重复面板。 */
+  readonly hideStagedSnapshots?: boolean
 }
 
 interface PendingAdopt {
@@ -762,6 +765,7 @@ export function ChapterDraftDock({
   projectPath, selectedFile, onAdopted, alerts, onGenerateDraft, onOpenMemory, onOpenGateRerun,
   onOpenExtractSettings, onOpenSnapshotIngest, onRunInlineGenerate, onRunInlineGateReview,
   pendingApprovals = [], busyApprovalCallId = null, onApprovePendingWrite, onRejectPendingWrite,
+  hideStagedSnapshots = false,
   listDrafts = listChapterDrafts, acceptDraft = acceptChapterDraft, discardDraft = discardChapterDraft,
   readTargetFile = readFile, adoptAndIngest, pathExists = fileExists,
 }: ChapterDraftDockProps) {
@@ -853,6 +857,14 @@ export function ChapterDraftDock({
         existingContent={state.dialogState.existingContent} loading={state.dialogState.loading} error={state.dialogState.error}
       />
       {state.note ? <DraftDockNoteBlock note={state.note} settled={state.settled} noteTone={state.noteTone} t={t} onOpenMemory={onOpenMemory} /> : null}
+      {!hideStagedSnapshots ? (
+        <StagedSnapshotsPanel
+          open={Boolean(projectPath)}
+          projectPath={projectPath}
+          testIdPrefix="dock"
+          onOpenSnapshotIngest={onOpenSnapshotIngest}
+        />
+      ) : null}
       <ChapterDraftIngestGuidance ingestStatus={state.lastIngestStatus} onOpenExtractSettings={onOpenExtractSettings} onOpenSnapshotIngest={onOpenSnapshotIngest} />
     </div>
   )

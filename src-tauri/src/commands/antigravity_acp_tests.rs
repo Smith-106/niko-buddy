@@ -469,7 +469,9 @@ fn plan_local_mcp_attachment_covers_all_branches() {
                 attached.mcp_servers[0]["headers"],
                 json!([
                     { "name": "Authorization", "value": "Bearer secret_tok" },
-                    { "name": "X-Niko-Profile", "value": profile.as_str() }
+                    { "name": "X-Niko-Profile", "value": profile.as_str() },
+                    { "name": "X-Niko-Compact", "value": "1" },
+                    { "name": "X-Niko-Client-Channel", "value": "acp-embedded" }
                 ])
             );
         }

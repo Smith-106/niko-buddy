@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
-import type { StateRequestPayload } from "./state-bridge-types"
+import { BRIDGE_UNLOADING_SIGNAL_ID, type StateRequestPayload } from "./state-bridge-types"
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -335,5 +335,46 @@ describe("state-bridge-bootstrap", () => {
         error: "raw failure Bearer ***",
       })
     })
+  })
+
+  it("P1-4: installStateBridge 卸载时移除 beforeunload/pagehide 监听，且双事件触发只发送一次卸载信号", async () => {
+    const handlers = new Map<string, Set<() => void>>()
+    const origWindow = globalThis.window
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {},
+        addEventListener: (evt: string, fn: () => void) => {
+          if (!handlers.has(evt)) handlers.set(evt, new Set())
+          handlers.get(evt)!.add(fn)
+        },
+        removeEventListener: (evt: string, fn: () => void) => {
+          handlers.get(evt)?.delete(fn)
+        },
+      },
+    })
+    try {
+      mocks.invoke.mockClear()
+      const unlisten1 = await installStateBridge()
+      expect(handlers.get("beforeunload")?.size).toBe(1)
+      expect(handlers.get("pagehide")?.size).toBe(1)
+      // 卸载必须移除监听器
+      unlisten1()
+      expect(handlers.get("beforeunload")?.size).toBe(0)
+      expect(handlers.get("pagehide")?.size).toBe(0)
+
+      // 再次安装后连续触发 beforeunload + pagehide，仅发送一次 __mcp_bridge_unloading__
+      mocks.invoke.mockClear()
+      const unlisten2 = await installStateBridge()
+      for (const fn of [...(handlers.get("beforeunload") ?? [])]) fn()
+      for (const fn of [...(handlers.get("pagehide") ?? [])]) fn()
+      const unloadCalls = mocks.invoke.mock.calls.filter(
+        (c) => c[0] === "mcp_state_respond" && (c[1] as { id?: string })?.id === BRIDGE_UNLOADING_SIGNAL_ID,
+      )
+      expect(unloadCalls).toHaveLength(1)
+      unlisten2()
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow })
+    }
   })
 })

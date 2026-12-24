@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{json, Value};
 
 use super::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
-use super::session::{SessionScope, ToolNamingStyle, ToolProfile};
+use super::session::{SessionScope, ToolExposureMode, ToolNamingStyle, ToolProfile};
 use super::tools::{ToolContext, ToolFuture};
 
 const STEWARD_READ_TOOLS: &[&str] = &[
@@ -64,14 +64,96 @@ const STEWARD_ARCHITECT_WRITES: &[&str] = &[
 
 const STEWARD_WRITER_ONLY_WRITES: &[&str] = &["review.update_anti_ai_rule", "ops.export_book"];
 
+const COMPACT_WRITER_TOOLS: &[&str] = &[
+    "tools.describe",
+    "tools.invoke",
+    "workflow.prepare_chapter_bundle",
+    "review.audit_bundle",
+    "review.l9_diagnose",
+    "chapter.write",
+    "draft.patch",
+    "draft.rollback_if_regressed",
+    "snapshot.stage_candidate",
+    "draft.list",
+    "draft.read",
+    "gate.check_mechanical",
+    "rules.get",
+    "context.prepare_write",
+    "workflow.next",
+    "chapter.read",
+    "canon.query",
+];
+
+const COMPACT_REVIEWER_TOOLS: &[&str] = &[
+    "tools.describe",
+    "tools.invoke",
+    "review.audit_bundle",
+    "review.l9_diagnose",
+    "draft.list",
+    "draft.read",
+    "draft.diff",
+    "draft.record_review",
+    "gate.check_mechanical",
+    "rules.get",
+    "context.prepare_write",
+    "canon.query",
+    "chapter.read",
+];
+
+const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
+    "tools.describe",
+    "tools.invoke",
+    "workflow.prepare_chapter_bundle",
+    "workflow.next",
+    "director.check",
+    "project.state",
+    "rules.get",
+    "outline.read",
+    "outline.write",
+    "character.read",
+    "character.upsert",
+    "foreshadowing.list",
+    "foreshadowing.upsert",
+    "director.upsert_world",
+    "compass.update",
+    "audit.longform_health",
+    "snapshot.stage_candidate",
+];
+
 impl ToolProfile {
+    /// 判断某个工具名是否在 Compact 曝光模式下固定出现在 `tools/list` 首屏。
+    ///
+    /// 不变量：返回 `true` 的每个工具都必须同时满足 `self.allows(tool_name)`。
+    pub fn allows_in_compact_list(self, tool_name: &str) -> bool {
+        if !self.allows(tool_name) {
+            return false;
+        }
+        match self {
+            Self::WriterSub => COMPACT_WRITER_TOOLS.contains(&tool_name),
+            Self::Reviewer => COMPACT_REVIEWER_TOOLS.contains(&tool_name),
+            Self::Architect => COMPACT_ARCHITECT_TOOLS.contains(&tool_name),
+            Self::FullLegacy => {
+                COMPACT_WRITER_TOOLS.contains(&tool_name)
+                    || matches!(
+                        tool_name,
+                        "draft.record_review"
+                            | "app.status"
+                            | "pipeline.run_chapter"
+                            | "pipeline.status"
+                            | "gate.run"
+                            | "chapter.batch"
+                    )
+            }
+        }
+    }
+
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 98 个已注册工具；
-    /// - `WriterSub`（83 个）：零 LLM 读写原语 + Draft-first 写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（59 个）：58 个全只读工具（含总管家 7 大域 29 个只读工具与离线参考包 2 个只读工具） + `draft.record_review`（仅记录审校门控，禁止任何写操作、删除、导航切换与导出）；
-    /// - `Architect`（74 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/改稿影响分析/离线参考包与安全视图导航，不含正文写入、草稿修审、去 AI 规则写入、整书导出与风格范例工具。
+    /// - `FullLegacy`：全部 105 个已注册工具；
+    /// - `WriterSub`（90 个）：零 LLM 读写原语 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `Reviewer`（64 个）：63 个全只读工具（含总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、回滚、快照暂存、删除、导航切换与导出）；
+    /// - `Architect`（78 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/改稿影响分析/离线参考包/快照暂存与安全视图导航，不含正文写入、草稿修审、回滚、去 AI 规则写入、整书导出与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -108,8 +190,15 @@ impl ToolProfile {
                             | "skills.get"
                             | "deduction.list"
                             | "deduction.read"
+                            | "tools.describe"
+                            | "tools.invoke"
+                            | "workflow.prepare_chapter_bundle"
+                            | "review.audit_bundle"
+                            | "review.l9_diagnose"
                             | "chapter.write"
                             | "draft.patch"
+                            | "draft.rollback_if_regressed"
+                            | "snapshot.stage_candidate"
                             | "outline.write"
                             | "character.upsert"
                             | "director.upsert_world"
@@ -156,6 +245,11 @@ impl ToolProfile {
                             | "skills.get"
                             | "deduction.list"
                             | "deduction.read"
+                            | "tools.describe"
+                            | "tools.invoke"
+                            | "workflow.prepare_chapter_bundle"
+                            | "review.audit_bundle"
+                            | "review.l9_diagnose"
                     )
             }
             Self::Architect => {
@@ -185,6 +279,10 @@ impl ToolProfile {
                             | "skills.get"
                             | "deduction.list"
                             | "deduction.read"
+                            | "tools.describe"
+                            | "tools.invoke"
+                            | "workflow.prepare_chapter_bundle"
+                            | "snapshot.stage_candidate"
                             | "outline.write"
                             | "character.upsert"
                             | "director.upsert_world"
@@ -446,6 +544,46 @@ impl ToolProfile {
         }
     }
 
+    fn blocked_l9_and_staging_guidance(
+        self,
+        tool_name: &str,
+    ) -> Option<(&'static [&'static str], &'static str)> {
+        match tool_name {
+            "draft.rollback_if_regressed" => Some(match self {
+                Self::Reviewer => (
+                    &[
+                        "draft.list",
+                        "draft.read",
+                        "review.l9_diagnose",
+                        "gate.check_mechanical",
+                    ],
+                    "Draft rollback is hidden in the read-only reviewer profile to preserve strict read-only isolation. Inspect drafts via draft.read and review.l9_diagnose, then hand off rollback instructions to writer-sub.",
+                ),
+                Self::Architect => (
+                    &["draft.list", "outline.read", "audit.longform_health"],
+                    "Draft rollback is hidden in the architect profile. Switch to writer-sub to roll back chapter drafts.",
+                ),
+                _ => (
+                    &["draft.list"],
+                    "draft.rollback_if_regressed is hidden by the active tool profile.",
+                ),
+            }),
+            "snapshot.stage_candidate" => Some((
+                &["project.state", "canon.query", "chapter.read"],
+                "Snapshot staging is disabled in the read-only reviewer profile. Inspect chapter facts via chapter.read/canon.query, and hand off snapshot staging to writer-sub or architect.",
+            )),
+            "review.audit_bundle" | "review.l9_diagnose" => Some((
+                &[
+                    "workflow.prepare_chapter_bundle",
+                    "audit.longform_health",
+                    "rules.get",
+                ],
+                "Chapter-level L9 review audit tools are hidden in the architect profile. Use audit.longform_health and rules.get for planning, or switch to reviewer/writer-sub.",
+            )),
+            _ => None,
+        }
+    }
+
     fn blocked_steward_guidance(
         self,
         tool_name: &str,
@@ -516,6 +654,9 @@ impl ToolProfile {
             return hit;
         }
         if let Some(hit) = self.blocked_workflow_guidance(tool_name) {
+            return hit;
+        }
+        if let Some(hit) = self.blocked_l9_and_staging_guidance(tool_name) {
             return hit;
         }
         if let Some(hit) = self.blocked_steward_guidance(tool_name) {
@@ -594,8 +735,9 @@ pub trait McpTool: Send + Sync {
 const SESSION_SCOPE_COUNT: usize = 5;
 const TOOL_PROFILE_COUNT: usize = 4;
 const TOOL_NAMING_STYLE_COUNT: usize = 2;
+const TOOL_EXPOSURE_MODE_COUNT: usize = 2;
 const TOOLS_LIST_CACHE_SLOTS: usize =
-    SESSION_SCOPE_COUNT * TOOL_PROFILE_COUNT * TOOL_NAMING_STYLE_COUNT;
+    SESSION_SCOPE_COUNT * TOOL_PROFILE_COUNT * TOOL_NAMING_STYLE_COUNT * TOOL_EXPOSURE_MODE_COUNT;
 
 /// 把规范点号工具名转换为无点号下划线线名（如 `project.state` -> `project_state`）。
 pub fn tool_wire_name(canonical: &str) -> String {
@@ -628,10 +770,24 @@ fn naming_cache_index(style: ToolNamingStyle) -> usize {
     }
 }
 
-fn list_cache_slot(scope: SessionScope, profile: ToolProfile, style: ToolNamingStyle) -> usize {
-    (scope_cache_index(scope) * TOOL_PROFILE_COUNT + profile_cache_index(profile))
+fn exposure_cache_index(mode: ToolExposureMode) -> usize {
+    match mode {
+        ToolExposureMode::Full => 0,
+        ToolExposureMode::Compact => 1,
+    }
+}
+
+fn list_cache_slot(
+    scope: SessionScope,
+    profile: ToolProfile,
+    style: ToolNamingStyle,
+    mode: ToolExposureMode,
+) -> usize {
+    ((scope_cache_index(scope) * TOOL_PROFILE_COUNT + profile_cache_index(profile))
         * TOOL_NAMING_STYLE_COUNT
-        + naming_cache_index(style)
+        + naming_cache_index(style))
+        * TOOL_EXPOSURE_MODE_COUNT
+        + exposure_cache_index(mode)
 }
 
 /// 工具注册表。
@@ -712,7 +868,7 @@ impl ToolRegistry {
         let tools: Vec<Value> = iter
             .map(|t| {
                 let scope = t.required_scope();
-                let read_only = scope == SessionScope::Read;
+                let read_only = scope == SessionScope::Read && t.name() != "tools.invoke";
                 let destructive = scope == SessionScope::Full;
                 json!({
                     "name": style.format_tool_name(t.name()),
@@ -741,24 +897,142 @@ impl ToolRegistry {
         self.list_for_style(scope, profile, ToolNamingStyle::Dot)
     }
 
-    /// 按 `(scope, profile, style)` 单调交集过滤后的 `tools/list` result 体（按组合缓存）。
+    /// 按 `(scope, profile, style)` 单调交集过滤后的全量 `tools/list` result 体（按组合缓存）。
     pub fn list_for_style(
         &self,
         scope: SessionScope,
         profile: ToolProfile,
         style: ToolNamingStyle,
     ) -> Value {
-        let slot = list_cache_slot(scope, profile, style);
+        self.list_for_style_and_mode(scope, profile, style, ToolExposureMode::Full)
+    }
+
+    /// 按 `(scope, profile, style, exposure_mode)` 单调交集过滤后的 `tools/list` result 体（按组合缓存）。
+    pub fn list_for_style_and_mode(
+        &self,
+        scope: SessionScope,
+        profile: ToolProfile,
+        style: ToolNamingStyle,
+        exposure_mode: ToolExposureMode,
+    ) -> Value {
+        let slot = list_cache_slot(scope, profile, style, exposure_mode);
         self.list_for_cache[slot]
             .get_or_init(|| {
                 self.build_list_payload(
                     self.tools.iter().filter(|t| {
-                        scope.satisfies(t.required_scope()) && profile.allows(t.name())
+                        scope.satisfies(t.required_scope())
+                            && profile.allows(t.name())
+                            && (exposure_mode == ToolExposureMode::Full
+                                || profile.allows_in_compact_list(t.name()))
                     }),
                     style,
                 )
             })
             .clone()
+    }
+
+    /// 零 LLM 按需 Schema 发现：严格限制在 `(scope, profile)` 可见集合内检索，绝不泄露越权工具。
+    #[allow(clippy::too_many_arguments)]
+    pub fn describe_tools_for(
+        &self,
+        scope: SessionScope,
+        profile: ToolProfile,
+        style: ToolNamingStyle,
+        query: Option<&str>,
+        domain: Option<&str>,
+        exact_names: &[String],
+        include_schema: bool,
+        limit: usize,
+    ) -> Value {
+        let domain_lower = domain.map(|d| d.trim_end_matches('.').to_ascii_lowercase());
+        let query_tokens: Vec<String> = query
+            .map(|q| {
+                q.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.' && c != '-')
+                    .filter(|tok| !tok.is_empty())
+                    .map(|tok| tok.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let exact_canonical: Vec<&'static str> = exact_names
+            .iter()
+            .filter_map(|raw| self.resolve_canonical_name(raw))
+            .collect();
+
+        let mut visible_total = 0usize;
+        let mut domain_counts: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
+        let mut scored: Vec<(usize, usize, &Arc<dyn McpTool>)> = Vec::new();
+
+        for (idx, tool) in self.tools.iter().enumerate() {
+            let name = tool.name();
+            if !scope.satisfies(tool.required_scope()) || !profile.allows(name) {
+                continue;
+            }
+            visible_total += 1;
+            let tool_domain = name.split('.').next().unwrap_or(name);
+            *domain_counts.entry(tool_domain).or_insert(0) += 1;
+
+            if !exact_names.is_empty() && !exact_canonical.contains(&name) {
+                continue;
+            }
+            if let Some(ref d) = domain_lower {
+                if tool_domain != d && !name.to_ascii_lowercase().starts_with(d) {
+                    continue;
+                }
+            }
+            let score = if query_tokens.is_empty() {
+                1
+            } else {
+                let name_lower = name.to_ascii_lowercase();
+                let desc_lower = tool.description().to_ascii_lowercase();
+                let mut s = 0usize;
+                for tok in &query_tokens {
+                    if name_lower == *tok || tool_wire_name(name) == *tok {
+                        s += 10;
+                    } else if name_lower.contains(tok) {
+                        s += 5;
+                    } else if desc_lower.contains(tok) {
+                        s += 2;
+                    }
+                }
+                s
+            };
+            if score > 0 {
+                scored.push((score, idx, tool));
+            }
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let total_matches = scored.len();
+        let items: Vec<Value> = scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, t)| {
+                let req_scope = t.required_scope();
+                let mut obj = json!({
+                    "name": style.format_tool_name(t.name()),
+                    "canonicalName": t.name(),
+                    "requiredScope": req_scope.as_str(),
+                    "inCompactDefault": profile.allows_in_compact_list(t.name()),
+                    "description": t.description(),
+                });
+                if include_schema {
+                    obj["inputSchema"] = t.input_schema();
+                }
+                obj
+            })
+            .collect();
+
+        json!({
+            "activeProfile": profile.as_str(),
+            "activeScope": scope.as_str(),
+            "visibleTotal": visible_total,
+            "totalMatches": total_matches,
+            "returned": items.len(),
+            "availableDomains": domain_counts,
+            "tools": items,
+        })
     }
 
     /// 按名调用（兼容规范点号名与下划线线名）。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
@@ -914,7 +1188,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 98, "全量注册表应保持 98 个工具");
+        assert_eq!(reg.len(), 105, "全量注册表应保持 105 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -923,20 +1197,27 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 61);
-        assert_eq!(full_settings.len(), 62);
-        assert_eq!(full_project.len(), 94);
-        assert_eq!(full_auto.len(), 95);
-        assert_eq!(full_all.len(), 98);
+        assert_eq!(full_read.len(), 66);
+        assert_eq!(full_settings.len(), 67);
+        assert_eq!(full_project.len(), 101);
+        assert_eq!(full_auto.len(), 102);
+        assert_eq!(full_all.len(), 105);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 58);
-        assert_eq!(writer_full.len(), 83);
+        assert_eq!(writer_read.len(), 63);
+        assert_eq!(writer_full.len(), 90);
         assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
         assert!(!writer_full.contains(&"draft.record_review"));
+        assert!(writer_proj.contains(&"tools.describe"));
+        assert!(writer_proj.contains(&"tools.invoke"));
+        assert!(writer_proj.contains(&"workflow.prepare_chapter_bundle"));
+        assert!(writer_proj.contains(&"review.audit_bundle"));
+        assert!(writer_proj.contains(&"review.l9_diagnose"));
+        assert!(writer_proj.contains(&"draft.rollback_if_regressed"));
+        assert!(writer_proj.contains(&"snapshot.stage_candidate"));
         assert_eq!(
             writer_full, writer_proj,
             "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
@@ -946,17 +1227,23 @@ mod tests {
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 58);
-        assert_eq!(reviewer_full.len(), 59);
+        assert_eq!(reviewer_read.len(), 63);
+        assert_eq!(reviewer_full.len(), 64);
         assert!(reviewer_proj.contains(&"draft.record_review"));
+        assert!(reviewer_proj.contains(&"tools.describe"));
+        assert!(reviewer_proj.contains(&"tools.invoke"));
+        assert!(reviewer_proj.contains(&"review.audit_bundle"));
+        assert!(reviewer_proj.contains(&"review.l9_diagnose"));
         assert!(!reviewer_proj.contains(&"chapter.write"));
         assert!(!reviewer_proj.contains(&"draft.patch"));
+        assert!(!reviewer_proj.contains(&"draft.rollback_if_regressed"));
+        assert!(!reviewer_proj.contains(&"snapshot.stage_candidate"));
         assert!(!reviewer_proj.contains(&"ui.navigate"));
         assert!(!reviewer_proj.contains(&"ops.export_book"));
         assert!(!reviewer_proj.contains(&"review.update_anti_ai_rule"));
         assert_eq!(
             reviewer_full, reviewer_proj,
-            "Reviewer 在 Project/Full 下开放 58 个只读工具 + draft.record_review，严禁暴露 Full 专属或写/导航工具"
+            "Reviewer 在 Project/Full 下开放 62 个只读工具 + draft.record_review，严禁暴露 Full 专属或写/导航工具"
         );
         for name in &reviewer_read {
             assert_eq!(
@@ -979,8 +1266,13 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 53);
-        assert_eq!(architect_full.len(), 74);
+        assert_eq!(architect_read.len(), 56);
+        assert_eq!(architect_full.len(), 78);
+        assert!(architect_proj.contains(&"tools.describe"));
+        assert!(architect_proj.contains(&"tools.invoke"));
+        assert!(architect_proj.contains(&"workflow.prepare_chapter_bundle"));
+        assert!(architect_proj.contains(&"snapshot.stage_candidate"));
+        assert!(!architect_proj.contains(&"draft.rollback_if_regressed"));
         assert!(architect_proj.contains(&"ui.navigate"));
         assert!(architect_proj.contains(&"review.analyze_impact"));
         assert!(!architect_proj.contains(&"review.update_anti_ai_rule"));
@@ -1281,7 +1573,10 @@ mod tests {
                 .expect("wire name must resolve back to canonical");
             let scope = reg.required_scope(canonical).expect("scope");
             let ann = item["annotations"].as_object().expect("annotations object");
-            assert_eq!(ann["readOnlyHint"], json!(scope == SessionScope::Read));
+            assert_eq!(
+                ann["readOnlyHint"],
+                json!(scope == SessionScope::Read && canonical != "tools.invoke")
+            );
             assert_eq!(ann["destructiveHint"], json!(scope == SessionScope::Full));
             assert_eq!(ann["openWorldHint"], json!(false));
         }

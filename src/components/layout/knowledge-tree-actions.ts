@@ -325,6 +325,26 @@ export async function deletePageCore(params: DeletePageParams): Promise<void> {
 
   if (armedPath !== pagePath) {
     setArmedPath(pagePath)
+    if (filterType === "chapter" && isChapterPath(normalizePath(pagePath))) {
+      void import("@/lib/novel/memory")
+        .then(({ previewDeleteNovelSourceMemory }) =>
+          previewDeleteNovelSourceMemory(normalizePath(project.path), { kind: "chapter", pagePath }),
+        )
+        .then((preview) => {
+          const lp = preview?.lineagePreview
+          if (!lp?.lineageAvailable) return
+          const entities = lp.removedEntityIds.length
+          const edges = lp.removedEdgeIds.length
+          const manualEdges = lp.removedWithEndpointRelations.length
+          if (entities === 0 && edges === 0 && manualEdges === 0) return
+          toast.warning(
+            i18n.t("knowledgeTree.deleteLineageWarning", { entities, edges, manualEdges }),
+          )
+        })
+        .catch((err) => {
+          console.warn("[KnowledgeTree] delete lineage preview unavailable:", toErrorMessage(err))
+        })
+    }
     return
   }
 

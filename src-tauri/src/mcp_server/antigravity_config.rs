@@ -12,27 +12,85 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 const MANAGED_MCP_SERVER_NAMES: [&str; 3] =
     ["niko-buddy", "niko-buddy-writer", "niko-buddy-reviewer"];
 
-fn build_antigravity_server_entry(
+fn build_antigravity_server_entry_with_extra_headers(
     port: u16,
     profile: session::ToolProfile,
     trimmed_token: &str,
+    compact: bool,
+    preserved_headers: Option<&serde_json::Map<String, Value>>,
 ) -> (String, Value) {
-    let endpoint = format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str());
+    let endpoint = if compact {
+        format!(
+            "http://127.0.0.1:{port}/mcp?profile={}&compact=1",
+            profile.as_str()
+        )
+    } else {
+        format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str())
+    };
+    let mut headers = serde_json::Map::new();
+    if let Some(existing) = preserved_headers {
+        for (k, v) in existing {
+            if k.eq_ignore_ascii_case("authorization")
+                || k.eq_ignore_ascii_case("x-niko-profile")
+                || k.eq_ignore_ascii_case("x-niko-compact")
+            {
+                continue;
+            }
+            headers.insert(k.clone(), v.clone());
+        }
+    }
+    headers.insert(
+        "Authorization".to_string(),
+        Value::String(format!("Bearer {trimmed_token}")),
+    );
     let entry = json!({
         "serverUrl": endpoint,
-        "headers": {
-            "Authorization": format!("Bearer {trimmed_token}"),
-        },
+        "headers": Value::Object(headers),
         "timeoutSeconds": 600,
     });
     (endpoint, entry)
+}
+
+fn entry_requests_compact(entry: &Value) -> bool {
+    let url_compact = entry
+        .get("serverUrl")
+        .and_then(Value::as_str)
+        .is_some_and(|u| {
+            let without_frag = u.split('#').next().unwrap_or(u);
+            let Some((_, query)) = without_frag.split_once('?') else {
+                return false;
+            };
+            query.split('&').any(|pair| {
+                let Some((k, v)) = pair.split_once('=') else {
+                    return false;
+                };
+                (k.eq_ignore_ascii_case("compact") || k.eq_ignore_ascii_case("exposure"))
+                    && session::ToolExposureMode::parse_flag(v)
+                        == Some(session::ToolExposureMode::Compact)
+            })
+        });
+    if url_compact {
+        return true;
+    }
+    entry
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|headers| {
+            headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("x-niko-compact")
+                    && v.as_str().is_some_and(|raw| {
+                        session::ToolExposureMode::parse_flag(raw)
+                            == Some(session::ToolExposureMode::Compact)
+                    })
+            })
+        })
 }
 
 fn write_antigravity_mcp_entries_to_path(
     home_root: &Path,
     config_path: &Path,
     port: u16,
-    entries: &[(&str, session::ToolProfile)],
+    entries: &[(&str, session::ToolProfile, bool)],
     remove_server_names: &[&str],
     tokens: &auth::ProfileTokens,
 ) -> Result<(String, String), String> {
@@ -64,9 +122,20 @@ fn write_antigravity_mcp_entries_to_path(
     }
 
     let mut primary_endpoint = String::new();
-    for (server_name, profile) in entries {
+    for (server_name, profile, compact) in entries {
         let profile_token = tokens.token_for(*profile).trim();
-        let (endpoint, entry) = build_antigravity_server_entry(port, *profile, profile_token);
+        let existing_headers = servers_obj
+            .get(*server_name)
+            .and_then(|v| v.get("headers"))
+            .and_then(Value::as_object)
+            .cloned();
+        let (endpoint, entry) = build_antigravity_server_entry_with_extra_headers(
+            port,
+            *profile,
+            profile_token,
+            *compact,
+            existing_headers.as_ref(),
+        );
         if primary_endpoint.is_empty() {
             primary_endpoint = endpoint;
         }
@@ -86,8 +155,7 @@ fn write_antigravity_mcp_entries_to_path(
     Ok((clean_path, primary_endpoint))
 }
 
-/// 原子更新 Antigravity `mcp_config.json`（单配置模式：注入匹配 `profile` 的独立 Bearer token，
-/// 移除旧双配置受管条目，保留其余 top-level 键与其它第三方 `mcpServers`）。
+/// 原子更新 Antigravity `mcp_config.json`（单配置模式，默认非紧凑以保持向后兼容）。
 pub fn write_antigravity_mcp_config_to_path(
     home_root: &Path,
     config_path: &Path,
@@ -95,11 +163,30 @@ pub fn write_antigravity_mcp_config_to_path(
     profile: session::ToolProfile,
     tokens: &auth::ProfileTokens,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
+    write_antigravity_mcp_config_to_path_with_options(
+        home_root,
+        config_path,
+        port,
+        profile,
+        tokens,
+        false,
+    )
+}
+
+/// 原子更新 Antigravity `mcp_config.json`（单配置模式，支持可选 `&compact=1` 精简 Schema 曝光）。
+pub fn write_antigravity_mcp_config_to_path_with_options(
+    home_root: &Path,
+    config_path: &Path,
+    port: u16,
+    profile: session::ToolProfile,
+    tokens: &auth::ProfileTokens,
+    compact: bool,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
     let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
         home_root,
         config_path,
         port,
-        &[("niko-buddy", profile)],
+        &[("niko-buddy", profile, compact)],
         &["niko-buddy-writer", "niko-buddy-reviewer"],
         tokens,
     )?;
@@ -114,22 +201,45 @@ pub fn write_antigravity_mcp_config_to_path(
     })
 }
 
-/// 原子写入推荐双 Profile 配置：`niko-buddy-writer`（`writer-sub` 独立 token）+
-/// `niko-buddy-reviewer`（`reviewer` 独立 token），同时清理既有单配置受管条目 `niko-buddy`
-/// 以保证写作/审校角色强隔离与后续 Token 轮换无冲突。
+/// 原子写入推荐双 Profile 配置：`niko-buddy-writer` + `niko-buddy-reviewer`。
 pub fn write_dual_profile_antigravity_mcp_config_to_path(
     home_root: &Path,
     config_path: &Path,
     port: u16,
     tokens: &auth::ProfileTokens,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
+    write_dual_profile_antigravity_mcp_config_to_path_with_options(
+        home_root,
+        config_path,
+        port,
+        tokens,
+        false,
+    )
+}
+
+/// 原子写入推荐双 Profile 配置（支持 `&compact=1` 消除双 Profile 工具重叠与 33k token 膨胀）。
+pub fn write_dual_profile_antigravity_mcp_config_to_path_with_options(
+    home_root: &Path,
+    config_path: &Path,
+    port: u16,
+    tokens: &auth::ProfileTokens,
+    compact: bool,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
     let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
         home_root,
         config_path,
         port,
         &[
-            ("niko-buddy-writer", session::ToolProfile::WriterSub),
-            ("niko-buddy-reviewer", session::ToolProfile::Reviewer),
+            (
+                "niko-buddy-writer",
+                session::ToolProfile::WriterSub,
+                compact,
+            ),
+            (
+                "niko-buddy-reviewer",
+                session::ToolProfile::Reviewer,
+                compact,
+            ),
         ],
         &["niko-buddy"],
         tokens,
@@ -181,11 +291,12 @@ pub fn sync_existing_mcp_config_token(
         return Ok(false);
     };
 
-    let mut to_sync: Vec<(&str, session::ToolProfile)> = Vec::new();
+    let mut to_sync: Vec<(&str, session::ToolProfile, bool)> = Vec::new();
     for server_name in MANAGED_MCP_SERVER_NAMES {
         if let Some(entry) = servers.get(server_name) {
             let profile = resolve_existing_entry_profile(server_name, entry)?;
-            to_sync.push((server_name, profile));
+            let compact = entry_requests_compact(entry);
+            to_sync.push((server_name, profile, compact));
         }
     }
     if to_sync.is_empty() {

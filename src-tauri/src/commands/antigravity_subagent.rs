@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 use crate::agent_gate::active_gate_project_root;
 use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
@@ -62,6 +62,8 @@ const MAX_STDERR_SUMMARY_CHARS: usize = 2_000;
 const MAX_FALLBACK_TEXT_CHARS: usize = 4_000;
 const PRE_CANCEL_TTL: Duration = Duration::from_secs(60);
 const MAX_PRE_CANCEL_ENTRIES: usize = 256;
+pub(crate) const MAX_CONCURRENT_SUBAGENTS: usize = 3;
+pub(crate) const SUBAGENT_DEPTH_ENV_VAR: &str = "NIKO_BUDDY_SUBAGENT_DEPTH";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -516,10 +518,19 @@ struct SubagentRegistryInner {
     pre_cancelled: HashMap<String, Instant>,
 }
 
-/// 运行中 Antigravity 子智能体注册表（按 `run_id` 追踪取消信号、预取消墓碑与进程树句柄）。
-#[derive(Default)]
+/// 运行中 Antigravity 子智能体注册表（按 `run_id` 追踪取消信号、预取消墓碑、并发信号量与进程树句柄）。
 pub struct AntigravitySubagentState {
     inner: Mutex<SubagentRegistryInner>,
+    concurrency: Arc<Semaphore>,
+}
+
+impl Default for AntigravitySubagentState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(SubagentRegistryInner::default()),
+            concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBAGENTS)),
+        }
+    }
 }
 
 impl std::fmt::Debug for AntigravitySubagentState {
@@ -880,6 +891,16 @@ async fn do_antigravity_subagent_run_inner(
     input: AntigravitySubagentRunInput<'_>,
     bin_override: Option<&Path>,
 ) -> Result<AntigravitySubagentResult, String> {
+    if std::env::var(SUBAGENT_DEPTH_ENV_VAR)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .is_some_and(|depth| depth >= 1)
+    {
+        return Err(
+            "[antigravity_subagent] nested subagent recursion is blocked (NIKO_BUDDY_SUBAGENT_DEPTH >= 1)"
+                .to_string(),
+        );
+    }
     let canonical_role = normalize_subagent_role(input.role.as_deref())?;
     let (clean_task, clean_context) =
         validate_task_and_context(&input.task, input.context_excerpt.as_deref())?;
@@ -891,6 +912,16 @@ async fn do_antigravity_subagent_run_inner(
     }
     let use_sandbox = true;
     let effective_timeout_secs = clamp_timeout_secs(input.timeout_secs);
+    let _concurrency_permit = input
+        .state
+        .concurrency
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            format!(
+                "[antigravity_subagent] too many concurrent subagent runs (limit: {MAX_CONCURRENT_SUBAGENTS}); wait for an active delegation to finish"
+            )
+        })?;
     let mut registration = clean_run_id
         .map(|id| input.state.register(id))
         .transpose()?;
@@ -937,6 +968,7 @@ async fn do_antigravity_subagent_run_inner(
     let merged_no_proxy = merge_loopback_no_proxy(env_info.no_proxy.as_deref());
     cmd.env("NO_PROXY", &merged_no_proxy);
     cmd.env("no_proxy", &merged_no_proxy);
+    cmd.env(SUBAGENT_DEPTH_ENV_VAR, "1");
     if let Some(path_env) = run_cancellable(child_path_env(), registration.as_mut()).await? {
         cmd.env("PATH", path_env);
     }

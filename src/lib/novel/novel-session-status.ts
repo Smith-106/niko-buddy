@@ -73,7 +73,7 @@ import {
 } from "./pipeline/novel-session-status-lifecycle-helpers"
 import {
   computeStatusCasRetryDelayMs, isStatusCasConflictError, MAX_STATUS_CAS_RETRIES,
-  mergeConcurrentStatusUpdates,
+  mergeConcurrentStatusUpdates, runWithCasConflictRetry,
 } from "./pipeline/novel-session-status-merge"
 export { isStatusCasConflictError, MAX_STATUS_CAS_RETRIES, mergeConcurrentStatusUpdates }
 
@@ -715,29 +715,31 @@ export async function mergeNovelSessionStatusAtomically(
   return merged ?? localStatus
 }
 
-export async function startDeepChapterSession(
-  input: DeepChapterSessionInput,
-): Promise<NovelSessionStatus> {
-  return withSessionStatusLock(input.projectPath, () => startDeepChapterSessionWithinLock(input))
+async function runWithStatusCasRetryLoop<T>(projectPath: string, actionLabel: string, task: () => Promise<T>): Promise<T> {
+  return withSessionStatusLock(projectPath, () =>
+    runWithCasConflictRetry(novelSessionStatusPath(projectPath), actionLabel, task, toErrorMessage),
+  )
 }
 
-async function startDeepChapterSessionWithinLock(
-  input: DeepChapterSessionInput,
-): Promise<NovelSessionStatus> {
+export async function startDeepChapterSession(input: DeepChapterSessionInput): Promise<NovelSessionStatus> {
+  // resumeCheckpoint 涉及 [draft, status] 两文件 R4 原子事务，发生外部竞写时必须 fail-closed 拒写。
+  if (input.resumeCheckpoint) {
+    return withSessionStatusLock(input.projectPath, () => startDeepChapterSessionWithinLock(input))
+  }
+  return runWithStatusCasRetryLoop(input.projectPath, "启动深章会话", () => startDeepChapterSessionWithinLock(input))
+}
+
+async function startDeepChapterSessionWithinLock(input: DeepChapterSessionInput): Promise<NovelSessionStatus> {
   const now = new Date().toISOString()
   const loaded = await loadNovelSessionStatusDetailed(input.projectPath, true)
   if (loaded.unsupportedSchemaVersion !== undefined) {
     throw new Error(`[novel-session-status] status.json 使用不受支持的 schema_version=${loaded.unsupportedSchemaVersion}，拒绝启动新会话覆盖（${novelSessionStatusPath(input.projectPath)}）`)
   }
   if (loaded.corrupt && loaded.corrupt.preservedTo === null) {
-    throw new Error(
-      `[novel-session-status] 拒绝覆盖未保全的损坏 status.json（${novelSessionStatusPath(input.projectPath)}）：preservation failed`,
-    )
+    throw new Error(`[novel-session-status] 拒绝覆盖未保全的损坏 status.json（${novelSessionStatusPath(input.projectPath)}）：preservation failed`)
   }
   const existing = loaded.status
-  const sessionId = canReuseExistingSession(existing, input)
-    ? existing.session_id
-    : createNovelSessionId(new Date(now))
+  const sessionId = canReuseExistingSession(existing, input) ? existing.session_id : createNovelSessionId(new Date(now))
   const createdAt = canReuseExistingSession(existing, input) ? existing.created_at : now
   const draftPath = novelDraftArtifactPath(input.projectPath, input.conversationId)
   const next = createBaseStatus(input, sessionId, createdAt, draftPath, existing)
@@ -750,13 +752,8 @@ async function startDeepChapterSessionWithinLock(
     if (loaded.raw === undefined) throw new Error("Missing expected bytes for resumed session")
     const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
     const prepared = await prepareDraftWrites(
-      input,
-      sessionId,
-      "pending",
-      input.resumeCheckpoint,
-      input.resumeCheckpoint.reviewResults ?? [],
-      { decisionGates: input.resumeCheckpoint.decisionGates },
-      baseline,
+      input, sessionId, "pending", input.resumeCheckpoint,
+      input.resumeCheckpoint.reviewResults ?? [], { decisionGates: input.resumeCheckpoint.decisionGates }, baseline,
     )
     next.draft.file_path = prepared.filePath
     next.decision_gates = cloneDecisionGates(input.resumeCheckpoint.decisionGates)
@@ -768,36 +765,21 @@ async function startDeepChapterSessionWithinLock(
   return next
 }
 
-export async function persistDeepChapterCheckpoint(
-  input: PersistDeepChapterCheckpointInput,
-): Promise<NovelSessionStatus> {
-  return withSessionStatusLock(input.projectPath, () => persistDeepChapterCheckpointWithinLock(input))
+export async function persistDeepChapterCheckpoint(input: PersistDeepChapterCheckpointInput): Promise<NovelSessionStatus> {
+  return runWithStatusCasRetryLoop(input.projectPath, "保存深章检查点", () => persistDeepChapterCheckpointWithinLock(input))
 }
 
-async function persistDeepChapterCheckpointWithinLock(
-  input: PersistDeepChapterCheckpointInput,
-): Promise<NovelSessionStatus> {
+async function persistDeepChapterCheckpointWithinLock(input: PersistDeepChapterCheckpointInput): Promise<NovelSessionStatus> {
   const loaded = await loadNovelSessionStatusForWrite(input.projectPath, "persist checkpoint")
   const existing = loaded.status
   const now = new Date().toISOString()
   const base = isSameSessionBase(existing, input.sessionId)
     ? existing
-    : createBaseStatus(
-      input,
-      input.sessionId,
-      now,
-      novelDraftArtifactPath(input.projectPath, input.conversationId),
-      existing,
-    )
+    : createBaseStatus(input, input.sessionId, now, novelDraftArtifactPath(input.projectPath, input.conversationId), existing)
   const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
   const prepared = await prepareDraftWrites(
-    input,
-    input.sessionId,
-    "pending",
-    input.checkpoint,
-    input.checkpoint.reviewResults ?? [],
-    { decisionGates: input.checkpoint.decisionGates },
-    baseline,
+    input, input.sessionId, "pending", input.checkpoint,
+    input.checkpoint.reviewResults ?? [], { decisionGates: input.checkpoint.decisionGates }, baseline,
   )
   const next = buildLifecycleStatus(base, buildCheckpointOverrides(input, prepared.filePath, base, now))
   await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, prepared.files, true, loaded.raw)

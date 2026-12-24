@@ -107,7 +107,8 @@ export function slopReportToText(report: SlopReport): string {
     report.tier1Hits.length > 0 ||
     report.tier2Hits.length > 0 ||
     report.tier3Hits.length > 0
-  if (!hasHits && report.slopPenalty < 5) return ""
+  const overcorrectionHits = report.overcorrectionHits ?? []
+  if (!hasHits && report.slopPenalty < 5 && overcorrectionHits.length === 0) return ""
 
   const lines: string[] = []
   lines.push(`机械 slop 检测 (penalty ${report.slopPenalty.toFixed(1)}/10)`)
@@ -128,6 +129,11 @@ export function slopReportToText(report: SlopReport): string {
   }
   if (report.transitionOpenerRatio > TRANSITION_OPENER_THRESHOLD) {
     lines.push(`- 段落转折词开头过多 (${(report.transitionOpenerRatio * 100).toFixed(0)}%)`)
+  }
+  if (overcorrectionHits.length > 0) {
+    const ocPenalty = (report.overcorrectionPenalty ?? 0).toFixed(1)
+    const details = overcorrectionHits.slice(0, 3).map((h) => h.detail).join("；")
+    lines.push(`- 反矫枉过正提示 (+${ocPenalty}): ${details}`)
   }
   return lines.join("\n")
 }

@@ -185,6 +185,12 @@ describe("A19 机械层中文 slop 检测器 (借鉴点 #1, 零 LLM 纯正则+�
     expect(text).toContain("机械句式")
   })
 
+  it("W1-4: slopReportToText 消费 overcorrectionHits 输出反矫枉过正提示", () => {
+    const report = slopScore("他停下。风冷。夜深。灯灭。雪落。路断。这或许就是成长的代价。")
+    const text = slopReportToText(report)
+    expect(text).toContain("反矫枉过正提示")
+  })
+
   it("ISS-20260802-001: detects the deferred Tier 1/2/3 Chinese lexicons", () => {
     const report = slopScore("值得一提的是，不难发现，综上所述，总而言之。赋能抓手依赖底层逻辑和颗粒度。确保这件事至关重要，提供全方位支持。")
     expect(report.tier1Hits.map((hit) => hit.kw)).toEqual(expect.arrayContaining([

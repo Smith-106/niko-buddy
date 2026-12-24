@@ -1,11 +1,13 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from "react"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import {
   AlertTriangle,
   FileText,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Save,
   Trash2,
   X,
@@ -14,10 +16,15 @@ import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { deleteFile, readFile, writeFile } from "@/commands/fs"
 import { WikiReader } from "@/components/editor/wiki-reader"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { useWikiStore } from "@/stores/wiki-store"
-import { loadMemoryCenterData } from "@/lib/novel/memory"
+import { loadMemoryCenterData, previewDeleteNovelSourceMemory } from "@/lib/novel/memory"
 import type { MemoryCenterSnapshotCard } from "@/lib/novel/memory"
+type DeleteLineagePreview = NonNullable<
+  Awaited<ReturnType<typeof previewDeleteNovelSourceMemory>>["lineagePreview"]
+>
+import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -250,6 +257,123 @@ function useMemoryCenterAsyncAndRaf() {
   return { mountedRef, refreshTokenRef, detailTokenRef, scheduleRaf }
 }
 
+function useDeleteSnapshotLineagePreview(
+  projectPath: string | undefined,
+  pendingDelete: { kind: "snapshot" | "file"; chapterNumber?: number } | null,
+): DeleteLineagePreview | null {
+  const [preview, setPreview] = useState<DeleteLineagePreview | null>(null)
+  useEffect(() => {
+    if (!projectPath || !pendingDelete || pendingDelete.kind !== "snapshot" || !pendingDelete.chapterNumber || pendingDelete.chapterNumber <= 0) {
+      setPreview(null)
+      return
+    }
+    let cancelled = false
+    void previewDeleteNovelSourceMemory(projectPath, {
+      kind: "chapter",
+      pagePath: `${projectPath}/wiki/chapters/chapter-${pendingDelete.chapterNumber}.md`,
+      content: `chapter_number: ${pendingDelete.chapterNumber}`,
+    })
+      .then((res) => {
+        if (!cancelled) setPreview(res.lineagePreview ?? null)
+      })
+      .catch((err) => {
+        console.warn("[MemoryCenter] delete lineage preview unavailable:", toErrorMessage(err))
+        if (!cancelled) setPreview(null)
+      })
+    return () => { cancelled = true }
+  }, [projectPath, pendingDelete])
+  return preview
+}
+
+function useStagedMemoryRebuildAction(params: {
+  projectPath: string | undefined
+  refresh: () => Promise<void>
+  bumpDataVersion: () => void
+  setError: (msg: string | null) => void
+  setStatusMessage: (msg: string) => void
+  t: TFunction
+}) {
+  const { projectPath, refresh, bumpDataVersion, setError, setStatusMessage, t } = params
+  const [rebuilding, setRebuilding] = useState(false)
+
+  const handleStagedRebuild = useCallback(async () => {
+    if (!projectPath || rebuilding) return
+    const confirmed = await requestConfirm(t("novel.memoryCenter.rebuildConfirm"))
+    if (!confirmed) return
+    setRebuilding(true)
+    setError(null)
+    setStatusMessage(t("novel.memoryCenter.rebuilding"))
+    try {
+      const { rebuildFromCommittedSnapshotStaged } = await import("@/lib/novel/chapter")
+      const result = await rebuildFromCommittedSnapshotStaged(projectPath, { resume: true })
+      bumpDataVersion()
+      await refresh()
+      setStatusMessage(
+        t("novel.memoryCenter.rebuildSuccess", {
+          chapters: result.processedChapters,
+          projections: result.rebuiltProjectionIds.length,
+        }),
+      )
+    } catch (err) {
+      setStatusMessage("")
+      setError(formatOperationError(t, err))
+    } finally {
+      setRebuilding(false)
+    }
+  }, [bumpDataVersion, projectPath, rebuilding, refresh, setError, setStatusMessage, t])
+
+  return { rebuilding, handleStagedRebuild }
+}
+
+const MemoryCenterHeaderActions = memo(function MemoryCenterHeaderActions({
+  hasDetail,
+  loading,
+  rebuilding,
+  canRebuild,
+  onCloseDetail,
+  onRefresh,
+  onStagedRebuild,
+  t,
+}: {
+  hasDetail: boolean
+  loading: boolean
+  rebuilding: boolean
+  canRebuild: boolean
+  onCloseDetail: () => void
+  onRefresh: () => void
+  onStagedRebuild: () => void
+  t: (key: string, opts?: Record<string, unknown>) => string
+}) {
+  if (hasDetail) {
+    return (
+      <Button id="memory-center-close-detail" size="sm" variant="outline" onClick={onCloseDetail}>
+        <X className="mr-1.5 h-3.5 w-3.5" />
+        {t("novel.memoryCenter.closeDetail")}
+      </Button>
+    )
+  }
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      {canRebuild ? (
+        <Button
+          id="memory-center-staged-rebuild"
+          size="sm"
+          variant="outline"
+          onClick={onStagedRebuild}
+          disabled={loading || rebuilding}
+        >
+          <RotateCcw className={`mr-1.5 h-3.5 w-3.5 ${rebuilding ? "animate-spin" : ""}`} />
+          {rebuilding ? t("novel.memoryCenter.rebuilding") : t("novel.memoryCenter.rebuildAction")}
+        </Button>
+      ) : null}
+      <Button size="sm" variant="outline" onClick={onRefresh} disabled={loading || rebuilding}>
+        <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+        {t("novel.memoryCenter.refresh")}
+      </Button>
+    </div>
+  )
+})
+
 export function MemoryCenterView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -474,14 +598,15 @@ export function MemoryCenterView() {
   const handleCloseDelete = useCallback(() => setPendingDelete(null), [])
   const handleConfirmDelete = useCallback(() => { void confirmDelete() }, [confirmDelete])
   const handleCloseSnapshotEditor = useCallback(() => { setSnapshotEditorNumber(null); void refresh() }, [refresh])
+  const deleteLineagePreview = useDeleteSnapshotLineagePreview(project?.path, pendingDelete)
+  const { rebuilding, handleStagedRebuild } = useStagedMemoryRebuildAction({
+    projectPath: project?.path, refresh, bumpDataVersion, setError, setStatusMessage, t,
+  })
+  const handleRefreshClick = useCallback(() => { void refresh() }, [refresh])
+  const handleStagedRebuildClick = useCallback(() => { void handleStagedRebuild() }, [handleStagedRebuild])
 
   if (loading && selectedMemoryCenterEntry && !detailView) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-        {t("novel.memoryCenter.loading")}
-      </div>
-    )
+    return <div className="flex h-full items-center justify-center text-sm text-muted-foreground"><RefreshCw className="mr-2 h-4 w-4 animate-spin" />{t("novel.memoryCenter.loading")}</div>
   }
 
   return (
@@ -491,44 +616,20 @@ export function MemoryCenterView() {
           <h1 className="text-sm font-semibold">{detailView?.title ?? t("novel.memoryCenter.title")}</h1>
           <p className="mt-1 text-xs text-muted-foreground">{detailView?.description ?? t("novel.memoryCenter.nextStepEmpty")}</p>
         </div>
-        {detailView ? (
-          <Button id="memory-center-close-detail" size="sm" variant="outline" onClick={closeDetail}>
-            <X className="mr-1.5 h-3.5 w-3.5" />
-            {t("novel.memoryCenter.closeDetail")}
-          </Button>
-        ) : (
-          <Button size="sm" variant="outline" onClick={() => void refresh()} disabled={loading}>
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {t("novel.memoryCenter.refresh")}
-          </Button>
-        )}
+        <MemoryCenterHeaderActions hasDetail={Boolean(detailView)} loading={loading} rebuilding={rebuilding} canRebuild={Boolean(project?.path)} onCloseDetail={closeDetail} onRefresh={handleRefreshClick} onStagedRebuild={handleStagedRebuildClick} t={t} />
       </div>
 
       <div ref={scrollContainerRef} className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4">
-        {error ? (
-          <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>
-        ) : null}
-        {statusMessage ? (
-          <div className="mb-4 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm text-success-foreground">{statusMessage}</div>
-        ) : null}
+        {error ? <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div> : null}
+        {statusMessage ? <div className="mb-4 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm text-success-foreground">{statusMessage}</div> : null}
+        {project?.path ? <StagedSnapshotsPanel open={true} projectPath={project.path} testIdPrefix="memory-center" onOpenSnapshotIngest={() => useWikiStore.getState().setActiveView("antigravityAcp")} className="mb-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs" /> : null}
 
         {!selectedMemoryCenterEntry ? (
           <MemoryCenterEmptyState t={t} onGoToWriting={handleGoToWriting} />
         ) : detailView ? (
-          <MemoryCenterDetailPanel
-            detailView={detailView}
-            onOpenSnapshot={openSnapshotDetail}
-            onEditSnapshot={setSnapshotEditorNumber}
-            onDeleteSnapshot={requestDeleteSnapshot}
-            onSaveMarkdown={handleSaveMarkdown}
-            onDeleteMarkdown={requestDeleteMarkdown}
-            t={t}
-          />
+          <MemoryCenterDetailPanel detailView={detailView} onOpenSnapshot={openSnapshotDetail} onEditSnapshot={setSnapshotEditorNumber} onDeleteSnapshot={requestDeleteSnapshot} onSaveMarkdown={handleSaveMarkdown} onDeleteMarkdown={requestDeleteMarkdown} t={t} />
         ) : (
-          <div className="flex min-h-full flex-1 items-center justify-center text-sm text-muted-foreground">
-            <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-            {t("novel.memoryCenter.loading")}
-          </div>
+          <div className="flex min-h-full flex-1 items-center justify-center text-sm text-muted-foreground"><RefreshCw className="mr-2 h-4 w-4 animate-spin" />{t("novel.memoryCenter.loading")}</div>
         )}
       </div>
       {snapshotEditorNumber !== null && project ? (
@@ -536,14 +637,7 @@ export function MemoryCenterView() {
           <SnapshotViewer projectPath={project.path} chapterNumber={snapshotEditorNumber} onClose={handleCloseSnapshotEditor} />
         </Suspense>
       ) : null}
-      <DeleteMemoryConfirmDialog
-        open={pendingDelete !== null}
-        title={pendingDelete?.title ?? ""}
-        deleting={deleting}
-        onCancel={handleCloseDelete}
-        onConfirm={handleConfirmDelete}
-        t={t}
-      />
+      <DeleteMemoryConfirmDialog open={pendingDelete !== null} title={pendingDelete?.title ?? ""} deleting={deleting} lineagePreview={deleteLineagePreview} onCancel={handleCloseDelete} onConfirm={handleConfirmDelete} t={t} />
     </div>
   )
 }
@@ -711,6 +805,7 @@ const DeleteMemoryConfirmDialog = memo(function DeleteMemoryConfirmDialog({
   open,
   title,
   deleting,
+  lineagePreview,
   onCancel,
   onConfirm,
   t,
@@ -718,6 +813,7 @@ const DeleteMemoryConfirmDialog = memo(function DeleteMemoryConfirmDialog({
   open: boolean
   title: string
   deleting: boolean
+  lineagePreview: DeleteLineagePreview | null
   onCancel: () => void
   onConfirm: () => void
   t: (key: string, opts?: Record<string, unknown>) => string
@@ -781,6 +877,24 @@ const DeleteMemoryConfirmDialog = memo(function DeleteMemoryConfirmDialog({
           <p className="text-sm leading-6 text-foreground">
             {t("novel.memoryCenter.deleteConfirmBody")}
           </p>
+          {lineagePreview?.lineageAvailable
+            && (lineagePreview.removedEntityIds.length > 0
+              || lineagePreview.removedEdgeIds.length > 0
+              || lineagePreview.removedWithEndpointRelations.length > 0) ? (
+            <div
+              data-testid="delete-lineage-preview"
+              className="mt-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-5 text-foreground"
+            >
+              <div className="font-medium">{t("novel.memoryCenter.deleteLineageTitle")}</div>
+              <div className="mt-1 text-muted-foreground">
+                {t("novel.memoryCenter.deleteLineageSummary", {
+                  entities: lineagePreview.removedEntityIds.length,
+                  edges: lineagePreview.removedEdgeIds.length,
+                  manualEdges: lineagePreview.removedWithEndpointRelations.length,
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
         <div className="flex justify-end gap-2 border-t px-4 py-3">
           <Button type="button" variant="outline" disabled={deleting} onClick={onCancel}>

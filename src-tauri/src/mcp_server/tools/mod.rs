@@ -25,6 +25,7 @@ mod batch_export;
 mod canon;
 mod direct_write;
 mod drafts;
+mod meta_and_l9;
 mod pipeline_write;
 mod planning_read;
 mod read_novel;
@@ -48,6 +49,11 @@ pub use canon::{CanonEpisodesTool, CanonFactsKnownByTool, CanonQueryTool};
 pub use direct_write::{ChapterWriteDirectTool, MemoryWriteTool, UndoLastTool};
 pub use drafts::{
     DraftDiffTool, DraftListTool, DraftReadTool, GateCheckMechanicalTool, RulesGetTool,
+};
+pub use meta_and_l9::{
+    DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
+    SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
+    WorkflowPrepareChapterBundleTool,
 };
 pub use pipeline_write::{
     ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool, GateRunTool, PipelineRunChapterTool,
@@ -155,6 +161,14 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
     r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
     register_steward_tools(&mut r);
+    // 零 LLM 懒加载发现与安全代理执行、单往返组合、Track L9 诊断、单调草稿回滚与快照暂存工具（5 Read + 2 Project）
+    r.register(Arc::new(ToolsDescribeTool));
+    r.register(Arc::new(ToolsInvokeTool));
+    r.register(Arc::new(WorkflowPrepareChapterBundleTool));
+    r.register(Arc::new(ReviewAuditBundleTool));
+    r.register(Arc::new(ReviewL9DiagnoseTool));
+    r.register(Arc::new(DraftRollbackIfRegressedTool));
+    r.register(Arc::new(SnapshotStageCandidateTool));
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -208,6 +222,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "review.update_anti_ai_rule",
             "ops.export_book",
             "ui.navigate",
+            "draft.rollback_if_regressed",
+            "snapshot.stage_candidate",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );

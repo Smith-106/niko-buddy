@@ -811,6 +811,15 @@ function collectSlopAndPinpointSignals(
       suggestion: "复核高频禁用词与机械句式，必要时定点替换",
     })
   }
+  if (slopReport.overcorrectionHits?.length) {
+    const ocPenalty = (slopReport.overcorrectionPenalty ?? 0).toFixed(1)
+    const excerpts = slopReport.overcorrectionHits.slice(0, 3).map((h) => `${h.detail}（${h.excerpt}）`).join("；")
+    p1ReviewResults.push({
+      severity: "info", type: "anti_ai", evidence: excerpts, relatedMemory: "",
+      message: `反矫枉过正提示 (+${ocPenalty}): 检测到 ${slopReport.overcorrectionHits.length} 处过度碎句或说教金句收尾`,
+      suggestion: "保持自然句长起伏，避免机械拆碎短句或段尾抽象升华",
+    })
+  }
 
   // 2) Pinpoint 静态定位命中（含 1-based 行列号 + 偏移 + 上下文片段）
   const deAiDetection = tieredDeAiTable

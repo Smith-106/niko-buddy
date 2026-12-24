@@ -39,7 +39,7 @@ use super::http_guards::{
 };
 use super::state_bridge::StateQuery;
 use super::trusted_workspaces::{clean_display_path, strip_verbatim_prefix};
-use super::{auth, session, ServerState};
+use super::{session, ServerState};
 
 /// 单次剪藏请求体硬上限（2 MiB）。
 pub const CLIPPER_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -196,7 +196,7 @@ fn verify_clipper_guards(
     }
 
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let Some(profile) = auth::authenticate_authorization(auth_header, &state.tokens) else {
+    let Some(verified) = state.authenticate_bearer(auth_header, now) else {
         if let Some(retry_after) = state.rate_limiter.record_auth_failure(now) {
             log::warn!("[clipper] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}");
             return Err(Box::new(attach_cors(
@@ -214,6 +214,7 @@ fn verify_clipper_guards(
             origin.as_deref(),
         ));
     };
+    let profile = verified.token_profile;
     state.rate_limiter.record_auth_success();
     Ok((profile, origin))
 }
