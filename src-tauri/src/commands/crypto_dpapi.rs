@@ -6,8 +6,10 @@
 //! `CryptUnprotectData` with fixed domain-separation entropy so that fallback secrets
 //! cannot be decrypted by other OS users or copied across machines.
 
+#[cfg(windows)]
 use base64::Engine as _;
 
+#[cfg(windows)]
 pub(crate) const DPAPI_PREFIX_V3: &str = "enc::v3::";
 
 /// Returns `true` on Windows where current-user DPAPI is natively available.
@@ -19,23 +21,24 @@ pub(crate) fn is_dpapi_supported() -> bool {
 ///
 /// Empty plaintext passes through as an empty string on Windows; non-Windows targets
 /// fail closed with `"dpapi_unsupported_platform"`.
+#[cfg(windows)]
 pub(crate) fn dpapi_encrypt_secret(plaintext: &str) -> Result<String, String> {
-    if !is_dpapi_supported() {
-        return Err("dpapi_unsupported_platform".to_string());
-    }
     if plaintext.is_empty() {
         return Ok(String::new());
     }
-    let encrypted = dpapi_protect_bytes(plaintext.as_bytes())?;
+    let encrypted = win_dpapi::protect_bytes(plaintext.as_bytes())?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&encrypted);
     Ok(format!("{DPAPI_PREFIX_V3}{b64}"))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn dpapi_encrypt_secret(_plaintext: &str) -> Result<String, String> {
+    Err("dpapi_unsupported_platform".to_string())
+}
+
 /// Decrypts an `enc::v3::<base64>` payload protected by [`dpapi_encrypt_secret`].
+#[cfg(windows)]
 pub(crate) fn dpapi_decrypt_secret(ciphertext: &str) -> Result<String, String> {
-    if !is_dpapi_supported() {
-        return Err("dpapi_unsupported_platform".to_string());
-    }
     let encoded = ciphertext
         .strip_prefix(DPAPI_PREFIX_V3)
         .ok_or_else(|| "dpapi_invalid_prefix: expected enc::v3::".to_string())?;
@@ -48,27 +51,12 @@ pub(crate) fn dpapi_decrypt_secret(ciphertext: &str) -> Result<String, String> {
     if raw_cipher.is_empty() {
         return Err("dpapi_empty_ciphertext".to_string());
     }
-    let plain_bytes = dpapi_unprotect_bytes(&raw_cipher)?;
+    let plain_bytes = win_dpapi::unprotect_bytes(&raw_cipher)?;
     String::from_utf8(plain_bytes).map_err(|_| "dpapi_invalid_utf8".to_string())
 }
 
-#[cfg(windows)]
-fn dpapi_protect_bytes(plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    win_dpapi::protect_bytes(plaintext)
-}
-
-#[cfg(windows)]
-fn dpapi_unprotect_bytes(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-    win_dpapi::unprotect_bytes(ciphertext)
-}
-
 #[cfg(not(windows))]
-fn dpapi_protect_bytes(_plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    Err("dpapi_unsupported_platform".to_string())
-}
-
-#[cfg(not(windows))]
-fn dpapi_unprotect_bytes(_ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_decrypt_secret(_ciphertext: &str) -> Result<String, String> {
     Err("dpapi_unsupported_platform".to_string())
 }
 

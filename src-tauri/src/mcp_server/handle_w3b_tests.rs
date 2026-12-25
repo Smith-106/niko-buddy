@@ -139,3 +139,95 @@ async fn w3c10_handle_poisoned_running_accessors_recover_state() {
 
     handle.stop();
 }
+
+#[tokio::test]
+async fn handle_port_persistence_clipper_allowlist_cache_and_zero_delay_swap() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-handle-w3b-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let handle = McpServerHandle::default();
+    handle.set_configured_port_memory(46222);
+    assert_eq!(handle.configured_port(), 46222);
+    assert_eq!(handle.port_source(), McpPortSource::Persisted);
+
+    let (def_port, def_src) =
+        handle.hydrate_from_startup_config(None, &McpStartupConfig::default());
+    assert_eq!(def_port, DEFAULT_PORT);
+    assert_eq!(def_src, McpPortSource::Default);
+
+    // Non-file entry at mcp-server-port.json returns None.
+    let port_path = dir.join(MCP_SERVER_PORT_FILENAME);
+    std::fs::create_dir_all(&port_path).expect("dir as port file");
+    assert_eq!(read_persisted_port_opt(&dir), None);
+    let _ = std::fs::remove_dir_all(&port_path);
+
+    // Non-directory app_data_dir fails write_persisted_port.
+    let blocker = dir.join("not-a-dir");
+    std::fs::write(&blocker, b"x").expect("write blocker");
+    assert!(write_persisted_port(&blocker, 46333).is_err());
+
+    #[cfg(unix)]
+    {
+        let target = dir.join("real-port.json");
+        std::fs::write(&target, r#"{"version":1,"port":46444}"#).expect("write target");
+        std::os::unix::fs::symlink(&target, &port_path).expect("symlink port file");
+        assert_eq!(read_persisted_port_opt(&dir), None);
+        assert!(write_persisted_port(&dir, 46444).is_err());
+        let _ = std::fs::remove_file(&port_path);
+    }
+
+    // shared_clipper_allowlist caches valid load and clears slot on load_failed.
+    let store1 = handle.shared_clipper_allowlist(&dir);
+    let store2 = handle.shared_clipper_allowlist(&dir);
+    assert!(Arc::ptr_eq(&store1, &store2));
+
+    let corrupt_dir = dir.join("corrupt-allowlist");
+    std::fs::create_dir_all(&corrupt_dir).expect("mkdir corrupt");
+    std::fs::write(
+        corrupt_dir.join(super::super::clipper_auth::CLIPPER_ALLOWED_EXTENSIONS_FILENAME),
+        "{broken-json",
+    )
+    .expect("write corrupt");
+    let failed_store = handle.shared_clipper_allowlist(&corrupt_dir);
+    assert!(failed_store.is_load_failed());
+    std::fs::remove_file(
+        corrupt_dir.join(super::super::clipper_auth::CLIPPER_ALLOWED_EXTENSIONS_FILENAME),
+    )
+    .expect("remove corrupt");
+    let recovered = handle.shared_clipper_allowlist(&corrupt_dir);
+    assert!(!recovered.is_load_failed());
+
+    // swap_with_deferred_stop covers both Duration::ZERO and non-zero delay branches.
+    let tokens = auth::ProfileTokens {
+        writer_sub: "swap-writer-token-0001".to_string(),
+        reviewer: "swap-reviewer-token-0002".to_string(),
+        architect: "swap-architect-token-0003".to_string(),
+        full_legacy: "swap-full-legacy-token-0004".to_string(),
+    };
+    let s1 =
+        crate::mcp_server::start_headless_for_test(tokens.clone(), session::SessionScope::Read)
+            .await
+            .expect("s1");
+    let s2 =
+        crate::mcp_server::start_headless_for_test(tokens.clone(), session::SessionScope::Read)
+            .await
+            .expect("s2");
+    let s3 = crate::mcp_server::start_headless_for_test(tokens, session::SessionScope::Read)
+        .await
+        .expect("s3");
+    let p2 = s2.port;
+    let p3 = s3.port;
+    handle.replace(Some(s1));
+    handle.swap_with_deferred_stop(s2, std::time::Duration::ZERO);
+    assert_eq!(handle.port(), Some(p2));
+    handle.swap_with_deferred_stop(s3, std::time::Duration::from_millis(15));
+    assert_eq!(handle.port(), Some(p3));
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    handle.stop();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

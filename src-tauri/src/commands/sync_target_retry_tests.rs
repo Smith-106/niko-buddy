@@ -1015,3 +1015,314 @@ fn bug02_timemachine_rejects_tampered_zip_slip_and_non_zip_legacy_remote_snapsho
         "{nonzip_err}"
     );
 }
+
+#[test]
+fn retry_policy_reqwest_errors_blocks_snapshot_edges_inspect_and_copy_dir() {
+    let default_policy = RetryPolicy::default();
+    assert_eq!(default_policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+    assert_eq!(default_policy.base_delay_ms, DEFAULT_RETRY_BASE_DELAY_MS);
+
+    test_runtime().block_on(async {
+        // Non-zero backoff exercises the real tokio::time::sleep(delay) path.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let a_ref = Arc::clone(&attempts);
+        let res = retry_async_with_backoff(2, 1, move |n| {
+            let c = Arc::clone(&a_ref);
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                if n == 1 {
+                    RetryStep::Retry("retry-once")
+                } else {
+                    RetryStep::Done("ok-after-sleep")
+                }
+            }
+        })
+        .await;
+        assert_eq!(res, Ok("ok-after-sleep"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        // is_retryable_reqwest_error: builder error -> false; connection refused -> true.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let builder_err = client.get("http://[::1").send().await.unwrap_err();
+        assert!(!is_retryable_reqwest_error(&builder_err));
+
+        let free_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let connect_err = client
+            .get(format!("http://127.0.0.1:{free_port}/unreachable"))
+            .timeout(Duration::from_millis(500))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(is_retryable_reqwest_error(&connect_err));
+    });
+
+    let tmp = TempTestDir::new("retry-edge-guards");
+
+    // 1) ZIP edge cases: directory entry, duplicate state file, invalid UTF-8, multi-bucket without status.json.
+    let dir_and_multi = tmp.root.join("multi-no-status.zip");
+    {
+        let file = fs::File::create(&dir_and_multi).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip.add_directory("projects/", opts).unwrap();
+        zip.start_file("projects/a/.novel/timeline.json", opts)
+            .unwrap();
+        zip.write_all(br#"{"a":1}"#).unwrap();
+        zip.start_file("projects/b/.novel/entities.json", opts)
+            .unwrap();
+        zip.write_all(br#"{"b":2}"#).unwrap();
+        zip.finish().unwrap();
+    }
+    let multi_res =
+        extract_whitelisted_state_files_from_zip_file(&dir_and_multi, ZipExtractLimits::default())
+            .expect("multi-bucket fallback picks deterministic first bucket");
+    assert_eq!(multi_res.get("timeline.json").unwrap(), br#"{"a":1}"#);
+    assert!(!multi_res.contains_key("entities.json"));
+
+    let bad_utf8_zip = tmp.root.join("bad-utf8.zip");
+    write_zip_entries(
+        &bad_utf8_zip,
+        &[(".novel/status.json", &[0xff, 0xfe, 0xfd])],
+    );
+    assert!(extract_whitelisted_state_files_from_zip_file(
+        &bad_utf8_zip,
+        ZipExtractLimits::default()
+    )
+    .unwrap_err()
+    .contains("not valid UTF-8"));
+
+    // 2) extract_whitelisted_state_files_from_blocks edge errors and multi-block dedup/conflict.
+    let z1_path = tmp.root.join("b1.zip");
+    let z2_path = tmp.root.join("b2.zip");
+    write_zip_entries(&z1_path, &[(".novel/status.json", br#"{"v":1}"#)]);
+    write_zip_entries(&z2_path, &[(".novel/status.json", br#"{"v":2}"#)]);
+    let z1_bytes = fs::read(&z1_path).unwrap();
+    let z2_bytes = fs::read(&z2_path).unwrap();
+    let h1 = archive::block_hash(&z1_bytes);
+    let h2 = archive::block_hash(&z2_bytes);
+
+    let empty_root = tmp.root.join("blocks-missing");
+    fs::create_dir_all(&empty_root).unwrap();
+    let dummy_manifest = archive::ArchiveManifest {
+        schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+        id: h1.clone(),
+        version: "2.51.0".into(),
+        created_at: "2026-12-25T00:00:00Z".into(),
+        blocks: vec![archive::BlockRef {
+            hash: h1.clone(),
+            size: z1_bytes.len() as u64,
+        }],
+        content_digest: h1.clone(),
+    };
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &empty_root,
+        &dummy_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .unwrap()
+    .is_empty());
+
+    let file_as_blocks = tmp.root.join("blocks-is-file");
+    fs::create_dir_all(&file_as_blocks).unwrap();
+    fs::write(file_as_blocks.join(REMOTE_BLOCKS_DIR), b"not-a-dir").unwrap();
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &file_as_blocks,
+        &dummy_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .unwrap_err()
+    .contains("not a regular directory"));
+
+    let missing_blk_root = tmp.root.join("blocks-missing-entry");
+    fs::create_dir_all(missing_blk_root.join(REMOTE_BLOCKS_DIR)).unwrap();
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &missing_blk_root,
+        &dummy_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .unwrap_err()
+    .contains("missing block"));
+
+    let dir_blk_root = tmp.root.join("blocks-dir-entry");
+    fs::create_dir_all(dir_blk_root.join(REMOTE_BLOCKS_DIR).join(&h1)).unwrap();
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &dir_blk_root,
+        &dummy_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .unwrap_err()
+    .contains("not a regular file"));
+
+    let two_blk_root = tmp.root.join("blocks-two");
+    fs::create_dir_all(two_blk_root.join(REMOTE_BLOCKS_DIR)).unwrap();
+    fs::write(two_blk_root.join(REMOTE_BLOCKS_DIR).join(&h1), &z1_bytes).unwrap();
+    fs::write(two_blk_root.join(REMOTE_BLOCKS_DIR).join(&h2), &z2_bytes).unwrap();
+    // Same hash listed twice -> identical bytes dedup cleanly.
+    let same_manifest = archive::ArchiveManifest {
+        blocks: vec![
+            archive::BlockRef {
+                hash: h1.clone(),
+                size: z1_bytes.len() as u64,
+            },
+            archive::BlockRef {
+                hash: h1.clone(),
+                size: z1_bytes.len() as u64,
+            },
+        ],
+        ..dummy_manifest.clone()
+    };
+    let deduped = extract_whitelisted_state_files_from_blocks(
+        &two_blk_root,
+        &same_manifest,
+        true,
+        ZipExtractLimits::default(),
+    )
+    .expect("identical blocks dedup");
+    assert_eq!(deduped.get("status.json").unwrap(), br#"{"v":1}"#);
+
+    // Different status.json bytes across two blocks -> fail-closed conflict.
+    let conflict_manifest = archive::ArchiveManifest {
+        blocks: vec![
+            archive::BlockRef {
+                hash: h1.clone(),
+                size: z1_bytes.len() as u64,
+            },
+            archive::BlockRef {
+                hash: h2,
+                size: z2_bytes.len() as u64,
+            },
+        ],
+        ..dummy_manifest
+    };
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &two_blk_root,
+        &conflict_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .unwrap_err()
+    .contains("conflicting projected state file"));
+
+    // 3) write_projected_state_files rejects non-whitelisted filename.
+    let mut bad_states = BTreeMap::new();
+    bad_states.insert("unlisted.json".to_string(), b"{}".to_vec());
+    assert!(
+        write_projected_state_files(&tmp.root, &tmp.root.join("snap"), &bad_states)
+            .unwrap_err()
+            .contains("non-whitelisted")
+    );
+
+    // 4) extract_state_files_from_remote_snapshot_dir edge branches.
+    let no_manifest_snap = tmp.root.join("snap-no-manifest");
+    fs::create_dir_all(&no_manifest_snap).unwrap();
+    assert!(
+        extract_state_files_from_remote_snapshot_dir(&no_manifest_snap)
+            .unwrap()
+            .is_empty()
+    );
+
+    let no_blocks_snap = tmp.root.join("snap-no-blocks");
+    fs::create_dir_all(&no_blocks_snap).unwrap();
+    fs::write(no_blocks_snap.join(REMOTE_MANIFEST_FILE), b"{}").unwrap();
+    assert!(
+        extract_state_files_from_remote_snapshot_dir(&no_blocks_snap)
+            .unwrap()
+            .is_empty()
+    );
+
+    let dir_manifest_snap = tmp.root.join("snap-dir-manifest");
+    fs::create_dir_all(dir_manifest_snap.join(REMOTE_MANIFEST_FILE)).unwrap();
+    fs::create_dir_all(dir_manifest_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+    assert!(
+        extract_state_files_from_remote_snapshot_dir(&dir_manifest_snap)
+            .unwrap()
+            .is_empty()
+    );
+
+    let huge_manifest_snap = tmp.root.join("snap-huge-manifest");
+    fs::create_dir_all(huge_manifest_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+    fs::write(
+        huge_manifest_snap.join(REMOTE_MANIFEST_FILE),
+        vec![b' '; (MAX_REMOTE_MANIFEST_BYTES as usize) + 16],
+    )
+    .unwrap();
+    assert!(
+        extract_state_files_from_remote_snapshot_dir(&huge_manifest_snap)
+            .unwrap_err()
+            .contains("exceeds")
+    );
+
+    let bad_json_snap = tmp.root.join("snap-bad-json");
+    fs::create_dir_all(bad_json_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+    fs::write(bad_json_snap.join(REMOTE_MANIFEST_FILE), b"{broken").unwrap();
+    assert!(extract_state_files_from_remote_snapshot_dir(&bad_json_snap)
+        .unwrap_err()
+        .contains("parse failed"));
+
+    // 5) inspect_push_artifact & copy_dir edge branches.
+    let proj_dir = tmp.root.join("proj");
+    let protected = proj_dir.join(".novel/status.json");
+    fs::create_dir_all(protected.parent().unwrap()).unwrap();
+    fs::write(&protected, b"{}").unwrap();
+    assert!(
+        inspect_push_artifact(&proj_dir, &proj_dir.join("missing.zip"))
+            .unwrap_err()
+            .contains("not found")
+    );
+    assert!(inspect_push_artifact(&proj_dir, &proj_dir)
+        .unwrap_err()
+        .contains("not found"));
+    assert!(inspect_push_artifact(&proj_dir, &protected)
+        .unwrap_err()
+        .contains("protected truth surface"));
+
+    let copy_src = tmp.root.join("copy-src");
+    let copy_dst = tmp.root.join("copy-dst");
+    fs::create_dir_all(copy_src.join("nested")).unwrap();
+    fs::write(copy_src.join("nested/note.txt"), b"hello").unwrap();
+    copy_dir(&copy_src, &copy_dst).expect("copy_dir nested files");
+    assert_eq!(
+        fs::read(copy_dst.join("nested/note.txt")).unwrap(),
+        b"hello"
+    );
+
+    #[cfg(unix)]
+    {
+        let sym_zip = tmp.root.join("sym.zip");
+        std::os::unix::fs::symlink(&z1_path, &sym_zip).unwrap();
+        assert!(extract_whitelisted_state_files_from_zip_file(
+            &sym_zip,
+            ZipExtractLimits::default()
+        )
+        .unwrap_err()
+        .contains("symlink"));
+        assert!(inspect_push_artifact(&proj_dir, &sym_zip)
+            .unwrap_err()
+            .contains("symlink"));
+
+        let sym_snap = tmp.root.join("snap-sym-manifest");
+        fs::create_dir_all(sym_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+        std::os::unix::fs::symlink(
+            bad_json_snap.join(REMOTE_MANIFEST_FILE),
+            sym_snap.join(REMOTE_MANIFEST_FILE),
+        )
+        .unwrap();
+        assert!(extract_state_files_from_remote_snapshot_dir(&sym_snap)
+            .unwrap_err()
+            .contains("symlink"));
+
+        let sym_copy_src = tmp.root.join("copy-src-sym");
+        fs::create_dir_all(&sym_copy_src).unwrap();
+        std::os::unix::fs::symlink(&z1_path, sym_copy_src.join("link.zip")).unwrap();
+        assert!(copy_dir(&sym_copy_src, &tmp.root.join("copy-dst-sym"))
+            .unwrap_err()
+            .contains("symlink"));
+    }
+}

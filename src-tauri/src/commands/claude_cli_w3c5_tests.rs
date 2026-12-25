@@ -733,3 +733,292 @@ async fn w3c10_detect_builder_err_and_stdin_flush_err() {
         .expect_err("flush error must propagate");
     assert!(err.contains("flush claude stdin"), "got: {err}");
 }
+
+#[tokio::test]
+async fn w4_claude_air_gap_bounded_stdin_overflow_suppress_and_reap() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tauri::Manager;
+    use tokio::io::AsyncWrite;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+
+    // 1) Air-Gap blocks both do_claude_cli_spawn and claude_cli_spawn.
+    {
+        let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+        let state = ClaudeCliState::default();
+        let err = do_claude_cli_spawn(
+            &state,
+            NoopClaudeEmitterW3c5,
+            ClaudeCliSpawnParams {
+                stream_id: "w4-ag".into(),
+                model: "sonnet".into(),
+                messages: vec![],
+                isolate_local_config: true,
+                json_schema: None,
+                retry_attempt: 0,
+            },
+        )
+        .await
+        .expect_err("air-gap must reject do_claude_cli_spawn");
+        assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
+
+        let (app, _win) =
+            crate::tauri_test_harness::build_mock_app(|b| b.manage(ClaudeCliState::default()));
+        let cmd_err = claude_cli_spawn(
+            app.handle().clone(),
+            app.state::<ClaudeCliState>(),
+            "w4-ag-cmd".into(),
+            "sonnet".into(),
+            vec![],
+            true,
+            None,
+            None,
+        )
+        .await
+        .expect_err("air-gap must reject claude_cli_spawn");
+        assert!(cmd_err.contains("[SEC-AIRGAP]"), "got: {cmd_err}");
+    }
+
+    // 2) encode_claude_cli_stdin_payload & write_claude_stdin_bounded error arms.
+    let json_bytes = encode_claude_cli_stdin_payload(
+        &ClaudeCliInputMode::StreamJson,
+        &[(
+            "user".to_string(),
+            vec![serde_json::json!({ "type": "text", "text": "hello" })],
+        )],
+    )
+    .expect("encode stream json");
+    assert!(String::from_utf8_lossy(&json_bytes).contains("\"type\":\"user\""));
+    let text_bytes =
+        encode_claude_cli_stdin_payload(&ClaudeCliInputMode::TextStdin("plain".into()), &[])
+            .expect("encode text");
+    assert_eq!(text_bytes, b"plain");
+
+    struct FailWrite;
+    impl AsyncWrite for FailWrite {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "write fail",
+            )))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    struct FailFlush;
+    impl AsyncWrite for FailFlush {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "flush fail",
+            )))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    assert_eq!(
+        write_claude_stdin_bounded(FailWrite, b"hi")
+            .await
+            .unwrap_err()
+            .0,
+        "write to claude stdin"
+    );
+    assert_eq!(
+        write_claude_stdin_bounded(FailFlush, b"hi")
+            .await
+            .unwrap_err()
+            .0,
+        "flush claude stdin"
+    );
+
+    // 3) spawn_claude_output_task_with_limit_dyn: Oversized line, total-limit overflow, and suppress_done.
+    #[derive(Clone)]
+    struct CollectEmitter {
+        data: Arc<std::sync::Mutex<Vec<String>>>,
+        done_count: Arc<std::sync::atomic::AtomicUsize>,
+        done: Arc<tokio::sync::Notify>,
+    }
+    impl CliEmitter for CollectEmitter {
+        fn emit_data(&self, _stream_id: &str, data: String) {
+            self.data.lock().unwrap().push(data);
+        }
+        fn emit_done(&self, _stream_id: &str, _code: Option<i32>, _stderr: String) {
+            self.done_count.fetch_add(1, Ordering::SeqCst);
+            self.done.notify_one();
+        }
+    }
+
+    let state = ClaudeCliState::default();
+    let em_over = CollectEmitter {
+        data: Arc::new(std::sync::Mutex::new(Vec::new())),
+        done_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        done: Arc::new(tokio::sync::Notify::new()),
+    };
+    let mut big_line = b"small\n".to_vec();
+    big_line.extend_from_slice(&vec![b'A'; 1200]);
+    big_line.push(b'\n');
+    spawn_claude_output_task_with_limit_dyn(
+        &state,
+        Arc::new(em_over.clone()),
+        "w4-oversized".into(),
+        Box::new(std::io::Cursor::new(big_line)),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        1024,
+    );
+    tokio::time::timeout(Duration::from_secs(3), em_over.done.notified())
+        .await
+        .expect("oversized task done");
+    let em_over_data = em_over.data.lock().unwrap().join("");
+    assert!(em_over_data.contains("small"));
+    assert!(em_over_data.contains("stdout-buffer-overflow"));
+
+    // Total limit overflow with buffered tail (multi small lines crossing limit=32).
+    let em_tot = CollectEmitter {
+        data: Arc::new(std::sync::Mutex::new(Vec::new())),
+        done_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        done: Arc::new(tokio::sync::Notify::new()),
+    };
+    spawn_claude_output_task_with_limit_dyn(
+        &state,
+        Arc::new(em_tot.clone()),
+        "w4-tot-over".into(),
+        Box::new(std::io::Cursor::new(
+            b"line-one-12345\nline-two-12345678901234567890\n".to_vec(),
+        )),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        32,
+    );
+    tokio::time::timeout(Duration::from_secs(3), em_tot.done.notified())
+        .await
+        .expect("total overflow done");
+    assert!(em_tot
+        .data
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.contains("stdout-buffer-overflow")));
+
+    // suppress_done = true suppresses both tail flush and emit_done.
+    let em_sup = CollectEmitter {
+        data: Arc::new(std::sync::Mutex::new(Vec::new())),
+        done_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        done: Arc::new(tokio::sync::Notify::new()),
+    };
+    spawn_claude_output_task_with_limit_dyn(
+        &state,
+        Arc::new(em_sup.clone()),
+        "w4-suppress".into(),
+        Box::new(std::io::Cursor::new(b"suppressed-line\n".to_vec())),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+        1024,
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(em_sup.done_count.load(Ordering::SeqCst), 0);
+
+    // 4) reap_claude_child_and_tree: missing, force_terminate on exited, force_terminate on running, graceful exit.
+    assert_eq!(
+        reap_claude_child_and_tree(&state.jobs, &state.children, "missing", false).await,
+        (None, None)
+    );
+
+    let spawn_cmd = |fast: bool| {
+        #[cfg(windows)]
+        let mut c = {
+            let mut cmd = Command::new("cmd");
+            if fast {
+                cmd.args(["/C", "exit 0"]);
+            } else {
+                cmd.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            }
+            suppress_windows_console(&mut cmd);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut cmd = Command::new("/bin/sh");
+            if fast {
+                cmd.args(["-c", "exit 0"]);
+            } else {
+                cmd.args(["-c", "sleep 5"]);
+            }
+            cmd
+        };
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn helper")
+    };
+
+    // Already-exited child with force_terminate = true
+    let mut exited = spawn_cmd(true);
+    let _ = exited.wait().await;
+    state.children.lock().await.insert(
+        "w4-reap-exited".into(),
+        RunningClaudeCli {
+            child: exited,
+            _temp_files: Vec::new(),
+        },
+    );
+    let (code_exited, err_exited) =
+        reap_claude_child_and_tree(&state.jobs, &state.children, "w4-reap-exited", true).await;
+    assert_eq!(code_exited, Some(0));
+    assert!(err_exited.is_none());
+
+    // Running child with force_terminate = true
+    let sleeper = spawn_cmd(false);
+    if let Some(tree) = sleeper.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert("w4-reap-kill".into(), tree);
+    }
+    state.children.lock().await.insert(
+        "w4-reap-kill".into(),
+        RunningClaudeCli {
+            child: sleeper,
+            _temp_files: Vec::new(),
+        },
+    );
+    let (_code_kill, err_kill) =
+        reap_claude_child_and_tree(&state.jobs, &state.children, "w4-reap-kill", true).await;
+    assert!(err_kill.is_none());
+
+    // Fast-exiting child with force_terminate = false
+    let fast = spawn_cmd(true);
+    state.children.lock().await.insert(
+        "w4-reap-grace".into(),
+        RunningClaudeCli {
+            child: fast,
+            _temp_files: Vec::new(),
+        },
+    );
+    let (code_grace, err_grace) =
+        reap_claude_child_and_tree(&state.jobs, &state.children, "w4-reap-grace", false).await;
+    assert_eq!(code_grace, Some(0));
+    assert!(err_grace.is_none());
+}

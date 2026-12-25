@@ -350,3 +350,85 @@ fn expected_chunk_input_serde_defaults_and_manifest_only_detection() {
     assert!(is_manifest_only_chunk_set(&[&manifest]));
     assert!(is_manifest_only_chunk_set(&[&full, &manifest]));
 }
+
+#[tokio::test]
+async fn w4_workset_and_drift_detect_index_mismatch_and_duplicate_rows() {
+    use arrow_array::UInt32Array;
+    use arrow_schema::{DataType, Field, Schema};
+
+    let dir = tmp_dir("w4-dup-idx");
+    let pp = dir.to_string_lossy().into_owned();
+    let db = super::super::vectorstore_ann::get_or_connect_db(&pp)
+        .await
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+    ]));
+    // p_ok: [0], p_mismatch: [1] (expected [0]), p_dup: [0, 0] (expected [0]), p_extra: [0] (unexpected -> delete)
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                "p_ok",
+                "p_mismatch",
+                "p_dup",
+                "p_dup",
+                "p_extra",
+            ])),
+            Arc::new(UInt32Array::from(vec![0u32, 1, 0, 0, 0])),
+        ],
+    )
+    .unwrap();
+    db.create_table(super::super::vectorstore_lancedb::TABLE_V2, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    super::super::vectorstore_ann::invalidate_db_conn(&pp).await;
+
+    let mk = |page_id: &str, chunk_index: u32| ExpectedChunkInput {
+        page_id: page_id.to_string(),
+        chunk_index,
+        chunk_text: "body".into(),
+        heading_path: "# H".into(),
+        embedding: vec![1.0, 0.0],
+    };
+    let workset = build_startup_reconcile_workset(
+        &pp,
+        vec![
+            mk("p_ok", 0),
+            mk("p_mismatch", 0),
+            mk("p_dup", 0),
+            mk("p_missing", 0),
+        ],
+    )
+    .await
+    .expect("workset ok");
+    assert!(workset.unchanged_pages.contains(&"p_ok".to_string()));
+    assert!(workset.deletes.contains(&"p_extra".to_string()));
+    assert!(workset.re_provision_pages.contains("p_mismatch"));
+    assert!(workset.re_provision_pages.contains("p_dup"));
+    assert!(workset.re_provision_pages.contains("p_missing"));
+
+    let expected_ids = vec![
+        ExpectedChunk {
+            page_id: "p_dup".into(),
+            chunk_index: 0,
+        },
+        ExpectedChunk {
+            page_id: "p_ok".into(),
+            chunk_index: 0,
+        },
+    ];
+    let affected = vec!["p_dup".to_string(), "p_ok".to_string()];
+    let drifted = measure_post_reconcile_drift(&pp, expected_ids, &affected)
+        .await
+        .expect("drift check ok");
+    assert!(
+        drifted.contains("p_dup"),
+        "duplicate chunk row must be flagged drifted"
+    );
+    assert!(!drifted.contains("p_ok"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

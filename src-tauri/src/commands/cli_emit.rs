@@ -273,4 +273,67 @@ mod tests {
         writer.await.unwrap();
         assert!(matches!(outcome, BoundedNextLine::Oversized));
     }
+
+    #[tokio::test]
+    async fn bounded_line_covers_eof_crlf_trailing_cr_oversized_newline_and_timer_flush() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let mut def_batcher = EmitBatcher::default();
+        assert!(!def_batcher.should_flush());
+
+        // 1) Normal \r\n, trailing \r at EOF without \n, then clean EOF.
+        let mut reader = BufReader::new(&b"alpha\r\nbeta\r"[..]);
+        assert_eq!(
+            next_bounded_line_with_flush(&mut reader, 64, &mut def_batcher, |_| {})
+                .await
+                .unwrap(),
+            BoundedNextLine::Line("alpha".to_string())
+        );
+        assert_eq!(
+            next_bounded_line_with_flush(&mut reader, 64, &mut def_batcher, |_| {})
+                .await
+                .unwrap(),
+            BoundedNextLine::Line("beta".to_string())
+        );
+        assert_eq!(
+            next_bounded_line_with_flush(&mut reader, 64, &mut def_batcher, |_| {})
+                .await
+                .unwrap(),
+            BoundedNextLine::Eof
+        );
+
+        // 2) Oversized line terminated by '\n' returns Oversized and leaves next line intact.
+        let mut over_reader = BufReader::new(&b"0123456789abcdef\nok\n"[..]);
+        assert_eq!(
+            next_bounded_line_with_flush(&mut over_reader, 8, &mut def_batcher, |_| {})
+                .await
+                .unwrap(),
+            BoundedNextLine::Oversized
+        );
+        assert_eq!(
+            next_bounded_line_with_flush(&mut over_reader, 8, &mut def_batcher, |_| {})
+                .await
+                .unwrap(),
+            BoundedNextLine::Line("ok".to_string())
+        );
+
+        // 3) Silent pause flushes buffered batch via timer inside next_bounded_line_with_flush.
+        let (mut tx, rx) = tokio::io::duplex(256);
+        let mut duplex_reader = BufReader::new(rx);
+        let mut batcher = EmitBatcher::new();
+        batcher.push("queued-1");
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            tx.write_all(b"after-pause\n").await.unwrap();
+        });
+        let mut flushed = Vec::new();
+        let next = next_bounded_line_with_flush(&mut duplex_reader, 64, &mut batcher, |chunk| {
+            flushed.push(chunk);
+        })
+        .await
+        .unwrap();
+        writer.await.unwrap();
+        assert_eq!(flushed, vec!["queued-1\n".to_string()]);
+        assert_eq!(next, BoundedNextLine::Line("after-pause".to_string()));
+    }
 }

@@ -316,6 +316,55 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
             .await
             .expect_err("locked list_trusted_publishers must fail");
         assert!(err_list.contains("[app_lock]"), "{err_list}");
+
+        let err_imp = skill_bundle_import(handle.clone(), bundle_str.clone(), ua_str.clone(), true)
+            .await
+            .expect_err("locked import must fail before dialog");
+        assert!(err_imp.contains("[app_lock]"), "{err_imp}");
+
+        let err_inst = skill_bundle_list_installed(handle.clone(), ua_str.clone())
+            .await
+            .expect_err("locked list_installed must fail");
+        assert!(err_inst.contains("[app_lock]"), "{err_inst}");
+
+        let err_add = skill_bundle_add_trusted_publisher(
+            handle.clone(),
+            None,
+            "pub".into(),
+            "k".into(),
+            "pk".into(),
+            true,
+        )
+        .await
+        .expect_err("locked add_trusted_publisher must fail before dialog");
+        assert!(err_add.contains("[app_lock]"), "{err_add}");
+
+        let err_rev = skill_bundle_revoke_trusted_publisher(
+            handle.clone(),
+            None,
+            "pub".into(),
+            "k".into(),
+            true,
+        )
+        .await
+        .expect_err("locked revoke_trusted_publisher must fail before dialog");
+        assert!(err_rev.contains("[app_lock]"), "{err_rev}");
+
+        let err_mark = skill_bundle_mark_reviewed(handle.clone(), ua_str.clone(), true, true, None)
+            .await
+            .expect_err("locked mark_reviewed must fail");
+        assert!(err_mark.contains("[app_lock]"), "{err_mark}");
+
+        let err_decl = skill_bundle_export_declarative_skill_md(
+            handle.clone(),
+            ua_str.clone(),
+            ua_str.clone(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("locked export_declarative must fail");
+        assert!(err_decl.contains("[app_lock]"), "{err_decl}");
     }
 
     // 2) Unlocked export / verify / list_trusted_publishers
@@ -329,6 +378,14 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
         .expect("unlocked verify should succeed");
     assert!(verified.ok);
     assert_eq!(verified.signature_status, "unsigned");
+    assert_eq!(
+        format_untrusted_bundle_label(verified.manifest.as_ref(), &bundle_str),
+        format!(
+            "{}@{}",
+            verified.manifest.as_ref().unwrap().id,
+            verified.manifest.as_ref().unwrap().version
+        )
+    );
 
     let initial_keys = skill_bundle_list_trusted_publishers(handle.clone(), None)
         .await

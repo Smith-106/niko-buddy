@@ -720,3 +720,281 @@ async fn outline_read_sorts_volumes_summary_when_outline_json_is_out_of_order() 
         "volumes_summary must be sorted by volume number"
     );
 }
+
+#[tokio::test]
+async fn native_read_offload_covers_all_validation_chinese_frontmatter_and_model_error_branches() {
+    use super::{
+        chapter_order_key, compare_natural_ci, execute_native_read_blocking, fallback_ctx,
+        includes_chapter_marker, number_to_chinese_chapter, parse_outline_read_params,
+        read_frontmatter_chapter_number, select_outline_sources, validate_outline_filename_native,
+        OutlineFileEntry,
+    };
+    use crate::mcp_server::registry::ToolError;
+
+    let proj = TempProjectGuard::new("full-branches");
+
+    // 1. Direct helper predicates & natural sort / Chinese chapter markers / frontmatter
+    assert_eq!(chapter_order_key("no-digits.md"), u128::MAX);
+    assert_eq!(
+        compare_natural_ci("ch01.md", "ch001.md"),
+        std::cmp::Ordering::Greater
+    );
+    assert_eq!(
+        compare_natural_ci("ch01.md", "ch01.md"),
+        std::cmp::Ordering::Equal
+    );
+    assert_eq!(
+        compare_natural_ci("ch2.md", "ch10.md"),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(
+        compare_natural_ci("Alpha.md", "alpha.md"),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(compare_natural_ci("a1", "a1b"), std::cmp::Ordering::Less);
+
+    assert_eq!(number_to_chinese_chapter(0), "零");
+    assert_eq!(number_to_chinese_chapter(10), "十");
+    assert_eq!(number_to_chinese_chapter(15), "十五");
+    assert_eq!(number_to_chinese_chapter(20), "二十");
+    assert_eq!(number_to_chinese_chapter(37), "三十七");
+    assert_eq!(number_to_chinese_chapter(200), "二百");
+    assert_eq!(number_to_chinese_chapter(105), "一百零五");
+    assert_eq!(number_to_chinese_chapter(123), "一百二十三");
+    assert_eq!(number_to_chinese_chapter(1200), "1200");
+
+    assert_eq!(
+        read_frontmatter_chapter_number(
+            "\u{FEFF}---\ntitle: test\nchapter_number: \"12\"\n---\nbody"
+        ),
+        Some(12)
+    );
+    assert_eq!(
+        read_frontmatter_chapter_number("---\nchapter_number: 0\n---\n"),
+        None
+    );
+    assert_eq!(read_frontmatter_chapter_number("no frontmatter"), None);
+
+    assert!(includes_chapter_marker("第十二章 破局", 12));
+    assert!(includes_chapter_marker("See Chapter 12: Finale", 12));
+    assert!(!includes_chapter_marker("Chapter 120", 12));
+
+    // Backup-only outline selection fallback
+    let only_backups = select_outline_sources(vec![OutlineFileEntry {
+        name: "outline.backup.md".to_string(),
+        display_path: "p/outline.backup.md".to_string(),
+        disk_path: proj.path().join("outline.backup.md"),
+    }]);
+    assert_eq!(only_backups.len(), 1);
+
+    // 2. validate_outline_filename_native & parse_outline_read_params errors
+    for bad_name in [
+        "",
+        " a.md",
+        &format!("{}.md", "a".repeat(130)),
+        "a:b.md",
+        "a.txt",
+        ".hidden.md",
+        ".md",
+        "trailing..md",
+        "NUL.md",
+    ] {
+        assert!(
+            validate_outline_filename_native(bad_name).is_err(),
+            "{bad_name}"
+        );
+    }
+    assert!(parse_outline_read_params(Some(&json!(123))).is_err());
+    assert!(parse_outline_read_params(Some(&json!({ "unknown": 1 }))).is_err());
+    assert!(parse_outline_read_params(Some(&json!({ "filename": 123 }))).is_err());
+    assert!(parse_outline_read_params(Some(&json!({ "chapterNumber": 0 }))).is_err());
+    assert!(parse_outline_read_params(Some(&json!({ "includeSummaryOnly": "yes" }))).is_err());
+    assert!(parse_outline_read_params(Some(&json!({ "window": 1 }))).is_err());
+
+    // 3. Unsupported op in execute_native_read_blocking & fallback_ctx short-circuits
+    assert!(
+        execute_native_read_blocking(&proj.path_str(), &StateQuery::new("bogus"), None).is_err()
+    );
+    let unbound_ctx = ToolContext::for_test();
+    assert!(fallback_ctx(
+        &unbound_ctx,
+        &StateQuery::new("chapter-list"),
+        ToolError::invalid_params("bad"),
+        true
+    )
+    .await
+    .is_err());
+    assert!(fallback_ctx(
+        &unbound_ctx,
+        &StateQuery::new("chapter-list"),
+        ToolError::internal("状态桥不可用"),
+        true
+    )
+    .await
+    .is_err());
+
+    // 4. chapter-read error paths: empty dir, empty/control selector, huge numeric index, missing file, non-UTF8, dir-as-file
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "   "),
+        None
+    )
+    .await
+    .is_err());
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "ch\n1.md"),
+        None
+    )
+    .await
+    .is_err());
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "1"),
+        None
+    )
+    .await
+    .is_err());
+    proj.write_rel("wiki/chapters/ch-1.md", "valid");
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "9999999999999999999999999999999"),
+        None
+    )
+    .await
+    .is_err());
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "missing.md"),
+        None
+    )
+    .await
+    .is_err());
+    fs::write(proj.path().join("wiki/chapters/ch-2.md"), [0xffu8, 0xfe]).unwrap();
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "ch-2.md"),
+        None
+    )
+    .await
+    .is_err());
+
+    // 5. project-state error paths: empty file, bad JSON, non-object JSON, dir-as-status.json
+    proj.write_rel(".novel/status.json", "   \n");
+    let empty_st = execute_native_read(&proj.path_str(), &StateQuery::new("project-state"), None)
+        .await
+        .expect("empty status.json -> null");
+    assert!(empty_st["status"].is_null());
+    proj.write_rel(".novel/status.json", "{broken");
+    assert!(
+        execute_native_read(&proj.path_str(), &StateQuery::new("project-state"), None)
+            .await
+            .is_err()
+    );
+    proj.write_rel(".novel/status.json", "[1,2,3]");
+    assert!(
+        execute_native_read(&proj.path_str(), &StateQuery::new("project-state"), None)
+            .await
+            .is_err()
+    );
+
+    // 6. outline-read file_mode missing dir & missing file, nested subdirs, frontmatter match, empty primary md, model validation errors
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({ "filename": "missing.md" })),
+        None
+    )
+    .await
+    .is_err());
+
+    proj.write_rel("wiki/outlines/.hidden.md", "hidden");
+    proj.write_rel("wiki/outlines/nested/sub-blank.md", "   ");
+    proj.write_rel(
+        "wiki/outlines/nested/fm-ch5.md",
+        "---\nchapter_number: 5\n---\n第五章大纲正文",
+    );
+    proj.write_rel("wiki/outlines/nested/chapter-7.md", "普通内容");
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({ "filename": "nope.md" })),
+        None
+    )
+    .await
+    .is_err());
+
+    // Frontmatter match & filename marker match & includeSummaryOnly + volume filter
+    let ch5 = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({
+            "chapterNumber": 5,
+            "volume": 1
+        })),
+        None,
+    )
+    .await
+    .expect("ch5 frontmatter match");
+    assert!(ch5["directMarkdown"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("第五章大纲正文"));
+
+    let ch7 = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({
+            "chapterNumber": 7,
+            "includeSummaryOnly": true
+        })),
+        None,
+    )
+    .await
+    .expect("ch7 summary only");
+    assert!(ch7["directMarkdown"].is_null());
+
+    // Every outline-model.json validation error path
+    let invalid_models = [
+        "   ",
+        "{not-json",
+        "[]",
+        r#"{}"#,
+        r#"{"schemaVersion":99,"volumes":[]}"#,
+        r#"{"schemaVersion":"bad","volumes":[]}"#,
+        r#"{"schemaVersion":2,"volumes":"nope"}"#,
+        r#"{"schemaVersion":2,"volumes":[123]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":0,"title":"t","arc":"a","chapters":[]}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"arc":"a","chapters":[]}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"title":"t","chapters":[]}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"title":"t","arc":"a","chapters":"bad"}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"title":"t","arc":"a","chapters":[123]}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"title":"t","arc":"a","chapters":[{"chapter":0,"title":"t"}]}]}"#,
+        r#"{"schemaVersion":2,"volumes":[{"number":1,"title":"t","arc":"a","chapters":[{"chapter":1}]}]}"#,
+    ];
+    for (idx, payload) in invalid_models.iter().enumerate() {
+        proj.write_rel(".novel/outline-model.json", payload);
+        let res = execute_native_read(&proj.path_str(), &StateQuery::new("outline-read"), None)
+            .await
+            .expect("invalid model returns modelLoaded=false");
+        assert_eq!(res["modelLoaded"], json!(false), "case {idx}");
+        if !payload.trim().is_empty() {
+            assert!(res["modelError"].is_string(), "case {idx} needs modelError");
+        }
+    }
+
+    // verify_existing_contained_dir rejects file-where-dir-expected & read_safe_contained_file rejects dir-where-file-expected
+    let bad_dir_proj = TempProjectGuard::new("bad-dir-file");
+    bad_dir_proj.write_rel("wiki/chapters", "file-not-dir");
+    assert!(execute_native_read(
+        &bad_dir_proj.path_str(),
+        &StateQuery::new("chapter-list"),
+        None
+    )
+    .await
+    .is_err());
+    fs::create_dir_all(bad_dir_proj.path().join(".novel/status.json")).unwrap();
+    assert!(execute_native_read(
+        &bad_dir_proj.path_str(),
+        &StateQuery::new("project-state"),
+        None
+    )
+    .await
+    .is_err());
+}

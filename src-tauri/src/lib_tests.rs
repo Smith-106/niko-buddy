@@ -411,6 +411,9 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("antigravity_acp_prompt", serde_json::json!({})),
         ("antigravity_acp_cancel", serde_json::json!({})),
         ("antigravity_acp_set_config_option", serde_json::json!({})),
+        ("antigravity_acp_set_mode", serde_json::json!({})),
+        ("antigravity_acp_list_sessions", serde_json::json!({})),
+        ("antigravity_acp_fork_session", serde_json::json!({})),
         ("antigravity_acp_respond_permission", serde_json::json!({})),
         ("antigravity_acp_switch_slot", serde_json::json!({})),
         (
@@ -641,7 +644,7 @@ fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
         ),
         (
             "antigravity_acp_connect",
-            json!({"cwd": "p", "enableHttpMcp": false, "slot": 123}),
+            json!({"cwd": "p", "enableHttpMcp": false, "slot": "writer", "additionalDirs": [], "agent": "a", "sandbox": "bad"}),
         ),
         (
             "antigravity_acp_authenticate",
@@ -649,15 +652,15 @@ fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
         ),
         (
             "antigravity_acp_new_session",
-            json!({"cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": "bad"}),
+            json!({"cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": [], "additionalDirs": "bad"}),
         ),
         (
             "antigravity_acp_load_session",
-            json!({"sessionId": "sid", "cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": "bad"}),
+            json!({"sessionId": "sid", "cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": [], "additionalDirs": "bad"}),
         ),
         (
             "antigravity_acp_prompt",
-            json!({"sessionId": "sid", "text": "hi", "contextTitle": "t", "contextText": "c", "slot": 123}),
+            json!({"sessionId": "sid", "text": "hi", "contextTitle": "t", "contextText": "c", "extraContexts": [], "images": [], "slot": "writer", "permissionTimeoutSecs": "bad"}),
         ),
         (
             "antigravity_acp_cancel",
@@ -668,8 +671,28 @@ fn multi_arg_serde_probes_group_a() -> Vec<(&'static str, serde_json::Value)> {
             json!({"sessionId": "sid", "configId": "c", "value": "v", "slot": 123}),
         ),
         (
+            "antigravity_acp_set_mode",
+            json!({"sessionId": "sid", "modeId": "plan", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_list_sessions",
+            json!({"cwd": "p", "slot": 123}),
+        ),
+        (
+            "antigravity_acp_fork_session",
+            json!({"sessionId": "sid", "cwd": "p", "attachLocalMcp": false, "mcpProfile": "p", "slot": "s", "allowFullLegacy": false, "extraMcpServers": [], "additionalDirs": "bad"}),
+        ),
+        (
             "antigravity_acp_respond_permission",
             json!({"requestId": "r", "optionId": "o", "confirmHighRiskOverride": "bad"}),
+        ),
+        (
+            "mcp_clipper_allowed_extensions_add",
+            json!({"extensionId": 123}),
+        ),
+        (
+            "mcp_clipper_allowed_extensions_remove",
+            json!({"extensionId": 123}),
         ),
         (
             "antigravity_subagent_run",
@@ -969,5 +992,115 @@ fn multi_arg_command_serde_rejections_cover_prefix_paths_without_side_effects() 
             "command {cmd} failed to dispatch: {err}"
         );
     }
+    cleanup_on_exit(app.handle());
+}
+
+#[test]
+fn setup_app_inner_with_mcp_config_and_clipper_acp_commands_dispatch() {
+    use crate::credential_vault::VaultBackend;
+    use crate::tauri_test_harness::invoke_ipc_raw;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tauri::Manager;
+
+    struct MemVault(Mutex<HashMap<(String, String), String>>);
+    impl VaultBackend for MemVault {
+        fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(
+                (service.to_string(), account.to_string()),
+                secret.to_string(),
+            );
+            Ok(())
+        }
+        fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(&(service.to_string(), account.to_string()))
+                .cloned())
+        }
+        fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .remove(&(service.to_string(), account.to_string()))
+                .is_some())
+        }
+    }
+    struct VaultGuard;
+    impl Drop for VaultGuard {
+        fn drop(&mut self) {
+            crate::credential_vault::__set_test_backend(None);
+        }
+    }
+    struct TrustedStoreRestore(Option<Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore>>);
+    impl Drop for TrustedStoreRestore {
+        fn drop(&mut self) {
+            crate::fs_scope::swap_global_trusted_store_for_test(self.0.take());
+        }
+    }
+    struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var(self.0, v),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    crate::credential_vault::__set_test_backend(Some(Arc::new(MemVault(Mutex::new(
+        HashMap::new(),
+    )))));
+    let _vault_guard = VaultGuard;
+    let prev_store = crate::fs_scope::swap_global_trusted_store_for_test(None);
+    let _restore_store = TrustedStoreRestore(prev_store);
+    let _path_restore = EnvRestore("PATH", std::env::var_os("PATH"));
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
+
+    let (mut app, win) = build_mock_app(register_app_commands);
+    let startup_cfg = mcp_server::McpStartupConfig {
+        port_override: Some((46321, mcp_server::McpPortSource::Cli)),
+        autostart: true,
+        // Full scope is fail-closed refused by autostart_from_startup_config, exercising
+        // the spawn branch without binding a background port.
+        autostart_scope: mcp_server::session::SessionScope::Full,
+        warnings: vec!["ignored test startup warning".to_string()],
+    };
+    setup_app_inner_with_mcp_config(&mut app, &mut |_| {}, &mut |_| {}, startup_cfg)
+        .expect("setup_app_inner_with_mcp_config succeeds");
+
+    let handle = app.state::<mcp_server::McpServerHandle>();
+    assert_eq!(handle.configured_port(), 46321);
+    assert_eq!(handle.port_source(), mcp_server::McpPortSource::Cli);
+
+    for (cmd, payload) in [
+        ("mcp_clipper_rotate_token", serde_json::json!({})),
+        ("mcp_clipper_get_pairing_token", serde_json::json!({})),
+        ("antigravity_acp_ecosystem_info", serde_json::json!({})),
+        ("secret_available", serde_json::json!({})),
+        ("get_device_fingerprint_cmd", serde_json::json!({})),
+        ("get_device_key_material_v2_cmd", serde_json::json!({})),
+        ("acquire_wake_lock", serde_json::json!({})),
+        ("release_wake_lock", serde_json::json!({})),
+    ] {
+        let res = invoke_ipc_raw(&win, cmd, payload);
+        if let Err(err) = res {
+            let msg = err.to_string();
+            assert!(
+                !(msg.contains("Command ") && msg.contains(" not found"))
+                    && !msg.contains("unknown command"),
+                "command {cmd} failed to dispatch: {msg}"
+            );
+        }
+    }
+
     cleanup_on_exit(app.handle());
 }

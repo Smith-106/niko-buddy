@@ -334,3 +334,115 @@ fn w3c9_is_tun_fake_ip_v4_handles_v4_and_v6() {
     assert!(!is_tun_fake_ip_v4("10.0.0.1".parse().unwrap()));
     assert!(!is_tun_fake_ip_v4("::1".parse().unwrap()));
 }
+
+#[tokio::test]
+async fn w4_air_gap_registry_cold_start_persist_and_commands() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _air_gap = AirGapTestGuard::lock_async().await;
+
+    // 1) register_active_state + set_air_gap_mode_enabled(true) aborts in-flight requests.
+    let active_state = SafeHttpState::default();
+    register_active_state(&active_state);
+    let pending_task = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    });
+    active_state.insert("req-airgap-abort".to_string(), pending_task.abort_handle());
+    set_air_gap_mode_enabled(true);
+    let join_err = pending_task
+        .await
+        .expect_err("enabling air-gap must abort registered active task");
+    assert!(join_err.is_cancelled());
+
+    let req_err = require_air_gap_disabled("cloud-cli")
+        .expect_err("require_air_gap_disabled must fail when enabled");
+    assert!(req_err.contains("[SEC-AIRGAP]"), "got: {req_err}");
+    set_air_gap_mode_enabled(false);
+    require_air_gap_disabled("cloud-cli").expect("disabled air-gap allows channel");
+
+    // 2) persist_air_gap_mode_if_configured with None path is a clean no-op.
+    *lock_recover(&AIR_GAP_STATE_PATH) = None;
+    persist_air_gap_mode_if_configured(true);
+
+    // 3) init_air_gap_from_app_data_dir: fallback app-state.json, missing, valid true/false, corrupt, dir error.
+    let dir = std::env::temp_dir().join(format!(
+        "nb-safe-http-airgap-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    // Missing both -> false
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(!is_air_gap_mode_enabled());
+
+    // Fallback to app-state.json::offlineMode = true
+    std::fs::write(dir.join("app-state.json"), r#"{"offlineMode": true}"#).expect("write state");
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(is_air_gap_mode_enabled());
+
+    // Persisted valid true & false via persist_air_gap_mode_if_configured
+    persist_air_gap_mode_if_configured(false);
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(!is_air_gap_mode_enabled());
+    persist_air_gap_mode_if_configured(true);
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(is_air_gap_mode_enabled());
+
+    // Corrupt air-gap-mode.json -> fail-closed true
+    set_air_gap_mode_enabled(false);
+    std::fs::write(dir.join(AIR_GAP_STATE_FILE_NAME), "{not-valid-json").expect("write corrupt");
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(is_air_gap_mode_enabled());
+
+    // Non-NotFound read error (directory at state path) -> fail-closed true & persist warns cleanly
+    set_air_gap_mode_enabled(false);
+    std::fs::remove_file(dir.join(AIR_GAP_STATE_FILE_NAME)).expect("rm corrupt");
+    std::fs::create_dir_all(dir.join(AIR_GAP_STATE_FILE_NAME)).expect("mkdir state path");
+    init_air_gap_from_app_data_dir(&dir);
+    assert!(is_air_gap_mode_enabled());
+    persist_air_gap_mode_if_configured(false);
+
+    // Reset state path before testing commands.
+    *lock_recover(&AIR_GAP_STATE_PATH) = None;
+    set_air_gap_mode_enabled(false);
+
+    // 4) set_air_gap_mode & get_air_gap_mode commands (unlocked with all 6 managed states, then locked after releasing global_test_serial).
+    let (app, _win) = build_mock_app(|b| {
+        b.manage(SafeHttpState::default())
+            .manage(crate::commands::antigravity_acp::AntigravityAcpState::default())
+            .manage(crate::commands::antigravity_subagent::AntigravitySubagentState::default())
+            .manage(crate::commands::claude_cli::ClaudeCliState::default())
+            .manage(crate::commands::codex_cli::CodexCliState::default())
+            .manage(crate::commands::cursor_cli::CursorProxyState::default())
+    });
+
+    assert!(set_air_gap_mode(app.handle().clone(), true)
+        .await
+        .expect("enable air gap"));
+    assert!(get_air_gap_mode().await.expect("get air gap true"));
+    assert!(!set_air_gap_mode(app.handle().clone(), false)
+        .await
+        .expect("disable air gap"));
+    assert!(!get_air_gap_mode().await.expect("get air gap false"));
+    assert!(
+        !set_air_gap_mode_with_handle::<tauri::test::MockRuntime>(None, false)
+            .await
+            .expect("set without handle")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(_air_gap);
+    drop(_serial);
+
+    // Locked app check runs after dropping global_test_serial to avoid lock-order inversion with vault_test_serial.
+    {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let lock_err = set_air_gap_mode(app.handle().clone(), true)
+            .await
+            .expect_err("locked app must reject set_air_gap_mode");
+        assert!(
+            lock_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "got: {lock_err}"
+        );
+    }
+}

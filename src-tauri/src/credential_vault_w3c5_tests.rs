@@ -215,3 +215,75 @@ fn w3c8_os_vault_headless_probe_exercises_entry_ops() {
         assert!(!del_err.contains(&account), "{del_err}");
     }
 }
+
+#[tokio::test]
+async fn w4_vault_has_any_llm_key_probes_extra_known_and_api_guards() {
+    struct ResetTestBackend;
+    impl Drop for ResetTestBackend {
+        fn drop(&mut self) {
+            __set_test_backend(None);
+        }
+    }
+
+    // 1) Locked app must reject api::vault_has_any_llm_key (must NOT nest inside vault_test_serial).
+    {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let lock_err = api::vault_has_any_llm_key(None)
+            .await
+            .expect_err("locked app must reject vault_has_any_llm_key");
+        assert!(
+            lock_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "got: {lock_err}"
+        );
+    }
+
+    // 2) Deterministic in-memory vault backend (works identically on Windows & headless Linux CI).
+    let _vserial = vault_test_serial_async().await;
+    __set_test_backend(Some(Arc::new(MemoryVault::default())));
+    let _reset = ResetTestBackend;
+
+    // Too many extra keys & invalid key rejected synchronously and via Tauri command.
+    let too_many: Vec<String> = (0..=MAX_EXTRA_LLM_PROBE_KEYS)
+        .map(|i| format!("llm-key:custom-{i}"))
+        .collect();
+    assert!(vault_has_any_llm_key_with_extra(Some(&too_many))
+        .unwrap_err()
+        .contains("too many extra probe keys"));
+    assert!(vault_has_any_llm_key_with_extra(Some(&["forbidden-ns:secret".to_string()])).is_err());
+    assert!(api::vault_has_any_llm_key(Some(too_many))
+        .await
+        .unwrap_err()
+        .contains("too many extra probe keys"));
+    assert!(
+        api::vault_has_any_llm_key(Some(vec!["forbidden-ns:secret".to_string()]))
+            .await
+            .is_err()
+    );
+
+    // Empty vault returns false across full KNOWN_LLM_VAULT_PROBE_KEYS scan & duplicate extra keys.
+    let custom_key = format!("llm-key:w4-probe-{}", uuid::Uuid::new_v4().simple());
+    let known_key = KNOWN_LLM_VAULT_PROBE_KEYS[0].to_string();
+    assert!(!vault_has_any_llm_key().expect("empty known scan ok"));
+    assert!(
+        !api::vault_has_any_llm_key(Some(vec![custom_key.clone(), custom_key.clone()]))
+            .await
+            .expect("empty api scan ok")
+    );
+
+    // Extra key hit -> delete -> known key hit.
+    vault_put_secret(custom_key.clone(), "dummy-test-value".to_string()).expect("set custom key");
+    assert!(
+        vault_has_any_llm_key_with_extra(Some(std::slice::from_ref(&custom_key)))
+            .expect("extra hit")
+    );
+    assert!(api::vault_has_any_llm_key(Some(vec![custom_key.clone()]))
+        .await
+        .expect("api extra hit"));
+    assert!(vault_delete_secret(custom_key).expect("delete custom key"));
+
+    vault_put_secret(known_key, "dummy-known-value".to_string()).expect("set known key");
+    assert!(vault_has_any_llm_key().expect("known hit"));
+    assert!(api::vault_has_any_llm_key(None)
+        .await
+        .expect("api known hit"));
+}

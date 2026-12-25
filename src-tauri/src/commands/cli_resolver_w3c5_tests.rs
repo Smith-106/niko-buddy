@@ -20,6 +20,47 @@ fn w3c5_cache_command_overwrites_and_returns_latest_live_path() {
     assert!(cached_command(&key).is_none());
 }
 
+#[test]
+fn w4_cli_resolver_dangerous_shims_cwd_guard_and_path_filter_edges() {
+    for ext in [".vbs", ".js", ".jse", ".wsf", ".hta"] {
+        let p = PathBuf::from(format!("/nonexistent/tool{ext}"));
+        let err = validate_resolved_cli_binary(&p, None)
+            .expect_err("dangerous script shim must be rejected");
+        assert!(
+            err.contains("dangerous script shim"),
+            "ext={ext}, got: {err}"
+        );
+    }
+
+    // Binary inside process current working directory is rejected without creating any file.
+    let proc_cwd = std::env::current_dir().expect("current_dir");
+    let inside_cwd = proc_cwd.join("fake-hijacked-cli");
+    let cwd_err = validate_resolved_cli_binary(&inside_cwd, None)
+        .expect_err("binary inside process CWD must be rejected");
+    assert!(
+        cwd_err.contains("current working directory"),
+        "got: {cwd_err}"
+    );
+
+    // Relative / shorter paths are never considered inside dir.
+    assert!(!path_is_inside_dir(Path::new("relative/bin"), &proc_cwd));
+    assert!(!path_is_inside_dir(&proc_cwd, Path::new("relative/dir")));
+    assert!(!path_is_inside_dir(
+        &proc_cwd,
+        &proc_cwd.join("deep").join("sub")
+    ));
+
+    // filter_path_entries_excluding_cwd handles None, dot/blank-only, and CWD exclusion.
+    assert!(filter_path_entries_excluding_cwd(None, None).is_none());
+    assert!(filter_path_entries_excluding_cwd(Some(std::ffi::OsStr::new(" . ")), None).is_none());
+    let joined = std::env::join_paths([PathBuf::from("."), proc_cwd.clone(), std::env::temp_dir()])
+        .expect("join paths");
+    let filtered =
+        filter_path_entries_excluding_cwd(Some(&joined), Some(&proc_cwd)).expect("temp kept");
+    let kept: Vec<PathBuf> = std::env::split_paths(&filtered).collect();
+    assert_eq!(kept, vec![std::env::temp_dir()]);
+}
+
 #[cfg(unix)]
 mod unix_w3c5 {
     use super::*;
@@ -314,6 +355,15 @@ mod unix_w3c5 {
             temp_rejected.contains("temporary directory"),
             "got: {temp_rejected}"
         );
+
+        // 4. login_shell_path > 64 KiB stdout caps capture without deadlock.
+        let noisy = write_exec_script(
+            &tmp.0,
+            "noisy-sh",
+            "#!/bin/sh\nawk 'BEGIN { for (i=0; i<70000; i++) printf \"A\" }'\n",
+        );
+        std::env::set_var("SHELL", &noisy);
+        assert_eq!(login_shell_path(Duration::from_secs(2)), None);
     }
 }
 

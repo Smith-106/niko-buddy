@@ -266,3 +266,55 @@ fn w3c8_os_keyring_headless_probe_and_github_helpers() {
         assert!(!del_err.contains(&probe_account), "{del_err}");
     }
 }
+
+#[tokio::test]
+async fn w3c11_domain_ref_guards_and_locked_secret_commands() {
+    assert_eq!(
+        github_credential_ref("proj-1").expect("github ref"),
+        "nb:github:proj-1"
+    );
+    assert!(is_github_credential_ref("  nb:github:acct  "));
+    assert!(!is_github_credential_ref("nb:webdav:acct"));
+    assert!(is_webdav_credential_ref("  nb:webdav:acct  "));
+    assert!(!is_webdav_credential_ref("nb:github:acct"));
+
+    assert_eq!(
+        require_webdav_credential_ref("nb:webdav:proj-a").expect("webdav ok"),
+        ("webdav".to_string(), "proj-a".to_string())
+    );
+    assert!(require_webdav_credential_ref("nb:github:proj-a")
+        .unwrap_err()
+        .contains("must start with nb:webdav:"));
+    assert!(require_webdav_credential_ref("nb:webdav:")
+        .unwrap_err()
+        .contains("empty"));
+
+    assert_eq!(
+        require_github_credential_ref("nb:github:proj-b").expect("github ok"),
+        ("github".to_string(), "proj-b".to_string())
+    );
+    assert!(require_github_credential_ref("nb:webdav:proj-b")
+        .unwrap_err()
+        .contains("must start with nb:github:"));
+    assert!(require_github_credential_ref("nb:github:")
+        .unwrap_err()
+        .contains("empty"));
+
+    {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(!secret_available().await);
+        assert!(secret_put("webdav".into(), "acct".into(), "sec".into())
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+        assert!(secret_delete("webdav".into(), "acct".into())
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+    }
+
+    // Unlocked secret_available invokes available_async_with(default_backend).
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _gate = crate::app_lock::TestLockGateGuard::enable();
+    let _ = secret_available().await;
+}

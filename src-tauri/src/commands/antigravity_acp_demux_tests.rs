@@ -2023,3 +2023,221 @@ async fn w0_6_mcp_attachment_source_channel_secret_and_stale_extension_notificat
     .await;
     assert!(ext_events.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn w4_demux_mode_updates_close_session_slot_index_and_rpc_errors() {
+    use tokio::io::AsyncReadExt;
+
+    // 1) slot_to_index / slot_from_index all arms + default DemuxSessionSink::update_current_mode.
+    assert_eq!(
+        slot_from_index(slot_to_index(AcpRoleSlot::Writer)),
+        Some(AcpRoleSlot::Writer)
+    );
+    assert_eq!(
+        slot_from_index(slot_to_index(AcpRoleSlot::Reviewer)),
+        Some(AcpRoleSlot::Reviewer)
+    );
+    assert_eq!(
+        slot_from_index(slot_to_index(AcpRoleSlot::Architect)),
+        Some(AcpRoleSlot::Architect)
+    );
+    assert_eq!(slot_from_index(99), None);
+
+    let default_sink = DefW2064TestSink {
+        resolved: Arc::new(Mutex::new(HashMap::new())),
+        reply_error: None,
+        exit_called: Arc::new(AtomicBool::new(false)),
+    };
+    default_sink
+        .update_current_mode(Some("s1".into()), "plan".into())
+        .await;
+
+    // 2) ProductionDemuxSink handles current_mode_update (`currentModeId` & `modeId`) + cache lookup.
+    let state = AntigravityAcpState::default();
+    let container = state.slot_container(AcpRoleSlot::Writer);
+    let my_epoch = container.bump_epoch();
+    let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let (mut stdin_rx, stdin_tx) = tokio::io::duplex(4096);
+    let mut slots = HashMap::new();
+    slots.insert(
+        AcpRoleSlot::Writer,
+        make_slot_session(AcpRoleSlot::Writer, "sid-mode-1"),
+    );
+    let (mut conn, pending_rpc, pending_permissions) =
+        make_active_conn(AcpRoleSlot::Writer, my_epoch, stdin_tx, slots, None, None);
+    conn.supports_close_session = Some(true);
+    let stdin_arc = Arc::clone(&conn.stdin);
+    *container.conn.lock().await = Some(conn);
+
+    let sink = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Writer,
+        my_epoch,
+        conn_epoch: Arc::clone(&container.conn_epoch),
+        pending_rpc: Arc::clone(&pending_rpc),
+        pending_permissions: Arc::clone(&pending_permissions),
+        stdin: Arc::clone(&stdin_arc),
+        conn: Arc::clone(&container.conn),
+        exit_guard: Arc::clone(&container.exit_guard),
+        runtime: Arc::clone(&container.runtime),
+        event_target: AcpEventTarget::TestSink(Arc::clone(&events)),
+    };
+
+    // Cold cache resolve populates route cache, then cached None & Some lookups succeed.
+    assert_eq!(
+        sink.resolve_slot_for_session(Some("sid-mode-1"))
+            .await
+            .as_deref(),
+        Some("writer")
+    );
+    assert_eq!(
+        sink.resolve_slot_for_session(None).await.as_deref(),
+        Some("writer")
+    );
+
+    // Direct current_mode_update via demux loop (both `currentModeId` and `modeId` fallbacks).
+    let mode_lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sid-mode-1",
+                "update": {
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": "plan"
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sid-mode-1",
+                "update": {
+                    "sessionUpdate": "current_mode_update",
+                    "modeId": "code"
+                }
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    // Exercise update_current_mode directly while connection is live, then verify disconnect sends session/close.
+    sink.update_current_mode(Some("sid-mode-1".into()), "plan".into())
+        .await;
+    assert_eq!(
+        container.conn.lock().await.as_ref().unwrap().slots[&AcpRoleSlot::Writer]
+            .current_mode
+            .as_deref(),
+        Some("plan")
+    );
+
+    // Disconnect while supports_close_session == Some(true) writes `session/close` to stdin.
+    let disc_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let disc_events_clone = Arc::clone(&disc_events);
+    let emitter = move |v: Value| disc_events_clone.lock().unwrap().push(v);
+    assert!(disconnect_slot_container_with_emitter(container, Some(&emitter), true).await);
+    // Second disconnect on already-empty container returns false cleanly.
+    assert!(!disconnect_slot_container_with_emitter(container, Some(&emitter), true).await);
+    drop(sink);
+    drop(stdin_arc);
+    let mut written = String::new();
+    let _ = stdin_rx.read_to_string(&mut written).await;
+    assert!(
+        written.contains("session/close") && written.contains("sid-mode-1"),
+        "expected session/close written to stdin, got: {written}"
+    );
+
+    // Also run mode_lines through run_stdout_demux_loop with a fresh live container.
+    let epoch2 = container.bump_epoch();
+    let (_rx2, tx2) = tokio::io::duplex(2048);
+    let mut slots2 = HashMap::new();
+    slots2.insert(
+        AcpRoleSlot::Writer,
+        make_slot_session(AcpRoleSlot::Writer, "sid-mode-1"),
+    );
+    let (conn2, rpc2, perm2) =
+        make_active_conn(AcpRoleSlot::Writer, epoch2, tx2, slots2, None, None);
+    let stdin2 = Arc::clone(&conn2.stdin);
+    *container.conn.lock().await = Some(conn2);
+    let sink2 = ProductionDemuxSink {
+        my_slot: AcpRoleSlot::Writer,
+        my_epoch: epoch2,
+        conn_epoch: Arc::clone(&container.conn_epoch),
+        pending_rpc: rpc2,
+        pending_permissions: perm2,
+        stdin: stdin2,
+        conn: Arc::clone(&container.conn),
+        exit_guard: Arc::clone(&container.exit_guard),
+        runtime: Arc::clone(&container.runtime),
+        event_target: AcpEventTarget::TestSink(Arc::clone(&events)),
+    };
+    run_stdout_demux_loop(BufReader::new(mode_lines.as_bytes()), sink2, 1024 * 1024).await;
+
+    // 3) send_rpc_request timeout (-32097), closed channel (-32098), and stdin write error (-32099).
+    let (_r_ok, w_ok) = tokio::io::duplex(1024);
+    let stdin_ok: AcpStdinWriter = Arc::new(Mutex::new(Box::new(w_ok)));
+    let rpc_map: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+    let err_to = send_rpc_request(
+        &stdin_ok,
+        &rpc_map,
+        101,
+        "test/timeout",
+        json!({}),
+        Duration::from_millis(25),
+    )
+    .await
+    .expect_err("must time out");
+    assert_eq!(err_to.code, -32097);
+
+    let rpc_map_drop = Arc::clone(&rpc_map);
+    let drop_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        rpc_map_drop.lock().await.clear();
+    });
+    let err_closed = send_rpc_request(
+        &stdin_ok,
+        &rpc_map,
+        102,
+        "test/closed",
+        json!({}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect_err("dropped oneshot must return -32098");
+    drop_task.await.unwrap();
+    assert_eq!(err_closed.code, -32098);
+
+    struct BrokenWrite;
+    impl tokio::io::AsyncWrite for BrokenWrite {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken",
+            )))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    let broken_stdin: AcpStdinWriter = Arc::new(Mutex::new(Box::new(BrokenWrite)));
+    let err_write = send_rpc_request(
+        &broken_stdin,
+        &rpc_map,
+        103,
+        "test/write_err",
+        json!({}),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect_err("write failure must return -32099");
+    assert_eq!(err_write.code, -32099);
+}

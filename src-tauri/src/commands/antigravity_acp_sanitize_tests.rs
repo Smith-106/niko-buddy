@@ -423,3 +423,170 @@ fn sec_07_redacts_pem_vault_enc_cookies_and_spaced_home_usernames() {
         "open /Users/[REDACTED]/Documents/ch1.md failed"
     );
 }
+
+#[tokio::test]
+async fn w4_sanitize_covers_pem_vault_cookie_jwt_home_and_bounded_edge_branches() {
+    // 1) PEM edge branches: unclosed PEM, END without PRIVATE KEY, BEGIN CERTIFICATE before real key, stray PRIVATE KEY without BEGIN.
+    assert_eq!(
+        redact_pem_private_keys_cow("prefix -----BEGIN PRIVATE KEY-----\nabc").as_ref(),
+        "prefix [REDACTED]"
+    );
+    assert_eq!(
+        redact_pem_private_keys_cow(
+            "prefix -----BEGIN PRIVATE KEY-----\nabc\n-----END CERTIFICATE-----"
+        )
+        .as_ref(),
+        "prefix [REDACTED]"
+    );
+    assert!(matches!(
+        redact_pem_private_keys_cow("stray PRIVATE KEY----- without begin"),
+        Cow::Borrowed(_)
+    ));
+    assert_eq!(
+        redact_pem_private_keys_cow(
+            "-----BEGIN EC PRIVATE KEY-----\nSEC\n-----END EC PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----"
+        )
+        .as_ref(),
+        "[REDACTED]\n-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----"
+    );
+    assert!(matches!(
+        redact_pem_private_keys_cow("-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----"),
+        Cow::Borrowed(_)
+    ));
+
+    // 2) Vault refs: 1-digit, 2-digit, invalid non-digit enc::v::, empty vault:: tail.
+    assert_eq!(
+        redact_vault_refs_cow("a=enc::v1::abc b=enc::v12::def").as_ref(),
+        "a=[REDACTED] b=[REDACTED]"
+    );
+    assert!(matches!(
+        redact_vault_refs_cow("enc::v::notdigits vault:: "),
+        Cow::Borrowed(_)
+    ));
+
+    // 3) Cookie headers: cookie=, Set-Cookie =, boundary check, no separator, empty value.
+    assert_eq!(
+        redact_cookie_headers_cow("cookie=sid123\nSet-Cookie = tok456").as_ref(),
+        "cookie=[REDACTED]\nSet-Cookie = [REDACTED]"
+    );
+    assert!(matches!(
+        redact_cookie_headers_cow(
+            "mycookie: keep\ncookie without-sep\ncookie: \nCookie: [REDACTED]"
+        ),
+        Cow::Borrowed(_)
+    ));
+
+    // 4) Provider API keys: valid 3-part JWT, invalid 2-part JWT, all provider prefixes, non-boundary prefix.
+    let valid_jwt = "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.abcdefghij123456 end";
+    assert_eq!(
+        redact_provider_api_keys_cow(valid_jwt).as_ref(),
+        "tok [REDACTED] end"
+    );
+    assert!(matches!(
+        redact_provider_api_keys_cow("tok eyJhbGciOiJIUzI1NiJ9.short end"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_provider_api_keys_cow("prefixsk-1234567890abcdef"),
+        Cow::Borrowed(_)
+    ));
+    for key in [
+        "AIzaSyA1234567890abcdef",
+        "AKIA1234567890ABCDEF",
+        "ya29.a0AfH6SM123456",
+        "nvapi-1234567890",
+        "gsk_1234567890",
+        "xai-1234567890",
+        "ghp_1234567890abcdef",
+        "gho_1234567890abcdef",
+        "ghu_1234567890abcdef",
+        "ghs_1234567890abcdef",
+        "ghr_1234567890abcdef",
+    ] {
+        assert_eq!(
+            redact_provider_api_keys_cow(&format!("k={key}!")).as_ref(),
+            "k=[REDACTED]!",
+            "failed to redact {key}"
+        );
+    }
+
+    // 5) Home username measurement edges: >64 byte spaced fallback, leading slash, colon stop, index-0 POSIX, non-boundary.
+    let long_spaced = format!(r"C:\Users\{}\doc.md", "Long Name ".repeat(8));
+    let long_redacted = redact_home_user_paths_cow(&long_spaced);
+    assert!(long_redacted.contains(r"C:\Users\[REDACTED]"));
+    assert_eq!(measure_home_username_len("/leading"), 0);
+    assert_eq!(measure_home_username_len("alice:bob/file"), 9);
+    assert_eq!(
+        redact_home_user_paths_cow("/Users/alice/doc.md").as_ref(),
+        "/Users/[REDACTED]/doc.md"
+    );
+    assert!(matches!(
+        redact_home_user_paths_cow("foo/home/alice/doc.md"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_home_user_paths_cow(r"C:\Users\/onlyslash"),
+        Cow::Borrowed(_)
+    ));
+
+    // 6) Bounded readers: EOF without newline (normal & oversized), multi-chunk overflow & truncation.
+    let mut r_eof = ScriptedBufRead::new(vec![
+        ScriptStep::Chunk(b"part1".to_vec()),
+        ScriptStep::Chunk(b"part2".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_stdout_line(&mut r_eof, 32).await.unwrap(),
+        BoundedLineOutcome::Line("part1part2".to_string())
+    );
+
+    let mut r_over_eof = ScriptedBufRead::new(vec![
+        ScriptStep::Chunk(b"1234".to_vec()),
+        ScriptStep::Chunk(b"567890".to_vec()),
+        ScriptStep::Chunk(b"abcd".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_stdout_line(&mut r_over_eof, 6).await.unwrap(),
+        BoundedLineOutcome::Oversized {
+            bytes: 14,
+            preview: "1234567890abcd".to_string(),
+        }
+    );
+
+    let mut r_over_nl = ScriptedBufRead::new(vec![
+        ScriptStep::Chunk(b"1234".to_vec()),
+        ScriptStep::Chunk(b"567890\r\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_stdout_line(&mut r_over_nl, 6).await.unwrap(),
+        BoundedLineOutcome::Oversized {
+            bytes: 10,
+            preview: "1234567890".to_string(),
+        }
+    );
+
+    let mut r_line_multi = ScriptedBufRead::new(vec![
+        ScriptStep::Chunk(b"ab".to_vec()),
+        ScriptStep::Chunk(b"cdefg".to_vec()),
+        ScriptStep::Chunk(b"hijk\r\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_line(&mut r_line_multi, 4).await.unwrap(),
+        Some("abcd ...[truncated]".to_string())
+    );
+
+    let mut r_line_eof = ScriptedBufRead::new(vec![ScriptStep::Chunk(b"no-newline".to_vec())]);
+    assert_eq!(
+        read_bounded_line(&mut r_line_eof, 32).await.unwrap(),
+        Some("no-newline".to_string())
+    );
+
+    // 7) sanitize_rpc_payload direct sensitive header string + sensitive JSON string key.
+    let direct = sanitize_rpc_payload(json!({
+        "headers": [{ "name": "Authorization", "value": "Bearer top-secret" }],
+        "token": "plain-secret",
+        "x-niko-channel-secret": "chan-sec"
+    }));
+    assert_eq!(direct["headers"][0]["value"], "Bearer [REDACTED]");
+    assert_eq!(direct["token"], "[REDACTED]");
+    assert_eq!(direct["x-niko-channel-secret"], "[REDACTED]");
+}

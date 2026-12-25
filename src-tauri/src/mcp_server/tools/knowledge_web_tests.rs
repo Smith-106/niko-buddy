@@ -329,3 +329,97 @@ async fn web_search_and_read_page_validate_ssrf_and_forward_clean_params() {
         Some(json!({ "url": "https://example.com/article", "maxChars": 4000 }))
     );
 }
+
+#[tokio::test]
+async fn knowledge_and_web_tools_cover_metadata_and_every_param_error_closure() {
+    let (ctx, _) = capturing_ctx(json!({ "ok": true }));
+    let ks = KnowledgeSearchTool;
+    let kl = KnowledgeListTool;
+    let kr = KnowledgeReadTool;
+    let ws = WebSearchTool;
+    let wr = WebReadPageTool;
+
+    for t in [
+        &ks as &dyn McpTool,
+        &kl as &dyn McpTool,
+        &kr as &dyn McpTool,
+        &ws as &dyn McpTool,
+        &wr as &dyn McpTool,
+    ] {
+        assert!(!t.name().is_empty());
+        assert!(!t.description().is_empty());
+        assert!(t.input_schema().is_object());
+    }
+
+    // knowledge.search invalid types & ranges
+    assert!(ks.call(&ctx, &json!({ "query": 123 })).await.is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "topK": 0 }))
+        .await
+        .is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "pathPrefix": 42 }))
+        .await
+        .is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "pathPrefix": "   " }))
+        .await
+        .is_ok());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "pathPrefix": "./" }))
+        .await
+        .is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "pathPrefix": "wiki//sub" }))
+        .await
+        .is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "includeVector": "yes" }))
+        .await
+        .is_err());
+    assert!(ks
+        .call(&ctx, &json!({ "query": "ok", "includeRelated": "no" }))
+        .await
+        .is_err());
+
+    // knowledge.list invalid args
+    assert!(kl.call(&ctx, &json!({ "unknown": true })).await.is_err());
+    assert!(kl
+        .call(&ctx, &json!({ "includeIndexSummary": "yes" }))
+        .await
+        .is_err());
+
+    // knowledge.read invalid args
+    assert!(kr
+        .call(&ctx, &json!({ "relativePath": "purpose.md", "extra": 1 }))
+        .await
+        .is_err());
+    assert!(kr
+        .call(&ctx, &json!({ "relativePath": 999 }))
+        .await
+        .is_err());
+    assert!(kr
+        .call(
+            &ctx,
+            &json!({ "relativePath": "purpose.md", "offset": "bad" })
+        )
+        .await
+        .is_err());
+
+    // web.search invalid query type
+    assert!(ws.call(&ctx, &json!({ "query": 999 })).await.is_err());
+
+    // web.read_page invalid args
+    assert!(wr
+        .call(
+            &ctx,
+            &json!({ "url": "https://example.com/", "extra": true })
+        )
+        .await
+        .is_err());
+    assert!(wr.call(&ctx, &json!({ "url": 999 })).await.is_err());
+    assert!(wr
+        .call(&ctx, &json!({ "url": "https://example.com/\nline2" }))
+        .await
+        .is_err());
+}

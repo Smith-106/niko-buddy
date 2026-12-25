@@ -173,6 +173,91 @@ async fn prepare_then_run_fs_pick_open_and_save_grant_exact_scope() {
     let cancel_launcher = prepare_fs_pick_save(None, &mut |_| stub(StubReply::Single(None)));
     assert_eq!(run_fs_pick_save(cancel_launcher).await.unwrap(), None);
 
+    // Single & multi folder open + cancel paths on desktop.
+    #[cfg(desktop)]
+    {
+        let (l_dir_one, is_dir, is_multi) = prepare_fs_pick_open(
+            Some(FsPickOpenOptions {
+                directory: Some(true),
+                multiple: Some(false),
+                ..Default::default()
+            }),
+            &mut |_, _| stub(StubReply::Single(Some(FilePath::Path(dir.clone())))),
+        );
+        assert!(matches!(
+            run_fs_pick_open(l_dir_one, is_dir, is_multi).await.unwrap(),
+            Some(FsPickOpenResult::Single(_))
+        ));
+
+        let (l_dir_cancel, is_dir, is_multi) = prepare_fs_pick_open(
+            Some(FsPickOpenOptions {
+                directory: Some(true),
+                multiple: Some(false),
+                ..Default::default()
+            }),
+            &mut |_, _| stub(StubReply::Single(None)),
+        );
+        assert_eq!(
+            run_fs_pick_open(l_dir_cancel, is_dir, is_multi)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let (l_dirs_multi, is_dir, is_multi) = prepare_fs_pick_open(
+            Some(FsPickOpenOptions {
+                directory: Some(true),
+                multiple: Some(true),
+                ..Default::default()
+            }),
+            &mut |_, _| stub(StubReply::Multiple(Some(vec![FilePath::Path(dir.clone())]))),
+        );
+        assert!(matches!(
+            run_fs_pick_open(l_dirs_multi, is_dir, is_multi)
+                .await
+                .unwrap(),
+            Some(FsPickOpenResult::Multiple(v)) if v.len() == 1
+        ));
+
+        let (l_dirs_cancel, is_dir, is_multi) = prepare_fs_pick_open(
+            Some(FsPickOpenOptions {
+                directory: Some(true),
+                multiple: Some(true),
+                ..Default::default()
+            }),
+            &mut |_, _| stub(StubReply::Multiple(None)),
+        );
+        assert_eq!(
+            run_fs_pick_open(l_dirs_cancel, is_dir, is_multi)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    // File single & multi cancellations return Ok(None).
+    let (l_file_cancel, is_dir, is_multi) =
+        prepare_fs_pick_open(None, &mut |_, _| stub(StubReply::Single(None)));
+    assert_eq!(
+        run_fs_pick_open(l_file_cancel, is_dir, is_multi)
+            .await
+            .unwrap(),
+        None
+    );
+    let (l_files_cancel, is_dir, is_multi) = prepare_fs_pick_open(
+        Some(FsPickOpenOptions {
+            multiple: Some(true),
+            ..Default::default()
+        }),
+        &mut |_, _| stub(StubReply::Multiple(None)),
+    );
+    assert_eq!(
+        run_fs_pick_open(l_files_cancel, is_dir, is_multi)
+            .await
+            .unwrap(),
+        None
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -201,6 +286,14 @@ async fn pick_callbacks_dyn_return_send_static_futures() {
     let f_empty = await_multiple_pick(rx_empty);
     assert_send_static(&f_empty);
     assert_eq!(f_empty.await.unwrap(), None);
+
+    let (tx_mdrop, rx_mdrop) = tokio::sync::oneshot::channel();
+    drop(tx_mdrop);
+    assert!(await_multiple_pick(rx_mdrop).await.is_err());
+
+    let (tx_mnone, rx_mnone) = tokio::sync::oneshot::channel();
+    let _ = tx_mnone.send(None);
+    assert_eq!(await_multiple_pick(rx_mnone).await.unwrap(), None);
 }
 
 #[test]
@@ -271,6 +364,21 @@ fn classify_default_path_covers_nonexistent_trailing_and_unix_dotdot() {
         DefaultPathParts {
             directory: Some(dir.clone()),
             file_name: None,
+        }
+    );
+    let trailing_slash = format!("{}/", missing_file.to_string_lossy());
+    assert_eq!(
+        classify_default_path(&trailing_slash, false),
+        DefaultPathParts {
+            directory: Some(dir.clone()),
+            file_name: None,
+        }
+    );
+    assert_eq!(
+        classify_default_path("new-book.md", false),
+        DefaultPathParts {
+            directory: None,
+            file_name: Some("new-book.md".to_string()),
         }
     );
 

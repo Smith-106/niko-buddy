@@ -404,4 +404,99 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
+        use crate::mcp_server::state_bridge::BridgeOutcome;
+
+        assert_eq!(McpSetPortTool.required_scope(), SessionScope::Settings);
+        assert!(!McpSetPortTool.description().is_empty());
+        assert!(McpSetPortTool.input_schema().is_object());
+        assert_eq!(
+            McpSyncClientConfigTool.required_scope(),
+            SessionScope::Settings
+        );
+        assert!(!McpSyncClientConfigTool.description().is_empty());
+        assert!(McpSyncClientConfigTool.input_schema().is_object());
+
+        // Missing backend on mcp.sync_client_config
+        let empty_ctx = ToolContext::for_test();
+        assert!(McpSyncClientConfigTool
+            .call(&empty_ctx, &json!({}))
+            .await
+            .is_err());
+
+        // Temp project + mock bridge emitter so append_best_effort_project_audit writes real JSONL
+        let proj = std::env::temp_dir().join(format!(
+            "nb-mcp-control-audit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&proj).expect("create temp project");
+        let proj_str = proj.to_string_lossy().into_owned();
+
+        let mut ctx = ToolContext::for_test();
+        ctx.port = 45871;
+        let bridge = ctx.bridge.clone();
+        let proj_for_cb = proj_str.clone();
+        ctx.emit_event = Some(Arc::new(move |_ev, payload| {
+            let id = payload["id"].as_str().unwrap().to_string();
+            bridge.resolve(
+                &id,
+                BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({ "projectPath": proj_for_cb })),
+                    error: None,
+                },
+            );
+            Ok(())
+        }));
+        let backend = Arc::new(StubMcpControlBackend {
+            source: McpPortSource::Persisted,
+            calls: Mutex::new(Vec::new()),
+        });
+        ctx.mcp_control = Some(backend);
+
+        // Invalid types/unknown params rejected
+        assert!(McpSetPortTool
+            .call(&ctx, &json!({ "port": "45888" }))
+            .await
+            .is_err());
+        assert!(McpSetPortTool
+            .call(
+                &ctx,
+                &json!({ "port": 45888, "syncAntigravityConfig": "yes" })
+            )
+            .await
+            .is_err());
+        assert!(McpSetPortTool
+            .call(&ctx, &json!({ "port": 45888, "extra": 1 }))
+            .await
+            .is_err());
+        assert!(McpSyncClientConfigTool
+            .call(&ctx, &json!({ "dualProfile": "yes" }))
+            .await
+            .is_err());
+        assert!(McpSyncClientConfigTool
+            .call(&ctx, &json!({ "compact": 1 }))
+            .await
+            .is_err());
+        assert!(McpSyncClientConfigTool
+            .call(&ctx, &json!({ "extra": true }))
+            .await
+            .is_err());
+
+        // Successful call records project audit JSONL and injects auditLogPath
+        let out = McpSetPortTool
+            .call(&ctx, &json!({ "port": 45890 }))
+            .await
+            .expect("audited mcp.set_port ok");
+        let audit_path = out["auditLogPath"]
+            .as_str()
+            .expect("auditLogPath populated");
+        let audit_body = std::fs::read_to_string(audit_path).expect("read audit log");
+        assert!(audit_body.contains("mcp.set_port"));
+        assert!(audit_body.contains("mcp_server_port"));
+
+        let _ = std::fs::remove_dir_all(&proj);
+    }
 }

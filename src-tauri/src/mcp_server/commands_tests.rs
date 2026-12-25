@@ -1967,3 +1967,138 @@ fn startup_autostart_and_mcp_control_backend_switch_port_and_sync_config_end_to_
 
     handle.stop();
 }
+
+#[test]
+fn autostart_control_backend_and_clipper_error_branches_are_covered() {
+    use crate::mcp_server::tools::McpControlBackend;
+    use tauri::Manager;
+
+    let _gate = global_test_serial();
+    let home = EnvHomeGuard::with_temp_home("ctrl-edge");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    // 1. Bare mock apps missing managed states exercise all guard branches of
+    //    `autostart_from_startup_config`, `AppHandleMcpControlBackend`, and
+    //    `mcp_clipper_allowed_extensions_get` without `McpServerHandle`.
+    let bare_app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("bare app");
+    let handle_only_app = tauri::test::mock_builder()
+        .manage(McpServerHandle::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("handle-only app");
+    let handle_bridge_app = tauri::test::mock_builder()
+        .manage(McpServerHandle::default())
+        .manage(StateBridgeState::with_timeout(Duration::from_secs(1)))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("handle+bridge app");
+
+    rt.block_on(async {
+        autostart_from_startup_config(bare_app.handle().clone(), session::SessionScope::Auto).await;
+        autostart_from_startup_config(bare_app.handle().clone(), session::SessionScope::Read).await;
+        autostart_from_startup_config(
+            handle_only_app.handle().clone(),
+            session::SessionScope::Read,
+        )
+        .await;
+        autostart_from_startup_config(
+            handle_bridge_app.handle().clone(),
+            session::SessionScope::Read,
+        )
+        .await;
+
+        let bare_backend = commands::AppHandleMcpControlBackend::new(bare_app.handle().clone());
+        assert_eq!(bare_backend.port_source(), McpPortSource::Default);
+        assert!(bare_backend.set_port(46500, false).await.is_err());
+        assert!(bare_backend
+            .sync_client_config(session::ToolProfile::WriterSub, false, false)
+            .await
+            .is_err());
+
+        let ho_backend =
+            commands::AppHandleMcpControlBackend::new(handle_only_app.handle().clone());
+        assert!(ho_backend.set_port(46500, false).await.is_err());
+
+        let hb_backend =
+            commands::AppHandleMcpControlBackend::new(handle_bridge_app.handle().clone());
+        assert!(hb_backend.set_port(46500, false).await.is_err());
+
+        // Locked autostart returns early without touching handle.
+        {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            autostart_from_startup_config(bare_app.handle().clone(), session::SessionScope::Read)
+                .await;
+        }
+
+        // mcp_clipper_allowed_extensions_get without McpServerHandle falls back to direct load.
+        let list = mcp_clipper_allowed_extensions_get(bare_app.handle().clone())
+            .await
+            .expect("clipper allowlist without handle");
+        assert!(list.is_empty());
+    });
+
+    // 2. Full app: failing vault + busy port + already-running autostart + dual_profile sync.
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let (app, win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "ctrl-edge");
+    let _dir_cleanup = DirCleanup(app_data_dir);
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    {
+        let _fail_vault = FailingVaultGuard::install();
+        rt.block_on(async {
+            autostart_from_startup_config(app.handle().clone(), session::SessionScope::Read).await;
+            assert_eq!(app.state::<McpServerHandle>().port(), None);
+        });
+        assert!(invoke_ipc_json(&win, "mcp_clipper_token_status", json!({})).is_err());
+        assert!(invoke_ipc_json(&win, "mcp_clipper_rotate_token", json!({})).is_err());
+        assert!(invoke_ipc_json(&win, "mcp_clipper_get_pairing_token", json!({})).is_err());
+    }
+
+    let _vault_guard = VaultStubGuard::install();
+    let busy_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind busy");
+    let busy_port = busy_listener.local_addr().expect("busy addr").port();
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(busy_port);
+
+    rt.block_on(async {
+        // Bind conflict during autostart logs warning and leaves handle stopped.
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Read).await;
+        assert_eq!(app.state::<McpServerHandle>().port(), None);
+        drop(busy_listener);
+
+        let free_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind free");
+        let free_port = free_listener.local_addr().expect("free addr").port();
+        drop(free_listener);
+        app.state::<McpServerHandle>()
+            .set_configured_port_memory(free_port);
+
+        // First autostart binds; second autostart sees port().is_some() and no-ops.
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Read).await;
+        assert_eq!(app.state::<McpServerHandle>().port(), Some(free_port));
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Read).await;
+        assert_eq!(app.state::<McpServerHandle>().port(), Some(free_port));
+
+        // dual_profile = true branch of AppHandleMcpControlBackend::sync_client_config
+        let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
+        let dual_res = backend
+            .sync_client_config(session::ToolProfile::WriterSub, true, false)
+            .await
+            .expect("dual_profile sync_client_config");
+        assert_eq!(dual_res["port"], json!(free_port));
+        let cfg_path = home
+            .path()
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json");
+        let cfg_text = std::fs::read_to_string(&cfg_path).expect("read dual cfg");
+        assert!(cfg_text.contains(&format!("127.0.0.1:{free_port}/mcp")));
+    });
+
+    app.state::<McpServerHandle>().stop();
+}

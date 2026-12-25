@@ -2327,3 +2327,178 @@ async fn tools_invoke_allows_explicit_null_for_untyped_or_nullable_required_para
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[tokio::test]
+async fn w4_meta_and_l9_validation_branches_and_fallback_registry() {
+    use crate::mcp_server::registry::McpTool;
+    use crate::mcp_server::tools::{
+        validate_arguments_against_schema, DraftRollbackIfRegressedTool, ReviewAuditBundleTool,
+        ReviewL9DiagnoseTool, SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
+        WorkflowPrepareChapterBundleTool,
+    };
+
+    // 1) validate_arguments_against_schema edge branches: non-object, empty props, unknown prop, enum, float/bool/array/unknown types.
+    assert!(validate_arguments_against_schema("t", &json!({}), &json!([1, 2])).is_err());
+    let empty_req = json!({ "type": "object", "required": ["x"] });
+    assert!(
+        validate_arguments_against_schema("t", &empty_req, &json!({}))
+            .unwrap_err()
+            .message
+            .contains("无声明参数")
+    );
+    let empty_props_req = json!({ "type": "object", "properties": {}, "required": ["x"] });
+    assert!(
+        validate_arguments_against_schema("t", &empty_props_req, &json!({}))
+            .unwrap_err()
+            .message
+            .contains("无声明参数")
+    );
+
+    let rich_schema = json!({
+        "type": "object",
+        "properties": {
+            "mode": { "type": "string", "enum": ["fast", "deep"] },
+            "count": { "type": "integer" },
+            "ratio": { "type": "number" },
+            "flag": { "type": "boolean" },
+            "items": { "type": "array" },
+            "custom": { "type": "custom_type" },
+            "weird": { "type": 123 }
+        },
+        "additionalProperties": false
+    });
+    assert!(validate_arguments_against_schema(
+        "t",
+        &rich_schema,
+        &json!({ "mode": "fast", "count": 2, "ratio": 1.5, "flag": true, "items": [], "custom": "x", "weird": 1 })
+    )
+    .is_ok());
+    assert!(validate_arguments_against_schema("t", &rich_schema, &json!({ "extra": 1 })).is_err());
+    assert!(
+        validate_arguments_against_schema("t", &rich_schema, &json!({ "mode": "bad" }))
+            .unwrap_err()
+            .message
+            .contains("枚举")
+    );
+    assert!(
+        validate_arguments_against_schema("t", &rich_schema, &json!({ "count": 1.5 })).is_err()
+    );
+    assert!(
+        validate_arguments_against_schema("t", &rich_schema, &json!({ "ratio": true })).is_err()
+    );
+    assert!(validate_arguments_against_schema("t", &rich_schema, &json!({ "flag": [] })).is_err());
+    assert!(validate_arguments_against_schema("t", &rich_schema, &json!({ "items": {} })).is_err());
+
+    // 2) ToolsDescribeTool fallback_registry (ctx.registry == None) & validation errors.
+    let mut ctx = ToolContext::for_test();
+    ctx.registry = None;
+    let desc = ToolsDescribeTool;
+    let ok = desc
+        .call(
+            &ctx,
+            &json!({ "query": "draft", "domain": "draft", "includeSchema": false, "limit": 3 }),
+        )
+        .await
+        .expect("fallback registry works");
+    assert!(ok["invokeTool"].is_string());
+
+    for bad_args in [
+        json!({ "query": 123 }),
+        json!({ "query": "a".repeat(121) }),
+        json!({ "query": "bad\nline" }),
+        json!({ "domain": 123 }),
+        json!({ "domain": "a".repeat(49) }),
+        json!({ "domain": "bad\x07" }),
+        json!({ "names": "not-array" }),
+        json!({ "names": vec!["a"; 21] }),
+        json!({ "names": [123] }),
+        json!({ "names": ["   "] }),
+        json!({ "names": ["a".repeat(81)] }),
+    ] {
+        assert!(desc.call(&ctx, &bad_args).await.is_err(), "args={bad_args}");
+    }
+
+    // 3) ToolsInvokeTool validation, recursion, profile-block, and scope-block errors.
+    let inv = ToolsInvokeTool;
+    for bad_args in [
+        json!({ "name": "   " }),
+        json!({ "name": "project.get", "arguments": [1, 2] }),
+        json!({ "name": "nonexistent.tool.xyz" }),
+        json!({ "name": "tools.invoke" }),
+    ] {
+        assert!(inv.call(&ctx, &bad_args).await.is_err(), "args={bad_args}");
+    }
+    let mut rev_ctx = ToolContext::for_test();
+    rev_ctx.caller_profile = ToolProfile::Reviewer;
+    rev_ctx.caller_scope = SessionScope::Project;
+    let prof_err = inv
+        .call(
+            &rev_ctx,
+            &json!({ "name": "snapshot.stage_candidate", "arguments": {} }),
+        )
+        .await
+        .expect_err("reviewer must not invoke write tool");
+    assert!(prof_err.message.contains("TOOL_HIDDEN_BY_PROFILE"));
+
+    let mut read_ctx = ToolContext::for_test();
+    read_ctx.caller_profile = ToolProfile::FullLegacy;
+    read_ctx.caller_scope = SessionScope::Read;
+    let scope_err = inv
+        .call(
+            &read_ctx,
+            &json!({ "name": "snapshot.stage_candidate", "arguments": {} }),
+        )
+        .await
+        .expect_err("read scope must not invoke project-scoped tool");
+    assert!(scope_err.message.contains("权限不足"));
+
+    // 4) Bundle / L9 / Rollback / Stage validation errors.
+    let prep = WorkflowPrepareChapterBundleTool;
+    assert!(prep.call(&ctx, &json!({ "task": 123 })).await.is_err());
+
+    let audit = ReviewAuditBundleTool;
+    for bad in [
+        json!({}),
+        json!({ "draftId": "d1", "chapter": "1" }),
+        json!({ "draftId": 123 }),
+        json!({ "chapter": 123 }),
+        json!({ "draftId": "d1", "dimensionScores": [] }),
+        json!({ "draftId": "d1", "characterNames": "bad" }),
+        json!({ "draftId": "d1", "characterNames": vec!["a"; 31] }),
+        json!({ "draftId": "d1", "characterNames": [123] }),
+        json!({ "draftId": "d1", "characterNames": ["   "] }),
+        json!({ "draftId": "d1", "characterNames": ["a".repeat(41)] }),
+    ] {
+        assert!(audit.call(&ctx, &bad).await.is_err(), "audit={bad}");
+    }
+
+    let l9 = ReviewL9DiagnoseTool;
+    for bad in [
+        json!({}),
+        json!({ "draftId": "d1", "chapter": "1" }),
+        json!({ "draftId": 123 }),
+        json!({ "chapter": 123 }),
+        json!({ "text": 123 }),
+    ] {
+        assert!(l9.call(&ctx, &bad).await.is_err(), "l9={bad}");
+    }
+
+    let rb = DraftRollbackIfRegressedTool;
+    let valid_sha = "a".repeat(64);
+    for bad in [
+        json!({ "draftId": 123, "expectedSha256": valid_sha }),
+        json!({ "draftId": "d1", "expectedSha256": 123 }),
+        json!({ "draftId": "d1", "expectedSha256": valid_sha, "baselineDraftId": 123 }),
+    ] {
+        assert!(rb.call(&ctx, &bad).await.is_err(), "rb={bad}");
+    }
+
+    let stage = SnapshotStageCandidateTool;
+    for bad in [
+        json!({ "chapterNumber": 1, "snapshot": [] }),
+        json!({ "chapterNumber": 1, "snapshot": { "big": "x".repeat(260 * 1024) } }),
+        json!({ "chapterNumber": 1, "snapshot": {}, "sourceDraftId": 123 }),
+    ] {
+        assert!(stage.call(&ctx, &bad).await.is_err(), "stage={bad}");
+    }
+}

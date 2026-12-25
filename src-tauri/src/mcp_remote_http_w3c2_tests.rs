@@ -1232,4 +1232,91 @@ async fn air_gap_blocks_non_loopback_mcp_remote_http_and_allows_loopback() {
         loopback_ok.is_ok(),
         "air-gap must permit loopback remote MCP endpoint: {loopback_ok:?}"
     );
+
+    // Invalid endpoint URL under Air-Gap fails closed in both build_pinned_client_with_timeout and enforce_plan_air_gap.
+    let bad_url_err = build_pinned_client_with_timeout("not-a-valid-url", false, false, None)
+        .await
+        .expect_err("invalid endpoint URL under air-gap must fail");
+    assert!(
+        matches!(bad_url_err, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
+        "got: {bad_url_err:?}"
+    );
+
+    let plan_invalid_ep = RemoteRequestPlan {
+        server_id: "w4-ag-bad-ep".into(),
+        transport: "http".into(),
+        endpoint: "not-a-valid-url".into(),
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    let err_ep = send_plan_outcome(&plan_invalid_ep, false, false)
+        .await
+        .err()
+        .expect("invalid plan endpoint must fail under air-gap");
+    assert!(
+        matches!(err_ep, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
+        "got: {err_ep:?}"
+    );
+
+    let plan_public_ep = RemoteRequestPlan {
+        server_id: "w4-ag-pub-ep".into(),
+        transport: "http".into(),
+        endpoint: "https://public.example.com/mcp".into(),
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    let err_pub = send_plan_outcome(&plan_public_ep, false, false)
+        .await
+        .err()
+        .expect("public plan endpoint must fail under air-gap");
+    assert!(
+        matches!(err_pub, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
+        "got: {err_pub:?}"
+    );
+
+    let plan_bad_msg = RemoteRequestPlan {
+        server_id: "w4-ag-bad-msg".into(),
+        transport: "sse".into(),
+        endpoint: "http://127.0.0.1:9999/sse".into(),
+        message_endpoint: Some("not-a-msg-url".into()),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    let err_bad_msg = send_plan_outcome(&plan_bad_msg, true, true)
+        .await
+        .err()
+        .expect("invalid message endpoint must fail under air-gap");
+    assert!(
+        matches!(err_bad_msg, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
+        "got: {err_bad_msg:?}"
+    );
+
+    let plan_pub_msg = RemoteRequestPlan {
+        server_id: "w4-ag-pub-msg".into(),
+        transport: "sse".into(),
+        endpoint: "http://127.0.0.1:9999/sse".into(),
+        message_endpoint: Some("https://public.example.com/msg".into()),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    let err_pub_msg = send_plan_outcome(&plan_pub_msg, true, true)
+        .await
+        .err()
+        .expect("public message endpoint must fail under air-gap");
+    assert!(
+        matches!(err_pub_msg, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
+        "got: {err_pub_msg:?}"
+    );
 }

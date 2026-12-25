@@ -369,5 +369,31 @@ mod tests {
         assert_eq!(cfg.port_override, None);
         assert!(!cfg.autostart);
         assert!(cfg.warnings.len() >= 5, "warnings={:?}", cfg.warnings);
+
+        // Space-separated invalid port & scope, plus valid CLI scope recovering from rejected env scope
+        let args_bad_space = vec![
+            "--mcp-port".to_string(),
+            "99999".to_string(),
+            "--mcp-scope".to_string(),
+            "auto".to_string(),
+            "--mcp-autostart=false".to_string(),
+        ];
+        let cfg_bad_space = parse_startup_config_from(&args_bad_space, env_lookup(&[]));
+        assert_eq!(cfg_bad_space.port_override, None);
+        assert!(!cfg_bad_space.autostart);
+        assert_eq!(cfg_bad_space.warnings.len(), 2);
+
+        let args_recover = vec![
+            "--mcp-autostart".to_string(),
+            "--mcp-scope".to_string(),
+            "read".to_string(),
+        ];
+        let cfg_recover =
+            parse_startup_config_from(&args_recover, env_lookup(&[(ENV_MCP_SCOPE, "full")]));
+        assert!(cfg_recover.autostart);
+        assert_eq!(cfg_recover.autostart_scope, SessionScope::Read);
+
+        // Exercise from_process() entrypoint safely without mutating global env
+        let _proc_cfg = McpStartupConfig::from_process();
     }
 }

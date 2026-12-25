@@ -663,3 +663,189 @@ async fn w3c10_probe_builder_err_path_override_and_stdin_flush_err() {
         "got: {flush_err}"
     );
 }
+
+#[tokio::test]
+async fn w4_codex_air_gap_oversized_suppress_cleanup_and_reap() {
+    use tauri::Manager;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+
+    // 1) Air-Gap blocks both do_codex_cli_spawn and codex_cli_spawn.
+    {
+        let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+        let state = CodexCliState::default();
+        let err = do_codex_cli_spawn(
+            &state,
+            NoopEmitterW3c5,
+            "w4-ag".into(),
+            String::new(),
+            "hello".into(),
+            true,
+            None,
+        )
+        .await
+        .expect_err("air-gap must reject do_codex_cli_spawn");
+        assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
+
+        let (app, _win) =
+            crate::tauri_test_harness::build_mock_app(|b| b.manage(CodexCliState::default()));
+        let cmd_err = codex_cli_spawn(
+            app.handle().clone(),
+            app.state::<CodexCliState>(),
+            "w4-ag-cmd".into(),
+            String::new(),
+            "hello".into(),
+            true,
+            None,
+        )
+        .await
+        .expect_err("air-gap must reject codex_cli_spawn");
+        assert!(cmd_err.contains("[SEC-AIRGAP]"), "got: {cmd_err}");
+    }
+
+    // 2) spawn_codex_output_task_with_limits_and_suppress: Oversized & suppress_done.
+    #[derive(Clone)]
+    struct CaptureCodex {
+        done_count: Arc<std::sync::atomic::AtomicUsize>,
+        done: Arc<tokio::sync::Notify>,
+        stdout: Arc<std::sync::Mutex<String>>,
+        stderr: Arc<std::sync::Mutex<String>>,
+    }
+    impl CodexEmitter for CaptureCodex {
+        fn emit_data(&self, _stream_id: &str, _data: String) {}
+        fn emit_done(&self, _stream_id: &str, _code: Option<i32>, stderr: String, stdout: String) {
+            *self.stderr.lock().unwrap() = stderr;
+            *self.stdout.lock().unwrap() = stdout;
+            self.done_count.fetch_add(1, Ordering::SeqCst);
+            self.done.notify_one();
+        }
+    }
+
+    let state = CodexCliState::default();
+    let cap_over = CaptureCodex {
+        done_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        done: Arc::new(tokio::sync::Notify::new()),
+        stdout: Arc::new(std::sync::Mutex::new(String::new())),
+        stderr: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+    let mut big = vec![b'B'; 1200];
+    big.push(b'\n');
+    spawn_codex_output_task_with_limits_and_suppress(
+        &state,
+        Arc::new(cap_over.clone()),
+        "w4-codex-over".into(),
+        Box::new(std::io::Cursor::new(big)),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        1,
+        1024,
+        1024,
+    );
+    tokio::time::timeout(Duration::from_secs(3), cap_over.done.notified())
+        .await
+        .expect("oversized done");
+    assert!(cap_over
+        .stdout
+        .lock()
+        .unwrap()
+        .contains("[stdout truncated]"));
+    assert!(cap_over
+        .stderr
+        .lock()
+        .unwrap()
+        .contains("stdout-line-too-long"));
+
+    let cap_sup = CaptureCodex {
+        done_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        done: Arc::new(tokio::sync::Notify::new()),
+        stdout: Arc::new(std::sync::Mutex::new(String::new())),
+        stderr: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+    spawn_codex_output_task_with_limits_and_suppress(
+        &state,
+        Arc::new(cap_sup.clone()),
+        "w4-codex-sup".into(),
+        Box::new(std::io::Cursor::new(b"hi\n".to_vec())),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+        1,
+        1024,
+        1024,
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(cap_sup.done_count.load(Ordering::SeqCst), 0);
+
+    // 3) cleanup_codex_spawn_failure & reap_codex_child_and_tree.
+    let spawn_cmd = |fast: bool| {
+        #[cfg(windows)]
+        let mut c = {
+            let mut cmd = Command::new("cmd");
+            if fast {
+                cmd.args(["/C", "exit 0"]);
+            } else {
+                cmd.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            }
+            suppress_windows_console(&mut cmd);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut cmd = Command::new("/bin/sh");
+            if fast {
+                cmd.args(["-c", "exit 0"]);
+            } else {
+                cmd.args(["-c", "sleep 5"]);
+            }
+            cmd
+        };
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn codex helper")
+    };
+
+    let c_clean = spawn_cmd(false);
+    if let Some(tree) = c_clean.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert("w4-clean".into(), tree);
+    }
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-clean".into(), c_clean);
+    cleanup_codex_spawn_failure(&state, "w4-clean").await;
+    assert!(!state.children.lock().await.contains_key("w4-clean"));
+
+    assert_eq!(
+        reap_codex_child_and_tree(&state.jobs, &state.children, "missing", false).await,
+        (None, None)
+    );
+
+    let c_kill = spawn_cmd(false);
+    if let Some(tree) = c_kill.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert("w4-reap-kill".into(), tree);
+    }
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-reap-kill".into(), c_kill);
+    let (_code_k, err_k) =
+        reap_codex_child_and_tree(&state.jobs, &state.children, "w4-reap-kill", true).await;
+    assert!(err_k.is_none());
+
+    let c_fast = spawn_cmd(true);
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-reap-fast".into(), c_fast);
+    let (code_f, err_f) =
+        reap_codex_child_and_tree(&state.jobs, &state.children, "w4-reap-fast", false).await;
+    assert_eq!(code_f, Some(0));
+    assert!(err_f.is_none());
+}

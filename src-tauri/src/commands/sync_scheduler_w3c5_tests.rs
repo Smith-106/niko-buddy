@@ -406,3 +406,99 @@ async fn w3c8_scheduler_step_with_online_override_and_loop_gen_switch() {
         .expect("loop self-stop panicked");
     assert!(!state.lock().running);
 }
+
+#[tokio::test]
+async fn w4_sync_scheduler_air_gap_lock_skip_stale_gen_and_wake_notify() {
+    let _serial = global_test_serial_async().await;
+    let (app, _win) = build_mock_app(|b| b.manage(SyncSchedulerState::default()));
+    let state = app.state::<SyncSchedulerState>();
+    let tmp = TempDirGuard::new("w4-sched");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    // 1) Air-Gap blocks network_reachable even for local endpoints.
+    {
+        let _air_gap = crate::commands::safe_http::AirGapTestGuard::enabled_async().await;
+        assert!(!network_reachable("local"));
+        assert!(!network_reachable("https://example.com/dav"));
+    }
+
+    // 2) Stale generation exits scheduler_step immediately with false.
+    {
+        let mut inner = state.lock();
+        inner.running = true;
+        inner.generation = 20;
+    }
+    assert!(
+        !scheduler_step(
+            app.handle(),
+            &state,
+            &proj,
+            "dev1",
+            15,
+            19,
+            false,
+            Some(true)
+        )
+        .await
+    );
+
+    // 3) scheduler_loop_with_sleep wakes on Notify (continue while active, exit promptly on stop_sync).
+    {
+        let mut inner = state.lock();
+        inner.running = true;
+        inner.generation = 30;
+    }
+    let handle = app.handle().clone();
+    let loop_state = state.clone_handle();
+    let loop_proj = proj.clone();
+    let loop_task = tauri::async_runtime::spawn(async move {
+        scheduler_loop_with_sleep(
+            handle,
+            loop_state,
+            loop_proj,
+            "dev1".to_string(),
+            15,
+            30,
+            Duration::from_secs(60),
+        )
+        .await;
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Spurious wake while generation is still active hits `continue` arm.
+    state.wake.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // stop_sync bumps generation + notifies waiters -> exits well before 60s sleep.
+    state.stop_sync();
+    tokio::time::timeout(Duration::from_secs(3), loop_task)
+        .await
+        .expect("stop_sync must wake scheduler_loop_with_sleep immediately")
+        .expect("loop task panicked");
+    assert!(!state.lock().running);
+
+    // 4) Locked app skips background sync with skip:locked while keeping scheduler alive.
+    // Drop global_test_serial first to avoid lock-order inversion with vault_test_serial.
+    drop(_serial);
+    {
+        let mut inner = state.lock();
+        inner.running = true;
+        inner.generation = 40;
+    }
+    {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(
+            scheduler_step(
+                app.handle(),
+                &state,
+                &proj,
+                "dev1",
+                15,
+                40,
+                false,
+                Some(true)
+            )
+            .await
+        );
+        assert_eq!(state.lock().last_outcome.as_deref(), Some("skip:locked"));
+    }
+}
