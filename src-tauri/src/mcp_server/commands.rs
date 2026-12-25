@@ -266,6 +266,49 @@ pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
     .await
 }
 
+/// 由后端从运行态或 OS 凭据库读取指定档位 Bearer Token 并直接写入系统剪贴板
+/// （绝不经 WebView 暴露明文；仅返回更新后的脱敏状态）。
+#[tauri::command]
+pub async fn mcp_server_copy_token(
+    handle: tauri::State<'_, McpServerHandle>,
+    profile: Option<String>,
+) -> Result<McpTokenStatus, String> {
+    crate::panic_guard::run_guarded_async("mcp_server_copy_token", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => session::ToolProfile::WriterSub,
+            Some(raw) => session::ToolProfile::parse(raw)
+                .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+        };
+        let _lifecycle = handle.lifecycle.lock().await;
+        let tokens = if let Some(live_tokens) = handle.current_tokens() {
+            live_tokens
+        } else {
+            let (ensured, _migrated) = crate::panic_guard::run_guarded_blocking(
+                "mcp_server_copy_token_ensure",
+                auth::ensure_profile_tokens,
+            )
+            .await?;
+            ensured
+        };
+        let status = build_profile_tokens_status(&tokens);
+        let secret_to_copy = tokens.token_for(parsed_profile).to_string();
+        crate::panic_guard::run_guarded_blocking("mcp_server_copy_token_write", move || {
+            let mut secret = secret_to_copy;
+            let result = clipboard::write_secret_to_clipboard(&secret);
+            clipboard::zeroize_string(&mut secret);
+            result
+        })
+        .await?;
+        log::info!(
+            "[mcp_server] bearer token copied directly to OS clipboard for profile={} (redacted)",
+            parsed_profile.as_str()
+        );
+        Ok(status)
+    })
+    .await
+}
+
 /// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
 #[tauri::command]
 pub async fn mcp_server_write_antigravity_config(

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { useTranslation } from "react-i18next"
-import { Copy, Loader2, RefreshCw } from "lucide-react"
+import { Check, Copy, Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsSwitch } from "../settings-widgets"
+import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 import type { McpScope, McpServerStatus, McpSession, McpTokenStatus } from "@/commands/mcp-server"
 import { SCOPES } from "./use-external-control"
 
@@ -111,21 +112,176 @@ export function ExternalControlAccessCard({
   )
 }
 
+interface ExternalControlTokenRowProps {
+  tokenStatus: McpTokenStatus | null
+  selectedProfile: McpToolProfile
+  busy: boolean
+  copyTokenBusy: boolean
+  copiedToken: boolean
+  onSelectProfile: (profile: McpToolProfile) => void
+  onCopyToken: () => void
+  onRotateToken: () => void
+}
+
+function ExternalControlTokenRow({
+  tokenStatus,
+  selectedProfile,
+  busy,
+  copyTokenBusy,
+  copiedToken,
+  onSelectProfile,
+  onCopyToken,
+  onRotateToken,
+}: ExternalControlTokenRowProps) {
+  const { t } = useTranslation()
+  const activeTokenStatus = tokenStatus?.profiles?.[selectedProfile] ?? tokenStatus
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-sm font-medium">
+            {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+          </div>
+          <select
+            aria-label={t("settings.sections.externalControl.tokenProfileLabel", {
+              defaultValue: "Bearer token profile",
+            })}
+            value={selectedProfile}
+            onChange={(e) => onSelectProfile(e.target.value as McpToolProfile)}
+            disabled={busy || copyTokenBusy}
+            data-testid="external-control-token-profile"
+            className="rounded border border-border bg-background px-2 py-0.5 text-xs"
+          >
+            <option value="writer-sub">
+              {t("settings.sections.externalControl.tokenProfileWriterSub", {
+                defaultValue: "writer-sub (Writer)",
+              })}
+            </option>
+            <option value="reviewer">
+              {t("settings.sections.externalControl.tokenProfileReviewer", {
+                defaultValue: "reviewer (Reviewer)",
+              })}
+            </option>
+            <option value="architect">
+              {t("settings.sections.externalControl.tokenProfileArchitect", {
+                defaultValue: "architect (Architect)",
+              })}
+            </option>
+            <option value="full-legacy">
+              {t("settings.sections.externalControl.tokenProfileFullLegacy", {
+                defaultValue: "full-legacy (Full)",
+              })}
+            </option>
+          </select>
+        </div>
+        {activeTokenStatus ? (
+          <span
+            data-testid="external-control-token-status"
+            className="text-xs text-muted-foreground"
+          >
+            {activeTokenStatus.configured
+              ? `${t("settings.sections.externalControl.tokenConfigured", {
+                  defaultValue: "Configured (vault)",
+                })}${
+                  activeTokenStatus.fingerprint
+                    ? ` · ${t("settings.sections.externalControl.tokenFingerprint", {
+                        defaultValue: "Fingerprint {{fingerprint}}",
+                        fingerprint: activeTokenStatus.fingerprint,
+                      })}`
+                    : ""
+                }`
+              : t("settings.sections.externalControl.tokenNotConfigured", {
+                  defaultValue: "Not initialized",
+                })}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <code
+          className="min-w-0 flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
+          data-testid="external-control-token"
+        >
+          {activeTokenStatus
+            ? activeTokenStatus.configured
+              ? activeTokenStatus.maskedPreview || "••••••••••••••••••••••••••••••••"
+              : t("settings.sections.externalControl.tokenNotConfigured", {
+                  defaultValue: "Not initialized",
+                })
+            : "••••••••••••••••••••••••••••••••"}
+        </code>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCopyToken}
+          disabled={busy || copyTokenBusy}
+          data-testid="external-control-copy-token"
+        >
+          {copyTokenBusy ? (
+            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : copiedToken ? (
+            <Check className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {copiedToken
+            ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+            : t("settings.sections.externalControl.copy", { defaultValue: "Copy" })}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onRotateToken}
+          disabled={busy || copyTokenBusy}
+          data-testid="external-control-rotate"
+        >
+          {busy ? (
+            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {t("settings.sections.externalControl.regenerate", {
+            defaultValue: "Regenerate",
+          })}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("settings.sections.externalControl.tokenHint", {
+          defaultValue:
+            "Stored in the OS credential vault and never exposed to the UI. Clicking Copy writes the selected profile's token directly from the backend to your system clipboard. Regenerating revokes every existing client.",
+        })}
+      </p>
+    </div>
+  )
+}
+
 export interface ExternalControlCredentialsCardProps {
   status: McpServerStatus | null
   tokenStatus: McpTokenStatus | null
+  selectedProfile: McpToolProfile
   busy: boolean
+  copyTokenBusy: boolean
   copied: boolean
+  copiedToken: boolean
+  onSelectProfile: (profile: McpToolProfile) => void
   onCopyEndpoint: () => void
+  onCopyToken: () => void
   onRotateToken: () => void
 }
 
 export function ExternalControlCredentialsCard({
   status,
   tokenStatus,
+  selectedProfile,
   busy,
+  copyTokenBusy,
   copied,
+  copiedToken,
+  onSelectProfile,
   onCopyEndpoint,
+  onCopyToken,
   onRotateToken,
 }: ExternalControlCredentialsCardProps) {
   const { t } = useTranslation()
@@ -153,7 +309,11 @@ export function ExternalControlCredentialsCard({
             disabled={!status}
             data-testid="external-control-copy"
           >
-            <Copy className="mr-1 h-3.5 w-3.5" />
+            {copied ? (
+              <Check className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            )}
             {copied
               ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
               : t("settings.sections.externalControl.copy", { defaultValue: "Copy" })}
@@ -167,71 +327,16 @@ export function ExternalControlCredentialsCard({
         </p>
       </div>
 
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-medium">
-            {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
-          </div>
-          {tokenStatus ? (
-            <span
-              data-testid="external-control-token-status"
-              className="text-xs text-muted-foreground"
-            >
-              {tokenStatus.configured
-                ? `${t("settings.sections.externalControl.tokenConfigured", {
-                    defaultValue: "Configured (vault)",
-                  })}${
-                    tokenStatus.fingerprint
-                      ? ` · ${t("settings.sections.externalControl.tokenFingerprint", {
-                          defaultValue: "Fingerprint {{fingerprint}}",
-                          fingerprint: tokenStatus.fingerprint,
-                        })}`
-                      : ""
-                  }`
-                : t("settings.sections.externalControl.tokenNotConfigured", {
-                    defaultValue: "Not initialized",
-                  })}
-            </span>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2">
-          <code
-            className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
-            data-testid="external-control-token"
-          >
-            {tokenStatus
-              ? tokenStatus.configured
-                ? tokenStatus.maskedPreview || "••••••••••••••••••••••••••••••••"
-                : t("settings.sections.externalControl.tokenNotConfigured", {
-                    defaultValue: "Not initialized",
-                  })
-              : "••••••••••••••••••••••••••••••••"}
-          </code>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onRotateToken}
-            disabled={busy}
-            data-testid="external-control-rotate"
-          >
-            {busy ? (
-              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-1 h-3.5 w-3.5" />
-            )}
-            {t("settings.sections.externalControl.regenerate", {
-              defaultValue: "Regenerate",
-            })}
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.externalControl.tokenHint", {
-            defaultValue:
-              "Stored in the OS credential vault and never exposed to the UI. Regenerating revokes every existing client.",
-          })}
-        </p>
-      </div>
+      <ExternalControlTokenRow
+        tokenStatus={tokenStatus}
+        selectedProfile={selectedProfile}
+        busy={busy}
+        copyTokenBusy={copyTokenBusy}
+        copiedToken={copiedToken}
+        onSelectProfile={onSelectProfile}
+        onCopyToken={onCopyToken}
+        onRotateToken={onRotateToken}
+      />
     </>
   )
 }

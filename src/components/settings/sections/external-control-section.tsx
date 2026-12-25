@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle } from "lucide-react"
+import { copyMcpServerToken, isMcpTokenStatus, type McpTokenStatus } from "@/commands/mcp-server"
+import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ExternalControlTrustedRootsCard } from "./external-control-trusted-roots-card"
@@ -20,6 +22,92 @@ import {
   useExternalControlWriterPlugin,
 } from "./use-external-control"
 
+function useExternalControlClipboard(options: {
+  endpoint: string | undefined
+  selectedProfile: McpToolProfile
+  onError: (msg: string | null) => void
+  onTokenStatus: (status: McpTokenStatus) => void
+}) {
+  const { endpoint, selectedProfile, onError, onTokenStatus } = options
+  const [copied, setCopied] = useState(false)
+  const [copiedToken, setCopiedToken] = useState(false)
+  const [copyTokenBusy, setCopyTokenBusy] = useState(false)
+  const mountedRef = useRef(true)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copiedTokenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+      if (copiedTokenTimerRef.current !== null) {
+        clearTimeout(copiedTokenTimerRef.current)
+        copiedTokenTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const resetCopiedToken = useCallback(() => {
+    if (copiedTokenTimerRef.current !== null) {
+      clearTimeout(copiedTokenTimerRef.current)
+      copiedTokenTimerRef.current = null
+    }
+    setCopiedToken(false)
+  }, [])
+
+  const copyEndpoint = useCallback(async () => {
+    if (!endpoint) return
+    try {
+      await navigator.clipboard.writeText(endpoint)
+      if (!mountedRef.current) return
+      setCopied(true)
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null
+        if (mountedRef.current) setCopied(false)
+      }, 1500)
+    } catch (e) {
+      if (mountedRef.current) onError(toErrorMessage(e))
+    }
+  }, [endpoint, onError])
+
+  const copyToken = useCallback(async () => {
+    if (copyTokenBusy) return
+    setCopyTokenBusy(true)
+    onError(null)
+    try {
+      const nextStatus = await copyMcpServerToken(selectedProfile)
+      if (!mountedRef.current) return
+      if (isMcpTokenStatus(nextStatus)) {
+        onTokenStatus(nextStatus)
+      }
+      setCopiedToken(true)
+      if (copiedTokenTimerRef.current !== null) clearTimeout(copiedTokenTimerRef.current)
+      copiedTokenTimerRef.current = setTimeout(() => {
+        copiedTokenTimerRef.current = null
+        if (mountedRef.current) setCopiedToken(false)
+      }, 1500)
+    } catch (e) {
+      if (mountedRef.current) onError(toErrorMessage(e))
+    } finally {
+      if (mountedRef.current) setCopyTokenBusy(false)
+    }
+  }, [copyTokenBusy, onError, onTokenStatus, selectedProfile])
+
+  return {
+    copied,
+    copiedToken,
+    copyTokenBusy,
+    resetCopiedToken,
+    copyEndpoint,
+    copyToken,
+  }
+}
+
 /**
  * 「外部控制」——让 Claude Code / PI 等外部 Agent 连进来控制本应用。
  *
@@ -31,9 +119,6 @@ import {
  */
 export function ExternalControlSection() {
   const { t } = useTranslation()
-  const [copied, setCopied] = useState(false)
-  const mountedRef = useRef(true)
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const project = useWikiStore((s) => s.project)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const projectPath = project?.path?.trim() || null
@@ -46,34 +131,25 @@ export function ExternalControlSection() {
     onError: server.setError,
     onTokenStatus: server.setTokenStatus,
   })
+  const {
+    antigravityProfile: selectedProfile,
+    setAntigravityProfile: setSelectedProfile,
+  } = antigravity
+  const clipboard = useExternalControlClipboard({
+    endpoint: server.status?.endpoint,
+    selectedProfile,
+    onError: server.setError,
+    onTokenStatus: server.setTokenStatus,
+  })
+  const { resetCopiedToken } = clipboard
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      if (copiedTimerRef.current !== null) {
-        clearTimeout(copiedTimerRef.current)
-        copiedTimerRef.current = null
-      }
-    }
-  }, [])
-
-  const { status: serverStatus, setError: setServerError } = server
-
-  const copyEndpoint = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(serverStatus!.endpoint)
-      if (!mountedRef.current) return
-      setCopied(true)
-      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
-      copiedTimerRef.current = setTimeout(() => {
-        copiedTimerRef.current = null
-        if (mountedRef.current) setCopied(false)
-      }, 1500)
-    } catch (e) {
-      if (mountedRef.current) setServerError(toErrorMessage(e))
-    }
-  }, [serverStatus, setServerError])
+  const handleSelectProfile = useCallback(
+    (profile: McpToolProfile) => {
+      setSelectedProfile(profile)
+      resetCopiedToken()
+    },
+    [resetCopiedToken, setSelectedProfile],
+  )
 
   const handleOpenAntigravityAcp = useCallback(() => setActiveView("antigravityAcp"), [setActiveView])
   const sessions = server.status?.sessions ?? []
@@ -117,9 +193,14 @@ export function ExternalControlSection() {
       <ExternalControlCredentialsCard
         status={server.status}
         tokenStatus={server.tokenStatus}
+        selectedProfile={selectedProfile}
         busy={server.busy}
-        copied={copied}
-        onCopyEndpoint={() => void copyEndpoint()}
+        copyTokenBusy={clipboard.copyTokenBusy}
+        copied={clipboard.copied}
+        copiedToken={clipboard.copiedToken}
+        onSelectProfile={handleSelectProfile}
+        onCopyEndpoint={() => void clipboard.copyEndpoint()}
+        onCopyToken={() => void clipboard.copyToken()}
         onRotateToken={() => {
           antigravity.clearWriteConfigFeedback()
           void server.rotateToken()
@@ -135,7 +216,7 @@ export function ExternalControlSection() {
         scopeBusy={server.busy}
         copiedAntigravity={antigravity.copiedAntigravity}
         antigravityClientTab={antigravity.antigravityClientTab}
-        antigravityProfile={antigravity.antigravityProfile}
+        antigravityProfile={selectedProfile}
         antigravityDualProfile={antigravity.antigravityDualProfile}
         antigravityCompactMode={antigravity.antigravityCompactMode}
         antigravityMcpSnippet={antigravity.antigravityMcpSnippet}
@@ -150,7 +231,7 @@ export function ExternalControlSection() {
         pluginFeedback={plugin.pluginFeedback}
         pluginError={plugin.pluginError}
         onSelectClientTab={antigravity.setAntigravityClientTab}
-        onSelectProfile={antigravity.setAntigravityProfile}
+        onSelectProfile={handleSelectProfile}
         onSelectDualProfile={antigravity.setAntigravityDualProfile}
         onToggleCompactMode={antigravity.setAntigravityCompactMode}
         onSwitchToProjectScope={() => void server.changeScope("project")}

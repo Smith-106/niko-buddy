@@ -23,6 +23,28 @@ export interface ExternalControlClipperCardProps {
 
 const EXTENSION_ID_PATTERN = /^[A-Za-z0-9-]{16,64}$/
 
+function tryLegacyClipboardCopy(text: string): boolean {
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    return false
+  }
+  const textarea = document.createElement("textarea")
+  textarea.value = text
+  textarea.setAttribute("readonly", "")
+  textarea.style.position = "fixed"
+  textarea.style.left = "-9999px"
+  textarea.style.top = "0"
+  textarea.style.opacity = "0"
+  document.body.appendChild(textarea)
+  try {
+    textarea.focus()
+    textarea.select()
+    return document.execCommand("copy")
+  } finally {
+    textarea.value = ""
+    document.body.removeChild(textarea)
+  }
+}
+
 function useExternalControlClipper(loadEnabled: boolean) {
   const { t } = useTranslation()
   const [tokenStatus, setTokenStatus] = useState<McpTokenStatus | null>(null)
@@ -70,7 +92,13 @@ function useExternalControlClipper(loadEnabled: boolean) {
     setError(null)
     try {
       const pairingToken = await getClipperPairingToken()
-      await navigator.clipboard.writeText(pairingToken)
+      try {
+        await navigator.clipboard.writeText(pairingToken)
+      } catch (clipboardErr: unknown) {
+        if (!tryLegacyClipboardCopy(pairingToken)) {
+          throw clipboardErr
+        }
+      }
       if (!mountedRef.current) return
       setCopied(true)
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)

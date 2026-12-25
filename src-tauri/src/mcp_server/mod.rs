@@ -21,6 +21,7 @@
 pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
+mod clipboard;
 pub mod clipper;
 pub mod clipper_auth;
 mod handle;

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   addTrustedWorkspaceRoot,
+  copyMcpServerToken,
   getTrustedWorkspaceRoots,
   isWorkspaceTrusted,
   removeTrustedWorkspaceRoot,
@@ -71,5 +72,26 @@ describe("trusted workspace roots IPC wrappers", () => {
     await expect(addTrustedWorkspaceRoot("C:\\")).rejects.toBe(err)
     await expect(removeTrustedWorkspaceRoot("")).rejects.toBe(err)
     await expect(isWorkspaceTrusted("C:\\Work\\Novels")).rejects.toBe(err)
+  })
+
+  it("copyMcpServerToken 透传 profile 给 mcp_server_copy_token 并仅返回脱敏状态", async () => {
+    const status = {
+      configured: true,
+      prefix: "rev1",
+      maskedPreview: "rev1••••••••",
+      fingerprint: "11223344",
+      length: 64,
+    }
+    mocks.invoke.mockResolvedValue(status)
+
+    await expect(copyMcpServerToken()).resolves.toEqual(status)
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_server_copy_token", {
+      profile: "writer-sub",
+    })
+
+    await expect(copyMcpServerToken("reviewer")).resolves.toEqual(status)
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_server_copy_token", {
+      profile: "reviewer",
+    })
   })
 })

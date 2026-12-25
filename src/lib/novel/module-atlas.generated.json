@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8252,
-  "loc": 508426
+  "edges": 8255,
+  "loc": 508649
  },
  "modules": [
   {
@@ -218,7 +218,7 @@
   {
    "p": "src/commands/mcp-server.ts",
    "s": 18,
-   "l": 211,
+   "l": 218,
    "r": true,
    "o": false,
    "x": false,
@@ -10136,7 +10136,7 @@
   {
    "p": "src/components/settings/sections/external-control-cards.tsx",
    "s": 16,
-   "l": 470,
+   "l": 575,
    "r": true,
    "o": false,
    "x": false,
@@ -10145,7 +10145,8 @@
     7,
     497,
     509,
-    531
+    531,
+    602
    ],
    "e": [
     "lucide-react",
@@ -10155,7 +10156,7 @@
   {
    "p": "src/components/settings/sections/external-control-clipper-card.tsx",
    "s": 16,
-   "l": 369,
+   "l": 397,
    "r": true,
    "o": false,
    "x": false,
@@ -10174,17 +10175,19 @@
   {
    "p": "src/components/settings/sections/external-control-section.tsx",
    "s": 16,
-   "l": 180,
+   "l": 261,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    7,
     471,
     472,
     473,
     475,
     497,
+    602,
     1454,
     1493
    ],
@@ -26279,7 +26282,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 1936,
+   "l": 1938,
    "r": true,
    "o": false,
    "x": false,

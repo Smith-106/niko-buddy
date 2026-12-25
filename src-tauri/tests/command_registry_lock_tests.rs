@@ -89,6 +89,7 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ("mcp_server_stop", json!({})),
         ("mcp_server_status", json!({})),
         ("mcp_server_token_status", json!({})),
+        ("mcp_server_copy_token", json!({})),
         ("mcp_server_write_antigravity_config", json!({})),
         ("mcp_session_grant_full", json!({"sessionId": "s1"})),
         ("mcp_session_revoke_full", json!({"sessionId": "s1"})),

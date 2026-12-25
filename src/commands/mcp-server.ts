@@ -106,6 +106,13 @@ export async function getMcpServerTokenStatus(): Promise<McpTokenStatus> {
   return (await invokeTyped("mcp_server_token_status")) as unknown as McpTokenStatus
 }
 
+/** 由 Rust 后端将指定档位 Bearer Token 直接写入系统剪贴板（绝不经 WebView 暴露明文，仅返回更新后的脱敏状态）。 */
+export async function copyMcpServerToken(
+  profile: McpToolProfile = "writer-sub",
+): Promise<McpTokenStatus> {
+  return (await invokeTyped("mcp_server_copy_token", { profile })) as unknown as McpTokenStatus
+}
+
 /** 以指定权限域启动（或按新权限域重启）本地 MCP 监听。 */
 export async function startMcpServer(scope: McpScope): Promise<number> {
   return invokeTyped("mcp_server_start", { scope })

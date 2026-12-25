@@ -562,6 +562,10 @@ fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
         "lib.rs must register mcp_server_token_status"
     );
     assert!(
+        lib_rs.contains("mcp_server::mcp_server_copy_token,"),
+        "lib.rs must register mcp_server_copy_token"
+    );
+    assert!(
         lib_rs.contains("mcp_server::mcp_server_write_antigravity_config,"),
         "lib.rs must register mcp_server_write_antigravity_config"
     );

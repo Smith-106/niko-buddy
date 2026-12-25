@@ -32,8 +32,7 @@ impl McpServerHandle {
         guard.as_ref().map(|s| s.state.granted_scope)
     }
 
-    /// 读取当前运行实例的 4 档 Token 副本（仅 crate 内测试使用，绝不暴露给 WebView）。
-    #[cfg(test)]
+    /// 读取当前运行实例的 4 档 Token 副本（仅 `mcp_server` 模块内部使用，绝不暴露给 WebView）。
     pub(super) fn current_tokens(&self) -> Option<auth::ProfileTokens> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().map(|s| s.state.current_tokens())

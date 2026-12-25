@@ -1915,5 +1915,67 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       /* ignore */
     }
   })
+
+  it("按档位安全复制 Bearer Token：调用后端 mcp_server_copy_token，同步切换脱敏预览，不暴露明文且处理失败错误", async () => {
+    let initialized = false
+    invokeMock.mockImplementation((cmd: string, args?: { profile?: string }) => {
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve(initialized ? TOKEN_STATUS_WITH_PROFILES : TOKEN_STATUS_UNCONFIGURED)
+      }
+      if (cmd === "mcp_server_copy_token") {
+        if (args?.profile === "architect") {
+          return Promise.reject(new Error("OS clipboard unavailable"))
+        }
+        initialized = true
+        return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+
+    render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent(/未初始化|Not initialized/)
+    })
+
+    // 1. 缺省 writer-sub 档位点击复制：触发后端直写剪贴板并回填脱敏状态
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_copy_token", {
+        profile: "writer-sub",
+      })
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent("abcd••••••••")
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("deadbeef")
+      expect(screen.getByTestId("external-control-copy-token")).toHaveTextContent(/已复制|Copied/)
+    })
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token")
+
+    // 2. 切换至 reviewer 档位：脱敏预览与指纹同步切换，点击复制传递 reviewer 参数
+    fireEvent.change(screen.getByTestId("external-control-token-profile"), {
+      target: { value: "reviewer" },
+    })
+    expect(screen.getByTestId("external-control-token")).toHaveTextContent("rev1••••••••")
+    expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("11223344")
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      "?profile=reviewer",
+    )
+
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_copy_token", {
+        profile: "reviewer",
+      })
+    })
+
+    // 3. 后端复制失败时通过 alert 清晰反馈错误
+    fireEvent.change(screen.getByTestId("external-control-token-profile"), {
+      target: { value: "architect" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-error")).toHaveTextContent(
+        "OS clipboard unavailable",
+      )
+    })
+  })
 })
 

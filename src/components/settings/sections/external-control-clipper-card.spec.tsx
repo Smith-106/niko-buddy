@@ -132,4 +132,42 @@ describe("ExternalControlClipperCard", () => {
     })
     expect(invokeMock).not.toHaveBeenCalledWith("mcp_clipper_allowed_extensions_add", expect.anything())
   })
+
+  it("falls back to legacy execCommand copy when navigator.clipboard.writeText rejects", async () => {
+    writeTextMock.mockRejectedValueOnce(new Error("NotAllowedError"))
+    const execCommandMock = vi.fn().mockReturnValue(true)
+    const originalExecCommand = document.execCommand
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommandMock,
+    })
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_clipper_token_status") return Promise.resolve(CLIPPER_TOKEN_STATUS)
+      if (cmd === "mcp_clipper_allowed_extensions_get") return Promise.resolve([])
+      if (cmd === "mcp_clipper_get_pairing_token") return Promise.resolve("clip-fallback-token")
+      return Promise.resolve(null)
+    })
+
+    try {
+      render(<ExternalControlClipperCard loadEnabled />)
+      await waitFor(() => {
+        expect(screen.getByTestId("clipper-token-preview")).toHaveTextContent("clip••••••••")
+      })
+
+      fireEvent.click(screen.getByTestId("clipper-copy-token"))
+      await waitFor(() => {
+        expect(execCommandMock).toHaveBeenCalledWith("copy")
+        expect(screen.getByTestId("clipper-copy-token")).toHaveTextContent(
+          /已复制 Clipper 令牌|Clipper Token Copied/,
+        )
+      })
+      expect(screen.queryByTestId("clipper-card-error")).toBeNull()
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        configurable: true,
+        value: originalExecCommand,
+      })
+    }
+  })
 })

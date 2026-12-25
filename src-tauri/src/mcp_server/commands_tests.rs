@@ -199,6 +199,7 @@ fn build_mcp_mock_app(
                 mcp_server_stop,
                 mcp_server_status,
                 mcp_server_token_status,
+                mcp_server_copy_token,
                 mcp_server_write_antigravity_config,
                 mcp_session_grant_full,
                 mcp_session_revoke_full,
@@ -1263,6 +1264,9 @@ async fn mcp_server_commands_reject_when_app_is_locked() {
         .await
         .is_err());
     assert!(mcp_server_token_status().await.is_err());
+    assert!(mcp_server_copy_token(app.state::<McpServerHandle>(), None)
+        .await
+        .is_err());
     assert!(
         mcp_server_write_antigravity_config(app.state::<McpServerHandle>(), None, None, None)
             .await
@@ -1552,4 +1556,149 @@ fn g23_mcp_clipper_commands_token_isolation_rotation_and_allowlist_via_mock_ipc(
     );
 
     invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop server");
+}
+
+#[test]
+fn mcp_server_copy_token_writes_selected_profile_directly_to_clipboard_with_zero_ipc_plaintext() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let vault_guard = VaultStubGuard::install();
+    let _home = EnvHomeGuard::with_temp_home("copy-token");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    let copied_secrets = Arc::new(Mutex::new(Vec::<String>::new()));
+    let copied_clone = Arc::clone(&copied_secrets);
+    let _clip_guard = clipboard::TestClipboardGuard::install(move |secret| {
+        lock_recover(&copied_clone).push(secret.to_string());
+        Ok(())
+    });
+
+    // 1. 未知 profile 必须直接拒绝，不触碰剪贴板
+    let bad = invoke_ipc_json(&win, "mcp_server_copy_token", json!({ "profile": "bogus" }))
+        .expect_err("unknown profile must fail");
+    assert!(bad
+        .as_str()
+        .unwrap_or_default()
+        .contains("Unknown MCP tool profile"));
+    assert!(lock_recover(&copied_secrets).is_empty());
+
+    // 2. 停机态调用缺省 profile 自动初始化 4 档令牌并直接写入 writer-sub 明文，IPC 仅返回脱敏状态
+    let status_default = invoke_ipc_json(&win, "mcp_server_copy_token", json!({}))
+        .expect("copy default profile token when stopped");
+    assert_eq!(status_default["configured"], json!(true));
+    let _ = &vault_guard;
+    let writer_secret =
+        crate::credential_vault::vault_get_secret(auth::WRITER_SUB_TOKEN_VAULT_KEY.to_string())
+            .expect("read writer-sub token")
+            .expect("writer-sub token initialized");
+    let reviewer_secret =
+        crate::credential_vault::vault_get_secret(auth::REVIEWER_TOKEN_VAULT_KEY.to_string())
+            .expect("read reviewer token")
+            .expect("reviewer token initialized");
+    let architect_secret =
+        crate::credential_vault::vault_get_secret(auth::ARCHITECT_TOKEN_VAULT_KEY.to_string())
+            .expect("read architect token")
+            .expect("architect token initialized");
+    let full_secret =
+        crate::credential_vault::vault_get_secret(auth::FULL_LEGACY_TOKEN_VAULT_KEY.to_string())
+            .expect("read full-legacy token")
+            .expect("full-legacy token initialized");
+
+    let status_json = serde_json::to_string(&status_default).expect("serialize status");
+    for raw in [
+        &writer_secret,
+        &reviewer_secret,
+        &architect_secret,
+        &full_secret,
+    ] {
+        assert!(
+            !status_json.contains(raw),
+            "mcp_server_copy_token IPC response must never contain plaintext bearer token"
+        );
+    }
+    assert_eq!(
+        lock_recover(&copied_secrets).last().map(String::as_str),
+        Some(writer_secret.as_str())
+    );
+
+    // 3. 逐档位复制 reviewer / architect / full-legacy 均命中各自独立令牌
+    for (profile_name, expected) in [
+        ("reviewer", reviewer_secret.as_str()),
+        ("architect", architect_secret.as_str()),
+        ("full-legacy", full_secret.as_str()),
+    ] {
+        let resp = invoke_ipc_json(
+            &win,
+            "mcp_server_copy_token",
+            json!({ "profile": profile_name }),
+        )
+        .expect("copy specific profile token");
+        assert_eq!(resp["profiles"][profile_name]["configured"], json!(true));
+        let serialized = serde_json::to_string(&resp).expect("serialize resp");
+        assert!(!serialized.contains(expected));
+        assert_eq!(
+            lock_recover(&copied_secrets).last().map(String::as_str),
+            Some(expected)
+        );
+    }
+
+    // 4. 运行态原地轮换后，复制必须命中运行态最新令牌
+    let temp_server = tauri::async_runtime::block_on(start_headless_for_test(
+        test_tokens("copy-live"),
+        session::SessionScope::Read,
+    ))
+    .expect("start headless server");
+    app.state::<McpServerHandle>().replace(Some(temp_server));
+
+    invoke_ipc_json(
+        &win,
+        "mcp_server_copy_token",
+        json!({ "profile": "reviewer" }),
+    )
+    .expect("copy live reviewer token");
+    assert_eq!(
+        lock_recover(&copied_secrets).last().map(String::as_str),
+        Some("copy-live-reviewer-token-0002")
+    );
+
+    let rotated =
+        invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).expect("rotate running tokens");
+    assert_eq!(rotated["configured"], json!(true));
+    let new_reviewer =
+        crate::credential_vault::vault_get_secret(auth::REVIEWER_TOKEN_VAULT_KEY.to_string())
+            .expect("read rotated reviewer token")
+            .expect("rotated reviewer token");
+    assert_ne!(new_reviewer, "copy-live-reviewer-token-0002");
+
+    invoke_ipc_json(
+        &win,
+        "mcp_server_copy_token",
+        json!({ "profile": "reviewer" }),
+    )
+    .expect("copy rotated live reviewer token");
+    assert_eq!(
+        lock_recover(&copied_secrets).last().map(String::as_str),
+        Some(new_reviewer.as_str())
+    );
+
+    // 5. 剪贴板写入失败时透传错误且不泄露明文令牌
+    drop(_clip_guard);
+    let _fail_clip = clipboard::TestClipboardGuard::install(|_| Err("clipboard busy".to_string()));
+    let clip_err = invoke_ipc_json(
+        &win,
+        "mcp_server_copy_token",
+        json!({ "profile": "reviewer" }),
+    )
+    .expect_err("clipboard error must propagate");
+    let err_text = clip_err.as_str().unwrap_or_default();
+    assert!(err_text.contains("clipboard busy"), "{err_text}");
+    assert!(
+        !err_text.contains(&new_reviewer),
+        "clipboard error must never leak bearer token"
+    );
+
+    app.state::<McpServerHandle>().stop();
 }
