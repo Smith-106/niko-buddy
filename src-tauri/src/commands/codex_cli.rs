@@ -844,6 +844,9 @@ mod tests;
 #[cfg(test)]
 use tests::do_codex_cli_spawn;
 
+#[cfg(all(test, unix))]
+use tests::spawn_codex_output_task_with_limits;
+
 #[cfg(test)]
 #[path = "codex_cli_w3c2_tests.rs"]
 mod w3c2_tests;

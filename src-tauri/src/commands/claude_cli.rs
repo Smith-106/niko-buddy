@@ -1166,6 +1166,9 @@ use tests::{
     write_claude_cli_stdin_with,
 };
 
+#[cfg(all(test, unix))]
+use tests::write_claude_cli_stdin;
+
 #[cfg(test)]
 #[path = "claude_cli_w3c2_tests.rs"]
 mod w3c2_tests;
