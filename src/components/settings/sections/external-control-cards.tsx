@@ -152,7 +152,7 @@ function ExternalControlTokenRow({
             onChange={(e) => onSelectProfile(e.target.value as McpToolProfile)}
             disabled={busy || copyTokenBusy}
             data-testid="external-control-token-profile"
-            className="rounded border border-border bg-background px-2 py-0.5 text-xs"
+            className="min-h-7 rounded border border-border bg-background px-2 py-1 text-xs"
           >
             <option value="writer-sub">
               {t("settings.sections.externalControl.tokenProfileWriterSub", {
@@ -366,7 +366,7 @@ function ExternalControlEndpointRow({
           handleSubmitPort()
         }}
       >
-        <div className="flex items-center rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs">
+        <div className="flex items-center rounded-md border border-border/60 bg-background px-2 font-mono text-xs">
           <span className="select-none text-muted-foreground">http://127.0.0.1:</span>
           <input
             type="text"
@@ -381,7 +381,7 @@ function ExternalControlEndpointRow({
               defaultValue: "Local listening port",
             })}
             data-testid="external-control-port-input"
-            className="w-16 bg-transparent px-1 text-center font-mono text-xs text-foreground focus:outline-none"
+            className="min-h-7 w-16 bg-transparent px-1 py-1 text-center font-mono text-xs text-foreground focus:outline-none"
           />
           <span className="select-none text-muted-foreground">/mcp</span>
         </div>

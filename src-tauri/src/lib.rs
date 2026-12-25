@@ -204,7 +204,7 @@ fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-vault-stub"))]
 fn setup_app_inner<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
     on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),

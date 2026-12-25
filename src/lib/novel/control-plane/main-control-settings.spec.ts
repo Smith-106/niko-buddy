@@ -27,9 +27,19 @@ function cfg(overrides: Partial<NovelConfig> = {}): NovelConfig {
 }
 
 describe("projectMainControlSettings", () => {
-  it("reviewModel 为空串时原样返回（空串=跟随会话模型）", () => {
+  it("reviewModel 为空串或缺失时回落空串（空串=跟随会话模型）", () => {
+    expect(projectMainControlSettings(cfg({ reviewModel: undefined }), "standard").reviewModel).toBe("")
     expect(projectMainControlSettings(cfg({ reviewModel: "" }), "standard").reviewModel).toBe("")
     expect(projectMainControlSettings(cfg({ reviewModel: "a/b" }), "standard").reviewModel).toBe("a/b")
+    expect(
+      projectMainControlSettings(
+        cfg({ sceneBreakdownEnabled: true, literaryPolishAfterGate: true }),
+        "standard",
+      ),
+    ).toMatchObject({
+      sceneBreakdownEnabled: true,
+      literaryPolishAfterGate: true,
+    })
   })
 
   it("chapterTargetChars 越界钳制：100→500 / 99999→20000 / NaN→3000", () => {

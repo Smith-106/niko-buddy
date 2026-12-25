@@ -2069,5 +2069,174 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       )
     })
   })
+
+  it("copyToken 生命周期：非状态返回值、连续点击清定时器、切档复位、1.5s 复位与卸载竞态", async () => {
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout")
+    let callCount = 0
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      if (cmd === "mcp_server_copy_token") {
+        callCount += 1
+        // 首次返回非法的非状态对象，覆盖 isMcpTokenStatus(nextStatus) false 分支
+        return Promise.resolve(callCount === 1 ? { bad: true } : TOKEN_STATUS_WITH_PROFILES)
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+
+    const view = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toBeInTheDocument()
+    })
+
+    // 1. 首次点击复制成功，再连点一次命中 copiedTokenTimerRef !== null 清理分支
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toHaveTextContent(/已复制|Copied/)
+    })
+    const clearBeforeSecond = clearSpy.mock.calls.length
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(callCount).toBe(2)
+      expect(clearSpy.mock.calls.length).toBeGreaterThan(clearBeforeSecond)
+    })
+
+    // 2. 切换档位触发 resetCopiedToken 清理活跃定时器并复位文案
+    const clearBeforeSwitch = clearSpy.mock.calls.length
+    fireEvent.change(screen.getByTestId("external-control-token-profile"), {
+      target: { value: "reviewer" },
+    })
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(clearBeforeSwitch)
+    expect(screen.getByTestId("external-control-copy-token")).not.toHaveTextContent(/已复制|Copied/)
+
+    // 3. 再次复制并等待 1.5s 定时器自动复位 copiedToken
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toHaveTextContent(/已复制|Copied/)
+    })
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("external-control-copy-token")).not.toHaveTextContent(/已复制|Copied/)
+      },
+      { timeout: 4000 },
+    )
+
+    // 4. 活跃 copiedToken 定时器期间卸载组件触发卸载清理
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toHaveTextContent(/已复制|Copied/)
+    })
+    const clearBeforeUnmount = clearSpy.mock.calls.length
+    view.unmount()
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(clearBeforeUnmount)
+
+    // 5. copyToken 挂起期间卸载组件：迟到 resolve / reject 均安全静默，且不触发额外错误
+    let resolveCopy!: (v: unknown) => void
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      if (cmd === "mcp_server_copy_token") {
+        return new Promise((res) => {
+          resolveCopy = res
+        })
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    const pendingOk = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    pendingOk.unmount()
+    resolveCopy(TOKEN_STATUS_WITH_PROFILES)
+    await new Promise((r) => setTimeout(r, 20))
+
+    let rejectCopy!: (e: Error) => void
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      if (cmd === "mcp_server_copy_token") {
+        return new Promise((_res, rej) => {
+          rejectCopy = rej
+        })
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    const pendingErr = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-copy-token")).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId("external-control-copy-token"))
+    pendingErr.unmount()
+    rejectCopy(new Error("late copy failure"))
+    await new Promise((r) => setTimeout(r, 20))
+    clearSpy.mockRestore()
+  })
+
+  it("端口回退解析与忙碌防重入：port 缺失时从 endpoint 解析或回落 45871，busy 态忽略表单提交", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") {
+        return Promise.resolve({
+          ...STOPPED_STATUS,
+          port: null,
+          endpoint: "http://127.0.0.1:45899/mcp",
+        })
+      }
+      return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+    })
+    const parsedFromUrl = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-port-input")).toHaveValue("45899")
+    })
+    parsedFromUrl.unmount()
+
+    let resolvePort!: (v: unknown) => void
+    let portApplied = false
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") {
+        if (portApplied) {
+          return Promise.resolve({
+            ...RUNNING_STATUS,
+            port: 45910,
+            endpoint: "http://127.0.0.1:45910/mcp",
+          })
+        }
+        return Promise.resolve({
+          ...STOPPED_STATUS,
+          port: null,
+          endpoint: "http://127.0.0.1/mcp",
+        })
+      }
+      if (cmd === "mcp_server_set_port") {
+        return new Promise((res) => {
+          resolvePort = (val: unknown) => {
+            portApplied = true
+            res(val)
+          }
+        })
+      }
+      return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+    })
+    render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-port-input")).toHaveValue("45871")
+    })
+
+    // 首次提交进入 busy 状态，二次 submit 被 handleSubmitPort if (busy) 拦截
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "45910" },
+    })
+    const form = screen.getByTestId("external-control-port-input").closest("form")!
+    fireEvent.submit(form)
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_set_port", { port: 45910 })
+    })
+    fireEvent.submit(form)
+    const setPortCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "mcp_server_set_port")
+    expect(setPortCalls).toHaveLength(1)
+    resolvePort({ ...RUNNING_STATUS, port: 45910, endpoint: "http://127.0.0.1:45910/mcp" })
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent(
+        "http://127.0.0.1:45910/mcp",
+      )
+    })
+  })
 })
 

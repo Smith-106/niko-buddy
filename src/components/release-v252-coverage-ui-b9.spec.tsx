@@ -54,6 +54,8 @@ vi.mock("@/lib/wiki-fts-sync", () => ({
 }))
 
 import { ExternalControlClipperCard } from "./settings/sections/external-control-clipper-card"
+import { ChatPanelEmptyState } from "./chat/chat-panel-empty-state"
+import { useWikiStore } from "@/stores/wiki-store"
 import {
   clearChapterUndoHistory,
   useWritingUndoHistory,
@@ -421,5 +423,78 @@ describe("release v2.52 coverage UI batch 9", () => {
     })
     await new Promise((r) => setTimeout(r, 20))
     expect(mocks.writeFileAtomic.mock.calls.length).toBe(beforeCalls)
+  })
+
+  it("covers ChatPanelEmptyState novelMode, null llmConfig, unusable CTA click, usable model, and suggestion click branches", () => {
+    const prev = useWikiStore.getState()
+    const onSuggest = vi.fn()
+    try {
+      // 1. novelMode=true 且模型不可用 -> 显示配置 CTA，点击跳转设置 llm 分类，点击建议触发回调
+      act(() => {
+        useWikiStore.setState({
+          novelMode: true,
+          aiChatModel: "",
+          providerConfigs: {},
+          llmConfig: {
+            ...prev.llmConfig,
+            provider: "openai",
+            apiKey: "",
+            model: "",
+          },
+          activeView: "wiki",
+          activeSettingsCategory: null,
+        })
+      })
+      const view1 = render(<ChatPanelEmptyState onSuggest={onSuggest} />)
+      fireEvent.click(screen.getByTestId("chat-empty-configure-model"))
+      expect(useWikiStore.getState().activeSettingsCategory).toBe("llm")
+      expect(useWikiStore.getState().activeView).toBe("settings")
+      fireEvent.click(screen.getByText("novel.chat.suggestWorldview"))
+      expect(onSuggest).toHaveBeenCalledWith("novel.chat.suggestWorldview")
+      view1.unmount()
+
+      // 2. novelMode=false 且 llmConfig=null / aiChatModel 与 providerConfigs 缺省 -> 走非小说建议且不显示 CTA
+      act(() => {
+        useWikiStore.setState({
+          novelMode: false,
+          llmConfig: null as never,
+          aiChatModel: undefined as never,
+          providerConfigs: undefined as never,
+        })
+      })
+      const view2 = render(<ChatPanelEmptyState onSuggest={onSuggest} />)
+      expect(screen.queryByTestId("chat-empty-configure-model")).toBeNull()
+      fireEvent.click(screen.getByText("chat.suggestKnowledgeStructure"))
+      expect(onSuggest).toHaveBeenCalledWith("chat.suggestKnowledgeStructure")
+      view2.unmount()
+
+      // 3. novelMode=false 且模型可用 -> 不显示 CTA
+      act(() => {
+        useWikiStore.setState({
+          novelMode: false,
+          aiChatModel: "",
+          providerConfigs: {},
+          llmConfig: {
+            ...prev.llmConfig,
+            provider: "openai",
+            apiKey: "sk-usable",
+            model: "gpt-5",
+          },
+        })
+      })
+      render(<ChatPanelEmptyState onSuggest={onSuggest} />)
+      expect(screen.queryByTestId("chat-empty-configure-model")).toBeNull()
+    } finally {
+      act(() => {
+        useWikiStore.setState({
+          novelMode: prev.novelMode,
+          llmConfig: prev.llmConfig,
+          providerConfigs: prev.providerConfigs,
+          aiChatModel: prev.aiChatModel,
+          activeView: prev.activeView,
+          activeSettingsCategory: prev.activeSettingsCategory,
+        })
+      })
+    }
   })
 })

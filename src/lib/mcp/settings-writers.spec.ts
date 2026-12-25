@@ -7,6 +7,12 @@
 
 import { describe, expect, it, vi } from "vitest"
 
+import i18n from "@/i18n"
+import {
+  getNovelHostPorts,
+  registerNovelHostPorts,
+  type NovelWikiStatePort,
+} from "@/lib/novel/host-port"
 import { useWikiStore } from "@/stores/wiki-store"
 import { SETTINGS_CATALOG, SETTINGS_BY_KEY } from "./settings-catalog"
 import { SettingsValidationError, getWriter, validateValue } from "./settings-writers"
@@ -103,6 +109,36 @@ describe("validateValue", () => {
     expect(() => validateValue(edgeStrength, 200)).not.toThrow()
     expect(() => validateValue(edgeStrength, 39)).toThrow(/不得小于/)
     expect(() => validateValue(edgeStrength, 201)).toThrow(/不得大于/)
+
+    // 枚举缺省 enumValues 与无界数字条目边界校验
+    expect(() =>
+      validateValue(
+        {
+          key: "synthetic-enum",
+          storage: "localStorage",
+          kind: "enum",
+          scope: "write",
+          defaultValue: null,
+          label: "synthetic",
+          verifiedAt: "test",
+        },
+        "any",
+      ),
+    ).toThrow(SettingsValidationError)
+    expect(() =>
+      validateValue(
+        {
+          key: "synthetic-unbounded-number",
+          storage: "localStorage",
+          kind: "number",
+          scope: "write",
+          defaultValue: null,
+          label: "synthetic",
+          verifiedAt: "test",
+        },
+        999,
+      ),
+    ).not.toThrow()
   })
 })
 
@@ -280,6 +316,65 @@ describe("写入器 read/write 真行为", () => {
       await wfMode.write(prevWf)
       await novelMode.write(prevNovel)
       await preset.write(prevPreset)
+    }
+  })
+
+  it("覆盖可选 store 字段/setter 缺失、project 存在与缺失、无 localStorage 及 i18n.language 缺省回退分支", async () => {
+    const origPorts = getNovelHostPorts()
+    const prevI18nLang = i18n.language
+    const minimalState = {
+      project: null,
+      outputLanguage: "中文",
+      novelMode: true,
+    } as unknown as NovelWikiStatePort
+
+    vi.stubGlobal("localStorage", undefined)
+    registerNovelHostPorts({
+      ...origPorts,
+      wikiStore: {
+        getState: () => minimalState,
+        setState: () => {},
+      },
+    })
+    try {
+      expect(getWriter("niko-buddy-usage-guide-prompt-dismissed")!.read()).toBe(false)
+      expect(await getWriter("niko-buddy-usage-guide-prompt-dismissed")!.write(true)).toBe(true)
+
+      expect(getWriter("lk-graph-label-display-mode")!.read()).toBe("all")
+      expect(await getWriter("lk-graph-label-display-mode")!.write("focused")).toBe("focused")
+
+      expect(getWriter("lk-graph-edge-color")!.read()).toBe("#7f8ea3")
+      expect(await getWriter("lk-graph-edge-color")!.write("#112233")).toBe("#112233")
+
+      expect(getWriter("lk-graph-edge-strength-v2")!.read()).toBe(100)
+      expect(await getWriter("lk-graph-edge-strength-v2")!.write(125)).toBe(125)
+
+      expect(getWriter("lk-graph-edge-style")!.read()).toBe("curve")
+      expect(await getWriter("lk-graph-edge-style")!.write("line")).toBe("line")
+
+      expect(getWriter("lk-graph-edge-labels-always")!.read()).toBe(false)
+      expect(await getWriter("lk-graph-edge-labels-always")!.write(true)).toBe(true)
+
+      expect(getWriter("aiWorkflowMode")!.read()).toBe("standard")
+      expect(await getWriter("aiWorkflowMode")!.write("strict")).toBe("strict")
+
+      expect(getWriter("activePresetId")!.read()).toBe("")
+      expect(await getWriter("activePresetId")!.write("preset-minimal")).toBe("")
+
+      // 覆盖无 project 与有 project?.id 两条分支
+      await getWriter("outputLanguage")!.write("English")
+      await getWriter("novelMode")!.write(false)
+      minimalState.project = { id: "proj-branch", name: "Branch", path: "C:\\tmp\\branch" }
+      await getWriter("outputLanguage")!.write("中文")
+      await getWriter("novelMode")!.write(true)
+
+      // 覆盖 i18n.language 缺省时的可选链分支
+      ;(i18n as { language?: string }).language = undefined
+      expect(getWriter("language")!.read()).toBe("zh")
+    } finally {
+      ;(i18n as { language?: string }).language = prevI18nLang
+      registerNovelHostPorts(origPorts)
+      vi.unstubAllGlobals()
     }
   })
 })

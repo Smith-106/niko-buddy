@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { hasUsableLlm } from "./has-usable-llm"
+import { defaultRegistry } from "@/lib/llm/provider-registry"
 import type { LlmConfig } from "@/stores/wiki-store"
 
 function makeConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
@@ -111,5 +112,27 @@ describe("hasUsableLlm", () => {
       apiKey: "",
       model: "gemini-3-pro",
     }))).toBe(false)
+  })
+
+  it("falls back to transport and credential heuristics when a provider omits isUsable", () => {
+    const spy = vi.spyOn(defaultRegistry, "get")
+    try {
+      spy.mockReturnValue({
+        id: "openai",
+        transport: "subprocess",
+      } as never)
+      expect(hasUsableLlm(makeConfig({ apiKey: "", model: "", customEndpoint: "" }))).toBe(true)
+
+      spy.mockReturnValue({
+        id: "openai",
+        transport: "http",
+      } as never)
+      expect(hasUsableLlm(makeConfig({ apiKey: "sk-1", model: "m", customEndpoint: "" }))).toBe(true)
+      expect(hasUsableLlm(makeConfig({ apiKey: "", model: "m", customEndpoint: "http://127.0.0.1:8080" }))).toBe(true)
+      expect(hasUsableLlm(makeConfig({ apiKey: "sk-1", model: "", customEndpoint: "http://127.0.0.1:8080" }))).toBe(false)
+      expect(hasUsableLlm(makeConfig({ apiKey: "", model: "m", customEndpoint: "" }))).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
