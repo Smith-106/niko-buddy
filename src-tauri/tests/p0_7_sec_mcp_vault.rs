@@ -22,6 +22,11 @@ use niko_buddy_lib::mcp_server::{
 };
 use serde_json::{json, Value};
 
+fn ensure_test_vault_stub() {
+    #[cfg(feature = "test-vault-stub")]
+    niko_buddy_lib::credential_vault::install_empty_memory_vault_for_integration_test();
+}
+
 fn sample_profile_tokens(seed: &str) -> ProfileTokens {
     ProfileTokens {
         writer_sub: format!("{seed}-writer-0123456789abcdef0123456789abcdef0123456789abcdef"),
@@ -139,6 +144,7 @@ async fn sec2_webview_vault_api_blocks_all_reserved_namespaces() {
 
 #[tokio::test]
 async fn sec2_mcp_remote_credential_key_is_blocked_on_webview_but_works_internally() {
+    ensure_test_vault_stub();
     let key = niko_buddy_lib::mcp_remote::credential_key("github");
     assert_eq!(key, "mcp:github");
     assert!(validate_webview_vault_key(&key).is_err());
@@ -425,6 +431,7 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
 
 #[tokio::test]
 async fn sec1_http_post_mcp_enforces_session_fail_closed_across_all_non_init_methods() {
+    ensure_test_vault_stub();
     let tokens = sample_profile_tokens("sec1");
     let token = tokens.writer_sub.as_str();
     let server = start_headless_for_test(tokens.clone(), SessionScope::Read)
@@ -601,6 +608,7 @@ fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
 
 #[tokio::test]
 async fn d1_strict_profile_cap_and_full_legacy_superset_enforced_over_http() {
+    ensure_test_vault_stub();
     let tokens = sample_profile_tokens("d1-cap");
     let server = start_headless_for_test(tokens.clone(), SessionScope::Read)
         .await
@@ -781,6 +789,7 @@ async fn d1_strict_profile_cap_and_full_legacy_superset_enforced_over_http() {
 
 #[tokio::test]
 async fn d2_cross_token_session_isolation_is_anti_oracle_404_and_204() {
+    ensure_test_vault_stub();
     let tokens = sample_profile_tokens("d2-iso");
     let server = start_headless_for_test(tokens.clone(), SessionScope::Read)
         .await
