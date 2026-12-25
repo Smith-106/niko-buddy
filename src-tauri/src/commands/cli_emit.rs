@@ -73,13 +73,10 @@ pub enum BoundedNextLine {
     Eof,
 }
 
-async fn read_bounded_line<R>(
-    reader: &mut R,
+async fn read_bounded_line_dyn(
+    reader: &mut (dyn tokio::io::AsyncBufRead + Unpin + Send),
     max_line_bytes: usize,
-) -> std::io::Result<BoundedNextLine>
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-{
+) -> std::io::Result<BoundedNextLine> {
     use tokio::io::AsyncBufReadExt;
     let mut buf = Vec::new();
     let mut saw_any = false;
@@ -122,6 +119,35 @@ where
     }
 }
 
+async fn next_bounded_line_with_flush_dyn(
+    reader: &mut (dyn tokio::io::AsyncBufRead + Unpin + Send),
+    max_line_bytes: usize,
+    batcher: &mut EmitBatcher,
+    on_flush: &mut (dyn FnMut(String) + Send),
+) -> std::io::Result<BoundedNextLine> {
+    if batcher.next_flush_deadline().is_none() {
+        return read_bounded_line_dyn(reader, max_line_bytes).await;
+    }
+    let read_fut = read_bounded_line_dyn(reader, max_line_bytes);
+    tokio::pin!(read_fut);
+    loop {
+        if let Some(deadline) = batcher.next_flush_deadline() {
+            tokio::select! {
+                biased;
+                res = &mut read_fut => return res,
+                _ = tokio::time::sleep_until(deadline) => {
+                    let flushed = batcher.take();
+                    if !flushed.is_empty() {
+                        on_flush(flushed);
+                    }
+                }
+            }
+        } else {
+            return read_fut.await;
+        }
+    }
+}
+
 /// 带单行字节上限的 stdout 行读取器（防止无换行符巨包 OOM），同时支持 24ms 静默定时刷出。
 pub async fn next_bounded_line_with_flush<R, F>(
     reader: &mut R,
@@ -130,70 +156,49 @@ pub async fn next_bounded_line_with_flush<R, F>(
     mut on_flush: F,
 ) -> std::io::Result<BoundedNextLine>
 where
-    R: tokio::io::AsyncBufRead + Unpin,
-    F: FnMut(String),
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+    F: FnMut(String) + Send,
 {
-    if batcher.next_flush_deadline().is_none() {
-        return read_bounded_line(reader, max_line_bytes).await;
-    }
-    let read_fut = read_bounded_line(reader, max_line_bytes);
-    tokio::pin!(read_fut);
-    loop {
-        if let Some(deadline) = batcher.next_flush_deadline() {
-            tokio::select! {
-                biased;
-                res = &mut read_fut => return res,
-                _ = tokio::time::sleep_until(deadline) => {
-                    let flushed = batcher.take();
-                    if !flushed.is_empty() {
-                        on_flush(flushed);
-                    }
-                }
-            }
-        } else {
-            return read_fut.await;
-        }
-    }
-}
-
-#[cfg(test)]
-/// 等待下一行 stdout；缓冲区非空时若静默超过 `EMIT_FLUSH_INTERVAL`（24ms）即定时刷出，
-/// 缓冲区为空时直接等待 `lines.next_line()`，零定时器开销。
-pub async fn next_line_with_flush<R, F>(
-    lines: &mut tokio::io::Lines<R>,
-    batcher: &mut EmitBatcher,
-    mut on_flush: F,
-) -> std::io::Result<Option<String>>
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-    F: FnMut(String),
-{
-    if batcher.next_flush_deadline().is_none() {
-        return lines.next_line().await;
-    }
-    let read_fut = lines.next_line();
-    tokio::pin!(read_fut);
-    loop {
-        if let Some(deadline) = batcher.next_flush_deadline() {
-            tokio::select! {
-                biased;
-                res = &mut read_fut => return res,
-                _ = tokio::time::sleep_until(deadline) => {
-                    let flushed = batcher.take();
-                    if !flushed.is_empty() {
-                        on_flush(flushed);
-                    }
-                }
-            }
-        } else {
-            return read_fut.await;
-        }
-    }
+    next_bounded_line_with_flush_dyn(reader, max_line_bytes, batcher, &mut on_flush).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 等待下一行 stdout；缓冲区非空时若静默超过 `EMIT_FLUSH_INTERVAL`（24ms）即定时刷出，
+    /// 缓冲区为空时直接等待 `lines.next_line()`，零定时器开销。
+    async fn next_line_with_flush<R, F>(
+        lines: &mut tokio::io::Lines<R>,
+        batcher: &mut EmitBatcher,
+        mut on_flush: F,
+    ) -> std::io::Result<Option<String>>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+        F: FnMut(String),
+    {
+        if batcher.next_flush_deadline().is_none() {
+            return lines.next_line().await;
+        }
+        let read_fut = lines.next_line();
+        tokio::pin!(read_fut);
+        loop {
+            if let Some(deadline) = batcher.next_flush_deadline() {
+                tokio::select! {
+                    biased;
+                    res = &mut read_fut => return res,
+                    _ = tokio::time::sleep_until(deadline) => {
+                        let flushed = batcher.take();
+                        if !flushed.is_empty() {
+                            on_flush(flushed);
+                        }
+                    }
+                }
+            } else {
+                return read_fut.await;
+            }
+        }
+    }
 
     #[test]
     fn empty_never_flushes() {
@@ -335,5 +340,19 @@ mod tests {
         writer.await.unwrap();
         assert_eq!(flushed, vec!["queued-1\n".to_string()]);
         assert_eq!(next, BoundedNextLine::Line("after-pause".to_string()));
+
+        // 4) Immediate line arrival while batcher is non-empty returns directly via select! read arm.
+        let mut imm_reader = BufReader::new(&b"fast-line\n"[..]);
+        let mut imm_batcher = EmitBatcher::new();
+        imm_batcher.push("already-buffered");
+        let mut imm_flushed = Vec::new();
+        let imm_next =
+            next_bounded_line_with_flush(&mut imm_reader, 64, &mut imm_batcher, |chunk| {
+                imm_flushed.push(chunk);
+            })
+            .await
+            .unwrap();
+        assert_eq!(imm_next, BoundedNextLine::Line("fast-line".to_string()));
+        assert!(imm_flushed.is_empty());
     }
 }

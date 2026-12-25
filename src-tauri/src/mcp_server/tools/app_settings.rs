@@ -151,9 +151,11 @@ impl crate::mcp_server::registry::McpTool for SettingsGetTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let key = args.get("key").and_then(|v| v.as_str()).ok_or_else(|| {
-                ToolError::invalid_params("settings.get requires string argument `key`")
-            })?;
+            let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+                return Err(ToolError::invalid_params(
+                    "settings.get requires string argument `key`",
+                ));
+            };
             if key.trim().is_empty() {
                 return Err(ToolError::invalid_params("`key` must not be empty"));
             }
@@ -197,7 +199,10 @@ pub(super) struct ExternalWriteAudit<'a> {
 /// 用 JSON 序列化而不是 `Debug`：前者对同一值稳定，且能区分 `"1"` 与 `1`。
 pub(super) fn value_hash(value: &Value) -> String {
     use sha2::{Digest, Sha256};
-    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+    let text = match serde_json::to_string(value) {
+        Ok(s) => s,
+        Err(_) => "null".to_string(),
+    };
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     format!("{:x}", hasher.finalize())
@@ -237,28 +242,39 @@ impl crate::mcp_server::registry::McpTool for SettingsSetTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let key = args.get("key").and_then(|v| v.as_str()).ok_or_else(|| {
-                ToolError::invalid_params("settings.set requires string argument `key`")
-            })?;
+            let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+                return Err(ToolError::invalid_params(
+                    "settings.set requires string argument `key`",
+                ));
+            };
             if key.trim().is_empty() {
                 return Err(ToolError::invalid_params("`key` must not be empty"));
             }
             // `value` 必须显式给出：`null` 是合法值（清除模型选择），缺字段不是。
-            let value = args.get("value").ok_or_else(|| {
-                ToolError::invalid_params("settings.set requires argument `value`")
-            })?;
+            let Some(value) = args.get("value") else {
+                return Err(ToolError::invalid_params(
+                    "settings.set requires argument `value`",
+                ));
+            };
 
             // 审计落点先就位，避免"改了但没有痕迹"；验证可写后立即释放句柄，不在 .await 期间占用文件锁。
             let project_path = ctx.project_path().await?;
             let project_path_probe = project_path.clone();
-            let audit_path = tokio::task::spawn_blocking(move || -> Result<PathBuf, ToolError> {
+            let audit_probe = tokio::task::spawn_blocking(move || -> Result<PathBuf, ToolError> {
                 let (audit_file, audit_path) =
                     super::direct_write::open_audit_log(Path::new(&project_path_probe))?;
                 drop(audit_file);
                 Ok(audit_path)
             })
-            .await
-            .map_err(|e| ToolError::internal(format!("settings.set 审计检查任务异常: {e}")))??;
+            .await;
+            let audit_path = match audit_probe {
+                Ok(res) => res?,
+                Err(e) => {
+                    return Err(ToolError::internal(format!(
+                        "settings.set 审计检查任务异常: {e}"
+                    )));
+                }
+            };
 
             let outcome = ctx
                 .bridge_query(StateQuery::with_key("set", key).with_value(value.clone()))
@@ -269,10 +285,12 @@ impl crate::mcp_server::registry::McpTool for SettingsSetTool {
             let key_owned = key.to_string();
             let before_hash_for_audit = before_hash.clone();
             let after_hash_for_audit = after_hash.clone();
-            let audit_write = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let audit_task = tokio::task::spawn_blocking(move || -> Result<(), String> {
                 let (mut audit_file, _) =
-                    super::direct_write::open_audit_log(Path::new(&project_path))
-                        .map_err(|e| e.message)?;
+                    match super::direct_write::open_audit_log(Path::new(&project_path)) {
+                        Ok(pair) => pair,
+                        Err(e) => return Err(e.message),
+                    };
                 let record = ExternalWriteAudit {
                     ts: chrono::Utc::now().to_rfc3339(),
                     source: "external_agent",
@@ -283,13 +301,16 @@ impl crate::mcp_server::registry::McpTool for SettingsSetTool {
                 };
                 super::direct_write::sync_audit_line(&mut audit_file, &record)
             })
-            .await
-            .map_err(|e| {
-                ToolError::internal(format!(
-                    "设置已修改（{key}），但审计落盘任务异常: {e}。请检查 {} 的可写性。",
-                    audit_path.display()
-                ))
-            })?;
+            .await;
+            let audit_write = match audit_task {
+                Ok(res) => res,
+                Err(e) => {
+                    return Err(ToolError::internal(format!(
+                        "设置已修改（{key}），但审计落盘任务异常: {e}。请检查 {} 的可写性。",
+                        audit_path.display()
+                    )));
+                }
+            };
             if let Err(e) = audit_write {
                 // 写入已生效、审计没落盘：必须显式报出来，不能让调用方以为没发生。
                 return Err(ToolError::internal(format!(

@@ -318,8 +318,10 @@ pub(crate) fn render_plugin_manifest(disabled: Option<bool>) -> String {
     if let Some(flag) = disabled {
         obj.insert("disabled".to_string(), json!(flag));
     }
-    let mut out =
-        serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string());
+    let mut out = match serde_json::to_string_pretty(&Value::Object(obj)) {
+        Ok(s) => s,
+        Err(_) => "{}".to_string(),
+    };
     out.push('\n');
     out
 }
@@ -415,7 +417,10 @@ pub fn render_dual_profile_antigravity_mcp_config_json(
     bearer_token: Option<&str>,
 ) -> String {
     let doc = build_dual_profile_antigravity_mcp_config(base_endpoint, bearer_token);
-    let mut out = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string());
+    let mut out = match serde_json::to_string_pretty(&doc) {
+        Ok(s) => s,
+        Err(_) => "{}".to_string(),
+    };
     out.push('\n');
     out
 }

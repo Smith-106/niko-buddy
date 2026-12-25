@@ -11,12 +11,13 @@
 //! - macOS / Linux 下一律通过 `stdin` 管道传给剪贴板工具（绝不通过命令行参数传递）；
 //! - 写入成功后记录 SHA-256 指纹并在 45 秒后、应用锁屏或进程退出时仅在剪贴板内容仍匹配该指纹时安全清空。
 
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct ClipboardSecretRecord {
     sha256: [u8; 32],
     generation: u64,
@@ -45,17 +46,13 @@ fn record_last_clipboard_secret(secret: &str) -> ClipboardSecretRecord {
         sha256: hash_secret(secret),
         generation: CLIPBOARD_SECRET_GEN.fetch_add(1, Ordering::AcqRel) + 1,
     };
-    let mut slot = LAST_CLIPBOARD_SECRET
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut slot = lock_recover(&LAST_CLIPBOARD_SECRET);
     *slot = Some(rec);
     rec
 }
 
 fn clear_recorded_secret_if_generation(generation: u64) {
-    let mut slot = LAST_CLIPBOARD_SECRET
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut slot = lock_recover(&LAST_CLIPBOARD_SECRET);
     if slot.is_some_and(|rec| rec.generation == generation) {
         *slot = None;
     }
@@ -63,14 +60,9 @@ fn clear_recorded_secret_if_generation(generation: u64) {
 
 fn clear_if_matching_with(
     expected_generation: Option<u64>,
-    clear_if_hash_matches: impl FnOnce([u8; 32]) -> bool,
+    clear_if_hash_matches: fn([u8; 32]) -> bool,
 ) -> bool {
-    let current_rec = {
-        let slot = LAST_CLIPBOARD_SECRET
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *slot
-    };
+    let current_rec = *lock_recover(&LAST_CLIPBOARD_SECRET);
     let Some(rec) = current_rec else {
         return false;
     };
@@ -84,15 +76,19 @@ fn clear_if_matching_with(
     cleared
 }
 
-fn schedule_secret_auto_clear(secret: &str) {
+fn schedule_secret_auto_clear_with_ttl(secret: &str, ttl: Duration) {
     let rec = record_last_clipboard_secret(secret);
     let _ = std::thread::Builder::new()
         .name("nb-clip-clear".to_string())
         .spawn(move || {
-            std::thread::sleep(CLIPBOARD_AUTO_CLEAR_TTL);
+            std::thread::sleep(ttl);
             let _ =
                 clear_if_matching_with(Some(rec.generation), clear_os_clipboard_if_hash_matches);
         });
+}
+
+fn schedule_secret_auto_clear(secret: &str) {
+    schedule_secret_auto_clear_with_ttl(secret, CLIPBOARD_AUTO_CLEAR_TTL);
 }
 
 /// 若系统剪贴板当前文本仍匹配最近一次写入的敏感凭据指纹，则安全清空；否则不干扰用户已复制的其它内容。
@@ -140,9 +136,7 @@ pub(super) fn write_secret_to_clipboard(secret: &str) -> Result<(), String> {
 
     #[cfg(test)]
     {
-        let guard = TEST_CLIPBOARD_HOOK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&TEST_CLIPBOARD_HOOK);
         if let Some(hook) = guard.as_ref() {
             return hook(secret);
         }
@@ -250,7 +244,7 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
     fn alloc_and_fill_global(bytes: &[u8]) -> Result<HGLOBAL, String> {
         // SAFETY: `GlobalAlloc(GMEM_MOVEABLE, bytes.len())` 分配可移动堆块供剪贴板接管。
         let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
-            .map_err(|e| format!("Failed to allocate Windows clipboard memory: {e}"))?;
+            .ctx("Failed to allocate Windows clipboard memory")?;
         // SAFETY: `hmem` 刚由 `GlobalAlloc` 成功分配。
         let ptr = unsafe { GlobalLock(hmem) } as *mut u8;
         if ptr.is_null() {
@@ -304,7 +298,7 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
     let _guard = open_windows_clipboard_with_retry()?;
 
     // SAFETY: 已打开剪贴板；清空旧内容后再写入新数据。
-    unsafe { EmptyClipboard() }.map_err(|e| format!("Failed to empty Windows clipboard: {e}"))?;
+    unsafe { EmptyClipboard() }.ctx("Failed to empty Windows clipboard")?;
 
     let mut utf16 = encode_utf16_nul(secret);
     let byte_len = utf16.len() * std::mem::size_of::<u16>();
@@ -446,12 +440,12 @@ fn pipe_secret_to_command(program: &str, args: &[&str], secret: &str) -> Result<
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Failed to spawn clipboard helper `{program}`: {e}"))?;
+        .ctx_fmt(format_args!("Failed to spawn clipboard helper `{program}`"))?;
 
     let write_res = if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(secret.as_bytes())
-            .map_err(|e| format!("Failed to write secret to `{program}` stdin: {e}"))
+            .ctx_fmt(format_args!("Failed to write secret to `{program}` stdin"))
     } else {
         Ok(())
     };
@@ -462,7 +456,7 @@ fn pipe_secret_to_command(program: &str, args: &[&str], secret: &str) -> Result<
     }
     let status = child
         .wait()
-        .map_err(|e| format!("Failed to wait for `{program}`: {e}"))?;
+        .ctx_fmt(format_args!("Failed to wait for `{program}`"))?;
     if !status.success() {
         return Err(format!("Clipboard helper `{program}` exited with {status}"));
     }
@@ -477,9 +471,7 @@ impl TestClipboardGuard {
     pub(super) fn install(
         hook: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        let mut guard = TEST_CLIPBOARD_HOOK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&TEST_CLIPBOARD_HOOK);
         *guard = Some(Box::new(hook));
         Self
     }
@@ -488,9 +480,7 @@ impl TestClipboardGuard {
 #[cfg(test)]
 impl Drop for TestClipboardGuard {
     fn drop(&mut self) {
-        let mut guard = TEST_CLIPBOARD_HOOK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&TEST_CLIPBOARD_HOOK);
         *guard = None;
     }
 }
@@ -655,9 +645,11 @@ mod tests {
             None
         );
 
-        // 2. Direct pipe_secret_to_command edge cases
+        // 2. Direct pipe_secret_to_command edge cases (including EPIPE broken stdin)
         assert!(pipe_secret_to_command("sh", &["-c", "cat >/dev/null"], "tok-1").is_ok());
         assert!(pipe_secret_to_command("sh", &["-c", "exit 3"], "tok-1").is_err());
+        let big_payload = "x".repeat(256 * 1024);
+        assert!(pipe_secret_to_command("sh", &["-c", "exec <&-; exit 0"], &big_payload).is_err());
         assert!(pipe_secret_to_command("nb-nonexistent-clipboard-helper-xyz", &[], "tok").is_err());
 
         // 3. Empty PATH -> write_secret_to_os_clipboard fails and clear returns false
@@ -690,6 +682,20 @@ mod tests {
             "tok-e2e-linux"
         );
         clear_clipboard_if_matches_last_secret();
+        assert_eq!(std::fs::read_to_string(&store_file).unwrap(), "");
+
+        // 5b. Auto-clear worker thread with short TTL clears matching mock clipboard
+        write_secret_to_os_clipboard("tok-auto-ttl").expect("xclip write for ttl");
+        schedule_secret_auto_clear_with_ttl("tok-auto-ttl", Duration::from_millis(15));
+        for _ in 0..50 {
+            if std::fs::read_to_string(&store_file)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
         assert_eq!(std::fs::read_to_string(&store_file).unwrap(), "");
 
         // 6. xclip fails -> fallback to xsel

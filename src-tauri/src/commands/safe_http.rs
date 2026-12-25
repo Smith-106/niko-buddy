@@ -64,7 +64,7 @@ static ACTIVE_SAFE_HTTP_REGISTRY: Mutex<Option<ActiveSafeHttpMap>> = Mutex::new(
 
 const AIR_GAP_STATE_FILE_NAME: &str = "air-gap-mode.json";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct PersistedAirGapState {
     enabled: bool,
 }
@@ -412,12 +412,12 @@ fn parse_host_ip(raw_host: &str) -> Option<IpAddr> {
 
 /// Validates outbound URL policy matching SEC-02 + LL-1.
 pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboundUrl, String> {
-    let url = reqwest::Url::parse(raw.trim()).map_err(|_| {
-        format!(
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return Err(format!(
             "[SEC-02] Invalid URL: {}",
             raw.chars().take(120).collect::<String>()
-        )
-    })?;
+        ));
+    };
 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(format!(
@@ -431,7 +431,7 @@ pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboun
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| "[SEC-02] URL missing hostname.".to_string())?;
+        .ok_or_msg("[SEC-02] URL missing hostname.")?;
     let port = url
         .port_or_known_default()
         .ok_or_msg("[SEC-02] Unable to determine target port.")?;
@@ -501,7 +501,7 @@ pub(crate) fn validate_proxy_hop_policy(validated: &ValidatedOutboundUrl) -> Res
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| "[SEC-02] URL missing hostname.".to_string())?;
+        .ok_or_msg("[SEC-02] URL missing hostname.")?;
     if is_cloud_metadata_host(raw_host) {
         return Err(format!(
             "[SEC-02] Blocked proxied request to cloud metadata/link-local address: {raw_host}. SSRF prevention."
@@ -690,6 +690,7 @@ async fn system_dns_lookup(domain: String, port: u16) -> Result<Vec<SocketAddr>,
     }
 }
 
+#[cfg(test)]
 async fn execute_safe_http_request<F, Fut>(
     req: SafeHttpRequest,
     mut resolver: F,
@@ -716,9 +717,7 @@ pub(crate) fn enforce_air_gap_url(url: &reqwest::Url) -> Result<(), String> {
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| {
-            "[SEC-AIRGAP] Air-gap/offline mode is enabled: URL missing hostname.".to_string()
-        })?;
+        .ok_or_msg("[SEC-AIRGAP] Air-gap/offline mode is enabled: URL missing hostname.")?;
     if !is_loopback_http_hostname(raw_host) {
         return Err(format!(
             "[SEC-AIRGAP] Air-gap/offline mode is enabled: blocked outbound request to {raw_host}."
@@ -786,9 +785,11 @@ pub(crate) fn resolve_vault_auth_header(
     };
 
     let secret = crate::credential_vault::vault_get_secret(key.to_string())
-        .map_err(|err| format!("[SEC-VAULT-AUTH] Failed to read vault credential: {err}"))?
+        .ctx("[SEC-VAULT-AUTH] Failed to read vault credential")?
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("[SEC-VAULT-AUTH] Vault credential '{key}' is missing or empty."))?;
+        .ok_or_fmt(format_args!(
+            "[SEC-VAULT-AUTH] Vault credential '{key}' is missing or empty."
+        ))?;
     if secret
         .chars()
         .any(|c| c == '\r' || c == '\n' || c.is_control())
@@ -800,10 +801,12 @@ pub(crate) fn resolve_vault_auth_header(
     }
 
     let header_value = format!("{prefix}{secret}");
-    reqwest::header::HeaderValue::from_str(&header_value).map_err(|_| {
-        "[SEC-VAULT-AUTH] Resolved vault credential cannot be encoded as a valid HTTP header value."
-            .to_string()
-    })?;
+    if reqwest::header::HeaderValue::from_str(&header_value).is_err() {
+        return Err(
+            "[SEC-VAULT-AUTH] Resolved vault credential cannot be encoded as a valid HTTP header value."
+                .to_string(),
+        );
+    }
     Ok((normalized_header, header_value))
 }
 
@@ -974,23 +977,20 @@ async fn execute_safe_http_request_dyn(
         let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if is_redirect {
             if let Some(location_val) = response.headers().get(reqwest::header::LOCATION) {
-                let location_str = location_val.to_str().map_err(|_| {
-                    "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
-                })?;
+                let Ok(location_str) = location_val.to_str() else {
+                    return Err("[SEC-02] Invalid non-UTF8 redirect Location header.".to_string());
+                };
                 if hop >= MAX_REDIRECT_HOPS {
                     return Err(format!(
                         "[SEC-02] Too many redirects (max {MAX_REDIRECT_HOPS})."
                     ));
                 }
-                let next_url = current_validated
-                    .url
-                    .join(location_str.trim())
-                    .map_err(|_| {
-                        format!(
-                            "[SEC-02] Invalid redirect Location: {}",
-                            location_str.chars().take(120).collect::<String>()
-                        )
-                    })?;
+                let Ok(next_url) = current_validated.url.join(location_str.trim()) else {
+                    return Err(format!(
+                        "[SEC-02] Invalid redirect Location: {}",
+                        location_str.chars().take(120).collect::<String>()
+                    ));
+                };
                 let next_validated = validate_redirect_hop(&current_validated, &next_url)?;
                 let cross_origin = is_cross_origin(&current_validated.url, &next_validated.url);
                 let downgrade_to_get = status_code == 303
@@ -1026,10 +1026,11 @@ pub async fn safe_http_fetch(
         let request_id = req.request_id.clone();
         let channel = on_event.clone();
         let join = tokio::spawn(async move {
-            let result = execute_safe_http_request(req, system_dns_lookup, |evt| {
-                channel.send(evt).ctx("IPC channel closed")
-            })
-            .await;
+            let mut dns = |domain: String, port: u16| -> BoxedDnsFuture {
+                Box::pin(system_dns_lookup(domain, port))
+            };
+            let mut emit = |evt| channel.send(evt).ctx("IPC channel closed");
+            let result = execute_safe_http_request_dyn(req, &mut dns, &mut emit).await;
             if let Err(ref msg) = result {
                 let _ = channel.send(SafeHttpStreamEvent::Error {
                     message: msg.clone(),

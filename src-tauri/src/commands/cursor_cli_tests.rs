@@ -5,6 +5,32 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tauri::Manager;
 use tokio::net::TcpListener;
 
+pub(super) async fn cursor_proxy_ensure_with<F, Fut>(
+    state: &CursorProxyState,
+    force_restart: Option<bool>,
+    spawn_fn: F,
+    start_timeout: Duration,
+    poll_interval: Duration,
+) -> Result<ProxyStatus, String>
+where
+    F: FnOnce(u16) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<Child, String>> + Send + 'static,
+{
+    let mut spawn_opt = Some(spawn_fn);
+    let mut boxed = |port: u16| -> SpawnProxyFuture {
+        let f = spawn_opt.take().expect("spawn_fn called at most once");
+        Box::pin(f(port))
+    };
+    cursor_proxy_ensure_with_dyn(
+        state,
+        force_restart,
+        &mut boxed,
+        start_timeout,
+        poll_interval,
+    )
+    .await
+}
+
 // 两个端口分配测试共享 8765 端口，串行化避免 TOCTOU 竞态（68 号 P0-3）
 pub(super) static TEST_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -5,6 +5,24 @@ use super::*;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+async fn sync_test_inner<F, Fut>(
+    project: &Path,
+    file_opt: Option<SyncConfigFile>,
+    credential_available: bool,
+    list_webdav: F,
+) -> Result<SyncTestResult, String>
+where
+    F: FnOnce(SyncConfig) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<String>, String>> + Send + 'static,
+{
+    let mut f_opt = Some(list_webdav);
+    let mut boxed = |c: SyncConfig| -> ListWebDavFuture {
+        let f = f_opt.take().expect("list_webdav called at most once");
+        Box::pin(f(c))
+    };
+    sync_test_inner_dyn(project, file_opt, credential_available, &mut boxed).await
+}
+
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {

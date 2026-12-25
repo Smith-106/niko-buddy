@@ -188,9 +188,14 @@ impl Drop for StagedBytes {
     }
 }
 
+fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
+}
+
 /// 在已验证的物理路径下原子替换字节；调用方必须完成路径授权与父目录准备。
 pub(crate) fn write_atomic_physical_bytes(path: &Path, contents: &[u8]) -> Result<(), String> {
-    StagedBytes::prepare(path, contents, None)?.commit(path, |from, to| fs::rename(from, to))
+    let mut rename_fn = rename_path;
+    StagedBytes::prepare(path, contents, None)?.commit_dyn(path, &mut rename_fn)
 }
 
 pub(super) fn physical_batch_key(path: &Path) -> PathBuf {
@@ -412,7 +417,7 @@ pub fn do_write_files_atomic(
             lock_paths.push(PathBuf::from(resolve_project_storage_path(raw_path)?));
         }
         let _mutation = lock_file_mutation_paths(&lock_paths)?;
-        do_write_files_atomic_inner(files, expected_contents, |from, to| fs::rename(from, to))
+        do_write_files_atomic_inner(files, expected_contents, rename_path)
     })
 }
 

@@ -106,3 +106,50 @@ fn w3c8_test_vault_stub_app_lifecycle_helpers() {
     assert!(app.try_state::<mcp_server::McpServerHandle>().is_some());
     cleanup_on_exit_for_test(app.handle());
 }
+
+#[test]
+fn w3c11_setup_products_and_resolve_path_result_cover_custom_mcp_startup() {
+    use tauri::Manager;
+
+    struct TrustedStoreRestore(
+        Option<std::sync::Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore>>,
+    );
+    impl Drop for TrustedStoreRestore {
+        fn drop(&mut self) {
+            crate::fs_scope::swap_global_trusted_store_for_test(self.0.take());
+        }
+    }
+
+    let _serial = global_test_serial();
+    let prev_store = crate::fs_scope::swap_global_trusted_store_for_test(None);
+    let _restore_store = TrustedStoreRestore(prev_store);
+
+    assert_eq!(
+        resolve_path_result(Ok(std::path::PathBuf::from("ok-path"))).unwrap(),
+        std::path::PathBuf::from("ok-path")
+    );
+    let err = resolve_path_result(Err(tauri::Error::AssetNotFound("missing".into())))
+        .expect_err("Err path result must propagate string");
+    assert!(err.contains("missing"), "got: {err}");
+
+    let err_paths = ResolvedAppPaths {
+        app_data_dir: Err("no-data-dir".into()),
+        app_config_dir: Err("no-config-dir".into()),
+        app_local_data_dir: Err("no-local-dir".into()),
+        resource_dir: None,
+    };
+    let custom_cfg = mcp_server::McpStartupConfig {
+        port_override: Some((46871, mcp_server::startup_config::McpPortSource::Cli)),
+        autostart: false,
+        autostart_scope: mcp_server::session::SessionScope::Read,
+        warnings: vec!["w3c11 startup warning".to_string()],
+    };
+    let prepared = prepare_app_setup_products(&err_paths, &custom_cfg);
+    assert!(prepared.trusted_workspaces.is_fail_closed());
+
+    let (mut app, _win) = build_mock_app(|b| b);
+    setup_app_inner_with_mcp_config(&mut app, &mut |_| {}, &mut |_| {}, custom_cfg)
+        .expect("setup_app_inner_with_mcp_config with custom config");
+    assert!(app.try_state::<mcp_server::McpServerHandle>().is_some());
+    cleanup_on_exit(app.handle());
+}

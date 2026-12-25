@@ -773,30 +773,8 @@ async fn wait_until_healthy_with_timeout(
 
 type SpawnProxyFuture = Pin<Box<dyn std::future::Future<Output = Result<Child, String>> + Send>>;
 
-async fn cursor_proxy_ensure_with<F, Fut>(
-    state: &CursorProxyState,
-    force_restart: Option<bool>,
-    spawn_fn: F,
-    start_timeout: Duration,
-    poll_interval: Duration,
-) -> Result<ProxyStatus, String>
-where
-    F: FnOnce(u16) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<Child, String>> + Send + 'static,
-{
-    let mut spawn_opt = Some(spawn_fn);
-    let mut boxed = |port: u16| -> SpawnProxyFuture {
-        let f = spawn_opt.take().expect("spawn_fn called at most once");
-        Box::pin(f(port))
-    };
-    cursor_proxy_ensure_with_dyn(
-        state,
-        force_restart,
-        &mut boxed,
-        start_timeout,
-        poll_interval,
-    )
-    .await
+fn spawn_proxy_process_boxed(port: u16) -> SpawnProxyFuture {
+    Box::pin(spawn_proxy_process(port))
 }
 
 async fn cursor_proxy_ensure_with_dyn(
@@ -875,10 +853,11 @@ pub async fn cursor_proxy_ensure(
     crate::panic_guard::run_guarded_async("cursor_proxy_ensure", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::commands::safe_http::require_air_gap_disabled("cursor-cli")?;
-        cursor_proxy_ensure_with(
+        let mut spawn_fn = spawn_proxy_process_boxed;
+        cursor_proxy_ensure_with_dyn(
             &state,
             force_restart,
-            spawn_proxy_process,
+            &mut spawn_fn,
             Duration::from_millis(PROXY_START_TIMEOUT_MS),
             Duration::from_millis(PROXY_POLL_MS),
         )
@@ -916,6 +895,9 @@ pub async fn cursor_proxy_stop(state: State<'_, CursorProxyState>) -> Result<(),
 #[cfg(test)]
 #[path = "cursor_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+use tests::cursor_proxy_ensure_with;
 
 #[cfg(test)]
 #[path = "cursor_cli_w3c2_tests.rs"]

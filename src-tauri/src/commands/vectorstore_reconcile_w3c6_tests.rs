@@ -65,7 +65,10 @@ async fn w3c6_wrong_column_types_and_blocked_open_propagate_all_qmarks() {
         .unwrap()
         .expect("table");
     assert_eq!(
-        scan_table_page_counts(&int_tbl).await.unwrap_err(),
+        scan_table_page_counts(&int_tbl)
+            .await
+            .err()
+            .expect("non-string page_id column must fail"),
         "Missing page_id column"
     );
     assert_eq!(

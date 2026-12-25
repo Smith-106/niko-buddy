@@ -228,7 +228,11 @@ describe("WritingSkillLibraryView ratchet w2", () => {
       expect(mocks.saveUserAssetRefs).toHaveBeenCalled()
     })
 
-    appDirDef.resolve("C:/AppData/NikoBuddy")
+    await act(async () => {
+      appDirDef.resolve("C:/AppData/NikoBuddy")
+      await Promise.resolve()
+      await Promise.resolve()
+    })
   })
 
   it("covers applyImportedSkillMd category matching/fallbacks (L265, L266, L270) and dirty-draft file import (L280)", async () => {
@@ -263,11 +267,15 @@ describe("WritingSkillLibraryView ratchet w2", () => {
 
     render(<WritingSkillLibraryView />)
     await screen.findByTestId("writing-skill-import-md-button")
+    await waitFor(() => {
+      expect(screen.getByTestId("writing-skill-name-input")).toHaveValue("叙事节奏")
+    })
 
     // Edit content textarea while skill.content === "" so draftContent is non-empty and draftDirty=true,
     // then copy SKILL.md -> hits L186#1 (fallbackContent branch), then import -> hits L280, L265#1, L266, L270#1
-    const contentArea = screen.getByRole("textbox", { name: /技能正文|内容|规则/i })
+    const contentArea = screen.getByTestId("writing-skill-content-input")
     fireEvent.change(contentArea, { target: { value: "临时草稿正文" } })
+    expect(contentArea).toHaveValue("临时草稿正文")
     fireEvent.click(screen.getByTestId("writing-skill-copy-md-button"))
     await waitFor(() => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining("临时草稿正文"))

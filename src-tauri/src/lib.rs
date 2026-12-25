@@ -143,14 +143,16 @@ fn build_fs_scope_app_dirs(paths: &ResolvedAppPaths) -> crate::fs_scope::AppDirs
     let fs_scope_user_assets_root = fs_scope_app_data_dir
         .as_ref()
         .map(|d| d.join(".niko-buddy").join("user-assets"));
+    let executable_dir = match std::env::current_exe() {
+        Ok(p) => p.parent().map(std::path::Path::to_path_buf),
+        Err(_) => None,
+    };
     crate::fs_scope::AppDirs {
         app_data_dir: fs_scope_app_data_dir,
         app_config_dir: fs_scope_app_config_dir,
         app_local_data_dir: fs_scope_app_local_data_dir,
         resource_dir: paths.resource_dir.clone(),
-        executable_dir: std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+        executable_dir,
         user_assets_root: fs_scope_user_assets_root,
     }
 }
@@ -195,7 +197,64 @@ fn init_trusted_workspaces_store(
 fn resolve_path_result(
     res: tauri::Result<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, String> {
-    res.map_err(|e| e.to_string())
+    match res {
+        Ok(p) => Ok(p),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+struct PreparedAppSetup {
+    safe_http_state: commands::safe_http::SafeHttpState,
+    mcp_handle: mcp_server::McpServerHandle,
+    trusted_workspaces: std::sync::Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore>,
+}
+
+fn prepare_app_setup_products(
+    resolved_paths: &ResolvedAppPaths,
+    mcp_startup: &mcp_server::McpStartupConfig,
+) -> PreparedAppSetup {
+    apply_resource_dir_hint(resolved_paths.resource_dir.as_deref());
+    let app_data_ref = match &resolved_paths.app_data_dir {
+        Ok(dir) => Ok(dir.as_path()),
+        Err(err) => Err(err.as_str()),
+    };
+    // Apply user-configured global HTTP proxy by setting
+    // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
+    // any HTTP request is made. Rust `safe_http_fetch` (and
+    // updater / MCP reqwest clients) read these on construction.
+    // Lives next to the resource-dir hint so the proxy applies to
+    // everything: LLM, embedding, update check, deep
+    // research, captioning. See src-tauri/src/proxy.rs.
+    init_proxy_from_app_data_dir(app_data_ref);
+    if let Ok(app_data_dir) = &resolved_paths.app_data_dir {
+        commands::safe_http::init_air_gap_from_app_data_dir(app_data_dir);
+    }
+    // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
+    crate::fs_scope::init_app_dirs(build_fs_scope_app_dirs(resolved_paths));
+    let safe_http_state = commands::safe_http::SafeHttpState::default();
+    commands::safe_http::register_active_state(&safe_http_state);
+    // 对外 MCP 控制面句柄：默认未启动，支持通过官方 CLI `--mcp-*` / 环境变量 `NIKO_BUDDY_MCP_*`
+    // 与 `app_data_dir/mcp-server-port.json` 配置本地回环监听端口及显式自动启动。
+    for warn in &mcp_startup.warnings {
+        log::warn!("[mcp_server] startup config warning: {warn}");
+    }
+    let mcp_handle = mcp_server::McpServerHandle::default();
+    let (hydrated_port, port_source) = mcp_handle
+        .hydrate_from_startup_config(resolved_paths.app_data_dir.as_deref().ok(), mcp_startup);
+    if port_source != mcp_server::McpPortSource::Default {
+        log::info!(
+            "[mcp_server] hydrated configured port 127.0.0.1:{hydrated_port} (source={})",
+            port_source.as_str()
+        );
+    }
+    // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
+    let trusted_workspaces = init_trusted_workspaces_store(app_data_ref);
+    crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
+    PreparedAppSetup {
+        safe_http_state,
+        mcp_handle,
+        trusted_workspaces,
+    }
 }
 
 fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
@@ -236,25 +295,7 @@ fn setup_app_inner_with_mcp_config<R: tauri::Runtime>(
         app_local_data_dir: resolve_path_result(app.path().app_local_data_dir()),
         resource_dir: app.path().resource_dir().ok(),
     };
-    apply_resource_dir_hint(resolved_paths.resource_dir.as_deref());
-    // Apply user-configured global HTTP proxy by setting
-    // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
-    // any HTTP request is made. Rust `safe_http_fetch` (and
-    // updater / MCP reqwest clients) read these on construction.
-    // Lives next to the resource-dir hint so the proxy applies to
-    // everything: LLM, embedding, update check, deep
-    // research, captioning. See src-tauri/src/proxy.rs.
-    init_proxy_from_app_data_dir(
-        resolved_paths
-            .app_data_dir
-            .as_deref()
-            .map_err(String::as_str),
-    );
-    if let Ok(app_data_dir) = &resolved_paths.app_data_dir {
-        commands::safe_http::init_air_gap_from_app_data_dir(app_data_dir);
-    }
-    // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
-    crate::fs_scope::init_app_dirs(build_fs_scope_app_dirs(&resolved_paths));
+    let prepared = prepare_app_setup_products(&resolved_paths, &mcp_startup);
     // Registry of running `claude` subprocesses, keyed by the
     // frontend-generated stream id. Populated by claude_cli_spawn,
     // drained on process exit or by claude_cli_kill.
@@ -264,41 +305,17 @@ fn setup_app_inner_with_mcp_config<R: tauri::Runtime>(
     app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
     app.manage(commands::codex_cli::CodexCliState::default());
     app.manage(commands::mcp_stdio::McpStdioState::default());
-    let safe_http_state = commands::safe_http::SafeHttpState::default();
-    commands::safe_http::register_active_state(&safe_http_state);
-    app.manage(safe_http_state);
+    app.manage(prepared.safe_http_state);
     app.manage(commands::cursor_cli::CursorProxyState::default());
     app.manage(commands::file_sync::FileSyncState::default());
     // G2a：手动 / 后台调度器状态（间隔触发 push/pull；全局开关关闭即停机）。
     app.manage(commands::sync_scheduler::SyncSchedulerState::default());
     // 架构-1：{project}/.novel/status.json 独立监听器（novel-status-changed 事件）。
     app.manage(status_watcher::StatusWatcherState::default());
-    // 对外 MCP 控制面句柄：默认未启动，支持通过官方 CLI `--mcp-*` / 环境变量 `NIKO_BUDDY_MCP_*`
-    // 与 `app_data_dir/mcp-server-port.json` 配置本地回环监听端口及显式自动启动。
-    for warn in &mcp_startup.warnings {
-        log::warn!("[mcp_server] startup config warning: {warn}");
-    }
-    let mcp_handle = mcp_server::McpServerHandle::default();
-    let (hydrated_port, port_source) = mcp_handle
-        .hydrate_from_startup_config(resolved_paths.app_data_dir.as_deref().ok(), &mcp_startup);
-    if port_source != mcp_server::McpPortSource::Default {
-        log::info!(
-            "[mcp_server] hydrated configured port 127.0.0.1:{hydrated_port} (source={})",
-            port_source.as_str()
-        );
-    }
-    app.manage(mcp_handle);
+    app.manage(prepared.mcp_handle);
     // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
     app.manage(mcp_server::state_bridge::StateBridgeState::new());
-    // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
-    let trusted_workspaces = init_trusted_workspaces_store(
-        resolved_paths
-            .app_data_dir
-            .as_deref()
-            .map_err(String::as_str),
-    );
-    crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
-    app.manage(trusted_workspaces);
+    app.manage(prepared.trusted_workspaces);
     if mcp_startup.autostart {
         let app_handle = app.handle().clone();
         let scope = mcp_startup.autostart_scope;

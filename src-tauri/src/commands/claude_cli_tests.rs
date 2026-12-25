@@ -3,6 +3,165 @@ use std::path::{Path, PathBuf};
 use tauri::{Listener, Manager};
 use tokio::sync::Notify;
 
+pub(super) async fn do_claude_cli_spawn<E: CliEmitter>(
+    state: &ClaudeCliState,
+    emitter: E,
+    params: ClaudeCliSpawnParams,
+) -> Result<(), String> {
+    do_claude_cli_spawn_dyn(state, Arc::new(emitter), params).await
+}
+
+pub(super) async fn do_claude_cli_spawn_with_binary<E: CliEmitter>(
+    state: &ClaudeCliState,
+    emitter: E,
+    params: ClaudeCliSpawnParams,
+    turns: Vec<ClaudeCliTurn>,
+    input_mode: ClaudeCliInputMode,
+    claude: PathBuf,
+) -> Result<(), String> {
+    do_claude_cli_spawn_with_binary_dyn(state, Arc::new(emitter), params, turns, input_mode, claude)
+        .await
+}
+
+pub(super) async fn write_claude_cli_stdin(
+    mut child: Child,
+    input_mode: &ClaudeCliInputMode,
+    turns: &[(String, Vec<serde_json::Value>)],
+    debug_spec: &ClaudeLaunchDebugSpec<'_>,
+) -> Result<Child, String> {
+    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    write_claude_cli_stdin_with(stdin, child, input_mode, turns, debug_spec).await
+}
+
+pub(super) async fn write_claude_cli_stdin_with<W: tokio::io::AsyncWrite + Unpin + Send>(
+    mut stdin: W,
+    child: Child,
+    input_mode: &ClaudeCliInputMode,
+    turns: &[(String, Vec<serde_json::Value>)],
+    debug_spec: &ClaudeLaunchDebugSpec<'_>,
+) -> Result<Child, String> {
+    match input_mode {
+        ClaudeCliInputMode::StreamJson => {
+            let mut payload = Vec::with_capacity(turns.len().saturating_mul(256));
+            for (role, content) in turns {
+                let event = serde_json::json!({
+                    "type": role,
+                    "message": {
+                        "role": role,
+                        "content": content,
+                    }
+                });
+                serde_json::to_writer(&mut payload, &event)
+                    .ctx("Failed to serialize claude stream-json turn")?;
+                payload.push(b'\n');
+            }
+            if let Err(error) = stdin.write_all(&payload).await {
+                let launch_debug = debug_spec.build_lazy().await;
+                return Err(collect_startup_io_failure(
+                    child,
+                    "write to claude stdin",
+                    error,
+                    &launch_debug,
+                )
+                .await);
+            }
+        }
+        ClaudeCliInputMode::TextStdin(prompt) => {
+            if let Err(error) = stdin.write_all(prompt.as_bytes()).await {
+                let launch_debug = debug_spec.build_lazy().await;
+                return Err(collect_startup_io_failure(
+                    child,
+                    "write to claude stdin",
+                    error,
+                    &launch_debug,
+                )
+                .await);
+            }
+        }
+    }
+    if let Err(error) = stdin.flush().await {
+        let launch_debug = debug_spec.build_lazy().await;
+        return Err(
+            collect_startup_io_failure(child, "flush claude stdin", error, &launch_debug).await,
+        );
+    }
+    drop(stdin);
+    Ok(child)
+}
+
+pub(super) fn emit_claude_cli_done<E: CliEmitter>(
+    emitter_task: &E,
+    stream_id_task: &str,
+    stderr_text: String,
+    timeout_hit: &AtomicBool,
+    stdout_overflowed: bool,
+    exit_code: Option<i32>,
+    io_error: Option<&str>,
+) {
+    emit_claude_cli_done_dyn(
+        emitter_task,
+        stream_id_task,
+        stderr_text,
+        timeout_hit,
+        stdout_overflowed,
+        exit_code,
+        io_error,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_claude_output_task_with_limit<E, R1, R2>(
+    state: &ClaudeCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+    stdout_limit_bytes: usize,
+) where
+    E: CliEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    spawn_claude_output_task_with_limit_dyn(
+        state,
+        Arc::new(emitter_task),
+        stream_id_task,
+        Box::new(stdout),
+        Box::new(stderr),
+        saw_startup_output,
+        startup_timed_out,
+        Arc::new(AtomicBool::new(false)),
+        stdout_limit_bytes,
+    );
+}
+
+pub(super) fn spawn_claude_output_task<E, R1, R2>(
+    state: &ClaudeCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+) where
+    E: CliEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    spawn_claude_output_task_with_limit(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        saw_startup_output,
+        startup_timed_out,
+        CLAUDE_STDOUT_LIMIT_BYTES,
+    );
+}
+
 // ── Cross-platform test helpers ────────────────────────────────────────
 
 struct TempDirGuard {

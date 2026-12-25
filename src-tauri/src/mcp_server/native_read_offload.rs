@@ -19,6 +19,7 @@ use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, is_windows_reserved_device_name,
     metadata_is_symlink_or_reparse_point, strip_path_under_root,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::protocol::INTERNAL_ERROR;
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::{
@@ -99,7 +100,7 @@ pub(crate) async fn execute_native_read(
         execute_native_read_blocking(&project_owned, &query_owned, trusted_workspaces.as_deref())
     })
     .await
-    .map_err(|e| format!("原生只读任务执行异常：{e}"))?
+    .ctx_sep("原生只读任务执行异常", "：")?
 }
 
 /// 若 `query.op` 支持原生只读卸载则执行并返回 `Handled`，否则返回 `PassToBridge`。
@@ -175,8 +176,8 @@ fn validate_and_resolve_project_root(
             ));
         }
     }
-    let canon_root = fs::canonicalize(Path::new(&normalized))
-        .map_err(|e| format!("无法规范化项目目录 '{normalized}': {e}"))?;
+    let canon_root =
+        fs::canonicalize(Path::new(&normalized)).ctx_quoted("无法规范化项目目录", &normalized)?;
     Ok(VerifiedProjectRoot {
         canon_root,
         normalized_path: normalized.trim_end_matches('/').to_string(),
@@ -203,8 +204,7 @@ fn inspect_contained_entry(
         }
         return Ok(None);
     }
-    let canon = fs::canonicalize(target)
-        .map_err(|e| format!("无法规范化路径 '{}': {e}", target.display()))?;
+    let canon = fs::canonicalize(target).ctx_quoted_path("无法规范化路径", target)?;
     if strip_path_under_root(canon_root, &canon).is_none() {
         return Err(format!("路径越出项目根边界：'{}'", target.display()));
     }
@@ -231,11 +231,10 @@ fn read_safe_contained_file(canon_root: &Path, target: &Path) -> Result<Option<S
     if meta.len() > MAX_NATIVE_READ_FILE_BYTES {
         return Err(format!("文件超过原生读取上限：'{}'", target.display()));
     }
-    let file =
-        fs::File::open(&canon).map_err(|e| format!("打开文件失败 '{}': {e}", target.display()))?;
+    let file = fs::File::open(&canon).ctx_quoted_path("打开文件失败", target)?;
     if !file
         .metadata()
-        .map_err(|e| format!("读取文件元数据失败 '{}': {e}", target.display()))?
+        .ctx_quoted_path("读取文件元数据失败", target)?
         .is_file()
     {
         return Err(format!("目标句柄不是常规文件：'{}'", target.display()));
@@ -243,13 +242,14 @@ fn read_safe_contained_file(canon_root: &Path, target: &Path) -> Result<Option<S
     let mut buf = Vec::new();
     file.take(MAX_NATIVE_READ_FILE_BYTES + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("读取文件失败 '{}': {e}", target.display()))?;
+        .ctx_quoted_path("读取文件失败", target)?;
     if buf.len() as u64 > MAX_NATIVE_READ_FILE_BYTES {
         return Err(format!("文件超过原生读取上限：'{}'", target.display()));
     }
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|_| format!("文件不是合法 UTF-8 文本：'{}'", target.display()))
+    match String::from_utf8(buf) {
+        Ok(text) => Ok(Some(text)),
+        Err(_) => Err(format!("文件不是合法 UTF-8 文本：'{}'", target.display())),
+    }
 }
 
 fn resolve_scope_dir(canon_root: &Path, scope: &str) -> Result<Option<(PathBuf, String)>, String> {
@@ -325,8 +325,7 @@ fn list_chapters_native(
     let Some((canon_dir, rel_prefix)) = resolve_scope_dir(&root.canon_root, "chapters")? else {
         return Ok((None, Vec::new()));
     };
-    let read_dir = fs::read_dir(&canon_dir)
-        .map_err(|e| format!("读取章节目录失败 '{}': {e}", canon_dir.display()))?;
+    let read_dir = fs::read_dir(&canon_dir).ctx_quoted_path("读取章节目录失败", &canon_dir)?;
     let mut entries = Vec::new();
     for entry_res in read_dir {
         let entry = match entry_res {
@@ -411,9 +410,12 @@ fn resolve_chapter<'a>(
     trimmed: &str,
 ) -> Result<&'a NativeChapterEntry, String> {
     if trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        let index = trimmed
-            .parse::<usize>()
-            .map_err(|_| format!("章节序号越界：{trimmed}（当前共 {} 章）", chapters.len()))?;
+        let Ok(index) = trimmed.parse::<usize>() else {
+            return Err(format!(
+                "章节序号越界：{trimmed}（当前共 {} 章）",
+                chapters.len()
+            ));
+        };
         if !(1..=chapters.len()).contains(&index) {
             return Err(format!(
                 "章节序号越界：{index}（当前共 {} 章）",
@@ -467,7 +469,7 @@ fn handle_chapter_read(root: &VerifiedProjectRoot, query: &StateQuery) -> Result
     }
     let chapter = resolve_chapter(&chapters, chapters_dir.as_deref(), trimmed)?;
     let content = read_safe_contained_file(&root.canon_root, &chapter.disk_path)?
-        .ok_or_else(|| format!("找不到章节文件：{}", chapter.name))?;
+        .ok_or_fmt(format_args!("找不到章节文件：{}", chapter.name))?;
     let offset = query.offset.unwrap_or(0);
     let limit = query
         .limit
@@ -498,7 +500,7 @@ fn handle_project_state(root: &VerifiedProjectRoot) -> Result<Value, String> {
         return Ok(json!({ "projectPath": root.normalized_path, "status": Value::Null }));
     }
     let parsed: Value =
-        serde_json::from_str(stripped).map_err(|e| format!("解析 .novel/status.json 失败：{e}"))?;
+        serde_json::from_str(stripped).ctx_sep("解析 .novel/status.json 失败", "：")?;
     if !parsed.is_object() {
         return Err("状态文件 .novel/status.json 根节点必须是 JSON 对象".to_string());
     }
@@ -670,8 +672,7 @@ impl OutlineWalker<'_> {
         if depth >= MAX_OUTLINE_TREE_DEPTH || self.remaining == 0 {
             return Ok(());
         }
-        let read_dir =
-            fs::read_dir(dir).map_err(|e| format!("读取大纲目录失败 '{}': {e}", dir.display()))?;
+        let read_dir = fs::read_dir(dir).ctx_quoted_path("读取大纲目录失败", dir)?;
         let mut items = Vec::new();
         for entry_res in read_dir {
             let entry = match entry_res {
@@ -747,7 +748,7 @@ fn parse_outline_chapter(
         .get("chapter")
         .and_then(Value::as_u64)
         .filter(|&n| n > 0)
-        .ok_or_else(|| format!("卷 {vol_num} 存在非法章号"))?;
+        .ok_or_fmt(format_args!("卷 {vol_num} 存在非法章号"))?;
     if ch_obj.get("title").and_then(Value::as_str).is_none() {
         return Err(format!("卷 {vol_num} 第 {ch_num} 章缺少标题"));
     }
@@ -769,17 +770,17 @@ fn extract_and_validate_outline_volumes(
         let vol_title = vol_obj
             .get("title")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("卷 {vol_num} 缺少 title"))?
+            .ok_or_fmt(format_args!("卷 {vol_num} 缺少 title"))?
             .to_string();
         let vol_arc = vol_obj
             .get("arc")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("卷 {vol_num} 缺少 arc"))?
+            .ok_or_fmt(format_args!("卷 {vol_num} 缺少 arc"))?
             .to_string();
         let ch_arr = vol_obj
             .get_mut("chapters")
             .and_then(Value::as_array_mut)
-            .ok_or_else(|| format!("卷 {vol_num} 的 chapters 不是数组"))?;
+            .ok_or_fmt(format_args!("卷 {vol_num} 的 chapters 不是数组"))?;
         let mut ch_list = Vec::with_capacity(ch_arr.len());
         for ch_val in ch_arr.iter_mut() {
             ch_list.push(parse_outline_chapter(ch_val, vol_num, migrate_v1)?);
@@ -1045,7 +1046,7 @@ impl OutlineEnvelopeCtx<'_> {
             return Err(format!("找不到大纲文件：{filename}"));
         };
         let content = read_safe_contained_file(&self.root.canon_root, &canon_dir.join(filename))?
-            .ok_or_else(|| format!("找不到大纲文件：{filename}"))?;
+            .ok_or_fmt(format_args!("找不到大纲文件：{filename}"))?;
         let off = usize::try_from(opts.offset).unwrap_or(usize::MAX);
         let lim = usize::try_from(opts.limit).unwrap_or(usize::MAX);
         let (slice, total_chars, start, has_more) = slice_utf16_window(&content, off, lim);

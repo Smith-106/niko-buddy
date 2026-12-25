@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
+
 use super::startup_config::{McpPortSource, McpStartupConfig};
 use super::{auth, session, writes, LocalMcpBinding, RunningServer, ServerState, DEFAULT_PORT};
 
@@ -21,7 +23,7 @@ pub const MIN_CONFIGURABLE_PORT: u16 = 1024;
 pub const MAX_CONFIGURABLE_PORT: u16 = 65535;
 pub const MCP_SERVER_PORT_FILENAME: &str = "mcp-server-port.json";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedMcpPort {
     version: u32,
@@ -65,18 +67,18 @@ pub fn read_persisted_port(app_data_dir: &std::path::Path) -> u16 {
 pub fn write_persisted_port(app_data_dir: &std::path::Path, port: u16) -> Result<u16, String> {
     let valid = validate_configurable_port(port)?;
     std::fs::create_dir_all(app_data_dir)
-        .map_err(|e| format!("failed to prepare app data dir for mcp port config: {e}"))?;
+        .ctx("failed to prepare app data dir for mcp port config")?;
     let path = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(&path, Some(app_data_dir))?;
     let payload = PersistedMcpPort {
         version: 1,
         port: valid,
     };
-    let mut bytes = serde_json::to_vec_pretty(&payload)
-        .map_err(|e| format!("failed to serialize mcp port config: {e}"))?;
+    let mut bytes =
+        serde_json::to_vec_pretty(&payload).ctx("failed to serialize mcp port config")?;
     bytes.push(b'\n');
     crate::commands::fs::write_atomic_physical_bytes(&path, &bytes)
-        .map_err(|e| format!("failed to persist mcp port config: {e}"))?;
+        .ctx("failed to persist mcp port config")?;
     Ok(valid)
 }
 
@@ -154,25 +156,25 @@ impl McpServerHandle {
 
     /// 当前监听端口（未运行为 `None`）。
     pub fn port(&self) -> Option<u16> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|s| s.port)
     }
 
     /// 当前授予的权限域（未运行为 `None`）。
     pub fn scope(&self) -> Option<session::SessionScope> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|s| s.state.granted_scope)
     }
 
     /// 读取当前运行实例的 4 档 Token 副本（仅 `mcp_server` 模块内部使用，绝不暴露给 WebView）。
     pub(super) fn current_tokens(&self) -> Option<auth::ProfileTokens> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|s| s.state.current_tokens())
     }
 
     /// 读取同进程嵌入式 ACP 专属 256-bit 随机通道密钥（绝不暴露给 WebView 或落盘）。
     pub(crate) fn embedded_channel_secret(&self) -> Option<String> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard
             .as_ref()
             .map(|s| s.state.embedded_channel_secret.clone())
@@ -186,7 +188,7 @@ impl McpServerHandle {
         new_tokens: auth::ProfileTokens,
         grace_secs: u64,
     ) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.inner);
         let Some(server) = guard.as_mut() else {
             return false;
         };
@@ -200,7 +202,7 @@ impl McpServerHandle {
 
     /// 运行中原地热切换 Web Clipper 专属令牌（零停服、零 MCP 会话中断）。
     pub(super) fn rotate_clipper_token_in_place(&self, new_token: String, grace_secs: u64) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         let Some(server) = guard.as_ref() else {
             return false;
         };
@@ -227,7 +229,7 @@ impl McpServerHandle {
         slot_lock: &SharedClipperAllowlistInner,
         app_data_dir: &std::path::Path,
     ) -> std::sync::Arc<super::clipper_auth::ClipperExtensionAllowlist> {
-        let mut slot = slot_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = lock_recover(slot_lock);
         if let Some((ref cached_dir, ref store)) = *slot {
             if cached_dir == app_data_dir && !store.is_load_failed() {
                 return std::sync::Arc::clone(store);
@@ -246,7 +248,7 @@ impl McpServerHandle {
 
     /// 同步运行中服务端的 Web Clipper 浏览器扩展 ID 白名单。
     pub(super) fn sync_clipper_allowed_extensions(&self, ids: Vec<String>) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         let Some(server) = guard.as_ref() else {
             return false;
         };
@@ -257,7 +259,7 @@ impl McpServerHandle {
     /// 返回当前运行实例的脱敏绑定指纹（端口、scope、token SHA-256 摘要、单调代数）。
     /// 绝不暴露明文 Bearer token。
     pub async fn running_binding_fingerprint(&self) -> Option<LocalMcpBinding> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(RunningServer::binding)
     }
 
@@ -268,7 +270,7 @@ impl McpServerHandle {
         &self,
         profile: session::ToolProfile,
     ) -> Option<(u16, String, LocalMcpBinding)> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|server| {
             (
                 server.port,
@@ -294,7 +296,7 @@ impl McpServerHandle {
     pub(crate) fn running_connection_info_with_scope(
         &self,
     ) -> Option<(u16, String, session::SessionScope)> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|server| {
             (
                 server.port,
@@ -318,14 +320,8 @@ impl McpServerHandle {
 
     /// 当前会话快照（未运行则为空）。
     pub fn sessions(&self) -> Vec<session::SessionInfo> {
-        match self.inner.lock() {
-            Ok(g) => g.as_ref().map(|s| s.sessions()).unwrap_or_default(),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .as_ref()
-                .map(|s| s.sessions())
-                .unwrap_or_default(),
-        }
+        let guard = lock_recover(&self.inner);
+        guard.as_ref().map(|s| s.sessions()).unwrap_or_default()
     }
 
     /// 在运行中服务端的状态上执行一段闭包；未运行返回 `None`。
@@ -333,18 +329,12 @@ impl McpServerHandle {
     /// 给 `mcp_session_grant_full` / `revoke_full` 用：它们要改的是会话表本体，
     /// 而不是快照。
     pub(super) fn with_state<R>(&self, f: impl FnOnce(&ServerState) -> R) -> Option<R> {
-        let guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let guard = lock_recover(&self.inner);
         guard.as_ref().map(|running| f(&running.state))
     }
 
     pub(super) fn replace(&self, next: Option<RunningServer>) {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = lock_recover(&self.inner);
         if let Some(previous) = guard.take() {
             previous.stop();
         }
@@ -364,10 +354,7 @@ impl McpServerHandle {
         delay: std::time::Duration,
     ) {
         let previous = {
-            let mut guard = match self.inner.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = lock_recover(&self.inner);
             let prev = guard.take();
             next.generation = self
                 .generation
@@ -515,13 +502,13 @@ pub(super) async fn write_antigravity_config_with_handle(
     let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => session::ToolProfile::WriterSub,
         Some(raw) => session::ToolProfile::parse(raw)
-            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+            .ok_or_fmt(format_args!("Unknown MCP tool profile: {raw}"))?,
     };
     let _lifecycle = handle.lifecycle.lock().await;
     let port = handle.port().unwrap_or_else(|| handle.configured_port());
     tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
         .await
-        .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
+        .ctx("mcp_server_write_antigravity_config blocking task join error")?
 }
 
 #[cfg(test)]
@@ -657,6 +644,9 @@ mod handle_ratchet_tests {
         )
         .unwrap();
         assert_eq!(read_persisted_port(&port_dir), DEFAULT_PORT);
+        let _ = std::fs::remove_file(port_dir.join(MCP_SERVER_PORT_FILENAME));
+        std::fs::create_dir_all(port_dir.join(MCP_SERVER_PORT_FILENAME)).unwrap();
+        assert_eq!(read_persisted_port_opt(&port_dir), None);
         let _ = std::fs::remove_dir_all(&port_dir);
     }
 
@@ -809,14 +799,25 @@ mod handle_ratchet_tests {
             Some("run-handle-writer-token-rot1")
         );
 
-        let server2 =
-            crate::mcp_server::start_headless_for_test(tokens2, session::SessionScope::Read)
-                .await
-                .expect("start headless server 2");
+        let server2 = crate::mcp_server::start_headless_for_test(
+            tokens2.clone(),
+            session::SessionScope::Read,
+        )
+        .await
+        .expect("start headless server 2");
         let port2 = server2.port;
-        handle.replace(Some(server2));
+        handle.swap_with_deferred_stop(server2, std::time::Duration::ZERO);
         assert_eq!(handle.port(), Some(port2));
         assert_eq!(handle.scope(), Some(session::SessionScope::Read));
+
+        let server3 =
+            crate::mcp_server::start_headless_for_test(tokens2, session::SessionScope::Read)
+                .await
+                .expect("start headless server 3");
+        let port3 = server3.port;
+        handle.swap_with_deferred_stop(server3, std::time::Duration::from_millis(5));
+        assert_eq!(handle.port(), Some(port3));
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         handle.stop();
         assert_eq!(handle.port(), None);
     }

@@ -604,6 +604,49 @@ pub(super) fn collect_safe_inherited_env_from(
         .collect()
 }
 
+pub(super) fn mcp_stdio_registry_path_from(
+    dir: tauri::Result<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, String> {
+    let base = dir.ctx("无法解析 app_config_dir")?;
+    Ok(base
+        .join(MCP_STDIO_INTERNAL_DIR)
+        .join(MCP_STDIO_REGISTRY_FILE))
+}
+
+pub(super) async fn mcp_stdio_register_inner(
+    app_config_dir: tauri::Result<std::path::PathBuf>,
+    options: McpStdioSpawnOptions,
+    confirm: &mut ConfirmRegisterFn<'_>,
+) -> Result<McpStdioRegisteredEntry, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let registry_path = mcp_stdio_registry_path_from(app_config_dir)?;
+    register_mcp_stdio_with_confirm(&registry_path, options, confirm).await
+}
+
+pub(super) async fn mcp_stdio_unregister_inner(
+    app_config_dir: tauri::Result<std::path::PathBuf>,
+    tuple_sha256: Option<String>,
+    options: Option<McpStdioSpawnOptions>,
+) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let registry_path = mcp_stdio_registry_path_from(app_config_dir)?;
+    crate::panic_guard::run_guarded_blocking("mcp_stdio_unregister", move || {
+        unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+    })
+    .await
+}
+
+pub(super) async fn mcp_stdio_list_registered_inner(
+    app_config_dir: tauri::Result<std::path::PathBuf>,
+) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let registry_path = mcp_stdio_registry_path_from(app_config_dir)?;
+    crate::panic_guard::run_guarded_blocking("mcp_stdio_list_registered", move || {
+        list_registered_mcp_stdio(&registry_path)
+    })
+    .await
+}
+
 #[cfg(test)]
 #[path = "mcp_stdio_registry_tests.rs"]
 mod tests;

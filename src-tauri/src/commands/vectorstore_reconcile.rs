@@ -587,7 +587,7 @@ async fn open_table_v2_if_exists(
         .map(|cached| cached.table))
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct PageChunkScan {
     total_rows: usize,
     unique_indexes: HashSet<u32>,

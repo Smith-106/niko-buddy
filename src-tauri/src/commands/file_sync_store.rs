@@ -168,14 +168,17 @@ pub(super) fn hydrate_meta_hash(
 
 #[cfg(test)]
 fn md5_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("open failed for '{}': {e}", path.display()))?;
+    let mut file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return Err(format!("open failed for '{}': {e}", path.display())),
+    };
     let mut hasher = Md5::new();
     let mut buf = [0_u8; 64 * 1024];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("read failed for '{}': {e}", path.display()))?;
+        let n = match file.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => return Err(format!("read failed for '{}': {e}", path.display())),
+        };
         if n == 0 {
             break;
         }
@@ -190,9 +193,10 @@ fn md5_file_optional(path: &Path) -> Result<Option<String>, String> {
             let mut hasher = Md5::new();
             let mut buf = [0_u8; 64 * 1024];
             loop {
-                let n = file
-                    .read(&mut buf)
-                    .map_err(|e| format!("read failed for '{}': {e}", path.display()))?;
+                let n = match file.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => return Err(format!("read failed for '{}': {e}", path.display())),
+                };
                 if n == 0 {
                     break;
                 }
@@ -283,7 +287,10 @@ pub(super) fn with_queue_lock<T>(
         }
         Ok(())
     })?;
-    out.ok_or_else(|| "queue lock closure did not execute".to_string())
+    match out {
+        Some(v) => Ok(v),
+        None => Err("queue lock closure did not execute".to_string()),
+    }
 }
 
 pub(super) fn is_app_write_ignored(path: &Path) -> bool {

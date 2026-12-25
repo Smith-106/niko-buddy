@@ -1,6 +1,28 @@
 use std::path::PathBuf;
+use tauri::Manager;
 
 use super::*;
+
+pub(super) async fn spawn_mcp_stdio_process(
+    state: &McpStdioState,
+    options: McpStdioSpawnOptions,
+) -> Result<u32, String> {
+    let missing_registry = std::env::temp_dir().join(format!(
+        "nb-mcp-stdio-missing-registry-{}-{}.json",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    spawn_mcp_stdio_process_with_registry(state, &missing_registry, options).await
+}
+
+pub(super) async fn spawn_mcp_stdio_process_with_registry(
+    state: &McpStdioState,
+    registry_path: &Path,
+    options: McpStdioSpawnOptions,
+) -> Result<u32, String> {
+    spawn_mcp_stdio_process_with_registry_and_emitter(state, registry_path, options, None, None)
+        .await
+}
 
 #[test]
 fn validate_spawn_inputs_rejects_empty_and_control_chars() {
@@ -1072,7 +1094,7 @@ fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
     assert!(reg_err.to_string().contains("禁止覆写"), "got: {reg_err}");
 
     // 3) List & unregister on empty registry
-    let reg_path = mcp_stdio_registry_path_for(app.handle()).unwrap();
+    let reg_path = mcp_stdio_registry_path_from(app.path().app_config_dir()).unwrap();
     if let Some(parent) = reg_path.parent() {
         let _ = std::fs::remove_file(&reg_path);
         std::fs::create_dir_all(parent).unwrap();

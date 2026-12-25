@@ -55,13 +55,22 @@ impl KeyringEntryOps for keyring::Entry {
     }
 }
 
-fn set_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
+fn entry_ops(
+    entry: &Result<keyring::Entry, keyring::Error>,
+) -> Result<&dyn KeyringEntryOps, &keyring::Error> {
+    match entry {
+        Ok(entry) => Ok(entry),
+        Err(e) => Err(e),
+    }
+}
+
+fn set_with_entry(
+    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
     secret: &str,
 ) -> Result<(), String> {
-    let entry = match open() {
+    let entry = match entry {
         Ok(entry) => entry,
-        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(e))),
     };
     if let Err(e) = entry.set_password(secret) {
         return Err(format!("[credential_vault] store: {}", opaque(&e)));
@@ -69,12 +78,12 @@ fn set_with_entry<E: KeyringEntryOps>(
     Ok(())
 }
 
-fn get_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
+fn get_with_entry(
+    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
 ) -> Result<Option<String>, String> {
-    let entry = match open() {
+    let entry = match entry {
         Ok(entry) => entry,
-        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(e))),
     };
     match entry.get_password() {
         Ok(secret) => Ok(Some(secret)),
@@ -83,12 +92,10 @@ fn get_with_entry<E: KeyringEntryOps>(
     }
 }
 
-fn delete_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
-) -> Result<bool, String> {
-    let entry = match open() {
+fn delete_with_entry(entry: Result<&dyn KeyringEntryOps, &keyring::Error>) -> Result<bool, String> {
+    let entry = match entry {
         Ok(entry) => entry,
-        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(e))),
     };
     match entry.delete_credential() {
         Ok(()) => Ok(true),
@@ -99,15 +106,18 @@ fn delete_with_entry<E: KeyringEntryOps>(
 
 impl VaultBackend for OsVault {
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        set_with_entry(|| keyring::Entry::new(service, account), secret)
+        let entry = keyring::Entry::new(service, account);
+        set_with_entry(entry_ops(&entry), secret)
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        get_with_entry(|| keyring::Entry::new(service, account))
+        let entry = keyring::Entry::new(service, account);
+        get_with_entry(entry_ops(&entry))
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        delete_with_entry(|| keyring::Entry::new(service, account))
+        let entry = keyring::Entry::new(service, account);
+        delete_with_entry(entry_ops(&entry))
     }
 }
 
@@ -218,12 +228,10 @@ pub fn install_empty_memory_vault_for_integration_test() {
 /// OS 凭据库当前是否可用。`false` 时调用方 MUST 走设备绑定降级或关闭依赖凭据的功能（禁止明文回退）。
 pub fn vault_available() -> bool {
     #[cfg(any(test, feature = "test-vault-stub"))]
-    if TEST_BACKEND
-        .lock()
-        .map(|guard| guard.is_some())
-        .unwrap_or(false)
-    {
-        return true;
+    if let Ok(guard) = TEST_BACKEND.lock() {
+        if guard.is_some() {
+            return true;
+        }
     }
     keyring::Entry::store_status().is_ok()
 }

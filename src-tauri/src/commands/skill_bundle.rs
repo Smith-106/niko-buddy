@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use crate::err_ctx::ResultCtxExt;
 
 use super::skill_bundle_declarative::export_declarative_skill_md_impl;
 use super::skill_bundle_installed::{list_installed_impl_with_trusted_dirs, mark_reviewed_impl};
@@ -60,48 +60,76 @@ use super::skill_bundle_manifest::{
     TrustedPublisherKey,
 };
 
-fn require_host_trust_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("skill_bundle"))
-        .ok_or_msg("[skill_bundle] failed to resolve host app_data_dir for trusted publishers")
+fn host_trust_dir_from(app_data_dir: Option<PathBuf>) -> Result<PathBuf, String> {
+    match app_data_dir {
+        Some(dir) => Ok(dir.join("skill_bundle")),
+        None => Err(
+            "[skill_bundle] failed to resolve host app_data_dir for trusted publishers".to_string(),
+        ),
+    }
 }
 
-fn require_host_install_root<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join(".niko-buddy").join("user-assets"))
-        .ok_or_msg(
-            "[skill_bundle] failed to resolve host app_data_dir for user-assets install root",
-        )
+fn host_install_root_from(app_data_dir: Option<PathBuf>) -> Result<PathBuf, String> {
+    match app_data_dir {
+        Some(dir) => Ok(dir.join(".niko-buddy").join("user-assets")),
+        None => Err(
+            "[skill_bundle] failed to resolve host app_data_dir for user-assets install root"
+                .to_string(),
+        ),
+    }
 }
 
-async fn require_unlocked_and_host_trust_dir<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<PathBuf, String> {
+async fn require_unlocked_trust_dir(app_data_dir: Option<PathBuf>) -> Result<PathBuf, String> {
     crate::app_lock::require_unlocked_async().await?;
-    require_host_trust_dir(app)
+    host_trust_dir_from(app_data_dir)
 }
 
-async fn require_unlocked_and_host_install_root<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<PathBuf, String> {
+async fn require_unlocked_install_root(app_data_dir: Option<PathBuf>) -> Result<PathBuf, String> {
     crate::app_lock::require_unlocked_async().await?;
-    require_host_install_root(app)
+    host_install_root_from(app_data_dir)
 }
 
-async fn require_unlocked_and_host_dirs<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+async fn require_unlocked_dirs(
+    app_data_dir: Option<PathBuf>,
 ) -> Result<(PathBuf, PathBuf), String> {
     crate::app_lock::require_unlocked_async().await?;
     Ok((
-        require_host_trust_dir(app)?,
-        require_host_install_root(app)?,
+        host_trust_dir_from(app_data_dir.clone())?,
+        host_install_root_from(app_data_dir)?,
     ))
+}
+
+#[cfg(test)]
+fn require_host_trust_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    host_trust_dir_from(app.path().app_data_dir().ok())
+}
+
+#[cfg(test)]
+fn require_host_install_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
+    host_install_root_from(app.path().app_data_dir().ok())
+}
+
+#[cfg(test)]
+async fn require_unlocked_and_host_trust_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
+    require_unlocked_trust_dir(app.path().app_data_dir().ok()).await
+}
+
+#[cfg(test)]
+async fn require_unlocked_and_host_install_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
+    require_unlocked_install_root(app.path().app_data_dir().ok()).await
+}
+
+#[cfg(test)]
+async fn require_unlocked_and_host_dirs<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(PathBuf, PathBuf), String> {
+    require_unlocked_dirs(app.path().app_data_dir().ok()).await
 }
 
 fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String>), String> {
@@ -229,19 +257,27 @@ pub async fn skill_bundle_export(
 ///
 /// **不落任何持久产物**（staging 用后即删）。结构性失败经 `rejected` 上报而非 `Err`，
 /// 便于 UI 逐条展示拒绝原因。
+async fn skill_bundle_verify_inner(
+    app_data_dir: Option<PathBuf>,
+    bundle_path: String,
+) -> Result<SkillBundleVerifyResult, String> {
+    let host_trust_dir = require_unlocked_trust_dir(app_data_dir).await?;
+    crate::panic_guard::run_guarded_blocking("skill_bundle_verify", move || {
+        verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn skill_bundle_verify<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     bundle_path: String,
     _dest_root: Option<String>,
 ) -> Result<SkillBundleVerifyResult, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_verify", async move {
-        let host_trust_dir = require_unlocked_and_host_trust_dir(&app).await?;
-        crate::panic_guard::run_guarded_blocking("skill_bundle_verify", move || {
-            verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
-        })
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_verify",
+        skill_bundle_verify_inner(app.path().app_data_dir().ok(), bundle_path),
+    )
     .await
 }
 
@@ -264,9 +300,10 @@ pub(crate) fn format_untrusted_bundle_label(
     manifest: Option<&super::skill_bundle_manifest::SkillBundleManifest>,
     bundle_path: &str,
 ) -> String {
-    manifest
-        .map(|m| format!("{}@{}", m.id, m.version))
-        .unwrap_or_else(|| bundle_path.to_string())
+    match manifest {
+        Some(m) => format!("{}@{}", m.id, m.version),
+        None => bundle_path.to_string(),
+    }
 }
 
 pub(crate) fn confirm_trust_store_mutation_with(
@@ -281,7 +318,7 @@ pub(crate) fn confirm_trust_store_mutation_with(
     }
 }
 
-fn native_confirm_fn<'a, R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ConfirmFn<'a> {
+fn native_confirm_fn<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ConfirmFn<'static> {
     let dialog_app = app.clone();
     Box::new(move |title, msg| {
         let a = dialog_app.clone();
@@ -289,6 +326,56 @@ fn native_confirm_fn<'a, R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Confir
     })
 }
 
+async fn skill_bundle_import_inner(
+    app_data_dir: Option<PathBuf>,
+    bundle_path: String,
+    dest_root: String,
+    confirmed: bool,
+    confirm: ConfirmFn<'_>,
+) -> Result<SkillBundleImportResult, String> {
+    let (host_trust_dir, host_install_root) = require_unlocked_dirs(app_data_dir).await?;
+    let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
+    let pre_bundle = bundle_path.clone();
+    let pre_trust = host_trust_dir.clone();
+    let pre_verify =
+        crate::panic_guard::run_guarded_blocking("skill_bundle_import_preverify", move || {
+            verify_impl_with_trusted_dirs(Path::new(&pre_bundle), &[pre_trust.as_path()])
+        })
+        .await?;
+    if !pre_verify.ok {
+        let reason = if pre_verify.rejected.is_empty() {
+            format!("signature_status={}", pre_verify.signature_status)
+        } else {
+            pre_verify.rejected.join("; ")
+        };
+        return Err(format!(
+            "[skill_bundle] pre-verify rejected bundle: {reason}"
+        ));
+    }
+    if pre_verify.signature_status != "verified_trusted" {
+        let bundle_label =
+            format_untrusted_bundle_label(pre_verify.manifest.as_ref(), &bundle_path);
+        confirm(
+            "确认导入未受信任签名的技能包",
+            format!(
+                "该技能包未通过本地受信任发布者 Ed25519 验签（状态：{}）：\n\n技能包: {}\n来源路径: {}\n\n仅在您明确信任此离线包内容时点击确定。",
+                pre_verify.signature_status, bundle_label, bundle_path
+            ),
+        )
+        .await?;
+    }
+    crate::panic_guard::run_guarded_blocking("skill_bundle_import", move || {
+        import_impl_with_trusted_dirs(
+            Path::new(&bundle_path),
+            &safe_dest_root,
+            confirmed,
+            &[host_trust_dir.as_path()],
+        )
+    })
+    .await
+}
+
+#[cfg(test)]
 pub(crate) async fn skill_bundle_import_with_confirm<R>(
     app: tauri::AppHandle<R>,
     bundle_path: String,
@@ -299,46 +386,16 @@ pub(crate) async fn skill_bundle_import_with_confirm<R>(
 where
     R: tauri::Runtime,
 {
-    crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
-        let (host_trust_dir, host_install_root) = require_unlocked_and_host_dirs(&app).await?;
-        let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
-        let pre_bundle = bundle_path.clone();
-        let pre_trust = host_trust_dir.clone();
-        let pre_verify = crate::panic_guard::run_guarded_blocking(
-            "skill_bundle_import_preverify",
-            move || verify_impl_with_trusted_dirs(Path::new(&pre_bundle), &[pre_trust.as_path()]),
-        )
-        .await?;
-        if !pre_verify.ok {
-            let reason = if pre_verify.rejected.is_empty() {
-                format!("signature_status={}", pre_verify.signature_status)
-            } else {
-                pre_verify.rejected.join("; ")
-            };
-            return Err(format!("[skill_bundle] pre-verify rejected bundle: {reason}"));
-        }
-        if pre_verify.signature_status != "verified_trusted" {
-            let bundle_label =
-                format_untrusted_bundle_label(pre_verify.manifest.as_ref(), &bundle_path);
-            confirm(
-                "确认导入未受信任签名的技能包",
-                format!(
-                    "该技能包未通过本地受信任发布者 Ed25519 验签（状态：{}）：\n\n技能包: {}\n来源路径: {}\n\n仅在您明确信任此离线包内容时点击确定。",
-                    pre_verify.signature_status, bundle_label, bundle_path
-                ),
-            )
-            .await?;
-        }
-        crate::panic_guard::run_guarded_blocking("skill_bundle_import", move || {
-            import_impl_with_trusted_dirs(
-                Path::new(&bundle_path),
-                &safe_dest_root,
-                confirmed,
-                &[host_trust_dir.as_path()],
-            )
-        })
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_import",
+        skill_bundle_import_inner(
+            app.path().app_data_dir().ok(),
+            bundle_path,
+            dest_root,
+            confirmed,
+            confirm,
+        ),
+    )
     .await
 }
 
@@ -349,9 +406,29 @@ pub async fn skill_bundle_import<R: tauri::Runtime>(
     dest_root: String,
     confirmed: bool,
 ) -> Result<SkillBundleImportResult, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
-        let confirm = native_confirm_fn(&app);
-        skill_bundle_import_with_confirm(app, bundle_path, dest_root, confirmed, confirm).await
+    let confirm = native_confirm_fn(&app);
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_import",
+        skill_bundle_import_inner(
+            app.path().app_data_dir().ok(),
+            bundle_path,
+            dest_root,
+            confirmed,
+            confirm,
+        ),
+    )
+    .await
+}
+
+async fn skill_bundle_list_installed_inner(
+    app_data_dir: Option<PathBuf>,
+    dest_root: String,
+) -> Result<Vec<SkillBundleInstalledEntry>, String> {
+    let (host_trust_dir, host_install_root) = require_unlocked_dirs(app_data_dir).await?;
+    let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
+    let safe_dest_str = safe_dest_root.to_string_lossy().into_owned();
+    crate::panic_guard::run_guarded_blocking("skill_bundle_list_installed", move || {
+        list_installed_impl_with_trusted_dirs(&safe_dest_str, &[host_trust_dir.as_path()])
     })
     .await
 }
@@ -366,14 +443,19 @@ pub async fn skill_bundle_list_installed<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     dest_root: String,
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_list_installed", async move {
-        let (host_trust_dir, host_install_root) = require_unlocked_and_host_dirs(&app).await?;
-        let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
-        let safe_dest_str = safe_dest_root.to_string_lossy().into_owned();
-        crate::panic_guard::run_guarded_blocking("skill_bundle_list_installed", move || {
-            list_installed_impl_with_trusted_dirs(&safe_dest_str, &[host_trust_dir.as_path()])
-        })
-        .await
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_list_installed",
+        skill_bundle_list_installed_inner(app.path().app_data_dir().ok(), dest_root),
+    )
+    .await
+}
+
+async fn skill_bundle_list_trusted_publishers_inner(
+    app_data_dir: Option<PathBuf>,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    let host_trust_dir = require_unlocked_trust_dir(app_data_dir).await?;
+    crate::panic_guard::run_guarded_blocking("skill_bundle_list_trusted_publishers", move || {
+        list_trusted_publishers_merged(&[host_trust_dir.as_path()])
     })
     .await
 }
@@ -384,14 +466,10 @@ pub async fn skill_bundle_list_trusted_publishers<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     _dest_root: Option<String>,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_list_trusted_publishers", async move {
-        let host_trust_dir = require_unlocked_and_host_trust_dir(&app).await?;
-        crate::panic_guard::run_guarded_blocking(
-            "skill_bundle_list_trusted_publishers",
-            move || list_trusted_publishers_merged(&[host_trust_dir.as_path()]),
-        )
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_list_trusted_publishers",
+        skill_bundle_list_trusted_publishers_inner(app.path().app_data_dir().ok()),
+    )
     .await
 }
 
@@ -413,6 +491,49 @@ async fn confirm_trust_store_mutation_native<R: tauri::Runtime>(
     confirm_trust_store_mutation_with(title, &message, &mut |_t, _m| Ok(approved))
 }
 
+async fn skill_bundle_add_trusted_publisher_inner(
+    app_data_dir: Option<PathBuf>,
+    publisher_id: String,
+    key_id: String,
+    public_key_base64: String,
+    confirmed: bool,
+    confirm: ConfirmFn<'_>,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    if !confirmed {
+        return Err(
+            "[skill_bundle] human confirmation (confirmed=true) is required to trust a publisher key"
+                .to_string(),
+        );
+    }
+    let trust_root = host_trust_dir_from(app_data_dir)?;
+    confirm(
+        "确认登记受信任技能包发布者公钥",
+        format!(
+            "即将把发布者公钥写入本地受控信任库：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}\n\n仅在您核验过该发布者身份后点击确定。",
+            publisher_id.trim(),
+            key_id.trim(),
+            trust_root.display()
+        ),
+    )
+    .await?;
+    crate::panic_guard::run_guarded_blocking("skill_bundle_add_trusted_publisher", move || {
+        add_trusted_publisher_impl_with_dirs(
+            &trust_root,
+            &[trust_root.as_path()],
+            TrustedPublisherKey {
+                publisher_id,
+                key_id,
+                public_key_base64,
+                revoked: false,
+            },
+            confirmed,
+        )
+    })
+    .await
+}
+
+#[cfg(test)]
 pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R>(
     app: tauri::AppHandle<R>,
     publisher_id: String,
@@ -424,40 +545,17 @@ pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R>(
 where
     R: tauri::Runtime,
 {
-    crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        if !confirmed {
-            return Err(
-                "[skill_bundle] human confirmation (confirmed=true) is required to trust a publisher key"
-                    .to_string(),
-            );
-        }
-        let trust_root = require_host_trust_dir(&app)?;
-        confirm(
-            "确认登记受信任技能包发布者公钥",
-            format!(
-                "即将把发布者公钥写入本地受控信任库：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}\n\n仅在您核验过该发布者身份后点击确定。",
-                publisher_id.trim(),
-                key_id.trim(),
-                trust_root.display()
-            ),
-        )
-        .await?;
-        crate::panic_guard::run_guarded_blocking("skill_bundle_add_trusted_publisher", move || {
-            add_trusted_publisher_impl_with_dirs(
-                &trust_root,
-                &[trust_root.as_path()],
-                TrustedPublisherKey {
-                    publisher_id,
-                    key_id,
-                    public_key_base64,
-                    revoked: false,
-                },
-                confirmed,
-            )
-        })
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_add_trusted_publisher",
+        skill_bundle_add_trusted_publisher_inner(
+            app.path().app_data_dir().ok(),
+            publisher_id,
+            key_id,
+            public_key_base64,
+            confirmed,
+            confirm,
+        ),
+    )
     .await
 }
 
@@ -471,21 +569,58 @@ pub async fn skill_bundle_add_trusted_publisher<R: tauri::Runtime>(
     public_key_base64: String,
     confirmed: bool,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
-        let confirm = native_confirm_fn(&app);
-        skill_bundle_add_trusted_publisher_with_confirm(
-            app,
+    let confirm = native_confirm_fn(&app);
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_add_trusted_publisher",
+        skill_bundle_add_trusted_publisher_inner(
+            app.path().app_data_dir().ok(),
             publisher_id,
             key_id,
             public_key_base64,
             confirmed,
             confirm,
+        ),
+    )
+    .await
+}
+
+async fn skill_bundle_revoke_trusted_publisher_inner(
+    app_data_dir: Option<PathBuf>,
+    publisher_id: String,
+    key_id: String,
+    confirmed: bool,
+    confirm: ConfirmFn<'_>,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    if !confirmed {
+        return Err(
+            "[skill_bundle] human confirmation (confirmed=true) is required to revoke a publisher key"
+                .to_string(),
+        );
+    }
+    let trust_root = host_trust_dir_from(app_data_dir)?;
+    confirm(
+        "确认吊销技能包发布者公钥",
+        format!(
+            "即将永久吊销以下发布者公钥（吊销后不可重新启用同一 key_id）：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}",
+            publisher_id.trim(),
+            key_id.trim(),
+            trust_root.display()
+        ),
+    )
+    .await?;
+    crate::panic_guard::run_guarded_blocking("skill_bundle_revoke_trusted_publisher", move || {
+        revoke_trusted_publisher_impl_with_dirs(
+            &[trust_root.as_path()],
+            &publisher_id,
+            &key_id,
+            confirmed,
         )
-        .await
     })
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn skill_bundle_revoke_trusted_publisher_with_confirm<R>(
     app: tauri::AppHandle<R>,
     publisher_id: String,
@@ -496,38 +631,16 @@ pub(crate) async fn skill_bundle_revoke_trusted_publisher_with_confirm<R>(
 where
     R: tauri::Runtime,
 {
-    crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        if !confirmed {
-            return Err(
-                "[skill_bundle] human confirmation (confirmed=true) is required to revoke a publisher key"
-                    .to_string(),
-            );
-        }
-        let trust_root = require_host_trust_dir(&app)?;
-        confirm(
-            "确认吊销技能包发布者公钥",
-            format!(
-                "即将永久吊销以下发布者公钥（吊销后不可重新启用同一 key_id）：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}",
-                publisher_id.trim(),
-                key_id.trim(),
-                trust_root.display()
-            ),
-        )
-        .await?;
-        crate::panic_guard::run_guarded_blocking(
-            "skill_bundle_revoke_trusted_publisher",
-            move || {
-                revoke_trusted_publisher_impl_with_dirs(
-                    &[trust_root.as_path()],
-                    &publisher_id,
-                    &key_id,
-                    confirmed,
-                )
-            },
-        )
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_revoke_trusted_publisher",
+        skill_bundle_revoke_trusted_publisher_inner(
+            app.path().app_data_dir().ok(),
+            publisher_id,
+            key_id,
+            confirmed,
+            confirm,
+        ),
+    )
     .await
 }
 
@@ -540,16 +653,37 @@ pub async fn skill_bundle_revoke_trusted_publisher<R: tauri::Runtime>(
     key_id: String,
     confirmed: bool,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
-        let confirm = native_confirm_fn(&app);
-        skill_bundle_revoke_trusted_publisher_with_confirm(
-            app,
+    let confirm = native_confirm_fn(&app);
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_revoke_trusted_publisher",
+        skill_bundle_revoke_trusted_publisher_inner(
+            app.path().app_data_dir().ok(),
             publisher_id,
             key_id,
             confirmed,
             confirm,
+        ),
+    )
+    .await
+}
+
+async fn skill_bundle_mark_reviewed_inner(
+    app_data_dir: Option<PathBuf>,
+    installed_dir: String,
+    reviewed: bool,
+    confirmed: bool,
+    reviewer_note: Option<String>,
+) -> Result<SkillBundleReviewResult, String> {
+    let host_install_root = require_unlocked_install_root(app_data_dir).await?;
+    let scoped_installed_dir = resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
+    let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
+    crate::panic_guard::run_guarded_blocking("skill_bundle_mark_reviewed", move || {
+        mark_reviewed_impl(
+            &scoped_installed_str,
+            reviewed,
+            confirmed,
+            reviewer_note.as_deref(),
         )
-        .await
     })
     .await
 }
@@ -570,21 +704,40 @@ pub async fn skill_bundle_mark_reviewed<R: tauri::Runtime>(
     confirmed: bool,
     reviewer_note: Option<String>,
 ) -> Result<SkillBundleReviewResult, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_mark_reviewed", async move {
-        let host_install_root = require_unlocked_and_host_install_root(&app).await?;
-        let scoped_installed_dir =
-            resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
-        let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
-        crate::panic_guard::run_guarded_blocking("skill_bundle_mark_reviewed", move || {
-            mark_reviewed_impl(
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_mark_reviewed",
+        skill_bundle_mark_reviewed_inner(
+            app.path().app_data_dir().ok(),
+            installed_dir,
+            reviewed,
+            confirmed,
+            reviewer_note,
+        ),
+    )
+    .await
+}
+
+async fn skill_bundle_export_declarative_skill_md_inner(
+    app_data_dir: Option<PathBuf>,
+    installed_dir: String,
+    dest_root: String,
+    skill_id: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<SkillBundleDeclarativeExportResult, String> {
+    let host_install_root = require_unlocked_install_root(app_data_dir).await?;
+    let scoped_installed_dir = resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
+    let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
+    crate::panic_guard::run_guarded_blocking(
+        "skill_bundle_export_declarative_skill_md",
+        move || {
+            export_declarative_skill_md_impl(
                 &scoped_installed_str,
-                reviewed,
-                confirmed,
-                reviewer_note.as_deref(),
+                &dest_root,
+                skill_id.as_deref(),
+                overwrite.unwrap_or(false),
             )
-        })
-        .await
-    })
+        },
+    )
     .await
 }
 
@@ -603,24 +756,16 @@ pub async fn skill_bundle_export_declarative_skill_md<R: tauri::Runtime>(
     skill_id: Option<String>,
     overwrite: Option<bool>,
 ) -> Result<SkillBundleDeclarativeExportResult, String> {
-    crate::panic_guard::run_guarded_async("skill_bundle_export_declarative_skill_md", async move {
-        let host_install_root = require_unlocked_and_host_install_root(&app).await?;
-        let scoped_installed_dir =
-            resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
-        let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
-        crate::panic_guard::run_guarded_blocking(
-            "skill_bundle_export_declarative_skill_md",
-            move || {
-                export_declarative_skill_md_impl(
-                    &scoped_installed_str,
-                    &dest_root,
-                    skill_id.as_deref(),
-                    overwrite.unwrap_or(false),
-                )
-            },
-        )
-        .await
-    })
+    crate::panic_guard::run_guarded_async(
+        "skill_bundle_export_declarative_skill_md",
+        skill_bundle_export_declarative_skill_md_inner(
+            app.path().app_data_dir().ok(),
+            installed_dir,
+            dest_root,
+            skill_id,
+            overwrite,
+        ),
+    )
     .await
 }
 

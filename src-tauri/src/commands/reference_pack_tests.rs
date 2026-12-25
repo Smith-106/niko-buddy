@@ -605,17 +605,22 @@ fn validation_cache_eviction_and_query_error_paths() {
             create_pack(&p, false, &[]);
             packs.push(p);
         }
+        let run_cached = |path: &str, f: fn(&Connection, &PackCacheKey) -> Result<u64, String>| {
+            let (key, conn) = acquire_cached_pack(path)?;
+            let res = f(&conn, &key);
+            release_cached_pack(key, conn);
+            res
+        };
         for p in &packs {
-            let sz = with_cached_pack(p.to_str().unwrap(), |_c, k| Ok(k.size_bytes)).unwrap();
+            let sz = run_cached(p.to_str().unwrap(), |_c, k| Ok(k.size_bytes)).unwrap();
             assert!(sz > 0);
         }
-        let hit_sz = with_cached_pack(packs[MAX_CACHED_CONNS].to_str().unwrap(), |_c, k| {
+        let hit_sz = run_cached(packs[MAX_CACHED_CONNS].to_str().unwrap(), |_c, k| {
             Ok(k.size_bytes)
         })
         .unwrap();
         assert!(hit_sz > 0);
-        let err_res: Result<(), String> =
-            with_cached_pack(packs[0].to_str().unwrap(), |_c, _k| Err("fail-once".into()));
+        let err_res = run_cached(packs[0].to_str().unwrap(), |_c, _k| Err("fail-once".into()));
         assert_eq!(err_res.unwrap_err(), "fail-once");
 
         let mem = Connection::open_in_memory().unwrap();

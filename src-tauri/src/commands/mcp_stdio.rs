@@ -15,9 +15,12 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use super::mcp_stdio_registry::{
     canonical_sorted_env, collect_safe_inherited_env_from, compute_mcp_tuple_sha256,
     compute_resolved_launch_tuple_sha256, format_register_dialog_message, is_tuple_registered,
-    list_registered_mcp_stdio, normalize_optional_cwd, register_mcp_stdio_with_confirm,
-    resolve_launch_spec, unregister_mcp_stdio_in_registry, MCP_STDIO_INTERNAL_DIR,
-    MCP_STDIO_REGISTRY_FILE,
+    mcp_stdio_list_registered_inner, mcp_stdio_register_inner, mcp_stdio_registry_path_from,
+    mcp_stdio_unregister_inner, normalize_optional_cwd, resolve_launch_spec,
+};
+#[cfg(test)]
+use super::mcp_stdio_registry::{
+    list_registered_mcp_stdio, register_mcp_stdio_with_confirm, unregister_mcp_stdio_in_registry,
 };
 use super::mcp_stdio_stderr::{
     format_mcp_error_with_stderr, read_line_bounded, spawn_stderr_capture, McpStderrCapture,
@@ -50,16 +53,6 @@ static NEXT_STDIO_REQUEST_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 type PendingResponseTx = oneshot::Sender<Result<String, String>>;
 type StdioEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
-
-fn mcp_stdio_registry_path_for<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
-    let base = app.path().app_config_dir().ctx("无法解析 app_config_dir")?;
-    Ok(base
-        .join(MCP_STDIO_INTERNAL_DIR)
-        .join(MCP_STDIO_REGISTRY_FILE))
-}
 
 #[derive(Default)]
 struct PendingStdioState {
@@ -572,29 +565,6 @@ async fn cleanup_dead_handle(state: &McpStdioState, pid: u32, handle: &Arc<McpCh
     }
 }
 
-#[cfg(test)]
-async fn spawn_mcp_stdio_process(
-    state: &McpStdioState,
-    options: McpStdioSpawnOptions,
-) -> Result<u32, String> {
-    let missing_registry = std::env::temp_dir().join(format!(
-        "nb-mcp-stdio-missing-registry-{}-{}.json",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    spawn_mcp_stdio_process_with_registry(state, &missing_registry, options).await
-}
-
-#[cfg(test)]
-async fn spawn_mcp_stdio_process_with_registry(
-    state: &McpStdioState,
-    registry_path: &Path,
-    options: McpStdioSpawnOptions,
-) -> Result<u32, String> {
-    spawn_mcp_stdio_process_with_registry_and_emitter(state, registry_path, options, None, None)
-        .await
-}
-
 async fn spawn_mcp_stdio_process_with_registry_and_emitter(
     state: &McpStdioState,
     registry_path: &Path,
@@ -934,15 +904,33 @@ async fn cancel_mcp_stdio_request(
     Ok(removed.is_some())
 }
 
+async fn mcp_stdio_spawn_inner(
+    app_config_dir: tauri::Result<std::path::PathBuf>,
+    state: &McpStdioState,
+    options: McpStdioSpawnOptions,
+    emitter: StdioEventEmitter,
+) -> Result<u32, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let registry_path = mcp_stdio_registry_path_from(app_config_dir)?;
+    spawn_mcp_stdio_process_with_registry_and_emitter(
+        state,
+        &registry_path,
+        options,
+        Some(emitter),
+        None,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn mcp_stdio_register<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     options: McpStdioSpawnOptions,
 ) -> Result<McpStdioRegisteredEntry, String> {
+    use tauri::Manager;
     crate::panic_guard::run_guarded_async("mcp_stdio_register", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path_for(&app)?;
-        register_mcp_stdio_with_confirm(&registry_path, options, &mut |prepared| {
+        let app_config_dir = app.path().app_config_dir();
+        mcp_stdio_register_inner(app_config_dir, options, &mut |prepared| {
             let message = format_register_dialog_message(prepared);
             let app_handle = app.clone();
             Box::pin(async move {
@@ -970,13 +958,9 @@ pub async fn mcp_stdio_unregister<R: tauri::Runtime>(
     tuple_sha256: Option<String>,
     options: Option<McpStdioSpawnOptions>,
 ) -> Result<bool, String> {
+    use tauri::Manager;
     crate::panic_guard::run_guarded_async("mcp_stdio_unregister", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path_for(&app)?;
-        run_guarded_blocking("mcp_stdio_unregister", move || {
-            unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
-        })
-        .await
+        mcp_stdio_unregister_inner(app.path().app_config_dir(), tuple_sha256, options).await
     })
     .await
 }
@@ -985,13 +969,9 @@ pub async fn mcp_stdio_unregister<R: tauri::Runtime>(
 pub async fn mcp_stdio_list_registered<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    use tauri::Manager;
     crate::panic_guard::run_guarded_async("mcp_stdio_list_registered", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path_for(&app)?;
-        run_guarded_blocking("mcp_stdio_list_registered", move || {
-            list_registered_mcp_stdio(&registry_path)
-        })
-        .await
+        mcp_stdio_list_registered_inner(app.path().app_config_dir()).await
     })
     .await
 }
@@ -1002,21 +982,14 @@ pub async fn mcp_stdio_spawn<R: tauri::Runtime>(
     state: State<'_, McpStdioState>,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
+    use tauri::Manager;
     crate::panic_guard::run_guarded_async("mcp_stdio_spawn", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path_for(&app)?;
+        let app_config_dir = app.path().app_config_dir();
         let emitter_app = app.clone();
         let emitter: StdioEventEmitter = Arc::new(move |event, payload| {
             let _ = emitter_app.emit(event, payload);
         });
-        spawn_mcp_stdio_process_with_registry_and_emitter(
-            &state,
-            &registry_path,
-            options,
-            Some(emitter),
-            None,
-        )
-        .await
+        mcp_stdio_spawn_inner(app_config_dir, &state, options, emitter).await
     })
     .await
 }
@@ -1198,6 +1171,9 @@ pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result
 #[cfg(test)]
 #[path = "mcp_stdio_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+use tests::spawn_mcp_stdio_process_with_registry;
 
 #[cfg(all(test, unix))]
 #[path = "mcp_stdio_unix_tests.rs"]

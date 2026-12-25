@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::handle::write_antigravity_config_with_handle;
 use super::*;
-use crate::err_ctx::OptionCtxExt;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
@@ -284,7 +284,7 @@ async fn switch_mcp_server_port_inner<R: tauri::Runtime>(
     let app_data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        .ctx("failed to resolve app data directory")?;
 
     let _lifecycle = handle.lifecycle.lock().await;
     let running_port = handle.port();
@@ -514,15 +514,16 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
         let app = self.app.clone();
         Box::pin(async move {
             use tauri::Manager;
-            let handle = app
-                .try_state::<McpServerHandle>()
-                .ok_or_else(|| ToolError::internal("MCP 服务端句柄未就绪"))?;
-            let bridge = app
-                .try_state::<state_bridge::StateBridgeState>()
-                .ok_or_else(|| ToolError::internal("MCP 状态桥未就绪"))?;
-            let trusted = app
-                .try_state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>()
-                .ok_or_else(|| ToolError::internal("受信任工作区存储未就绪"))?;
+            let Some(handle) = app.try_state::<McpServerHandle>() else {
+                return Err(ToolError::internal("MCP 服务端句柄未就绪"));
+            };
+            let Some(bridge) = app.try_state::<state_bridge::StateBridgeState>() else {
+                return Err(ToolError::internal("MCP 状态桥未就绪"));
+            };
+            let Some(trusted) = app.try_state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>()
+            else {
+                return Err(ToolError::internal("受信任工作区存储未就绪"));
+            };
             let outcome = switch_mcp_server_port_inner(
                 app.clone(),
                 handle.inner(),
@@ -558,9 +559,9 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                 .await
                 .map_err(ToolError::internal)?;
             use tauri::Manager;
-            let handle = app
-                .try_state::<McpServerHandle>()
-                .ok_or_else(|| ToolError::internal("MCP 服务端句柄未就绪"))?;
+            let Some(handle) = app.try_state::<McpServerHandle>() else {
+                return Err(ToolError::internal("MCP 服务端句柄未就绪"));
+            };
             let active_port = handle.port().unwrap_or_else(|| handle.configured_port());
             let result = write_antigravity_config_with_handle(
                 handle.inner(),
@@ -595,8 +596,14 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
             )
             .await
             .map_err(ToolError::internal)?;
-            let mut val = serde_json::to_value(result)
-                .map_err(|e| ToolError::internal(format!("serialize sync result failed: {e}")))?;
+            let mut val = match serde_json::to_value(result) {
+                Ok(v) => v,
+                Err(e) => {
+                    return Err(ToolError::internal(format!(
+                        "serialize sync result failed: {e}"
+                    )));
+                }
+            };
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("port".to_string(), json!(active_port));
             }
@@ -655,7 +662,7 @@ pub async fn mcp_server_copy_token(
         let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None => session::ToolProfile::WriterSub,
             Some(raw) => session::ToolProfile::parse(raw)
-                .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+                .ok_or_fmt(format_args!("Unknown MCP tool profile: {raw}"))?,
         };
         let _lifecycle = handle.lifecycle.lock().await;
         let tokens = if let Some(live_tokens) = handle.current_tokens() {

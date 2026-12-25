@@ -122,6 +122,30 @@ fn build_file_dialog_applies_title_default_path_and_filters_on_mock_runtime() {
         Some(&[]),
         true,
     );
+    let (_open_launcher_some, open_is_dir, open_is_multi) = open_dialog_launcher(
+        app.handle(),
+        Some(FsPickOpenOptions {
+            title: Some("Open Project".into()),
+            default_path: Some(default_file.clone()),
+            filters: Some(filters.to_vec()),
+            directory: Some(true),
+            multiple: Some(true),
+        }),
+    );
+    assert!(open_is_dir);
+    assert!(open_is_multi);
+    let (_open_launcher_none, def_is_dir, def_is_multi) = open_dialog_launcher(app.handle(), None);
+    assert!(!def_is_dir);
+    assert!(!def_is_multi);
+    let _save_launcher_some = save_dialog_launcher(
+        app.handle(),
+        Some(FsPickSaveOptions {
+            title: Some("Save Draft".into()),
+            default_path: Some(default_file),
+            filters: Some(filters.to_vec()),
+        }),
+    );
+    let _save_launcher_none = save_dialog_launcher(app.handle(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

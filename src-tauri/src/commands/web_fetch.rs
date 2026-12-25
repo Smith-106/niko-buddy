@@ -349,6 +349,13 @@ async fn fetch_web_page_with_policy(
     Err(format!("重定向次数超过上限（{hop_limit}），已中止"))
 }
 
+async fn system_dns_lookup(domain: String, port: u16) -> Result<Vec<SocketAddr>, String> {
+    match tokio::net::lookup_host((domain.as_str(), port)).await {
+        Ok(iter) => Ok(iter.collect::<Vec<_>>()),
+        Err(e) => Err(format!("DNS 解析失败 ({domain}): {e}")),
+    }
+}
+
 /// Fetches a public web page using `resolver` for DNS lookups, validating every resolved IP
 /// and every redirect hop without following redirects automatically.
 pub async fn fetch_public_web_page_with_resolver<F, Fut>(
@@ -380,12 +387,13 @@ pub async fn safe_fetch_web_page(
     crate::panic_guard::run_guarded_async("safe_fetch_web_page", async move {
         crate::app_lock::require_unlocked_async().await?;
         let hops = max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS);
-        fetch_public_web_page_with_resolver(&url, hops, |domain, port| async move {
-            tokio::net::lookup_host((domain.as_str(), port))
-                .await
-                .map(|iter| iter.collect::<Vec<_>>())
-                .map_err(|e| format!("DNS 解析失败 ({domain}): {e}"))
-        })
+        fetch_web_page_with_policy(
+            &url,
+            hops,
+            validate_public_web_url,
+            is_public_ip,
+            Box::new(|domain, port| Box::pin(system_dns_lookup(domain, port))),
+        )
         .await
     })
     .await

@@ -10,6 +10,7 @@
 //! - FTS5 查询词复用 `canon::store_state::tokenize_fts_query` 切分为 CJK bigram/ASCII 词元并严格双引号转义，防止 FTS5 语法注入
 //! - 严格遵守 K-11：禁止查询或返回 `collection = "tech"` / `"blocked"`
 
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -120,7 +121,7 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
     }
 
     let meta = std::fs::symlink_metadata(candidate)
-        .map_err(|e| format!("REFERENCE_PACK_NOT_FOUND: '{}': {e}", candidate.display()))?;
+        .ctx_quoted_path("REFERENCE_PACK_NOT_FOUND:", candidate)?;
     if meta.file_type().is_symlink() {
         return Err(format!(
             "REFERENCE_PACK_SYMLINK_DENIED: symlink pack path rejected '{}'",
@@ -134,12 +135,8 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
         ));
     }
 
-    let canonical_path = std::fs::canonicalize(candidate).map_err(|e| {
-        format!(
-            "REFERENCE_PACK_CANONICALIZE_FAILED: '{}': {e}",
-            candidate.display()
-        )
-    })?;
+    let canonical_path = std::fs::canonicalize(candidate)
+        .ctx_quoted_path("REFERENCE_PACK_CANONICALIZE_FAILED:", candidate)?;
     if has_blocked_git_component(&canonical_path) {
         return Err(format!(
             "REFERENCE_PACK_DENIED: .git canonical path is forbidden in '{}'",
@@ -163,7 +160,7 @@ fn validate_pack_file(raw_path: &str) -> Result<PackCacheKey, String> {
 fn open_readonly_pack(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)
-        .map_err(|e| format!("REFERENCE_PACK_OPEN_FAILED: '{}': {e}", path.display()))?;
+        .ctx_quoted_path("REFERENCE_PACK_OPEN_FAILED:", path)?;
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
          PRAGMA query_only = ON;
@@ -172,7 +169,7 @@ fn open_readonly_pack(path: &Path) -> Result<Connection, String> {
          PRAGMA cache_size = -16384;
          PRAGMA temp_store = MEMORY;",
     )
-    .map_err(|e| format!("REFERENCE_PACK_PRAGMA_FAILED: {e}"))?;
+    .ctx("REFERENCE_PACK_PRAGMA_FAILED")?;
     verify_pack_schema(&conn)?;
     Ok(conn)
 }
@@ -184,7 +181,7 @@ fn verify_pack_schema(conn: &Connection) -> Result<(), String> {
             [],
             |row| row.get(0),
         )
-        .map_err(|e| format!("REFERENCE_PACK_SCHEMA_CHECK_FAILED: {e}"))?;
+        .ctx("REFERENCE_PACK_SCHEMA_CHECK_FAILED")?;
     if count < 2 {
         return Err(
             "REFERENCE_PACK_INVALID_SCHEMA: expected tables 'wiki_pages' and 'wiki_pages_fts'"
@@ -194,13 +191,10 @@ fn verify_pack_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn with_cached_pack<R>(
-    raw_path: &str,
-    f: impl FnOnce(&Connection, &PackCacheKey) -> Result<R, String>,
-) -> Result<R, String> {
+fn acquire_cached_pack(raw_path: &str) -> Result<(PackCacheKey, Connection), String> {
     let key = validate_pack_file(raw_path)?;
     let popped = {
-        let mut cache = crate::err_ctx::lock_recover(&PACK_CACHE);
+        let mut cache = lock_recover(&PACK_CACHE);
         cache
             .iter()
             .position(|entry| entry.key == key)
@@ -211,16 +205,15 @@ fn with_cached_pack<R>(
         Some(handle) => handle.conn,
         None => open_readonly_pack(&key.canonical_path)?,
     };
+    Ok((key, conn))
+}
 
-    let outcome = f(&conn, &key);
-    if outcome.is_ok() {
-        let mut cache = crate::err_ctx::lock_recover(&PACK_CACHE);
-        while cache.len() >= MAX_CACHED_CONNS {
-            cache.pop_front();
-        }
-        cache.push_back(CachedPackHandle { key, conn });
+fn release_cached_pack(key: PackCacheKey, conn: Connection) {
+    let mut cache = lock_recover(&PACK_CACHE);
+    while cache.len() >= MAX_CACHED_CONNS {
+        cache.pop_front();
     }
-    outcome
+    cache.push_back(CachedPackHandle { key, conn });
 }
 
 fn truncate_chars(raw: &str, max_chars: usize) -> String {
@@ -344,14 +337,14 @@ fn execute_fts_hit_query(
 ) -> Result<Vec<ReferencePackHit>, String> {
     let mut stmt = conn
         .prepare_cached(sql)
-        .map_err(|e| format!("REFERENCE_PACK_PREPARE_FAILED: {e}"))?;
+        .ctx("REFERENCE_PACK_PREPARE_FAILED")?;
     let rows = stmt
         .query_map(params_from_iter(bind_values.iter()), decode_fts_hit_row)
-        .map_err(|e| format!("REFERENCE_PACK_QUERY_FAILED: {e}"))?;
+        .ctx("REFERENCE_PACK_QUERY_FAILED")?;
 
     let mut hits = Vec::new();
     for item in rows {
-        hits.push(item.map_err(|e| format!("REFERENCE_PACK_ROW_DECODE_FAILED: {e}"))?);
+        hits.push(item.ctx("REFERENCE_PACK_ROW_DECODE_FAILED")?);
     }
     Ok(hits)
 }
@@ -363,19 +356,19 @@ fn execute_fast_fts_hit_query(
 ) -> Result<(Vec<ReferencePackHit>, usize), String> {
     let mut stmt = conn
         .prepare_cached(sql)
-        .map_err(|e| format!("REFERENCE_PACK_PREPARE_FAILED: {e}"))?;
+        .ctx("REFERENCE_PACK_PREPARE_FAILED")?;
     let rows = stmt
         .query_map(params_from_iter(bind_values.iter()), |row| {
             let hit = decode_fts_hit_row(row)?;
             let raw_candidate_count: i64 = row.get(10)?;
             Ok((hit, raw_candidate_count.max(0) as usize))
         })
-        .map_err(|e| format!("REFERENCE_PACK_QUERY_FAILED: {e}"))?;
+        .ctx("REFERENCE_PACK_QUERY_FAILED")?;
 
     let mut hits = Vec::new();
     let mut raw_candidate_count = 0usize;
     for item in rows {
-        let (hit, cnt) = item.map_err(|e| format!("REFERENCE_PACK_ROW_DECODE_FAILED: {e}"))?;
+        let (hit, cnt) = item.ctx("REFERENCE_PACK_ROW_DECODE_FAILED")?;
         raw_candidate_count = cnt;
         hits.push(hit);
     }
@@ -449,7 +442,8 @@ fn query_fts_rows(
 }
 
 pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectResult, String> {
-    with_cached_pack(pack_path, |conn, key| {
+    let (key, conn) = acquire_cached_pack(pack_path)?;
+    let outcome = (|| -> Result<ReferencePackInspectResult, String> {
         let mut meta = BTreeMap::<String, String>::new();
         if let Ok(mut stmt) = conn.prepare_cached("SELECT key, value FROM pack_meta") {
             if let Ok(rows) =
@@ -464,13 +458,15 @@ pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectR
         let mut collection_counts = BTreeMap::new();
         let mut total_pages: u64 = 0;
         let mut stmt = conn
-            .prepare_cached("SELECT collection, COUNT(*) FROM wiki_pages GROUP BY collection ORDER BY collection ASC")
-            .map_err(|e| format!("REFERENCE_PACK_COUNT_FAILED: {e}"))?;
+            .prepare_cached(
+                "SELECT collection, COUNT(*) FROM wiki_pages GROUP BY collection ORDER BY collection ASC",
+            )
+            .ctx("REFERENCE_PACK_COUNT_FAILED")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|e| format!("REFERENCE_PACK_COUNT_QUERY_FAILED: {e}"))?;
+            .ctx("REFERENCE_PACK_COUNT_QUERY_FAILED")?;
         for row in rows {
-            let (col, cnt) = row.map_err(|e| format!("REFERENCE_PACK_COUNT_ROW_FAILED: {e}"))?;
+            let (col, cnt) = row.ctx("REFERENCE_PACK_COUNT_ROW_FAILED")?;
             if col.eq_ignore_ascii_case("tech") || col.eq_ignore_ascii_case("blocked") {
                 continue;
             }
@@ -483,18 +479,24 @@ pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectR
             pack_path: key.canonical_path.to_string_lossy().into_owned(),
             pack_id: meta
                 .get("pack_id")
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_string()),
+                .map(String::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
             schema_version: meta
                 .get("schema_version")
-                .cloned()
-                .unwrap_or_else(|| "reference-pack/1.0".to_string()),
+                .map(String::as_str)
+                .unwrap_or("reference-pack/1.0")
+                .to_string(),
             total_pages,
             size_bytes: key.size_bytes,
             collection_counts,
             built_at: meta.get("built_at").cloned(),
         })
-    })
+    })();
+    if outcome.is_ok() {
+        release_cached_pack(key, conn);
+    }
+    outcome
 }
 
 pub(crate) fn search_pack_sync(
@@ -513,9 +515,9 @@ pub(crate) fn search_pack_sync(
 
     let Some((and_expr, or_expr)) = build_fts_match_expressions(query) else {
         // 即使空查询也校验作用域和文件有效性与否，防止盲探路径存在性。
-        let canonical = with_cached_pack(pack_path, |_conn, key| {
-            Ok(key.canonical_path.to_string_lossy().into_owned())
-        })?;
+        let (key, conn) = acquire_cached_pack(pack_path)?;
+        let canonical = key.canonical_path.to_string_lossy().into_owned();
+        release_cached_pack(key, conn);
         return Ok(ReferencePackSearchResult {
             pack_path: canonical,
             query: query.to_string(),
@@ -525,9 +527,10 @@ pub(crate) fn search_pack_sync(
         });
     };
 
-    with_cached_pack(pack_path, |conn, key| {
+    let (key, conn) = acquire_cached_pack(pack_path)?;
+    let outcome = (|| -> Result<ReferencePackSearchResult, String> {
         let mut hits = query_fts_rows(
-            conn,
+            &conn,
             &and_expr,
             allowed_collections.as_deref(),
             include_drafts_flag,
@@ -539,7 +542,7 @@ pub(crate) fn search_pack_sync(
             if let Some(or_q) = or_expr.as_deref() {
                 let mut seen: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
                 let fallback = query_fts_rows(
-                    conn,
+                    &conn,
                     or_q,
                     allowed_collections.as_deref(),
                     include_drafts_flag,
@@ -566,7 +569,11 @@ pub(crate) fn search_pack_sync(
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
             hits,
         })
-    })
+    })();
+    if outcome.is_ok() {
+        release_cached_pack(key, conn);
+    }
+    outcome
 }
 
 /// Inspect metadata and collection distribution of a local read-only SQLite reference pack.

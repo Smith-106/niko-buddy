@@ -78,6 +78,54 @@ async fn append_best_effort_project_audit(
     .flatten()
 }
 
+fn parse_set_port_args(tool: &str, args: &Value) -> Result<(u16, bool), ToolError> {
+    let map =
+        normalize_strict_object_args(args, tool, &["port", "syncAntigravityConfig"], &["port"])?;
+    let normalized = Value::Object(map);
+    let Some(port_u64) = optional_int_in_range(
+        &normalized,
+        tool,
+        "port",
+        u64::from(MIN_CONFIGURABLE_PORT),
+        u64::from(MAX_CONFIGURABLE_PORT),
+    )?
+    else {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `port` 必须为 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT} 之间的整数"
+        )));
+    };
+    let Ok(port) = u16::try_from(port_u64) else {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `port` 越界（允许 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT}）"
+        )));
+    };
+    let sync_ag = optional_bool(&normalized, tool, "syncAntigravityConfig")?.unwrap_or(true);
+    Ok((port, sync_ag))
+}
+
+fn parse_sync_client_config_args(
+    tool: &str,
+    args: &Value,
+) -> Result<(ToolProfile, bool, bool), ToolError> {
+    let map =
+        normalize_strict_object_args(args, tool, &["profile", "dualProfile", "compact"], &[])?;
+    let normalized = Value::Object(map);
+    let profile = match optional_enum_str(&normalized, tool, "profile", &VALID_PROFILES)? {
+        Some(raw) => match ToolProfile::parse(raw) {
+            Some(p) => p,
+            None => {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 未知 profile `{raw}`"
+                )))
+            }
+        },
+        None => ToolProfile::WriterSub,
+    };
+    let dual = optional_bool(&normalized, tool, "dualProfile")?.unwrap_or(false);
+    let compact = optional_bool(&normalized, tool, "compact")?.unwrap_or(true);
+    Ok((profile, dual, compact))
+}
+
 /// `mcp.set_port` —— 经鉴权修改并持久化本地回环 MCP 监听端口（1024..=65535）。
 pub struct McpSetPortTool;
 
@@ -119,36 +167,7 @@ impl McpTool for McpSetPortTool {
         ctx: &'a ToolContext,
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        let tool = self.name();
-        let parsed = (|| -> Result<(u16, bool), ToolError> {
-            let map = normalize_strict_object_args(
-                args,
-                tool,
-                &["port", "syncAntigravityConfig"],
-                &["port"],
-            )?;
-            let normalized = Value::Object(map);
-            let port_u64 = optional_int_in_range(
-                &normalized,
-                tool,
-                "port",
-                u64::from(MIN_CONFIGURABLE_PORT),
-                u64::from(MAX_CONFIGURABLE_PORT),
-            )?
-            .ok_or_else(|| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `port` 必须为 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT} 之间的整数"
-                ))
-            })?;
-            let port = u16::try_from(port_u64).map_err(|_| {
-                ToolError::invalid_params(format!(
-                    "{tool}: `port` 越界（允许 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT}）"
-                ))
-            })?;
-            let sync_ag =
-                optional_bool(&normalized, tool, "syncAntigravityConfig")?.unwrap_or(true);
-            Ok((port, sync_ag))
-        })();
+        let parsed = parse_set_port_args(self.name(), args);
 
         Box::pin(async move {
             let (port, sync_ag) = parsed?;
@@ -219,25 +238,7 @@ impl McpTool for McpSyncClientConfigTool {
         ctx: &'a ToolContext,
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        let tool = self.name();
-        let parsed = (|| -> Result<(ToolProfile, bool, bool), ToolError> {
-            let map = normalize_strict_object_args(
-                args,
-                tool,
-                &["profile", "dualProfile", "compact"],
-                &[],
-            )?;
-            let normalized = Value::Object(map);
-            let profile = match optional_enum_str(&normalized, tool, "profile", &VALID_PROFILES)? {
-                Some(raw) => ToolProfile::parse(raw).ok_or_else(|| {
-                    ToolError::invalid_params(format!("{tool}: 未知 profile `{raw}`"))
-                })?,
-                None => ToolProfile::WriterSub,
-            };
-            let dual = optional_bool(&normalized, tool, "dualProfile")?.unwrap_or(false);
-            let compact = optional_bool(&normalized, tool, "compact")?.unwrap_or(true);
-            Ok((profile, dual, compact))
-        })();
+        let parsed = parse_sync_client_config_args(self.name(), args);
 
         Box::pin(async move {
             let (profile, dual, compact) = parsed?;

@@ -156,3 +156,16 @@ async fn air_gap_blocks_non_loopback_web_fetch() {
     .expect_err("air-gap must block public web_fetch");
     assert!(err.contains("[SEC-AIRGAP]"), "got: {err}");
 }
+
+#[tokio::test]
+async fn w3c11_system_dns_lookup_covers_ok_loopback_and_invalid_host_err() {
+    let ok = system_dns_lookup("127.0.0.1".to_string(), 80)
+        .await
+        .expect("127.0.0.1 lookup should succeed offline");
+    assert!(!ok.is_empty());
+
+    let err = system_dns_lookup("bad host with spaces!".to_string(), 80)
+        .await
+        .expect_err("invalid hostname must fail DNS lookup");
+    assert!(err.contains("DNS 解析失败"), "got: {err}");
+}

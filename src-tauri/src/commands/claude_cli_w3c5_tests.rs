@@ -834,14 +834,14 @@ async fn w4_claude_air_gap_bounded_stdin_overflow_suppress_and_reap() {
         }
     }
     assert_eq!(
-        write_claude_stdin_bounded(FailWrite, b"hi")
+        write_claude_stdin_bounded(&mut FailWrite, b"hi")
             .await
             .unwrap_err()
             .0,
         "write to claude stdin"
     );
     assert_eq!(
-        write_claude_stdin_bounded(FailFlush, b"hi")
+        write_claude_stdin_bounded(&mut FailFlush, b"hi")
             .await
             .unwrap_err()
             .0,

@@ -21,6 +21,7 @@ use crate::agent_gate_policy::{
     assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
 };
 use crate::commands::fs::write_atomic_physical_bytes;
+use crate::err_ctx::{rwlock_read_recover, rwlock_write_recover, ResultCtxExt};
 
 use super::auth;
 
@@ -33,7 +34,7 @@ pub const MAX_ALLOWED_CLIPPER_EXTENSIONS: usize = 64;
 /// 可选编译期官方发布扩展 ID 常量列表（默认空 = 严格 fail-closed，须显式登记）。
 pub const BUILTIN_ALLOWED_CLIPPER_EXTENSION_IDS: &[&str] = &[];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedAllowedExtensions {
     version: u32,
@@ -79,9 +80,22 @@ pub struct ClipperExtensionAllowlist {
     load_failed: std::sync::atomic::AtomicBool,
 }
 
+fn normalize_extension_ids(raw_ids: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for raw in raw_ids {
+        if let Ok(id) = normalize_extension_id(&raw) {
+            if !normalized.contains(&id) && normalized.len() < MAX_ALLOWED_CLIPPER_EXTENSIONS {
+                normalized.push(id);
+            }
+        }
+    }
+    normalized.sort();
+    normalized
+}
+
 impl std::fmt::Debug for ClipperExtensionAllowlist {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.ids.read().unwrap_or_else(|e| e.into_inner()).len();
+        let count = rwlock_read_recover(&self.ids).len();
         f.debug_struct("ClipperExtensionAllowlist")
             .field("count", &count)
             .field("persisted", &self.persist_path.is_some())
@@ -105,17 +119,12 @@ impl ClipperExtensionAllowlist {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut normalized = Vec::new();
-        for raw in ids {
-            if let Ok(id) = normalize_extension_id(raw.as_ref()) {
-                if !normalized.contains(&id) && normalized.len() < MAX_ALLOWED_CLIPPER_EXTENSIONS {
-                    normalized.push(id);
-                }
-            }
-        }
-        normalized.sort();
+        let raw_ids = ids
+            .into_iter()
+            .map(|raw| raw.as_ref().to_string())
+            .collect();
         Self {
-            ids: RwLock::new(normalized),
+            ids: RwLock::new(normalize_extension_ids(raw_ids)),
             persist_path: None,
             load_failed: std::sync::atomic::AtomicBool::new(false),
         }
@@ -149,27 +158,18 @@ impl ClipperExtensionAllowlist {
 
     /// 返回当前已登记扩展 ID 的有序快照。
     pub fn list(&self) -> Vec<String> {
-        self.ids.read().unwrap_or_else(|e| e.into_inner()).clone()
+        rwlock_read_recover(&self.ids).clone()
     }
 
     /// 替换内存白名单快照（用于运行中服务端同步磁盘最新列表）。
     pub fn replace_ids(&self, raw_ids: Vec<String>) {
-        let mut normalized = Vec::new();
-        for raw in raw_ids {
-            if let Ok(id) = normalize_extension_id(&raw) {
-                if !normalized.contains(&id) && normalized.len() < MAX_ALLOWED_CLIPPER_EXTENSIONS {
-                    normalized.push(id);
-                }
-            }
-        }
-        normalized.sort();
-        *self.ids.write().unwrap_or_else(|e| e.into_inner()) = normalized;
+        *rwlock_write_recover(&self.ids) = normalize_extension_ids(raw_ids);
     }
 
     /// 校验、新增并原子持久化一个扩展 ID。
     pub fn add_id(&self, raw_id: &str) -> Result<Vec<String>, String> {
         let id = normalize_extension_id(raw_id)?;
-        let mut guard = self.ids.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = rwlock_write_recover(&self.ids);
         if self.load_failed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(
                 "Refusing to modify clipper allowlist because existing file failed to load safely; inspect or repair clipper-allowed-extensions.json first".to_string(),
@@ -195,7 +195,7 @@ impl ClipperExtensionAllowlist {
     /// 校验、移除并原子持久化扩展 ID 列表。
     pub fn remove_id(&self, raw_id: &str) -> Result<Vec<String>, String> {
         let id = normalize_extension_id(raw_id)?;
-        let mut guard = self.ids.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = rwlock_write_recover(&self.ids);
         if self.load_failed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(
                 "Refusing to modify clipper allowlist because existing file failed to load safely; inspect or repair clipper-allowed-extensions.json first".to_string(),
@@ -215,14 +215,13 @@ impl ClipperExtensionAllowlist {
         if !is_valid_extension_id(id) {
             return false;
         }
-        if BUILTIN_ALLOWED_CLIPPER_EXTENSION_IDS
-            .iter()
-            .any(|builtin| builtin.eq_ignore_ascii_case(id))
-        {
-            return true;
+        for &builtin in BUILTIN_ALLOWED_CLIPPER_EXTENSION_IDS {
+            if builtin.eq_ignore_ascii_case(id) {
+                return true;
+            }
         }
         let lower = id.to_ascii_lowercase();
-        let guard = self.ids.read().unwrap_or_else(|e| e.into_inner());
+        let guard = rwlock_read_recover(&self.ids);
         guard.iter().any(|allowed| allowed == &lower)
     }
 
@@ -261,20 +260,10 @@ fn read_persisted_ids(path: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     check_no_symlink_target(path)?;
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("failed to read clipper allowlist {}: {e}", path.display()))?;
-    let parsed: PersistedAllowedExtensions = serde_json::from_str(&raw)
-        .map_err(|e| format!("invalid clipper allowlist JSON {}: {e}", path.display()))?;
-    let mut normalized = Vec::new();
-    for entry in parsed.allowed_extension_ids {
-        if let Ok(id) = normalize_extension_id(&entry) {
-            if !normalized.contains(&id) && normalized.len() < MAX_ALLOWED_CLIPPER_EXTENSIONS {
-                normalized.push(id);
-            }
-        }
-    }
-    normalized.sort();
-    Ok(normalized)
+    let raw = fs::read_to_string(path).ctx_path("failed to read clipper allowlist", path)?;
+    let parsed: PersistedAllowedExtensions =
+        serde_json::from_str(&raw).ctx_path("invalid clipper allowlist JSON", path)?;
+    Ok(normalize_extension_ids(parsed.allowed_extension_ids))
 }
 
 fn persist_ids_atomic(path: &Path, ids: &[String]) -> Result<(), String> {
@@ -287,20 +276,17 @@ fn persist_ids_atomic(path: &Path, ids: &[String]) -> Result<(), String> {
                 ));
             }
         }
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create parent directory for clipper allowlist {}: {e}",
-                parent.display()
-            )
-        })?;
+        fs::create_dir_all(parent).ctx_path(
+            "failed to create parent directory for clipper allowlist",
+            parent,
+        )?;
     }
     check_no_symlink_target(path)?;
     let payload = PersistedAllowedExtensions {
         version: 1,
         allowed_extension_ids: ids.to_vec(),
     };
-    let bytes = serde_json::to_vec_pretty(&payload)
-        .map_err(|e| format!("failed to serialize clipper allowlist: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(&payload).ctx("failed to serialize clipper allowlist")?;
     write_atomic_physical_bytes(path, &bytes)
 }
 
@@ -384,7 +370,7 @@ impl super::ServerState {
         auth_header: Option<&str>,
         now: Instant,
     ) -> Option<bool> {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        let guard = rwlock_read_recover(&self.live_tokens);
         guard
             .as_ref()
             .and_then(|overlay| overlay.clipper.as_ref())
@@ -393,7 +379,7 @@ impl super::ServerState {
 
     /// 校验浏览器扩展 `Origin` 是否已在当前 Clipper 扩展白名单内（fail-closed）。
     pub(in crate::mcp_server) fn is_clipper_extension_origin_allowed(&self, origin: &str) -> bool {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        let guard = rwlock_read_recover(&self.live_tokens);
         guard
             .as_ref()
             .and_then(|overlay| overlay.clipper.as_ref())
@@ -406,7 +392,7 @@ impl super::ServerState {
         clipper_token: String,
         allowlist: Arc<ClipperExtensionAllowlist>,
     ) {
-        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = rwlock_write_recover(&self.live_tokens);
         let live = ClipperLiveAuth::new(clipper_token, allowlist);
         match *guard {
             Some(ref mut overlay) => overlay.clipper = Some(live),
@@ -422,7 +408,7 @@ impl super::ServerState {
 
     /// 运行中原地热切换 Web Clipper 专属令牌并开启平滑宽限窗（零停服、保留扩展白名单）。
     pub(super) fn rotate_clipper_token_in_place(&self, new_token: String, grace_secs: u64) {
-        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = rwlock_write_recover(&self.live_tokens);
         match *guard {
             Some(ref mut overlay) => {
                 if let Some(ref mut clipper) = overlay.clipper {
@@ -449,7 +435,7 @@ impl super::ServerState {
 
     /// 同步运行中服务端的 Web Clipper 浏览器扩展 ID 白名单。
     pub(super) fn sync_clipper_allowed_extensions(&self, ids: Vec<String>) {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        let guard = rwlock_read_recover(&self.live_tokens);
         if let Some(ref overlay) = *guard {
             if let Some(ref clipper) = overlay.clipper {
                 clipper.replace_allowed_extensions(ids);
@@ -587,6 +573,19 @@ mod tests {
         let removed = reloaded.remove_id("aaaabbbbccccdddd").expect("remove");
         assert!(removed.is_empty());
 
+        // 1b. Nested parent creation & deduplicating/filtering invalid entries on load
+        let nested = base.join("nested").join("sub").join("allowlist.json");
+        persist_ids_atomic(&nested, &["ddddccccbbbbaaaa".to_string()]).expect("nested persist");
+        fs::write(
+            &nested,
+            r#"{"version":1,"allowedExtensionIds":["bad!","DDDDCCCCBBBBAAAA","ddddccccbbbbaaaa"]}"#,
+        )
+        .expect("write mixed allowlist");
+        assert_eq!(
+            read_persisted_ids(&nested).expect("read mixed"),
+            vec!["ddddccccbbbbaaaa".to_string()]
+        );
+
         // 2. Corrupt JSON -> fail-closed & refuses add/remove
         let corrupt_file = base.join("corrupt.json");
         fs::write(&corrupt_file, "{not-valid-json").expect("write corrupt");
@@ -629,6 +628,8 @@ mod tests {
             "1111222233334444",
         ]));
         let mut live = ClipperLiveAuth::new("clip-tok-v1".to_string(), Arc::clone(&allowlist));
+        let live_clone = live.clone();
+        assert!(live_clone.is_origin_allowed("chrome-extension://1111222233334444"));
         let dbg = format!("{live:?}");
         assert!(dbg.contains("<redacted>"));
         assert!(!dbg.contains("clip-tok-v1"));

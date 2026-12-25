@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 
 use crate::agent_gate_policy::metadata_is_symlink_or_reparse_point;
-use crate::err_ctx::ResultCtxExt;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 use super::{bump_write_gen_and_evict, init_write_connection, wiki_fts_lock_key};
 
@@ -91,22 +91,19 @@ pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String>
 }
 
 pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option<PathBuf>, String> {
-    quarantine_corrupt_wiki_fts_files_with(db_path, |src, dst| fs::rename(src, dst))
+    quarantine_corrupt_wiki_fts_files_dyn(db_path, &mut |src, dst| fs::rename(src, dst))
 }
 
 fn is_windows_sharing_retryable(err: &std::io::Error) -> bool {
     matches!(err.raw_os_error(), Some(5 | 32 | 33))
 }
 
-fn rename_with_windows_retry<F>(
+fn rename_with_windows_retry(
     lock_key: &str,
     src: &Path,
     dst: &Path,
-    rename_fn: &mut F,
-) -> std::io::Result<()>
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     const MAX_ATTEMPTS: u32 = 6;
     let mut attempt = 0u32;
     loop {
@@ -122,6 +119,31 @@ where
     }
 }
 
+fn rollback_quarantine(
+    renamed_sidecars: &[(PathBuf, PathBuf)],
+    candidate: &Path,
+    db_path: &Path,
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) {
+    for (orig, dst) in renamed_sidecars.iter().rev() {
+        if let Err(rb_err) = rename_fn(dst, orig) {
+            log::error!(
+                "[wiki-fts] rollback failed for sidecar {} -> {}: {rb_err}",
+                dst.display(),
+                orig.display()
+            );
+        }
+    }
+    if let Err(rb_err) = rename_fn(candidate, db_path) {
+        log::error!(
+            "[wiki-fts] rollback failed for primary db {} -> {}: {rb_err}",
+            candidate.display(),
+            db_path.display()
+        );
+    }
+}
+
+#[cfg(test)]
 pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
     db_path: &Path,
     mut rename_fn: F,
@@ -129,6 +151,13 @@ pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
 where
     F: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
+    quarantine_corrupt_wiki_fts_files_dyn(db_path, &mut rename_fn)
+}
+
+fn quarantine_corrupt_wiki_fts_files_dyn(
+    db_path: &Path,
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Option<PathBuf>, String> {
     let lock_key = wiki_fts_lock_key(db_path);
     bump_write_gen_and_evict(&lock_key);
 
@@ -151,13 +180,17 @@ where
         ));
     }
 
-    let parent = db_path
-        .parent()
-        .ok_or_else(|| format!("wiki-fts 数据库路径缺少父目录: {}", db_path.display()))?;
+    let parent = db_path.parent().ok_or_fmt(format_args!(
+        "wiki-fts 数据库路径缺少父目录: {}",
+        db_path.display()
+    ))?;
     let file_name = db_path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("wiki-fts 数据库文件名无效: {}", db_path.display()))?;
+        .ok_or_fmt(format_args!(
+            "wiki-fts 数据库文件名无效: {}",
+            db_path.display()
+        ))?;
 
     let epoch_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -170,36 +203,13 @@ where
     while fs::symlink_metadata(&candidate).is_ok() {
         suffix = format!("corrupt-{epoch_ms}-{seq}");
         candidate = parent.join(format!("{file_name}.{suffix}"));
-        seq = seq
-            .checked_add(1)
-            .ok_or_else(|| "隔离文件名序号溢出".to_string())?;
+        seq = seq.checked_add(1).ok_or_msg("隔离文件名序号溢出")?;
     }
 
-    rename_with_windows_retry(&lock_key, db_path, &candidate, &mut rename_fn)
+    rename_with_windows_retry(&lock_key, db_path, &candidate, rename_fn)
         .ctx_path("隔离损坏 wiki-fts 数据库失败", db_path)?;
 
     let mut renamed_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let rollback = |renamed_sidecars: &[(PathBuf, PathBuf)],
-                    candidate: &Path,
-                    db_path: &Path,
-                    rename_fn: &mut F| {
-        for (orig, dst) in renamed_sidecars.iter().rev() {
-            if let Err(rb_err) = rename_fn(dst, orig) {
-                log::error!(
-                    "[wiki-fts] rollback failed for sidecar {} -> {}: {rb_err}",
-                    dst.display(),
-                    orig.display()
-                );
-            }
-        }
-        if let Err(rb_err) = rename_fn(candidate, db_path) {
-            log::error!(
-                "[wiki-fts] rollback failed for primary db {} -> {}: {rb_err}",
-                candidate.display(),
-                db_path.display()
-            );
-        }
-    };
 
     for sidecar_ext in ["-wal", "-shm"] {
         let sidecar_src = parent.join(format!("{file_name}{sidecar_ext}"));
@@ -208,7 +218,7 @@ where
                 if metadata_is_symlink_or_reparse_point(&sidecar_meta)
                     || !sidecar_meta.file_type().is_file()
                 {
-                    rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                    rollback_quarantine(&renamed_sidecars, &candidate, db_path, rename_fn);
                     return Err(format!(
                         "拒绝隔离非普通文件或符号链接 wiki-fts 伴随文件（已回滚主库）: {}",
                         sidecar_src.display()
@@ -216,9 +226,9 @@ where
                 }
                 let sidecar_dst = parent.join(format!("{file_name}{sidecar_ext}.{suffix}"));
                 if let Err(err) =
-                    rename_with_windows_retry(&lock_key, &sidecar_src, &sidecar_dst, &mut rename_fn)
+                    rename_with_windows_retry(&lock_key, &sidecar_src, &sidecar_dst, rename_fn)
                 {
-                    rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                    rollback_quarantine(&renamed_sidecars, &candidate, db_path, rename_fn);
                     return Err(format!(
                         "隔离 wiki-fts 伴随文件失败（已回滚主库，拒绝遗留陈旧 WAL/SHM） {} -> {}: {err}",
                         sidecar_src.display(),
@@ -229,7 +239,7 @@ where
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
+                rollback_quarantine(&renamed_sidecars, &candidate, db_path, rename_fn);
                 return Err(format!(
                     "检查 wiki-fts 伴随文件元数据失败（已回滚主库） {}: {err}",
                     sidecar_src.display()
@@ -248,6 +258,15 @@ where
     Ok(Some(candidate))
 }
 
+fn try_open_and_verify_write_connection(db_path: &Path) -> Result<Connection, String> {
+    let conn = init_write_connection(db_path)?;
+    if let Err(err) = verify_sqlite_quick_check(&conn) {
+        drop(conn);
+        return Err(err);
+    }
+    Ok(conn)
+}
+
 pub(super) fn open_write_connection_with_self_heal(
     db_path: &Path,
 ) -> Result<(Connection, bool), String> {
@@ -261,16 +280,7 @@ pub(super) fn open_write_connection_with_self_heal(
         return Ok((fresh, true));
     }
 
-    let first_attempt = (|| -> Result<Connection, String> {
-        let conn = init_write_connection(db_path)?;
-        if let Err(err) = verify_sqlite_quick_check(&conn) {
-            drop(conn);
-            return Err(err);
-        }
-        Ok(conn)
-    })();
-
-    match first_attempt {
+    match try_open_and_verify_write_connection(db_path) {
         Ok(conn) => Ok((conn, false)),
         Err(err) if is_sqlite_corruption_error(&err) => {
             log::warn!(
@@ -285,17 +295,14 @@ pub(super) fn open_write_connection_with_self_heal(
     }
 }
 
-pub(crate) fn run_with_self_heal<T, F>(
+fn run_with_self_heal_dyn(
     db_path: &Path,
     op_name: &str,
-    mut f: F,
-) -> Result<(T, bool), String>
-where
-    F: FnMut(&mut Connection) -> Result<T, String>,
-{
+    op: &mut dyn FnMut(&mut Connection) -> Result<(), String>,
+) -> Result<bool, String> {
     let (mut conn, opened_healed) = open_write_connection_with_self_heal(db_path)?;
-    match f(&mut conn) {
-        Ok(val) => Ok((val, opened_healed)),
+    match op(&mut conn) {
+        Ok(()) => Ok(opened_healed),
         Err(err) if is_sqlite_corruption_error(&err) => {
             drop(conn);
             log::warn!(
@@ -304,11 +311,28 @@ where
             let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
             let mut fresh = init_write_connection(db_path)?;
             verify_sqlite_quick_check(&fresh)?;
-            let val = f(&mut fresh)?;
-            Ok((val, true))
+            op(&mut fresh)?;
+            Ok(true)
         }
         Err(err) => Err(err),
     }
+}
+
+pub(crate) fn run_with_self_heal<T, F>(
+    db_path: &Path,
+    op_name: &str,
+    mut f: F,
+) -> Result<(T, bool), String>
+where
+    F: FnMut(&mut Connection) -> Result<T, String>,
+{
+    let mut out: Option<T> = None;
+    let healed = run_with_self_heal_dyn(db_path, op_name, &mut |conn| {
+        out = Some(f(conn)?);
+        Ok(())
+    })?;
+    let val = out.ok_or_msg("wiki-fts self-heal operation produced no result")?;
+    Ok((val, healed))
 }
 
 #[cfg(test)]
@@ -515,6 +539,33 @@ mod tests {
         })
         .expect_err("non-corruption error must propagate");
         assert!(err.contains("database is locked"));
+
+        // Corrupt B-tree page with valid SQLite header triggers quick_check failure & self-heal
+        let btree_db = dir.join("btree-corrupt.sqlite");
+        {
+            let conn = Connection::open(&btree_db).expect("create btree db");
+            conn.execute_batch(
+                "PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE; CREATE TABLE t(x TEXT); INSERT INTO t VALUES (zeroblob(6000));",
+            )
+            .expect("seed btree db");
+        }
+        let mut raw_bytes = fs::read(&btree_db).expect("read btree db");
+        assert!(raw_bytes.len() >= 8192);
+        for b in &mut raw_bytes[4096..4200] {
+            *b = 0xFF;
+        }
+        fs::write(&btree_db, &raw_bytes).expect("write corrupted btree page");
+        assert!(!has_corrupt_sqlite_header(&btree_db));
+        let (healed_conn, was_healed) =
+            open_write_connection_with_self_heal(&btree_db).expect("btree corruption self-heal");
+        assert!(was_healed);
+        verify_sqlite_quick_check(&healed_conn).expect("healed btree db ok");
+        drop(healed_conn);
+
+        // Non-corruption open error (directory path) propagates directly
+        let dir_as_db = dir.join("dir-db");
+        fs::create_dir_all(&dir_as_db).unwrap();
+        assert!(open_write_connection_with_self_heal(&dir_as_db).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

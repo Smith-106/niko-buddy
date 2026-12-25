@@ -63,17 +63,16 @@ pub(super) fn classify_default_path(raw: &str, is_dir_mode: bool) -> DefaultPath
     let file_name = if is_dir_mode || trimmed.ends_with('/') || trimmed.ends_with('\\') {
         None
     } else {
-        p.file_name()
+        match p
+            .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
             .map(|name| name.to_string())
-            .or_else(|| {
-                if parent.is_none() {
-                    Some(trimmed.to_string())
-                } else {
-                    None
-                }
-            })
+        {
+            Some(name) => Some(name),
+            None if parent.is_none() => Some(trimmed.to_string()),
+            None => None,
+        }
     };
 
     DefaultPathParts {
@@ -136,9 +135,10 @@ fn format_dialog_path(path: &Path) -> String {
 }
 
 fn dialog_file_path_to_pathbuf(fp: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
-    let raw = fp
-        .into_path()
-        .map_err(|e| format!("FS_SCOPE_DENIED: invalid dialog path ({e})"))?;
+    let raw = match fp.into_path() {
+        Ok(p) => p,
+        Err(e) => return Err(format!("FS_SCOPE_DENIED: invalid dialog path ({e})")),
+    };
     Ok(crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&raw))
 }
 

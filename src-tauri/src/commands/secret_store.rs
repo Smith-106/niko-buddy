@@ -26,6 +26,7 @@
 //! 越窄越安全；错误只经 `Result::Err` 返回，并经 [`opaque`] 压缩为不透明描述。
 
 use crate::commands::crypto::{get_device_fingerprint, legacy_env_device_fingerprint};
+use crate::err_ctx::OptionCtxExt;
 
 /// service 命名前缀（项目无关命名空间，避免与他应用条目碰撞）。
 pub const SECRET_SERVICE_PREFIX: &str = "nb:";
@@ -110,14 +111,23 @@ impl KeyringEntryOps for keyring::Entry {
     }
 }
 
-fn set_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
+fn entry_ops(
+    entry: &Result<keyring::Entry, keyring::Error>,
+) -> Result<&dyn KeyringEntryOps, &keyring::Error> {
+    match entry {
+        Ok(entry) => Ok(entry),
+        Err(e) => Err(e),
+    }
+}
+
+fn set_with_entry(
+    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
     secret: &str,
 ) -> Result<(), String> {
-    let entry = match open() {
+    let entry = match entry {
         Ok(entry) => entry,
         Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
         }
     };
     match entry.set_password(secret) {
@@ -126,13 +136,13 @@ fn set_with_entry<E: KeyringEntryOps>(
     }
 }
 
-fn get_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
+fn get_with_entry(
+    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
 ) -> Result<Option<String>, String> {
-    let entry = match open() {
+    let entry = match entry {
         Ok(entry) => entry,
         Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
         }
     };
     match entry.get_password() {
@@ -142,13 +152,11 @@ fn get_with_entry<E: KeyringEntryOps>(
     }
 }
 
-fn delete_with_entry<E: KeyringEntryOps>(
-    open: impl FnOnce() -> Result<E, keyring::Error>,
-) -> Result<bool, String> {
-    let entry = match open() {
+fn delete_with_entry(entry: Result<&dyn KeyringEntryOps, &keyring::Error>) -> Result<bool, String> {
+    let entry = match entry {
         Ok(entry) => entry,
         Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
         }
     };
     match entry.delete_credential() {
@@ -165,15 +173,18 @@ impl SecretBackend for OsKeyringBackend {
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        set_with_entry(|| keyring::Entry::new(service, account), secret)
+        let entry = keyring::Entry::new(service, account);
+        set_with_entry(entry_ops(&entry), secret)
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        get_with_entry(|| keyring::Entry::new(service, account))
+        let entry = keyring::Entry::new(service, account);
+        get_with_entry(entry_ops(&entry))
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        delete_with_entry(|| keyring::Entry::new(service, account))
+        let entry = keyring::Entry::new(service, account);
+        delete_with_entry(entry_ops(&entry))
     }
 }
 
@@ -257,12 +268,14 @@ pub fn build_credential_ref(domain: &str, account: &str) -> Result<String, Strin
 /// 消费方（同步引擎 / 技能包导入）只持有 ref，故本函数是它们的唯一入口。
 pub fn resolve_credential_ref(credential_ref: &str) -> Result<(String, String), String> {
     let raw = credential_ref.trim();
-    let rest = raw.strip_prefix(SECRET_SERVICE_PREFIX).ok_or_else(|| {
-        format!("[secret_store] credential_ref must start with {SECRET_SERVICE_PREFIX}")
-    })?;
-    let (domain, account) = rest.split_once(':').ok_or_else(|| {
-        "[secret_store] credential_ref must have the form nb:<domain>:<account>".to_string()
-    })?;
+    let rest = raw
+        .strip_prefix(SECRET_SERVICE_PREFIX)
+        .ok_or_fmt(format_args!(
+            "[secret_store] credential_ref must start with {SECRET_SERVICE_PREFIX}"
+        ))?;
+    let (domain, account) = rest
+        .split_once(':')
+        .ok_or_msg("[secret_store] credential_ref must have the form nb:<domain>:<account>")?;
     if account.is_empty() {
         return Err("[secret_store] credential_ref account segment is empty".to_string());
     }
@@ -538,14 +551,16 @@ fn probe_with(backend: &dyn SecretBackend) -> CredentialProbe {
     }
 }
 
-async fn available_async_with<B, F>(make_backend: F) -> bool
-where
-    B: SecretBackend + 'static,
-    F: FnOnce() -> B + Send + 'static,
-{
+fn boxed_default_backend() -> Box<dyn SecretBackend> {
+    Box::new(default_backend())
+}
+
+async fn available_async_dyn(
+    make_backend: Box<dyn FnOnce() -> Box<dyn SecretBackend> + Send>,
+) -> bool {
     crate::panic_guard::run_guarded_blocking("secret_available", move || {
         let backend = make_backend();
-        Ok(available_with(&backend))
+        Ok(available_with(backend.as_ref()))
     })
     .await
     .unwrap_or(false)
@@ -593,7 +608,7 @@ pub async fn secret_available() -> bool {
         if crate::app_lock::require_unlocked_async().await.is_err() {
             return Ok(false);
         }
-        Ok(available_async_with(default_backend).await)
+        Ok(available_async_dyn(Box::new(boxed_default_backend)).await)
     })
     .await
     .unwrap_or(false)

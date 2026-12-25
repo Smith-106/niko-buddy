@@ -12,6 +12,53 @@ use std::net::TcpListener;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn scheduler_step<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &SyncSchedulerState,
+    project_path: &Path,
+    device_id: &str,
+    interval_minutes: u32,
+    generation: u64,
+    sleeping: bool,
+    online_override: Option<bool>,
+) -> bool {
+    let is_open = || window_open(app);
+    scheduler_step_dyn(
+        &is_open,
+        state,
+        project_path,
+        device_id,
+        interval_minutes,
+        generation,
+        sleeping,
+        online_override,
+    )
+    .await
+}
+
+pub(super) async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: SyncSchedulerState,
+    project_path: PathBuf,
+    device_id: String,
+    interval_minutes: u32,
+    generation: u64,
+    sleep_duration: Duration,
+) {
+    let is_open: WindowOpenCheck = Arc::new(move || window_open(&app));
+    scheduler_loop_with_sleep_dyn(
+        is_open,
+        state,
+        project_path,
+        device_id,
+        interval_minutes,
+        generation,
+        sleep_duration,
+    )
+    .await;
+}
+
 struct TempTree {
     root: PathBuf,
 }

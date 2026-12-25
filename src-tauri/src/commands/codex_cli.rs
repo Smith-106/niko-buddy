@@ -306,15 +306,9 @@ fn configure_piped_isolated_cmd(cmd: &mut Command) {
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
 }
 
-/// Spawn `codex exec --json` and pipe stdout back via the given emitter.
-/// Closes stdin after writing the prompt so codex starts processing.
-/// Emits a final done event with `{ code, stderr, stdout }` when the
-/// child exits.
-///
-/// Shared implementation used by both the Tauri command and the server handler.
-pub async fn do_codex_cli_spawn<E: CodexEmitter>(
+async fn do_codex_cli_spawn_dyn(
     state: &CodexCliState,
-    emitter: E,
+    emitter: Arc<dyn CodexEmitterDyn>,
     stream_id: String,
     model: String,
     prompt: String,
@@ -329,7 +323,7 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     let codex = find_codex_command().await?;
     do_codex_cli_spawn_with_bin(
         state,
-        Arc::new(emitter),
+        emitter,
         stream_id,
         model,
         prompt,
@@ -356,8 +350,8 @@ fn take_codex_child_pipes(
     Ok((stdin, stdout, stderr))
 }
 
-async fn write_codex_cli_stdin_to<W: tokio::io::AsyncWrite + Unpin>(
-    stdin: &mut W,
+async fn write_codex_cli_stdin_to(
+    stdin: &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
     prompt: &str,
 ) -> Result<(), String> {
     stdin
@@ -512,29 +506,6 @@ fn spawn_codex_timeout_task(
     });
 }
 
-#[cfg(test)]
-fn spawn_codex_output_task(
-    state: &CodexCliState,
-    emitter_task: Arc<dyn CodexEmitterDyn>,
-    stream_id_task: String,
-    stdout: BoxedAsyncRead,
-    stderr: BoxedAsyncRead,
-    timed_out: Arc<AtomicBool>,
-    timeout_minutes: u64,
-) {
-    spawn_codex_output_task_with_limits(
-        state,
-        emitter_task,
-        stream_id_task,
-        stdout,
-        stderr,
-        timed_out,
-        timeout_minutes,
-        STDOUT_LIMIT_BYTES,
-        STDERR_LIMIT_BYTES,
-    );
-}
-
 const CODEX_EXIT_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn reap_codex_child_and_tree(
@@ -595,33 +566,6 @@ async fn reap_codex_child_and_tree(
 }
 
 const CODEX_MAX_SINGLE_LINE_BYTES: usize = 4 * 1024 * 1024;
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn spawn_codex_output_task_with_limits(
-    state: &CodexCliState,
-    emitter_task: Arc<dyn CodexEmitterDyn>,
-    stream_id_task: String,
-    stdout: BoxedAsyncRead,
-    stderr: BoxedAsyncRead,
-    timed_out: Arc<AtomicBool>,
-    timeout_minutes: u64,
-    stdout_limit_bytes: usize,
-    stderr_limit_bytes: usize,
-) {
-    spawn_codex_output_task_with_limits_and_suppress(
-        state,
-        emitter_task,
-        stream_id_task,
-        stdout,
-        stderr,
-        timed_out,
-        Arc::new(AtomicBool::new(false)),
-        timeout_minutes,
-        stdout_limit_bytes,
-        stderr_limit_bytes,
-    );
-}
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_codex_output_task_with_limits_and_suppress(
@@ -746,6 +690,29 @@ fn spawn_codex_output_task_with_limits_and_suppress(
     });
 }
 
+async fn codex_cli_spawn_inner(
+    state: &CodexCliState,
+    emitter: Arc<dyn CodexEmitterDyn>,
+    stream_id: String,
+    model: String,
+    prompt: String,
+    isolate_local_config: bool,
+    timeout_minutes: Option<u64>,
+) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
+    crate::commands::safe_http::require_air_gap_disabled("codex-cli")?;
+    do_codex_cli_spawn_dyn(
+        state,
+        emitter,
+        stream_id,
+        model,
+        prompt,
+        isolate_local_config,
+        timeout_minutes,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn codex_cli_spawn<R: tauri::Runtime>(
     app: AppHandle<R>,
@@ -757,10 +724,8 @@ pub async fn codex_cli_spawn<R: tauri::Runtime>(
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("codex_cli_spawn", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::commands::safe_http::require_air_gap_disabled("codex-cli")?;
-        let emitter = TauriCodexEmitter::new(app);
-        do_codex_cli_spawn(
+        let emitter: Arc<dyn CodexEmitterDyn> = Arc::new(TauriCodexEmitter::new(app));
+        codex_cli_spawn_inner(
             &state,
             emitter,
             stream_id,
@@ -875,6 +840,9 @@ fn combine_io_errors(
 #[cfg(test)]
 #[path = "codex_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+use tests::do_codex_cli_spawn;
 
 #[cfg(test)]
 #[path = "codex_cli_w3c2_tests.rs"]

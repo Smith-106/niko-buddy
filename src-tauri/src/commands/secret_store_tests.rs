@@ -3,6 +3,14 @@
 
 use super::*;
 
+async fn available_async_with<B, F>(make_backend: F) -> bool
+where
+    B: SecretBackend + 'static,
+    F: FnOnce() -> B + Send + 'static,
+{
+    available_async_dyn(Box::new(move || Box::new(make_backend()))).await
+}
+
 /// 内存后端：测试专用，不触碰真实 OS 凭据库。
 struct MemoryBackend {
     entries: std::sync::Mutex<std::collections::HashMap<(String, String), String>>,

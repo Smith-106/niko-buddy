@@ -88,84 +88,52 @@ impl KeyringEntryOps for StubKeyringEntry {
 
 #[test]
 fn w3c6_keyring_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
-    let open_err = || {
-        Err::<StubKeyringEntry, keyring::Error>(keyring::Error::NoStorageAccess(Box::new(
-            std::io::Error::other("never-leak-detail"),
-        )))
-    };
+    let open_err =
+        keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("never-leak-detail")));
     let secret = "super-secret-input";
 
+    assert!(entry_ops(&Err(keyring::Error::NoEntry)).is_err());
+
     // open entry failures (L103/L116/L130)
-    let e_set_open = set_with_entry(open_err, secret).expect_err("set open err");
+    let e_set_open = set_with_entry(Err(&open_err), secret).expect_err("set open err");
     assert!(e_set_open.contains("open entry failed: no-storage-access"));
     assert!(!e_set_open.contains("never-leak-detail"));
     assert!(!e_set_open.contains(secret));
-    let e_get_open = get_with_entry(open_err).expect_err("get open err");
+    let e_get_open = get_with_entry(Err(&open_err)).expect_err("get open err");
     assert!(e_get_open.contains("open entry failed: no-storage-access"));
-    let e_del_open = delete_with_entry(open_err).expect_err("delete open err");
+    let e_del_open = delete_with_entry(Err(&open_err)).expect_err("delete open err");
     assert!(e_del_open.contains("open entry failed: no-storage-access"));
 
+    let ok_entry = StubKeyringEntry {
+        mode: StubEntryMode::Ok,
+    };
+    let no_entry = StubKeyringEntry {
+        mode: StubEntryMode::NoEntry,
+    };
+    let fail_entry = StubKeyringEntry {
+        mode: StubEntryMode::Fail,
+    };
+
     // Ok paths (L107/L120/L134)
-    assert!(set_with_entry(
-        || Ok(StubKeyringEntry {
-            mode: StubEntryMode::Ok
-        }),
-        secret
-    )
-    .is_ok());
+    assert!(set_with_entry(Ok(&ok_entry), secret).is_ok());
     assert_eq!(
-        get_with_entry(|| Ok(StubKeyringEntry {
-            mode: StubEntryMode::Ok
-        })),
+        get_with_entry(Ok(&ok_entry)),
         Ok(Some("stored-value".to_string()))
     );
-    assert_eq!(
-        delete_with_entry(|| Ok(StubKeyringEntry {
-            mode: StubEntryMode::Ok
-        })),
-        Ok(true)
-    );
+    assert_eq!(delete_with_entry(Ok(&ok_entry)), Ok(true));
 
     // NoEntry paths (L121/L135)
-    assert_eq!(
-        get_with_entry(|| Ok(StubKeyringEntry {
-            mode: StubEntryMode::NoEntry
-        })),
-        Ok(None)
-    );
-    assert_eq!(
-        delete_with_entry(|| Ok(StubKeyringEntry {
-            mode: StubEntryMode::NoEntry
-        })),
-        Ok(false)
-    );
+    assert_eq!(get_with_entry(Ok(&no_entry)), Ok(None));
+    assert_eq!(delete_with_entry(Ok(&no_entry)), Ok(false));
 
     // operation error paths (L108/L122/L136)
-    let e_set = set_with_entry(
-        || {
-            Ok(StubKeyringEntry {
-                mode: StubEntryMode::Fail,
-            })
-        },
-        secret,
-    )
-    .expect_err("set err");
+    let e_set = set_with_entry(Ok(&fail_entry), secret).expect_err("set err");
     assert!(e_set.contains("write failed: platform-failure"));
     assert!(!e_set.contains("never-leak-detail"));
     assert!(!e_set.contains(secret));
-    let e_get = get_with_entry(|| {
-        Ok(StubKeyringEntry {
-            mode: StubEntryMode::Fail,
-        })
-    })
-    .expect_err("get err");
+    let e_get = get_with_entry(Ok(&fail_entry)).expect_err("get err");
     assert!(e_get.contains("read failed: platform-failure"));
-    let e_del = delete_with_entry(|| {
-        Ok(StubKeyringEntry {
-            mode: StubEntryMode::Fail,
-        })
-    })
-    .expect_err("delete err");
+    let e_del = delete_with_entry(Ok(&fail_entry)).expect_err("delete err");
     assert!(e_del.contains("delete failed: platform-failure"));
 
     // Same primary & legacy prefix collapses legacy_bound_account to None.

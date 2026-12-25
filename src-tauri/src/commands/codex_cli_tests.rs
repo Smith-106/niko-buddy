@@ -2,6 +2,76 @@ use super::*;
 use std::path::{Path, PathBuf};
 use tokio::sync::Notify;
 
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn do_codex_cli_spawn<E: CodexEmitter>(
+    state: &CodexCliState,
+    emitter: E,
+    stream_id: String,
+    model: String,
+    prompt: String,
+    isolate_local_config: bool,
+    timeout_minutes: Option<u64>,
+) -> Result<(), String> {
+    do_codex_cli_spawn_dyn(
+        state,
+        Arc::new(emitter),
+        stream_id,
+        model,
+        prompt,
+        isolate_local_config,
+        timeout_minutes,
+    )
+    .await
+}
+
+pub(super) fn spawn_codex_output_task(
+    state: &CodexCliState,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
+    stream_id_task: String,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
+    timed_out: Arc<AtomicBool>,
+    timeout_minutes: u64,
+) {
+    spawn_codex_output_task_with_limits(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        timed_out,
+        timeout_minutes,
+        STDOUT_LIMIT_BYTES,
+        STDERR_LIMIT_BYTES,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_codex_output_task_with_limits(
+    state: &CodexCliState,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
+    stream_id_task: String,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
+    timed_out: Arc<AtomicBool>,
+    timeout_minutes: u64,
+    stdout_limit_bytes: usize,
+    stderr_limit_bytes: usize,
+) {
+    spawn_codex_output_task_with_limits_and_suppress(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        timed_out,
+        Arc::new(AtomicBool::new(false)),
+        timeout_minutes,
+        stdout_limit_bytes,
+        stderr_limit_bytes,
+    );
+}
+
 #[test]
 fn append_capped_line_appends_newline_when_space_remains() {
     let mut out = String::new();

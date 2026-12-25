@@ -392,6 +392,16 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
     .await
 }
 
+type ListWebDavFuture = std::pin::Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>>;
+
+fn list_webdav_root_boxed(c: SyncConfig) -> ListWebDavFuture {
+    Box::pin(async move {
+        WebDavTarget::new(&c.endpoint, &c.root, &c.credential_ref)
+            .list("")
+            .await
+    })
+}
+
 /// 连接测试。凭据不可用时**不降级**：直接回报不可用并要求关闭该目标。
 #[tauri::command]
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
@@ -405,31 +415,18 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
                 Ok((file, ok))
             })
             .await?;
-        sync_test_inner(
-            Path::new(&project_path),
-            file_opt,
-            cred_ok,
-            |c| async move {
-                WebDavTarget::new(&c.endpoint, &c.root, &c.credential_ref)
-                    .list("")
-                    .await
-            },
-        )
-        .await
+        let mut list_fn = list_webdav_root_boxed;
+        sync_test_inner_dyn(Path::new(&project_path), file_opt, cred_ok, &mut list_fn).await
     })
     .await
 }
 
-async fn sync_test_inner<F, Fut>(
+async fn sync_test_inner_dyn(
     project: &Path,
     file_opt: Option<SyncConfigFile>,
     credential_available: bool,
-    list_webdav: F,
-) -> Result<SyncTestResult, String>
-where
-    F: FnOnce(SyncConfig) -> Fut,
-    Fut: Future<Output = Result<Vec<String>, String>>,
-{
+    list_webdav: &mut (dyn FnMut(SyncConfig) -> ListWebDavFuture + Send),
+) -> Result<SyncTestResult, String> {
     let Some(file) = file_opt else {
         return Ok(SyncTestResult {
             ok: false,

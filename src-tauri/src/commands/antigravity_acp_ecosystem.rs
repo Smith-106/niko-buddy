@@ -642,10 +642,20 @@ pub(crate) async fn status_snapshot_from_state(
         }
     }
 
-    let Some(primary) = conn_metas
-        .get(&active_slot)
-        .or_else(|| AcpRoleSlot::ALL.iter().find_map(|s| conn_metas.get(s)))
-    else {
+    let primary = match conn_metas.get(&active_slot) {
+        Some(meta) => Some(meta),
+        None => {
+            let mut found = None;
+            for s in AcpRoleSlot::ALL {
+                if let Some(meta) = conn_metas.get(&s) {
+                    found = Some(meta);
+                    break;
+                }
+            }
+            found
+        }
+    };
+    let Some(primary) = primary else {
         return AcpStatusSnapshot {
             active_slot: active_slot.as_str().to_string(),
             resumable_slots,
@@ -653,18 +663,30 @@ pub(crate) async fn status_snapshot_from_state(
         };
     };
 
-    let connect_cwd = primary
-        .connect_cwd
-        .clone()
-        .or_else(|| logical.as_ref().and_then(|cfg| cfg.connect_cwd.clone()));
-    let connect_warn = primary
-        .connect_parent_code_repo_warning
-        .clone()
-        .or_else(|| {
-            logical
-                .as_ref()
-                .and_then(|cfg| cfg.connect_parent_code_repo_warning.clone())
-        });
+    let logical_ref = logical.as_ref();
+    let connect_cwd = match (&primary.connect_cwd, logical_ref) {
+        (Some(cwd), _) => Some(cwd.clone()),
+        (None, Some(cfg)) => cfg.connect_cwd.clone(),
+        (None, None) => None,
+    };
+    let connect_warn = match (&primary.connect_parent_code_repo_warning, logical_ref) {
+        (Some(w), _) => Some(w.clone()),
+        (None, Some(cfg)) => cfg.connect_parent_code_repo_warning.clone(),
+        (None, None) => None,
+    };
+    let additional_dirs = if !primary.additional_dirs.is_empty() {
+        primary.additional_dirs.clone()
+    } else if let Some(cfg) = logical_ref {
+        cfg.additional_dirs.clone()
+    } else {
+        Vec::new()
+    };
+    let selected_agent = match (&primary.selected_agent, logical_ref) {
+        (Some(agent), _) => Some(agent.clone()),
+        (None, Some(cfg)) => cfg.selected_agent.clone(),
+        (None, None) => None,
+    };
+    let sandbox = primary.sandbox || matches!(logical_ref, Some(cfg) if cfg.sandbox);
 
     let base = AcpStatusSnapshot {
         connected: true,
@@ -680,19 +702,9 @@ pub(crate) async fn status_snapshot_from_state(
         supports_list_sessions: primary.supports_list_sessions,
         supports_fork_session: primary.supports_fork_session,
         supports_additional_directories: primary.supports_additional_directories,
-        additional_dirs: if !primary.additional_dirs.is_empty() {
-            primary.additional_dirs.clone()
-        } else {
-            logical
-                .as_ref()
-                .map(|cfg| cfg.additional_dirs.clone())
-                .unwrap_or_default()
-        },
-        selected_agent: primary
-            .selected_agent
-            .clone()
-            .or_else(|| logical.as_ref().and_then(|cfg| cfg.selected_agent.clone())),
-        sandbox: primary.sandbox || logical.as_ref().is_some_and(|cfg| cfg.sandbox),
+        additional_dirs,
+        selected_agent,
+        sandbox,
         ..Default::default()
     };
 
@@ -707,6 +719,82 @@ pub(crate) async fn status_snapshot_from_state(
     );
     snap.resumable_slots = resumable_slots;
     snap
+}
+
+pub(crate) async fn resolve_validated_connect_cwd(
+    cwd: Option<String>,
+) -> Result<std::path::PathBuf, String> {
+    crate::panic_guard::run_scope_guarded_blocking(
+        "antigravity_acp_validate_connect_cwd",
+        move || -> Result<std::path::PathBuf, String> {
+            if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                crate::fs_scope::assert_path(
+                    Path::new(trimmed_cwd),
+                    crate::fs_scope::Access::Read,
+                )?;
+            }
+            super::antigravity_acp_protocol::resolve_spawn_cwd(cwd.as_deref())
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_connected_slot_state(
+    state: &AntigravityAcpState,
+    target_slot: AcpRoleSlot,
+    effective_cwd_str: String,
+    parent_code_repo_warning: Option<String>,
+    http_mcp: bool,
+    additional_dirs: Vec<String>,
+    selected_agent: Option<String>,
+    sandbox: bool,
+) {
+    state.set_active_slot(target_slot);
+    state.pool.set_logical_connect_config(Some(
+        super::antigravity_acp_resilience::LogicalConnectConfig {
+            connect_cwd: Some(effective_cwd_str),
+            connect_parent_code_repo_warning: parent_code_repo_warning,
+            http_mcp_enabled: http_mcp,
+            additional_dirs,
+            selected_agent,
+            sandbox,
+        },
+    ));
+}
+
+pub(crate) async fn take_pending_permission_entry(
+    pending_permissions: &super::antigravity_acp_types::PendingPermissionMap,
+    request_id: &str,
+) -> Option<(String, super::antigravity_acp_types::PendingPermissionEntry)> {
+    let mut guard = pending_permissions.lock().await;
+    if let Some(entry) = guard.remove(request_id) {
+        return Some((request_id.to_string(), entry));
+    }
+    let trimmed = request_id.trim();
+    if trimmed != request_id {
+        if let Some(entry) = guard.remove(trimmed) {
+            return Some((trimmed.to_string(), entry));
+        }
+    }
+    if !trimmed.is_empty()
+        && !trimmed.starts_with("n:")
+        && !trimmed.starts_with("s:")
+        && !trimmed.starts_with("b:")
+        && !trimmed.starts_with("j:")
+    {
+        let num_key = format!("n:{trimmed}");
+        let str_key = format!("s:{trimmed}");
+        let has_num = guard.contains_key(&num_key);
+        let has_str = guard.contains_key(&str_key);
+        if has_num ^ has_str {
+            let matched_key = if has_num { num_key } else { str_key };
+            if let Some(entry) = guard.remove(&matched_key) {
+                return Some((matched_key, entry));
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

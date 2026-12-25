@@ -367,7 +367,7 @@ fn claude_gate_target(
     cli_gate_target("claude", model, &refs)
 }
 
-/// Parameters for [`do_claude_cli_spawn`].
+/// Parameters for [`do_claude_cli_spawn_dyn`].
 pub struct ClaudeCliSpawnParams {
     pub stream_id: String,
     pub model: String,
@@ -408,18 +408,6 @@ impl ClaudeLaunchDebugSpec<'_> {
             &local_config,
         )
     }
-}
-
-async fn do_claude_cli_spawn_with_binary<E: CliEmitter>(
-    state: &ClaudeCliState,
-    emitter: E,
-    params: ClaudeCliSpawnParams,
-    turns: Vec<ClaudeCliTurn>,
-    input_mode: ClaudeCliInputMode,
-    claude: PathBuf,
-) -> Result<(), String> {
-    do_claude_cli_spawn_with_binary_dyn(state, Arc::new(emitter), params, turns, input_mode, claude)
-        .await
 }
 
 async fn do_claude_cli_spawn_with_binary_dyn(
@@ -501,7 +489,7 @@ async fn do_claude_cli_spawn_with_binary_dyn(
         }
     };
 
-    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    let mut stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
     let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
     let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
 
@@ -534,7 +522,9 @@ async fn do_claude_cli_spawn_with_binary_dyn(
         CLAUDE_STDOUT_LIMIT_BYTES,
     );
 
-    if let Err((phase, io_err)) = write_claude_stdin_bounded(stdin, &stdin_payload).await {
+    let stdin_res = write_claude_stdin_bounded(&mut stdin, &stdin_payload).await;
+    drop(stdin);
+    if let Err((phase, io_err)) = stdin_res {
         suppress_done.store(true, Ordering::SeqCst);
         let tree = { state.jobs.lock().await.remove(&stream_id) };
         if let Some(tree) = tree {
@@ -556,15 +546,9 @@ async fn do_claude_cli_spawn_with_binary_dyn(
     Ok(())
 }
 
-/// Spawn `claude -p --output-format stream-json --verbose --model <model>`
-/// and pipe either `text` or `stream-json` input via stdin, depending on the
-/// conversation shape. Emits a final done event with `{ code }` when the
-/// child exits.
-///
-/// Shared implementation used by both the Tauri command and the server handler.
-pub async fn do_claude_cli_spawn<E: CliEmitter>(
+async fn do_claude_cli_spawn_dyn(
     state: &ClaudeCliState,
-    emitter: E,
+    emitter: Arc<dyn CliEmitterDyn>,
     params: ClaudeCliSpawnParams,
 ) -> Result<(), String> {
     crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
@@ -573,7 +557,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     // user turn for compatibility across claude CLI versions.
     let (turns, input_mode) = build_claude_cli_turns(&params.messages)?;
     let claude = find_claude_command().await?;
-    do_claude_cli_spawn_with_binary(state, emitter, params, turns, input_mode, claude).await
+    do_claude_cli_spawn_with_binary_dyn(state, emitter, params, turns, input_mode, claude).await
 }
 
 type ClaudeCliTurn = (String, Vec<serde_json::Value>);
@@ -647,8 +631,8 @@ fn encode_claude_cli_stdin_payload(
     }
 }
 
-async fn write_claude_stdin_bounded<W: tokio::io::AsyncWrite + Unpin>(
-    mut stdin: W,
+async fn write_claude_stdin_bounded(
+    stdin: &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
     payload: &[u8],
 ) -> Result<(), (&'static str, std::io::Error)> {
     match tokio::time::timeout(CLAUDE_STDIN_WRITE_TIMEOUT, stdin.write_all(payload)).await {
@@ -669,83 +653,6 @@ async fn write_claude_stdin_bounded<W: tokio::io::AsyncWrite + Unpin>(
             std::io::Error::new(std::io::ErrorKind::TimedOut, "stdin flush timed out"),
         )),
     }
-}
-
-#[cfg(test)]
-async fn write_claude_cli_stdin(
-    mut child: Child,
-    input_mode: &ClaudeCliInputMode,
-    turns: &[(String, Vec<serde_json::Value>)],
-    debug_spec: &ClaudeLaunchDebugSpec<'_>,
-) -> Result<Child, String> {
-    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
-    write_claude_cli_stdin_with(stdin, child, input_mode, turns, debug_spec).await
-}
-
-#[cfg(test)]
-async fn write_claude_cli_stdin_with<W: tokio::io::AsyncWrite + Unpin + Send>(
-    mut stdin: W,
-    child: Child,
-    input_mode: &ClaudeCliInputMode,
-    turns: &[(String, Vec<serde_json::Value>)],
-    debug_spec: &ClaudeLaunchDebugSpec<'_>,
-) -> Result<Child, String> {
-    match input_mode {
-        ClaudeCliInputMode::StreamJson => {
-            // Serialize all turns into one contiguous buffer so stdin takes a single write_all
-            // syscall instead of N unbuffered pipe writes.
-            //
-            // `content` MUST be an array of blocks, not a plain string. The CLI
-            // iterates content blocks looking for `tool_use_id` and crashes with
-            // `W is not an Object. (evaluating '"tool_use_id"in W')` if it
-            // encounters a raw string. User turns silently tolerated a string
-            // in light testing, but assistant turns reject it immediately, so
-            // we normalize both roles to the block-array form.
-            let mut payload = Vec::with_capacity(turns.len().saturating_mul(256));
-            for (role, content) in turns {
-                let event = serde_json::json!({
-                    "type": role,
-                    "message": {
-                        "role": role,
-                        "content": content,
-                    }
-                });
-                serde_json::to_writer(&mut payload, &event)
-                    .ctx("Failed to serialize claude stream-json turn")?;
-                payload.push(b'\n');
-            }
-            if let Err(error) = stdin.write_all(&payload).await {
-                let launch_debug = debug_spec.build_lazy().await;
-                return Err(collect_startup_io_failure(
-                    child,
-                    "write to claude stdin",
-                    error,
-                    &launch_debug,
-                )
-                .await);
-            }
-        }
-        ClaudeCliInputMode::TextStdin(prompt) => {
-            if let Err(error) = stdin.write_all(prompt.as_bytes()).await {
-                let launch_debug = debug_spec.build_lazy().await;
-                return Err(collect_startup_io_failure(
-                    child,
-                    "write to claude stdin",
-                    error,
-                    &launch_debug,
-                )
-                .await);
-            }
-        }
-    }
-    if let Err(error) = stdin.flush().await {
-        let launch_debug = debug_spec.build_lazy().await;
-        return Err(
-            collect_startup_io_failure(child, "flush claude stdin", error, &launch_debug).await,
-        );
-    }
-    drop(stdin);
-    Ok(child)
 }
 
 fn spawn_claude_startup_timeout_task_with_duration(
@@ -791,27 +698,6 @@ fn spawn_claude_startup_timeout_task(
         saw_startup_output,
         startup_timed_out,
         Duration::from_secs(startup_timeout_secs),
-    );
-}
-
-#[cfg(test)]
-fn emit_claude_cli_done<E: CliEmitter>(
-    emitter_task: &E,
-    stream_id_task: &str,
-    stderr_text: String,
-    timeout_hit: &AtomicBool,
-    stdout_overflowed: bool,
-    exit_code: Option<i32>,
-    io_error: Option<&str>,
-) {
-    emit_claude_cli_done_dyn(
-        emitter_task,
-        stream_id_task,
-        stderr_text,
-        timeout_hit,
-        stdout_overflowed,
-        exit_code,
-        io_error,
     );
 }
 
@@ -880,35 +766,6 @@ fn combine_io_errors(
         (None, Some(b)) => Some(b),
         (None, None) => None,
     }
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn spawn_claude_output_task_with_limit<E, R1, R2>(
-    state: &ClaudeCliState,
-    emitter_task: E,
-    stream_id_task: String,
-    stdout: R1,
-    stderr: R2,
-    saw_startup_output: Arc<AtomicBool>,
-    startup_timed_out: Arc<AtomicBool>,
-    stdout_limit_bytes: usize,
-) where
-    E: CliEmitter,
-    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
-    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    spawn_claude_output_task_with_limit_dyn(
-        state,
-        Arc::new(emitter_task),
-        stream_id_task,
-        Box::new(stdout),
-        Box::new(stderr),
-        saw_startup_output,
-        startup_timed_out,
-        Arc::new(AtomicBool::new(false)),
-        stdout_limit_bytes,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1105,30 +962,33 @@ async fn reap_claude_child_and_tree(
     }
 }
 
-#[cfg(test)]
-fn spawn_claude_output_task<E, R1, R2>(
+#[allow(clippy::too_many_arguments)]
+async fn claude_cli_spawn_inner(
     state: &ClaudeCliState,
-    emitter_task: E,
-    stream_id_task: String,
-    stdout: R1,
-    stderr: R2,
-    saw_startup_output: Arc<AtomicBool>,
-    startup_timed_out: Arc<AtomicBool>,
-) where
-    E: CliEmitter,
-    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
-    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    spawn_claude_output_task_with_limit(
+    emitter: Arc<dyn CliEmitterDyn>,
+    stream_id: String,
+    model: String,
+    messages: Vec<ClaudeMessage>,
+    isolate_local_config: bool,
+    json_schema: Option<serde_json::Value>,
+    retry_attempt: Option<u32>,
+) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
+    crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
+    let enforced_isolate = enforce_ipc_claude_isolation(isolate_local_config);
+    do_claude_cli_spawn_dyn(
         state,
-        emitter_task,
-        stream_id_task,
-        stdout,
-        stderr,
-        saw_startup_output,
-        startup_timed_out,
-        CLAUDE_STDOUT_LIMIT_BYTES,
-    );
+        emitter,
+        ClaudeCliSpawnParams {
+            stream_id,
+            model,
+            messages,
+            isolate_local_config: enforced_isolate,
+            json_schema,
+            retry_attempt: retry_attempt.unwrap_or(0),
+        },
+    )
+    .await
 }
 
 // Tauri IPC commands require flat argument signatures matching frontend invoke payloads.
@@ -1145,21 +1005,16 @@ pub async fn claude_cli_spawn<R: tauri::Runtime>(
     retry_attempt: Option<u32>,
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("claude_cli_spawn", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
-        let enforced_isolate = enforce_ipc_claude_isolation(isolate_local_config);
-        let emitter = TauriCliEmitter::new(app);
-        do_claude_cli_spawn(
+        let emitter: Arc<dyn CliEmitterDyn> = Arc::new(TauriCliEmitter::new(app));
+        claude_cli_spawn_inner(
             &state,
             emitter,
-            ClaudeCliSpawnParams {
-                stream_id,
-                model,
-                messages,
-                isolate_local_config: enforced_isolate,
-                json_schema,
-                retry_attempt: retry_attempt.unwrap_or(0),
-            },
+            stream_id,
+            model,
+            messages,
+            isolate_local_config,
+            json_schema,
+            retry_attempt,
         )
         .await
     })
@@ -1304,6 +1159,12 @@ pub async fn claude_cli_terminate(
 #[cfg(test)]
 #[path = "claude_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+use tests::{
+    do_claude_cli_spawn, do_claude_cli_spawn_with_binary, spawn_claude_output_task_with_limit,
+    write_claude_cli_stdin_with,
+};
 
 #[cfg(test)]
 #[path = "claude_cli_w3c2_tests.rs"]

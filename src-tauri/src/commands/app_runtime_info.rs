@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 const VERSION_INFO_FILENAME: &str = "version-info.json";
 const PORTABLE_MARKER_FILENAME: &str = ".portable";
 const DISTRIBUTION_MODE_PORTABLE: &str = "portable";
@@ -92,11 +94,10 @@ pub fn detect_portable_runtime_in_dir(exe_dir: &Path) -> PortableRuntimeInfo {
 #[tauri::command]
 pub fn get_app_runtime_info() -> Result<AppRuntimeInfo, String> {
     crate::panic_guard::run_guarded("get_app_runtime_info", || {
-        let exe_path = std::env::current_exe()
-            .map_err(|err| format!("Failed to resolve current executable path: {err}"))?;
+        let exe_path = std::env::current_exe().ctx("Failed to resolve current executable path")?;
         let exe_dir = exe_path
             .parent()
-            .ok_or_else(|| "Failed to resolve executable parent directory".to_string())?;
+            .ok_or_msg("Failed to resolve executable parent directory")?;
         Ok(detect_portable_runtime_in_dir(exe_dir))
     })
 }

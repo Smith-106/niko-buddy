@@ -509,10 +509,12 @@ fn outcome_label(result: &SyncTickResult) -> String {
 
 // ── 后台循环 ───────────────────────────────────────────────────────────────
 
+type WindowOpenCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// 执行单档调度判定与周期任务。返回 `true` 表示继续循环，`false` 表示停机退出。
 #[allow(clippy::too_many_arguments)]
-async fn scheduler_step<R: tauri::Runtime>(
-    app: &AppHandle<R>,
+async fn scheduler_step_dyn(
+    is_window_open: &(dyn Fn() -> bool + Send + Sync),
     state: &SyncSchedulerState,
     project_path: &Path,
     device_id: &str,
@@ -579,7 +581,7 @@ async fn scheduler_step<R: tauri::Runtime>(
 
     let environment = SyncEnvironment {
         enabled,
-        window_open: window_open(app),
+        window_open: is_window_open(),
         sleeping,
         online,
     };
@@ -639,8 +641,8 @@ async fn scheduler_step<R: tauri::Runtime>(
     true
 }
 
-async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
-    app: AppHandle<R>,
+async fn scheduler_loop_with_sleep_dyn(
+    is_window_open: WindowOpenCheck,
     state: SyncSchedulerState,
     project_path: PathBuf,
     device_id: String,
@@ -672,8 +674,8 @@ async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
         let sleeping = elapsed > interval_secs + SLEEP_DRIFT_TOLERANCE_SECS;
         last_tick = now;
 
-        if !scheduler_step(
-            &app,
+        if !scheduler_step_dyn(
+            &*is_window_open,
             &state,
             &project_path,
             &device_id,
@@ -692,16 +694,16 @@ async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
 /// 后台间隔循环（每档跑一次 [`run_cycle`]）。
 ///
 /// 退出条件（任一）：代际变了（stop / restart）、全局开关关闭（自行停机）。
-async fn scheduler_loop<R: tauri::Runtime>(
-    app: AppHandle<R>,
+async fn scheduler_loop_dyn(
+    is_window_open: WindowOpenCheck,
     state: SyncSchedulerState,
     project_path: PathBuf,
     device_id: String,
     interval_minutes: u32,
     generation: u64,
 ) {
-    scheduler_loop_with_sleep(
-        app,
+    scheduler_loop_with_sleep_dyn(
+        is_window_open,
         state,
         project_path,
         device_id,
@@ -714,6 +716,78 @@ async fn scheduler_loop<R: tauri::Runtime>(
 
 // ── Tauri commands ─────────────────────────────────────────────────────────
 
+async fn sync_scheduler_start_inner(
+    is_window_open: WindowOpenCheck,
+    state: &SyncSchedulerState,
+    project_path: String,
+    device_id: String,
+    interval_minutes: Option<u32>,
+) -> Result<SyncSchedulerStatus, String> {
+    let project = PathBuf::from(project_path.trim());
+    if project.as_os_str().is_empty() {
+        return Err("[sync_scheduler] project_path must not be empty".to_string());
+    }
+    let project_for_check = project.clone();
+    let (enabled, interval) =
+        crate::panic_guard::run_guarded_blocking("sync_scheduler_start", move || {
+            crate::fs_scope::assert_path(&project_for_check, crate::fs_scope::Access::Write)?;
+            let file = load_config_file(&project_for_check)?;
+            if let Some(ref cfg) = file {
+                super::sync_target_config::validate_config_file(cfg)?;
+                if cfg.is_local() {
+                    if let Some(ref local) = cfg.local {
+                        let local_root = super::sync_target_local::validate_local_config(
+                            local,
+                            &cfg.credential_ref,
+                        )?;
+                        super::sync_target_local::assert_local_target_scope(
+                            &local_root,
+                            crate::fs_scope::Access::Write,
+                        )?;
+                    }
+                }
+            }
+            let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
+            if !enabled {
+                return Err(
+                    "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
+                        .to_string(),
+                );
+            }
+            let interval = interval_minutes
+                .map(normalize_interval)
+                .unwrap_or_else(|| configured_interval(file.as_ref()));
+            Ok::<_, String>((enabled, interval))
+        })
+        .await?;
+
+    let generation = {
+        let mut inner = state.lock();
+        inner.generation += 1;
+        inner.running = true;
+        inner.project_path = Some(project.clone());
+        inner.device_id = device_id.clone();
+        inner.interval_minutes = interval;
+        inner.next_run_at = Some(now_plus_minutes(interval));
+        inner.last_outcome = None;
+        inner.generation
+    };
+    state.wake.notify_waiters();
+
+    let task_state = state.clone_handle();
+    tauri::async_runtime::spawn(scheduler_loop_dyn(
+        is_window_open,
+        task_state,
+        project,
+        device_id,
+        interval,
+        generation,
+    ));
+
+    let inner = state.lock();
+    Ok(status_of(&inner, enabled))
+}
+
 /// 启动后台调度（全局开关关闭时**拒绝启动**：这是显式门禁，不是隐式约定）。
 #[tauri::command]
 pub async fn sync_scheduler_start<R: tauri::Runtime>(
@@ -724,64 +798,15 @@ pub async fn sync_scheduler_start<R: tauri::Runtime>(
     interval_minutes: Option<u32>,
 ) -> Result<SyncSchedulerStatus, String> {
     crate::panic_guard::run_guarded_async("sync_scheduler_start", async move {
-        let project = PathBuf::from(project_path.trim());
-        if project.as_os_str().is_empty() {
-            return Err("[sync_scheduler] project_path must not be empty".to_string());
-        }
-        let project_for_check = project.clone();
-        let (enabled, interval) =
-            crate::panic_guard::run_guarded_blocking("sync_scheduler_start", move || {
-                crate::fs_scope::assert_path(&project_for_check, crate::fs_scope::Access::Write)?;
-                let file = load_config_file(&project_for_check)?;
-                if let Some(ref cfg) = file {
-                    super::sync_target_config::validate_config_file(cfg)?;
-                    if cfg.is_local() {
-                        if let Some(ref local) = cfg.local {
-                            let local_root = super::sync_target_local::validate_local_config(
-                                local,
-                                &cfg.credential_ref,
-                            )?;
-                            super::sync_target_local::assert_local_target_scope(
-                                &local_root,
-                                crate::fs_scope::Access::Write,
-                            )?;
-                        }
-                    }
-                }
-                let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
-                if !enabled {
-                    return Err(
-                        "[sync_scheduler] the global sync switch is off; enable it before starting the scheduler"
-                            .to_string(),
-                    );
-                }
-                let interval = interval_minutes
-                    .map(normalize_interval)
-                    .unwrap_or_else(|| configured_interval(file.as_ref()));
-                Ok::<_, String>((enabled, interval))
-            })
-            .await?;
-
-        let generation = {
-            let mut inner = state.lock();
-            inner.generation += 1;
-            inner.running = true;
-            inner.project_path = Some(project.clone());
-            inner.device_id = device_id.clone();
-            inner.interval_minutes = interval;
-            inner.next_run_at = Some(now_plus_minutes(interval));
-            inner.last_outcome = None;
-            inner.generation
-        };
-        state.wake.notify_waiters();
-
-        let task_state = state.clone_handle();
-        tauri::async_runtime::spawn(scheduler_loop(
-            app, task_state, project, device_id, interval, generation,
-        ));
-
-        let inner = state.lock();
-        Ok(status_of(&inner, enabled))
+        let is_window_open: WindowOpenCheck = Arc::new(move || window_open(&app));
+        sync_scheduler_start_inner(
+            is_window_open,
+            &state,
+            project_path,
+            device_id,
+            interval_minutes,
+        )
+        .await
     })
     .await
 }
@@ -876,6 +901,9 @@ impl SyncSchedulerState {
 #[cfg(test)]
 #[path = "sync_scheduler_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+use tests::{scheduler_loop_with_sleep, scheduler_step};
 
 #[cfg(test)]
 #[path = "sync_scheduler_w3b_tests.rs"]
