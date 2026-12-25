@@ -12,11 +12,18 @@
  *      gracefully to bounded-concurrency single-text embedding and still populate the cache.
  */
 
-import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 import { getHttpFetch } from "@/lib/tauri-fetch"
+import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { normalizeMatryoshkaVector, resolveEmbeddingTargetDim } from "@/lib/vector-index-filter"
 import type { EmbeddingConfig } from "@/types/app-config"
+import {
+  isDashScopeEmbeddingUrl,
+  isGoogleEmbeddingUrl,
+  isValidEmbeddingVector,
+  resolveEmbeddingOfflineMode,
+  resolveOpenAiEmbeddingUrl,
+} from "./embedding-http-attempt"
 
 const MAX_EMBEDDING_CACHE_ENTRIES = 256
 const FALLBACK_CONCURRENCY = 3
@@ -39,17 +46,12 @@ export function getEmbeddingBatchCacheSize(): number {
   return embeddingLruCache.size
 }
 
-function resolveBatchUrl(endpoint: string): string {
-  const trimmed = endpoint.trim().replace(/\/+$/, "")
-  return /\/embeddings$/i.test(trimmed) ? trimmed : `${trimmed}/embeddings`
-}
-
 function supportsOpenAiBatchInput(cfg: EmbeddingConfig): boolean {
   const endpoint = cfg.endpoint.toLowerCase()
-  if (endpoint.includes("generativelanguage.googleapis.com") || endpoint.includes("embedcontent")) {
+  if (isGoogleEmbeddingUrl(cfg.endpoint) || endpoint.includes("embedcontent")) {
     return false
   }
-  if (endpoint.includes("dashscope.aliyuncs.com") && endpoint.includes("/embeddings/")) {
+  if (isDashScopeEmbeddingUrl(cfg.endpoint)) {
     return false
   }
   return true
@@ -78,16 +80,14 @@ function writeCache(key: string, vec: number[]): void {
   embeddingLruCache.set(key, vec)
 }
 
-function isValidVec(value: unknown): value is number[] {
-  return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "number" && Number.isFinite(v))
-}
-
 async function runBatchHttpPost(
   missTexts: readonly string[],
   cfg: EmbeddingConfig,
   options?: FetchEmbeddingsBatchOptions,
 ): Promise<Map<number, number[]>> {
   const out = new Map<number, number[]>()
+  const targetUrl = resolveOpenAiEmbeddingUrl(cfg.endpoint)
+  await ensureCloudAiConsentForUrl(targetUrl)
   const controller = new AbortController()
   const timeoutMs = options?.timeoutMs ?? BATCH_TIMEOUT_MS
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
@@ -101,7 +101,7 @@ async function runBatchHttpPost(
     const body = dim !== undefined
       ? { model: cfg.model, input: missTexts, dimensions: dim }
       : { model: cfg.model, input: missTexts }
-    const resp = await httpFetch(resolveBatchUrl(cfg.endpoint), {
+    const resp = await httpFetch(targetUrl, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -113,12 +113,15 @@ async function runBatchHttpPost(
     for (let i = 0; i < payload.data.length; i += 1) {
       const row = payload.data[i]
       const idx = typeof row?.index === "number" ? row.index : i
-      if (idx >= 0 && idx < missTexts.length && isValidVec(row?.embedding)) {
+      if (idx >= 0 && idx < missTexts.length && isValidEmbeddingVector(row?.embedding)) {
         out.set(idx, normalizeMatryoshkaVector(row.embedding, dim))
       }
     }
     return out
   } catch (err) {
+    if (err instanceof CloudAiConsentDeclinedError) {
+      throw err
+    }
     logger.warn("EmbeddingBatch", "batch POST /embeddings failed, falling back to bounded single requests", {
       count: missTexts.length,
       error: toErrorMessage(err),
@@ -144,7 +147,7 @@ export async function runBoundedEmbeddingFallback(
         const idx = cursor
         cursor += 1
         const vec = await resolver(texts[idx]!)
-        if (!signal?.aborted && isValidVec(vec)) results[idx] = vec
+        if (!signal?.aborted && isValidEmbeddingVector(vec)) results[idx] = vec
       }
     }),
   )
@@ -193,10 +196,7 @@ function writeResolvedVector(
 }
 
 function isBatchRequestSkipped(cfg: EmbeddingConfig, options?: FetchEmbeddingsBatchOptions): boolean {
-  const isOffline =
-    options?.offlineMode ??
-    (isNovelHostPortsRegistered() ? (getNovelHostPorts().wikiStore?.getState().offlineMode ?? false) : false)
-  return isOffline || !cfg.endpoint || !cfg.model || Boolean(options?.signal?.aborted)
+  return resolveEmbeddingOfflineMode(options?.offlineMode) || !cfg.endpoint || !cfg.model || Boolean(options?.signal?.aborted)
 }
 
 export async function fetchEmbeddingsBatch(
@@ -210,9 +210,31 @@ export async function fetchEmbeddingsBatch(
   const { out, uniqueMisses, missIndicesByText } = partitionCacheHitsAndMisses(texts, cfg)
   if (uniqueMisses.length === 0) return out
 
-  const resolvedByMiss = supportsOpenAiBatchInput(cfg)
-    ? await runBatchHttpPost(uniqueMisses, cfg, options)
-    : new Map<number, number[]>()
+  const useOpenAiBatch = supportsOpenAiBatchInput(cfg)
+  const consentUrl = useOpenAiBatch ? resolveOpenAiEmbeddingUrl(cfg.endpoint) : cfg.endpoint
+  try {
+    await ensureCloudAiConsentForUrl(consentUrl)
+  } catch (err) {
+    if (err instanceof CloudAiConsentDeclinedError) {
+      logger.info("EmbeddingBatch", "cloud AI consent declined; skipping batch embedding", {
+        endpointHost: err.endpointHost,
+      })
+      return out
+    }
+    throw err
+  }
+
+  let resolvedByMiss: Map<number, number[]>
+  try {
+    resolvedByMiss = useOpenAiBatch
+      ? await runBatchHttpPost(uniqueMisses, cfg, options)
+      : new Map<number, number[]>()
+  } catch (err) {
+    if (err instanceof CloudAiConsentDeclinedError) {
+      return out
+    }
+    throw err
+  }
 
   const fallbackTexts: string[] = []
   for (let m = 0; m < uniqueMisses.length; m += 1) {

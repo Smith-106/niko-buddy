@@ -26,7 +26,7 @@ export { buildMainControlProviderGapActivity, buildMaxRoundsContinuationGoal, re
 export type { MainControlProviderGap, MainControlProviderGapKind } from "./main-control-helpers"
 export { MAIN_CONTROL_HARD_REDLINES, applyAutonomyModeToTool, redactSecretFields, resolveStewardActionPermission, resolveStewardPermission } from "./main-control-steward-policy"
 export type { MainControlHardRedline, StewardRiskTier } from "./main-control-steward-policy"
-export { ALL_STEWARD_COVERED_VIEWS, STEWARD_VIEW_CAPABILITY_MAP, createUiNavigateTool, isValidStewardView } from "./main-control-steward-registry"
+export { ALL_STEWARD_COVERED_VIEWS, STEWARD_VIEW_CAPABILITY_MAP, createUiNavigateTool, isValidSettingsCategory, isValidStewardView } from "./main-control-steward-registry"
 export type { StewardDomainId, StewardViewCapability, UiNavigateToolDeps } from "./main-control-steward-registry"
 export { cancelStewardJob, getStewardJob, listStewardJobs, resetStewardJobs, startStewardJob, subscribeStewardJobs } from "./main-control-job-hub"
 export type { StartStewardJobInput, StewardJobKind, StewardJobRecord, StewardJobStatus } from "./main-control-job-hub"

@@ -12,7 +12,7 @@ import {
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
 import { NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
-import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "./privacy-consent"
+import { CloudAiConsentDeclinedError, ensureCloudAiConsentForProvider } from "./privacy-consent"
 import {
   fetchWithBrowserFallback,
   readResponseErrorDetail,
@@ -27,9 +27,9 @@ import {
   isReasoningDisabled,
   isReasoningOnlyResponseError,
   tryBuildUnsupportedReasoningEffortFallbackBody,
-  withReasoningDisabled,
 } from "./reasoning-retry"
-import { detectLocalCliConfig, resolveRuntimeLocalCliConfig } from "./local-cli-config"
+import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
+import { executeCliFailoverStream, executeReasoningFallbackStream } from "./llm-stream-resilience"
 import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
@@ -428,55 +428,15 @@ async function streamChatWithReasoningFallback(
   signal?: AbortSignal,
   requestOverrides?: ResilientRequestOverrides,
 ): Promise<void> {
-  const capturedReasoningOnly: Error[] = []
-  const firstPassCallbacks: StreamCallbacks = {
-    ...callbacks,
-    onError: (error) => {
-      // 拦截 reasoning-only 错误供降级决策；其余错误立即转发。
-      if (shouldRetryWithoutReasoning(error, config, requestOverrides) && capturedReasoningOnly.length === 0) {
-        capturedReasoningOnly.push(error)
-        return
-      }
-      callbacks.onError(error)
-    },
-  }
-  await streamChatHeld(config, messages, firstPassCallbacks, signal, requestOverrides)
-
-  if (capturedReasoningOnly.length === 0) return
-
-  callbacks.onStatus?.("模型仅输出思考内容未生成正文，已自动关闭思考重试一次")
-  const retryErrors: Error[] = []
-  let retryContentChars = 0
-  let retryDoneFired = false
-  try {
-    await streamChatHeld(
-      config,
-      messages,
-      {
-        ...callbacks,
-        onToken: (token) => { retryContentChars += token.length; callbacks.onToken(token) },
-        onError: (error) => { retryErrors.push(error) },
-        onDone: () => { retryDoneFired = true },
-      },
-      signal,
-      withReasoningDisabled(requestOverrides),
-    )
-  } catch (err) {
-    retryErrors.push(err instanceof Error ? err : new Error(String(err)))
-  }
-  const retryError = retryErrors[0]
-  if (retryError) {
-    callbacks.onError(
-      new Error(`${retryError.message}（注：已自动关闭思考重试一次仍失败。）`),
-    )
-  } else if (retryContentChars > 0 && retryDoneFired) {
-    // 重试成功产出正文——透传 onDone（onToken 已实时转发）。
-    callbacks.onDone()
-  } else {
-    // 重试未报错但也没有产出正文（空流/静默失败）——转发原始错误，
-    // 避免用户看到“成功”却无内容。
-    callbacks.onError(capturedReasoningOnly[0])
-  }
+  await executeReasoningFallbackStream({
+    config,
+    messages,
+    callbacks,
+    signal,
+    requestOverrides,
+    shouldRetry: (error) => shouldRetryWithoutReasoning(error, config, requestOverrides),
+    runPass: streamChatHeld,
+  })
 }
 
 export interface StreamChatFailoverOptions {
@@ -512,81 +472,22 @@ export async function streamChatWithFailover(
   options?: StreamChatFailoverOptions,
 ): Promise<void> {
   const failoverEnabled = options?.failoverEnabled ?? config.claudeCliFailoverEnabled ?? false
-  // Captured in an array: TS flow analysis ignores closure assignments to
-  // let bindings, which would wrongly narrow them to null at the read site.
-  const capturedUnreachable: Error[] = []
-  const firstPassCallbacks: StreamCallbacks = {
-    ...callbacks,
-    onError: (error) => {
-      // Hold endpoint-unreachable errors instead of forwarding: the failover
-      // decision below needs them. Everything else forwards immediately.
-      if (isEndpointUnreachableError(error) && capturedUnreachable.length === 0) {
-        capturedUnreachable.push(error)
-        return
-      }
-      callbacks.onError(error)
-    },
-  }
-  await streamChat(config, messages, firstPassCallbacks, signal, requestOverrides)
-
-  const unreachableError = capturedUnreachable[0]
-  if (!unreachableError) return
-
-  if (!failoverEnabled || config.provider === "claude-code") {
-    callbacks.onError(unreachableError)
-    return
-  }
-
-  let detected: Awaited<ReturnType<typeof detectLocalCliConfig>> = null
-  try {
-    detected = await detectLocalCliConfig("claude-code")
-  } catch {
-    detected = null
-  }
-  if (!detected?.installed) {
-    logger.warn("llm-client", "Failover to claude-code CLI unavailable; CLI not detected", {
-      provider: config.provider,
-      model: config.model,
-    })
-    callbacks.onError(
-      new Error(
-        `${unreachableError.message}（已开启"自动切换 Claude 重试"，但未检测到可用的 claude 命令行。` +
-        `请在设置中确认 claude 命令已安装后重试，或直接切换模型。）`,
-      ),
-    )
-    return
-  }
-
-  logger.warn("llm-client", "Primary endpoint unreachable; failing over to claude-code CLI", {
-    fromProvider: config.provider,
-    toProvider: "claude-code",
-    model: config.model,
+  await executeCliFailoverStream({
+    config,
+    messages,
+    callbacks,
+    signal,
+    requestOverrides,
+    failoverEnabled,
+    isUnreachable: isEndpointUnreachableError,
+    runStream: streamChat,
   })
-  callbacks.onStatus?.("主接口不可达，已自动切换到 Claude 主模型重试")
-  const capturedFailover: Error[] = []
-  try {
-    await streamChat(
-      { ...config, provider: "claude-code" },
-      messages,
-      { ...callbacks, onError: (error) => { capturedFailover.push(error) } },
-      signal,
-      requestOverrides,
-    )
-  } catch (err) {
-    capturedFailover.push(err instanceof Error ? err : new Error(String(err)))
-  }
-  const failoverError = capturedFailover[0]
-  if (failoverError) {
-    callbacks.onError(
-      new Error(`${failoverError.message}（注：主接口已探测确认不可达，以上为切换 Claude 主模型重试后的结果。）`),
-    )
-  }
 }
 
 interface HttpResilienceContext {
   runtimeConfig: LlmConfig; providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
   messages: import("./llm-providers").ChatMessage[]; promptLimitTokens?: number; timeoutMs: number
-  signal?: AbortSignal; combinedSignal?: AbortSignal; isTimeoutFired: () => boolean; strictScopeKey: string
+  signal?: AbortSignal; combinedSignal?: AbortSignal; streamIdleSignal?: AbortSignal; isTimeoutFired: () => boolean; strictScopeKey: string
   capacityLimit?: number; slotHandle: SlotHandle
   buildRequestInit: (nextMessages: import("./llm-providers").ChatMessage[]) => RequestInit
   sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
@@ -770,6 +671,8 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
           capacityLimit: ctx.capacityLimit,
           signal: ctx.signal,
           combinedSignal: ctx.combinedSignal,
+          streamIdleSignal: ctx.streamIdleSignal,
+          combineAbortSignals: (a, b) => combineAbortSignals(a, b) ?? a,
           slotHandle: ctx.slotHandle,
           onError: ctx.onError,
           makeRequestCancelledError,
@@ -1085,6 +988,11 @@ async function streamChatHeld(
 
   const providerReg = defaultRegistry.get(runtimeConfig.provider)
   if (providerReg?.streamSubprocess) {
+    try {
+      await ensureCloudAiConsentForProvider(runtimeConfig.provider)
+    } catch (err) {
+      return await reportStreamSetupError(onError, telemetry.recordMetric, err)
+    }
     const wrappedCallbacks = wrapCliTelemetryCallbacks(callbacks, onError, telemetry.markFirstResponse, telemetry.updateUsage)
     try {
       return await providerReg.streamSubprocess(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides, streamChat)
@@ -1096,6 +1004,8 @@ async function streamChatHeld(
   let mutableRuntimeConfig = runtimeConfig
   if (providerReg?.prepareRuntimeConfig) {
     try {
+      // SPEC-002：先完成云端 CLI 知情同意校验，再拉起 cursor-api-proxy 等本地中转进程。
+      await ensureCloudAiConsentForProvider(mutableRuntimeConfig.provider)
       mutableRuntimeConfig = await providerReg.prepareRuntimeConfig(mutableRuntimeConfig)
     } catch (err) {
       return await reportStreamSetupError(onError, telemetry.recordMetric, err)
@@ -1131,7 +1041,7 @@ async function streamChatHeld(
       return { method: "POST", headers, body: serialized, signal: timeoutGuard.combinedSignal }
     }
     const sendRequest = async (requestInit: RequestInit): Promise<Response> => {
-      await ensureCloudAiConsentForUrl(providerConfig.url)
+      await ensureCloudAiConsentForProvider(mutableRuntimeConfig.provider, providerConfig.url)
       return sendRequestWithRetries(
         {
           url: providerConfig.url, capacityLimit, signal, combinedSignal: timeoutGuard.combinedSignal,
@@ -1148,7 +1058,7 @@ async function streamChatHeld(
     const response = await executeHttpRequestWithResilience({
       runtimeConfig: mutableRuntimeConfig, providerConfig, messages,
       promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
-      timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired, strictScopeKey,
+      timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, streamIdleSignal: streamIdleController.signal, isTimeoutFired: timeoutGuard.isTimeoutFired, strictScopeKey,
       capacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
     })
     if (!response) return

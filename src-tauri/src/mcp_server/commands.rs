@@ -71,12 +71,13 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
         )
         .await?;
         let tokens_for_sync = migrated_from_legacy.then(|| tokens.clone());
+        let target_port = handle.configured_port();
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
         let server = start_with_clipper_auth(
             app,
             bridge.inner().clone(),
             trusted_workspaces.inner().clone(),
-            DEFAULT_PORT,
+            target_port,
             tokens,
             None,
             Some(clipper_token),
@@ -234,6 +235,21 @@ pub async fn mcp_server_stop(handle: tauri::State<'_, McpServerHandle>) -> Resul
     .await
 }
 
+fn build_status_snapshot(handle: &McpServerHandle) -> McpServerStatus {
+    let port = handle.port();
+    let effective_port = port.unwrap_or_else(|| handle.configured_port());
+    let tool_names = tools::cached_tool_names();
+    McpServerStatus {
+        running: port.is_some(),
+        port,
+        tool_count: tool_names.len(),
+        tools: tool_names.to_vec(),
+        scope: handle.scope().unwrap_or(session::SessionScope::Read),
+        sessions: handle.sessions(),
+        endpoint: format!("http://127.0.0.1:{effective_port}/mcp"),
+    }
+}
+
 /// 查询服务端状态。
 #[tauri::command]
 pub async fn mcp_server_status(
@@ -241,17 +257,378 @@ pub async fn mcp_server_status(
 ) -> Result<McpServerStatus, String> {
     crate::panic_guard::run_guarded_async("mcp_server_status", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let port = handle.port();
-        let tool_names = tools::cached_tool_names();
-        Ok(McpServerStatus {
-            running: port.is_some(),
-            port,
-            tool_count: tool_names.len(),
-            tools: tool_names.to_vec(),
-            scope: handle.scope().unwrap_or(session::SessionScope::Read),
-            sessions: handle.sessions(),
-            endpoint: format!("http://127.0.0.1:{}/mcp", port.unwrap_or(DEFAULT_PORT)),
+        Ok(build_status_snapshot(&handle))
+    })
+    .await
+}
+
+struct PortSwitchOutcome {
+    previous_port: u16,
+    port: u16,
+    antigravity_config_synced: bool,
+    status: McpServerStatus,
+}
+
+async fn switch_mcp_server_port_inner<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: &McpServerHandle,
+    bridge: state_bridge::StateBridgeState,
+    trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
+    port: u16,
+    sync_antigravity: bool,
+    deferred_old_stop: Option<std::time::Duration>,
+) -> Result<PortSwitchOutcome, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let valid_port = validate_configurable_port(port)?;
+    use tauri::Manager;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+
+    let _lifecycle = handle.lifecycle.lock().await;
+    let running_port = handle.port();
+    let previous_port = running_port.unwrap_or_else(|| handle.configured_port());
+
+    if let Some(current_port) = running_port {
+        if current_port == valid_port {
+            let dir_clone = app_data_dir.clone();
+            crate::panic_guard::run_guarded_blocking("mcp_server_set_port_write", move || {
+                write_persisted_port(&dir_clone, valid_port)
+            })
+            .await?;
+            handle.set_configured_port_memory(valid_port);
+            return Ok(PortSwitchOutcome {
+                previous_port: current_port,
+                port: valid_port,
+                antigravity_config_synced: false,
+                status: build_status_snapshot(handle),
+            });
+        }
+
+        let active_scope = handle.scope().unwrap_or(session::SessionScope::Read);
+        let tokens = if let Some(live) = handle.current_tokens() {
+            live
+        } else {
+            let (ensured, _) = crate::panic_guard::run_guarded_blocking(
+                "mcp_server_set_port_ensure_tokens",
+                auth::ensure_profile_tokens,
+            )
+            .await?;
+            ensured
+        };
+        let clipper_token = crate::panic_guard::run_guarded_blocking(
+            "mcp_server_set_port_ensure_clipper_token",
+            auth::load_or_create_clipper_token,
+        )
+        .await?;
+
+        // 先绑定新端口，成功后再落盘并替换旧监听，避免目标端口冲突时中断现有健康服务。
+        let next_server = start_with_clipper_auth(
+            app,
+            bridge,
+            trusted_workspaces,
+            valid_port,
+            tokens.clone(),
+            None,
+            Some(clipper_token),
+            active_scope,
+        )
+        .await?;
+
+        let dir_clone = app_data_dir.clone();
+        if let Err(err) =
+            crate::panic_guard::run_guarded_blocking("mcp_server_set_port_write", move || {
+                write_persisted_port(&dir_clone, valid_port)
+            })
+            .await
+        {
+            next_server.stop();
+            return Err(err);
+        }
+
+        handle.set_configured_port_memory(valid_port);
+        match deferred_old_stop {
+            Some(delay) => handle.swap_with_deferred_stop(next_server, delay),
+            None => handle.replace(Some(next_server)),
+        }
+        let mut antigravity_config_synced = false;
+        if sync_antigravity {
+            match antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
+                valid_port, tokens,
+            )
+            .await
+            {
+                Ok(synced) => antigravity_config_synced = synced,
+                Err(err) => {
+                    log::warn!(
+                        "[mcp_server] port switched to 127.0.0.1:{valid_port}, but best-effort Antigravity mcp_config.json sync failed: {err}"
+                    );
+                }
+            }
+        }
+        log::info!(
+            "[mcp_server] switched listening port from 127.0.0.1:{current_port} to 127.0.0.1:{valid_port} (scope={active_scope:?})"
+        );
+        return Ok(PortSwitchOutcome {
+            previous_port: current_port,
+            port: valid_port,
+            antigravity_config_synced,
+            status: build_status_snapshot(handle),
+        });
+    }
+
+    let dir_clone = app_data_dir.clone();
+    crate::panic_guard::run_guarded_blocking("mcp_server_set_port_write", move || {
+        write_persisted_port(&dir_clone, valid_port)
+    })
+    .await?;
+    handle.set_configured_port_memory(valid_port);
+    log::info!(
+        "[mcp_server] configured listening port updated to 127.0.0.1:{valid_port} (stopped)"
+    );
+    Ok(PortSwitchOutcome {
+        previous_port,
+        port: valid_port,
+        antigravity_config_synced: false,
+        status: build_status_snapshot(handle),
+    })
+}
+
+/// 供 `setup_app` 在显式传入 `--mcp-autostart` / `NIKO_BUDDY_MCP_AUTOSTART=1` 时调用的自动启动入口。
+/// 严格尊重 App Lock 与 `read / settings / project` 权限边界，失败仅记录告警、不阻塞应用启动。
+pub async fn autostart_from_startup_config<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    scope: session::SessionScope,
+) {
+    if matches!(
+        scope,
+        session::SessionScope::Full | session::SessionScope::Auto
+    ) {
+        log::warn!(
+            "[mcp_server] startup autostart refused for privileged scope={scope:?} (only read/settings/project allowed)"
+        );
+        return;
+    }
+    if let Err(err) = crate::app_lock::require_unlocked_async().await {
+        log::info!("[mcp_server] startup autostart skipped while app is locked: {err}");
+        return;
+    }
+    use tauri::Manager;
+    let Some(handle) = app.try_state::<McpServerHandle>() else {
+        log::warn!("[mcp_server] startup autostart skipped: McpServerHandle not managed");
+        return;
+    };
+    let Some(bridge) = app.try_state::<state_bridge::StateBridgeState>() else {
+        log::warn!("[mcp_server] startup autostart skipped: StateBridgeState not managed");
+        return;
+    };
+    let Some(trusted) = app.try_state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>() else {
+        log::warn!("[mcp_server] startup autostart skipped: TrustedWorkspacesStore not managed");
+        return;
+    };
+    let _lifecycle = handle.lifecycle.lock().await;
+    if handle.port().is_some() {
+        return;
+    }
+    let tokens = match crate::panic_guard::run_guarded_blocking(
+        "mcp_server_autostart_ensure_tokens",
+        auth::ensure_profile_tokens,
+    )
+    .await
+    {
+        Ok((tokens, _)) => tokens,
+        Err(err) => {
+            log::warn!("[mcp_server] startup autostart failed to ensure bearer tokens: {err}");
+            return;
+        }
+    };
+    let clipper_token = match crate::panic_guard::run_guarded_blocking(
+        "mcp_server_autostart_ensure_clipper_token",
+        auth::load_or_create_clipper_token,
+    )
+    .await
+    {
+        Ok(tok) => tok,
+        Err(err) => {
+            log::warn!("[mcp_server] startup autostart failed to ensure clipper token: {err}");
+            return;
+        }
+    };
+    let target_port = handle.configured_port();
+    let source = handle.port_source();
+    match start_with_clipper_auth(
+        app.clone(),
+        bridge.inner().clone(),
+        trusted.inner().clone(),
+        target_port,
+        tokens,
+        None,
+        Some(clipper_token),
+        scope,
+    )
+    .await
+    {
+        Ok(server) => {
+            let bound = server.port;
+            handle.replace(Some(server));
+            log::info!(
+                "[mcp_server] autostarted on http://127.0.0.1:{bound}/mcp (scope={}, port_source={})",
+                scope.as_str(),
+                source.as_str()
+            );
+        }
+        Err(err) => {
+            log::warn!(
+                "[mcp_server] startup autostart failed to bind 127.0.0.1:{target_port}: {err}"
+            );
+        }
+    }
+}
+
+/// 运行时无关的 MCP 控制后端实现，供 `mcp.set_port`、`mcp.sync_client_config` 与 `app.status` 调用。
+pub(super) struct AppHandleMcpControlBackend<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
+}
+
+impl<R: tauri::Runtime> AppHandleMcpControlBackend<R> {
+    pub(super) fn new(app: tauri::AppHandle<R>) -> Self {
+        Self { app }
+    }
+}
+
+impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<R> {
+    fn port_source(&self) -> startup_config::McpPortSource {
+        use tauri::Manager;
+        self.app
+            .try_state::<McpServerHandle>()
+            .map(|h| h.port_source())
+            .unwrap_or_default()
+    }
+
+    fn set_port(
+        &self,
+        port: u16,
+        sync_antigravity_config: bool,
+    ) -> tools::ToolFuture<'static, Result<Value, ToolError>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            use tauri::Manager;
+            let handle = app
+                .try_state::<McpServerHandle>()
+                .ok_or_else(|| ToolError::internal("MCP 服务端句柄未就绪"))?;
+            let bridge = app
+                .try_state::<state_bridge::StateBridgeState>()
+                .ok_or_else(|| ToolError::internal("MCP 状态桥未就绪"))?;
+            let trusted = app
+                .try_state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>()
+                .ok_or_else(|| ToolError::internal("受信任工作区存储未就绪"))?;
+            let outcome = switch_mcp_server_port_inner(
+                app.clone(),
+                handle.inner(),
+                bridge.inner().clone(),
+                trusted.inner().clone(),
+                port,
+                sync_antigravity_config,
+                Some(std::time::Duration::from_millis(150)),
+            )
+            .await
+            .map_err(ToolError::internal)?;
+            Ok(json!({
+                "previousPort": outcome.previous_port,
+                "port": outcome.port,
+                "endpoint": outcome.status.endpoint,
+                "persisted": true,
+                "portSource": handle.port_source().as_str(),
+                "antigravityConfigSynced": outcome.antigravity_config_synced,
+                "reconnectRequired": outcome.previous_port != outcome.port,
+            }))
         })
+    }
+
+    fn sync_client_config(
+        &self,
+        profile: session::ToolProfile,
+        dual_profile: bool,
+        compact: bool,
+    ) -> tools::ToolFuture<'static, Result<Value, ToolError>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            crate::app_lock::require_unlocked_async()
+                .await
+                .map_err(ToolError::internal)?;
+            use tauri::Manager;
+            let handle = app
+                .try_state::<McpServerHandle>()
+                .ok_or_else(|| ToolError::internal("MCP 服务端句柄未就绪"))?;
+            let active_port = handle.port().unwrap_or_else(|| handle.configured_port());
+            let result = write_antigravity_config_with_handle(
+                handle.inner(),
+                Some(profile.as_str().to_string()),
+                Box::new(move |port, parsed_profile| {
+                    crate::panic_guard::run_guarded("mcp_sync_client_config", || {
+                        let home = crate::commands::local_cli_config::resolve_home_dir()
+                            .ok_or_msg("Unable to resolve user home directory")?;
+                        let config_path =
+                            home.join(".gemini").join("config").join("mcp_config.json");
+                        let (tokens, _migrated) = auth::ensure_profile_tokens()?;
+                        if dual_profile {
+                            write_dual_profile_antigravity_mcp_config_to_path_with_options(
+                                &home,
+                                &config_path,
+                                port,
+                                &tokens,
+                                compact,
+                            )
+                        } else {
+                            write_antigravity_mcp_config_to_path_with_options(
+                                &home,
+                                &config_path,
+                                port,
+                                parsed_profile,
+                                &tokens,
+                                compact,
+                            )
+                        }
+                    })
+                }),
+            )
+            .await
+            .map_err(ToolError::internal)?;
+            let mut val = serde_json::to_value(result)
+                .map_err(|e| ToolError::internal(format!("serialize sync result failed: {e}")))?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("port".to_string(), json!(active_port));
+            }
+            Ok(val)
+        })
+    }
+}
+
+/// 修改并持久化本地回环 MCP 监听端口（严格限制 127.0.0.1 与 1024..=65535）。
+///
+/// 事务性保障：服务端处于运行态且切换至新端口时，先尝试绑定新端口，
+/// 绑定与持久化全部成功后才原子切换并停止旧监听；若新端口已被占用，旧运行实例与既有配置保持完好。
+#[tauri::command]
+pub async fn mcp_server_set_port<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: tauri::State<'_, McpServerHandle>,
+    bridge: tauri::State<'_, state_bridge::StateBridgeState>,
+    trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+    port: u16,
+) -> Result<McpServerStatus, String> {
+    crate::panic_guard::run_guarded_async("mcp_server_set_port", async move {
+        let outcome = switch_mcp_server_port_inner(
+            app,
+            handle.inner(),
+            bridge.inner().clone(),
+            trusted_workspaces.inner().clone(),
+            port,
+            true,
+            None,
+        )
+        .await?;
+        Ok(outcome.status)
     })
     .await
 }
@@ -412,7 +789,7 @@ pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
         crate::app_lock::require_unlocked_async().await?;
         let _lifecycle = handle.lifecycle.lock().await;
-        let port = handle.port().unwrap_or(DEFAULT_PORT);
+        let port = handle.port().unwrap_or_else(|| handle.configured_port());
         let tokens = crate::panic_guard::run_guarded_blocking(
             "mcp_server_rotate_token",
             auth::rotate_profile_tokens,
@@ -581,11 +958,17 @@ pub async fn mcp_clipper_allowed_extensions_get<R: tauri::Runtime>(
             .path()
             .app_data_dir()
             .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        let slot = app
+            .try_state::<McpServerHandle>()
+            .map(|h| h.clipper_allowlist_slot());
         crate::panic_guard::run_guarded_blocking("mcp_clipper_allowed_extensions_get", move || {
-            Ok(
-                clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir)
-                    .list(),
-            )
+            let store = match slot {
+                Some(s) => McpServerHandle::shared_clipper_allowlist_from_slot(&s, &app_data_dir),
+                None => std::sync::Arc::new(
+                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir),
+                ),
+            };
+            Ok(store.list())
         })
         .await
     })
@@ -606,11 +989,12 @@ pub async fn mcp_clipper_allowed_extensions_add<R: tauri::Runtime>(
             .path()
             .app_data_dir()
             .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        let slot = handle.clipper_allowlist_slot();
         let updated = crate::panic_guard::run_guarded_blocking(
             "mcp_clipper_allowed_extensions_add",
             move || {
                 let store =
-                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir);
+                    McpServerHandle::shared_clipper_allowlist_from_slot(&slot, &app_data_dir);
                 store.add_id(&extension_id)
             },
         )
@@ -635,11 +1019,12 @@ pub async fn mcp_clipper_allowed_extensions_remove<R: tauri::Runtime>(
             .path()
             .app_data_dir()
             .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+        let slot = handle.clipper_allowlist_slot();
         let updated = crate::panic_guard::run_guarded_blocking(
             "mcp_clipper_allowed_extensions_remove",
             move || {
                 let store =
-                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir);
+                    McpServerHandle::shared_clipper_allowlist_from_slot(&slot, &app_data_dir);
                 store.remove_id(&extension_id)
             },
         )

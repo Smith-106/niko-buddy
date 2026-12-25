@@ -393,4 +393,37 @@ describe("AppLockOverlay — 提交流程", () => {
     expect(mocks.lockAppNow).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
   });
+
+  it("SEC-03: reports lock state transitions via onLockStateChange and shields background shortcuts while locked", async () => {
+    const onLockStateChange = vi.fn();
+    const bgKeySpy = vi.fn();
+    window.addEventListener("keydown", bgKeySpy);
+    mocks.verifyPassphrase.mockResolvedValueOnce(true);
+    try {
+      render(
+        <AppLockOverlay initialState="locked" onLockStateChange={onLockStateChange} />,
+      );
+      expect(onLockStateChange).toHaveBeenLastCalledWith(true);
+
+      // Ctrl+K / Ctrl+S on window must be intercepted before reaching background listeners
+      const shortcutEv = new KeyboardEvent("keydown", {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(shortcutEv);
+      expect(shortcutEv.defaultPrevented).toBe(true);
+      expect(bgKeySpy).not.toHaveBeenCalled();
+
+      // Unlocking notifies false and removes key shield
+      fireEvent.change(screen.getByTestId("app-lock-input"), { target: { value: "passok12" } });
+      fireEvent.click(screen.getByTestId("app-lock-unlock"));
+      await waitFor(() => {
+        expect(onLockStateChange).toHaveBeenLastCalledWith(false);
+      });
+    } finally {
+      window.removeEventListener("keydown", bgKeySpy);
+    }
+  });
 });

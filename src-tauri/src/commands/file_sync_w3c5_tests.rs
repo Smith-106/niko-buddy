@@ -997,7 +997,7 @@ fn w3c10_live_watcher_corrupt_rescan_queue_and_remaining_zero() {
     let live_root = tmp.0.join("live");
     fs::create_dir_all(live_root.join("QM")).unwrap();
     fs::create_dir_all(live_root.join(".niko-buddy")).unwrap();
-    let (watcher, _wroot, _wq) = start_project_file_watcher_blocking(
+    let (watcher, _wroot, _wq, _gen) = start_project_file_watcher_blocking(
         app.handle(),
         "p-w3c10-live",
         &live_root.to_string_lossy(),

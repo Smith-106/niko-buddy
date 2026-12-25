@@ -535,6 +535,23 @@ export function lightIssuesToReviewResults(
   })
 }
 
+const LABELED_STATE_DELTA_FENCE_RE = /\r?\n?```(?:json)?[ \t]*state[-_]?delta\b[\s\S]*?```[ \t]*/gi
+const STATE_DELTA_PAYLOAD_KEY_RE = /"(?:locationChanges|activeMentions|inventoryChanges|statusChanges)"/
+const UNLABELED_JSON_FENCE_RE = /\r?\n?```json\s*([\s\S]*?)```[ \t]*/gi
+
+/**
+ * 剥离草稿中由 Stage 3.7 嵌入的 state-delta 机器围栏，与 extractEmbeddedStateDeltaJson 共享同一识别规则。
+ * 供 Stage 6 润色在加锁与 P0 专名/语义守恒比对前构建一致的纯正文基线。
+ */
+export function stripEmbeddedStateDeltaFence(draft: string): string {
+  if (!draft) return draft
+  let stripped = draft.replace(LABELED_STATE_DELTA_FENCE_RE, "")
+  stripped = stripped.replace(UNLABELED_JSON_FENCE_RE, (full, body: string) =>
+    STATE_DELTA_PAYLOAD_KEY_RE.test(body) ? "" : full,
+  )
+  return stripped
+}
+
 /**
  * Pull optional embedded StateDelta JSON from draft:
  * - fenced block marked state-delta / statedelta
@@ -548,7 +565,7 @@ export function extractEmbeddedStateDeltaJson(draft: string): string | null {
   for (const m of fences) {
     const body = m[1]?.trim()
     if (!body) continue
-    if (/"(?:locationChanges|activeMentions|inventoryChanges|statusChanges)"/.test(body)) {
+    if (STATE_DELTA_PAYLOAD_KEY_RE.test(body)) {
       return body
     }
   }

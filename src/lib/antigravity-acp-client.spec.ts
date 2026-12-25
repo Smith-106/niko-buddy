@@ -10,6 +10,16 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }))
 
 import {
+  forkAntigravityAcpSession,
+  listAntigravityAcpSessions,
+  setAntigravityAcpMode,
+} from "./antigravity-acp-allround-client"
+import {
+  CloudAiConsentDeclinedError,
+  registerCloudAiConsentPromptHandler,
+  revokeCloudAiConsent,
+} from "@/lib/privacy-consent"
+import {
   ACP_ROLE_SLOTS,
   ANTIGRAVITY_ACP_EVENT_TOPIC,
   MCP_TOOL_PROFILES,
@@ -1100,5 +1110,39 @@ describe("antigravity-acp-client", () => {
       thoughtTokens: 45,
       totalTokens: 1425,
     })
+  })
+
+  it("SPEC-002: enforces fail-closed cloud AI consent before any ACP or subagent IPC", async () => {
+    revokeCloudAiConsent()
+    const unregister = registerCloudAiConsentPromptHandler(async () => false)
+    try {
+      await expect(connectAntigravityAcp({ cwd: "/book" })).rejects.toBeInstanceOf(
+        CloudAiConsentDeclinedError,
+      )
+      await expect(createAntigravityAcpSession("/book")).rejects.toBeInstanceOf(
+        CloudAiConsentDeclinedError,
+      )
+      await expect(loadAntigravityAcpSession("sess-1", "/book")).rejects.toBeInstanceOf(
+        CloudAiConsentDeclinedError,
+      )
+      await expect(
+        sendAntigravityAcpPrompt({ sessionId: "sess-1", text: "你好" }),
+      ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+      await expect(
+        runAntigravitySubagent({ task: "Audit continuity" }),
+      ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+      await expect(
+        setAntigravityAcpMode("sess-1", "architect"),
+      ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+      await expect(
+        listAntigravityAcpSessions("/book"),
+      ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+      await expect(
+        forkAntigravityAcpSession({ sessionId: "sess-1", cwd: "/book" }),
+      ).rejects.toBeInstanceOf(CloudAiConsentDeclinedError)
+      expect(invokeMock).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 })

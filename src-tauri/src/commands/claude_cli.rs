@@ -35,7 +35,7 @@ use tokio::process::{Child, Command};
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_emit::{next_line_with_flush, EmitBatcher};
+use super::cli_emit::{next_bounded_line_with_flush, BoundedNextLine, EmitBatcher};
 use super::cli_resolver::find_cli_command;
 use super::local_cli_config::{apply_local_cli_environment, cli_gate_target, LocalCliConfigInfo};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -488,7 +488,9 @@ async fn do_claude_cli_spawn_with_binary_dyn(
         working_dir: working_dir.as_path(),
     };
 
-    let child = match cmd.spawn() {
+    let stdin_payload = encode_claude_cli_stdin_payload(&input_mode, &turns)?;
+
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
             let launch_debug = debug_spec.build_lazy().await;
@@ -499,16 +501,15 @@ async fn do_claude_cli_spawn_with_binary_dyn(
         }
     };
 
-    let mut child = write_claude_cli_stdin(child, &input_mode, &turns, &debug_spec).await?;
-
+    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
     let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
     let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
 
-    // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
+    // RS-02: 先挂进程树并注册 child 与 stdout/stderr 消费者，再异步写 stdin，
+    // 彻底消除大 prompt (>64KB) 写满管道时的父子进程双向阻塞死锁，且写阶段可被 cancel/kill。
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
         state.jobs.lock().await.insert(stream_id.clone(), tree);
     }
-    // Register the child so `claude_cli_kill` can reach it.
     state.children.lock().await.insert(
         stream_id.clone(),
         RunningClaudeCli {
@@ -519,17 +520,38 @@ async fn do_claude_cli_spawn_with_binary_dyn(
 
     let saw_startup_output = Arc::new(AtomicBool::new(false));
     let startup_timed_out = Arc::new(AtomicBool::new(false));
+    let suppress_done = Arc::new(AtomicBool::new(false));
     spawn_claude_startup_timeout_task(state, &stream_id, &saw_startup_output, &startup_timed_out);
     spawn_claude_output_task_with_limit_dyn(
         state,
         emitter,
-        stream_id,
+        stream_id.clone(),
         Box::new(stdout),
         Box::new(stderr),
         saw_startup_output,
         startup_timed_out,
+        Arc::clone(&suppress_done),
         CLAUDE_STDOUT_LIMIT_BYTES,
     );
+
+    if let Err((phase, io_err)) = write_claude_stdin_bounded(stdin, &stdin_payload).await {
+        suppress_done.store(true, Ordering::SeqCst);
+        let tree = { state.jobs.lock().await.remove(&stream_id) };
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
+        let child_opt = state.children.lock().await.remove(&stream_id);
+        let launch_debug = debug_spec.build_lazy().await;
+        if let Some(running) = child_opt {
+            return Err(
+                collect_startup_io_failure(running.child, phase, io_err, &launch_debug).await,
+            );
+        }
+        return Err(append_launch_debug_context(
+            format!("Failed to {phase}: {io_err}"),
+            &launch_debug,
+        ));
+    }
 
     Ok(())
 }
@@ -545,6 +567,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     emitter: E,
     params: ClaudeCliSpawnParams,
 ) -> Result<(), String> {
+    crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
     // Build the turn list first (pure CPU): fast-fails empty/system-only requests before
     // binary lookup or blocking filesystem work, and folds system prompts into the first
     // user turn for compatibility across claude CLI versions.
@@ -595,6 +618,60 @@ fn build_claude_cli_turns(
     Ok((turns, input_mode))
 }
 
+const CLAUDE_STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const CLAUDE_EXIT_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLAUDE_MAX_SINGLE_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+fn encode_claude_cli_stdin_payload(
+    input_mode: &ClaudeCliInputMode,
+    turns: &[(String, Vec<serde_json::Value>)],
+) -> Result<Vec<u8>, String> {
+    match input_mode {
+        ClaudeCliInputMode::StreamJson => {
+            let mut payload = Vec::with_capacity(turns.len().saturating_mul(256));
+            for (role, content) in turns {
+                let event = serde_json::json!({
+                    "type": role,
+                    "message": {
+                        "role": role,
+                        "content": content,
+                    }
+                });
+                serde_json::to_writer(&mut payload, &event)
+                    .ctx("Failed to serialize claude stream-json turn")?;
+                payload.push(b'\n');
+            }
+            Ok(payload)
+        }
+        ClaudeCliInputMode::TextStdin(prompt) => Ok(prompt.as_bytes().to_vec()),
+    }
+}
+
+async fn write_claude_stdin_bounded<W: tokio::io::AsyncWrite + Unpin>(
+    mut stdin: W,
+    payload: &[u8],
+) -> Result<(), (&'static str, std::io::Error)> {
+    match tokio::time::timeout(CLAUDE_STDIN_WRITE_TIMEOUT, stdin.write_all(payload)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(("write to claude stdin", err)),
+        Err(_) => {
+            return Err((
+                "write to claude stdin",
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stdin write timed out"),
+            ));
+        }
+    }
+    match tokio::time::timeout(CLAUDE_STDIN_WRITE_TIMEOUT, stdin.flush()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(("flush claude stdin", err)),
+        Err(_) => Err((
+            "flush claude stdin",
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "stdin flush timed out"),
+        )),
+    }
+}
+
+#[cfg(test)]
 async fn write_claude_cli_stdin(
     mut child: Child,
     input_mode: &ClaudeCliInputMode,
@@ -605,6 +682,7 @@ async fn write_claude_cli_stdin(
     write_claude_cli_stdin_with(stdin, child, input_mode, turns, debug_spec).await
 }
 
+#[cfg(test)]
 async fn write_claude_cli_stdin_with<W: tokio::io::AsyncWrite + Unpin + Send>(
     mut stdin: W,
     child: Child,
@@ -828,6 +906,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
         Box::new(stderr),
         saw_startup_output,
         startup_timed_out,
+        Arc::new(AtomicBool::new(false)),
         stdout_limit_bytes,
     );
 }
@@ -841,6 +920,7 @@ fn spawn_claude_output_task_with_limit_dyn(
     stderr: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     saw_startup_output: Arc<AtomicBool>,
     startup_timed_out: Arc<AtomicBool>,
+    suppress_done: Arc<AtomicBool>,
     stdout_limit_bytes: usize,
 ) {
     let children = Arc::clone(&state.children);
@@ -849,7 +929,7 @@ fn spawn_claude_output_task_with_limit_dyn(
     // Drain stdout line-by-line in a background task, emitting each
     // line as an event. Completes when stdout closes (child exited).
     tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout).lines();
+        let mut reader = BufReader::new(stdout);
         let mut stderr_reader = BufReader::new(stderr).lines();
         let saw_output_for_stderr = Arc::clone(&saw_startup_output);
         let stderr_stream_id = stream_id_task.clone();
@@ -875,34 +955,56 @@ fn spawn_claude_output_task_with_limit_dyn(
 
         let mut stdout_bytes: usize = 0;
         let mut stdout_overflowed = false;
+        let max_line_bytes = stdout_limit_bytes.clamp(1024, CLAUDE_MAX_SINGLE_LINE_BYTES);
         // P1-10：24ms/8KB 聚合刷（控制标记行仍即时 emit，不经 batcher）。
         let mut batcher = EmitBatcher::new();
 
         let mut stdout_read_error: Option<String> = None;
         loop {
-            let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
-                emitter_task.emit_data_dyn(&stream_id_task, flushed);
-            })
+            let next_res = next_bounded_line_with_flush(
+                &mut reader,
+                max_line_bytes,
+                &mut batcher,
+                |flushed| {
+                    emitter_task.emit_data_dyn(&stream_id_task, flushed);
+                },
+            )
             .await;
             match next_res {
-                Ok(Some(line)) => {
+                Ok(BoundedNextLine::Line(line)) => {
                     saw_startup_output.store(true, Ordering::SeqCst);
-                    if !stdout_overflowed {
-                        stdout_bytes = stdout_bytes.saturating_add(line.len() + 1);
-                        if stdout_bytes >= stdout_limit_bytes {
-                            stdout_overflowed = true;
-                            emitter_task.emit_data_dyn(
-                                &stream_id_task,
-                                "{\"type\":\"stdout-buffer-overflow\"}".to_string(),
-                            );
+                    stdout_bytes = stdout_bytes.saturating_add(line.len() + 1);
+                    if stdout_bytes >= stdout_limit_bytes {
+                        stdout_overflowed = true;
+                        let tail = batcher.take();
+                        if !tail.is_empty() {
+                            emitter_task.emit_data_dyn(&stream_id_task, tail);
                         }
+                        emitter_task.emit_data_dyn(
+                            &stream_id_task,
+                            "{\"type\":\"stdout-buffer-overflow\"}".to_string(),
+                        );
+                        break;
                     }
                     batcher.push(&line);
                     if batcher.should_flush() {
                         emitter_task.emit_data_dyn(&stream_id_task, batcher.take());
                     }
                 }
-                Ok(None) => break,
+                Ok(BoundedNextLine::Oversized) => {
+                    saw_startup_output.store(true, Ordering::SeqCst);
+                    stdout_overflowed = true;
+                    let tail = batcher.take();
+                    if !tail.is_empty() {
+                        emitter_task.emit_data_dyn(&stream_id_task, tail);
+                    }
+                    emitter_task.emit_data_dyn(
+                        &stream_id_task,
+                        "{\"type\":\"stdout-buffer-overflow\"}".to_string(),
+                    );
+                    break;
+                }
+                Ok(BoundedNextLine::Eof) => break,
                 Err(e) => {
                     log::error!("[claude-cli stdout] read error: {e}");
                     stdout_read_error = Some(format!("stdout-read-error: {e}"));
@@ -912,36 +1014,22 @@ fn spawn_claude_output_task_with_limit_dyn(
         }
         // 尾刷：EOF/出错时把窗口残余一次发出，done 事件前不丢行。
         let tail = batcher.take();
-        if !tail.is_empty() {
+        if !tail.is_empty() && !suppress_done.load(Ordering::SeqCst) {
             emitter_task.emit_data_dyn(&stream_id_task, tail);
         }
 
-        // Wait for the child to fully exit so we can report its code.
-        // Don't hold the map lock across .wait() — kill could race.
-        // R5: 先释放异步锁再异步回收 job 句柄，避免在持锁期间阻塞 Tokio worker。
-        let tree = { jobs.lock().await.remove(&stream_id_task) };
-        if let Some(tree) = tree {
-            tree.terminate_async().await;
-        }
-        let child_opt = children.lock().await.remove(&stream_id_task);
-        let mut wait_error: Option<String> = None;
-        let exit_code = if let Some(mut running) = child_opt {
-            match running.child.wait().await {
-                Ok(status) => status.code(),
-                Err(e) => {
-                    log::error!("[claude-cli wait] error: {e}");
-                    wait_error = Some(format!("process-wait-error: {e}"));
-                    None
-                }
-            }
-        } else {
-            // Already removed by claude_cli_kill — leave code as None.
-            None
-        };
+        // RS-01: 正常 EOF 或管道读错时先优雅等待子进程自然退出以获取真实 exit code，
+        // 仅在超时（3s）、启动超时或 stdout 溢出时立刻强杀进程树，避免 Windows JobObject 抢杀吞掉退出码。
+        let force_terminate = stdout_overflowed || startup_timed_out.load(Ordering::SeqCst);
+        let (exit_code, wait_error) =
+            reap_claude_child_and_tree(&jobs, &children, &stream_id_task, force_terminate).await;
 
         let io_error = combine_io_errors(stdout_read_error, wait_error);
 
         let stderr_text = stderr_task.await.unwrap_or_default();
+        if suppress_done.load(Ordering::SeqCst) {
+            return;
+        }
         emit_claude_cli_done_dyn(
             &*emitter_task,
             &stream_id_task,
@@ -952,6 +1040,69 @@ fn spawn_claude_output_task_with_limit_dyn(
             io_error.as_deref(),
         );
     });
+}
+
+async fn reap_claude_child_and_tree(
+    jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
+    children: &Arc<Mutex<HashMap<String, RunningClaudeCli>>>,
+    stream_id: &str,
+    force_terminate: bool,
+) -> (Option<i32>, Option<String>) {
+    let tree = { jobs.lock().await.remove(stream_id) };
+    let child_opt = children.lock().await.remove(stream_id);
+    let Some(mut running) = child_opt else {
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
+        return (None, None);
+    };
+    if force_terminate {
+        if let Ok(Some(status)) = running.child.try_wait() {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            return (status.code(), None);
+        }
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
+        let _ = running.child.start_kill();
+        return match running.child.wait().await {
+            Ok(status) => (status.code(), None),
+            Err(e) => {
+                log::error!("[claude-cli wait] error: {e}");
+                (None, Some(format!("process-wait-error: {e}")))
+            }
+        };
+    }
+    match tokio::time::timeout(CLAUDE_EXIT_GRACE_TIMEOUT, running.child.wait()).await {
+        Ok(Ok(status)) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            (status.code(), None)
+        }
+        Ok(Err(e)) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            log::error!("[claude-cli wait] error: {e}");
+            (None, Some(format!("process-wait-error: {e}")))
+        }
+        Err(_) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            let _ = running.child.start_kill();
+            match running.child.wait().await {
+                Ok(status) => (status.code(), None),
+                Err(e) => {
+                    log::error!("[claude-cli wait] error after grace kill: {e}");
+                    (None, Some(format!("process-wait-error: {e}")))
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -995,6 +1146,7 @@ pub async fn claude_cli_spawn<R: tauri::Runtime>(
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("claude_cli_spawn", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
         let enforced_isolate = enforce_ipc_claude_isolation(isolate_local_config);
         let emitter = TauriCliEmitter::new(app);
         do_claude_cli_spawn(

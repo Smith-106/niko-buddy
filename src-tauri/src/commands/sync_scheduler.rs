@@ -398,9 +398,19 @@ struct SchedulerInner {
 }
 
 /// 调度器句柄（`Arc` 内部共享，供 `tauri::State` 与后台任务同时持有）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SyncSchedulerState {
     inner: Arc<Mutex<SchedulerInner>>,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl Default for SyncSchedulerState {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(SchedulerInner::default())),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
 }
 
 impl SyncSchedulerState {
@@ -411,7 +421,13 @@ impl SyncSchedulerState {
     fn clone_handle(&self) -> Self {
         SyncSchedulerState {
             inner: Arc::clone(&self.inner),
+            wake: Arc::clone(&self.wake),
         }
+    }
+
+    fn is_generation_active(&self, generation: u64) -> bool {
+        let inner = self.lock();
+        inner.running && inner.generation == generation
     }
 }
 
@@ -506,11 +522,19 @@ async fn scheduler_step<R: tauri::Runtime>(
     online_override: Option<bool>,
 ) -> bool {
     // 代际检查：stop / restart 之后旧循环必须自行退出（不得双跑）。
-    {
-        let inner = state.lock();
+    if !state.is_generation_active(generation) {
+        return false;
+    }
+
+    // RS-04: 应用锁屏期间禁止后台同步静默访问凭据库与项目磁盘。
+    if crate::app_lock::is_locked() {
+        let mut inner = state.lock();
         if !inner.running || inner.generation != generation {
             return false;
         }
+        inner.last_outcome = Some("skip:locked".to_string());
+        inner.next_run_at = Some(now_plus_minutes(interval_minutes));
+        return true;
     }
 
     let cfg_project = project_path.to_path_buf();
@@ -526,11 +550,17 @@ async fn scheduler_step<R: tauri::Runtime>(
                     "[sync_scheduler] transient config read error (keeping scheduler alive): {err}"
                 );
                 let mut inner = state.lock();
+                if !inner.running || inner.generation != generation {
+                    return false;
+                }
                 inner.last_outcome = Some(format!("error:config_read:{err}"));
                 inner.next_run_at = Some(now_plus_minutes(interval_minutes));
                 return true;
             }
         };
+    if !state.is_generation_active(generation) {
+        return false;
+    }
     let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
     let endpoint = file
         .as_ref()
@@ -543,6 +573,9 @@ async fn scheduler_step<R: tauri::Runtime>(
             .await
             .unwrap_or(true),
     };
+    if !state.is_generation_active(generation) {
+        return false;
+    }
 
     let environment = SyncEnvironment {
         enabled,
@@ -560,6 +593,9 @@ async fn scheduler_step<R: tauri::Runtime>(
             )
             .await;
             let mut inner = state.lock();
+            if !inner.running || inner.generation != generation {
+                return false;
+            }
             inner.last_outcome = Some(format!("skip:{}", reason.as_str()));
             if reason == SkipReason::Disabled {
                 // 全局开关关闭：调度器与一切自动触发全停（显式门禁 → 自行停机）。
@@ -570,9 +606,21 @@ async fn scheduler_step<R: tauri::Runtime>(
             inner.next_run_at = Some(now_plus_minutes(interval_minutes));
         }
         Ok(()) => {
+            if crate::app_lock::is_locked() {
+                let mut inner = state.lock();
+                if !inner.running || inner.generation != generation {
+                    return false;
+                }
+                inner.last_outcome = Some("skip:locked".to_string());
+                inner.next_run_at = Some(now_plus_minutes(interval_minutes));
+                return true;
+            }
             let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
             let outcome = run_cycle(project_path, device_id, &timestamp).await;
             let mut inner = state.lock();
+            if !inner.running || inner.generation != generation {
+                return false;
+            }
             match outcome {
                 Ok(result) => {
                     inner.last_outcome = Some(outcome_label(&result));
@@ -603,7 +651,21 @@ async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
     let interval_secs = i64::from(interval_minutes) * 60;
     let mut last_tick = chrono::Utc::now();
     loop {
-        tokio::time::sleep(sleep_duration).await;
+        let wake_fut = state.wake.notified();
+        tokio::pin!(wake_fut);
+        wake_fut.as_mut().enable();
+        if !state.is_generation_active(generation) {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(sleep_duration) => {}
+            _ = &mut wake_fut => {
+                if !state.is_generation_active(generation) {
+                    return;
+                }
+                continue;
+            }
+        }
         // 休眠检测：墙钟跳变超过「计划间隔 + 容差」→ 本档判定为刚醒。
         let now = chrono::Utc::now();
         let elapsed = (now - last_tick).num_seconds();
@@ -711,6 +773,7 @@ pub async fn sync_scheduler_start<R: tauri::Runtime>(
             inner.last_outcome = None;
             inner.generation
         };
+        state.wake.notify_waiters();
 
         let task_state = state.clone_handle();
         tauri::async_runtime::spawn(scheduler_loop(
@@ -737,6 +800,7 @@ pub async fn sync_scheduler_stop(
             inner.next_run_at = None;
             (status_of(&inner, false), inner.project_path.clone())
         };
+        state.wake.notify_waiters();
         status.sync_enabled = sync_enabled_of_async(project_path).await;
         Ok(status)
     })
@@ -804,6 +868,8 @@ impl SyncSchedulerState {
         inner.generation = inner.generation.wrapping_add(1);
         inner.running = false;
         inner.next_run_at = None;
+        drop(inner);
+        self.wake.notify_waiters();
     }
 }
 

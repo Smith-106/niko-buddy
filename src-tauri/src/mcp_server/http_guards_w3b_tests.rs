@@ -41,32 +41,63 @@ fn hg_req(method: &str, params: Option<serde_json::Value>) -> JsonRpcRequest {
 fn w3b_rate_limiter_window_backoff_expiry_and_poison_recovery() {
     let limiter = RateLimiter::new(Duration::from_secs(10), 2);
     let t0 = Instant::now();
-    assert!(limiter.check_and_record_request(t0).is_ok());
     assert!(limiter
-        .check_and_record_request(t0 + Duration::from_secs(1))
+        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0)
         .is_ok());
     assert!(limiter
-        .check_and_record_request(t0 + Duration::from_secs(2))
+        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0 + Duration::from_secs(1))
+        .is_ok());
+    assert!(limiter
+        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0 + Duration::from_secs(2))
+        .is_err());
+    // Unauthenticated sliding window is physically isolated from authenticated quota
+    assert!(limiter.check_unauthenticated_request(t0).is_ok());
+    assert!(limiter
+        .check_unauthenticated_request(t0 + Duration::from_secs(1))
+        .is_ok());
+    assert!(limiter
+        .check_unauthenticated_request(t0 + Duration::from_secs(2))
         .is_err());
 
     // Advancing past the window evicts old entries
     assert!(limiter
-        .check_and_record_request(t0 + Duration::from_secs(12))
+        .check_authenticated_request_for_bucket(
+            EXTERNAL_GLOBAL_BUCKET,
+            t0 + Duration::from_secs(12)
+        )
         .is_ok());
 
     // Backoff ramps and caps at AUTH_FAIL_MAX_BACKOFF_SECS
     let mut last = None;
     for _ in 0..12 {
-        last = limiter.record_auth_failure(t0);
+        last = limiter.record_auth_failure_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0);
     }
     assert_eq!(last, Some(AUTH_FAIL_MAX_BACKOFF_SECS));
     assert!(limiter
-        .check_and_record_request(t0 + Duration::from_secs(5))
+        .check_auth_backoff_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0 + Duration::from_secs(5))
         .is_err());
-    // After block expires, auth_blocked_until clears
+    // Authenticated external requests bypass unauthenticated auth_backoff
     assert!(limiter
-        .check_and_record_request(t0 + Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS + 1))
+        .check_authenticated_request_for_bucket(
+            EXTERNAL_GLOBAL_BUCKET,
+            t0 + Duration::from_secs(13)
+        )
         .is_ok());
+    // After block expires, blocked_until clears
+    assert!(limiter
+        .check_auth_backoff_for_bucket(
+            EXTERNAL_GLOBAL_BUCKET,
+            t0 + Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS + 1)
+        )
+        .is_ok());
+    // After silent decay window (2 * AUTH_FAIL_MAX_BACKOFF_SECS), failure counter resets to 1 (no immediate backoff)
+    assert_eq!(
+        limiter.record_auth_failure_for_bucket(
+            EXTERNAL_GLOBAL_BUCKET,
+            t0 + Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS * 2 + 5)
+        ),
+        None
+    );
 
     // Poisoned mutex still recovers cleanly
     let poisoned = RateLimiter::default_policy();
@@ -74,9 +105,13 @@ fn w3b_rate_limiter_window_backoff_expiry_and_poison_recovery() {
         let _g = poisoned.inner.lock().unwrap();
         panic!("poison limiter");
     }));
-    assert!(poisoned.record_auth_failure(t0).is_none());
-    assert!(poisoned.check_and_record_request(t0).is_ok());
-    poisoned.record_auth_success();
+    assert!(poisoned
+        .record_auth_failure_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0)
+        .is_none());
+    assert!(poisoned
+        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, t0)
+        .is_ok());
+    poisoned.record_auth_success_for_bucket(EXTERNAL_GLOBAL_BUCKET);
 }
 
 #[test]
@@ -233,10 +268,21 @@ fn w3b_verify_http_guards_profile_and_session_outcomes() {
         .headers()
         .contains_key(axum::http::header::RETRY_AFTER));
 
-    // 5) Rate limit exceeded returns 429
+    // 5) Rate limit exceeded returns 429 (both unauthenticated and authenticated paths)
     let rl_state = hg_test_state(45871, RateLimiter::new(Duration::from_secs(60), 0), false);
     assert_eq!(
         verify_mcp_http_guards_traced(&rl_state, &valid_host, 6)
+            .unwrap_err()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut valid_auth = valid_host.clone();
+    valid_auth.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer hg-writer-sub-token-0001"),
+    );
+    assert_eq!(
+        verify_mcp_http_guards_traced(&rl_state, &valid_auth, 7)
             .unwrap_err()
             .status(),
         StatusCode::TOO_MANY_REQUESTS

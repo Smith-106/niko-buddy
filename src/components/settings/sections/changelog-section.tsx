@@ -7,6 +7,7 @@ import { RefreshCw, Download, CheckCircle, AlertCircle, ExternalLink } from "luc
 import { allChangelog, type ChangelogEntry } from "@/lib/changelog"
 import { isTauri } from "@/lib/platform"
 import {
+  assertUpdaterNetworkAllowed,
   GITHUB_RELEASES_URL,
   isNormalUpdaterExit,
   isPortableRuntime,
@@ -15,6 +16,7 @@ import { openExternalUrl } from "@/lib/open-external-url"
 import { formatUpdateErrorMessage } from "@/lib/update-error-message"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useUpdaterStore } from "@/stores/updater-store"
+import { useWikiStore } from "@/stores/wiki-store"
 
 type UpdateStatus =
   | "idle"
@@ -273,6 +275,7 @@ export function ChangelogSection() {
     setErrorMessage("")
     setDownloadProgress(0)
     try {
+      await assertUpdaterNetworkAllowed(useWikiStore.getState().offlineMode)
       const [portable, updaterModule] = await Promise.all([
         isPortableRuntime(),
         import("@tauri-apps/plugin-updater"),
@@ -335,6 +338,7 @@ export function ChangelogSection() {
     setUpdateStatus("downloading")
     setDownloadProgress(0)
     try {
+      await assertUpdaterNetworkAllowed(useWikiStore.getState().offlineMode)
       const update = updateHandleRef.current as {
         download: (onEvent?: (event: { event: string; data: { contentLength?: number; chunkLength?: number } }) => void) => Promise<void>
         install: () => Promise<void>

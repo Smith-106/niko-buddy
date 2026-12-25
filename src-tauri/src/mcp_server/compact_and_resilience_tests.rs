@@ -314,6 +314,53 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         "external rotating-UA / spoofed-channel attacker must enter 429 backoff"
     );
 
+    // 1b) Another legitimate external client (no ACP channel secret, sharing ext:global) with a valid
+    //     244-bit Bearer Token MUST stay 200 OK instead of being DoS'd by the stale external client!
+    let ext_valid_init = client
+        .post(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("x-niko-profile", "writer-sub")
+        .header("user-agent", "nb-local-writer/1.0")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "antigravity-client", "version": "1.6.1" } }
+        }))
+        .send()
+        .await
+        .expect("external valid init");
+    assert_eq!(
+        ext_valid_init.status(),
+        StatusCode::OK,
+        "legitimate external client with valid Bearer token must bypass ext:global auth_backoff"
+    );
+    let ext_sid = ext_valid_init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let ext_del = client
+        .delete(&base_url)
+        .bearer_auth(&new_tokens.writer_sub)
+        .header("mcp-session-id", &ext_sid)
+        .send()
+        .await
+        .expect("external valid delete");
+    assert_eq!(ext_del.status(), StatusCode::NO_CONTENT);
+    // Stale attacker must still be held in 429 backoff even after legitimate external traffic succeeded
+    let attacker_still_429 = client
+        .post(&base_url)
+        .bearer_auth("wrong-external-token")
+        .header("user-agent", "stale-client/1.0")
+        .json(&json!({ "jsonrpc": "2.0", "id": 12, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .expect("attacker retry");
+    assert_eq!(attacker_still_429.status(), StatusCode::TOO_MANY_REQUESTS);
+
     // 2) Authenticated embedded ACP channel with valid secret stays 200 OK (zero cross-channel blast radius!)
     let acp_init = client
         .post(&base_url)
@@ -1094,17 +1141,17 @@ async fn registry_guards_tokens_and_bridge_cover_remaining_resilience_branches()
             .record_auth_failure_for_bucket(&format!("b-{i}"), now + Duration::from_millis(i));
     }
     assert!(limiter
-        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
         .is_ok());
     assert!(limiter
-        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
         .is_ok());
     assert!(limiter
-        .check_and_record_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
         .is_err());
     // External bucket still has full independent quota
     assert!(limiter
-        .check_and_record_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
+        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
         .is_ok());
 
     // 4) ServerState::authenticate_bearer expired grace + clear_grace_tokens + HTTP 400 exposure error
@@ -1520,10 +1567,10 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
         let _ = limiter.record_auth_failure_for_bucket("b-exp", now + Duration::from_secs(1));
     }
     assert!(limiter
-        .check_and_record_request_for_bucket("b-exp", now + Duration::from_secs(2))
+        .check_auth_backoff_for_bucket("b-exp", now + Duration::from_secs(2))
         .is_err());
     assert!(limiter
-        .check_and_record_request_for_bucket("b-exp", now + Duration::from_secs(600))
+        .check_auth_backoff_for_bucket("b-exp", now + Duration::from_secs(600))
         .is_ok());
 
     let mut non_utf8_hdr = HeaderMap::new();

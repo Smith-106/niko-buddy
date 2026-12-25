@@ -249,6 +249,7 @@ export async function upsertChunkKgRefsNative(
     return {
       upserted: rec.upserted,
       replacedDocs: typeof rec.replacedDocs === "number" ? rec.replacedDocs : 0,
+      healed: Boolean(rec.healed),
     }
   } catch (err) {
     logger.warn("wiki-fts", "wiki_upsert_chunk_kg_refs failed, fallback null", {

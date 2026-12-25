@@ -186,42 +186,32 @@ async function releaseCurrentProjectBeforeSwitch(): Promise<void> {
   }
 }
 
-/** 已解锁并完成初始化后的主工作区壳层（含欢迎屏、工作台、建项与模型配置弹窗）。 */
-function AppWorkspaceShell() {
-  const project = useWikiStore((s) => s.project)
+function useProjectWorkspaceActions() {
   const setProject = useWikiStore((s) => s.setProject)
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const [showCreateDialog, setShowCreateDialog] = useState(false)
-  const [hasOpenedCreateDialog, setHasOpenedCreateDialog] = useState(false)
-  const [showLlmConfigDialog, setShowLlmConfigDialog] = useState(false)
-  const [hasOpenedLlmConfigDialog, setHasOpenedLlmConfigDialog] = useState(false)
-  // 记录是否从新建项目弹窗跳转去配置模型，关闭模型配置后自动回到建项弹窗并保留草稿。
-  const returnToCreateAfterLlmRef = useRef(false)
-  const openCreateDialog = () => { setHasOpenedCreateDialog(true); setShowCreateDialog(true) }
+  // 防止快速连点打开/创建/切回项目时的异步竞态互相覆盖工作区状态。
+  const projectActionEpochRef = useRef(0)
 
   async function openAndHydrateProject(targetPath: string) {
+    const epoch = ++projectActionEpochRef.current
     try {
       const proj = await openProject(targetPath)
+      if (epoch !== projectActionEpochRef.current) return
       // 54 号设计隐患 1: 项目占用锁 (防跨应用 .niko-buddy/.novel 互相覆盖)
       const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(proj.path))
+      if (epoch !== projectActionEpochRef.current) return
       if (!claim.ok && claim.conflict && claim.occupant) {
         const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
         if (!(await requestConfirm(i18n.t("common.projectOccupiedConfirm", { app: claim.occupant.app, started })))) return
+        if (epoch !== projectActionEpochRef.current) return
       }
       await hydrateProjectOnOpen(proj)
     } catch (err) {
+      if (epoch !== projectActionEpochRef.current) return
       // R2-001 / UX-G3-D4-01: 业务前缀直接作为第三参传入 formatOperationError，杜绝双前缀与直写中文。
-      const formatted = formatOperationError(
-        i18n.t,
-        err,
-        i18n.t("common.openProjectFailed"),
-      )
-      toast.error(
-        i18n.t("common.openProjectFailedHint", {
-          error: formatted,
-        }),
-      )
+      const formatted = formatOperationError(i18n.t, err, i18n.t("common.openProjectFailed"))
+      toast.error(i18n.t("common.openProjectFailedHint", { error: formatted }))
     }
   }
 
@@ -238,6 +228,7 @@ function AppWorkspaceShell() {
     proj: WikiProject,
     options?: { landingView?: WikiState["activeView"] },
   ) {
+    const epoch = ++projectActionEpochRef.current
     try {
       // 新建项目：默认 novel 项目落 director 写作生产台（J01-T02 F-005）；
       // 若通过零 Key Antigravity 路径创建，则按显式 landingView 落 antigravityAcp。
@@ -246,28 +237,40 @@ function AppWorkspaceShell() {
         ...(options?.landingView ? { landingView: options.landingView } : {}),
       })
     } catch (err) {
-      const formatted = formatOperationError(
-        i18n.t,
-        err,
-        i18n.t("common.initProjectFailed"),
-      )
-      toast.error(
-        i18n.t("common.initProjectFailedHint", {
-          error: formatted,
-        }),
-      )
+      if (epoch !== projectActionEpochRef.current) return
+      const formatted = formatOperationError(i18n.t, err, i18n.t("common.initProjectFailed"))
+      toast.error(i18n.t("common.initProjectFailedHint", { error: formatted }))
     }
   }
 
   async function handleSwitchProject() {
+    const epoch = ++projectActionEpochRef.current
     await releaseCurrentProjectBeforeSwitch()
+    if (epoch !== projectActionEpochRef.current) return
     // Clear all per-project state BEFORE flipping back to the welcome screen
     // so old data cannot leak in via any async render pass.
     await resetProjectState()
+    if (epoch !== projectActionEpochRef.current) return
     setProject(null)
     setFileTree([])
     setSelectedFile(null)
   }
+
+  return { handleSelectRecent, handleOpenProject, handleProjectCreated, handleSwitchProject }
+}
+
+/** 已解锁并完成初始化后的主工作区壳层（含欢迎屏、工作台、建项与模型配置弹窗）。 */
+function AppWorkspaceShell() {
+  const project = useWikiStore((s) => s.project)
+  const { handleSelectRecent, handleOpenProject, handleProjectCreated, handleSwitchProject } =
+    useProjectWorkspaceActions()
+  const [showCreateDialog, setShowCreateDialog] = useState(false)
+  const [hasOpenedCreateDialog, setHasOpenedCreateDialog] = useState(false)
+  const [showLlmConfigDialog, setShowLlmConfigDialog] = useState(false)
+  const [hasOpenedLlmConfigDialog, setHasOpenedLlmConfigDialog] = useState(false)
+  // 记录是否从新建项目弹窗跳转去配置模型，关闭模型配置后自动回到建项弹窗并保留草稿。
+  const returnToCreateAfterLlmRef = useRef(false)
+  const openCreateDialog = () => { setHasOpenedCreateDialog(true); setShowCreateDialog(true) }
 
   function handleConfigureLlmFromWelcome() {
     returnToCreateAfterLlmRef.current = false
@@ -339,8 +342,12 @@ function App() {
   const [lockReady, setLockReady] = useState(
     () => !isTauri() && safeStorageGet(APP_LOCK_CONFIGURED_STORAGE_KEY) !== "1",
   )
+  const [runtimeLocked, setRuntimeLocked] = useState(false)
   const handleLockReady = useCallback(() => {
     setLockReady(true)
+  }, [])
+  const handleLockStateChange = useCallback((locked: boolean) => {
+    setRuntimeLocked(locked)
   }, [])
   const handleReloadGateHost = useCallback(() => {
     setGateHostRetryKey((prev) => prev + 1)
@@ -369,11 +376,11 @@ function App() {
     }
   }, [communitySummaryError, setCommunitySummaryError])
 
-  // 仅在应用锁确认放行后启动自动保存与初始化，锁屏/IPC 阻断态绝不提前读取项目或写盘
+  // 仅在应用锁确认放行且当前未处于运行期锁屏态时保持自动保存活跃，锁屏期间绝不写盘
   useEffect(() => {
-    if (!lockReady) return
+    if (!lockReady || runtimeLocked) return
     return setupAutoSave()
-  }, [lockReady])
+  }, [lockReady, runtimeLocked])
 
   const coldStartArmedRef = useRef(false)
   useEffect(() => {
@@ -424,14 +431,14 @@ function App() {
 
   return (
     <>
-      {!lockReady || loading ? (
+      {!lockReady || runtimeLocked || loading ? (
         <WorkspaceLoadingFallback />
       ) : (
         <AppWorkspaceShell />
       )}
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
-      <AppLockOverlay onReady={handleLockReady} />
-      {lockReady && !loading && Boolean(project) && isTauri() ? (
+      <AppLockOverlay onReady={handleLockReady} onLockStateChange={handleLockStateChange} />
+      {lockReady && !runtimeLocked && !loading && Boolean(project) && isTauri() ? (
         <ErrorBoundary
           key={gateHostRetryKey}
           resetKeys={[gateHostRetryKey, project?.path]}

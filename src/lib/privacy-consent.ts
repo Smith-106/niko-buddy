@@ -348,18 +348,28 @@ export function registerCloudAiConsentPromptHandler(
   }
 }
 
-/**
- * 在发起云端 AI HTTP 请求前校验首次外发知情同意：
- * - 本地/内网端点或已授权时立即放行；
- * - 弹窗处理器已注册时立即发起并发去重（coalesced）弹窗询问；
- * - UI 宿主已挂载但弹窗懒块尚未注册时等待就绪，若超时或加载异常则严格 fail-closed 抛出 `CloudAiConsentDeclinedError`；
- * - 未挂载交互宿主（无头单测/非交互环境）时安全放行，不破坏无头测试。
- */
-export async function ensureCloudAiConsentForUrl(url: string): Promise<void> {
-  if (!isCloudAiEndpointUrl(url)) return
-  if (hasCloudAiConsent()) return
+const CLOUD_CLI_PROVIDERS = new Set([
+  "claude-code",
+  "codex-cli",
+  "antigravity-cli",
+  "antigravity-acp",
+  "antigravity-subagent",
+  "cursor-cli",
+])
 
-  const req = extractSafeEndpointInfo(url)
+/**
+ * 同步判断是否需要挂起执行云端 AI 知情同意检查：
+ * 仅当目标 provider 属于云端 CLI 通道、尚未授权且已挂载 UI 宿主或注册弹窗处理器时返回 `true`。
+ * 已授权或无头环境返回 `false`，避免在同步 AbortSignal 绑定前引入额外微任务。
+ */
+export function needsCloudAiConsentCheckForProvider(provider: string): boolean {
+  const normalized = provider.trim().toLowerCase()
+  if (!CLOUD_CLI_PROVIDERS.has(normalized)) return false
+  if (hasCloudAiConsent()) return false
+  return activePromptHandler !== null || hostMounted
+}
+
+async function requireCloudAiConsent(req: CloudAiConsentPromptRequest): Promise<void> {
   let handler = activePromptHandler
   if (!handler) {
     if (!hostMounted) return
@@ -404,6 +414,42 @@ export async function ensureCloudAiConsentForUrl(url: string): Promise<void> {
   }
   if (!hasCloudAiConsent()) {
     grantCloudAiConsent(req.endpointHost)
+  }
+}
+
+/**
+ * 在发起云端 AI HTTP 请求前校验首次外发知情同意：
+ * - 本地/内网端点或已授权时立即放行；
+ * - 弹窗处理器已注册时立即发起并发去重（coalesced）弹窗询问；
+ * - UI 宿主已挂载但弹窗懒块尚未注册时等待就绪，若超时或加载异常则严格 fail-closed 抛出 `CloudAiConsentDeclinedError`；
+ * - 未挂载交互宿主（无头单测/非交互环境）时安全放行，不破坏无头测试。
+ */
+export async function ensureCloudAiConsentForUrl(url: string): Promise<void> {
+  if (!isCloudAiEndpointUrl(url)) return
+  if (hasCloudAiConsent()) return
+  await requireCloudAiConsent(extractSafeEndpointInfo(url))
+}
+
+/**
+ * 在发起任意 AI provider（含云端 CLI 通道与本地中转代理）请求前校验首次外发知情同意。
+ * `claude-code` / `codex-cli` / `antigravity-cli` / `cursor-cli` 虽经本地子进程或 127.0.0.1 代理通信，
+ * 实质上仍将书稿上下文外发至云端模型，必须经过同一 fail-closed 知情同意门禁。
+ */
+export async function ensureCloudAiConsentForProvider(
+  provider: string,
+  endpointUrl?: string,
+): Promise<void> {
+  const normalized = provider.trim().toLowerCase()
+  if (CLOUD_CLI_PROVIDERS.has(normalized)) {
+    if (hasCloudAiConsent()) return
+    await requireCloudAiConsent({
+      endpointHost: normalized,
+      endpointUrl: endpointUrl?.trim() || `cli://${normalized}`,
+    })
+    return
+  }
+  if (endpointUrl) {
+    await ensureCloudAiConsentForUrl(endpointUrl)
   }
 }
 

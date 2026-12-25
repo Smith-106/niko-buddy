@@ -123,7 +123,8 @@ describe("settings catalog", () => {
     expect(writable).toContain("theme")
     expect(writable).toContain("niko-buddy-ui-font-size-scale")
     // 只改 localStorage 不改内存态的键不得开写（界面不会刷新）。
-    expect(writable).not.toContain("lk-graph-edge-style")
+    expect(writable).not.toContain("lk-chat-height")
+    expect(writable).not.toContain("lk-chat-right-width")
   })
 
   it("白名单按精确键名判定，不做前缀放行", () => {
@@ -149,7 +150,7 @@ describe("handleStateRequest — 设置", () => {
     const entries = res.value as Array<{ key: string; value: string | null }>
     expect(entries.find((e) => e.key === "lk-chat-height")?.value).toBe("300")
     // 未设置的键如实返回 null（"未设置"不等于"读不到"）。
-    expect(entries.find((e) => e.key === "lk-graph-edge-style")?.value).toBeNull()
+    expect(entries.find((e) => e.key === "lk-chat-right-width")?.value).toBeNull()
   })
 
   it("op=get 返回已登记键的值", async () => {
@@ -218,7 +219,7 @@ describe("handleStateRequest — 写入（P1）", () => {
 
   it("op=set 拒绝只读键", async () => {
     const res = await handleStateRequest(
-      request({ op: "set", key: "lk-graph-edge-style", value: "curve" }),
+      request({ op: "set", key: "lk-chat-height", value: 320 }),
       deps(),
     )
     expect(res.ok).toBe(false)
@@ -1232,7 +1233,7 @@ describe("handleStateRequest — 默认依赖（无项目）", () => {
   it("op=get 无写入器的 localStorage 键在存储不可读时回 error 而非 null", async () => {
     // 文件级 beforeEach 会 stub window，这里显式还原出“存储不可读”的真实环境。
     vi.unstubAllGlobals()
-    const res = await handleStateRequest({ id: "r1", op: "get", key: "lk-graph-edge-style" })
+    const res = await handleStateRequest({ id: "r1", op: "get", key: "lk-chat-height" })
     expect(res.ok).toBe(false)
     expect(res.error).toContain("localStorage 不可读")
   })

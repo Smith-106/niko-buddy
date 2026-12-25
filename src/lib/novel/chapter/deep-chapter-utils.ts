@@ -231,3 +231,13 @@ export function resolveGoldenThreeThinkingHints(goldenThreeChapter?: GoldenThree
     `执行策略：当前按黄金三章规则生成第${goldenThreeChapter.targetChapter}章正文。`,
   ]
 }
+
+/** 统一判定 StateDelta 轻检/重结算产物（覆盖正常、fail-closed 与 degraded 三种形态，BZ-07）。 */
+export function isStateDeltaLightCheckFinding(item: NovelReviewResult): boolean {
+  return (
+    item.type === "state_delta_light_check"
+    || item.evidence === "state_delta_light_check_failed"
+    || (typeof item.evidence === "string" && item.evidence.startsWith("state_delta_settlement:"))
+    || item.continuityMeta?.subtype === "state_delta_settlement_degraded"
+  )
+}

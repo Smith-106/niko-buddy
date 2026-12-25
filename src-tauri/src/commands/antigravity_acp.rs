@@ -177,6 +177,7 @@ pub async fn antigravity_acp_connect<R: tauri::Runtime>(
 ) -> Result<AcpStatusSnapshot, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_connect", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
         let http_mcp = enable_http_mcp.unwrap_or(false);
         let selected_agent = validate_agent_name(agent.as_deref())?;
@@ -247,6 +248,7 @@ pub async fn antigravity_acp_authenticate(
 ) -> Result<Value, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_authenticate", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let trimmed = method_id.trim().to_string();
         if trimmed.is_empty() {
             return Err("Authentication methodId cannot be empty".to_string());
@@ -427,6 +429,7 @@ pub async fn antigravity_acp_new_session<R: tauri::Runtime>(
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let (
             target_slot,
             resolved_profile,
@@ -486,6 +489,7 @@ pub async fn antigravity_acp_load_session<R: tauri::Runtime>(
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let (target_slot, allow_full_legacy, trimmed_sid, trimmed_cwd) =
             prepare_load_session_request(
                 &state,
@@ -541,6 +545,7 @@ pub async fn antigravity_acp_prompt<R: tauri::Runtime>(
 ) -> Result<AcpPromptResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let event_target = AcpEventTarget::from_app_handle(app);
         prompt_cmd_inner(
             &state,
@@ -660,6 +665,7 @@ pub async fn antigravity_acp_set_config_option(
 ) -> Result<Value, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_set_config_option", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         if let Some(raw) = slot.as_deref() {
             let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
         }
@@ -897,6 +903,7 @@ pub async fn antigravity_acp_set_mode(
 ) -> Result<Value, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_set_mode", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         if let Some(raw) = slot.as_deref() {
             let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
         }
@@ -953,6 +960,7 @@ pub async fn antigravity_acp_list_sessions(
 ) -> Result<Vec<AcpRemoteSessionSummary>, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_list_sessions", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
         let trimmed_cwd = crate::panic_guard::run_scope_guarded_blocking(
             "antigravity_acp_validate_list_sessions_cwd",
@@ -1023,6 +1031,7 @@ pub async fn antigravity_acp_fork_session<R: tauri::Runtime>(
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_fork_session", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
         let trimmed_sid = session_id.trim().to_string();
         if trimmed_sid.is_empty() {
             return Err("ACP sessionId cannot be empty".to_string());

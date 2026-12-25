@@ -86,12 +86,23 @@ describe("settings catalog 条目自洽", () => {
     expect(SETTINGS_CATALOG.every((e) => e.scope === "read" || e.scope === "write")).toBe(true)
     expect(writable.sort()).toEqual(
       [
+        "activePresetId",
         "aiChatModel",
+        "aiWorkflowMode",
         "defaultLlmModel",
+        "language",
+        "lk-graph-edge-color",
+        "lk-graph-edge-labels-always",
+        "lk-graph-edge-strength-v2",
+        "lk-graph-edge-style",
+        "lk-graph-label-display-mode",
         "niko-buddy-chat-dock-position",
         "niko-buddy-focus-mode",
         "niko-buddy-offline-mode",
         "niko-buddy-ui-font-size-scale",
+        "niko-buddy-usage-guide-prompt-dismissed",
+        "novelMode",
+        "outputLanguage",
         "theme",
       ].sort(),
     )

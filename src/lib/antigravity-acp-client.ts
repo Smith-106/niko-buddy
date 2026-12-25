@@ -19,6 +19,10 @@ import {
   type WriterPluginSyncResult as GeneratedWriterPluginSyncResult,
 } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import {
+  ensureCloudAiConsentForProvider,
+  needsCloudAiConsentCheckForProvider,
+} from "@/lib/privacy-consent"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { AcpExtensionNotificationEvent } from "./antigravity-acp-extension-events"
 import {
@@ -854,6 +858,7 @@ export async function connectAntigravityAcp(options?: {
   agent?: string | null
   sandbox?: boolean
 }): Promise<AcpStatusSnapshot> {
+  await ensureCloudAiConsentForProvider("antigravity-acp")
   const payload = {
     cwd: options?.cwd ?? null,
     enableHttpMcp: options?.enableHttpMcp ?? false,
@@ -892,6 +897,7 @@ export async function createAntigravityAcpSession(
   extraMcpServers?: AcpExtraMcpServerSpec[],
   additionalDirs?: string[],
 ): Promise<AcpSessionResult> {
+  await ensureCloudAiConsentForProvider("antigravity-acp")
   const payload = {
     cwd,
     attachLocalMcp,
@@ -914,6 +920,7 @@ export async function loadAntigravityAcpSession(
   extraMcpServers?: AcpExtraMcpServerSpec[],
   additionalDirs?: string[],
 ): Promise<AcpSessionResult> {
+  await ensureCloudAiConsentForProvider("antigravity-acp")
   const payload = {
     sessionId,
     cwd,
@@ -933,34 +940,18 @@ export async function switchAntigravityAcpSlot(
   return normalizeAcpStatusSnapshot(await invokeTyped("antigravity_acp_switch_slot", { slot }))
 }
 
-export async function getWriterPluginStatus(
-  projectPath?: string | null,
-): Promise<WriterPluginStatus> {
-  return normalizeWriterPluginStatus(
-    await invokeTyped("writer_plugin_status", {
-      projectPath: projectPath ?? null,
-    }),
-  )
+export async function getWriterPluginStatus(projectPath?: string | null): Promise<WriterPluginStatus> {
+  return normalizeWriterPluginStatus(await invokeTyped("writer_plugin_status", { projectPath: projectPath ?? null }))
 }
 
-export async function syncProjectWriterPlugin(
-  projectPath: string,
-  includeClaudeMd?: boolean,
-): Promise<WriterPluginSyncResult> {
+export async function syncProjectWriterPlugin(projectPath: string, includeClaudeMd?: boolean): Promise<WriterPluginSyncResult> {
   return normalizeWriterPluginSyncResult(
-    await invokeTyped("writer_plugin_sync_project", {
-      projectPath,
-      includeClaudeMd: includeClaudeMd ?? null,
-    }),
+    await invokeTyped("writer_plugin_sync_project", { projectPath, includeClaudeMd: includeClaudeMd ?? null }),
   )
 }
 
-export async function installGlobalWriterPlugin(
-  enable?: boolean,
-): Promise<WriterPluginGlobalResult> {
-  return invokeTyped("writer_plugin_install_global", {
-    enable: enable ?? null,
-  })
+export async function installGlobalWriterPlugin(enable?: boolean): Promise<WriterPluginGlobalResult> {
+  return invokeTyped("writer_plugin_install_global", { enable: enable ?? null })
 }
 
 export async function sendAntigravityAcpPrompt(params: {
@@ -973,6 +964,7 @@ export async function sendAntigravityAcpPrompt(params: {
   slot?: AcpRoleSlotId
   permissionTimeoutSecs?: number | null
 }): Promise<AcpPromptResult> {
+  await ensureCloudAiConsentForProvider("antigravity-acp")
   const payload = {
     sessionId: params.sessionId,
     text: params.text,
@@ -988,15 +980,8 @@ export async function sendAntigravityAcpPrompt(params: {
   return normalizeAcpPromptResult(await invokeTyped("antigravity_acp_prompt", payload))
 }
 
-export async function cancelAntigravityAcpTurn(
-  sessionId: string,
-  slot?: AcpRoleSlotId,
-): Promise<void> {
-  if (slot !== undefined) {
-    await invokeTyped("antigravity_acp_cancel", { sessionId, slot })
-    return
-  }
-  await invokeTyped("antigravity_acp_cancel", { sessionId })
+export async function cancelAntigravityAcpTurn(sessionId: string, slot?: AcpRoleSlotId): Promise<void> {
+  await invokeTyped("antigravity_acp_cancel", slot !== undefined ? { sessionId, slot } : { sessionId })
 }
 
 export async function setAntigravityAcpConfigOption(
@@ -1005,19 +990,10 @@ export async function setAntigravityAcpConfigOption(
   value: string,
   slot?: AcpRoleSlotId,
 ): Promise<unknown> {
-  if (slot !== undefined) {
-    return invokeTyped("antigravity_acp_set_config_option", {
-      sessionId,
-      configId,
-      value,
-      slot,
-    })
-  }
-  return invokeTyped("antigravity_acp_set_config_option", {
-    sessionId,
-    configId,
-    value,
-  })
+  return invokeTyped(
+    "antigravity_acp_set_config_option",
+    slot !== undefined ? { sessionId, configId, value, slot } : { sessionId, configId, value },
+  )
 }
 
 export async function respondAntigravityAcpPermission(
@@ -1025,18 +1001,10 @@ export async function respondAntigravityAcpPermission(
   optionId: string | null,
   confirmHighRiskOverride?: boolean,
 ): Promise<void> {
-  if (confirmHighRiskOverride) {
-    await invokeTyped("antigravity_acp_respond_permission", {
-      requestId,
-      optionId,
-      confirmHighRiskOverride: true,
-    })
-    return
-  }
-  await invokeTyped("antigravity_acp_respond_permission", {
-    requestId,
-    optionId,
-  })
+  await invokeTyped(
+    "antigravity_acp_respond_permission",
+    confirmHighRiskOverride ? { requestId, optionId, confirmHighRiskOverride: true } : { requestId, optionId },
+  )
 }
 
 export async function listenAntigravityAcpEvents(
@@ -1117,6 +1085,35 @@ async function cancelAntigravitySubagent(runId: string): Promise<boolean> {
   return invokeTyped("antigravity_subagent_cancel", { runId: normalizedRunId })
 }
 
+function createSubagentAbortRace(
+  signal: AbortSignal | undefined,
+  effectiveRunId: string | null,
+): { abortPromise: Promise<never> | null; cleanup: () => void } {
+  if (!signal || !effectiveRunId) {
+    return { abortPromise: null, cleanup: () => {} }
+  }
+  let onAbort: (() => void) | undefined
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void cancelAntigravitySubagent(effectiveRunId).catch((err) => {
+        logger.warn("antigravity-acp", "cancelAntigravitySubagent failed on abort", {
+          runId: effectiveRunId,
+          error: toErrorMessage(err),
+        })
+        return false
+      })
+      reject(new Error("操作已取消"))
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  return {
+    abortPromise,
+    cleanup: () => {
+      if (onAbort) signal.removeEventListener("abort", onAbort)
+    },
+  }
+}
+
 /**
  * Invoke the unmodified official `agy -p` harness as a bounded, sandboxed
  * tool/subagent under Google Antigravity Additional Terms §6 (2026-11-30).
@@ -1129,20 +1126,15 @@ export async function runAntigravitySubagent(
   if (signal?.aborted) {
     throw new Error("操作已取消")
   }
+  if (needsCloudAiConsentCheckForProvider("antigravity-subagent")) {
+    await ensureCloudAiConsentForProvider("antigravity-subagent")
+    if (signal?.aborted) {
+      throw new Error("操作已取消")
+    }
+  }
   const explicitRunId = request.runId?.trim() || null
   const effectiveRunId = explicitRunId ?? (signal ? createSubagentRunId() : null)
-
-  let onAbort: (() => void) | undefined
-  const abortPromise =
-    signal && effectiveRunId
-      ? new Promise<never>((_resolve, reject) => {
-          onAbort = () => {
-            void cancelAntigravitySubagent(effectiveRunId).catch((err) => { logger.warn("antigravity-acp", "cancelAntigravitySubagent failed on abort", { runId: effectiveRunId, error: toErrorMessage(err) }); return false })
-            reject(new Error("操作已取消"))
-          }
-          signal.addEventListener("abort", onAbort, { once: true })
-        })
-      : null
+  const { abortPromise, cleanup } = createSubagentAbortRace(signal, effectiveRunId)
 
   const invokePromise = invokeTyped("antigravity_subagent_run", {
     task: request.task,
@@ -1157,7 +1149,12 @@ export async function runAntigravitySubagent(
   })
   if (abortPromise) {
     // 防止中止先返回后底层 invoke 再 reject 时触发未捕获异常
-    void invokePromise.catch((err) => { logger.warn("antigravity-acp", "subagent invoke rejected after abort race", { runId: effectiveRunId, error: toErrorMessage(err) }) })
+    void invokePromise.catch((err) => {
+      logger.warn("antigravity-acp", "subagent invoke rejected after abort race", {
+        runId: effectiveRunId,
+        error: toErrorMessage(err),
+      })
+    })
   }
 
   try {
@@ -1169,8 +1166,6 @@ export async function runAntigravitySubagent(
     }
     return result
   } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener("abort", onAbort)
-    }
+    cleanup()
   }
 }

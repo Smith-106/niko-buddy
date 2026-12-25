@@ -76,6 +76,7 @@ pub fn parse_browser_extension_origin(origin: &str) -> Option<&str> {
 pub struct ClipperExtensionAllowlist {
     ids: RwLock<Vec<String>>,
     persist_path: Option<PathBuf>,
+    load_failed: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for ClipperExtensionAllowlist {
@@ -94,6 +95,7 @@ impl ClipperExtensionAllowlist {
         Self {
             ids: RwLock::new(Vec::new()),
             persist_path: None,
+            load_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -115,6 +117,7 @@ impl ClipperExtensionAllowlist {
         Self {
             ids: RwLock::new(normalized),
             persist_path: None,
+            load_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -123,16 +126,25 @@ impl ClipperExtensionAllowlist {
         Self::load_from_file(app_data_dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME))
     }
 
-    /// 从指定文件路径加载白名单（拒绝符号链接/重解析点，缺失或损坏时 fail-closed 为空）。
+    /// 从指定文件路径加载白名单（拒绝符号链接/重解析点，缺失或损坏时 fail-closed 为空，且记录失败标记防止误覆写）。
     pub fn load_from_file(path: PathBuf) -> Self {
-        let loaded = read_persisted_ids(&path).unwrap_or_else(|err| {
-            log::warn!("[clipper_auth] failed to load allowed extensions (fail-closed): {err}");
-            Vec::new()
-        });
+        let (loaded, failed) = match read_persisted_ids(&path) {
+            Ok(ids) => (ids, false),
+            Err(err) => {
+                log::warn!("[clipper_auth] failed to load allowed extensions (fail-closed): {err}");
+                (Vec::new(), true)
+            }
+        };
         Self {
             ids: RwLock::new(loaded),
             persist_path: Some(path),
+            load_failed: std::sync::atomic::AtomicBool::new(failed),
         }
+    }
+
+    /// 返回最近一次磁盘加载是否失败（损坏/符号链接/权限错误）。
+    pub fn is_load_failed(&self) -> bool {
+        self.load_failed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 返回当前已登记扩展 ID 的有序快照。
@@ -158,6 +170,11 @@ impl ClipperExtensionAllowlist {
     pub fn add_id(&self, raw_id: &str) -> Result<Vec<String>, String> {
         let id = normalize_extension_id(raw_id)?;
         let mut guard = self.ids.write().unwrap_or_else(|e| e.into_inner());
+        if self.load_failed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(
+                "Refusing to modify clipper allowlist because existing file failed to load safely; inspect or repair clipper-allowed-extensions.json first".to_string(),
+            );
+        }
         let mut next = guard.clone();
         if !next.contains(&id) {
             if next.len() >= MAX_ALLOWED_CLIPPER_EXTENSIONS {
@@ -179,6 +196,11 @@ impl ClipperExtensionAllowlist {
     pub fn remove_id(&self, raw_id: &str) -> Result<Vec<String>, String> {
         let id = normalize_extension_id(raw_id)?;
         let mut guard = self.ids.write().unwrap_or_else(|e| e.into_inner());
+        if self.load_failed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(
+                "Refusing to modify clipper allowlist because existing file failed to load safely; inspect or repair clipper-allowed-extensions.json first".to_string(),
+            );
+        }
         let mut next = guard.clone();
         next.retain(|item| item != &id);
         if let Some(ref path) = self.persist_path {

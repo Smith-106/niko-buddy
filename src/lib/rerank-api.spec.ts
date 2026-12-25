@@ -16,6 +16,11 @@ vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
 })
 
 import { isDirectRerankEndpoint, isRerankCapableEndpoint, requestDirectRerank, resolveDirectRerankUrl } from "./rerank-api"
+import {
+  CloudAiConsentDeclinedError,
+  registerCloudAiConsentPromptHandler,
+  revokeCloudAiConsent,
+} from "./privacy-consent"
 
 function makeConfig(
   overrides: Partial<{ provider: "openai" | "anthropic" | "google" | "azure" | "ollama" | "custom" | "minimax" | "claude-code" | "codex-cli"; customEndpoint: string; apiKey: string; model: string }> = {},
@@ -219,5 +224,18 @@ describe("requestDirectRerank", () => {
 
     await requestDirectRerank(makeConfig(), "q", ["d"], controller.signal)
     expect((fetchMock.mock.calls[0][1] as RequestInit).signal).toBe(controller.signal)
+  })
+
+  it("SEC-01: throws CloudAiConsentDeclinedError without HTTP calls when cloud consent is refused", async () => {
+    revokeCloudAiConsent()
+    const unregister = registerCloudAiConsentPromptHandler(async () => false)
+    try {
+      await expect(requestDirectRerank(makeConfig(), "q", ["d"])).rejects.toBeInstanceOf(
+        CloudAiConsentDeclinedError,
+      )
+      expect(mocks.getHttpFetch).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 })

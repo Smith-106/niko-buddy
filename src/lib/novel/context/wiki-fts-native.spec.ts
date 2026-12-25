@@ -221,15 +221,15 @@ describe("wiki-fts-native", () => {
   })
 
   it("W2-1: chunk_kg_refs 双向血缘写入、删章预览与防剧透局部子图查询覆盖正常与回退路径", async () => {
-    mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1 })
+    mocks.invoke.mockResolvedValueOnce({ upserted: 3, replacedDocs: 1, healed: false })
     expect(
       await upsertChunkKgRefsNative("C:\\P", [
         { chunkId: "c1", docRelPath: "chapters/ch1.md", chapterNum: 1, entityId: "e1", edgeId: "ed1" },
       ], ["chapters/ch1.md"]),
-    ).toEqual({ upserted: 3, replacedDocs: 1 })
+    ).toEqual({ upserted: 3, replacedDocs: 1, healed: false })
 
-    mocks.invoke.mockResolvedValueOnce({ upserted: 1 })
-    expect(await upsertChunkKgRefsNative("/P", [])).toEqual({ upserted: 1, replacedDocs: 0 })
+    mocks.invoke.mockResolvedValueOnce({ upserted: 1, healed: true })
+    expect(await upsertChunkKgRefsNative("/P", [])).toEqual({ upserted: 1, replacedDocs: 0, healed: true })
     mocks.invoke.mockResolvedValueOnce({ bad: true })
     expect(await upsertChunkKgRefsNative("/P", [])).toBeNull()
     mocks.invoke.mockRejectedValueOnce(new Error("upsert err"))

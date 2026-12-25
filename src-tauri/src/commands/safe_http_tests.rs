@@ -1444,7 +1444,9 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
     let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
 
     assert!(!get_air_gap_mode().await.unwrap());
-    assert!(set_air_gap_mode(true).await.unwrap());
+    assert!(set_air_gap_mode_with_handle::<tauri::Wry>(None, true)
+        .await
+        .unwrap());
     assert!(get_air_gap_mode().await.unwrap());
     assert!(is_air_gap_mode_enabled());
 
@@ -1556,7 +1558,9 @@ async fn air_gap_mode_blocks_public_and_lan_and_allows_loopback() {
         "got: {redir_err}"
     );
 
-    assert!(!set_air_gap_mode(false).await.unwrap());
+    assert!(!set_air_gap_mode_with_handle::<tauri::Wry>(None, false)
+        .await
+        .unwrap());
     assert!(!get_air_gap_mode().await.unwrap());
 }
 
@@ -1801,7 +1805,7 @@ async fn set_air_gap_mode_rejects_when_app_is_locked() {
     let _air_gap_guard = AirGapTestGuard::lock_async().await;
     let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
 
-    let err = set_air_gap_mode(true)
+    let err = set_air_gap_mode_with_handle::<tauri::Wry>(None, true)
         .await
         .expect_err("set_air_gap_mode must reject while locked");
     assert!(
@@ -1809,4 +1813,87 @@ async fn set_air_gap_mode_rejects_when_app_is_locked() {
         "unexpected lock error: {err}"
     );
     assert!(!is_air_gap_mode_enabled());
+}
+
+#[tokio::test]
+async fn set_air_gap_mode_enabled_stops_active_cloud_transports() {
+    let _serial = global_test_serial_async().await;
+    let _air_gap_guard = AirGapTestGuard::lock_async().await;
+
+    let app = tauri::test::mock_app();
+    let safe_http_state = SafeHttpState::default();
+    let sleeper = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+    let abort_handle = sleeper.abort_handle();
+    safe_http_state.insert("airgap-in-flight-req".into(), abort_handle);
+    app.manage(safe_http_state);
+    app.manage(crate::commands::antigravity_acp::AntigravityAcpState::default());
+    app.manage(crate::commands::antigravity_subagent::AntigravitySubagentState::default());
+    app.manage(crate::commands::claude_cli::ClaudeCliState::default());
+    app.manage(crate::commands::codex_cli::CodexCliState::default());
+    app.manage(crate::commands::cursor_cli::CursorProxyState::default());
+
+    assert!(set_air_gap_mode(app.handle().clone(), true).await.unwrap());
+    assert!(
+        sleeper
+            .await
+            .expect_err("in-flight safe_http task must be aborted")
+            .is_cancelled(),
+        "enabling air-gap must abort in-flight safe_http tasks"
+    );
+    let acp_err = require_air_gap_disabled("antigravity-acp")
+        .expect_err("antigravity-acp must be blocked when air-gap is enabled");
+    assert!(acp_err.contains("[SEC-AIRGAP]"));
+}
+
+#[tokio::test]
+async fn air_gap_cold_start_restores_persisted_state_and_fails_closed_on_corrupt_file() {
+    let _serial = global_test_serial_async().await;
+    let _air_gap_guard = AirGapTestGuard::lock_async().await;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "nb-air-gap-cold-start-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1) Fallback to app-state.json::offlineMode = true when air-gap-mode.json is absent
+    std::fs::write(tmp_dir.join("app-state.json"), r#"{"offlineMode": true}"#).unwrap();
+    init_air_gap_from_app_data_dir(&tmp_dir);
+    assert!(is_air_gap_mode_enabled());
+    assert!(require_air_gap_disabled("claude_cli").is_err());
+
+    // 2) Corrupt air-gap-mode.json fails closed (enabled = true)
+    set_air_gap_mode_enabled(false);
+    std::fs::write(tmp_dir.join("air-gap-mode.json"), "{corrupt-json").unwrap();
+    init_air_gap_from_app_data_dir(&tmp_dir);
+    assert!(is_air_gap_mode_enabled());
+
+    // 3) Valid air-gap-mode.json overrides app-state.json
+    std::fs::write(tmp_dir.join("air-gap-mode.json"), r#"{"enabled": false}"#).unwrap();
+    init_air_gap_from_app_data_dir(&tmp_dir);
+    assert!(!is_air_gap_mode_enabled());
+    assert!(require_air_gap_disabled("codex_cli").is_ok());
+
+    // 4) Enabling air-gap aborts active registered SafeHttpState requests
+    let state = SafeHttpState::default();
+    register_active_state(&state);
+    let task = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    let abort_handle = task.abort_handle();
+    {
+        let mut guard = state.active.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert("req-air-gap-abort".to_string(), (1, abort_handle));
+    }
+    set_air_gap_mode_enabled(true);
+    let join_err = task
+        .await
+        .expect_err("active request must be aborted on air-gap");
+    assert!(join_err.is_cancelled());
+
+    set_air_gap_mode_enabled(false);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

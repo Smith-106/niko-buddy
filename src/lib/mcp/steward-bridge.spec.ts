@@ -434,12 +434,21 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
       ),
     ).rejects.toThrow(/路径非法/)
 
+    await expect(
+      runStewardBridgeRequest(
+        "steward-ui-navigate",
+        "/book/demo",
+        { action: "open_view", view: "settings", settingsCategory: "secret-admin-tab" },
+        { createStewardTools: () => makeStubTools(executeSpy) },
+      ),
+    ).rejects.toThrow(/未知设置分区/)
+
     expect(executeSpy).not.toHaveBeenCalled()
 
     await runStewardBridgeRequest(
       "steward-ui-navigate",
       "/book/demo",
-      { action: "open_view", view: "sceneBeats" },
+      { action: "open_view", view: "sceneBeats", settingsCategory: "   " },
       {
         createStewardTools: () => makeStubTools(executeSpy),
         emitNavigateReceipt: (r) => receipts.push(r),
@@ -447,6 +456,23 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     )
     expect(receipts).toHaveLength(1)
     expect(receipts[0]).toMatchObject({ action: "open_view", view: "sceneBeats" })
+    expect(receipts[0]?.settingsCategory).toBeUndefined()
+
+    await runStewardBridgeRequest(
+      "steward-ui-navigate",
+      "/book/demo",
+      { action: "open_view", view: "settings", settingsCategory: "external-control" },
+      {
+        createStewardTools: () => makeStubTools(executeSpy),
+        emitNavigateReceipt: (r) => receipts.push(r),
+      },
+    )
+    expect(receipts).toHaveLength(2)
+    expect(receipts[1]).toMatchObject({
+      action: "open_view",
+      view: "settings",
+      settingsCategory: "external-control",
+    })
 
     const dispatched: CustomEvent[] = []
     const listener = (e: Event) => dispatched.push(e as CustomEvent)

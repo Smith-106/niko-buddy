@@ -47,7 +47,17 @@ const TASKS = [
     then: { cmd: "node", args: ["scripts/check-boundaries.mjs"] },
   },
   { name: "consistency", cmd: "npm", args: ["run", "consistency"] },
+  { name: "complexity-ratchet", cmd: "node", args: ["scripts/check-complexity-ratchet.mjs"] },
 ]
+
+function buildTaskEnv() {
+  const existing = process.env.NODE_OPTIONS ?? ""
+  if (existing.includes("--max-old-space-size")) return process.env
+  return {
+    ...process.env,
+    NODE_OPTIONS: [existing, "--max-old-space-size=8192"].filter(Boolean).join(" "),
+  }
+}
 
 function execStep(cmd, args) {
   return new Promise((resolveStep) => {
@@ -56,7 +66,7 @@ function execStep(cmd, args) {
     const child = spawn(bin, binArgs, {
       cwd: ROOT,
       stdio: ["ignore", "pipe", "pipe"],
-      env: process.env,
+      env: buildTaskEnv(),
     })
     let stdout = ""
     let stderr = ""

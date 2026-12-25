@@ -21,6 +21,7 @@ import {
   revokeMcpSessionAuto,
   revokeMcpSessionFull,
   rotateMcpServerToken,
+  setMcpServerPort,
   startMcpServer,
   stopMcpServer,
   writeAntigravityMcpConfig,
@@ -66,11 +67,11 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 110,
+    toolCount: 112,
     compactToolCount: 27,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 110 registered tools (27 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
+      "Full legacy profile: exposes all 112 registered tools (27 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, settings.* & mcp.set_port / mcp.sync_client_config administration tools, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
   },
   "writer-sub": {
     toolCount: 95,
@@ -321,43 +322,29 @@ export function useExternalControlServer() {
     }
   }, [])
 
+  const runMutation = useCallback(
+    (task: () => Promise<unknown>, refreshOnError = false) =>
+      executeMcpMutation({ mountedRef, setBusy, setError, refresh, refreshOnError, task }),
+    [refresh],
+  )
+
   /** 逐会话授予 / 吊销完整写入（`full`）。 */
   const toggleFull = useCallback(
     (sessionId: string, grant: boolean) =>
-      executeMcpMutation({
-        mountedRef,
-        setBusy,
-        setError,
-        refresh,
-        task: () => (grant ? grantMcpSessionFull(sessionId) : revokeMcpSessionFull(sessionId)),
-      }),
-    [refresh],
+      runMutation(() => (grant ? grantMcpSessionFull(sessionId) : revokeMcpSessionFull(sessionId))),
+    [runMutation],
   )
 
   /** 逐会话授予 / 吊销自动编排（`auto`）。 */
   const toggleAuto = useCallback(
     (sessionId: string, grant: boolean) =>
-      executeMcpMutation({
-        mountedRef,
-        setBusy,
-        setError,
-        refresh,
-        task: () => (grant ? grantMcpSessionAuto(sessionId) : revokeMcpSessionAuto(sessionId)),
-      }),
-    [refresh],
+      runMutation(() => (grant ? grantMcpSessionAuto(sessionId) : revokeMcpSessionAuto(sessionId))),
+    [runMutation],
   )
 
   const toggle = useCallback(
-    (next: boolean) =>
-      executeMcpMutation({
-        mountedRef,
-        setBusy,
-        setError,
-        refresh,
-        refreshOnError: true,
-        task: () => (next ? startMcpServer(wantScope) : stopMcpServer()),
-      }),
-    [refresh, wantScope],
+    (next: boolean) => runMutation(() => (next ? startMcpServer(wantScope) : stopMcpServer()), true),
+    [runMutation, wantScope],
   )
 
   /** 切换权限域；服务端在跑时立即重启，没在跑时只记住意图。 */
@@ -366,32 +353,30 @@ export function useExternalControlServer() {
       if (next === currentScope) return
       setWantScope(next)
       if (!running) return
-      await executeMcpMutation({
-        mountedRef,
-        setBusy,
-        setError,
-        refresh,
-        refreshOnError: true,
-        task: () => startMcpServer(next),
-      })
+      await runMutation(() => startMcpServer(next), true)
     },
-    [currentScope, refresh, running],
+    [currentScope, runMutation, running],
   )
 
   const rotateToken = useCallback(
     () =>
-      executeMcpMutation({
-        mountedRef,
-        setBusy,
-        setError,
-        refresh,
-        refreshOnError: true,
-        task: async () => {
-          const nextToken = await rotateMcpServerToken()
-          if (mountedRef.current && isMcpTokenStatus(nextToken)) setTokenStatus(nextToken)
-        },
-      }),
-    [refresh],
+      runMutation(async () => {
+        const nextToken = await rotateMcpServerToken()
+        if (mountedRef.current && isMcpTokenStatus(nextToken)) setTokenStatus(nextToken)
+      }, true),
+    [runMutation],
+  )
+
+  /** 修改并持久化本地回环监听端口（运行中自动事务性切换并刷新状态与配置片段）。 */
+  const changePort = useCallback(
+    (port: number) =>
+      runMutation(async () => {
+        const nextStatus = await setMcpServerPort(port)
+        if (mountedRef.current && nextStatus && typeof nextStatus === "object") {
+          setStatus(nextStatus)
+        }
+      }, true),
+    [runMutation],
   )
 
   return {
@@ -409,6 +394,7 @@ export function useExternalControlServer() {
     toggleAuto,
     toggle,
     changeScope,
+    changePort,
     rotateToken,
   }
 }

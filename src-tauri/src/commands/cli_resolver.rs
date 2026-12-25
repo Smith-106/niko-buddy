@@ -355,14 +355,24 @@ const PATH_MARKER: char = '\x1e';
 static RESOLVED_COMMANDS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 #[cfg(not(windows))]
-static RESOLVED_SHELL_PATH: OnceLock<Option<String>> = OnceLock::new();
+static RESOLVED_SHELL_PATH: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+#[cfg(not(windows))]
+const MAX_LOGIN_SHELL_STDOUT_BYTES: usize = 64 * 1024;
 
 #[cfg(not(windows))]
 pub(crate) async fn child_path_env() -> Option<String> {
     let shell_path = tokio::task::spawn_blocking(|| {
-        RESOLVED_SHELL_PATH
-            .get_or_init(|| login_shell_path(LOGIN_SHELL_PATH_TIMEOUT))
-            .clone()
+        let cache = RESOLVED_SHELL_PATH.get_or_init(|| Mutex::new(None));
+        if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(cached);
+        }
+        // RS-08：仅缓存成功结果，防止瞬态超时被永久固化为 None。
+        let resolved = login_shell_path(LOGIN_SHELL_PATH_TIMEOUT);
+        if let Some(ref path) = resolved {
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+        }
+        resolved
     })
     .await
     .ok()
@@ -638,21 +648,49 @@ fn login_shell_path(timeout: Duration) -> Option<String> {
         .spawn()
         .ok()?;
 
+    // RS-08：并发有界排空 stdout，避免交互式 shell profile 输出 >64 KiB 填满管道导致死锁。
+    let stdout_pipe = child.stdout.take()?;
+    let reader_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut reader = stdout_pipe;
+        let mut captured = Vec::with_capacity(4096);
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < MAX_LOGIN_SHELL_STDOUT_BYTES {
+                        let remain = MAX_LOGIN_SHELL_STDOUT_BYTES - captured.len();
+                        captured.extend_from_slice(&buf[..n.min(remain)]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        captured
+    });
+
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => {
-                let output = child.wait_with_output().ok()?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
+                let raw = reader_handle.join().ok()?;
+                let stdout = String::from_utf8_lossy(&raw);
                 return parse_shell_path_output(&stdout);
             }
             Ok(None) if start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader_handle.join();
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_handle.join();
+                return None;
+            }
         }
     }
 }

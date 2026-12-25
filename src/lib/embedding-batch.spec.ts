@@ -27,6 +27,10 @@ import {
   getEmbeddingBatchCacheSize,
   runBoundedEmbeddingFallback,
 } from "./embedding-batch"
+import {
+  registerCloudAiConsentPromptHandler,
+  revokeCloudAiConsent,
+} from "./privacy-consent"
 
 function makeCfg(overrides: Partial<EmbeddingConfig> = {}): EmbeddingConfig {
   return {
@@ -212,5 +216,19 @@ describe("embedding-batch: single-request batch POST + bounded LRU cache + fallb
     expect(out[3]).toBeUndefined()
     expect(out[0]).toEqual([2, 1])
     expect(out[6]).toEqual([2, 1])
+  })
+
+  it("SEC-01: declines cloud batch embedding without calling HTTP or fallbackSingle when consent is refused", async () => {
+    revokeCloudAiConsent()
+    const unregister = registerCloudAiConsentPromptHandler(async () => false)
+    const fallbackSingle = vi.fn(async () => [1, 0])
+    try {
+      const out = await fetchEmbeddingsBatch(["hello"], makeCfg(), { fallbackSingle })
+      expect(out).toEqual([undefined])
+      expect(httpFetchMock).not.toHaveBeenCalled()
+      expect(fallbackSingle).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 })

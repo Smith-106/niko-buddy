@@ -283,6 +283,7 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
         ("mcp_server_start", serde_json::json!({"scope": 123})),
         ("mcp_server_stop", serde_json::json!({})),
         ("mcp_server_status", serde_json::json!({})),
+        ("mcp_server_set_port", serde_json::json!({"port": "bad"})),
         ("mcp_server_token_status", serde_json::json!({})),
         ("mcp_server_copy_token", serde_json::json!({"profile": 123})),
         (

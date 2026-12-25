@@ -387,3 +387,39 @@ fn sec_p2_redacts_github_pat_extra_api_headers_and_home_user_paths() {
         Cow::Borrowed(_)
     ));
 }
+
+#[test]
+fn sec_07_redacts_pem_vault_enc_cookies_and_spaced_home_usernames() {
+    let pem = "err -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtoken\n-----END RSA PRIVATE KEY----- end";
+    let pem_out = redact_sensitive_text(pem);
+    assert_eq!(pem_out, "err [REDACTED] end");
+    assert!(matches!(
+        redact_sensitive_text_cow(&pem_out),
+        Cow::Borrowed(_)
+    ));
+
+    let vault = r#"cfg={"k":"enc::v3::YWJjZGVm","v":"vault::llm-key:openai"}"#;
+    let vault_out = redact_sensitive_text(vault);
+    assert!(!vault_out.contains("enc::v3::"));
+    assert!(!vault_out.contains("vault::"));
+    assert_eq!(vault_out, r#"cfg={"k":"[REDACTED]","v":"[REDACTED]"}"#);
+
+    let cookie = "Cookie: sid=topsecret123; theme=dark\nSet-Cookie: auth=xyz987; HttpOnly";
+    let cookie_out = redact_sensitive_text(cookie);
+    assert!(!cookie_out.contains("topsecret123"));
+    assert!(!cookie_out.contains("xyz987"));
+    assert_eq!(cookie_out, "Cookie: [REDACTED]\nSet-Cookie: [REDACTED]");
+    assert!(matches!(
+        redact_sensitive_text_cow(&cookie_out),
+        Cow::Borrowed(_)
+    ));
+
+    assert_eq!(
+        redact_sensitive_text(r"open C:\Users\John Doe\Desktop\novel.md failed"),
+        r"open C:\Users\[REDACTED]\Desktop\novel.md failed"
+    );
+    assert_eq!(
+        redact_sensitive_text("open /Users/Jane Smith/Documents/ch1.md failed"),
+        "open /Users/[REDACTED]/Documents/ch1.md failed"
+    );
+}

@@ -21,7 +21,7 @@
 pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
-mod clipboard;
+pub(crate) mod clipboard;
 pub mod clipper;
 pub mod clipper_auth;
 mod handle;
@@ -31,6 +31,7 @@ pub mod project_lifecycle_tools;
 pub mod protocol;
 pub mod registry;
 pub mod session;
+pub mod startup_config;
 pub mod state_bridge;
 pub mod tools;
 pub mod trusted_workspaces;
@@ -43,12 +44,15 @@ pub use antigravity_config::{
     write_dual_profile_antigravity_mcp_config_to_path_with_options,
 };
 pub use auth::ProfileTokens;
+pub use commands::autostart_from_startup_config;
 #[cfg(test)]
 use handle::write_antigravity_config_with_handle;
 pub use handle::{
     build_profile_token_statuses, build_profile_tokens_status, build_token_status,
-    clipper_token_status_sync, token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle,
-    McpServerStatus, McpTokenStatus,
+    clipper_token_status_sync, read_persisted_port, read_persisted_port_opt, token_status_sync,
+    validate_configurable_port, write_persisted_port, AntigravityMcpConfigWriteResult,
+    McpServerHandle, McpServerStatus, McpTokenStatus, MAX_CONFIGURABLE_PORT,
+    MCP_SERVER_PORT_FILENAME, MIN_CONFIGURABLE_PORT,
 };
 #[cfg(test)]
 use http_guards::{
@@ -65,6 +69,10 @@ pub use http_guards::{
     RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
 };
 pub use session::{ToolExposureMode, ToolProfile};
+pub use startup_config::{
+    McpPortSource, McpStartupConfig, CLI_FLAG_MCP_AUTOSTART, CLI_FLAG_MCP_PORT, CLI_FLAG_MCP_SCOPE,
+    ENV_MCP_AUTOSTART, ENV_MCP_PORT, ENV_MCP_SCOPE,
+};
 pub(crate) use tools::{ToolOptionCtxExt, ToolResultCtxExt};
 
 use std::sync::Arc;
@@ -1017,18 +1025,21 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
     let canon_state = app
         .try_state::<crate::canon::commands::CanonCommandState>()
         .map(|s| s.inner().clone());
-    let clipper_allowlist = Arc::new(
-        app.path()
-            .app_data_dir()
-            .map(|dir| clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&dir))
-            .unwrap_or_else(|_| clipper_auth::ClipperExtensionAllowlist::in_memory()),
-    );
+    let clipper_allowlist = match app.path().app_data_dir() {
+        Ok(dir) => match app.try_state::<McpServerHandle>() {
+            Some(handle) => handle.shared_clipper_allowlist(&dir),
+            None => Arc::new(clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&dir)),
+        },
+        Err(_) => Arc::new(clipper_auth::ClipperExtensionAllowlist::in_memory()),
+    };
     let initial_overlay = clipper_token.map(|tok| LiveTokenOverlay {
         current: None,
         previous: None,
         clipper: Some(clipper_auth::ClipperLiveAuth::new(tok, clipper_allowlist)),
     });
     let emit_event = state_bridge::emitter_from_app(app.clone());
+    let mcp_control: Arc<dyn tools::McpControlBackend> =
+        Arc::new(commands::AppHandleMcpControlBackend::new(app.clone()));
     let sessions = Arc::new(session::SessionRegistry::new());
     let registry = Arc::new(tools::build_registry());
     let state = ServerState {
@@ -1053,6 +1064,7 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
             emit_event: Some(emit_event),
             canon_state,
             registry: Some(registry),
+            mcp_control: Some(mcp_control),
         }),
         sessions,
         trusted_workspaces,
@@ -1092,6 +1104,7 @@ pub async fn start_headless_for_test(
             emit_event: None,
             canon_state: None,
             registry: Some(registry),
+            mcp_control: None,
         }),
         sessions,
         trusted_workspaces,

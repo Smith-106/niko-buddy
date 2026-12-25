@@ -1,5 +1,6 @@
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { getHttpFetch } from "@/lib/tauri-fetch"
+import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
 // MIT License
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
@@ -232,8 +233,10 @@ export async function screenDraftWithSlm(options: ScreenDraftOptions): Promise<S
   ].filter(Boolean).join("\n\n")
 
   const start = Date.now()
+  const generateUrl = `${baseUrl}/api/generate`
 
   try {
+    await ensureCloudAiConsentForUrl(generateUrl)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
 
@@ -243,7 +246,7 @@ export async function screenDraftWithSlm(options: ScreenDraftOptions): Promise<S
       if (controller.signal.aborted) {
         throw new Error("The operation was aborted.")
       }
-      resp = await httpFetch(`${baseUrl}/api/generate`, {
+      resp = await httpFetch(generateUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -285,8 +288,13 @@ export async function screenDraftWithSlm(options: ScreenDraftOptions): Promise<S
       confidence: 0.95,
       durationMs: Date.now() - start,
     }
-  } catch {
-    // 无论是网络不通、模型未下载、还是超时，均平滑降级至规则引擎
+  } catch (err) {
+    if (err instanceof CloudAiConsentDeclinedError) {
+      logger.info("OllamaSlmAdapter", "cloud AI consent declined for remote Ollama endpoint; falling back to rule screening", {
+        endpointHost: err.endpointHost,
+      })
+    }
+    // 无论是拒权、网络不通、模型未下载、还是超时，均平滑降级至规则引擎
     return screenDraftWithRuleFallback(options)
   }
 }

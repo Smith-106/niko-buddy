@@ -200,6 +200,10 @@ export function ExternalControlSection() {
         copiedToken={clipboard.copiedToken}
         onSelectProfile={handleSelectProfile}
         onCopyEndpoint={() => void clipboard.copyEndpoint()}
+        onChangePort={(port) => {
+          antigravity.clearWriteConfigFeedback()
+          void server.changePort(port)
+        }}
         onCopyToken={() => void clipboard.copyToken()}
         onRotateToken={() => {
           antigravity.clearWriteConfigFeedback()

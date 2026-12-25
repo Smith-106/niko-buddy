@@ -31,11 +31,12 @@ use crate::agent_gate_policy::{
     assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
     validate_safe_single_segment,
 };
-use crate::commands::fs::write_atomic_physical_bytes;
+use crate::commands::fs::{lock_file_mutations, write_atomic_physical_bytes};
 use crate::fs_scope;
 
 use super::http_guards::{
-    is_allowed_host, is_allowed_origin, next_mcp_request_id, rate_limited_response,
+    audit_user_agent, is_allowed_host, is_allowed_origin, next_mcp_request_id,
+    rate_limited_response, rejected_bearer_fingerprint, CLIPPER_AUTH_BUCKET,
 };
 use super::state_bridge::StateQuery;
 use super::trusted_workspaces::{clean_display_path, strip_verbatim_prefix};
@@ -182,15 +183,6 @@ fn verify_clipper_guards(
     })?;
 
     let now = Instant::now();
-    if let Err(retry_after) = state.rate_limiter.check_and_record_request(now) {
-        log::warn!(
-            "[clipper] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
-        );
-        return Err(Box::new(attach_cors(
-            rate_limited_response("rate limit exceeded", retry_after),
-            origin.as_deref(),
-        )));
-    }
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
         log::warn!("[clipper] req_id={req_id} outcome=auth_revoked status=401");
         return Err(reject_with_cors(
@@ -201,34 +193,74 @@ fn verify_clipper_guards(
     }
 
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let Some(used_grace) = state.authenticate_clipper(auth_header, now) else {
-        if let Some(retry_after) = state.rate_limiter.record_auth_failure(now) {
-            log::warn!("[clipper] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}");
+    if let Some(used_grace) = state.authenticate_clipper(auth_header, now) {
+        if let Err(retry_after) = state
+            .rate_limiter
+            .check_authenticated_request_for_bucket(CLIPPER_AUTH_BUCKET, now)
+        {
+            log::warn!(
+                "[clipper] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
+            );
             return Err(Box::new(attach_cors(
-                rate_limited_response("too many authentication failures", retry_after),
+                rate_limited_response("rate limit exceeded", retry_after),
                 origin.as_deref(),
             )));
         }
-        log::warn!(
-            "[clipper] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
-            auth_header.is_some()
-        );
-        return Err(reject_with_cors(
-            StatusCode::UNAUTHORIZED,
-            "missing or invalid clipper bearer token",
-            origin.as_deref(),
-        ));
-    };
-    state.rate_limiter.record_auth_success();
-    if crate::app_lock::is_currently_locked() {
-        log::warn!("[clipper] req_id={req_id} outcome=app_locked status=423");
-        return Err(reject_with_cors(
-            StatusCode::LOCKED,
-            super::APP_LOCKED_HTTP_ERROR,
-            origin.as_deref(),
-        ));
+        if crate::app_lock::is_currently_locked() {
+            log::warn!("[clipper] req_id={req_id} outcome=app_locked status=423");
+            return Err(reject_with_cors(
+                StatusCode::LOCKED,
+                super::APP_LOCKED_HTTP_ERROR,
+                origin.as_deref(),
+            ));
+        }
+        return Ok((used_grace, origin));
     }
-    Ok((used_grace, origin))
+
+    let token_fp = rejected_bearer_fingerprint(auth_header);
+    let ua = audit_user_agent(headers);
+    if let Err(retry_after) = state.rate_limiter.check_unauthenticated_request(now) {
+        log::warn!(
+            "[clipper] req_id={req_id} outcome=rate_limited status=429 scope=unauth retry_after={retry_after} token_fp={token_fp} ua={ua}"
+        );
+        return Err(Box::new(attach_cors(
+            rate_limited_response("rate limit exceeded", retry_after),
+            origin.as_deref(),
+        )));
+    }
+    if let Err(retry_after) = state
+        .rate_limiter
+        .check_auth_backoff_for_bucket(CLIPPER_AUTH_BUCKET, now)
+    {
+        log::warn!(
+            "[clipper] req_id={req_id} outcome=auth_backoff status=429 active=true retry_after={retry_after} token_fp={token_fp} ua={ua}"
+        );
+        return Err(Box::new(attach_cors(
+            rate_limited_response("too many authentication failures", retry_after),
+            origin.as_deref(),
+        )));
+    }
+    if let Some(retry_after) = state
+        .rate_limiter
+        .record_auth_failure_for_bucket(CLIPPER_AUTH_BUCKET, now)
+    {
+        log::warn!(
+            "[clipper] req_id={req_id} outcome=auth_backoff status=429 active=false retry_after={retry_after} token_fp={token_fp} ua={ua}"
+        );
+        return Err(Box::new(attach_cors(
+            rate_limited_response("too many authentication failures", retry_after),
+            origin.as_deref(),
+        )));
+    }
+    log::warn!(
+        "[clipper] req_id={req_id} outcome=auth_failed status=401 auth_header_present={} token_fp={token_fp} ua={ua}",
+        auth_header.is_some()
+    );
+    Err(reject_with_cors(
+        StatusCode::UNAUTHORIZED,
+        "missing or invalid clipper bearer token",
+        origin.as_deref(),
+    ))
 }
 
 async fn handle_clipper_options(
@@ -568,13 +600,19 @@ fn write_clip_file(
     let clipped_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let slug = sanitize_clip_filename_slug(&payload.title);
 
-    let mut chosen_name = format!("{stamp}-{slug}.md");
-    for suffix in 1..=99u32 {
-        if fs::symlink_metadata(clipped_dir.join(&chosen_name)).is_err() {
-            break;
-        }
-        chosen_name = format!("{stamp}-{slug}-{suffix}.md");
+    let markdown =
+        render_clipped_markdown(&payload.title, &payload.url, &clipped_at, &payload.content);
+    let bytes = markdown.as_bytes();
+    if bytes.len() > CLIPPER_MAX_BODY_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "rendered markdown exceeds 2 MiB limit".into(),
+        ));
     }
+
+    // RS-10：持有文件写锁串行化同秒并发剪藏的文件名分配与原子落盘，并在 1..=99 耗尽时追加随机后缀或返回 409，严禁覆写 -99.md。
+    let _mutation_guard = lock_file_mutations().map_err(internal_err)?;
+    let chosen_name = allocate_unique_clip_filename(&clipped_dir, &stamp, &slug)?;
 
     validate_safe_single_segment(&chosen_name, "fileName").map_err(bad_request_err)?;
     let target_path = clipped_dir.join(&chosen_name);
@@ -586,16 +624,6 @@ fn write_clip_file(
     assert_no_symlink_or_reparse_in_scope(&target_path, Some(&project_root))
         .map_err(forbidden_err)?;
     fs_scope::assert_path(&target_path, fs_scope::Access::Write).map_err(forbidden_err)?;
-
-    let markdown =
-        render_clipped_markdown(&payload.title, &payload.url, &clipped_at, &payload.content);
-    let bytes = markdown.as_bytes();
-    if bytes.len() > CLIPPER_MAX_BODY_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "rendered markdown exceeds 2 MiB limit".into(),
-        ));
-    }
     write_atomic_physical_bytes(&target_path, bytes).map_err(internal_err)?;
 
     Ok(ClipSuccessResponse {
@@ -605,6 +633,34 @@ fn write_clip_file(
         file_name: chosen_name,
         bytes_written: bytes.len(),
     })
+}
+
+fn allocate_unique_clip_filename(
+    clipped_dir: &Path,
+    stamp: &str,
+    slug: &str,
+) -> Result<String, (StatusCode, String)> {
+    let base = format!("{stamp}-{slug}.md");
+    if fs::symlink_metadata(clipped_dir.join(&base)).is_err() {
+        return Ok(base);
+    }
+    for suffix in 1..=99u32 {
+        let candidate = format!("{stamp}-{slug}-{suffix}.md");
+        if fs::symlink_metadata(clipped_dir.join(&candidate)).is_err() {
+            return Ok(candidate);
+        }
+    }
+    for _ in 0..8 {
+        let rand_hex = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let candidate = format!("{stamp}-{slug}-{rand_hex}.md");
+        if fs::symlink_metadata(clipped_dir.join(&candidate)).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err((
+        StatusCode::CONFLICT,
+        "failed to allocate unique clip filename after collision retries".into(),
+    ))
 }
 
 async fn handle_clipper_clip(

@@ -588,9 +588,13 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
 }
 
+/// RS-09：串行化口令校验（check -> PBKDF2 -> record），防止并发调用绕过 5 次失败限流。
+static VERIFY_IN_FLIGHT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 校验口令，返回 `(是否匹配, 是否需静默升级至当前 v2)`。
 /// 当命中旧 v1 或 v2 迭代次数低于 `active_pbkdf2_iterations()` 时触发静默升级。
 fn verify_against_stored(passphrase: &str, stored: &str) -> Result<(bool, bool), String> {
+    let _verify_guard = VERIFY_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     check_verify_rate_limit()?;
     let (ok, needs_upgrade) = match parse_stored_verifier(stored) {
         StoredVerifierKind::V2 {
@@ -719,12 +723,14 @@ pub fn app_lock_lock_now() -> Result<LockState, String> {
             #[cfg(not(test))]
             prod_cache::set(prod_cache::CONFIGURED);
             crate::mcp_remote_http::clear_remote_credential_cache();
+            crate::mcp_server::clipboard::clear_clipboard_if_matches_last_secret();
             Ok(LockState::Locked)
         }
         Ok(None) => {
             UNLOCKED.store(false, Ordering::SeqCst);
             #[cfg(not(test))]
             prod_cache::set(prod_cache::NOT_CONFIGURED);
+            crate::mcp_server::clipboard::clear_clipboard_if_matches_last_secret();
             Ok(LockState::NotConfigured)
         }
         Err(err) => {
@@ -732,6 +738,7 @@ pub fn app_lock_lock_now() -> Result<LockState, String> {
             #[cfg(not(test))]
             prod_cache::set(prod_cache::UNKNOWN);
             crate::mcp_remote_http::clear_remote_credential_cache();
+            crate::mcp_server::clipboard::clear_clipboard_if_matches_last_secret();
             Err(err)
         }
     }

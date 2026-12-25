@@ -65,6 +65,98 @@ impl Default for EmitBatcher {
     }
 }
 
+/// `next_bounded_line_with_flush` 返回值：区分正常行、单行超限与 EOF。
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundedNextLine {
+    Line(String),
+    Oversized,
+    Eof,
+}
+
+async fn read_bounded_line<R>(
+    reader: &mut R,
+    max_line_bytes: usize,
+) -> std::io::Result<BoundedNextLine>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::new();
+    let mut saw_any = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if !saw_any {
+                return Ok(BoundedNextLine::Eof);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(BoundedNextLine::Line(
+                String::from_utf8_lossy(&buf).into_owned(),
+            ));
+        }
+        saw_any = true;
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len().saturating_add(pos) > max_line_bytes {
+                reader.consume(pos + 1);
+                return Ok(BoundedNextLine::Oversized);
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(BoundedNextLine::Line(
+                String::from_utf8_lossy(&buf).into_owned(),
+            ));
+        }
+        if buf.len().saturating_add(available.len()) > max_line_bytes {
+            let len = available.len();
+            reader.consume(len);
+            return Ok(BoundedNextLine::Oversized);
+        }
+        buf.extend_from_slice(available);
+        let len = available.len();
+        reader.consume(len);
+    }
+}
+
+/// 带单行字节上限的 stdout 行读取器（防止无换行符巨包 OOM），同时支持 24ms 静默定时刷出。
+pub async fn next_bounded_line_with_flush<R, F>(
+    reader: &mut R,
+    max_line_bytes: usize,
+    batcher: &mut EmitBatcher,
+    mut on_flush: F,
+) -> std::io::Result<BoundedNextLine>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    F: FnMut(String),
+{
+    if batcher.next_flush_deadline().is_none() {
+        return read_bounded_line(reader, max_line_bytes).await;
+    }
+    let read_fut = read_bounded_line(reader, max_line_bytes);
+    tokio::pin!(read_fut);
+    loop {
+        if let Some(deadline) = batcher.next_flush_deadline() {
+            tokio::select! {
+                biased;
+                res = &mut read_fut => return res,
+                _ = tokio::time::sleep_until(deadline) => {
+                    let flushed = batcher.take();
+                    if !flushed.is_empty() {
+                        on_flush(flushed);
+                    }
+                }
+            }
+        } else {
+            return read_fut.await;
+        }
+    }
+}
+
+#[cfg(test)]
 /// 等待下一行 stdout；缓冲区非空时若静默超过 `EMIT_FLUSH_INTERVAL`（24ms）即定时刷出，
 /// 缓冲区为空时直接等待 `lines.next_line()`，零定时器开销。
 pub async fn next_line_with_flush<R, F>(
@@ -162,5 +254,23 @@ mod tests {
 
         assert_eq!(flushed, vec!["{\"type\":\"tool_use\"}\n".to_string()]);
         assert_eq!(next.as_deref(), Some("second-line"));
+    }
+
+    #[tokio::test]
+    async fn bounded_line_rejects_oversized_newline_less_stream_without_oom() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let (mut tx, rx) = tokio::io::duplex(512);
+        let mut reader = BufReader::new(rx);
+        let mut batcher = EmitBatcher::new();
+        let writer = tokio::spawn(async move {
+            let _ = tx.write_all(&vec![b'A'; 256]).await;
+        });
+
+        let outcome = next_bounded_line_with_flush(&mut reader, 64, &mut batcher, |_| {})
+            .await
+            .unwrap();
+        writer.await.unwrap();
+        assert!(matches!(outcome, BoundedNextLine::Oversized));
     }
 }

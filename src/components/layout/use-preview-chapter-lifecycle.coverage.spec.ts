@@ -1022,4 +1022,129 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
       vi.useRealTimers()
     }
   })
+
+  it("covers verifyBeforeWrite read-error/equal-content, relocation target conflict, conflict resolvers (plain/fenced/failed/reload fallback) & plain leave-flush", async () => {
+    const win = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }
+    win.__TAURI_INTERNALS__ = {}
+    const toastErrorSpy = vi.spyOn(toast, "error").mockImplementation(() => "")
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const coordinator = createChapterWriteCoordinator()
+      const notePath = "/proj/wiki/notes/setting.md"
+      const otherNote = "/proj/wiki/notes/other.md"
+      mocks.wikiState.selectedFile = notePath
+      mocks.readFile.mockResolvedValue("# 设定初稿")
+
+      const params = makeParams(coordinator, { selectedFile: notePath })
+      const { result, rerender, unmount } = renderHook(
+        (p: UsePreviewChapterLifecycleParams) => usePreviewChapterLifecycle(p),
+        { initialProps: params },
+      )
+      await waitFor(() => {
+        expect(params.setLoadedFilePath).toHaveBeenCalledWith(notePath)
+      })
+
+      // 1) 无冲突时 resolveDiskConflictKeepLocal / ReloadDisk 提前返回
+      await act(async () => {
+        await result.current.resolveDiskConflictKeepLocal()
+        await result.current.resolveDiskConflictReloadDisk()
+      })
+
+      // 2) verifyBeforeWrite: readFile 抛错放行 + diskContent === localContent 刷新基线放行（经 handleSave immediate 走 commitPlainMarkdown）
+      params.committedInputPathRef.current = notePath
+      mocks.readFile.mockRejectedValueOnce(new Error("transient read err"))
+      const writesBefore = mocks.writeFileAtomic.mock.calls.length
+      act(() => {
+        result.current.handleSave("# 设定修改1", true, { immediate: true })
+      })
+      await waitFor(() => {
+        expect(mocks.writeFileAtomic.mock.calls.length).toBeGreaterThan(writesBefore)
+      })
+
+      mocks.readFile.mockResolvedValueOnce("# 设定修改2")
+      const writesBefore2 = mocks.writeFileAtomic.mock.calls.length
+      act(() => {
+        result.current.handleSave("# 设定修改2", true, { immediate: true })
+      })
+      await waitFor(() => {
+        expect(mocks.writeFileAtomic.mock.calls.length).toBeGreaterThan(writesBefore2)
+      })
+
+      // 3) 触发普通 Markdown 磁盘冲突 -> fenced -> failed -> reloadDisk fallback
+      mocks.readFile.mockResolvedValueOnce("# 外部改动版本")
+      act(() => {
+        result.current.handleSave("# 本地冲突版本", true, { immediate: true })
+      })
+      await waitFor(() => {
+        expect(result.current.diskConflict?.diskContent).toBe("# 外部改动版本")
+      })
+
+      // fenced 分支
+      const hold = coordinator.beginAdoption(notePath, {})
+      expect(hold.ok).toBe(true)
+      await act(async () => {
+        await result.current.resolveDiskConflictKeepLocal()
+      })
+      if (hold.ok && hold.lease) coordinator.releaseAdoption(hold.lease)
+
+      // failed 分支
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("EACCES force write"))
+      await act(async () => {
+        await result.current.resolveDiskConflictKeepLocal()
+      })
+      expect(result.current.diskConflict).not.toBeNull()
+
+      // reloadDisk: readFile 失败回退快照并清冲突
+      mocks.readFile.mockRejectedValueOnce(new Error("reload read fail"))
+      await act(async () => {
+        await result.current.resolveDiskConflictReloadDisk()
+      })
+      expect(result.current.diskConflict).toBeNull()
+      expect(mocks.clearChapterUndoHistory).toHaveBeenCalledWith(notePath)
+
+      // 再次触发冲突后切换 selectedFile -> useEffect 自动清除 diskConflict + plain leave-flush 命中 ExternalDiskConflictError
+      mocks.readFile.mockResolvedValueOnce("# 再次外部冲突")
+      act(() => {
+        result.current.handleSave("# 本地未存内容", true, { immediate: true })
+      })
+      await waitFor(() => {
+        expect(result.current.diskConflict).not.toBeNull()
+      })
+
+      // 离开普通 Markdown 命中 ExternalDiskConflictError -> retainRecovery + toast.error
+      act(() => {
+        result.current.fileContentRef.current = "# 离开前普通文档改动"
+      })
+      mocks.readFile.mockImplementation(async (p?: string) =>
+        p === otherNote ? "# 另一笔记" : "# 外部瞬间修改",
+      )
+      mocks.wikiState.selectedFile = otherNote
+      rerender({ ...params, selectedFile: otherNote })
+      await waitFor(() => {
+        expect(toastErrorSpy).toHaveBeenCalled()
+        expect(result.current.diskConflict).toBeNull()
+      })
+
+      // 离开普通 Markdown 命中普通写入错误 -> console.error
+      await waitFor(() => {
+        expect(params.setLoadedFilePath).toHaveBeenCalledWith(otherNote)
+      })
+      act(() => {
+        result.current.fileContentRef.current = "# 另一笔记本地改动"
+      })
+      mocks.readFile.mockResolvedValue("# 另一笔记")
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("plain leave io err"))
+      mocks.wikiState.selectedFile = null
+      rerender({ ...params, selectedFile: null })
+      await waitFor(() => {
+        expect(errSpy).toHaveBeenCalledWith("切换章节前同步文件失败:", expect.any(Error))
+      })
+
+      unmount()
+    } finally {
+      delete win.__TAURI_INTERNALS__
+      toastErrorSpy.mockRestore()
+      errSpy.mockRestore()
+    }
+  })
 })

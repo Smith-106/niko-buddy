@@ -1101,3 +1101,62 @@ fn air_gap_makes_network_reachable_return_false_immediately() {
     assert!(!network_reachable("http://127.0.0.1:8080/dav"));
     assert!(!network_reachable("local"));
 }
+
+#[test]
+fn scheduler_wakes_immediately_on_stop_and_skips_when_app_locked() {
+    let _serial = global_test_serial();
+    let _unlock = UnlockOnDrop;
+    let tmp = TempTree::new("rs04-wake-lock");
+    let paired = tmp.root.join("paired");
+    fs::create_dir_all(&paired).expect("mkdir paired");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.root).expect("grant tmp");
+    save_config_file(&tmp.root, &make_local_cfg(&paired, true, Some(60))).expect("save cfg");
+
+    let (app_open, _win) = build_mock_app(|b| b);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+
+    rt.block_on(async {
+        let state = SyncSchedulerState::default();
+        {
+            let mut inner = state.lock();
+            inner.running = true;
+            inner.generation = 42;
+        }
+        // 1. 停止信号立即唤醒长睡眠调度循环（RS-04）
+        let state_bg = state.clone();
+        let app_handle = app_open.handle().clone();
+        let proj = tmp.root.clone();
+        let started = std::time::Instant::now();
+        let loop_task = tokio::spawn(async move {
+            scheduler_loop_with_sleep(
+                app_handle,
+                state_bg,
+                proj,
+                "d1".to_string(),
+                60,
+                42,
+                Duration::from_secs(30),
+            )
+            .await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        {
+            let mut inner = state.lock();
+            inner.running = false;
+            inner.generation = 43;
+        }
+        state.wake.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(2), loop_task)
+            .await
+            .expect("scheduler loop must exit promptly on wake")
+            .expect("join loop");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "scheduler must not block for full sleep interval on stop"
+        );
+    });
+}

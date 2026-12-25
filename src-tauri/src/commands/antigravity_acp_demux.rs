@@ -23,8 +23,7 @@ use super::antigravity_acp_protocol::{
     resolve_slot_for_session_in_pool, rpc_id_key, write_jsonrpc_line,
 };
 use super::antigravity_acp_resilience::{
-    clear_slot_exit_guard as clear_exit_guard,
-    clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch, ResumableSlotMetadata,
+    take_slot_exit_guard, take_slot_exit_guard_if_epoch, ResumableSlotMetadata,
     SlotConnectionContainer, SlotRuntime,
 };
 use super::antigravity_acp_sanitize::{
@@ -710,7 +709,9 @@ impl DemuxSessionSink for ProductionDemuxSink {
                     self.runtime.clear_resumable();
                 }
                 self.runtime.set_last_exit_reason(Some("eof".to_string()));
-                clear_exit_guard_if_epoch(&self.exit_guard, self.my_epoch);
+                if let Some(tree) = take_slot_exit_guard_if_epoch(&self.exit_guard, self.my_epoch) {
+                    tree.terminate_async().await;
+                }
                 let mut evt = json!({
                     "kind": "disconnected",
                     "slot": self.my_slot.as_str(),
@@ -728,7 +729,9 @@ impl DemuxSessionSink for ProductionDemuxSink {
                 self.event_target.emit(evt);
             } else {
                 drop(conn_guard);
-                clear_exit_guard_if_epoch(&self.exit_guard, self.my_epoch);
+                if let Some(tree) = take_slot_exit_guard_if_epoch(&self.exit_guard, self.my_epoch) {
+                    tree.terminate_async().await;
+                }
             }
         })
     }
@@ -972,7 +975,9 @@ pub(crate) async fn disconnect_slot_container_with_emitter(
                 message: "ACP session disconnected".to_string(),
             }));
         }
-        clear_exit_guard_if_epoch(&container.exit_guard, active.epoch);
+        if let Some(tree) = take_slot_exit_guard_if_epoch(&container.exit_guard, active.epoch) {
+            tree.terminate_async().await;
+        }
         if let Some(ref mut child) = active.child {
             let _ = child.start_kill();
         }
@@ -985,7 +990,9 @@ pub(crate) async fn disconnect_slot_container_with_emitter(
         }
         true
     } else {
-        clear_exit_guard(&container.exit_guard);
+        if let Some(tree) = take_slot_exit_guard(&container.exit_guard) {
+            tree.terminate_async().await;
+        }
         false
     }
 }

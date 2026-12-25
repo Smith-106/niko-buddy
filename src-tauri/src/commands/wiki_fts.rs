@@ -18,7 +18,7 @@ use crate::fs_scope::Access;
 
 #[path = "wiki_fts_repair.rs"]
 mod wiki_fts_repair;
-use wiki_fts_repair::run_with_self_heal;
+pub(crate) use wiki_fts_repair::run_with_self_heal;
 #[cfg(test)]
 use wiki_fts_repair::{
     is_sqlite_corruption_error, open_write_connection_with_self_heal,
@@ -817,13 +817,14 @@ fn execute_wiki_fts_rebuild_tx(
     Ok((indexed, tx_errors))
 }
 
-fn wiki_fts_rebuild_sync_with(
+fn wiki_fts_rebuild_locked(
     project_path: &str,
+    db_path: &Path,
+    lock_key: &str,
     post_schema: &PostSchemaHook<'_>,
 ) -> Result<WikiFtsRebuildResult, String> {
     let started = Instant::now();
     let root = resolve_wiki_root(project_path)?;
-    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
     let CollectedWikiFiles {
         files,
         skipped_drafts,
@@ -859,11 +860,8 @@ fn wiki_fts_rebuild_sync_with(
     }
 
     let remaining_files = files.get(next_idx..).unwrap_or(&[]);
-    let lock_key = wiki_fts_lock_key(&db_path);
-    let write_lock = wiki_fts_write_lock(&db_path);
-    let _write_guard = lock_recover(&write_lock);
-    bump_write_gen_and_evict(&lock_key);
-    let ((indexed, tx_errors), _healed) = run_with_self_heal(&db_path, "rebuild", |conn| {
+    bump_write_gen_and_evict(lock_key);
+    let ((indexed, tx_errors), _healed) = run_with_self_heal(db_path, "rebuild", |conn| {
         execute_wiki_fts_rebuild_tx(
             conn,
             &root,
@@ -873,7 +871,7 @@ fn wiki_fts_rebuild_sync_with(
         )
     })?;
     errors.extend(tx_errors);
-    bump_write_gen_and_evict(&lock_key);
+    bump_write_gen_and_evict(lock_key);
 
     Ok(WikiFtsRebuildResult {
         indexed,
@@ -882,6 +880,26 @@ fn wiki_fts_rebuild_sync_with(
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         db_path: db_path.to_string_lossy().to_string(),
     })
+}
+
+pub(crate) fn wiki_fts_rebuild_locked_default(
+    project_path: &str,
+    db_path: &Path,
+    lock_key: &str,
+) -> Result<WikiFtsRebuildResult, String> {
+    wiki_fts_rebuild_locked(project_path, db_path, lock_key, &|_| Ok(()))
+}
+
+fn wiki_fts_rebuild_sync_with(
+    project_path: &str,
+    post_schema: &PostSchemaHook<'_>,
+) -> Result<WikiFtsRebuildResult, String> {
+    let root = resolve_wiki_root(project_path)?;
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write)?;
+    let lock_key = wiki_fts_lock_key(&db_path);
+    let write_lock = wiki_fts_write_lock(&db_path);
+    let _write_guard = lock_recover(&write_lock);
+    wiki_fts_rebuild_locked(project_path, &db_path, &lock_key, post_schema)
 }
 
 fn execute_wiki_fts_upsert_tx(
@@ -942,13 +960,13 @@ fn wiki_fts_upsert_sync(
         )
     })?;
     bump_write_gen_and_evict(&lock_key);
-    drop(_write_guard);
     if healed {
         log::warn!(
-            "[wiki-fts] upsert quarantined corrupt DB; triggering full rebuild to restore sibling docs"
+            "[wiki-fts] upsert quarantined corrupt DB; triggering full rebuild under write lock to restore sibling docs"
         );
-        wiki_fts_rebuild_sync(project_path)?;
+        wiki_fts_rebuild_locked(project_path, &db_path, &lock_key, &|_| Ok(()))?;
     }
+    drop(_write_guard);
 
     Ok(WikiFtsUpsertResult {
         updated: true,
@@ -992,19 +1010,18 @@ fn wiki_fts_delete_sync(
     if deleted || healed {
         bump_write_gen_and_evict(&lock_key);
     }
-    drop(_write_guard);
     if healed {
         log::warn!(
-            "[wiki-fts] delete quarantined corrupt DB; triggering full rebuild to restore sibling docs"
+            "[wiki-fts] delete quarantined corrupt DB; triggering full rebuild under write lock to restore sibling docs"
         );
-        wiki_fts_rebuild_sync(project_path)?;
+        wiki_fts_rebuild_locked(project_path, &db_path, &lock_key, &|_| Ok(()))?;
         if resolved.physical_path.exists() {
-            let _guard2 = lock_recover(&write_lock);
             let mut conn = init_write_connection(&db_path)?;
             let _ = execute_wiki_fts_delete_tx(&mut conn, &resolved.rel_path)?;
             bump_write_gen_and_evict(&lock_key);
         }
     }
+    drop(_write_guard);
 
     Ok(WikiFtsDeleteResult {
         deleted,

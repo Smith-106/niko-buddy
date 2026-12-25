@@ -23,11 +23,10 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
 import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
-import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 import type { EmbeddingConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
-import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { CloudAiConsentDeclinedError, ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
 import { chunkMarkdown, type Chunk } from "@/lib/text-chunker"
 import { ChunkFingerprintIndex, chunkFingerprint } from "@/lib/chunk-fingerprint"
@@ -35,10 +34,17 @@ import {
   isExcludedVectorPageId,
   isExcludedVectorSubdir,
   isLocalDraftFilename,
-  normalizeMatryoshkaVector,
   resolveEmbeddingTargetDim,
 } from "@/lib/vector-index-filter"
 import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  executeSingleEmbeddingAttempt,
+  isDashScopeEmbeddingUrl,
+  isGoogleEmbeddingUrl,
+  resolveEmbeddingOfflineMode,
+  resolveOpenAiEmbeddingUrl,
+  safeSliceEnd,
+} from "./embedding-http-attempt"
 import {
   appendManifestChunkEntries,
   runStartupReconcileWithDriftRepair,
@@ -158,9 +164,7 @@ const genericEmbeddingAdapter: EmbeddingProviderAdapter = {
  * An endpoint already ending in `/embeddings` is returned unchanged.
  */
 export function resolveGenericEmbeddingUrl(endpoint: string): string {
-  const trimmed = endpoint.trim().replace(/\/+$/, "")
-  if (/\/embeddings$/i.test(trimmed)) return trimmed
-  return `${trimmed}/embeddings`
+  return resolveOpenAiEmbeddingUrl(endpoint)
 }
 
 /** Bearer auth headers for DashScope and the generic OpenAI-compatible path. */
@@ -223,23 +227,6 @@ export interface FetchEmbeddingOptions {
 
 const EMBEDDING_DEFAULT_TIMEOUT_MS = 30_000
 const EMBEDDING_RETRY_BASE_DELAY_MS = 1_000
-const EMBEDDING_MAX_RETRY_DELAY_MS = 15_000
-
-function computeTransientBackoffMs(resp: Response, attempt: number, baseDelayMs: number): number {
-  const rawRetryAfter = resp.headers?.get?.("Retry-After")?.trim()
-  if (rawRetryAfter) {
-    const secs = Number(rawRetryAfter)
-    if (Number.isFinite(secs) && secs >= 0) {
-      return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, secs * 1000))
-    }
-    const targetMs = Date.parse(rawRetryAfter)
-    if (Number.isFinite(targetMs)) {
-      return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, targetMs - Date.now()))
-    }
-  }
-  const exp = Math.max(0, attempt - 1)
-  return Math.min(EMBEDDING_MAX_RETRY_DELAY_MS, Math.max(0, baseDelayMs * 2 ** exp))
-}
 
 function waitForEmbeddingRetry(delayMs: number, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false)
@@ -255,14 +242,6 @@ function waitForEmbeddingRetry(delayMs: number, signal?: AbortSignal): Promise<b
     }
     signal?.addEventListener("abort", onAbort, { once: true })
   })
-}
-
-function shouldRetryTransientStatus(resp: Response, options?: FetchEmbeddingOptions): boolean {
-  if (resp.status === 429) return true
-  if (resp.status === 503) {
-    return Boolean(options?.retryOn503 || resp.headers?.get?.("Retry-After"))
-  }
-  return false
 }
 
 /**
@@ -282,9 +261,6 @@ export async function fetchEmbedding(
   onError?: (message: string | null) => void,
   options?: FetchEmbeddingOptions,
 ): Promise<number[] | null> {
-  // 错误归因出口：默认写模块级 lastEmbeddingError；并行调用方可传入采集器
-  // 以保证确定性（见 collectPageChunkRows：收尾按原 chunk 序回写最后一条）。
-  // 早退分支（离线/无 endpoint）沿袭原语义：不上报、不动全局。
   const report = (message: string | null): void => {
     if (onError) onError(message)
     else lastEmbeddingError = message
@@ -293,21 +269,12 @@ export async function fetchEmbedding(
     report(message)
     console.warn(`[Embedding] ${message}`)
   }
-  // G10 (39 号修复) + W2-2: 显式 offlineMode DI 优先，缺省回退 store
-  const isOffline =
-    options?.offlineMode ??
-    (isNovelHostPortsRegistered() ? (getNovelHostPorts().wikiStore?.getState().offlineMode ?? false) : false)
-  if (isOffline) return null
-  if (!cfg.endpoint) return null
+  if (resolveEmbeddingOfflineMode(options?.offlineMode) || !cfg.endpoint) return null
   if (options?.signal?.aborted) {
     reportError("Embedding request cancelled")
     return null
   }
 
-  // Dispatch once, outside the retry loop: endpoint, auth headers, request
-  // body shape, response parsing, and the JSON path used in errors are
-  // all owned by the adapter. Order Google → DashScope → Generic reproduces
-  // the old string-sniffing precedence byte-for-byte.
   const adapter = getEmbeddingAdapter(cfg)
   const endpoint = adapter.resolveEndpoint(cfg)
   const headers = adapter.buildHeaders(cfg)
@@ -321,100 +288,49 @@ export async function fetchEmbedding(
   let current = text
   let attempts = 0
   while (attempts <= maxRetries) {
-    attempts++
-    const attemptController = new AbortController()
-    let timedOut = false
-    const timer = timeoutMs > 0
-      ? setTimeout(() => {
-          timedOut = true
-          attemptController.abort()
-        }, timeoutMs)
-      : undefined
-    const onCallerAbort = () => attemptController.abort()
-    options?.signal?.addEventListener("abort", onCallerAbort, { once: true })
-    let transientDelayMs: number | null = null
-    try {
-      const httpFetch = await getHttpFetch()
-      const resp = await httpFetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(adapter.buildRequest(cfg, current)),
-        signal: attemptController.signal,
-      })
+    attempts += 1
+    const outcome = await executeSingleEmbeddingAttempt({
+      endpoint,
+      headers,
+      requestBody: adapter.buildRequest(cfg, current),
+      cfg,
+      parseResponse: (payload) => adapter.parseResponse(payload),
+      expectedShapeName: adapter.expectedShapeName,
+      timeoutMs,
+      attempt: attempts,
+      maxRetries,
+      retryBaseDelayMs,
+      retryOn503: options?.retryOn503,
+      signal: options?.signal,
+      looksLikeOversize: looksLikeOversizeError,
+    })
 
-      if (resp.ok) {
-        const data = await resp.json()
-        const embedding = adapter.parseResponse(data)
-        if (isNonEmptyNumberArray(embedding)) {
-          report(null)
-          return normalizeMatryoshkaVector(embedding, resolveEmbeddingTargetDim(cfg))
-        }
-        const expectedShape = adapter.expectedShapeName
-        reportError(`Embedding response missing ${expectedShape} (got ${JSON.stringify(data).slice(0, 200)})`)
-        return null
-      }
-
-      // Non-OK: try to read the body for an oversize hint.
-      let bodyText = ""
-      try {
-        bodyText = await resp.text()
-      } catch (err) {
-        logger.warn("Embedding", "failed to read non-OK response body", { status: resp.status, error: toErrorMessage(err) })
-      }
-
-      if (looksLikeOversizeError(resp.status, bodyText)) {
-        // Can we still halve-and-retry? Need room on both axes:
-        // text not yet at the 64-char floor, and retry budget left.
-        if (current.length > 64 && attempts <= maxRetries) {
-          const prev = current.length
-          current = current.slice(0, Math.floor(current.length / 2))
-          console.warn(
-            `[Embedding] auto-halving after HTTP ${resp.status} at ${prev} chars → retrying at ${current.length} chars (attempt ${attempts}/${maxRetries + 1})`,
-          )
-          continue
-        }
-        // Out of retries on a SERVER-oversize error — give the user a
-        // message that names the smallest size that still failed so
-        // they can tune Settings → Embedding accordingly.
-        reportError(`Endpoint rejected input even at ${current.length} chars — server context smaller than expected. Lower Settings → Embedding → Max Chunk Chars (${bodyText.slice(0, 160)}).`)
-        return null
-      }
-
-      if (shouldRetryTransientStatus(resp, options) && attempts <= maxRetries) {
-        transientDelayMs = computeTransientBackoffMs(resp, attempts, retryBaseDelayMs)
-      } else {
-        // Non-oversize definitive failure (auth, rate limit, server down, …).
-        reportError(`API ${resp.status} ${resp.statusText}${bodyText ? ` — ${bodyText.slice(0, 200)}` : ""} at ${endpoint}`)
-        return null
-      }
-    } catch (err) {
-      if (options?.signal?.aborted) {
-        reportError("Embedding request cancelled")
-        return null
-      }
-      if (timedOut) {
-        reportError(`Embedding request timed out after ${timeoutMs}ms at ${endpoint}`)
-        return null
-      }
-      reportError(
-        isFetchNetworkError(err)
-          ? `Network error reaching ${endpoint}. Check endpoint URL, API key, and connectivity.`
-          : toErrorMessage(err),
-      )
-      return null
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
-      options?.signal?.removeEventListener("abort", onCallerAbort)
+    if (outcome.kind === "ok") {
+      report(null)
+      return outcome.vector
     }
-
-    if (transientDelayMs !== null) {
-      const ok = await waitForEmbeddingRetry(transientDelayMs, options?.signal)
+    if (outcome.kind === "fatal") {
+      reportError(outcome.message)
+      return null
+    }
+    if (outcome.kind === "retry_transient") {
+      const ok = await waitForEmbeddingRetry(outcome.delayMs, options?.signal)
       if (!ok) {
         reportError("Embedding request cancelled")
         return null
       }
       continue
     }
+    if (current.length > 64 && attempts <= maxRetries) {
+      const prev = current.length
+      current = safeSliceEnd(current, Math.floor(current.length / 2))
+      console.warn(
+        `[Embedding] auto-halving after HTTP ${outcome.status} at ${prev} chars → retrying at ${current.length} chars (attempt ${attempts}/${maxRetries + 1})`,
+      )
+      continue
+    }
+    reportError(`Endpoint rejected input even at ${current.length} chars — server context smaller than expected. Lower Settings → Embedding → Max Chunk Chars (${outcome.bodyText.slice(0, 160)}).`)
+    return null
   }
 
   // Exhausted retries (only reachable if every halving round triggered
@@ -439,21 +355,12 @@ async function ensureEmbeddingCloudConsent(
   }
 }
 
-function isNonEmptyNumberArray(value: unknown): value is number[] {
-  return Array.isArray(value)
-    && value.length > 0
-    && value.every((item) => typeof item === "number" && Number.isFinite(item))
-}
-
 function isGoogleEmbeddingConfig(cfg: EmbeddingConfig): boolean {
-  const endpoint = cfg.endpoint.toLowerCase()
-  return endpoint.includes("generativelanguage.googleapis.com")
-    || /:embedcontent(\?|$)/i.test(endpoint)
+  return isGoogleEmbeddingUrl(cfg.endpoint)
 }
 
 function isDashScopeEmbeddingConfig(cfg: EmbeddingConfig): boolean {
-  const endpoint = cfg.endpoint.toLowerCase()
-  return endpoint.includes("dashscope.aliyuncs.com") && endpoint.includes("/embeddings/")
+  return isDashScopeEmbeddingUrl(cfg.endpoint)
 }
 
 function dashScopeEmbeddingBody(model: string, text: string, dimension?: number): Record<string, unknown> {
@@ -775,19 +682,14 @@ async function collectPageChunkRows(
   })
   if (chunks.length === 0) return { rows: [], failedChunks: 0, dedupedChunks: 0, chunksTotal: 0 }
   const runWithIndex = async (fingerprintIndex: ChunkFingerprintIndex): Promise<EmbedPageRows> => {
-    fingerprintIndex.removeByPage(pageId)
-
     const rows: ChunkUpsertInput[] = []
     let failedChunks = 0
     let dedupedChunks = 0
-    // 单写者阶段 1（串行）：仅剔除已被其他存活页拥有的 chunk（跨页去重）。
-    // 同页重复不在此预占——原串行语义下，先行 chunk 取数失败时后行同文 chunk
-    // 仍会重试；预占会吃掉这次重试机会。页内折叠统一放到阶段 3 串行收尾。
-    // 本阶段不做任何网络 IO，只划分出待取数的候选集。
+    // 单写者阶段 1（串行）：仅剔除已被其他存活页拥有的 chunk（跨页去重，暂不删除本页旧指纹以便全败回滚）。
     const pending: { chunk: Chunk; fp: string; embedText: string }[] = []
     for (const chunk of chunks) {
       const fp = chunkFingerprint(chunk.text)
-      if (fingerprintIndex.has(fp)) {
+      if (fingerprintIndex.hasOwnedByOtherPage(fp, pageId)) {
         // 已被另一存活页拥有——跳过，不取数。
         dedupedChunks++
         continue
@@ -809,23 +711,19 @@ async function collectPageChunkRows(
         options,
       ),
     )
-    // 单写者阶段 3（串行）：按原 chunk 顺序组装行集 + 指纹落子。
-    // 页内同文：每个指纹只保留首条成功行；同文重复取数（先失败后成功或
-    // 先成功后失败）在已有成功行覆盖时计 deduped，仅完全未被覆盖的
-    // 唯一失败仍计 failed。
+    // 单写者阶段 3（串行）：按原 chunk 顺序组装行集 + 延迟提交指纹（BZ-09：全失败且无新行时不清除旧指纹）。
     const coveredFingerprints = new Set(pending.flatMap(({ fp }, i) => vecs[i] ? [fp] : []))
     const addedInPage = new Set<string>()
     for (let i = 0; i < pending.length; i++) {
       const vec = vecs[i]
       const fp = pending[i].fp
-      if (vec && !fingerprintIndex.has(fp) && !addedInPage.has(fp)) {
+      if (vec && !fingerprintIndex.hasOwnedByOtherPage(fp, pageId) && !addedInPage.has(fp)) {
         rows.push({
           chunkIndex: pending[i].chunk.index,
           chunkText: pending[i].chunk.text,
           headingPath: pending[i].chunk.headingPath,
           embedding: vec,
         })
-        fingerprintIndex.add(fp, pageId)
         addedInPage.add(fp)
       } else if (!coveredFingerprints.has(fp)) {
         failedChunks++
@@ -846,11 +744,18 @@ async function collectPageChunkRows(
     } else if (hasReported) {
       lastEmbeddingError = null
     }
-    if (options?.fingerprintBatch) {
-      options.fingerprintBatch.dirty = true
-      options.fingerprintBatch.pendingPages++
-    } else {
-      await fingerprintIndex.save(projectPath)
+    const allFailedWithoutRows = rows.length === 0 && failedChunks > 0
+    if (!allFailedWithoutRows) {
+      fingerprintIndex.removeByPage(pageId)
+      for (const fp of addedInPage) {
+        fingerprintIndex.add(fp, pageId)
+      }
+      if (options?.fingerprintBatch) {
+        options.fingerprintBatch.dirty = true
+        options.fingerprintBatch.pendingPages++
+      } else {
+        await fingerprintIndex.save(projectPath)
+      }
     }
     return { rows, failedChunks, dedupedChunks, chunksTotal: chunks.length }
   }
@@ -967,6 +872,12 @@ export async function reconcileStartupVectorsOnOpen(
 }
 
 let lastReconcileOutcome: EmbeddingReconcileOutcome | null = null
+
+// ARCH-06：切换项目时清空模块级嵌入诊断，杜绝跨项目残留错误提示。
+registerProjectResetCallback("embedding:diagnostics", () => {
+  lastEmbeddingError = null
+  lastReconcileOutcome = null
+})
 
 /** 最近一次 `embedAllPages` 的对账结果（无则 null）；供设置页展示，失败不静默。 */
 export function getLastReconcileOutcome(): EmbeddingReconcileOutcome | null {

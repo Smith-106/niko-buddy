@@ -260,7 +260,7 @@ fn prepare_start_stop_and_queue_edge_branches() {
     let proj_str = root.to_string_lossy().to_string();
 
     // 1) start_project_file_watcher_blocking 成功并验证 stop_sync / clear_watcher
-    let (watcher, out_root, queue) =
+    let (watcher, out_root, queue, _gen) =
         start_project_file_watcher_blocking(&handle, "p-start", &proj_str, None)
             .expect("start watcher blocking");
     assert_eq!(out_root, root);

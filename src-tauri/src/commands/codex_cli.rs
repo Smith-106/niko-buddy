@@ -20,7 +20,7 @@ use tokio::process::{Child, Command};
 use super::process_tree::{self, ProcessTree};
 use tokio::sync::Mutex;
 
-use super::cli_emit::{next_line_with_flush, EmitBatcher};
+use super::cli_emit::{next_bounded_line_with_flush, BoundedNextLine, EmitBatcher};
 use super::cli_resolver::{child_path_env, find_cli_command};
 use super::local_cli_config::{
     apply_local_cli_environment, cli_gate_target, ensure_cli_workspace_dir,
@@ -321,6 +321,7 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     isolate_local_config: bool,
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
+    crate::commands::safe_http::require_air_gap_disabled("codex-cli")?;
     if prompt.trim().is_empty() {
         return Err("No prompt to send to codex CLI".to_string());
     }
@@ -428,29 +429,61 @@ async fn do_codex_cli_spawn_with_bin(
     let mut child = cmd.spawn().ctx("Failed to spawn codex")?;
 
     let (mut stdin, stdout, stderr) = take_codex_child_pipes(&mut child)?;
-    write_codex_cli_stdin(&mut stdin, &prompt).await?;
-    drop(stdin);
 
-    // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
+    // RS-02: 先挂进程树、注册 child 与启动 stdout/stderr 消费者，再写 stdin，
+    // 消除大 prompt 管道死锁并保证写阶段可被取消/回收。
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
         state.jobs.lock().await.insert(stream_id.clone(), tree);
     }
     state.children.lock().await.insert(stream_id.clone(), child);
 
     let timed_out = Arc::new(AtomicBool::new(false));
+    let suppress_done = Arc::new(AtomicBool::new(false));
     let timeout_minutes = codex_spawn_timeout_minutes(timeout_minutes);
     spawn_codex_timeout_task(state, &stream_id, timeout_minutes, &timed_out);
-    spawn_codex_output_task(
+    spawn_codex_output_task_with_limits_and_suppress(
         state,
         emitter,
-        stream_id,
+        stream_id.clone(),
         Box::new(stdout),
         Box::new(stderr),
         timed_out,
+        Arc::clone(&suppress_done),
         timeout_minutes,
+        STDOUT_LIMIT_BYTES,
+        STDERR_LIMIT_BYTES,
     );
 
-    Ok(())
+    let write_res = tokio::time::timeout(
+        Duration::from_secs(30),
+        write_codex_cli_stdin(&mut stdin, &prompt),
+    )
+    .await;
+    drop(stdin);
+    match write_res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => {
+            suppress_done.store(true, Ordering::SeqCst);
+            cleanup_codex_spawn_failure(state, &stream_id).await;
+            Err(err)
+        }
+        Err(_) => {
+            suppress_done.store(true, Ordering::SeqCst);
+            cleanup_codex_spawn_failure(state, &stream_id).await;
+            Err("Failed to write to codex stdin: timed out".to_string())
+        }
+    }
+}
+
+async fn cleanup_codex_spawn_failure(state: &CodexCliState, stream_id: &str) {
+    let tree = { state.jobs.lock().await.remove(stream_id) };
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
+    if let Some(mut child) = state.children.lock().await.remove(stream_id) {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
 }
 
 fn spawn_codex_timeout_task(
@@ -479,6 +512,7 @@ fn spawn_codex_timeout_task(
     });
 }
 
+#[cfg(test)]
 fn spawn_codex_output_task(
     state: &CodexCliState,
     emitter_task: Arc<dyn CodexEmitterDyn>,
@@ -501,6 +535,68 @@ fn spawn_codex_output_task(
     );
 }
 
+const CODEX_EXIT_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn reap_codex_child_and_tree(
+    jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
+    children: &Arc<Mutex<HashMap<String, Child>>>,
+    stream_id: &str,
+    force_terminate: bool,
+) -> (Option<i32>, Option<String>) {
+    let tree = { jobs.lock().await.remove(stream_id) };
+    let child_opt = children.lock().await.remove(stream_id);
+    let Some(mut child) = child_opt else {
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
+        return (None, None);
+    };
+    if force_terminate {
+        if let Some(tree) = tree {
+            tree.terminate_async().await;
+        }
+        let _ = child.start_kill();
+        return match child.wait().await {
+            Ok(status) => (status.code(), None),
+            Err(e) => {
+                log::error!("[codex-cli wait] error: {e}");
+                (None, Some(format!("process-wait-error: {e}")))
+            }
+        };
+    }
+    match tokio::time::timeout(CODEX_EXIT_GRACE_TIMEOUT, child.wait()).await {
+        Ok(Ok(status)) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            (status.code(), None)
+        }
+        Ok(Err(e)) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            log::error!("[codex-cli wait] error: {e}");
+            (None, Some(format!("process-wait-error: {e}")))
+        }
+        Err(_) => {
+            if let Some(tree) = tree {
+                tree.terminate_async().await;
+            }
+            let _ = child.start_kill();
+            match child.wait().await {
+                Ok(status) => (status.code(), None),
+                Err(e) => {
+                    log::error!("[codex-cli wait] error after grace kill: {e}");
+                    (None, Some(format!("process-wait-error: {e}")))
+                }
+            }
+        }
+    }
+}
+
+const CODEX_MAX_SINGLE_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_codex_output_task_with_limits(
     state: &CodexCliState,
@@ -513,10 +609,37 @@ fn spawn_codex_output_task_with_limits(
     stdout_limit_bytes: usize,
     stderr_limit_bytes: usize,
 ) {
+    spawn_codex_output_task_with_limits_and_suppress(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        timed_out,
+        Arc::new(AtomicBool::new(false)),
+        timeout_minutes,
+        stdout_limit_bytes,
+        stderr_limit_bytes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_codex_output_task_with_limits_and_suppress(
+    state: &CodexCliState,
+    emitter_task: Arc<dyn CodexEmitterDyn>,
+    stream_id_task: String,
+    stdout: BoxedAsyncRead,
+    stderr: BoxedAsyncRead,
+    timed_out: Arc<AtomicBool>,
+    suppress_done: Arc<AtomicBool>,
+    timeout_minutes: u64,
+    stdout_limit_bytes: usize,
+    stderr_limit_bytes: usize,
+) {
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout).lines();
+        let mut reader = BufReader::new(stdout);
         let mut stderr_reader = BufReader::new(stderr).lines();
 
         let stderr_task = tokio::spawn(async move {
@@ -529,23 +652,35 @@ fn spawn_codex_output_task_with_limits(
         });
 
         let mut stdout_text = String::new();
+        let max_line_bytes = stdout_limit_bytes.clamp(1024, CODEX_MAX_SINGLE_LINE_BYTES);
+        let mut stdout_overflowed = false;
         // P1-10：24ms/8KB 聚合刷，多行并一次 emit（前端按行拆分）。
         let mut batcher = EmitBatcher::new();
         let mut stdout_read_error: Option<String> = None;
         loop {
-            let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
-                emitter_task.emit_data_dyn(&stream_id_task, flushed);
-            })
+            let next_res = next_bounded_line_with_flush(
+                &mut reader,
+                max_line_bytes,
+                &mut batcher,
+                |flushed| {
+                    emitter_task.emit_data_dyn(&stream_id_task, flushed);
+                },
+            )
             .await;
             match next_res {
-                Ok(Some(line)) => {
+                Ok(BoundedNextLine::Line(line)) => {
                     append_capped_line(&mut stdout_text, &line, stdout_limit_bytes);
                     batcher.push(&line);
                     if batcher.should_flush() {
                         emitter_task.emit_data_dyn(&stream_id_task, batcher.take());
                     }
                 }
-                Ok(None) => break,
+                Ok(BoundedNextLine::Oversized) => {
+                    stdout_overflowed = true;
+                    stdout_read_error = Some("stdout-line-too-long".to_string());
+                    break;
+                }
+                Ok(BoundedNextLine::Eof) => break,
                 Err(e) => {
                     log::error!("[codex-cli stdout] read error: {e}");
                     stdout_read_error = Some(format!("stdout-read-error: {e}"));
@@ -555,31 +690,23 @@ fn spawn_codex_output_task_with_limits(
         }
         // 尾刷：EOF/出错时把窗口残余一次发出，done 事件前不丢行。
         let tail = batcher.take();
-        if !tail.is_empty() {
+        if !tail.is_empty() && !suppress_done.load(Ordering::SeqCst) {
             emitter_task.emit_data_dyn(&stream_id_task, tail);
         }
 
-        // R5：子进程正常退出后先释放异步锁再异步回收 job 句柄。
-        let tree = { jobs.lock().await.remove(&stream_id_task) };
-        if let Some(tree) = tree {
-            tree.terminate_async().await;
-        }
-        let child_opt = children.lock().await.remove(&stream_id_task);
-        let mut wait_error: Option<String> = None;
-        let exit_code = if let Some(mut child) = child_opt {
-            match child.wait().await {
-                Ok(status) => status.code(),
-                Err(e) => {
-                    log::error!("[codex-cli wait] error: {e}");
-                    wait_error = Some(format!("process-wait-error: {e}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        // RS-01：正常 EOF 或读错时先优雅等待最多 3s 获取真实 exit code，仅显式超时或单行超限后立刻强杀进程树。
+        let (exit_code, wait_error) = reap_codex_child_and_tree(
+            &jobs,
+            &children,
+            &stream_id_task,
+            timed_out.load(Ordering::SeqCst) || stdout_overflowed,
+        )
+        .await;
 
         let mut stderr_text = stderr_task.await.unwrap_or_default();
+        if suppress_done.load(Ordering::SeqCst) {
+            return;
+        }
         if timed_out.load(Ordering::SeqCst) {
             if !stderr_text.is_empty() {
                 stderr_text.push('\n');
@@ -590,7 +717,7 @@ fn spawn_codex_output_task_with_limits(
         } else if stderr_text.len() >= stderr_limit_bytes {
             stderr_text.push_str("\n[stderr truncated]");
         }
-        if stdout_text.len() >= stdout_limit_bytes {
+        if stdout_overflowed || stdout_text.len() >= stdout_limit_bytes {
             stdout_text.push_str("\n[stdout truncated]");
         }
 
@@ -631,6 +758,7 @@ pub async fn codex_cli_spawn<R: tauri::Runtime>(
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("codex_cli_spawn", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("codex-cli")?;
         let emitter = TauriCodexEmitter::new(app);
         do_codex_cli_spawn(
             &state,

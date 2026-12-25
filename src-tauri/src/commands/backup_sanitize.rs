@@ -147,12 +147,33 @@ fn is_known_raw_secret_pattern(trimmed: &str) -> bool {
     false
 }
 
+fn has_encrypted_vault_prefix(raw: &str) -> bool {
+    if raw.starts_with("vault::") {
+        return true;
+    }
+    if let Some(rest) = raw.strip_prefix("enc::v") {
+        let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        return digits_len > 0 && rest[digits_len..].starts_with("::");
+    }
+    false
+}
+
+fn contains_enc_version_marker(lower: &str) -> bool {
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("enc::v") {
+        let after = &lower[cursor + rel + 6..];
+        let digits_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len > 0 && after[digits_len..].starts_with("::") {
+            return true;
+        }
+        cursor += rel + 6;
+    }
+    false
+}
+
 fn is_sensitive_string_value(raw: &str) -> bool {
     let trimmed = raw.trim();
-    trimmed.starts_with("enc::v1::")
-        || trimmed.starts_with("enc::v2::")
-        || trimmed.starts_with("vault::")
-        || is_known_raw_secret_pattern(trimmed)
+    has_encrypted_vault_prefix(trimmed) || is_known_raw_secret_pattern(trimmed)
 }
 
 /// Strips embedded URL credentials (`scheme://user:pass@host` or `scheme://token@host`)
@@ -200,9 +221,13 @@ fn contains_potential_raw_secret_or_userinfo(text: &str) -> bool {
         return true;
     }
     let lower = text.to_ascii_lowercase();
-    const MARKERS: [&str; 19] = [
+    if contains_enc_version_marker(&lower) {
+        return true;
+    }
+    const MARKERS: [&str; 20] = [
         "enc::v1::",
         "enc::v2::",
+        "enc::v3::",
         "vault::",
         "private key-----",
         "proxyconfig",

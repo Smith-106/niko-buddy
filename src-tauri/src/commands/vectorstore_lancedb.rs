@@ -780,6 +780,9 @@ pub async fn do_vector_upsert_chunks(
         return Err("Chunk #0 has empty embedding".to_string());
     }
 
+    let write_lock = super::vectorstore_ann::project_write_lock(&project_path);
+    let write_guard = write_lock.lock().await;
+
     let (db, cached_table) =
         super::vectorstore_ann::get_cached_table_v2_with_db(&project_path).await?;
 
@@ -843,6 +846,8 @@ pub async fn do_vector_upsert_chunks(
         )
         .await;
     }
+
+    drop(write_guard);
 
     // Compaction trigger (best-effort): a successful upsert changes chunk rows,
     // so bump the cumulative counter. Compaction must NOT block or fail the
@@ -986,6 +991,17 @@ fn cosine_distance_to_score(distance: f32) -> Option<f32> {
     score.is_finite().then_some(score)
 }
 
+async fn do_vector_delete_page_locked(project_path: &str, page_id: &str) -> Result<u64, String> {
+    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(project_path).await? else {
+        return Ok(0);
+    };
+    let table = cached.table;
+    let filter = format!("page_id = '{page_id}'");
+    let rows_removed = table.count_rows(Some(filter.clone())).await.unwrap_or(0);
+    table.delete(&filter).await.ctx("Delete error")?;
+    Ok(rows_removed as u64)
+}
+
 /// 使用单条 `page_id IN (...)` 谓词按批删除多页向量块，消除 reconcile 逐页循环删除与版本放大。
 /// 调用方已通过 `assert_vectorstore_scope(Write)` 校验；单批失败时回落逐页删除以保持单页容错语义。
 async fn do_vector_delete_pages_batch(
@@ -1009,6 +1025,9 @@ async fn do_vector_delete_pages_batch(
     if valid_pages.is_empty() {
         return (deleted_pages, failed_pages);
     }
+
+    let write_lock = super::vectorstore_ann::project_write_lock(project_path);
+    let write_guard = write_lock.lock().await;
 
     let cached = match super::vectorstore_ann::get_cached_table_v2(project_path).await {
         Ok(Some(c)) => c,
@@ -1041,8 +1060,11 @@ async fn do_vector_delete_pages_batch(
                     "[vectorstore] batch page_id IN delete failed ({batch_err}); falling back to per-page delete"
                 );
                 for page_id in chunk {
-                    match do_vector_delete_page(project_path.to_string(), page_id.clone()).await {
-                        Ok(()) => deleted_pages.push(page_id.clone()),
+                    match do_vector_delete_page_locked(project_path, page_id).await {
+                        Ok(removed) => {
+                            deleted_pages.push(page_id.clone());
+                            total_rows_removed = total_rows_removed.saturating_add(removed);
+                        }
                         Err(e) => {
                             log::warn!(
                                 "[vectorstore] reconcile fallback delete failed for '{page_id}': {e}"
@@ -1054,6 +1076,7 @@ async fn do_vector_delete_pages_batch(
             }
         }
     }
+    drop(write_guard);
     if total_rows_removed > 0 {
         maybe_trigger_after_write(project_path, total_rows_removed).await;
     }
@@ -1067,21 +1090,15 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
         .await?;
     validate_page_id_for_v2(&page_id)?;
 
-    let Some(cached) = super::vectorstore_ann::get_cached_table_v2(&project_path).await? else {
-        return Ok(());
-    };
-    let table = cached.table;
-
-    // Count only the chunk rows belonging to the target page (filtered count)
-    // before deleting so compaction delta accurately reflects removed chunks.
-    let filter = format!("page_id = '{page_id}'");
-    let rows_removed = table.count_rows(Some(filter.clone())).await.unwrap_or(0);
-    table.delete(&filter).await.ctx("Delete error")?;
+    let write_lock = super::vectorstore_ann::project_write_lock(&project_path);
+    let write_guard = write_lock.lock().await;
+    let rows_removed = do_vector_delete_page_locked(&project_path, &page_id).await?;
+    drop(write_guard);
 
     // Compaction trigger (best-effort): the page's chunk rows are gone, so
     // fire the cumulative counter. Failures are swallowed (see
     // maybe_trigger_after_write) and must not fail the delete.
-    maybe_trigger_after_write(&project_path, rows_removed as u64).await;
+    maybe_trigger_after_write(&project_path, rows_removed).await;
 
     Ok(())
 }
@@ -1132,6 +1149,8 @@ pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, S
 pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
     super::vectorstore_ann::assert_vectorstore_scope(&project_path, crate::fs_scope::Access::Write)
         .await?;
+    let write_lock = super::vectorstore_ann::project_write_lock(&project_path);
+    let _write_guard = write_lock.lock().await;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     // Drop the legacy v1 table if present; no-op otherwise.

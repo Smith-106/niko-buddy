@@ -46,6 +46,9 @@ pub struct ToolContext {
     pub canon_state: Option<crate::canon::commands::CanonCommandState>,
     /// 共享只读工具注册表句柄（供 `tools.describe` 零 LLM 懒加载发现使用）。
     pub registry: Option<Arc<crate::mcp_server::registry::ToolRegistry>>,
+    /// 运行时无关的 MCP 服务端控制后端（供 `mcp.set_port`、`mcp.sync_client_config` 与 `app.status` 使用）。
+    pub(in crate::mcp_server) mcp_control:
+        Option<Arc<dyn crate::mcp_server::tools::McpControlBackend>>,
 }
 
 impl ToolContext {
@@ -65,6 +68,7 @@ impl ToolContext {
             emit_event: None,
             canon_state: None,
             registry: None,
+            mcp_control: None,
         }
     }
 
@@ -126,6 +130,7 @@ impl ToolContext {
             emit_event: self.emit_event.clone(),
             canon_state: self.canon_state.clone(),
             registry: self.registry.clone(),
+            mcp_control: self.mcp_control.clone(),
         }
     }
 
@@ -167,6 +172,21 @@ impl ToolContext {
 
     pub(in crate::mcp_server) fn trusted_workspaces(&self) -> Option<&Arc<TrustedWorkspacesStore>> {
         self.trusted_workspaces.as_ref()
+    }
+
+    pub(super) fn mcp_control(
+        &self,
+    ) -> Result<&Arc<dyn crate::mcp_server::tools::McpControlBackend>, ToolError> {
+        self.mcp_control
+            .as_ref()
+            .ok_or_internal("MCP 控制后端不可用：应用运行时句柄未就绪")
+    }
+
+    pub(super) fn port_source(&self) -> crate::mcp_server::startup_config::McpPortSource {
+        self.mcp_control
+            .as_ref()
+            .map(|b| b.port_source())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]

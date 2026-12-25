@@ -277,6 +277,8 @@ export interface BuildLifecycleStatusOverrides {
   last_global_review_chapter?: NovelSessionStatus["last_global_review_chapter"]
   arc_settlement_completed?: NovelSessionStatus["arc_settlement_completed"]
   book_completed?: NovelSessionStatus["book_completed"]
+  avoid_ai_summary?: NovelSessionStatus["avoid_ai_summary"]
+  draft_auto_arm?: NovelSessionStatus["draft_auto_arm"]
 }
 
 export type DraftWriteBaseline = { draft: NovelDraftArtifact | null; raw: string | null }

@@ -111,6 +111,29 @@ describe("diagnostic-bundle (logs, rust diagnostics, global export)", () => {
     expect(out).toContain("[redacted]")
   })
 
+  it("SEC-07: redacts objectName, PEM private keys, enc::v3/vault refs, and spaced OS home paths", () => {
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----"
+    const sample = `${pem}\nenc::v3::cipher123456 vault::llm-key:openai C:\\Users\\John Doe\\book /Users/Jane Smith/notes`
+    const out = sanitizeForBundle(sample)
+    expect(out).not.toContain("MIIEvQIBADANBgkqhkiG9w0")
+    expect(out).not.toContain("enc::v3::")
+    expect(out).not.toContain("vault::")
+    expect(out).not.toContain("John Doe")
+    expect(out).not.toContain("Jane Smith")
+
+    const report = makeReport("C:/Users/John Doe/novel-proj")
+    report.items[0].objectName = "项目 C:/Users/John Doe/novel-proj/secret"
+    const bundle = buildDiagnosticBundle({
+      report,
+      appVersion: "2.51.0",
+      platform: "win",
+      projectMarkers: [],
+      run: null,
+      exportEntryCount: 0,
+    })
+    expect(bundle.health[0]?.objectName).not.toContain("John Doe")
+  })
+
   it("buildDiagnosticBundle auto-captures last 80 ring-buffer logs and sanitizes all extended sections", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})

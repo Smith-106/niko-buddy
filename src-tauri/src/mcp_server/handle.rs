@@ -5,7 +5,80 @@
 
 use std::collections::BTreeMap;
 
+use super::startup_config::{McpPortSource, McpStartupConfig};
 use super::{auth, session, writes, LocalMcpBinding, RunningServer, ServerState, DEFAULT_PORT};
+
+type SharedClipperAllowlistInner = std::sync::Mutex<
+    Option<(
+        std::path::PathBuf,
+        std::sync::Arc<super::clipper_auth::ClipperExtensionAllowlist>,
+    )>,
+>;
+type SharedClipperAllowlistSlot = std::sync::Arc<SharedClipperAllowlistInner>;
+
+/// 用户可配置的本地回环 MCP 监听端口区间（避开特权端口 <1024）与持久化配置文件名。
+pub const MIN_CONFIGURABLE_PORT: u16 = 1024;
+pub const MAX_CONFIGURABLE_PORT: u16 = 65535;
+pub const MCP_SERVER_PORT_FILENAME: &str = "mcp-server-port.json";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedMcpPort {
+    version: u32,
+    port: u16,
+}
+
+/// 校验本地回环 MCP 端口是否处于允许区间 `1024..=65535`。
+pub fn validate_configurable_port(port: u16) -> Result<u16, String> {
+    if port < MIN_CONFIGURABLE_PORT {
+        return Err(format!(
+            "MCP 监听端口必须在 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT} 之间（收到 {port}）"
+        ));
+    }
+    Ok(port)
+}
+
+/// 从 `app_data_dir/mcp-server-port.json` 安全读取已持久化的本地监听端口（缺失、损坏或含符号链接时返回 `None`）。
+pub fn read_persisted_port_opt(app_data_dir: &std::path::Path) -> Option<u16> {
+    let path = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
+    if crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(&path, Some(app_data_dir))
+        .is_err()
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<PersistedMcpPort>(&raw)
+        .ok()
+        .and_then(|cfg| validate_configurable_port(cfg.port).ok())
+}
+
+/// 从 `app_data_dir/mcp-server-port.json` 安全读取已持久化的本地监听端口（缺失、损坏或含符号链接时回退 `DEFAULT_PORT`）。
+pub fn read_persisted_port(app_data_dir: &std::path::Path) -> u16 {
+    read_persisted_port_opt(app_data_dir).unwrap_or(DEFAULT_PORT)
+}
+
+/// 校验并原子持久化本地监听端口至 `app_data_dir/mcp-server-port.json`（拒绝符号链接/重解析点）。
+pub fn write_persisted_port(app_data_dir: &std::path::Path, port: u16) -> Result<u16, String> {
+    let valid = validate_configurable_port(port)?;
+    std::fs::create_dir_all(app_data_dir)
+        .map_err(|e| format!("failed to prepare app data dir for mcp port config: {e}"))?;
+    let path = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(&path, Some(app_data_dir))?;
+    let payload = PersistedMcpPort {
+        version: 1,
+        port: valid,
+    };
+    let mut bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| format!("failed to serialize mcp port config: {e}"))?;
+    bytes.push(b'\n');
+    crate::commands::fs::write_atomic_physical_bytes(&path, &bytes)
+        .map_err(|e| format!("failed to persist mcp port config: {e}"))?;
+    Ok(valid)
+}
 
 /// 托管的服务端句柄。
 ///
@@ -17,9 +90,68 @@ pub struct McpServerHandle {
     pub(super) inner: std::sync::Mutex<Option<RunningServer>>,
     pub(super) lifecycle: tokio::sync::Mutex<()>,
     pub(super) generation: std::sync::atomic::AtomicU64,
+    pub(super) configured_port: std::sync::atomic::AtomicU16,
+    pub(super) port_source: std::sync::atomic::AtomicU8,
+    pub(super) clipper_allowlist: SharedClipperAllowlistSlot,
 }
 
 impl McpServerHandle {
+    /// 当前已配置的监听端口（未配置时回退 `DEFAULT_PORT = 45871`）。
+    pub fn configured_port(&self) -> u16 {
+        let stored = self
+            .configured_port
+            .load(std::sync::atomic::Ordering::Acquire);
+        if stored >= MIN_CONFIGURABLE_PORT {
+            stored
+        } else {
+            DEFAULT_PORT
+        }
+    }
+
+    /// 当前端口配置的真源来源（`cli` / `env` / `persisted` / `default`）。
+    pub fn port_source(&self) -> McpPortSource {
+        McpPortSource::from_u8(self.port_source.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// 更新内存中的已配置监听端口与来源标记。
+    pub fn set_configured_port_with_source(&self, port: u16, source: McpPortSource) {
+        self.configured_port
+            .store(port, std::sync::atomic::Ordering::Release);
+        self.port_source
+            .store(source.to_u8(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// 更新内存中的已配置监听端口（由持久化命令或应用启动回水调用）。
+    pub fn set_configured_port_memory(&self, port: u16) {
+        self.set_configured_port_with_source(port, McpPortSource::Persisted);
+    }
+
+    /// 启动时按优先级（CLI > Env > 持久化文件 > 默认 45871）回水监听端口配置。
+    pub fn hydrate_from_startup_config(
+        &self,
+        app_data_dir: Option<&std::path::Path>,
+        cfg: &McpStartupConfig,
+    ) -> (u16, McpPortSource) {
+        if let Some((port, source)) = cfg.port_override {
+            self.set_configured_port_with_source(port, source);
+            return (port, source);
+        }
+        if let Some(dir) = app_data_dir {
+            if let Some(persisted) = read_persisted_port_opt(dir) {
+                self.set_configured_port_with_source(persisted, McpPortSource::Persisted);
+                return (persisted, McpPortSource::Persisted);
+            }
+        }
+        self.set_configured_port_with_source(DEFAULT_PORT, McpPortSource::Default);
+        (DEFAULT_PORT, McpPortSource::Default)
+    }
+
+    /// 启动时从 `app_data_dir/mcp-server-port.json` 回水已配置端口至内存缓存。
+    pub fn hydrate_configured_port_from_app_data_dir(&self, app_data_dir: &std::path::Path) -> u16 {
+        self.hydrate_from_startup_config(Some(app_data_dir), &McpStartupConfig::default())
+            .0
+    }
+
     /// 当前监听端口（未运行为 `None`）。
     pub fn port(&self) -> Option<u16> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -76,6 +208,40 @@ impl McpServerHandle {
             .state
             .rotate_clipper_token_in_place(new_token, grace_secs);
         true
+    }
+
+    /// 获取或加载共享的 Web Clipper 扩展白名单存储，确保并发 add/remove 串行化（RS-07）。
+    pub(super) fn shared_clipper_allowlist(
+        &self,
+        app_data_dir: &std::path::Path,
+    ) -> std::sync::Arc<super::clipper_auth::ClipperExtensionAllowlist> {
+        Self::shared_clipper_allowlist_from_slot(&self.clipper_allowlist, app_data_dir)
+    }
+
+    /// 克隆底层白名单缓存槽句柄，便于在 `spawn_blocking` 中延迟加载而不阻塞 async 线程。
+    pub(super) fn clipper_allowlist_slot(&self) -> SharedClipperAllowlistSlot {
+        std::sync::Arc::clone(&self.clipper_allowlist)
+    }
+
+    pub(super) fn shared_clipper_allowlist_from_slot(
+        slot_lock: &SharedClipperAllowlistInner,
+        app_data_dir: &std::path::Path,
+    ) -> std::sync::Arc<super::clipper_auth::ClipperExtensionAllowlist> {
+        let mut slot = slot_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref cached_dir, ref store)) = *slot {
+            if cached_dir == app_data_dir && !store.is_load_failed() {
+                return std::sync::Arc::clone(store);
+            }
+        }
+        let store = std::sync::Arc::new(
+            super::clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(app_data_dir),
+        );
+        if !store.is_load_failed() {
+            *slot = Some((app_data_dir.to_path_buf(), std::sync::Arc::clone(&store)));
+        } else {
+            *slot = None;
+        }
+        store
     }
 
     /// 同步运行中服务端的 Web Clipper 浏览器扩展 ID 白名单。
@@ -189,6 +355,37 @@ impl McpServerHandle {
                 + 1;
             server
         });
+    }
+
+    /// 原子切换到新运行实例，并延迟指定时间后关闭旧监听（供 `mcp.set_port` 在旧连接刷出 HTTP 200 后平滑释放旧端口）。
+    pub(super) fn swap_with_deferred_stop(
+        &self,
+        mut next: RunningServer,
+        delay: std::time::Duration,
+    ) {
+        let previous = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let prev = guard.take();
+            next.generation = self
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1;
+            *guard = Some(next);
+            prev
+        };
+        if let Some(prev) = previous {
+            if delay.is_zero() {
+                prev.stop();
+            } else {
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    prev.stop();
+                });
+            }
+        }
     }
 
     /// 停止运行中的服务端并释放监听端口（进程退出清理用）。
@@ -321,7 +518,7 @@ pub(super) async fn write_antigravity_config_with_handle(
             .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
     };
     let _lifecycle = handle.lifecycle.lock().await;
-    let port = handle.port().unwrap_or(DEFAULT_PORT);
+    let port = handle.port().unwrap_or_else(|| handle.configured_port());
     tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
         .await
         .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
@@ -432,6 +629,35 @@ mod handle_ratchet_tests {
         let agg = build_profile_token_statuses(&slots);
         assert!(agg.configured);
         assert_eq!(agg.profiles.as_ref().map(|m| m.len()), Some(4));
+
+        // Configurable port validation & persistence roundtrip (missing / valid / corrupt / out-of-range)
+        assert!(validate_configurable_port(0).is_err());
+        assert!(validate_configurable_port(1023).is_err());
+        assert_eq!(validate_configurable_port(1024).unwrap(), 1024);
+        assert_eq!(validate_configurable_port(65535).unwrap(), 65535);
+        assert_eq!(handle.configured_port(), DEFAULT_PORT);
+
+        let port_dir = std::env::temp_dir().join(format!(
+            "niko-buddy-mcp-port-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        assert_eq!(read_persisted_port(&port_dir), DEFAULT_PORT);
+        assert_eq!(write_persisted_port(&port_dir, 46901).unwrap(), 46901);
+        assert_eq!(
+            handle.hydrate_configured_port_from_app_data_dir(&port_dir),
+            46901
+        );
+        assert_eq!(handle.configured_port(), 46901);
+        assert!(write_persisted_port(&port_dir, 80).is_err());
+        std::fs::write(port_dir.join(MCP_SERVER_PORT_FILENAME), "not-json").unwrap();
+        assert_eq!(read_persisted_port(&port_dir), DEFAULT_PORT);
+        std::fs::write(
+            port_dir.join(MCP_SERVER_PORT_FILENAME),
+            r#"{"version":1,"port":80}"#,
+        )
+        .unwrap();
+        assert_eq!(read_persisted_port(&port_dir), DEFAULT_PORT);
+        let _ = std::fs::remove_dir_all(&port_dir);
     }
 
     #[tokio::test]

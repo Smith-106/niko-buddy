@@ -25,6 +25,7 @@ import {
   computeWikilinkPopoverPosition,
   type WikilinkPopoverPosition,
 } from "./wikilink-autocomplete"
+import type { RecordSnapshotOptions, WritingUndoSnapshot } from "./writing-undo-history"
 
 export interface UseWritingWikilinkAutocompleteParams {
   readonly value: string
@@ -34,6 +35,7 @@ export interface UseWritingWikilinkAutocompleteParams {
   readonly setValue: (next: string) => void
   readonly markDirty: () => void
   readonly rebuild: (heading: string, body: string) => void
+  readonly recordSnapshot?: (snapshot: WritingUndoSnapshot, options?: RecordSnapshotOptions) => void
   readonly scheduleRaf: (key: "enter", fn: () => void) => void
   readonly resize: () => void
 }
@@ -228,7 +230,7 @@ function dispatchWikilinkKeyDown(args: {
 }
 
 export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocompleteParams) {
-  const { value, heading, filePath, textareaRef, setValue, markDirty, rebuild, scheduleRaf, resize } = params
+  const { value, heading, filePath, textareaRef, setValue, markDirty, rebuild, recordSnapshot, scheduleRaf, resize } = params
   const project = useWikiStore((s) => s?.project ?? null)
   const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
   const fileTree = useWikiStore((s) => s?.fileTree ?? EMPTY_FILE_TREE)
@@ -315,6 +317,7 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
   const insertCandidate = useCallback((candidate: WikilinkCandidate) => {
     const el = textareaRef.current
     if (!trigger) return
+    recordSnapshot?.({ value, start: trigger.start, end: trigger.end }, { forceCommit: true })
     const inserted = formatInsertedWikilink(candidate)
     const nextValue = `${value.slice(0, trigger.start)}${inserted}${value.slice(trigger.end)}`
     const nextCaret = trigger.start + inserted.length
@@ -329,7 +332,7 @@ export function useWritingWikilinkAutocomplete(params: UseWritingWikilinkAutocom
       }
       resize()
     })
-  }, [dismiss, heading, markDirty, rebuild, resize, scheduleRaf, setValue, textareaRef, trigger, value])
+  }, [dismiss, heading, markDirty, rebuild, recordSnapshot, resize, scheduleRaf, setValue, textareaRef, trigger, value])
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => (
     dispatchWikilinkKeyDown({

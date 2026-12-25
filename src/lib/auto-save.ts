@@ -34,7 +34,7 @@ let lastSavedChatFingerprint: string | null = null
 let pendingChatFingerprint: string | null = null
 let autoSaveEpoch = 0
 
-const FAST_SCALAR_ITEM_KEYS = new Set([
+const FAST_SCALAR_ITEM_KEY_LIST = [
   "id",
   "type",
   "role",
@@ -50,27 +50,15 @@ const FAST_SCALAR_ITEM_KEYS = new Set([
   "discarded",
   "updatedAt",
   "timestamp",
-])
+] as const
+
+const FAST_SCALAR_ITEM_KEYS = new Set<string>(FAST_SCALAR_ITEM_KEY_LIST)
 
 const STRUCTURAL_DIGEST_MAX_DEPTH = 8
 
 interface CachedItemDigest {
   digest: string
-  id: unknown
-  type: unknown
-  role: unknown
-  conversationId: unknown
-  sourcePath: unknown
-  createdAt: unknown
-  content: unknown
-  title: unknown
-  description: unknown
-  status: unknown
-  resolved: unknown
-  resolvedAction: unknown
-  discarded: unknown
-  updatedAt: unknown
-  timestamp: unknown
+  scalars: unknown[]
   extraAndNestedDigest: string
 }
 
@@ -213,6 +201,22 @@ function computeExtraAndNestedDigest(record: Record<string, unknown>): string {
   return `${ownKeyCount}:${extraKeys.length}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
 }
 
+function matchesCachedItemDigest(
+  record: Record<string, unknown>,
+  cached: CachedItemDigest,
+  extraAndNestedDigest: string,
+): boolean {
+  if (extraAndNestedDigest !== cached.extraAndNestedDigest) return false
+  for (let i = 0; i < FAST_SCALAR_ITEM_KEY_LIST.length; i += 1) {
+    if (record[FAST_SCALAR_ITEM_KEY_LIST[i]!] !== cached.scalars[i]) return false
+  }
+  return true
+}
+
+function captureFastScalars(record: Record<string, unknown>): unknown[] {
+  return FAST_SCALAR_ITEM_KEY_LIST.map((key) => record[key])
+}
+
 function getItemDigest(item: unknown): string {
   if (!item || typeof item !== "object") {
     return hashText(JSON.stringify(item) ?? "undefined")
@@ -220,45 +224,13 @@ function getItemDigest(item: unknown): string {
   const record = item as Record<string, unknown>
   const extraAndNestedDigest = computeExtraAndNestedDigest(record)
   const cached = itemDigestCache.get(record)
-  if (
-    cached
-    && record.id === cached.id
-    && record.type === cached.type
-    && record.role === cached.role
-    && record.conversationId === cached.conversationId
-    && record.sourcePath === cached.sourcePath
-    && record.createdAt === cached.createdAt
-    && record.content === cached.content
-    && record.title === cached.title
-    && record.description === cached.description
-    && record.status === cached.status
-    && record.resolved === cached.resolved
-    && record.resolvedAction === cached.resolvedAction
-    && record.discarded === cached.discarded
-    && record.updatedAt === cached.updatedAt
-    && record.timestamp === cached.timestamp
-    && extraAndNestedDigest === cached.extraAndNestedDigest
-  ) {
+  if (cached && matchesCachedItemDigest(record, cached, extraAndNestedDigest)) {
     return cached.digest
   }
   const digest = hashText(JSON.stringify(record) ?? "undefined")
   itemDigestCache.set(record, {
     digest,
-    id: record.id,
-    type: record.type,
-    role: record.role,
-    conversationId: record.conversationId,
-    sourcePath: record.sourcePath,
-    createdAt: record.createdAt,
-    content: record.content,
-    title: record.title,
-    description: record.description,
-    status: record.status,
-    resolved: record.resolved,
-    resolvedAction: record.resolvedAction,
-    discarded: record.discarded,
-    updatedAt: record.updatedAt,
-    timestamp: record.timestamp,
+    scalars: captureFastScalars(record),
     extraAndNestedDigest,
   })
   return digest

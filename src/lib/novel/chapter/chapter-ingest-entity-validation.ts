@@ -59,6 +59,36 @@ function replaceCanonicalNames(values: string[], type: "character" | "location" 
   })))
 }
 
+function isNonEmptyDetailValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (typeof value === "string") return value.trim().length > 0
+  if (Array.isArray(value)) return value.length > 0
+  return true
+}
+
+function mergeDetailRecords<T extends object>(existing: T, incoming: T): T {
+  const merged: Record<string, unknown> = { ...(existing as Record<string, unknown>) }
+  for (const [k, v] of Object.entries(incoming as Record<string, unknown>)) {
+    if (!isNonEmptyDetailValue(merged[k]) && isNonEmptyDetailValue(v)) {
+      merged[k] = v
+    }
+  }
+  return merged as T
+}
+
+function mergeCanonicalDetailsMap<T extends object>(
+  details: Record<string, T>,
+  type: "character" | "location" | "organization" | "item",
+  index: ReturnType<typeof buildEntityLinkIndex>,
+): Record<string, T> {
+  const merged: Record<string, T> = {}
+  for (const [name, value] of Object.entries(details)) {
+    const canonical = resolveEntityLink(index, name, type)?.canonicalName ?? name
+    merged[canonical] = merged[canonical] ? mergeDetailRecords(merged[canonical], value) : value
+  }
+  return merged
+}
+
 export async function linkSnapshotEntities(projectPath: string, snapshot: ChapterSnapshot): Promise<ValidationWarning[]> {
   const index = await loadEntityLinkIndex(projectPath)
   const warnings: ValidationWarning[] = []
@@ -76,28 +106,16 @@ export async function linkSnapshotEntities(projectPath: string, snapshot: Chapte
   next.organizations = replaceCanonicalNames(snapshot.organizations, "organization", index, warnings)
   next.items = replaceCanonicalNames(snapshot.items, "item", index, warnings)
   if (snapshot.characterDetails) {
-    next.characterDetails = Object.fromEntries(Object.entries(snapshot.characterDetails).map(([name, value]) => {
-      const canonical = resolveEntityLink(index, name, "character")?.canonicalName ?? name
-      return [canonical, value]
-    }))
+    next.characterDetails = mergeCanonicalDetailsMap(snapshot.characterDetails, "character", index)
   }
   if (snapshot.locationDetails) {
-    next.locationDetails = Object.fromEntries(Object.entries(snapshot.locationDetails).map(([name, value]) => {
-      const canonical = resolveEntityLink(index, name, "location")?.canonicalName ?? name
-      return [canonical, value]
-    }))
+    next.locationDetails = mergeCanonicalDetailsMap(snapshot.locationDetails, "location", index)
   }
   if (snapshot.organizationDetails) {
-    next.organizationDetails = Object.fromEntries(Object.entries(snapshot.organizationDetails).map(([name, value]) => {
-      const canonical = resolveEntityLink(index, name, "organization")?.canonicalName ?? name
-      return [canonical, value]
-    }))
+    next.organizationDetails = mergeCanonicalDetailsMap(snapshot.organizationDetails, "organization", index)
   }
   if (snapshot.itemDetails) {
-    next.itemDetails = Object.fromEntries(Object.entries(snapshot.itemDetails).map(([name, value]) => {
-      const canonical = resolveEntityLink(index, name, "item")?.canonicalName ?? name
-      return [canonical, value]
-    }))
+    next.itemDetails = mergeCanonicalDetailsMap(snapshot.itemDetails, "item", index)
   }
   Object.assign(snapshot, canonicalizeSnapshotCharacters(next))
   return warnings
@@ -220,6 +238,9 @@ function isValidDeceasedSubjectCandidate(
   return !DECEASED_NON_VICTIM_VERB_RE.test(gapToMarker) && !/[，,。\.！？!?；;]/.test(gapToMarker)
 }
 
+const BRACKETED_DECEASED_GAP_RE =
+  /^[\s:：—\-–(（]*$|^[\s:：—\-–]*(?:于|在|因|被|已|曾|早年|此前|现已|如今已|已经|确认|确定|状态(?:为)?|is\b|was\b|has\b)/i
+
 function extractEntityFromDeceasedLine(cleanedLine: string): string | null {
   const markerMatch = cleanedLine.match(DECEASED_LINE_RE)
   if (!markerMatch || markerMatch.index === undefined) return null
@@ -231,7 +252,15 @@ function extractEntityFromDeceasedLine(cleanedLine: string): string | null {
   if (bracketed && bracketed.index !== undefined) {
     const candidate = (bracketed[1] ?? bracketed[2] ?? "").trim()
     const bracketEnd = bracketed.index + bracketed[0].length
-    if (isValidDeceasedSubjectCandidate(cleanedLine, candidate, bracketEnd, markerStart, markerIsAttributive)) {
+    const gapLen = markerStart - bracketEnd
+    const gapToMarker = gapLen >= 0 ? cleanedLine.slice(bracketEnd, markerStart) : ""
+    // BZ-10 / SPEC-009：括注主语须紧邻死亡标记且间隔仅含连接标点/状语，避免「**天魔宗** 林舟已故」误标标签为死者。
+    if (
+      gapLen >= 0
+      && gapLen <= DECEASED_ADJACENCY_MAX_GAP
+      && BRACKETED_DECEASED_GAP_RE.test(gapToMarker)
+      && isValidDeceasedSubjectCandidate(cleanedLine, candidate, bracketEnd, markerStart, markerIsAttributive)
+    ) {
       return candidate
     }
   }
@@ -245,7 +274,46 @@ function extractEntityFromDeceasedLine(cleanedLine: string): string | null {
       return candidate
     }
   }
+
+  // SPEC-009：前导分类标签（如「**天魔宗** 林舟已故」「[北境] 顾寒阵亡」）后紧跟真实主语时，抽取标签后的主语而非标签本身。
+  const postTag = cleanedLine.match(
+    /^(?:(?:\*\*[^*]{1,16}\*\*|\[[^\]]{1,16}\]|【[^】]{1,16}】)\s+)+([\u4e00-\u9fff]{2,6}|[A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{2,20})?)(?=\s*(?:[:：—\-（(]|已故|于|在|死亡|阵亡|陨落|身亡|去世|战死|deceased|dead))/i,
+  )
+  if (postTag) {
+    const candidate = postTag[1]!.trim()
+    if (isValidDeceasedSubjectCandidate(cleanedLine, candidate, postTag[0].length, markerStart, markerIsAttributive)) {
+      return candidate
+    }
+  }
   return null
+}
+
+function isSafeDeceasedGap(gap: string): boolean {
+  return (
+    gap.length <= DECEASED_ADJACENCY_MAX_GAP
+    && !DECEASED_CLAUSE_BREAK_RE.test(gap)
+    && !DECEASED_NON_VICTIM_VERB_RE.test(gap)
+  )
+}
+
+function isCandidateAdjacentForSpan(
+  cleanedLine: string,
+  idx: number,
+  nEnd: number,
+  mStart: number,
+  mEnd: number,
+  isAttributive: boolean,
+): boolean {
+  if (nEnd <= mStart) {
+    // 定语前置修饰（如「已故的师父老周」）仅修饰后方名词，绝不回溯绑定前方主语（如「林远」）
+    if (isAttributive) return false
+    const gap = cleanedLine.slice(nEnd, mStart)
+    if (/^(?:\*\*|[】\]])/.test(gap) && !BRACKETED_DECEASED_GAP_RE.test(gap.replace(/^(?:\*\*|[】\]])/, ""))) {
+      return false
+    }
+    return /^\s*[（(]\s*$/.test(gap) || isSafeDeceasedGap(gap)
+  }
+  return idx >= mEnd && isSafeDeceasedGap(cleanedLine.slice(mEnd, idx))
 }
 
 function isCandidateAdjacentToDeceasedMarker(cleanedLine: string, candidateName: string): boolean {
@@ -261,29 +329,8 @@ function isCandidateAdjacentToDeceasedMarker(cleanedLine: string, candidateName:
       const idx = cleanedLine.indexOf(candidateName, searchFrom)
       if (idx === -1) break
       searchFrom = idx + 1
-      const nEnd = idx + candidateName.length
-
-      if (nEnd <= mStart) {
-        // 定语前置修饰（如「已故的师父老周」）仅修饰后方名词，绝不回溯绑定前方主语（如「林远」）
-        if (isAttributive) continue
-        const gap = cleanedLine.slice(nEnd, mStart)
-        if (/^\s*[（(]\s*$/.test(gap)) return true
-        if (
-          gap.length <= DECEASED_ADJACENCY_MAX_GAP
-          && !DECEASED_CLAUSE_BREAK_RE.test(gap)
-          && !DECEASED_NON_VICTIM_VERB_RE.test(gap)
-        ) {
-          return true
-        }
-      } else if (idx >= mEnd) {
-        const gap = cleanedLine.slice(mEnd, idx)
-        if (
-          gap.length <= DECEASED_ADJACENCY_MAX_GAP
-          && !DECEASED_CLAUSE_BREAK_RE.test(gap)
-          && !DECEASED_NON_VICTIM_VERB_RE.test(gap)
-        ) {
-          return true
-        }
+      if (isCandidateAdjacentForSpan(cleanedLine, idx, idx + candidateName.length, mStart, mEnd, isAttributive)) {
+        return true
       }
     }
   }

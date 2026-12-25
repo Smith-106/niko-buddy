@@ -6,6 +6,10 @@ import {
   screenDraftWithSlm,
   verifyPovEpistemicIntegrityWithSlm,
 } from "./ollama-slm-adapter"
+import {
+  registerCloudAiConsentPromptHandler,
+  revokeCloudAiConsent,
+} from "@/lib/privacy-consent"
 
 describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
   const originalFetch = globalThis.fetch
@@ -278,6 +282,23 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
 
       expect(result.tier).toBe("rule_fallback")
       expect(result.passed).toBe(true)
+    })
+
+    it("SEC-01: falls back to rule_fallback without HTTP fetch when cloud SLM URL consent is declined", async () => {
+      revokeCloudAiConsent()
+      const fetchSpy = vi.fn()
+      globalThis.fetch = fetchSpy
+      const unregister = registerCloudAiConsentPromptHandler(async () => false)
+      try {
+        const result = await screenDraftWithSlm({
+          draftText: "普通正文",
+          ollamaBaseUrl: "https://remote-slm.example.com",
+        })
+        expect(result.tier).toBe("rule_fallback")
+        expect(fetchSpy).not.toHaveBeenCalled()
+      } finally {
+        unregister()
+      }
     })
   })
 

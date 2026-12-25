@@ -26,6 +26,7 @@ mod canon;
 mod direct_write;
 mod drafts;
 mod knowledge_web;
+mod mcp_control;
 mod meta_and_l9;
 mod pipeline_write;
 mod planning_read;
@@ -57,6 +58,8 @@ pub use drafts::{
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
 };
+pub(crate) use mcp_control::McpControlBackend;
+pub use mcp_control::{McpSetPortTool, McpSyncClientConfigTool};
 pub use meta_and_l9::{
     DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
     SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
@@ -182,6 +185,9 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(KnowledgeReadTool));
     r.register(Arc::new(WebSearchTool));
     r.register(Arc::new(WebReadPageTool));
+    // 官方外部控制管理面工具（2 Settings，仅 FullLegacy 管理档可见，带审计日志与零明文保证）
+    r.register(Arc::new(McpSetPortTool));
+    r.register(Arc::new(McpSyncClientConfigTool));
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -237,6 +243,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "ui.navigate",
             "draft.rollback_if_regressed",
             "snapshot.stage_candidate",
+            "mcp.set_port",
+            "mcp.sync_client_config",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );

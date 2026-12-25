@@ -21,6 +21,7 @@ import {
   type EditorSlashCommand,
 } from "./editor-slash-commands"
 import { useWritingWikilinkAutocomplete } from "./use-writing-wikilink-autocomplete"
+import type { RecordSnapshotOptions, WritingUndoSnapshot } from "./writing-undo-history"
 
 export interface UseEditorSlashCommandsParams {
   readonly value: string
@@ -29,6 +30,7 @@ export interface UseEditorSlashCommandsParams {
   readonly setValue: (next: string) => void
   readonly markDirty: () => void
   readonly rebuild: (heading: string, body: string) => void
+  readonly recordSnapshot?: (snapshot: WritingUndoSnapshot, options?: RecordSnapshotOptions) => void
   readonly scheduleRaf: (key: "enter", fn: () => void) => void
   readonly resize: () => void
   readonly onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
@@ -43,6 +45,7 @@ export function useEditorSlashCommands(params: UseEditorSlashCommandsParams) {
     setValue,
     markDirty,
     rebuild,
+    recordSnapshot,
     scheduleRaf,
     resize,
     onSelectionAction,
@@ -91,6 +94,7 @@ export function useEditorSlashCommands(params: UseEditorSlashCommandsParams) {
         dismiss()
         return
       }
+      recordSnapshot?.({ value, start: trigger.start, end: trigger.end }, { forceCommit: true })
       const { strippedText, selection } = buildParagraphSelectionAfterSlashStrip(value, trigger)
       setValue(strippedText)
       markDirty()
@@ -110,6 +114,7 @@ export function useEditorSlashCommands(params: UseEditorSlashCommandsParams) {
       return
     }
 
+    recordSnapshot?.({ value, start: trigger.start, end: trigger.end }, { forceCommit: true })
     const { nextText, nextCaret } = applySlashCommandInsert(value, trigger, command)
     setValue(nextText)
     markDirty()
@@ -128,6 +133,7 @@ export function useEditorSlashCommands(params: UseEditorSlashCommandsParams) {
     markDirty,
     onSelectionAction,
     rebuild,
+    recordSnapshot,
     resize,
     scheduleRaf,
     selectionActionDisabled,

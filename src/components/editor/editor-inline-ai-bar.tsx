@@ -176,6 +176,7 @@ export function EditorInlineAiBar({ controller, disabled }: EditorInlineAiBarPro
       }
       style={style}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return
         if (e.key === "Escape") {
           e.preventDefault()
           e.stopPropagation()

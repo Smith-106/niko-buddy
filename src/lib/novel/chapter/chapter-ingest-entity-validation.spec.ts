@@ -204,4 +204,28 @@ describe("Wave 6: validateCanonConflicts 真实解析 wiki/canon.md 与原文引
     expect(warnings.some((w) => w.type === "canon_conflict" && w.message.includes("沈默"))).toBe(true)
     expect(warnings.some((w) => w.message.includes('"林远"'))).toBe(false)
   })
+
+  it("SPEC-009: Markdown 粗体/括号标签前缀与已故角色间含空格时不误标前导标签为已故", async () => {
+    const canonMd = [
+      "# 正史铁律",
+      "- **天魔宗** 林舟已故于黑崖之战",
+      "- [北境] 顾寒阵亡",
+    ].join("\n")
+
+    readFileStub.mockResolvedValueOnce(canonMd)
+    const warnings = await validateCanonConflicts("/proj", {
+      characters: ["天魔宗", "北境", "林舟", "顾寒"],
+      events: [
+        "天魔宗长老在山门集结",
+        "北境援军抵达城下",
+        "林舟大步走进客栈",
+        "顾寒挥剑迎战",
+      ],
+    } as unknown as ChapterSnapshot)
+
+    expect(warnings.some((w) => w.message.includes('"林舟"'))).toBe(true)
+    expect(warnings.some((w) => w.message.includes('"顾寒"'))).toBe(true)
+    expect(warnings.some((w) => w.message.includes('"天魔宗"'))).toBe(false)
+    expect(warnings.some((w) => w.message.includes('"北境"'))).toBe(false)
+  })
 })

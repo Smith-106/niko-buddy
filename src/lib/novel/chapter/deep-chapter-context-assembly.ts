@@ -275,6 +275,8 @@ async function buildOutlinePromptPrefix(
 
 async function loadOptionalPromptEnrichments(
   input: DeepChapterGenerationInput,
+  signal: AbortSignal | undefined,
+  traceRunId?: string,
 ): Promise<{
   communitySummaryInjection: string
   skillHookFragments: string
@@ -288,6 +290,9 @@ async function loadOptionalPromptEnrichments(
       input.userRequest,
       input.chapterNumber,
       input.llmConfig,
+      3,
+      input.novelConfig,
+      { signal, traceRunId },
     )
   } catch (err) {
     logger.warn("Deep Chapter", "社区摘要生成失败（非阻断）", { error: toErrorMessage(err) })
@@ -326,6 +331,7 @@ export async function assembleContext(
   signal: AbortSignal | undefined,
   previousChaptersAnalysis: string,
   loadSmartDeAiSkill: (projectPath: string, userRequest: string, contextPack: ContextPack) => Promise<string | null>,
+  traceRunId?: string,
 ): Promise<AssembledContext> {
   const contextPack = await safeBuildChapterContextPack(
     deps,
@@ -353,7 +359,7 @@ export async function assembleContext(
     stableCanonPrefix,
   )
   const { communitySummaryInjection, skillHookFragments, dismantlingDirectives } =
-    await loadOptionalPromptEnrichments(input)
+    await loadOptionalPromptEnrichments(input, signal, traceRunId)
 
   const contextPrompt = [
     previousChaptersAnalysis ? `## 前情分析\n\n${previousChaptersAnalysis}` : "",

@@ -180,6 +180,13 @@ fn scan_file(
     rule: &ReplaceRule,
 ) -> Result<(FileDiff, String), BatchReplaceError> {
     let path = resolve(project_root, rel);
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &path)
+        .map_err(BatchReplaceError::InvalidTarget)?;
+    if crate::agent_gate_policy::is_symlink_or_reparse_point(&path) {
+        return Err(BatchReplaceError::InvalidTarget(format!(
+            "refusing to read symlink or reparse point: {rel}"
+        )));
+    }
     let original = std::fs::read_to_string(&path)
         .map_err(|e| BatchReplaceError::Io(format!("read {rel} failed: {e}")))?;
 
@@ -498,6 +505,22 @@ fn mark_projection_status(
 pub mod api {
     use super::*;
 
+    fn assert_targets_within_scope(
+        project_root: &Path,
+        files: &[String],
+        access: crate::fs_scope::Access,
+    ) -> Result<(), String> {
+        if files.len() > MAX_FILES_PER_BATCH {
+            return Err(BatchReplaceError::TooManyFiles(files.len()).to_string());
+        }
+        for rel in files {
+            let norm = relative_target(rel).ctx_str()?;
+            let target = resolve(project_root, &norm);
+            crate::fs_scope::assert_path(&target, access)?;
+        }
+        Ok(())
+    }
+
     #[tauri::command]
     pub async fn batch_replace_preview(
         project_path: String,
@@ -506,7 +529,9 @@ pub mod api {
     ) -> Result<Vec<FileDiff>, String> {
         crate::panic_guard::run_guarded_async("batch_replace_preview", async move {
             crate::app_lock::require_unlocked_async().await?;
-            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+            let root = Path::new(&project_path);
+            crate::fs_scope::assert_path(root, crate::fs_scope::Access::Read)?;
+            assert_targets_within_scope(root, &files, crate::fs_scope::Access::Read)?;
             crate::panic_guard::run_guarded_blocking("batch_replace_preview", move || {
                 super::batch_replace_preview(Path::new(&project_path), &files, &rule).ctx_str()
             })
@@ -523,7 +548,9 @@ pub mod api {
     ) -> Result<ApplyReport, String> {
         crate::panic_guard::run_guarded_async("batch_replace_apply", async move {
             crate::app_lock::require_unlocked_async().await?;
-            crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+            let root = Path::new(&project_path);
+            crate::fs_scope::assert_path(root, crate::fs_scope::Access::Write)?;
+            assert_targets_within_scope(root, &files, crate::fs_scope::Access::Write)?;
             crate::panic_guard::run_guarded_blocking("batch_replace_apply", move || {
                 super::batch_replace_apply(
                     Path::new(&project_path),

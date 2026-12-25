@@ -17,6 +17,7 @@ import { ChangelogSection } from "./changelog-section"
 import type { ChangelogEntry } from "@/lib/changelog"
 import { GITHUB_RELEASES_URL } from "@/lib/app-updater"
 import { useUpdaterStore } from "@/stores/updater-store"
+import { useWikiStore } from "@/stores/wiki-store"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -518,5 +519,36 @@ describe("ChangelogSection", () => {
     })
     expect(useUpdaterStore.getState().availableVersion).toBeNull()
     expect(useUpdaterStore.getState().status).toBe("idle")
+  })
+
+  it("SEC-02: blocks update check and download when offline/air-gap mode is enabled", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    const download = vi.fn(async () => {})
+    mocks.checkUpdate.mockResolvedValue({ version: "3.9.0", body: "b", download, install: vi.fn() })
+
+    useWikiStore.setState({ offlineMode: true })
+    try {
+      render(<ChangelogSection />)
+      fireEvent.click(screen.getByText("检查更新"))
+      await waitFor(() => {
+        expect(mocks.formatUpdateErrorMessage).toHaveBeenCalled()
+      })
+      expect(mocks.checkUpdate).not.toHaveBeenCalled()
+
+      // Enable online to discover update, then flip offlineMode ON before clicking download
+      useWikiStore.setState({ offlineMode: false })
+      fireEvent.click(screen.getByText("检查更新"))
+      await waitFor(() => {
+        expect(screen.getByText("下载更新")).toBeInTheDocument()
+      })
+      useWikiStore.setState({ offlineMode: true })
+      fireEvent.click(screen.getByText("下载更新"))
+      await waitFor(() => {
+        expect(mocks.formatUpdateErrorMessage).toHaveBeenCalledTimes(2)
+      })
+      expect(download).not.toHaveBeenCalled()
+    } finally {
+      useWikiStore.setState({ offlineMode: false })
+    }
   })
 })

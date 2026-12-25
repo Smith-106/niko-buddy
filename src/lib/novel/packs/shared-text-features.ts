@@ -33,6 +33,7 @@ import { createContinuityPack, EMPTY_CONTINUITY_INPUT } from "./continuity-pack"
 import { createQualitySixDimPack, type QualitySixDimInputs } from "./quality-six-dim-pack"
 import type { RulePackDefinition } from "../governance/rule-stack"
 import { AntiAiCandidatePool } from "../de-ai/anti-ai-candidate-pool"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 // ============================================================================
 // 共享特征类型
@@ -179,7 +180,9 @@ let _defaultPoolForCompose: AntiAiCandidatePool | null = null
 function getDefaultPoolForCompose(): AntiAiCandidatePool {
   if (!_defaultPoolForCompose) {
     _defaultPoolForCompose = new AntiAiCandidatePool()
-    void _defaultPoolForCompose.loadCorpus()
+    void _defaultPoolForCompose.loadCorpus().catch((err) => {
+      logger.warn("SharedTextFeatures", "failed to load default anti-AI corpus", { error: toErrorMessage(err) })
+    })
   }
   return _defaultPoolForCompose
 }
@@ -235,45 +238,45 @@ export interface CorePackInputs {
  * T23 combinePacks() 完成规范化排序 + 深度冻结后再 runRuleStack()
  * （run 前冻结，禁动态注册——守 rule-stack D4 口径）。
  */
+function buildContinuityPackInput(inputs: CorePackInputs): ContinuityInput & {
+  readonly config?: ContinuityEngineConfig
+  readonly overrides?: ContinuityOverrideStore
+  readonly precomputedFindings?: readonly import("../review/deterministic-continuity-engine").ContinuityFinding[]
+} {
+  if (!inputs.continuity) return EMPTY_CONTINUITY_INPUT
+  if (inputs.continuity.chapterText === undefined && inputs.chapterContent !== undefined) {
+    return { ...inputs.continuity, chapterText: inputs.chapterContent }
+  }
+  return inputs.continuity
+}
+
+function buildAntiAiMechPackInput(
+  inputs: CorePackInputs,
+  features: SharedTextFeatures | undefined,
+): Parameters<typeof createAntiAiMechPack>[0] {
+  const pool = inputs.pool ?? (inputs.chapterContent !== undefined ? getDefaultPoolForCompose() : undefined)
+  const packInput: Record<string, unknown> = {}
+  if (inputs.chapterContent !== undefined) packInput.text = inputs.chapterContent
+  if (features) packInput.features = features
+  if (pool) packInput.pool = pool
+  if (inputs.origin) packInput.origin = inputs.origin
+  if (inputs.onPoolReport) packInput.onPoolReport = inputs.onPoolReport
+  if (inputs.characterNames) packInput.characterNames = inputs.characterNames
+  if (inputs.antiAiMode) packInput.antiAiMode = inputs.antiAiMode
+  if (inputs.escalateCompositeToError !== undefined) {
+    packInput.escalateCompositeToError = inputs.escalateCompositeToError
+  }
+  return packInput as Parameters<typeof createAntiAiMechPack>[0]
+}
+
 export function composeCoreRulePacks(inputs: CorePackInputs): RulePackDefinition[] {
   const features =
     inputs.precomputedFeatures ??
     (inputs.chapterContent !== undefined ? precomputeTextFeatures(inputs.chapterContent) : undefined)
 
-  const continuityPack = inputs.continuity
-    ? createContinuityPack({
-        ...inputs.continuity,
-        ...(inputs.continuity.chapterText === undefined && inputs.chapterContent !== undefined
-          ? { chapterText: inputs.chapterContent }
-          : {}),
-      })
-    : createContinuityPack(EMPTY_CONTINUITY_INPUT)
-
-  // 生产池装配：调用方未注入 pool 时惰性构造默认池实例（保留 DI 覆盖，
-  // 等价于 quickAntiAiAnalysis 的默认池，使 renderer 可直连）。
-  // 见 DEBT-20260824-T24-01 偿还注记。
-  const defaultPool = !inputs.pool && inputs.chapterContent !== undefined
-    ? getDefaultPoolForCompose()
-    : undefined
-  const pool = inputs.pool ?? defaultPool
-
-  const antiAiMechPack = createAntiAiMechPack({
-    ...(inputs.chapterContent !== undefined ? { text: inputs.chapterContent } : {}),
-    ...(features ? { features } : {}),
-    ...(pool ? { pool } : {}),
-    ...(inputs.origin ? { origin: inputs.origin } : {}),
-    ...(inputs.onPoolReport ? { onPoolReport: inputs.onPoolReport } : {}),
-    ...(inputs.characterNames ? { characterNames: inputs.characterNames } : {}),
-    ...(inputs.antiAiMode ? { antiAiMode: inputs.antiAiMode } : {}),
-    ...(inputs.escalateCompositeToError !== undefined
-      ? { escalateCompositeToError: inputs.escalateCompositeToError }
-      : {}),
-  })
-
-  const antiAiLlmPack = createAntiAiLlmPack({
-    findings: inputs.llmFindings ?? [],
-  })
-
+  const continuityPack = createContinuityPack(buildContinuityPackInput(inputs))
+  const antiAiMechPack = createAntiAiMechPack(buildAntiAiMechPackInput(inputs, features))
+  const antiAiLlmPack = createAntiAiLlmPack({ findings: inputs.llmFindings ?? [] })
   const qualitySixDimPack = createQualitySixDimPack({
     results: inputs.sixDimResults ?? {},
     ...(features ? { features } : {}),

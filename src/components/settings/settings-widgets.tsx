@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Input } from "@/components/ui/input"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { exceedsMax, parseClampedNumber } from "./settings-number-helpers"
 
 export { parseClampedInt } from "./settings-number-helpers"
@@ -126,6 +127,7 @@ export function CommitNumberInput({
     if (next !== value) onCommit(next)
   }
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e)) return
     if (e.key === "Enter") commit()
     if (e.key === "Escape") setText(shown)
   }
@@ -237,6 +239,7 @@ export function CommitTextInput({
         commitNow(text)
       }}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return
         if (e.key === "Enter") commitNow(text)
         if (e.key === "Escape") {
           clearTimer()
@@ -338,6 +341,7 @@ export function CommitCsvInput({
         commitNow(text, true)
       }}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return
         if (e.key === "Enter") commitNow(text, true)
         if (e.key === "Escape") {
           clearTimer()

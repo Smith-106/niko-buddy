@@ -318,6 +318,20 @@ function dispatchUpdateAvailableEvent(detail: UpdateAvailableEventDetail): void 
   }
 }
 
+/**
+ * 校验应用更新器网络外联是否被离线 / 物理断网（Air-Gap）模式阻断。
+ * 供后台静默检查（`checkForAppUpdate`）与设置页手动检查/下载（`ChangelogSection`）统一复用。
+ */
+export async function assertUpdaterNetworkAllowed(offlineMode?: boolean): Promise<void> {
+  if (offlineMode || isLocalAirGapEnabled() || (await getRustAirGapMode())) {
+    throw new Error(
+      i18n.t("updater.airGapBlocked", {
+        defaultValue: "离线 / 物理断网（Air-Gap）模式已启用，已阻止联网检查或下载应用更新。",
+      }),
+    )
+  }
+}
+
 export async function checkForAppUpdate(
   options: AppUpdateFlowOptions = {},
 ): Promise<AppUpdateFlowResult | null> {

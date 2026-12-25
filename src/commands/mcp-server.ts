@@ -123,6 +123,11 @@ export async function stopMcpServer(): Promise<void> {
   return invokeTyped("mcp_server_stop")
 }
 
+/** 修改并持久化本地回环 MCP 监听端口（1024–65535）；运行中修改会事务性重启并同步配置。 */
+export async function setMcpServerPort(port: number): Promise<McpServerStatus> {
+  return (await invokeTyped("mcp_server_set_port", { port })) as unknown as McpServerStatus
+}
+
 /** 轮换 Bearer Token（旧值立即失效，仅返回脱敏状态）。 */
 export async function rotateMcpServerToken(): Promise<McpTokenStatus> {
   return (await invokeTyped("mcp_server_rotate_token")) as unknown as McpTokenStatus

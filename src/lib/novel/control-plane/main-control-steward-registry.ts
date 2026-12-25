@@ -522,11 +522,73 @@ export interface UiNavigateToolDeps {
   getState?: () => {
     project: { path: string; name?: string } | null
     activeView?: AppActiveView
+    activeSettingsCategory?: import("@/types/app-config").SettingsCategoryId | null
     selectedFile: string | null
     setActiveView: (view: AppActiveView) => void
+    setActiveSettingsCategory?: (
+      category: import("@/types/app-config").SettingsCategoryId | null,
+    ) => void
     setSelectedFile: (path: string | null) => void
     bumpDataVersion: () => void
   }
+}
+
+const VALID_SETTINGS_CATEGORIES: ReadonlySet<string> = new Set([
+  "llm",
+  "rerank",
+  "embedding",
+  "network",
+  "interface",
+  "novel",
+  "usage-guide",
+  "maintenance",
+  "data-management",
+  "feedback",
+  "contact-support",
+  "changelog",
+  "skill-library",
+  "mcp",
+  "external-control",
+  "multimodal",
+  "web-search",
+  "output",
+])
+
+export function isValidSettingsCategory(
+  category: string,
+): category is import("@/types/app-config").SettingsCategoryId {
+  return VALID_SETTINGS_CATEGORIES.has(category)
+}
+
+type UiNavigateStore = ReturnType<NonNullable<UiNavigateToolDeps["getState"]>>
+
+function executeUiNavigateOpenView(
+  store: UiNavigateStore,
+  params: Record<string, unknown>,
+): string {
+  const targetView = typeof params.view === "string" ? params.view.trim() : ""
+  if (!targetView || !isValidStewardView(targetView)) {
+    return `错误：未知视图「${targetView || "(空)"}」。请先调用 ui_navigate(action="list_views") 获取合法视图 ID。`
+  }
+  const rawCategory =
+    typeof params.settingsCategory === "string" ? params.settingsCategory.trim() : ""
+  const category = rawCategory && isValidSettingsCategory(rawCategory) ? rawCategory : null
+  if (rawCategory && !category) {
+    return `错误：未知设置分区「${rawCategory}」。`
+  }
+  store.setActiveView(targetView)
+  if (targetView === "settings" && category) {
+    store.setActiveSettingsCategory?.(category)
+  }
+  const cap = STEWARD_VIEW_CAPABILITY_MAP[targetView]
+  return formatMainControlMcpOutput({
+    ok: true,
+    navigatedTo: targetView,
+    ...(targetView === "settings" && category ? { settingsCategory: category } : {}),
+    label: cap.label,
+    primaryTool: cap.primaryTool,
+    summary: cap.summary,
+  })
 }
 
 /** 创建 `ui_navigate` 工具：支持在全部 38+ 专项视图之间安全跳转、定位文件与列举能力地图。 */
@@ -562,6 +624,11 @@ export function createUiNavigateTool(
       domain: {
         type: "string",
         description: "可选领域筛选（list_views 时生效：writing / planning / world / character / review / creative / ops / navigation）",
+      },
+      settingsCategory: {
+        type: "string",
+        description:
+          "可选设置分区 ID（当 action=open_view 且 view=settings 时生效，例如 external-control / llm / interface / novel / mcp）",
       },
     },
     execute: async (params) => {
@@ -602,19 +669,7 @@ export function createUiNavigateTool(
         }
 
         if (action === "open_view") {
-          const targetView = typeof params.view === "string" ? params.view.trim() : ""
-          if (!targetView || !isValidStewardView(targetView)) {
-            return `错误：未知视图「${targetView || "(空)"}」。请先调用 ui_navigate(action="list_views") 获取合法视图 ID。`
-          }
-          store.setActiveView(targetView)
-          const cap = STEWARD_VIEW_CAPABILITY_MAP[targetView]
-          return formatMainControlMcpOutput({
-            ok: true,
-            navigatedTo: targetView,
-            label: cap.label,
-            primaryTool: cap.primaryTool,
-            summary: cap.summary,
-          })
+          return executeUiNavigateOpenView(store, params)
         }
 
         if (action === "open_file") {

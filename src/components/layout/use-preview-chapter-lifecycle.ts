@@ -36,12 +36,14 @@ import {
   getCachedChapterEditorHeader,
   getCachedChapterNumberFromMarkdown,
   getCachedNormalizedChapterWriting,
+  isFlushableMarkdownPath,
   syncTitleInputWithRecovery,
   useChapterCoordinatorSubscription,
   useChapterDebouncedSave,
   useChapterFileLoader,
   useChapterLifecycleGuards,
   type ChapterLifecycleMessages,
+  type InFlightSaveRecord,
 } from "./preview-chapter-lifecycle-helpers"
 
 export interface PreviewPanelWriteGateSnapshot {
@@ -279,9 +281,13 @@ function useCommitChapter(
     let deleteIssued = false
     const admission = writeCoordinator.admitMutation(intent, [path, targetPath], async () => {
       const isRelocation = normalizePath(targetPath) !== normalizePath(path)
-      if (!isRelocation && !options?.forceOverwrite) {
-        const safe = await diskGuard.verifyBeforeWrite(targetPath, normalized, false)
-        if (!safe) throw new ExternalDiskConflictError(targetPath)
+      if (!options?.forceOverwrite) {
+        const safeSource = await diskGuard.verifyBeforeWrite(path, normalized, false)
+        if (!safeSource) throw new ExternalDiskConflictError(path)
+        if (isRelocation) {
+          const safeTarget = await diskGuard.verifyBeforeWrite(targetPath, normalized, false)
+          if (!safeTarget) throw new ExternalDiskConflictError(targetPath)
+        }
       }
       await writeFileAtomic(targetPath, normalized)
       diskGuard.recordBaseline(targetPath, normalized)
@@ -338,15 +344,82 @@ function useCommitChapter(
   }, [bumpDataVersion, chapterTitleInputRef, clearFinalChapterSaveForPath, committedInputPathRef, diskGuard, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, project, recoveredInputRef, saveTimerRef, selectedFileRef, setFileContent, setFileTree, setLoadedFilePath, setSaveStatus, writeCoordinator])
 }
 
+function useCommitPlainMarkdown(
+  params: Pick<
+    UsePreviewChapterLifecycleParams,
+    "bumpDataVersion" | "mountedRef" | "project" | "setSaveStatus" | "writeCoordinator"
+  >,
+  lastLoadedRef: RefObject<string>,
+  diskGuard: DiskConflictGuardActions,
+) {
+  const { bumpDataVersion, mountedRef, project, setSaveStatus, writeCoordinator } = params
+
+  return useCallback(async (
+    intent: ChapterWriteIntent,
+    path: string,
+    markdown: string,
+    options?: { forceOverwrite?: boolean },
+  ): Promise<{ status: "committed" } | { status: "fenced"; refusals: readonly ChapterWriteFenceRefusal[] } | { status: "failed"; error: unknown }> => {
+    const admission = writeCoordinator.admitMutation(intent, [path], async () => {
+      const safe = await diskGuard.verifyBeforeWrite(path, markdown, Boolean(options?.forceOverwrite))
+      if (!safe) throw new ExternalDiskConflictError(path)
+      await writeFileAtomic(path, markdown)
+      diskGuard.recordBaseline(path, markdown)
+      diskGuard.clearDiskConflictForPath(path)
+      void syncWikiFtsAfterWrite(project?.path, [path])
+      if (mountedRef.current && useWikiStore.getState().selectedFile === path) {
+        lastLoadedRef.current = markdown
+        setSaveStatus("")
+      }
+      settleChapterRecoveryBodyWrite(writeCoordinator, intent, path, markdown)
+      bumpDataVersion()
+    })
+    if (admission.kind === "fenced") return { status: "fenced", refusals: admission.refusals }
+    try {
+      await admission.result
+    } catch (error) {
+      return { status: "failed", error }
+    }
+    return { status: "committed" }
+  }, [bumpDataVersion, diskGuard, lastLoadedRef, mountedRef, project, setSaveStatus, writeCoordinator])
+}
+
+function useRetainUnsavedRecovery(
+  params: Pick<UsePreviewChapterLifecycleParams, "chapterTitleInputRef" | "tRef" | "writeCoordinator">,
+) {
+  const { chapterTitleInputRef, tRef, writeCoordinator } = params
+  return useCallback((path: string, markdown: string, isDiskConflict = true) => {
+    const message = isDiskConflict
+      ? tRef.current("editor.diskConflict.leaveConflictRetained", {
+          defaultValue: "External disk change detected when leaving chapter; unsaved edits were preserved for recovery.",
+        })
+      : tRef.current("editor.diskConflict.leaveWriteFailedRetained", {
+          defaultValue: "Background save failed after leaving file; unsaved edits were preserved for recovery.",
+        })
+    const pendingTitle = chapterTitleInputRef.current
+    const hasPendingTitle = pendingTitle.path === path
+    writeCoordinator.retainRecovery({
+      path,
+      buffer: markdown,
+      titleDraft: hasPendingTitle ? pendingTitle.draft : "",
+      titleEditing: hasPendingTitle ? pendingTitle.editing : false,
+      message,
+    })
+    toast.error(message)
+  }, [chapterTitleInputRef, tRef, writeCoordinator])
+}
+
 function useDiskConflictResolvers(params: {
   diskGuard: DiskConflictGuardActions
   commitChapter: ReturnType<typeof useCommitChapter>
+  commitPlainMarkdown: ReturnType<typeof useCommitPlainMarkdown>
   fileContentRef: RefObject<string>
   lastLoadedRef: RefObject<string>
   loadedPathSeqRef: UsePreviewChapterLifecycleParams["loadedPathSeqRef"]
   mountedRef: RefObject<boolean>
   observedSeqFor: (path: string) => number | undefined
   saveTimerRef: RefObject<ReturnType<typeof setTimeout> | null>
+  selectedFileRef: RefObject<string | null>
   setFileContent: (content: string) => void
   setSaveStatus: Dispatch<SetStateAction<string>>
   bumpDataVersion: () => void
@@ -354,8 +427,8 @@ function useDiskConflictResolvers(params: {
   writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>
 }) {
   const {
-    diskGuard, commitChapter, fileContentRef, lastLoadedRef, loadedPathSeqRef,
-    mountedRef, observedSeqFor, saveTimerRef, setFileContent, setSaveStatus,
+    diskGuard, commitChapter, commitPlainMarkdown, fileContentRef, lastLoadedRef, loadedPathSeqRef,
+    mountedRef, observedSeqFor, saveTimerRef, selectedFileRef, setFileContent, setSaveStatus,
     bumpDataVersion, t, writeCoordinator,
   } = params
   const [diskConflictResolving, setDiskConflictResolving] = useState(false)
@@ -365,11 +438,26 @@ function useDiskConflictResolvers(params: {
     if (!conflict) return
     setDiskConflictResolving(true)
     try {
-      const contentToWrite = fileContentRef.current || conflict.localContent
+      const isActiveFile =
+        selectedFileRef.current !== null
+        && normalizePath(selectedFileRef.current) === normalizePath(conflict.path)
+      const contentToWrite = isActiveFile ? (fileContentRef.current ?? conflict.localContent) : conflict.localContent
       const intent = writeCoordinator.captureIntent("debounce-save", conflict.path, observedSeqFor(conflict.path))
-      const outcome = await commitChapter(intent, conflict.path, contentToWrite, { forceOverwrite: true })
+      // STD-001：非章节 Markdown 原路径直接覆写，绝不走 commitChapter（防止章节格式化与 relocate 误删设定页）。
+      const outcome = isChapterPath(conflict.path)
+        ? await commitChapter(intent, conflict.path, contentToWrite, { forceOverwrite: true })
+        : await commitPlainMarkdown(intent, conflict.path, contentToWrite, { forceOverwrite: true })
       if (outcome.status === "committed") {
         diskGuard.setDiskConflict(null)
+      } else if (outcome.status === "fenced") {
+        logger.warn("PreviewChapterLifecycle", "Force overwrite disk conflict fenced by active adoption", {
+          path: conflict.path,
+        })
+        if (mountedRef.current) {
+          setSaveStatus(t("editor.diskConflict.fencedBusy", {
+            defaultValue: "Another write operation is in progress; please retry shortly.",
+          }))
+        }
       } else if (outcome.status === "failed") {
         logger.warn("PreviewChapterLifecycle", "Force overwrite disk conflict failed", {
           path: conflict.path,
@@ -380,7 +468,7 @@ function useDiskConflictResolvers(params: {
     } finally {
       if (mountedRef.current) setDiskConflictResolving(false)
     }
-  }, [commitChapter, diskGuard, fileContentRef, mountedRef, observedSeqFor, setSaveStatus, t, writeCoordinator])
+  }, [commitChapter, commitPlainMarkdown, diskGuard, fileContentRef, mountedRef, observedSeqFor, selectedFileRef, setSaveStatus, t, writeCoordinator])
 
   const resolveDiskConflictReloadDisk = useCallback(async () => {
     const conflict = diskGuard.diskConflictRef.current
@@ -397,7 +485,13 @@ function useDiskConflictResolvers(params: {
           error: toErrorMessage(err),
         })
       }
-      if (!mountedRef.current) return
+      if (
+        !mountedRef.current
+        || selectedFileRef.current === null
+        || normalizePath(selectedFileRef.current) !== normalizePath(conflict.path)
+      ) {
+        return
+      }
       clearChapterUndoHistory(conflict.path)
       fileContentRef.current = freshContent
       lastLoadedRef.current = freshContent
@@ -410,22 +504,54 @@ function useDiskConflictResolvers(params: {
     } finally {
       if (mountedRef.current) setDiskConflictResolving(false)
     }
-  }, [bumpDataVersion, diskGuard, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, saveTimerRef, setFileContent, setSaveStatus, writeCoordinator])
+  }, [bumpDataVersion, diskGuard, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef, saveTimerRef, selectedFileRef, setFileContent, setSaveStatus, writeCoordinator])
 
   return { diskConflictResolving, resolveDiskConflictKeepLocal, resolveDiskConflictReloadDisk }
+}
+
+function syncPendingAdoptionDraftBuffer(
+  adoptionStarts: UsePreviewChapterLifecycleParams["adoptionStartsRef"]["current"],
+  writeCoordinator: UsePreviewChapterLifecycleParams["writeCoordinator"],
+  selectedFile: string,
+  markdown: string,
+): void {
+  for (const [lease, record] of adoptionStarts) {
+    if (record.snapshot?.path !== selectedFile || record.handedOff) continue
+    record.snapshot.buffer = markdown
+    const entry = writeCoordinator.recoveryForAdoption(lease)
+    if (entry) writeCoordinator.retainRecovery({ ...entry, buffer: markdown })
+  }
+}
+
+function isLeaveFlushRedundant(
+  path: string,
+  markdown: string,
+  lastLoaded: string,
+  inFlightSave: InFlightSaveRecord | null,
+): boolean {
+  const persistedMarkdown = isChapterPath(path) ? getCachedNormalizedChapterWriting(markdown) : markdown
+  if (markdown === lastLoaded || persistedMarkdown === lastLoaded) return true
+  return inFlightSave !== null
+    && inFlightSave.path === normalizePath(path)
+    && inFlightSave.markdown === persistedMarkdown
 }
 
 /** 封装离开前刷盘与编辑器保存回调（保留既有覆盖率守卫）。 */
 function useChapterSaveCallbacks(
   params: UsePreviewChapterLifecycleParams,
   commitChapter: ReturnType<typeof useCommitChapter>,
-  scheduleSave: (path: string, persistedMarkdown: string, observedSeq?: number) => void,
-  lastLoadedRef: RefObject<string>,
-  fileContentRef: RefObject<string>,
+  commitPlainMarkdown: ReturnType<typeof useCommitPlainMarkdown>,
+  scheduleSave: (path: string, persistedMarkdown: string, observedSeq?: number, immediate?: boolean) => void,
+  saveRefs: {
+    lastLoadedRef: RefObject<string>
+    fileContentRef: RefObject<string>
+    inFlightSaveRef: RefObject<InFlightSaveRecord | null>
+  },
+  retainUnsavedRecovery: (path: string, markdown: string, isDiskConflict?: boolean) => void,
 ) {
+  const { lastLoadedRef, fileContentRef, inFlightSaveRef } = saveRefs
   const {
     adoptionStartsRef,
-    chapterTitleInputRef,
     committedInputPathRef,
     finalChapterSave,
     loadedFilePathRef,
@@ -435,45 +561,47 @@ function useChapterSaveCallbacks(
     saveTimerRef,
     selectedFile,
     setFileContent,
-    tRef,
     writeCoordinator,
   } = params
 
+  const flushPlainMarkdownBeforeLeave = useCallback(async (path: string, markdown: string, observedSeq?: number) => {
+    const intent = writeCoordinator.captureIntent("leave-flush", path, observedSeq)
+    const outcome = await commitPlainMarkdown(intent, path, markdown)
+    if (outcome.status === "failed") {
+      if (outcome.error instanceof ExternalDiskConflictError) {
+        retainUnsavedRecovery(path, markdown, true)
+        return
+      }
+      console.error(LIFECYCLE_MESSAGES.leaveFlushFailedPrefix, outcome.error)
+    }
+  }, [commitPlainMarkdown, retainUnsavedRecovery, writeCoordinator])
+
   const flushChapterBeforeLeave = useCallback(async (path: string | null, markdown: string) => {
-    /* v8 ignore next -- lifecycle guard: ignore non-chapter paths on preview cleanup */
-    if (!path || !isChapterPath(path)) return
+    if (!isFlushableMarkdownPath(path)) return
     clearPendingSaveTimer(saveTimerRef)
     const observedSeq = observedSeqFor(path)
     if (writeCoordinator.wasRelocatedSince(path, observedSeq)) return
     if (finalChapterSave?.saving && finalChapterSave.filePath === path) return
     if (writeCoordinator.peekRecovery(path)
       && (recoveredInputRef.current?.path === normalizePath(path) || loadedFilePathRef.current !== path)) return
-    if (markdown === lastLoadedRef.current) return
+    if (isLeaveFlushRedundant(path, markdown, lastLoadedRef.current, inFlightSaveRef.current)) return
+    if (!isChapterPath(path)) {
+      await flushPlainMarkdownBeforeLeave(path, markdown, observedSeq)
+      return
+    }
     const intent = writeCoordinator.captureIntent("leave-flush", path, observedSeq)
     const outcome = await commitChapter(intent, path, markdown)
     if (outcome.status === "failed") {
       if (outcome.error instanceof ExternalDiskConflictError) {
-        const conflictMessage = tRef.current("editor.diskConflict.leaveConflictRetained", {
-          defaultValue: "External disk change detected when leaving chapter; unsaved edits were preserved for recovery.",
-        })
-        const pendingTitle = chapterTitleInputRef.current
-        const hasPendingTitle = pendingTitle.path === path
-        writeCoordinator.retainRecovery({
-          path,
-          buffer: markdown,
-          titleDraft: hasPendingTitle ? pendingTitle.draft : "",
-          titleEditing: hasPendingTitle ? pendingTitle.editing : false,
-          message: conflictMessage,
-        })
-        toast.error(conflictMessage)
+        retainUnsavedRecovery(path, markdown, true)
         return
       }
       if (outcome.error instanceof ChapterAdoptionUnavailableError && outcome.error.reason === "relocated") return
       console.error(LIFECYCLE_MESSAGES.leaveFlushFailedPrefix, outcome.error)
     }
-  }, [chapterTitleInputRef, commitChapter, finalChapterSave, lastLoadedRef, loadedFilePathRef, observedSeqFor, recoveredInputRef, saveTimerRef, tRef, writeCoordinator])
+  }, [commitChapter, finalChapterSave, flushPlainMarkdownBeforeLeave, inFlightSaveRef, lastLoadedRef, loadedFilePathRef, observedSeqFor, recoveredInputRef, retainUnsavedRecovery, saveTimerRef, writeCoordinator])
 
-  const handleSave = useCallback((markdown: string, explicitSave = false) => {
+  const handleSave = useCallback((markdown: string, explicitSave = false, options?: { immediate?: boolean }) => {
     /* v8 ignore next -- async unmount/selection race guard before committing chapter input */
     if (!selectedFile || !mountedRef.current || useWikiStore.getState().selectedFile !== selectedFile
       || committedInputPathRef.current !== selectedFile) return
@@ -489,57 +617,27 @@ function useChapterSaveCallbacks(
       && persistedMarkdown === getCachedNormalizedChapterWriting(recoveredBuffer)) return
     setFileContent(markdown)
     fileContentRef.current = markdown
-    for (const [lease, record] of adoptionStartsRef.current) {
-      if (record.snapshot?.path === selectedFile && !record.handedOff) {
-        record.snapshot.buffer = markdown
-        const entry = writeCoordinator.recoveryForAdoption(lease)
-        if (entry) writeCoordinator.retainRecovery({ ...entry, buffer: markdown })
-      }
-    }
+    syncPendingAdoptionDraftBuffer(adoptionStartsRef.current, writeCoordinator, selectedFile, markdown)
     if (writeCoordinator.isFenced(selectedFile)) return
     if (persistedMarkdown === lastLoadedRef.current && !explicitSave) return
     if (recovery) {
       writeCoordinator.retainRecovery({ ...recovery, buffer: markdown, adoptionCommitted: false })
       recoveredInputRef.current = null
     }
-    scheduleSave(selectedFile, persistedMarkdown, observedSeq)
+    const immediate = Boolean(options?.immediate || (explicitSave && recovery))
+    scheduleSave(selectedFile, persistedMarkdown, observedSeq, immediate)
   }, [adoptionStartsRef, committedInputPathRef, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, recoveredInputRef, saveTimerRef, scheduleSave, selectedFile, setFileContent, writeCoordinator])
 
   return { flushChapterBeforeLeave, handleSave }
 }
 
-/** 预览区章节生命周期编排 hook：统一管理装载、防抖保存、离开刷盘、恢复与采纳写入门。 */
-export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecycleParams) {
-  const {
-    adoptionLeaseRef,
-    adoptionStartsRef,
-    chapterTitleInputRef,
-    committedInputPathRef,
-    fileContent,
-    loadedPathSeqRef,
-    loadingGuardWaitersRef,
-    mountedRef,
-    recoveredInputRef,
-    saveTimerRef,
-    selectedFile,
-    setChapterTitleDraft,
-    setChapterTitleEditing,
-    setFileContent,
-    setLoadedFilePath,
-    setSaveStatus,
-    writeCoordinator,
-    writeOwnerRef,
-  } = params
-
-  const lastLoadedRef = useRef<string>("")
-  const fileContentRef = useRef(fileContent)
-  const selectedFileRef = useRef<string | null>(selectedFile)
-  const chapterToolbarRef = useRef<HTMLDivElement | null>(null)
-  const titleMeasureRef = useRef<HTMLSpanElement | null>(null)
-
-  useEffect(() => {
-    fileContentRef.current = fileContent
-  }, [fileContent])
+function useAdoptionLeaseControls(
+  params: Pick<
+    UsePreviewChapterLifecycleParams,
+    "adoptionLeaseRef" | "adoptionStartsRef" | "committedInputPathRef" | "loadingGuardWaitersRef" | "writeCoordinator"
+  >,
+) {
+  const { adoptionLeaseRef, adoptionStartsRef, committedInputPathRef, loadingGuardWaitersRef, writeCoordinator } = params
 
   const awaitLoadingGuardCommit = useCallback((expectedPath: string) => {
     if (committedInputPathRef.current !== expectedPath) return Promise.resolve()
@@ -559,6 +657,30 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     if (released) adoptionStartsRef.current.delete(lease)
     return released
   }, [adoptionLeaseRef, adoptionStartsRef, writeCoordinator])
+
+  return { awaitLoadingGuardCommit, releaseOwnAdoption }
+}
+
+/** 预览区章节生命周期编排 hook：统一管理装载、防抖保存、离开刷盘、恢复与采纳写入门。 */
+export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecycleParams) {
+  const {
+    adoptionLeaseRef, adoptionStartsRef, chapterTitleInputRef, committedInputPathRef,
+    fileContent, loadedPathSeqRef, mountedRef, recoveredInputRef, saveTimerRef, selectedFile,
+    setChapterTitleDraft, setChapterTitleEditing, setFileContent, setLoadedFilePath,
+    setSaveStatus, writeCoordinator, writeOwnerRef,
+  } = params
+
+  const lastLoadedRef = useRef<string>("")
+  const fileContentRef = useRef(fileContent)
+  const selectedFileRef = useRef<string | null>(selectedFile)
+  const chapterToolbarRef = useRef<HTMLDivElement | null>(null)
+  const titleMeasureRef = useRef<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    fileContentRef.current = fileContent
+  }, [fileContent])
+
+  const { awaitLoadingGuardCommit, releaseOwnAdoption } = useAdoptionLeaseControls(params)
 
   const setTitleInput = useCallback((draft: string, editing: boolean, userIntent = false, nextDirty?: boolean) => {
     const path = useWikiStore.getState().selectedFile
@@ -599,12 +721,29 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     setLoadedFilePath(path)
   }, [diskGuard, setLoadedFilePath])
 
+  const inFlightSaveRef = useRef<InFlightSaveRecord | null>(null)
+  const retainUnsavedRecovery = useRetainUnsavedRecovery(params)
   const commitChapter = useCommitChapter(params, selectedFileRef, lastLoadedRef, fileContentRef, diskGuard)
-  const scheduleSave = useChapterDebouncedSave(params, lastLoadedRef, selectedFileRef, diskGuard)
-  const { flushChapterBeforeLeave, handleSave } = useChapterSaveCallbacks(params, commitChapter, scheduleSave, lastLoadedRef, fileContentRef)
+  const commitPlainMarkdown = useCommitPlainMarkdown(params, lastLoadedRef, diskGuard)
+  const scheduleSave = useChapterDebouncedSave(
+    params,
+    lastLoadedRef,
+    selectedFileRef,
+    diskGuard,
+    inFlightSaveRef,
+    retainUnsavedRecovery,
+  )
+  const { flushChapterBeforeLeave, handleSave } = useChapterSaveCallbacks(
+    params,
+    commitChapter,
+    commitPlainMarkdown,
+    scheduleSave,
+    { lastLoadedRef, fileContentRef, inFlightSaveRef },
+    retainUnsavedRecovery,
+  )
   const { diskConflictResolving, resolveDiskConflictKeepLocal, resolveDiskConflictReloadDisk } = useDiskConflictResolvers({
-    diskGuard, commitChapter, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef,
-    observedSeqFor: params.observedSeqFor, saveTimerRef, setFileContent, setSaveStatus,
+    diskGuard, commitChapter, commitPlainMarkdown, fileContentRef, lastLoadedRef, loadedPathSeqRef, mountedRef,
+    observedSeqFor: params.observedSeqFor, saveTimerRef, selectedFileRef, setFileContent, setSaveStatus,
     bumpDataVersion: params.bumpDataVersion, t: params.t, writeCoordinator,
   })
 

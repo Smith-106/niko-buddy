@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use arrow_array::{
     ArrayRef, FixedSizeListArray, Float16Array, Float32Array, RecordBatch, StringArray, UInt32Array,
@@ -40,6 +41,25 @@ pub const MAX_DB_CONN_CACHE_ENTRIES: usize = 32;
 
 static DB_CONN_CACHE_SEQ: AtomicU64 = AtomicU64::new(0);
 static DB_CONN_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static PROJECT_WRITE_LOCKS: LazyLock<
+    std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// 每项目向量库串行写锁（RS-03）：保护 `do_vector_upsert_chunks`、`do_vector_delete_page`
+/// 与 `rebuild_chunks_table_f16` 免受并发 delete+add 交错或 Overwrite 丢失更新。
+pub(crate) fn project_write_lock(project_path: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let key = normalized_db_path(project_path);
+    #[cfg(windows)]
+    let key = key.to_lowercase();
+    let mut map = crate::err_ctx::lock_recover(&PROJECT_WRITE_LOCKS);
+    if map.len() >= 128 && !map.contains_key(&key) {
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        map.entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
 
 const MAX_DB_CONN_INVALIDATION_EPOCHS: usize = 256;
 
@@ -730,6 +750,15 @@ pub async fn rebuild_chunks_table_f16(
         batches.push(finish_batch_v2_f16(schema.clone(), cols, flat_f32, dim)?);
     }
 
+    // RS-03: 串行化全表覆盖并等待进行中的后台压缩落定，消除并发写入丢失与 manifest 冲突。
+    let write_lock = project_write_lock(project_path);
+    let write_guard = write_lock.lock().await;
+    let _ = super::vectorstore_lancedb::wait_for_chunk_compaction_idle(
+        project_path,
+        Duration::from_secs(5),
+    )
+    .await;
+
     // 使用 LanceDB 原生 `CreateTableMode::Overwrite`（先写新数据分片再原子提交新 manifest），
     // 消除先 `drop_table` 再 `create_table` 的破坏性非原子窗口；若写入失败，旧表版本保持完整。
     let db = get_or_connect_db(project_path).await?;
@@ -739,6 +768,7 @@ pub async fn rebuild_chunks_table_f16(
         .await
         .ctx("Overwrite Float16 wiki_chunks_v2 (old table preserved)")?;
     invalidate_db_conn(project_path).await;
+    drop(write_guard);
     let _ = super::vectorstore_lancedb::compact_chunks(project_path).await?;
     Ok(flat_rows.len())
 }

@@ -136,7 +136,7 @@ async function runBaseReviewBranch(
     onTrip: (reason: string) => void
     onFailure: (reason: string) => void
   },
-): Promise<{ results: NovelReviewResult[]; durationMs: number }> {
+): Promise<{ results: NovelReviewResult[]; durationMs: number; succeeded: boolean; failed: boolean }> {
   const t0 = Date.now()
   try {
     const mergedOpts = {
@@ -151,7 +151,7 @@ async function runBaseReviewBranch(
       timeoutMs,
       () => hooks.onTrip(`review_timeout_${timeoutMs}ms`),
     )
-    return { results: [...(res || [])], durationMs: Date.now() - t0 }
+    return { results: [...(res || [])], durationMs: Date.now() - t0, succeeded: true, failed: false }
   } catch (err) {
     if (isReviewParseError(err)) {
       hooks.onParseError(err.parseMessage)
@@ -161,7 +161,7 @@ async function runBaseReviewBranch(
       logger.error("Deep Chapter", "Review branch failed under circuit breaker", { error: toErrorMessage(err) })
       hooks.onFailure("base_review_failed_circuit_open")
     }
-    return { results: [], durationMs: Date.now() - t0 }
+    return { results: [], durationMs: Date.now() - t0, succeeded: false, failed: true }
   }
 }
 
@@ -171,7 +171,6 @@ async function runSixDimBranch(
   signal: AbortSignal,
   hooks: {
     onTrip: (reason: string) => void
-    onFailure: (reason: string) => void
   },
 ): Promise<{
   outcome:
@@ -207,8 +206,8 @@ async function runSixDimBranch(
       durationMs: Date.now() - t0,
     }
   } catch (err) {
-    logger.warn("Deep Chapter", "6-dim branch failed under circuit breaker", { error: toErrorMessage(err) })
-    hooks.onFailure("six_dim_review_failed_circuit_open")
+    // BZ-05：非阻断 6 维评估失败不得级联取消 P0 一致性主审（超时熔断仍在上方回调保留）。
+    logger.warn("Deep Chapter", "6-dim branch failed under circuit breaker (non-blocking)", { error: toErrorMessage(err) })
     return { outcome: { kind: "failure", error: err }, durationMs: Date.now() - t0 }
   }
 }
@@ -251,7 +250,6 @@ export async function runReviewWithCircuitBreaker(
       }),
       runSixDimBranch(params, timeoutMs, controller.signal, {
         onTrip: tripBreaker,
-        onFailure: recordBranchFailure,
       }),
     ])
     const reviewTelemetry: ReviewExecutionTelemetry = {
@@ -286,7 +284,8 @@ export async function runReviewWithCircuitBreaker(
       }
     }
 
-    if (breakerTripped && baseRes.results.length === 0) {
+    // BZ-05：基于显式 baseRes.succeeded / failed 判断，绝不把 0 缺陷正常通过误判为主审失败。
+    if (breakerTripped && (!baseRes.succeeded || baseRes.failed)) {
       const merged = params.mergeSixDim(sixDimRes.outcome, [
         ...params.priorMechanicalResults,
         createBreakerWarningFinding(breakerReason ?? "review_circuit_breaker_open"),

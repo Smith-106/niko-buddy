@@ -89,11 +89,27 @@ export interface Chunk {
  * Chunk a markdown document into embedding-sized pieces with heading
  * context. See the module-level docstring for the full contract.
  */
+function sanitizePositiveInt(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
+  const floored = Math.floor(value)
+  return floored >= 1 ? floored : fallback
+}
+
+function sanitizeNonNegativeInt(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
+  const floored = Math.floor(value)
+  return floored >= 0 ? floored : fallback
+}
+
 export function chunkMarkdown(
   content: string,
   userOptions?: Partial<ChunkingOptions>,
 ): Chunk[] {
-  const opts: ChunkingOptions = { ...DEFAULT_OPTIONS, ...(userOptions ?? {}) }
+  // BZ-09：把非法/非正/非有限分块配置钳位为正整数，杜绝 recursiveSplit 零步长死循环。
+  const targetChars = sanitizePositiveInt(userOptions?.targetChars, DEFAULT_OPTIONS.targetChars)
+  let maxChars = sanitizePositiveInt(userOptions?.maxChars, DEFAULT_OPTIONS.maxChars)
+  const minChars = sanitizeNonNegativeInt(userOptions?.minChars, DEFAULT_OPTIONS.minChars)
+  let overlapChars = sanitizeNonNegativeInt(userOptions?.overlapChars, DEFAULT_OPTIONS.overlapChars)
 
   // DEF-056: 调用方显式调小 targetChars 且未传 maxChars 时，不沿用 1500 硬上限，按 1.5x 默认比例同步收缩。
   if (
@@ -101,19 +117,20 @@ export function chunkMarkdown(
     userOptions?.targetChars !== undefined &&
     Number.isFinite(userOptions.targetChars) &&
     userOptions.targetChars > 0 &&
-    userOptions.targetChars < DEFAULT_OPTIONS.targetChars
+    targetChars < DEFAULT_OPTIONS.targetChars
   ) {
-    opts.maxChars = Math.max(opts.targetChars, Math.round(opts.targetChars * 1.5))
+    maxChars = Math.max(targetChars, Math.round(targetChars * 1.5))
   }
 
-  if (opts.maxChars < opts.targetChars) {
-    // Defensive: nonsensical config. Caller mistake. Swap.
-    opts.maxChars = opts.targetChars
+  if (maxChars < targetChars) {
+    // Defensive: nonsensical config. Caller mistake. Clamp up.
+    maxChars = targetChars
   }
-  if (opts.overlapChars >= opts.targetChars) {
+  if (overlapChars >= targetChars) {
     // Overlap >= target would make chunks mostly overlap, emit infinitely.
-    opts.overlapChars = Math.floor(opts.targetChars / 2)
+    overlapChars = Math.floor(targetChars / 2)
   }
+  const opts: ChunkingOptions = { targetChars, maxChars, minChars, overlapChars }
 
   const { body, bodyOffset } = stripFrontmatter(content)
   if (body.trim().length === 0) return []
@@ -493,14 +510,31 @@ function recursiveSplit(text: string, baseOffset: number, targetChars: number): 
   }
 
   // No separator yielded pieces within targetChars; fall back to hard char slicing.
+  // SPEC-008：切片边界不得劈断 UTF-16 代理对（Emoji / CJK 扩展 B 字形）。
   const out: Piece[] = []
-  let sliceCursor = baseOffset
-  for (let i = 0; i < text.length; i += targetChars) {
-    const piece = text.slice(i, i + targetChars)
-    out.push({ text: piece, offset: sliceCursor })
-    sliceCursor += piece.length
+  let i = 0
+  while (i < text.length) {
+    let end = Math.min(text.length, i + targetChars)
+    if (
+      end < text.length
+      && isHighSurrogateCode(text.charCodeAt(end - 1))
+      && isLowSurrogateCode(text.charCodeAt(end))
+    ) {
+      end = end > i + 1 ? end - 1 : Math.min(text.length, end + 1)
+    }
+    const piece = text.slice(i, end)
+    out.push({ text: piece, offset: baseOffset + i })
+    i = end
   }
   return out
+}
+
+function isHighSurrogateCode(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogateCode(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
 }
 
 /** Split `text` by `sep` regex but keep the separator attached to the
@@ -598,7 +632,16 @@ function applyOverlap(pieces: Piece[], opts: ChunkingOptions): Piece[] {
   for (let i = 1; i < pieces.length; i++) {
     const prev = pieces[i - 1]
     const curr = pieces[i]
-    const tailSrc = prev.text.slice(Math.max(0, prev.text.length - opts.overlapChars))
+    let tailStart = Math.max(0, prev.text.length - opts.overlapChars)
+    if (
+      tailStart > 0
+      && tailStart < prev.text.length
+      && isLowSurrogateCode(prev.text.charCodeAt(tailStart))
+      && isHighSurrogateCode(prev.text.charCodeAt(tailStart - 1))
+    ) {
+      tailStart += 1
+    }
+    const tailSrc = prev.text.slice(tailStart)
     // Snap the overlap to the nearest sentence/word boundary so we don't
     // start a chunk mid-word. Search for the first separator AFTER we've
     // trimmed enough chars.

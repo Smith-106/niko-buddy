@@ -1474,11 +1474,13 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 110,
+        count: 112,
         mustContain: [
           "project.create",
           "project.open",
           "project.switch",
+          "mcp.set_port",
+          "mcp.sync_client_config",
           "workflow.next",
           "workflow.settle_arc",
           "foreshadowing.list",
@@ -1974,6 +1976,96 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     await waitFor(() => {
       expect(screen.getByTestId("external-control-error")).toHaveTextContent(
         "OS clipboard unavailable",
+      )
+    })
+  })
+
+  it("支持在 UI 中修改、校验并恢复本地回环监听端口，且自动同步连接地址与配置片段", async () => {
+    let currentPort = 45871
+    invokeMock.mockImplementation((cmd: string, args?: { port?: number }) => {
+      if (cmd === "mcp_server_status") {
+        return Promise.resolve({
+          ...RUNNING_STATUS,
+          port: currentPort,
+          endpoint: `http://127.0.0.1:${currentPort}/mcp`,
+        })
+      }
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      if (cmd === "mcp_server_set_port") {
+        if (args?.port === 46999) {
+          return Promise.reject(new Error("port 46999 already in use"))
+        }
+        currentPort = args?.port ?? 45871
+        return Promise.resolve({
+          ...RUNNING_STATUS,
+          port: currentPort,
+          endpoint: `http://127.0.0.1:${currentPort}/mcp`,
+        })
+      }
+      if (cmd === "trusted_workspace_roots_get") return Promise.resolve([])
+      if (cmd === "mcp_clipper_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "mcp_clipper_allowed_extensions_get") return Promise.resolve([])
+      return Promise.resolve(null)
+    })
+
+    render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-port-input")).toHaveValue("45871")
+    })
+    expect(screen.getByTestId("external-control-port-save")).toBeDisabled()
+
+    // 1. 非法端口 (<1024 或 >65535) 在前端拦截并提示，不调用后端
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "80" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-port-save"))
+    expect(screen.getByTestId("external-control-port-error")).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "70000" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-port-save"))
+    expect(screen.getByTestId("external-control-port-error")).toBeInTheDocument()
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_set_port", expect.anything())
+
+    // 未变更端口直接提交表单：无冗余后端调用
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "45871" },
+    })
+    fireEvent.submit(screen.getByTestId("external-control-port-input").closest("form")!)
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_set_port", expect.anything())
+
+    // 2. 合法端口提交：调用 mcp_server_set_port 并同步更新地址展示与 Antigravity 配置片段
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "45888" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-port-save"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_set_port", { port: 45888 })
+      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent(
+        "http://127.0.0.1:45888/mcp",
+      )
+      expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+        "http://127.0.0.1:45888/mcp?profile=writer-sub&compact=1",
+      )
+    })
+
+    // 3. 后端端口冲突错误清晰展示
+    fireEvent.change(screen.getByTestId("external-control-port-input"), {
+      target: { value: "46999" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-port-save"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-error")).toHaveTextContent(
+        "port 46999 already in use",
+      )
+    })
+
+    // 4. 一键恢复默认端口 45871
+    fireEvent.click(screen.getByTestId("external-control-port-reset"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_set_port", { port: 45871 })
+      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent(
+        "http://127.0.0.1:45871/mcp",
       )
     })
   })

@@ -46,6 +46,7 @@ static WATCHER_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub struct FileSyncState {
     inner: Mutex<FileSyncInner>,
+    lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl FileSyncState {
@@ -61,6 +62,27 @@ impl FileSyncState {
         let prev_root = std::mem::replace(&mut inner.project_path, project_path)
             .map(|p| p.to_string_lossy().to_string());
         Ok((prev_watcher, prev_root))
+    }
+
+    /// 仅当 `expected_generation` 仍为当前活跃监听代次时安装新 watcher，否则立即丢弃过时句柄（RS-05）。
+    pub(crate) fn set_watcher_if_generation(
+        &self,
+        expected_generation: u64,
+        watcher: RecommendedWatcher,
+        project_id: String,
+        project_path: PathBuf,
+    ) -> Result<(bool, Option<RecommendedWatcher>, Option<String>), String> {
+        let mut inner = self.inner.lock().map_err(|_| "file sync state poisoned")?;
+        if WATCHER_GENERATION.load(Ordering::SeqCst) != expected_generation {
+            return Ok((false, Some(watcher), None));
+        }
+        let prev_watcher = inner.watcher.replace(watcher);
+        inner.project_id = Some(project_id);
+        let prev_root = inner
+            .project_path
+            .replace(project_path)
+            .map(|p| p.to_string_lossy().to_string());
+        Ok((true, prev_watcher, prev_root))
     }
 
     pub(crate) fn take_watcher(
@@ -313,7 +335,7 @@ fn start_project_file_watcher_blocking<R: tauri::Runtime>(
     project_id: &str,
     project_path: &str,
     source_watch_config: Option<SourceWatchConfig>,
-) -> Result<(RecommendedWatcher, PathBuf, FileChangeQueue), String> {
+) -> Result<(RecommendedWatcher, PathBuf, FileChangeQueue, u64), String> {
     let (root, source_watch_config, watcher_generation) = prepare_project_file_watcher(
         project_id,
         project_path,
@@ -357,7 +379,7 @@ fn start_project_file_watcher_blocking<R: tauri::Runtime>(
     }
 
     let queue = with_queue_lock(&root, || read_queue(&root))?;
-    Ok((watcher, root, queue))
+    Ok((watcher, root, queue, watcher_generation))
 }
 
 async fn run_file_sync_blocking<T, F>(op: &'static str, work: F) -> Result<T, String>
@@ -378,9 +400,10 @@ pub async fn start_project_file_watcher<R: tauri::Runtime>(
 ) -> Result<FileChangeQueue, String> {
     run_guarded_async("start_project_file_watcher", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let _lifecycle = state.lifecycle.lock().await;
         let app_for_task = app.clone();
         let pid_for_task = project_id.clone();
-        let (watcher, root, queue) =
+        let (watcher, root, queue, watcher_generation) =
             run_file_sync_blocking("start_project_file_watcher", move || {
                 start_project_file_watcher_blocking(
                     &app_for_task,
@@ -392,17 +415,23 @@ pub async fn start_project_file_watcher<R: tauri::Runtime>(
             .await?;
 
         let new_root = root.to_string_lossy().to_string();
-        let (prev_watcher, prev_root) =
-            state.set_watcher(Some(watcher), Some(project_id.clone()), Some(root))?;
+        let (installed, drop_watcher, prev_root) = state.set_watcher_if_generation(
+            watcher_generation,
+            watcher,
+            project_id.clone(),
+            root,
+        )?;
         if let Some(old_root) =
             prev_root.filter(|old| !super::wiki_fts::same_wiki_fts_project(old, &new_root))
         {
             super::wiki_fts::evict_wiki_fts_ro_pool_for_project(&old_root);
         }
-        if let Some(prev_watcher) = prev_watcher {
-            let _ = tauri::async_runtime::spawn_blocking(move || drop(prev_watcher)).await;
+        if let Some(watcher_to_drop) = drop_watcher {
+            let _ = tauri::async_runtime::spawn_blocking(move || drop(watcher_to_drop)).await;
         }
-        emit_queue(&app, &project_id, &queue);
+        if installed {
+            emit_queue(&app, &project_id, &queue);
+        }
         Ok(queue)
     })
     .await
@@ -412,6 +441,7 @@ pub async fn start_project_file_watcher<R: tauri::Runtime>(
 pub async fn stop_project_file_watcher(state: State<'_, FileSyncState>) -> Result<(), String> {
     run_guarded_async("stop_project_file_watcher", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let _lifecycle = state.lifecycle.lock().await;
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
         let (old_watcher, old_root) = state.take_watcher()?;
         if let Some(root) = old_root {

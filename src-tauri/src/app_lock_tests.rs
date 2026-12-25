@@ -655,3 +655,31 @@ async fn api_app_lock_lock_now_roundtrip() {
     UNLOCKED.store(false, Ordering::SeqCst);
     drop(lock);
 }
+
+#[test]
+fn concurrent_wrong_passphrase_attempts_are_serialized_by_rate_limit_guard() {
+    let _guard = Guard::with_iterations(500);
+    app_lock_set_passphrase("correct-horse".into(), None).expect("set passphrase");
+    UNLOCKED.store(false, Ordering::SeqCst);
+
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            app_lock_verify("wrong-horse".into())
+        }));
+    }
+    let mut ok_false = 0usize;
+    let mut rate_limited = 0usize;
+    for h in handles {
+        match h.join().expect("thread join") {
+            Ok(false) => ok_false += 1,
+            Err(msg) if msg.contains("too many failed") => rate_limited += 1,
+            other => panic!("unexpected verify result: {other:?}"),
+        }
+    }
+    assert_eq!(ok_false, MAX_VERIFY_FAILURES as usize);
+    assert_eq!(rate_limited, 8 - MAX_VERIFY_FAILURES as usize);
+}

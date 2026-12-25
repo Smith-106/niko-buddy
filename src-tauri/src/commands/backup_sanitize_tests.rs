@@ -376,3 +376,29 @@ fn wave3_backup_sanitize_edge_branches() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn sec_07_strips_enc_v3_and_future_enc_version_markers_in_json_and_text() {
+    let mut val = serde_json::json!({
+        "v3": "enc::v3::YWJjZGVmZ2hpamts",
+        "v99": "enc::v99::secretpayload",
+        "safe": "hello"
+    });
+    sanitize_backup_json(&mut val);
+    assert!(val.get("v3").is_none());
+    assert!(val.get("v99").is_none());
+    assert_eq!(val["safe"], "hello");
+
+    assert!(sanitize_backup_json_bytes_preserving_clean(
+        b"inline enc::v3::deadbeef",
+        "note.txt",
+        false
+    )
+    .is_err());
+    assert!(sanitize_backup_json_bytes_preserving_clean(
+        b"inline enc::v12::deadbeef",
+        "note.txt",
+        false
+    )
+    .is_err());
+}

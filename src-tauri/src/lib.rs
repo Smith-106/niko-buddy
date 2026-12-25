@@ -204,10 +204,25 @@ fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
     }
 }
 
+#[cfg(test)]
 fn setup_app_inner<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
     on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
     register_remote_handle: &mut dyn FnMut(&tauri::AppHandle<R>),
+) -> Result<(), Box<dyn std::error::Error>> {
+    setup_app_inner_with_mcp_config(
+        app,
+        on_focus,
+        register_remote_handle,
+        mcp_server::McpStartupConfig::default(),
+    )
+}
+
+fn setup_app_inner_with_mcp_config<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+    on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
+    register_remote_handle: &mut dyn FnMut(&tauri::AppHandle<R>),
+    mcp_startup: mcp_server::McpStartupConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Let the PDF extractor find the bundled pdfium dynamic
     // library via Tauri's platform-correct resource path.
@@ -235,6 +250,9 @@ fn setup_app_inner<R: tauri::Runtime>(
             .as_deref()
             .map_err(String::as_str),
     );
+    if let Ok(app_data_dir) = &resolved_paths.app_data_dir {
+        commands::safe_http::init_air_gap_from_app_data_dir(app_data_dir);
+    }
     // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
     crate::fs_scope::init_app_dirs(build_fs_scope_app_dirs(&resolved_paths));
     // Registry of running `claude` subprocesses, keyed by the
@@ -246,15 +264,30 @@ fn setup_app_inner<R: tauri::Runtime>(
     app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
     app.manage(commands::codex_cli::CodexCliState::default());
     app.manage(commands::mcp_stdio::McpStdioState::default());
-    app.manage(commands::safe_http::SafeHttpState::default());
+    let safe_http_state = commands::safe_http::SafeHttpState::default();
+    commands::safe_http::register_active_state(&safe_http_state);
+    app.manage(safe_http_state);
     app.manage(commands::cursor_cli::CursorProxyState::default());
     app.manage(commands::file_sync::FileSyncState::default());
     // G2a：手动 / 后台调度器状态（间隔触发 push/pull；全局开关关闭即停机）。
     app.manage(commands::sync_scheduler::SyncSchedulerState::default());
     // 架构-1：{project}/.novel/status.json 独立监听器（novel-status-changed 事件）。
     app.manage(status_watcher::StatusWatcherState::default());
-    // 对外 MCP 控制面句柄：默认未启动，由设置页「外部控制」开关显式开启。
-    app.manage(mcp_server::McpServerHandle::default());
+    // 对外 MCP 控制面句柄：默认未启动，支持通过官方 CLI `--mcp-*` / 环境变量 `NIKO_BUDDY_MCP_*`
+    // 与 `app_data_dir/mcp-server-port.json` 配置本地回环监听端口及显式自动启动。
+    for warn in &mcp_startup.warnings {
+        log::warn!("[mcp_server] startup config warning: {warn}");
+    }
+    let mcp_handle = mcp_server::McpServerHandle::default();
+    let (hydrated_port, port_source) = mcp_handle
+        .hydrate_from_startup_config(resolved_paths.app_data_dir.as_deref().ok(), &mcp_startup);
+    if port_source != mcp_server::McpPortSource::Default {
+        log::info!(
+            "[mcp_server] hydrated configured port 127.0.0.1:{hydrated_port} (source={})",
+            port_source.as_str()
+        );
+    }
+    app.manage(mcp_handle);
     // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
     app.manage(mcp_server::state_bridge::StateBridgeState::new());
     // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
@@ -266,6 +299,13 @@ fn setup_app_inner<R: tauri::Runtime>(
     );
     crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
     app.manage(trusted_workspaces);
+    if mcp_startup.autostart {
+        let app_handle = app.handle().clone();
+        let scope = mcp_startup.autostart_scope;
+        tauri::async_runtime::spawn(async move {
+            mcp_server::autostart_from_startup_config(app_handle, scope).await;
+        });
+    }
     // D9.1：注册远程 MCP SSE/Streamable HTTP 服务端主动通知事件桥。
     register_remote_handle(app.handle());
     // 启动增量/全量向量对账由前端 src/lib/embedding.ts 经 vector_run_startup_reconcile 携带真实 project_path 触发。
@@ -274,9 +314,14 @@ fn setup_app_inner<R: tauri::Runtime>(
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
-    setup_app_inner(app, &mut on_focus, &mut |handle| {
-        mcp_remote_sse::set_remote_notification_app_handle(handle.clone());
-    })
+    setup_app_inner_with_mcp_config(
+        app,
+        &mut on_focus,
+        &mut |handle| {
+            mcp_remote_sse::set_remote_notification_app_handle(handle.clone());
+        },
+        mcp_server::McpStartupConfig::from_process(),
+    )
 }
 
 /// 应用退出时同步中止所有后台子进程树、监听器和调度器（确保 `run()` 体积受控且无孤儿进程残留）。
@@ -315,6 +360,8 @@ fn cleanup_on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(scheduler) = app.try_state::<commands::sync_scheduler::SyncSchedulerState>() {
         scheduler.stop_sync();
     }
+    // 退出前清理若仍为本应用写入的敏感剪贴板 Token（不误清用户后续复制内容）。
+    crate::mcp_server::clipboard::clear_clipboard_if_matches_last_secret();
     // 应用退出前同步刷盘后台审计队列，确保排队中的 Allowed 审计记录在进程终止前落盘。
     crate::agent_gate::flush_gate_audit();
 }
@@ -607,6 +654,7 @@ macro_rules! app_invoke_handler {
             mcp_server::mcp_server_start,
             mcp_server::mcp_server_stop,
             mcp_server::mcp_server_status,
+            mcp_server::mcp_server_set_port,
             mcp_server::mcp_server_token_status,
             mcp_server::mcp_server_copy_token,
             mcp_server::mcp_server_write_antigravity_config,

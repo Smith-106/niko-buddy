@@ -793,6 +793,39 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         saw_backoff,
         "repeated auth failures must trigger 429 auth_backoff"
     );
+    // 冷却期内继续使用非法 clipper 令牌仍被 429 挡住，但合法 clipper 令牌不被连坐封锁
+    let still_backoff = verify_clipper_guards(&state_backoff, &bad_auth, 35).unwrap_err();
+    assert_eq!(still_backoff.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        verify_clipper_guards(&state_backoff, &ok_headers, 36).is_ok(),
+        "valid clipper token must bypass stale-client auth_backoff"
+    );
+    let still_backoff_after_ok = verify_clipper_guards(&state_backoff, &bad_auth, 37).unwrap_err();
+    assert_eq!(
+        still_backoff_after_ok.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // 未鉴权滑动窗口触顶返回 429
+    let state_unauth_rl = ServerState {
+        tokens: test_tokens("guard-mcp-tok"),
+        port: 18444,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: Arc::clone(&trusted),
+        granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::new(std::time::Duration::from_secs(60), 0),
+    };
+    state_unauth_rl.configure_clipper_auth(
+        "guard-clip-tok".to_string(),
+        Arc::new(ClipperExtensionAllowlist::in_memory()),
+    );
+    let err_unauth_rl = verify_clipper_guards(&state_unauth_rl, &bad_auth, 38).unwrap_err();
+    assert_eq!(err_unauth_rl.status(), StatusCode::TOO_MANY_REQUESTS);
 
     // 4. OPTIONS 端点：非法 Host(403)、非法 Origin(403)、无 Origin(204)
     let state_arc = Arc::new(state_backoff);
@@ -1539,15 +1572,29 @@ fn g23_clipper_extension_allowlist_validation_persistence_and_symlink_rejection(
         .expect_err("exceeding max extension count must fail");
     assert!(overflow_err.contains("limit reached"));
 
-    // 4. 损坏 JSON 文件时 fail-closed 返回空白名单
+    // 4. 损坏 JSON 文件时 fail-closed 返回空白名单，且拒绝覆写原文件（RS-07）
     let corrupt_dir = make_temp_project("allowlist-corrupt");
-    fs::write(
-        corrupt_dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME),
-        b"{not valid json",
-    )
-    .expect("write corrupt json");
+    let corrupt_path = corrupt_dir.join(CLIPPER_ALLOWED_EXTENSIONS_FILENAME);
+    fs::write(&corrupt_path, b"{not valid json").expect("write corrupt json");
     let corrupt_store = ClipperExtensionAllowlist::load_from_app_data_dir(&corrupt_dir);
     assert!(corrupt_store.list().is_empty());
+    assert!(corrupt_store.is_load_failed());
+    assert!(
+        corrupt_store
+            .add_id("cccccccccccccccccccccccccccccccc")
+            .is_err(),
+        "corrupt allowlist must refuse add_id instead of overwriting"
+    );
+    assert!(
+        corrupt_store
+            .remove_id("cccccccccccccccccccccccccccccccc")
+            .is_err(),
+        "corrupt allowlist must refuse remove_id instead of overwriting"
+    );
+    assert_eq!(
+        fs::read(&corrupt_path).expect("corrupt file intact"),
+        b"{not valid json"
+    );
 
     // 5. Unix 下拒绝符号链接配置文件（加载 fail-closed、写入返回 Err）
     #[cfg(unix)]
@@ -1577,4 +1624,22 @@ fn g23_clipper_extension_allowlist_validation_persistence_and_symlink_rejection(
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&corrupt_dir);
+}
+
+#[test]
+fn allocate_unique_clip_filename_falls_back_to_random_suffix_after_99_without_clobbering() {
+    let dir = make_temp_project("clip-collision-100");
+    let stamp = "20261225-120000";
+    let slug = "note";
+    fs::write(dir.join(format!("{stamp}-{slug}.md")), b"base").expect("base");
+    for suffix in 1..=99u32 {
+        fs::write(dir.join(format!("{stamp}-{slug}-{suffix}.md")), b"dup").expect("dup");
+    }
+    let chosen = super::allocate_unique_clip_filename(&dir, stamp, slug)
+        .expect("must allocate random suffix instead of clobbering -99.md");
+    assert_ne!(chosen, format!("{stamp}-{slug}-99.md"));
+    assert!(chosen.starts_with(&format!("{stamp}-{slug}-")));
+    assert!(chosen.ends_with(".md"));
+    assert!(!dir.join(&chosen).exists());
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -1,5 +1,6 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
+import { ensureCloudAiConsentForUrl } from "@/lib/privacy-consent"
 
 export interface DirectRerankResultItem {
   index: number
@@ -67,9 +68,12 @@ export async function requestDirectRerank(
     return []
   }
 
+  const targetUrl = resolveDirectRerankUrl(endpoint)
+  await ensureCloudAiConsentForUrl(targetUrl)
+
   try {
     const httpFetch = await getHttpFetch()
-    const response = await httpFetch(resolveDirectRerankUrl(endpoint), {
+    const response = await httpFetch(targetUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

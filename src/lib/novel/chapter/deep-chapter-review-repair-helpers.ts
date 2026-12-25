@@ -51,6 +51,7 @@ import {
   countChapterChars,
   formatReviewIssueList,
   formatReviewThinking,
+  isStateDeltaLightCheckFinding,
 } from "./deep-chapter-utils"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import { detectStage6MetaCommentaryLeak } from "../review/document-quality-gate"
@@ -691,7 +692,7 @@ export async function runResettleOnlyPhase(
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
   const preservedFindings = recheckedStateDelta !== undefined
-    ? state.reviewResults.filter((item) => item.type !== "state_delta_light_check")
+    ? state.reviewResults.filter((item) => !isStateDeltaLightCheckFinding(item))
     : [...state.reviewResults]
   const nextReviewResults: NovelReviewResult[] = [...(recheckedStateDelta ?? []), ...preservedFindings]
   if (
@@ -947,7 +948,13 @@ export async function generateAndSelectRevision(
   const revisionAdopted = !selection.regressed
   if (selection.regressed) {
     state.currentContent = selection.keep.content
-    callbacks.onThinking?.(formatStageThinking("阶段5：返修退化回退", [selection.reason, "", "已回退前版草稿, retryCount 仍计数以防无限循环。"].join("\n")))
+    state.reviewResults = revisionSnapshot.reviewResults
+    state.decisionGates = revisionSnapshot.decisionGates
+    state.semanticallyReviewedContent = revisionSnapshot.semanticallyReviewedContent
+    state.latestDimensionResults = revisionSnapshot.latestDimensionResults
+    // BZ-06：返修退化回退弃稿时清除废弃稿的风格漂移诊断，并跳过对未变更前版草稿的无效阶段 5.5 复审。
+    state.latestStyleDrift = undefined
+    callbacks.onThinking?.(formatStageThinking("阶段5：返修退化回退", [selection.reason, "", "已回退前版草稿并跳过无效复审, retryCount 仍计数以防无限循环。"].join("\n")))
   } else {
     state.currentContent = revisedContent
     state.prevCandidate = currCandidate
@@ -958,10 +965,24 @@ export async function generateAndSelectRevision(
   const plateauEligible = plateau.plateau && state.retryCount < MAX_GATE_RETRY
   state.retryCount = nextRetryCount
   await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_revision", {
-    taskBrief, draftContent, reviewResults: [], currentContent: state.currentContent,
-    revisionReviewPending: true, decisionGates: emptyDecisionGates(), retryCount: state.retryCount,
+    taskBrief,
+    draftContent,
+    // BZ-06：回退至前版草稿时保留修前审查结论与门控快照，且正文未变更无需挂起复审。
+    reviewResults: selection.regressed ? revisionSnapshot.reviewResults : [],
+    currentContent: state.currentContent,
+    revisionReviewPending: !selection.regressed,
+    decisionGates: selection.regressed ? revisionSnapshot.decisionGates : emptyDecisionGates(),
+    retryCount: state.retryCount,
+    ...(selection.regressed && revisionSnapshot.semanticallyReviewedContent
+      ? { semanticallyReviewedContent: revisionSnapshot.semanticallyReviewedContent }
+      : {}),
   }))
-  return { revisionSnapshot, revisionAdopted, plateauEligible }
+  return {
+    revisionSnapshot,
+    revisionAdopted,
+    plateauEligible,
+    ...(selection.regressed ? { skipStage55Recheck: true } : {}),
+  }
 }
 
 function logPlateauEarlyStop(

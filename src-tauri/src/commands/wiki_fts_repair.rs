@@ -94,6 +94,34 @@ pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option
     quarantine_corrupt_wiki_fts_files_with(db_path, |src, dst| fs::rename(src, dst))
 }
 
+fn is_windows_sharing_retryable(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn rename_with_windows_retry<F>(
+    lock_key: &str,
+    src: &Path,
+    dst: &Path,
+    rename_fn: &mut F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    const MAX_ATTEMPTS: u32 = 6;
+    let mut attempt = 0u32;
+    loop {
+        match rename_fn(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_windows_sharing_retryable(&err) && attempt + 1 < MAX_ATTEMPTS => {
+                attempt += 1;
+                bump_write_gen_and_evict(lock_key);
+                std::thread::sleep(std::time::Duration::from_millis(10u64 << attempt.min(5)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
     db_path: &Path,
     mut rename_fn: F,
@@ -101,7 +129,8 @@ pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
 where
     F: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
-    bump_write_gen_and_evict(&wiki_fts_lock_key(db_path));
+    let lock_key = wiki_fts_lock_key(db_path);
+    bump_write_gen_and_evict(&lock_key);
 
     let meta = match fs::symlink_metadata(db_path) {
         Ok(m) => m,
@@ -146,7 +175,8 @@ where
             .ok_or_else(|| "隔离文件名序号溢出".to_string())?;
     }
 
-    rename_fn(db_path, &candidate).ctx_path("隔离损坏 wiki-fts 数据库失败", db_path)?;
+    rename_with_windows_retry(&lock_key, db_path, &candidate, &mut rename_fn)
+        .ctx_path("隔离损坏 wiki-fts 数据库失败", db_path)?;
 
     let mut renamed_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
     let rollback = |renamed_sidecars: &[(PathBuf, PathBuf)],
@@ -185,7 +215,9 @@ where
                     ));
                 }
                 let sidecar_dst = parent.join(format!("{file_name}{sidecar_ext}.{suffix}"));
-                if let Err(err) = rename_fn(&sidecar_src, &sidecar_dst) {
+                if let Err(err) =
+                    rename_with_windows_retry(&lock_key, &sidecar_src, &sidecar_dst, &mut rename_fn)
+                {
                     rollback(&renamed_sidecars, &candidate, db_path, &mut rename_fn);
                     return Err(format!(
                         "隔离 wiki-fts 伴随文件失败（已回滚主库，拒绝遗留陈旧 WAL/SHM） {} -> {}: {err}",
@@ -253,7 +285,7 @@ pub(super) fn open_write_connection_with_self_heal(
     }
 }
 
-pub(super) fn run_with_self_heal<T, F>(
+pub(crate) fn run_with_self_heal<T, F>(
     db_path: &Path,
     op_name: &str,
     mut f: F,

@@ -342,6 +342,14 @@ fn apply_marks_projection_status_and_handles_corrupt_json_and_symlink() {
         .expect_err("symlink target must fail");
         assert!(matches!(err, BatchReplaceError::InvalidTarget(_)));
 
+        let preview_err = batch_replace_preview(
+            &link_root,
+            &["book/link.md".to_string()],
+            &rule("林舟", "Lin"),
+        )
+        .expect_err("SEC-04: preview must also reject symlink target before reading");
+        assert!(matches!(preview_err, BatchReplaceError::InvalidTarget(_)));
+
         let proj_status_dir = link_root.join(PROJECTION_STATUS_FILE);
         std::fs::create_dir_all(proj_status_dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(link_root.join("book/real.md"), &proj_status_dir).unwrap();

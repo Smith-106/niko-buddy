@@ -884,6 +884,7 @@ pub struct AntigravitySubagentRunInput<'a> {
 pub async fn do_antigravity_subagent_run(
     input: AntigravitySubagentRunInput<'_>,
 ) -> Result<AntigravitySubagentResult, String> {
+    crate::commands::safe_http::require_air_gap_disabled("antigravity-subagent")?;
     do_antigravity_subagent_run_inner(input, None).await
 }
 
@@ -1030,6 +1031,7 @@ pub async fn antigravity_subagent_run(
 ) -> Result<AntigravitySubagentResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_subagent_run", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("antigravity-subagent")?;
         let ws_for_scope = workspace_path.clone();
         let tw_for_scope = Arc::clone(trusted_workspaces.inner());
         crate::panic_guard::run_guarded_blocking("assert_subagent_workspace_fs_scope", move || {

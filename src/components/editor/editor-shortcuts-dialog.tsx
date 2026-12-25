@@ -18,11 +18,22 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest("[contenteditable='true']"))
 }
 
+function hasBlockingModalOrLock(): boolean {
+  if (document.querySelector('[data-testid="app-lock-overlay"]')) return true
+  const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+  for (const dialog of dialogs) {
+    if (dialog.getAttribute("data-testid") === "editor-shortcuts-dialog") continue
+    if (dialog.closest('[aria-hidden="true"]')) continue
+    return true
+  }
+  return false
+}
+
 /**
  * 全局快捷键速查弹窗触发钩子：
  * - 非输入态按 `Shift+?` 打开/关闭；
  * - 任意位置（含编辑器内部）按 `Ctrl+/` 或 `Cmd+/` 打开/关闭；
- * - 严格忽略 IME 组合态按键。
+ * - 严格忽略 IME 组合态按键，且在应用锁屏或其它模态对话框打开时静默让位。
  */
 export function useEditorShortcutsHotkey(params: { onToggle: () => void }): void {
   const { onToggle } = params
@@ -30,6 +41,7 @@ export function useEditorShortcutsHotkey(params: { onToggle: () => void }): void
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return
+      if (hasBlockingModalOrLock()) return
 
       const isCtrlSlash =
         (event.ctrlKey || event.metaKey) &&
@@ -60,6 +72,7 @@ export function useEditorShortcutsHotkey(params: { onToggle: () => void }): void
 
 interface ShortcutRow {
   keys: string[]
+  altKeys?: string[]
   description: string
 }
 
@@ -136,11 +149,12 @@ export function EditorShortcutsDialog({ open, onOpenChange }: EditorShortcutsDia
           description: t("editor.shortcuts.splitReference"),
         },
         {
-          keys: ["Focus"],
+          keys: ["Ctrl", "\\"],
           description: t("editor.shortcuts.focusMode"),
         },
         {
           keys: ["Shift", "?"],
+          altKeys: ["Ctrl", "/"],
           description: t("editor.shortcuts.cheatsheet"),
         },
       ],
@@ -177,14 +191,27 @@ export function EditorShortcutsDialog({ open, onOpenChange }: EditorShortcutsDia
                   >
                     <span className="min-w-0 text-foreground">{row.description}</span>
                     <span className="flex shrink-0 items-center gap-0.5">
-                      {row.keys.map((key) => (
+                      {row.keys.map((key, idx) => (
                         <kbd
-                          key={key}
+                          key={`${key}-${idx}`}
                           className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-xs"
                         >
                           {key}
                         </kbd>
                       ))}
+                      {row.altKeys ? (
+                        <>
+                          <span className="px-0.5 text-[10px] text-muted-foreground">/</span>
+                          {row.altKeys.map((key, idx) => (
+                            <kbd
+                              key={`alt-${key}-${idx}`}
+                              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-xs"
+                            >
+                              {key}
+                            </kbd>
+                          ))}
+                        </>
+                      ) : null}
                     </span>
                   </li>
                 ))}

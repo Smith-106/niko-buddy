@@ -15,6 +15,26 @@ use super::shared::*;
 const EXPORT_FORMATS: [&str; 4] = ["markdown", "txt", "docx", "epub"];
 const EXPORT_MODES: [&str; 2] = ["all", "range"];
 const NAVIGATE_ACTIONS: [&str; 2] = ["open_view", "open_file"];
+const SETTINGS_CATEGORIES: [&str; 18] = [
+    "llm",
+    "rerank",
+    "embedding",
+    "network",
+    "interface",
+    "novel",
+    "usage-guide",
+    "maintenance",
+    "data-management",
+    "feedback",
+    "contact-support",
+    "changelog",
+    "skill-library",
+    "mcp",
+    "external-control",
+    "multimodal",
+    "web-search",
+    "output",
+];
 const STEWARD_DOMAINS: [&str; 8] = [
     "writing",
     "navigation",
@@ -396,7 +416,12 @@ impl McpTool for UiNavigateTool {
             "properties": {
                 "action": { "type": "string", "enum": NAVIGATE_ACTIONS },
                 "view": { "type": "string" },
-                "filePath": { "type": "string" }
+                "filePath": { "type": "string" },
+                "settingsCategory": {
+                    "type": "string",
+                    "enum": SETTINGS_CATEGORIES,
+                    "description": "Optional settings section to focus when action='open_view' and view='settings' (e.g. 'external-control', 'llm', 'interface', 'novel')."
+                }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -412,7 +437,7 @@ impl McpTool for UiNavigateTool {
         let normalized = match normalize_strict_object_args(
             args,
             tool,
-            &["action", "view", "filePath"],
+            &["action", "view", "filePath", "settingsCategory"],
             &["action"],
         ) {
             Ok(m) => Value::Object(m),
@@ -434,6 +459,11 @@ impl McpTool for UiNavigateTool {
                         ))
                     })?;
                 params["view"] = json!(view);
+                if let Some(cat) =
+                    optional_enum_str(&normalized, tool, "settingsCategory", &SETTINGS_CATEGORIES)?
+                {
+                    params["settingsCategory"] = json!(cat);
+                }
             } else {
                 let raw_fp =
                     validate_optional_non_empty_text(&normalized, tool, "filePath", 512, true)?

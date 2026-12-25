@@ -229,6 +229,8 @@ function buildOptionalStatusExtensions(
     "last_global_review_chapter",
     "arc_settlement_completed",
     "book_completed",
+    "avoid_ai_summary",
+    "draft_auto_arm",
   ] as const
   for (const key of optionalKeys) {
     const val = pickStatusOverride(base, overrides, key)

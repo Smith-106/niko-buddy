@@ -198,6 +198,7 @@ fn build_mcp_mock_app(
                 mcp_server_start,
                 mcp_server_stop,
                 mcp_server_status,
+                mcp_server_set_port,
                 mcp_server_token_status,
                 mcp_server_copy_token,
                 mcp_server_write_antigravity_config,
@@ -258,6 +259,7 @@ fn make_emitting_ctx(
         emit_event: Some(emit_event),
         canon_state: None,
         registry: None,
+        mcp_control: None,
     }
 }
 
@@ -1263,6 +1265,15 @@ async fn mcp_server_commands_reject_when_app_is_locked() {
     assert!(mcp_server_status(app.state::<McpServerHandle>())
         .await
         .is_err());
+    assert!(mcp_server_set_port(
+        app.handle().clone(),
+        app.state::<McpServerHandle>(),
+        app.state::<StateBridgeState>(),
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+        45872,
+    )
+    .await
+    .is_err());
     assert!(mcp_server_token_status().await.is_err());
     assert!(mcp_server_copy_token(app.state::<McpServerHandle>(), None)
         .await
@@ -1464,15 +1475,18 @@ fn g23_mcp_clipper_commands_token_isolation_rotation_and_allowlist_via_mock_ipc(
 
     // 验证 Clipper 令牌落在独立凭据键且与 4 档 MCP profile 令牌严格互异
     let vault_entries = lock_recover(&vault_guard.vault.entries).clone();
+    let clipper_account =
+        crate::credential_vault::account_for(auth::CLIPPER_TOKEN_VAULT_KEY).expect("clipper acct");
     assert_eq!(
-        vault_entries
-            .get(auth::CLIPPER_TOKEN_VAULT_KEY)
-            .map(String::as_str),
+        vault_entries.get(&clipper_account).map(String::as_str),
         Some(pairing_token.as_str())
     );
     for profile in session::ToolProfile::ALL {
+        let profile_account =
+            crate::credential_vault::account_for(auth::vault_key_for_profile(profile))
+                .expect("profile acct");
         let mcp_tok = vault_entries
-            .get(auth::vault_key_for_profile(profile))
+            .get(&profile_account)
             .expect("mcp profile token present");
         assert_ne!(
             mcp_tok, &pairing_token,
@@ -1701,4 +1715,255 @@ fn mcp_server_copy_token_writes_selected_profile_directly_to_clipboard_with_zero
     );
 
     app.state::<McpServerHandle>().stop();
+}
+
+fn build_mcp_mock_app_with_isolated_data_dir(
+    bridge_timeout: Duration,
+    label: &str,
+) -> (
+    tauri::App<tauri::test::MockRuntime>,
+    tauri::WebviewWindow<tauri::test::MockRuntime>,
+    PathBuf,
+) {
+    use tauri::Manager;
+    let trusted = Arc::new(
+        trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(Vec::new()),
+    );
+    let isolated_dir = unique_temp_dir(label);
+    std::fs::create_dir_all(&isolated_dir).expect("create isolated app_data_dir");
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.{label}.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    ctx.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(isolated_dir),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(McpServerHandle::default())
+        .manage(StateBridgeState::with_timeout(bridge_timeout))
+        .manage(trusted)
+        .invoke_handler(tauri::generate_handler![
+            mcp_server_start,
+            mcp_server_stop,
+            mcp_server_status,
+            mcp_server_set_port,
+            mcp_server_token_status,
+            mcp_server_copy_token,
+            mcp_server_write_antigravity_config,
+            mcp_session_grant_full,
+            mcp_session_revoke_full,
+            mcp_session_grant_auto,
+            mcp_session_revoke_auto,
+            mcp_server_rotate_token,
+            trusted_workspace_roots_get,
+            trusted_workspace_roots_add,
+            trusted_workspace_roots_remove,
+            trusted_workspace_is_trusted,
+            mcp_clipper_token_status,
+            mcp_clipper_rotate_token,
+            mcp_clipper_get_pairing_token,
+            mcp_clipper_allowed_extensions_get,
+            mcp_clipper_allowed_extensions_add,
+            mcp_clipper_allowed_extensions_remove,
+            state_bridge::mcp_state_respond,
+        ])
+        .build(ctx)
+        .expect("build isolated mock mcp app");
+    let win = crate::tauri_test_harness::ensure_main_window(&app);
+    let app_data_dir = app.path().app_data_dir().expect("isolated app_data_dir");
+    (app, win, app_data_dir)
+}
+
+struct DirCleanup(PathBuf);
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn mcp_server_set_port_validates_persists_transactional_switches_and_rolls_back_on_conflict() {
+    use tauri::Manager;
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault_guard = VaultStubGuard::install();
+    let home = EnvHomeGuard::with_temp_home("set-port");
+    let (app, win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "setport");
+    let _dir_cleanup = DirCleanup(app_data_dir.clone());
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+    let port_file = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
+    let _ = std::fs::remove_file(&port_file);
+
+    // 分配三个空闲临时端口，避免受本机已占用 45871 端口干扰
+    let pick_free_port = || -> u16 {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        l.local_addr().expect("local addr").port()
+    };
+    let port_a = pick_free_port();
+    let port_b = pick_free_port();
+    let busy_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind busy");
+    let busy_port = busy_listener.local_addr().expect("busy addr").port();
+
+    // 1. 特权端口 <1024 必须拒绝
+    let bad = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": 80 }))
+        .expect_err("privileged port must fail");
+    assert!(bad.as_str().unwrap_or_default().contains("1024"));
+
+    // 2. 停止态设置 port_a：持久化到磁盘并立即反映在 endpoint
+    let stopped_a = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_a }))
+        .expect("set port while stopped");
+    assert_eq!(stopped_a["running"], json!(false));
+    assert_eq!(
+        stopped_a["endpoint"],
+        json!(format!("http://127.0.0.1:{port_a}/mcp"))
+    );
+    assert_eq!(read_persisted_port(&app_data_dir), port_a);
+
+    // 3. 启动服务应直接绑定 port_a
+    let started_port = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "project" }))
+        .expect("start on configured port_a")
+        .as_u64()
+        .expect("u64 port");
+    assert_eq!(started_port, u64::from(port_a));
+
+    // 预置 Antigravity 配置，验证运行中切端口自动同步新端口
+    let cfg_path = home
+        .path()
+        .join(".gemini")
+        .join("config")
+        .join("mcp_config.json");
+    invoke_ipc_json(
+        &win,
+        "mcp_server_write_antigravity_config",
+        json!({ "profile": "writer-sub" }),
+    )
+    .expect("write initial antigravity config");
+    let initial_cfg = std::fs::read_to_string(&cfg_path).expect("read initial cfg");
+    assert!(initial_cfg.contains(&format!("127.0.0.1:{port_a}/mcp")));
+
+    // 4. 运行态切换到相同端口幂等成功
+    let same_status = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_a }))
+        .expect("idempotent same port");
+    assert_eq!(same_status["running"], json!(true));
+    assert_eq!(same_status["port"], json!(port_a));
+
+    // 5. 运行态切换到已被占用的端口：必须失败且保持 port_a 健康运行、磁盘配置不回写
+    let conflict_err = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": busy_port }))
+        .expect_err("occupied port must fail");
+    assert!(!conflict_err.as_str().unwrap_or_default().is_empty());
+    let still_a = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status still a");
+    assert_eq!(still_a["running"], json!(true));
+    assert_eq!(still_a["port"], json!(port_a));
+    assert_eq!(read_persisted_port(&app_data_dir), port_a);
+    drop(busy_listener);
+
+    // 6. 运行态切换到空闲 port_b：事务切换成功、保留 project scope 并同步 Antigravity 配置
+    let switched_b = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_b }))
+        .expect("switch running port to port_b");
+    assert_eq!(switched_b["running"], json!(true));
+    assert_eq!(switched_b["port"], json!(port_b));
+    assert_eq!(switched_b["scope"], json!("project"));
+    assert_eq!(
+        switched_b["endpoint"],
+        json!(format!("http://127.0.0.1:{port_b}/mcp"))
+    );
+    assert_eq!(read_persisted_port(&app_data_dir), port_b);
+    let synced_cfg = std::fs::read_to_string(&cfg_path).expect("read synced cfg");
+    assert!(synced_cfg.contains(&format!("127.0.0.1:{port_b}/mcp")));
+
+    app.state::<McpServerHandle>().stop();
+    let _ = std::fs::remove_file(&port_file);
+}
+
+#[test]
+fn startup_autostart_and_mcp_control_backend_switch_port_and_sync_config_end_to_end() {
+    use crate::mcp_server::tools::McpControlBackend;
+    use tauri::Manager;
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault_guard = VaultStubGuard::install();
+    let home = EnvHomeGuard::with_temp_home("autostart-ctrl");
+    let (app, _win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "autostart");
+    let _dir_cleanup = DirCleanup(app_data_dir.clone());
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    let pick_free_port = || -> u16 {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        l.local_addr().expect("local addr").port()
+    };
+    let port_env = pick_free_port();
+    let port_next = pick_free_port();
+
+    // 1. 回水优先级：Env 覆盖 Persisted，且记录 port_source = Env
+    write_persisted_port(&app_data_dir, 46111).expect("seed persisted");
+    let startup_cfg = McpStartupConfig {
+        port_override: Some((port_env, McpPortSource::Env)),
+        autostart: true,
+        autostart_scope: session::SessionScope::Settings,
+        warnings: Vec::new(),
+    };
+    let handle = app.state::<McpServerHandle>();
+    let (hydrated, source) = handle.hydrate_from_startup_config(Some(&app_data_dir), &startup_cfg);
+    assert_eq!(hydrated, port_env);
+    assert_eq!(source, McpPortSource::Env);
+    assert_eq!(handle.port_source(), McpPortSource::Env);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        // 2. autostart 对 Full / Auto 必须 fail-closed 拒绝
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Full).await;
+        assert_eq!(handle.port(), None, "Full scope autostart must be refused");
+
+        // 3. Settings 作用域自动启动成功绑定 port_env
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Settings).await;
+        assert_eq!(handle.port(), Some(port_env));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Settings));
+
+        // 4. AppHandleMcpControlBackend 执行 mcp.sync_client_config 与 mcp.set_port
+        let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
+        assert_eq!(backend.port_source(), McpPortSource::Env);
+
+        let sync_res = backend
+            .sync_client_config(session::ToolProfile::WriterSub, false, true)
+            .await
+            .expect("sync_client_config");
+        assert_eq!(sync_res["port"], json!(port_env));
+        let cfg_path = home
+            .path()
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json");
+        let cfg_before = std::fs::read_to_string(&cfg_path).expect("read cfg before");
+        assert!(cfg_before.contains(&format!("127.0.0.1:{port_env}/mcp")));
+
+        let switched = backend
+            .set_port(port_next, true)
+            .await
+            .expect("mcp.set_port via backend");
+        assert_eq!(switched["previousPort"], json!(port_env));
+        assert_eq!(switched["port"], json!(port_next));
+        assert_eq!(switched["persisted"], json!(true));
+        assert_eq!(switched["portSource"], json!("persisted"));
+        assert_eq!(switched["reconnectRequired"], json!(true));
+        assert_eq!(handle.port(), Some(port_next));
+        assert_eq!(read_persisted_port(&app_data_dir), port_next);
+
+        let cfg_after = std::fs::read_to_string(&cfg_path).expect("read cfg after");
+        assert!(cfg_after.contains(&format!("127.0.0.1:{port_next}/mcp")));
+
+        // 等待延迟关闭旧监听任务完成
+        tokio::time::sleep(Duration::from_millis(220)).await;
+    });
+
+    handle.stop();
 }

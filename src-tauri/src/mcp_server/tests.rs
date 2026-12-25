@@ -1161,15 +1161,57 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
     assert_eq!(resp_backoff.status(), 429, "达到阈值后必须返回 429");
     assert!(resp_backoff.headers().get("retry-after").is_some());
 
-    // 冷却期内即使换回正确 token 也必须被 429 挡住。
-    let resp_during_cooldown = client
+    // 冷却期内继续使用错误 token 仍必须被 429 指数退避挡住（且明确返回鉴权失败错误）。
+    let resp_wrong_during_cooldown = client
         .post(&url)
-        .bearer_auth("secret-token")
+        .bearer_auth("wrong-token")
         .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
         .send()
         .await
         .expect("request");
-    assert_eq!(resp_during_cooldown.status(), 429);
+    assert_eq!(resp_wrong_during_cooldown.status(), 429);
+    let wrong_body: serde_json::Value = resp_wrong_during_cooldown.json().await.expect("json");
+    assert_eq!(wrong_body["error"], "too many authentication failures");
+
+    // 冷却期内持有合法 244-bit Bearer Token 的外部客户端绝不可被同机过期客户端 401 连坐封锁，
+    // 必须能够正常 initialize 与 DELETE 会话。
+    let resp_valid_during_cooldown = client
+        .post(&url)
+        .bearer_auth("secret-token")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(
+        resp_valid_during_cooldown.status(),
+        200,
+        "合法外部客户端不得被其他过期客户端的 401 退避连坐 429"
+    );
+    let sid_valid = resp_valid_during_cooldown
+        .headers()
+        .get("mcp-session-id")
+        .expect("session id")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let del_valid = client
+        .delete(&url)
+        .bearer_auth("secret-token")
+        .header("mcp-session-id", &sid_valid)
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del_valid.status(), 204);
+
+    // 合法外部请求放行后不得清空 ext:global 的活跃退避，后续错误 token 仍应继续收到 429。
+    let resp_wrong_after_valid = client
+        .post(&url)
+        .bearer_auth("wrong-token")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(resp_wrong_after_valid.status(), 429);
     server.stop();
 
     // 2) 滑动窗口限流触发 429 + Retry-After
@@ -2605,7 +2647,9 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 110);
+    assert_eq!(full_names.len(), 112);
+    assert!(full_names.contains(&"mcp.set_port"));
+    assert!(full_names.contains(&"mcp.sync_client_config"));
     for kb_web in [
         "knowledge.search",
         "knowledge.list",

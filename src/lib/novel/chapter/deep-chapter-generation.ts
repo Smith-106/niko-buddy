@@ -12,6 +12,7 @@ import {
 import { reviewChapter, type NovelReviewResult } from "../review/review-adapter"
 import { runSixDimensionReview } from "../review/dimension-review-adapter"
 import { formatStageThinking } from "./chapter-utils"
+import { isStateDeltaLightCheckFinding } from "./deep-chapter-utils"
 import { ensureChapterTitle, generateChapterTitle, type ChapterTitleSource } from "./chapter-title-generator"
 import i18n from "@/i18n"
 import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
@@ -275,7 +276,7 @@ async function prepareContextAndScenesPhase(params: {
   // 阶段1：上下文装配（Phase 1 统一 De-AI 运行时：优先 de-ai-skills.json → de-ai-skill.txt → 场景 bundle + 分级覆盖）
   const { loadUnifiedDeAiSkillPrompt } = await import("../de-ai/de-ai-adapter")
   const ctx1 = await assembleContext(
-    trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
+    trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt, llmTraceRunId,
   )
   const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix, canonPoolText } = ctx1
   pipelineGuard.mark("context")
@@ -492,13 +493,12 @@ async function runPolishAndTitlePhase(params: {
       `终稿回流规范化: 替换 ${finalNormalized.replacementCount} 处, 删除 ${finalNormalized.deleteCount} 处`,
     ))
   }
-  // RV-001：标题生成真接线（唯一开关 = `novelConfig.autoGenerateChapterTitle` 真值）。
-  // 只在「有章号 + 开关开 + 正文里没有富标题」时多跑一次 LLM；任何失败降级「第N章」，
-  // 绝不阻断正文（ensureChapterTitle 内部 try/catch，本段不抛）。
+  // RV-001 / BZ-04：标题生成真接线；预算熔断时零 LLM 降级为「第N章」。
+  const titleBudgetExceeded = Boolean(budgetTracker?.isExceeded())
   const titleOutcome = await ensureChapterTitle(normalizedContent, {
     chapterNumber: input.chapterNumber,
     llmConfig: writingConfig,
-    autoGenerateChapterTitle: novelConfig.autoGenerateChapterTitle,
+    autoGenerateChapterTitle: titleBudgetExceeded ? false : novelConfig.autoGenerateChapterTitle,
     signal,
     // 显式绑定生产 LLM 入口（便于审计「谁真的在调 generateChapterTitle」）。
     generateTitle: generateChapterTitle,
@@ -565,6 +565,7 @@ async function runPolishAndFinalDeliveryPhase(params: {
     deliveredContent: deliveredBeforeStage76,
     partialReason: partialState.reason,
     recheckStateDelta,
+    budgetTracker,
   })
 
   // R2-W09 IC-02：上下文包整包构建失败时强制转人工且阻断绿灯自动采纳
@@ -674,7 +675,7 @@ export async function runDeepChapterGeneration(
     const includeInitialStateDelta =
       !stage45.revised
       && !stage45.resettled
-      && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")
+      && !stage45.reviewResults.some((item) => isStateDeltaLightCheckFinding(item))
     const mergedReviewResults = [
       ...prep.thrilSoftGateReviewResults,
       ...(includeInitialStateDelta ? stateDeltaReviewResults : []),

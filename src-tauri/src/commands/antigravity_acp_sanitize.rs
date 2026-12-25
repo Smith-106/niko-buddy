@@ -233,14 +233,23 @@ fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
             || input.contains("AIza")
             || input.contains("gh")
             || input.contains("github_pat_")
-            || input.contains("ya29."))
+            || input.contains("ya29.")
+            || input.contains("nvapi-")
+            || input.contains("gsk_")
+            || input.contains("xai-")
+            || input.contains("AKIA")
+            || input.contains("eyJ"))
     {
         return Cow::Borrowed(input);
     }
     const PREFIXES: &[(&str, usize)] = &[
         ("sk-ant-", 8),
         ("sk-", 8),
+        ("nvapi-", 8),
+        ("gsk_", 8),
+        ("xai-", 8),
         ("AIza", 16),
+        ("AKIA", 16),
         ("ya29.", 12),
         ("github_pat_", 8),
         ("ghp_", 16),
@@ -266,6 +275,21 @@ fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
                     if end - (i + prefix.len()) >= min_tail {
                         matched_end = Some(end);
                         break;
+                    }
+                }
+            }
+            if matched_end.is_none() && bytes[i..].starts_with(b"eyJ") {
+                let mut end = i + 3;
+                while end < bytes.len() && is_api_key_body_byte(bytes[end]) {
+                    end += 1;
+                }
+                let candidate = &input[i..end];
+                let mut parts = candidate.split('.');
+                if let (Some(h), Some(p), Some(s), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                {
+                    if h.len() >= 8 && p.len() >= 8 && s.len() >= 8 {
+                        matched_end = Some(end);
                     }
                 }
             }
@@ -431,6 +455,39 @@ fn is_home_username_stop_char(c: char) -> bool {
         )
 }
 
+fn measure_home_username_len(tail: &str) -> usize {
+    const MAX_SPACED_USERNAME_BYTES: usize = 64;
+    let mut scan_len = 0usize;
+    for ch in tail.chars() {
+        if matches!(ch, '/' | '\\') {
+            if scan_len > 0 {
+                return scan_len;
+            }
+            break;
+        }
+        if ch.is_control()
+            || matches!(
+                ch,
+                '"' | '\'' | '`' | ',' | ';' | '}' | ']' | ')' | '>' | '<' | ':' | '='
+            )
+        {
+            break;
+        }
+        scan_len += ch.len_utf8();
+        if scan_len > MAX_SPACED_USERNAME_BYTES {
+            break;
+        }
+    }
+    let mut seg_len = 0usize;
+    for ch in tail.chars() {
+        if is_home_username_stop_char(ch) {
+            break;
+        }
+        seg_len += ch.len_utf8();
+    }
+    seg_len
+}
+
 fn redact_home_user_paths_cow(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     let len = bytes.len();
@@ -494,13 +551,7 @@ fn redact_home_user_paths_cow(input: &str) -> Cow<'_, str> {
                 i = u_start + "[REDACTED]".len();
                 continue;
             }
-            let mut seg_len = 0usize;
-            for ch in input[u_start..].chars() {
-                if is_home_username_stop_char(ch) {
-                    break;
-                }
-                seg_len += ch.len_utf8();
-            }
+            let seg_len = measure_home_username_len(&input[u_start..]);
             if seg_len > 0 {
                 let buf = out.get_or_insert_with(|| String::with_capacity(len));
                 buf.push_str(&input[last_copied..u_start]);
@@ -524,6 +575,166 @@ fn redact_home_user_paths_cow(input: &str) -> Cow<'_, str> {
         }
         None => Cow::Borrowed(input),
     }
+}
+
+fn redact_pem_private_keys_cow(input: &str) -> Cow<'_, str> {
+    if !input.contains("PRIVATE KEY-----") {
+        return Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while let Some(rel) = input[cursor..].find("-----BEGIN ") {
+        let start = cursor + rel;
+        if let Some(end_header) = input[start..].find("PRIVATE KEY-----") {
+            let after_header = start + end_header + "PRIVATE KEY-----".len();
+            let block_end = if let Some(rel_end) = input[after_header..].find("-----END ") {
+                let end_tag_start = after_header + rel_end;
+                if let Some(tail_end) = input[end_tag_start..].find("PRIVATE KEY-----") {
+                    end_tag_start + tail_end + "PRIVATE KEY-----".len()
+                } else {
+                    input.len()
+                }
+            } else {
+                input.len()
+            };
+            out.push_str(&input[cursor..start]);
+            out.push_str("[REDACTED]");
+            cursor = block_end;
+            changed = true;
+        } else {
+            out.push_str(&input[cursor..start + 11]);
+            cursor = start + 11;
+        }
+    }
+    if changed {
+        out.push_str(&input[cursor..]);
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+fn redact_vault_refs_cow(input: &str) -> Cow<'_, str> {
+    let b = input.as_bytes();
+    if !(contains_ascii_ignore_case(b, b"enc::v") || contains_ascii_ignore_case(b, b"vault::")) {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let mut prefix_len = 0usize;
+        if i + 7 <= b.len() && b[i..i + 7].eq_ignore_ascii_case(b"vault::") {
+            prefix_len = 7;
+        } else if i + 9 <= b.len() && b[i..i + 6].eq_ignore_ascii_case(b"enc::v") {
+            let digits = b[i + 6..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && b[i + 6 + digits..].starts_with(b"::") {
+                prefix_len = 6 + digits + 2;
+            }
+        }
+        if prefix_len > 0 {
+            let mut end = i + prefix_len;
+            while end < b.len()
+                && !b[end].is_ascii_whitespace()
+                && !matches!(
+                    b[end],
+                    b'"' | b'\'' | b'`' | b')' | b']' | b',' | b';' | b'&'
+                )
+            {
+                end += 1;
+            }
+            if end > i + prefix_len {
+                let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                buf.push_str(&input[last..i]);
+                buf.push_str("[REDACTED]");
+                i = end;
+                last = end;
+                continue;
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
+fn redact_cookie_headers_cow(input: &str) -> Cow<'_, str> {
+    let b = input.as_bytes();
+    if !contains_ascii_ignore_case(b, b"cookie") {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let prev_ok =
+            i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'-' | b'_'));
+        let header_len =
+            if prev_ok && i + 10 <= b.len() && b[i..i + 10].eq_ignore_ascii_case(b"set-cookie") {
+                10
+            } else if prev_ok && i + 6 <= b.len() && b[i..i + 6].eq_ignore_ascii_case(b"cookie") {
+                6
+            } else {
+                0
+            };
+        if header_len > 0 {
+            let mut j = i + header_len;
+            while j < b.len() && matches!(b[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < b.len() && matches!(b[j], b':' | b'=') {
+                j += 1;
+                while j < b.len() && matches!(b[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                let val_start = j;
+                while j < b.len()
+                    && !matches!(b[j], b'\r' | b'\n' | b'"' | b'\'' | b'`' | b')' | b']')
+                {
+                    j += 1;
+                }
+                if j > val_start && !input[val_start..].starts_with("[REDACTED]") {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                    buf.push_str(&input[last..val_start]);
+                    buf.push_str("[REDACTED]");
+                    i = j;
+                    last = j;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
+fn redact_vault_pem_and_cookies_cow(input: &str) -> Cow<'_, str> {
+    let mut current = redact_pem_private_keys_cow(input);
+    if let Cow::Owned(o) = redact_vault_refs_cow(current.as_ref()) {
+        current = Cow::Owned(o);
+    }
+    if let Cow::Owned(o) = redact_cookie_headers_cow(current.as_ref()) {
+        current = Cow::Owned(o);
+    }
+    current
 }
 
 /// Zero-alloc fast-path sensitive text redaction across Bearer, Basic auth, provider API keys,
@@ -559,6 +770,13 @@ pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
         current = Cow::Owned(o);
     }
     let next = match redact_home_user_paths_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    let next = match redact_vault_pem_and_cookies_cow(current.as_ref()) {
         Cow::Borrowed(_) => None,
         Cow::Owned(o) => Some(o),
     };

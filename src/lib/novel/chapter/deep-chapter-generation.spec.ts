@@ -1219,8 +1219,14 @@ describe("runDeepChapterGeneration", () => {
   })
 
   it("does not force expansion after final polish even when the result is short", async () => {
-    const draft = chapterText("初稿正文内容", 3000)
-    const shortFinal = chapterText("最终润色后过短", 1800)
+    const draft = Array.from(
+      { length: 120 },
+      (_, i) => `雨夜旧屋里的灯影忽明忽暗，主角沿着木梯核对${"甲乙丙丁戊己庚辛壬癸"[i % 10]}${"子丑寅卯辰巳午未申酉戌亥"[i % 12]}处暗记。`,
+    ).join("").slice(0, 3000)
+    const shortFinal = Array.from(
+      { length: 75 },
+      (_, i) => `终稿去AI味后节奏克制，主角收拢${"甲乙丙丁戊己庚辛壬癸"[i % 10]}${"子丑寅卯辰巳午未申酉戌亥"[i % 12]}处暗记。`,
+    ).join("").slice(0, 1800)
     const responses = [
       "写作任务书内容",
       draft,
@@ -1379,8 +1385,16 @@ describe("runDeepChapterGeneration", () => {
   })
 
   it("does not retry stage 4 length optimization when the draft stays long", async () => {
-    const draft = chapterText("阶段3超长初稿", 5500)
-    const finalPolished = chapterText("最终去AI味正文", 3000)
+    const segA = "甲乙丙丁戊己庚辛壬癸乾坤震巽坎离"
+    const segB = "青赤黄白黑玄朱翠苍碧绛紫黛素绯彤"
+    const draft = Array.from(
+      { length: 220 },
+      (_, i) => `超长初稿沿旧街推进，主角核对${segA[Math.floor(i / 16) % 16]}${segB[i % 16]}处线索并记下异样。`,
+    ).join("").slice(0, 5500)
+    const finalPolished = Array.from(
+      { length: 120 },
+      (_, i) => `终稿去AI味正文干脆利落，主角收拢${segA[Math.floor(i / 16) % 16]}${segB[i % 16]}处线索。`,
+    ).join("").slice(0, 3000)
     const responses = [
       "写作任务书内容",
       draft,
@@ -2649,8 +2663,11 @@ describe("coverage-100: fix-loop guards (emotion CB / continuity critical / regr
       deps,
     )
     expect(result.revised).toBe(true)
-    expect(result.retryCount).toBe(1)
+    expect(result.retryCount).toBe(3)
+    expect(result.manualReviewRequired).toBe(true)
+    expect(deps.reviewChapter).toHaveBeenCalledTimes(1)
     expect(thinking.join("\n")).toContain("阶段5：返修退化回退")
+    expect(thinking.join("\n")).toContain("跳过无效复审")
   })
 })
 
@@ -4927,7 +4944,7 @@ describe("覆盖增补：snapshotWriter 注入", () => {
 describe("W1-02 阶段7.6 终稿一致性复核与自动回滚", () => {
   it("1) 阶段7改文且阶段7.6通过完整语义复核：交付改后正文、签发 finalConsistencyReviewed 且账本一致", async () => {
     const draft = chapterText("初稿正文内容", 3000)
-    const polished = chapterText("阶段七去AI味改写后正文", 3000)
+    const polished = draft.replace("初稿正文内容", "阶段七去AI味改写后正文")
     const stage76Warning: NovelReviewResult = {
       severity: "warning",
       type: "pacing",
@@ -5034,7 +5051,7 @@ describe("W1-02 阶段7.6 终稿一致性复核与自动回滚", () => {
 
   it("3) 阶段7改文引入阻断或阶段7.6抛 ReviewParseError/非取消异常：完整回滚至阶段4-5已审正文；用户取消则上抛", async () => {
     const draft = chapterText("阶段四已审安全正文", 3000)
-    const brokenPolish = chapterText("阶段七引入设定矛盾的正文", 3000)
+    const brokenPolish = draft.replace("阶段四已审安全正文", "阶段七引入设定矛盾的正文")
     const blockingErr: NovelReviewResult = {
       severity: "error",
       type: "consistency",
@@ -5494,7 +5511,10 @@ describe("W1-02 阶段7.6 终稿一致性复核与自动回滚", () => {
   })
 
   it("8) N-2v2: 阶段7规范化后交付正文为空（deliveredContent.trim().length === 0）即使改文也跳过阶段7.6复核", async () => {
-    const draft = chapterText("阶段四已审完整正文", 3000)
+    const draft = Array.from(
+      { length: 120 },
+      (_, i) => `雨夜旧屋里的灯影忽明忽暗，主角沿着木梯核对${"甲乙丙丁戊己庚辛壬癸"[i % 10]}${"子丑寅卯辰巳午未申酉戌亥"[i % 12]}处暗记。`,
+    ).join("").slice(0, 3000)
     // "值得注意的是" 命中 DELETE_ON_SIGHT：finalPolishChapter 非空透传，经 formatNormalize 删除后交付正文为空串
     const polishOnlyDeleteOnSight = "值得注意的是"
     const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
@@ -6562,10 +6582,11 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
               }
             }
           }
+          const traceDraft = chapterText("初稿正文内容")
           if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
-            callbacks.onToken(chapterText("最终去AI味正文（已润色改写触发7.6）"))
+            callbacks.onToken(traceDraft.replace("初稿正文内容", "最终去AI味正文（已润色改写触发7.6）"))
           } else if (prompt.includes("正文")) {
-            callbacks.onToken(chapterText("初稿正文内容"))
+            callbacks.onToken(traceDraft)
           } else {
             callbacks.onToken("写作任务书内容")
           }
@@ -6682,8 +6703,8 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
 describe("prompt-overrides.json deepChapterFinalPolish 终审去 AI 味覆写消费", () => {
   function runPolishPathCapture() {
     const capturedMessages: ChatMessage[][] = []
-    const draftBody = chapterText("阶段3初稿正文内容")
-    const polishedBody = chapterText("阶段7终审去AI味成品")
+    const draftBody = chapterText("初稿正文内容")
+    const polishedBody = draftBody.replace("初稿正文内容", "终审去AI味成品")
     const deps: DeepChapterGenerationDeps = {
       buildContextPack: vi.fn(async () => contextPack),
       contextPackToPrompt: vi.fn(() => "上下文包内容"),

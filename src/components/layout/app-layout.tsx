@@ -497,7 +497,7 @@ function useAppLayoutGlobalShortcuts(params: {
       if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return
       if (hasBlockingModalOverlay()) return
       const key = event.key.toLowerCase()
-      if (key === "k") {
+      if (!event.shiftKey && key === "k") {
         event.preventDefault()
         setCommandPaletteOpen((prev) => !prev)
         return

@@ -1,6 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, Copy, Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -257,6 +258,174 @@ function ExternalControlTokenRow({
   )
 }
 
+const DEFAULT_MCP_PORT = 45871
+const MIN_MCP_PORT = 1024
+const MAX_MCP_PORT = 65535
+
+function extractEndpointPort(status: McpServerStatus | null): number {
+  if (
+    typeof status?.port === "number" &&
+    status.port >= MIN_MCP_PORT &&
+    status.port <= MAX_MCP_PORT
+  ) {
+    return status.port
+  }
+  const match = /:(\d+)(?:\/|$)/.exec(status?.endpoint ?? "")
+  const parsed = match ? Number(match[1]) : NaN
+  if (parsed >= MIN_MCP_PORT && parsed <= MAX_MCP_PORT) {
+    return parsed
+  }
+  return DEFAULT_MCP_PORT
+}
+
+function parseValidMcpPort(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d{4,5}$/.test(trimmed)) return null
+  const num = Number(trimmed)
+  return num >= MIN_MCP_PORT && num <= MAX_MCP_PORT ? num : null
+}
+
+function ExternalControlEndpointRow({
+  status,
+  busy,
+  copied,
+  onCopyEndpoint,
+  onChangePort,
+}: {
+  status: McpServerStatus | null
+  busy: boolean
+  copied: boolean
+  onCopyEndpoint: () => void
+  onChangePort: (port: number) => void
+}) {
+  const { t } = useTranslation()
+  const currentPort = extractEndpointPort(status)
+  const [portDraft, setPortDraft] = useState(() => String(currentPort))
+  const [portValidationError, setPortValidationError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setPortDraft(String(currentPort))
+    setPortValidationError(null)
+  }, [currentPort])
+
+  const parsedDraft = parseValidMcpPort(portDraft)
+  const isDirty = portDraft.trim() !== String(currentPort)
+
+  const handleSubmitPort = () => {
+    if (busy) return
+    if (parsedDraft === null) {
+      setPortValidationError(
+        t("settings.sections.externalControl.portInvalid", {
+          defaultValue: "Port must be an integer between 1024 and 65535.",
+        }),
+      )
+      return
+    }
+    setPortValidationError(null)
+    if (parsedDraft !== currentPort) {
+      onChangePort(parsedDraft)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="text-sm font-medium">
+        {t("settings.sections.externalControl.endpoint", {
+          defaultValue: "Connection address",
+        })}
+      </div>
+      <div className="flex items-center gap-2">
+        <code
+          className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 text-xs"
+          data-testid="external-control-endpoint"
+        >
+          {status?.endpoint ?? "—"}
+        </code>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCopyEndpoint}
+          disabled={!status}
+          data-testid="external-control-copy"
+        >
+          {copied ? (
+            <Check className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {copied
+            ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+            : t("settings.sections.externalControl.copy", { defaultValue: "Copy" })}
+        </Button>
+      </div>
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          handleSubmitPort()
+        }}
+      >
+        <div className="flex items-center rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs">
+          <span className="select-none text-muted-foreground">http://127.0.0.1:</span>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={portDraft}
+            disabled={busy || !status}
+            onChange={(e) => {
+              setPortDraft(e.target.value)
+              setPortValidationError(null)
+            }}
+            aria-label={t("settings.sections.externalControl.portLabel", {
+              defaultValue: "Local listening port",
+            })}
+            data-testid="external-control-port-input"
+            className="w-16 bg-transparent px-1 text-center font-mono text-xs text-foreground focus:outline-none"
+          />
+          <span className="select-none text-muted-foreground">/mcp</span>
+        </div>
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          disabled={busy || !status || !isDirty}
+          data-testid="external-control-port-save"
+        >
+          {t("settings.sections.externalControl.portSave", {
+            defaultValue: "Apply port",
+          })}
+        </Button>
+        {currentPort !== DEFAULT_MCP_PORT ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy || !status}
+            onClick={() => onChangePort(DEFAULT_MCP_PORT)}
+            data-testid="external-control-port-reset"
+          >
+            {t("settings.sections.externalControl.portReset", {
+              defaultValue: "Reset default (45871)",
+            })}
+          </Button>
+        ) : null}
+      </form>
+      {portValidationError ? (
+        <p className="text-xs text-destructive" data-testid="external-control-port-error">
+          {portValidationError}
+        </p>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {t("settings.sections.externalControl.endpointHint", {
+          defaultValue:
+            "Loopback only (127.0.0.1). The external agent must run on this machine. You can customize the local port (1024-65535); changing it while running restarts the listener and syncs Antigravity config.",
+        })}
+      </p>
+    </div>
+  )
+}
+
 export interface ExternalControlCredentialsCardProps {
   status: McpServerStatus | null
   tokenStatus: McpTokenStatus | null
@@ -267,6 +436,7 @@ export interface ExternalControlCredentialsCardProps {
   copiedToken: boolean
   onSelectProfile: (profile: McpToolProfile) => void
   onCopyEndpoint: () => void
+  onChangePort: (port: number) => void
   onCopyToken: () => void
   onRotateToken: () => void
 }
@@ -281,51 +451,19 @@ export function ExternalControlCredentialsCard({
   copiedToken,
   onSelectProfile,
   onCopyEndpoint,
+  onChangePort,
   onCopyToken,
   onRotateToken,
 }: ExternalControlCredentialsCardProps) {
-  const { t } = useTranslation()
-
   return (
     <>
-      <div className="space-y-2">
-        <div className="text-sm font-medium">
-          {t("settings.sections.externalControl.endpoint", {
-            defaultValue: "Connection address",
-          })}
-        </div>
-        <div className="flex items-center gap-2">
-          <code
-            className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 text-xs"
-            data-testid="external-control-endpoint"
-          >
-            {status?.endpoint ?? "—"}
-          </code>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onCopyEndpoint}
-            disabled={!status}
-            data-testid="external-control-copy"
-          >
-            {copied ? (
-              <Check className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {copied
-              ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
-              : t("settings.sections.externalControl.copy", { defaultValue: "Copy" })}
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.externalControl.endpointHint", {
-            defaultValue:
-              "Loopback only (127.0.0.1). The external agent must run on this machine.",
-          })}
-        </p>
-      </div>
+      <ExternalControlEndpointRow
+        status={status}
+        busy={busy}
+        copied={copied}
+        onCopyEndpoint={onCopyEndpoint}
+        onChangePort={onChangePort}
+      />
 
       <ExternalControlTokenRow
         tokenStatus={tokenStatus}

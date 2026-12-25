@@ -50,7 +50,7 @@ const LEADING_JSON_ENVELOPE_RE = /^\s*[\[{]/
 function extractBalancedJsonArray(text: string): string | null {
   const trimmed = text.trim()
   if (!trimmed) return null
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+  if (/^\[\s*\]$/.test(trimmed)) {
     return trimmed
   }
   for (let start = 0; start < trimmed.length; start += 1) {
@@ -84,7 +84,8 @@ function extractBalancedJsonArray(text: string): string | null {
         }
       }
     }
-    return null
+    // BZ-03：当前 '[' 未闭合时继续扫描后续候选，避免前文杂字符阻断合法 JSON 数组。
+    continue
   }
   return null
 }
@@ -188,6 +189,7 @@ function locateTargetTokenIndex(
   tokens: readonly string[],
   paraTokenIndices: readonly number[],
   patch: ParagraphPatchOp,
+  isZeroBasedBatch: boolean,
 ): { tokenIdx: number } | { error: string } {
   const excerpt = patch.original_excerpt
   if (typeof excerpt !== "string" || excerpt.length === 0) {
@@ -195,8 +197,10 @@ function locateTargetTokenIndex(
   }
 
   if (typeof patch.paragraph_index === "number" && Number.isInteger(patch.paragraph_index)) {
-    // 优先按协议 1-based 段落索引匹配；若未命中再兼容 0-based 索引
-    const candidateParaIndices = [patch.paragraph_index - 1, patch.paragraph_index]
+    // BZ-03：若本批存在 paragraph_index===0 则整批优先按 0-based 匹配，避免 index=1 误改第 0 段。
+    const candidateParaIndices = isZeroBasedBatch
+      ? [patch.paragraph_index, patch.paragraph_index - 1]
+      : [patch.paragraph_index - 1, patch.paragraph_index]
     for (const paraIdx of candidateParaIndices) {
       if (paraIdx < 0 || paraIdx >= paraTokenIndices.length) continue
       const tokenIdx = paraTokenIndices[paraIdx]!
@@ -259,6 +263,7 @@ export function applyHotFixParagraphPatches(
   }
 
   const workingTokens = [...tokens]
+  const isZeroBasedBatch = patches.some((p) => p.paragraph_index === 0)
   let appliedCount = 0
   let rejectedCount = 0
   const rejectionReasons: string[] = []
@@ -270,7 +275,7 @@ export function applyHotFixParagraphPatches(
       rejectionReasons.push(`patch[${i}]:invalid_shape`)
       continue
     }
-    const located = locateTargetTokenIndex(workingTokens, paraTokenIndices, patch)
+    const located = locateTargetTokenIndex(workingTokens, paraTokenIndices, patch, isZeroBasedBatch)
     if ("error" in located) {
       rejectedCount += 1
       rejectionReasons.push(`patch[${i}]:${located.error}`)

@@ -507,6 +507,7 @@ function NovelChapterBudgetEstimateBadge({
   const { t } = useTranslation()
   const targetWords = novelConfig.chapterTargetChars ?? DEFAULT_NOVEL_CONFIG.chapterTargetChars
   const deepChapterReview = novelConfig.deepChapterReview ?? DEFAULT_NOVEL_CONFIG.deepChapterReview
+  const enableStage6Polish = novelConfig.literaryPolishAfterGate === true
   const enableL9Lift = novelConfig.l9AutoLiftEnabled === true
   const l9MaxRounds = novelConfig.l9MaxLiftRounds ?? L9_MAX_LIFT_ROUNDS_DEFAULT
   const rawContextTokenBudget = novelConfig.contextTokenBudget ?? DEFAULT_NOVEL_CONFIG.contextTokenBudget
@@ -520,12 +521,12 @@ function NovelChapterBudgetEstimateBadge({
       estimateChapterGenerationBudget({
         targetWords,
         deepChapterReview,
-        enableStage6Polish: true,
+        enableStage6Polish,
         enableL9Lift,
         l9MaxRounds,
         contextTokens,
       }),
-    [targetWords, deepChapterReview, enableL9Lift, l9MaxRounds, contextTokens],
+    [targetWords, deepChapterReview, enableStage6Polish, enableL9Lift, l9MaxRounds, contextTokens],
   )
 
   const minTokensK = Math.max(1, Math.round(estimate.estimatedMinTokens / 1000))

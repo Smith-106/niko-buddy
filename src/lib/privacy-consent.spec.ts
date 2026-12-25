@@ -53,6 +53,7 @@ vi.mock("@/lib/utils", async (importOriginal) => {
 
 import {
   CloudAiConsentDeclinedError,
+  ensureCloudAiConsentForProvider,
   ensureCloudAiConsentForUrl,
   getCloudAiConsentRecord,
   grantCloudAiConsent,
@@ -384,6 +385,61 @@ describe("llm-client cloud AI consent gate integration", () => {
     const err = onError.mock.calls[0]?.[0]
     expect(err).toBeInstanceOf(CloudAiConsentDeclinedError)
     expect((err as CloudAiConsentDeclinedError).endpointHost).toBe("api.openai.com")
+    const metrics = __peekMetricsBufferForTest()
+    expect(metrics[metrics.length - 1]?.errorKind).toBe("consent_declined")
+  })
+
+  it("SEC-01 / SPEC-002: enforces cloud AI consent for all cloud CLI/ACP/subagent providers while allowing local ollama", async () => {
+    const unregister = registerCloudAiConsentPromptHandler(async () => false)
+    try {
+      for (const provider of [
+        "claude-code",
+        "codex-cli",
+        "antigravity-cli",
+        "antigravity-acp",
+        "antigravity-subagent",
+        "cursor-cli",
+      ] as const) {
+        await expect(ensureCloudAiConsentForProvider(provider)).rejects.toBeInstanceOf(
+          CloudAiConsentDeclinedError,
+        )
+      }
+      await expect(
+        ensureCloudAiConsentForProvider("ollama", "http://127.0.0.1:11434/v1"),
+      ).resolves.toBeUndefined()
+    } finally {
+      unregister()
+    }
+  })
+
+  it("SPEC-002: blocks cursor-cli streamChat with CloudAiConsentDeclinedError before spawning local proxy", async () => {
+    const unregister = registerCloudAiConsentPromptHandler(async () => false)
+    const onError = vi.fn()
+    const onToken = vi.fn()
+    const onDone = vi.fn()
+    const config: LlmConfig = {
+      provider: "cursor-cli",
+      apiKey: "",
+      maxContextSize: 32000,
+      model: "claude-3.5-sonnet",
+      ollamaUrl: "",
+      customEndpoint: "",
+    }
+    try {
+      await streamChat(
+        config,
+        [{ role: "user", content: "测试 cursor-cli 知情同意" }],
+        { onToken, onDone, onError },
+      )
+    } finally {
+      unregister()
+    }
+
+    expect(mocks.safeFetch).not.toHaveBeenCalled()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(CloudAiConsentDeclinedError)
+    expect((onError.mock.calls[0]?.[0] as CloudAiConsentDeclinedError).endpointHost).toBe("cursor-cli")
     const metrics = __peekMetricsBufferForTest()
     expect(metrics[metrics.length - 1]?.errorKind).toBe("consent_declined")
   })

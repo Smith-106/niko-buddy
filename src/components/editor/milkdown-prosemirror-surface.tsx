@@ -14,8 +14,7 @@ import * as milkdownMath from "@milkdown/plugin-math"
 import { nord } from "@milkdown/theme-nord"
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react"
 import "katex/dist/katex.min.css"
-import { useWikiStore } from "@/stores/wiki-store"
-import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export type MilkdownFormatId = "heading2" | "bold" | "italic" | "list"
@@ -30,6 +29,7 @@ export interface MilkdownProseMirrorSurfaceProps {
   readOnly: boolean
   onSave: (markdown: string) => void
   onChange?: (markdown: string) => void
+  onMarkDirty?: () => void
   onSaveShortcut: () => void
   onHandleReady?: (handle: MilkdownRichHandle | null) => void
   onSlashKey?: () => void
@@ -133,20 +133,18 @@ function MilkdownProseMirrorInner({
   readOnly,
   onSave,
   onChange,
+  onMarkDirty,
   onHandleReady,
 }: Pick<
   MilkdownProseMirrorSurfaceProps,
-  "content" | "readOnly" | "onSave" | "onChange" | "onHandleReady"
+  "content" | "readOnly" | "onSave" | "onChange" | "onMarkDirty" | "onHandleReady"
 >) {
-  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
-  const { markDirty } = useEditorUnsavedSignal(dataVersion)
-
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
-  const markDirtyRef = useRef(markDirty)
-  markDirtyRef.current = markDirty
+  const markDirtyRef = useRef(onMarkDirty)
+  markDirtyRef.current = onMarkDirty
 
   const initialContentRef = useRef(content)
   const lastEmittedMarkdownRef = useRef(content)
@@ -159,7 +157,7 @@ function MilkdownProseMirrorInner({
     if (latestMarkdown === baseline) return
     lastEmittedMarkdownRef.current = latestMarkdown
     lastSerializedBaselineRef.current = latestMarkdown
-    markDirtyRef.current()
+    markDirtyRef.current?.()
     onChangeRef.current?.(latestMarkdown)
     onSaveRef.current(latestMarkdown)
   }, [])
@@ -185,7 +183,7 @@ function MilkdownProseMirrorInner({
             }
             lastEmittedMarkdownRef.current = markdown
             lastSerializedBaselineRef.current = markdown
-            markDirtyRef.current()
+            markDirtyRef.current?.()
             onChangeRef.current?.(markdown)
             onSaveRef.current(markdown)
           })
@@ -283,6 +281,7 @@ export function MilkdownProseMirrorSurface({
   readOnly,
   onSave,
   onChange,
+  onMarkDirty,
   onSaveShortcut,
   onHandleReady,
   onSlashKey,
@@ -293,6 +292,7 @@ export function MilkdownProseMirrorSurface({
     <div
       data-testid="milkdown-rich-surface"
       onKeyDownCapture={(e) => {
+        if (isImeComposing(e)) return
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
           e.preventDefault()
           onSaveShortcut()
@@ -322,6 +322,7 @@ export function MilkdownProseMirrorSurface({
           readOnly={readOnly}
           onSave={onSave}
           onChange={onChange}
+          onMarkDirty={onMarkDirty}
           onHandleReady={onHandleReady}
         />
       </MilkdownProvider>

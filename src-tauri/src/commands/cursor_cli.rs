@@ -806,6 +806,7 @@ async fn cursor_proxy_ensure_with_dyn(
     start_timeout: Duration,
     poll_interval: Duration,
 ) -> Result<ProxyStatus, String> {
+    crate::commands::safe_http::require_air_gap_disabled("cursor-cli")?;
     let force = force_restart.unwrap_or(false);
 
     {
@@ -873,6 +874,7 @@ pub async fn cursor_proxy_ensure(
 ) -> Result<ProxyStatus, String> {
     crate::panic_guard::run_guarded_async("cursor_proxy_ensure", async move {
         crate::app_lock::require_unlocked_async().await?;
+        crate::commands::safe_http::require_air_gap_disabled("cursor-cli")?;
         cursor_proxy_ensure_with(
             &state,
             force_restart,

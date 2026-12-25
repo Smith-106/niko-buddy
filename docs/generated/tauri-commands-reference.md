@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-25（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**210**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**211**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（210）
+## 注册命令（211）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -131,6 +131,7 @@
 | `mcp_clipper_token_status` | mcp_server | ✓ |
 | `mcp_server_copy_token` | mcp_server | ✓ |
 | `mcp_server_rotate_token` | mcp_server | ✓ |
+| `mcp_server_set_port` | mcp_server | ✓ |
 | `mcp_server_start` | mcp_server | ✓ |
 | `mcp_server_status` | mcp_server | ✓ |
 | `mcp_server_stop` | mcp_server | ✓ |

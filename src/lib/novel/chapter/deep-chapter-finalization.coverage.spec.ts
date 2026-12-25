@@ -8,6 +8,7 @@ import type { LlmConfig } from "@/types/app-config"
 import type { ContextPack } from "../context/context-engine"
 import type { DeepChapterDecisionGates, DeepChapterGenerationDeps } from "./deep-chapter-types"
 import type { StateDelta, LightIssue } from "../review/state-delta-light-check"
+import type { RunStage76Params } from "./deep-chapter-finalization"
 
 const {
   runFullReviewWithSixDimMock,
@@ -763,5 +764,123 @@ describe("Wave 6A: Smart Diff-Scoped Stage 7.6 & Budget Session Tracking", () =>
     expect(runFullReviewWithSixDimMock).not.toHaveBeenCalled()
     expect(punctRes.deliveredContent).toBe(afterPunct)
     expect(punctRes.finalSemanticallyReviewedContent).toBe(afterPunct)
+  })
+
+  it("Stage 7.6 fast-pass rollback on mechanical P0 violations, state-delta blocking, paragraph count change & budget fuse", async () => {
+    const baseChapter = buildMultiParagraphChapter(12)
+
+    // 1) 纯标点改动但夹带隐形零宽绕过字符/元评论泄露/乱码 -> 快审检出机械 P0 异常并回滚
+    const toxicDelivered = `# 第3章 暗流\n\n${baseChapter}\u200B\n\n【编者注：以上为润色版本】\uFFFD`
+    const mechCase = makeStage76BaseParams({
+      currentContent: baseChapter,
+      deliveredContent: toxicDelivered,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    // 注意：增加尾部段落会走 substantive，为命中 title_or_whitespace_only 下的机械 P0，改在标题处注入零宽与乱码
+    const titleToxic = `# 第3章 暗流\u200B\uFFFD\n\n${baseChapter}`
+    const titleMechCase = makeStage76BaseParams({
+      currentContent: baseChapter,
+      deliveredContent: titleToxic,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    const titleMechRes = await runStage76FinalConsistencyReview(titleMechCase.params)
+    expect(titleMechRes.deliveredContent).toBe(baseChapter)
+    expect(titleMechCase.thinking.some((t) => t.includes("机械 P0 异常"))).toBe(true)
+
+    // 2) 不等长段落增删（覆盖 measureParagraphDiffTokens 的 delete+insert 不等长 / 纯 delete / 纯 insert）+ budgetTracker 熔断回滚
+    const paras = baseChapter.split("\n\n")
+    const shrunk = [...paras.slice(0, 4), "合并后段落一。", "合并后段落二。", "额外插入段。", ...paras.slice(8)].join("\n\n")
+    const budgetCase = makeStage76BaseParams({
+      currentContent: baseChapter,
+      deliveredContent: shrunk,
+      contextPack: {
+        activeEntities: [{ entityId: "c1", name: "林渊", type: "character" }],
+      } as unknown as ContextPack,
+    })
+    const exceededRes = await runStage76FinalConsistencyReview({
+      ...budgetCase.params,
+      budgetTracker: {
+        isExceeded: () => true,
+        getSummary: () => ({ trippedReason: "达到单章 Token 上限" }),
+      } as unknown as RunStage76Params["budgetTracker"],
+    })
+    expect(exceededRes.deliveredContent).toBe(baseChapter)
+    expect(budgetCase.thinking.some((t) => t.includes("预算上限熔断回滚"))).toBe(true)
+
+    // 3) 快审状态增量复查返回阻断项 -> 回滚至已审正文
+    const stateBlockCase = makeStage76BaseParams({
+      currentContent: baseChapter,
+      deliveredContent: `# 第3章 标题微调\n\n${baseChapter}`,
+      recheckStateDelta: async () => [
+        {
+          severity: "error",
+          type: "consistency",
+          message: "角色死亡状态回退",
+          evidence: "",
+          relatedMemory: "",
+          suggestion: "",
+        },
+      ],
+    })
+    const stateBlockRes = await runStage76FinalConsistencyReview(stateBlockCase.params)
+    expect(stateBlockRes.deliveredContent).toBe(baseChapter)
+    expect(stateBlockCase.thinking.some((t) => t.includes("状态/契约阻断问题"))).toBe(true)
+
+    // 4) 快审状态增量返回非阻断 warning -> 合并保留结果并完成 checkpoint
+    const stateWarnCase = makeStage76BaseParams({
+      currentContent: baseChapter,
+      deliveredContent: `# 第3章 标题微调\n\n${baseChapter}`,
+      recheckStateDelta: async () => [
+        {
+          severity: "warning",
+          type: "consistency_mechanical",
+          message: "轻微状态提示",
+          evidence: "",
+          relatedMemory: "",
+          suggestion: "",
+        },
+      ],
+    })
+    const stateWarnRes = await runStage76FinalConsistencyReview(stateWarnCase.params)
+    expect(stateWarnRes.deliveredContent).toBe(`# 第3章 标题微调\n\n${baseChapter}`)
+    expect(stateWarnRes.finalReviewResults.some((r) => r.message === "轻微状态提示")).toBe(true)
+
+    // 5) 触发 substantive 下的 meta_commentary_leak 检测分支（顺带覆盖）
+    runFullReviewWithSixDimMock.mockClear()
+    runFullReviewWithSixDimMock.mockResolvedValueOnce({
+      reviewParseFailed: false,
+      semanticReviewCompleted: true,
+      reviewResults: [],
+      dimensionResults: {},
+    })
+    await runStage76FinalConsistencyReview(mechCase.params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
+
+    // 6) 纯删除尾部段落 + 语义反转（斩杀->放走 触发 semanticPreservation.hasP0Block 匿名函数）+ 无 # 号章标题剥离
+    runFullReviewWithSixDimMock.mockClear()
+    runFullReviewWithSixDimMock.mockResolvedValue({
+      reviewParseFailed: false,
+      semanticReviewCompleted: true,
+      reviewResults: [],
+      dimensionResults: {},
+    })
+    const beforeSem = `第3章 旧标题\n\n${baseChapter.replace("第1段：", "第1段：林渊斩杀赵虎，")}`
+    const afterSem = `第3章 新标题\n\n${beforeSem.split("\n\n").slice(1, -2).join("\n\n").replace("林渊斩杀赵虎", "林渊没有杀赵虎")}`
+    const semCase = makeStage76BaseParams({
+      currentContent: beforeSem,
+      deliveredContent: afterSem,
+      contextPack: {
+        activeEntities: [
+          { entityId: "c1", name: "林渊", type: "character" },
+          { entityId: "c2", name: "赵虎", type: "character" },
+        ],
+      } as unknown as ContextPack,
+    })
+    await runStage76FinalConsistencyReview(semCase.params)
+    expect(runFullReviewWithSixDimMock).toHaveBeenCalledTimes(1)
   })
 })

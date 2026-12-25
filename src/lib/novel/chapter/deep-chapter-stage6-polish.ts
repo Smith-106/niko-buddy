@@ -8,6 +8,7 @@
  *  3. 不因 slopPenalty=0 短路 LLM，始终执行 collectModelText；
  *  4. 双轨解析（轨道 A span_edits 原子写回防半应用 / 轨道 B plain_text_compat 向后兼容）+ 零 LLM P0 硬阻断门。
  */
+import { stripEmbeddedStateDeltaFence } from "../review/state-delta-light-check"
 import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { bytesToHex, logger, toErrorMessage } from "@/lib/utils"
@@ -460,25 +461,38 @@ function applyStage6SpanEditsTrack(params: {
   }
 }
 
+const STAGE6_MALFORMED_JSON_RE =
+  /^\s*(?:```(?:json)?\b|\[\s*\{|\{\s*"|\[\s*"(?:original|replacement|edits))|"(?:original_text|replacement_text|original|replacement|edits)"\s*:/i
+
+function detectStage6MalformedJsonPlainText(raw: string): string | null {
+  if (STAGE6_MALFORMED_JSON_RE.test(raw.trim())) {
+    return "malformed_or_truncated_json_output"
+  }
+  return null
+}
+
 function applyStage6PlainTextTrack(params: {
   readonly currentContent: string
+  readonly comparisonBaseline?: string
   readonly raw: string
   readonly knownProperNouns: readonly string[]
   readonly lock: PreserveLock | null
   readonly callbacks: DeepChapterGenerationCallbacks
+  readonly wasPartial?: boolean
 }): Stage6PolishResult {
-  const { currentContent, raw, knownProperNouns, lock, callbacks } = params
+  const { currentContent, comparisonBaseline, raw, knownProperNouns, lock, callbacks, wasPartial } = params
+  const baseline = comparisonBaseline ?? currentContent
   const candidate = lock ? lock.restore(raw) : raw
-  const rawHasLockPlaceholder = /⟦LOCK\d+⟧/.test(raw) || raw.includes("⟦LOCK")
+  const structuralReject = detectStage6MalformedJsonPlainText(raw)
   const gate = evaluateStage6P0Gate({
-    currentContent,
+    currentContent: baseline,
     candidate,
     knownProperNouns,
     lock,
-    verifyLock: rawHasLockPlaceholder && lock !== null,
+    verifyLock: Boolean(!wasPartial && lock && lock.spans.length > 0),
   })
-  if (gate.blocked) {
-    const reason = gate.reason ?? "p0_gate_blocked"
+  if (structuralReject || gate.blocked) {
+    const reason = structuralReject ?? gate.reason ?? "p0_gate_blocked"
     return buildRolledBackResult(
       currentContent,
       knownProperNouns,
@@ -495,8 +509,8 @@ function applyStage6PlainTextTrack(params: {
       }],
     )
   }
-  const overcorrectionDelta = compareOvercorrectionDelta(currentContent, candidate)
-  const overcorrectionCheck = evaluateOvercorrectionRollback(currentContent, overcorrectionDelta)
+  const overcorrectionDelta = compareOvercorrectionDelta(baseline, candidate)
+  const overcorrectionCheck = evaluateOvercorrectionRollback(baseline, overcorrectionDelta)
   if (overcorrectionCheck.rollback) {
     const reason = overcorrectionCheck.reason!
     return buildRolledBackResult(
@@ -574,15 +588,23 @@ export async function executeStage6SpanPolish(
   const promptOverrides = await loadPromptOverridesStore(input.projectPath)
   const polishTemplateOverride = promptOverrides.overrides.deepChapterFinalPolish?.template
   const hasTemplateOverride = Boolean(polishTemplateOverride?.trim())
+  const proseForLock = stripEmbeddedStateDeltaFence(currentContent)
   const lock = hasTemplateOverride
     ? null
-    : lockProtectedSpans(currentContent, { extraProperNouns: knownProperNouns })
+    : lockProtectedSpans(proseForLock, { extraProperNouns: knownProperNouns })
   const promptContentInput = lock ? lock.maskedText : currentContent
   const extraInstructions = buildStage6ExtraInstructions(writingTaskExtra, lock)
 
   callbacks.onThinking?.(
     formatStageThinking(STAGE6_STAGE_TITLE, "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"),
   )
+  let receivedPartial = false
+  const trackedOnPartial = onPartial
+    ? (reason: string) => {
+        receivedPartial = true
+        onPartial(reason)
+      }
+    : undefined
   const raw = await collectModelText(
     writingConfig,
     [{
@@ -612,7 +634,7 @@ export async function executeStage6SpanPolish(
       promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
     },
     cachePrefix,
-    onPartial,
+    trackedOnPartial,
     undefined,
     watchdog,
     canonPoolText,
@@ -630,10 +652,12 @@ export async function executeStage6SpanPolish(
       })
     : applyStage6PlainTextTrack({
         currentContent,
+        comparisonBaseline: proseForLock,
         raw,
         knownProperNouns,
         lock,
         callbacks,
+        wasPartial: receivedPartial,
       })
   const contentSha256 = await computeContentSha256(outcome.content)
   return {

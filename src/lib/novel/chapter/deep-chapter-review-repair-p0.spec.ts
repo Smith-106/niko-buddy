@@ -502,21 +502,23 @@ describe("P1 返修裁决退化守卫与全量 manualHandoff 诊断透传", () =
     ].join("\n")
 
     let calls = 0
+    const reviewChapterMock = vi.fn(async (_pp, _c, _ch, opts) => {
+      calls += 1
+      opts?.onSemanticReviewCompleted?.()
+      return [P0_CONSISTENCY_ERR]
+    })
     const { result, thinking } = await runCase({
       contextPack: contextWithEntities,
       draft: cleanDraft,
-      streamOutputs: [regressedDiscardedDraft],
-      reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
-        calls += 1
-        opts?.onSemanticReviewCompleted?.()
-        // 第1轮 stage4 报错；detectRegression 回退为 cleanDraft 后 stage5 复审通过
-        return calls === 1 ? [P0_CONSISTENCY_ERR] : []
-      }) as unknown as DeepChapterGenerationDeps["reviewChapter"],
+      // 连续 3 轮返修均触发退化回退：跳过对未变更 cleanDraft 的无效 5.5 复审，达上限后安全转人工
+      streamOutputs: [regressedDiscardedDraft, regressedDiscardedDraft, regressedDiscardedDraft],
+      reviewChapter: reviewChapterMock as unknown as DeepChapterGenerationDeps["reviewChapter"],
     })
 
-    expect(result.manualHandoff).toBe(false)
+    expect(result.manualHandoff).toBe(true)
     expect(result.currentContent).toBe(cleanDraft)
-    expect(result.decisionGates.overall).toBe("pass")
+    expect(result.decisionGates.overall).toBe("manual_review")
+    expect(reviewChapterMock).toHaveBeenCalledTimes(1)
     expect(thinking.join("\n")).toContain("返修退化回退")
     expect(thinking.join("\n")).not.toContain("返修裁决退化回退")
     // 核心守卫：selection.regressed === true 时绝不调用 evaluateRevisionVerdictGuard

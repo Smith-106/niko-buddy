@@ -61,6 +61,15 @@ pub struct ProfileTokens {
     pub full_legacy: String,
 }
 
+impl Drop for ProfileTokens {
+    fn drop(&mut self) {
+        super::clipboard::zeroize_string(&mut self.writer_sub);
+        super::clipboard::zeroize_string(&mut self.reviewer);
+        super::clipboard::zeroize_string(&mut self.architect);
+        super::clipboard::zeroize_string(&mut self.full_legacy);
+    }
+}
+
 impl std::fmt::Debug for ProfileTokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProfileTokens")
@@ -152,6 +161,23 @@ pub struct ProfileTokenSlots {
     pub reviewer: Option<String>,
     pub architect: Option<String>,
     pub full_legacy: Option<String>,
+}
+
+impl Drop for ProfileTokenSlots {
+    fn drop(&mut self) {
+        if let Some(ref mut s) = self.writer_sub {
+            super::clipboard::zeroize_string(s);
+        }
+        if let Some(ref mut s) = self.reviewer {
+            super::clipboard::zeroize_string(s);
+        }
+        if let Some(ref mut s) = self.architect {
+            super::clipboard::zeroize_string(s);
+        }
+        if let Some(ref mut s) = self.full_legacy {
+            super::clipboard::zeroize_string(s);
+        }
+    }
 }
 
 impl std::fmt::Debug for ProfileTokenSlots {

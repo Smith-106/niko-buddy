@@ -166,8 +166,8 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 验证命令与内环纪律
 
-- `npm run verify:fast`（`node scripts/verify-fast.mjs`，并行执行增量 `typecheck` + 缓存 `lint` + `consistency`）：**仅用于编码内环快速检查（暖缓存 `<45s`，冷缓存随首次编译略有增加）**。
-- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run lint:typed`、`npm run consistency`、`npm run gen:check`、`npm run check:dead-exports`、`npm run check:rust-dead-code`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
+- `npm run verify:fast`（`node scripts/verify-fast.mjs`，并行执行增量 `typecheck` + 缓存 `lint` + `consistency` + `complexity-ratchet`）：**仅用于编码内环快速检查（暖缓存 `<45s`，冷缓存随首次编译略有增加）**。
+- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run lint:typed`、`npm run consistency`、`npm run gen:check`、`npm run check:complexity-ratchet`、`npm run check:dead-exports`、`npm run check:rust-dead-code`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
 
 ## 当前执行视图
 

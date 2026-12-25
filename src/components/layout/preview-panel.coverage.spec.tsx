@@ -44,6 +44,25 @@ interface CapturedToolbarProps {
   chapterMeta: React.ReactNode
   onTitleFocus: () => void
   onTitleChange: (value: string) => void
+  onToggleMoreOpen?: () => void
+  onCloseMoreMenu?: () => void
+  onToggleChat?: () => void
+  onDeAiProcess?: () => void
+  onDeAiBatchStart?: () => void
+  onIngestOutline?: () => void
+  onOpenUnpackOutline?: () => void
+  onShowOutlineSnapshot?: () => void
+  onSaveAsFinal?: () => void
+  onReingest?: () => void
+  onFormatWriting?: () => void
+  onShowSnapshot?: () => void
+  onShowCognition?: () => void
+  onShowPersona?: () => void
+  onClosePreview?: () => void
+  onTitleCommit?: () => void
+  onTitleCancel?: () => void
+  onToggleSplitReference?: () => void
+  onOpenShortcuts?: () => void
 }
 
 const pvMocks = vi.hoisted(() => {
@@ -61,6 +80,12 @@ const pvMocks = vi.hoisted(() => {
   const holder = {
     lastLifecycleParams: null as CapturedLifecycleParams | null,
     lastToolbarProps: null as CapturedToolbarProps | null,
+    lastTransformDialogProps: null as { onSecondaryAction?: () => void } | null,
+    diskConflict: null as { path: string; diskContent: string; localContent: string; detectedAt: number } | null,
+    diskConflictResolving: false,
+    resolveDiskConflictKeepLocal: vi.fn(async () => {}),
+    resolveDiskConflictReloadDisk: vi.fn(async () => {}),
+    handleCopySelectionTransform: vi.fn(async () => {}),
     writeGate,
     chapterToolbarRef,
     titleMeasureRef,
@@ -159,6 +184,10 @@ vi.mock("./use-preview-chapter-lifecycle", () => ({
       setTitleInput: pvMocks.setTitleInput,
       handleSave: pvMocks.handleSave,
       writeGate: pvMocks.writeGate,
+      diskConflict: pvMocks.diskConflict,
+      diskConflictResolving: pvMocks.diskConflictResolving,
+      resolveDiskConflictKeepLocal: pvMocks.resolveDiskConflictKeepLocal,
+      resolveDiskConflictReloadDisk: pvMocks.resolveDiskConflictReloadDisk,
     }
   },
 }))
@@ -196,6 +225,7 @@ vi.mock("./use-preview-selection-transform", () => ({
     handleSelectionActionCancel: vi.fn(),
     handleApplySelectionTransform: vi.fn(),
     handleCloseSelectionTransform: vi.fn(),
+    handleCopySelectionTransform: pvMocks.handleCopySelectionTransform,
   }),
 }))
 
@@ -247,7 +277,10 @@ vi.mock("@/components/novel/de-ai-batch-dialog", () => ({
 }))
 
 vi.mock("@/components/novel/text-transform-preview-dialog", () => ({
-  TextTransformPreviewDialog: () => null,
+  TextTransformPreviewDialog: (props: { onSecondaryAction?: () => void }) => {
+    pvMocks.lastTransformDialogProps = props
+    return null
+  },
 }))
 
 import { PreviewPanel } from "./preview-panel"
@@ -437,5 +470,61 @@ describe("PreviewPanel complementary branch coverage", () => {
     unmount()
     expect(writeGateRef.current).toBe(replacementGate)
     expect(stayResolve).toHaveBeenCalledTimes(1)
+  })
+
+  it("exercises toolbar action callbacks, transform secondary copy, and disk conflict banner actions", () => {
+    pvMocks.wikiState.selectedFile = CHAPTER_PATH
+    pvMocks.wikiState.fileContent = REVISED_CHAPTER_MD
+    pvMocks.diskConflict = {
+      path: CHAPTER_PATH,
+      diskContent: "disk line",
+      localContent: "local line",
+      detectedAt: 1700000000000,
+    }
+    pvMocks.diskConflictResolving = false
+    pvMocks.resolveDiskConflictKeepLocal.mockClear()
+    pvMocks.resolveDiskConflictReloadDisk.mockClear()
+    pvMocks.handleCopySelectionTransform.mockClear()
+
+    render(<PreviewPanel />)
+    act(() => {
+      pvMocks.lastLifecycleParams?.setLoadedFilePath(CHAPTER_PATH)
+    })
+
+    const tb = pvMocks.lastToolbarProps
+    expect(tb).not.toBeNull()
+    act(() => {
+      tb?.onToggleMoreOpen?.()
+      tb?.onCloseMoreMenu?.()
+      tb?.onToggleChat?.()
+      tb?.onDeAiProcess?.()
+      tb?.onDeAiBatchStart?.()
+      tb?.onIngestOutline?.()
+      tb?.onOpenUnpackOutline?.()
+      tb?.onShowOutlineSnapshot?.()
+      tb?.onSaveAsFinal?.()
+      tb?.onReingest?.()
+      tb?.onFormatWriting?.()
+      tb?.onShowSnapshot?.()
+      tb?.onShowCognition?.()
+      tb?.onShowPersona?.()
+      tb?.onTitleCommit?.()
+      tb?.onTitleCancel?.()
+      tb?.onToggleSplitReference?.()
+      tb?.onOpenShortcuts?.()
+      pvMocks.lastTransformDialogProps?.onSecondaryAction?.()
+    })
+    expect(pvMocks.handleCopySelectionTransform).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId("disk-conflict-keep-local"))
+    fireEvent.click(screen.getByTestId("disk-conflict-reload-disk"))
+    expect(pvMocks.resolveDiskConflictKeepLocal).toHaveBeenCalledTimes(1)
+    expect(pvMocks.resolveDiskConflictReloadDisk).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      tb?.onClosePreview?.()
+    })
+    expect(pvMocks.wikiState.setSelectedFile).toHaveBeenCalledWith(null)
+    pvMocks.diskConflict = null
   })
 })

@@ -11,6 +11,7 @@ import { WikilinkAutocompletePopover } from "@/components/editor/wikilink-autoco
 import { SlashCommandMenu } from "@/components/editor/slash-command-menu"
 import { useWritingAutocompleteOverlays } from "@/components/editor/use-editor-slash-commands"
 import { normalizePath } from "@/lib/path-utils"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { ChapterGatingProgress } from "./wiki-gating-progress"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
@@ -27,17 +28,15 @@ import {
   type ChapterSelectionAction,
 } from "@/lib/chapter-selection"
 import type { PendingEditorHighlight } from "@/stores/wiki-store"
-import {
-  clampSelectionToolbarPosition,
-  type FloatingToolbarPosition,
-} from "./selection-toolbar-position"
+import type { FloatingToolbarPosition } from "./selection-toolbar-position"
+import { getTextareaSelectionToolbarPosition } from "./textarea-measure-mirror"
 
 const MilkdownWysiwygEditor = lazy(() => import("./milkdown-wysiwyg-editor"))
 
 interface WritingTextareaProps {
   content: string
   filePath?: string | null
-  onSave: (markdown: string) => void
+  onSave: (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => void
   autoFocus?: boolean
   onSelectionAction?: (
     action: ChapterSelectionAction,
@@ -464,6 +463,8 @@ function useSyncWritingDraft(params: {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   headingRef: React.MutableRefObject<string>
   valueRef: React.MutableRefObject<string>
+  composingRef: React.MutableRefObject<boolean>
+  compositionSnapshotRef: React.MutableRefObject<{ value: string; start: number; end: number } | null>
   previousBodyRef: React.MutableRefObject<string>
   lastEmittedContentRef: React.MutableRefObject<string | null>
   recordExternalReplacement: (snapshot: { value: string; start: number; end: number }) => void
@@ -481,6 +482,8 @@ function useSyncWritingDraft(params: {
     textareaRef,
     headingRef,
     valueRef,
+    composingRef,
+    compositionSnapshotRef,
     previousBodyRef,
     lastEmittedContentRef,
     recordExternalReplacement,
@@ -534,8 +537,11 @@ function useSyncWritingDraft(params: {
     }
 
     lastEmittedContentRef.current = null
+    composingRef.current = false
+    compositionSnapshotRef.current = null
     const previousBody = previousBodyRef.current
     previousBodyRef.current = b
+    valueRef.current = b
     setHeading(h)
     setValue(b)
     setSelection(null)
@@ -553,6 +559,8 @@ function useSyncWritingDraft(params: {
     textareaRef,
     headingRef,
     valueRef,
+    composingRef,
+    compositionSnapshotRef,
     previousBodyRef,
     lastEmittedContentRef,
     recordExternalReplacement,
@@ -629,7 +637,7 @@ function useWritingHighlightRequest(params: {
 
 function useSelectionWindowListeners(
   active: boolean,
-  refreshSelection: () => void,
+  refreshSelection: (forceReposition?: boolean) => void,
   onEscape: () => void,
 ) {
   useEffect(() => {
@@ -639,7 +647,7 @@ function useSelectionWindowListeners(
       if (rafId !== null) return
       rafId = requestAnimationFrame(() => {
         rafId = null
-        refreshSelection()
+        refreshSelection(true)
       })
     }
     const handleEscape = (event: KeyboardEvent) => {
@@ -656,6 +664,165 @@ function useSelectionWindowListeners(
       window.removeEventListener("keydown", handleEscape)
     }
   }, [active, onEscape, refreshSelection])
+}
+
+interface WritingTextareaInputParams {
+  heading: string
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  headingRef: React.MutableRefObject<string>
+  valueRef: React.MutableRefObject<string>
+  composingRef: React.MutableRefObject<boolean>
+  compositionSnapshotRef: React.MutableRefObject<{ value: string; start: number; end: number } | null>
+  lastSelectionKeyRef: React.MutableRefObject<string | null>
+  suppressNextChangeRef: React.MutableRefObject<boolean>
+  setValue: (next: string) => void
+  setSelection: (next: ChapterBodySelection | null) => void
+  setToolbarPosition: (next: FloatingToolbarPosition | null) => void
+  markDirty: () => void
+  rebuild: (h: string, b: string, explicitImmediate?: boolean) => void
+  recordSnapshot: (
+    snap: { value: string; start: number; end: number },
+    options?: { forceCommit?: boolean; nextValue?: string },
+  ) => void
+  scheduleRaf: (key: WritingRafKey, fn: () => void) => () => void
+  resize: (forceFullReflow?: boolean) => void
+  scheduleBlurClear: (task: () => void) => void
+  releaseHighlightFocusLock: () => void
+  handleUndoRedoKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
+  handleEnterKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
+  findReplace: ReturnType<typeof useEditorFindReplace>
+  inlineAi: ReturnType<typeof useEditorInlineAi>
+  overlays: ReturnType<typeof useWritingAutocompleteOverlays>
+}
+
+function useWritingTextareaInputHandlers(p: WritingTextareaInputParams) {
+  const commitUserTextChange = (
+    next: string,
+    el: HTMLTextAreaElement,
+    preSnapshot?: { value: string; start: number; end: number } | null,
+  ) => {
+    const cursor = el.selectionStart ?? p.valueRef.current.length
+    const snap = preSnapshot ?? {
+      value: p.valueRef.current,
+      start: Math.min(cursor, p.valueRef.current.length),
+      end: Math.min(cursor, p.valueRef.current.length),
+    }
+    p.recordSnapshot(snap, preSnapshot ? { forceCommit: true } : { nextValue: next })
+    p.valueRef.current = next
+    p.setValue(next)
+    p.lastSelectionKeyRef.current = null
+    p.setSelection(null)
+    p.setToolbarPosition(null)
+    p.markDirty()
+    p.rebuild(p.heading, next)
+    p.overlays.syncFromTextarea(next, el)
+  }
+
+  const onCompositionStart = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    p.composingRef.current = true
+    const start = e.currentTarget.selectionStart ?? p.valueRef.current.length
+    const end = e.currentTarget.selectionEnd ?? start
+    p.compositionSnapshotRef.current = { value: p.valueRef.current, start, end }
+  }
+
+  const onCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    p.composingRef.current = false
+    const next = e.currentTarget.value
+    const snap = p.compositionSnapshotRef.current
+    p.compositionSnapshotRef.current = null
+    if (!snap || next !== snap.value) {
+      commitUserTextChange(next, e.currentTarget, snap)
+    } else if (p.valueRef.current !== next) {
+      p.valueRef.current = next
+      p.setValue(next)
+    }
+  }
+
+  const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (p.suppressNextChangeRef.current) return
+    const next = e.target.value
+    if (p.composingRef.current) {
+      p.valueRef.current = next
+      p.setValue(next)
+      return
+    }
+    // STD-006：浏览器在 compositionend 后派发同值 onChange 时短路，避免重复入栈破坏撤销栈。
+    if (next === p.valueRef.current) return
+    commitUserTextChange(next, e.currentTarget)
+  }
+
+  const onBlur = () => {
+    if (p.composingRef.current) {
+      p.composingRef.current = false
+      const snap = p.compositionSnapshotRef.current
+      p.compositionSnapshotRef.current = null
+      const el = p.textareaRef.current
+      if (el) {
+        const next = el.value
+        if (!snap || next !== snap.value) commitUserTextChange(next, el, snap)
+        else if (p.valueRef.current !== next) {
+          p.valueRef.current = next
+          p.setValue(next)
+        }
+      }
+    }
+    p.scheduleBlurClear(() => {
+      const active = document.activeElement
+      if (
+        active instanceof HTMLElement
+        && active.closest(
+          "[data-selection-toolbar='true'], [data-inline-ai-bar='true'], [data-find-replace-bar='true'], [data-wikilink-autocomplete='true'], [data-slash-command-menu='true']",
+        )
+      ) {
+        return
+      }
+      p.lastSelectionKeyRef.current = null
+      p.setSelection(null)
+      p.setToolbarPosition(null)
+      p.overlays.dismissAll()
+    })
+  }
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    p.releaseHighlightFocusLock()
+    if (isImeComposing(event)) return
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s") {
+      event.preventDefault()
+      p.rebuild(p.headingRef.current, p.valueRef.current, true)
+      return
+    }
+    if (
+      p.overlays.handleKeyDown(event)
+      || p.findReplace.handleTextareaKeyDown(event)
+      || p.inlineAi.handleTextareaKeyDown(event)
+      || handleMarkdownFormatKeyDown(event, {
+        textareaRef: p.textareaRef,
+        headingRef: p.headingRef,
+        valueRef: p.valueRef,
+        setValue: p.setValue,
+        markDirty: p.markDirty,
+        rebuild: p.rebuild,
+        recordSnapshot: p.recordSnapshot,
+        suppressNextChangeRef: p.suppressNextChangeRef,
+        scheduleRaf: p.scheduleRaf,
+        resize: p.resize,
+      })
+      || p.handleUndoRedoKeyDown(event)
+    ) return
+    p.handleEnterKeyDown(event)
+  }
+
+  return { onCompositionStart, onCompositionEnd, onChange, onBlur, onKeyDown }
+}
+
+function buildPrefixedSaveHandler(
+  onSave: (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => void,
+  rawBlock: string,
+) {
+  return (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => {
+    if (explicitSave || options) onSave(rawBlock + markdown, explicitSave, options)
+    else onSave(rawBlock + markdown)
+  }
 }
 
 function WritingTextarea({
@@ -682,14 +849,18 @@ function WritingTextarea({
   headingRef.current = heading
   const valueRef = useRef(value)
   valueRef.current = value
+  const composingRef = useRef(false)
+  const compositionSnapshotRef = useRef<{ value: string; start: number; end: number } | null>(null)
+  const lastSelectionKeyRef = useRef<string | null>(null)
   const [selection, setSelection] = useState<ChapterBodySelection | null>(null)
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
   const { cancelRafKey, scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
 
-  const rebuild = useCallback((h: string, b: string) => {
+  const rebuild = useCallback((h: string, b: string, explicitImmediate = false) => {
     const nextMarkdown = h ? `# ${h}\n\n${b}` : b
     lastEmittedContentRef.current = nextMarkdown
-    onSave(nextMarkdown)
+    if (explicitImmediate) onSave(nextMarkdown, true, { immediate: true })
+    else onSave(nextMarkdown)
   }, [onSave])
 
   const resize = useAutoResizeTextarea(textareaRef, value, scheduleRaf)
@@ -704,6 +875,8 @@ function WritingTextarea({
     textareaRef,
     headingRef,
     valueRef,
+    composingRef,
+    compositionSnapshotRef,
     previousBodyRef,
     lastEmittedContentRef,
     recordExternalReplacement,
@@ -714,9 +887,10 @@ function WritingTextarea({
     scheduleRaf,
   })
 
-  const refreshSelection = useCallback(() => {
+  const refreshSelection = useCallback((forceReposition = false) => {
     const el = textareaRef.current
     if (!el || !onSelectionAction) {
+      lastSelectionKeyRef.current = null
       setSelection(null)
       setToolbarPosition(null)
       return
@@ -725,6 +899,7 @@ function WritingTextarea({
     const start = el.selectionStart
     const end = el.selectionEnd
     if (start === end) {
+      lastSelectionKeyRef.current = null
       setSelection(null)
       setToolbarPosition(null)
       return
@@ -732,18 +907,18 @@ function WritingTextarea({
 
     const text = value.slice(start, end)
     if (!text.trim()) {
+      lastSelectionKeyRef.current = null
       setSelection(null)
       setToolbarPosition(null)
       return
     }
 
+    const selKey = `${start}:${end}:${value.length}:${text}`
+    if (!forceReposition && lastSelectionKeyRef.current === selKey) return
+    lastSelectionKeyRef.current = selKey
+
     const nextPosition = getTextareaSelectionToolbarPosition(el, start, end)
-    setSelection({
-      start,
-      end,
-      text,
-      bodySnapshot: value,
-    })
+    setSelection({ start, end, text, bodySnapshot: value })
     setToolbarPosition(nextPosition)
   }, [onSelectionAction, value])
 
@@ -758,6 +933,7 @@ function WritingTextarea({
   })
 
   const dismissSelection = useCallback(() => {
+    lastSelectionKeyRef.current = null
     setSelection(null)
     setToolbarPosition(null)
   }, [])
@@ -773,6 +949,7 @@ function WritingTextarea({
     ) => void,
   ) => {
     handler(action, activeSelection)
+    lastSelectionKeyRef.current = null
     setToolbarPosition(null)
   }, [])
 
@@ -800,8 +977,34 @@ function WritingTextarea({
     onSelectionAction, computeSelectionPosition: getTextareaSelectionToolbarPosition,
   })
   const overlays = useWritingAutocompleteOverlays({
-    value, heading, textareaRef, setValue, markDirty, rebuild,
+    value, heading, textareaRef, setValue, markDirty, rebuild, recordSnapshot,
     scheduleRaf, resize, onSelectionAction, selectionActionDisabled,
+  })
+
+  const inputHandlers = useWritingTextareaInputHandlers({
+    heading,
+    textareaRef,
+    headingRef,
+    valueRef,
+    composingRef,
+    compositionSnapshotRef,
+    lastSelectionKeyRef,
+    suppressNextChangeRef,
+    setValue,
+    setSelection,
+    setToolbarPosition,
+    markDirty,
+    rebuild,
+    recordSnapshot,
+    scheduleRaf,
+    resize,
+    scheduleBlurClear,
+    releaseHighlightFocusLock,
+    handleUndoRedoKeyDown,
+    handleEnterKeyDown,
+    findReplace,
+    inlineAi,
+    overlays,
   })
 
   return (
@@ -821,51 +1024,19 @@ function WritingTextarea({
         ref={textareaRef}
         aria-label={t("editor.writingBodyAria")}
         value={value}
-        onChange={(e) => {
-          if (suppressNextChangeRef.current) return
-          const next = e.target.value
-          const cursor = e.currentTarget.selectionStart ?? valueRef.current.length
-          recordSnapshot(
-            { value: valueRef.current, start: Math.min(cursor, valueRef.current.length), end: Math.min(cursor, valueRef.current.length) },
-            { nextValue: next },
-          )
-          setValue(next)
-          setSelection(null)
-          setToolbarPosition(null)
-          markDirty()
-          rebuild(heading, next)
-          overlays.syncFromTextarea(next, e.currentTarget)
-        }}
+        onCompositionStart={inputHandlers.onCompositionStart}
+        onCompositionEnd={inputHandlers.onCompositionEnd}
+        onChange={inputHandlers.onChange}
         onMouseDown={releaseHighlightFocusLock}
-        onSelect={refreshSelection}
+        onSelect={() => refreshSelection(false)}
         onMouseUp={(e) => {
           releaseHighlightFocusLock()
-          refreshSelection()
+          refreshSelection(false)
           overlays.wikilink.handleCtrlClick(e)
         }}
-        onKeyUp={refreshSelection}
-        onBlur={() => {
-          scheduleBlurClear(() => {
-            const active = document.activeElement
-            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-inline-ai-bar='true'], [data-find-replace-bar='true'], [data-wikilink-autocomplete='true'], [data-slash-command-menu='true']")) {
-              return
-            }
-            setSelection(null)
-            setToolbarPosition(null)
-            overlays.dismissAll()
-          })
-        }}
-        onKeyDown={(event) => {
-          releaseHighlightFocusLock()
-          if (
-            overlays.handleKeyDown(event) ||
-            findReplace.handleTextareaKeyDown(event) ||
-            inlineAi.handleTextareaKeyDown(event) ||
-            handleMarkdownFormatKeyDown(event, { textareaRef, headingRef, valueRef, setValue, markDirty, rebuild, recordSnapshot, suppressNextChangeRef, scheduleRaf, resize }) ||
-            handleUndoRedoKeyDown(event)
-          ) return
-          handleEnterKeyDown(event)
-        }}
+        onKeyUp={() => refreshSelection(false)}
+        onBlur={inputHandlers.onBlur}
+        onKeyDown={inputHandlers.onKeyDown}
         className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] leading-[1.95] tracking-[0.015em] text-foreground outline-none focus-visible:shadow-none"
         style={{ fontFamily: "inherit", minHeight: "100%", height: "auto" }}
         spellCheck={false}
@@ -876,7 +1047,7 @@ function WritingTextarea({
 
 interface WikiEditorProps {
   content: string
-  onSave: (markdown: string) => void
+  onSave: (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => void
   defaultMode?: "read" | "edit"
   immersiveWriting?: boolean
   onSelectionAction?: (
@@ -935,7 +1106,11 @@ export function WikiEditor({
   )
 
   const handleSave = useMemo(
-    () => (markdown: string) => onSave(rawBlock + markdown),
+    () => buildPrefixedSaveHandler(onSave, rawBlock),
+    [onSave, rawBlock],
+  )
+  const handleExplicitMilkdownSave = useMemo(
+    () => (markdown: string) => onSave(rawBlock + markdown, true, { immediate: true }),
     [onSave, rawBlock],
   )
 
@@ -999,6 +1174,7 @@ export function WikiEditor({
                 key={selectedFile ?? "milkdown"}
                 content={processedBody}
                 onSave={handleSave}
+                onExplicitSave={handleExplicitMilkdownSave}
               />
             </Suspense>
             {!immersiveWriting && projectPath && selectedFile ? (
@@ -1014,112 +1190,4 @@ export function WikiEditor({
       )}
     </div>
   )
-}
-
-const MIRRORED_TEXTAREA_STYLES = [
-  "boxSizing",
-  "width",
-  "height",
-  "overflowX",
-  "overflowY",
-  "borderTopWidth",
-  "borderRightWidth",
-  "borderBottomWidth",
-  "borderLeftWidth",
-  "paddingTop",
-  "paddingRight",
-  "paddingBottom",
-  "paddingLeft",
-  "fontStyle",
-  "fontVariant",
-  "fontWeight",
-  "fontStretch",
-  "fontSize",
-  "fontFamily",
-  "lineHeight",
-  "letterSpacing",
-  "textTransform",
-  "textIndent",
-  "whiteSpace",
-  "wordSpacing",
-  "wordBreak",
-] as const
-
-interface TextareaMeasureMirror {
-  doc: Document
-  mirror: HTMLDivElement
-  prefixNode: Text
-  marker: HTMLSpanElement
-  styleCache: Record<string, string>
-}
-
-let cachedMeasureMirror: TextareaMeasureMirror | null = null
-
-function getTextareaMeasureMirror(doc: Document): TextareaMeasureMirror {
-  if (
-    cachedMeasureMirror
-    && cachedMeasureMirror.doc === doc
-    && cachedMeasureMirror.mirror.isConnected
-  ) {
-    return cachedMeasureMirror
-  }
-  const mirror = doc.createElement("div")
-  mirror.setAttribute("aria-hidden", "true")
-  mirror.setAttribute("data-qmai-measure-mirror", "true")
-  mirror.style.position = "absolute"
-  mirror.style.visibility = "hidden"
-  mirror.style.pointerEvents = "none"
-  mirror.style.top = "0"
-  mirror.style.left = "-9999px"
-  mirror.style.whiteSpace = "pre-wrap"
-  mirror.style.wordWrap = "break-word"
-  mirror.style.overflowWrap = "break-word"
-  const prefixNode = doc.createTextNode("")
-  const marker = doc.createElement("span")
-  mirror.appendChild(prefixNode)
-  mirror.appendChild(marker)
-  doc.body.appendChild(mirror)
-  cachedMeasureMirror = { doc, mirror, prefixNode, marker, styleCache: {} }
-  return cachedMeasureMirror
-}
-
-function getTextareaSelectionToolbarPosition(
-  textarea: HTMLTextAreaElement,
-  start: number,
-  end: number,
-): FloatingToolbarPosition | null {
-  const text = textarea.value.slice(start, end) || "\u200b"
-
-  const style = window.getComputedStyle(textarea)
-  const textareaRect = textarea.getBoundingClientRect()
-  const { mirror, prefixNode, marker, styleCache } = getTextareaMeasureMirror(textarea.ownerDocument)
-
-  for (const key of MIRRORED_TEXTAREA_STYLES) {
-    const nextValue = style[key]
-    if (styleCache[key] !== nextValue) {
-      mirror.style[key] = nextValue
-      styleCache[key] = nextValue
-    }
-  }
-
-  prefixNode.data = textarea.value.slice(0, start)
-  marker.textContent = text
-
-  const mirrorRect = mirror.getBoundingClientRect()
-  const markerRect = marker.getBoundingClientRect()
-  const anchorLeft = textareaRect.left + (markerRect.left - mirrorRect.left) - textarea.scrollLeft + markerRect.width / 2
-  const anchorTop = textareaRect.top + (markerRect.top - mirrorRect.top) - textarea.scrollTop
-  const lineHeightPx = Number.parseFloat(style.lineHeight) || 24
-  const anchorBottom = anchorTop + Math.max(markerRect.height, lineHeightPx)
-
-  // 测量完毕立即清空隐藏节点，避免大文本常驻内存或干扰无障碍/DOM 查询
-  prefixNode.data = ""
-  marker.textContent = ""
-
-  return clampSelectionToolbarPosition({
-    anchorLeft,
-    anchorTop,
-    anchorBottom,
-    viewportWidth: window.innerWidth,
-  })
 }

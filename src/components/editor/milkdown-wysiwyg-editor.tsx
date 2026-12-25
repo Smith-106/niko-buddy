@@ -6,8 +6,11 @@ import { Bold, Eye, Heading2, Italic, List, Save, Slash, Sparkles } from "lucide
 import { useTranslation } from "react-i18next"
 import milkdownNordCss from "@milkdown/theme-nord/style.css?inline"
 import { Button } from "@/components/ui/button"
+import { isImeComposing } from "@/lib/keyboard-utils"
 import { cn } from "@/lib/utils"
 import i18n from "@/i18n"
+import { useWikiStore } from "@/stores/wiki-store"
+import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
 import {
   applySlashCommand,
   computeSlashMenuState,
@@ -32,6 +35,7 @@ import {
 export interface MilkdownWysiwygEditorProps {
   content: string
   onSave: (markdown: string) => void
+  onExplicitSave?: (markdown: string) => void
   onChange?: (markdown: string) => void
   readOnly?: boolean
   placeholder?: string
@@ -401,6 +405,7 @@ function MilkdownSourceEditorSurface({
   slashState,
   setSlashState,
   onTextChange,
+  onBlurFlush,
   onCommitSave,
   onSelectSlashCommand,
   onSlashCategoryChange,
@@ -413,13 +418,16 @@ function MilkdownSourceEditorSurface({
   slashState: SlashMenuState
   setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
   onTextChange: (next: string, cursorPos?: number) => void
+  onBlurFlush: () => void
   onCommitSave: () => void
   onSelectSlashCommand: (cmd: ResolvedSlashCommand) => void
   onSlashCategoryChange: (category: SlashCommandCategory | "all") => void
 }) {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e)) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault()
+      e.stopPropagation()
       onCommitSave()
       return
     }
@@ -449,6 +457,7 @@ function MilkdownSourceEditorSurface({
         readOnly={readOnly}
         placeholder={placeholder}
         onChange={(e) => onTextChange(e.target.value, e.currentTarget.selectionStart ?? e.target.value.length)}
+        onBlur={onBlurFlush}
         onKeyDown={handleKeyDown}
         className="min-h-[260px] w-full flex-1 resize-none bg-transparent p-4 font-mono text-sm leading-relaxed text-foreground outline-none"
       />
@@ -469,6 +478,7 @@ function useTextareaSaveShortcut(
 ) {
   useEffect(() => {
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return
       if (textareaRef.current && document.activeElement === textareaRef.current) {
         event.preventDefault()
@@ -478,6 +488,60 @@ function useTextareaSaveShortcut(
     window.addEventListener("keydown", handleGlobalKeyDown)
     return () => window.removeEventListener("keydown", handleGlobalKeyDown)
   }, [commitSave, textareaRef])
+}
+
+function useSourceAutoSaveSync(params: {
+  draftRef: React.RefObject<string>
+  readOnly: boolean
+  onSaveRef: React.RefObject<(markdown: string) => void>
+  setDirty: React.Dispatch<React.SetStateAction<boolean>>
+}) {
+  const { draftRef, readOnly, onSaveRef, setDirty } = params
+  const sourceDirtyRef = useRef(false)
+  const sourceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
+
+  const clearSourcePending = useCallback(() => {
+    if (sourceTimerRef.current !== null) {
+      clearTimeout(sourceTimerRef.current)
+      sourceTimerRef.current = null
+    }
+    sourceDirtyRef.current = false
+  }, [])
+
+  const flushSourceDraft = useCallback(() => {
+    if (sourceTimerRef.current !== null) {
+      clearTimeout(sourceTimerRef.current)
+      sourceTimerRef.current = null
+    }
+    if (!sourceDirtyRef.current || readOnlyRef.current) return
+    sourceDirtyRef.current = false
+    onSaveRef.current(draftRef.current)
+    setDirty(false)
+  }, [draftRef, onSaveRef, setDirty])
+
+  const scheduleSourceAutoSave = useCallback(() => {
+    if (readOnlyRef.current) return
+    sourceDirtyRef.current = true
+    if (sourceTimerRef.current !== null) clearTimeout(sourceTimerRef.current)
+    sourceTimerRef.current = setTimeout(flushSourceDraft, 200)
+  }, [flushSourceDraft])
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushSourceDraft()
+    }
+    window.addEventListener("pagehide", flushSourceDraft, true)
+    document.addEventListener("visibilitychange", onVisibilityChange, true)
+    return () => {
+      window.removeEventListener("pagehide", flushSourceDraft, true)
+      document.removeEventListener("visibilitychange", onVisibilityChange, true)
+      flushSourceDraft()
+    }
+  }, [flushSourceDraft])
+
+  return { clearSourcePending, flushSourceDraft, scheduleSourceAutoSave }
 }
 
 function focusTextareaSelection(
@@ -499,7 +563,7 @@ function createRichSlashKeyHandler(
   onSelect: (cmd: ResolvedSlashCommand) => void,
 ): (e: React.KeyboardEvent<HTMLDivElement>) => boolean {
   return (e) => {
-    if (!slashState.open) return false
+    if (!slashState.open || isImeComposing(e)) return false
     if (e.key === "ArrowDown") {
       e.preventDefault()
       setSlashState((prev) => ({ ...prev, activeIndex: moveSlashMenuIndex(prev.activeIndex, 1, prev.items.length) }))
@@ -548,6 +612,7 @@ function MilkdownRichEditorSlot(props: {
   setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
   onRichSave: (next: string) => void
   onRichChange: (next: string) => void
+  onMarkDirty: () => void
   onSaveShortcut: () => void
   onHandleReady: (h: MilkdownRichHandle | null) => void
   onSlashKey: () => void
@@ -555,7 +620,7 @@ function MilkdownRichEditorSlot(props: {
   onSlashCategoryChange: (cat: SlashCommandCategory | "all") => void
 }) {
   const {
-    draft, readOnly, slashState, setSlashState, onRichSave, onRichChange,
+    draft, readOnly, slashState, setSlashState, onRichSave, onRichChange, onMarkDirty,
     onSaveShortcut, onHandleReady, onSlashKey, onSelectSlashCommand, onSlashCategoryChange,
   } = props
   const onSlashKeyDown = createRichSlashKeyHandler(slashState, setSlashState, onSelectSlashCommand)
@@ -566,6 +631,7 @@ function MilkdownRichEditorSlot(props: {
         readOnly={readOnly}
         onSave={onRichSave}
         onChange={onRichChange}
+        onMarkDirty={onMarkDirty}
         onSaveShortcut={onSaveShortcut}
         onHandleReady={onHandleReady}
         onSlashKey={onSlashKey}
@@ -583,9 +649,96 @@ function MilkdownRichEditorSlot(props: {
   )
 }
 
+function applyMilkdownSlashSelection(params: {
+  cmd: ResolvedSlashCommand
+  wysiwygMode: boolean
+  slashState: SlashMenuState
+  draftRef: React.MutableRefObject<string>
+  richHandleRef: React.MutableRefObject<MilkdownRichHandle | null>
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  mountedRef: React.MutableRefObject<boolean>
+  onTextChange: (next: string) => void
+}) {
+  if (params.wysiwygMode) {
+    if (!(params.richHandleRef.current?.insertMarkdown(encodeWikilinksForMilkdown(params.cmd.snippet)) ?? false)) {
+      const prefix = params.draftRef.current.length > 0 && !params.draftRef.current.endsWith("\n") ? "\n" : ""
+      params.onTextChange(`${params.draftRef.current}${prefix}${params.cmd.snippet}`)
+    }
+    return
+  }
+  const applied = applySlashCommand(
+    params.draftRef.current,
+    {
+      triggerStart: params.slashState.triggerStart,
+      triggerEnd: params.slashState.triggerEnd,
+      query: params.slashState.query,
+    },
+    params.cmd,
+  )
+  params.onTextChange(applied.nextText)
+  focusTextareaSelection(params.mountedRef, params.textareaRef, applied.nextCursor, applied.nextCursor)
+}
+
+function applyMilkdownWrapFormat(params: {
+  readOnly: boolean
+  wysiwygMode: boolean
+  id: MilkdownFormatId
+  prefix: string
+  suffix: string
+  draftRef: React.MutableRefObject<string>
+  richHandleRef: React.MutableRefObject<MilkdownRichHandle | null>
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  mountedRef: React.MutableRefObject<boolean>
+  onTextChange: (next: string) => void
+}) {
+  if (params.readOnly) return
+  if (params.wysiwygMode) {
+    if (params.richHandleRef.current?.applyFormat(params.id)) return
+    const cur = params.draftRef.current
+    const sep = cur.length > 0 && !cur.endsWith("\n") && params.suffix === "" ? "\n" : ""
+    params.onTextChange(`${cur}${sep}${params.prefix}${params.suffix}`)
+    return
+  }
+  const el = params.textareaRef.current
+  if (!el) return
+  const cur = params.draftRef.current
+  const start = el.selectionStart ?? cur.length
+  const end = el.selectionEnd ?? start
+  const selected = cur.slice(start, end)
+  params.onTextChange(`${cur.slice(0, start)}${params.prefix}${selected}${params.suffix}${cur.slice(end)}`)
+  focusTextareaSelection(
+    params.mountedRef,
+    params.textareaRef,
+    start + params.prefix.length,
+    start + params.prefix.length + selected.length,
+  )
+}
+
+function useSyncMilkdownExternalContent(params: {
+  content: string
+  draftRef: React.MutableRefObject<string>
+  lastRichEncodedRef: React.MutableRefObject<{ decoded: string; encoded: string } | null>
+  clearSourcePending: () => void
+  setDraft: React.Dispatch<React.SetStateAction<string>>
+  setDirty: React.Dispatch<React.SetStateAction<boolean>>
+  setSlashState: React.Dispatch<React.SetStateAction<SlashMenuState>>
+}) {
+  const { content, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState } = params
+  useEffect(() => {
+    if (content === draftRef.current) return
+    clearSourcePending()
+    setDraft(content)
+    draftRef.current = content
+    lastRichEncodedRef.current = null
+    setDirty(false)
+    setSlashState(createClosedSlashMenuState())
+  }, [clearSourcePending, content, draftRef, lastRichEncodedRef, setDirty, setDraft, setSlashState])
+}
+
 export function MilkdownWysiwygEditor({
   content,
   onSave,
+  onExplicitSave,
   onChange,
   readOnly = false,
   placeholder = i18n.t("editor.wysiwyg.placeholder", { defaultValue: "Start writing markdown..." }),
@@ -595,6 +748,8 @@ export function MilkdownWysiwygEditor({
 }: MilkdownWysiwygEditorProps) {
   useTranslation()
   useEffect(() => { ensureMilkdownNordLayerStyles() }, [])
+  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
+  const { markDirty, markClean } = useEditorUnsavedSignal(dataVersion)
 
   const [draft, setDraft] = useState<string>(content)
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>(defaultSurfaceMode)
@@ -609,35 +764,46 @@ export function MilkdownWysiwygEditor({
   const draftRef = useRef<string>(content)
   const lastRichEncodedRef = useRef<{ decoded: string; encoded: string } | null>(null)
   const onSaveRef = useRef(onSave)
+  const onExplicitSaveRef = useRef(onExplicitSave)
   const mountedRef = useRef(true)
   onSaveRef.current = onSave
+  onExplicitSaveRef.current = onExplicitSave
 
-  useEffect(() => {
-    setDraft(content)
-    draftRef.current = content
-    lastRichEncodedRef.current = null
-    setDirty(false)
-    setSlashState(createClosedSlashMenuState())
-  }, [content])
+  const { clearSourcePending, flushSourceDraft, scheduleSourceAutoSave } = useSourceAutoSaveSync({
+    draftRef, readOnly, onSaveRef, setDirty,
+  })
+  useSyncMilkdownExternalContent({
+    content, draftRef, lastRichEncodedRef, clearSourcePending, setDraft, setDirty, setSlashState,
+  })
 
   const handleRichHandleReady = useCallback((h: MilkdownRichHandle | null) => { richHandleRef.current = h }, [])
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const commitSave = useCallback(() => {
     if (!mountedRef.current || readOnly) return
-    onSaveRef.current(draftRef.current)
+    clearSourcePending()
+    ;(onExplicitSaveRef.current ?? onSaveRef.current)(draftRef.current)
     setDirty(false)
-  }, [readOnly])
+  }, [clearSourcePending, readOnly])
 
   useTextareaSaveShortcut(textareaRef, commitSave)
 
   const handleTextChange = useCallback((next: string, cursorPos?: number) => {
     lastRichEncodedRef.current = null
-    setDraft(next); draftRef.current = next; setDirty(next !== content); onChange?.(next)
+    const nextDirty = next !== content
+    setDraft(next); draftRef.current = next; setDirty(nextDirty)
+    if (nextDirty) {
+      markDirty()
+      if (!wysiwygMode && !readOnly) scheduleSourceAutoSave()
+    } else {
+      markClean()
+      clearSourcePending()
+    }
+    onChange?.(next)
     if (typeof cursorPos === "number" && !readOnly) {
       setSlashState((prev) => computeSlashMenuState(next, cursorPos, prev.activeCategory))
     }
-  }, [content, onChange, readOnly])
+  }, [clearSourcePending, content, markClean, markDirty, onChange, readOnly, scheduleSourceAutoSave, wysiwygMode])
 
   const handleRichSave = useCallback((encodedNext: string) => {
     const next = decodeWikilinksFromMilkdown(encodedNext)
@@ -665,16 +831,7 @@ export function MilkdownWysiwygEditor({
 
   const handleSelectSlashCommand = (cmd: ResolvedSlashCommand) => {
     setSlashState(createClosedSlashMenuState())
-    if (wysiwygMode) {
-      if (!(richHandleRef.current?.insertMarkdown(encodeWikilinksForMilkdown(cmd.snippet)) ?? false)) {
-        const prefix = draftRef.current.length > 0 && !draftRef.current.endsWith("\n") ? "\n" : ""
-        handleTextChange(`${draftRef.current}${prefix}${cmd.snippet}`)
-      }
-      return
-    }
-    const applied = applySlashCommand(draftRef.current, { triggerStart: slashState.triggerStart, triggerEnd: slashState.triggerEnd, query: slashState.query }, cmd)
-    handleTextChange(applied.nextText)
-    focusTextareaSelection(mountedRef, textareaRef, applied.nextCursor, applied.nextCursor)
+    applyMilkdownSlashSelection({ cmd, wysiwygMode, slashState, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
   }
 
   const handleSlashCategoryChange = (category: SlashCommandCategory | "all") => {
@@ -682,20 +839,7 @@ export function MilkdownWysiwygEditor({
   }
 
   const applyWrap = (id: MilkdownFormatId, prefix: string, suffix = prefix) => {
-    if (readOnly) return
-    if (wysiwygMode) {
-      if (richHandleRef.current?.applyFormat(id)) return
-      const sep = draftRef.current.length > 0 && !draftRef.current.endsWith("\n") && suffix === "" ? "\n" : ""
-      handleTextChange(`${draftRef.current}${sep}${prefix}${suffix}`)
-      return
-    }
-    const el = textareaRef.current
-    if (!el) return
-    const start = el.selectionStart ?? draftRef.current.length
-    const end = el.selectionEnd ?? start
-    const selected = draftRef.current.slice(start, end)
-    handleTextChange(`${draftRef.current.slice(0, start)}${prefix}${selected}${suffix}${draftRef.current.slice(end)}`)
-    focusTextareaSelection(mountedRef, textareaRef, start + prefix.length, start + prefix.length + selected.length)
+    applyMilkdownWrapFormat({ readOnly, wysiwygMode, id, prefix, suffix, draftRef, richHandleRef, textareaRef, mountedRef, onTextChange: handleTextChange })
   }
 
   return (
@@ -713,7 +857,7 @@ export function MilkdownWysiwygEditor({
       ) : wysiwygMode ? (
         <MilkdownRichEditorSlot
           draft={richDraft} readOnly={readOnly} slashState={slashState} setSlashState={setSlashState}
-          onRichSave={handleRichSave} onRichChange={handleRichChange} onSaveShortcut={commitSave}
+          onRichSave={handleRichSave} onRichChange={handleRichChange} onMarkDirty={markDirty} onSaveShortcut={commitSave}
           onHandleReady={handleRichHandleReady} onSlashKey={openSlashMenuAtEnd}
           onSelectSlashCommand={handleSelectSlashCommand} onSlashCategoryChange={handleSlashCategoryChange}
         />
@@ -721,7 +865,7 @@ export function MilkdownWysiwygEditor({
         <MilkdownSourceEditorSurface
           textareaRef={textareaRef} textareaTestId={textareaTestId} draft={draft} readOnly={readOnly}
           placeholder={placeholder} slashState={slashState} setSlashState={setSlashState}
-          onTextChange={handleTextChange} onCommitSave={commitSave}
+          onTextChange={handleTextChange} onBlurFlush={flushSourceDraft} onCommitSave={commitSave}
           onSelectSlashCommand={handleSelectSlashCommand} onSlashCategoryChange={handleSlashCategoryChange}
         />
       )}

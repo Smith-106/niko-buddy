@@ -33,11 +33,47 @@ interface RecordedBurstState {
 
 const MAX_WRITING_UNDO_ENTRIES = 500
 const MAX_CACHED_UNDO_CHAPTERS = 16
+const MAX_TOTAL_UNDO_CHARS = 8_000_000
 const COALESCE_WINDOW_MS = 500
 const COALESCE_MAX_DELTA = 12
 const BOUNDARY_CHAR_RE = /[\n。！？!?]/
 
 const chapterUndoCache = new Map<string, ChapterUndoStacks>()
+
+function countStacksChars(stacks: ChapterUndoStacks): number {
+  let chars = 0
+  for (const entry of stacks.undo) chars += entry.value.length
+  for (const entry of stacks.redo) chars += entry.value.length
+  return chars
+}
+
+function pruneUndoCacheByCharBudget(activeStacks: ChapterUndoStacks | null): void {
+  let totalChars = 0
+  for (const stacks of chapterUndoCache.values()) {
+    totalChars += countStacksChars(stacks)
+  }
+  if (totalChars <= MAX_TOTAL_UNDO_CHARS) return
+
+  // 1. 优先淘汰最旧的非当前章节撤销缓存
+  for (const [key, stacks] of [...chapterUndoCache.entries()]) {
+    if (totalChars <= MAX_TOTAL_UNDO_CHARS) break
+    if (stacks === activeStacks) continue
+    totalChars -= countStacksChars(stacks)
+    chapterUndoCache.delete(key)
+  }
+
+  // 2. 若当前章节自身仍超总字符预算，优先裁最旧 redo 再裁最旧 undo（至少保留最新 1 条）
+  if (activeStacks && totalChars > MAX_TOTAL_UNDO_CHARS) {
+    while (totalChars > MAX_TOTAL_UNDO_CHARS && activeStacks.redo.length > 0) {
+      const removed = activeStacks.redo.shift()
+      if (removed) totalChars -= removed.value.length
+    }
+    while (totalChars > MAX_TOTAL_UNDO_CHARS && activeStacks.undo.length > 1) {
+      const removed = activeStacks.undo.shift()
+      if (removed) totalChars -= removed.value.length
+    }
+  }
+}
 
 function matchesUndoCacheKey(cacheKey: string, targetPath: string, normalizedTarget: string): boolean {
   if (cacheKey === targetPath || normalizePath(cacheKey) === normalizedTarget) return true
@@ -108,6 +144,7 @@ function touchChapterCache(
     if (oldestKey === undefined) break
     chapterUndoCache.delete(oldestKey)
   }
+  pruneUndoCacheByCharBudget(stacks)
 }
 
 function measureTextDelta(prev: string, next: string): { changedChars: number; hasBoundary: boolean } {

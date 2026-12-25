@@ -486,8 +486,8 @@ describe("source watch config", () => {
   it("saves to the store and to a per-project file", async () => {
     const config = { enabled: true, autoIngest: true }
     await saveSourceWatchConfig(config as never, "p1", "C:/p")
-    expect(mocks.writeFile).toHaveBeenCalledWith("C:/p/.niko-buddy/source-watch-config.json", expect.any(String))
-    const parsed = JSON.parse(mocks.writeFile.mock.calls[0][1] as string)
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("C:/p/.niko-buddy/source-watch-config.json", expect.any(String))
+    const parsed = JSON.parse(mocks.writeFileAtomic.mock.calls[0][1] as string)
     expect(parsed.enabled).toBe(true)
   })
 
@@ -498,7 +498,7 @@ describe("source watch config", () => {
   })
 
   it("tolerates a failed file write on save", async () => {
-    mocks.writeFile.mockRejectedValueOnce(new Error("disk"))
+    mocks.writeFileAtomic.mockRejectedValueOnce(new Error("disk"))
     await expect(saveSourceWatchConfig({ enabled: true } as never, "p1", "C:/p")).resolves.toBeUndefined()
   })
 
@@ -610,7 +610,7 @@ describe("revision feedback window config", () => {
       lookbackIncludeMustFixOnly: false,
     }
     await saveRevisionFeedbackWindowConfig(config, "p1", "C:/p")
-    expect(mocks.writeFile).toHaveBeenCalledWith("C:/p/.niko-buddy/revision-feedback-config.json", expect.any(String))
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("C:/p/.niko-buddy/revision-feedback-config.json", expect.any(String))
     await expect(loadRevisionFeedbackWindowConfig("p1")).resolves.toEqual(config)
     await expect(loadRevisionFeedbackWindowConfig()).resolves.toEqual(config)
   })

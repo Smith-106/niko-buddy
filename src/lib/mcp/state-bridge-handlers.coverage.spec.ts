@@ -206,7 +206,7 @@ describe("state-bridge-handlers — settings & project activation branches", () 
     const unknownKey = await dispatchStateRequest(req("set", { key: "unknown-k", value: "x" }), d, defaultFallbackDrafts)
     expect(unknownKey.ok).toBe(false)
 
-    const readonlyKey = await dispatchStateRequest(req("set", { key: "lk-graph-edge-style", value: "curved" }), d, defaultFallbackDrafts)
+    const readonlyKey = await dispatchStateRequest(req("set", { key: "lk-chat-height", value: 320 }), d, defaultFallbackDrafts)
     expect(readonlyKey.ok).toBe(false)
 
     const missingVal = await dispatchStateRequest(req("set", { key: "theme" }), d, defaultFallbackDrafts)

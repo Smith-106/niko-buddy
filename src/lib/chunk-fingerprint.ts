@@ -178,6 +178,14 @@ export class ChunkFingerprintIndex {
     return pages !== undefined && pages.size > 0
   }
 
+  /** True iff any page other than `excludePageId` currently owns `fp` (BZ-09). */
+  hasOwnedByOtherPage(fp: string, excludePageId: string): boolean {
+    const pages = this.fingerprints.get(fp)
+    if (!pages || pages.size === 0) return false
+    if (pages.size > 1) return true
+    return !pages.has(excludePageId)
+  }
+
   /** Register `pageId` as an owner of `fp` (idempotent). */
   add(fp: string, pageId: string): void {
     let pages = this.fingerprints.get(fp)

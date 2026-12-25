@@ -15,7 +15,7 @@ import { resolveReviewModel } from "@/lib/novel/review"
 import { resolveNovelModel } from "@/lib/novel/tools"
 import type { VerifiedRebuildReceipt } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { makeDefaultChapterTitle } from "@/lib/wiki-filename"
 import {
@@ -98,7 +98,8 @@ async function runPreFinalSaveReview(opts: {
       return false
     }
     if (warnings.length > 0) opts.updatePhase(true, "review_warnings", { count: warnings.length })
-  } catch {
+  } catch (err) {
+    logger.warn("preview-panel", "pre-final-save review failed; proceeding with save", { error: toErrorMessage(err) })
     opts.updatePhase(true, "review_failed_proceed")
   }
   return true

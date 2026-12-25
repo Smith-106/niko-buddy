@@ -5,7 +5,7 @@
  * 要么出现「schema 说可写但写不了」，要么出现「能写但 schema 说只读」。
  */
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { useWikiStore } from "@/stores/wiki-store"
 import { SETTINGS_CATALOG, SETTINGS_BY_KEY } from "./settings-catalog"
@@ -88,10 +88,21 @@ describe("validateValue", () => {
     expect(() => validateValue(nav, 1)).toThrow(SettingsValidationError)
   })
 
-  it("string 键拒绝非字符串", () => {
+  it("string 键拒绝非字符串，并校验可选 pattern 正则约束", () => {
     const model = SETTINGS_BY_KEY.get("defaultLlmModel")!
     expect(() => validateValue(model, "claude-sonnet-4")).not.toThrow()
     expect(() => validateValue(model, 42)).toThrow(/字符串/)
+
+    const edgeColor = SETTINGS_BY_KEY.get("lk-graph-edge-color")!
+    expect(() => validateValue(edgeColor, "#ff00aa")).not.toThrow()
+    expect(() => validateValue(edgeColor, "#fff")).toThrow(/格式不符合要求/)
+    expect(() => validateValue(edgeColor, "red")).toThrow(/格式不符合要求/)
+
+    const edgeStrength = SETTINGS_BY_KEY.get("lk-graph-edge-strength-v2")!
+    expect(() => validateValue(edgeStrength, 40)).not.toThrow()
+    expect(() => validateValue(edgeStrength, 200)).not.toThrow()
+    expect(() => validateValue(edgeStrength, 39)).toThrow(/不得小于/)
+    expect(() => validateValue(edgeStrength, 201)).toThrow(/不得大于/)
   })
 })
 
@@ -165,5 +176,110 @@ describe("写入器 read/write 真行为", () => {
     expect(await chat.write(7)).toBe("7")
     await def.write("")
     await chat.write("")
+  })
+
+  it("图谱 5 项设置与引导提示开关：同步写 localStorage 并即时更新 store（含受限存储容错）", async () => {
+    const bag = new Map<string, string>()
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => bag.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        bag.set(k, v)
+      },
+    })
+    try {
+      const labelMode = getWriter("lk-graph-label-display-mode")!
+      expect(await labelMode.write("focused")).toBe("focused")
+      expect(labelMode.read()).toBe("focused")
+      expect(bag.get("lk-graph-label-display-mode")).toBe("focused")
+
+      const edgeColor = getWriter("lk-graph-edge-color")!
+      expect(await edgeColor.write("#12ab34")).toBe("#12ab34")
+      expect(edgeColor.read()).toBe("#12ab34")
+      expect(bag.get("lk-graph-edge-color")).toBe("#12ab34")
+
+      const edgeStrength = getWriter("lk-graph-edge-strength-v2")!
+      expect(await edgeStrength.write(150)).toBe(150)
+      expect(edgeStrength.read()).toBe(150)
+      expect(bag.get("lk-graph-edge-strength-v2")).toBe("150")
+
+      const edgeStyle = getWriter("lk-graph-edge-style")!
+      expect(await edgeStyle.write("arrow")).toBe("arrow")
+      expect(edgeStyle.read()).toBe("arrow")
+      expect(bag.get("lk-graph-edge-style")).toBe("arrow")
+
+      const edgeLabels = getWriter("lk-graph-edge-labels-always")!
+      expect(await edgeLabels.write(true)).toBe(true)
+      expect(edgeLabels.read()).toBe(true)
+      expect(bag.get("lk-graph-edge-labels-always")).toBe("true")
+      expect(await edgeLabels.write(false)).toBe(false)
+      expect(bag.get("lk-graph-edge-labels-always")).toBe("false")
+
+      const guide = getWriter("niko-buddy-usage-guide-prompt-dismissed")!
+      expect(guide.read()).toBe(false)
+      expect(await guide.write(true)).toBe(true)
+      expect(guide.read()).toBe(true)
+      expect(await guide.write(false)).toBe(false)
+      expect(guide.read()).toBe(false)
+
+      // 受限存储抛错时保持内存态生效且 read 不抛异常
+      vi.stubGlobal("localStorage", {
+        getItem: () => {
+          throw new Error("storage blocked")
+        },
+        setItem: () => {
+          throw new Error("storage blocked")
+        },
+      })
+      expect(guide.read()).toBe(false)
+      expect(await edgeStyle.write("line")).toBe("line")
+      expect(edgeStyle.read()).toBe("line")
+    } finally {
+      vi.unstubAllGlobals()
+      await getWriter("lk-graph-label-display-mode")!.write("all")
+      await getWriter("lk-graph-edge-color")!.write("#7f8ea3")
+      await getWriter("lk-graph-edge-strength-v2")!.write(100)
+      await getWriter("lk-graph-edge-style")!.write("curve")
+      await getWriter("lk-graph-edge-labels-always")!.write(false)
+    }
+  })
+
+  it("language / outputLanguage / aiWorkflowMode / novelMode / activePresetId：即时刷新并恢复", async () => {
+    const lang = getWriter("language")!
+    const outLang = getWriter("outputLanguage")!
+    const wfMode = getWriter("aiWorkflowMode")!
+    const novelMode = getWriter("novelMode")!
+    const preset = getWriter("activePresetId")!
+    const prevLang = lang.read()
+    const prevOut = outLang.read()
+    const prevWf = wfMode.read()
+    const prevNovel = novelMode.read()
+    const prevPreset = preset.read()
+    try {
+      expect(await lang.write("en")).toBe("en")
+      expect(lang.read()).toBe("en")
+      expect(await lang.write("zh")).toBe("zh")
+      expect(lang.read()).toBe("zh")
+
+      expect(await outLang.write("English")).toBe("English")
+      expect(outLang.read()).toBe("English")
+
+      expect(await wfMode.write("strict")).toBe("strict")
+      expect(wfMode.read()).toBe("strict")
+
+      expect(await novelMode.write(false)).toBe(false)
+      expect(novelMode.read()).toBe(false)
+      expect(await novelMode.write(true)).toBe(true)
+
+      expect(await preset.write("preset-deepseek")).toBe("preset-deepseek")
+      expect(preset.read()).toBe("preset-deepseek")
+      expect(await preset.write("   ")).toBe("")
+      expect(preset.read()).toBe("")
+    } finally {
+      await lang.write(prevLang)
+      await outLang.write(prevOut)
+      await wfMode.write(prevWf)
+      await novelMode.write(prevNovel)
+      await preset.write(prevPreset)
+    }
   })
 })

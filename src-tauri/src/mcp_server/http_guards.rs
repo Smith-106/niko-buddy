@@ -27,12 +27,14 @@ pub const AUTH_FAIL_MAX_BACKOFF_SECS: u64 = 60;
 /// 用户触发 Token 轮换后的平滑过渡宽限窗时长（秒）：仅在运行中轮换生效，停服/吊销立即清空。
 pub const TOKEN_ROTATION_GRACE_SECS: u64 = 60;
 
-/// 分通道鉴权退避桶常量：仅经进程内随机密钥认证的嵌入式 ACP 通道独占隔离桶，
-/// 其余所有外部客户端统一归口 `ext:global`，同时阻断 UA 轮换绕过与伪造通道 DoS。
+/// 分通道鉴权退避与限流桶常量：
+/// - `chan:acp-embedded`：经进程内随机密钥认证的嵌入式 ACP 通道独占隔离桶；
+/// - `chan:clipper`：Web Clipper 端点独立桶；
+/// - `ext:global`：其余所有外部 MCP 客户端统一归口，阻断 UA 轮换绕过与伪造通道 DoS。
 pub(super) const ACP_EMBEDDED_BUCKET: &str = "chan:acp-embedded";
+pub(super) const CLIPPER_AUTH_BUCKET: &str = "chan:clipper";
 pub(super) const EXTERNAL_GLOBAL_BUCKET: &str = "ext:global";
 const MAX_AUTH_FAILURE_BUCKETS: usize = 64;
-const DEFAULT_AUTH_BUCKET: &str = "default";
 
 #[derive(Debug, Clone)]
 struct AuthFailureBucket {
@@ -46,18 +48,22 @@ struct RateLimiterInner {
     max_requests: usize,
     timestamps: VecDeque<Instant>,
     acp_timestamps: VecDeque<Instant>,
+    clipper_timestamps: VecDeque<Instant>,
+    unauth_timestamps: VecDeque<Instant>,
     auth_buckets: HashMap<String, AuthFailureBucket>,
 }
 
-/// T5 叶子限流器：双独立滑动窗口限流 + 密钥认证分通道隔离鉴权失败指数退避（锁绝不跨 `.await` 持有）。
+/// T5 叶子限流器：四通道独立滑动窗口限流 + 未鉴权路径分桶指数退避（锁绝不跨 `.await` 持有）。
 ///
-/// 关键可靠性不变量：
-/// - 鉴权失败计数、`auth_blocked_until` 与 300 req/60s 滑动请求窗口均在「经进程内随机密钥认证的
-///   `chan:acp-embedded`」与「外部统一桶 `ext:global`」之间物理隔离：
-///   1) 外部异常客户端连续 401 或高频突发流量绝不波及同机健康 B2 ACP 会话；
-///   2) 外部进程伪造 `X-Niko-Client-Channel: acp-embedded` 缺少进程内随机密钥会被归入 `ext:global`，无法 DoS B2；
-///   3) 外部进程轮换 `User-Agent` 仍命中同一 `ext:global` 桶，无法绕过 5 次失败 429 锁定。
-/// - 通过 `has_auth_failures` 原子标记，无鉴权失败的正常请求在 `record_auth_success*` 上直接 O(1) 返回。
+/// 关键可靠性与安全不变量：
+/// - 滑动请求窗口在「已认证外部 MCP（`ext:global`）」、「已认证嵌入式 ACP（`chan:acp-embedded`）」、
+///   「已认证 Web Clipper（`chan:clipper`）」与「未认证/非法令牌流量（`unauth`）」四者之间物理隔离；
+/// - 鉴权失败计数与 `blocked_until` 仅约束**未认证/非法令牌请求**，绝不因同机其他过期配置客户端的
+///   连续 401 退避而连坐封锁持有合法 244-bit Bearer Token 的外部客户端（如 `nb-local_writer` / `agy -p`）；
+/// - 合法外部客户端放行时不清空 `ext:global` 的活跃失败退避桶，防止合法流量被利用去重置攻击者退避计数；
+/// - 外部进程伪造 `X-Niko-Client-Channel: acp-embedded` 或轮换 `User-Agent` 仍统一归口 `ext:global`，
+///   无法 DoS B2 或绕过 5 次失败 429 锁定；
+/// - 通过 `has_auth_failures` 原子标记，健康稳态下的退避检查与成功清理均为 O(1) 无锁快路径。
 pub(super) struct RateLimiter {
     inner: Mutex<RateLimiterInner>,
     has_auth_failures: AtomicBool,
@@ -71,6 +77,8 @@ impl RateLimiter {
                 max_requests,
                 timestamps: VecDeque::new(),
                 acp_timestamps: VecDeque::new(),
+                clipper_timestamps: VecDeque::new(),
+                unauth_timestamps: VecDeque::new(),
                 auth_buckets: HashMap::new(),
             }),
             has_auth_failures: AtomicBool::new(false),
@@ -84,31 +92,12 @@ impl RateLimiter {
         )
     }
 
-    pub(super) fn check_and_record_request(&self, now: Instant) -> Result<(), u64> {
-        self.check_and_record_request_for_bucket(DEFAULT_AUTH_BUCKET, now)
-    }
-
-    pub(super) fn check_and_record_request_for_bucket(
-        &self,
-        bucket_key: &str,
+    fn check_sliding_window(
+        queue: &mut VecDeque<Instant>,
+        window: Duration,
+        max_requests: usize,
         now: Instant,
     ) -> Result<(), u64> {
-        let mut inner = crate::err_ctx::lock_recover(&self.inner);
-        if let Some(bucket) = inner.auth_buckets.get_mut(bucket_key) {
-            if let Some(until) = bucket.blocked_until {
-                if now < until {
-                    return Err(until.saturating_duration_since(now).as_secs().max(1));
-                }
-                bucket.blocked_until = None;
-            }
-        }
-        let window = inner.window;
-        let max_requests = inner.max_requests;
-        let queue = if bucket_key == ACP_EMBEDDED_BUCKET {
-            &mut inner.acp_timestamps
-        } else {
-            &mut inner.timestamps
-        };
         while let Some(&front) = queue.front() {
             if now.saturating_duration_since(front) >= window {
                 queue.pop_front();
@@ -132,8 +121,50 @@ impl RateLimiter {
         Ok(())
     }
 
-    pub(super) fn record_auth_failure(&self, now: Instant) -> Option<u64> {
-        self.record_auth_failure_for_bucket(DEFAULT_AUTH_BUCKET, now)
+    /// 已通过常时间 Bearer 鉴权请求的纯滑动窗口限流（与未鉴权 401 退避完全解耦）。
+    pub(super) fn check_authenticated_request_for_bucket(
+        &self,
+        bucket_key: &str,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        let window = inner.window;
+        let max_requests = inner.max_requests;
+        let queue = match bucket_key {
+            ACP_EMBEDDED_BUCKET => &mut inner.acp_timestamps,
+            CLIPPER_AUTH_BUCKET => &mut inner.clipper_timestamps,
+            _ => &mut inner.timestamps,
+        };
+        Self::check_sliding_window(queue, window, max_requests, now)
+    }
+
+    /// 未鉴权/非法令牌请求的独立滑动窗口限流，确保异常客户端洪泛绝不挤占合法客户端配额。
+    pub(super) fn check_unauthenticated_request(&self, now: Instant) -> Result<(), u64> {
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        let window = inner.window;
+        let max_requests = inner.max_requests;
+        Self::check_sliding_window(&mut inner.unauth_timestamps, window, max_requests, now)
+    }
+
+    /// 检查指定分桶当前是否处于鉴权失败指数退避冷却窗内（仅对非法/缺失令牌调用）。
+    pub(super) fn check_auth_backoff_for_bucket(
+        &self,
+        bucket_key: &str,
+        now: Instant,
+    ) -> Result<(), u64> {
+        if !self.has_auth_failures.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        if let Some(bucket) = inner.auth_buckets.get_mut(bucket_key) {
+            if let Some(until) = bucket.blocked_until {
+                if now < until {
+                    return Err(until.saturating_duration_since(now).as_secs().max(1));
+                }
+                bucket.blocked_until = None;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn record_auth_failure_for_bucket(
@@ -142,11 +173,11 @@ impl RateLimiter {
         now: Instant,
     ) -> Option<u64> {
         let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        let stale_cutoff = Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS * 2);
         if !inner.auth_buckets.contains_key(bucket_key)
             && inner.auth_buckets.len() >= MAX_AUTH_FAILURE_BUCKETS
         {
             // 先清理已过期的旧桶；若仍满则淘汰最久未见的桶。
-            let stale_cutoff = Duration::from_secs(AUTH_FAIL_MAX_BACKOFF_SECS * 2);
             inner.auth_buckets.retain(|_, b| {
                 b.blocked_until.is_some_and(|u| now < u)
                     || now.saturating_duration_since(b.last_seen) < stale_cutoff
@@ -170,6 +201,13 @@ impl RateLimiter {
                 blocked_until: None,
                 last_seen: now,
             });
+        // 超过静默衰变窗（2×最大退避 = 120s）且冷却已结束后自然归零，避免历史偶发失败永久停留 60s。
+        if bucket.blocked_until.is_none_or(|u| now >= u)
+            && now.saturating_duration_since(bucket.last_seen) >= stale_cutoff
+        {
+            bucket.consecutive_failures = 0;
+            bucket.blocked_until = None;
+        }
         bucket.last_seen = now;
         bucket.consecutive_failures = bucket.consecutive_failures.saturating_add(1);
         self.has_auth_failures.store(true, Ordering::Release);
@@ -181,10 +219,6 @@ impl RateLimiter {
             return Some(backoff_secs);
         }
         None
-    }
-
-    pub(super) fn record_auth_success(&self) {
-        self.record_auth_success_for_bucket(DEFAULT_AUTH_BUCKET);
     }
 
     pub(super) fn record_auth_success_for_bucket(&self, bucket_key: &str) {
@@ -357,6 +391,7 @@ pub(super) fn mask_session_id_prefix(session_id: Option<&str>) -> String {
 }
 
 const MAX_AUDIT_TOKEN_CHARS: usize = 128;
+const MAX_AUDIT_UA_CHARS: usize = 48;
 
 pub(super) fn sanitize_audit_token(raw: &str) -> String {
     let mut out = String::new();
@@ -372,6 +407,39 @@ pub(super) fn sanitize_audit_token(raw: &str) -> String {
     } else {
         out
     }
+}
+
+/// 计算被拒 Bearer Token 的 8 位 SHA-256 指纹前缀（用于日志排查过期客户端配置，绝不记录明文）。
+pub(super) fn rejected_bearer_fingerprint(auth_header: Option<&str>) -> String {
+    let Some(raw_token) = auth::parse_bearer(auth_header) else {
+        return "-".to_string();
+    };
+    super::writes::sha256_hex(raw_token.as_bytes())
+        .chars()
+        .take(8)
+        .collect()
+}
+
+/// 清洗并截断 HTTP `User-Agent` 供鉴权失败审计日志识别异常来源客户端。
+pub(super) fn audit_user_agent(headers: &HeaderMap) -> String {
+    let Some(raw) = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return "-".to_string();
+    };
+    raw.chars()
+        .take(MAX_AUDIT_UA_CHARS)
+        .map(|ch| {
+            if ch.is_control() || ch.is_whitespace() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 pub(super) fn format_mcp_audit_line(
@@ -451,22 +519,7 @@ pub(super) fn verify_mcp_http_guards_traced(
 
     let now = Instant::now();
     let bucket_key = resolve_auth_bucket_key_with_secret(headers, &state.embedded_channel_secret);
-    if let Err(retry_after) = state
-        .rate_limiter
-        .check_and_record_request_for_bucket(&bucket_key, now)
-    {
-        log::warn!(
-            "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
-        );
-        return Err(Box::new(rate_limited_response(
-            "rate limit exceeded",
-            retry_after,
-        )));
-    }
 
-    let auth_header = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
         log::warn!("[mcp_server] req_id={req_id} outcome=auth_revoked status=401");
         return Err(Box::new(
@@ -477,10 +530,32 @@ pub(super) fn verify_mcp_http_guards_traced(
                 .into_response(),
         ));
     }
+
+    let auth_header = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+
+    // 先做常时间 Bearer 鉴权再分流限流：合法 244-bit 令牌客户端享有独立滑动窗口，
+    // 绝不因同机其他过期客户端连续 401 触发的 ext:global 退避或未鉴权洪泛而被连坐 429。
     if let Some(verified) = state.authenticate_bearer(auth_header, now) {
-        state
+        if let Err(retry_after) = state
             .rate_limiter
-            .record_auth_success_for_bucket(&bucket_key);
+            .check_authenticated_request_for_bucket(&bucket_key, now)
+        {
+            log::warn!(
+                "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after} bucket={bucket_key}"
+            );
+            return Err(Box::new(rate_limited_response(
+                "rate limit exceeded",
+                retry_after,
+            )));
+        }
+        // 仅嵌入式密钥通道成功后清空自身退避；ext:global 不由合法流量清退避，防止外部攻击者借合法流量重置退避计数。
+        if bucket_key == ACP_EMBEDDED_BUCKET {
+            state
+                .rate_limiter
+                .record_auth_success_for_bucket(&bucket_key);
+        }
         if verified.used_grace_token {
             log::info!(
                 "[mcp_server] req_id={req_id} outcome=auth_grace_token remaining_secs={}",
@@ -489,12 +564,36 @@ pub(super) fn verify_mcp_http_guards_traced(
         }
         return Ok(verified);
     }
-    let backoff = state
-        .rate_limiter
-        .record_auth_failure_for_bucket(&bucket_key, now);
-    if let Some(retry_after) = backoff {
+
+    let token_fp = rejected_bearer_fingerprint(auth_header);
+    let ua = audit_user_agent(headers);
+    if let Err(retry_after) = state.rate_limiter.check_unauthenticated_request(now) {
         log::warn!(
-            "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
+            "[mcp_server] req_id={req_id} outcome=rate_limited status=429 scope=unauth retry_after={retry_after} token_fp={token_fp} ua={ua}"
+        );
+        return Err(Box::new(rate_limited_response(
+            "rate limit exceeded",
+            retry_after,
+        )));
+    }
+    if let Err(retry_after) = state
+        .rate_limiter
+        .check_auth_backoff_for_bucket(&bucket_key, now)
+    {
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 active=true retry_after={retry_after} token_fp={token_fp} ua={ua}"
+        );
+        return Err(Box::new(rate_limited_response(
+            "too many authentication failures",
+            retry_after,
+        )));
+    }
+    if let Some(retry_after) = state
+        .rate_limiter
+        .record_auth_failure_for_bucket(&bucket_key, now)
+    {
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 active=false retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
         return Err(Box::new(rate_limited_response(
             "too many authentication failures",
@@ -502,7 +601,7 @@ pub(super) fn verify_mcp_http_guards_traced(
         )));
     }
     log::warn!(
-        "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
+        "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={} token_fp={token_fp} ua={ua}",
         auth_header.is_some()
     );
     Err(Box::new(
@@ -983,27 +1082,63 @@ mod audit_tests {
         let limiter = RateLimiter::default_policy();
         assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
 
-        // 无鉴权失败时，即使持锁调用 record_auth_success 也不阻塞（走原子快路径，不碰 Mutex）。
+        let now = Instant::now();
+        // 无鉴权失败时，即使持锁调用 check_auth_backoff / record_auth_success 也不阻塞（走原子快路径，不碰 Mutex）。
         {
             let _held = limiter.inner.lock().unwrap();
-            limiter.record_auth_success();
+            assert!(limiter
+                .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
+                .is_ok());
+            limiter.record_auth_success_for_bucket(ACP_EMBEDDED_BUCKET);
         }
         assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
 
-        let now = Instant::now();
         for _ in 0..(AUTH_FAIL_BACKOFF_THRESHOLD - 1) {
-            assert_eq!(limiter.record_auth_failure(now), None);
+            assert_eq!(
+                limiter.record_auth_failure_for_bucket(ACP_EMBEDDED_BUCKET, now),
+                None
+            );
             assert!(limiter.has_auth_failures.load(Ordering::Acquire));
         }
         assert_eq!(
-            limiter.record_auth_failure(now),
+            limiter.record_auth_failure_for_bucket(ACP_EMBEDDED_BUCKET, now),
             Some(AUTH_FAIL_BASE_BACKOFF_SECS)
         );
-        assert!(limiter.check_and_record_request(now).is_err());
+        assert!(limiter
+            .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
+            .is_err());
+        // 已鉴权滑动窗口不受未鉴权退避桶阻塞
+        assert!(limiter
+            .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
+            .is_ok());
 
-        limiter.record_auth_success();
+        limiter.record_auth_success_for_bucket(ACP_EMBEDDED_BUCKET);
         assert!(!limiter.has_auth_failures.load(Ordering::Acquire));
-        assert!(limiter.check_and_record_request(now).is_ok());
+        assert!(limiter
+            .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
+            .is_ok());
+    }
+
+    #[test]
+    fn audit_helpers_fingerprint_bearer_without_leaking_secret_and_sanitize_ua() {
+        assert_eq!(rejected_bearer_fingerprint(None), "-");
+        assert_eq!(rejected_bearer_fingerprint(Some("Basic abc")), "-");
+        let raw_secret = "super-secret-stale-token-9999";
+        let fp = rejected_bearer_fingerprint(Some(&format!("Bearer {raw_secret}")));
+        assert_eq!(fp.len(), 8);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(!fp.contains("secret"));
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(audit_user_agent(&headers), "-");
+        headers.insert(
+            axum::http::header::USER_AGENT,
+            HeaderValue::from_static("  antigravity-client/1.6.1 extra\tinfo  "),
+        );
+        assert_eq!(
+            audit_user_agent(&headers),
+            "antigravity-client/1.6.1_extra_info"
+        );
     }
 }
 

@@ -11,9 +11,9 @@
   "_verifyFastNote": "verify:fast 仅用于编码内环快速检查（温缓存 <45s：typecheck+lint+consistency）；阶段结束、交付验收与 PR/CI 必须运行完整 npm run typecheck:force 与 npm run test:mocks。",
   "scripts": {
     "dev": "vite",
-    "typecheck": "tsc --build --force --pretty",
-    "typecheck:incremental": "tsc --build --pretty",
-    "typecheck:force": "tsc --build --force --pretty",
+    "typecheck": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --build --force --pretty",
+    "typecheck:incremental": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --build --pretty",
+    "typecheck:force": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --build --force --pretty",
     "lint": "eslint . --max-warnings=0 && node scripts/check-boundaries.mjs",
     "lint:typed": "eslint -c eslint.typed.config.mjs src --max-warnings=0",
     "check:dead-exports": "node scripts/check-dead-exports.mjs",

@@ -592,4 +592,84 @@ describe("AntigravityAcpView branch coverage", () => {
       warnSpy.mockRestore()
     }
   })
+
+  it("covers remaining slot/transcript undefined guards, handoffSlot switch null/error, and unmount clipboard guards", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      // 1) Null status + handoffSlot -> sets active slot directly (line 395)
+      acpMocks.isTauri.mockReturnValue(true)
+      acpMocks.consumeSlotHandoff.mockReturnValueOnce("architect")
+      acpMocks.getAntigravityAcpStatus.mockResolvedValueOnce(null)
+      acpMocks.invoke.mockResolvedValue({ installed: true, acp_supported: true })
+      const v1 = render(<AntigravityAcpView />)
+      await waitFor(() => expect(acpMocks.setActiveSlot).toHaveBeenCalledWith("architect"))
+      v1.unmount()
+
+      // 2) Connected status + handoffSlot + switchAntigravityAcpSlot rejects (line 378-379) + missing slots/transcript keys
+      acpMocks.consumeSlotHandoff.mockReturnValueOnce("reviewer")
+      acpMocks.getAntigravityAcpStatus.mockResolvedValueOnce({
+        connected: true,
+        activeSlot: "writer",
+        httpMcpEnabled: true,
+        cwd: "E:/BookD",
+      })
+      acpMocks.switchAntigravityAcpSlot.mockRejectedValueOnce(new Error("slot switch err"))
+      const origSlots = acpMocks.storeStateRef!.slots
+      const origTranscript = acpMocks.storeStateRef!.transcript
+      acpMocks.storeStateRef!.slots = {
+        writer: { hasRecentDraftWrite: false, transcript: [] },
+      }
+      acpMocks.storeStateRef!.transcript = undefined
+      const v2 = render(<AntigravityAcpView />)
+      await waitFor(() => expect(acpMocks.switchAntigravityAcpSlot).toHaveBeenCalledWith("reviewer"))
+      v2.unmount()
+
+      // 3) Unmount while clipboard writeText is pending (lines 717, 749) + empty workspace onCopyNativeHandoff (line 735)
+      acpMocks.storeStateRef!.slots = origSlots
+      acpMocks.storeStateRef!.transcript = [{ id: "m9", role: "assistant", text: "pending clip" }]
+      acpMocks.wikiState.project = { path: "", name: "EmptyWs" }
+      acpMocks.storeStateRef!.status = { connected: false, activeSlot: "writer", httpMcpEnabled: false, cwd: "" }
+      acpMocks.isTauri.mockReturnValue(false)
+      let resolveExp!: () => void
+      let resolveHand!: () => void
+      const writeText = vi.fn()
+        .mockImplementationOnce(() => new Promise<void>((r) => { resolveExp = r }))
+        .mockImplementationOnce(() => new Promise<void>((r) => { resolveHand = r }))
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+
+      const v3 = render(<AntigravityAcpView />)
+      // Empty ws -> early return at line 735
+      act(() => {
+        ;(acpMocks.capturedHeaderProps as Record<string, () => void>).onCopyNativeHandoff()
+      })
+      expect(writeText).not.toHaveBeenCalled()
+
+      acpMocks.wikiState.project = { path: "E:/BookE", name: "BookE" }
+      v3.rerender(<AntigravityAcpView />)
+      act(() => {
+        ;(acpMocks.capturedHeaderProps as Record<string, () => void>).onExportTranscript()
+        ;(acpMocks.capturedHeaderProps as Record<string, () => void>).onCopyNativeHandoff()
+      })
+      v3.unmount()
+      await act(async () => {
+        resolveExp()
+        resolveHand()
+        await Promise.resolve()
+      })
+
+      // 4) Undefined slots object in buildSlotMetaKey (line 89)
+      acpMocks.storeStateRef!.slots = undefined
+      acpMocks.storeStateRef!.transcript = origTranscript
+      try {
+        const v4 = render(<AntigravityAcpView />)
+        v4.unmount()
+      } catch {
+        // render downstream reads slots.writer; buildSlotMetaKey already executed line 89
+      } finally {
+        acpMocks.storeStateRef!.slots = origSlots
+      }
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

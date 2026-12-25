@@ -18,6 +18,10 @@ import {
   type AcpRemoteSessionSummary as GeneratedAcpRemoteSessionSummary,
   type AcpSessionResult as GeneratedAcpSessionResult,
 } from "@/lib/tauri-ipc-contracts.generated"
+import {
+  ensureCloudAiConsentForProvider,
+  needsCloudAiConsentCheckForProvider,
+} from "./privacy-consent"
 import type {
   AcpExtraMcpServerSpec,
   AcpRoleSlotId,
@@ -167,11 +171,18 @@ function normalizeForkSessionResult(raw: GeneratedAcpSessionResult): AcpSessionR
   return out
 }
 
+async function guardAcpAllroundConsent(): Promise<void> {
+  if (needsCloudAiConsentCheckForProvider("antigravity-acp")) {
+    await ensureCloudAiConsentForProvider("antigravity-acp")
+  }
+}
+
 export async function setAntigravityAcpMode(
   sessionId: string,
   modeId: string,
   slot?: AcpRoleSlotId,
 ): Promise<unknown> {
+  await guardAcpAllroundConsent()
   return invokeTyped("antigravity_acp_set_mode", {
     sessionId,
     modeId,
@@ -183,6 +194,7 @@ export async function listAntigravityAcpSessions(
   cwd: string,
   slot?: AcpRoleSlotId,
 ): Promise<AcpRemoteSessionSummary[]> {
+  await guardAcpAllroundConsent()
   return invokeTyped("antigravity_acp_list_sessions", {
     cwd,
     ...(slot !== undefined ? { slot } : {}),
@@ -199,6 +211,7 @@ export async function forkAntigravityAcpSession(params: {
   extraMcpServers?: AcpExtraMcpServerSpec[]
   additionalDirs?: string[]
 }): Promise<AcpSessionResult> {
+  await guardAcpAllroundConsent()
   const payload = {
     sessionId: params.sessionId,
     cwd: params.cwd,

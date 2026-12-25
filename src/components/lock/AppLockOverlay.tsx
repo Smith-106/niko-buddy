@@ -45,6 +45,8 @@ export interface AppLockOverlayProps {
   onUnlocked?: () => void;
   /** 锁状态确认可放行时触发（not_configured 或 unlocked）；仅触发一次，用于延后宿主初始化。 */
   onReady?: () => void;
+  /** 运行期锁屏/解锁双向同步回调：进入锁定/阻断态传 `true`，确认放行传 `false`。 */
+  onLockStateChange?: (locked: boolean) => void;
   /** 测试/受控场景下直接给定初始状态；省略则启动时自查询。 */
   initialState?: LockState;
 }
@@ -205,6 +207,38 @@ function useAppLockAutoLock(
   }, [state]);
 }
 
+function useAppLockKeyShield(
+  visible: boolean,
+  dialogRef: React.RefObject<HTMLDivElement | null>,
+) {
+  // 捕获阶段全局按键护盾：锁屏遮罩激活期间拦截所有落于遮罩外或全局快捷键，
+  // 防止底层业务快捷键（如 Ctrl+K / Ctrl+S / Ctrl+/ / Escape）在锁屏态继续响应。
+  useEffect(() => {
+    if (!visible || typeof window === "undefined") return;
+    const handleCaptureKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const insideOverlay = Boolean(
+        typeof Node !== "undefined" &&
+          target instanceof Node &&
+          dialogRef.current?.contains(target),
+      );
+      if (!insideOverlay) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+    };
+  }, [visible, dialogRef]);
+}
+
 /**
  * 启动遮挡层（F-004）。
  *
@@ -216,7 +250,7 @@ function useAppLockAutoLock(
  * 说明（诚实边界）：devtools 快捷键无法从前端 JS 彻底禁用，产品侧需要 WebView2
  * 层的快捷键策略配合；本组件只保证 UI 层无出口。
  */
-export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOverlayProps) {
+export function AppLockOverlay({ onUnlocked, onReady, onLockStateChange, initialState }: AppLockOverlayProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<OverlayState>(initialState ?? null);
   const [passphrase, setPassphrase] = useState("");
@@ -227,10 +261,15 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
   const probeSeqRef = useRef(0);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onLockStateChangeRef = useRef(onLockStateChange);
+  onLockStateChangeRef.current = onLockStateChange;
   const readyNotifiedRef = useRef(false);
 
   useEffect(() => {
-    if ((state === "not_configured" || state === "unlocked") && !readyNotifiedRef.current) {
+    if (state === null) return;
+    const isUnlocked = state === "not_configured" || state === "unlocked";
+    onLockStateChangeRef.current?.(!isUnlocked);
+    if (isUnlocked && !readyNotifiedRef.current) {
       readyNotifiedRef.current = true;
       onReadyRef.current?.();
     }
@@ -313,6 +352,7 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
     autoFocus: true,
     restoreFocus: false,
   });
+  useAppLockKeyShield(visible, dialogRef);
 
   if (!visible) return null;
 

@@ -8,13 +8,97 @@
 //! - 错误信息与日志绝不包含明文内容；
 //! - Windows 下额外设置 `ExcludeClipboardContentFromMonitorProcessing`、
 //!   `CanIncludeInClipboardHistory = 0`、`CanUploadToCloudClipboard = 0`，避免进入系统剪贴板历史或云剪贴板同步；
-//! - macOS / Linux 下一律通过 `stdin` 管道传给剪贴板工具（绝不通过命令行参数传递）。
+//! - macOS / Linux 下一律通过 `stdin` 管道传给剪贴板工具（绝不通过命令行参数传递）；
+//! - 写入成功后记录 SHA-256 指纹并在 45 秒后、应用锁屏或进程退出时仅在剪贴板内容仍匹配该指纹时安全清空。
+
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+
+#[derive(Debug, Clone, Copy)]
+struct ClipboardSecretRecord {
+    sha256: [u8; 32],
+    generation: u64,
+}
+
+static LAST_CLIPBOARD_SECRET: std::sync::Mutex<Option<ClipboardSecretRecord>> =
+    std::sync::Mutex::new(None);
+static CLIPBOARD_SECRET_GEN: AtomicU64 = AtomicU64::new(0);
+const CLIPBOARD_AUTO_CLEAR_TTL: Duration = Duration::from_secs(45);
+const MAX_CLIPBOARD_INSPECT_BYTES: usize = 256 * 1024;
 
 #[cfg(test)]
 type ClipboardHook = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 #[cfg(test)]
 static TEST_CLIPBOARD_HOOK: std::sync::Mutex<Option<ClipboardHook>> = std::sync::Mutex::new(None);
+
+fn hash_secret(secret: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(secret.as_bytes());
+    hasher.finalize().into()
+}
+
+fn record_last_clipboard_secret(secret: &str) -> ClipboardSecretRecord {
+    let rec = ClipboardSecretRecord {
+        sha256: hash_secret(secret),
+        generation: CLIPBOARD_SECRET_GEN.fetch_add(1, Ordering::AcqRel) + 1,
+    };
+    let mut slot = LAST_CLIPBOARD_SECRET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(rec);
+    rec
+}
+
+fn clear_recorded_secret_if_generation(generation: u64) {
+    let mut slot = LAST_CLIPBOARD_SECRET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slot.is_some_and(|rec| rec.generation == generation) {
+        *slot = None;
+    }
+}
+
+fn clear_if_matching_with(
+    expected_generation: Option<u64>,
+    clear_if_hash_matches: impl FnOnce([u8; 32]) -> bool,
+) -> bool {
+    let current_rec = {
+        let slot = LAST_CLIPBOARD_SECRET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot
+    };
+    let Some(rec) = current_rec else {
+        return false;
+    };
+    if let Some(expected_gen) = expected_generation {
+        if rec.generation != expected_gen {
+            return false;
+        }
+    }
+    let cleared = clear_if_hash_matches(rec.sha256);
+    clear_recorded_secret_if_generation(rec.generation);
+    cleared
+}
+
+fn schedule_secret_auto_clear(secret: &str) {
+    let rec = record_last_clipboard_secret(secret);
+    let _ = std::thread::Builder::new()
+        .name("nb-clip-clear".to_string())
+        .spawn(move || {
+            std::thread::sleep(CLIPBOARD_AUTO_CLEAR_TTL);
+            let _ =
+                clear_if_matching_with(Some(rec.generation), clear_os_clipboard_if_hash_matches);
+        });
+}
+
+/// 若系统剪贴板当前文本仍匹配最近一次写入的敏感凭据指纹，则安全清空；否则不干扰用户已复制的其它内容。
+pub(crate) fn clear_clipboard_if_matches_last_secret() {
+    let _ = clear_if_matching_with(None, clear_os_clipboard_if_hash_matches);
+}
 
 /// 显式清零一段 UTF-16 缓冲（带 compiler fence 防止编译器死存储消除）。
 #[cfg(any(target_os = "windows", test))]
@@ -64,7 +148,9 @@ pub(super) fn write_secret_to_clipboard(secret: &str) -> Result<(), String> {
         }
     }
 
-    write_secret_to_os_clipboard(secret)
+    write_secret_to_os_clipboard(secret)?;
+    schedule_secret_auto_clear(secret);
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -73,29 +159,93 @@ fn encode_utf16_nul(text: &str) -> Vec<u16> {
 }
 
 #[cfg(target_os = "windows")]
+struct WindowsClipboardGuard;
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsClipboardGuard {
+    fn drop(&mut self) {
+        // SAFETY: 仅在 `OpenClipboard` 成功获取剪贴板锁后构造该守卫，离开作用域必释放锁。
+        unsafe {
+            let _ = windows::Win32::System::DataExchange::CloseClipboard();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_windows_clipboard_with_retry() -> Result<WindowsClipboardGuard, String> {
+    use windows::Win32::System::DataExchange::OpenClipboard;
+    const OPEN_MAX_ATTEMPTS: usize = 6;
+    const OPEN_RETRY_DELAY_MS: u64 = 15;
+    let mut last_err = String::new();
+    for attempt in 0..OPEN_MAX_ATTEMPTS {
+        // SAFETY: 传入 `None` 表示当前任务关联窗口打开剪贴板；短重试避免偶发占用失败。
+        match unsafe { OpenClipboard(None) } {
+            Ok(()) => return Ok(WindowsClipboardGuard),
+            Err(err) => {
+                last_err = err.to_string();
+                if attempt + 1 < OPEN_MAX_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(OPEN_RETRY_DELAY_MS));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Failed to open Windows clipboard after retries: {last_err}"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn clear_os_clipboard_if_hash_matches(expected_hash: [u8; 32]) -> bool {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{EmptyClipboard, GetClipboardData};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+    let Ok(_guard) = open_windows_clipboard_with_retry() else {
+        return false;
+    };
+    // SAFETY: 当前持有剪贴板打开锁；读取 `CF_UNICODETEXT` 全局句柄并校验大小边界。
+    let Ok(handle) = (unsafe { GetClipboardData(CF_UNICODETEXT) }) else {
+        return false;
+    };
+    let hglobal = HGLOBAL(handle.0);
+    // SAFETY: `hglobal` 由系统剪贴板返回，在持锁期间有效。
+    let byte_size = unsafe { GlobalSize(hglobal) };
+    if byte_size == 0 || byte_size > MAX_CLIPBOARD_INSPECT_BYTES {
+        return false;
+    }
+    // SAFETY: 锁住系统剪贴板内存以只读复制 UTF-16 文本，随后立即解锁。
+    let ptr = unsafe { GlobalLock(hglobal) } as *const u16;
+    if ptr.is_null() {
+        return false;
+    }
+    let max_u16 = byte_size / std::mem::size_of::<u16>();
+    let slice = unsafe { std::slice::from_raw_parts(ptr, max_u16) };
+    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let mut text = String::from_utf16_lossy(&slice[..nul_pos]);
+    unsafe {
+        let _ = GlobalUnlock(hglobal);
+    }
+    let current_hash = hash_secret(&text);
+    zeroize_string(&mut text);
+    if bool::from(current_hash.ct_eq(&expected_hash)) {
+        // SAFETY: 仍持有同一剪贴板打开锁，无 TOCTOU 窗口，安全清空。
+        return unsafe { EmptyClipboard() }.is_ok();
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
 fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
     use std::ptr::copy_nonoverlapping;
-    use std::time::Duration;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        EmptyClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
     const CF_UNICODETEXT: u32 = 13;
-    const OPEN_MAX_ATTEMPTS: usize = 6;
-    const OPEN_RETRY_DELAY_MS: u64 = 15;
-
-    struct ClipboardGuard;
-    impl Drop for ClipboardGuard {
-        fn drop(&mut self) {
-            // SAFETY: 仅在 `OpenClipboard` 成功获取剪贴板锁后构造该守卫，离开作用域必释放锁。
-            unsafe {
-                let _ = CloseClipboard();
-            }
-        }
-    }
 
     fn alloc_and_fill_global(bytes: &[u8]) -> Result<HGLOBAL, String> {
         // SAFETY: `GlobalAlloc(GMEM_MOVEABLE, bytes.len())` 分配可移动堆块供剪贴板接管。
@@ -151,29 +301,7 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
         }
     }
 
-    let mut opened = false;
-    let mut last_err = String::new();
-    for attempt in 0..OPEN_MAX_ATTEMPTS {
-        // SAFETY: 传入 `None` 表示当前任务关联窗口打开剪贴板；短重试避免偶发占用失败。
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => {
-                opened = true;
-                break;
-            }
-            Err(err) => {
-                last_err = err.to_string();
-                if attempt + 1 < OPEN_MAX_ATTEMPTS {
-                    std::thread::sleep(Duration::from_millis(OPEN_RETRY_DELAY_MS));
-                }
-            }
-        }
-    }
-    if !opened {
-        return Err(format!(
-            "Failed to open Windows clipboard after retries: {last_err}"
-        ));
-    }
-    let _guard = ClipboardGuard;
+    let _guard = open_windows_clipboard_with_retry()?;
 
     // SAFETY: 已打开剪贴板；清空旧内容后再写入新数据。
     unsafe { EmptyClipboard() }.map_err(|e| format!("Failed to empty Windows clipboard: {e}"))?;
@@ -206,8 +334,50 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+fn clear_os_clipboard_if_hash_matches(expected_hash: [u8; 32]) -> bool {
+    let Some(mut text) = read_clipboard_from_command("pbpaste", &[]) else {
+        return false;
+    };
+    let matched = bool::from(hash_secret(&text).ct_eq(&expected_hash));
+    zeroize_string(&mut text);
+    matched && pipe_secret_to_command("pbcopy", &[], "").is_ok()
+}
+
+#[cfg(target_os = "macos")]
 fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
     pipe_secret_to_command("pbcopy", &[], secret)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn clear_os_clipboard_if_hash_matches(expected_hash: [u8; 32]) -> bool {
+    let mut read_candidates: Vec<(&str, &[&str])> = Vec::new();
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        read_candidates.push(("wl-paste", &["--no-newline"]));
+    }
+    read_candidates.push(("xclip", &["-selection", "clipboard", "-o"]));
+    read_candidates.push(("xsel", &["--clipboard", "--output"]));
+
+    let mut matched = false;
+    for (prog, args) in read_candidates {
+        if let Some(mut text) = read_clipboard_from_command(prog, args) {
+            matched = bool::from(hash_secret(&text).ct_eq(&expected_hash));
+            zeroize_string(&mut text);
+            break;
+        }
+    }
+    if !matched {
+        return false;
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::process::Command::new("wl-copy")
+            .arg("--clear")
+            .status()
+            .is_ok_and(|s| s.success())
+    {
+        return true;
+    }
+    pipe_secret_to_command("xclip", &["-selection", "clipboard"], "").is_ok()
+        || pipe_secret_to_command("xsel", &["--clipboard", "--input"], "").is_ok()
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -230,6 +400,42 @@ fn write_secret_to_os_clipboard(secret: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn read_clipboard_from_command(program: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut buf = Vec::new();
+    let read_ok = if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take((MAX_CLIPBOARD_INSPECT_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .is_ok()
+    } else {
+        false
+    };
+    let status = child.wait().ok()?;
+    if !read_ok || !status.success() || buf.len() > MAX_CLIPBOARD_INSPECT_BYTES {
+        zeroize_bytes(&mut buf);
+        return None;
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(err) => {
+            let mut raw = err.into_bytes();
+            zeroize_bytes(&mut raw);
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn pipe_secret_to_command(program: &str, args: &[&str], secret: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -242,10 +448,17 @@ fn pipe_secret_to_command(program: &str, args: &[&str], secret: &str) -> Result<
         .spawn()
         .map_err(|e| format!("Failed to spawn clipboard helper `{program}`: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
+    let write_res = if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(secret.as_bytes())
-            .map_err(|e| format!("Failed to write secret to `{program}` stdin: {e}"))?;
+            .map_err(|e| format!("Failed to write secret to `{program}` stdin: {e}"))
+    } else {
+        Ok(())
+    };
+    if let Err(err) = write_res {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
     }
     let status = child
         .wait()
@@ -345,5 +558,32 @@ mod tests {
     fn encode_utf16_nul_appends_null_terminator() {
         let encoded = encode_utf16_nul("ab");
         assert_eq!(encoded, vec![b'a' as u16, b'b' as u16, 0u16]);
+    }
+
+    #[test]
+    fn hash_guarded_clipboard_clear_respects_generation_and_non_matching_content() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let rec1 = record_last_clipboard_secret("secret-v1");
+        let rec2 = record_last_clipboard_secret("secret-v2");
+
+        // Stale timer generation must not touch clipboard or clear newer record.
+        let stale_cleared = clear_if_matching_with(Some(rec1.generation), |_| true);
+        assert!(!stale_cleared);
+
+        // Current generation with non-matching clipboard text leaves clipboard intact and clears record.
+        let mismatch = clear_if_matching_with(Some(rec2.generation), |expected| {
+            bool::from(hash_secret("user-copied-something-else").ct_eq(&expected))
+        });
+        assert!(!mismatch);
+        assert!(!clear_if_matching_with(None, |_| true));
+
+        // Immediate clear (lock/exit) clears when hash matches.
+        let _rec3 = record_last_clipboard_secret("secret-v3");
+        let matched = clear_if_matching_with(None, |expected| {
+            bool::from(hash_secret("secret-v3").ct_eq(&expected))
+        });
+        assert!(matched);
+        // Second call is idempotent no-op.
+        assert!(!clear_if_matching_with(None, |_| true));
     }
 }

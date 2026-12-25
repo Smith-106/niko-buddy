@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import {
@@ -103,9 +103,10 @@ function reportSelectionTransformFailure(
 
 export interface UsePreviewSelectionTransformParams {
   fileContent: string
-  handleSave: (markdown: string, explicitSave?: boolean) => void
+  handleSave: (markdown: string, explicitSave?: boolean, options?: { immediate?: boolean }) => void
   mountedRef: RefObject<boolean>
   project: WikiState["project"]
+  selectedFile?: string | null
   selectedFileRef: RefObject<string | null>
   selectionActionAbortRef: RefObject<AbortController | null>
   selectionActionFirstTokenRef: RefObject<boolean>
@@ -125,12 +126,195 @@ export interface UsePreviewSelectionTransformParams {
   t: TFunction
 }
 
+function resetSelectionTransformDialog(params: Pick<
+  UsePreviewSelectionTransformParams,
+  | "setSelectionTransformOpen"
+  | "setSelectionTransformAction"
+  | "setSelectionTransformInstruction"
+  | "setSelectionTransformSelection"
+  | "setSelectionTransformSourceContent"
+  | "setSelectionTransformCandidateContent"
+  | "setSelectionTransformConflict"
+>): void {
+  params.setSelectionTransformOpen(false)
+  params.setSelectionTransformAction(null)
+  params.setSelectionTransformInstruction?.(null)
+  params.setSelectionTransformSelection(null)
+  params.setSelectionTransformSourceContent("")
+  params.setSelectionTransformCandidateContent("")
+  params.setSelectionTransformConflict?.(null)
+}
+
+function useSelectionTransformFileReset(params: {
+  selectedFile?: string | null
+  selectionGenerationRef: RefObject<number>
+  selectionActionAbortRef: RefObject<AbortController | null>
+  selectionActionInFlightRef: RefObject<boolean>
+  setSelectionActionPending: Dispatch<SetStateAction<boolean>>
+}): void {
+  const {
+    selectedFile,
+    selectionGenerationRef,
+    selectionActionAbortRef,
+    selectionActionInFlightRef,
+    setSelectionActionPending,
+  } = params
+  const prevFileRef = useRef(selectedFile)
+
+  // 切章时中止在途选区改写并解除按钮锁定
+  useEffect(() => {
+    if (prevFileRef.current === selectedFile) return
+    prevFileRef.current = selectedFile
+    selectionGenerationRef.current += 1
+    selectionActionAbortRef.current?.abort()
+    selectionActionAbortRef.current = null
+    selectionActionInFlightRef.current = false
+    setSelectionActionPending(false)
+  }, [
+    selectedFile,
+    selectionActionAbortRef,
+    selectionActionInFlightRef,
+    selectionGenerationRef,
+    setSelectionActionPending,
+  ])
+
+  // 卸载时中止在途流，不再触发已卸载组件的 state 更新
+  useEffect(() => {
+    const abortRef = selectionActionAbortRef
+    const inFlightRef = selectionActionInFlightRef
+    const genRef = selectionGenerationRef
+    return () => {
+      genRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
+      inFlightRef.current = false
+    }
+  }, [selectionActionAbortRef, selectionActionInFlightRef, selectionGenerationRef])
+}
+
+async function runSelectionTransformStream(params: {
+  action: ChapterSelectionAction
+  selection: ChapterBodySelection
+  customInstruction: string | null
+  actionLabel: string
+  llmConfig: ReturnType<typeof resolveDefaultModel>
+  projectPath: string | null
+  gen: number
+  isCurrent: () => boolean
+  selectionGenerationRef: RefObject<number>
+  mountedRef: RefObject<boolean>
+  selectionActionAbortRef: RefObject<AbortController | null>
+  selectionActionFirstTokenRef: RefObject<boolean>
+  selectionActionInFlightRef: RefObject<boolean>
+  selectionActionTimedOutRef: RefObject<boolean>
+  setSaveStatus: Dispatch<SetStateAction<string>>
+  setSelectionActionPending: Dispatch<SetStateAction<boolean>>
+  setSelectionTransformAction: Dispatch<SetStateAction<ChapterSelectionAction | null>>
+  setSelectionTransformInstruction?: Dispatch<SetStateAction<string | null>>
+  setSelectionTransformCandidateContent: Dispatch<SetStateAction<string>>
+  setSelectionTransformConflict?: Dispatch<SetStateAction<string | null>>
+  setSelectionTransformOpen: Dispatch<SetStateAction<boolean>>
+  setSelectionTransformSelection: Dispatch<SetStateAction<ChapterBodySelection | null>>
+  setSelectionTransformSourceContent: Dispatch<SetStateAction<string>>
+  t: TFunction
+}): Promise<void> {
+  const {
+    action, selection, customInstruction, actionLabel, llmConfig, projectPath, gen, isCurrent,
+    selectionGenerationRef, mountedRef, selectionActionAbortRef, selectionActionFirstTokenRef,
+    selectionActionInFlightRef, selectionActionTimedOutRef, setSaveStatus, setSelectionActionPending,
+    setSelectionTransformAction, setSelectionTransformInstruction, setSelectionTransformCandidateContent,
+    setSelectionTransformConflict, setSelectionTransformOpen, setSelectionTransformSelection,
+    setSelectionTransformSourceContent, t,
+  } = params
+
+  const finishIfCurrentGen = () => {
+    if (selectionGenerationRef.current === gen) {
+      selectionActionAbortRef.current = null
+      selectionActionInFlightRef.current = false
+      if (mountedRef.current) setSelectionActionPending(false)
+    }
+  }
+
+  let customDeAiSkill: string | null = null
+  try {
+    customDeAiSkill = await loadOptionalSelectionSkill(action, customInstruction, projectPath, t)
+  } catch (err) {
+    if (isCurrent()) setSaveStatus(formatOperationError(t, err))
+    finishIfCurrentGen()
+    return
+  }
+
+  if (!isCurrent()) {
+    finishIfCurrentGen()
+    return
+  }
+
+  const controller = new AbortController()
+  selectionActionAbortRef.current = controller
+  selectionActionTimedOutRef.current = false
+  selectionActionFirstTokenRef.current = false
+  const deadline = setTimeout(() => {
+    selectionActionTimedOutRef.current = true
+    controller.abort()
+  }, DE_AI_SELECTION_TIMEOUT_MS)
+
+  let result = ""
+  try {
+    await streamChatManaged(
+      llmConfig,
+      buildSelectionTransformMessages(action, selection.text, customDeAiSkill, customInstruction),
+      {
+        onToken: (token) => {
+          if (!isCurrent()) return
+          result += token
+          if (!selectionActionFirstTokenRef.current) {
+            selectionActionFirstTokenRef.current = true
+            setSaveStatus(t("components.layout.usePreviewSelectionTransform.generating", { action: actionLabel }))
+          }
+        },
+        onDone: () => {
+          clearTimeout(deadline)
+          if (!isCurrent()) return
+          if (controller.signal.aborted) {
+            setSaveStatus(
+              selectionActionTimedOutRef.current
+                ? selectionTimeoutMessage(actionLabel, selectionActionFirstTokenRef.current)
+                : t("components.layout.usePreviewSelectionTransform.cancelled", { action: actionLabel }),
+            )
+            return
+          }
+          setSelectionTransformAction(action)
+          setSelectionTransformInstruction?.(customInstruction)
+          setSelectionTransformSelection(selection)
+          setSelectionTransformSourceContent(selection.text)
+          setSelectionTransformCandidateContent(result)
+          setSelectionTransformConflict?.(null)
+          setSelectionTransformOpen(true)
+          setSaveStatus("")
+        },
+        onError: (error) => {
+          clearTimeout(deadline)
+          if (!isCurrent()) return
+          reportSelectionTransformFailure(error, actionLabel, setSaveStatus, t)
+        },
+      }, controller.signal, undefined, { source: "PreviewSelectionTransform" })
+  } catch (err) {
+    clearTimeout(deadline)
+    if (!isCurrent()) return
+    reportSelectionTransformFailure(err, actionLabel, setSaveStatus, t)
+  } finally {
+    clearTimeout(deadline)
+    finishIfCurrentGen()
+  }
+}
+
 export function usePreviewSelectionTransform(params: UsePreviewSelectionTransformParams) {
   const {
     fileContent,
     handleSave,
     mountedRef,
     project,
+    selectedFile,
     selectedFileRef,
     selectionActionAbortRef,
     selectionActionFirstTokenRef,
@@ -143,6 +327,15 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     setSelectionTransformConflict, setSelectionTransformOpen, setSelectionTransformSelection,
     setSelectionTransformSourceContent, t,
   } = params
+  const selectionGenerationRef = useRef(0)
+
+  useSelectionTransformFileReset({
+    selectedFile,
+    selectionGenerationRef,
+    selectionActionAbortRef,
+    selectionActionInFlightRef,
+    setSelectionActionPending,
+  })
 
   const handleSelectionActionCancel = useCallback(() => {
     selectionActionAbortRef.current?.abort()
@@ -164,6 +357,11 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
 
     const customInstruction = options?.customInstruction?.trim() || null
     const actionFile = selectedFileRef.current
+    const gen = ++selectionGenerationRef.current
+    const isCurrent = () =>
+      mountedRef.current
+      && selectedFileRef.current === actionFile
+      && selectionGenerationRef.current === gen
     const actionLabel = customInstruction
       ? t("editor.inlineAi.actionLabel")
       : t(action === "polish" ? "components.layout.usePreviewSelectionTransform.actionPolish" : "components.layout.usePreviewSelectionTransform.actionDeAi")
@@ -172,74 +370,32 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
     setSelectionActionPending(true)
     setSaveStatus(t("components.layout.usePreviewSelectionTransform.invokingModel", { action: actionLabel }))
 
-    let customDeAiSkill: string | null = null
-    try {
-      customDeAiSkill = await loadOptionalSelectionSkill(action, customInstruction, project?.path ?? null, t)
-    } catch (err) {
-      if (mountedRef.current && selectedFileRef.current === actionFile) setSaveStatus(formatOperationError(t, err))
-      selectionActionInFlightRef.current = false
-      if (mountedRef.current) setSelectionActionPending(false)
-      return
-    }
-
-    const controller = new AbortController()
-    selectionActionAbortRef.current = controller
-    selectionActionTimedOutRef.current = false
-    selectionActionFirstTokenRef.current = false
-    const deadline = setTimeout(() => {
-      selectionActionTimedOutRef.current = true
-      controller.abort()
-    }, DE_AI_SELECTION_TIMEOUT_MS)
-
-    let result = ""
-    try {
-      await streamChatManaged(
-        llmConfig,
-        buildSelectionTransformMessages(action, selection.text, customDeAiSkill, customInstruction),
-        {
-          onToken: (token) => {
-            result += token
-            if (!selectionActionFirstTokenRef.current) {
-              selectionActionFirstTokenRef.current = true
-              setSaveStatus(t("components.layout.usePreviewSelectionTransform.generating", { action: actionLabel }))
-            }
-          },
-          onDone: () => {
-            clearTimeout(deadline)
-            if (!mountedRef.current || selectedFileRef.current !== actionFile) return
-            if (controller.signal.aborted) {
-              setSaveStatus(
-                selectionActionTimedOutRef.current
-                  ? selectionTimeoutMessage(actionLabel, selectionActionFirstTokenRef.current)
-                  : t("components.layout.usePreviewSelectionTransform.cancelled", { action: actionLabel }),
-              )
-              return
-            }
-            setSelectionTransformAction(action)
-            setSelectionTransformInstruction?.(customInstruction)
-            setSelectionTransformSelection(selection)
-            setSelectionTransformSourceContent(selection.text)
-            setSelectionTransformCandidateContent(result)
-            setSelectionTransformConflict?.(null)
-            setSelectionTransformOpen(true)
-            setSaveStatus("")
-          },
-          onError: (error) => {
-            clearTimeout(deadline)
-            if (!mountedRef.current || selectedFileRef.current !== actionFile) return
-            reportSelectionTransformFailure(error, actionLabel, setSaveStatus, t)
-          },
-        }, controller.signal, undefined, { source: "PreviewSelectionTransform" })
-    } catch (err) {
-      clearTimeout(deadline)
-      if (!mountedRef.current || selectedFileRef.current !== actionFile) return
-      reportSelectionTransformFailure(err, actionLabel, setSaveStatus, t)
-    } finally {
-      clearTimeout(deadline)
-      selectionActionAbortRef.current = null
-      selectionActionInFlightRef.current = false
-      if (mountedRef.current) setSelectionActionPending(false)
-    }
+    await runSelectionTransformStream({
+      action,
+      selection,
+      customInstruction,
+      actionLabel,
+      llmConfig,
+      projectPath: project?.path ?? null,
+      gen,
+      isCurrent,
+      selectionGenerationRef,
+      mountedRef,
+      selectionActionAbortRef,
+      selectionActionFirstTokenRef,
+      selectionActionInFlightRef,
+      selectionActionTimedOutRef,
+      setSaveStatus,
+      setSelectionActionPending,
+      setSelectionTransformAction,
+      setSelectionTransformInstruction,
+      setSelectionTransformCandidateContent,
+      setSelectionTransformConflict,
+      setSelectionTransformOpen,
+      setSelectionTransformSelection,
+      setSelectionTransformSourceContent,
+      t,
+    })
   }, [
     mountedRef, project, selectedFileRef, selectionActionAbortRef, selectionActionFirstTokenRef,
     selectionActionInFlightRef, selectionActionTimedOutRef, setSaveStatus, setSelectionActionPending,
@@ -259,13 +415,15 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
       return
     }
     handleSave(rawBlock + rebuildChapterBody(heading, replaced.body))
-    setSelectionTransformOpen(false)
-    setSelectionTransformAction(null)
-    setSelectionTransformInstruction?.(null)
-    setSelectionTransformSelection(null)
-    setSelectionTransformSourceContent("")
-    setSelectionTransformCandidateContent("")
-    setSelectionTransformConflict?.(null)
+    resetSelectionTransformDialog({
+      setSelectionTransformOpen,
+      setSelectionTransformAction,
+      setSelectionTransformInstruction,
+      setSelectionTransformSelection,
+      setSelectionTransformSourceContent,
+      setSelectionTransformCandidateContent,
+      setSelectionTransformConflict,
+    })
     setSaveStatus("")
   }, [
     fileContent, handleSave, selectionTransformCandidateContent, selectionTransformSelection,
@@ -280,13 +438,15 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
   )
 
   const handleCloseSelectionTransform = useCallback(() => {
-    setSelectionTransformOpen(false)
-    setSelectionTransformAction(null)
-    setSelectionTransformInstruction?.(null)
-    setSelectionTransformSelection(null)
-    setSelectionTransformSourceContent("")
-    setSelectionTransformCandidateContent("")
-    setSelectionTransformConflict?.(null)
+    resetSelectionTransformDialog({
+      setSelectionTransformOpen,
+      setSelectionTransformAction,
+      setSelectionTransformInstruction,
+      setSelectionTransformSelection,
+      setSelectionTransformSourceContent,
+      setSelectionTransformCandidateContent,
+      setSelectionTransformConflict,
+    })
   }, [
     setSelectionTransformAction, setSelectionTransformInstruction, setSelectionTransformCandidateContent,
     setSelectionTransformConflict, setSelectionTransformOpen, setSelectionTransformSelection,

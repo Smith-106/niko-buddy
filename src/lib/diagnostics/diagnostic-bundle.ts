@@ -45,10 +45,19 @@ export function sanitizeForBundle(input: string): string {
     /\b(Bearer|x-goog-api-key|x-auth-token|x-api-key|api[-_]?key|apikey|token|secret|password|passwd|credential)\s*[:=]?\s*[^\s"'`)\],&]+/gi,
     "$1:[redacted]",
   )
-  // Windows 绝对路径用户名段 C:/Users/<name>/ → C:/Users/[user]/
-  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"'`]+/gi, "$1[user]")
-  // POSIX 家目录 /home/<name>/ /Users/<name>/
-  s = s.replace(/(\/(?:home|Users)\/)[^\/\s"'`]+/g, "$1[user]")
+  // PEM 私钥块整段脱敏
+  s = s.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    "[redacted-private-key]",
+  )
+  // 加密凭据/凭据库逻辑引用（含 Windows DPAPI enc::v3::）
+  s = s.replace(/\b(?:enc::v\d+::|vault::)[^\s"'`)\],&;]+/gi, "[redacted]")
+  // Windows 绝对路径用户名段 C:/Users/<name>/ → C:/Users/[user]/（优先支持含空格用户名）
+  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\r\n"'`]+(?=[\\/])/gi, "$1[user]")
+  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)(?!\[user\])[^\\/\s"'`]+/gi, "$1[user]")
+  // POSIX 家目录 /home/<name>/ /Users/<name>/（优先支持含空格用户名）
+  s = s.replace(/(\/(?:home|Users)\/)[^\/\r\n"'`]+(?=\/)/g, "$1[user]")
+  s = s.replace(/(\/(?:home|Users)\/)(?!\[user\])[^\/\s"'`]+/g, "$1[user]")
   // 裸 Bearer token / 服务商 API 密钥 / JWT-ish 长串
   s = s.replace(
     /\b(eyJ[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{16,}|[A-Fa-f0-9]{32,})\b/g,
@@ -321,7 +330,7 @@ export function buildDiagnosticBundle(input: {
   const health = report.items.map((it: HealthItem) => ({
     id: it.id,
     status: it.status,
-    objectName: it.objectName,
+    objectName: clean(it.objectName),
     userImpact: clean(it.userImpact),
     suggestedAction: clean(it.suggestedAction),
     autoRecoverable: it.autoRecoverable,

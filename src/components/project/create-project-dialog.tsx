@@ -272,11 +272,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       if (!pathTouchedRef.current) setPath("")
       return
     }
-    if (path.trim()) return
+    if (pathTouchedRef.current || path.trim()) return
     let cancelled = false
     void resolveDefaultParentDir().then((defaultPath) => {
       /* v8 ignore next -- async effect unmount cancellation guard for default path resolution */
-      if (!cancelled) setPath((cur) => (cur.trim() ? cur : defaultPath))
+      if (!cancelled && !pathTouchedRef.current) setPath((cur) => (cur.trim() ? cur : defaultPath))
     })
     return () => { cancelled = true }
   }, [isOpen, path])

@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 210 as const
+export const TAURI_IPC_COMMAND_COUNT = 211 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -116,6 +116,7 @@ export const TAURI_IPC_COMMANDS = [
   "mcp_remote_set_credential",
   "mcp_server_copy_token",
   "mcp_server_rotate_token",
+  "mcp_server_set_port",
   "mcp_server_start",
   "mcp_server_status",
   "mcp_server_stop",
@@ -1647,6 +1648,7 @@ export interface WikiScopedKgIdsResult {
 export interface WikiUpsertChunkKgRefsResult {
   "upserted": number
   "replacedDocs": number
+  "healed": boolean
 }
 
 export interface WriterPluginGlobalResult {
@@ -1695,7 +1697,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (210 commands)
+// Tauri IPC Command Contract Map (211 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1806,6 +1808,7 @@ export interface TauriIpcCommandContracts {
   "mcp_remote_set_credential": { args: { "serverId": string; "token": string }; result: boolean }
   "mcp_server_copy_token": { args: { "profile"?: string | null }; result: McpTokenStatus }
   "mcp_server_rotate_token": { args: Record<string, never>; result: McpTokenRotateResult }
+  "mcp_server_set_port": { args: { "port": number }; result: McpServerStatus }
   "mcp_server_start": { args: { "scope"?: string | null }; result: number }
   "mcp_server_status": { args: Record<string, never>; result: McpServerStatus }
   "mcp_server_stop": { args: Record<string, never>; result: void }

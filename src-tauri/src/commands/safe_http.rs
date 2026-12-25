@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::commands::web_fetch::is_blocked_ip;
 use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
@@ -52,18 +52,152 @@ const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
 ];
 
 static AIR_GAP_MODE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// 测试线程私有 Air-Gap 覆盖槽：防止 Air-Gap 单元测试修改全局原子开关时
+    /// 污染其它并发执行 HTTP / GitHub / WebDAV / MCP 测试的线程。
+    static TEST_THREAD_AIR_GAP_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+static AIR_GAP_STATE_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+type ActiveSafeHttpMap = Arc<Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>>;
+static ACTIVE_SAFE_HTTP_REGISTRY: Mutex<Option<ActiveSafeHttpMap>> = Mutex::new(None);
+
+const AIR_GAP_STATE_FILE_NAME: &str = "air-gap-mode.json";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedAirGapState {
+    enabled: bool,
+}
+
+/// Registers the process-wide `SafeHttpState` request map so enabling Air-Gap
+/// immediately aborts all in-flight outbound HTTP transfers.
+pub fn register_active_state(state: &SafeHttpState) {
+    let mut guard = lock_recover(&ACTIVE_SAFE_HTTP_REGISTRY);
+    *guard = Some(Arc::clone(&state.active));
+}
+
+fn abort_all_active_requests() {
+    let map = { lock_recover(&ACTIVE_SAFE_HTTP_REGISTRY).clone() };
+    if let Some(active) = map {
+        let mut guard = lock_recover(&active);
+        for (_, (_, handle)) in guard.drain() {
+            handle.abort();
+        }
+    }
+}
+
+fn read_offline_mode_fallback_from_app_state(app_data_dir: &std::path::Path) -> Option<bool> {
+    let app_state_path = app_data_dir.join("app-state.json");
+    let raw = std::fs::read_to_string(&app_state_path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("offlineMode").and_then(|v| v.as_bool())
+}
+
+/// Cold-start Air-Gap restoration from `app_data_dir/air-gap-mode.json`
+/// (with fallback to `app-state.json::offlineMode`), eliminating the window
+/// before WebView unlock / frontend hydration.
+pub fn init_air_gap_from_app_data_dir(app_data_dir: &std::path::Path) {
+    let state_path = app_data_dir.join(AIR_GAP_STATE_FILE_NAME);
+    {
+        let mut guard = lock_recover(&AIR_GAP_STATE_PATH);
+        *guard = Some(state_path.clone());
+    }
+    let restored = match std::fs::read_to_string(&state_path) {
+        Ok(raw) => match serde_json::from_str::<PersistedAirGapState>(&raw) {
+            Ok(parsed) => parsed.enabled,
+            Err(err) => {
+                log::warn!(
+                    "[safe_http] corrupt air-gap-mode.json at {} (failing closed to Air-Gap=true): {err}",
+                    state_path.display()
+                );
+                true
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            read_offline_mode_fallback_from_app_state(app_data_dir).unwrap_or(false)
+        }
+        Err(err) => {
+            log::warn!(
+                "[safe_http] failed to read air-gap-mode.json at {} (failing closed to Air-Gap=true): {err}",
+                state_path.display()
+            );
+            true
+        }
+    };
+    set_air_gap_mode_enabled(restored);
+}
+
+fn persist_air_gap_mode_if_configured(enabled: bool) {
+    let path_opt = { lock_recover(&AIR_GAP_STATE_PATH).clone() };
+    let Some(path) = path_opt else {
+        return;
+    };
+    let payload = match serde_json::to_string(&PersistedAirGapState { enabled }) {
+        Ok(s) => format!("{s}\n"),
+        Err(err) => {
+            log::warn!("[safe_http] failed to serialize air-gap state: {err}");
+            return;
+        }
+    };
+    if let Err(err) = crate::commands::fs::write_atomic_physical_bytes(&path, payload.as_bytes()) {
+        log::warn!(
+            "[safe_http] failed to persist air-gap state to {}: {err}",
+            path.display()
+        );
+    }
+}
 
 /// Returns whether Rust transport-layer physical Air-Gap / offline blocking is enabled.
 pub fn is_air_gap_mode_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(local) = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.get()) {
+        return local;
+    }
     AIR_GAP_MODE.load(Ordering::Acquire)
+}
+
+/// Fail-closed guard for non-HTTP external channels (cloud CLI subprocesses / proxies).
+pub fn require_air_gap_disabled(channel: &str) -> Result<(), String> {
+    if is_air_gap_mode_enabled() {
+        return Err(format!(
+            "[SEC-AIRGAP] 物理断网 / 离线模式（Air-Gap）已启用，已阻止外部通道 `{channel}` 建立网络或云端 CLI 连接。"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn store_air_gap_mode_flag(enabled: bool) {
+    let handled_locally = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| {
+        if cell.get().is_some() {
+            cell.set(Some(enabled));
+            true
+        } else {
+            false
+        }
+    });
+    if !handled_locally {
+        AIR_GAP_MODE.store(enabled, Ordering::Release);
+    }
+}
+
+#[cfg(not(test))]
+fn store_air_gap_mode_flag(enabled: bool) {
+    AIR_GAP_MODE.store(enabled, Ordering::Release);
 }
 
 /// Sets Rust transport-layer physical Air-Gap / offline blocking.
 ///
 /// When enabled, only strict loopback hosts (`localhost` / `127.0.0.0/8` / `[::1]`) are allowed;
-/// all public HTTPS and non-loopback LAN/RFC1918/mDNS targets are physically rejected.
+/// all public HTTPS and non-loopback LAN/RFC1918/mDNS targets are physically rejected, and any
+/// in-flight outbound HTTP transfers / remote MCP SSE streams are immediately terminated.
 pub fn set_air_gap_mode_enabled(enabled: bool) {
-    AIR_GAP_MODE.store(enabled, Ordering::Release);
+    store_air_gap_mode_flag(enabled);
+    if enabled {
+        abort_all_active_requests();
+        crate::mcp_remote_sse::close_all_legacy_sse_streams("[SEC-AIRGAP] Air-Gap mode enabled");
+        crate::mcp_remote_http::clear_remote_credential_cache();
+    }
 }
 
 #[derive(Default)]
@@ -927,13 +1061,52 @@ pub async fn safe_http_cancel(
     .await
 }
 
+fn stop_active_cloud_transports_for_air_gap<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(safe_http) = app.try_state::<SafeHttpState>() {
+        safe_http.stop_sync();
+    }
+    if let Some(acp) = app.try_state::<crate::commands::antigravity_acp::AntigravityAcpState>() {
+        acp.stop_sync();
+    }
+    if let Some(subagent) =
+        app.try_state::<crate::commands::antigravity_subagent::AntigravitySubagentState>()
+    {
+        subagent.stop_sync();
+    }
+    if let Some(claude) = app.try_state::<crate::commands::claude_cli::ClaudeCliState>() {
+        claude.stop_sync();
+    }
+    if let Some(codex) = app.try_state::<crate::commands::codex_cli::CodexCliState>() {
+        codex.stop_sync();
+    }
+    if let Some(cursor) = app.try_state::<crate::commands::cursor_cli::CursorProxyState>() {
+        cursor.stop_sync();
+    }
+}
+
+pub(crate) async fn set_air_gap_mode_with_handle<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    set_air_gap_mode_enabled(enabled);
+    persist_air_gap_mode_if_configured(enabled);
+    if enabled {
+        if let Some(app_handle) = app {
+            stop_active_cloud_transports_for_air_gap(app_handle);
+        }
+    }
+    Ok(is_air_gap_mode_enabled())
+}
+
 /// Updates the Rust transport-layer physical Air-Gap gate.
 #[tauri::command]
-pub async fn set_air_gap_mode(enabled: bool) -> Result<bool, String> {
+pub async fn set_air_gap_mode<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("set_air_gap_mode", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        set_air_gap_mode_enabled(enabled);
-        Ok(is_air_gap_mode_enabled())
+        set_air_gap_mode_with_handle(Some(&app), enabled).await
     })
     .await
 }
@@ -959,19 +1132,21 @@ pub(crate) struct AirGapTestGuard {
 impl AirGapTestGuard {
     pub(crate) async fn enabled_async() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
         set_air_gap_mode_enabled(true);
         Self { _lock: lock }
     }
 
     pub(crate) fn enabled_sync() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.blocking_lock();
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
         set_air_gap_mode_enabled(true);
         Self { _lock: lock }
     }
 
     pub(crate) async fn lock_async() -> Self {
         let lock = SHARED_AIR_GAP_TEST_LOCK.lock().await;
-        set_air_gap_mode_enabled(false);
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(Some(false)));
         Self { _lock: lock }
     }
 }
@@ -979,6 +1154,9 @@ impl AirGapTestGuard {
 #[cfg(test)]
 impl Drop for AirGapTestGuard {
     fn drop(&mut self) {
+        *lock_recover(&AIR_GAP_STATE_PATH) = None;
+        *lock_recover(&ACTIVE_SAFE_HTTP_REGISTRY) = None;
+        TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.set(None));
         set_air_gap_mode_enabled(false);
     }
 }

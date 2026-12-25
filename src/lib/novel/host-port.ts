@@ -14,8 +14,10 @@ import type {
   RevisionFeedbackWindowConfig,
   ScheduledImportConfig,
   SearchApiConfig,
+  SettingsCategoryId,
   SourceWatchConfig,
 } from "@/types/app-config"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { AppTheme } from "@/lib/theme-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
@@ -48,6 +50,7 @@ export type NovelReviewRunFinishState = Omit<
 export interface NovelWikiStatePort {
   project: WikiProject | null
   activeView?: AppActiveView
+  activeSettingsCategory?: SettingsCategoryId | null
   fileTree: FileNode[]
   selectedFile: string | null
   fileContent: string
@@ -58,9 +61,16 @@ export interface NovelWikiStatePort {
   uiFontSizeScale: number
   aiChatModel: string
   defaultLlmModel: string
+  activePresetId?: string | null
   offlineMode: boolean
   novelMode: boolean
   outputLanguage: OutputLanguage
+  aiWorkflowMode?: AiWorkflowMode
+  graphLabelDisplayMode?: string
+  graphEdgeStyle?: string
+  graphEdgeColorHex?: string
+  graphEdgeStrengthPercent?: number
+  graphEdgeLabelsAlwaysVisible?: boolean
   llmConfig: LlmConfig
   embeddingConfig: EmbeddingConfig
   rerankConfig: RerankConfig
@@ -78,6 +88,7 @@ export interface NovelWikiStatePort {
   thrilSoftGateAcknowledgedByChapter: Record<string, boolean>
   setFileTree: (tree: FileNode[]) => void
   setActiveView: (view: AppActiveView) => void
+  setActiveSettingsCategory?: (category: SettingsCategoryId | null) => void
   setSelectedFile: (path: string | null) => void
   setFileContent: (content: string) => void
   setChatDockPosition: (position: ChatDockPosition) => void
@@ -87,6 +98,15 @@ export interface NovelWikiStatePort {
   setOfflineMode: (enabled: boolean) => void
   setDefaultLlmModel: (model: string) => void
   setAiChatModel: (model: string) => void
+  setActivePresetId?: (id: string | null) => void
+  setOutputLanguage?: (lang: OutputLanguage) => void
+  setAiWorkflowMode?: (mode: AiWorkflowMode) => void
+  setNovelMode?: (novelMode: boolean) => void
+  setGraphLabelDisplayMode?: (mode: string) => void
+  setGraphEdgeStyle?: (style: string) => void
+  setGraphEdgeColorHex?: (hex: string) => void
+  setGraphEdgeStrengthPercent?: (pct: number) => void
+  setGraphEdgeLabelsAlwaysVisible?: (v: boolean) => void
   setScheduledImportConfig: (config: ScheduledImportConfig) => void
   setNovelConfig: (config: Partial<NovelConfig>) => void
   setCommunitySummaryError: (error: string | null) => void

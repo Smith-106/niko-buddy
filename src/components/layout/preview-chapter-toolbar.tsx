@@ -163,6 +163,119 @@ function ChapterTitleInput({ p, focusMode = false }: { p: ChapterToolbarHeaderPr
   )
 }
 
+interface CompactMenuActionSpec {
+  key: string
+  label: string
+  onSelect: () => void
+  disabled?: boolean
+  ariaLabel?: string
+}
+
+function buildPrimaryCompactMenuItems(
+  p: ChapterToolbarHeaderProps,
+  t: (key: string) => string,
+): CompactMenuActionSpec[] {
+  const items: CompactMenuActionSpec[] = []
+  if (p.chapterHeader) {
+    items.push({
+      key: "chat",
+      label: p.chatExpanded ? t("preview.closeChatSession") : t("preview.openChatSession"),
+      onSelect: p.onToggleChat,
+    })
+    const deAiLabel = p.deAiProcessing ? t("preview.deAiProcessing") : t("preview.deAi")
+    items.push({
+      key: "deAi",
+      label: deAiLabel,
+      ariaLabel: deAiLabel,
+      disabled: p.deAiProcessing,
+      onSelect: p.onDeAiProcess,
+    })
+  }
+  if (p.hasProject) {
+    const batchLabel = p.batchRunning ? t("preview.deAiBatchRunning") : t("preview.deAiBatch")
+    items.push({
+      key: "deAiBatch",
+      label: batchLabel,
+      ariaLabel: batchLabel,
+      disabled: p.batchRunning || p.deAiProcessing,
+      onSelect: p.onDeAiBatchStart,
+    })
+  }
+  if (p.canIngestOutline) {
+    const ingestLabel = p.isOutlineIngesting
+      ? t("novel.outlineGenerator.ingesting")
+      : p.outlineIngested
+        ? t("preview.deAiIngested")
+        : t("novel.outlineGenerator.ingest")
+    items.push(
+      {
+        key: "ingestOutline",
+        label: ingestLabel,
+        ariaLabel: ingestLabel,
+        disabled: p.isOutlineIngesting,
+        onSelect: p.onIngestOutline,
+      },
+      { key: "unpackOutline", label: t("preview.unpackOutline"), onSelect: p.onOpenUnpackOutline },
+    )
+    if (p.outlineIngested && p.outlineSnapshotNumber !== null) {
+      items.push({
+        key: "outlineSnapshot",
+        label: t("novel.snapshot.viewButton"),
+        onSelect: p.onShowOutlineSnapshot,
+      })
+    }
+  }
+  return items
+}
+
+function buildSecondaryCompactMenuItems(
+  p: ChapterToolbarHeaderProps,
+  t: (key: string) => string,
+): CompactMenuActionSpec[] {
+  const items: CompactMenuActionSpec[] = []
+  if (p.canSaveAsFinal) {
+    const label = p.isFinalChapterSaving
+      ? t("novel.chapter.savingAsFinal")
+      : p.alreadyFinal
+        ? t("novel.chapter.reingestButton")
+        : t("novel.chapter.saveAsCanon")
+    items.push({
+      key: p.alreadyFinal ? "reingest" : "saveAsFinal",
+      label,
+      ariaLabel: label,
+      disabled: p.isFinalChapterSaving,
+      onSelect: p.alreadyFinal ? p.onReingest : p.onSaveAsFinal,
+    })
+  }
+  if (p.canFormatWriting) {
+    items.push({ key: "formatWriting", label: t("preview.formatWriting"), onSelect: p.onFormatWriting })
+  }
+  if (p.canViewSnapshot) {
+    items.push({ key: "snapshot", label: t("novel.snapshot.viewButton"), onSelect: p.onShowSnapshot })
+  }
+  if (p.novelMode && p.hasProject) {
+    items.push(
+      { key: "cognition", label: t("novel.cognition.title"), onSelect: p.onShowCognition },
+      { key: "persona", label: t("novel.persona.title"), onSelect: p.onShowPersona },
+    )
+  }
+  if (p.onToggleSplitReference) {
+    items.push({
+      key: "splitReference",
+      label: t("editor.splitReference.toggleLabel"),
+      onSelect: p.onToggleSplitReference,
+    })
+  }
+  if (p.onOpenShortcuts) {
+    items.push({
+      key: "shortcuts",
+      label: t("editor.shortcuts.toolbarLabel"),
+      onSelect: p.onOpenShortcuts,
+    })
+  }
+  return items
+}
+
 function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
   const moreButtonRef = useRef<HTMLButtonElement>(null)
   const moreActionsId = useId()
@@ -175,15 +288,9 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
     closeMoreAndRestoreFocus()
     fn()
   }
-  const deAiLabel = p.deAiProcessing ? t("preview.deAiProcessing") : t("preview.deAi")
-  const batchLabel = p.batchRunning ? t("preview.deAiBatchRunning") : t("preview.deAiBatch")
-  const ingestLabel = p.isOutlineIngesting
-    ? t("novel.outlineGenerator.ingesting")
-    : p.outlineIngested
-      ? t("preview.deAiIngested")
-      : t("novel.outlineGenerator.ingest")
-  const saveCanonLabel = p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.saveAsCanon")
-  const reingestLabel = p.isFinalChapterSaving ? t("novel.chapter.savingAsFinal") : t("novel.chapter.reingestButton")
+  const menuItems = p.chapterToolbarMoreOpen
+    ? [...buildPrimaryCompactMenuItems(p, t), ...buildSecondaryCompactMenuItems(p, t)]
+    : []
 
   return (
     <div
@@ -218,57 +325,15 @@ function ChapterToolbarCompactMenu({ p }: { p: ChapterToolbarHeaderProps }) {
           aria-label={t("preview.moreActions")}
           className="absolute right-0 top-8 z-30 w-40 max-h-[min(60vh,24rem)] overflow-y-auto rounded-md border bg-popover p-1 text-xs text-popover-foreground elevation-3"
         >
-          {p.chapterHeader ? (
+          {menuItems.map((item) => (
             <CompactMenuItem
-              label={p.chatExpanded ? t("preview.closeChatSession") : t("preview.openChatSession")}
-              onSelect={runAndClose(p.onToggleChat)}
+              key={item.key}
+              label={item.label}
+              ariaLabel={item.ariaLabel}
+              disabled={item.disabled}
+              onSelect={runAndClose(item.onSelect)}
             />
-          ) : null}
-          {p.chapterHeader ? (
-            <CompactMenuItem label={deAiLabel} ariaLabel={deAiLabel} disabled={p.deAiProcessing} onSelect={runAndClose(p.onDeAiProcess)} />
-          ) : null}
-          {p.hasProject ? (
-            <CompactMenuItem label={batchLabel} ariaLabel={batchLabel} disabled={p.batchRunning || p.deAiProcessing} onSelect={runAndClose(p.onDeAiBatchStart)} />
-          ) : null}
-          {p.canIngestOutline ? (
-            <CompactMenuItem label={ingestLabel} ariaLabel={ingestLabel} disabled={p.isOutlineIngesting} onSelect={runAndClose(p.onIngestOutline)} />
-          ) : null}
-          {p.canIngestOutline ? (
-            <CompactMenuItem label={t("preview.unpackOutline")} onSelect={runAndClose(p.onOpenUnpackOutline)} />
-          ) : null}
-          {p.canIngestOutline && p.outlineIngested && p.outlineSnapshotNumber !== null ? (
-            <CompactMenuItem label={t("novel.snapshot.viewButton")} onSelect={runAndClose(p.onShowOutlineSnapshot)} />
-          ) : null}
-          {p.canSaveAsFinal && !p.alreadyFinal ? (
-            <CompactMenuItem label={saveCanonLabel} ariaLabel={saveCanonLabel} disabled={p.isFinalChapterSaving} onSelect={runAndClose(p.onSaveAsFinal)} />
-          ) : null}
-          {p.canSaveAsFinal && p.alreadyFinal ? (
-            <CompactMenuItem label={reingestLabel} ariaLabel={reingestLabel} disabled={p.isFinalChapterSaving} onSelect={runAndClose(p.onReingest)} />
-          ) : null}
-          {p.canFormatWriting ? (
-            <CompactMenuItem label={t("preview.formatWriting")} onSelect={runAndClose(p.onFormatWriting)} />
-          ) : null}
-          {p.canViewSnapshot ? (
-            <CompactMenuItem label={t("novel.snapshot.viewButton")} onSelect={runAndClose(p.onShowSnapshot)} />
-          ) : null}
-          {p.novelMode && p.hasProject ? (
-            <CompactMenuItem label={t("novel.cognition.title")} onSelect={runAndClose(p.onShowCognition)} />
-          ) : null}
-          {p.novelMode && p.hasProject ? (
-            <CompactMenuItem label={t("novel.persona.title")} onSelect={runAndClose(p.onShowPersona)} />
-          ) : null}
-          {p.onToggleSplitReference ? (
-            <CompactMenuItem
-              label={t("editor.splitReference.toggleLabel")}
-              onSelect={runAndClose(p.onToggleSplitReference)}
-            />
-          ) : null}
-          {p.onOpenShortcuts ? (
-            <CompactMenuItem
-              label={t("editor.shortcuts.toolbarLabel")}
-              onSelect={runAndClose(p.onOpenShortcuts)}
-            />
-          ) : null}
+          ))}
         </div>
       ) : null}
     </div>

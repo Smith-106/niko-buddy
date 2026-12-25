@@ -162,7 +162,10 @@ export function EditorSplitReferencePane({
       if (selectedRefPath) setSelectedRefPath("")
       return
     }
-    if (filteredDocs.length === 0) return
+    if (filteredDocs.length === 0) {
+      if (selectedRefPath) setSelectedRefPath("")
+      return
+    }
     if (selectedRefPath && filteredDocs.some((d) => d.path === selectedRefPath)) return
     const normalizedCurrent = currentFilePath ? normalizePath(currentFilePath) : ""
     const preferred =

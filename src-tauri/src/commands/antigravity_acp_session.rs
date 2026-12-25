@@ -35,8 +35,7 @@ use super::antigravity_acp_protocol::{
     LocalMcpAttachmentPlan,
 };
 use super::antigravity_acp_resilience::{
-    clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch, LogicalConnectConfig,
-    SlotConnectionContainer,
+    take_slot_exit_guard_if_epoch, LogicalConnectConfig, SlotConnectionContainer,
 };
 use super::antigravity_acp_sanitize::{
     append_stderr_tail, read_bounded_line, redact_sensitive_text, sanitize_session_raw_result,
@@ -59,6 +58,7 @@ async fn spawn_acp_child_process(
     effective_cwd: &Path,
     http_mcp: bool,
 ) -> Result<Child, String> {
+    crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
     let mut cmd = build_safe_cli_command(bin, args, Some(effective_cwd))?;
     suppress_windows_console(&mut cmd);
     let env_info = apply_local_cli_environment(&mut cmd);
@@ -166,7 +166,9 @@ async fn initialize_and_register_slot_connection(
     {
         Ok(res) => res,
         Err(e) => {
-            clear_exit_guard_if_epoch(&container.exit_guard, my_epoch);
+            if let Some(tree) = take_slot_exit_guard_if_epoch(&container.exit_guard, my_epoch) {
+                tree.terminate_async().await;
+            }
             let _ = child.start_kill();
             tokio::task::yield_now().await;
             return Err(redact_sensitive_text(
@@ -189,7 +191,9 @@ async fn initialize_and_register_slot_connection(
     let auth_methods = match parse_init_auth_methods(&init_res) {
         Ok(methods) => methods,
         Err(err) => {
-            clear_exit_guard_if_epoch(&container.exit_guard, my_epoch);
+            if let Some(tree) = take_slot_exit_guard_if_epoch(&container.exit_guard, my_epoch) {
+                tree.terminate_async().await;
+            }
             let _ = child.start_kill();
             tokio::task::yield_now().await;
             return Err(redact_sensitive_text(&err));
@@ -199,7 +203,10 @@ async fn initialize_and_register_slot_connection(
 
     let mut guard = container.conn.lock().await;
     if container.current_epoch() != my_epoch {
-        clear_exit_guard_if_epoch(&container.exit_guard, my_epoch);
+        drop(guard);
+        if let Some(tree) = take_slot_exit_guard_if_epoch(&container.exit_guard, my_epoch) {
+            tree.terminate_async().await;
+        }
         let _ = child.start_kill();
         return Err("ACP connection superseded or cancelled".to_string());
     }
@@ -428,13 +435,15 @@ pub(crate) async fn ensure_slot_connected_for_session(
     target_slot: AcpRoleSlot,
     fallback_cwd: &str,
 ) -> Result<(), String> {
-    if state
-        .slot_container(target_slot)
-        .conn
-        .lock()
-        .await
-        .is_some()
-    {
+    crate::commands::safe_http::require_air_gap_disabled("antigravity-acp")?;
+    let target_container = state.slot_container(target_slot);
+    if target_container.conn.lock().await.is_some() {
+        return Ok(());
+    }
+
+    // RS-11：串行化同槽位的并发懒连接并做双重检查，避免同时 spawn 互相 kill。
+    let _connect_guard = target_container.connect_lock.lock().await;
+    if target_container.conn.lock().await.is_some() {
         return Ok(());
     }
 

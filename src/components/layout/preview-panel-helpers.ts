@@ -1,10 +1,13 @@
 import i18n from "@/i18n"
+import type { TFunction } from "i18next"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { parseChapterMeta } from "@/lib/novel/chapter"
+import { getFileCategory } from "@/lib/file-types"
+import { isFinalChapter, parseChapterMeta } from "@/lib/novel/chapter"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { makeChapterFileName } from "@/lib/wiki-filename"
+import type { FinalChapterSavePhase, WikiState } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 
 const READ_ONLY_AUTO_GENERATED_SEGMENTS = [
@@ -83,26 +86,88 @@ export function extractChapterNumberFromMarkdown(markdown: string): number | nul
   return parseChapterMeta(frontmatter as Record<string, unknown>)?.chapterNumber ?? null
 }
 
+export interface PreviewCapabilitiesInput {
+  novelMode: boolean
+  hasProject: boolean
+  selectedFile: string | null
+  chapterFrontmatter: Record<string, unknown> | null
+  chapterNumber: number | null
+}
+
+export interface PreviewCapabilities {
+  isSelectedChapter: boolean
+  canSaveAsFinal: boolean
+  alreadyFinal: boolean
+  canFormatWriting: boolean
+  canIngestOutline: boolean
+  canViewSnapshot: boolean
+}
+
+export function derivePreviewCapabilities(input: PreviewCapabilitiesInput): PreviewCapabilities {
+  const { novelMode, hasProject, selectedFile, chapterFrontmatter, chapterNumber } = input
+  const isMarkdown = Boolean(selectedFile && getFileCategory(selectedFile) === "markdown")
+  const isSelectedChapter = Boolean(selectedFile && isChapterPath(selectedFile))
+  const canNovelProject = novelMode && hasProject
+  return {
+    isSelectedChapter,
+    canSaveAsFinal: Boolean(canNovelProject && selectedFile && chapterFrontmatter),
+    alreadyFinal: chapterFrontmatter ? isFinalChapter(chapterFrontmatter) : false,
+    canFormatWriting: isMarkdown && isSelectedChapter,
+    canIngestOutline: Boolean(canNovelProject && isMarkdown && selectedFile && isOutlinePath(selectedFile)),
+    canViewSnapshot: Boolean(canNovelProject && chapterNumber !== null),
+  }
+}
+
+// R4 共识（deepseek+glm）: 原 map 存的是**译文**，visibleSaveStatus 又对译文调 t(label, params)
+// ⇒ 二次翻译且 params 永远无法插值。改为存**键**，统一在 visibleSaveStatus 解析一次。
+const PHASE_LABEL_MAP: Record<FinalChapterSavePhase, string> = {
+  saving: "novel.chapter.savingAsFinal",
+  reviewing: "novel.chapter.reviewInProgress",
+  saved: "novel.chapter.savedAsFinal",
+  reingesting: "novel.chapter.savingAsFinal",
+  reingest_verified: "novel.chapter.reingestVerified",
+  reingest_unverified: "novel.chapter.reingestUnverified",
+  ingested: "novel.chapter.ingestSuccess",
+  ingest_incomplete: "novel.chapter.savedWithMemoryStatus",
+  blocked_by_review: "novel.chapter.reviewBlockedWithErrors",
+  ingest_failed: "novel.chapter.ingestFailedRetry",
+  ingest_no_llm: "novel.chapter.ingestNoLlmKey",
+  ingest_no_chapter_number: "novel.chapter.ingestNoChapterNumber",
+  ingest_not_final: "mainControl.draftIngestSkippedNotFinal",
+  ingest_extract_failed: "novel.chapter.ingestExtractFailed",
+  review_warnings: "novel.chapter.reviewWarningsButProceeding",
+  review_failed_proceed: "novel.chapter.reviewFailedProceeding",
+}
+
+export function resolveVisibleSaveStatus(
+  saveStatus: string,
+  currentFinalChapterSave: WikiState["finalChapterSave"],
+  t: TFunction,
+): string {
+  if (saveStatus || !currentFinalChapterSave?.phase) return saveStatus
+  const phase = currentFinalChapterSave.phase
+  const label = PHASE_LABEL_MAP[phase]
+  const rawParams = currentFinalChapterSave.params
+  const params = (phase === "ingest_failed" || phase === "ingest_extract_failed") && !rawParams?.message
+    ? { ...rawParams, message: "unknown" }
+    : rawParams
+  const result = t(label, (params ?? {}) as never)
+  return typeof result === "string" ? result : saveStatus
+}
+
+export function computeOutlineSnapshotNumber(selectedFile: string): number {
+  const normalizedOutlinePath = normalizePath(selectedFile)
+  const fileName = normalizedOutlinePath.split("/").pop()!
+  const outlineName = fileName.replace(/\.\w+$/, "")
+  let hash = 0
+  for (let i = 0; i < outlineName.length; i++) {
+    hash = ((hash << 5) - hash + outlineName.charCodeAt(i)) | 0
+  }
+  return -(Math.abs(hash % 999) + 1)
+}
+
 function formatWritingBodyWithIndent(markdown: string): string {
   return formatChapterWriting(markdown)
-  /*
-  const lines = body.split("\n")
-  let inFence = false
-  const formatted = lines.map((line) => {
-    const trimmed = line.trim()
-    if (trimmed.startsWith("```")) {
-      inFence = !inFence
-      return line
-    }
-    if (inFence) return line
-    if (!trimmed) return line
-    if (/^(#{1,6}\s|>\s|[-*+]\s|\d+\.\s|\|)/.test(trimmed)) return line
-    if (/^\s*[-]{3,}\s*$/.test(trimmed)) return line
-    if (/^\s*[　 ]{2}/.test(line)) return line
-    return `　　${line}`
-  })
-  return rawBlock + formatted.join("\n")
-  */
 }
 
 export function normalizeChapterWriting(markdown: string): string {

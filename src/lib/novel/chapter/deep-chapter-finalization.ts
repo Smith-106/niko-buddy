@@ -47,7 +47,7 @@ import {
   applyChapterContractCheck,
   createResumeCheckpoint,
 } from "./deep-chapter-runtime-support"
-import { assertNotAborted } from "./deep-chapter-utils"
+import { assertNotAborted, isStateDeltaLightCheckFinding } from "./deep-chapter-utils"
 import type {
   DeepChapterDecisionGates,
   DeepChapterGenerationCallbacks,
@@ -199,6 +199,36 @@ function recordLocalFallbackTrace(
   }
 }
 
+function createTraceCreditPool() {
+  const byModel = new Map<string, number>()
+  let activeCalls = 0
+  const keyOf = (provider: string, model: string): string => `${provider}::${model}`
+  return {
+    enterCall() { activeCalls += 1 },
+    credit(provider: string, model: string) {
+      if (activeCalls <= 0) return
+      const k = keyOf(provider, model)
+      byModel.set(k, (byModel.get(k) ?? 0) + 1)
+    },
+    consumeOnExit(provider: string, model: string): boolean {
+      const key = keyOf(provider, model)
+      let matched = false
+      const exact = byModel.get(key) ?? 0
+      if (exact > 0) {
+        byModel.set(key, exact - 1)
+        matched = true
+      } else {
+        for (const [k, count] of byModel) {
+          if (count > 0) { byModel.set(k, count - 1); matched = true; break }
+        }
+      }
+      activeCalls = Math.max(0, activeCalls - 1)
+      if (activeCalls === 0) byModel.clear()
+      return matched
+    },
+  }
+}
+
 /** 创建带请求缓存追踪与硬预算统计拦截的依赖会话与汇总器。 */
 export function createTrackedGenerationSession(
   deps: DeepChapterGenerationDeps,
@@ -216,30 +246,19 @@ export function createTrackedGenerationSession(
   const budgetTracker = new ChapterBudgetTracker(budgetLimits ?? DEFAULT_CHAPTER_BUDGET_LIMITS)
   const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
   const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
-  // 追踪正在通过 trackedDeps.streamChat 执行的调用，避免与 subscribeLlmRequestTrace 重复计次，
-  // 同时确保绕过 trackedDeps.streamChat 的直连 llm-client 调用（审查/6维/分镜/标题）全部记入预算。
-  const inFlightTrackedCalls: Array<{
-    matchedTrace: boolean
-    traceInputTokens?: number
-    traceOutputTokens?: number
-  }> = []
+  // BZ-04 / STD-007：按 provider::model 信用池去重计次，支持并发与乱序完成且不双计。
+  const traceCredits = createTraceCreditPool()
   let unsubscribeLlmTrace: (() => void) | undefined
   if (typeof deps.subscribeLlmRequestTrace === "function") {
     try {
       const maybeUnsub = deps.subscribeLlmRequestTrace((trace) => {
         if (trace.traceRunId === llmTraceRunId) {
           subscribedCollector.record(trace)
-          const pending = inFlightTrackedCalls.find((entry) => !entry.matchedTrace)
-          if (pending) {
-            pending.matchedTrace = true
-            pending.traceInputTokens = trace.inputTokens ?? trace.prefixEstimatedTokens
-            pending.traceOutputTokens = trace.outputTokens
-          } else {
-            budgetTracker.recordCall({
-              inputTokens: trace.inputTokens ?? trace.prefixEstimatedTokens,
-              outputTokens: trace.outputTokens,
-            })
-          }
+          traceCredits.credit(trace.provider, trace.model)
+          budgetTracker.recordCall({
+            inputTokens: trace.inputTokens ?? trace.prefixEstimatedTokens,
+            outputTokens: trace.outputTokens,
+          })
         }
       })
       if (typeof maybeUnsub === "function") {
@@ -268,24 +287,22 @@ export function createTrackedGenerationSession(
         ? requestOverrides
         : { ...requestOverrides, traceRunId: llmTraceRunId }
       const wrappedCallbacks = createWrappedStreamCallbacks(streamCallbacks, traceState)
-      const inFlightEntry: { matchedTrace: boolean; traceInputTokens?: number; traceOutputTokens?: number } = {
-        matchedTrace: false,
-      }
-      inFlightTrackedCalls.push(inFlightEntry)
+      traceCredits.enterCall()
       try {
         await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, overridesWithTrace)
       } catch (err) {
         traceState.status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
         throw err
       } finally {
-        const idx = inFlightTrackedCalls.indexOf(inFlightEntry)
-        if (idx >= 0) inFlightTrackedCalls.splice(idx, 1)
-        budgetTracker.recordCall({
-          inputTokens: traceState.inputTokens ?? inFlightEntry.traceInputTokens,
-          outputTokens: traceState.outputTokens ?? inFlightEntry.traceOutputTokens,
-          fallbackInputChars: inputChars,
-          fallbackOutputChars: traceState.outputChars,
-        })
+        const matchedSubscribedTrace = traceCredits.consumeOnExit(config.provider, config.model)
+        if (!matchedSubscribedTrace) {
+          budgetTracker.recordCall({
+            inputTokens: traceState.inputTokens,
+            outputTokens: traceState.outputTokens,
+            fallbackInputChars: inputChars,
+            fallbackOutputChars: traceState.outputChars,
+          })
+        }
         recordLocalFallbackTrace(
           localFallbackCollector,
           config,
@@ -358,6 +375,7 @@ export interface RunStage76Params {
   deliveredContent: string
   partialReason: string | null
   recheckStateDelta: (content: string) => Promise<NovelReviewResult[]>
+  budgetTracker?: ChapterBudgetTracker
 }
 
 async function evaluateStage76PostReview(params: RunStage76Params): Promise<Stage76State> {
@@ -750,7 +768,7 @@ async function tryFastPassStage76(params: RunStage76Params): Promise<Stage76Stat
   }
 
   const preservedResults = mergedReviewResults.filter(
-    (item) => item.type !== "state_delta_light_check" && item.type !== "contract",
+    (item) => !isStateDeltaLightCheckFinding(item) && item.type !== "contract",
   )
   const finalReviewResults =
     fastPassFindings.length > 0 || preservedResults.length !== mergedReviewResults.length
@@ -825,6 +843,13 @@ export async function runStage76FinalConsistencyReview(params: RunStage76Params)
     const fastPassResult = await tryFastPassStage76(params)
     if (fastPassResult) {
       return fastPassResult
+    }
+    if (params.budgetTracker?.isExceeded()) {
+      callbacks.onThinking?.(formatStageThinking(
+        "阶段7.6：预算上限熔断回滚",
+        `${params.budgetTracker.getSummary().trippedReason ?? "已触发单章预算上限"}，跳过 LLM 终稿复核并安全回滚至阶段4-5已审查正文。`,
+      ))
+      return rollbackStage76ToReviewed(stage45, mergedReviewResults)
     }
     callbacks.onThinking?.(formatStageThinking(
       "阶段7.6：终稿一致性复核",
@@ -1104,12 +1129,7 @@ function runStateDeltaRepairPass(
     : settlement.degraded
       ? `重结算后：${settlement.outcome}（degraded，需人工确认）`
       : "重结算后：REPAIR（启发式零异常，未检出状态冲突）"
-  return {
-    effectiveIssues,
-    effectiveReviewResults,
-    effectiveSource,
-    settlementLine,
-  }
+    return { effectiveIssues, effectiveReviewResults, effectiveSource, settlementLine }
 }
 
 /**
@@ -1130,12 +1150,7 @@ export async function runPostDraftStateDeltaLightCheck(
     const store = await loadCharacterStates(projectPath)
     const chapter = chapterNumber ?? 0
     const structuredRaw = extractEmbeddedStateDeltaJson(draftContent)
-    const initial = runStateDeltaLightCheckOnDraft(
-      draftContent,
-      store.characters ?? [],
-      chapter,
-      { blocksTrackA, structuredRaw },
-    )
+    const initial = runStateDeltaLightCheckOnDraft(draftContent, store.characters ?? [], chapter, { blocksTrackA, structuredRaw })
     let effectiveIssues = initial.issues
     let effectiveReviewResults = [...initial.reviewResults]
     let effectiveSource = initial.source
@@ -1144,13 +1159,7 @@ export async function runPostDraftStateDeltaLightCheck(
     const settlementLines: string[] = [`结算三态：${settlement.outcome}（${settlement.reason}）`]
     if (settlement.outcome === "REPAIR" && !hasBlockingError) {
       const repaired = runStateDeltaRepairPass(
-        draftContent,
-        store.characters ?? [],
-        chapter,
-        blocksTrackA,
-        structuredRaw,
-        initial,
-        settlement,
+        draftContent, store.characters ?? [], chapter, blocksTrackA, structuredRaw, initial, settlement,
       )
       effectiveIssues = repaired.effectiveIssues
       effectiveReviewResults = repaired.effectiveReviewResults

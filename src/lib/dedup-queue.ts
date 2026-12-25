@@ -19,7 +19,7 @@ import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { resolveDefaultModel } from "@/lib/novel/kernel"
 import { executeMerge } from "@/lib/dedup-runner"
 import type { DuplicateGroup } from "@/lib/dedup"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -41,6 +41,12 @@ let processing = false
 let currentProjectId = ""
 let currentProjectPath = ""
 let currentAbortController: AbortController | null = null
+let queueLoadCorrupted = false
+
+function isMissingQueueFileError(err: unknown): boolean {
+  const msg = toErrorMessage(err)
+  return /\bENOENT\b|os error 2\b|os error 3\b|no such file|not found|cannot find the (file|path)|系统找不到指定/i.test(msg)
+}
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
@@ -49,11 +55,15 @@ function queueFilePath(projectPath: string): string {
 }
 
 async function saveQueue(projectPath: string): Promise<void> {
+  if (queueLoadCorrupted) {
+    logger.warn("DedupQueue", "saveQueue skipped because dedup-queue.json failed to parse (preserving corrupt file)", { projectPath })
+    return
+  }
   try {
     const toSave = queue.filter((t) => t.status !== "done")
     await writeFileAtomic(queueFilePath(projectPath), JSON.stringify(toSave, null, 2))
-  } catch {
-    // Non-critical failure
+  } catch (err) {
+    logger.warn("DedupQueue", "saveQueue failed (non-critical)", { projectPath, error: toErrorMessage(err) })
   }
 }
 
@@ -61,14 +71,36 @@ async function loadQueue(
   projectPath: string,
   projectId: string,
 ): Promise<DedupTask[]> {
+  let raw: string
   try {
-    const raw = await readFile(queueFilePath(projectPath))
-    const tasks = JSON.parse(raw) as DedupTask[]
-    return tasks.map((t) => ({
+    raw = await readFile(queueFilePath(projectPath))
+  } catch (err) {
+    if (!isMissingQueueFileError(err)) {
+      logger.warn("DedupQueue", "loadQueue read failed; starting with empty in-memory queue", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    }
+    return []
+  }
+  if (raw.trim().length === 0) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) {
+      queueLoadCorrupted = true
+      logger.warn("DedupQueue", "dedup-queue.json root is not an array; preserving corrupt file", { projectPath })
+      return []
+    }
+    return (parsed as DedupTask[]).map((t) => ({
       ...t,
       projectId: t.projectId ?? projectId,
     }))
-  } catch {
+  } catch (err) {
+    queueLoadCorrupted = true
+    logger.warn("DedupQueue", "loadQueue JSON parse failed; preserving corrupt file and refusing overwrite", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
     return []
   }
 }
@@ -197,6 +229,7 @@ export function clearQueueState(): void {
   currentProjectId = ""
   currentProjectPath = ""
   currentAbortController = null
+  queueLoadCorrupted = false
 }
 
 /**
@@ -239,6 +272,7 @@ export async function restoreQueue(
   queue = []
   processing = false
   currentAbortController = null
+  queueLoadCorrupted = false
   currentProjectId = projectId
   currentProjectPath = pp
 

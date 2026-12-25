@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, FileDiff, RefreshCw, Save } from "lucide-react"
+import { computeMyersDiff } from "@/lib/myers-diff"
 
 export interface DiskContentDigest {
   hash: string
@@ -60,80 +61,28 @@ export function computeContentDigest(content: string): DiskContentDigest {
   }
 }
 
-const MAX_LCS_LINES = 300
+const DIFF_CONTEXT_LINES = 2
 
 function computeSimpleLineDiff(diskContent: string, localContent: string): DiffLine[] {
-  const diskLines = diskContent.replace(/\r\n/g, "\n").split("\n")
-  const localLines = localContent.replace(/\r\n/g, "\n").split("\n")
+  const diskNorm = diskContent.replace(/\r\n/g, "\n")
+  const localNorm = localContent.replace(/\r\n/g, "\n")
+  if (diskNorm === localNorm) return []
 
-  let prefix = 0
-  const minLen = Math.min(diskLines.length, localLines.length)
-  while (prefix < minLen && diskLines[prefix] === localLines[prefix]) {
-    prefix += 1
-  }
-
-  let suffix = 0
-  while (
-    suffix < minLen - prefix &&
-    diskLines[diskLines.length - 1 - suffix] === localLines[localLines.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
-  const midDisk = diskLines.slice(prefix, diskLines.length - suffix)
-  const midLocal = localLines.slice(prefix, localLines.length - suffix)
+  const changes = computeMyersDiff(diskNorm, localNorm)
   const out: DiffLine[] = []
-
-  const contextBefore = Math.max(0, prefix - 2)
-  for (let i = contextBefore; i < prefix; i += 1) {
-    out.push({ kind: "same", text: diskLines[i] ?? "" })
+  for (let idx = 0; idx < changes.length; idx += 1) {
+    const change = changes[idx]!
+    const kind: DiffLine["kind"] =
+      change.type === "delete" ? "remove" : change.type === "insert" ? "add" : "same"
+    let lines = change.text.split("\n")
+    if (kind === "same") {
+      if (idx === 0) lines = lines.slice(-DIFF_CONTEXT_LINES)
+      else if (idx === changes.length - 1) lines = lines.slice(0, DIFF_CONTEXT_LINES)
+    }
+    for (const text of lines) {
+      out.push({ kind, text })
+    }
   }
-
-  if (midDisk.length <= MAX_LCS_LINES && midLocal.length <= MAX_LCS_LINES) {
-    const m = midDisk.length
-    const n = midLocal.length
-    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
-    for (let i = m - 1; i >= 0; i -= 1) {
-      for (let j = n - 1; j >= 0; j -= 1) {
-        dp[i]![j] = midDisk[i] === midLocal[j]
-          ? (dp[i + 1]![j + 1] ?? 0) + 1
-          : Math.max(dp[i + 1]![j] ?? 0, dp[i]![j + 1] ?? 0)
-      }
-    }
-    let i = 0
-    let j = 0
-    while (i < m && j < n) {
-      if (midDisk[i] === midLocal[j]) {
-        out.push({ kind: "same", text: midDisk[i] ?? "" })
-        i += 1
-        j += 1
-      } else if ((dp[i + 1]![j] ?? 0) >= (dp[i]![j + 1] ?? 0)) {
-        out.push({ kind: "remove", text: midDisk[i] ?? "" })
-        i += 1
-      } else {
-        out.push({ kind: "add", text: midLocal[j] ?? "" })
-        j += 1
-      }
-    }
-    while (i < m) {
-      out.push({ kind: "remove", text: midDisk[i] ?? "" })
-      i += 1
-    }
-    while (j < n) {
-      out.push({ kind: "add", text: midLocal[j] ?? "" })
-      j += 1
-    }
-  } else {
-    for (const line of midDisk) out.push({ kind: "remove", text: line })
-    for (const line of midLocal) out.push({ kind: "add", text: line })
-  }
-
-  const suffixStart = diskLines.length - suffix
-  const contextAfter = Math.min(diskLines.length, suffixStart + 2)
-  for (let i = suffixStart; i < contextAfter; i += 1) {
-    out.push({ kind: "same", text: diskLines[i] ?? "" })
-  }
-
   return out
 }
 

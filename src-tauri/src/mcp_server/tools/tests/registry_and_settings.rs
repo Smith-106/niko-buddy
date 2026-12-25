@@ -129,6 +129,8 @@ fn registry_contains_expected_tools() {
             "knowledge.read",
             "web.search",
             "web.read_page",
+            "mcp.set_port",
+            "mcp.sync_client_config",
         ]
     );
 }
@@ -675,7 +677,17 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "ui.navigate",
             "draft.rollback_if_regressed",
             "snapshot.stage_candidate",
+            "mcp.set_port",
+            "mcp.sync_client_config",
         ]
+    );
+    assert_eq!(
+        r.required_scope("mcp.set_port"),
+        Some(crate::mcp_server::session::SessionScope::Settings)
+    );
+    assert_eq!(
+        r.required_scope("mcp.sync_client_config"),
+        Some(crate::mcp_server::session::SessionScope::Settings)
     );
     assert_eq!(
         r.required_scope("settings.set"),

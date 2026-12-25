@@ -3,7 +3,7 @@
 
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, CheckCircle2, FileText, Loader2, Replace, Search } from "lucide-react"
 import {
@@ -32,6 +32,7 @@ import {
   type OperationErrorGuidance,
 } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
@@ -63,7 +64,8 @@ interface RenameErrorState {
 }
 
 const MAX_SCAN_DEPTH = 4
-const MAX_SCAN_FILES = 200
+const MAX_SCAN_FILES = 2_000
+const READ_CONCURRENCY = 8
 const MAX_FILE_CHARS = 500_000
 const MAX_HUNKS_PER_FILE_PREVIEW = 8
 
@@ -167,26 +169,35 @@ function collectCandidatePaths(
 async function readRenameTargets(
   candidates: readonly CandidatePath[],
 ): Promise<{ targets: RenameFileTarget[]; skippedCount: number }> {
-  const targets: RenameFileTarget[] = []
+  const results: Array<RenameFileTarget | null> = new Array(candidates.length).fill(null)
   let skippedCount = 0
+  let cursor = 0
 
-  for (const candidate of candidates) {
-    try {
-      const content = await readFile(candidate.path)
-      if (content.length > MAX_FILE_CHARS) {
+  async function worker() {
+    while (cursor < candidates.length) {
+      const idx = cursor
+      cursor += 1
+      const candidate = candidates[idx]!
+      try {
+        const content = await readFile(candidate.path)
+        if (content.length > MAX_FILE_CHARS) {
+          skippedCount += 1
+          continue
+        }
+        results[idx] = { path: candidate.path, content, kind: candidate.kind }
+      } catch (err) {
         skippedCount += 1
-        continue
+        logger.warn("EntityRenameDialog", "skip unreadable file during rename preview scan", {
+          path: candidate.path,
+          error: toErrorMessage(err),
+        })
       }
-      targets.push({ path: candidate.path, content, kind: candidate.kind })
-    } catch (err) {
-      skippedCount += 1
-      logger.warn("EntityRenameDialog", "skip unreadable file during rename preview scan", {
-        path: candidate.path,
-        error: toErrorMessage(err),
-      })
     }
   }
 
+  const workerCount = Math.min(READ_CONCURRENCY, Math.max(1, candidates.length))
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  const targets = results.filter((item): item is RenameFileTarget => item !== null)
   return { targets, skippedCount }
 }
 
@@ -258,6 +269,10 @@ async function applyPreviewWithAtomicWrites(
       }
     },
   })
+
+  if (updatedFiles.length > 0) {
+    void syncWikiFtsAfterWrite(normalizedRoot, updatedFiles)
+  }
 
   const updatedSet = new Set(updatedFiles)
   const totalMatches = preview.fileChanges.reduce(
@@ -428,7 +443,7 @@ function RenamePreviewSection({
           </span>
         ) : null}
         {scanTruncated ? (
-          <span className="text-warning-foreground">
+          <span role="status" data-testid="entity-rename-truncated-warning" className="text-warning-foreground">
             {t("novel.entityRename.scanTruncated", {
               limit: MAX_SCAN_FILES,
             })}
@@ -478,6 +493,7 @@ function EntityRenameFormControls({
   newName,
   normalizedRoot,
   scanning,
+  applying,
   canPreview,
   onOldNameChange,
   onNewNameChange,
@@ -487,12 +503,14 @@ function EntityRenameFormControls({
   newName: string
   normalizedRoot: string
   scanning: boolean
+  applying: boolean
   canPreview: boolean
   onOldNameChange: (value: string) => void
   onNewNameChange: (value: string) => void
   onPreview: () => void
 }) {
   const { t } = useTranslation()
+  const inputsDisabled = scanning || applying
   return (
     <>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -503,6 +521,7 @@ function EntityRenameFormControls({
           <Input
             id="entity-rename-old-name"
             data-testid="entity-rename-old-input"
+            disabled={inputsDisabled}
             value={oldName}
             onChange={(e) => onOldNameChange(e.target.value)}
             placeholder={t("novel.entityRename.oldNamePlaceholder")}
@@ -515,6 +534,7 @@ function EntityRenameFormControls({
           <Input
             id="entity-rename-new-name"
             data-testid="entity-rename-new-input"
+            disabled={inputsDisabled}
             value={newName}
             onChange={(e) => onNewNameChange(e.target.value)}
             placeholder={t("novel.entityRename.newNamePlaceholder")}
@@ -582,6 +602,7 @@ function EntityRenameDialogFooter({
       <Button
         type="button"
         variant="outline"
+        disabled={applying}
         data-testid="entity-rename-close-btn"
         onClick={onClose}
       >
@@ -602,6 +623,21 @@ function EntityRenameDialogFooter({
   )
 }
 
+function validateRenamePreviewArgs(
+  normalizedRoot: string,
+  trimmedOld: string,
+  trimmedNew: string,
+  t: (key: string) => string,
+): RenameErrorState | null {
+  if (!normalizedRoot) {
+    return { message: t("novel.entityRename.noProjectError"), guidance: null }
+  }
+  if (!trimmedOld || !trimmedNew || trimmedOld === trimmedNew) {
+    return { message: t("novel.entityRename.sameNameError"), guidance: null }
+  }
+  return null
+}
+
 export function EntityRenameDialog({
   open,
   onOpenChange,
@@ -619,10 +655,22 @@ export function EntityRenameDialog({
   const [scanTruncated, setScanTruncated] = useState(false)
   const [applySummary, setApplySummary] = useState<EntityRenameApplySummary | null>(null)
   const [errorState, setErrorState] = useState<RenameErrorState | null>(null)
+  const scanSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      scanSeqRef.current += 1
+    }
+  }, [])
 
   const normalizedRoot = normalizePath(projectPath.trim())
 
   useEffect(() => {
+    scanSeqRef.current += 1
+    setScanning(false)
     if (!open) return
     setOldName(initialOldName)
     setNewName("")
@@ -641,29 +689,23 @@ export function EntityRenameDialog({
   const canApply = Boolean(preview && preview.fileChanges.length > 0 && !scanning && !applying)
 
   async function handlePreview() {
-    if (!normalizedRoot) {
-      setErrorState({
-        message: t("novel.entityRename.noProjectError"),
-        guidance: null,
-      })
+    const validationError = validateRenamePreviewArgs(normalizedRoot, trimmedOld, trimmedNew, t)
+    if (validationError) {
+      setErrorState(validationError)
       return
     }
-    if (!trimmedOld || !trimmedNew || trimmedOld === trimmedNew) {
-      setErrorState({
-        message: t("novel.entityRename.sameNameError"),
-        guidance: null,
-      })
-      return
-    }
+    const seq = ++scanSeqRef.current
     setScanning(true)
     setErrorState(null)
     setApplySummary(null)
     try {
       const scan = await executeRenamePreviewScan(normalizedRoot, trimmedOld, trimmedNew)
+      if (!mountedRef.current || seq !== scanSeqRef.current) return
       setPreview(scan.bundle)
       setScanSkippedCount(scan.skippedCount)
       setScanTruncated(scan.truncated)
     } catch (err) {
+      if (!mountedRef.current || seq !== scanSeqRef.current) return
       logger.warn("EntityRenameDialog", "preview scan failed", { error: toErrorMessage(err) })
       setPreview(null)
       setErrorState({
@@ -671,32 +713,41 @@ export function EntityRenameDialog({
         guidance: resolveOperationErrorGuidance(t, err),
       })
     } finally {
-      setScanning(false)
+      if (mountedRef.current && seq === scanSeqRef.current) {
+        setScanning(false)
+      }
     }
   }
 
   async function handleApply() {
-    if (!preview || preview.fileChanges.length === 0) return
+    if (!preview || preview.fileChanges.length === 0 || applying) return
     setApplying(true)
     setErrorState(null)
     try {
       const summary = await applyPreviewWithAtomicWrites(preview, normalizedRoot, scanSkippedCount)
+      if (!mountedRef.current) return
       setApplySummary(summary)
       setPreview(null)
       onRenamed?.(summary)
     } catch (err) {
+      if (!mountedRef.current) return
       logger.warn("EntityRenameDialog", "apply rename failed", { error: toErrorMessage(err) })
       setErrorState({
         message: formatOperationError(t, err, t("novel.entityRename.applyFailedPrefix")),
         guidance: resolveOperationErrorGuidance(t, err),
       })
     } finally {
-      setApplying(false)
+      if (mountedRef.current) setApplying(false)
     }
   }
 
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && applying) return
+    onOpenChange(nextOpen)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         data-testid="entity-rename-dialog"
         className="flex max-h-[min(86dvh,720px)] flex-col overflow-hidden sm:max-w-2xl"
@@ -708,9 +759,10 @@ export function EntityRenameDialog({
             newName={newName}
             normalizedRoot={normalizedRoot}
             scanning={scanning}
+            applying={applying}
             canPreview={canPreview}
-            onOldNameChange={(value) => { setOldName(value); setPreview(null) }}
-            onNewNameChange={(value) => { setNewName(value); setPreview(null) }}
+            onOldNameChange={(value) => { scanSeqRef.current += 1; setOldName(value); setPreview(null) }}
+            onNewNameChange={(value) => { scanSeqRef.current += 1; setNewName(value); setPreview(null) }}
             onPreview={() => { void handlePreview() }}
           />
           {errorState ? <RenameErrorBanner errorState={errorState} /> : null}
@@ -727,7 +779,7 @@ export function EntityRenameDialog({
         <EntityRenameDialogFooter
           canApply={canApply}
           applying={applying}
-          onClose={() => onOpenChange(false)}
+          onClose={() => handleDialogOpenChange(false)}
           onApply={() => { void handleApply() }}
         />
       </DialogContent>

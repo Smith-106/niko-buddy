@@ -58,10 +58,16 @@ describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
 
   it("ui_navigate：支持查看当前视图、按域列举视图、跳转视图与项目内文件打开，拒绝非法视图与越界路径", async () => {
     let activeView: AppActiveView = "mainControl"
+    let activeSettingsCategory: import("@/types/app-config").SettingsCategoryId | null = null
     let selectedFile: string | null = null
     const setActiveView = vi.fn((next: AppActiveView) => {
       activeView = next
     })
+    const setActiveSettingsCategory = vi.fn(
+      (next: import("@/types/app-config").SettingsCategoryId | null) => {
+        activeSettingsCategory = next
+      },
+    )
     const setSelectedFile = vi.fn((next: string | null) => {
       selectedFile = next
     })
@@ -69,8 +75,10 @@ describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
       getState: () => ({
         project: { id: "p1", name: "demo", path: "C:/books/demo" },
         activeView,
+        activeSettingsCategory,
         selectedFile,
         setActiveView,
+        setActiveSettingsCategory,
         setSelectedFile,
         bumpDataVersion: vi.fn(),
       }),
@@ -88,6 +96,26 @@ describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
     const navRaw = await tool.execute({ action: "open_view", view: "sceneBeats" })
     expect((JSON.parse(navRaw) as { navigatedTo?: string }).navigatedTo).toBe("sceneBeats")
     expect(setActiveView).toHaveBeenCalledWith("sceneBeats")
+
+    const settingsNavRaw = await tool.execute({
+      action: "open_view",
+      view: "settings",
+      settingsCategory: "external-control",
+    })
+    expect(JSON.parse(settingsNavRaw)).toMatchObject({
+      ok: true,
+      navigatedTo: "settings",
+      settingsCategory: "external-control",
+    })
+    expect(setActiveView).toHaveBeenCalledWith("settings")
+    expect(setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
+
+    const invalidCatRaw = await tool.execute({
+      action: "open_view",
+      view: "settings",
+      settingsCategory: "nonexistent-tab",
+    })
+    expect(invalidCatRaw).toContain("未知设置分区")
 
     const invalidViewRaw = await tool.execute({ action: "open_view", view: "nonexistentView" })
     expect(invalidViewRaw).toContain("错误")

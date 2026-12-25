@@ -28,7 +28,7 @@ import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 // barrels (@/lib/novel/governance or @/lib/novel/pipeline) pulls heavy graphs
 // (e.g. accept-draft-with-ingest / draft-manager / openkb-linter) into the deferred path.
 import { assertInvariantsNotDisabled, pickInvariantOverrides, sanitizeJournalTtlMs } from "@/lib/novel/kernel"
-import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } from "@/commands/fs"
+import { createDirectory, readFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import {
   isOsVaultAvailable,
   migrateConfigSecrets,
@@ -385,7 +385,7 @@ export async function saveSourceWatchConfig(config: SourceWatchConfig, projectId
   await store.save()
   if (projectPath) {
     try {
-      await writeFile(sourceWatchConfigFilePath(projectPath), JSON.stringify(normalized, null, 2))
+      await writeFileAtomic(sourceWatchConfigFilePath(projectPath), JSON.stringify(normalized, null, 2))
     } catch (err) {
       logger.warn("ProjectStore", "saveSourceWatchConfig file write failed", { error: toErrorMessage(err) })
     }
@@ -522,7 +522,7 @@ export async function saveRevisionFeedbackWindowConfig(
   await store.set(REVISION_FEEDBACK_WINDOW_CONFIG_KEY, config)
   if (projectPath) {
     try {
-      await writeFile(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
+      await writeFileAtomic(revisionFeedbackConfigFilePath(projectPath), JSON.stringify(config, null, 2))
     } catch (err) {
       logger.warn("ProjectStore", "saveRevisionFeedbackWindowConfig file write failed", { error: toErrorMessage(err) })
     }
@@ -609,7 +609,7 @@ export async function saveNovelConfig(
       if (options?.strictFileWrite) {
         throw err
       }
-      // 兼容缺省调用：非严格模式允许文件写失败时保留 store 持久化
+      logger.warn("ProjectStore", "saveNovelConfig file write failed (non-strict fallback)", { error: toErrorMessage(err) })
     }
   }
 }

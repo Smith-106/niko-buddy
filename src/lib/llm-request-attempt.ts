@@ -278,12 +278,14 @@ export interface BrowserFallbackParams {
   capacityLimit?: number
   signal?: AbortSignal
   combinedSignal?: AbortSignal
+  streamIdleSignal?: AbortSignal
+  combineAbortSignals?: (a: AbortSignal, b: AbortSignal) => AbortSignal
   slotHandle: SlotHandle
   onError: (error: Error) => void
   makeRequestCancelledError: () => Error
 }
 
-/** 经 SSRF 白名单校验后的浏览器 fetch 回退，成功后保留并发槽至流结束。 */
+/** 经 SSRF 白名单校验后的浏览器 fetch 回退，成功后保留并发槽至流结束，并合并空闲超时信号（BZ-08）。 */
 export async function fetchWithBrowserFallback(
   params: BrowserFallbackParams,
   requestInit: RequestInit,
@@ -293,8 +295,13 @@ export async function fetchWithBrowserFallback(
     const guardedBrowserFetch = getGuardedBrowserFetch()
     if (!guardedBrowserFetch) return null
     releaseSlotHandle(params.slotHandle)
+    const baseSignal = requestInit.signal ?? params.combinedSignal ?? params.signal
+    const effectiveSignal =
+      params.streamIdleSignal && baseSignal && params.combineAbortSignals
+        ? params.combineAbortSignals(baseSignal, params.streamIdleSignal)
+        : (baseSignal ?? params.streamIdleSignal)
     const fallbackRaw = params.capacityLimit
-      ? await acquireEndpointSlot(params.url, params.capacityLimit, params.combinedSignal ?? params.signal, params.makeRequestCancelledError)
+      ? await acquireEndpointSlot(params.url, params.capacityLimit, effectiveSignal, params.makeRequestCancelledError)
       : null
     let released = false
     const releaseOnce = () => {
@@ -303,7 +310,10 @@ export async function fetchWithBrowserFallback(
       fallbackRaw?.()
     }
     try {
-      const fallbackRes = await guardedBrowserFetch(params.url, requestInit)
+      const fallbackRes = await guardedBrowserFetch(
+        params.url,
+        effectiveSignal ? { ...requestInit, signal: effectiveSignal } : requestInit,
+      )
       if (fallbackRes.ok) {
         if (fallbackRaw) params.slotHandle.release = releaseOnce
         return fallbackRes

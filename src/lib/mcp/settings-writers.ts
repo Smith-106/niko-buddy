@@ -17,16 +17,50 @@
  * 没有写入器，就是登记错了——`assertWritersCoverWritableKeys` 会在模块加载时炸。
  */
 
+import i18n from "@/i18n"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
+  saveActivePresetId,
   saveAiChatModel,
+  saveAiWorkflowMode,
   saveDefaultLlmModel,
+  saveLanguage,
+  saveNovelMode,
+  saveOutputLanguage,
   saveTheme,
   saveUiFontSizeScale,
 } from "@/lib/project-store"
 import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { OutputLanguage } from "@/types/app-config"
 
 import { SETTINGS_CATALOG, SETTINGS_BY_KEY, type SettingsEntry } from "./settings-catalog"
+
+function persistLocalStorageSafe(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value)
+    }
+  } catch (err) {
+    logger.warn("mcp:settings-writers", "persistLocalStorageSafe failed", {
+      key,
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+function readLocalStorageSafe(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null
+  } catch (err) {
+    logger.warn("mcp:settings-writers", "readLocalStorageSafe failed", {
+      key,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
 
 /** 单个键的读/写实现。`write` 返回**落盘后**的实际值（可能与传入不同，如钳制）。 */
 export interface SettingWriter {
@@ -98,6 +132,77 @@ const WRITERS: ReadonlyMap<string, SettingWriter> = new Map<string, SettingWrite
     },
   ],
   [
+    "niko-buddy-usage-guide-prompt-dismissed",
+    {
+      read: () => readLocalStorageSafe("niko-buddy-usage-guide-prompt-dismissed") === "1",
+      write: async (value) => {
+        const dismissed = asBoolean(value)
+        persistLocalStorageSafe("niko-buddy-usage-guide-prompt-dismissed", dismissed ? "1" : "0")
+        return dismissed
+      },
+    },
+  ],
+  [
+    "lk-graph-label-display-mode",
+    {
+      read: () => getWikiStorePort().getState().graphLabelDisplayMode ?? "all",
+      write: async (value) => {
+        const mode = asString(value)
+        persistLocalStorageSafe("lk-graph-label-display-mode", mode)
+        getWikiStorePort().getState().setGraphLabelDisplayMode?.(mode)
+        return getWikiStorePort().getState().graphLabelDisplayMode ?? mode
+      },
+    },
+  ],
+  [
+    "lk-graph-edge-color",
+    {
+      read: () => getWikiStorePort().getState().graphEdgeColorHex ?? "#7f8ea3",
+      write: async (value) => {
+        const hex = asString(value)
+        persistLocalStorageSafe("lk-graph-edge-color", hex)
+        getWikiStorePort().getState().setGraphEdgeColorHex?.(hex)
+        return getWikiStorePort().getState().graphEdgeColorHex ?? hex
+      },
+    },
+  ],
+  [
+    "lk-graph-edge-strength-v2",
+    {
+      read: () => getWikiStorePort().getState().graphEdgeStrengthPercent ?? 100,
+      write: async (value) => {
+        const pct = asNumber(value)
+        persistLocalStorageSafe("lk-graph-edge-strength-v2", String(pct))
+        getWikiStorePort().getState().setGraphEdgeStrengthPercent?.(pct)
+        return getWikiStorePort().getState().graphEdgeStrengthPercent ?? pct
+      },
+    },
+  ],
+  [
+    "lk-graph-edge-style",
+    {
+      read: () => getWikiStorePort().getState().graphEdgeStyle ?? "curve",
+      write: async (value) => {
+        const style = asString(value)
+        persistLocalStorageSafe("lk-graph-edge-style", style)
+        getWikiStorePort().getState().setGraphEdgeStyle?.(style)
+        return getWikiStorePort().getState().graphEdgeStyle ?? style
+      },
+    },
+  ],
+  [
+    "lk-graph-edge-labels-always",
+    {
+      read: () => getWikiStorePort().getState().graphEdgeLabelsAlwaysVisible ?? false,
+      write: async (value) => {
+        const always = asBoolean(value)
+        persistLocalStorageSafe("lk-graph-edge-labels-always", always ? "true" : "false")
+        getWikiStorePort().getState().setGraphEdgeLabelsAlwaysVisible?.(always)
+        return getWikiStorePort().getState().graphEdgeLabelsAlwaysVisible ?? always
+      },
+    },
+  ],
+  [
     "theme",
     {
       read: () => getWikiStorePort().getState().theme,
@@ -108,6 +213,56 @@ const WRITERS: ReadonlyMap<string, SettingWriter> = new Map<string, SettingWrite
         // 只改 store 不改 DOM 等于没生效——applyTheme 才是让界面真正换肤的那一步。
         applyTheme(theme)
         return getWikiStorePort().getState().theme
+      },
+    },
+  ],
+  [
+    "language",
+    {
+      read: () => (i18n.language?.startsWith("en") ? "en" : "zh"),
+      write: async (value) => {
+        const lang = asString(value)
+        await saveLanguage(lang)
+        await i18n.changeLanguage(lang)
+        return i18n.language?.startsWith("en") ? "en" : "zh"
+      },
+    },
+  ],
+  [
+    "outputLanguage",
+    {
+      read: () => getWikiStorePort().getState().outputLanguage,
+      write: async (value) => {
+        const lang = asString(value) as OutputLanguage
+        const projectId = getWikiStorePort().getState().project?.id
+        await saveOutputLanguage(lang, projectId)
+        getWikiStorePort().getState().setOutputLanguage?.(lang)
+        return getWikiStorePort().getState().outputLanguage
+      },
+    },
+  ],
+  [
+    "aiWorkflowMode",
+    {
+      read: () => getWikiStorePort().getState().aiWorkflowMode ?? "standard",
+      write: async (value) => {
+        const mode = asString(value) as AiWorkflowMode
+        await saveAiWorkflowMode(mode)
+        getWikiStorePort().getState().setAiWorkflowMode?.(mode)
+        return getWikiStorePort().getState().aiWorkflowMode ?? mode
+      },
+    },
+  ],
+  [
+    "novelMode",
+    {
+      read: () => getWikiStorePort().getState().novelMode,
+      write: async (value) => {
+        const enabled = asBoolean(value)
+        const projectId = getWikiStorePort().getState().project?.id
+        await saveNovelMode(enabled, projectId)
+        getWikiStorePort().getState().setNovelMode?.(enabled)
+        return getWikiStorePort().getState().novelMode
       },
     },
   ],
@@ -135,6 +290,19 @@ const WRITERS: ReadonlyMap<string, SettingWriter> = new Map<string, SettingWrite
       },
     },
   ],
+  [
+    "activePresetId",
+    {
+      read: () => getWikiStorePort().getState().activePresetId ?? "",
+      write: async (value) => {
+        const raw = asString(value).trim()
+        const normalized = raw.length > 0 ? raw : null
+        await saveActivePresetId(normalized)
+        getWikiStorePort().getState().setActivePresetId?.(normalized)
+        return getWikiStorePort().getState().activePresetId ?? ""
+      },
+    },
+  ],
 ])
 
 /** 取某个键的写入器；未注册返回 `null`（调用方据此拒绝）。 */
@@ -151,22 +319,34 @@ export class SettingsValidationError extends Error {}
  * **越界一律拒绝，不静默钳制**：钳制会让调用方以为自己写成功了，实际落盘的是
  * 另一个值——那是最难查的一类不一致。宁可报错。
  */
+function validateNumberSetting(entry: SettingsEntry, value: unknown): void {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new SettingsValidationError(`${entry.key} 需要有限数字，收到 ${JSON.stringify(value)}`)
+  }
+  if (entry.min !== undefined && value < entry.min) {
+    throw new SettingsValidationError(`${entry.key} 不得小于 ${entry.min}，收到 ${value}`)
+  }
+  if (entry.max !== undefined && value > entry.max) {
+    throw new SettingsValidationError(`${entry.key} 不得大于 ${entry.max}，收到 ${value}`)
+  }
+}
+
+function validateStringSetting(entry: SettingsEntry, value: unknown): void {
+  if (typeof value !== "string") {
+    throw new SettingsValidationError(`${entry.key} 需要字符串，收到 ${JSON.stringify(value)}`)
+  }
+  if (entry.pattern && !new RegExp(entry.pattern).test(value)) {
+    throw new SettingsValidationError(
+      `${entry.key} 格式不符合要求（需匹配 ${entry.pattern}），收到 ${JSON.stringify(value)}`,
+    )
+  }
+}
+
 export function validateValue(entry: SettingsEntry, value: unknown): void {
   switch (entry.kind) {
-    case "number": {
-      if (typeof value !== "number" || !Number.isFinite(value)) {
-        throw new SettingsValidationError(
-          `${entry.key} 需要有限数字，收到 ${JSON.stringify(value)}`,
-        )
-      }
-      if (entry.min !== undefined && value < entry.min) {
-        throw new SettingsValidationError(`${entry.key} 不得小于 ${entry.min}，收到 ${value}`)
-      }
-      if (entry.max !== undefined && value > entry.max) {
-        throw new SettingsValidationError(`${entry.key} 不得大于 ${entry.max}，收到 ${value}`)
-      }
+    case "number":
+      validateNumberSetting(entry, value)
       return
-    }
     case "boolean": {
       if (typeof value !== "boolean") {
         throw new SettingsValidationError(
@@ -199,14 +379,9 @@ export function validateValue(entry: SettingsEntry, value: unknown): void {
       }
       return
     }
-    case "string": {
-      if (typeof value !== "string") {
-        throw new SettingsValidationError(
-          `${entry.key} 需要字符串，收到 ${JSON.stringify(value)}`,
-        )
-      }
+    case "string":
+      validateStringSetting(entry, value)
       return
-    }
   }
 }
 

@@ -23,6 +23,7 @@ import {
   ALL_STEWARD_COVERED_VIEWS,
   STEWARD_VIEW_CAPABILITY_MAP,
   createMainControlStewardTools,
+  isValidSettingsCategory,
   isValidStewardView,
   redactSecretFields,
   type MainControlStewardToolName,
@@ -67,6 +68,7 @@ export function isStewardStateOp(op: string): op is StewardStateOp {
 export interface StewardNavigateReceipt {
   action: "open_view" | "open_file"
   view?: string
+  settingsCategory?: string
   filePath?: string
   timestamp: number
 }
@@ -411,26 +413,44 @@ function sanitizeAndValidateParams(
 
   // 硬红线 5：ui.navigate 校验合法视图名或非空路径
   if (op === "steward-ui-navigate") {
-    if (action === "open_view") {
-      const view = typeof cleaned.view === "string" ? cleaned.view.trim() : ""
-      if (!view || !isValidStewardView(view)) {
-        throw new Error(
-          `ui.navigate(open_view) 收到未知或受限视图「${view || "(空)"}」；请先调用 ui.list_views 查询合法视图`,
-        )
-      }
-      cleaned.view = view
-    } else if (action === "open_file") {
-      const safeFilePath = normalizeSafeRelativePath(cleaned.filePath)
-      if (!safeFilePath) {
-        throw new Error(
-          "ui.navigate(open_file) 路径非法（仅允许项目内相对路径，禁止绝对路径、盘符、控制字符或 `..` 遍历）",
-        )
-      }
-      cleaned.filePath = safeFilePath
-    }
+    validateStewardNavigateParams(action, cleaned)
   }
 
   return cleaned
+}
+
+function validateStewardNavigateParams(
+  action: string,
+  cleaned: Record<string, unknown>,
+): void {
+  if (action === "open_view") {
+    const view = typeof cleaned.view === "string" ? cleaned.view.trim() : ""
+    if (!view || !isValidStewardView(view)) {
+      throw new Error(
+        `ui.navigate(open_view) 收到未知或受限视图「${view || "(空)"}」；请先调用 ui.list_views 查询合法视图`,
+      )
+    }
+    cleaned.view = view
+    if (cleaned.settingsCategory !== undefined) {
+      const rawCategory =
+        typeof cleaned.settingsCategory === "string" ? cleaned.settingsCategory.trim() : ""
+      if (!rawCategory) {
+        delete cleaned.settingsCategory
+      } else if (!isValidSettingsCategory(rawCategory)) {
+        throw new Error(`ui.navigate(open_view) 收到未知设置分区「${rawCategory}」`)
+      } else {
+        cleaned.settingsCategory = rawCategory
+      }
+    }
+  } else if (action === "open_file") {
+    const safeFilePath = normalizeSafeRelativePath(cleaned.filePath)
+    if (!safeFilePath) {
+      throw new Error(
+        "ui.navigate(open_file) 路径非法（仅允许项目内相对路径，禁止绝对路径、盘符、控制字符或 `..` 遍历）",
+      )
+    }
+    cleaned.filePath = safeFilePath
+  }
 }
 
 function parseStewardToolOutput(rawOutput: string, op: StewardStateOp, action: string): unknown {
@@ -594,6 +614,9 @@ export async function runStewardBridgeRequest(
     emit({
       action: action as "open_view" | "open_file",
       ...(typeof cleaned.view === "string" ? { view: cleaned.view } : {}),
+      ...(typeof cleaned.settingsCategory === "string"
+        ? { settingsCategory: cleaned.settingsCategory }
+        : {}),
       ...(typeof cleaned.filePath === "string" ? { filePath: cleaned.filePath } : {}),
       timestamp: Date.now(),
     })

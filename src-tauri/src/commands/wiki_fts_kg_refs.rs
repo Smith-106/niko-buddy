@@ -12,8 +12,8 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::wiki_fts::{
-    bump_write_gen_and_evict, ensure_schema, init_write_connection, unix_timestamp_secs,
-    wiki_fts_lock_key, wiki_fts_write_lock, with_read_only_conn,
+    bump_write_gen_and_evict, ensure_schema, run_with_self_heal, unix_timestamp_secs,
+    wiki_fts_lock_key, wiki_fts_rebuild_locked_default, wiki_fts_write_lock, with_read_only_conn,
 };
 use crate::commands::wiki_paths::{resolve_wiki_root, wiki_fts_db_path_from_root};
 use crate::err_ctx::{lock_recover, ResultCtxExt};
@@ -34,6 +34,7 @@ pub struct ChunkKgRefInput {
 pub struct WikiUpsertChunkKgRefsResult {
     pub upserted: usize,
     pub replaced_docs: usize,
+    pub healed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,54 +121,65 @@ fn wiki_upsert_chunk_kg_refs_sync(
         return Ok(WikiUpsertChunkKgRefsResult {
             upserted: 0,
             replaced_docs: 0,
+            healed: false,
         });
     }
 
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
-    let mut conn = init_write_connection(&db_path)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .ctx("开启 chunk_kg_refs 写入事务失败")?;
-    ensure_schema(&tx)?;
-
-    for doc in &replace_docs {
-        tx.execute(
-            "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
-            params![doc],
-        )
-        .ctx("清理旧 chunk_kg_refs 失败")?;
-    }
-
     let now = unix_timestamp_secs();
-    {
-        let mut insert_stmt = tx
-            .prepare_cached(
-                "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+    let ((), healed) = run_with_self_heal(&db_path, "chunk_kg_refs_upsert", |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .ctx("开启 chunk_kg_refs 写入事务失败")?;
+        ensure_schema(&tx)?;
+
+        for doc in &replace_docs {
+            tx.execute(
+                "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
+                params![doc],
             )
-            .ctx("准备 chunk_kg_refs 插入语句失败")?;
-        for (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id) in &normalized_rows {
-            insert_stmt
-                .execute(params![
-                    chunk_id,
-                    doc_rel_path,
-                    chapter_num,
-                    entity_id,
-                    edge_id,
-                    now
-                ])
-                .ctx("写入 chunk_kg_refs 失败")?;
+            .ctx("清理旧 chunk_kg_refs 失败")?;
+        }
+
+        {
+            let mut insert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO chunk_kg_refs(chunk_id, doc_rel_path, chapter_num, entity_id, edge_id, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .ctx("准备 chunk_kg_refs 插入语句失败")?;
+            for (chunk_id, doc_rel_path, chapter_num, entity_id, edge_id) in &normalized_rows {
+                insert_stmt
+                    .execute(params![
+                        chunk_id,
+                        doc_rel_path,
+                        chapter_num,
+                        entity_id,
+                        edge_id,
+                        now
+                    ])
+                    .ctx("写入 chunk_kg_refs 失败")?;
+            }
+        }
+
+        tx.commit().ctx("提交 chunk_kg_refs 写入事务失败")?;
+        Ok(())
+    })?;
+    if healed {
+        if let Err(err) = wiki_fts_rebuild_locked_default(project_path, &db_path, &lock_key) {
+            log::warn!(
+                "[wiki-fts] post-self-heal FTS rebuild after chunk_kg_refs upsert failed: {err}"
+            );
         }
     }
-
-    tx.commit().ctx("提交 chunk_kg_refs 写入事务失败")?;
     bump_write_gen_and_evict(&lock_key);
 
     Ok(WikiUpsertChunkKgRefsResult {
         upserted: normalized_rows.len(),
         replaced_docs: replace_docs.len(),
+        healed,
     })
 }
 
@@ -354,29 +366,39 @@ fn wiki_preview_delete_chunk_kg_refs_sync(
     let lock_key = wiki_fts_lock_key(&db_path);
     let write_lock = wiki_fts_write_lock(&db_path);
     let _write_guard = lock_recover(&write_lock);
-    let mut conn = init_write_connection(&db_path)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .ctx("开启 chunk_kg_refs 删除事务失败")?;
-    let preview = compute_delete_preview_on_conn(&tx, &target_docs, chapter_num)?;
-    if preview.lineage_available {
-        for doc in &target_docs {
-            tx.execute(
-                "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
-                params![doc],
-            )
-            .ctx("按 doc_rel_path 删除 chunk_kg_refs 失败")?;
+    let (preview, healed) = run_with_self_heal(&db_path, "chunk_kg_refs_delete", |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .ctx("开启 chunk_kg_refs 删除事务失败")?;
+        ensure_schema(&tx)?;
+        let preview = compute_delete_preview_on_conn(&tx, &target_docs, chapter_num)?;
+        if preview.lineage_available {
+            for doc in &target_docs {
+                tx.execute(
+                    "DELETE FROM chunk_kg_refs WHERE doc_rel_path = ?1",
+                    params![doc],
+                )
+                .ctx("按 doc_rel_path 删除 chunk_kg_refs 失败")?;
+            }
+            if let Some(ch) = chapter_num {
+                tx.execute(
+                    "DELETE FROM chunk_kg_refs WHERE chapter_num = ?1",
+                    params![ch],
+                )
+                .ctx("按 chapter_num 删除 chunk_kg_refs 失败")?;
+            }
         }
-        if let Some(ch) = chapter_num {
-            tx.execute(
-                "DELETE FROM chunk_kg_refs WHERE chapter_num = ?1",
-                params![ch],
-            )
-            .ctx("按 chapter_num 删除 chunk_kg_refs 失败")?;
+        tx.commit().ctx("提交 chunk_kg_refs 删除事务失败")?;
+        Ok(preview)
+    })?;
+    if healed {
+        if let Err(err) = wiki_fts_rebuild_locked_default(project_path, &db_path, &lock_key) {
+            log::warn!(
+                "[wiki-fts] post-self-heal FTS rebuild after chunk_kg_refs delete failed: {err}"
+            );
         }
     }
-    tx.commit().ctx("提交 chunk_kg_refs 删除事务失败")?;
-    if preview.lineage_available {
+    if preview.lineage_available || healed {
         bump_write_gen_and_evict(&lock_key);
     }
     Ok(preview)
@@ -1064,12 +1086,6 @@ mod tests {
         let lock_key = wiki_fts_lock_key(&db_path);
         bump_write_gen_and_evict(&lock_key);
         fs::write(&db_path, b"not a valid sqlite database file").expect("corrupt db");
-        assert!(wiki_upsert_chunk_kg_refs_sync(
-            &proj,
-            Some(vec!["chapters/chapter-001.md".into()]),
-            vec![],
-        )
-        .is_err());
         let corrupt_preview = wiki_preview_delete_chunk_kg_refs_sync(
             &proj,
             vec!["chapters/chapter-001.md".into()],
@@ -1080,18 +1096,30 @@ mod tests {
             corrupt_preview.is_err() || !corrupt_preview.unwrap().lineage_available,
             "corrupt db read-only preview must either error or fail-closed"
         );
-        assert!(wiki_preview_delete_chunk_kg_refs_sync(
-            &proj,
-            vec!["chapters/chapter-001.md".into()],
-            Some(1),
-            Some(true),
-        )
-        .is_err());
         let corrupt_scoped = wiki_query_scoped_kg_ids_sync(&proj, Some(1), None);
         assert!(
             corrupt_scoped.is_err() || !corrupt_scoped.unwrap().lineage_available,
             "corrupt db read-only scoped query must either error or fail-closed"
         );
+        // RS-06: write paths quarantine corrupt SQLite DB and self-heal instead of staying broken.
+        assert!(wiki_upsert_chunk_kg_refs_sync(
+            &proj,
+            Some(vec!["chapters/chapter-001.md".into()]),
+            vec![],
+        )
+        .is_ok());
+        bump_write_gen_and_evict(&lock_key);
+        fs::write(&db_path, b"not a valid sqlite database file").expect("corrupt db again");
+        let healed_apply = wiki_preview_delete_chunk_kg_refs_sync(
+            &proj,
+            vec!["chapters/chapter-001.md".into()],
+            Some(1),
+            Some(true),
+        )
+        .expect("apply_delete write path should self-heal corrupt sqlite");
+        assert!(!healed_apply.lineage_available);
+        assert!(healed_apply.removed_entity_ids.is_empty());
+        assert!(healed_apply.removed_edge_ids.is_empty());
 
         // 5) Locked app rejects all 3 Tauri commands
         let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
@@ -1225,5 +1253,56 @@ mod tests {
             serde_json::json!({"projectPath": proj, "docPaths": "bad"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn chunk_kg_refs_upsert_self_heals_corrupt_sqlite_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "niko-kg-refs-corrupt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join(".niko-buddy")).expect("mkdir .niko-buddy");
+        std::fs::create_dir_all(dir.join("wiki").join("chapters")).expect("mkdir wiki/chapters");
+        std::fs::write(
+            dir.join("wiki").join("chapters").join("ch1.md"),
+            "# 第一章\n\n主角启动了玄渊灵脉自愈验证装置。\n",
+        )
+        .expect("write wiki markdown");
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&dir).expect("grant");
+        let db_path = dir.join(".niko-buddy").join("wiki-fts.sqlite");
+        std::fs::write(&db_path, b"not-a-valid-sqlite-header-payload").expect("write corrupt");
+
+        let res = wiki_upsert_chunk_kg_refs_sync(
+            &dir.to_string_lossy(),
+            None,
+            vec![ChunkKgRefInput {
+                chunk_id: "c-heal-1".to_string(),
+                doc_rel_path: "chapters/ch1.md".to_string(),
+                chapter_num: Some(1),
+                entity_id: Some("ent-1".to_string()),
+                edge_id: None,
+            }],
+        )
+        .expect("upsert must self-heal corrupt sqlite");
+        assert_eq!(res.upserted, 1);
+        assert!(res.healed, "self-heal flag must be reported");
+
+        let conn = Connection::open(&db_path).expect("open healed sqlite");
+        let fts_docs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM wiki_docs", [], |r| r.get(0))
+            .expect("count wiki_docs");
+        assert_eq!(
+            fts_docs, 1,
+            "wiki_docs FTS index must be automatically rebuilt after self-heal"
+        );
+        let kg_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chunk_kg_refs", [], |r| r.get(0))
+            .expect("count chunk_kg_refs");
+        assert_eq!(
+            kg_rows, 1,
+            "chunk_kg_refs rows must survive post-self-heal FTS rebuild"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

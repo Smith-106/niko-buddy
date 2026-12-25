@@ -18,6 +18,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from "node:fs"
 import { join, dirname, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { runSizeRatchetCheck } from "./check-size-ratchet.mjs"
+import { runComplexityRatchetCheck } from "./check-complexity-ratchet.mjs"
 import { runV8IgnoreRatchetCheck } from "./check-v8-ignore-ratchet.mjs"
 import { runUxGuardsCheck } from "./check-ux-guards.mjs"
 import { runPanicGuardCheck } from "./check-panic-guard.mjs"
@@ -1678,6 +1679,19 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkComplexityRatchet() {
+    const report = runComplexityRatchetCheck(ROOT)
+    record(
+      "maintainability/complexity-ratchet",
+      report.ok,
+      report.ok
+        ? [
+            `圈复杂度棘轮通过：${report.summary.scannedFiles} 个生产文件 / ${report.summary.scannedFunctions} 个函数（基线复杂度 ${report.summary.baselineComplexity} 项、嵌套深度 ${report.summary.baselineMaxDepth} 项）`,
+          ]
+        : report.details,
+    )
+  }
+
   function checkV8IgnoreRatchet() {
     const report = runV8IgnoreRatchetCheck(ROOT)
     record(
@@ -1779,6 +1793,7 @@ export function main(argv = process.argv.slice(2)) {
     checkStatusJsonClosure,
     checkAtlasRatchet,
     checkSizeRatchet,
+    checkComplexityRatchet,
     checkV8IgnoreRatchet,
     checkUxGuards,
     checkPanicGuardCoverage,

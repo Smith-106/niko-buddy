@@ -490,7 +490,7 @@ function AcpAllroundCapabilityPills({
           type="button"
           onClick={onToggleOpsExpanded}
           data-testid="acp-cap-native-eco"
-          className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          className="inline-flex min-h-6 items-center gap-1 rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
         >
           <Package className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
           <span>
@@ -526,7 +526,7 @@ function AcpAllroundCapabilityPills({
           type="button"
           onClick={onToggleOpsExpanded}
           data-testid="acp-cap-extra-dirs"
-          className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary transition-colors hover:bg-primary/15"
+          className="inline-flex min-h-6 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary transition-colors hover:bg-primary/15"
         >
           <FolderPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>
@@ -612,7 +612,7 @@ export const AcpCapabilitiesStrip = memo(function AcpCapabilitiesStrip({
         type="button"
         onClick={onToggleOpsExpanded}
         data-testid="acp-cap-knowledge"
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+        className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
           kbReady
             ? "border-success/40 bg-success/10 text-success-foreground"
             : "border-border/60 bg-background/70 text-muted-foreground"
@@ -625,7 +625,7 @@ export const AcpCapabilitiesStrip = memo(function AcpCapabilitiesStrip({
         type="button"
         onClick={onOpenMcpSettings}
         data-testid="acp-cap-mcp"
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+        className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
           enableHttpMcp
             ? "border-primary/35 bg-primary/10 text-primary"
             : "border-warning/40 bg-warning/10 text-warning-foreground"
@@ -638,7 +638,7 @@ export const AcpCapabilitiesStrip = memo(function AcpCapabilitiesStrip({
         type="button"
         onClick={onOpenWebSearchSettings}
         data-testid="acp-cap-web"
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
+        className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 transition-colors hover:bg-muted/60 ${
           webReady
             ? "border-success/40 bg-success/10 text-success-foreground"
             : offlineMode || !enableHttpMcp

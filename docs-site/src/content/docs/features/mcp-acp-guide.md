@@ -9,13 +9,21 @@ Niko Buddy 坚持**本地优先与显式授权**原则：应用默认不暴露�
 
 ## 1. 本地 MCP 服务器（外部控制）
 
-- **默认关闭、按需开启**：进入「设置 → 外部控制（MCP）」，手动开启本地服务。服务仅绑定本机回环地址 `127.0.0.1`（默认端口 `45871`，可在设置中调整）。
+- **默认关闭、按需开启**：进入「设置 → 外部控制（MCP）」，手动开启本地服务。服务仅绑定本机回环地址 `127.0.0.1`（默认端口 `45871`，可在 UI、公开配置文件或启动参数中调整 `1024–65535`）。
+- **官方公开端口、CLI 与环境变量契约**（合规自动化无需篡改私有配置或模拟点击 UI）：
+  - **端口优先级**：CLI `--mcp-port <1024-65535>` > 环境变量 `NIKO_BUDDY_MCP_PORT` > 持久化文件 `app_data_dir/mcp-server-port.json`（JSON Schema：`{ "version": 1, "port": 45871 }`）> 默认端口 `45871`；始终仅绑 `127.0.0.1`。
+  - **显式自动启动**：支持 `--mcp-autostart` / `NIKO_BUDDY_MCP_AUTOSTART=1` 搭配 `--mcp-scope <read|settings|project>` / `NIKO_BUDDY_MCP_SCOPE`（严格禁止启动时授予 `full` 或 `auto`，且在应用锁锁定时自动跳过）。
+  - **官方管理面 MCP 工具**（`?profile=full-legacy` + `settings` 权限域）：
+    - `mcp.set_port`：事务性预绑定新端口、持久化 `mcp-server-port.json`、同步 Antigravity 配置并平滑释放旧监听（端口冲突时零中断回滚）。
+    - `mcp.sync_client_config`：服务端直读 OS 凭据库并原子同步 `~/.gemini/config/mcp_config.json`（仅返回脱敏指纹，零明文 Token 泄露）。
+    - `settings.set`：官方白名单开放 18 项即时生效设置（主题、字号、语言、输出语言、工作流模式、小说模式、模型/预设选择、专注/离线模式、图谱样式等，全量写入 `.novel/audit/external-writes.jsonl` 审计日志，严禁写入任何密钥凭据）。
+    - `ui.navigate`：支持按白名单切换 38+ 工作室视图、定位项目文件，并支持 `view="settings"` + `settingsCategory` 直达指定设置分区（如 `external-control`、`llm`、`interface`、`novel`）。
 - **Bearer Token 鉴权与四档权限**：
   - `read`：只读查询项目状态、章节、正史与 51 篇写作技能手册（默认推荐）。
-  - `settings`：允许读写配置项。
+  - `settings`：允许读写官方白名单配置项并调用 `mcp.set_port` / `mcp.sync_client_config`。
   - `project`：允许写入草稿区与触发门控/管线（仍受 Draft-first 边界约束）。
   - `full`：仅允许逐会话显式授权，且可随时一键吊销；所有直写操作均带原子快照与 `undo_last` 回滚保护。
-- **兼容客户端**：支持标准 MCP `2025-06-18` 协议，可接入 Claude Code、Cursor、Antigravity 等外部 MCP 客户端；全量注册 **105 项工具**（四档可见域：`writer-sub` 90 / `architect` 78 / `reviewer` 64 / `full-legacy` 105）。
+- **兼容客户端**：支持标准 MCP `2025-06-18` 协议，可接入 Claude Code、Cursor、Antigravity 等外部 MCP 客户端；全量注册 **112 项工具**（四档可见域：`writer-sub` 95 / `architect` 83 / `reviewer` 69 / `full-legacy` 112）。
 - **Compact 紧凑首屏曝光（`?compact=1`）与零 LLM 复合工具**：可在设置页开启 Compact 模式大幅缩减首屏 Schema 体积，并通过 `tools.describe` / `tools.invoke` 按需发现调用；同时内置单往返聚合（`workflow.prepare_chapter_bundle`、`review.audit_bundle`）、零 LLM Track L9 诊断与单调草稿回滚（`review.l9_diagnose`、`draft.rollback_if_regressed`）以及零 API Key 快照暂存（`snapshot.stage_candidate`）工具。
 - **60 秒 Token 热轮换宽限与通道隔离**：轮换 Bearer Token 时支持原地热切换与 60 秒平滑宽限窗，避免活跃客户端断连；内嵌 ACP 流量与外部客户端采用独立限流退避桶隔离。
 

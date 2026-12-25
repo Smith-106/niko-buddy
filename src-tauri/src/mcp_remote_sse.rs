@@ -916,6 +916,21 @@ pub(crate) fn close_legacy_sse_streams_for_server(server_id: &str) {
     }
 }
 
+/// 关闭全部活跃的远程 MCP legacy SSE 长连接（用于物理断网 Air-Gap 立即生效或停机清理）。
+pub(crate) fn close_all_legacy_sse_streams(reason: &str) {
+    let removed: Vec<LegacySseEntry> = {
+        let mut guard = legacy_streams();
+        let Some(map) = guard.as_mut() else {
+            return;
+        };
+        map.drain().map(|(_, entry)| entry).collect()
+    };
+    for entry in removed {
+        entry.alive.store(false, Ordering::Release);
+        close_legacy_state(&entry.state, reason.to_string());
+    }
+}
+
 pub(crate) fn has_legacy_sse_entry(stream_key: &str) -> bool {
     let guard = legacy_streams();
     guard

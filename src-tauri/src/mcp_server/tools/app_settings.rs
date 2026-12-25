@@ -44,6 +44,22 @@ impl crate::mcp_server::registry::McpTool for AppStatusTool {
                 "version": SERVER_VERSION,
                 "mode": mode,
                 "listen": format!("127.0.0.1:{}", ctx.port),
+                "port": ctx.port,
+                "endpoint": format!("http://127.0.0.1:{}/mcp", ctx.port),
+                "portSource": ctx.port_source().as_str(),
+                "officialConfig": {
+                    "portConfigFile": crate::mcp_server::MCP_SERVER_PORT_FILENAME,
+                    "envVars": [
+                        crate::mcp_server::ENV_MCP_PORT,
+                        crate::mcp_server::ENV_MCP_AUTOSTART,
+                        crate::mcp_server::ENV_MCP_SCOPE
+                    ],
+                    "cliFlags": [
+                        crate::mcp_server::CLI_FLAG_MCP_PORT,
+                        crate::mcp_server::CLI_FLAG_MCP_AUTOSTART,
+                        crate::mcp_server::CLI_FLAG_MCP_SCOPE
+                    ]
+                },
                 // 只读档 = 没有任何写能力；其余档虽非只读，也不等于有直写正文
                 // 权限（那仍是 `full` 的逐会话授权），故同时回 `scope` 让人看清。
                 "readOnly": scope == SessionScope::Read,

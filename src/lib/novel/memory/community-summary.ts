@@ -223,7 +223,7 @@ export async function generateSingleCommunitySummary(
   llmConfig: LlmConfig,
   /** ISS-20260724-004 (ROOT-C): optional caller signal for cascade-cancel */
   signal?: AbortSignal,
-  options?: { projectPath?: string; novelConfig?: NovelConfig },
+  options?: { projectPath?: string; novelConfig?: NovelConfig; traceRunId?: string },
 ): Promise<string> {
   // 收集成员节点内容（前 500 字/节点，最多 10 个节点）
   const topMembers = members
@@ -327,7 +327,14 @@ ${memberContents.join("\n\n")}
   const communitySignal = signal
     ? combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
     : AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
-  await streamChatManaged(llmConfig, messages, callbacks, communitySignal, undefined, { source: "CommunitySummary" })
+  await streamChatManaged(
+    llmConfig,
+    messages,
+    callbacks,
+    communitySignal,
+    options?.traceRunId ? { traceRunId: options.traceRunId } : undefined,
+    { source: "CommunitySummary" },
+  )
   if (streamError) throw streamError
 
   return result.trim() || `社区 ${community.id}：包含 ${community.nodeCount} 个节点（${community.topNodes.join("、")}）。`
@@ -478,6 +485,44 @@ const communitySummaryCache = new Map<string, string>()
 // Per-project tracking scopes each clear to that project's cacheKey prefix.
 const lastProjectFreshnessKeyByProject = new Map<string, string>()
 
+async function collectRelevantCommunityLines(params: {
+  pp: string
+  relevant: readonly { community: CommunityInfo; hitCount: number }[]
+  nodesByCommunity: ReadonlyMap<number, GraphNode[]>
+  summaryLlmConfig: LlmConfig
+  novelConfigResolved: NovelConfig
+  options?: { signal?: AbortSignal; traceRunId?: string }
+}): Promise<string[]> {
+  const { pp, relevant, nodesByCommunity, summaryLlmConfig, novelConfigResolved, options } = params
+  const lines: string[] = []
+  for (const { community } of relevant) {
+    if (options?.signal?.aborted) break
+    const cacheKey = `${pp}:${community.id}`
+    let summary = communitySummaryCache.get(cacheKey)
+    if (summary === undefined) {
+      const members = nodesByCommunity.get(community.id) ?? []
+      if (members.length === 0) continue
+      try {
+        summary = await generateSingleCommunitySummary(community, members, summaryLlmConfig, options?.signal, {
+          projectPath: pp,
+          novelConfig: novelConfigResolved,
+          traceRunId: options?.traceRunId,
+        })
+        communitySummaryCache.set(cacheKey, summary)
+      } catch (err) {
+        // Non-blocking: skip this community, keep others.
+        logger.warn("CommunitySummary", `生成社区 ${community.id} 摘要失败`, { error: toErrorMessage(err) })
+        continue
+      }
+    }
+    /* v8 ignore next -- skip communities whose generated summary is empty */
+    if (summary) {
+      lines.push(`- 【社区摘要·社区${community.id}】: ${summary.slice(0, 400)}`)
+    }
+  }
+  return lines
+}
+
 export async function generateCommunitySummariesForChapter(
   projectPath: string,
   task: string,
@@ -485,6 +530,7 @@ export async function generateCommunitySummariesForChapter(
   llmConfig: LlmConfig,
   topK: number = 3,
   novelConfig?: NovelConfig,
+  options?: { signal?: AbortSignal; traceRunId?: string },
 ): Promise<string> {
   const pp = normalizePath(projectPath)
   const novelConfigResolved = novelConfig ?? getWikiStorePort().getState().novelConfig
@@ -546,30 +592,14 @@ export async function generateCommunitySummariesForChapter(
     if (relevant.length === 0) return ""
 
     const summaryLlmConfig = resolveNovelModel(llmConfig, novelConfigResolved, "summary")
-    const lines: string[] = []
-    for (const { community } of relevant) {
-      const cacheKey = `${pp}:${community.id}`
-      let summary = communitySummaryCache.get(cacheKey)
-      if (summary === undefined) {
-        const members = nodesByCommunity.get(community.id) ?? []
-        if (members.length === 0) continue
-        try {
-          summary = await generateSingleCommunitySummary(community, members, summaryLlmConfig, undefined, {
-            projectPath: pp,
-            novelConfig: novelConfigResolved,
-          })
-          communitySummaryCache.set(cacheKey, summary)
-        } catch (err) {
-          // Non-blocking: skip this community, keep others.
-          logger.warn("CommunitySummary", `生成社区 ${community.id} 摘要失败`, { error: toErrorMessage(err) })
-          continue
-        }
-      }
-      /* v8 ignore next -- skip communities whose generated summary is empty */
-      if (summary) {
-        lines.push(`- 【社区摘要·社区${community.id}】: ${summary.slice(0, 400)}`)
-      }
-    }
+    const lines = await collectRelevantCommunityLines({
+      pp,
+      relevant,
+      nodesByCommunity,
+      summaryLlmConfig,
+      novelConfigResolved,
+      options,
+    })
     return lines.join("\n")
   } catch {
     return ""

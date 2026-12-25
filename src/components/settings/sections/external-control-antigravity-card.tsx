@@ -1,7 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, Copy, Download, Loader2, RefreshCw, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -125,22 +125,22 @@ function AntigravitySingleProfileControls({
         >
           <option value="full-legacy">
             {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-              defaultValue: "Full legacy (105 tools · ?profile=full-legacy)",
+              defaultValue: "Full legacy (110 tools · ?profile=full-legacy)",
             })}
           </option>
           <option value="writer-sub">
             {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-              defaultValue: "Recommended: Writer compact (90 tools · ?profile=writer-sub)",
+              defaultValue: "Recommended: Writer compact (95 tools · ?profile=writer-sub)",
             })}
           </option>
           <option value="reviewer">
             {t("settings.sections.externalControl.antigravityProfileReviewer", {
-              defaultValue: "Reviewer (64 tools · ?profile=reviewer)",
+              defaultValue: "Reviewer (69 tools · ?profile=reviewer)",
             })}
           </option>
           <option value="architect">
             {t("settings.sections.externalControl.antigravityProfileArchitect", {
-              defaultValue: "Architect / outline (78 tools · ?profile=architect)",
+              defaultValue: "Architect / outline (83 tools · ?profile=architect)",
             })}
           </option>
         </select>
@@ -212,7 +212,7 @@ function AntigravityCompactModeToggle({
         >
           {t("settings.sections.externalControl.antigravityDualBloatWarning", {
             defaultValue:
-              "Dual-profile without Compact mode exposes 154 schemas (~129 KB) per turn. Enable Compact schema mode (?compact=1) to shrink to 30 core schemas (~36.9 KB, -71.5%) while preserving 100% tool access via tools.describe + tools.invoke.",
+              "Dual-profile without Compact mode exposes 164 schemas (~137 KB) per turn. Enable Compact schema mode (?compact=1) to shrink to 36 core schemas (~42 KB, -69%) while preserving 100% tool access via tools.describe + tools.invoke.",
           })}
         </p>
       ) : null}
@@ -385,10 +385,10 @@ function AntigravityProfileSnippetSection({
           <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
             {antigravityCompactMode
               ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
-                  defaultValue: "writer-sub (17/90) + reviewer (13/64)",
+                  defaultValue: "writer-sub (21/95) + reviewer (15/69)",
                 })
               : t("settings.sections.externalControl.antigravityDualBadge", {
-                  defaultValue: "writer-sub (90) + reviewer (64)",
+                  defaultValue: "writer-sub (95) + reviewer (69)",
                 })}
           </span>
           <span className="min-w-0 flex-1 leading-relaxed">
@@ -648,21 +648,39 @@ function ExternalControlWriterPluginRow({
 function AntigravitySchemeBHardeningSection() {
   const { t } = useTranslation()
   const [copiedKey, setCopiedKey] = useState<"allowlist" | "hook" | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const handleCopySnippet = useCallback((kind: "allowlist" | "hook", text: string) => {
     void navigator.clipboard
       ?.writeText(text)
       .then(() => {
+        if (!mountedRef.current) return
         setCopiedKey(kind)
-        window.setTimeout(() => {
-          setCopiedKey((prev) => (prev === kind ? null : prev))
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current)
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopiedKey(null)
         }, 1800)
       })
       .catch((err) => {
         logger.warn("ExternalControlAntigravityCard", "copy Scheme B snippet failed", {
           error: toErrorMessage(err),
         })
-        setCopiedKey(null)
+        if (mountedRef.current) setCopiedKey(null)
       })
   }, [])
 

@@ -91,6 +91,11 @@ export function getCachedChapterNumberFromMarkdown(content: string): number | nu
   return getOrComputeBounded(chapterNumberCache, content, () => extractChapterNumberFromMarkdown(content))
 }
 
+/** 判断路径是否为离开/关闭时需要刷盘的可编辑 Markdown 文件（章节或普通设定/大纲文档）。 */
+export function isFlushableMarkdownPath(path: string | null | undefined): path is string {
+  return Boolean(path && (isChapterPath(path) || getFileCategory(path) === "markdown"))
+}
+
 /** 清理待派发的防抖写盘定时器。 */
 export function clearPendingSaveTimer(saveTimerRef: RefObject<ReturnType<typeof setTimeout> | null>) {
   if (saveTimerRef.current) {
@@ -381,7 +386,7 @@ function prepareFileLoadTransition(
   if (adoptionSameFileRefresh) {
     clearPendingSaveTimer(params.saveTimerRef)
     params.setLoadedFilePath(null)
-  } else if (previousFile && previousFile !== params.selectedFile && isChapterPath(previousFile)) {
+  } else if (previousFile && previousFile !== params.selectedFile && isFlushableMarkdownPath(previousFile)) {
     if (previousRelocated) clearPendingSaveTimer(params.saveTimerRef)
     else void localRefs.flushChapterRef.current(previousFile, previousContent)
   }
@@ -590,7 +595,7 @@ export function useChapterLifecycleGuards(
     const writeOwner = writeOwnerRef.current
     return () => {
       const currentFile = localRefs.selectedFileRef.current
-      if (currentFile && isChapterPath(currentFile)) {
+      if (isFlushableMarkdownPath(currentFile)) {
         void localRefs.flushChapterRef.current(currentFile, localRefs.fileContentRef.current)
       }
       const waiters = loadingGuardWaitersRef.current
@@ -612,7 +617,7 @@ export function useChapterLifecycleGuards(
   useEffect(() => {
     const flush = () => {
       const currentFile = localRefs.selectedFileRef.current
-      if (currentFile && isChapterPath(currentFile)) {
+      if (isFlushableMarkdownPath(currentFile)) {
         void localRefs.flushChapterRef.current(currentFile, localRefs.fileContentRef.current)
       }
     }
@@ -634,6 +639,11 @@ export interface DebouncedSaveDiskGuard {
   clearDiskConflictForPath: (path: string) => void
 }
 
+export interface InFlightSaveRecord {
+  path: string
+  markdown: string
+}
+
 /** 创建 1s 防抖写盘回调（准入协调层并在失败时记录告警与提示用户）。 */
 export function useChapterDebouncedSave(
   params: Pick<
@@ -651,6 +661,8 @@ export function useChapterDebouncedSave(
   lastLoadedRef: RefObject<string>,
   selectedFileRef: RefObject<string | null>,
   diskGuard?: DebouncedSaveDiskGuard,
+  inFlightSaveRef?: RefObject<InFlightSaveRecord | null>,
+  onBackgroundSaveFailed?: (path: string, markdown: string, isDiskConflict: boolean) => void,
 ) {
   const {
     bumpDataVersion,
@@ -664,18 +676,25 @@ export function useChapterDebouncedSave(
     writeCoordinator,
   } = params
 
-  return useCallback((path: string, persistedMarkdown: string, observedSeq?: number) => {
+  return useCallback((path: string, persistedMarkdown: string, observedSeq?: number, immediate = false) => {
     clearPendingSaveTimer(saveTimerRef)
     const effectiveObservedSeq = observedSeq ?? observedSeqFor(path)
     if (writeCoordinator.wasRelocatedSince(path, effectiveObservedSeq)) return
     const intent = writeCoordinator.captureIntent("debounce-save", path, effectiveObservedSeq)
-    saveTimerRef.current = setTimeout(() => {
+    const isStillSelected = () =>
+      mountedRef.current
+      && selectedFileRef.current !== null
+      && normalizePath(selectedFileRef.current) === normalizePath(path)
+    const executeWrite = () => {
       saveTimerRef.current = null
       if (writeCoordinator.wasRelocatedSince(path, effectiveObservedSeq)) return
       const admission = writeCoordinator.admitMutation(intent, [path], async () => {
         if (diskGuard) {
           const safe = await diskGuard.verifyBeforeWrite(path, persistedMarkdown, false)
-          if (!safe) return
+          if (!safe) {
+            if (!isStillSelected()) onBackgroundSaveFailed?.(path, persistedMarkdown, true)
+            return
+          }
         }
         const contentChanged = persistedMarkdown !== lastLoadedRef.current
         await writeFileAtomic(path, persistedMarkdown)
@@ -685,7 +704,7 @@ export function useChapterDebouncedSave(
         }
         void syncWikiFtsAfterWrite(project?.path, [path])
         clearFinalChapterSaveForPath?.(path)
-        if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(path)) {
+        if (isStillSelected()) {
           lastLoadedRef.current = persistedMarkdown
           setSaveStatus("")
         }
@@ -693,17 +712,33 @@ export function useChapterDebouncedSave(
         if (contentChanged) bumpDataVersion()
       })
       if (admission.kind === "fenced") return
-      void admission.result.catch((err: unknown) => {
-        if (err instanceof ChapterAdoptionUnavailableError && err.reason === "relocated") return
-        logger.warn("PreviewChapterLifecycle", "Debounced chapter save failed", {
-          path,
-          error: toErrorMessage(err),
+      const inFlightToken: InFlightSaveRecord = { path: normalizePath(path), markdown: persistedMarkdown }
+      if (inFlightSaveRef) inFlightSaveRef.current = inFlightToken
+      void admission.result
+        .catch((err: unknown) => {
+          if (err instanceof ChapterAdoptionUnavailableError && err.reason === "relocated") return
+          logger.warn("PreviewChapterLifecycle", "Debounced chapter save failed", {
+            path,
+            error: toErrorMessage(err),
+          })
+          if (!isStillSelected()) {
+            onBackgroundSaveFailed?.(path, persistedMarkdown, false)
+            return
+          }
+          setSaveStatus(formatOperationError(t, err))
         })
-        if (!mountedRef.current || selectedFileRef.current === null || normalizePath(selectedFileRef.current) !== normalizePath(path)) return
-        setSaveStatus(formatOperationError(t, err))
-      })
-    }, 1000)
-  }, [bumpDataVersion, clearFinalChapterSaveForPath, diskGuard, lastLoadedRef, mountedRef, observedSeqFor, project, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
+        .finally(() => {
+          if (inFlightSaveRef?.current === inFlightToken) {
+            inFlightSaveRef.current = null
+          }
+        })
+    }
+    if (immediate) {
+      executeWrite()
+      return
+    }
+    saveTimerRef.current = setTimeout(executeWrite, 1000)
+  }, [bumpDataVersion, clearFinalChapterSaveForPath, diskGuard, inFlightSaveRef, lastLoadedRef, mountedRef, observedSeqFor, onBackgroundSaveFailed, project, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
 }
 
 /** 构造同文件采纳写入静默门（G2 统一写入协议）。 */

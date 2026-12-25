@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -24,11 +25,14 @@ interface FindMatchRange {
   start: number
   end: number
   text: string
+  groups?: readonly (string | undefined)[]
+  namedGroups?: Record<string, string>
 }
 
 interface FindMatchesComputation {
   matches: FindMatchRange[]
   error: string | null
+  truncated: boolean
 }
 
 const MAX_FIND_MATCHES = 10_000
@@ -43,25 +47,32 @@ function collectFindMatches(
   caseSensitive: boolean,
   useRegex: boolean,
 ): FindMatchesComputation {
-  if (!query) return { matches: [], error: null }
-  const flags = caseSensitive ? "g" : "gi"
+  if (!query) return { matches: [], error: null, truncated: false }
+  const flags = caseSensitive ? "gm" : "gim"
   let regex: RegExp
   try {
     regex = new RegExp(useRegex ? query : escapeRegexLiteral(query), flags)
   } catch (err) {
     const detail = toErrorMessage(err)
     console.warn("[editor-find-replace] invalid regex pattern:", query, detail)
-    return { matches: [], error: detail }
+    return { matches: [], error: detail, truncated: false }
   }
 
   const matches: FindMatchRange[] = []
+  let truncated = false
   let execResult: RegExpExecArray | null = regex.exec(text)
-  while (execResult !== null && matches.length < MAX_FIND_MATCHES) {
+  while (execResult !== null) {
+    if (matches.length >= MAX_FIND_MATCHES) {
+      truncated = true
+      break
+    }
     const matchedText = execResult[0] ?? ""
     matches.push({
       start: execResult.index,
       end: execResult.index + matchedText.length,
       text: matchedText,
+      groups: useRegex ? execResult.slice(1) : undefined,
+      namedGroups: useRegex && execResult.groups ? { ...execResult.groups } : undefined,
     })
     if (matchedText.length === 0) {
       regex.lastIndex = execResult.index + 1
@@ -69,24 +80,56 @@ function collectFindMatches(
     }
     execResult = regex.exec(text)
   }
-  return { matches, error: null }
+  return { matches, error: null, truncated }
+}
+
+/**
+ * 基于完整匹配上下文展开正则替换模板（$$ / $& / $` / $' / $1..$99 / $<name>），
+ * 避免对子串重跑正则导致 lookbehind / lookahead / 行锚点失效。
+ */
+function expandRegexReplacement(
+  replaceText: string,
+  fullText: string,
+  match: FindMatchRange,
+): string {
+  const groups = match.groups ?? []
+  const namedGroups = match.namedGroups
+  return replaceText.replace(
+    /\$(?:\$|&|`|'|<([^>]+)>|(\d{1,2}))/g,
+    (token, groupName: string | undefined, digits: string | undefined) => {
+      if (token === "$$") return "$"
+      if (token === "$&") return match.text
+      if (token === "$`") return fullText.slice(0, match.start)
+      if (token === "$'") return fullText.slice(match.end)
+      if (groupName !== undefined) {
+        return namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, groupName)
+          ? (namedGroups[groupName] ?? "")
+          : token
+      }
+      if (digits !== undefined) {
+        const idx = Number.parseInt(digits, 10)
+        if (idx >= 1 && idx <= groups.length) return groups[idx - 1] ?? ""
+        if (digits.length === 2) {
+          const singleIdx = Number.parseInt(digits[0]!, 10)
+          if (singleIdx >= 1 && singleIdx <= groups.length) {
+            return `${groups[singleIdx - 1] ?? ""}${digits[1]}`
+          }
+        }
+        return token
+      }
+      return token
+    },
+  )
 }
 
 function computeReplacementText(
   match: FindMatchRange,
+  fullText: string,
   replaceText: string,
   useRegex: boolean,
-  query: string,
-  caseSensitive: boolean,
 ): string {
   if (!useRegex) return replaceText
-  try {
-    const singleRegex = new RegExp(query, caseSensitive ? "" : "i")
-    return match.text.replace(singleRegex, replaceText)
-  } catch (err) {
-    console.warn("[editor-find-replace] regex replacement fallback:", toErrorMessage(err))
-    return replaceText
-  }
+  return expandRegexReplacement(replaceText, fullText, match)
 }
 
 export interface UseEditorFindReplaceParams {
@@ -176,9 +219,14 @@ export function useEditorFindReplace(params: UseEditorFindReplaceParams) {
   const [activeIndex, setActiveIndex] = useState(0)
   const [focusNonce, setFocusNonce] = useState(0)
 
-  const { matches, error: regexError } = useMemo(
-    () => (isOpen ? collectFindMatches(value, query, caseSensitive, useRegex) : { matches: [], error: null }),
-    [caseSensitive, isOpen, query, useRegex, value],
+  const deferredValue = useDeferredValue(value)
+  const deferredQuery = useDeferredValue(query)
+
+  const { matches, error: regexError, truncated } = useMemo(
+    () => (isOpen
+      ? collectFindMatches(deferredValue, deferredQuery, caseSensitive, useRegex)
+      : { matches: [], error: null, truncated: false }),
+    [caseSensitive, deferredQuery, deferredValue, isOpen, useRegex],
   )
 
   const clampedIndex = matches.length === 0 ? 0 : Math.min(activeIndex, matches.length - 1)
@@ -230,31 +278,40 @@ export function useEditorFindReplace(params: UseEditorFindReplaceParams) {
     [headingRef, markDirty, rebuild, recordSnapshot, resize, scheduleRaf, setValue, suppressNextChangeRef, textareaRef, valueRef],
   )
 
-  const replaceCurrent = useCallback(() => {
-    const activeMatch = matches[clampedIndex]
-    if (!activeMatch) return
+  const resolveLiveMatches = useCallback((): FindMatchRange[] => {
     const currentValue = valueRef.current
-    const replacedSegment = computeReplacementText(activeMatch, replaceText, useRegex, query, caseSensitive)
+    if (currentValue === deferredValue && query === deferredQuery) return matches
+    return collectFindMatches(currentValue, query, caseSensitive, useRegex).matches
+  }, [caseSensitive, deferredQuery, deferredValue, matches, query, useRegex, valueRef])
+
+  const replaceCurrent = useCallback(() => {
+    const currentValue = valueRef.current
+    const liveMatches = resolveLiveMatches()
+    if (liveMatches.length === 0) return
+    const activeMatch = liveMatches[Math.min(clampedIndex, liveMatches.length - 1)]
+    if (!activeMatch) return
+    const replacedSegment = computeReplacementText(activeMatch, currentValue, replaceText, useRegex)
     const nextBody = `${currentValue.slice(0, activeMatch.start)}${replacedSegment}${currentValue.slice(activeMatch.end)}`
     commitChange(nextBody, activeMatch.start, activeMatch.start + replacedSegment.length)
-  }, [caseSensitive, clampedIndex, commitChange, matches, query, replaceText, useRegex, valueRef])
+  }, [clampedIndex, commitChange, replaceText, resolveLiveMatches, useRegex, valueRef])
 
   const replaceAll = useCallback(() => {
-    if (matches.length === 0) return
     const currentValue = valueRef.current
+    const liveMatches = resolveLiveMatches()
+    if (liveMatches.length === 0) return
     const parts: string[] = []
     let cursor = 0
-    for (const match of matches) {
+    for (const match of liveMatches) {
       if (match.start < cursor) continue
       parts.push(currentValue.slice(cursor, match.start))
-      parts.push(computeReplacementText(match, replaceText, useRegex, query, caseSensitive))
+      parts.push(computeReplacementText(match, currentValue, replaceText, useRegex))
       cursor = match.end
     }
     parts.push(currentValue.slice(cursor))
     const nextBody = parts.join("")
     commitChange(nextBody, nextBody.length, nextBody.length)
     setActiveIndex(0)
-  }, [caseSensitive, commitChange, matches, query, replaceText, useRegex, valueRef])
+  }, [commitChange, replaceText, resolveLiveMatches, useRegex, valueRef])
 
   const handleTextareaKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -278,7 +335,7 @@ export function useEditorFindReplace(params: UseEditorFindReplaceParams) {
     replaceText, setReplaceText, caseSensitive,
     toggleCaseSensitive: () => setCaseSensitive((v) => !v),
     useRegex, toggleUseRegex: () => setUseRegex((v) => !v),
-    matches, activeIndex: clampedIndex, regexError, focusNonce,
+    matches, activeIndex: clampedIndex, regexError, truncated, focusNonce,
     close, navigate, replaceCurrent, replaceAll, handleTextareaKeyDown,
   }
 }
@@ -297,12 +354,13 @@ function FindReplaceQueryRow({
   totalMatches: number
 }) {
   const { t } = useTranslation()
+  const totalDisplay = controller.truncated ? `${totalMatches}+` : totalMatches
   const matchCountText =
     totalMatches > 0
       ? t("editor.findReplace.matchCount", {
           defaultValue: "{{current}} / {{total}}",
           current: controller.activeIndex + 1,
-          total: totalMatches,
+          total: totalDisplay,
         })
       : t("editor.findReplace.noMatches", { defaultValue: "0 / 0" })
 
@@ -483,6 +541,7 @@ export function EditorFindReplaceBar({ controller }: EditorFindReplaceBarProps) 
       data-testid="editor-find-replace-bar"
       aria-label={t("editor.findReplace.regionAria")}
       onKeyDown={(event) => {
+        if (isImeComposing(event)) return
         if (event.key === "Escape") {
           event.preventDefault()
           event.stopPropagation()

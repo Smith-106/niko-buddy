@@ -168,7 +168,7 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 110 个已注册工具；
+    /// - `FullLegacy`：全部 112 个已注册工具；
     /// - `WriterSub`（95 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
     /// - `Reviewer`（69 个）：68 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、回滚、快照暂存、删除、导航切换与导出）；
     /// - `Architect`（83 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存与安全视图导航，不含正文写入、草稿修审、回滚、去 AI 规则写入、整书导出与风格范例工具。
@@ -552,6 +552,10 @@ impl ToolProfile {
             "settings.schema" | "settings.list" | "settings.get" | "settings.set" => Some((
                 &["app.status", "rules.get", "project.state"],
                 "App settings tools are hidden in writing profiles to keep context focused. Read writing rules via rules.get or switch to full-legacy for settings administration.",
+            )),
+            "mcp.set_port" | "mcp.sync_client_config" => Some((
+                &["app.status"],
+                "MCP server administration tools (mcp.set_port, mcp.sync_client_config) require ?profile=full-legacy and settings scope, or configure via Settings UI / NIKO_BUDDY_MCP_PORT / --mcp-port.",
             )),
             "project.create" | "project.open" | "project.switch" => Some((
                 &["project.state", "app.status"],
@@ -1209,7 +1213,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 110, "全量注册表应保持 110 个工具");
+        assert_eq!(reg.len(), 112, "全量注册表应保持 112 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -1219,10 +1223,10 @@ mod tests {
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 71);
-        assert_eq!(full_settings.len(), 72);
+        assert_eq!(full_settings.len(), 74);
         assert_eq!(full_project.len(), 106);
-        assert_eq!(full_auto.len(), 107);
-        assert_eq!(full_all.len(), 110);
+        assert_eq!(full_auto.len(), 109);
+        assert_eq!(full_all.len(), 112);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);

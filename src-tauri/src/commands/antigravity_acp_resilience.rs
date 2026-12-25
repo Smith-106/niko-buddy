@@ -224,46 +224,58 @@ impl SlotRuntime {
     }
 }
 
-/// Clear a `ProcessTree` `exit_guard` synchronously regardless of mutex poisoning.
-pub(crate) fn clear_slot_exit_guard(exit_guard: &StdMutex<Option<(u64, ProcessTree)>>) {
-    match exit_guard.lock() {
-        Ok(mut guard) => {
-            let _ = guard.take();
-        }
-        Err(poisoned) => {
-            let _ = poisoned.into_inner().take();
-        }
+/// Take a `ProcessTree` from `exit_guard` outside the `StdMutex` so async callers can
+/// invoke `terminate_async().await` without blocking a Tokio worker thread (RS-11).
+pub(crate) fn take_slot_exit_guard(
+    exit_guard: &StdMutex<Option<(u64, ProcessTree)>>,
+) -> Option<ProcessTree> {
+    let mut guard = match exit_guard.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.take().map(|(_, tree)| tree)
+}
+
+/// Take a `ProcessTree` from `exit_guard` only when its stored epoch matches `expected_epoch`.
+pub(crate) fn take_slot_exit_guard_if_epoch(
+    exit_guard: &StdMutex<Option<(u64, ProcessTree)>>,
+    expected_epoch: u64,
+) -> Option<ProcessTree> {
+    let mut guard = match exit_guard.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.as_ref().is_some_and(|(ep, _)| *ep == expected_epoch) {
+        guard.take().map(|(_, tree)| tree)
+    } else {
+        None
     }
 }
 
+/// Clear a `ProcessTree` `exit_guard` synchronously regardless of mutex poisoning.
+pub(crate) fn clear_slot_exit_guard(exit_guard: &StdMutex<Option<(u64, ProcessTree)>>) {
+    let _ = take_slot_exit_guard(exit_guard);
+}
+
 /// Clear a `ProcessTree` `exit_guard` only when its stored epoch matches `expected_epoch`.
+#[cfg(test)]
 pub(crate) fn clear_slot_exit_guard_if_epoch(
     exit_guard: &StdMutex<Option<(u64, ProcessTree)>>,
     expected_epoch: u64,
 ) {
-    match exit_guard.lock() {
-        Ok(mut guard) => {
-            if guard.as_ref().is_some_and(|(ep, _)| *ep == expected_epoch) {
-                let _ = guard.take();
-            }
-        }
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            if guard.as_ref().is_some_and(|(ep, _)| *ep == expected_epoch) {
-                let _ = guard.take();
-            }
-        }
-    }
+    let _ = take_slot_exit_guard_if_epoch(exit_guard, expected_epoch);
 }
 
 /// Isolated per-`AcpRoleSlot` connection container owning:
 /// - its own optional active connection (`conn`),
+/// - its own lazy-connect serialization lock (`connect_lock`),
 /// - its own monotonic `conn_epoch` generation fence,
 /// - its own synchronous `ProcessTree` `exit_guard` (`RunEvent::Exit` safety),
 /// - its own `SlotRuntime` health/resumability tracker.
 pub(crate) struct SlotConnectionContainer<T> {
     pub slot: AcpRoleSlot,
     pub conn: Arc<AsyncMutex<Option<T>>>,
+    pub connect_lock: Arc<AsyncMutex<()>>,
     pub conn_epoch: Arc<AtomicU64>,
     pub exit_guard: Arc<StdMutex<Option<(u64, ProcessTree)>>>,
     pub runtime: Arc<SlotRuntime>,
@@ -274,6 +286,7 @@ impl<T> SlotConnectionContainer<T> {
         Self {
             slot,
             conn: Arc::new(AsyncMutex::new(None)),
+            connect_lock: Arc::new(AsyncMutex::new(())),
             conn_epoch: Arc::new(AtomicU64::new(0)),
             exit_guard: Arc::new(StdMutex::new(None)),
             runtime: Arc::new(SlotRuntime::default()),
