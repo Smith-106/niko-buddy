@@ -34,8 +34,36 @@ async fn build_pinned_client_reports_dns_lookup_failure() {
 
 #[tokio::test]
 async fn send_session_delete_uses_message_endpoint_protocol_and_bearer() {
+    struct StaticSecretVault {
+        account: String,
+        secret: String,
+    }
+    impl crate::credential_vault::VaultBackend for StaticSecretVault {
+        fn set(&self, _service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+            Ok((account == self.account).then(|| self.secret.clone()))
+        }
+        fn delete(&self, _service: &str, _account: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+    struct ResetTestVaultGuard;
+    impl Drop for ResetTestVaultGuard {
+        fn drop(&mut self) {
+            crate::credential_vault::__set_test_backend(None);
+        }
+    }
+
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
     let server_id = format!("w3b-del-{}", uuid::Uuid::new_v4().simple());
+    // 同时注入内存测试 Vault 兜底：即使并发测试切换 agent_gate 项目根清空全局远程凭据缓存，仍可稳定命中 Bearer Token。
+    crate::credential_vault::__set_test_backend(Some(std::sync::Arc::new(StaticSecretVault {
+        account: credential_key(&server_id),
+        secret: "del-token-123".to_string(),
+    })));
+    let _vault_guard = ResetTestVaultGuard;
     update_cached_remote_credential(
         &server_id,
         Some(ZeroizingString::new("del-token-123".to_string())),

@@ -1237,9 +1237,16 @@ async fn output_task_covers_overflow_real_child_wait_and_combine_io_errors() {
     assert_eq!(combine_io_errors(None, None), None);
 
     let state = ClaudeCliState::default();
-    let child = spawn_shell_child("exit /b 0", "exit 0");
+    let mut child = spawn_shell_child("exit /b 0", "exit 0");
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
         state.jobs.lock().await.insert("ovf".to_string(), tree);
+    }
+    // 等待短命测试子进程先自然退出，避免 llvm-cov / 高负载下 stdout 溢出触发 force_terminate 抢杀导致 Unix 退出码为 None
+    for _ in 0..200 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     state.children.lock().await.insert(
         "ovf".to_string(),
