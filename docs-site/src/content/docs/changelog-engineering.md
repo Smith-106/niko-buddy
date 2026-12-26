@@ -7,7 +7,12 @@ description: Niko Buddy 各版本完整工程变更、质量门禁与技术演�
 
 本页归档 Niko Buddy 各版本的工程向详细变更记录（涵盖架构重构、质量门禁、测试与发布语义）。若你是小说作者，想快速了解如何下载、安装和升级，请直接前往 [下载安装](/niko-buddy/download/)。
 
-> **当前稳定版 v2.52.0（2026-12-26）**：七波企业级稳定性加固与 Antigravity ACP 全方位升级（`session/set_mode` / `list` / `fork`、原生 `agy` 生态探测、多模态与 `@file` 附件、附加目录与沙箱启动）、UI 可配本地回环 MCP 端口（`mcp-server-port.json` 事务热切换）与跨客户端 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具、18 个 `settings.set` 可写键、官方 CLI/Env 启动契约与 `ui.navigate` 设置分类直达）、移除 Monaco 依赖与 Rust 原生剪贴板直写 Bearer Token、211 条 Tauri IPC 命令 / 173 个 DTO 契约同步，并维持纯 Windows x64 未签名开源交付（Ed25519 `.sig` + `SHA256SUMS.txt` + CycloneDX SBOM + SLSA 溯源）。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+> **当前稳定版 v2.52.1（2026-12-26）**：彻底取消已鉴权本地回环 MCP / Web Clipper 滑动窗口限流（仅保留未鉴权/错误令牌 401 防爆破限流与退避，绝不连坐合法客户端）、将 LRU 自动淘汰会话池上限从 `64` 扩至 `256`，并完整汇总交付 `v2.52.0` 七波企业级加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口、外部 Agent 正式控制四支柱（112 项 MCP 工具）、移除 Monaco 依赖、Rust 原生剪贴板直写令牌与 211 条 IPC / 173 个 DTO 契约同步，维持纯 Windows x64 未签名开源交付（Ed25519 `.sig` + `SHA256SUMS.txt` + CycloneDX SBOM + SLSA 溯源）。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+
+## v2.52.1（2026-12-26，stable）
+
+- **已鉴权本地回环 MCP / Clipper 零限流**：`verify_mcp_http_guards_traced` 与 `verify_clipper_guards` 先做常时间 Bearer Token 鉴权，合法本地回环请求彻底取消滑动窗口限流，根治多进程并发 `niko-buddy-writer` + `niko-buddy-reviewer` 撞上 HTTP `429` 的问题；未鉴权与错误令牌（401）仍保留独立滑动窗口与指数退避防暴力破解保护。
+- **会话池 LRU 扩容至 256**：将 `MAX_SESSIONS` 从 `64` 扩至 `256`（满额按 `last_call_at` LRU 自动淘汰闲置会话、永不返 429），并完整汇总 `v2.52.0` 全部特性与零降阈双栈覆盖率闭环。
 
 ## v2.52.0（2026-12-26，stable）
 

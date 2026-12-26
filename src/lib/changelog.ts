@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.52.1（2026-12-26）：彻底取消已鉴权本地回环 MCP / Web Clipper 滑动窗口限流、仅对未鉴权/错误令牌保留防爆破保护、活跃会话 LRU 上限扩至 256，汇总交付 v2.52.0 全量能力。
+    version: "2.52.1",
+    date: "2026-12-26",
+    highlights: {
+      en: [
+        "Removed sliding-window rate limiting on authenticated local loopback MCP and Web Clipper requests so high-frequency concurrent writer and reviewer agent sessions never trigger HTTP 429.",
+        "Kept unauthenticated sliding-window throttling and exponential auth-failure backoff strictly isolated to invalid or missing Bearer tokens so local brute-force protection never blocks legitimate clients.",
+        "Raised the LRU-evicting MCP session registry capacity from 64 to 256 so rapid multi-process writer-reviewer pairs do not prematurely evict active sessions awaiting model responses.",
+        "Rolls up all v2.52.0 upgrades—seven waves of stability hardening, Antigravity ACP expansion, UI-configurable local MCP port, four external-agent control pillars across 112 MCP tools, Monaco removal, and Rust OS clipboard token copy—into one official Windows x64 release.",
+      ],
+      zh: [
+        "彻底取消已通过常时间 Bearer Token 鉴权的本地回环 MCP 与 Web Clipper 请求滑动窗口限流，多进程高并发成对调度 writer 与 reviewer 时永不返回 HTTP 429。",
+        "仅对未鉴权与错误令牌请求保留滑动窗口限流及指数退避防暴力破解保护，旧终端错误令牌触发的 429 绝不连坐合法客户端。",
+        "将按最久未活跃自动 LRU 淘汰的 MCP 会话池上限从 64 扩容至 256，避免高频并发建连时提前驱逐仍在等待模型响应的活跃会话。",
+        "汇总交付 v2.52.0 全部企业级加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口、外部 Agent 正式控制四支柱（112 项工具）、Monaco 清理与 Rust 原生剪贴板直写令牌能力。",
+      ],
+    },
+  },
+  {
     // 2.52.0（2026-12-26）：企业级七波稳定性加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口与 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具）、移除 Monaco 与 Rust 原生剪贴板直写令牌。
     version: "2.52.0",
     date: "2026-12-26",

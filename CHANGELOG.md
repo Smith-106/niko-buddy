@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.52.1] - 2026-12-26
+
+> 面向高并发本地交互写作场景的正式补丁版（汇总交付 `v2.52.0` 全量能力）：彻底取消已通过 Bearer Token 鉴权的本地回环 `/mcp` 与 `/clipper/*` 请求限流，仅保留未鉴权/错误令牌防爆破保护，并将按 LRU 自动淘汰的活跃会话池上限由 `64` 扩容至 `256`。
+
+### Changed
+
+- **已鉴权本地回环 MCP / Clipper 零限流**：`verify_mcp_http_guards_traced` 与 `verify_clipper_guards` 在完成常时间 244-bit Bearer Token 鉴权后直接放行，彻底移除已鉴权滑动窗口限流桶，消除多进程 `agy.exe` 成对并发调用 `niko-buddy-writer` + `niko-buddy-reviewer` 触发 HTTP `429` 的根因。
+- **防爆破保护严格收口至未鉴权/错误令牌（401）**：`check_unauthenticated_request` 与分桶 `auth_backoff` 仅作用于鉴权失败流量，确保旧客户端过期令牌不会连坐合法已鉴权会话。
+- **活跃会话 LRU 容量扩容至 `256`**：将 `SessionRegistry::MAX_SESSIONS` 从 `64` 提升至 `256`（继续沿用按 `last_call_at` 最久未活跃自动 LRU 淘汰机制，绝不返回 429），防止高频成对建连提前驱逐等待模型响应的活跃会话。
+
 ## [2.52.0] - 2026-12-26
 
 > 企业级七波稳定性加固、Antigravity ACP 全方位升级、UI 可配本地回环 MCP 端口与跨客户端 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具）、移除旧版 Monaco 编辑器依赖及 Rust 原生剪贴板安全复制：面向纯 Windows x64 未签名开源发行（保留 Tauri Ed25519 `.exe.sig`、PDFium SHA-256、`SHA256SUMS.txt`、CycloneDX 1.5 SBOM 与 SLSA 溯源证明）。

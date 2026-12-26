@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.52.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.52.1-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -636,15 +636,14 @@ npm run build:github-release
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.52.0（2026-12-26 同步，当前主干版本）
+## v2.52.1（2026-12-26 同步，当前主干版本）
 
-**当前主干版本（2026-12-26 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.52.0` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.52.0_windows_X64.exe` / 便携版 `niko-buddy_2.52.0_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
+**当前主干版本（2026-12-26 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源；实际可下载安装包请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取（若 `v2.52.1` tag Release 尚待签发，请直接下载列表中的最新已发布版本，避免访问未创建标签造成 404）。官方仅交付 Windows x64 资产（Windows x64 `niko-buddy_2.52.1_windows_X64.exe` / 便携版 `niko-buddy_2.52.1_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）；当前阶段接受未附带商业 Windows Authenticode 签名的开源发行（首次安装可能触发 SmartScreen 提示），应用内自动更新与供应链完整性固定由 Tauri Updater Ed25519 签名（`.sig`）、`SHA256SUMS.txt`、CycloneDX SBOM 与 SLSA 溯源证明保障。
 
-- 完成七波企业级稳定性加固与 Antigravity ACP 全方位升级，新增 session/set_mode、session/list、session/fork、原生 agy 生态探测、多模态图片与 @file 上下文附件、附加工作区目录及沙箱启动选项。
-- 支持在设置界面直接修改本地回环 MCP 监听端口（1024-65535，默认 45871，经 mcp-server-port.json 持久化并支持事务式热切换），并将 MCP auth_backoff 429 冷却按客户端隔离，避免子进程退出占槽连坐其他会话。
-- 将 MCP 工具面扩展至 112 项并落地外部 Agent 正式控制四支柱：基于 mcp-server-port.json 的 mcp.set_port 与 mcp.sync_client_config、18 个可写 settings.set 设置键、官方 CLI 与环境变量启动契约（--mcp-port / --mcp-autostart / --mcp-scope，fail-closed 拒绝 full/auto）及 ui.navigate 设置分类直达。
-- 移除旧版 Monaco 编辑器依赖以缩减包体与内存占用，并将 MCP Bearer Token 复制改为 Rust 原生操作系统剪贴板直写，零暴露给 WebView 且带 45 秒哈希校验自动清空。
-- 在不放松任何质量棘轮的前提下补齐 ACP、MCP、同步目标与快照写入路径的 Rust/TS 覆盖率单测，同步 211 条 Tauri IPC 命令与 173 个 DTO 契约，并更新纯 Windows x64 开源发行清单与安全支持周期。
+- 彻底取消已通过常时间 Bearer Token 鉴权的本地回环 MCP 与 Web Clipper 请求滑动窗口限流，多进程高并发成对调度 writer 与 reviewer 时永不返回 HTTP 429。
+- 仅对未鉴权与错误令牌请求保留滑动窗口限流及指数退避防暴力破解保护，旧终端错误令牌触发的 429 绝不连坐合法客户端。
+- 将按最久未活跃自动 LRU 淘汰的 MCP 会话池上限从 64 扩容至 256，避免高频并发建连时提前驱逐仍在等待模型响应的活跃会话。
+- 汇总交付 v2.52.0 全部企业级加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口、外部 Agent 正式控制四支柱（112 项工具）、Monaco 清理与 Rust 原生剪贴板直写令牌能力。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
