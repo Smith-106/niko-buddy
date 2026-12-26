@@ -15,16 +15,18 @@ use std::path::PathBuf;
 #[tokio::test]
 async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 112, "全量注册表应为 112 个工具");
+    assert_eq!(reg.len(), 118, "全量注册表应为 118 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        41,
-        "privileged 工具数必须严格锁定 41"
+        47,
+        "privileged 工具数必须严格锁定 47"
     );
-    assert!(
-        !reg.names().contains(&"draft.accept"),
-        "绝不允许注册 draft.accept"
+    assert_eq!(
+        reg.required_scope("draft.accept"),
+        Some(SessionScope::Full),
+        "draft.accept 必须严格锁定 SessionScope::Full"
     );
+    assert!(!ToolProfile::Reviewer.allows("draft.accept"));
 
     let write_like = crate::mcp_server::contains_write_like_tool(&reg);
     let new_tools = [
@@ -305,11 +307,11 @@ async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_rea
 #[tokio::test]
 async fn wave3_deduction_read_tools_enforce_strict_schemas_null_tolerance_and_sec4_sandbox() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 112, "全量注册表应为 112 个工具");
+    assert_eq!(reg.len(), 118, "全量注册表应为 118 个工具");
     assert_eq!(
         reg.privileged_tools().len(),
-        41,
-        "privileged 工具数必须严格锁定 41"
+        47,
+        "privileged 工具数必须严格锁定 47"
     );
     for name in ["deduction.list", "deduction.read"] {
         assert_eq!(

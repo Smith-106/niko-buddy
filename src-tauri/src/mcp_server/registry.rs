@@ -82,6 +82,8 @@ const COMPACT_WRITER_TOOLS: &[&str] = &[
     "draft.patch",
     "draft.rollback_if_regressed",
     "snapshot.stage_candidate",
+    "draft.accept",
+    "snapshot.commit",
     "draft.list",
     "draft.read",
     "gate.check_mechanical",
@@ -126,16 +128,91 @@ const COMPACT_ARCHITECT_TOOLS: &[&str] = &[
     "outline.write",
     "character.read",
     "character.upsert",
+    "entity.upsert",
     "foreshadowing.list",
     "foreshadowing.upsert",
     "director.upsert_world",
     "compass.update",
     "audit.longform_health",
     "snapshot.stage_candidate",
+    "snapshot.commit",
     "knowledge.search",
     "knowledge.read",
     "web.search",
     "web.read_page",
+];
+
+/// 全部 4 档 Profile 共享的核心只读与通用元数据工具。
+const SHARED_CORE_READ_TOOLS: &[&str] = &[
+    "app.ping",
+    "app.status",
+    "project.state",
+    "chapter.list",
+    "chapter.read",
+    "canon.query",
+    "canon.facts_known_by",
+    "canon.episodes",
+    "draft.list",
+    "rules.get",
+    "context.prepare_write",
+    "director.check",
+    "workflow.next",
+    "foreshadowing.list",
+    "character.read",
+    "outline.read",
+    "chapter.search",
+    "audit.longform_health",
+    "skills.list",
+    "skills.get",
+    "deduction.list",
+    "deduction.read",
+    "tools.describe",
+    "tools.invoke",
+    "workflow.prepare_chapter_bundle",
+];
+
+/// WriterSub 与 Reviewer 共享的草稿/审校/范例只读工具（Architect 不含）。
+const WRITER_REVIEWER_EXTRA_READ_TOOLS: &[&str] = &[
+    "context.inspect",
+    "draft.read",
+    "gate.check_mechanical",
+    "style.exemplars",
+    "draft.diff",
+    "review.audit_bundle",
+    "review.l9_diagnose",
+];
+
+/// WriterSub 与 Architect 共享的规划/项目生命周期/Canon 图谱写入工具。
+const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
+    "snapshot.stage_candidate",
+    "snapshot.commit",
+    "entity.upsert",
+    "canon.ingest_episode",
+    "canon.upsert_entities",
+    "canon.supersede_edges",
+    "outline.write",
+    "character.upsert",
+    "director.upsert_world",
+    "director.commit_phase",
+    "rules.upsert_book_rules",
+    "compass.update",
+    "foreshadowing.upsert",
+    "subplot.upsert",
+    "workflow.settle_arc",
+    "project.create",
+    "project.open",
+    "project.switch",
+];
+
+/// 仅 WriterSub 独占的写作/草稿/Full 直写工具（Architect 与 Reviewer 均不可见）。
+const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
+    "chapter.write",
+    "draft.patch",
+    "draft.rollback_if_regressed",
+    "draft.accept",
+    "chapter.write_direct",
+    "memory.write",
+    "undo_last",
 ];
 
 impl ToolProfile {
@@ -168,10 +245,10 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 112 个已注册工具；
-    /// - `WriterSub`（95 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（69 个）：68 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、回滚、快照暂存、删除、导航切换与导出）；
-    /// - `Architect`（83 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存与安全视图导航，不含正文写入、草稿修审、回滚、去 AI 规则写入、整书导出与风格范例工具。
+    /// - `FullLegacy`：全部 118 个已注册工具；
+    /// - `WriterSub`（Project 96 / Full 104 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存/规划实体写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具；仅当会话显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `canon.*` 正式入库与直写回滚原语，始终隐藏全部内部 API LLM 管线与 `settings.*`；
+    /// - `Reviewer`（69 个）：68 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 29 个只读工具、离线参考包 2 个只读工具、以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、删除、导航切换与导出）；
+    /// - `Architect`（Project 84 / Full 88 个）：聚焦开书/世界观/大纲/角色/规划实体/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存与安全视图导航（Full 权限下开放 `snapshot.commit` 与 `canon.*` 图谱写口），不含正文写入、草稿修审转正、回滚、去 AI 规则写入、整书导出与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -180,143 +257,24 @@ impl ToolProfile {
                     || STEWARD_READ_TOOLS.contains(&tool_name)
                     || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
                     || STEWARD_WRITER_ONLY_WRITES.contains(&tool_name)
-                    || matches!(
-                        tool_name,
-                        "app.ping"
-                            | "app.status"
-                            | "project.state"
-                            | "chapter.list"
-                            | "chapter.read"
-                            | "context.inspect"
-                            | "canon.query"
-                            | "canon.facts_known_by"
-                            | "canon.episodes"
-                            | "draft.list"
-                            | "draft.read"
-                            | "rules.get"
-                            | "gate.check_mechanical"
-                            | "context.prepare_write"
-                            | "director.check"
-                            | "workflow.next"
-                            | "foreshadowing.list"
-                            | "character.read"
-                            | "outline.read"
-                            | "style.exemplars"
-                            | "chapter.search"
-                            | "draft.diff"
-                            | "audit.longform_health"
-                            | "skills.list"
-                            | "skills.get"
-                            | "deduction.list"
-                            | "deduction.read"
-                            | "tools.describe"
-                            | "tools.invoke"
-                            | "workflow.prepare_chapter_bundle"
-                            | "review.audit_bundle"
-                            | "review.l9_diagnose"
-                            | "chapter.write"
-                            | "draft.patch"
-                            | "draft.rollback_if_regressed"
-                            | "snapshot.stage_candidate"
-                            | "outline.write"
-                            | "character.upsert"
-                            | "director.upsert_world"
-                            | "director.commit_phase"
-                            | "rules.upsert_book_rules"
-                            | "compass.update"
-                            | "foreshadowing.upsert"
-                            | "subplot.upsert"
-                            | "workflow.settle_arc"
-                            | "project.create"
-                            | "project.open"
-                            | "project.switch"
-                    )
+                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
+                    || WRITER_REVIEWER_EXTRA_READ_TOOLS.contains(&tool_name)
+                    || WRITER_ARCHITECT_SHARED_WRITE_TOOLS.contains(&tool_name)
+                    || WRITER_ONLY_WRITE_TOOLS.contains(&tool_name)
             }
             Self::Reviewer => {
                 KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
                     || STEWARD_READ_TOOLS.contains(&tool_name)
-                    || matches!(
-                        tool_name,
-                        "app.ping"
-                            | "app.status"
-                            | "project.state"
-                            | "chapter.list"
-                            | "chapter.read"
-                            | "context.inspect"
-                            | "canon.query"
-                            | "canon.facts_known_by"
-                            | "canon.episodes"
-                            | "draft.list"
-                            | "draft.read"
-                            | "rules.get"
-                            | "gate.check_mechanical"
-                            | "context.prepare_write"
-                            | "director.check"
-                            | "workflow.next"
-                            | "foreshadowing.list"
-                            | "character.read"
-                            | "outline.read"
-                            | "style.exemplars"
-                            | "chapter.search"
-                            | "draft.diff"
-                            | "draft.record_review"
-                            | "audit.longform_health"
-                            | "skills.list"
-                            | "skills.get"
-                            | "deduction.list"
-                            | "deduction.read"
-                            | "tools.describe"
-                            | "tools.invoke"
-                            | "workflow.prepare_chapter_bundle"
-                            | "review.audit_bundle"
-                            | "review.l9_diagnose"
-                    )
+                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
+                    || WRITER_REVIEWER_EXTRA_READ_TOOLS.contains(&tool_name)
+                    || tool_name == "draft.record_review"
             }
             Self::Architect => {
                 KNOWLEDGE_WEB_READ_TOOLS.contains(&tool_name)
                     || STEWARD_READ_TOOLS.contains(&tool_name)
                     || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
-                    || matches!(
-                        tool_name,
-                        "app.ping"
-                            | "app.status"
-                            | "project.state"
-                            | "chapter.list"
-                            | "chapter.read"
-                            | "canon.query"
-                            | "canon.facts_known_by"
-                            | "canon.episodes"
-                            | "draft.list"
-                            | "rules.get"
-                            | "context.prepare_write"
-                            | "director.check"
-                            | "workflow.next"
-                            | "foreshadowing.list"
-                            | "character.read"
-                            | "outline.read"
-                            | "chapter.search"
-                            | "audit.longform_health"
-                            | "skills.list"
-                            | "skills.get"
-                            | "deduction.list"
-                            | "deduction.read"
-                            | "tools.describe"
-                            | "tools.invoke"
-                            | "workflow.prepare_chapter_bundle"
-                            | "snapshot.stage_candidate"
-                            | "outline.write"
-                            | "character.upsert"
-                            | "director.upsert_world"
-                            | "director.commit_phase"
-                            | "rules.upsert_book_rules"
-                            | "compass.update"
-                            | "foreshadowing.upsert"
-                            | "subplot.upsert"
-                            | "workflow.settle_arc"
-                            | "project.create"
-                            | "project.open"
-                            | "project.switch"
-                    )
+                    || SHARED_CORE_READ_TOOLS.contains(&tool_name)
+                    || WRITER_ARCHITECT_SHARED_WRITE_TOOLS.contains(&tool_name)
             }
         }
     }
@@ -596,6 +554,32 @@ impl ToolProfile {
             "snapshot.stage_candidate" => Some((
                 &["project.state", "canon.query", "chapter.read"],
                 "Snapshot staging is disabled in the read-only reviewer profile. Inspect chapter facts via chapter.read/canon.query, and hand off snapshot staging to writer-sub or architect.",
+            )),
+            "draft.accept" => Some(match self {
+                Self::Reviewer => (
+                    &["draft.list", "draft.read", "draft.record_review", "gate.check_mechanical"],
+                    "Formal draft acceptance is disabled in the read-only reviewer profile. Record your review verdict via draft.record_review and hand off acceptance to writer-sub (with Full scope).",
+                ),
+                Self::Architect => (
+                    &["draft.list", "outline.read", "audit.longform_health"],
+                    "Formal draft acceptance is hidden in the architect profile. Switch to writer-sub (with Full scope) to accept ready chapter drafts.",
+                ),
+                _ => (
+                    &["draft.list"],
+                    "draft.accept requires Full scope and a writing profile.",
+                ),
+            }),
+            "snapshot.commit" => Some((
+                &["project.state", "canon.query", "chapter.read"],
+                "Formal snapshot commits are disabled in the read-only reviewer profile. Query canon via canon.query and hand off snapshot commits to writer-sub or architect (with Full scope).",
+            )),
+            "entity.upsert" => Some((
+                &["character.read", "world.inspect", "canon.query"],
+                "Planning entity writes are disabled in the read-only reviewer profile. Inspect world and entities via world.inspect/character.read/canon.query, or switch to architect/writer-sub.",
+            )),
+            "canon.ingest_episode" | "canon.upsert_entities" | "canon.supersede_edges" => Some((
+                &["canon.query", "canon.facts_known_by", "canon.episodes"],
+                "Formal canon graph writes are disabled in the read-only reviewer profile. Query canon via canon.query/canon.facts_known_by/canon.episodes, and hand off mutations to writer-sub or architect (with Full scope).",
             )),
             "review.audit_bundle" | "review.l9_diagnose" => Some((
                 &[
@@ -1213,7 +1197,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 112, "全量注册表应保持 112 个工具");
+        assert_eq!(reg.len(), 118, "全量注册表应保持 118 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -1224,16 +1208,17 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 71);
         assert_eq!(full_settings.len(), 74);
-        assert_eq!(full_project.len(), 106);
-        assert_eq!(full_auto.len(), 109);
-        assert_eq!(full_all.len(), 112);
+        assert_eq!(full_project.len(), 107);
+        assert_eq!(full_auto.len(), 110);
+        assert_eq!(full_all.len(), 118);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 68);
-        assert_eq!(writer_full.len(), 95);
+        assert_eq!(writer_proj.len(), 96);
+        assert_eq!(writer_full.len(), 104);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -1252,10 +1237,26 @@ mod tests {
         assert!(writer_proj.contains(&"review.l9_diagnose"));
         assert!(writer_proj.contains(&"draft.rollback_if_regressed"));
         assert!(writer_proj.contains(&"snapshot.stage_candidate"));
-        assert_eq!(
-            writer_full, writer_proj,
-            "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
-        );
+        assert!(writer_proj.contains(&"entity.upsert"));
+        for full_only in [
+            "draft.accept",
+            "snapshot.commit",
+            "canon.ingest_episode",
+            "canon.upsert_entities",
+            "canon.supersede_edges",
+            "chapter.write_direct",
+            "memory.write",
+            "undo_last",
+        ] {
+            assert!(
+                !writer_proj.contains(&full_only),
+                "WriterSub 在 Project scope 下严禁暴露 Full 工具: {full_only}"
+            );
+            assert!(
+                writer_full.contains(&full_only),
+                "WriterSub 在 Full scope 下应解锁正式提交工具: {full_only}"
+            );
+        }
 
         let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
@@ -1310,7 +1311,8 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 61);
-        assert_eq!(architect_full.len(), 83);
+        assert_eq!(architect_proj.len(), 84);
+        assert_eq!(architect_full.len(), 88);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -1324,12 +1326,17 @@ mod tests {
         assert!(architect_proj.contains(&"tools.invoke"));
         assert!(architect_proj.contains(&"workflow.prepare_chapter_bundle"));
         assert!(architect_proj.contains(&"snapshot.stage_candidate"));
+        assert!(architect_proj.contains(&"entity.upsert"));
         assert!(!architect_proj.contains(&"draft.rollback_if_regressed"));
+        assert!(!architect_full.contains(&"draft.accept"));
+        assert!(architect_full.contains(&"snapshot.commit"));
+        assert!(architect_full.contains(&"canon.ingest_episode"));
+        assert!(architect_full.contains(&"canon.upsert_entities"));
+        assert!(architect_full.contains(&"canon.supersede_edges"));
         assert!(architect_proj.contains(&"ui.navigate"));
         assert!(architect_proj.contains(&"review.analyze_impact"));
         assert!(!architect_proj.contains(&"review.update_anti_ai_rule"));
         assert!(!architect_proj.contains(&"ops.export_book"));
-        assert_eq!(architect_full, architect_proj);
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。
         for scope in [

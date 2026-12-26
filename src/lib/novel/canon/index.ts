@@ -39,6 +39,6 @@ export type { ParsedWorldConstraint, WorldBlueprintAxiomFinding, WorldConstraint
 export { checkPowerSystemProgression } from "./numeric-fact-checker"
 export { migrateRelationshipLibrary } from "../character/relationship-migration"
 export type { RelationshipMigrationDeps, RelationshipMigrationResult, RelationshipMigrationStatus } from "../character/relationship-migration"
-export { listEntityFiles } from "./entity-subdir-resolver"
+export { listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
 export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText } from "../planning/subplot-board"
 export type { Subplot, SubplotBoardStore, SubplotStatus } from "../planning/subplot-board"

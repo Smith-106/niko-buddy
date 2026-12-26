@@ -126,6 +126,36 @@ describe("state-bridge-ops — 角色写入、章号回退、导演只读探针�
       })
     }
     expect(mocked.upsertCharacterEntity).toHaveBeenCalledTimes(3)
+
+    // 透传可选 summary / aliases / relationships 并校验非法类型
+    const rich = (await upsertCharacterEntityFromParams("/proj", {
+      name: "周守业",
+      role: "protagonist",
+      desire: "保命飞升",
+      flaw: "谨小慎微",
+      summary: "外门执事",
+      aliases: ["周执事"],
+      relationships: [{ target: "青云宗", relation: "效力", note: "外门" }],
+    })) as { relationshipCount?: number }
+    expect(rich.relationshipCount).toBe(1)
+    expect(mocked.upsertCharacterEntity).toHaveBeenLastCalledWith(
+      "/proj",
+      expect.objectContaining({
+        name: "周守业",
+        summary: "外门执事",
+        aliases: ["周执事"],
+        relationships: [{ target: "青云宗", relation: "效力", note: "外门" }],
+      }),
+    )
+    await expect(
+      upsertCharacterEntityFromParams("/proj", {
+        name: "甲",
+        role: "supporting",
+        desire: "d",
+        flaw: "f",
+        relationships: [{ target: "", relation: "敌对" }],
+      }),
+    ).rejects.toThrow("relationships")
   })
 
   it("selectChapter 对不含数字的章节名回退使用 ordinal 作为 number", () => {

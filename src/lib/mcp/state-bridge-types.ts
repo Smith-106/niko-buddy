@@ -88,6 +88,9 @@ export type StateOp =
   | "review-l9-diagnose"
   | "draft-rollback-if-regressed"
   | "snapshot-stage-candidate"
+  | "draft-accept"
+  | "snapshot-commit"
+  | "entity-upsert"
   | "knowledge-search"
   | "knowledge-list"
   | "knowledge-read"
@@ -320,6 +323,9 @@ export interface StateBridgeDeps {
   reviewL9Diagnose?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftRollbackIfRegressed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotStageCandidate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftAccept?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  snapshotCommit?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  entityUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

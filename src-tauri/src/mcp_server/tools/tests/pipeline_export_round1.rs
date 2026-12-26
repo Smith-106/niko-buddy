@@ -836,9 +836,12 @@ fn round2_zero_llm_tools_have_expected_scopes_and_listing() {
     assert!(privileged.contains(&"outline.write"));
     assert!(write_like.contains(&"outline.write"));
     assert!(listed_names.contains(&"outline.write"));
-    // 硬安全红线：绝不注册 draft.accept
-    assert!(!r.names().contains(&"draft.accept"));
-    assert!(!listed_names.contains(&"draft.accept"));
+    // 安全红线：draft.accept 必须严格要求 SessionScope::Full，绝不对默认/Project 放开
+    assert_eq!(
+        r.required_scope("draft.accept"),
+        Some(crate::mcp_server::session::SessionScope::Full)
+    );
+    assert!(listed_names.contains(&"draft.accept"));
 
     // context.prepare_write 的 dimension 不得在 Rust 侧锁死 enum（TS 侧按 SIX_REVIEW_DIMENSION_ORDER 校验），
     // 但 description 与 dimension.description 必须明确列出全部六个键。

@@ -182,12 +182,28 @@ function extractTags(content: string): string[] {
   return []
 }
 
+function inferEntityTypeFromPath(filePath: string): string | null {
+  const normalizedPath = filePath.replace(/\\/g, "/").toLowerCase()
+  if (/\/(?:wiki|qm)\/entities\/characters\//.test(normalizedPath)) return "character"
+  if (/\/(?:wiki|qm)\/entities\/locations\//.test(normalizedPath)) return "location"
+  if (/\/(?:wiki|qm)\/entities\/(?:organizations|factions)\//.test(normalizedPath)) return "organization"
+  if (/\/(?:wiki|qm)\/entities\/items\//.test(normalizedPath)) return "item"
+  if (/\/(?:wiki|qm)\/entities\/events\//.test(normalizedPath)) return "event"
+  return null
+}
+
 function resolveNodeType(content: string, filePath: string): string {
   const type = extractType(content, filePath)
   if (type === "entity") {
     const tags = extractTags(content)
     const novelTag = tags.find((t) => NOVEL_ENTITY_TYPES.has(t))
     if (novelTag) return novelTag
+    const inferred = inferEntityTypeFromPath(filePath)
+    if (inferred) return inferred
+  }
+  if (type === "other") {
+    const inferred = inferEntityTypeFromPath(filePath)
+    if (inferred) return inferred
   }
   return type
 }
@@ -206,6 +222,14 @@ function relationNameToType(name: string): string | undefined {
   const normalized = name.trim()
   for (const [type, label] of Object.entries(NOVEL_RELATION_LABELS)) {
     if (normalized === type || normalized === label) return type
+  }
+  // 兼容规划期角色卡带括号备注的标准关系标签（如「属于（外门执事）」「合作（秘密）」）；
+  // 非标准标签返回 undefined，由 extractWikilinks 以普通双链边保留图谱连通性。
+  const stripped = normalized.replace(/[（(][^）)]*[）)]\s*$/, "").trim()
+  if (stripped && stripped !== normalized) {
+    for (const [type, label] of Object.entries(NOVEL_RELATION_LABELS)) {
+      if (stripped === type || stripped === label) return type
+    }
   }
   return undefined
 }

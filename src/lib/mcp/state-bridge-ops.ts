@@ -60,9 +60,39 @@ export async function upsertCharacterEntityFromParams(
   if (role !== "protagonist" && role !== "antagonist" && role !== "supporting") {
     throw new Error(`character.upsert 的 role 只接受 protagonist / antagonist / supporting，收到 ${role}`)
   }
-  const entry = { name: read("name"), role, desire: read("desire"), flaw: read("flaw") }
+  const summary = typeof params.summary === "string" && params.summary.trim() ? params.summary.trim() : undefined
+  const aliases = Array.isArray(params.aliases)
+    ? params.aliases.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
+    : undefined
+  const relationships = Array.isArray(params.relationships)
+    ? params.relationships
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
+        .map((item) => {
+          const target = typeof item.target === "string" ? item.target.trim() : ""
+          const relation = typeof item.relation === "string" ? item.relation.trim() : ""
+          if (!target || !relation) {
+            throw new Error("character.upsert 的 relationships 每项需要非空 target 与 relation")
+          }
+          const note = typeof item.note === "string" && item.note.trim() ? item.note.trim() : undefined
+          return { target, relation, ...(note ? { note } : {}) }
+        })
+    : undefined
+  const entry = {
+    name: read("name"),
+    role,
+    desire: read("desire"),
+    flaw: read("flaw"),
+    ...(summary ? { summary } : {}),
+    ...(aliases && aliases.length > 0 ? { aliases } : {}),
+    ...(relationships && relationships.length > 0 ? { relationships } : {}),
+  }
   const path = await upsertCharacterEntity(projectPath, entry)
-  return { name: entry.name, role: entry.role, path }
+  return {
+    name: entry.name,
+    role: entry.role,
+    path,
+    ...(relationships && relationships.length > 0 ? { relationshipCount: relationships.length } : {}),
+  }
 }
 
 /** 读取单个 localStorage 键的原始值（不存在返回 null）。 */

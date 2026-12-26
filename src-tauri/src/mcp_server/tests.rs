@@ -1669,13 +1669,17 @@ async fn local_mcp_binding_tracks_generation_redacts_debug_and_recovers_from_poi
 /// - 显式验证 `Auto` 被所有 `Full` 专属工具拒绝；
 /// - 显式验证 `outline.write` 需 `Project` 且拒 `Read`/`Settings`；
 /// - 显式验证 `context.prepare_write` 与 `director.check` 在 `Read` 下过闸门；
-/// - 显式验证 `draft.accept` 永不注册。
+/// - 显式验证 `draft.accept` / `snapshot.commit` / `canon.*` 写口严格要求 `Full` scope 且 `Reviewer` 绝对隔离。
 #[tokio::test]
 async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isolation() {
     let srv_state = state("t");
     let reg = &srv_state.registry;
     let all_names = reg.names();
-    assert!(!all_names.contains(&"draft.accept"));
+    assert_eq!(
+        reg.required_scope("draft.accept"),
+        Some(session::SessionScope::Full)
+    );
+    assert!(!session::ToolProfile::Reviewer.allows("draft.accept"));
     assert!(all_names.contains(&"context.prepare_write"));
     assert!(all_names.contains(&"director.check"));
     assert!(all_names.contains(&"outline.write"));
@@ -1728,6 +1732,11 @@ async fn registry_driven_scope_rejection_matrix_enforces_all_tiers_and_auto_isol
         .filter(|n| reg.required_scope(n) == Some(session::SessionScope::Full))
         .collect();
     assert!(full_only_tools.contains(&"chapter.write_direct"));
+    assert!(full_only_tools.contains(&"draft.accept"));
+    assert!(full_only_tools.contains(&"snapshot.commit"));
+    assert!(full_only_tools.contains(&"canon.ingest_episode"));
+    assert!(full_only_tools.contains(&"canon.upsert_entities"));
+    assert!(full_only_tools.contains(&"canon.supersede_edges"));
     assert!(full_only_tools.contains(&"memory.write"));
     assert!(full_only_tools.contains(&"undo_last"));
     for full_tool in full_only_tools {
@@ -2149,9 +2158,11 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 95);
+    assert_eq!(list_names.len(), 96);
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
+    assert!(list_names.contains(&"entity.upsert"));
+    assert!(!list_names.contains(&"draft.accept"));
     assert!(list_names.contains(&"workflow.next"));
     assert!(list_names.contains(&"draft.patch"));
     assert!(!list_names.contains(&"draft.record_review"));
@@ -2508,8 +2519,10 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 83);
+    assert_eq!(arch_names.len(), 84);
     assert!(arch_names.contains(&"tools.invoke"));
+    assert!(arch_names.contains(&"entity.upsert"));
+    assert!(!arch_names.contains(&"draft.accept"));
     assert!(arch_names.contains(&"workflow.next"));
     assert!(arch_names.contains(&"outline.read"));
     assert!(arch_names.contains(&"character.read"));
@@ -2621,11 +2634,14 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        95,
-        "bare initialize under Full scope must default to WriterSub (95 tools)"
+        104,
+        "bare initialize under Full scope must default to WriterSub (104 tools)"
     );
-    assert!(!bare_names.contains(&"chapter.write_direct"));
+    assert!(bare_names.contains(&"draft.accept"));
+    assert!(bare_names.contains(&"snapshot.commit"));
+    assert!(bare_names.contains(&"chapter.write_direct"));
     assert!(!bare_names.contains(&"settings.get"));
+    assert!(!bare_names.contains(&"draft.record_review"));
     let bare_status = tool_payload(
         &http_call_tool(&client, &bare_full_url, &bare_sid, "app.status", json!({})).await,
     );
@@ -2670,7 +2686,11 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 112);
+    assert_eq!(full_names.len(), 118);
+    assert!(full_names.contains(&"draft.accept"));
+    assert!(full_names.contains(&"snapshot.commit"));
+    assert!(full_names.contains(&"entity.upsert"));
+    assert!(full_names.contains(&"canon.ingest_episode"));
     assert!(full_names.contains(&"mcp.set_port"));
     assert!(full_names.contains(&"mcp.sync_client_config"));
     for kb_web in [
@@ -3993,7 +4013,7 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
         assert_eq!(parsed["pong"], true);
     }
 
-    // 4. Hidden tool (`chapter_write_direct`) is STILL blocked by WriterSub profile,
+    // 4. Hidden tool (`pipeline_run_chapter`) is STILL blocked by WriterSub profile,
     //    and replacementTools are formatted as underscore names for agy 1.6.1.
     let blocked_resp = client
         .post(&base_url)
@@ -4003,7 +4023,7 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
             "jsonrpc": "2.0",
             "id": 5,
             "method": "tools/call",
-            "params": { "name": "chapter_write_direct", "arguments": {} }
+            "params": { "name": "pipeline_run_chapter", "arguments": {} }
         }))
         .send()
         .await
@@ -4016,7 +4036,7 @@ async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotation
         .expect("blocked text");
     let blocked_payload: Value = serde_json::from_str(blocked_text).expect("blocked payload");
     assert_eq!(blocked_payload["code"], "TOOL_HIDDEN_BY_PROFILE");
-    assert_eq!(blocked_payload["tool"], "chapter_write_direct");
+    assert_eq!(blocked_payload["tool"], "pipeline_run_chapter");
     let blocked_msg = blocked_payload["message"].as_str().unwrap_or_default();
     assert!(
         blocked_msg.contains("chapter_write"),

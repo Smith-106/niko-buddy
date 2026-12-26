@@ -99,19 +99,64 @@ function yamlQuoted(value: string): string {
   return `"${yamlEscape(value.replace(/[\r\n]+/g, " "))}"`
 }
 
-function characterEntityDoc(entry: { name: string; role: string; desire: string; flaw: string }): string {
-  return [
+export interface CharacterRelationshipEntry {
+  target: string
+  relation: string
+  note?: string
+}
+
+export interface CharacterEntityUpsertEntry {
+  name: string
+  role: string
+  desire: string
+  flaw: string
+  summary?: string
+  aliases?: string[]
+  relationships?: CharacterRelationshipEntry[]
+}
+
+function characterEntityDoc(entry: CharacterEntityUpsertEntry): string {
+  const hasExtended =
+    Boolean(entry.summary?.trim())
+    || (entry.aliases !== undefined && entry.aliases.length > 0)
+    || (entry.relationships !== undefined && entry.relationships.length > 0)
+  const lines = [
     "---",
     `name: ${yamlQuoted(entry.name)}`,
     `role: ${yamlQuoted(entry.role)}`,
+    ...(hasExtended
+      ? [
+          `title: ${yamlQuoted(entry.name)}`,
+          "type: entity",
+          "entity_subtype: \"character\"",
+          "tags: [\"character\"]",
+        ]
+      : []),
+    ...(entry.aliases && entry.aliases.length > 0
+      ? [`aliases: [${entry.aliases.map((a) => yamlQuoted(a)).join(", ")}]`]
+      : []),
     "---",
     "",
     `# ${entry.name}`,
     "",
+    ...(entry.summary?.trim() ? [entry.summary.trim(), ""] : []),
     `- 欲望：${entry.desire}`,
     `- 缺陷：${entry.flaw}`,
-    "",
-  ].join("\n")
+  ]
+  if (entry.relationships && entry.relationships.length > 0) {
+    lines.push(
+      "",
+      "## 人物关系",
+      "",
+      ...entry.relationships.map((rel) =>
+        rel.note?.trim()
+          ? `- [[${rel.target.trim()}]] — ${rel.relation.trim()}（${rel.note.trim()}）`
+          : `- [[${rel.target.trim()}]] — ${rel.relation.trim()}`,
+      ),
+    )
+  }
+  lines.push("")
+  return lines.join("\n")
 }
 
 /** 角色实体文档的落盘路径（`wiki/entities/characters/<安全名>.md`）。 */
@@ -128,7 +173,7 @@ export function characterEntityPath(projectPath: string, name: string): string {
  */
 export async function upsertCharacterEntity(
   projectPath: string,
-  entry: { name: string; role: string; desire: string; flaw: string },
+  entry: CharacterEntityUpsertEntry,
 ): Promise<string> {
   const dir = `${projectPath}/wiki/entities/characters`
   await createDirectory(dir)

@@ -131,6 +131,12 @@ fn registry_contains_expected_tools() {
             "web.read_page",
             "mcp.set_port",
             "mcp.sync_client_config",
+            "draft.accept",
+            "snapshot.commit",
+            "entity.upsert",
+            "canon.ingest_episode",
+            "canon.upsert_entities",
+            "canon.supersede_edges",
         ]
     );
 }
@@ -679,6 +685,12 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "snapshot.stage_candidate",
             "mcp.set_port",
             "mcp.sync_client_config",
+            "draft.accept",
+            "snapshot.commit",
+            "entity.upsert",
+            "canon.ingest_episode",
+            "canon.upsert_entities",
+            "canon.supersede_edges",
         ]
     );
     assert_eq!(

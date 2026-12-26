@@ -540,3 +540,66 @@ describe("dedupeImportEdges（P0-2 去重计数 == sigma 实际渲染数）", ()
     expect(dedupeImportEdges(new Set<string>(), [])).toEqual([])
   })
 })
+
+describe("buildWikiGraph — 规划期路径类型推断与带备注关系标签识别", () => {
+  it("无 frontmatter 时按 entities/ 子目录推断角色/地点/组织类型，并识别带括号备注的标准关系与自定义双链边", async () => {
+    const files: Record<string, string> = {
+      "/P/wiki/entities/characters/周守业.md": [
+        "# 周守业",
+        "- 角色定位：protagonist",
+        "## 人物关系",
+        "- [[青云宗]] — 属于（外门执事）",
+        "- [[林老道]] — 师徒",
+      ].join("\n"),
+      "/P/wiki/entities/characters/林老道.md": "# 林老道\n- 角色定位：supporting\n",
+      "/P/wiki/entities/locations/青云山.md": "# 青云山\n- [[青云宗]] — 位于\n",
+      "/P/wiki/entities/organizations/青云宗.md": "# 青云宗\n",
+    }
+    mockedListDirectory.mockResolvedValue([
+      {
+        name: "entities",
+        path: "/P/wiki/entities",
+        is_dir: true,
+        children: [
+          {
+            name: "characters",
+            path: "/P/wiki/entities/characters",
+            is_dir: true,
+            children: [
+              { name: "周守业.md", path: "/P/wiki/entities/characters/周守业.md", is_dir: false },
+              { name: "林老道.md", path: "/P/wiki/entities/characters/林老道.md", is_dir: false },
+            ],
+          },
+          {
+            name: "locations",
+            path: "/P/wiki/entities/locations",
+            is_dir: true,
+            children: [{ name: "青云山.md", path: "/P/wiki/entities/locations/青云山.md", is_dir: false }],
+          },
+          {
+            name: "organizations",
+            path: "/P/wiki/entities/organizations",
+            is_dir: true,
+            children: [{ name: "青云宗.md", path: "/P/wiki/entities/organizations/青云宗.md", is_dir: false }],
+          },
+        ],
+      },
+    ])
+    mockedReadFile.mockImplementation(async (p: string) => {
+      const content = files[p]
+      if (content !== undefined) return content
+      throw new Error(`no content for ${p}`)
+    })
+
+    const graph = await buildWikiGraph("/P")
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]))
+    expect(nodeById.get("周守业")?.type).toBe("character")
+    expect(nodeById.get("青云山")?.type).toBe("location")
+    expect(nodeById.get("青云宗")?.type).toBe("organization")
+
+    const relEdge = graph.edges.find((e) => e.source === "周守业" && e.target === "青云宗" && e.relation)
+    const plainEdge = graph.edges.find((e) => e.source === "周守业" && e.target === "林老道")
+    expect(relEdge?.relation).toBe("BELONGS_TO")
+    expect(plainEdge).toBeDefined()
+  })
+})

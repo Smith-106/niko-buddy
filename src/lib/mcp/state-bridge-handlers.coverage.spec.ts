@@ -946,4 +946,32 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     expect(runStewardOp).toHaveBeenCalledTimes(12)
     expect(onDraftWritten).toHaveBeenCalledTimes(5)
   })
+
+  it("dispatches draft-accept, snapshot-commit, and entity-upsert via injected runners and triggers onDraftWritten", async () => {
+    const draftAccept = vi.fn(async () => ({ acceptedCount: 1 }))
+    const snapshotCommit = vi.fn(async () => ({ committedCount: 1 }))
+    const entityUpsert = vi.fn(async () => ({ entityType: "location", name: "青云山" }))
+    const onDraftWritten = vi.fn()
+    const d = makeDeps({ draftAccept, snapshotCommit, entityUpsert, onDraftWritten })
+
+    const r1 = await dispatchStateRequest(
+      req("draft-accept", { params: { acceptAllReady: true } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    const r2 = await dispatchStateRequest(
+      req("snapshot-commit", { params: { commitAllStaged: true } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    const r3 = await dispatchStateRequest(
+      req("entity-upsert", { params: { entityType: "location", name: "青云山", summary: "宗门驻地" } }),
+      d,
+      defaultFallbackDrafts,
+    )
+    expect(r1).toEqual({ ok: true, value: { acceptedCount: 1 } })
+    expect(r2).toEqual({ ok: true, value: { committedCount: 1 } })
+    expect(r3).toEqual({ ok: true, value: { entityType: "location", name: "青云山" } })
+    expect(onDraftWritten).toHaveBeenCalledTimes(3)
+  })
 })

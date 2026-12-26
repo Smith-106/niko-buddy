@@ -355,6 +355,350 @@ impl crate::mcp_server::registry::McpTool for CanonEpisodesTool {
     }
 }
 
+/// `canon.ingest_episode` —— Full 权限正式摄取 Canon Episode（直调 Rust `canon_ingest_episode_impl` + C-008 审计）。
+pub struct CanonIngestEpisodeTool;
+
+impl crate::mcp_server::registry::McpTool for CanonIngestEpisodeTool {
+    fn name(&self) -> &'static str {
+        "canon.ingest_episode"
+    }
+
+    fn description(&self) -> &'static str {
+        "Idempotently ingest a formal CanonEpisode into the project's Rust CanonStore (deduped by chapter_number + digest, bumps canon revision). Requires full scope (hidden from Reviewer) and always appends an audit record."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["episode"],
+            "properties": {
+                "episode": {
+                    "type": "object",
+                    "required": ["id", "chapter_number", "entity_id"],
+                    "description": "CanonEpisode payload (id, chapter_number, entity_id, digest, summary, narrative_stage, beat_hits, tension_curve, arc_closure, etc.)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
+        crate::mcp_server::session::SessionScope::Full
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "canon.ingest_episode",
+                &["episode"],
+                &["episode"],
+            )?;
+            let episode_val = normalized
+                .get("episode")
+                .cloned()
+                .ok_or_else(|| ToolError::invalid_params("canon.ingest_episode: 缺少 `episode`"))?;
+            let episode: crate::canon::types::CanonEpisode =
+                serde_json::from_value(episode_val).tool_invalid("`episode` is invalid")?;
+            let state = ctx.canon_state()?;
+            let project_path = ctx.project_path().await?;
+            let target_label =
+                format!("canon.episode:ch-{}:{}", episode.chapter_number, episode.id);
+            let req_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&episode)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let pp_audit = project_path.clone();
+            let lbl_audit = target_label.clone();
+            let dig_audit = req_digest.clone();
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &pp_audit,
+                    "canon.ingest_episode",
+                    "canon_write_intent",
+                    &lbl_audit,
+                    "canon",
+                    &dig_audit,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.ingest_episode 审计线程异常: {e}"))
+            })??;
+
+            let response = crate::canon::commands_core::canon_ingest_episode_impl(
+                state,
+                project_path.clone(),
+                episode,
+            )
+            .await
+            .map_err(ToolError::internal)?;
+            let out = serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)?;
+            let res_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&out).unwrap_or_default().as_bytes(),
+            );
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &project_path,
+                    "canon.ingest_episode",
+                    "canon_write",
+                    &target_label,
+                    &req_digest,
+                    &res_digest,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.ingest_episode 审计线程异常: {e}"))
+            })??;
+            Ok(out)
+        })
+    }
+}
+
+/// `canon.upsert_entities` —— Full 权限批量写入/更新正式 Canon 实体（直调 Rust `canon_upsert_entities_impl` + C-008 审计）。
+pub struct CanonUpsertEntitiesTool;
+
+impl crate::mcp_server::registry::McpTool for CanonUpsertEntitiesTool {
+    fn name(&self) -> &'static str {
+        "canon.upsert_entities"
+    }
+
+    fn description(&self) -> &'static str {
+        "Upsert one or more formal CanonEntity records into the project's Rust CanonStore (last-write-wins by id, bumps canon revision). Requires full scope (hidden from Reviewer) and always appends an audit record."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["entities"],
+            "properties": {
+                "entities": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "type", "canonical_name", "first_seen_chapter"]
+                    },
+                    "description": "Array of CanonEntity records to upsert"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
+        crate::mcp_server::session::SessionScope::Full
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "canon.upsert_entities",
+                &["entities"],
+                &["entities"],
+            )?;
+            let entities_val = normalized.get("entities").cloned().ok_or_else(|| {
+                ToolError::invalid_params("canon.upsert_entities: 缺少 `entities`")
+            })?;
+            let entities: Vec<crate::canon::types::CanonEntity> =
+                serde_json::from_value(entities_val).tool_invalid("`entities` is invalid")?;
+            if entities.is_empty() || entities.len() > 200 {
+                return Err(ToolError::invalid_params(
+                    "canon.upsert_entities: `entities` 数量须在 1..=200 之间",
+                ));
+            }
+            let state = ctx.canon_state()?;
+            let project_path = ctx.project_path().await?;
+            let target_label = format!("canon.entities:count={}", entities.len());
+            let req_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&entities)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let pp_audit = project_path.clone();
+            let lbl_audit = target_label.clone();
+            let dig_audit = req_digest.clone();
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &pp_audit,
+                    "canon.upsert_entities",
+                    "canon_write_intent",
+                    &lbl_audit,
+                    "canon",
+                    &dig_audit,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.upsert_entities 审计线程异常: {e}"))
+            })??;
+
+            let response = crate::canon::commands_core::canon_upsert_entities_impl(
+                state,
+                project_path.clone(),
+                entities,
+            )
+            .await
+            .map_err(ToolError::internal)?;
+            let out = serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)?;
+            let res_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&out).unwrap_or_default().as_bytes(),
+            );
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &project_path,
+                    "canon.upsert_entities",
+                    "canon_write",
+                    &target_label,
+                    &req_digest,
+                    &res_digest,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.upsert_entities 审计线程异常: {e}"))
+            })??;
+            Ok(out)
+        })
+    }
+}
+
+/// `canon.supersede_edges` —— Full 权限写入/封顶正式 Canon 事实边与 POV 认知边（直调 Rust `canon_supersede_edges_impl` + C-008 审计）。
+pub struct CanonSupersedeEdgesTool;
+
+impl crate::mcp_server::registry::McpTool for CanonSupersedeEdgesTool {
+    fn name(&self) -> &'static str {
+        "canon.supersede_edges"
+    }
+
+    fn description(&self) -> &'static str {
+        "Atomically insert new formal CanonEdge facts (with temporal bounds and known_by POV visibility) and optionally cap/supersede old edges in the project's Rust CanonStore. Requires full scope (hidden from Reviewer) and always appends an audit record."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["request"],
+            "properties": {
+                "request": {
+                    "type": "object",
+                    "required": ["old_edge_ids", "cap_chapter", "new_edges"],
+                    "properties": {
+                        "old_edge_ids": { "type": "array", "items": { "type": "string" } },
+                        "cap_chapter": { "type": "integer", "minimum": 0 },
+                        "new_edges": { "type": "array", "items": { "type": "object" } },
+                        "caused_by": { "type": "string" }
+                    },
+                    "description": "SupersedeRequest payload (pass empty old_edge_ids to insert new canon edges)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> crate::mcp_server::session::SessionScope {
+        crate::mcp_server::session::SessionScope::Full
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "canon.supersede_edges",
+                &["request"],
+                &["request"],
+            )?;
+            let req_val = normalized.get("request").cloned().ok_or_else(|| {
+                ToolError::invalid_params("canon.supersede_edges: 缺少 `request`")
+            })?;
+            let mut request: crate::canon::types::SupersedeRequest =
+                serde_json::from_value(req_val).tool_invalid("`request` is invalid")?;
+            if request.caused_by.as_deref().unwrap_or("").trim().is_empty() {
+                request.caused_by = Some("mcp:canon.supersede_edges".to_string());
+            }
+            let state = ctx.canon_state()?;
+            let project_path = ctx.project_path().await?;
+            let target_label = format!(
+                "canon.edges:old={}:new={}:cap={}",
+                request.old_edge_ids.len(),
+                request.new_edges.len(),
+                request.cap_chapter
+            );
+            let req_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&request)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let pp_audit = project_path.clone();
+            let lbl_audit = target_label.clone();
+            let dig_audit = req_digest.clone();
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &pp_audit,
+                    "canon.supersede_edges",
+                    "canon_write_intent",
+                    &lbl_audit,
+                    "canon",
+                    &dig_audit,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.supersede_edges 审计线程异常: {e}"))
+            })??;
+
+            let response = crate::canon::commands_core::canon_supersede_edges_impl(
+                state,
+                project_path.clone(),
+                request,
+            )
+            .await
+            .map_err(ToolError::internal)?;
+            let out = serde_json::to_value(response)
+                .ctx_str()
+                .map_err(ToolError::internal)?;
+            let res_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&out).unwrap_or_default().as_bytes(),
+            );
+            tokio::task::spawn_blocking(move || {
+                super::formal_commit::append_formal_commit_audit(
+                    &project_path,
+                    "canon.supersede_edges",
+                    "canon_write",
+                    &target_label,
+                    &req_digest,
+                    &res_digest,
+                )
+            })
+            .await
+            .map_err(|e| {
+                ToolError::internal(format!("canon.supersede_edges 审计线程异常: {e}"))
+            })??;
+            Ok(out)
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "canon_w3b_tests.rs"]
 mod w3b_tests;

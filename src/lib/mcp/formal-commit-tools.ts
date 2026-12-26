@@ -1,0 +1,731 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * MCP Full 权限正式提交与规划实体写入工具（由 Rust 侧 `SessionScope::Full` / `Project` 门控与不可关闭审计守护）。
+ *
+ * - `runDraftAccept`：复用生产级 `acceptChapterDraftWithLifecycle` + `acceptDraftAndIngest`
+ *   将待审草稿（单章 / 批量 / 全部 ready）按章号顺序转正，默认要求门控 `ready`（支持 `force: true`），
+ *   可选自动联动提交同章 `.novel/staging/snapshots/ch-<N>.json` 与归档陈旧草稿；
+ * - `runSnapshotCommit`：复用生产级 `prepareInteractiveChapterSnapshot` + `commitInteractiveChapterSnapshot`
+ *   将已暂存或直传的 `ChapterSnapshot` 原子入库至正式记忆、Wiki `[[双链]]` 与 Rust Canon 图谱；
+ * - `runEntityUpsert`：写入规划期非人物实体 Wiki 卡（location / organization / item / event / concept），
+ *   支持标准 `## 关联` `- [[目标]] — 关系标签`，避免未转正章节前知识图谱为空。
+ */
+
+import { createDirectory, writeFileAtomic } from "@/commands/fs"
+import { resolveEntityPath } from "@/lib/novel/canon"
+import {
+  acceptChapterDraftWithLifecycle,
+  archiveStaleChapterDrafts,
+  getDraftGateStatus,
+  listChapterDrafts,
+  readChapterDraftById,
+  readDraftChapterNumber,
+  resolveChapterDraftAdoptionTarget,
+} from "@/lib/novel/chapter"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { getWikiStorePort } from "@/lib/novel/host-port"
+import {
+  commitInteractiveChapterSnapshot,
+  prepareInteractiveChapterSnapshot,
+} from "@/lib/novel/memory"
+import { acceptDraftAndIngest, computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { listScopeFiles } from "@/lib/novel/tools"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+
+import {
+  listStagedSnapshots,
+  removeStagedSnapshot,
+  type StagedSnapshotSummary,
+} from "./snapshot-staging-tool"
+
+export interface FormalRelationshipInput {
+  target: string
+  relation: string
+  note?: string
+}
+
+export interface FormalCommitDeps {
+  listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  readDraft: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
+  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  resolveAdoptionTarget: typeof resolveChapterDraftAdoptionTarget
+  acceptChapterDraft: typeof acceptChapterDraftWithLifecycle
+  acceptDraftAndIngest: typeof acceptDraftAndIngest
+  archiveStaleDrafts: typeof archiveStaleChapterDrafts
+  listStagedSnapshots: typeof listStagedSnapshots
+  removeStagedSnapshot: typeof removeStagedSnapshot
+  prepareInteractiveSnapshot: typeof prepareInteractiveChapterSnapshot
+  commitInteractiveSnapshot: typeof commitInteractiveChapterSnapshot
+  getConfigs: () => { novelConfig: NovelConfig; llmConfig: LlmConfig; novelMode?: boolean }
+  bumpDataVersion: () => void
+  createDirectory: typeof createDirectory
+  writeFileAtomic: typeof writeFileAtomic
+  resolveEntityPath: typeof resolveEntityPath
+}
+
+const DEFAULT_FALLBACK_NOVEL_CONFIG = { autoIngestOnSave: false } as unknown as NovelConfig
+const DEFAULT_FALLBACK_LLM_CONFIG = { provider: "openai", apiKey: "", baseUrl: "", model: "" } as unknown as LlmConfig
+
+function buildDefaultDeps(): FormalCommitDeps {
+  return {
+    listDrafts: (pp) => listChapterDrafts(pp),
+    readDraft: (pp, id) => readChapterDraftById(pp, id),
+    listChapters: (pp) => listScopeFiles(pp, "chapters"),
+    resolveAdoptionTarget: resolveChapterDraftAdoptionTarget,
+    acceptChapterDraft: acceptChapterDraftWithLifecycle,
+    acceptDraftAndIngest,
+    archiveStaleDrafts: archiveStaleChapterDrafts,
+    listStagedSnapshots,
+    removeStagedSnapshot,
+    prepareInteractiveSnapshot: prepareInteractiveChapterSnapshot,
+    commitInteractiveSnapshot: commitInteractiveChapterSnapshot,
+    getConfigs: () => {
+      const state = getWikiStorePort().getState()
+      return {
+        novelConfig: state?.novelConfig ?? DEFAULT_FALLBACK_NOVEL_CONFIG,
+        llmConfig: state?.llmConfig ?? DEFAULT_FALLBACK_LLM_CONFIG,
+        novelMode: state?.novelMode ?? true,
+      }
+    },
+    bumpDataVersion: () => {
+      getWikiStorePort().getState()?.bumpDataVersion?.()
+    },
+    createDirectory,
+    writeFileAtomic,
+    resolveEntityPath,
+  }
+}
+
+function mergeDeps(overrides?: Partial<FormalCommitDeps>): FormalCommitDeps {
+  return { ...buildDefaultDeps(), ...overrides }
+}
+
+function chapterSortKey(draft: ChapterDraft): number {
+  const num = readDraftChapterNumber(draft.chapterName)
+  return num !== undefined ? num : Number.MAX_SAFE_INTEGER
+}
+
+function resolveEffectiveGateStatus(draft: ChapterDraft): string {
+  if (draft.partial === true || draft.adoptionGate?.status === "partial") return "partial"
+  if (draft.adoptionGate == null) {
+    return draft.sourceConversationId === "manual" ? "passed" : "unassessed"
+  }
+  return getDraftGateStatus(draft)
+}
+
+function isReadyDraft(draft: ChapterDraft): boolean {
+  return draft.status === "draft" && resolveEffectiveGateStatus(draft) === "passed"
+}
+
+function selectLatestReadyDraftsByChapter(drafts: readonly ChapterDraft[]): ChapterDraft[] {
+  const byChapter = new Map<string, ChapterDraft>()
+  for (const draft of drafts) {
+    if (!isReadyDraft(draft)) continue
+    const num = readDraftChapterNumber(draft.chapterName)
+    const key = num !== undefined ? `ch:${num}` : `name:${draft.chapterName.trim()}`
+    const prev = byChapter.get(key)
+    if (!prev || draft.createdAt > prev.createdAt || (draft.createdAt === prev.createdAt && (draft.revisionRound ?? 0) > (prev.revisionRound ?? 0))) {
+      byChapter.set(key, draft)
+    }
+  }
+  return Array.from(byChapter.values()).sort(
+    (a, b) => chapterSortKey(a) - chapterSortKey(b) || a.createdAt - b.createdAt,
+  )
+}
+
+function extractChapterNumFromFile(file: { name: string; path: string }): number | undefined {
+  return readDraftChapterNumber(file.name) ?? readDraftChapterNumber(file.path)
+}
+
+async function resolveFormalChapterPathByNumber(
+  projectPath: string,
+  chapterNumber: number,
+  deps: FormalCommitDeps,
+): Promise<string | null> {
+  const chapters = await deps.listChapters(projectPath)
+  const matched = chapters.find((ch) => extractChapterNumFromFile(ch) === chapterNumber)
+  return matched ? matched.path : null
+}
+
+async function commitSingleSnapshotCore(
+  projectPath: string,
+  input: {
+    chapterNumber: number
+    rawSnapshotJson: string
+    expectedSha256?: string
+    fromStagingFile: boolean
+    stagedSha256?: string
+    formalChapterPath?: string
+  },
+  deps: FormalCommitDeps,
+): Promise<Record<string, unknown>> {
+  const { chapterNumber, rawSnapshotJson, expectedSha256, fromStagingFile, stagedSha256 } = input
+  if (expectedSha256) {
+    const actualSha = stagedSha256 ?? (await computeCheckpointDigest(rawSnapshotJson))
+    if (actualSha.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error(
+        `SHA256_MISMATCH: 第 ${chapterNumber} 章快照校验失败（expected=${expectedSha256}, actual=${actualSha}）`,
+      )
+    }
+  }
+  const chapterPath =
+    input.formalChapterPath ?? (await resolveFormalChapterPathByNumber(projectPath, chapterNumber, deps))
+  if (!chapterPath) {
+    throw new Error(
+      `FORMAL_CHAPTER_MISSING: 未找到第 ${chapterNumber} 章正式正文文件，请先调用 draft.accept 将该章草稿转正后再提交快照`,
+    )
+  }
+  const { novelMode } = deps.getConfigs()
+  const prepared = await deps.prepareInteractiveSnapshot(
+    projectPath,
+    chapterPath,
+    chapterNumber,
+    rawSnapshotJson,
+    { novelMode: novelMode ?? true },
+  )
+  if (!prepared.ok) {
+    throw new Error(`SNAPSHOT_PREPARE_FAILED(${prepared.errorCode}): ${prepared.error}`)
+  }
+  const committed = await deps.commitInteractiveSnapshot(projectPath, prepared.prepared, {
+    confirmed: true,
+    verifyReadback: true,
+    onDataVersionBump: deps.bumpDataVersion,
+  })
+  let stagedFileRemoved = false
+  if (fromStagingFile && committed.ingestResult.snapshot !== null) {
+    await deps.removeStagedSnapshot(projectPath, chapterNumber)
+    stagedFileRemoved = true
+  }
+  return {
+    ok: true,
+    chapterNumber,
+    chapterPath,
+    memoryStatus: committed.memoryStatus,
+    canonOutcome: committed.ingestResult.canonOutcome ?? null,
+    stagedFileRemoved,
+    formalMemoryMutated: committed.ingestResult.snapshot !== null,
+  }
+}
+
+interface SnapshotCommitTarget {
+  chapterNumber: number
+  rawSnapshotJson: string
+  fromStagingFile: boolean
+  stagedSha256?: string
+  expectedSha256?: string
+}
+
+async function resolveSnapshotCommitTargets(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: FormalCommitDeps,
+): Promise<SnapshotCommitTarget[]> {
+  const commitAllStaged = params.commitAllStaged === true
+  const rawChapterNumbers = Array.isArray(params.chapterNumbers)
+    ? params.chapterNumbers.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1)
+    : []
+  const singleChapter =
+    typeof params.chapterNumber === "number" && Number.isInteger(params.chapterNumber) && params.chapterNumber >= 1
+      ? params.chapterNumber
+      : undefined
+  const expectedSha256 =
+    typeof params.expectedSha256 === "string" && params.expectedSha256.trim()
+      ? params.expectedSha256.trim()
+      : undefined
+
+  if (singleChapter !== undefined && params.snapshot && typeof params.snapshot === "object" && !Array.isArray(params.snapshot)) {
+    const normalized = { ...(params.snapshot as Record<string, unknown>), chapterNumber: singleChapter }
+    return [
+      {
+        chapterNumber: singleChapter,
+        rawSnapshotJson: JSON.stringify(normalized, null, 2),
+        fromStagingFile: false,
+        ...(expectedSha256 ? { expectedSha256 } : {}),
+      },
+    ]
+  }
+
+  const staged = await deps.listStagedSnapshots(projectPath)
+  const byChapter = new Map<number, StagedSnapshotSummary>(staged.map((s) => [s.chapterNumber, s]))
+
+  if (commitAllStaged) {
+    return [...staged]
+      .sort((a, b) => a.chapterNumber - b.chapterNumber)
+      .map((s) => ({
+        chapterNumber: s.chapterNumber,
+        rawSnapshotJson: s.rawSnapshotJson,
+        fromStagingFile: true,
+        stagedSha256: s.sha256,
+      }))
+  }
+
+  const requested = rawChapterNumbers.length > 0
+    ? [...new Set(rawChapterNumbers)].sort((a, b) => a - b)
+    : singleChapter !== undefined
+      ? [singleChapter]
+      : []
+
+  if (requested.length === 0) {
+    throw new Error("snapshot.commit 需要提供 `chapterNumber`、`chapterNumbers` 或 `commitAllStaged: true`")
+  }
+
+  return requested.map((ch) => {
+    const found = byChapter.get(ch)
+    if (!found) {
+      throw new Error(`STAGED_SNAPSHOT_NOT_FOUND: 未在 .novel/staging/snapshots/ 找到第 ${ch} 章暂存快照`)
+    }
+    return {
+      chapterNumber: ch,
+      rawSnapshotJson: found.rawSnapshotJson,
+      fromStagingFile: true,
+      stagedSha256: found.sha256,
+      ...(requested.length === 1 && expectedSha256 ? { expectedSha256 } : {}),
+    }
+  })
+}
+
+/**
+ * 执行 `snapshot.commit`：将单章、指定多章或全部已暂存快照按章号升序提交至正式记忆、Wiki 图谱与 Canon。
+ */
+export async function runSnapshotCommit(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depOverrides?: Partial<FormalCommitDeps>,
+): Promise<Record<string, unknown>> {
+  const deps = mergeDeps(depOverrides)
+  const targets = await resolveSnapshotCommitTargets(projectPath, params, deps)
+  if (targets.length === 0) {
+    return {
+      committedCount: 0,
+      failedCount: 0,
+      results: [],
+      formalMemoryMutated: false,
+      note: "当前 .novel/staging/snapshots/ 下没有待提交的暂存快照。",
+    }
+  }
+
+  const stopOnError = params.stopOnError !== false
+  const results: Array<Record<string, unknown>> = []
+  let committedCount = 0
+  let failedCount = 0
+
+  for (const target of targets) {
+    try {
+      const outcome = await commitSingleSnapshotCore(projectPath, target, deps)
+      results.push(outcome)
+      committedCount += 1
+    } catch (err) {
+      const detail = toErrorMessage(err)
+      logger.warn("mcp:formal-commit", "snapshot.commit failed for chapter", {
+        chapterNumber: target.chapterNumber,
+        error: detail,
+      })
+      failedCount += 1
+      results.push({ ok: false, chapterNumber: target.chapterNumber, error: detail })
+      if (stopOnError && targets.length === 1) {
+        throw err
+      }
+      if (stopOnError) break
+    }
+  }
+
+  return {
+    committedCount,
+    failedCount,
+    totalRequested: targets.length,
+    formalMemoryMutated: committedCount > 0,
+    results,
+  }
+}
+
+async function resolveDraftAcceptTargets(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: FormalCommitDeps,
+): Promise<ChapterDraft[]> {
+  if (params.acceptAllReady === true) {
+    const allDrafts = await deps.listDrafts(projectPath)
+    return selectLatestReadyDraftsByChapter(allDrafts)
+  }
+
+  const rawIds = Array.isArray(params.draftIds)
+    ? params.draftIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim())
+    : []
+  const singleId = typeof params.draftId === "string" && params.draftId.trim() ? params.draftId.trim() : undefined
+  const ids = rawIds.length > 0 ? Array.from(new Set(rawIds)) : singleId ? [singleId] : []
+
+  if (ids.length === 0) {
+    throw new Error("draft.accept 需要提供 `draftId`、`draftIds` 或 `acceptAllReady: true`")
+  }
+
+  const loaded: ChapterDraft[] = []
+  for (const id of ids) {
+    const draft = await deps.readDraft(projectPath, id)
+    if (!draft) {
+      throw new Error(`DRAFT_NOT_FOUND: 未找到草稿 ${id}`)
+    }
+    loaded.push(draft)
+  }
+  return loaded.sort((a, b) => chapterSortKey(a) - chapterSortKey(b) || a.createdAt - b.createdAt)
+}
+
+async function acceptSingleDraftCore(
+  projectPath: string,
+  draft: ChapterDraft,
+  options: {
+    force: boolean
+    expectedSha256?: string
+    commitStagedSnapshot: boolean
+    inlineSnapshot?: Record<string, unknown>
+    stagedByChapter: Map<number, StagedSnapshotSummary>
+  },
+  deps: FormalCommitDeps,
+): Promise<Record<string, unknown>> {
+  if (draft.status === "saved") {
+    throw new Error(`DRAFT_ALREADY_SAVED: 草稿 ${draft.id} 已转正，无需重复采纳`)
+  }
+  const gateStatus = resolveEffectiveGateStatus(draft)
+  if (!options.force && gateStatus !== "passed") {
+    throw new Error(
+      `DRAFT_NOT_READY: 草稿 ${draft.id}（${draft.chapterName}）当前门控状态为 ${gateStatus}，尚未通过机械门与审校门（passed）。请先完成评审，或显式传 force=true 强制转正。`,
+    )
+  }
+  if (options.expectedSha256) {
+    const actualSha = await computeCheckpointDigest(draft.content)
+    if (actualSha.toLowerCase() !== options.expectedSha256.toLowerCase()) {
+      throw new Error(
+        `SHA256_MISMATCH: 草稿 ${draft.id} 正文摘要不匹配（expected=${options.expectedSha256}, actual=${actualSha}）`,
+      )
+    }
+  }
+
+  const chapterNumber = readDraftChapterNumber(draft.chapterName)
+  const formalChapterPath = await deps.resolveAdoptionTarget(projectPath, draft, null)
+  const { novelConfig, llmConfig } = deps.getConfigs()
+  const effectiveNovelConfig = options.commitStagedSnapshot
+    ? { ...novelConfig, autoIngestOnSave: false }
+    : novelConfig
+
+  const acceptOutcome = await deps.acceptDraftAndIngest({
+    projectPath,
+    formalChapterPath,
+    draftId: draft.id,
+    chapterName: draft.chapterName,
+    ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    accept: async (targetPath: string) => {
+      await deps.acceptChapterDraft({
+        projectPath,
+        draftId: draft.id,
+        formalChapterPath: targetPath,
+        confirmed: true,
+        expectedDraftContent: draft.content,
+        force: true,
+      })
+    },
+    novelConfig: effectiveNovelConfig,
+    llmConfig,
+  })
+
+  let snapshotCommitResult: Record<string, unknown> | null = null
+  if (chapterNumber !== undefined && (options.inlineSnapshot || options.commitStagedSnapshot)) {
+    const staged = options.stagedByChapter.get(chapterNumber)
+    if (options.inlineSnapshot) {
+      const normalized = { ...options.inlineSnapshot, chapterNumber }
+      snapshotCommitResult = await commitSingleSnapshotCore(
+        projectPath,
+        {
+          chapterNumber,
+          rawSnapshotJson: JSON.stringify(normalized, null, 2),
+          fromStagingFile: false,
+          formalChapterPath: acceptOutcome.formalChapterPath,
+        },
+        deps,
+      )
+    } else if (staged) {
+      snapshotCommitResult = await commitSingleSnapshotCore(
+        projectPath,
+        {
+          chapterNumber,
+          rawSnapshotJson: staged.rawSnapshotJson,
+          fromStagingFile: true,
+          stagedSha256: staged.sha256,
+          formalChapterPath: acceptOutcome.formalChapterPath,
+        },
+        deps,
+      )
+    }
+  }
+
+  deps.bumpDataVersion()
+  return {
+    ok: true,
+    draftId: draft.id,
+    chapterName: draft.chapterName,
+    chapterNumber: chapterNumber ?? null,
+    formalChapterPath: acceptOutcome.formalChapterPath,
+    gateStatus,
+    forced: options.force && gateStatus !== "passed",
+    ingestStatus: acceptOutcome.ingest,
+    snapshotCommitted: snapshotCommitResult !== null,
+    snapshotCommit: snapshotCommitResult,
+  }
+}
+
+interface DraftAcceptBatchOptions {
+  force: boolean
+  commitStagedSnapshot: boolean
+  archiveStale: boolean
+  stopOnError: boolean
+  expectedSha256?: string
+  inlineSnapshot?: Record<string, unknown>
+}
+
+function parseDraftAcceptOptions(params: Record<string, unknown>): DraftAcceptBatchOptions {
+  const expectedSha256 =
+    typeof params.expectedSha256 === "string" && params.expectedSha256.trim()
+      ? params.expectedSha256.trim()
+      : undefined
+  const inlineSnapshot =
+    params.snapshot && typeof params.snapshot === "object" && !Array.isArray(params.snapshot)
+      ? (params.snapshot as Record<string, unknown>)
+      : undefined
+  return {
+    force: params.force === true,
+    commitStagedSnapshot: params.commitStagedSnapshot !== false,
+    archiveStale: params.archiveStaleDrafts === true,
+    stopOnError: params.stopOnError !== false,
+    ...(expectedSha256 ? { expectedSha256 } : {}),
+    ...(inlineSnapshot ? { inlineSnapshot } : {}),
+  }
+}
+
+async function executeDraftAcceptBatch(
+  projectPath: string,
+  targets: readonly ChapterDraft[],
+  opts: DraftAcceptBatchOptions,
+  stagedByChapter: Map<number, StagedSnapshotSummary>,
+  deps: FormalCommitDeps,
+): Promise<{
+  acceptedCount: number
+  failedCount: number
+  snapshotCommittedCount: number
+  results: Array<Record<string, unknown>>
+}> {
+  const results: Array<Record<string, unknown>> = []
+  let acceptedCount = 0
+  let failedCount = 0
+  let snapshotCommittedCount = 0
+  const isSingle = targets.length === 1
+
+  for (const draft of targets) {
+    try {
+      const outcome = await acceptSingleDraftCore(
+        projectPath,
+        draft,
+        {
+          force: opts.force,
+          ...(isSingle && opts.expectedSha256 ? { expectedSha256: opts.expectedSha256 } : {}),
+          commitStagedSnapshot: opts.commitStagedSnapshot,
+          ...(isSingle && opts.inlineSnapshot ? { inlineSnapshot: opts.inlineSnapshot } : {}),
+          stagedByChapter,
+        },
+        deps,
+      )
+      results.push(outcome)
+      acceptedCount += 1
+      if (outcome.snapshotCommitted === true) snapshotCommittedCount += 1
+    } catch (err) {
+      const detail = toErrorMessage(err)
+      logger.warn("mcp:formal-commit", "draft.accept failed for draft", {
+        draftId: draft.id,
+        error: detail,
+      })
+      failedCount += 1
+      results.push({ ok: false, draftId: draft.id, chapterName: draft.chapterName, error: detail })
+      if (opts.stopOnError && isSingle) throw err
+      if (opts.stopOnError) break
+    }
+  }
+
+  return { acceptedCount, failedCount, snapshotCommittedCount, results }
+}
+
+/**
+ * 执行 `draft.accept`：支持单章、批量指定或一键全部 ready 草稿按章号顺序转正，
+ * 可选自动联动提交同章暂存快照与归档陈旧草稿。
+ */
+export async function runDraftAccept(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depOverrides?: Partial<FormalCommitDeps>,
+): Promise<Record<string, unknown>> {
+  const deps = mergeDeps(depOverrides)
+  const opts = parseDraftAcceptOptions(params)
+  const targets = await resolveDraftAcceptTargets(projectPath, params, deps)
+
+  if (targets.length === 0) {
+    const archived = opts.archiveStale ? await deps.archiveStaleDrafts(projectPath, { keepLatestPerChapter: 1 }) : null
+    return {
+      acceptedCount: 0,
+      failedCount: 0,
+      snapshotCommittedCount: 0,
+      results: [],
+      archivedStale: archived,
+      note: "没有符合条件的可转正草稿（当前 ready 草稿数为 0）。",
+    }
+  }
+
+  const stagedList = opts.commitStagedSnapshot ? await deps.listStagedSnapshots(projectPath) : []
+  const stagedByChapter = new Map<number, StagedSnapshotSummary>(stagedList.map((s) => [s.chapterNumber, s]))
+  const batch = await executeDraftAcceptBatch(projectPath, targets, opts, stagedByChapter, deps)
+
+  const archivedStale = opts.archiveStale
+    ? await deps.archiveStaleDrafts(projectPath, { keepLatestPerChapter: 1 })
+    : null
+  if (archivedStale && archivedStale.archivedIds.length > 0) {
+    deps.bumpDataVersion()
+  }
+
+  return {
+    acceptedCount: batch.acceptedCount,
+    failedCount: batch.failedCount,
+    totalRequested: targets.length,
+    snapshotCommittedCount: batch.snapshotCommittedCount,
+    results: batch.results,
+    archivedStale,
+  }
+}
+
+const ENTITY_TYPES = new Set(["location", "organization", "faction", "item", "event", "concept"] as const)
+
+function normalizeEntitySubtype(raw: string): string {
+  return raw === "faction" ? "organization" : raw
+}
+
+function yamlQuotedString(raw: string): string {
+  return JSON.stringify(raw)
+}
+
+export function normalizeRelationshipInputs(raw: unknown, toolName: string): FormalRelationshipInput[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    throw new Error(`${toolName}: relationships 必须是数组`)
+  }
+  const out: FormalRelationshipInput[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i]
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`${toolName}: relationships[${i}] 必须是对象`)
+    }
+    const obj = item as Record<string, unknown>
+    const target = typeof obj.target === "string" ? obj.target.trim() : ""
+    const relation = typeof obj.relation === "string" ? obj.relation.trim() : ""
+    if (!target || !relation) {
+      throw new Error(`${toolName}: relationships[${i}] 需要非空 target 与 relation`)
+    }
+    const note = typeof obj.note === "string" && obj.note.trim() ? obj.note.trim() : undefined
+    out.push({ target, relation, ...(note ? { note } : {}) })
+  }
+  return out
+}
+
+export function formatRelationshipLines(relationships: readonly FormalRelationshipInput[]): string[] {
+  return relationships.map((rel) =>
+    rel.note ? `- [[${rel.target}]] — ${rel.relation}（${rel.note}）` : `- [[${rel.target}]] — ${rel.relation}`,
+  )
+}
+
+function buildPlanningEntityDoc(input: {
+  name: string
+  entityType: string
+  summary: string
+  aliases: string[]
+  details: string[]
+  relationships: FormalRelationshipInput[]
+}): string {
+  const fmLines = [
+    "---",
+    `title: ${yamlQuotedString(input.name)}`,
+    "type: entity",
+    `entity_subtype: ${yamlQuotedString(input.entityType)}`,
+    `tags: [${yamlQuotedString(input.entityType)}]`,
+    ...(input.aliases.length > 0 ? [`aliases: [${input.aliases.map(yamlQuotedString).join(", ")}]`] : []),
+    "---",
+    "",
+    `# ${input.name}`,
+    "",
+    input.summary,
+  ]
+  if (input.details.length > 0) {
+    fmLines.push("", "## 核心设定", "", ...input.details.map((d) => `- ${d}`))
+  }
+  if (input.relationships.length > 0) {
+    fmLines.push("", "## 关联关系", "", ...formatRelationshipLines(input.relationships))
+  }
+  fmLines.push("")
+  return fmLines.join("\n")
+}
+
+/**
+ * 执行 `entity.upsert`：写入地点/势力(组织)/器物/事件/概念规划实体 Wiki 卡（含标准 `[[双链]]` 关系段）。
+ */
+export async function runEntityUpsert(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depOverrides?: Partial<FormalCommitDeps>,
+): Promise<Record<string, unknown>> {
+  const deps = mergeDeps(depOverrides)
+  const rawType = typeof params.entityType === "string" ? params.entityType.trim().toLowerCase() : ""
+  if (!ENTITY_TYPES.has(rawType as "location")) {
+    throw new Error(
+      `entity.upsert: entityType 仅接受 location / organization / faction / item / event / concept，收到 ${rawType || "(empty)"}`,
+    )
+  }
+  const name = typeof params.name === "string" ? params.name.trim() : ""
+  if (!name) {
+    throw new Error("entity.upsert: 需要非空字符串参数 name")
+  }
+  const summary = typeof params.summary === "string" ? params.summary.trim() : ""
+  if (!summary) {
+    throw new Error("entity.upsert: 需要非空字符串参数 summary")
+  }
+  const aliases = Array.isArray(params.aliases)
+    ? params.aliases.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
+    : []
+  const details = Array.isArray(params.details)
+    ? params.details.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
+    : []
+  const relationships = normalizeRelationshipInputs(params.relationships, "entity.upsert")
+
+  const normalizedType = normalizeEntitySubtype(rawType)
+  const safeName = name.replace(/[\\/:*?"<>|]/g, "_")
+  const filePath = await deps.resolveEntityPath(projectPath, safeName, {
+    subtype: normalizedType,
+    tags: [normalizedType],
+    forWrite: true,
+  })
+  const parentDir = filePath.slice(0, filePath.lastIndexOf("/"))
+  if (parentDir) {
+    await deps.createDirectory(parentDir)
+  }
+  const markdown = buildPlanningEntityDoc({
+    name,
+    entityType: normalizedType,
+    summary,
+    aliases,
+    details,
+    relationships,
+  })
+  await deps.writeFileAtomic(filePath, markdown)
+  deps.bumpDataVersion()
+  return {
+    name,
+    entityType: normalizedType,
+    path: filePath,
+    relationshipCount: relationships.length,
+  }
+}

@@ -629,10 +629,15 @@ async fn audit_longform_health_validates_bounds_sections_and_exclusivity_strictl
 #[tokio::test]
 async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 112, "全量工具注册表应为 112 个");
+    assert_eq!(reg.len(), 118, "全量工具注册表应为 118 个");
+    assert_eq!(
+        reg.required_scope("draft.accept"),
+        Some(crate::mcp_server::session::SessionScope::Full),
+        "draft.accept 必须严格锁定 SessionScope::Full"
+    );
     assert!(
-        !reg.names().contains(&"draft.accept"),
-        "绝不允许注册 draft.accept"
+        !crate::mcp_server::session::ToolProfile::Reviewer.allows("draft.accept"),
+        "Reviewer 绝不得接触 draft.accept"
     );
 
     let new_tools = [

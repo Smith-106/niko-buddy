@@ -56,8 +56,8 @@ const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
 #[test]
 fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 112);
-    assert_eq!(reg.privileged_tools().len(), 41);
+    assert_eq!(reg.len(), 118);
+    assert_eq!(reg.privileged_tools().len(), 47);
 
     for ref_tool in ["reference.inspect_pack", "reference.search_pack"] {
         assert_eq!(
@@ -77,9 +77,10 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         }
     }
 
-    // 1. Draft-first & hard_confirm 禁止工具绝不得被注册。
+    // 1. 破坏性删除/恢复与内部 LLM 作业禁止工具绝不得被注册；draft.accept 仅限 Full 且 Reviewer 禁用。
+    assert_eq!(reg.required_scope("draft.accept"), Some(SessionScope::Full));
+    assert!(!ToolProfile::Reviewer.allows("draft.accept"));
     for forbidden in [
-        "draft.accept",
         "planning.delete_scene_beat",
         "planning.delete_storyline",
         "planning.delete_chronicle",

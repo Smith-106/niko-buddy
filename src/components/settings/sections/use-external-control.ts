@@ -76,7 +76,7 @@ export const SCOPES: {
     fallback: "Full write (includes direct chapter & memory edits)",
     hintKey: "settings.sections.externalControl.scopeFullHint",
     hintFallback:
-      "Includes all Auto capabilities plus chapter.write_direct, memory.write, and undo_last. Requires explicit confirmation; automatic snapshots and immutable audit logs remain enforced.",
+      "Includes all Auto capabilities plus draft.accept, snapshot.commit, canon.* formal graph writes, chapter.write_direct, memory.write, and undo_last. Requires explicit confirmation; automatic snapshots and immutable audit logs remain enforced.",
   },
 ]
 
@@ -85,18 +85,18 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 112,
-    compactToolCount: 27,
+    toolCount: 118,
+    compactToolCount: 29,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 112 registered tools (27 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, settings.* & mcp.set_port / mcp.sync_client_config administration tools, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging snapshot.stage_candidate, and zero-LLM atomic read/planning tools).",
+      "Full legacy profile: exposes all 118 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit under Full scope, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, settings.* & mcp.set_port / mcp.sync_client_config administration tools, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging & commit, planning entity.upsert, Canon graph writes, and zero-LLM atomic read/planning tools).",
   },
   "writer-sub": {
-    toolCount: 95,
+    toolCount: 96,
     compactToolCount: 21,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 95 tools (21 core tools in ?compact=1 mode via tools.describe + tools.invoke on-demand discovery & dispatch) — includes project.create / project.open / project.switch, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
+      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 96 tools under Project scope (21 core tools in ?compact=1; expands to 104 tools / 23 compact with draft.accept, snapshot.commit, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes project.create / project.open / project.switch, entity.upsert, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back stays isolated to the reviewer profile).",
   },
   reviewer: {
     toolCount: 69,
@@ -106,11 +106,11 @@ export const ANTIGRAVITY_PROFILE_META: Record<
       "Reviewer profile: 68 read-only tools + draft.record_review (69 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 83,
-    compactToolCount: 21,
+    toolCount: 84,
+    compactToolCount: 22,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (83 tools; 21 core tools in ?compact=1 mode via tools.describe + tools.invoke) — includes project.create / project.open / project.switch, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (84 tools under Project scope, 22 core tools in ?compact=1; expands to 88 tools / 23 compact with snapshot.commit & canon.* graph writes under Full scope) — includes project.create / project.open / project.switch, entity.upsert, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 

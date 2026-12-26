@@ -25,6 +25,7 @@ mod batch_export;
 mod canon;
 mod direct_write;
 mod drafts;
+mod formal_commit;
 mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
@@ -51,11 +52,15 @@ pub use app_settings::{
     AppStatusTool, SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool,
 };
 pub use batch_export::{ChapterBatchTool, ExportRunTool};
-pub use canon::{CanonEpisodesTool, CanonFactsKnownByTool, CanonQueryTool};
+pub use canon::{
+    CanonEpisodesTool, CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool,
+    CanonSupersedeEdgesTool, CanonUpsertEntitiesTool,
+};
 pub use direct_write::{ChapterWriteDirectTool, MemoryWriteTool, UndoLastTool};
 pub use drafts::{
     DraftDiffTool, DraftListTool, DraftReadTool, GateCheckMechanicalTool, RulesGetTool,
 };
+pub use formal_commit::{DraftAcceptTool, EntityUpsertTool, SnapshotCommitTool};
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
 };
@@ -172,23 +177,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
     r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
     register_steward_tools(&mut r);
-    // 零 LLM 懒加载发现与安全代理执行、单往返组合、Track L9 诊断、单调草稿回滚与快照暂存工具（5 Read + 2 Project）
-    r.register(Arc::new(ToolsDescribeTool));
-    r.register(Arc::new(ToolsInvokeTool));
-    r.register(Arc::new(WorkflowPrepareChapterBundleTool));
-    r.register(Arc::new(ReviewAuditBundleTool));
-    r.register(Arc::new(ReviewL9DiagnoseTool));
-    r.register(Arc::new(DraftRollbackIfRegressedTool));
-    r.register(Arc::new(SnapshotStageCandidateTool));
-    // 项目知识库检索与公网搜索/阅读零 LLM 只读工具（5 Read，全部 4 档 Profile 与 Compact 首屏可见）
-    r.register(Arc::new(KnowledgeSearchTool));
-    r.register(Arc::new(KnowledgeListTool));
-    r.register(Arc::new(KnowledgeReadTool));
-    r.register(Arc::new(WebSearchTool));
-    r.register(Arc::new(WebReadPageTool));
-    // 官方外部控制管理面工具（2 Settings，仅 FullLegacy 管理档可见，带审计日志与零明文保证）
-    r.register(Arc::new(McpSetPortTool));
-    r.register(Arc::new(McpSyncClientConfigTool));
+    register_meta_and_formal_tools(&mut r);
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -246,10 +235,44 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "snapshot.stage_candidate",
             "mcp.set_port",
             "mcp.sync_client_config",
+            "draft.accept",
+            "snapshot.commit",
+            "entity.upsert",
+            "canon.ingest_episode",
+            "canon.upsert_entities",
+            "canon.supersede_edges",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
     r
+}
+
+/// 注册元工具、知识库/联网只读、管理面工具与 Full 权限正式提交/Canon 图谱工具。
+fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
+    // 零 LLM 懒加载发现与安全代理执行、单往返组合、Track L9 诊断、单调草稿回滚与快照暂存工具（5 Read + 2 Project）
+    r.register(Arc::new(ToolsDescribeTool));
+    r.register(Arc::new(ToolsInvokeTool));
+    r.register(Arc::new(WorkflowPrepareChapterBundleTool));
+    r.register(Arc::new(ReviewAuditBundleTool));
+    r.register(Arc::new(ReviewL9DiagnoseTool));
+    r.register(Arc::new(DraftRollbackIfRegressedTool));
+    r.register(Arc::new(SnapshotStageCandidateTool));
+    // 项目知识库检索与公网搜索/阅读零 LLM 只读工具（5 Read，全部 4 档 Profile 与 Compact 首屏可见）
+    r.register(Arc::new(KnowledgeSearchTool));
+    r.register(Arc::new(KnowledgeListTool));
+    r.register(Arc::new(KnowledgeReadTool));
+    r.register(Arc::new(WebSearchTool));
+    r.register(Arc::new(WebReadPageTool));
+    // 官方外部控制管理面工具（2 Settings，仅 FullLegacy 管理档可见，带审计日志与零明文保证）
+    r.register(Arc::new(McpSetPortTool));
+    r.register(Arc::new(McpSyncClientConfigTool));
+    // Full 权限正式提交与图谱/Canon 写口 + 规划期实体卡写口（5 Full + 1 Project，均对 Reviewer 严格隐藏）
+    r.register(Arc::new(DraftAcceptTool));
+    r.register(Arc::new(SnapshotCommitTool));
+    r.register(Arc::new(EntityUpsertTool));
+    r.register(Arc::new(CanonIngestEpisodeTool));
+    r.register(Arc::new(CanonUpsertEntitiesTool));
+    r.register(Arc::new(CanonSupersedeEdgesTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。

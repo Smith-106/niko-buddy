@@ -273,7 +273,29 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
                 "name": { "type": "string", "description": "Character name; also the file name (path separators are sanitized)" },
                 "role": { "type": "string", "enum": ["protagonist", "antagonist", "supporting"], "description": "Narrative role" },
                 "desire": { "type": "string", "description": "What this character wants" },
-                "flaw": { "type": "string", "description": "This character's fatal flaw" }
+                "flaw": { "type": "string", "description": "This character's fatal flaw" },
+                "summary": { "type": "string", "maxLength": 4000, "description": "Optional character overview paragraph" },
+                "aliases": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": "Optional aliases for [[wikilink]] resolution"
+                },
+                "relationships": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "object",
+                        "required": ["target", "relation"],
+                        "properties": {
+                            "target": { "type": "string", "minLength": 1, "maxLength": 80 },
+                            "relation": { "type": "string", "minLength": 1, "maxLength": 32 },
+                            "note": { "type": "string", "maxLength": 160 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "description": "Optional structured [[wikilink]] character relationships rendered under ## 人物关系"
+                }
             },
             "required": ["name", "role", "desire", "flaw"],
             "additionalProperties": false
@@ -290,6 +312,20 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "character.upsert",
+                &[
+                    "name",
+                    "role",
+                    "desire",
+                    "flaw",
+                    "summary",
+                    "aliases",
+                    "relationships",
+                ],
+                &["name", "role", "desire", "flaw"],
+            )?;
             let name = require_str(args, "character.upsert", "name")?;
             let role = require_str(args, "character.upsert", "role")?;
             if !matches!(role, "protagonist" | "antagonist" | "supporting") {
@@ -299,13 +335,54 @@ impl crate::mcp_server::registry::McpTool for CharacterUpsertTool {
             }
             let desire = require_str(args, "character.upsert", "desire")?;
             let flaw = require_str(args, "character.upsert", "flaw")?;
+            let mut params = json!({
+                "name": name,
+                "role": role,
+                "desire": desire,
+                "flaw": flaw,
+            });
+            if let Some(raw_summary) = normalized.get("summary") {
+                let s = raw_summary.as_str().ok_or_else(|| {
+                    ToolError::invalid_params("character.upsert: `summary` 必须是字符串")
+                })?;
+                if s.contains('\0') || s.chars().count() > 4000 {
+                    return Err(ToolError::invalid_params(
+                        "character.upsert: `summary` 长度不得超过 4000 且不含空字节",
+                    ));
+                }
+                params["summary"] = json!(s);
+            }
+            if let Some(raw_aliases) = normalized.get("aliases") {
+                let arr = raw_aliases.as_array().ok_or_else(|| {
+                    ToolError::invalid_params("character.upsert: `aliases` 必须是字符串数组")
+                })?;
+                if arr.len() > 20 {
+                    return Err(ToolError::invalid_params(
+                        "character.upsert: `aliases` 最多允许 20 项",
+                    ));
+                }
+                for (idx, item) in arr.iter().enumerate() {
+                    let s = item.as_str().ok_or_else(|| {
+                        ToolError::invalid_params(format!(
+                            "character.upsert: `aliases[{idx}]` 必须是非空字符串"
+                        ))
+                    })?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > 64
+                    {
+                        return Err(ToolError::invalid_params(format!(
+                            "character.upsert: `aliases[{idx}]` 长度须在 1..=64 且不含空字节"
+                        )));
+                    }
+                }
+                params["aliases"] = raw_aliases.clone();
+            }
+            super::formal_commit::validate_relationships_arg(&normalized, "character.upsert")?;
+            if let Some(raw_rels) = normalized.get("relationships") {
+                params["relationships"] = raw_rels.clone();
+            }
             let written = ctx
-                .bridge_query(StateQuery::new("character-upsert").with_params(json!({
-                    "name": name,
-                    "role": role,
-                    "desire": desire,
-                    "flaw": flaw,
-                })))
+                .bridge_query(StateQuery::new("character-upsert").with_params(params))
                 .await?;
             Ok(written)
         })

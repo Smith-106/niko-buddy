@@ -1194,11 +1194,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("95")
+    expect(select.selectedOptions[0]?.textContent).toContain("96")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("95")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("96")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1501,11 +1501,12 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 112,
+        count: 118,
         mustContain: [
           "project.create",
           "project.open",
           "project.switch",
+          "entity.upsert",
           "mcp.set_port",
           "mcp.sync_client_config",
           "workflow.next",
@@ -1525,11 +1526,12 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 95,
+        count: 96,
         mustContain: [
           "project.create",
           "project.open",
           "project.switch",
+          "entity.upsert",
           "workflow.next",
           "workflow.settle_arc",
           "foreshadowing.list",
@@ -1561,15 +1563,16 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "deduction.read",
           "draft.record_review",
         ],
-        mustNotContain: ["project.create", "project.open", "project.switch"],
+        mustNotContain: ["project.create", "project.open", "project.switch", "draft.accept"],
       },
       {
         profile: "architect",
-        count: 83,
+        count: 84,
         mustContain: [
           "project.create",
           "project.open",
           "project.switch",
+          "entity.upsert",
           "workflow.next",
           "workflow.settle_arc",
           "foreshadowing.list",
@@ -1580,7 +1583,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "deduction.read",
           "audit.longform_health",
         ],
-        mustNotContain: ["draft.diff"],
+        mustNotContain: ["draft.diff", "draft.accept"],
       },
     ]
 
@@ -1596,7 +1599,6 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       for (const forbidden of item.mustNotContain ?? []) {
         expect(desc).not.toContain(forbidden)
       }
-      expect(desc).not.toContain("draft.accept")
       expect(screen.queryByRole("alert")).toBeNull()
     }
 
