@@ -322,4 +322,38 @@ describe("timeline", () => {
     expect(text).toContain("秘境开启")
     expect(text).not.toContain("未来事件不应剧透")
   })
+
+  it("Wave A: upsertTimelineEntry uses (chapterNumber, eventKey) idempotent primary key", async () => {
+    let raw = JSON.stringify({
+      version: 1,
+      entries: [
+        { chapterNumber: 5, eventKey: "sect-exam", event: "初版宗门大比" },
+      ],
+      serial: 1,
+      updatedAt: "",
+    })
+    mocks.readFile.mockImplementation(async () => raw)
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, value: string) => { raw = value })
+
+    const updated = await upsertTimelineEntry("E:/Novel", {
+      chapterNumber: 5,
+      eventKey: "sect-exam",
+      event: "修订后宗门大比决赛",
+      importance: "turning_point",
+    })
+    expect(updated.entries).toHaveLength(1)
+    expect(updated.entries[0]).toMatchObject({
+      chapterNumber: 5,
+      eventKey: "sect-exam",
+      event: "修订后宗门大比决赛",
+      importance: "turning_point",
+    })
+
+    const secondChapter = await upsertTimelineEntry("E:/Novel", {
+      chapterNumber: 6,
+      eventKey: "sect-exam",
+      event: "次章大比余波",
+    })
+    expect(secondChapter.entries).toHaveLength(2)
+  })
 })

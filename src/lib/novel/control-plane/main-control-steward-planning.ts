@@ -106,30 +106,133 @@ const VALID_IMPORTANCE = new Set<TimelineEventImportance>([
   "turning_point",
 ])
 
+function asNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value)
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed)
+  }
+  return undefined
+}
+
+function buildSceneBeatPaginationMeta(
+  total: number,
+  filteredTotal: number,
+  offset: number,
+  limit: number,
+  returnedCount: number,
+): {
+  total: number
+  filteredTotal: number
+  returnedCount: number
+  offset: number
+  limit: number
+  page: number
+  totalPages: number
+  hasMore: boolean
+  nextOffset: number | null
+} {
+  const totalPages = filteredTotal === 0 ? 0 : Math.ceil(filteredTotal / limit)
+  const page = Math.floor(offset / limit) + 1
+  const hasMore = offset + returnedCount < filteredTotal
+  return {
+    total,
+    filteredTotal,
+    returnedCount,
+    offset,
+    limit,
+    page,
+    totalPages,
+    hasMore,
+    nextOffset: hasMore ? offset + returnedCount : null,
+  }
+}
+
+function parseListSceneBeatsArgs(params: Record<string, unknown>) {
+  const targetChapter = asPositiveInt(params.chapterNumber)
+  const volume = asPositiveInt(params.volume) ?? asPositiveInt(params.volumeNumber)
+  const fromChapter = asPositiveInt(params.fromChapter)
+  const toChapter = asPositiveInt(params.toChapter)
+  const summaryOnly = params.summaryOnly === true
+  const rawPage = asPositiveInt(params.page)
+  const rawOffset = asNonNegativeInt(params.offset)
+  const rawLimit = asPositiveInt(params.limit)
+  if (rawPage !== undefined && rawOffset !== undefined) {
+    return { ok: false as const, error: "错误：list_scene_beats 参数冲突，page 与 offset 不能同时传入。" }
+  }
+  if (fromChapter !== undefined && toChapter !== undefined && fromChapter > toChapter) {
+    return {
+      ok: false as const,
+      error: `错误：list_scene_beats 参数冲突，fromChapter (${fromChapter}) 不能大于 toChapter (${toChapter})。`,
+    }
+  }
+  const hasExtendedFilter =
+    volume !== undefined
+    || fromChapter !== undefined
+    || toChapter !== undefined
+    || params.summaryOnly !== undefined
+    || rawPage !== undefined
+    || rawOffset !== undefined
+    || rawLimit !== undefined
+  return { ok: true as const, targetChapter, volume, fromChapter, toChapter, summaryOnly, rawPage, rawOffset, rawLimit, hasExtendedFilter }
+}
+
 async function handleListSceneBeats(projectPath: string, params: Record<string, unknown>): Promise<string> {
   const [{ loadOutlineModel }, { flattenOutlineChapters }, { assessBeatSheetCompleteness }] = await Promise.all([
     import("../planning/outline-model-store"),
     import("../planning/outline-model"),
     import("../director/scene-beats"),
   ])
+  const args = parseListSceneBeatsArgs(params)
+  if (!args.ok) return args.error
+  const { targetChapter, volume, fromChapter, toChapter, summaryOnly, rawPage, rawOffset, rawLimit, hasExtendedFilter } = args
   const { model } = await loadOutlineModel(projectPath)
-  const targetChapter = asPositiveInt(params.chapterNumber)
   const chapters = model ? flattenOutlineChapters(model) : []
-  const filtered = targetChapter
-    ? chapters.filter((ch) => ch.chapter === targetChapter)
-    : chapters.slice(0, 50)
+  if (chapters.length === 0 && !hasExtendedFilter) {
+    return formatMainControlMcpOutput({ ok: true, totalChapters: 0, chapters: [] })
+  }
+
+  const filtered = chapters.filter((ch) => {
+    if (targetChapter && ch.chapter !== targetChapter) return false
+    if (volume && ch.volume !== volume) return false
+    if (fromChapter && ch.chapter < fromChapter) return false
+    if (toChapter && ch.chapter > toChapter) return false
+    return true
+  })
+
+  const defaultLimit = summaryOnly ? 50 : filtered.length > 20 ? 20 : Math.max(1, filtered.length)
+  const limit = Math.min(100, Math.max(1, rawLimit ?? defaultLimit))
+  const offset = rawPage !== undefined ? (rawPage - 1) * limit : (rawOffset ?? 0)
+  const mappedChapters = filtered.slice(offset, offset + limit).map((ch) => {
+    const beats = ch.sceneBeats ?? []
+    const assessment = assessBeatSheetCompleteness(beats)
+    return summaryOnly
+      ? {
+          volume: ch.volume,
+          chapter: ch.chapter,
+          title: ch.title,
+          beatCount: beats.length,
+          completeBeatCount: assessment.completeBeatCount,
+          beatTitles: beats.map((b) => b.title),
+        }
+      : { volume: ch.volume, chapter: ch.chapter, title: ch.title, pov: ch.pov, goal: ch.prose.goal, beats, assessment }
+  })
+  const pagination = buildSceneBeatPaginationMeta(
+    chapters.length,
+    filtered.length,
+    offset,
+    limit,
+    mappedChapters.length,
+  )
   return formatMainControlMcpOutput({
     ok: true,
     totalChapters: chapters.length,
-    chapters: filtered.map((ch) => ({
-      volume: ch.volume,
-      chapter: ch.chapter,
-      title: ch.title,
-      pov: ch.pov,
-      goal: ch.prose.goal,
-      beats: ch.sceneBeats ?? [],
-      assessment: assessBeatSheetCompleteness(ch.sceneBeats ?? []),
-    })),
+    summaryOnly,
+    ...pagination,
+    pagination,
+    chapters: mappedChapters,
   })
 }
 
@@ -482,10 +585,12 @@ async function handleUpsertChronicleEvent(
   if (!chapterNumber || !event) {
     return "错误：upsert_chronicle_event 需要正整数 chapterNumber 与非空 event（或传入 calendar 对象）。"
   }
+  const eventKey = asNonEmptyString(params.eventKey)
   const importanceRaw = asNonEmptyString(params.importance) as TimelineEventImportance
   const saved = await upsertTimelineEntry(projectPath, {
     chapterNumber,
     event,
+    ...(eventKey ? { eventKey } : {}),
     ...(asNonEmptyString(params.calendarLabel) ? { calendarLabel: asNonEmptyString(params.calendarLabel) } : {}),
     ...(asNonEmptyString(params.era) ? { era: asNonEmptyString(params.era) } : {}),
     ...(VALID_IMPORTANCE.has(importanceRaw) ? { importance: importanceRaw } : {}),
@@ -495,6 +600,7 @@ async function handleUpsertChronicleEvent(
     ok: true,
     chapterNumber,
     event,
+    ...(eventKey ? { eventKey } : {}),
     totalEntries: saved.entries.length,
   })
 }
@@ -519,14 +625,27 @@ async function handleDeleteChronicleEvent(
 }
 
 async function handleInspectStateLedger(projectPath: string, params: Record<string, unknown>): Promise<string> {
-  const [{ loadCharacterStates }, { loadResourceLedger }] = await Promise.all([
+  const [
+    { loadCharacterStates },
+    { loadResourceLedger },
+    { sliceCharacterStateStoreAsOf },
+    { sliceResourceLedgerAsOf },
+  ] = await Promise.all([
     import("../character/character-state"),
     import("../memory/resource-ledger"),
+    import("../character/character-state-slice"),
+    import("../memory/resource-ledger-slice"),
   ])
-  const [charStore, resStore] = await Promise.all([
+  const [charStoreRaw, resStoreRaw] = await Promise.all([
     loadCharacterStates(projectPath),
     loadResourceLedger(projectPath),
   ])
+  const asOfChapter = asNonNegativeInt(params.asOfChapter)
+  const dedupeCanonical = params.dedupeCanonical !== false
+  const charSlice = sliceCharacterStateStoreAsOf(charStoreRaw, asOfChapter)
+  const resSlice = sliceResourceLedgerAsOf(resStoreRaw, asOfChapter, { dedupeCanonical })
+  const charStore = charSlice.store
+  const resStore = resSlice.store
   const characterName = asNonEmptyString(params.characterName).toLowerCase()
   const characters = characterName
     ? charStore.characters.filter((c) => c.characterName.toLowerCase().includes(characterName))
@@ -538,50 +657,108 @@ async function handleInspectStateLedger(projectPath: string, params: Record<stri
           r.item.toLowerCase().includes(characterName),
       )
     : resStore.entries.slice(0, 80)
+  const hasSliceMeta = asOfChapter !== undefined || resSlice.mergedCanonicalCount > 0 || params.dedupeCanonical !== undefined
   return formatMainControlMcpOutput({
     ok: true,
     totalCharacters: charStore.characters.length,
     totalResources: resStore.entries.length,
+    ...(hasSliceMeta
+      ? {
+          asOfChapter: asOfChapter ?? null,
+          dedupeCanonical,
+          filteredFutureCharacterCount: charSlice.filteredFutureCount,
+          filteredFutureResourceCount: resSlice.filteredFutureCount,
+          mergedCanonicalResourceCount: resSlice.mergedCanonicalCount,
+        }
+      : {}),
     characters,
     resources,
   })
 }
 
-function buildUpdatedStewardResourceEntry(
-  itemName: string,
-  characterName: string,
-  chapterNumber: number,
-  params: Record<string, unknown>,
-  prevItem?: import("../memory/resource-ledger").ResourceEntry,
-): import("../memory/resource-ledger").ResourceEntry {
-  const fromHolder = prevItem?.currentHolder ?? ""
-  const itemUnit = asNonEmptyString(params.itemUnit)
-  const hasBalance = typeof params.itemBalance === "number" && Number.isFinite(params.itemBalance)
-  const itemBalance = hasBalance ? (params.itemBalance as number) : undefined
-  return {
-    item: itemName,
-    currentHolder: characterName,
-    acquiredChapter: prevItem?.acquiredChapter ?? chapterNumber,
-    ...(fromHolder && fromHolder !== characterName ? { transferredFrom: fromHolder } : {}),
-    transferHistory: [
-      ...(prevItem?.transferHistory ?? []),
+async function applyWaveAStateLedgerUpsert(input: {
+  projectPath: string
+  characterName: string
+  chapterNumber: number
+  stamp: string
+  prevChar: import("../character/character-state").CharacterState | undefined
+  nextChar: import("../character/character-state").CharacterState
+  allCharacters: import("../character/character-state").CharacterState[]
+  charIdx: number
+  params: Record<string, unknown>
+  saveCharacterStates: (pp: string, store: import("../character/character-state").CharacterStateStore) => Promise<void>
+  loadResourceLedger: (pp: string) => Promise<import("../memory/resource-ledger").ResourceLedgerStore>
+  saveResourceLedger: (pp: string, store: import("../memory/resource-ledger").ResourceLedgerStore) => Promise<void>
+}): Promise<{
+  finalChar: import("../character/character-state").CharacterState
+  prunedSnapshots: number
+  updatedItem?: string
+  canonicalKey?: string
+  prunedFutureResources: number
+}> {
+  const { recordCharacterStateChapterSnapshot } = await import("../character/character-state-slice")
+  const {
+    upsertResourceEntryWithCanonicalKey,
+    pruneResourceLedgerFutureAfterChapter,
+    normalizeResourceCanonicalKey,
+  } = await import("../memory/resource-ledger-slice")
+  const overwriteFuture = input.params.overwriteFuture === true
+  const pruneFutureAfterChapter = asNonNegativeInt(input.params.pruneFutureAfterChapter)
+  const note = asNonEmptyString(input.params.note) || undefined
+  const snapRes = recordCharacterStateChapterSnapshot(
+    input.prevChar,
+    input.nextChar,
+    input.chapterNumber,
+    { overwriteFuture, pruneFutureAfterChapter, note },
+  )
+  const finalChar = snapRes.state
+  const nextCharacters =
+    input.charIdx >= 0
+      ? input.allCharacters.map((c, i) => (i === input.charIdx ? finalChar : c))
+      : [...input.allCharacters, finalChar]
+  await input.saveCharacterStates(input.projectPath, {
+    characters: nextCharacters,
+    lastUpdated: input.stamp,
+  })
+
+  let updatedItem: string | undefined
+  let canonicalKey: string | undefined
+  let prunedFutureResources = 0
+  const itemName = asNonEmptyString(input.params.itemName)
+  const explicitCanonicalKey = asNonEmptyString(input.params.canonicalKey) || undefined
+  if (itemName) {
+    const ledger = await input.loadResourceLedger(input.projectPath)
+    const itemUnit = asNonEmptyString(input.params.itemUnit) || undefined
+    const hasBalance =
+      typeof input.params.itemBalance === "number" && Number.isFinite(input.params.itemBalance)
+    const resUpsert = upsertResourceEntryWithCanonicalKey(
+      ledger,
       {
-        fromChapter: chapterNumber,
-        fromHolder,
-        toHolder: characterName,
-        kind: fromHolder ? ("transfer" as const) : ("gain" as const),
-        ...(itemBalance !== undefined ? { stockBalance: itemBalance } : {}),
-        ...(itemUnit ? { unit: itemUnit } : {}),
+        item: itemName,
+        canonicalKey: explicitCanonicalKey,
+        holder: input.characterName,
+        chapterNumber: input.chapterNumber,
+        balance: hasBalance ? (input.params.itemBalance as number) : undefined,
+        unit: itemUnit,
+        notes: note,
+        overwriteFuture,
+        pruneFutureAfterChapter,
       },
-    ],
-    ...(itemUnit ? { unit: itemUnit } : prevItem?.unit ? { unit: prevItem.unit } : {}),
-    ...(itemBalance !== undefined
-      ? { currentBalance: itemBalance }
-      : prevItem?.currentBalance !== undefined
-        ? { currentBalance: prevItem.currentBalance }
-        : {}),
-    lastAuditedChapter: chapterNumber,
+      input.stamp,
+    )
+    await input.saveResourceLedger(input.projectPath, resUpsert.store)
+    updatedItem = itemName
+    canonicalKey = resUpsert.canonicalKey
+    prunedFutureResources = resUpsert.prunedFutureCount
+  } else if (pruneFutureAfterChapter !== undefined && explicitCanonicalKey) {
+    const ledger = await input.loadResourceLedger(input.projectPath)
+    const key = normalizeResourceCanonicalKey(explicitCanonicalKey, explicitCanonicalKey)
+    const pruned = pruneResourceLedgerFutureAfterChapter(ledger, pruneFutureAfterChapter, input.stamp, key)
+    await input.saveResourceLedger(input.projectPath, pruned.store)
+    canonicalKey = key
+    prunedFutureResources = pruned.prunedFutureCount
   }
+  return { finalChar, prunedSnapshots: snapRes.prunedSnapshots, updatedItem, canonicalKey, prunedFutureResources }
 }
 
 async function handleUpsertCharacterState(
@@ -663,32 +840,31 @@ async function handleUpsertCharacterState(
       }
     }
 
-    const nextCharacters =
-      idx >= 0
-        ? store.characters.map((c, i) => (i === idx ? nextChar : c))
-        : [...store.characters, nextChar]
-    await saveCharacterStates(projectPath, { characters: nextCharacters, lastUpdated: stamp })
-
-    let updatedItem: string | undefined
-    const itemName = asNonEmptyString(params.itemName)
-    if (itemName) {
-      const ledger = await loadResourceLedger(projectPath)
-      const itemIdx = ledger.entries.findIndex((e) => e.item === itemName)
-      const prevItem = itemIdx >= 0 ? ledger.entries[itemIdx] : undefined
-      const nextEntry = buildUpdatedStewardResourceEntry(itemName, characterName, chapterNumber, params, prevItem)
-      const nextEntries =
-        itemIdx >= 0
-          ? ledger.entries.map((e, i) => (i === itemIdx ? nextEntry : e))
-          : [...ledger.entries, nextEntry]
-      await saveResourceLedger(projectPath, { entries: nextEntries, lastUpdated: stamp })
-      updatedItem = itemName
-    }
+    const upsertRes = await applyWaveAStateLedgerUpsert({
+      projectPath,
+      characterName,
+      chapterNumber,
+      stamp,
+      prevChar: prev,
+      nextChar,
+      allCharacters: store.characters,
+      charIdx: idx,
+      params,
+      saveCharacterStates,
+      loadResourceLedger,
+      saveResourceLedger,
+    })
 
     tryBumpDataVersion(deps)
     return formatMainControlMcpOutput({
       ok: true,
-      character: nextChar,
-      ...(updatedItem ? { updatedItem } : {}),
+      character: upsertRes.finalChar,
+      ...(upsertRes.updatedItem ? { updatedItem: upsertRes.updatedItem } : {}),
+      ...(upsertRes.canonicalKey ? { canonicalKey: upsertRes.canonicalKey } : {}),
+      ...(upsertRes.prunedSnapshots > 0 ? { prunedSnapshots: upsertRes.prunedSnapshots } : {}),
+      ...(upsertRes.prunedFutureResources > 0
+        ? { prunedFutureResources: upsertRes.prunedFutureResources }
+        : {}),
     })
   })
 }

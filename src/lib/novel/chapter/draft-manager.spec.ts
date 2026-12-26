@@ -5,7 +5,7 @@ import type { FileNode } from "@/types/wiki"
 import { acceptDraftAndIngest } from "./accept-draft-with-ingest"
 import { ingestChapter } from "./chapter-ingest"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
-import { acceptChapterDraft, acceptChapterDraftWithLifecycle, computeBaseSnapshotId, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, listChapterDraftSummaries, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, recoverInterruptedDrafts, writeDraft, type DraftManagerDeps } from "./draft-manager"
+import { acceptChapterDraft, acceptChapterDraftWithLifecycle, archiveStaleChapterDrafts, computeBaseSnapshotId, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, listChapterDraftSummaries, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, recoverInterruptedDrafts, writeDraft, type DraftManagerDeps } from "./draft-manager"
 
 vi.mock("./chapter-ingest", () => ({ ingestChapter: vi.fn() }))
 
@@ -1753,5 +1753,27 @@ describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
     ).rejects.toThrow("草稿已丢弃，不能采纳")
     expect(writeFilesAtomic).not.toHaveBeenCalled()
     expect(files.get(draftPath)).toContain("status: failed")
+  })
+
+  it("Wave A: archiveStaleChapterDrafts keeps latest draft per chapter and archives older duplicates", async () => {
+    const { files, deps } = memoryDeps()
+    files.set(
+      "C:/book/.qm-drafts/draft_old.md",
+      "---\ndraft_id: draft_old\nchapter_name: 第01章\nstatus: draft\ncreated_at: 100\n---\n\n旧草稿",
+    )
+    files.set(
+      "C:/book/.qm-drafts/draft_new.md",
+      "---\ndraft_id: draft_new\nchapter_name: 第01章\nstatus: draft\ncreated_at: 200\n---\n\n新草稿",
+    )
+    files.set(
+      "C:/book/.qm-drafts/draft_ch2.md",
+      "---\ndraft_id: draft_ch2\nchapter_name: 第02章\nstatus: draft\ncreated_at: 150\n---\n\n第二章",
+    )
+    const report = await archiveStaleChapterDrafts("C:/book", { keepLatestPerChapter: 1 }, deps)
+    expect(report.archivedIds).toEqual(["draft_old"])
+    expect(report.keptIds).toContain("draft_new")
+    expect(report.keptIds).toContain("draft_ch2")
+    expect(files.get("C:/book/.qm-drafts/draft_old.md")).toContain("status: failed")
+    expect(files.get("C:/book/.qm-drafts/draft_new.md")).toContain("status: draft")
   })
 })

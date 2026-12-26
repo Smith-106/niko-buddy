@@ -26,6 +26,7 @@ pub mod clipper;
 pub mod clipper_auth;
 mod handle;
 mod http_guards;
+pub(crate) mod native_outline_diagnostics;
 pub(crate) mod native_read_offload;
 pub mod project_lifecycle_tools;
 pub mod protocol;

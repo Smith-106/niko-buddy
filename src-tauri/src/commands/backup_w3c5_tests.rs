@@ -68,6 +68,7 @@ fn w3c5_export_cancel_in_project_files_and_import_oversized_manifest_and_global_
                 path: proj.to_string_lossy().to_string(),
                 name: "P1".to_string(),
             }],
+            passphrase: None,
         },
         &app_state_path,
         |payload| {
@@ -90,6 +91,7 @@ fn w3c5_export_cancel_in_project_files_and_import_oversized_manifest_and_global_
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &dir.0,
         |_| {},
@@ -149,6 +151,7 @@ async fn w3c5_import_backup_ipc_rejects_unauthorized_target_and_corrupt_zip() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
     )
     .await
@@ -192,6 +195,7 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
             save_path: root.join("exp.zip").to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: Vec::new(),
+            passphrase: None,
         },
         &sym_state,
         |_| {},
@@ -260,6 +264,7 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &root,
         |_| {},
@@ -281,6 +286,7 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &root,
         |_| {},
@@ -329,6 +335,7 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
                 target_path: mig_proj.to_string_lossy().to_string(),
             }]),
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &root,
         |_| {},
@@ -458,6 +465,7 @@ fn w3c6_export_oversized_state_commit_dir_collision_and_import_limits() {
             save_path: dir.0.join("out-big.zip").to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: Vec::new(),
+            passphrase: None,
         },
         &big_state,
         |_| {},
@@ -479,6 +487,7 @@ fn w3c6_export_oversized_state_commit_dir_collision_and_import_limits() {
             save_path: collide_save.to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: Vec::new(),
+            passphrase: None,
         },
         &empty_state,
         move |payload| {
@@ -500,6 +509,7 @@ fn w3c6_export_oversized_state_commit_dir_collision_and_import_limits() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &dir.0,
         |_| {},
@@ -546,6 +556,7 @@ fn w3c6_export_oversized_state_commit_dir_collision_and_import_limits() {
                 target_path: file_target.to_string_lossy().to_string(),
             }]),
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &dir.0,
         |_| {},
@@ -630,6 +641,7 @@ fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
                     path: outside.to_string_lossy().to_string(),
                     name: "Out".to_string(),
                 }],
+                passphrase: None,
             },
         ))
     })
@@ -652,6 +664,7 @@ fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
                     target_path: outside.to_string_lossy().to_string(),
                 }]),
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
         ))
     })
@@ -693,6 +706,7 @@ fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
                     save_path: dir.0.join("warn-exp.zip").to_string_lossy().to_string(),
                     local_storage_data: serde_json::json!({}),
                     projects: Vec::new(),
+                    passphrase: None,
                 },
             ))
             .expect_err("dir app-state.json fails read after logging store warning");
@@ -739,6 +753,7 @@ fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
                         target_path: trail_path,
                     }]),
                     allow_legacy_unverified: false,
+                    passphrase: None,
                 },
             ))
             .expect("trailing-space selective import should succeed");
@@ -766,6 +781,7 @@ fn w3c8_export_cancel_at_writing_pack_errors_and_global_rollback_missing_bak() {
                 .to_string(),
             local_storage_data: serde_json::json!({}),
             projects: Vec::new(),
+            passphrase: None,
         },
         &state_file,
         |payload| {
@@ -1082,6 +1098,7 @@ fn w3c9_unix_export_and_import_backup_unlocked_with_projects_and_app_state() {
                     path: proj_src.to_string_lossy().to_string(),
                     name: "P1".to_string(),
                 }],
+                passphrase: None,
             },
         ))
         .expect("export_backup unlocked happy path should succeed");
@@ -1097,6 +1114,7 @@ fn w3c9_unix_export_and_import_backup_unlocked_with_projects_and_app_state() {
                 strategy: ImportStrategy::Full,
                 projects: None,
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
         ))
         .expect("import_backup Full unlocked happy path should succeed");

@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-25（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**211**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-26（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**217**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（211）
+## 注册命令（217）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -11,6 +11,8 @@
 | `confirm_gate_loop_state` | agent_gate | ✓ |
 | `confirm_gate_pending` | agent_gate | ✓ |
 | `confirm_gate_resolve` | agent_gate | ✓ |
+| `air_gap_get_status` | air_gap | ✓ |
+| `air_gap_set_mode` | air_gap | ✓ |
 | `antigravity_acp_authenticate` | antigravity_acp | ✓ |
 | `antigravity_acp_cancel` | antigravity_acp | ✓ |
 | `antigravity_acp_connect` | antigravity_acp | ✓ |
@@ -59,6 +61,9 @@
 | `claude_cli_kill` | claude_cli | ✓ |
 | `claude_cli_spawn` | claude_cli | ✓ |
 | `claude_cli_terminate` | claude_cli | ✓ |
+| `clipboard_clear_sensitive_now` | clipboard_guard | ✓ |
+| `clipboard_copy_sensitive` | clipboard_guard | ✓ |
+| `clipboard_guard_status` | clipboard_guard | ✓ |
 | `codex_cli_detect` | codex_cli | ✓ |
 | `codex_cli_kill` | codex_cli | ✓ |
 | `codex_cli_spawn` | codex_cli | ✓ |
@@ -184,6 +189,7 @@
 | `snapshot_list_chain` | snapshot_timemachine | ✓ |
 | `snapshot_preview_point` | snapshot_timemachine | ✓ |
 | `snapshot_restore_atomic` | snapshot_timemachine | ✓ |
+| `storage_wal_recover_project` | storage_wal_recovery | ✓ |
 | `sync_now` | sync_scheduler | ✓ |
 | `sync_scheduler_start` | sync_scheduler | ✓ |
 | `sync_scheduler_status` | sync_scheduler | ✓ |

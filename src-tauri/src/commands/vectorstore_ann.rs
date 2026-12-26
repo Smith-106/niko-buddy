@@ -188,9 +188,7 @@ fn lexical_normalize_path(path: &Path) -> PathBuf {
 }
 
 fn join_lancedb_subpath(project_root: &Path) -> String {
-    project_root
-        .join(".niko-buddy")
-        .join("lancedb")
+    crate::local_index_store::resolve_lancedb_dir(project_root)
         .to_string_lossy()
         .replace('\\', "/")
 }

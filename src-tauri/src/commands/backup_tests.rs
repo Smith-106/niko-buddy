@@ -114,6 +114,7 @@ fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
             path: proj.to_string_lossy().to_string(),
             name: "Test".into(),
         }],
+        passphrase: None,
     };
 
     let result = do_export_backup(params, &app_state_path, |payload| {
@@ -146,6 +147,7 @@ fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
                 path: proj.to_string_lossy().to_string(),
                 name: "Test".into(),
             }],
+            passphrase: None,
         },
         &app_state_path,
         |payload| {
@@ -163,6 +165,7 @@ fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
             save_path: tmp.to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: vec![],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -175,6 +178,7 @@ fn do_export_backup_aborts_and_deletes_partial_zip_when_cancelled_mid_pack() {
             save_path: save_path.to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: vec![],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -293,6 +297,7 @@ fn export_and_import_roundtrip_succeeds_and_rejects_symlink_paths() {
                 path: src_proj.to_string_lossy().to_string(),
                 name: "MyNovel".into(),
             }],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -311,6 +316,7 @@ fn export_and_import_roundtrip_succeeds_and_rejects_symlink_paths() {
                 target_path: restore_proj.to_string_lossy().to_string(),
             }]),
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &restore_state_dir,
         |_| {},
@@ -354,6 +360,7 @@ fn export_and_import_roundtrip_succeeds_and_rejects_symlink_paths() {
                 save_path: link_dir.join("out.zip").to_string_lossy().to_string(),
                 local_storage_data: serde_json::json!({}),
                 projects: vec![],
+                passphrase: None,
             },
             &app_state_path,
             |_| {},
@@ -370,6 +377,7 @@ fn export_and_import_roundtrip_succeeds_and_rejects_symlink_paths() {
                     target_path: link_dir.join("target").to_string_lossy().to_string(),
                 }]),
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
             &restore_state_dir,
             |_| {},
@@ -435,6 +443,7 @@ fn full_import_rejects_out_of_scope_and_git_manifest_paths() {
             strategy: ImportStrategy::Full,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &restore_state_dir,
         |_| {},
@@ -460,6 +469,7 @@ fn full_import_rejects_out_of_scope_and_git_manifest_paths() {
                 strategy: ImportStrategy::Full,
                 projects: None,
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
             &restore_state_dir,
             |_| {},
@@ -574,6 +584,7 @@ fn full_import_preflights_all_targets_before_writing_state_or_earlier_projects()
             strategy: ImportStrategy::Full,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &restore_state_dir,
         |_| {},
@@ -639,6 +650,7 @@ fn export_backup_sanitizes_secrets_and_vault_refs_and_preserves_non_secrets() {
                 "niko-buddy:vaultPtr": "vault::llm-key:ls",
             }),
             projects: vec![],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -700,6 +712,7 @@ fn export_backup_sanitizes_secrets_and_vault_refs_and_preserves_non_secrets() {
             save_path: corrupt_zip.to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: vec![],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -725,6 +738,7 @@ fn export_backup_sanitizes_secrets_and_vault_refs_and_preserves_non_secrets() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &restore_dir,
         |_| {},
@@ -790,6 +804,7 @@ fn d4_2_backup_entry_sha256_integrity_and_import_sanitization() {
                 path: src_proj.to_string_lossy().to_string(),
                 name: "Demo".into(),
             }],
+            passphrase: None,
         },
         &app_state_path,
         |_| {},
@@ -848,6 +863,7 @@ fn d4_2_backup_entry_sha256_integrity_and_import_sanitization() {
                 strategy: ImportStrategy::Full,
                 projects: None,
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
             &state_dir,
             |_| {},
@@ -902,6 +918,7 @@ fn d4_2_backup_entry_sha256_integrity_and_import_sanitization() {
                 strategy: ImportStrategy::Full,
                 projects: None,
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
             &state_dir,
             |_| {},
@@ -955,6 +972,7 @@ fn d4_2_missing_entry_sha256_fails_closed_and_multi_project_full_is_atomic() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &state_dir,
         |_| {},
@@ -968,6 +986,7 @@ fn d4_2_missing_entry_sha256_fails_closed_and_multi_project_full_is_atomic() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: true,
+            passphrase: None,
         },
         &state_dir,
         |_| {},
@@ -995,6 +1014,7 @@ fn d4_2_missing_entry_sha256_fails_closed_and_multi_project_full_is_atomic() {
                 path: bad_cfg_proj.to_string_lossy().to_string(),
                 name: "BadCfg".into(),
             }],
+            passphrase: None,
         },
         &app_state_file,
         |_| {},
@@ -1058,6 +1078,7 @@ fn d4_2_missing_entry_sha256_fails_closed_and_multi_project_full_is_atomic() {
                 strategy: ImportStrategy::Full,
                 projects: None,
                 allow_legacy_unverified: false,
+                passphrase: None,
             },
             &state_dir,
             |_| {},
@@ -1165,12 +1186,14 @@ fn ipc_backup_commands_and_store_helpers_roundtrip() {
             save_path: zip_path.to_string_lossy().into_owned(),
             local_storage_data: serde_json::json!({}),
             projects: vec![],
+            passphrase: None,
         };
         let imp_params = ImportParams {
             zip_path: zip_path.to_string_lossy().into_owned(),
             strategy: ImportStrategy::Full,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         };
         rt.block_on(async move {
             let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
@@ -1272,6 +1295,7 @@ fn ipc_backup_commands_and_store_helpers_roundtrip() {
     // cancel_backup IPC 调用。
     invoke_ipc_json(&win, "cancel_backup", serde_json::json!({})).expect("cancel_backup ok");
     assert!(BACKUP_CANCEL.load(Ordering::SeqCst));
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1302,6 +1326,7 @@ fn backup_extra_error_and_empty_archive_branches() {
                 path: file_as_proj.to_string_lossy().to_string(),
                 name: "FileProj".into(),
             }],
+            passphrase: None,
         },
         &app_state,
         |_| {},
@@ -1316,6 +1341,7 @@ fn backup_extra_error_and_empty_archive_branches() {
             save_path: cancel_zip.to_string_lossy().to_string(),
             local_storage_data: serde_json::json!({}),
             projects: vec![],
+            passphrase: None,
         },
         &app_state,
         |payload| {
@@ -1355,6 +1381,7 @@ fn backup_extra_error_and_empty_archive_branches() {
             strategy: ImportStrategy::GlobalOnly,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &state_dir,
         |_| {},

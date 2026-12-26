@@ -38,6 +38,7 @@ mod steward_ops_nav;
 mod steward_planning;
 mod steward_review_creative;
 mod steward_world_character;
+mod world_mutations_book_rules_wave_a;
 mod world_mutations_lore;
 mod world_mutations_outline;
 

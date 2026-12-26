@@ -107,12 +107,19 @@ describe("planning-write-parsers — STD-W25-01 架构与枚举对齐边界", ()
     expect([...IDEA_KEYS].sort()).toEqual(["coreConflict", "genre", "title"])
     expect([...UPSERT_BOOK_RULES_KEYS].sort()).toEqual([
       "allowedDeviations",
+      "blockReadyOnQualityWarning",
       "eraConstraints",
       "fanficMode",
       "genreLock",
+      "maxRevisionRounds",
+      "minDimensionScore",
+      "minOverallScore",
       "mode",
       "prohibitions",
       "protagonist",
+      "punctuationPolicy",
+      "requireAllSixDimensions",
+      "stagnationFuseWindow",
       "version",
     ])
     expect([...PROTAGONIST_KEYS].sort()).toEqual([

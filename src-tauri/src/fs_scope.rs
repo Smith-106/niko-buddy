@@ -587,6 +587,17 @@ pub(crate) fn init_app_dirs(dirs: AppDirs) {
     let _ = publish_global_snapshot_locked(&state);
 }
 
+/// 读取当前进程已初始化的应用目录边界（测试环境下优先返回 `TEST_APP_DIRS_OVERRIDE`）。
+pub(crate) fn get_app_dirs() -> Option<AppDirs> {
+    #[cfg(test)]
+    {
+        if let Some(override_dirs) = TEST_APP_DIRS_OVERRIDE.with(|c| c.borrow().clone()) {
+            return Some(override_dirs);
+        }
+    }
+    APP_DIRS.get().cloned()
+}
+
 /// 按当前运行时作用域状态校验路径访问权限。
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
     #[cfg(test)]

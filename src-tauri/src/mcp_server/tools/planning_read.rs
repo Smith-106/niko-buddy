@@ -89,6 +89,7 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
         &[
             "prepareId",
             "targetChapter",
+            "asOfChapter",
             "draftId",
             "task",
             "includePack",
@@ -119,6 +120,19 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
         optional_int_in_range(&normalized, tool, "targetChapter", 1, JS_MAX_SAFE_INTEGER)?
     {
         params["targetChapter"] = json!(target_chapter);
+    }
+
+    if let Some(as_of_chapter) =
+        optional_int_in_range(&normalized, tool, "asOfChapter", 0, JS_MAX_SAFE_INTEGER)?
+    {
+        if let Some(target_ch) = params.get("targetChapter").and_then(Value::as_u64) {
+            if as_of_chapter >= target_ch {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `asOfChapter` ({as_of_chapter}) 必须严格小于 `targetChapter` ({target_ch})"
+                )));
+            }
+        }
+        params["asOfChapter"] = json!(as_of_chapter);
     }
 
     if let Some(v) = normalized.get("draftId") {
@@ -214,6 +228,12 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "minimum": 1,
                     "maximum": JS_MAX_SAFE_INTEGER,
                     "description": "Optional 1-based target chapter number to prepare context for"
+                },
+                "asOfChapter": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": JS_MAX_SAFE_INTEGER,
+                    "description": "Optional state-ledger slice cutoff chapter (must be strictly < targetChapter)"
                 },
                 "draftId": {
                     "type": "string",

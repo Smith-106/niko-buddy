@@ -33,6 +33,6 @@ export { DEFAULT_RETRIEVAL_BUDGET, LAMBDA_MS_PER_PP_INITIAL, LLM_RERANK_TIMEOUT_
 export type { RetrievalBudget, RetrievalBudgetLedger, RetrievalBudgetPath, RetrievalBudgetVerdict, RetrievalLambda } from "./retrieval-budget"
 export type { RoutingROISample, RoutingTelemetrySink } from "./context-telemetry"
 export { readChapterOutlineDirect } from "./context-engine-outline"
-export { flattenOutlineMarkdownFiles, selectOutlineSources } from "./context-engine-outline-helpers"
+export { classifyOutlineSources, flattenOutlineMarkdownFiles, isArchivedOutlinePath, selectOutlineSources } from "./context-engine-outline-helpers"
 export { getWikiFtsStatsNative, loadFtsIndex, rebuildWikiFtsIndex } from "../fts-index"
 export { queryScopedKgIdsNative } from "./wiki-fts-native"

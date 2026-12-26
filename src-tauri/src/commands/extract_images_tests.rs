@@ -703,6 +703,7 @@ fn read_zip_entry_bounded_reports_corrupt_crc_error() {
 
 #[test]
 fn save_one_image_rejects_child_under_regular_file() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
     let tmp = TempDirGuard::new("dir-under-file");
     let regular = tmp.path.join("blocker");
     std::fs::write(&regular, b"x").expect("write file");

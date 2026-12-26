@@ -30,17 +30,13 @@ use tauri::{AppHandle, Manager, State};
 use crate::commands::web_fetch::is_blocked_ip;
 use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 
+#[path = "safe_http_vault.rs"]
+mod vault_auth;
+use vault_auth::*;
+
 const MAX_REDIRECT_HOPS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 15 * 60 * 1000;
-const MAX_VAULT_AUTH_PREFIX_LEN: usize = 32;
-const VAULT_AUTH_ALLOWED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "x-auth-token",
-];
 const CROSS_ORIGIN_STRIPPED_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -76,7 +72,7 @@ pub fn register_active_state(state: &SafeHttpState) {
     *guard = Some(Arc::clone(&state.active));
 }
 
-fn abort_all_active_requests() {
+pub(crate) fn abort_all_active_requests() {
     let map = { lock_recover(&ACTIVE_SAFE_HTTP_REGISTRY).clone() };
     if let Some(active) = map {
         let mut guard = lock_recover(&active);
@@ -125,6 +121,14 @@ pub fn init_air_gap_from_app_data_dir(app_data_dir: &std::path::Path) {
         }
     };
     set_air_gap_mode_enabled(restored);
+    let _ = crate::air_gap::init_from_app_data_dir(app_data_dir);
+    // Keep legacy air-gap-mode.json / app-state.json::offlineMode fallback effective when primary air-gap.json is absent.
+    if !app_data_dir
+        .join(crate::air_gap::AIR_GAP_CONFIG_FILENAME)
+        .exists()
+    {
+        set_air_gap_mode_enabled(restored);
+    }
 }
 
 fn persist_air_gap_mode_if_configured(enabled: bool) {
@@ -153,7 +157,7 @@ pub fn is_air_gap_mode_enabled() -> bool {
     if let Some(local) = TEST_THREAD_AIR_GAP_OVERRIDE.with(|cell| cell.get()) {
         return local;
     }
-    AIR_GAP_MODE.load(Ordering::Acquire)
+    crate::air_gap::is_air_gap_enabled() || AIR_GAP_MODE.load(Ordering::Acquire)
 }
 
 /// Fail-closed guard for non-HTTP external channels (cloud CLI subprocesses / proxies).
@@ -178,12 +182,14 @@ fn store_air_gap_mode_flag(enabled: bool) {
     });
     if !handled_locally {
         AIR_GAP_MODE.store(enabled, Ordering::Release);
+        crate::air_gap::set_runtime_flag_only(enabled);
     }
 }
 
 #[cfg(not(test))]
 fn store_air_gap_mode_flag(enabled: bool) {
     AIR_GAP_MODE.store(enabled, Ordering::Release);
+    crate::air_gap::set_runtime_flag_only(enabled);
 }
 
 /// Sets Rust transport-layer physical Air-Gap / offline blocking.
@@ -731,94 +737,6 @@ fn enforce_air_gap_policy(validated: &ValidatedOutboundUrl) -> Result<(), String
     enforce_air_gap_url(&validated.url)
 }
 
-/// Strictly resolves a `vault_auth` descriptor into a `(header_name, header_value)` pair.
-///
-/// Fail-closed invariants:
-/// 1. Only `llm-key:*` vault keys without control chars/whitespace/path separators are permitted.
-/// 2. Only explicit auth header names (`VAULT_AUTH_ALLOWED_HEADERS`) are accepted.
-/// 3. Optional `value_prefix` must be <= 32 bytes and contain no `\r`/`\n`/control characters.
-/// 4. Missing/empty vault entries or invalid header characters fail without leaking plaintext.
-pub(crate) fn resolve_vault_auth_header(
-    auth: &SafeHttpVaultAuth,
-) -> Result<(String, String), String> {
-    let key = auth.vault_key.as_str();
-    if !key.starts_with("llm-key:")
-        || key.len() <= "llm-key:".len()
-        || key.chars().any(|c| c.is_control() || c.is_whitespace())
-        || key.contains('/')
-        || key.contains('\\')
-    {
-        return Err(
-            "[SEC-VAULT-AUTH] Rejected unauthorized or malformed vault_key (only 'llm-key:*' is allowed)."
-                .to_string(),
-        );
-    }
-    crate::credential_vault::validate_webview_vault_key(key)?;
-
-    let normalized_header = auth.header_name.trim().to_ascii_lowercase();
-    if !VAULT_AUTH_ALLOWED_HEADERS.contains(&normalized_header.as_str()) {
-        let safe_name: String = auth
-            .header_name
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(64)
-            .collect();
-        return Err(format!(
-            "[SEC-VAULT-AUTH] Header '{safe_name}' is not allowed for vault_auth injection."
-        ));
-    }
-
-    let prefix = match auth.value_prefix.as_deref() {
-        Some(p) => {
-            if p.len() > MAX_VAULT_AUTH_PREFIX_LEN
-                || p.chars().any(|c| c == '\r' || c == '\n' || c.is_control())
-            {
-                return Err(
-                    "[SEC-VAULT-AUTH] Invalid value_prefix (must be <= 32 bytes without control characters)."
-                        .to_string(),
-                );
-            }
-            p
-        }
-        None => "",
-    };
-
-    let secret = crate::credential_vault::vault_get_secret(key.to_string())
-        .ctx("[SEC-VAULT-AUTH] Failed to read vault credential")?
-        .filter(|s| !s.is_empty())
-        .ok_or_fmt(format_args!(
-            "[SEC-VAULT-AUTH] Vault credential '{key}' is missing or empty."
-        ))?;
-    if secret
-        .chars()
-        .any(|c| c == '\r' || c == '\n' || c.is_control())
-    {
-        return Err(
-            "[SEC-VAULT-AUTH] Vault credential contains invalid header control characters."
-                .to_string(),
-        );
-    }
-
-    let header_value = format!("{prefix}{secret}");
-    if reqwest::header::HeaderValue::from_str(&header_value).is_err() {
-        return Err(
-            "[SEC-VAULT-AUTH] Resolved vault credential cannot be encoded as a valid HTTP header value."
-                .to_string(),
-        );
-    }
-    Ok((normalized_header, header_value))
-}
-
-fn apply_vault_auth_header(
-    headers: &mut Vec<(String, String)>,
-    header_name: String,
-    header_value: String,
-) {
-    headers.retain(|(name, _)| !name.trim().eq_ignore_ascii_case(&header_name));
-    headers.push((header_name, header_value));
-}
-
 fn build_hop_request(
     client: &reqwest::Client,
     current_method: &str,
@@ -902,28 +820,14 @@ async fn execute_safe_http_request_dyn(
         .trim()
         .to_ascii_uppercase();
     let mut current_headers = req.headers.unwrap_or_default();
-    let vault_auth_plaintext_loopback = if let Some(vault_auth) = req.vault_auth {
-        let is_https = current_validated.url.scheme() == "https";
-        let is_loopback = current_validated
-            .url
-            .host_str()
-            .is_some_and(is_loopback_http_hostname);
-        if !is_https && !is_loopback {
-            return Err(
-                "[SEC-VAULT-AUTH] Refusing to send vault credentials over plaintext non-loopback HTTP (use https:// or a loopback host)."
-                    .to_string(),
-            );
-        }
-        let (hdr_name, hdr_val) =
-            crate::panic_guard::run_guarded_blocking("safe_http_vault_auth", move || {
-                resolve_vault_auth_header(&vault_auth)
-            })
-            .await?;
-        apply_vault_auth_header(&mut current_headers, hdr_name, hdr_val);
-        !is_https
-    } else {
-        false
-    };
+    let prepared_vault = prepare_request_vault_auth(
+        req.vault_auth,
+        &mut current_validated.url,
+        &mut current_headers,
+    )
+    .await?;
+    let vault_auth_plaintext_loopback = prepared_vault.plaintext_loopback;
+    let injected_url_secrets = prepared_vault.injected_url_secrets;
     let mut current_body = match req.body_base64 {
         Some(b64) if !b64.is_empty() => Some(
             base64::engine::general_purpose::STANDARD
@@ -1006,7 +910,9 @@ async fn execute_safe_http_request_dyn(
             }
         }
 
-        return stream_http_response(response, current_validated.url.to_string(), emit).await;
+        let safe_final_url =
+            redact_query_secrets_from_url(current_validated.url.as_str(), &injected_url_secrets);
+        return stream_http_response(response, safe_final_url, emit).await;
     }
 
     Err(format!(

@@ -75,7 +75,9 @@ async function handleListAuras(projectPath: string, auraStoreMod: AuraStoreModul
       styleDescription: a.styleDescription.slice(0, 120),
     })),
     bindings: store.bindings,
+    bindingsCount: store.bindings.length,
     bindableCharacters,
+    bindableCount: bindableCharacters.length,
   })
 }
 

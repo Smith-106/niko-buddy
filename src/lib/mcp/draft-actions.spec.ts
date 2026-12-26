@@ -16,6 +16,11 @@ const loadNovelSessionStatus = vi.hoisted(() => vi.fn(async () => null as Record
 const syncExternalDraftToSessionStatus = vi.hoisted(() => vi.fn(async () => null))
 const fsMocks = vi.hoisted(() => ({
   writeFile: vi.fn(async () => undefined),
+  writeFileAtomic: vi.fn(async () => undefined),
+  writeFilesAtomic: vi.fn(async () => undefined),
+  readFile: vi.fn(async () => ""),
+  readFileAsBase64: vi.fn(async () => ""),
+  listDirectory: vi.fn(async () => []),
   createDirectory: vi.fn(async () => undefined),
   fileExists: vi.fn(async () => true),
 }))
@@ -62,21 +67,25 @@ async function mockWithProjectLock<T>(key: string, fn: () => Promise<T>): Promis
   }
 }
 
-vi.mock("@/lib/novel/control-plane", () => ({
-  loadNovelSessionStatus,
-  syncExternalDraftToSessionStatus,
-  withProjectLock: mockWithProjectLock,
-  HARD_FUSE_LIMIT: 5,
-  // 故意给一个和 `.novel/drafts` 不同的值：如果实现里手拼路径，下面就会挂。
-  DRAFTS_DIR: ".qm-drafts",
-  getExternalDraftRevisionCount: (
-    status: { external_draft_revisions?: Record<string, number> } | null,
-    key: string,
-  ) => {
-    const v = status?.external_draft_revisions?.[key]
-    return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0
-  },
-}))
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    loadNovelSessionStatus,
+    syncExternalDraftToSessionStatus,
+    withProjectLock: mockWithProjectLock,
+    HARD_FUSE_LIMIT: 5,
+    // 故意给一个和 `.novel/drafts` 不同的值：如果实现里手拼路径，下面就会挂。
+    DRAFTS_DIR: ".qm-drafts",
+    getExternalDraftRevisionCount: (
+      status: { external_draft_revisions?: Record<string, number> } | null,
+      key: string,
+    ) => {
+      const v = status?.external_draft_revisions?.[key]
+      return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0
+    },
+  }
+})
 
 vi.mock("@/commands/fs", () => fsMocks)
 
@@ -87,6 +96,11 @@ beforeEach(() => {
   loadNovelSessionStatus.mockReset().mockResolvedValue(null)
   syncExternalDraftToSessionStatus.mockReset().mockResolvedValue(null)
   fsMocks.writeFile.mockClear()
+  fsMocks.writeFileAtomic.mockClear()
+  fsMocks.writeFilesAtomic.mockClear()
+  fsMocks.readFile.mockClear()
+  fsMocks.readFileAsBase64.mockClear()
+  fsMocks.listDirectory.mockClear()
   fsMocks.createDirectory.mockClear()
   fsMocks.fileExists.mockClear()
 })

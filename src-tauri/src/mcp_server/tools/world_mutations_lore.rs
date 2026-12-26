@@ -149,6 +149,13 @@ pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQ
             "genreLock",
             "eraConstraints",
             "fanficMode",
+            "maxRevisionRounds",
+            "stagnationFuseWindow",
+            "minOverallScore",
+            "minDimensionScore",
+            "requireAllSixDimensions",
+            "blockReadyOnQualityWarning",
+            "punctuationPolicy",
         ],
         &[],
     )?);
@@ -214,6 +221,14 @@ pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQ
         has_rule_field = true;
     }
 
+    if super::world_mutations_book_rules_wave_a::parse_wave_a_book_rules_args(
+        &normalized,
+        tool,
+        &mut params,
+    )? {
+        has_rule_field = true;
+    }
+
     if mode == "merge" && !has_rule_field {
         return Err(ToolError::invalid_params(format!(
             "{tool}: merge 模式下至少需提供一个规则字段"
@@ -236,7 +251,7 @@ impl crate::mcp_server::registry::McpTool for RulesUpsertBookRulesTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "mode": {
@@ -313,7 +328,11 @@ impl crate::mcp_server::registry::McpTool for RulesUpsertBookRulesTool {
                 }
             },
             "additionalProperties": false
-        })
+        });
+        super::world_mutations_book_rules_wave_a::extend_book_rules_input_schema_properties(
+            &mut schema,
+        );
+        schema
     }
 
     fn required_scope(&self) -> crate::mcp_server::session::SessionScope {

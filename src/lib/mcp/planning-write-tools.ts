@@ -22,6 +22,7 @@ import { getActiveForeshadowings, loadForeshadowingTracker, markAbandoned, saveF
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { applyWaveABookRulesPatch } from "./planning-write-book-rules-wave-a"
 import {
   COMMIT_PHASE_KEYS,
   COMPASS_UPDATE_KEYS,
@@ -487,6 +488,7 @@ export async function runRulesUpsertBookRules(
     genreLockPatch,
     eraConstraintsPatch,
     fanficMode,
+    waveAPatch,
   } = parseRulesUpsertBookRulesParams(params, { toolName })
 
   const loadRules = deps?.loadBookRules ?? loadBookRules
@@ -533,6 +535,8 @@ export async function runRulesUpsertBookRules(
         merged.pairing = base.pairing ? [base.pairing[0], base.pairing[1]] : null
       }
     }
+
+    applyWaveABookRulesPatch(merged, base, waveAPatch, mode)
 
     const normalized = normalizeBookRules(merged) ?? { ...EMPTY_BOOK_RULES }
     await saveRules(root, normalized)

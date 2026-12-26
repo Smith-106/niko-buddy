@@ -14,6 +14,11 @@
 
 import type { FanficMode, SubplotStatus, WorldLayer } from "@/lib/novel/canon"
 import type { CompassUpdate, DirectorIdeaInput, DirectorPhase } from "@/lib/novel/director"
+import {
+  WAVE_A_UPSERT_BOOK_RULES_KEYS,
+  parseWaveABookRulesParams,
+  type ParsedWaveABookRulesPatch,
+} from "./planning-write-book-rules-wave-a"
 import type { ForeshadowingStatus } from "@/lib/novel/memory"
 
 const ASCII_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
@@ -108,6 +113,7 @@ export const UPSERT_BOOK_RULES_KEYS: ReadonlySet<string> = new Set([
   "genreLock",
   "eraConstraints",
   "fanficMode",
+  ...WAVE_A_UPSERT_BOOK_RULES_KEYS,
 ])
 export const PROTAGONIST_KEYS: ReadonlySet<string> = new Set([
   "name",
@@ -590,6 +596,7 @@ export interface ParsedRulesUpsertBookRulesParams {
     exemptContexts?: string[]
   }
   fanficMode?: FanficMode
+  waveAPatch?: ParsedWaveABookRulesPatch
   /** 仅包含调用方显式传入的已规范化字段（不合成 mode 等默认值） */
   cleanParams: Record<string, unknown>
 }
@@ -691,6 +698,10 @@ function parseBookRulesEraConstraintsPatch(
   }
 }
 
+function hasAnyBookRulesField(values: readonly unknown[]): boolean {
+  return values.some((v) => v !== undefined)
+}
+
 export function parseRulesUpsertBookRulesParams(
   params: unknown,
   options?: PlanningWriteParseOptions,
@@ -738,14 +749,18 @@ export function parseRulesUpsertBookRulesParams(
     fanficMode = clean.fanficMode as FanficMode
   }
 
+  const waveAPatch = parseWaveABookRulesParams(clean, toolName)
   const hasRuleField =
-    version !== undefined
-    || prohibitions !== undefined
-    || allowedDeviations !== undefined
-    || protagonistPatch !== undefined
-    || genreLockPatch !== undefined
-    || eraConstraintsPatch !== undefined
-    || fanficMode !== undefined
+    waveAPatch.hasAny
+    || hasAnyBookRulesField([
+      version,
+      prohibitions,
+      allowedDeviations,
+      protagonistPatch,
+      genreLockPatch,
+      eraConstraintsPatch,
+      fanficMode,
+    ])
 
   if (mode === "merge" && !hasRuleField) {
     throw new Error(`${toolName}: merge 模式下至少需提供一个规则字段`)
@@ -760,6 +775,7 @@ export function parseRulesUpsertBookRulesParams(
     ...(genreLockPatch !== undefined ? { genreLock: genreLockPatch } : {}),
     ...(eraConstraintsPatch !== undefined ? { eraConstraints: eraConstraintsPatch } : {}),
     ...(fanficMode !== undefined ? { fanficMode } : {}),
+    ...waveAPatch.cleanParams,
   }
 
   return {
@@ -771,6 +787,7 @@ export function parseRulesUpsertBookRulesParams(
     genreLockPatch,
     eraConstraintsPatch,
     fanficMode,
+    waveAPatch,
     cleanParams,
   }
 }

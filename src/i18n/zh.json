@@ -7987,7 +7987,16 @@
       "ingestGuidanceOpenExtractSettings": "去配置提取模型",
       "ingestGuidanceOpenSnapshotIngest": "手动快照回填",
       "openMemoryUpdates": "查看记忆更新",
-      "confirmDialogTitle": "确认采纳章节草稿"
+      "confirmDialogTitle": "确认采纳章节草稿",
+      "archiveStaleBtn": "归档旧草稿 ({{count}})",
+      "archiveStaleBusy": "归档中...",
+      "archiveStaleDone": "已归档 {{count}} 份同章旧草稿。",
+      "archiveStaleEmpty": "没有需要归档的旧草稿。",
+      "archiveStaleFailed": "归档旧草稿失败：{{message}}",
+      "extendFuseBtn": "放行 +5 轮精磨",
+      "extendFuseBusy": "放行中...",
+      "extendFuseDone": "已为「{{name}}」追加 +{{count}} 轮精磨额度。",
+      "extendFuseFailed": "放行精磨额度失败：{{message}}"
     },
     "tools": {
       "outline": "大纲",

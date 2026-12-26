@@ -721,16 +721,12 @@ export const fallbackCharacterStatesDataSource: DataSource<string> = {
       const { loadCharacterStates, characterStatesToContextText } = stateModule
       const store = await loadCharacterStates(context.projectPath)
       if (beforeChapter !== undefined) {
-        // 整条状态必须已有可信章号；过滤为空也不能回落到混合了未来事实的 wiki 正文。
-        const characters = store.characters.filter((character) =>
-          Number.isInteger(character.lastUpdatedChapter)
-          && character.lastUpdatedChapter > 0
-          && character.lastUpdatedChapter < beforeChapter,
-        )
-        if (characters.length === 0 || characters.length < store.characters.length) {
+        const { sliceCharacterStateStoreAsOf } = await import("../character/character-state-slice")
+        const sliced = sliceCharacterStateStoreAsOf(store, Math.max(0, beforeChapter - 1))
+        if (sliced.store.characters.length === 0 || sliced.filteredFutureCount > 0) {
           context.recordGap?.("fallbackCharacterStates", "temporal_history_unavailable")
         }
-        return slicePrioritizedCharacterStates(store, characters, characterStatesToContextText, context)
+        return slicePrioritizedCharacterStates(store, sliced.store.characters, characterStatesToContextText, context)
       }
       if (Array.isArray(store?.characters)) {
         const prioritized = slicePrioritizedCharacterStates(

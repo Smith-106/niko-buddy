@@ -113,12 +113,24 @@ export {
 } from "./resource-ledger"
 export type {
   ChapterResourceDraftInput,
+  ResourceChapterBalanceSnapshot,
   ResourceEntry,
   ResourceLedgerReconcileInput,
   ResourceLedgerReconcileResult,
   ResourceLedgerStore,
   ResourceTransfer,
 } from "./resource-ledger"
+export {
+  mergeResourceEntriesByCanonicalKey,
+  normalizeResourceCanonicalKey,
+  pruneResourceLedgerFutureAfterChapter,
+  sliceResourceLedgerAsOf,
+  upsertResourceEntryWithCanonicalKey,
+} from "./resource-ledger-slice"
+export type {
+  ResourceLedgerSliceResult,
+  UpsertCanonicalResourceInput,
+} from "./resource-ledger-slice"
 export type { NumericFactCheckOptions, ResourceBalanceDiscrepancy, ResourceFlowEvent } from "../canon/numeric-fact-checker"
 export {
   applyDeterministicConsolidation,

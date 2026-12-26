@@ -31,6 +31,7 @@ import { assertInvariantsNotDisabled, pickInvariantOverrides, sanitizeJournalTtl
 import { createDirectory, readFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import {
   isOsVaultAvailable,
+  isVaultRef,
   migrateConfigSecrets,
   resolveApiKeysInObject,
   sealApiKeysInObject,
@@ -712,12 +713,13 @@ async function migrateLegacyRerankFile(input: {
   decryptedFile: Record<string, unknown>
   storeSecret: { projectSecret?: string; globalSecret?: string }
   legacyFileKey?: string
-}): Promise<void> {
+}): Promise<string | undefined> {
   const { store, projectId, projectPath, parsed, decryptedFile, storeSecret, legacyFileKey } = input
   const existingStoreKey = projectId ? storeSecret.projectSecret : storeSecret.globalSecret
   const needsStoreWrite = Boolean(legacyFileKey) && !existingStoreKey
 
   let storePersisted = Boolean(existingStoreKey) || !legacyFileKey
+  let migratedVaultRef: string | undefined
   if (needsStoreWrite && legacyFileKey) {
     try {
       const storeKey = projectId ? `${PROJECT_RERANK_CONFIG_KEY}.${projectId}` : RERANK_CONFIG_KEY
@@ -734,6 +736,9 @@ async function migrateLegacyRerankFile(input: {
       } else {
         await store.set(RERANK_CONFIG_KEY, encryptedEntry)
       }
+      if (typeof encryptedEntry.apiKey === "string" && isVaultRef(encryptedEntry.apiKey)) {
+        migratedVaultRef = encryptedEntry.apiKey
+      }
       storePersisted = true
     } catch (err) {
       // store 写入失败时保留磁盘旧文件，绝不剥离导致项目密钥丢失
@@ -749,6 +754,7 @@ async function migrateLegacyRerankFile(input: {
       logger.warn("ProjectStore", "migrateLegacyRerankFile strip write failed", { error: toErrorMessage(err) })
     }
   }
+  return migratedVaultRef
 }
 
 export async function saveRerankConfig(config: RerankConfig, projectId?: string, projectPath?: string): Promise<void> {
@@ -787,19 +793,19 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
         const storeSecret = await loadRerankSecretFromStore(store, projectId)
         const legacyFileKey = nonEmptyApiKey(decryptedFile.apiKey)
 
-        // 密钥仅存 OS 加密 store；优先项目非空密文，其次旧磁盘非空密钥，最后全局非空回退
-        const mergedApiKey = storeSecret.projectSecret ?? legacyFileKey ?? storeSecret.globalSecret
-        if (hasLegacySecretKey) {
-          await migrateLegacyRerankFile({
-            store,
-            projectId,
-            projectPath,
-            parsed,
-            decryptedFile,
-            storeSecret,
-            legacyFileKey,
-          })
-        }
+        // 密钥仅存 OS 加密 store；优先项目非空密文，其次迁移后的 vault:: 引用/旧磁盘非空密钥，最后全局非空回退
+        const migratedVaultRef = hasLegacySecretKey
+          ? await migrateLegacyRerankFile({
+              store,
+              projectId,
+              projectPath,
+              parsed,
+              decryptedFile,
+              storeSecret,
+              legacyFileKey,
+            })
+          : undefined
+        const mergedApiKey = storeSecret.projectSecret ?? migratedVaultRef ?? legacyFileKey ?? storeSecret.globalSecret
 
         return normalizeRerankConfig({
           ...(decryptedFile as Partial<RerankConfig>),

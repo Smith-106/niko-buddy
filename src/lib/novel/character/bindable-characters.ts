@@ -136,26 +136,125 @@ const NON_CHARACTER_OUTLINE_TITLE_PATTERNS = [
   /残部$/,
 ]
 
+const NON_CHARACTER_SECTION_HEADING_PATTERNS = [
+  /^[一二三四五六七八九十百千]+[、.．:：\s]/,
+  /^第[一二三四五六七八九十百千\d]+[部分篇卷类组章回节]/,
+  /^[SABCD][+-]?\s*级/i,
+  /^\d+[、.．)）]\s*(?:[SABCD][+-]?\s*级|核心|主要|重要|次要|反派|配角|主角|阵营|势力|人物|角色|档案|汇总|总览|附录)/i,
+  /(?:人物表|角色表|角色总览|人物总览|人物档案|角色档案|人物关系|角色关系|关系网|阵营分布|势力分布|出场人物|人物小传|角色设定|设定总览|出版级档案|附录|备注|说明|目录|更新日志|修订记录|待定|归档|废弃)/,
+  /(?:核心|主要|重要|次要|特级|顶级).*(?:主角|配角|反派|人物|角色|势力|阵营)/,
+]
+
+const TABLE_CHARACTER_HEADER_PATTERN = /^(?:角色|角色名|姓名|人物|人物名|名字|名称|name|character)$/i
+const PLACEHOLDER_CELL_PATTERN = /^(?:待定|无|未知|暂无|略|—|–|-+|n\/a|none|\?)$/i
+const ARCHIVED_OUTLINE_PATH_PATTERN = /(?:^|\/)(?:archive|archived|backup|bak|old|deprecated|legacy|归档|废弃|旧版|历史|备份)(?:\/|$)|(?:[._-])(?:archive|archived|backup|bak|old|deprecated|legacy)(?:[._-]|$)|\.(?:bak|old)\.md$/i
+
+function isArchivedCharacterOutlinePath(filePath: string): boolean {
+  return ARCHIVED_OUTLINE_PATH_PATTERN.test(normalizePath(filePath))
+}
+
+function isNonCharacterSectionHeading(raw: string): boolean {
+  const title = raw.trim()
+  if (!title) return true
+  if (IGNORE_BINDABLE_CHARACTER_NAMES.has(title)) return true
+  if (NON_CHARACTER_OUTLINE_TITLE_PATTERNS.some((pattern) => pattern.test(title))) return true
+  if (NON_CHARACTER_SECTION_HEADING_PATTERNS.some((pattern) => pattern.test(title))) return true
+  if (/[。；;]/.test(title)) return true
+  return false
+}
+
+function sanitizeCandidateCharacterName(raw: string): string | null {
+  const cleaned = raw
+    .replace(/[*_`~]/g, "")
+    .replace(/^\s*(?:[-+•·]\s*|\d+[.、)）]\s*|[①②③④⑤⑥⑦⑧⑨⑩]\s*)/, "")
+    .replace(/[（(][^（）()]*[）)]\s*$/, "")
+    .trim()
+  if (!cleaned || cleaned.length > 40) return null
+  if (PLACEHOLDER_CELL_PATTERN.test(cleaned)) return null
+  if (isNonCharacterSectionHeading(cleaned)) return null
+  return cleaned
+}
+
+function parseMarkdownTableCells(line: string): string[] {
+  const trimmed = line.trim()
+  if (!trimmed.includes("|")) return []
+  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "")
+  return inner.split("|").map((cell) => cell.trim())
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const cells = parseMarkdownTableCells(line)
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell))
+}
+
+function extractCharacterNamesFromMarkdownTables(content: string): string[] {
+  const lines = content.split(/\r?\n/)
+  const names = new Set<string>()
+  let i = 0
+  while (i < lines.length - 1) {
+    const headerCells = parseMarkdownTableCells(lines[i] ?? "")
+    const sepLine = lines[i + 1] ?? ""
+    if (headerCells.length === 0 || !isMarkdownTableSeparator(sepLine)) {
+      i += 1
+      continue
+    }
+    const nameColIdx = headerCells.findIndex((cell) =>
+      TABLE_CHARACTER_HEADER_PATTERN.test(cell.replace(/[*_`~\s]/g, "")),
+    )
+    i += 2
+    if (nameColIdx < 0) continue
+    while (i < lines.length) {
+      const rowLine = (lines[i] ?? "").trim()
+      if (!rowLine || !rowLine.includes("|")) break
+      const cells = parseMarkdownTableCells(rowLine)
+      const candidate = sanitizeCandidateCharacterName(cells[nameColIdx] ?? "")
+      if (candidate) names.add(candidate)
+      i += 1
+    }
+  }
+  return [...names]
+}
+
 function isBindableCharacterOutlineSection(section: OutlineCharacterSection): boolean {
   const title = section.title.trim()
   if (!title) return false
-  if (IGNORE_BINDABLE_CHARACTER_NAMES.has(title)) return false
-  if (NON_CHARACTER_OUTLINE_TITLE_PATTERNS.some((pattern) => pattern.test(title))) return false
+  if (isNonCharacterSectionHeading(title)) return false
   if (/性格与群像定位/.test(section.body)) return false
   return true
 }
 
+function pickCharacterHeadingLevel(
+  headingMatches: Array<{ level: number; title: string }>,
+): number {
+  const byLevel = new Map<number, string[]>()
+  for (const match of headingMatches) {
+    const list = byLevel.get(match.level) ?? []
+    list.push(match.title)
+    byLevel.set(match.level, list)
+  }
+  const levels = [2, 3, 4, 5, 6].filter((level) => (byLevel.get(level)?.length ?? 0) > 0)
+  const nonGroupLevels = levels.filter((level) => {
+    const titles = byLevel.get(level) ?? []
+    const groupCount = titles.filter((t) => isNonCharacterSectionHeading(t)).length
+    return groupCount * 2 < titles.length
+  })
+  const candidates = nonGroupLevels.length > 0 ? nonGroupLevels : levels
+  const repeated = candidates.find((level) => (byLevel.get(level)?.length ?? 0) >= 2)
+  if (repeated !== undefined) return repeated
+  return candidates[0] ?? headingMatches[0]!.level
+}
+
 function extractCharacterNamesFromOutline(content: string): string[] {
   const names = new Set<string>()
-  const addName = (value: string) => {
-    const trimmed = value.trim()
-    if (!trimmed || trimmed.length > 40) return
-    /* v8 ignore next -- skip blocklisted generic headings when collecting bindable characters */
-    if (IGNORE_BINDABLE_CHARACTER_NAMES.has(trimmed)) return
-    names.add(trimmed)
+  const addName = (value: string | null) => {
+    if (!value) return
+    names.add(value)
   }
 
-  /* v8 ignore next -- markdown heading extraction for character section fallback */
+  for (const tableName of extractCharacterNamesFromMarkdownTables(content)) {
+    addName(tableName)
+  }
+
   const headingMatches = [...content.matchAll(/^(#{2,6})\s+(.+)$/gm)].map((match) => ({
     level: match[1].length,
     title: match[2].replace(/[：:].*$/, "").trim(),
@@ -163,16 +262,9 @@ function extractCharacterNamesFromOutline(content: string): string[] {
     rawLength: match[0].length,
   }))
 
-  if (headingMatches.length === 0) return []
+  if (headingMatches.length === 0) return [...names]
 
-  const headingLevelCounts = new Map<number, number>()
-  for (const match of headingMatches) {
-    headingLevelCounts.set(match.level, (headingLevelCounts.get(match.level) ?? 0) + 1)
-  }
-
-  const primaryHeadingLevel =
-    [2, 3, 4, 5, 6].find((level) => (headingLevelCounts.get(level) ?? 0) >= 2)
-    ?? Math.min(...headingMatches.map((match) => match.level))
+  const primaryHeadingLevel = pickCharacterHeadingLevel(headingMatches)
 
   const primarySections: OutlineCharacterSection[] = headingMatches
     .filter((match) => match.level === primaryHeadingLevel)
@@ -189,7 +281,7 @@ function extractCharacterNamesFromOutline(content: string): string[] {
 
   for (const section of primarySections) {
     if (isBindableCharacterOutlineSection(section)) {
-      addName(section.title)
+      addName(sanitizeCandidateCharacterName(section.title))
     }
   }
 
@@ -218,7 +310,7 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
   const addName = (value: string | null | undefined) => {
     const trimmed = value?.trim()
     if (!trimmed || trimmed.length > 40) return
-    if (IGNORE_BINDABLE_CHARACTER_NAMES.has(trimmed)) return
+    if (isNonCharacterSectionHeading(trimmed)) return
     names.add(trimmed)
   }
 
@@ -275,13 +367,18 @@ export async function listBindableNovelCharacters(projectPath: string): Promise<
     addName(extractPrimaryTitle(item.content, item.file.name))
   }
 
-  for (const item of outlineContents) {
+  const activeOutlineItems = outlineContents.filter(
+    (item) => item !== null && !isArchivedCharacterOutlinePath(item.file.path),
+  )
+  const outlineItemsToScan = activeOutlineItems.length > 0 ? activeOutlineItems : outlineContents
+
+  for (const item of outlineItemsToScan) {
     if (!item) continue
     const pageTitle = extractPrimaryTitle(item.content, item.file.name)
     if (!isCharacterOutlineFile(item.file.path, pageTitle, item.content)) continue
     const extractedNames = extractCharacterNamesFromOutline(item.content)
     if (extractedNames.length === 0) {
-      addName(pageTitle)
+      addName(sanitizeCandidateCharacterName(pageTitle))
       continue
     }
     for (const characterName of extractedNames) {

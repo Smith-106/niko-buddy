@@ -8,6 +8,7 @@
  * 保持纯函数与零 silent catch；所有 `.novel/status.json` 读写与状态流转留在 `draft-record-review-tool.ts`。
  */
 
+import type { BookRules } from "@/lib/novel/canon"
 import {
   emptyDecisionGates,
   type DeepChapterDecisionGate,
@@ -66,6 +67,125 @@ export interface DraftReviewGates {
   consistency: BinaryReviewGateInput
   anti_ai: BinaryReviewGateInput
   quality: QualityReviewGateInput
+}
+
+export interface BookRulesReviewAdjudication {
+  applied: boolean
+  overriddenQualityToFail: boolean
+  violations: string[]
+  rulesLoaded: boolean
+  minOverallScore?: number
+  minDimensionScore?: number
+  requireAllSixDimensions?: boolean
+  blockReadyOnQualityWarning?: boolean
+}
+
+export interface AdjudicateReviewWithBookRulesInput {
+  bookRules: BookRules | null | undefined
+  rulesLoaded?: boolean
+  gates: DraftReviewGates
+  overallScore: number | null
+  dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
+  blockingIssues: readonly string[]
+}
+
+export interface AdjudicateReviewWithBookRulesResult {
+  effectiveGates: DraftReviewGates
+  effectiveBlockingIssues: string[]
+  adjudication: BookRulesReviewAdjudication
+}
+
+function collectBookRulesScoreViolations(
+  bookRules: BookRules,
+  overallScore: number | null,
+  dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null,
+): string[] {
+  const violations: string[] = []
+  if (bookRules.minOverallScore !== undefined) {
+    if (overallScore === null) {
+      violations.push(`缺少 overallScore（书规要求总分 >= ${bookRules.minOverallScore}）`)
+    } else if (overallScore < bookRules.minOverallScore) {
+      violations.push(`overallScore=${overallScore} 低于书规最低放行门槛 ${bookRules.minOverallScore}`)
+    }
+  }
+  if (bookRules.requireAllSixDimensions === true) {
+    const missing = SIX_REVIEW_DIMENSION_ORDER.filter((k) => dimensionScores?.[k] === undefined)
+    if (missing.length > 0) {
+      violations.push(`缺少必需的六维评分：${missing.join(", ")}（书规 requireAllSixDimensions=true）`)
+    }
+  }
+  if (bookRules.minDimensionScore !== undefined) {
+    if (!dimensionScores || Object.keys(dimensionScores).length === 0) {
+      if (bookRules.requireAllSixDimensions !== true) {
+        violations.push(`缺少 dimensionScores（书规要求单维 >= ${bookRules.minDimensionScore}）`)
+      }
+    } else {
+      for (const key of SIX_REVIEW_DIMENSION_ORDER) {
+        const score = dimensionScores[key]
+        if (score !== undefined && score < bookRules.minDimensionScore) {
+          violations.push(`dimensionScores.${key}=${score} 低于书规单维最低门槛 ${bookRules.minDimensionScore}`)
+        }
+      }
+    }
+  }
+  return violations
+}
+
+/**
+ * 依据书规质量门槛强裁决审稿结论。
+ * 硬约束：永不覆盖 P0（consistency）或 P1（anti_ai）失败状态，仅在未达标时将 quality 覆写为 fail。
+ */
+export function adjudicateReviewWithBookRules(
+  input: AdjudicateReviewWithBookRulesInput,
+): AdjudicateReviewWithBookRulesResult {
+  const effectiveGates: DraftReviewGates = { ...input.gates }
+  const effectiveBlockingIssues = [...input.blockingIssues]
+  const rules = input.bookRules
+  const rulesLoaded = input.rulesLoaded ?? Boolean(rules)
+  if (!rules) {
+    return {
+      effectiveGates,
+      effectiveBlockingIssues,
+      adjudication: { applied: false, overriddenQualityToFail: false, violations: [], rulesLoaded },
+    }
+  }
+
+  const hasPolicy =
+    rules.minOverallScore !== undefined
+    || rules.minDimensionScore !== undefined
+    || rules.requireAllSixDimensions === true
+    || rules.blockReadyOnQualityWarning === true
+  const violations = collectBookRulesScoreViolations(rules, input.overallScore, input.dimensionScores)
+  if (rules.blockReadyOnQualityWarning === true && effectiveGates.quality === "warning") {
+    violations.push("gates.quality=warning 且书规 blockReadyOnQualityWarning=true，已阻断 pending -> ready")
+  }
+
+  let overriddenQualityToFail = false
+  if (violations.length > 0) {
+    if (effectiveGates.quality !== "fail") {
+      effectiveGates.quality = "fail"
+      overriddenQualityToFail = true
+    }
+    for (const v of violations) {
+      const msg = `[书规质量强裁决] ${v}`
+      if (!effectiveBlockingIssues.includes(msg)) effectiveBlockingIssues.push(msg)
+    }
+  }
+
+  return {
+    effectiveGates,
+    effectiveBlockingIssues,
+    adjudication: {
+      applied: hasPolicy,
+      overriddenQualityToFail,
+      violations,
+      rulesLoaded,
+      ...(rules.minOverallScore !== undefined ? { minOverallScore: rules.minOverallScore } : {}),
+      ...(rules.minDimensionScore !== undefined ? { minDimensionScore: rules.minDimensionScore } : {}),
+      ...(rules.requireAllSixDimensions !== undefined ? { requireAllSixDimensions: rules.requireAllSixDimensions } : {}),
+      ...(rules.blockReadyOnQualityWarning !== undefined ? { blockReadyOnQualityWarning: rules.blockReadyOnQualityWarning } : {}),
+    },
+  }
 }
 
 export interface ParsedDraftReviewInput {

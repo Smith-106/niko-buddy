@@ -1337,3 +1337,92 @@ describe("main-control-steward-planning · 未知 action 与异常捕获", () =>
     expect(okRes.ok).toBe(true)
   })
 })
+
+describe("main-control-steward-planning · Wave A 扩展筛选分页与时间切片", () => {
+  it("list_scene_beats 支持 volume / fromChapter / toChapter / summaryOnly / 分页与冲突校验", async () => {
+    const tool = createPlanningStudioTool("/proj", "high_autonomy")
+    const chapters = [
+      makeChapter(1, { volume: 1, sceneBeats: [makeBeat({ id: "b1", title: "一" })] }),
+      makeChapter(2, { volume: 1, sceneBeats: [makeBeat({ id: "b2", title: "二" })] }),
+      makeChapter(3, { volume: 2, sceneBeats: [makeBeat({ id: "b3", title: "三" })] }),
+      makeChapter(4, { volume: 2, sceneBeats: [makeBeat({ id: "b4", title: "四" })] }),
+    ]
+    hoisted.loadOutlineModel.mockResolvedValue({ model: makeOutlineModel(chapters), diagnostics: [] } as never)
+
+    const summary = JSON.parse(
+      await tool.execute({ action: "list_scene_beats", volume: 2, fromChapter: 3, toChapter: 4, summaryOnly: true, page: 1, limit: 1 }),
+    ) as {
+      ok: boolean
+      totalChapters: number
+      filteredTotal: number
+      returnedCount: number
+      summaryOnly: boolean
+      pagination: { page: number; totalPages: number; hasMore: boolean; nextOffset: number | null }
+      chapters: Array<{ chapter: number; beatTitles: string[]; beats?: unknown }>
+    }
+    expect(summary.ok).toBe(true)
+    expect(summary.totalChapters).toBe(4)
+    expect(summary.filteredTotal).toBe(2)
+    expect(summary.returnedCount).toBe(1)
+    expect(summary.summaryOnly).toBe(true)
+    expect(summary.pagination.page).toBe(1)
+    expect(summary.pagination.totalPages).toBe(2)
+    expect(summary.pagination.hasMore).toBe(true)
+    expect(summary.pagination.nextOffset).toBe(1)
+    expect(summary.chapters[0]?.chapter).toBe(3)
+    expect(summary.chapters[0]?.beatTitles).toEqual(["三"])
+    expect(summary.chapters[0]?.beats).toBeUndefined()
+
+    expect(await tool.execute({ action: "list_scene_beats", page: 1, offset: 0 })).toContain("参数冲突")
+    expect(await tool.execute({ action: "list_scene_beats", fromChapter: 5, toChapter: 2 })).toContain("参数冲突")
+  })
+
+  it("inspect_state_ledger 支持 asOfChapter 时间切片过滤未来态", async () => {
+    const tool = createPlanningStudioTool("/proj", "high_autonomy")
+    hoisted.loadCharacterStates.mockResolvedValue({
+      lastUpdated: "2026-12-12",
+      characters: [
+        makeCharacter({
+          characterName: "林舟",
+          currentLocation: "未来仙域",
+          lastUpdatedChapter: 12,
+          chapterSnapshots: {
+            "2": { chapterNumber: 2, currentLocation: "青云外门", status: "健康", equipment: [], abilities: [] },
+            "12": { chapterNumber: 12, currentLocation: "未来仙域", status: "飞升", equipment: [], abilities: [] },
+          },
+        }),
+      ],
+    })
+    hoisted.loadResourceLedger.mockResolvedValue({
+      lastUpdated: "2026-12-12",
+      entries: [
+        {
+          item: "灵石",
+          canonicalKey: "stone",
+          currentHolder: "林舟",
+          acquiredChapter: 1,
+          currentBalance: 900,
+          lastAuditedChapter: 12,
+          chapterBalances: {
+            "2": { chapterNumber: 2, balance: 20, holder: "林舟" },
+            "12": { chapterNumber: 12, balance: 900, holder: "林舟" },
+          },
+          transferHistory: [{ fromChapter: 2, fromHolder: "", toHolder: "林舟", kind: "stock", stockBalance: 20 }],
+        },
+      ],
+    })
+    hoisted.loadForeshadowingTracker.mockResolvedValue({ lastUpdated: "2026-12-12", items: [] })
+
+    const out = JSON.parse(await tool.execute({ action: "inspect_state_ledger", asOfChapter: 5 })) as {
+      ok: boolean
+      asOfChapter: number
+      characters: Array<{ currentLocation: string; lastUpdatedChapter: number }>
+      resources: Array<{ currentBalance?: number }>
+    }
+    expect(out.ok).toBe(true)
+    expect(out.asOfChapter).toBe(5)
+    expect(out.characters[0]?.currentLocation).toBe("青云外门")
+    expect(out.characters[0]?.lastUpdatedChapter).toBe(2)
+    expect(out.resources[0]?.currentBalance).toBe(20)
+  })
+})

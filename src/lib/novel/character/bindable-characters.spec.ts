@@ -402,4 +402,46 @@ describe("bindable-characters listBindableNovelCharacters", () => {
       resetNovelHostPortsForTest()
     }
   })
+
+  it("Wave A: filters Markdown section grouping headings like 一、/二、/S 级 and prefers structured cards", async () => {
+    fsMocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p.endsWith("/wiki/entities")) {
+        return [
+          mdNode("沈舟.md", "/novel/wiki/entities/沈舟.md"),
+          mdNode("S级人物.md", "/novel/wiki/entities/S级人物.md"),
+        ]
+      }
+      if (p.endsWith("/wiki/outlines")) {
+        return [mdNode("人物设定表.md", "/novel/wiki/outlines/人物设定表.md")]
+      }
+      return []
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("沈舟.md")) {
+        return "---\ntype: entity\ntags: [character]\ntitle: 沈舟\n---\n主角"
+      }
+      if (p.endsWith("S级人物.md")) {
+        return "---\ntype: entity\ntags: [character]\ntitle: S 级\n---\n分组"
+      }
+      if (p.endsWith("人物设定表.md")) {
+        return [
+          "---",
+          "outline_category: character",
+          "---",
+          "## 一、核心主角团",
+          "## 二、反派阵营",
+          "## S 级战力",
+          "| 姓名 | 定位 |",
+          "| --- | --- |",
+          "| 顾长夜 | 宿敌 |",
+          "| 三、说明备注 | 非人名 |",
+        ].join("\n")
+      }
+      return ""
+    })
+    const names = await listBindableNovelCharacters("/novel")
+    expect(names).toContain("沈舟")
+    expect(names).toContain("顾长夜")
+    expect(names.some((n) => n.startsWith("一、") || n.startsWith("二、") || n.startsWith("三、") || n.includes("S 级"))).toBe(false)
+  })
 })

@@ -223,6 +223,8 @@ function buildOptionalStatusExtensions(
     "l9_lift_report",
     "book_optimization",
     "external_draft_revisions",
+    "external_draft_fuse_extensions",
+    "external_draft_review_history",
     "external_draft_states",
     "pending_rewrites",
     "review_interval",
@@ -621,6 +623,20 @@ const novelSessionStatusLoadSchema = z
       .optional(),
     draft_auto_arm: DRAFT_AUTO_ARM_SCHEMA.optional(),
     external_draft_revisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    external_draft_fuse_extensions: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    external_draft_review_history: z
+      .record(
+        z.string(),
+        z.array(
+          z.object({
+            round: z.number().int().nonnegative(),
+            p0Passed: z.boolean(),
+            overallScore: z.number().optional(),
+            updatedAt: z.string(),
+          }).passthrough(),
+        ),
+      )
+      .optional(),
     external_draft_states: z
       .record(
         z.string(),

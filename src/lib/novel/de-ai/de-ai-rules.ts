@@ -227,7 +227,7 @@ export const DE_AI_STRUCTURED_RULES: readonly DeAiStructuredRule[] = [
   { category: "节奏", severity: "low", rule: "悬疑铺垫留白不解释; 章节收束用悬念钩子不总结" },
   // ── TASK-P2-19 (T19): 增强反 AI 统计检测规则 (synthetic-degraded 语料标定) ──
   // 词汇: 标点指纹规则 (AI 倾向标点使用模式)
-  { category: "词汇", severity: "medium", rule: "句号密度过高 (>85% 句末标点) 且问号/感叹号/省略号稀疏, 提示 AI 句式机械" },
+  { category: "词汇", severity: "medium", rule: "句号密度过高 (>85% 句末标点) 且问号/省略号/对话语气变化稀疏, 提示 AI 句式机械" },
   { category: "词汇", severity: "medium", rule: "连续冒号/引号模式 (对话标签过度模板化: 他说/她说/他说道) 须打破" },
   // 句式: n-gram 重合度规则 (AI 候选池句级重复)
   { category: "句式", severity: "high", rule: "句级 3-gram 与 AI 语料重合度 >40% 提示 AI 句式模板, 须改写" },
@@ -245,7 +245,7 @@ export const DE_AI_STRUCTURED_RULES: readonly DeAiStructuredRule[] = [
   { category: "场景", severity: "medium", rule: "场景段落长度过于均匀 (CV <0.3), 提示 AI 场景模板" },
   { category: "场景", severity: "low", rule: "环境描写以 '阳光透过'/ '夜色如墨'/ '月光洒在' 等模板开头, 须具体化" },
   // 节奏: 标点指纹规则
-  { category: "节奏", severity: "medium", rule: "感叹号密度 <0.5%/千字且问号 <1%/千字, 提示 AI 情感表达不足" },
+  { category: "节奏", severity: "medium", rule: "引号外纯叙述禁止堆砌感叹号（情绪张力靠动词与短句承载，严禁反向诱导纯叙述加叹号）；引号内对话叹号按角色情绪与 book-rules punctuationPolicy 控制" },
   { category: "节奏", severity: "low", rule: "省略号/破折号密度 >3%/千字, 提示 AI 堆砌留白" },
   // ── R-inkos-2 (23-inkos-coverage): 吸收 inkos story-deslop 净增量维度（差异审计去重后：Q4/Q7 本地无对应，其余五问与既有规则重叠不归并）──
   { category: "叙事", severity: "high", rule: "角色可替换性: 角色名替换为任意角色后句子仍原样成立, 则描写无角色特异性, 必须重写为角色专属行为/口癖/思维", example: "❌ 她很生气 ✅ 她把他的杯子转了半圈, 没喝" },
@@ -307,12 +307,128 @@ export function filterRulesBySeverity(
   return rules.filter((r) => order[r.severity] <= minOrder)
 }
 
+export interface ExclamationSplitAnalysis {
+  narrationExclamations: number
+  dialogueExclamations: number
+  narrationChars: number
+  dialogueChars: number
+  narrationPerK: number
+  dialoguePerK: number
+  narrationExceeded: boolean
+  dialogueExceeded: boolean
+  warnings: string[]
+}
+
+const EXCLAMATION_QUOTE_PAIRS: Readonly<Record<string, string>> = {
+  "“": "”",
+  "「": "」",
+  "『": "』",
+  "\"": "\"",
+}
+
+function scanExclamationSplitCounts(text: string) {
+  let narrationExclamations = 0
+  let dialogueExclamations = 0
+  let narrationChars = 0
+  let dialogueChars = 0
+  let activeClose: string | null = null
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!
+    const isBang = ch === "!" || ch === "！"
+    const isNonWs = !/\s/.test(ch)
+    if (activeClose !== null) {
+      if (ch === activeClose) {
+        activeClose = null
+        continue
+      }
+      if (isBang) dialogueExclamations += 1
+      if (isNonWs) dialogueChars += 1
+      continue
+    }
+    const closeChar = EXCLAMATION_QUOTE_PAIRS[ch]
+    if (closeChar !== undefined) {
+      activeClose = closeChar
+      continue
+    }
+    if (isBang) narrationExclamations += 1
+    if (isNonWs) narrationChars += 1
+  }
+  return { narrationExclamations, dialogueExclamations, narrationChars, dialogueChars }
+}
+
+/**
+ * 单遍扫描拆分引号内对话叹号与引号外纯叙述叹号。
+ * 识别成对中英文引号（“...” / 「...」 / 『...』 / "..."）。
+ * 硬约定：纯叙述感叹号为 0 时绝不产生告警或反向诱导叙述加叹号。
+ */
+export function analyzeExclamationSplit(
+  text: string,
+  policy?: {
+    narrationExclamationMaxPerK?: number
+    dialogueExclamationMaxPerK?: number
+    allowNarrationExclamation?: boolean
+  },
+): ExclamationSplitAnalysis {
+  const { narrationExclamations, dialogueExclamations, narrationChars, dialogueChars } =
+    scanExclamationSplitCounts(text)
+  const narrationPerK =
+    narrationChars > 0 ? Math.round((narrationExclamations / narrationChars) * 1000 * 100) / 100 : 0
+  const dialoguePerK =
+    dialogueChars > 0 ? Math.round((dialogueExclamations / dialogueChars) * 1000 * 100) / 100 : 0
+
+  const allowNarration = policy?.allowNarrationExclamation ?? false
+  const narrationMaxPerK = policy?.narrationExclamationMaxPerK ?? (allowNarration ? undefined : 0)
+  const dialogueMaxPerK = policy?.dialogueExclamationMaxPerK
+
+  const narrationExceeded =
+    narrationExclamations > 0
+    && ((!allowNarration && policy?.narrationExclamationMaxPerK === undefined)
+      || (narrationMaxPerK !== undefined && narrationPerK > narrationMaxPerK))
+  const dialogueExceeded =
+    dialogueExclamations > 0
+    && dialogueMaxPerK !== undefined
+    && dialoguePerK > dialogueMaxPerK
+
+  const warnings: string[] = []
+  if (narrationExceeded) {
+    warnings.push(
+      `引号外纯叙述出现 ${narrationExclamations} 处感叹号（${narrationPerK}/千字），超出书规策略上限（${narrationMaxPerK ?? 0}/千字）；请改为动词、短句或动作细节承载张力`,
+    )
+  }
+  if (dialogueExceeded) {
+    warnings.push(
+      `引号内对话感叹号密度偏高：${dialogueExclamations} 处（${dialoguePerK}/千字 > ${dialogueMaxPerK}/千字）`,
+    )
+  }
+
+  return {
+    narrationExclamations,
+    dialogueExclamations,
+    narrationChars,
+    dialogueChars,
+    narrationPerK,
+    dialoguePerK,
+    narrationExceeded,
+    dialogueExceeded,
+    warnings,
+  }
+}
+
 /**
  * 构建结构化语义层 prompt (genre 感知)。
  * 机械层已由 mechanical-slop-detector 前置; 本 prompt 只含语义层规则。
  * 与 CHINESE_NOVEL_DE_AI_RULES 字符串等价但结构化 — 调用方二选一。
  */
-export function buildStructuredDeAiRules(genre?: string, minSeverity: DeAiSeverity = "medium"): string {
+export function buildStructuredDeAiRules(
+  genre?: string,
+  minSeverity: DeAiSeverity = "medium",
+  punctuationPolicy?: {
+    narrationExclamationMaxPerK?: number
+    dialogueExclamationMaxPerK?: number
+    allowNarrationExclamation?: boolean
+  },
+): string {
   const rules = filterRulesBySeverity(DE_AI_STRUCTURED_RULES, minSeverity)
   const baseline = genre ? getGenreBaseline(genre) : undefined
   const lines: string[] = []
@@ -339,6 +455,20 @@ export function buildStructuredDeAiRules(genre?: string, minSeverity: DeAiSeveri
   lines.push("2. 视角人称、角色声线、对白毛边")
   lines.push("3. 不增删剧情点, 只改写作方式")
   lines.push("4. 特定语境下的 '似乎/仿佛/缓缓' 是风格, 不是 AI 味")
+  if (punctuationPolicy) {
+    lines.push("")
+    lines.push("## 叹号拆分策略（引号内外分离）")
+    if (punctuationPolicy.allowNarrationExclamation === false || punctuationPolicy.narrationExclamationMaxPerK === 0) {
+      lines.push("- 引号外纯叙述：禁止使用感叹号（严禁反向诱导纯叙述加叹号）")
+    } else if (punctuationPolicy.narrationExclamationMaxPerK !== undefined) {
+      lines.push(`- 引号外纯叙述：感叹号上限 ${punctuationPolicy.narrationExclamationMaxPerK}/千字`)
+    }
+    if (punctuationPolicy.dialogueExclamationMaxPerK !== undefined) {
+      lines.push(`- 引号内对话：感叹号上限 ${punctuationPolicy.dialogueExclamationMaxPerK}/千字`)
+    } else {
+      lines.push("- 引号内对话：允许随角色情绪自然使用感叹号")
+    }
+  }
   return lines.join("\n")
 }
 

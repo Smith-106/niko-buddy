@@ -45,9 +45,23 @@ export interface ResourceTransfer {
   evidence?: string
 }
 
+export interface ResourceChapterBalanceSnapshot {
+  chapterNumber: number
+  balance: number
+  holder: string
+  unit?: string
+  notes?: string
+}
+
 export interface ResourceEntry {
   /** Item name (canonical, as surfaced in snapshot.items / ItemDetail). */
   item: string
+  /** Wave A additive: 唯一归并主键（消除同物异名分裂重复行）。 */
+  canonicalKey?: string
+  /** Wave A additive: 归并过的别名集合。 */
+  aliases?: string[]
+  /** Wave A additive: 按章号存储的一致结余/持有人快照。 */
+  chapterBalances?: Record<string, ResourceChapterBalanceSnapshot>
   /** Current holder (canonical character name); empty if unowned. */
   currentHolder: string
   /** Chapter at which the item was first acquired/recorded. */

@@ -21,7 +21,7 @@ use super::{bump_write_gen_and_evict, init_write_connection, wiki_fts_lock_key};
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 pub(super) const SQLITE_CORRUPT_QUICK_CHECK_MARKER: &str = "SQLITE_CORRUPT_QUICK_CHECK:";
 
-fn has_corrupt_sqlite_header(db_path: &Path) -> bool {
+pub(super) fn has_corrupt_sqlite_header(db_path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(db_path) else {
         return false;
     };

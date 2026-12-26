@@ -818,4 +818,49 @@ describe("planning-write-tools — 新增 3 工具 Parser 向后兼容再导出�
     expect(sp2.item.id).toBe(`${sp1.item.id}_2`)
     await expect(runSubplotUpsert("/proj", { id: "sp_missing" }, spDeps)).rejects.toThrow("必须提供 `title`")
   })
+
+  it("Wave A: rules.upsert_book_rules 校验并落盘熔断上限、质量门槛与叹号拆分策略", async () => {
+    let saved: BookRules | null = null
+    const deps = {
+      withLock: passThroughLock,
+      loadBookRules: async () => saved,
+      saveBookRules: async (_pp: string, rules: BookRules) => {
+        saved = rules
+      },
+    }
+    const merged = await runRulesUpsertBookRules(
+      "/proj",
+      {
+        mode: "merge",
+        maxRevisionRounds: 10,
+        stagnationFuseWindow: 4,
+        minOverallScore: 8.8,
+        minDimensionScore: 7.8,
+        requireAllSixDimensions: true,
+        blockReadyOnQualityWarning: true,
+        punctuationPolicy: {
+          allowNarrationExclamation: false,
+          narrationExclamationMaxPerK: 0,
+          dialogueExclamationMaxPerK: 12,
+        },
+      },
+      deps,
+    )
+    expect(merged.rules.maxRevisionRounds).toBe(10)
+    expect(merged.rules.stagnationFuseWindow).toBe(4)
+    expect(merged.rules.minOverallScore).toBe(8.8)
+    expect(merged.rules.minDimensionScore).toBe(7.8)
+    expect(merged.rules.requireAllSixDimensions).toBe(true)
+    expect(merged.rules.blockReadyOnQualityWarning).toBe(true)
+    expect(merged.rules.punctuationPolicy).toEqual({
+      allowNarrationExclamation: false,
+      narrationExclamationMaxPerK: 0,
+      dialogueExclamationMaxPerK: 12,
+    })
+
+    expect(() => parseRulesUpsertBookRulesParams({ maxRevisionRounds: 20 })).toThrow()
+    expect(() => parseRulesUpsertBookRulesParams({ maxRevisionRounds: 3 })).toThrow()
+    expect(() => parseRulesUpsertBookRulesParams({ minOverallScore: 11 })).toThrow()
+    expect(() => parseRulesUpsertBookRulesParams({ minDimensionScore: -1 })).toThrow()
+  })
 })

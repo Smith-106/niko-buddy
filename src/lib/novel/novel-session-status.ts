@@ -28,7 +28,7 @@ export { resolveInterruptedSessionResumeCheckpoint, resolveStatusResumeCheckpoin
 import type {
   AcceptDeepChapterDraftInput, AntiAiMode, ArcSettlementRecord, BuildLifecycleStatusOverrides,
   CanonMigrationMode, ChaseDebt, ChaseDebtEvent, CompleteDeepChapterSessionInput,
-  DraftDecisionInput, DraftDecisionMode, DraftWriteBaseline, ExternalDraftStatusEntry,
+  DraftDecisionInput, DraftDecisionMode, DraftWriteBaseline, ExternalDraftReviewRoundEntry, ExternalDraftStatusEntry,
   FindingRewriteDraftInput, MarkExternalDraftAcceptedInput, NovelDraftArtifact, NovelDraftStatus,
   NovelSessionLifecycleStatus, NovelSessionStatusLoadResult, NovelSessionStatusMutator,
   PauseDeepChapterSessionInput, PendingDraftFile, PersistDeepChapterCheckpointInput,
@@ -38,7 +38,7 @@ import type {
 export type {
   AcceptDeepChapterDraftInput, AntiAiMode, ArcSettlementRecord, BuildLifecycleStatusOverrides,
   CanonMigrationMode, ChaseDebt, ChaseDebtEvent, ChaseDebtStatus, ChaseDebtType,
-  ExternalDraftStatusEntry, FindingRewriteDraftInput, MarkExternalDraftAcceptedInput,
+  ExternalDraftReviewRoundEntry, ExternalDraftStatusEntry, FindingRewriteDraftInput, MarkExternalDraftAcceptedInput,
   NovelDraftArtifact, NovelDraftStatus, NovelGateStatus, NovelSessionLifecycleStatus,
   NovelSessionStatusMutator, RecordArcSettlementInput, RouteShellMode, StageMetricEntry,
   SyncExternalDraftStatusInput,
@@ -61,11 +61,13 @@ import {
 } from "./pipeline/novel-session-status-validation"
 export { digestManagedDraftBody, getManagedDraftAdoptionGate, migrateNovelSessionStatus, validateAndBackfillNovelSessionStatus }
 import {
-  getExternalDraftRevisionCount, isActiveChatDeepChapterSession,
+  getExternalDraftFuseExtension, getExternalDraftReviewHistory, getExternalDraftRevisionCount,
+  grantExternalDraftFuseExtensionWithUpdater, isActiveChatDeepChapterSession,
   markExternalDraftAcceptedInStatusWithUpdater, recordArcSettlementWithUpdater,
-  setCanonMigrationModeWithUpdater, syncExternalDraftToSessionStatusWithUpdater,
+  setCanonMigrationModeWithUpdater,
+  syncExternalDraftToSessionStatusWithUpdater,
 } from "./pipeline/novel-session-status-external"
-export { getExternalDraftRevisionCount, isActiveChatDeepChapterSession }
+export { getExternalDraftFuseExtension, getExternalDraftReviewHistory, getExternalDraftRevisionCount, isActiveChatDeepChapterSession }
 import {
   buildAcceptOverrides, buildCheckpointOverrides, buildCompletedOverrides,
   buildPausedOrBlockedOverrides, buildRejectOverrides, resolveAcceptedChaseDebt,
@@ -153,6 +155,10 @@ export interface NovelSessionStatus {
   draft_auto_arm?: DraftAutoArmStatus
   /** 章节级外部草稿持久修订计数器（key = externalDraftTargetKey，value = 已修订轮次）。 */
   external_draft_revisions?: Record<string, number>
+  /** 章节级人工放行追加精磨轮次（key = externalDraftTargetKey，单调累加）。 */
+  external_draft_fuse_extensions?: Record<string, number>
+  /** 章节级近期审稿轨迹（key = externalDraftTargetKey，最多 20 轮）。 */
+  external_draft_review_history?: Record<string, ExternalDraftReviewRoundEntry[]>
   /** 外部草稿（`.qm-drafts/`）按 `draft_id` 索引的状态映射（additive-optional）。 */
   external_draft_states?: Record<string, ExternalDraftStatusEntry>
   /** 待重写章节队列（route() Branch 4 输入，additive-optional）。 */
@@ -1172,4 +1178,7 @@ export async function recordArcSettlement(
   input: RecordArcSettlementInput,
 ): Promise<NovelSessionStatus | null> {
   return recordArcSettlementWithUpdater(input, updateNovelSessionStatus, externalStatusDeps)
+}
+export function grantExternalDraftFuseExtension(projectPath: string, targetKey: string, deltaRounds = 5, nowIso?: string) {
+  return grantExternalDraftFuseExtensionWithUpdater(projectPath, targetKey, deltaRounds, updateNovelSessionStatus, externalStatusDeps, nowIso)
 }

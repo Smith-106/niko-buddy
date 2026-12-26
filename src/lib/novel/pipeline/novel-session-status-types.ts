@@ -103,6 +103,14 @@ export interface ExternalDraftStatusEntry {
   formal_chapter_path?: string
 }
 
+/** 单轮外部草稿审稿历史记录（用于区分精修爬升与停滞/退化死循环）。 */
+export interface ExternalDraftReviewRoundEntry {
+  round: number
+  p0Passed: boolean
+  overallScore?: number
+  updatedAt: string
+}
+
 export interface ArcSettlementRecord {
   arc_review?: boolean
   arc_summary?: boolean
@@ -271,6 +279,8 @@ export interface BuildLifecycleStatusOverrides {
   canon_migration?: NovelSessionStatus["canon_migration"]
   anti_ai_mode?: NovelSessionStatus["anti_ai_mode"]
   external_draft_revisions?: NovelSessionStatus["external_draft_revisions"]
+  external_draft_fuse_extensions?: NovelSessionStatus["external_draft_fuse_extensions"]
+  external_draft_review_history?: NovelSessionStatus["external_draft_review_history"]
   external_draft_states?: NovelSessionStatus["external_draft_states"]
   pending_rewrites?: NovelSessionStatus["pending_rewrites"]
   review_interval?: NovelSessionStatus["review_interval"]

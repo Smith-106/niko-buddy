@@ -9,7 +9,9 @@ use crate::fs_scope::{assert_path, Access};
 
 pub(crate) const PRIMARY_WIKI_DIR: &str = KNOWLEDGE_DIR;
 pub(crate) const LEGACY_WIKI_DIR: &str = "wiki";
+#[cfg(test)]
 const META_DIR: &str = ".niko-buddy";
+#[cfg(test)]
 const WIKI_FTS_DB_FILE: &str = "wiki-fts.sqlite";
 const DRAFT_SUFFIXES: [&str; 3] = ["-去AI味稿.md", ".draft.md", ".tmp"];
 
@@ -163,13 +165,23 @@ pub(crate) fn resolve_wiki_root(project_path: &str) -> Result<ResolvedWikiRoot, 
     })
 }
 
-/// 根据已校验的 `project_root` 构造并校验 `<project>/.niko-buddy/wiki-fts.sqlite` 路径，
-/// 避免与 `resolve_wiki_root` 重复校验项目根目录及重复遍历祖先链。
+/// 根据已校验的 `project_root` 解析项目 FTS 数据库路径：
+/// - 生产/已配置 `app_local_data_dir` 时落在 `<app_local_data_dir>/project-indexes/<uuid>/wiki-fts.sqlite`
+///   （避开 OneDrive/iCloud WAL 撕裂，改由 `validate_managed_local_index_path` 执行防穿越与符号链接校验）；
+/// - 隔离单元测试未配置本机目录时回退至 `<project>/.niko-buddy/wiki-fts.sqlite`（保留 `fs_scope` 校验）。
 pub(crate) fn wiki_fts_db_path_from_root(
     project_root: &Path,
     access: Access,
 ) -> Result<PathBuf, String> {
-    let db_path = project_root.join(META_DIR).join(WIKI_FTS_DB_FILE);
+    let create_id = matches!(access, Access::Write);
+    let (db_path, is_local) =
+        crate::local_index_store::resolve_wiki_fts_db_path(project_root, create_id)?;
+    if is_local {
+        if let Some(base) = crate::local_index_store::resolve_local_index_base() {
+            crate::local_index_store::validate_managed_local_index_path(&base, &db_path)?;
+        }
+        return Ok(db_path);
+    }
     assert_path(&db_path, access)?;
     ensure_no_symlink_components(project_root, &db_path)?;
     Ok(db_path)

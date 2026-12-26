@@ -1,6 +1,6 @@
 /** C4 冒烟覆盖：src/lib/novel/control-plane/control-sentinels.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { ROUTE_BRANCH_COUNT, ROUTE_ACTIONS, ARC_TRANSITION_STEPS, EXHAUSTIVE_COMBINATION_COUNT, EXHAUSTIVE_TIME_BUDGET_MS, ARBITER_CONSULT_LIMIT, HARD_FUSE_LIMIT, GATE_PRIORITY, ANTI_AI_MODES, ROUTE_SHELL_MODES, GATE_VERDICTS, DEFAULT_REVIEW_INTERVAL, ROUTE_STAGES, ROUTE_ROLES } from "./control-sentinels"
+import { ROUTE_BRANCH_COUNT, ROUTE_ACTIONS, ARC_TRANSITION_STEPS, EXHAUSTIVE_COMBINATION_COUNT, EXHAUSTIVE_TIME_BUDGET_MS, ARBITER_CONSULT_LIMIT, HARD_FUSE_LIMIT, evaluateRevisionFuse, GATE_PRIORITY, ANTI_AI_MODES, ROUTE_SHELL_MODES, GATE_VERDICTS, DEFAULT_REVIEW_INTERVAL, ROUTE_STAGES, ROUTE_ROLES } from "./control-sentinels"
 describe("control-sentinels.ts smoke", () => {
   it("exports ROUTE_BRANCH_COUNT", () => {
     expect(ROUTE_BRANCH_COUNT).toBeDefined()
@@ -43,5 +43,73 @@ describe("control-sentinels.ts smoke", () => {
   })
   it("exports ROUTE_ROLES", () => {
     expect(ROUTE_ROLES).toBeDefined()
+  })
+})
+
+describe("Wave A evaluateRevisionFuse", () => {
+  it("clamps base limit into [5, 15] and applies extension rounds", () => {
+    const low = evaluateRevisionFuse({ currentRound: 5, configuredBaseLimit: 1 })
+    expect(low.baseLimit).toBe(5)
+    expect(low.effectiveLimit).toBe(5)
+    expect(low.tripped).toBe(true)
+
+    const high = evaluateRevisionFuse({ currentRound: 10, configuredBaseLimit: 99 })
+    expect(high.baseLimit).toBe(15)
+    expect(high.effectiveLimit).toBe(15)
+    expect(high.tripped).toBe(false)
+
+    const extended = evaluateRevisionFuse({ currentRound: 7, configuredBaseLimit: 5, extensionRounds: 5 })
+    expect(extended.effectiveLimit).toBe(10)
+    expect(extended.tripped).toBe(false)
+  })
+
+  it("distinguishes progressive_polish from p0_stagnation_loop and score_regression_loop", () => {
+    const polish = evaluateRevisionFuse({
+      currentRound: 5,
+      configuredBaseLimit: 8,
+      history: [
+        { round: 3, p0Passed: true, overallScore: 8.1 },
+        { round: 4, p0Passed: true, overallScore: 8.5 },
+        { round: 5, p0Passed: true, overallScore: 8.9 },
+      ],
+    })
+    expect(polish.trajectory).toBe("progressive_polish")
+    expect(polish.tripped).toBe(false)
+
+    const polishAtCap = evaluateRevisionFuse({
+      currentRound: 5,
+      configuredBaseLimit: 5,
+      history: [
+        { round: 3, p0Passed: true, overallScore: 8.1 },
+        { round: 4, p0Passed: true, overallScore: 8.5 },
+        { round: 5, p0Passed: true, overallScore: 8.9 },
+      ],
+    })
+    expect(polishAtCap.trajectory).toBe("progressive_polish")
+    expect(polishAtCap.tripped).toBe(true)
+
+    const stagnant = evaluateRevisionFuse({
+      currentRound: 5,
+      configuredBaseLimit: 10,
+      history: [
+        { round: 3, p0Passed: false },
+        { round: 4, p0Passed: false },
+        { round: 5, p0Passed: false },
+      ],
+    })
+    expect(stagnant.trajectory).toBe("p0_stagnation_loop")
+    expect(stagnant.tripped).toBe(true)
+
+    const regression = evaluateRevisionFuse({
+      currentRound: 5,
+      configuredBaseLimit: 5,
+      history: [
+        { round: 3, p0Passed: true, overallScore: 8.6 },
+        { round: 4, p0Passed: true, overallScore: 8.3 },
+        { round: 5, p0Passed: true, overallScore: 8.0 },
+      ],
+    })
+    expect(regression.trajectory).toBe("score_regression_loop")
+    expect(regression.tripped).toBe(true)
   })
 })

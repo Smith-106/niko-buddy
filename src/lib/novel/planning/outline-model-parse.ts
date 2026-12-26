@@ -919,3 +919,73 @@ function readModelObject(raw: Record<string, unknown>, updatedAt: string): Outli
     updatedAt: readString(raw.updatedAt) || updatedAt,
   }
 }
+
+export interface OutlineParseDiagnostics {
+  modelLoaded: boolean
+  chapterCount: number
+  missingGoalChapters: number[]
+  missingForeshadowChapters: number[]
+  missingConstraintChapters: number[]
+  missingGoalCount: number
+  missingForeshadowCount: number
+  missingConstraintCount: number
+  warnings: string[]
+}
+
+/**
+ * 汇总大纲模型中缺失 goal / 伏笔 / 约束元数据的章节诊断信息。
+ */
+export function buildOutlineParseDiagnostics(
+  model: OutlineModel | null,
+  options?: { sampleLimit?: number },
+): OutlineParseDiagnostics {
+  const sampleLimit = Math.max(1, Math.min(options?.sampleLimit ?? 50, 200))
+  if (!model) {
+    return {
+      modelLoaded: false,
+      chapterCount: 0,
+      missingGoalChapters: [],
+      missingForeshadowChapters: [],
+      missingConstraintChapters: [],
+      missingGoalCount: 0,
+      missingForeshadowCount: 0,
+      missingConstraintCount: 0,
+      warnings: ["未加载结构化大纲模型（outline-model.json），跳过章节元数据完整性诊断"],
+    }
+  }
+  const chapters = flattenOutlineChapters(model)
+  const missingGoal: number[] = []
+  const missingForeshadow: number[] = []
+  const missingConstraint: number[] = []
+  for (const ch of chapters) {
+    if (!ch.prose?.goal?.trim()) missingGoal.push(ch.chapter)
+    const hasForeshadow =
+      (Array.isArray(ch.foreshadow?.plant) && ch.foreshadow.plant.length > 0)
+      || (Array.isArray(ch.foreshadow?.payoff) && ch.foreshadow.payoff.length > 0)
+    if (!hasForeshadow) missingForeshadow.push(ch.chapter)
+    if (!Array.isArray(ch.constraints) || ch.constraints.length === 0) {
+      missingConstraint.push(ch.chapter)
+    }
+  }
+  const warnings: string[] = []
+  if (missingGoal.length > 0) {
+    warnings.push(`${missingGoal.length} 章缺少本章目标（prose.goal）`)
+  }
+  if (missingForeshadow.length > 0) {
+    warnings.push(`${missingForeshadow.length} 章缺少伏笔埋设/回收元数据（foreshadow）`)
+  }
+  if (missingConstraint.length > 0) {
+    warnings.push(`${missingConstraint.length} 章缺少硬约束元数据（constraints）`)
+  }
+  return {
+    modelLoaded: true,
+    chapterCount: chapters.length,
+    missingGoalChapters: missingGoal.slice(0, sampleLimit),
+    missingForeshadowChapters: missingForeshadow.slice(0, sampleLimit),
+    missingConstraintChapters: missingConstraint.slice(0, sampleLimit),
+    missingGoalCount: missingGoal.length,
+    missingForeshadowCount: missingForeshadow.length,
+    missingConstraintCount: missingConstraint.length,
+    warnings,
+  }
+}

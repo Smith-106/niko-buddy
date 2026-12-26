@@ -40,7 +40,7 @@ export interface EraConstraints {
   exemptContexts?: string[]
 }
 
-export interface BookRules {
+export interface BookRules extends WaveABookRulesFields {
   version: string
   protagonist?: ProtagonistRule
   genreLock?: GenreLock
@@ -353,6 +353,7 @@ export function bookRulesToPromptFragment(rules: BookRules, targetChapter?: numb
     lines.push(`允许偏差白名单：${rules.allowedDeviations.join("、")}`)
   }
   lines.push(...stagedProhibitionsToPromptLines(rules.stagedProhibitions, targetChapter))
+  lines.push(...waveABookRulesToPromptLines(rules))
   if (lines.length === 0) return ""
   return ["## 书籍治理规则（必须遵守）", ...lines.map((l) => `- ${l}`)].join("\n")
 }
@@ -371,6 +372,14 @@ import {
   validateStagedProhibitionsSchema,
   type StagedProhibitionRule,
 } from "./book-rules-staged"
+import {
+  WAVE_A_BOOK_RULES_KEYS,
+  WAVE_A_PUNCTUATION_POLICY_KEYS,
+  attachNormalizedWaveABookRules,
+  validateWaveABookRulesSchema,
+  waveABookRulesToPromptLines,
+  type WaveABookRulesFields,
+} from "./book-rules-wave-a"
 
 export const BOOK_RULES_FILE = ".novel/book-rules.json"
 export const BOOK_RULES_SCHEMA_VERSION = "1.1"
@@ -469,7 +478,10 @@ export function normalizeBookRules(raw: unknown): BookRules | null {
     rules.pairing = [obj.pairing[0].trim(), obj.pairing[1].trim()]
   }
 
-  return attachNormalizedStagedProhibitions(rules, obj.stagedProhibitions)
+  return attachNormalizedWaveABookRules(
+    attachNormalizedStagedProhibitions(rules, obj.stagedProhibitions),
+    obj,
+  )
 }
 
 export interface BookRulesMechanicalPreflightResult {
@@ -706,6 +718,7 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
     "oocMarkers",
     "pairing",
     "stagedProhibitions",
+    ...WAVE_A_BOOK_RULES_KEYS,
   ],
   children: {
     protagonist: {
@@ -716,6 +729,9 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
     },
     eraConstraints: {
       fields: ["enabled", "anachronismTerms", "period", "region", "severity", "exemptContexts"],
+    },
+    punctuationPolicy: {
+      fields: [...WAVE_A_PUNCTUATION_POLICY_KEYS],
     },
   },
 }
@@ -858,5 +874,6 @@ export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation
     }
   }
   errors.push(...validateStagedProhibitionsSchema(raw.stagedProhibitions))
+  errors.push(...validateWaveABookRulesSchema(raw))
   return { valid: errors.length === 0, errors }
 }

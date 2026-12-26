@@ -7987,7 +7987,16 @@
       "ingestGuidanceOpenExtractSettings": "Open Extract Model Settings",
       "ingestGuidanceOpenSnapshotIngest": "Open Manual Snapshot Ingest",
       "openMemoryUpdates": "View memory updates",
-      "confirmDialogTitle": "Confirm Chapter Draft Adoption"
+      "confirmDialogTitle": "Confirm Chapter Draft Adoption",
+      "archiveStaleBtn": "Archive stale drafts ({{count}})",
+      "archiveStaleBusy": "Archiving...",
+      "archiveStaleDone": "Archived {{count}} stale draft(s).",
+      "archiveStaleEmpty": "No stale drafts to archive.",
+      "archiveStaleFailed": "Failed to archive stale drafts: {{message}}",
+      "extendFuseBtn": "Allow +5 polish rounds",
+      "extendFuseBusy": "Granting...",
+      "extendFuseDone": "Granted +{{count}} extra polish rounds for \"{{name}}\".",
+      "extendFuseFailed": "Failed to grant extra polish rounds: {{message}}"
     },
     "tools": {
       "outline": "Outline",

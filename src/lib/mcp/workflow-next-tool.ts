@@ -12,7 +12,8 @@ import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
-import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
+import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
+import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
 import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
@@ -52,6 +53,9 @@ export interface WorkflowNextResult {
   activeDraftId: string | null
   revisionRound: number
   hardFuseLimit: number
+  baseFuseLimit?: number
+  fuseExtensionRounds?: number
+  revisionTrajectory?: RevisionTrajectoryKind
   arbiterConsultLimit: number
   hardFuseTripped: boolean
   instruction: RouteInstruction
@@ -884,6 +888,61 @@ function buildRoutingControlState(params: {
   return { controlState, routingControlState }
 }
 
+async function resolveWorkflowNextFuse(
+  projectPath: string,
+  targetKey: string | undefined,
+  currentRound: number,
+  status: NovelSessionStatus | null,
+) {
+  if (!targetKey) {
+    return {
+      baseLimit: HARD_FUSE_LIMIT,
+      extensionRounds: 0,
+      effectiveLimit: HARD_FUSE_LIMIT,
+      tripped: currentRound >= HARD_FUSE_LIMIT,
+      trajectory: "insufficient_history" as RevisionTrajectoryKind,
+    }
+  }
+  return resolveChapterFuseEvaluation({
+    projectPath,
+    targetKey,
+    currentRound,
+    status,
+  })
+}
+
+async function resolveActiveDraftRoundState(
+  projectPath: string,
+  activeDraft: Awaited<ReturnType<typeof loadWorkflowNextProjectState>>["activeDraft"],
+  status: NovelSessionStatus | null,
+) {
+  const activeDraftTargetKey = activeDraft
+    ? externalDraftTargetKey(projectPath, activeDraft.chapterName)
+    : undefined
+  const primaryMatchesActiveDraft = Boolean(
+    status && activeDraft && status.draft.draft_id === activeDraft.id,
+  )
+  const externalDraftState: ExternalDraftStatusEntry | undefined =
+    activeDraft && !primaryMatchesActiveDraft
+      ? status?.external_draft_states?.[activeDraft.id]
+      : undefined
+  const persistedChapterRound = activeDraftTargetKey
+    ? getExternalDraftRevisionCount(status, activeDraftTargetKey)
+    : 0
+  const revisionRound = Math.max(
+    activeDraft?.revisionRound ?? 0,
+    externalDraftState?.revision_round ?? 0,
+    persistedChapterRound,
+  )
+  const fuseEval = await resolveWorkflowNextFuse(
+    projectPath,
+    activeDraftTargetKey,
+    revisionRound,
+    status,
+  )
+  return { primaryMatchesActiveDraft, externalDraftState, revisionRound, fuseEval }
+}
+
 export async function runWorkflowNext(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -907,26 +966,9 @@ export async function runWorkflowNext(
     targetChapter,
   } = loaded
 
-  // 合并草稿自身轮次、external_draft_states 轮次与章节级持久熔断计数
-  const activeDraftTargetKey = activeDraft
-    ? externalDraftTargetKey(projectPath, activeDraft.chapterName)
-    : undefined
-  const primaryMatchesActiveDraft = Boolean(
-    status && activeDraft && status.draft.draft_id === activeDraft.id,
-  )
-  const externalDraftState: ExternalDraftStatusEntry | undefined =
-    activeDraft && !primaryMatchesActiveDraft
-      ? status?.external_draft_states?.[activeDraft.id]
-      : undefined
-  const persistedChapterRound = activeDraftTargetKey
-    ? getExternalDraftRevisionCount(status, activeDraftTargetKey)
-    : 0
-  const revisionRound = Math.max(
-    activeDraft?.revisionRound ?? 0,
-    externalDraftState?.revision_round ?? 0,
-    persistedChapterRound,
-  )
-  const hardFuseTripped = revisionRound >= HARD_FUSE_LIMIT
+  const { primaryMatchesActiveDraft, externalDraftState, revisionRound, fuseEval } =
+    await resolveActiveDraftRoundState(projectPath, activeDraft, status)
+  const hardFuseTripped = fuseEval.tripped
 
   const foundationMissing = detectFoundationMissing({
     completedChapters,
@@ -1005,7 +1047,10 @@ export async function runWorkflowNext(
     targetChapter,
     activeDraftId: activeDraft?.id ?? null,
     revisionRound,
-    hardFuseLimit: HARD_FUSE_LIMIT,
+    hardFuseLimit: fuseEval.effectiveLimit,
+    baseFuseLimit: fuseEval.baseLimit,
+    fuseExtensionRounds: fuseEval.extensionRounds,
+    revisionTrajectory: fuseEval.trajectory,
     arbiterConsultLimit: ARBITER_CONSULT_LIMIT,
     hardFuseTripped,
     instruction,

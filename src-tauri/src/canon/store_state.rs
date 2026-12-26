@@ -19,8 +19,14 @@ use crate::canon::types::{
 };
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
+pub(crate) fn shared_lancedb_dir(project_root: &std::path::Path) -> std::path::PathBuf {
+    crate::local_index_store::resolve_lancedb_dir(project_root)
+}
+
 pub(crate) fn db_path(project_path: &str) -> String {
-    format!("{}/.niko-buddy/lancedb", project_path.replace('\\', "/"))
+    shared_lancedb_dir(std::path::Path::new(project_path))
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// 转义为 LanceDB SQL 字符串字面量（单引号包裹，内部单引号加倍）。

@@ -8,15 +8,17 @@
 
 import { listDirectory, readFile } from "@/commands/fs"
 import {
+  classifyOutlineSources,
   flattenOutlineMarkdownFiles,
   readChapterOutlineDirect,
-  selectOutlineSources,
 } from "@/lib/novel/context"
 import {
+  buildOutlineParseDiagnostics,
   flattenOutlineChapters,
   loadOutlineModel,
   type OutlineModel,
   type OutlineModelChapter,
+  type OutlineParseDiagnostics,
 } from "@/lib/novel/director"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -75,6 +77,11 @@ export interface OutlineReadResult {
   modelLoaded: boolean
   modelError: string | null
   outlineFiles: Array<{ name: string; path: string }>
+  primaryOutlineFiles: Array<{ name: string; path: string }>
+  archivedOutlineFiles: Array<{ name: string; path: string }>
+  archivedCount: number
+  usedArchivedFallback: boolean
+  parseDiagnostics: OutlineParseDiagnostics
   filename?: string
   path?: string
   content?: string
@@ -101,7 +108,66 @@ interface OutlineModelContext {
   modelLoaded: boolean
   modelError: string | null
   outlineFiles: Array<{ name: string; path: string }>
+  primaryOutlineFiles: Array<{ name: string; path: string }>
+  archivedOutlineFiles: Array<{ name: string; path: string }>
+  archivedCount: number
+  usedArchivedFallback: boolean
+  parseDiagnostics: OutlineParseDiagnostics
   model: OutlineModel | null
+}
+
+function buildOutlineEnvelopeMeta(ctx: OutlineModelContext): Pick<
+  OutlineReadResult,
+  | "projectPath"
+  | "modelLoaded"
+  | "modelError"
+  | "outlineFiles"
+  | "primaryOutlineFiles"
+  | "archivedOutlineFiles"
+  | "archivedCount"
+  | "usedArchivedFallback"
+  | "parseDiagnostics"
+  | "meta"
+> {
+  return {
+    projectPath: ctx.projectPath,
+    modelLoaded: ctx.modelLoaded,
+    modelError: ctx.modelError,
+    outlineFiles: ctx.outlineFiles,
+    primaryOutlineFiles: ctx.primaryOutlineFiles,
+    archivedOutlineFiles: ctx.archivedOutlineFiles,
+    archivedCount: ctx.archivedCount,
+    usedArchivedFallback: ctx.usedArchivedFallback,
+    parseDiagnostics: ctx.parseDiagnostics,
+    meta: READ_ONLY_META,
+  }
+}
+
+function buildOutlineSourceClassificationAndDiagnostics(
+  outlineTree: FileNode[],
+  model: OutlineModel | null,
+): Pick<
+  OutlineModelContext,
+  | "outlineFiles"
+  | "primaryOutlineFiles"
+  | "archivedOutlineFiles"
+  | "archivedCount"
+  | "usedArchivedFallback"
+  | "parseDiagnostics"
+> {
+  const flatFiles = flattenOutlineMarkdownFiles(outlineTree).map((f) => ({
+    name: f.name,
+    path: normalizePath(f.path),
+  }))
+  const classified = classifyOutlineSources(flatFiles)
+  return {
+    outlineFiles: classified.selected,
+    primaryOutlineFiles: classified.primary,
+    archivedOutlineFiles: classified.archived,
+    archivedCount: classified.archived.length,
+    usedArchivedFallback: classified.usedArchivedFallback,
+    parseDiagnostics: buildOutlineParseDiagnostics(model),
+  }
 }
 
 function toOutlineChapterSummary(ch: OutlineModelChapter): OutlineChapterSummaryEntry {
@@ -136,11 +202,8 @@ function readOutlineFileMode(
   const slice = content.slice(start, start + limit)
   const hasMore = start + slice.length < content.length
   return {
-    projectPath: ctx.projectPath,
+    ...buildOutlineEnvelopeMeta(ctx),
     mode: "file",
-    modelLoaded: ctx.modelLoaded,
-    modelError: ctx.modelError,
-    outlineFiles: ctx.outlineFiles,
     filename,
     path: targetPath,
     content: slice,
@@ -150,7 +213,6 @@ function readOutlineFileMode(
     offset: start,
     limit,
     hasMore,
-    meta: READ_ONLY_META,
   }
 }
 
@@ -178,11 +240,8 @@ function readOutlineChapterWindowMode(
   const hasMore = opts.offset + paged.length < matched.length
 
   return {
-    projectPath: ctx.projectPath,
+    ...buildOutlineEnvelopeMeta(ctx),
     mode: "chapter_window",
-    modelLoaded: ctx.modelLoaded,
-    modelError: ctx.modelError,
-    outlineFiles: ctx.outlineFiles,
     chapterNumber: opts.chapterNumber,
     window: opts.windowSize,
     range: { start, end },
@@ -195,7 +254,6 @@ function readOutlineChapterWindowMode(
     offset: opts.offset,
     limit: opts.limit,
     hasMore,
-    meta: READ_ONLY_META,
   }
 }
 
@@ -215,11 +273,8 @@ async function readOutlineVolumeOrOverviewMode(
     const matched = allChapters.filter((ch) => ch.volume === opts.volume)
     const paged = matched.slice(opts.offset, opts.offset + opts.limit)
     return {
-      projectPath: ctx.projectPath,
+      ...buildOutlineEnvelopeMeta(ctx),
       mode: "volume",
-      modelLoaded: ctx.modelLoaded,
-      modelError: ctx.modelError,
-      outlineFiles: ctx.outlineFiles,
       volume: opts.volume,
       volumes: volumesSummary,
       chapters: opts.includeSummaryOnly ? paged.map(toOutlineChapterSummary) : paged,
@@ -228,7 +283,6 @@ async function readOutlineVolumeOrOverviewMode(
       offset: opts.offset,
       limit: opts.limit,
       hasMore: opts.offset + paged.length < matched.length,
-      meta: READ_ONLY_META,
     }
   }
 
@@ -251,11 +305,8 @@ async function readOutlineVolumeOrOverviewMode(
   }
 
   return {
-    projectPath: ctx.projectPath,
+    ...buildOutlineEnvelopeMeta(ctx),
     mode: "overview",
-    modelLoaded: ctx.modelLoaded,
-    modelError: ctx.modelError,
-    outlineFiles: ctx.outlineFiles,
     volumes: volumesSummary,
     chapters: opts.includeSummaryOnly ? paged.map(toOutlineChapterSummary) : paged,
     primaryMarkdown,
@@ -264,7 +315,6 @@ async function readOutlineVolumeOrOverviewMode(
     offset: opts.offset,
     limit: opts.limit,
     hasMore: opts.offset + paged.length < allChapters.length,
-    meta: READ_ONLY_META,
   }
 }
 
@@ -358,17 +408,17 @@ export async function runOutlineRead(
       : Promise.resolve<string | null>(null),
   ])
 
-  const outlineFiles = selectOutlineSources(flattenOutlineMarkdownFiles(outlineTree)).map((f) => ({
-    name: f.name,
-    path: normalizePath(f.path),
-  }))
+  const classificationAndDiag = buildOutlineSourceClassificationAndDiagnostics(
+    outlineTree,
+    modelResult.model,
+  )
 
   const ctx: OutlineModelContext = {
     projectPath,
     root,
     modelLoaded: modelResult.model !== null,
     modelError: modelResult.error ?? null,
-    outlineFiles,
+    ...classificationAndDiag,
     model: modelResult.model,
   }
 

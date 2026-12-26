@@ -35,6 +35,10 @@ pub struct ExportParams {
     pub save_path: String,
     pub local_storage_data: serde_json::Value,
     pub projects: Vec<ProjectBackupInfo>,
+    /// Optional passphrase to encrypt the finalized ZIP archive via Argon2id + AES-256-GCM.
+    /// When omitted or empty, writes the legacy plaintext ZIP with `entry_sha256` manifest.
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +78,9 @@ pub struct ImportParams {
     /// 默认 `false`（fail-closed，阻断剥离/伪造校验和的归档）。
     #[serde(default)]
     pub allow_legacy_unverified: bool,
+    /// Optional passphrase used when importing an Argon2id + AES-256-GCM encrypted backup (`NBENC001`).
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -516,7 +523,7 @@ fn do_export_backup_inner(
             save_path.display()
         ));
     }
-    let (file, mut staged) =
+    let (file, staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(save_path, None)
             .ctx("无法创建备份文件")?;
     let mut buf_writer = std::io::BufWriter::with_capacity(256 * 1024, file);
@@ -590,9 +597,12 @@ fn do_export_backup_inner(
         return Err("备份已取消".into());
     }
 
-    staged
-        .commit(save_path, |from, to| fs::rename(from, to))
-        .ctx("写入备份文件失败")?;
+    let final_size = super::backup_crypto::finalize_optional_encrypted_export(
+        save_path,
+        staged,
+        total_size,
+        params.passphrase.as_deref(),
+    )?;
 
     on_progress(&BackupProgressPayload {
         operation: "export".into(),
@@ -606,7 +616,7 @@ fn do_export_backup_inner(
         success: true,
         warnings,
         file_count,
-        total_size,
+        total_size: final_size,
         error: None,
     })
 }
@@ -949,7 +959,12 @@ fn do_import_backup_inner(
     // 全局锁序 DAG：T3 (PROJECT_MIGRATE_LOCK) -> T4 (FILE_MUTATION_LOCK)。
     // 本段在解压/写盘期间持 T4，随后显式 `drop(_mutation)` 释放 T4，再调用 `migrate_project_dirs` (T3 -> T4)。
     let _mutation = crate::commands::fs::lock_file_mutations()?;
-    let mut archive = open_validated_backup_archive(zip_path)?;
+    let decrypted_guard = super::backup_crypto::prepare_optional_decrypted_path(
+        zip_path,
+        params.passphrase.as_deref(),
+    )?;
+    let effective_zip_path = decrypted_guard.0.as_deref().unwrap_or(zip_path);
+    let mut archive = open_validated_backup_archive(effective_zip_path)?;
     let mut warnings: Vec<String> = Vec::new();
 
     // ── Read manifest (fail-closed if missing) ──────────────────────────────
@@ -1182,6 +1197,11 @@ pub async fn import_backup<R: tauri::Runtime>(
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+pub(crate) fn reset_backup_cancel_for_test() {
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+}
 
 #[cfg(test)]
 #[path = "backup_tests.rs"]

@@ -22,6 +22,57 @@ export function flattenOutlineMarkdownFiles(nodes: FileNode[]): FileNode[] {
   return files
 }
 
+const ARCHIVED_OUTLINE_SEGMENT_RE =
+  /^(?:archive|archived|backup|bak|old|deprecated|legacy|归档|废弃|旧版|历史|备份)$/i
+const ARCHIVED_OUTLINE_NAME_TOKEN_RE =
+  /(?:^|[._-])(?:archive|archived|backup|bak|old|deprecated|legacy)(?:[._-]|$)|(?:归档|废弃|旧版|历史|备份)/i
+
+/**
+ * 判断大纲路径是否属于归档/备份/废弃目录或文件。
+ */
+export function isArchivedOutlinePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase()
+  const segments = normalized.split("/").filter(Boolean)
+  if (segments.slice(0, -1).some((seg) => ARCHIVED_OUTLINE_SEGMENT_RE.test(seg))) {
+    return true
+  }
+  const name = segments[segments.length - 1] ?? ""
+  if (name === "story-outline.md") return false
+  return ARCHIVED_OUTLINE_NAME_TOKEN_RE.test(name)
+}
+
+export interface ClassifiedOutlineSources<T extends { path: string }> {
+  primary: T[]
+  archived: T[]
+  selected: T[]
+  usedArchivedFallback: boolean
+}
+
+/**
+ * 将大纲来源拆分为主大纲与归档大纲，主大纲非空时不混入归档文件。
+ */
+export function classifyOutlineSources<T extends { path: string }>(
+  sources: T[],
+): ClassifiedOutlineSources<T> {
+  const canonical: T[] = []
+  const regular: T[] = []
+  const archived: T[] = []
+  for (const source of sources) {
+    const name = source.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? ""
+    if (name === "story-outline.md") canonical.push(source)
+    else if (isArchivedOutlinePath(source.path)) archived.push(source)
+    else regular.push(source)
+  }
+  const primary = [...canonical, ...regular]
+  const usedArchivedFallback = primary.length === 0 && archived.length > 0
+  return {
+    primary,
+    archived,
+    selected: primary.length > 0 ? primary : archived,
+    usedArchivedFallback,
+  }
+}
+
 /**
  * 来源优先级：story-outline.md → 其他正式大纲 → 仅存备份。
  * 显式稳定分组保留每组的输入顺序与对象身份；有正式来源时不混入备份。
@@ -33,7 +84,7 @@ export function groupOutlineSources<T extends { path: string }>(sources: T[]): T
   for (const source of sources) {
     const name = source.path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? ""
     if (name === "story-outline.md") canonical.push(source)
-    else if (/(?:^|[._-])(?:backup|bak)(?:[._-]|$)/i.test(name)) backups.push(source)
+    else if (isArchivedOutlinePath(source.path)) backups.push(source)
     else regular.push(source)
   }
   return canonical.length || regular.length

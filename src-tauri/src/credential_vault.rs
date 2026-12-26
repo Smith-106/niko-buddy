@@ -234,10 +234,36 @@ pub fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
 /// 系统保留凭据命名空间前缀（SEC-2）：禁止 WebView IPC 读写，仅限后端内部 Rust 调用访问。
 pub const WEBVIEW_RESERVED_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:", "mcp:"];
 
-/// WebView IPC 显式白名单前缀（P0-1）：仅允许前端读写特定命名空间的凭据，默认 fail-closed 拒绝其余键。
-pub const WEBVIEW_ALLOWED_PREFIXES: &[&str] = &["llm-key:"];
+/// WebView 明文读取白名单永久锁死为空（Option C KPI-C2B-01 / 零 WebView 密钥暴露不变量）。
+/// 前端仅允许写入、存在性探测与删除 `WEBVIEW_WRITE_PROBE_PREFIXES` 命名空间，
+/// 100% LLM/API 凭据解析与注入仅在 Rust 受控代理层 (`safe_http.rs`) 内存完成。
+pub const WEBVIEW_ALLOWED_PREFIXES: &[&str] = &[];
 
-/// 校验来自 WebView IPC 的凭据键：先拦截系统保留命名空间，再强制命中 `WEBVIEW_ALLOWED_PREFIXES` 白名单。
+/// WebView IPC 允许执行写入 / 存在性探测 / 删除的凭据键命名空间前缀（不包含明文读取权限）。
+pub const WEBVIEW_WRITE_PROBE_PREFIXES: &[&str] = &["llm-key:"];
+
+/// WebView 明文读取守卫：先校验保留命名空间与基础前缀，再强制要求命中 `WEBVIEW_ALLOWED_PREFIXES`（永久为空，fail-closed）。
+pub fn validate_webview_read_key(key: &str) -> Result<(), String> {
+    validate_webview_vault_key(key)?;
+    let trimmed = key.trim();
+    let normalized = trimmed.to_ascii_lowercase();
+    let effective = normalized
+        .strip_prefix("niko-buddy:")
+        .unwrap_or(&normalized);
+    let read_allowed = WEBVIEW_ALLOWED_PREFIXES
+        .iter()
+        .any(|prefix| effective.starts_with(prefix) && effective.len() > prefix.len());
+    if !read_allowed {
+        return Err(
+            "[credential_vault] VAULT_WEBVIEW_READ_FORBIDDEN: WebView plaintext secret reads are disabled (WEBVIEW_ALLOWED_PREFIXES is empty); use vault_has_secret and Rust safe_http proxy injection"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// 校验来自 WebView IPC 的凭据键（写入/探测/删除与 Rust `safe_http` 注入键范围限制）：
+/// 先拦截系统保留命名空间，再强制命中 `WEBVIEW_WRITE_PROBE_PREFIXES` 白名单。
 pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
     let trimmed = key.trim();
     let normalized = trimmed.to_ascii_lowercase();
@@ -252,7 +278,7 @@ pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
             ));
         }
     }
-    let allowed = WEBVIEW_ALLOWED_PREFIXES
+    let allowed = WEBVIEW_WRITE_PROBE_PREFIXES
         .iter()
         .any(|prefix| effective.starts_with(prefix) && effective.len() > prefix.len());
     if !allowed {
@@ -358,11 +384,11 @@ pub mod api {
     pub async fn vault_get_secret(key: String) -> Result<Option<String>, String> {
         crate::panic_guard::run_guarded_async("vault_get_secret", async move {
             crate::app_lock::require_unlocked_async().await?;
-            super::validate_webview_vault_key(&key)?;
-            crate::panic_guard::run_guarded_blocking("vault_get_secret", move || {
-                super::vault_get_secret(key)
-            })
-            .await
+            super::validate_webview_read_key(&key)?;
+            Err(
+                "[credential_vault] VAULT_WEBVIEW_READ_FORBIDDEN: WebView plaintext secret reads are disabled"
+                    .to_string(),
+            )
         })
         .await
     }

@@ -1060,4 +1060,22 @@ describe("ChapterDraftDock A01 门禁", () => {
     expect(onAdopted).not.toHaveBeenCalled()
     expect(useWikiStore.getState().dataVersion).toBe(versionBefore)
   })
+
+  it("Wave A: 展示归档旧草稿按钮与 +5 轮精磨放行按钮", async () => {
+    const oldDraft: ChapterDraft = { ...draft, id: "d_old", createdAt: 100 }
+    const latestDraft: ChapterDraft = { ...draft, id: "d_latest", createdAt: 200, revisionRound: 5 }
+    render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile={null}
+        listDrafts={async () => [oldDraft, latestDraft]}
+        pathExists={async () => false}
+      />,
+    )
+    expect(await screen.findByTestId("chapter-draft-archive-stale")).toBeTruthy()
+    expect(screen.getByTestId("chapter-draft-extend-fuse-d_latest")).toBeTruthy()
+    expect(screen.queryByTestId("chapter-draft-extend-fuse-d_old")).toBeNull()
+    expect(screen.getByTestId("chapter-draft-discard-d_old")).toBeTruthy()
+    expect(screen.getByTestId("chapter-draft-discard-d_latest")).toBeTruthy()
+  })
 })

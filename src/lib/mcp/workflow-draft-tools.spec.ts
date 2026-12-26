@@ -24,6 +24,8 @@ function makeCleanMechanicalReport(): MechanicalGateCompactReport {
     blockingGate: null,
     chapterNumber: 1,
     genre: null,
+    bodySha256: "0".repeat(64),
+    exclamationSplit: { narrationExclamations: 0, dialogueExclamations: 0, narrationChars: 100, dialogueChars: 0, narrationPerK: 0, dialoguePerK: 0, narrationExceeded: false, dialogueExceeded: false, warnings: [] },
     bodyStats: {
       rawChars: 100,
       bodyChars: 100,

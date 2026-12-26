@@ -34,6 +34,8 @@ export interface StoryCalendarConfig {
 export interface TimelineEntry {
   chapterNumber: number
   event: string
+  /** Wave A additive: 可选幂等主键，同 `(chapterNumber, eventKey)` 更新覆盖而非重复追加。 */
+  eventKey?: string
   /** 可选：该事件的显式历法日期文本（如「天元三年秋」）。 */
   calendarLabel?: string
   /** 可选：所属纪元标签。 */
@@ -63,6 +65,7 @@ function isValidTimelineEntry(entry: unknown): entry is TimelineEntry {
   if (entry == null || typeof entry !== "object") return false
   const e = entry as Record<string, unknown>
   if (!Number.isSafeInteger(e.chapterNumber) || typeof e.event !== "string") return false
+  if (e.eventKey !== undefined && typeof e.eventKey !== "string") return false
   if (e.calendarLabel !== undefined && typeof e.calendarLabel !== "string") return false
   if (e.era !== undefined && typeof e.era !== "string") return false
   if (e.importance !== undefined && !isValidImportance(e.importance)) return false
@@ -102,6 +105,8 @@ function sanitizeTimelineEntry(entry: TimelineEntry): TimelineEntry {
     chapterNumber: ch,
     event: entry.event.trim(),
   }
+  const eventKey = entry.eventKey?.trim()
+  if (eventKey) out.eventKey = eventKey
   const cal = entry.calendarLabel?.trim()
   if (cal) out.calendarLabel = cal
   const era = entry.era?.trim()
@@ -279,13 +284,25 @@ export async function saveTimelineCalendar(
   })
 }
 
+function matchesTimelineKey(
+  item: TimelineEntry,
+  chapterNumber: number,
+  event: string,
+  eventKey?: string,
+): boolean {
+  if (item.chapterNumber !== chapterNumber) return false
+  const cleanKey = eventKey?.trim()
+  if (cleanKey) return (item.eventKey?.trim() ?? "") === cleanKey
+  return item.event === event
+}
+
 /**
- * 新增或更新单条故事年表事件（支持附加历法日期、纪元与重要度；短锁 RMW）。
+ * 新增或更新单条故事年表事件（支持 `(chapterNumber, eventKey)` 幂等主键覆写与附加历法日期/纪元/重要度；短锁 RMW）。
  */
 export async function upsertTimelineEntry(
   projectPath: string,
   entry: TimelineEntry,
-  originalMatch?: { chapterNumber: number; event: string },
+  originalMatch?: { chapterNumber: number; event: string; eventKey?: string },
 ): Promise<TimelineFile> {
   const clean = sanitizeTimelineEntry(entry)
   if (!clean.event) throw new Error("Timeline event text cannot be empty")
@@ -295,22 +312,28 @@ export async function upsertTimelineEntry(
     if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")
     const targetChapter = originalMatch?.chapterNumber ?? clean.chapterNumber
     const targetEvent = originalMatch?.event ?? clean.event
-    const idx = tl.entries.findIndex(
-      (item) => item.chapterNumber === targetChapter && item.event === targetEvent,
+    const targetKey = originalMatch?.eventKey ?? clean.eventKey
+    const idx = tl.entries.findIndex((item) =>
+      matchesTimelineKey(item, targetChapter, targetEvent, targetKey),
     )
     if (idx >= 0) {
       tl.entries[idx] = clean
       tl.entries = tl.entries.filter(
         (item, i) =>
           i === idx ||
-          !(item.chapterNumber === clean.chapterNumber && item.event === clean.event),
+          !matchesTimelineKey(item, clean.chapterNumber, clean.event, clean.eventKey),
       )
     } else {
-      const dupIdx = tl.entries.findIndex(
-        (item) => item.chapterNumber === clean.chapterNumber && item.event === clean.event,
+      const dupIdx = tl.entries.findIndex((item) =>
+        matchesTimelineKey(item, clean.chapterNumber, clean.event, clean.eventKey),
       )
       if (dupIdx >= 0) {
         tl.entries[dupIdx] = clean
+        tl.entries = tl.entries.filter(
+          (item, i) =>
+            i === dupIdx ||
+            !matchesTimelineKey(item, clean.chapterNumber, clean.event, clean.eventKey),
+        )
       } else {
         tl.entries.push(clean)
       }
@@ -328,12 +351,13 @@ export async function deleteTimelineEntry(
   projectPath: string,
   chapterNumber: number,
   event: string,
+  eventKey?: string,
 ): Promise<boolean> {
   const pp = normalizePath(projectPath)
   return withProjectLock(`timeline:${pp}`, async () => {
     const tl = await loadTimeline(pp)
-    const idx = tl.entries.findIndex(
-      (item) => item.chapterNumber === chapterNumber && item.event === event,
+    const idx = tl.entries.findIndex((item) =>
+      matchesTimelineKey(item, chapterNumber, event, eventKey),
     )
     if (idx < 0) return false
     if (tl.serial === Number.MAX_SAFE_INTEGER) throw new Error("Timeline serial is exhausted")

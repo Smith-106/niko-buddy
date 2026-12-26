@@ -8,6 +8,7 @@ import {
   GENRE_BASELINES,
   getGenreBaseline,
   filterRulesBySeverity,
+  analyzeExclamationSplit,
   buildStructuredDeAiRules,
   deAiStructuredStats,
   HUMANIZER_CAVITY_GUARD,
@@ -155,5 +156,47 @@ describe("P0-1 HUMANIZER_CAVITY_GUARD — 改写器腔 must-not-emit", () => {
     const g = buildHumanizerCavityGuard()
     expect(g.length).toBeGreaterThan(100)
     expect(g).toContain("改写器腔禁止")
+  })
+})
+
+describe("Wave A analyzeExclamationSplit & punctuationPolicy", () => {
+  it("纯叙述零感叹号时绝不产生警告或反向诱导加叹号", () => {
+    const res = analyzeExclamationSplit("他停在门口，呼吸压得很低。“走！”她攥紧短刀。「快走！」")
+    expect(res.narrationExclamations).toBe(0)
+    expect(res.dialogueExclamations).toBe(2)
+    expect(res.narrationExceeded).toBe(false)
+    expect(res.dialogueExceeded).toBe(false)
+    expect(res.warnings).toEqual([])
+  })
+
+  it("引号外纯叙述出现感叹号在默认策略下告警", () => {
+    const res = analyzeExclamationSplit("刀光一闪！他退了半步。")
+    expect(res.narrationExclamations).toBe(1)
+    expect(res.narrationExceeded).toBe(true)
+    expect(res.warnings.length).toBe(1)
+    expect(res.warnings[0]).toContain("纯叙述")
+  })
+
+  it("按 book-rules punctuationPolicy 自定义上限校验叙述与对话叹号", () => {
+    const text = "轰鸣炸开！\"快撤！退后！\""
+    const relaxed = analyzeExclamationSplit(text, {
+      allowNarrationExclamation: true,
+      narrationExclamationMaxPerK: 500,
+      dialogueExclamationMaxPerK: 10,
+    })
+    expect(relaxed.narrationExceeded).toBe(false)
+    expect(relaxed.dialogueExceeded).toBe(true)
+    expect(relaxed.warnings).toHaveLength(1)
+    expect(relaxed.warnings[0]).toContain("对话")
+  })
+
+  it("buildStructuredDeAiRules 支持透传 punctuationPolicy 且规则总数保持 44", () => {
+    expect(DE_AI_STRUCTURED_RULES).toHaveLength(44)
+    const prompt = buildStructuredDeAiRules("玄幻", "medium", {
+      allowNarrationExclamation: false,
+      dialogueExclamationMaxPerK: 8,
+    })
+    expect(prompt).toContain("纯叙述")
+    expect(prompt).toContain("8")
   })
 })

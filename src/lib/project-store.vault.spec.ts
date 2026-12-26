@@ -14,9 +14,9 @@ const mocks = vi.hoisted(() => {
         vaultMap.set(key, secret)
         return `com.nikobuddy.app:${key}`
       }
-      case "vault_get_secret": {
+      case "vault_has_secret": {
         const key = String(args?.key ?? "")
-        return vaultMap.get(key) ?? null
+        return vaultMap.has(key)
       }
       case "vault_delete_secret": {
         const key = String(args?.key ?? "")
@@ -117,7 +117,7 @@ describe("project-store OS credential_vault integration", () => {
     expect(mocks.vaultMap.get("llm-key:llmConfig:apiKey")).toBe("sk-x")
 
     const loaded = await loadLlmConfig()
-    expect(loaded).toEqual({ provider: "openai", apiKey: "sk-x" })
+    expect(loaded).toEqual({ provider: "openai", apiKey: "vault::llm-key:llmConfig:apiKey" })
   })
 
   it("migratePlaintextApiKeys migrates plaintext and legacy enc::v1:: into vault:: idempotently", async () => {
@@ -158,7 +158,7 @@ describe("project-store OS credential_vault integration", () => {
     expect(mocks.vaultMap.get("llm-key:projectRerankConfigs.p1:apiKey")).toBe("sk-p1")
 
     const loaded = await loadRerankConfig("p1")
-    expect(loaded?.apiKey).toBe("sk-p1")
+    expect(loaded?.apiKey).toBe("vault::llm-key:projectRerankConfigs.p1:apiKey")
   })
 
   it("migrates legacy global rerank file secret without projectId into global store vault ref", async () => {
@@ -169,7 +169,7 @@ describe("project-store OS credential_vault integration", () => {
     )
 
     const loaded = await loadRerankConfig(undefined, "/legacy-global-proj")
-    expect(loaded?.apiKey).toBe("sk-legacy-global")
+    expect(loaded?.apiKey).toBe("vault::llm-key:rerankConfig:apiKey")
     const globalStored = (await mocks.store.get("rerankConfig")) as { apiKey: string }
     expect(globalStored.apiKey).toBe("vault::llm-key:rerankConfig:apiKey")
     expect(mocks.vaultMap.get("llm-key:rerankConfig:apiKey")).toBe("sk-legacy-global")

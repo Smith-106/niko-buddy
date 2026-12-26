@@ -18,6 +18,8 @@ function makeCleanMechanicalReport(): MechanicalGateCompactReport {
     blockingGate: null,
     chapterNumber: 1,
     genre: null,
+    bodySha256: "0".repeat(64),
+    exclamationSplit: { narrationExclamations: 0, dialogueExclamations: 0, narrationChars: 100, dialogueChars: 0, narrationPerK: 0, dialoguePerK: 0, narrationExceeded: false, dialogueExceeded: false, warnings: [] },
     bodyStats: {
       rawChars: 100,
       bodyChars: 100,
@@ -301,5 +303,80 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
       expect(mutatorReturned).toBeNull()
       expect(persisted).toEqual(existingState)
     }
+  })
+
+  it("Wave A: 书规质量门槛强裁决未达标草稿为 quality=fail 并记录审稿轨迹，且不覆盖 P0 失败", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const strictRules = {
+      loaded: true,
+      rules: {
+        version: "1",
+        prohibitions: [],
+        allowedDeviations: [],
+        minOverallScore: 8.5,
+        minDimensionScore: 7.5,
+        requireAllSixDimensions: true,
+        blockReadyOnQualityWarning: true,
+      },
+    }
+    let persisted: NovelSessionStatus | null = null
+    const failRes = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "warning" },
+        overallScore: 8.0,
+        dimensionScores: { pacing: 7.0 },
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        loadBookRules: async () => strictRules as never,
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+      },
+    )
+    expect(failRes.gates.quality).toBe("fail")
+    expect(failRes.overallVerdict).toBe("fail")
+    expect(failRes.autoArm.armed).toBe(false)
+    expect(failRes.bookRulesAdjudication?.overriddenQualityToFail).toBe(true)
+    expect(failRes.blockingIssues.some((msg) => msg.includes("[书规质量强裁决]"))).toBe(true)
+    const savedStatus = persisted as NovelSessionStatus | null
+    const historyKeys = Object.keys(savedStatus?.external_draft_review_history ?? {})
+    expect(historyKeys).toHaveLength(1)
+    expect(savedStatus?.external_draft_review_history?.[historyKeys[0]!]?.[0]).toMatchObject({
+      round: 0,
+      p0Passed: true,
+      overallScore: 8.0,
+    })
+
+    // P0 失败时永不被覆盖，且 quality 同样按书规强裁决
+    const p0FailRes = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "fail", anti_ai: "pass", quality: "pass" },
+        overallScore: 7.2,
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        loadBookRules: async () => strictRules as never,
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+      },
+    )
+    expect(p0FailRes.gates.consistency).toBe("fail")
+    expect(p0FailRes.blockingGate).toBe("consistency")
+    expect(p0FailRes.gates.quality).toBe("fail")
+    expect(p0FailRes.autoArm.armed).toBe(false)
   })
 })

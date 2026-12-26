@@ -122,6 +122,34 @@ function getFrozenPrepareDimensionPrompt(
   return pending
 }
 
+function assertPrepareCacheUnchanged(
+  cached: PrepareWriteSnapshot,
+  projectPath: string,
+  privateConfigFingerprint: string,
+  normalized: NormalizedPrepareWriteContextParams,
+  rejectPrepareDrift: (what: string) => never,
+): void {
+  if (cached.projectPath !== projectPath) rejectPrepareDrift("prepareId 的项目")
+  if (cached.privateConfigFingerprint !== privateConfigFingerprint) {
+    rejectPrepareDrift("prepareId 的生效配置")
+  }
+  if (normalized.targetChapter !== undefined && normalized.targetChapter !== cached.targetChapter) {
+    rejectPrepareDrift("prepareId 的 targetChapter")
+  }
+  if (normalized.asOfChapter !== undefined && normalized.asOfChapter !== cached.asOfChapter) {
+    rejectPrepareDrift("prepareId 的 asOfChapter")
+  }
+  if (normalized.task !== undefined && normalized.task !== cached.task) {
+    rejectPrepareDrift("prepareId 的冻结 task")
+  }
+  if (normalized.retrievalMode !== undefined && normalized.retrievalMode !== cached.retrievalMode) {
+    rejectPrepareDrift("prepareId 的 retrievalMode")
+  }
+  if (normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork !== cached.allowRetrievalNetwork) {
+    rejectPrepareDrift("prepareId 的 allowRetrievalNetwork")
+  }
+}
+
 async function resolvePrepareCachedHit(input: {
   prepareId: string
   projectPath: string
@@ -151,22 +179,7 @@ async function resolvePrepareCachedHit(input: {
     )
   }
 
-  if (cached.projectPath !== projectPath) rejectPrepareDrift("prepareId 的项目")
-  if (cached.privateConfigFingerprint !== privateConfigFingerprint) {
-    rejectPrepareDrift("prepareId 的生效配置")
-  }
-  if (normalized.targetChapter !== undefined && normalized.targetChapter !== cached.targetChapter) {
-    rejectPrepareDrift("prepareId 的 targetChapter")
-  }
-  if (normalized.task !== undefined && normalized.task !== cached.task) {
-    rejectPrepareDrift("prepareId 的冻结 task")
-  }
-  if (normalized.retrievalMode !== undefined && normalized.retrievalMode !== cached.retrievalMode) {
-    rejectPrepareDrift("prepareId 的 retrievalMode")
-  }
-  if (normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork !== cached.allowRetrievalNetwork) {
-    rejectPrepareDrift("prepareId 的 allowRetrievalNetwork")
-  }
+  assertPrepareCacheUnchanged(cached, projectPath, privateConfigFingerprint, normalized, rejectPrepareDrift)
 
   let matchedDraft: ChapterDraft | undefined
   let matchedDraftSha256: string | undefined
@@ -257,6 +270,34 @@ async function resolveCachedPlanningView(input: {
   return builtPlan ? cloneSnapshotValue(builtPlan) : null
 }
 
+function resolvePrepareRetrievalMode(
+  normalized: NormalizedPrepareWriteContextParams,
+  configAtStart: ContextRuntimeConfig,
+  effectiveNetworkEnabled: boolean,
+): { resolvedRetrievalMode: PrepareRetrievalMode; retrievalNetworkAllowed: boolean } {
+  if (
+    normalized.retrievalMode === undefined
+    && !normalized.allowRetrievalNetwork
+    && configAtStart.novelMode
+    && effectiveNetworkEnabled
+  ) {
+    throw new Error(
+      "context.prepare_write 拒绝构建：当前生效配置启用了 embedding/rerank 检索网络，" +
+        '但调用方未显式传 allowRetrievalNetwork=true 或 retrievalMode="local_only"。',
+    )
+  }
+  const resolvedRetrievalMode: PrepareRetrievalMode =
+    normalized.retrievalMode !== undefined
+      ? normalized.retrievalMode
+      : normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork
+        ? "configured_network"
+        : "local_only"
+  return {
+    resolvedRetrievalMode,
+    retrievalNetworkAllowed: resolvedRetrievalMode === "configured_network",
+  }
+}
+
 async function resolveFreshPrepareTargets(input: {
   projectPath: string
   normalized: NormalizedPrepareWriteContextParams
@@ -269,30 +310,17 @@ async function resolveFreshPrepareTargets(input: {
   existingChapterCount: number
   isNewBook: boolean
   targetChapter: number
+  asOfChapter: number
   task: string
   matchedDraft?: ChapterDraft
   matchedDraftSha256?: string
 }> {
   const { projectPath, normalized, configAtStart, effectiveNetworkEnabled, deps } = input
-  if (
-    normalized.retrievalMode === undefined
-    && !normalized.allowRetrievalNetwork
-    && configAtStart.novelMode
-    && effectiveNetworkEnabled
-  ) {
-    throw new Error(
-      "context.prepare_write 拒绝构建：当前生效配置启用了 embedding/rerank 检索网络，" +
-        '但调用方未显式传 allowRetrievalNetwork=true 或 retrievalMode="local_only"。',
-    )
-  }
-
-  const resolvedRetrievalMode: PrepareRetrievalMode =
-    normalized.retrievalMode !== undefined
-      ? normalized.retrievalMode
-      : normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork
-        ? "configured_network"
-        : "local_only"
-  const retrievalNetworkAllowed = resolvedRetrievalMode === "configured_network"
+  const { resolvedRetrievalMode, retrievalNetworkAllowed } = resolvePrepareRetrievalMode(
+    normalized,
+    configAtStart,
+    effectiveNetworkEnabled,
+  )
 
   const [chapters, loadedDraft] = await Promise.all([
     deps.listChapters(projectPath),
@@ -321,6 +349,12 @@ async function resolveFreshPrepareTargets(input: {
 
   const draftChapterNumber = matchedDraft ? readDraftChapterNumber(matchedDraft.chapterName) : undefined
   const targetChapter = normalized.targetChapter ?? draftChapterNumber ?? defaultNextChapter
+  if (normalized.asOfChapter !== undefined && normalized.asOfChapter >= targetChapter) {
+    throw new Error(
+      `context.prepare_write 参数冲突：asOfChapter (${normalized.asOfChapter}) 必须严格小于 targetChapter (${targetChapter})，禁止读取当前章或未来章状态`,
+    )
+  }
+  const asOfChapter = normalized.asOfChapter ?? Math.max(0, targetChapter - 1)
   const task =
     normalized.task
     ?? (matchedDraft
@@ -335,6 +369,7 @@ async function resolveFreshPrepareTargets(input: {
     existingChapterCount,
     isNewBook,
     targetChapter,
+    asOfChapter,
     task,
     matchedDraft,
     matchedDraftSha256,
@@ -395,12 +430,13 @@ async function buildFreshPrepareSnapshot(input: {
   }
 
   let planningViewWarning: string | null = null
+  const contextChapterCutoff = normalized.asOfChapter !== undefined ? normalized.asOfChapter + 1 : targetChapter
   const executeBuilds = async (): Promise<{
     pack: ContextPack
     planningView: ChapterPlanView | null | undefined
   }> => {
     const [rawPack, builtPlanningView] = await Promise.all([
-      deps.buildContextPack(projectPath, task, targetChapter, buildOptions),
+      deps.buildContextPack(projectPath, task, contextChapterCutoff, buildOptions),
       normalized.includePlanningView
         ? deps.buildChapterPlan(projectPath, targetChapter)
             .then((plan) => copySerializable(plan))
@@ -450,6 +486,7 @@ async function buildFreshPrepareSnapshot(input: {
     prepareId,
     projectPath,
     targetChapter,
+    asOfChapter: targets.asOfChapter,
     existingChapterCount: targets.existingChapterCount,
     isNewBook: targets.isNewBook,
     task,
@@ -685,6 +722,11 @@ function buildPrepareWriteContextResult(input: {
     },
     mode,
     targetChapter: snapshot.targetChapter,
+    stateLedgerSlice: {
+      targetChapter: snapshot.targetChapter,
+      asOfChapter: snapshot.asOfChapter,
+      strictBeforeTarget: true,
+    },
     existingChapterCount: snapshot.existingChapterCount,
     isNewBook: snapshot.isNewBook,
     task: snapshot.task,

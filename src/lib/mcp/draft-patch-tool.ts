@@ -11,9 +11,10 @@
  */
 
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus, type RevisionTrajectoryKind } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
+import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
@@ -49,6 +50,9 @@ export interface DraftPatchResult {
   path: string
   revisionRound: number
   hardFuseLimit: number
+  baseFuseLimit: number
+  fuseExtensionRounds: number
+  revisionTrajectory: RevisionTrajectoryKind
   remainingRounds: number
   bodySha256: string
   parentBodySha256: string
@@ -349,9 +353,15 @@ async function verifyPatchFuseAndChecksum(
   const existingStatus = await loadStatusStrictForPatchFuse(projectPath, loadStatus)
   const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
   const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
-  if (prevRound >= HARD_FUSE_LIMIT) {
+  const fuseEval = await resolveChapterFuseEvaluation({
+    projectPath,
+    targetKey,
+    currentRound: prevRound,
+    status: existingStatus,
+  })
+  if (fuseEval.tripped) {
     throw new Error(
-      `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${parent.id}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
+      `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${parent.id}（${targetKey}）${fuseEval.reason}（${prevRound}/${fuseEval.effectiveLimit}），必须暂停自动修订并交由人工仲裁`,
     )
   }
   const parentBodySha256 = await computeCheckpointDigest(parent.content)
@@ -360,7 +370,7 @@ async function verifyPatchFuseAndChecksum(
       `DRAFT_SHA256_MISMATCH: 草稿 ${parent.id} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
     )
   }
-  return { prevRound, parentBodySha256 }
+  return { prevRound, parentBodySha256, fuseEval }
 }
 
 export async function runDraftPatch(
@@ -419,7 +429,7 @@ export async function runDraftPatch(
     return withProjectLock(`draft-target:${pp}:${targetKey}`, async () => {
       // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
       // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
-      const { prevRound, parentBodySha256 } = await verifyPatchFuseAndChecksum(
+      const { prevRound, parentBodySha256, fuseEval } = await verifyPatchFuseAndChecksum(
         projectPath,
         parent,
         targetKey,
@@ -465,7 +475,7 @@ export async function runDraftPatch(
       }
 
       const bodySha256 = await computeCheckpointDigest(nextContent)
-      const remainingRounds = Math.max(0, HARD_FUSE_LIMIT - nextRound)
+      const remainingRounds = Math.max(0, fuseEval.effectiveLimit - nextRound)
 
       return {
         draftId: created.id,
@@ -474,7 +484,10 @@ export async function runDraftPatch(
         chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
         path: draftPath,
         revisionRound: nextRound,
-        hardFuseLimit: HARD_FUSE_LIMIT,
+        hardFuseLimit: fuseEval.effectiveLimit,
+        baseFuseLimit: fuseEval.baseLimit,
+        fuseExtensionRounds: fuseEval.extensionRounds,
+        revisionTrajectory: fuseEval.trajectory,
         remainingRounds,
         bodySha256,
         parentBodySha256,
@@ -482,7 +495,7 @@ export async function runDraftPatch(
         deltaChars: nextContent.length - parent.content.length,
         editsApplied: edits.length,
         note,
-        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${HARD_FUSE_LIMIT} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
+        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
       }
     })
   })

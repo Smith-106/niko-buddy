@@ -287,18 +287,29 @@ async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_
             "expected validate_webview_vault_key rejection for {reserved_key}, got: {put_err}"
         );
     }
+    // Option C KPI-C2B-01: WEBVIEW_ALLOWED_PREFIXES 必须永久为空，WebView 明文读取始终 fail-closed。
+    assert!(
+        WEBVIEW_ALLOWED_PREFIXES.is_empty(),
+        "WEBVIEW_ALLOWED_PREFIXES must remain permanently empty"
+    );
     api::vault_put_secret(
         "llm-key:provider:openai".to_string(),
         "sk-test-123".to_string(),
     )
     .await
-    .expect("llm-key prefix allowed over WebView");
+    .expect("llm-key prefix allowed for write over WebView");
     assert!(api::vault_has_secret("llm-key:provider:openai".to_string())
         .await
         .unwrap());
+    let read_err = api::vault_get_secret("llm-key:provider:openai".to_string())
+        .await
+        .expect_err("WebView vault_get_secret must fail closed for llm-key:");
+    assert!(
+        read_err.contains("VAULT_WEBVIEW_READ_FORBIDDEN"),
+        "expected VAULT_WEBVIEW_READ_FORBIDDEN, got: {read_err}"
+    );
     assert_eq!(
-        api::vault_get_secret("llm-key:provider:openai".to_string())
-            .await
+        vault_get_secret("llm-key:provider:openai".to_string())
             .unwrap()
             .as_deref(),
         Some("sk-test-123")

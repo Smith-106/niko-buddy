@@ -169,6 +169,7 @@ fn parsers_cover_ansi_delimiters_bullets_statuses_and_session_cap() {
 
 #[tokio::test]
 async fn run_agy_readonly_probe_covers_stdout_stderr_failure_and_missing_binary() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     assert!(run_agy_readonly_probe(
         Path::new("nonexistent-agy-probe-bin-xyz"),
         &["--version"],

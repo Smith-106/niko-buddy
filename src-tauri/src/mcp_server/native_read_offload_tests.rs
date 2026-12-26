@@ -726,9 +726,9 @@ async fn native_read_offload_covers_all_validation_chinese_frontmatter_and_model
     use super::{
         chapter_order_key, compare_natural_ci, execute_native_read_blocking, fallback_ctx,
         includes_chapter_marker, number_to_chinese_chapter, parse_outline_read_params,
-        read_frontmatter_chapter_number, select_outline_sources, validate_outline_filename_native,
-        OutlineFileEntry,
+        read_frontmatter_chapter_number, validate_outline_filename_native, OutlineFileEntry,
     };
+    use crate::mcp_server::native_outline_diagnostics::classify_outline_files;
     use crate::mcp_server::registry::ToolError;
 
     let proj = TempProjectGuard::new("full-branches");
@@ -780,12 +780,16 @@ async fn native_read_offload_covers_all_validation_chinese_frontmatter_and_model
     assert!(!includes_chapter_marker("Chapter 120", 12));
 
     // Backup-only outline selection fallback
-    let only_backups = select_outline_sources(vec![OutlineFileEntry {
-        name: "outline.backup.md".to_string(),
-        display_path: "p/outline.backup.md".to_string(),
-        disk_path: proj.path().join("outline.backup.md"),
-    }]);
-    assert_eq!(only_backups.len(), 1);
+    let only_backups = classify_outline_files(
+        vec![OutlineFileEntry {
+            name: "outline.backup.md".to_string(),
+            display_path: "p/outline.backup.md".to_string(),
+            disk_path: proj.path().join("outline.backup.md"),
+        }],
+        |e: &OutlineFileEntry| (e.name.as_str(), e.display_path.as_str()),
+    );
+    assert_eq!(only_backups.selected().len(), 1);
+    assert!(only_backups.used_archived_fallback);
 
     // 2. validate_outline_filename_native & parse_outline_read_params errors
     for bad_name in [
@@ -1186,10 +1190,11 @@ async fn native_read_offload_batch5_remaining_region_and_permission_branches() {
     use super::{
         chapter_order_key, fallback_ctx, includes_chapter_marker, parse_outline_chapter,
         parse_outline_read_params, read_chapter_outline_direct_native,
-        read_frontmatter_chapter_number, select_outline_sources, to_outline_chapter_summary,
+        read_frontmatter_chapter_number, to_outline_chapter_summary,
         validate_and_resolve_project_root, validate_outline_filename_native, LoadedOutlineModel,
         OutlineEnvelopeCtx, OutlineFileEntry, OutlineReadParams, OutlineWalker, MAX_CHAPTER_LIMIT,
     };
+    use crate::mcp_server::native_outline_diagnostics::classify_outline_files;
     use crate::mcp_server::registry::ToolError;
 
     // 1. Additional bridge fallback phrases & PassToBridge with check_bridge_error=true
@@ -1285,17 +1290,29 @@ async fn native_read_offload_batch5_remaining_region_and_permission_branches() {
         );
     }
 
-    // 4. select_outline_sources canonical-only and regular-only
+    // 4. classify_outline_files canonical-only and regular-only
     let mk_entry = |name: &str| OutlineFileEntry {
         name: name.to_string(),
         display_path: format!("p/{name}"),
         disk_path: proj.path().join(name),
     };
     assert_eq!(
-        select_outline_sources(vec![mk_entry("story-outline.md")]).len(),
+        classify_outline_files(
+            vec![mk_entry("story-outline.md")],
+            |e: &OutlineFileEntry| { (e.name.as_str(), e.display_path.as_str()) }
+        )
+        .selected()
+        .len(),
         1
     );
-    assert_eq!(select_outline_sources(vec![mk_entry("arc-1.md")]).len(), 1);
+    assert_eq!(
+        classify_outline_files(vec![mk_entry("arc-1.md")], |e: &OutlineFileEntry| {
+            (e.name.as_str(), e.display_path.as_str())
+        })
+        .selected()
+        .len(),
+        1
+    );
 
     // 5. parse_outline_chapter v1 existing string pov vs non-string pov + minimal summary defaults
     let mut ch_with_pov = json!({ "chapter": 1, "title": "t", "pov": "林舟" });
@@ -1371,6 +1388,10 @@ async fn native_read_offload_batch5_remaining_region_and_permission_branches() {
         root: &verified,
         model: &empty_model,
         outline_files_json: Vec::new(),
+        primary_files_json: Vec::new(),
+        archived_files_json: Vec::new(),
+        used_archived_fallback: false,
+        parse_diagnostics: json!({}),
     };
     let default_opts = OutlineReadParams {
         chapter_number: None,

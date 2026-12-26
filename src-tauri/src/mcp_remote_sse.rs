@@ -1079,6 +1079,8 @@ pub(crate) async fn open_legacy_sse_session(
     allow_plaintext_http: bool,
     max_event_bytes: usize,
 ) -> Result<String, McpError> {
+    crate::air_gap::assert_egress_allowed(sse_url, "mcp_remote_sse")
+        .map_err(McpError::Transport)?;
     close_legacy_sse_stream(stream_key);
 
     let mut req = client

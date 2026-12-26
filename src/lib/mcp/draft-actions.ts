@@ -38,6 +38,7 @@ import {
   type ChapterDraft,
   type DraftGateStatus,
 } from "@/lib/novel/control-plane"
+import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 
 export interface ChapterDraftResult {
   draftId: string
@@ -135,10 +136,18 @@ export async function writeChapterDraft(
       existingStatus?.external_draft_revisions
       && Object.prototype.hasOwnProperty.call(existingStatus.external_draft_revisions, targetKey),
     )
-    if (!allowRollbackAtFuse && persistedCount >= HARD_FUSE_LIMIT) {
-      throw new Error(
-        `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）已达最大修订轮次（${persistedCount}/${HARD_FUSE_LIMIT}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
-      )
+    if (!allowRollbackAtFuse) {
+      const fuseEval = await resolveChapterFuseEvaluation({
+        projectPath,
+        targetKey,
+        currentRound: persistedCount,
+        status: existingStatus,
+      })
+      if (fuseEval.tripped) {
+        throw new Error(
+          `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）${fuseEval.reason}（${persistedCount}/${fuseEval.effectiveLimit}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
+        )
+      }
     }
 
     const nextRevisionRound = allowRollbackAtFuse

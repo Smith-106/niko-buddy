@@ -238,11 +238,14 @@ async function resolveApiKeyString(rawVal: string): Promise<string> {
     const vaultKey = rawVal.slice(VAULT_REF_PREFIX.length)
     if (!vaultKey || !isTauri()) return ""
     try {
-      return (await invokeTyped("vault_get_secret", { key: vaultKey })) ?? ""
+      // Option C KPI-C2B-01: 零 WebView 密钥暴露，仅做存在性探测并保留不透明 vault::llm-key:... 指针，
+      // 真实密钥仅由 Rust safe_http 代理层在内存注入。
+      const exists = Boolean(await invokeTyped("vault_has_secret", { key: vaultKey }))
+      return exists ? rawVal : ""
     } catch (err) {
       const detail = toErrorMessage(err)
-      console.warn("[credential-ref] vault_get_secret failed:", detail)
-      recordVaultDegradation(`vault-read-failed: ${detail}`)
+      console.warn("[credential-ref] vault_has_secret failed:", detail)
+      recordVaultDegradation(`vault-probe-failed: ${detail}`)
       return ""
     }
   }

@@ -63,6 +63,25 @@
 
 ---
 
+## 4.1 Option C `MIT → GPL-3.0-only` 单向合法回流台账（Goal C-2B，基线 `7cbe415`）
+
+依据 `ADR-005`、`ADR-007` 与 `DEC-OPT-C-BIZ = TRACK-B`，本次自独立洁净室仓库 `Smith-106/niko-buddy-clean`（`MIT`，基线提交 `7cbe415`）向 `QMAI`（`GPL-3.0-only`）单向回流以下通用安全与持久化工程模块；所有回流文件**完整保留原始 `// SPDX-License-Identifier: MIT` 文件头**（兼容并入整体 `GPL-3.0-only` 发行作品），不触碰任何上游 `origin` 仓库：
+
+| 回流文件（`QMAI/` 内路径） | 来源提交（`clean_dev`） | 保留 SPDX 头 | 用途说明 |
+|---|---|---|---|
+| `src-tauri/src/air_gap.rs` | `7cbe415` | `MIT` | Fail-closed 离线气隙模式守卫（环境变量 `NIKO_BUDDY_AIR_GAP` + `air-gap.json` 持久化、活跃连接中止与出站域名/IP 阻断） |
+| `src-tauri/src/commands/backup_crypto.rs` | `7cbe415` | `MIT` | 可选 Argon2id + AES-256-GCM（`NBENC001`）备份加密封包与 AAD 完整性校验（保持 `credentials_included: false`） |
+| `src-tauri/src/commands/clipboard_guard.rs` | `7cbe415` | `MIT` | 敏感内容 30 秒 TTL SHA-256 指纹校验剪贴板自动清除与退出清理 |
+| `src-tauri/src/local_index_store.rs` | `7cbe415` | `MIT` | 按项目 UUID 隔离派生索引（SQLite FTS5 / LanceDB / Intent WAL）至本机 `app_local_data_dir`，规避云盘撕裂 |
+| `src-tauri/src/storage_wal_process.rs` | `7cbe415` | `MIT` | `boot_uuid` + `pid` + OS `process_start_time_ns` 进程存活校验，防 PID 复用误判 |
+| `src-tauri/src/storage_wal.rs` | `7cbe415` | `MIT` | 跨 FS + SQLite FTS5 + LanceDB 的自校验 Intent WAL 事务封装 |
+| `src-tauri/src/storage_wal_recovery.rs` | `7cbe415` | `MIT` | 启动确定性崩溃恢复引擎（死锁回滚 / 全量落盘前向对账 / 损坏 WAL 隔离 / `storage_wal_recover_project` IPC） |
+| `src-tauri/src/storage_wal_fault_tests.rs` | `7cbe415` | `MIT` | 520 轮跨存储崩溃注入 `RPO = 0` 与加密备份防篡改回归测试 |
+
+同步在本仓原生代码内完成：`credential_vault.rs` 清空 `WEBVIEW_ALLOWED_PREFIXES = &[]`（禁止 WebView 明文读密钥）、`safe_http.rs` 内联 `vault::llm-key:...` Rust 侧注入与 `final_url` 密钥脱敏（完整保留 `Channel<SafeHttpStreamEvent>` 真流式 SSE 与 `safe_http_cancel`）、`Cargo.toml` 启用 `split-debuginfo = "packed"` 与发布产物零 `.pdb`/`.dwp` 泄露校验。
+
+---
+
 ## 5. 未来若变更为闭源商业分发的前置边界与恒常纪律
 
 ### 5.1 历史归档条款（仅在未来改变开源定位时适用）

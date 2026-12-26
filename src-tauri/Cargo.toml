@@ -76,6 +76,13 @@ toml = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 sha2 = "0.10"
+# Option C C-2B MIT->GPL-3.0 backport dependencies (all MIT/Apache-2.0 on crates.io)
+aes-gcm = "0.10"
+argon2 = "0.5"
+hex = "0.4"
+rand = "0.8"
+url = "2"
+zeroize = "1"
 # RFC 8032 Ed25519 技能包发布者签名验签（已在 Cargo.lock 锁定 0.17.14，零新增传递依赖）
 ring = "0.17"
 # 常量时间字节比较（已在 Cargo.lock 锁定 2.6.1，BSD-3-Clause，零新增传递依赖）
@@ -118,13 +125,14 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 # never enters the release binary (consistent with blueprint §9.4).
 proptest = "1"
 quick-xml = "0.42"
+tempfile = "3"
 tauri = { version = "2", features = ["test"] }
 
 # windows 链仅 Windows 目标编译：windows-core::imp::IMarshal 仅在
 # cfg(windows) 下存在，非 Windows 平台编译 windows-future 必炸 E0425。
 # 代码侧 use 已全部 cfg(target_os="windows") 门控（lib.rs/power.rs）。
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage", "Win32_Storage_FileSystem"] }
 
 # macOS 防休眠（App Nap 节流防护；Windows 用 SetThreadExecutionState，见 commands/power.rs）
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -149,4 +157,5 @@ opt-level = "s"
 # Tauri command boundary via panic_guard and turned into errors. Slightly
 # larger binary, but prevents single-file corruption from killing the app.
 panic = "unwind"
+split-debuginfo = "packed"
 strip = true

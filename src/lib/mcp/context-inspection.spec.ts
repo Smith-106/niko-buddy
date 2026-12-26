@@ -2405,4 +2405,16 @@ describe("W6 split coverage — prepare-params / projection / prepare 边界", (
     )
     expect(lazySuccessHit.planningView?.chapterNumber).toBe(4)
   })
+
+  it("Wave A: normalizePrepareWriteContextParams 拒绝 asOfChapter >= targetChapter", () => {
+    expect(() =>
+      normalizePrepareWriteContextParams({ targetChapter: 5, asOfChapter: 5 }),
+    ).toThrow(/asOfChapter/)
+    expect(() =>
+      normalizePrepareWriteContextParams({ targetChapter: 5, asOfChapter: 6 }),
+    ).toThrow(/asOfChapter/)
+    const valid = normalizePrepareWriteContextParams({ targetChapter: 5, asOfChapter: 4 })
+    expect(valid.asOfChapter).toBe(4)
+    expect(valid.targetChapter).toBe(5)
+  })
 })

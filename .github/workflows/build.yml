@@ -317,15 +317,19 @@ jobs:
             Remove-Item -LiteralPath $symDir -Recurse -Force
           }
           New-Item -ItemType Directory -Force -Path $symDir | Out-Null
-          $pdbFiles = @(Get-ChildItem -Path "src-tauri/target/release" -File -Filter "*.pdb" -ErrorAction SilentlyContinue)
+          $pdbFiles = @(Get-ChildItem -Path "src-tauri/target/release" -File -Include "*.pdb","*.dwp" -ErrorAction SilentlyContinue)
           foreach ($f in $pdbFiles) {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $symDir $f.Name) -Force
+          }
+          $leakedSymbols = @(Get-ChildItem -Path "release-assets" -Recurse -File -Include "*.pdb","*.dwp" -ErrorAction SilentlyContinue)
+          if ($leakedSymbols.Count -gt 0) {
+            throw "Release assets leaked debug symbol file(s): $($leakedSymbols.FullName -join ', ')"
           }
           $mapFiles = @(Get-ChildItem -Path "dist/assets" -File -Filter "*.map" -ErrorAction SilentlyContinue)
           foreach ($f in $mapFiles) {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $symDir $f.Name) -Force
           }
-          Write-Host "Collected debug symbol artifacts: pdb=$($pdbFiles.Count), map=$($mapFiles.Count)"
+          Write-Host "Collected debug symbol artifacts: pdb/dwp=$($pdbFiles.Count), map=$($mapFiles.Count)"
 
       - name: Upload Windows debug symbols
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

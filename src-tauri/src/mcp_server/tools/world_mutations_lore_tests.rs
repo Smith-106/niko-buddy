@@ -319,3 +319,49 @@ fn w3b_lore_extra_validation_errors() {
         );
     }
 }
+
+#[test]
+fn wave_a_rules_upsert_book_rules_extended_validation() {
+    let q = build_rules_upsert_book_rules_query(&json!({
+        "mode": "merge",
+        "maxRevisionRounds": 10,
+        "stagnationFuseWindow": 4,
+        "minOverallScore": 8.8,
+        "minDimensionScore": 7.5,
+        "requireAllSixDimensions": true,
+        "blockReadyOnQualityWarning": true,
+        "punctuationPolicy": {
+            "allowNarrationExclamation": false,
+            "narrationExclamationMaxPerK": 0,
+            "dialogueExclamationMaxPerK": 12.5
+        }
+    }))
+    .unwrap();
+    assert_eq!(q.op, "rules-upsert-book-rules");
+    let params = q.params.unwrap();
+    assert_eq!(params["maxRevisionRounds"], 10);
+    assert_eq!(params["stagnationFuseWindow"], 4);
+    assert_eq!(params["minOverallScore"], 8.8);
+    assert_eq!(params["requireAllSixDimensions"], true);
+    assert_eq!(
+        params["punctuationPolicy"]["dialogueExclamationMaxPerK"],
+        12.5
+    );
+
+    for bad in [
+        json!({ "maxRevisionRounds": 4 }),
+        json!({ "maxRevisionRounds": 16 }),
+        json!({ "stagnationFuseWindow": 1 }),
+        json!({ "minOverallScore": 10.5 }),
+        json!({ "minDimensionScore": -0.1 }),
+        json!({ "requireAllSixDimensions": "yes" }),
+        json!({ "blockReadyOnQualityWarning": 1 }),
+        json!({ "punctuationPolicy": { "unknown": true } }),
+        json!({ "punctuationPolicy": { "allowNarrationExclamation": "no" } }),
+    ] {
+        assert!(
+            build_rules_upsert_book_rules_query(&bad).is_err(),
+            "expected invalid Wave A book rules args: {bad}"
+        );
+    }
+}

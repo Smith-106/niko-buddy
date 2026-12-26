@@ -48,6 +48,7 @@ pub(crate) use super::store_state::{
 
 // M14-2：确定性冲突分类（classify_conflict / intervals_overlap）已剥离至 `store_memory.rs`（fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化）。
 pub use super::store_memory::classify_conflict;
+pub(crate) use super::store_state::shared_lancedb_dir;
 
 // M9：状态机/字段合并/迁移与压缩拆分至 store_in_memory / store_merge / store_migrate / store_helpers。
 use super::store_helpers::{

@@ -69,6 +69,11 @@ export interface CharacterState {
    * (undefined 回退 lastUpdatedChapter, 守 NFR-compat-001/ADR-31)。
    */
   lastSeenChapter?: number
+  /**
+   * Wave A additive: 按章号存储的完整一致角色状态快照（键为章号字符串），
+   * 供 `asOfChapter` 严格时间切片回读，杜绝跨章字段混拼与未来态污染。
+   */
+  chapterSnapshots?: Record<string, import("./character-state-slice").CharacterStateChapterSnapshot>
 }
 
 // A19 机械层情绪维度: valence(效价 -1消极~1积极) / arousal(唤醒 -1平静~1激动) /

@@ -22,8 +22,9 @@ import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { evaluateBookRulesMechanicalPreflight, evaluateWorldBlueprintAxioms, loadBookRulesReadOnly, loadWorldBlueprintReadOnly, type RuleFinding, type WorldBlueprint } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
-import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
+import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type ExclamationSplitAnalysis, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, isHighSurrogate, isLowSurrogate, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
 import {
   createDefaultStore,
   getAvoidWords,
@@ -142,6 +143,8 @@ export interface MechanicalGateCompactReport {
   blockingGate: "consistency" | "anti_ai" | null
   chapterNumber: number | null
   genre: string | null
+  bodySha256: string
+  exclamationSplit: ExclamationSplitAnalysis
   bodyStats: MechanicalGateReport["bodyStats"]
   summary: MechanicalGateSummary
   issues: MechanicalGateIssue[]
@@ -161,6 +164,8 @@ export interface MechanicalGateReport {
   blockingGate: "consistency" | "anti_ai" | null
   chapterNumber: number | null
   genre: string | null
+  bodySha256: string
+  exclamationSplit: ExclamationSplitAnalysis
   summary: MechanicalGateSummary
   workflowHint: string
   bodyStats: {
@@ -337,57 +342,6 @@ const defaultDeps: MechanicalGateDeps = {
     ?? DEFAULT_NOVEL_CONFIG.genre,
 }
 
-/** 构造行起始偏移索引，供 O(log L) 计算 1-based 行列号。 */
-function buildLineStartOffsets(text: string): number[] {
-  const starts: number[] = [0]
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10 /* \n */) {
-      starts.push(i + 1)
-    }
-  }
-  return starts
-}
-
-/** 根据字符偏移查 1-based 行列号。 */
-function offsetToLineColumn(lineStarts: readonly number[], offset: number): { line: number; column: number } {
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid]! <= offset) lo = mid
-    else hi = mid - 1
-  }
-  return {
-    line: lo + 1,
-    column: offset - lineStarts[lo]! + 1,
-  }
-}
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff
-}
-
-/** 零分配统计非空白 Unicode 码点数（与 `[...text.replace(/\s+/g, "")].length` 逐码点等价）。 */
-function countNonWhitespaceCodePoints(text: string): number {
-  let count = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i)
-    if (
-      c === 32 || (c >= 9 && c <= 13) || c === 0x00a0 || c === 0x1680 || c === 0x3000 || c === 0xfeff
-      || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f
-    ) {
-      continue
-    }
-    if (isHighSurrogate(c) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) i += 1
-    count += 1
-  }
-  return count
-}
-
 /** 截取单行上下文片段（UTF-16 代理对安全，绝不在边界截断 emoji / CJK 扩展 B 字符）。 */
 export function buildPinpointSnippet(text: string, startIndex: number, endIndex: number): string {
   let from = Math.max(0, Math.min(text.length, startIndex - PINPOINT_SNIPPET_RADIUS))
@@ -447,36 +401,6 @@ async function loadTieredDeAiTableReadOnly(
     })
     return { table: undefined, loadError: detail }
   }
-}
-
-function countLiteralOccurrences(text: string, term: string): number {
-  if (!term) return 0
-  let count = 0
-  let pos = 0
-  while (pos <= text.length) {
-    const idx = text.indexOf(term, pos)
-    if (idx === -1) break
-    count += 1
-    pos = idx + term.length
-  }
-  return count
-}
-
-function severityRank(severity: "error" | "warning" | "info"): number {
-  if (severity === "error") return 0
-  if (severity === "warning") return 1
-  return 2
-}
-
-function priorityRank(priority: "P0" | "P1"): number {
-  return priority === "P0" ? 0 : 1
-}
-
-function pinpointTierRank(tier: MechanicalPinpointHit["tier"]): number {
-  if (tier === "1A") return 0
-  if (tier === "slop") return 1
-  if (tier === "1B") return 2
-  return 3
 }
 
 /**
@@ -1060,6 +984,8 @@ function summarizeMechanicalBuckets(
 
 interface MechanicalReportBaseContext {
   options: ReturnType<typeof resolveMechanicalGateOptions>
+  bodySha256: string
+  exclamationSplit: ExclamationSplitAnalysis
   buckets: ReturnType<typeof summarizeMechanicalBuckets>
   bodyStats: MechanicalGateReport["bodyStats"]
   meta: MechanicalGateReport["meta"]
@@ -1071,7 +997,7 @@ interface MechanicalReportBaseContext {
 }
 
 function buildMechanicalCompactReport(params: MechanicalReportBaseContext): MechanicalGateCompactReport {
-  const { options, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
+  const { options, bodySha256, exclamationSplit, buckets, bodyStats, meta, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   const metricsSummary: MechanicalGateMetricsSummary = {
     slopPenalty: slopSignals.slopReport.slopPenalty, slopClassification: slopSignals.slopClass,
     cavityPatternPenalty: slopSignals.cavityPatterns.penalty,
@@ -1088,6 +1014,7 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
     detailLevel: "compact", mechanicalOnly: true, semanticReviewCompleted: false,
     verdict: buckets.verdict, blockingGate: buckets.blockingGate,
     chapterNumber: options.chapterNumber ?? null, genre: options.effectiveGenre ?? null,
+    bodySha256, exclamationSplit,
     bodyStats, summary: buckets.summary, issues: buckets.dedupedIssues,
     pinpointHits: slopSignals.pinpointHits, pinpointTotalCount: slopSignals.pinpointTotalCount,
     pinpointTruncated: slopSignals.pinpointTruncated, metricsSummary,
@@ -1098,7 +1025,7 @@ function buildMechanicalCompactReport(params: MechanicalReportBaseContext): Mech
 function buildMechanicalFullReport(
   params: MechanicalReportBaseContext & { p0ReviewResults: NovelReviewResult[]; p1ReviewResults: NovelReviewResult[] },
 ): MechanicalGateReport {
-  const { options, buckets, bodyStats, meta, p0ReviewResults, p1ReviewResults, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
+  const { options, bodySha256, exclamationSplit, buckets, bodyStats, meta, p0ReviewResults, p1ReviewResults, slopSignals, styleSignals, statReport, avoidWordHits, bookRulesMetric } = params
   // ── 生产三门归并（仅 full 模式需要；semanticReviewCompleted = false，严禁冒充语义通过）──
   const allReviewResults: NovelReviewResult[] = [...p0ReviewResults, ...p1ReviewResults]
   const decisionGates = buildDecisionGates(allReviewResults, 0, false, options.effectiveGenre, false)
@@ -1113,6 +1040,8 @@ function buildMechanicalFullReport(
     blockingGate: buckets.blockingGate,
     chapterNumber: options.chapterNumber ?? null,
     genre: options.effectiveGenre ?? null,
+    bodySha256,
+    exclamationSplit,
     summary: buckets.summary,
     workflowHint: buckets.workflowHint,
     bodyStats,
@@ -1174,6 +1103,8 @@ export async function runMechanicalGateForMcp(
   )
   // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 ─────
   const p1ReviewResults: NovelReviewResult[] = []
+  const bodySha256 = await computeMechanicalGateBodySha256(options.rawText)
+  const exclamationSplit = evaluateMechanicalExclamationSplit(options.body, inputs.bookRulesLoad.rules, p1ReviewResults)
   const slopSignals = collectSlopAndPinpointSignals(options.body, options.detailLevel, inputs.tieredDeAiTable, p1ReviewResults)
   const styleSignals = collectMechanicalStyleSignals(options.body, inputs.characterNames, inputs.statReport, p1ReviewResults)
   const { avoidWordHits, nonWhitespaceChars, lineCount, lengthStatus } =
@@ -1189,7 +1120,7 @@ export async function runMechanicalGateForMcp(
     llmCalls: 0, diskWrites: 0, note: "本报告由零 LLM、零写盘的确定性机械预检生成，不等同于完整语义审查。",
   }
   const reportCtx = {
-    options, buckets, bodyStats, meta, slopSignals, styleSignals,
+    options, bodySha256, exclamationSplit, buckets, bodyStats, meta, slopSignals, styleSignals,
     statReport: inputs.statReport, avoidWordHits, bookRulesMetric,
   }
   return options.detailLevel === "compact"

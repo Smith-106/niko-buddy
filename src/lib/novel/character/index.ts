@@ -29,6 +29,17 @@ export type {
   CultivationMilestone,
   EmotionState,
 } from "./character-state"
+export {
+  pruneCharacterStateFutureSnapshots,
+  recordCharacterStateChapterSnapshot,
+  resolveCharacterStateAsOf,
+  sliceCharacterStateStoreAsOf,
+} from "./character-state-slice"
+export type {
+  CharacterStateChapterSnapshot,
+  CharacterStateSliceResult,
+  CharacterStateSnapshotOptions,
+} from "./character-state-slice"
 export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger } from "../planning/emotion-ledger"

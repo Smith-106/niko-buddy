@@ -874,6 +874,7 @@ async fn wave2b_subagent_run_with_fake_agy_and_tauri_command_locks() {
     use crate::tauri_test_harness::build_mock_app;
     use tauri::Manager;
 
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let tmp = TempTestDir::new("fake-run");
     let store = Arc::new(TrustedWorkspacesStore::in_memory());
     store
@@ -889,7 +890,21 @@ async fn wave2b_subagent_run_with_fake_agy_and_tauri_command_locks() {
             r#"fn main() { println!("{{\"conversation_id\":\"c-1\",\"status\":\"SUCCESS\",\"response\":\"done ok\",\"duration_seconds\":0.2,\"num_turns\":1}}"); }"#,
         )
         .expect("write fake subagent rs");
-        let status = std::process::Command::new("rustc")
+        let rustc_bin = std::env::var_os("RUSTC")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|h| {
+                        std::path::PathBuf::from(h)
+                            .join(".cargo")
+                            .join("bin")
+                            .join("rustc.exe")
+                    })
+                    .filter(|p| p.is_file())
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("rustc"));
+        let status = std::process::Command::new(rustc_bin)
             .args([
                 "--edition=2021",
                 &src.to_string_lossy(),

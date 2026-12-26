@@ -20,6 +20,7 @@ import type {
   ArcSettlementRecord,
   ChaseDebt,
   ChaseDebtEvent,
+  ExternalDraftReviewRoundEntry,
   ExternalDraftStatusEntry,
   StageMetricEntry,
 } from "./novel-session-status-types"
@@ -128,6 +129,28 @@ function mergeExternalDraftRevisions(
     } else if (validB !== undefined) {
       merged[key] = validB
     }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+function mergeExternalDraftReviewHistory(
+  local: Record<string, ExternalDraftReviewRoundEntry[]> | undefined,
+  latest: Record<string, ExternalDraftReviewRoundEntry[]> | undefined,
+): Record<string, ExternalDraftReviewRoundEntry[]> | undefined {
+  if (!local && !latest) return undefined
+  const merged: Record<string, ExternalDraftReviewRoundEntry[]> = {}
+  const keys = new Set([...Object.keys(latest ?? {}), ...Object.keys(local ?? {})])
+  for (const key of keys) {
+    const byRound = new Map<number, ExternalDraftReviewRoundEntry>()
+    for (const item of latest?.[key] ?? []) byRound.set(item.round, item)
+    for (const item of local?.[key] ?? []) {
+      const prev = byRound.get(item.round)
+      if (!prev || compareIsoTimestamps(item.updatedAt, prev.updatedAt) >= 0) {
+        byRound.set(item.round, item)
+      }
+    }
+    const list = [...byRound.values()].sort((a, b) => a.round - b.round).slice(-20)
+    if (list.length > 0) merged[key] = list
   }
   return Object.keys(merged).length > 0 ? merged : undefined
 }
@@ -310,6 +333,14 @@ export function mergeConcurrentStatusUpdates(
     local.external_draft_revisions,
     latest.external_draft_revisions,
   )
+  const externalFuseExtensions = mergeExternalDraftRevisions(
+    local.external_draft_fuse_extensions,
+    latest.external_draft_fuse_extensions,
+  )
+  const externalReviewHistory = mergeExternalDraftReviewHistory(
+    local.external_draft_review_history,
+    latest.external_draft_review_history,
+  )
   const stageMetrics = mergeStageMetrics(local.stage_metrics, latest.stage_metrics)
   const arcSettlements = mergeArcSettlements(
     local.arc_settlement_completed,
@@ -329,6 +360,8 @@ export function mergeConcurrentStatusUpdates(
     evidence_refs: evidenceRefs,
     ...(externalStates ? { external_draft_states: externalStates } : {}),
     ...(externalRevisions ? { external_draft_revisions: externalRevisions } : {}),
+    ...(externalFuseExtensions ? { external_draft_fuse_extensions: externalFuseExtensions } : {}),
+    ...(externalReviewHistory ? { external_draft_review_history: externalReviewHistory } : {}),
     ...(stageMetrics ? { stage_metrics: stageMetrics } : {}),
     ...(arcSettlements ? { arc_settlement_completed: arcSettlements } : {}),
     ...(pendingRewrites !== undefined ? { pending_rewrites: pendingRewrites } : {}),

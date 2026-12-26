@@ -15,6 +15,7 @@ import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-di
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
 import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
+import { DraftDockFuseExtendButton, DraftDockHeaderArchiveButton } from "./chapter-draft-dock-fuse-actions"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
   passed: "mainControl.draftGateBadgePassed",
@@ -587,9 +588,10 @@ function DraftDockInlineGenerateBox({
 }
 
 function DraftDockListItem({
-  draft, discardingId, gatingId, hasInlineGate, hasOpenGateRerun, t,
-  onPreview, onEditInEditor, onDiscard, onAdopt, onInlineGate, onOpenGateRerun,
+  projectPath, draft, discardingId, gatingId, hasInlineGate, hasOpenGateRerun, t,
+  onPreview, onEditInEditor, onDiscard, onAdopt, onInlineGate, onOpenGateRerun, onActionFeedback,
 }: {
+  projectPath: string
   draft: ChapterDraft
   discardingId: string | null
   gatingId: string | null
@@ -602,6 +604,7 @@ function DraftDockListItem({
   onAdopt: (d: ChapterDraft) => void
   onInlineGate: (d: ChapterDraft) => void
   onOpenGateRerun?: () => void
+  onActionFeedback: (tone: NoteTone, message: string, shouldReload: boolean) => void
 }) {
   const gateStatus = getDraftGateStatus(draft)
   const wordCount = draft.content.replace(/\s/g, "").length
@@ -629,15 +632,16 @@ function DraftDockListItem({
           {t("mainControl.draftPreview")}
         </button>
         {draft.status !== "saved" && gateStatus === "partial" ? (
-          <>
-            <button type="button" className="rounded border border-primary/60 px-2 py-1 text-xs text-primary hover:bg-accent" data-testid={`chapter-draft-edit-${draft.id}`} onClick={() => onEditInEditor(draft)}>
-              {t("mainControl.draftEditInEditor")}
-            </button>
-            <button type="button" disabled={discardingId !== null} className="rounded border border-destructive/50 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40" data-testid={`chapter-draft-discard-${draft.id}`} onClick={() => onDiscard(draft)}>
-              {t("mainControl.draftDiscard")}
-            </button>
-          </>
+          <button type="button" className="rounded border border-primary/60 px-2 py-1 text-xs text-primary hover:bg-accent" data-testid={`chapter-draft-edit-${draft.id}`} onClick={() => onEditInEditor(draft)}>
+            {t("mainControl.draftEditInEditor")}
+          </button>
         ) : null}
+        {draft.status !== "saved" ? (
+          <button type="button" disabled={discardingId !== null} className="rounded border border-destructive/50 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40" data-testid={`chapter-draft-discard-${draft.id}`} onClick={() => onDiscard(draft)}>
+            {t("mainControl.draftDiscard")}
+          </button>
+        ) : null}
+        <DraftDockFuseExtendButton projectPath={projectPath} draft={draft} t={t} onDone={onActionFeedback} />
         {draft.status !== "saved" && !draftNeedsGateReview(draft) ? (
           <button type="button" className="rounded border px-2 py-1" data-testid={`chapter-draft-adopt-${draft.id}`} onClick={() => onAdopt(draft)}>
             {t("workspace.draftDock.adoptBtn")}
@@ -796,7 +800,18 @@ export function ChapterDraftDock({
           {t("workspace.draftDock.continuityAlert", { critical: alerts.critical, warning: alerts.warning })}
         </p>
       ) : null}
-      <p className="font-medium">{t("workspace.draftDock.title")}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="font-medium">{t("workspace.draftDock.title")}</p>
+        <DraftDockHeaderArchiveButton
+          projectPath={projectPath}
+          drafts={state.drafts}
+          t={t}
+          onDone={(tone, message, shouldReload) => {
+            state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
+            if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
+          }}
+        />
+      </div>
       {onRunInlineGenerate ? (
         <DraftDockInlineGenerateBox
           t={t} inlineGoal={state.inlineGoal} generating={state.generating}
@@ -824,13 +839,17 @@ export function ChapterDraftDock({
       <ul className="space-y-1.5">
         {state.drafts.map((draft) => (
           <DraftDockListItem
-            key={draft.id} draft={draft} discardingId={state.discardingId} gatingId={state.gatingId}
+            key={draft.id} projectPath={projectPath} draft={draft} discardingId={state.discardingId} gatingId={state.gatingId}
             hasInlineGate={Boolean(onRunInlineGateReview)} hasOpenGateRerun={Boolean(onOpenGateRerun)} t={t}
             onPreview={(d) => { state.guards.current.diff.invalidate(); state.setDialogState({ open: true, mode: "preview", draft: d, targetPath: null, existingContent: null, loading: false, error: null }) }}
             onEditInEditor={(d) => { const root = normalizePath(projectPath).replace(/\/+$/, ""); setSelectedFile?.(`${root}/${DRAFTS_DIR}/${d.id}.md`); setActiveView?.("wiki") }}
             onDiscard={(d) => void discardDraftAction(d, projectPath, discardDraft, state, t, bumpDataVersion)}
             onAdopt={(d) => void askAdoptDraftAction(d, projectPath, selectedFile, pathExists, state, t, listDrafts === listChapterDrafts)}
             onInlineGate={(d) => void inlineActions.runInlineGate(d)} onOpenGateRerun={onOpenGateRerun}
+            onActionFeedback={(tone, message, shouldReload) => {
+              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
+              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
+            }}
           />
         ))}
       </ul>

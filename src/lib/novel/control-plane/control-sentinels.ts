@@ -98,6 +98,150 @@ export const ARBITER_CONSULT_LIMIT = 3
 /** 硬熔断暂停阈值: 同一 Agent+Task 连续 5 次路由后置条件未满足 → 暂停。 */
 export const HARD_FUSE_LIMIT = 5
 
+/** 可配置硬熔断下限 / 上限 / 人工放行步长 / 默认停滞窗口。 */
+const MIN_HARD_FUSE_LIMIT = 5
+const MAX_HARD_FUSE_LIMIT = 15
+export const FUSE_EXTENSION_STEP = 5
+export const DEFAULT_STAGNATION_WINDOW = 3
+
+/** 将项目/书规配置的修订上限钳制到合法区间 [5, 15]（非法值回退默认值 5）。 */
+function clampHardFuseLimit(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return HARD_FUSE_LIMIT
+  const rounded = Math.floor(raw)
+  return Math.max(MIN_HARD_FUSE_LIMIT, Math.min(MAX_HARD_FUSE_LIMIT, rounded))
+}
+
+export interface RevisionRoundRecord {
+  round: number
+  p0Passed: boolean
+  overallScore?: number
+  updatedAt?: string
+}
+
+export type RevisionTrajectoryKind =
+  | "progressive_polish"
+  | "p0_stagnation_loop"
+  | "score_regression_loop"
+  | "insufficient_history"
+
+export interface RevisionFuseEvaluation {
+  baseLimit: number
+  extensionRounds: number
+  effectiveLimit: number
+  tripped: boolean
+  trajectory: RevisionTrajectoryKind
+  reason: string
+}
+
+/**
+ * 识别近期修订轨迹：区分「P0 已过且分数单调爬升精修」与「P0 停滞 / 分数退化死循环」。
+ */
+function classifyRevisionTrajectory(
+  history: readonly RevisionRoundRecord[],
+  stagnationWindow = DEFAULT_STAGNATION_WINDOW,
+): RevisionTrajectoryKind {
+  const windowSize = Math.max(2, Math.min(6, Math.floor(stagnationWindow)))
+  if (history.length < 2) return "insufficient_history"
+  const sorted = [...history].sort((a, b) => a.round - b.round)
+  const tail = sorted.slice(-windowSize)
+  if (tail.length >= windowSize && tail.every((entry) => !entry.p0Passed)) {
+    return "p0_stagnation_loop"
+  }
+  const scored = tail.filter(
+    (entry): entry is RevisionRoundRecord & { overallScore: number } =>
+      typeof entry.overallScore === "number" && Number.isFinite(entry.overallScore),
+  )
+  if (scored.length >= 2) {
+    let strictlyClimbing = true
+    let hasRegression = false
+    for (let i = 1; i < scored.length; i += 1) {
+      const prev = scored[i - 1]!.overallScore
+      const curr = scored[i]!.overallScore
+      if (curr <= prev) strictlyClimbing = false
+      if (curr < prev) hasRegression = true
+    }
+    if (tail.every((entry) => entry.p0Passed) && strictlyClimbing) {
+      return "progressive_polish"
+    }
+    if (hasRegression) {
+      return "score_regression_loop"
+    }
+  }
+  return "insufficient_history"
+}
+
+/**
+ * 计算当前章节的有效修订熔断上限与是否触发熔断。
+ * - 基础上限：book-rules `maxRevisionRounds`（钳制 `[5, 15]`，默认 `5`）；
+ * - 人工放行额度：`extensionRounds`（每次 UI 点击「放行 +5 轮精磨」累加 `5`）；
+ * - 若轨迹为 `progressive_polish` 且尚未达到 `effectiveLimit`，明确标注精修爬升态；
+ * - 若轨迹为 `p0_stagnation_loop` 或 `score_regression_loop`，即使放宽上限也优先提示死循环风险并在达窗口/上限时熔断。
+ */
+export function evaluateRevisionFuse(input: {
+  currentRound: number
+  configuredBaseLimit?: number
+  extensionRounds?: number
+  history?: readonly RevisionRoundRecord[]
+  stagnationWindow?: number
+}): RevisionFuseEvaluation {
+  const baseLimit = clampHardFuseLimit(input.configuredBaseLimit)
+  const extensionRounds =
+    typeof input.extensionRounds === "number" && Number.isFinite(input.extensionRounds) && input.extensionRounds > 0
+      ? Math.floor(input.extensionRounds)
+      : 0
+  const effectiveLimit = baseLimit + extensionRounds
+  const trajectory = classifyRevisionTrajectory(input.history ?? [], input.stagnationWindow)
+
+  if (input.currentRound >= effectiveLimit) {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: true,
+      trajectory,
+      reason: `已达最大修订轮次（${input.currentRound}/${effectiveLimit}）`,
+    }
+  }
+  if (trajectory === "p0_stagnation_loop") {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: input.currentRound >= HARD_FUSE_LIMIT,
+      trajectory,
+      reason: "连续多轮 P0 一致性未通过，疑似陷入修补死循环",
+    }
+  }
+  if (trajectory === "score_regression_loop" && input.currentRound >= baseLimit) {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: true,
+      trajectory,
+      reason: "近期审稿分数出现回退，已触发保护性熔断",
+    }
+  }
+  if (trajectory === "progressive_polish") {
+    return {
+      baseLimit,
+      extensionRounds,
+      effectiveLimit,
+      tripped: false,
+      trajectory,
+      reason: "P0 已通过且分数单调爬升，允许继续精磨",
+    }
+  }
+  return {
+    baseLimit,
+    extensionRounds,
+    effectiveLimit,
+    tripped: false,
+    trajectory,
+    reason: `当前修订轮次 ${input.currentRound}/${effectiveLimit}`,
+  }
+}
+
 // ============================================================================
 // 门控优先级 + 三档 anti_ai_mode (CLAUDE.md 硬约束 3 / T21)
 // ============================================================================

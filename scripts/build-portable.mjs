@@ -276,6 +276,17 @@ export function packPortableZip({
   const noticesPath = resolve(outDir, "THIRD-PARTY-NOTICES.txt")
   const privacyPath = resolve(outDir, "PRIVACY.md")
 
+  // 防御性校验：严禁便携版产物包含 .pdb / .dwp 调试符号文件（RSK-10 / KPI-C2B-04）。
+  const forbiddenSymbols = ["niko-buddy.pdb", "niko_buddy.pdb", "niko-buddy.dwp"]
+  for (const sym of forbiddenSymbols) {
+    const symPath = resolve(outDir, sym)
+    if (exists(symPath)) {
+      const msg = `[build-portable] 打包 ZIP 失败：检测到禁止分发的调试符号文件 ${sym}（${symPath}）`
+      error(msg)
+      return { ok: false, error: msg }
+    }
+  }
+
   const requiredEntries = [
     [exePath, "niko-buddy.exe"],
     [manifestPath, "version-info.json"],

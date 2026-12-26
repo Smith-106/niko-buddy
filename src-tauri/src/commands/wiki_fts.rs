@@ -104,22 +104,29 @@ pub(crate) fn bump_write_gen_and_evict(key: &str) {
 
 /// 立即驱逐指定项目下全部只读 FTS 连接并递增该项目的已有写代次，
 /// 确保 Windows 在项目切换或关闭时即刻释放 SQLite 文件句柄且在途读不会回填旧句柄。
+/// 同步覆盖已迁移至本机 `app_local_data_dir` 的登记路径。
 pub(crate) fn evict_wiki_fts_ro_pool_for_project(project_path: &str) {
     let prefix = wiki_fts_project_prefix(project_path);
     if prefix.is_empty() {
         return;
     }
     let prefix_slash = format!("{prefix}/");
+    let registered_key =
+        crate::local_index_store::lookup_registered_project_fts_db_path(project_path)
+            .map(|p| wiki_fts_lock_key(&p));
+    let matches_key = |key: &str| {
+        key == prefix || key.starts_with(&prefix_slash) || registered_key.as_deref() == Some(key)
+    };
     let mut pool_guard = lock_recover(ro_pool());
     if let Some(gens_map) = WIKI_FTS_WRITE_GENS.get() {
         let gens_guard = lock_recover(gens_map);
         for (key, counter) in gens_guard.iter() {
-            if key == &prefix || key.starts_with(&prefix_slash) {
+            if matches_key(key) {
                 counter.fetch_add(1, Ordering::AcqRel);
             }
         }
     }
-    pool_guard.retain(|entry| entry.key != prefix && !entry.key.starts_with(&prefix_slash));
+    pool_guard.retain(|entry| !matches_key(&entry.key));
 }
 
 fn with_read_only_conn_dyn(
@@ -1050,29 +1057,48 @@ fn wiki_fts_search_sync(
         return Ok(Vec::new());
     }
 
-    let maybe_hits = with_read_only_conn(&db_path, |conn| {
-        let mut hits = run_fts_query(
-            conn,
-            &and_expr,
-            capped_limit,
-            trimmed_query,
-            &root.normalized_project,
-            root.wiki_dir_name,
-        )?;
-        if hits.is_empty() {
-            if let Some(fallback_or) = or_expr.as_deref() {
-                hits = run_fts_query(
-                    conn,
-                    fallback_or,
-                    capped_limit,
-                    trimmed_query,
-                    &root.normalized_project,
-                    root.wiki_dir_name,
-                )?;
+    if wiki_fts_repair::has_corrupt_sqlite_header(&db_path) {
+        log::warn!(
+            "[wiki-fts] search detected corrupt SQLite header; triggering self-heal rebuild"
+        );
+        let _ = wiki_fts_rebuild_sync(project_path)?;
+    }
+    let query_once = |path: &Path| {
+        with_read_only_conn(path, |conn| {
+            let mut hits = run_fts_query(
+                conn,
+                &and_expr,
+                capped_limit,
+                trimmed_query,
+                &root.normalized_project,
+                root.wiki_dir_name,
+            )?;
+            if hits.is_empty() {
+                if let Some(fallback_or) = or_expr.as_deref() {
+                    hits = run_fts_query(
+                        conn,
+                        fallback_or,
+                        capped_limit,
+                        trimmed_query,
+                        &root.normalized_project,
+                        root.wiki_dir_name,
+                    )?;
+                }
             }
+            Ok(hits)
+        })
+    };
+    let maybe_hits = match query_once(&db_path) {
+        Ok(hits) => hits,
+        Err(err) if wiki_fts_repair::is_sqlite_corruption_error(&err) => {
+            log::warn!(
+                "[wiki-fts] search hit SQLite corruption ({err}); triggering self-heal rebuild"
+            );
+            let _ = wiki_fts_rebuild_sync(project_path)?;
+            query_once(&db_path)?
         }
-        Ok(hits)
-    })?;
+        Err(err) => return Err(err),
+    };
     Ok(maybe_hits.unwrap_or_default())
 }
 
@@ -1121,6 +1147,24 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
         db_path: db_path_str,
         updated_at,
     })
+}
+
+pub(crate) fn wiki_fts_rebuild_for_wal(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
+    wiki_fts_rebuild_sync(project_path)
+}
+
+pub(crate) fn wiki_fts_upsert_for_wal(
+    project_path: &str,
+    file_path: &str,
+) -> Result<WikiFtsUpsertResult, String> {
+    wiki_fts_upsert_sync(project_path, file_path)
+}
+
+pub(crate) fn wiki_fts_delete_for_wal(
+    project_path: &str,
+    file_path: &str,
+) -> Result<WikiFtsDeleteResult, String> {
+    wiki_fts_delete_sync(project_path, file_path)
 }
 
 #[tauri::command]

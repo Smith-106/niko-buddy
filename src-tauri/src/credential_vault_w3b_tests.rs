@@ -86,14 +86,21 @@ async fn api_vault_commands_enforce_webview_key_rules_with_memory_vault() {
         "got: {err_del_sep}"
     );
 
-    // Valid allowlisted key roundtrip strictly backed by MemoryVault.
+    // Valid allowlisted key write/probe/delete roundtrip strictly backed by MemoryVault, while WebView read stays forbidden.
     let key = "llm-key:w3b-test".to_string();
     let reference = api::vault_put_secret(key.clone(), "stub-secret".into())
         .await
         .expect("put via memory vault");
     assert_eq!(reference, format!("{VAULT_SERVICE}:{key}"));
+    let read_err = api::vault_get_secret(key.clone())
+        .await
+        .expect_err("WebView plaintext read must stay forbidden");
+    assert!(
+        read_err.contains("VAULT_WEBVIEW_READ_FORBIDDEN"),
+        "got: {read_err}"
+    );
     assert_eq!(
-        api::vault_get_secret(key.clone()).await.unwrap().as_deref(),
+        vault_get_secret(key.clone()).unwrap().as_deref(),
         Some("stub-secret")
     );
     assert!(api::vault_has_secret(key.clone()).await.unwrap());

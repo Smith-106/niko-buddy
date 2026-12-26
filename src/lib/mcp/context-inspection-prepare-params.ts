@@ -33,6 +33,7 @@ export interface PrepareWriteSnapshot {
   prepareId: string
   projectPath: string
   targetChapter: number
+  asOfChapter: number
   existingChapterCount: number
   isNewBook: boolean
   task: string
@@ -68,6 +69,7 @@ const CONTEXT_PREPARE_PARAM_KEYS = new Set([
   "prepareId",
   "page",
   "targetChapter",
+  "asOfChapter",
   "draftId",
   "task",
   "includePack",
@@ -91,6 +93,7 @@ export interface PrepareWriteContextParams {
   prepareId?: string
   page?: number
   targetChapter?: number
+  asOfChapter?: number
   draftId?: string
   task?: string
   includePack?: boolean
@@ -107,6 +110,7 @@ export interface NormalizedPrepareWriteContextParams {
   prepareId?: string
   page?: number
   targetChapter?: number
+  asOfChapter?: number
   draftId?: string
   task?: string
   includePack: boolean
@@ -155,6 +159,12 @@ export interface PrepareWriteContextResult {
   }
   mode: "new_book_chapter_1" | "next_chapter" | "draft_review"
   targetChapter: number
+  /** Wave A additive: 严格只读状态切片截止章（<= targetChapter - 1）。 */
+  stateLedgerSlice?: {
+    targetChapter: number
+    asOfChapter: number
+    strictBeforeTarget: true
+  }
   existingChapterCount: number
   isNewBook: boolean
   task: string
@@ -264,41 +274,40 @@ function prepareOptionalNonNegativeInt(
   return raw
 }
 
+function parseOptionalPrepareId(raw: unknown, field: "prepareId" | "draftId"): string | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || !PREPARE_DRAFT_ID_PATTERN.test(raw)) {
+    throw new Error(`context.prepare_write 的 ${field} 非法（仅允许 1-128 位字母、数字、下划线或连字符）`)
+  }
+  return raw
+}
+
+function parseOptionalPrepareChapter(raw: unknown, field: "targetChapter" | "asOfChapter", min: number): number | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < min) {
+    throw new Error(`context.prepare_write 的 ${field} 必须是 >= ${min} 的整数`)
+  }
+  return raw
+}
+
 function parsePrepareCoreFields(params: Record<string, unknown>): {
   prepareId?: string
   targetChapter?: number
+  asOfChapter?: number
   draftId?: string
   task?: string
   dimension?: SixReviewDimensionKey
   retrievalMode?: PrepareRetrievalMode
 } {
-  let prepareId: string | undefined
-  if (params.prepareId !== undefined) {
-    if (typeof params.prepareId !== "string" || !PREPARE_DRAFT_ID_PATTERN.test(params.prepareId)) {
-      throw new Error("context.prepare_write 的 prepareId 非法（仅允许 1-128 位字母、数字、下划线或连字符）")
-    }
-    prepareId = params.prepareId
+  const prepareId = parseOptionalPrepareId(params.prepareId, "prepareId")
+  const targetChapter = parseOptionalPrepareChapter(params.targetChapter, "targetChapter", 1)
+  const asOfChapter = parseOptionalPrepareChapter(params.asOfChapter, "asOfChapter", 0)
+  if (asOfChapter !== undefined && targetChapter !== undefined && asOfChapter >= targetChapter) {
+    throw new Error(
+      `context.prepare_write 参数冲突：asOfChapter (${asOfChapter}) 必须严格小于 targetChapter (${targetChapter})，禁止读取当前章或未来章状态`,
+    )
   }
-
-  let targetChapter: number | undefined
-  if (params.targetChapter !== undefined) {
-    if (
-      typeof params.targetChapter !== "number"
-      || !Number.isInteger(params.targetChapter)
-      || params.targetChapter < 1
-    ) {
-      throw new Error("context.prepare_write 的 targetChapter 必须是 >= 1 的整数")
-    }
-    targetChapter = params.targetChapter
-  }
-
-  let draftId: string | undefined
-  if (params.draftId !== undefined) {
-    if (typeof params.draftId !== "string" || !PREPARE_DRAFT_ID_PATTERN.test(params.draftId)) {
-      throw new Error("context.prepare_write 的 draftId 非法（仅允许 1-128 位字母、数字、下划线或连字符）")
-    }
-    draftId = params.draftId
-  }
+  const draftId = parseOptionalPrepareId(params.draftId, "draftId")
 
   let task: string | undefined
   if (params.task !== undefined) {
@@ -330,7 +339,7 @@ function parsePrepareCoreFields(params: Record<string, unknown>): {
     retrievalMode = params.retrievalMode
   }
 
-  return { prepareId, targetChapter, draftId, task, dimension, retrievalMode }
+  return { prepareId, targetChapter, asOfChapter, draftId, task, dimension, retrievalMode }
 }
 
 function parsePreparePagination(params: Record<string, unknown>): {

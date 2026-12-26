@@ -725,6 +725,67 @@ describe("MCP 只读工具边界与降级补充", () => {
     expect(overviewListFail.primaryMarkdown).toBeNull()
   })
 
+  it("Wave A: outline.read 区分主/归档大纲并返回缺失 goal/伏笔/约束元数据诊断", async () => {
+    const model: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-12-20",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "起",
+          chapters: [
+            {
+              id: "v01c001",
+              volume: 1,
+              chapter: 1,
+              title: "第一章",
+              pov: "林舟",
+              arc: "起",
+              entities: ["林舟"],
+              foreshadow: { plant: ["玉佩"], payoff: [] },
+              constraints: ["禁暴露"],
+              prose: { goal: "开局", scenes: [], emotion: "紧张" },
+              updatedAt: "2026-12-20",
+            },
+            {
+              id: "v01c002",
+              volume: 1,
+              chapter: 2,
+              title: "第二章",
+              pov: "林舟",
+              arc: "承",
+              entities: [],
+              foreshadow: { plant: [], payoff: [] },
+              constraints: [],
+              prose: { goal: "", scenes: [], emotion: "" },
+              updatedAt: "2026-12-20",
+            },
+          ],
+        },
+      ],
+    }
+    const res = await runOutlineRead(
+      "/proj",
+      { includeSummaryOnly: true },
+      {
+        loadOutlineModel: async () => ({ model, migratedFrom: null }),
+        listDirectory: async () => [
+          { name: "story-outline.md", path: "/proj/wiki/outlines/story-outline.md", is_dir: false },
+          { name: "old.md", path: "/proj/wiki/outlines/archive/old.md", is_dir: false },
+        ],
+        readFileText: async () => "# 总纲",
+      },
+    )
+    expect(res.primaryOutlineFiles.map((f) => f.name)).toEqual(["story-outline.md"])
+    expect(res.archivedOutlineFiles.map((f) => f.name)).toEqual(["old.md"])
+    expect(res.archivedCount).toBe(1)
+    expect(res.usedArchivedFallback).toBe(false)
+    expect(res.parseDiagnostics.missingGoalChapters).toEqual([2])
+    expect(res.parseDiagnostics.missingForeshadowChapters).toEqual([2])
+    expect(res.parseDiagnostics.missingConstraintChapters).toEqual([2])
+  })
+
   it("character.read 覆盖参数校验、灵韵投影、搜索过滤、分页与降级警告", async () => {
     await expect(runCharacterRead("/proj", { name: "" })).rejects.toThrow()
     await expect(runCharacterRead("/proj", { name: "   " })).rejects.toThrow()

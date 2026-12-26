@@ -42,8 +42,8 @@ export {
   validateOutlineSceneBeats,
 } from "./scene-beats"
 export type { BeatSheetAssessment, BeatSheetDiagnostic, BeatSheetDiagnosticCode, UpsertChapterSceneBeatsInput } from "./scene-beats"
-export { parseOutlineMarkdownToModel } from "../planning/outline-model-parse"
-export type { OutlineModelParseSignals, OutlineModelParseSource, ParseOutlineModelOptions, ParsedOutlineModel } from "../planning/outline-model-parse"
+export { buildOutlineParseDiagnostics, parseOutlineMarkdownToModel } from "../planning/outline-model-parse"
+export type { OutlineModelParseSignals, OutlineModelParseSource, OutlineParseDiagnostics, ParseOutlineModelOptions, ParsedOutlineModel } from "../planning/outline-model-parse"
 export { OUTLINE_MODEL_FILENAME, OUTLINE_MODEL_MIGRATIONS, OutlineModelStoreError, loadOutlineModel, outlineModelFilePath, saveOutlineModel } from "../planning/outline-model-store"
 export type { OutlineModelLoadResult, OutlineModelMigration, OutlineModelStoreDeps } from "../planning/outline-model-store"
 export { checkFinaleVolumeDiscipline, isLikelyChapterOutline, summarizeChapterOutlineQuality } from "../planning/outline-quality-check"

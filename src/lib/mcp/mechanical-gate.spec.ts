@@ -1013,4 +1013,28 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(malformed.verdict).toBe("fail")
     expect(malformed.blockingGate).toBe("consistency")
   })
+
+  it("Wave A: compact 与 full 均直接回传原文 bodySha256 与 exclamationSplit", async () => {
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
+    const rawText = `---\ntitle: 测试章\n---\n\n${buildCleanChapterProse(10)}\n\n他压低声音：“走！”`
+    const expectedSha = await computeCheckpointDigest(rawText)
+
+    const compact = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: rawText, chapterNumber: 2, detailLevel: "compact" },
+      makeDeps(),
+    )
+    expect(compact.bodySha256).toBe(expectedSha)
+    expect(compact.exclamationSplit.narrationExclamations).toBe(0)
+    expect(compact.exclamationSplit.dialogueExclamations).toBe(1)
+    expect(compact.exclamationSplit.warnings).toEqual([])
+
+    const full = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${rawText}\n\n轰然炸裂！`, chapterNumber: 2, detailLevel: "full" },
+      makeDeps(),
+    )
+    expect(full.bodySha256).not.toBe(expectedSha)
+    expect(full.exclamationSplit.narrationExclamations).toBe(1)
+    expect(full.exclamationSplit.narrationExceeded).toBe(true)
+    expect(full.exclamationSplit.warnings).toHaveLength(1)
+  })
 })

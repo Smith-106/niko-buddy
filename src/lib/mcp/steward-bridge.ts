@@ -33,6 +33,7 @@ import {
   getAllDeAiSkills,
   resolveAvailableDeAiSkills,
 } from "@/lib/novel/de-ai"
+import { isArchivedOutlinePath } from "@/lib/novel/context"
 import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -597,12 +598,43 @@ export async function runStewardBridgeRequest(
   }
 
   const rawOutput = await targetTool.execute(cleaned)
-  const parsed = applyPostOutputFilters(
+function annotateOutlineSourcesInStewardResult(
+  op: StewardStateOp,
+  action: string,
+  parsed: unknown,
+): unknown {
+  if (op !== "steward-world-read" || action !== "list_sources") return parsed
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed
+  const rec = parsed as Record<string, unknown>
+  const rawBuckets = rec.buckets
+  if (!rawBuckets || typeof rawBuckets !== "object" || Array.isArray(rawBuckets)) return parsed
+  const outlines = (rawBuckets as Record<string, unknown>)["wiki/outlines"]
+  if (!Array.isArray(outlines)) return parsed
+  const primaryOutlineFiles: string[] = []
+  const archivedOutlineFiles: string[] = []
+  for (const item of outlines) {
+    if (typeof item !== "string") continue
+    if (isArchivedOutlinePath(item)) archivedOutlineFiles.push(item)
+    else primaryOutlineFiles.push(item)
+  }
+  return {
+    ...rec,
+    primaryOutlineFiles,
+    archivedOutlineFiles,
+    archivedOutlineCount: archivedOutlineFiles.length,
+  }
+}
+
+  const parsed = annotateOutlineSourcesInStewardResult(
     op,
     action,
-    parseStewardToolOutput(rawOutput, op, action),
-    rawParams,
-    maxChars,
+    applyPostOutputFilters(
+      op,
+      action,
+      parseStewardToolOutput(rawOutput, op, action),
+      rawParams,
+      maxChars,
+    ),
   )
 
   if (op === "steward-ops-read" && action === "run_diagnostics") {

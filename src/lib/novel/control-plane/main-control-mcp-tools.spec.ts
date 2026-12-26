@@ -139,6 +139,8 @@ function makeMechanicalGateCompactReport(
     blockingGate: null,
     chapterNumber: 3,
     genre: "悬疑",
+    bodySha256: "0".repeat(64),
+    exclamationSplit: { narrationExclamations: 0, dialogueExclamations: 0, narrationChars: 3000, dialogueChars: 0, narrationPerK: 0, dialoguePerK: 0, narrationExceeded: false, dialogueExceeded: false, warnings: [] },
     bodyStats: {
       rawChars: 3000,
       bodyChars: 3000,

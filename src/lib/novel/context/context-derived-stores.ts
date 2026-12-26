@@ -21,6 +21,7 @@ import { flattenOutlineChapters } from "../planning/outline-model"
 import { formatSceneBeatsForContext } from "../director/scene-beats"
 import { loadSubplotBoard, subplotBoardToContextText } from "../planning/subplot-board"
 import { loadResourceLedger, resourceLedgerToContextText, type ResourceEntry, type ResourceLedgerStore } from "../memory/resource-ledger"
+import { sliceResourceLedgerAsOf } from "../memory/resource-ledger-slice"
 import { loadEmotionLedger, emotionLedgerToContextText } from "../planning/emotion-ledger"
 import { loadAuraEvolution, auraEvolutionToContextText } from "../character/aura-evolution"
 import { loadCognitionState, cognitionToContextText, type CognitionState } from "../character/character-cognition"
@@ -363,6 +364,30 @@ export async function readSubplotBoardText(pp: string, options?: ContextProjecti
   return ""
 }
 
+function dedupeResourceStore(store: ResourceLedgerStore): ResourceLedgerStore {
+  if (!Array.isArray(store?.entries)) return store
+  return sliceResourceLedgerAsOf(store, undefined, { dedupeCanonical: true }).store
+}
+
+function buildFallbackResourceSlice(
+  store: ResourceLedgerStore,
+  beforeChapter: number,
+): { temporalStore: ResourceLedgerStore; unavailable: boolean } {
+  // 不能仅过滤 history 后沿用 currentHolder；先认证链再恢复章前持有者。
+  const entries: ResourceEntry[] = []
+  for (const entry of store.entries) {
+    if (!isBeforeChapter(entry.acquiredChapter, beforeChapter)) continue
+    const temporalEntry = resourceEntryBeforeChapter(entry, beforeChapter)
+    if (temporalEntry) entries.push(temporalEntry)
+  }
+  const temporalStore = entries.length > 0
+    ? sliceResourceLedgerAsOf({ ...store, entries }, Math.max(0, beforeChapter - 1), {
+      dedupeCanonical: true,
+    }).store
+    : { ...store, entries }
+  return { temporalStore, unavailable: true }
+}
+
 /**
  * MAINT-002 (TASK-008): read resource-ledger store and render as
  * protected-tier context text. Returns "" when the store is empty/absent
@@ -399,23 +424,18 @@ export async function readResourceLedgerText(pp: string, options?: ContextProjec
         if (store.entries.some((entry) => isBeforeChapter(entry.acquiredChapter, beforeChapter) && !items.has(entry.item))) {
           unavailable = true
         }
-        temporalStore = { ...view, entries }
+        temporalStore = sliceResourceLedgerAsOf({ ...view, entries }, Math.max(0, beforeChapter - 1), {
+          dedupeCanonical: true,
+        }).store
       } else {
-        // 不能仅过滤 history 后沿用 currentHolder；先认证链再恢复章前持有者。
-        const entries: ResourceEntry[] = []
-        for (const entry of store.entries) {
-          if (!isBeforeChapter(entry.acquiredChapter, beforeChapter)) continue
-          const temporalEntry = resourceEntryBeforeChapter(entry, beforeChapter)
-          if (temporalEntry) entries.push(temporalEntry)
-          else unavailable = true
-        }
-        temporalStore = { ...store, entries }
-        unavailable = true
+        const fallback = buildFallbackResourceSlice(store, beforeChapter)
+        temporalStore = fallback.temporalStore
+        if (fallback.unavailable) unavailable = true
       }
       if (unavailable || temporalStore.entries.length === 0) recordUnavailable(options, "resourceLedger")
       return resourceLedgerToContextText(temporalStore)
     }
-    return resourceLedgerToContextText(store)
+    return resourceLedgerToContextText(dedupeResourceStore(store))
   } catch {
     if (options?.beforeChapter !== undefined) options.recordGap?.("resourceLedger", "datasource_error")
     logger.warn("context-derived-stores", "silent-degrade: 降级返回空值（吞错已标记）", { line: 63 })

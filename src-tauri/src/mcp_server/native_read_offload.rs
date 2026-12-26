@@ -632,30 +632,6 @@ fn parse_outline_read_params(raw_params: Option<&Value>) -> Result<OutlineReadPa
     })
 }
 
-fn select_outline_sources(files: Vec<OutlineFileEntry>) -> Vec<OutlineFileEntry> {
-    let (mut canonical, mut regular, mut backups) = (Vec::new(), Vec::new(), Vec::new());
-    for file in files {
-        let is_backup = file
-            .name
-            .to_ascii_lowercase()
-            .split(['.', '_', '-'])
-            .any(|seg| seg == "backup" || seg == "bak");
-        if file.name.eq_ignore_ascii_case("story-outline.md") {
-            canonical.push(file);
-        } else if is_backup {
-            backups.push(file);
-        } else {
-            regular.push(file);
-        }
-    }
-    if !canonical.is_empty() || !regular.is_empty() {
-        canonical.extend(regular);
-        canonical
-    } else {
-        backups
-    }
-}
-
 struct OutlineWalker<'a> {
     root: &'a VerifiedProjectRoot,
     remaining: usize,
@@ -710,11 +686,20 @@ impl OutlineWalker<'_> {
     }
 }
 
-type OutlineFileScan = (Option<(PathBuf, String)>, Vec<OutlineFileEntry>);
+type OutlineFileScan = (
+    Option<(PathBuf, String)>,
+    super::native_outline_diagnostics::ClassifiedOutlineFiles<OutlineFileEntry>,
+);
 
 fn collect_outline_files(root: &VerifiedProjectRoot) -> Result<OutlineFileScan, String> {
     let Some((canon_dir, rel_prefix)) = resolve_scope_dir(&root.canon_root, "outlines")? else {
-        return Ok((None, Vec::new()));
+        return Ok((
+            None,
+            super::native_outline_diagnostics::classify_outline_files(
+                Vec::new(),
+                |e: &OutlineFileEntry| (e.name.as_str(), e.display_path.as_str()),
+            ),
+        ));
     };
     let mut walker = OutlineWalker {
         root,
@@ -722,10 +707,10 @@ fn collect_outline_files(root: &VerifiedProjectRoot) -> Result<OutlineFileScan, 
         out: Vec::new(),
     };
     walker.walk(&canon_dir, &rel_prefix, 0)?;
-    Ok((
-        Some((canon_dir, rel_prefix)),
-        select_outline_sources(walker.out),
-    ))
+    let classified = super::native_outline_diagnostics::classify_outline_files(walker.out, |e| {
+        (e.name.as_str(), e.display_path.as_str())
+    });
+    Ok((Some((canon_dir, rel_prefix)), classified))
 }
 
 fn parse_outline_chapter(
@@ -979,6 +964,10 @@ struct OutlineEnvelopeCtx<'a> {
     root: &'a VerifiedProjectRoot,
     model: &'a LoadedOutlineModel,
     outline_files_json: Vec<Value>,
+    primary_files_json: Vec<Value>,
+    archived_files_json: Vec<Value>,
+    used_archived_fallback: bool,
+    parse_diagnostics: Value,
 }
 
 impl OutlineEnvelopeCtx<'_> {
@@ -989,6 +978,20 @@ impl OutlineEnvelopeCtx<'_> {
             ("modelLoaded".into(), json!(self.model.loaded)),
             ("modelError".into(), json!(self.model.error)),
             ("outlineFiles".into(), json!(self.outline_files_json)),
+            ("primaryOutlineFiles".into(), json!(self.primary_files_json)),
+            (
+                "archivedOutlineFiles".into(),
+                json!(self.archived_files_json),
+            ),
+            (
+                "archivedCount".into(),
+                json!(self.archived_files_json.len()),
+            ),
+            (
+                "usedArchivedFallback".into(),
+                json!(self.used_archived_fallback),
+            ),
+            ("parseDiagnostics".into(), self.parse_diagnostics.clone()),
             ("total".into(), json!(page.0)),
             ("filteredTotal".into(), json!(page.1)),
             ("offset".into(), json!(page.2)),
@@ -1135,21 +1138,32 @@ impl OutlineEnvelopeCtx<'_> {
 fn handle_outline_read(root: &VerifiedProjectRoot, query: &StateQuery) -> Result<Value, String> {
     let opts = parse_outline_read_params(query.params.as_ref())?;
     let model = load_outline_model_native(root)?;
-    let (outlines_dir, outline_files) = collect_outline_files(root)?;
-    let outline_files_json = outline_files
-        .iter()
-        .map(|f| json!({ "name": f.name, "path": f.display_path }))
-        .collect();
+    let (outlines_dir, classified) = collect_outline_files(root)?;
+    let map_entries = |items: &[OutlineFileEntry]| -> Vec<Value> {
+        items
+            .iter()
+            .map(|f| json!({ "name": f.name, "path": f.display_path }))
+            .collect()
+    };
+    let outline_files = classified.selected();
+    let parse_diagnostics = super::native_outline_diagnostics::build_outline_parse_diagnostics(
+        model.loaded,
+        &model.chapters,
+    );
     let env = OutlineEnvelopeCtx {
         root,
         model: &model,
-        outline_files_json,
+        outline_files_json: map_entries(outline_files),
+        primary_files_json: map_entries(&classified.primary),
+        archived_files_json: map_entries(&classified.archived),
+        used_archived_fallback: classified.used_archived_fallback,
+        parse_diagnostics,
     };
     if let Some(filename) = opts.filename.as_deref() {
         return env.file_mode(outlines_dir.as_ref(), filename, &opts);
     }
     if let Some(chapter_number) = opts.chapter_number {
-        return env.chapter_window_mode(&outline_files, chapter_number, &opts);
+        return env.chapter_window_mode(outline_files, chapter_number, &opts);
     }
     if let Some(vol) = opts.volume {
         let matched: Vec<Value> = env
@@ -1163,7 +1177,7 @@ fn handle_outline_read(root: &VerifiedProjectRoot, query: &StateQuery) -> Result
         obj.insert("volume".into(), json!(vol));
         return Ok(Value::Object(obj));
     }
-    env.overview_mode(&outline_files, &opts)
+    env.overview_mode(outline_files, &opts)
 }
 
 #[cfg(test)]

@@ -872,6 +872,7 @@ fn full_import_rolls_back_committed_projects_when_global_commit_fails() {
                 name: "Book 1".to_string(),
             }],
             local_storage_data: serde_json::json!({}),
+            passphrase: None,
         },
         &app_state_src,
         |_| {},
@@ -894,6 +895,7 @@ fn full_import_rolls_back_committed_projects_when_global_commit_fails() {
             strategy: ImportStrategy::Full,
             projects: None,
             allow_legacy_unverified: false,
+            passphrase: None,
         },
         &blocked_app_state_dir,
         |_| {},
@@ -1010,6 +1012,7 @@ fn covers_tap_verify_stream_peek_collect_and_parse_manifest_branches() {
             },
         ]),
         allow_legacy_unverified: false,
+        passphrase: None,
     };
     assert_eq!(
         peek_import_target_paths(&full_params),
@@ -1036,6 +1039,7 @@ fn covers_tap_verify_stream_peek_collect_and_parse_manifest_branches() {
             },
         ]),
         allow_legacy_unverified: false,
+        passphrase: None,
     };
     let sel = collect_restore_targets(&sel_params, &m_projects);
     assert_eq!(sel[0].2, "ManifestOne");
@@ -1045,6 +1049,7 @@ fn covers_tap_verify_stream_peek_collect_and_parse_manifest_branches() {
         strategy: ImportStrategy::GlobalOnly,
         projects: None,
         allow_legacy_unverified: false,
+        passphrase: None,
     };
     assert!(collect_restore_targets(&global_params, &m_projects).is_empty());
 
@@ -1323,6 +1328,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         strategy: ImportStrategy::Full,
         projects: None,
         allow_legacy_unverified: false,
+        passphrase: None,
     };
     assert!(peek_import_target_paths(&missing).is_empty());
 
@@ -1333,6 +1339,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         strategy: ImportStrategy::Full,
         projects: None,
         allow_legacy_unverified: false,
+        passphrase: None,
     };
     assert!(peek_import_target_paths(&corrupt).is_empty());
 
@@ -1343,6 +1350,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         strategy: ImportStrategy::Full,
         projects: None,
         allow_legacy_unverified: false,
+        passphrase: None,
     })
     .is_empty());
 
@@ -1353,6 +1361,7 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
         strategy: ImportStrategy::Full,
         projects: None,
         allow_legacy_unverified: false,
+        passphrase: None,
     })
     .is_empty());
 

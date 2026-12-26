@@ -1897,3 +1897,168 @@ async fn air_gap_cold_start_restores_persisted_state_and_fails_closed_on_corrupt
     set_air_gap_mode_enabled(false);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn inline_vault_tokens_inject_over_streaming_sse_and_redact_final_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _serial = global_test_serial_async().await;
+    let _vault_serial = crate::credential_vault::vault_test_serial_async().await;
+    let _vault_guard = SafeHttpVaultGuard::install();
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    crate::credential_vault::vault_put_secret(
+        "llm-key:providerConfigs:openai.apiKey".to_string(),
+        "sk-inline-stream-secret-42".to_string(),
+    )
+    .expect("seed openai key");
+    crate::credential_vault::vault_put_secret(
+        "llm-key:providerConfigs:gemini.apiKey".to_string(),
+        "AIzaInlineQuerySecret99".to_string(),
+    )
+    .expect("seed gemini key");
+    crate::credential_vault::vault_put_secret(
+        "applock:passphrase".to_string(),
+        "must-never-leak".to_string(),
+    )
+    .expect("seed reserved key");
+
+    // 1) Reject reserved namespace, disallowed header, and plaintext non-loopback HTTP.
+    let err_hdr = resolve_header_value_vault_refs(
+        "cookie",
+        "session=vault::llm-key:providerConfigs:openai.apiKey",
+    )
+    .expect_err("disallowed header must fail closed");
+    assert!(err_hdr.contains("[SEC-VAULT-AUTH]"));
+
+    let err_reserved =
+        resolve_header_value_vault_refs("authorization", "Bearer vault::applock:passphrase")
+            .expect_err("reserved namespace must fail closed");
+    assert!(!err_reserved.contains("must-never-leak"));
+
+    let mut dns_public = |_d: String, _p: u16| -> BoxedDnsFuture {
+        Box::pin(async { Ok(vec!["93.184.216.34:80".parse().unwrap()]) })
+    };
+    let mut ignore_emit = |_: SafeHttpStreamEvent| Ok(());
+    let plain_err = execute_safe_http_request_dyn(
+        SafeHttpRequest {
+            request_id: "req-plain-vault-block".to_string(),
+            url: "http://example.com/v1/chat".to_string(),
+            method: Some("POST".to_string()),
+            headers: Some(vec![(
+                "Authorization".to_string(),
+                "Bearer vault::llm-key:providerConfigs:openai.apiKey".to_string(),
+            )]),
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            vault_auth: None,
+        },
+        &mut dns_public,
+        &mut ignore_emit,
+    )
+    .await
+    .expect_err("plaintext non-loopback vault injection must fail");
+    assert!(
+        plain_err.contains("[SEC-02]") || plain_err.contains("[SEC-VAULT-AUTH]"),
+        "unexpected error: {plain_err}"
+    );
+
+    let mut dns_lan = |_d: String, _p: u16| -> BoxedDnsFuture {
+        Box::pin(async { Ok(vec!["192.168.1.10:80".parse().unwrap()]) })
+    };
+    let lan_plain_err = execute_safe_http_request_dyn(
+        SafeHttpRequest {
+            request_id: "req-lan-plain-vault-block".to_string(),
+            url: "http://192.168.1.10/v1/chat".to_string(),
+            method: Some("POST".to_string()),
+            headers: Some(vec![(
+                "Authorization".to_string(),
+                "Bearer vault::llm-key:providerConfigs:openai.apiKey".to_string(),
+            )]),
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            vault_auth: None,
+        },
+        &mut dns_lan,
+        &mut ignore_emit,
+    )
+    .await
+    .expect_err("plaintext LAN non-loopback vault injection must fail");
+    assert!(
+        lan_plain_err.contains("[SEC-VAULT-AUTH]"),
+        "unexpected error: {lan_plain_err}"
+    );
+
+    // 2) End-to-end streaming SSE over loopback: inline Bearer + query ?key= injected in Rust,
+    //    never sent as literal `vault::`, and real query secret redacted from final_url event.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+        let resp = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: text/event-stream\r\n",
+            "Connection: close\r\n\r\n",
+            "data: {\"delta\":\"ok\"}\n\n"
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
+        req_text
+    });
+
+    let mut events = Vec::new();
+    let mut emit = |evt: SafeHttpStreamEvent| {
+        events.push(evt);
+        Ok(())
+    };
+    let mut dns_loopback = |_: String, p: u16| -> BoxedDnsFuture {
+        Box::pin(async move { Ok(vec![format!("127.0.0.1:{p}").parse().unwrap()]) })
+    };
+    execute_safe_http_request_dyn(
+        SafeHttpRequest {
+            request_id: "req-inline-sse".to_string(),
+            url: format!(
+                "http://127.0.0.1:{port}/v1/stream?key=vault::llm-key:providerConfigs:gemini.apiKey"
+            ),
+            method: Some("POST".to_string()),
+            headers: Some(vec![(
+                "Authorization".to_string(),
+                "Bearer vault::llm-key:providerConfigs:openai.apiKey".to_string(),
+            )]),
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            vault_auth: None,
+        },
+        &mut dns_loopback,
+        &mut emit,
+    )
+    .await
+    .expect("inline vault streaming SSE succeeds");
+
+    let captured_req = server.await.unwrap();
+    assert!(captured_req.contains("Bearer sk-inline-stream-secret-42"));
+    assert!(captured_req.contains("key=AIzaInlineQuerySecret99"));
+    assert!(!captured_req.contains("vault::llm-key"));
+
+    let headers_evt = events.iter().find_map(|evt| match evt {
+        SafeHttpStreamEvent::Headers {
+            final_url, status, ..
+        } => Some((*status, final_url.clone())),
+        _ => None,
+    });
+    let (status, final_url) = headers_evt.expect("Headers event received");
+    assert_eq!(status, 200);
+    assert!(
+        final_url.contains("[REDACTED]"),
+        "final_url must redact query secret: {final_url}"
+    );
+    assert!(!final_url.contains("AIzaInlineQuerySecret99"));
+    assert!(events
+        .iter()
+        .any(|evt| matches!(evt, SafeHttpStreamEvent::Chunk { .. })));
+    assert!(events
+        .iter()
+        .any(|evt| matches!(evt, SafeHttpStreamEvent::End)));
+}

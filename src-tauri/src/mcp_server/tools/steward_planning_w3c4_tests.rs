@@ -419,3 +419,56 @@ async fn w3c7_planning_storyline_and_chronicle_edge_cases() {
 
     assert_eq!(calls.lock().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn wave_a_planning_scene_beats_ledger_and_chronicle_validation() {
+    let (ctx, calls) = recording_ctx();
+
+    assert!(PlanningListSceneBeatsTool
+        .call(
+            &ctx,
+            &json!({
+                "volume": 2,
+                "fromChapter": 10,
+                "toChapter": 20,
+                "summaryOnly": true,
+                "page": 2,
+                "limit": 10
+            })
+        )
+        .await
+        .is_ok());
+    for bad in [
+        json!({ "page": 1, "offset": 0 }),
+        json!({ "fromChapter": 10, "toChapter": 5 }),
+    ] {
+        assert_eq!(
+            PlanningListSceneBeatsTool
+                .call(&ctx, &bad)
+                .await
+                .unwrap_err()
+                .code,
+            INVALID_PARAMS,
+            "bad={bad}"
+        );
+    }
+
+    assert!(PlanningInspectStateLedgerTool
+        .call(&ctx, &json!({ "asOfChapter": 5 }))
+        .await
+        .is_ok());
+
+    assert!(PlanningUpsertChronicleTool
+        .call(
+            &ctx,
+            &json!({
+                "chapterNumber": 5,
+                "eventKey": "sect-exam",
+                "event": "宗门大比"
+            })
+        )
+        .await
+        .is_ok());
+
+    assert_eq!(calls.lock().unwrap().len(), 3);
+}

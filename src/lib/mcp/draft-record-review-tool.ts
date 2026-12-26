@@ -10,8 +10,11 @@
  * 绝不在 `status.json` 未初始化时另建第二份状态文件。
  */
 
+import { readFile } from "@/commands/fs"
+import { loadBookRulesReadOnly } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readChapterDraftById, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
-import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
+import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type ExternalDraftReviewRoundEntry, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { evaluateDraftAutoArm } from "@/lib/novel/director"
 import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus } from "@/lib/novel/governance"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
@@ -24,6 +27,7 @@ import {
 import { projectRoot } from "./workflow-draft-shared"
 import {
   MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS,
+  adjudicateReviewWithBookRules,
   buildGateEntryFromInput,
   buildReviewWorkflowHint,
   mergeRecordedDimensionResults,
@@ -34,6 +38,7 @@ import {
   toGateRunStatus,
   toQualityAutoArmGateRunStatus,
   type BinaryReviewGateInput,
+  type BookRulesReviewAdjudication,
   type DraftRecordReviewStatusJsonReason,
   type DraftReviewGates,
   type QualityReviewGateInput,
@@ -56,6 +61,7 @@ export interface DraftRecordReviewDeps {
   runMechanicalGate?: (
     input: MechanicalGateInput & { detailLevel: "compact" },
   ) => Promise<MechanicalGateCompactReport>
+  loadBookRules?: typeof loadBookRulesReadOnly
   recordAdoptionGate?: typeof recordDraftAdoptionGate
   skipAdoptionGatePersistence?: boolean
   callerProfile?: string
@@ -83,6 +89,7 @@ export interface DraftRecordReviewResult {
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
   summary: string | null
   blockingIssues: string[]
+  bookRulesAdjudication?: BookRulesReviewAdjudication
   autoArm: {
     enabled: boolean
     armed: boolean
@@ -123,6 +130,7 @@ interface DraftReviewStatusMutationContext {
   targetKey: string
   callerProfile?: string
   reviewerRole: string
+  overallScore: number | null
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
   summary: string | null
   effectiveGates: DraftReviewGates
@@ -446,6 +454,7 @@ function initReviewStatusForDraft(
       ctx,
     ),
   }
+  patched.external_draft_review_history = appendReviewHistoryMap(undefined, ctx)
   ctx.statusOutcome.matchingDraftInStatus = true
   ctx.statusOutcome.draftStatusBefore = null
   ctx.statusOutcome.draftStatusAfter = patched.draft.draft_status
@@ -491,6 +500,7 @@ function updateMatchingPrimaryDraftStatus(
       ctx,
     ),
   }
+  patched.external_draft_review_history = appendReviewHistoryMap(existing.external_draft_review_history, ctx)
   ctx.statusOutcome.draftStatusAfter = patched.draft.draft_status
   ctx.statusOutcome.updated = true
   ctx.statusOutcome.reason = "updated_matching_draft"
@@ -532,6 +542,7 @@ function updateExternalDraftStateOnly(
     updated_at: ctx.recordedAt,
     status: existing.status,
     external_draft_states: nextExternalStates,
+    external_draft_review_history: appendReviewHistoryMap(existing.external_draft_review_history, ctx),
   })
   ctx.statusOutcome.matchingDraftInStatus = false
   ctx.statusOutcome.draftStatusBefore = prevEntryStatus
@@ -603,12 +614,31 @@ function rebindPrimaryDraftSlotStatus(
       ctx,
     ),
   }
+  patched.external_draft_review_history = appendReviewHistoryMap(existing.external_draft_review_history, ctx)
   ctx.statusOutcome.matchingDraftInStatus = true
   ctx.statusOutcome.draftStatusBefore = prevDraftStatus
   ctx.statusOutcome.draftStatusAfter = patched.draft.draft_status
   ctx.statusOutcome.updated = true
   ctx.statusOutcome.reason = "rebound_external_draft"
   return patched
+}
+
+function appendReviewHistoryMap(
+  existingHistory: NovelSessionStatus["external_draft_review_history"],
+  ctx: DraftReviewStatusMutationContext,
+): NonNullable<NovelSessionStatus["external_draft_review_history"]> {
+  const prevList = existingHistory?.[ctx.targetKey] ?? []
+  const byRound = new Map<number, ExternalDraftReviewRoundEntry>()
+  for (const item of prevList) byRound.set(item.round, item)
+  const round = ctx.draft.revisionRound ?? 0
+  byRound.set(round, {
+    round,
+    p0Passed: ctx.effectiveGates.consistency === "pass",
+    ...(ctx.overallScore !== null ? { overallScore: ctx.overallScore } : {}),
+    updatedAt: ctx.recordedAt,
+  })
+  const nextList = [...byRound.values()].sort((a, b) => a.round - b.round).slice(-20)
+  return { ...(existingHistory ?? {}), [ctx.targetKey]: nextList }
 }
 
 function applyReviewStatusMutation(
@@ -694,6 +724,38 @@ async function evaluateAndPersistDraftAutoArm(params: {
   return { autoArmDecision, autoArmRecord, autoArmPatch }
 }
 
+async function applyBookRulesQualityAdjudication(
+  projectPath: string,
+  gates: DraftReviewGates,
+  blockingIssues: string[],
+  overallScore: number | null,
+  dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null,
+  deps: DraftRecordReviewDeps,
+) {
+  let loadedRules = null
+  let rulesLoaded = false
+  try {
+    const loader = deps.loadBookRules ?? loadBookRulesReadOnly
+    const res = await loader(projectPath, readFile, { failOnCorrupt: true })
+    if (res.loadError) {
+      logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly returned loadError", { error: res.loadError })
+    } else {
+      loadedRules = res.rules
+      rulesLoaded = res.loaded
+    }
+  } catch (err) {
+    logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly failed", { error: toErrorMessage(err) })
+  }
+  return adjudicateReviewWithBookRules({
+    bookRules: loadedRules,
+    rulesLoaded,
+    gates,
+    overallScore,
+    dimensionScores,
+    blockingIssues,
+  })
+}
+
 export async function runDraftRecordReview(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -732,7 +794,20 @@ export async function runDraftRecordReview(
     parsed.blockingIssues,
     deps,
   )
-  const { overallVerdict, blockingGate } = resolveRecordedOverallVerdict(overrides.effectiveGates)
+  const bookRulesCheck = await applyBookRulesQualityAdjudication(
+    projectPath,
+    overrides.effectiveGates,
+    overrides.effectiveBlockingIssues,
+    parsed.overallScore,
+    parsed.dimensionScores,
+    deps,
+  )
+  if (bookRulesCheck.adjudication.overriddenQualityToFail) {
+    overrides.mechanicalOverrideNotes.push("quality 被书规质量门槛强裁决覆写为 fail")
+  }
+  const effectiveGates = bookRulesCheck.effectiveGates
+  const effectiveBlockingIssues = bookRulesCheck.effectiveBlockingIssues
+  const { overallVerdict, blockingGate } = resolveRecordedOverallVerdict(effectiveGates)
 
   const effectiveAutoArmEnabled = parsed.autoArmEnabled && draft.partial !== true
   const { autoArmDecision, autoArmRecord, autoArmPatch } = await evaluateAndPersistDraftAutoArm({
@@ -741,7 +816,7 @@ export async function runDraftRecordReview(
     draftChapterNumber,
     recordedAt,
     effectiveAutoArmEnabled,
-    effectiveGates: overrides.effectiveGates,
+    effectiveGates,
     overallVerdict,
     deps,
     depsOverrides,
@@ -762,10 +837,11 @@ export async function runDraftRecordReview(
     targetKey,
     callerProfile: depsOverrides?.callerProfile,
     reviewerRole: parsed.reviewerRole,
+    overallScore: parsed.overallScore,
     dimensionScores: parsed.dimensionScores,
     summary: parsed.summary,
-    effectiveGates: overrides.effectiveGates,
-    effectiveBlockingIssues: overrides.effectiveBlockingIssues,
+    effectiveGates,
+    effectiveBlockingIssues,
     blockingGate,
     overallVerdict,
     mechanicalP0Findings: overrides.mechanicalP0Findings,
@@ -795,13 +871,14 @@ export async function runDraftRecordReview(
     reviewerRole: parsed.reviewerRole,
     ...(depsOverrides?.callerProfile ? { reviewerProfile: depsOverrides.callerProfile } : {}),
     independentSlot: depsOverrides?.callerProfile === "reviewer",
-    gates: overrides.effectiveGates,
+    gates: effectiveGates,
     overallVerdict,
     blockingGate,
     overallScore: parsed.overallScore,
     dimensionScores: parsed.dimensionScores,
     summary: parsed.summary,
-    blockingIssues: overrides.effectiveBlockingIssues,
+    blockingIssues: effectiveBlockingIssues,
+    bookRulesAdjudication: bookRulesCheck.adjudication,
     autoArm: {
       enabled: effectiveAutoArmEnabled,
       armed: autoArmDecision.armed,
@@ -820,7 +897,7 @@ export async function runDraftRecordReview(
       autoArmDecision.armed,
       autoArmRecord.reason,
       blockingGate,
-      overrides.effectiveGates,
+      effectiveGates,
       overrides.mechanicalOverrideNotes,
       statusOutcome.reason,
     ),

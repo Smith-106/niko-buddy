@@ -67,14 +67,21 @@ impl McpTool for PlanningListSceneBeatsTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only: list 6-element scene beats from .novel/outline-model.json (optionally filtered by chapterNumber)."
+        "Read-only: list 6-element scene beats from .novel/outline-model.json (supports chapterNumber, volume, fromChapter, toChapter, summaryOnly, and page/offset/limit pagination)."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM }
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "volume": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_VOLUME_NUM },
+                "fromChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "toChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "summaryOnly": { "type": "boolean" },
+                "page": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                "offset": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
             },
             "additionalProperties": false
         })
@@ -86,25 +93,68 @@ impl McpTool for PlanningListSceneBeatsTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(args, tool, &["chapterNumber"], &[]) {
+        let normalized = match normalize_strict_object_args(
+            args,
+            tool,
+            &[
+                "chapterNumber",
+                "volume",
+                "fromChapter",
+                "toChapter",
+                "summaryOnly",
+                "page",
+                "offset",
+                "limit",
+            ],
+            &[],
+        ) {
             Ok(m) => Value::Object(m),
             Err(e) => return Box::pin(async move { Err(e) }),
         };
-        let mut params = json!({ "action": "list_scene_beats" });
-        match validate_optional_pos_u64(
-            &normalized,
-            tool,
-            "chapterNumber",
-            PLANNING_MAX_CHAPTER_NUM,
-        ) {
-            Ok(Some(ch)) => params["chapterNumber"] = json!(ch),
-            Ok(None) => {}
-            Err(e) => return Box::pin(async move { Err(e) }),
+        let build = (|| -> Result<Value, ToolError> {
+            let mut params = json!({ "action": "list_scene_beats" });
+            for (field, max_v) in [
+                ("chapterNumber", PLANNING_MAX_CHAPTER_NUM),
+                ("volume", PLANNING_MAX_VOLUME_NUM),
+                ("fromChapter", PLANNING_MAX_CHAPTER_NUM),
+                ("toChapter", PLANNING_MAX_CHAPTER_NUM),
+                ("page", 10_000),
+                ("limit", 100),
+            ] {
+                if let Some(val) = validate_optional_pos_u64(&normalized, tool, field, max_v)? {
+                    params[field] = json!(val);
+                }
+            }
+            if let Some(offset) = optional_int_in_range(&normalized, tool, "offset", 0, 100_000)? {
+                params["offset"] = json!(offset);
+            }
+            if params.get("page").is_some() && params.get("offset").is_some() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `page` 与 `offset` 不可同时传入"
+                )));
+            }
+            if let (Some(from_ch), Some(to_ch)) = (
+                params.get("fromChapter").and_then(Value::as_u64),
+                params.get("toChapter").and_then(Value::as_u64),
+            ) {
+                if from_ch > to_ch {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `fromChapter` ({from_ch}) 不能大于 `toChapter` ({to_ch})"
+                    )));
+                }
+            }
+            if let Some(summary_only) = optional_bool(&normalized, tool, "summaryOnly")? {
+                params["summaryOnly"] = json!(summary_only);
+            }
+            Ok(params)
+        })();
+        match build {
+            Ok(params) => bridge_call(
+                ctx,
+                StateQuery::new("steward-planning-read").with_params(params),
+            ),
+            Err(e) => Box::pin(async move { Err(e) }),
         }
-        bridge_call(
-            ctx,
-            StateQuery::new("steward-planning-read").with_params(params),
-        )
     }
 }
 
@@ -545,6 +595,7 @@ impl McpTool for PlanningUpsertChronicleTool {
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
                 "event": { "type": "string" },
+                "eventKey": { "type": "string", "minLength": 1, "maxLength": 120 },
                 "calendarLabel": { "type": "string" },
                 "era": { "type": "string" },
                 "importance": { "type": "string", "enum": CHRONICLE_IMPORTANCE }
@@ -566,6 +617,7 @@ impl McpTool for PlanningUpsertChronicleTool {
             &[
                 "chapterNumber",
                 "event",
+                "eventKey",
                 "calendarLabel",
                 "era",
                 "importance",
@@ -600,14 +652,15 @@ impl McpTool for PlanningUpsertChronicleTool {
                 "chapterNumber": ch,
                 "event": event,
             });
-            for field in ["calendarLabel", "era"] {
-                if let Some(val) = validate_optional_non_empty_text(
-                    &normalized,
-                    tool,
-                    field,
-                    MAX_STEWARD_SHORT_TEXT,
-                    true,
-                )? {
+            for field in ["eventKey", "calendarLabel", "era"] {
+                let max_len = if field == "eventKey" {
+                    120
+                } else {
+                    MAX_STEWARD_SHORT_TEXT
+                };
+                if let Some(val) =
+                    validate_optional_non_empty_text(&normalized, tool, field, max_len, true)?
+                {
                     params[field] = json!(val);
                 }
             }
@@ -646,7 +699,9 @@ impl McpTool for PlanningInspectStateLedgerTool {
         json!({
             "type": "object",
             "properties": {
-                "characterName": { "type": "string" }
+                "characterName": { "type": "string" },
+                "asOfChapter": { "type": "integer", "minimum": 0, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "dedupeCanonical": { "type": "boolean" }
             },
             "additionalProperties": false
         })
@@ -658,26 +713,47 @@ impl McpTool for PlanningInspectStateLedgerTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         let tool = self.name();
-        let normalized = match normalize_strict_object_args(args, tool, &["characterName"], &[]) {
+        let normalized = match normalize_strict_object_args(
+            args,
+            tool,
+            &["characterName", "asOfChapter", "dedupeCanonical"],
+            &[],
+        ) {
             Ok(m) => Value::Object(m),
             Err(e) => return Box::pin(async move { Err(e) }),
         };
-        let mut params = json!({ "action": "inspect_state_ledger" });
-        match validate_optional_non_empty_text(
-            &normalized,
-            tool,
-            "characterName",
-            MAX_STEWARD_SHORT_TEXT,
-            true,
-        ) {
-            Ok(Some(name)) => params["characterName"] = json!(name),
-            Ok(None) => {}
-            Err(e) => return Box::pin(async move { Err(e) }),
+        let build = (|| -> Result<Value, ToolError> {
+            let mut params = json!({ "action": "inspect_state_ledger" });
+            if let Some(name) = validate_optional_non_empty_text(
+                &normalized,
+                tool,
+                "characterName",
+                MAX_STEWARD_SHORT_TEXT,
+                true,
+            )? {
+                params["characterName"] = json!(name);
+            }
+            if let Some(as_of) = optional_int_in_range(
+                &normalized,
+                tool,
+                "asOfChapter",
+                0,
+                PLANNING_MAX_CHAPTER_NUM,
+            )? {
+                params["asOfChapter"] = json!(as_of);
+            }
+            if let Some(dedupe) = optional_bool(&normalized, tool, "dedupeCanonical")? {
+                params["dedupeCanonical"] = json!(dedupe);
+            }
+            Ok(params)
+        })();
+        match build {
+            Ok(params) => bridge_call(
+                ctx,
+                StateQuery::new("steward-planning-read").with_params(params),
+            ),
+            Err(e) => Box::pin(async move { Err(e) }),
         }
-        bridge_call(
-            ctx,
-            StateQuery::new("steward-planning-read").with_params(params),
-        )
     }
 }
 
@@ -715,10 +791,13 @@ impl McpTool for PlanningUpsertCharacterStateTool {
                 "powerNote": { "type": "string" },
                 "note": { "type": "string" },
                 "itemName": { "type": "string" },
+                "canonicalKey": { "type": "string", "minLength": 1, "maxLength": 120 },
                 "itemBalance": { "type": "number" },
                 "itemUnit": { "type": "string" },
                 "isAlive": { "type": "boolean" },
-                "deathChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM }
+                "deathChapter": { "type": "integer", "minimum": 1, "maximum": PLANNING_MAX_CHAPTER_NUM },
+                "overwriteFuture": { "type": "boolean" },
+                "pruneFutureAfterChapter": { "type": "integer", "minimum": 0, "maximum": PLANNING_MAX_CHAPTER_NUM }
             },
             "required": ["characterName"],
             "additionalProperties": false
@@ -748,10 +827,13 @@ impl McpTool for PlanningUpsertCharacterStateTool {
                 "powerNote",
                 "note",
                 "itemName",
+                "canonicalKey",
                 "itemBalance",
                 "itemUnit",
                 "isAlive",
                 "deathChapter",
+                "overwriteFuture",
+                "pruneFutureAfterChapter",
             ],
             &["characterName"],
         ) {
@@ -780,6 +862,18 @@ impl McpTool for PlanningUpsertCharacterStateTool {
                     params[field] = json!(n);
                 }
             }
+            if let Some(prune) = optional_int_in_range(
+                &normalized,
+                tool,
+                "pruneFutureAfterChapter",
+                0,
+                PLANNING_MAX_CHAPTER_NUM,
+            )? {
+                params["pruneFutureAfterChapter"] = json!(prune);
+            }
+            if let Some(overwrite) = optional_bool(&normalized, tool, "overwriteFuture")? {
+                params["overwriteFuture"] = json!(overwrite);
+            }
             for field in [
                 "currentLocation",
                 "status",
@@ -788,15 +882,17 @@ impl McpTool for PlanningUpsertCharacterStateTool {
                 "system",
                 "bottleneck",
                 "itemName",
+                "canonicalKey",
                 "itemUnit",
             ] {
-                if let Some(val) = validate_optional_text_allow_empty(
-                    &normalized,
-                    tool,
-                    field,
-                    MAX_STEWARD_SHORT_TEXT,
-                    true,
-                )? {
+                let max_len = if field == "canonicalKey" {
+                    120
+                } else {
+                    MAX_STEWARD_SHORT_TEXT
+                };
+                if let Some(val) =
+                    validate_optional_text_allow_empty(&normalized, tool, field, max_len, true)?
+                {
                     params[field] = json!(val);
                 }
             }

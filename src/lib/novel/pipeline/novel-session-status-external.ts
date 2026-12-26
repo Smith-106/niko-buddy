@@ -12,6 +12,7 @@ import { accrueAllChaseDebtInterest, createChaseDebtFromHook } from "./novel-ses
 import type {
   ArcSettlementRecord,
   CanonMigrationMode,
+  ExternalDraftReviewRoundEntry,
   ExternalDraftStatusEntry,
   MarkExternalDraftAcceptedInput,
   NovelSessionStatusMutator,
@@ -57,6 +58,79 @@ export function getExternalDraftRevisionCount(
 ): number {
   const raw = status?.external_draft_revisions?.[targetKey]
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0
+}
+
+/** 读取指定章节目标键的人工放行追加精磨轮次（缺省或非法值回退 0）。 */
+export function getExternalDraftFuseExtension(
+  status: NovelSessionStatus | null,
+  targetKey: string,
+): number {
+  const raw = status?.external_draft_fuse_extensions?.[targetKey]
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0
+}
+
+/** 读取指定章节目标键的近期审稿轨迹（最多 20 条，按轮次升序）。 */
+export function getExternalDraftReviewHistory(
+  status: NovelSessionStatus | null,
+  targetKey: string,
+): ExternalDraftReviewRoundEntry[] {
+  const raw = status?.external_draft_review_history?.[targetKey]
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(
+      (item): item is ExternalDraftReviewRoundEntry =>
+        Boolean(item)
+        && typeof item.round === "number"
+        && Number.isInteger(item.round)
+        && item.round >= 0
+        && typeof item.p0Passed === "boolean"
+        && typeof item.updatedAt === "string",
+    )
+    .sort((a, b) => a.round - b.round)
+}
+
+/** 原子追加指定章节的人工放行精磨轮次（默认 +5）。 */
+export async function grantExternalDraftFuseExtensionWithUpdater(
+  projectPath: string,
+  targetKey: string,
+  deltaRounds: number,
+  updateSessionStatus: ExternalStatusUpdater,
+  deps: ExternalStatusDeps,
+  nowIso?: string,
+): Promise<NovelSessionStatus | null> {
+  const safeDelta = Math.max(1, Math.min(20, Math.floor(deltaRounds)))
+  const now = nowIso ?? new Date().toISOString()
+  return updateSessionStatus(projectPath, (existing) => {
+    const prevExt = getExternalDraftFuseExtension(existing, targetKey)
+    const nextMap = {
+      ...(existing?.external_draft_fuse_extensions ?? {}),
+      [targetKey]: prevExt + safeDelta,
+    }
+    if (existing === null) {
+      const sessionId = deps.createSessionId(new Date(now))
+      const base = createBaseStatus(
+        {
+          projectPath,
+          conversationId: "ui:fuse-extension",
+          userRequest: `放行精磨 +${safeDelta} 轮 (${targetKey})`,
+        },
+        sessionId,
+        now,
+        deps.draftArtifactPath(projectPath, sessionId),
+      )
+      return {
+        ...base,
+        status: "paused",
+        external_draft_fuse_extensions: nextMap,
+      }
+    }
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      external_draft_fuse_extensions: nextMap,
+    })
+    return { ...existing, ...nextBuilt }
+  })
 }
 
 function resolveUpdatedExternalEntryForAccept(

@@ -1,6 +1,6 @@
 /** C4 冒烟覆盖：src/lib/novel/context/context-engine-outline-helpers.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { groupOutlineSources, selectOutlineSources, flattenOutlineMarkdownFiles, readFrontmatterChapterNumber, numberToChineseChapter, chapterLabels, includesChapterMarker } from "./context-engine-outline-helpers"
+import { groupOutlineSources, isArchivedOutlinePath, selectOutlineSources, flattenOutlineMarkdownFiles, readFrontmatterChapterNumber, numberToChineseChapter, chapterLabels, includesChapterMarker } from "./context-engine-outline-helpers"
 describe("context-engine-outline-helpers.ts smoke", () => {
   it("exports flattenOutlineMarkdownFiles", () => {
     expect(flattenOutlineMarkdownFiles).toBeDefined()
@@ -48,5 +48,13 @@ describe("outline 来源稳定分组", () => {
     expect(flattenOutlineMarkdownFiles(tree)).toEqual([backup, canonical])
     expect(selectOutlineSources(flattenOutlineMarkdownFiles(tree))).toEqual([canonical])
     expect(groupOutlineSources([])).toEqual([])
+  })
+
+  it("Wave A: isArchivedOutlinePath distinguishes archive/backup paths from primary outlines", () => {
+    expect(isArchivedOutlinePath("/novel/wiki/outlines/archive/old-outline.md")).toBe(true)
+    expect(isArchivedOutlinePath("/novel/wiki/outlines/story-outline.backup-v1.md")).toBe(true)
+    expect(isArchivedOutlinePath("/novel/wiki/outlines/archived-vol1.md")).toBe(true)
+    expect(isArchivedOutlinePath("/novel/wiki/outlines/story-outline.md")).toBe(false)
+    expect(isArchivedOutlinePath("/novel/wiki/outlines/volume-1.md")).toBe(false)
   })
 })

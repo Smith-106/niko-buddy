@@ -246,3 +246,25 @@ fn w3c7_outline_read_and_style_exemplars_invalid_args() {
         assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
     }
 }
+
+#[test]
+fn wave_a_context_prepare_write_as_of_chapter_validation() {
+    let ok = build_context_prepare_write_params(&json!({
+        "targetChapter": 5,
+        "asOfChapter": 4,
+        "retrievalMode": "local_only"
+    }))
+    .unwrap();
+    assert_eq!(ok["targetChapter"], 5);
+    assert_eq!(ok["asOfChapter"], 4);
+
+    for bad in [
+        json!({ "targetChapter": 5, "asOfChapter": 5 }),
+        json!({ "targetChapter": 5, "asOfChapter": 6 }),
+        json!({ "targetChapter": 5, "asOfChapter": -1 }),
+    ] {
+        let err = build_context_prepare_write_params(&bad)
+            .expect_err(&format!("expected invalid params for {bad}"));
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+}

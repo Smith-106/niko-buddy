@@ -17,9 +17,9 @@ const mocks = vi.hoisted(() => {
         vault.set(key, secret)
         return `com.nikobuddy.app:${key}`
       }
-      case "vault_get_secret": {
+      case "vault_has_secret": {
         const key = String(args?.key ?? "")
-        return vault.get(key) ?? null
+        return vault.has(key)
       }
       case "vault_delete_secret": {
         const key = String(args?.key ?? "")
@@ -110,8 +110,11 @@ describe("credential-ref-helpers", () => {
     expect(mocks.vault.get("llm-key:llmConfig:apiKey")).toBe("sk-live-secret-999")
 
     const resolved = await resolveApiKeysInObject(sealed)
-    expect(resolved.apiKey).toBe("sk-live-secret-999")
-    expect(resolved.nested[0].api_key).toBe("sk-nested-1")
+    // Option C KPI-C2B-01: resolveApiKeysInObject keeps opaque vault:: pointers without reading plaintext
+    expect(resolved.apiKey).toBe("vault::llm-key:llmConfig:apiKey")
+    expect(resolved.nested[0].api_key).toBe("vault::llm-key:llmConfig:nested.0.api_key")
+    expect(JSON.stringify(resolved)).not.toContain("sk-live-secret-999")
+    expect(JSON.stringify(resolved)).not.toContain("sk-nested-1")
   })
 
   it("cleans up cleared secret key when apiKey is set to empty string", async () => {
@@ -205,7 +208,9 @@ describe("credential-ref-helpers", () => {
       "keep",
       { apiKey: "vault::llm-key:arrStore:2.apiKey" },
     ])
-    expect((resolvedArray[2] as { apiKey: string }).apiKey).toBe("sk-top-arr")
+    expect((resolvedArray[2] as { apiKey: string }).apiKey).toBe(
+      "vault::llm-key:arrStore:2.apiKey",
+    )
 
     // DEF-W2-059: vault_delete_secret errors during empty-secret cleanup must surface loudly
     mocks.invoke.mockImplementation(async (cmd, args) => {
@@ -216,9 +221,9 @@ describe("credential-ref-helpers", () => {
       /failed to revoke cleared API key.*delete failed/,
     )
 
-    // Invalid/missing vault refs, vault_get_secret failure, corrupt legacy cipher, and plaintext pass-through
+    // Invalid/missing vault refs, vault_has_secret failure, corrupt legacy cipher, and plaintext pass-through
     mocks.invoke.mockImplementation(async (cmd, args) => {
-      if (cmd === "vault_get_secret" && args?.key === "broken") throw new Error("read failed")
+      if (cmd === "vault_has_secret" && args?.key === "broken") throw new Error("probe failed")
       return mocks.defaultInvoke(cmd, args)
     })
     const resolvedEdge = await resolveApiKeysInObject({
@@ -338,17 +343,17 @@ describe("credential-ref-helpers", () => {
     }
   })
 
-  it("并发解密对象树中的所有 vault API key 槽位而非串行等待", async () => {
+  it("并发探测对象树中的所有 vault API key 槽位并保留不透明引用", async () => {
     const inFlight: string[] = []
     let maxConcurrent = 0
-    const resolvers = new Map<string, (val: string) => void>()
+    const resolvers = new Map<string, (val: boolean) => void>()
 
     mocks.invoke.mockImplementation(async (cmd, args) => {
-      if (cmd === "vault_get_secret") {
+      if (cmd === "vault_has_secret") {
         const key = String(args?.key ?? "")
         inFlight.push(key)
         maxConcurrent = Math.max(maxConcurrent, inFlight.length)
-        return await new Promise<string>((resolve) => {
+        return await new Promise<boolean>((resolve) => {
           resolvers.set(key, (val) => {
             const idx = inFlight.indexOf(key)
             if (idx >= 0) inFlight.splice(idx, 1)
@@ -367,20 +372,20 @@ describe("credential-ref-helpers", () => {
       },
     })
 
-    // 全部 3 个 keyring 解密请求应在同一轮事件循环中并发发出
+    // 全部 3 个 keyring 存在性探测请求应在同一轮事件循环中并发发出
     expect(maxConcurrent).toBe(3)
     expect(resolvers.size).toBe(3)
 
-    resolvers.get("llm-key:root:apiKey")?.("sk-root")
-    resolvers.get("llm-key:a:api_key")?.("sk-a")
-    resolvers.get("llm-key:list0:apiKey")?.("sk-list0")
+    resolvers.get("llm-key:root:apiKey")?.(true)
+    resolvers.get("llm-key:a:api_key")?.(true)
+    resolvers.get("llm-key:list0:apiKey")?.(false)
 
     const resolved = await promise
     expect(resolved).toEqual({
-      apiKey: "sk-root",
+      apiKey: "vault::llm-key:root:apiKey",
       nested: {
-        a: { api_key: "sk-a" },
-        list: [{ apiKey: "sk-list0" }],
+        a: { api_key: "vault::llm-key:a:api_key" },
+        list: [{ apiKey: "" }],
       },
     })
   })
