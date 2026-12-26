@@ -15,7 +15,7 @@ use serde_json::json;
 use super::protocol::JsonRpcRequest;
 use super::{auth, session, ServerState};
 
-/// 滑动窗口限流时长（秒）与窗口内最大请求数。
+/// 未鉴权请求滑动窗口限流时长（秒）与窗口内最大请求数（仅约束非法/缺失令牌流量；已通过 Bearer 鉴权的本地客户端不限流）。
 pub const RATE_LIMIT_WINDOW_SECS: u64 = 60;
 pub const RATE_LIMIT_MAX_REQUESTS: usize = 300;
 
@@ -46,20 +46,17 @@ struct AuthFailureBucket {
 struct RateLimiterInner {
     window: Duration,
     max_requests: usize,
-    timestamps: VecDeque<Instant>,
-    acp_timestamps: VecDeque<Instant>,
-    clipper_timestamps: VecDeque<Instant>,
     unauth_timestamps: VecDeque<Instant>,
     auth_buckets: HashMap<String, AuthFailureBucket>,
 }
 
-/// T5 叶子限流器：四通道独立滑动窗口限流 + 未鉴权路径分桶指数退避（锁绝不跨 `.await` 持有）。
+/// T5 叶子限流器：未鉴权路径滑动窗口限流 + 分桶指数退避（锁绝不跨 `.await` 持有）。
 ///
 /// 关键可靠性与安全不变量：
-/// - 滑动请求窗口在「已认证外部 MCP（`ext:global`）」、「已认证嵌入式 ACP（`chan:acp-embedded`）」、
-///   「已认证 Web Clipper（`chan:clipper`）」与「未认证/非法令牌流量（`unauth`）」四者之间物理隔离；
-/// - 鉴权失败计数与 `blocked_until` 仅约束**未认证/非法令牌请求**，绝不因同机其他过期配置客户端的
-///   连续 401 退避而连坐封锁持有合法 244-bit Bearer Token 的外部客户端（如 `nb-local_writer` / `agy -p`）；
+/// - **已通过常时间 244-bit Bearer 鉴权的本地回环客户端零限流**：无论多进程 `agy.exe` 并发成对拉起多少
+///   `niko-buddy-writer` / `niko-buddy-reviewer` 或嵌入式 ACP 请求，均直接放行、永不返回 429；
+/// - 滑动窗口与鉴权失败指数退避（`blocked_until`）仅约束**未认证/非法令牌流量（`unauth`）**，
+///   防止本地异常进程暴力枚举 Bearer Token，且绝不连坐合法客户端；
 /// - 合法外部客户端放行时不清空 `ext:global` 的活跃失败退避桶，防止合法流量被利用去重置攻击者退避计数；
 /// - 外部进程伪造 `X-Niko-Client-Channel: acp-embedded` 或轮换 `User-Agent` 仍统一归口 `ext:global`，
 ///   无法 DoS B2 或绕过 5 次失败 429 锁定；
@@ -75,9 +72,6 @@ impl RateLimiter {
             inner: Mutex::new(RateLimiterInner {
                 window,
                 max_requests,
-                timestamps: VecDeque::new(),
-                acp_timestamps: VecDeque::new(),
-                clipper_timestamps: VecDeque::new(),
                 unauth_timestamps: VecDeque::new(),
                 auth_buckets: HashMap::new(),
             }),
@@ -121,24 +115,7 @@ impl RateLimiter {
         Ok(())
     }
 
-    /// 已通过常时间 Bearer 鉴权请求的纯滑动窗口限流（与未鉴权 401 退避完全解耦）。
-    pub(super) fn check_authenticated_request_for_bucket(
-        &self,
-        bucket_key: &str,
-        now: Instant,
-    ) -> Result<(), u64> {
-        let mut inner = crate::err_ctx::lock_recover(&self.inner);
-        let window = inner.window;
-        let max_requests = inner.max_requests;
-        let queue = match bucket_key {
-            ACP_EMBEDDED_BUCKET => &mut inner.acp_timestamps,
-            CLIPPER_AUTH_BUCKET => &mut inner.clipper_timestamps,
-            _ => &mut inner.timestamps,
-        };
-        Self::check_sliding_window(queue, window, max_requests, now)
-    }
-
-    /// 未鉴权/非法令牌请求的独立滑动窗口限流，确保异常客户端洪泛绝不挤占合法客户端配额。
+    /// 未鉴权/非法令牌请求的滑动窗口限流（仅作用于鉴权失败流量，阻断暴力试探洪泛）。
     pub(super) fn check_unauthenticated_request(&self, now: Instant) -> Result<(), u64> {
         let mut inner = crate::err_ctx::lock_recover(&self.inner);
         let window = inner.window;
@@ -535,21 +512,9 @@ pub(super) fn verify_mcp_http_guards_traced(
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
 
-    // 先做常时间 Bearer 鉴权再分流限流：合法 244-bit 令牌客户端享有独立滑动窗口，
-    // 绝不因同机其他过期客户端连续 401 触发的 ext:global 退避或未鉴权洪泛而被连坐 429。
+    // 先做常时间 Bearer 鉴权：已持有合法 244-bit 令牌的本地回环客户端直接无限制放行，
+    // 不施加滑动窗口限流，也不受同机其他过期客户端连续 401 触发的 ext:global 退避连坐 429。
     if let Some(verified) = state.authenticate_bearer(auth_header, now) {
-        if let Err(retry_after) = state
-            .rate_limiter
-            .check_authenticated_request_for_bucket(&bucket_key, now)
-        {
-            log::warn!(
-                "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after} bucket={bucket_key}"
-            );
-            return Err(Box::new(rate_limited_response(
-                "rate limit exceeded",
-                retry_after,
-            )));
-        }
         // 仅嵌入式密钥通道成功后清空自身退避；ext:global 不由合法流量清退避，防止外部攻击者借合法流量重置退避计数。
         if bucket_key == ACP_EMBEDDED_BUCKET {
             state
@@ -1107,10 +1072,6 @@ mod audit_tests {
         assert!(limiter
             .check_auth_backoff_for_bucket(ACP_EMBEDDED_BUCKET, now)
             .is_err());
-        // 已鉴权滑动窗口不受未鉴权退避桶阻塞
-        assert!(limiter
-            .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
-            .is_ok());
 
         limiter.record_auth_success_for_bucket(ACP_EMBEDDED_BUCKET);
         assert!(!limiter.has_auth_failures.load(Ordering::Acquire));

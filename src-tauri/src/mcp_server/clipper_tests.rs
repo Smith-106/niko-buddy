@@ -717,10 +717,10 @@ async fn clipper_guards_cover_host_origin_options_revoked_rate_limit_and_auth_ba
         AUTHORIZATION,
         HeaderValue::from_static("Bearer guard-clip-tok"),
     );
+    // 已通过合法 Clipper 令牌鉴权的本地高频请求不触发 429 限流
     assert!(verify_clipper_guards(&state_limited, &ok_headers, 2).is_ok());
-    // 超过单窗口 1 次配额 → 429 rate_limited
-    let err_rl = verify_clipper_guards(&state_limited, &ok_headers, 3).unwrap_err();
-    assert_eq!(err_rl.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(verify_clipper_guards(&state_limited, &ok_headers, 3).is_ok());
+    assert!(verify_clipper_guards(&state_limited, &ok_headers, 4).is_ok());
 
     // 2. 令牌撤销 → 401 auth_revoked
     let state_revoked = ServerState {

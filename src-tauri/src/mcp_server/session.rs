@@ -23,8 +23,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 会话表硬上限：满额时淘汰最久未活跃项，防止异常客户端持续握手导致无界增长。
-pub const MAX_SESSIONS: usize = 64;
+/// 会话表硬上限：满额时淘汰最久未活跃项，兼顾多进程高频成对并发写作/审校代理并防止无界增长。
+pub const MAX_SESSIONS: usize = 256;
 
 /// 会话空闲 TTL（30 分钟）：超过该时间无调用的会话会被自动淘汰。
 pub const SESSION_IDLE_TTL_MS: u64 = 30 * 60 * 1000;

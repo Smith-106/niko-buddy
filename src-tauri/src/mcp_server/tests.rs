@@ -1214,7 +1214,7 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
     assert_eq!(resp_wrong_after_valid.status(), 429);
     server.stop();
 
-    // 2) 滑动窗口限流触发 429 + Retry-After
+    // 2) 已鉴权本地并发高频请求彻底不限流（永不返回 429）；未鉴权请求超窗仍返回 429 + Retry-After
     let tight_state = ServerState {
         tokens: test_tokens(),
         port: 0,
@@ -1235,7 +1235,7 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
         .sessions
         .create(session::SessionScope::Read);
     let tight_url = format!("http://127.0.0.1:{}/mcp", tight_server.port);
-    for _ in 0..3 {
+    for _ in 0..12 {
         let resp = client
             .post(&tight_url)
             .bearer_auth("secret-token")
@@ -1244,18 +1244,41 @@ async fn server_rate_limits_auth_failures_and_sliding_window_with_429() {
             .send()
             .await
             .expect("request");
-        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.status(), 200, "已鉴权本地请求绝不应触发 429 限流");
+    }
+    for _ in 0..3 {
+        let resp = client
+            .post(&tight_url)
+            .bearer_auth("wrong-token")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("unauth request");
+        assert_eq!(resp.status(), 401);
     }
     let limited = client
+        .post(&tight_url)
+        .bearer_auth("wrong-token")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        .send()
+        .await
+        .expect("unauth limited request");
+    assert_eq!(
+        limited.status(),
+        429,
+        "未鉴权请求超过滑动窗口上限仍必须返回 429"
+    );
+    assert!(limited.headers().get("retry-after").is_some());
+    // 即使未鉴权滑动窗口已打满，合法 Bearer 请求依然立即 200 放行
+    let still_ok = client
         .post(&tight_url)
         .bearer_auth("secret-token")
         .header("mcp-session-id", &tight_sid)
         .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
         .send()
         .await
-        .expect("request");
-    assert_eq!(limited.status(), 429, "超过滑动窗口上限必须返回 429");
-    assert!(limited.headers().get("retry-after").is_some());
+        .expect("valid request during unauth flood");
+    assert_eq!(still_ok.status(), 200);
     tight_server.stop();
 }
 

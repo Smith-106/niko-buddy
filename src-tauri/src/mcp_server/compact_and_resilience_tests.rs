@@ -1133,26 +1133,16 @@ async fn registry_guards_tokens_and_bridge_cover_remaining_resilience_branches()
     bad_hdr.insert("x-niko-compact", HeaderValue::from_static("nope"));
     assert!(resolve_requested_exposure_mode(None, &bad_hdr).is_err());
 
-    // 3) RateLimiter 64-bucket eviction + ACP embedded independent quota 429
+    // 3) RateLimiter 64-bucket eviction + unauthenticated sliding window 429
     let limiter = RateLimiter::new(Duration::from_secs(60), 2);
     let now = Instant::now();
     for i in 0..70 {
         let _ = limiter
             .record_auth_failure_for_bucket(&format!("b-{i}"), now + Duration::from_millis(i));
     }
-    assert!(limiter
-        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
-        .is_ok());
-    assert!(limiter
-        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
-        .is_ok());
-    assert!(limiter
-        .check_authenticated_request_for_bucket(ACP_EMBEDDED_BUCKET, now)
-        .is_err());
-    // External bucket still has full independent quota
-    assert!(limiter
-        .check_authenticated_request_for_bucket(EXTERNAL_GLOBAL_BUCKET, now)
-        .is_ok());
+    assert!(limiter.check_unauthenticated_request(now).is_ok());
+    assert!(limiter.check_unauthenticated_request(now).is_ok());
+    assert!(limiter.check_unauthenticated_request(now).is_err());
 
     // 4) ServerState::authenticate_bearer expired grace + clear_grace_tokens + HTTP 400 exposure error
     let old_tok = test_tokens("exp-old");

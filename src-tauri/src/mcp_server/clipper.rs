@@ -194,18 +194,6 @@ fn verify_clipper_guards(
 
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
     if let Some(used_grace) = state.authenticate_clipper(auth_header, now) {
-        if let Err(retry_after) = state
-            .rate_limiter
-            .check_authenticated_request_for_bucket(CLIPPER_AUTH_BUCKET, now)
-        {
-            log::warn!(
-                "[clipper] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
-            );
-            return Err(Box::new(attach_cors(
-                rate_limited_response("rate limit exceeded", retry_after),
-                origin.as_deref(),
-            )));
-        }
         if crate::app_lock::is_currently_locked() {
             log::warn!("[clipper] req_id={req_id} outcome=app_locked status=423");
             return Err(reject_with_cors(
