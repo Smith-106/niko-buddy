@@ -742,6 +742,24 @@ impl SessionRegistry {
         Some(effective_scope_of(session))
     }
 
+    /// 原地同步全部活跃会话的基础权限域（服务端热切权限域时调用，无需重启断连）。
+    ///
+    /// 降级保护：当新权限域低于 `Full` 时同步收回逐会话 `full_granted`，低于 `Auto` 时同步收回
+    /// 逐会话 `auto_granted`，确保降级立即生效而非被旧授权穿透。
+    pub fn sync_all_base_scopes(&self, next: SessionScope) -> usize {
+        let mut guard = self.lock();
+        for session in guard.entries.values_mut() {
+            session.scope = next;
+            if next != SessionScope::Full {
+                session.full_granted = false;
+            }
+            if !matches!(next, SessionScope::Auto | SessionScope::Full) {
+                session.auto_granted = false;
+            }
+        }
+        guard.entries.len()
+    }
+
     /// 授予某会话完整写入。未知 id 返回 `false`（不隐式创建会话）。
     pub fn grant_full(&self, id: &str) -> bool {
         let mut guard = self.lock();
@@ -993,9 +1011,9 @@ impl SessionRegistry {
 }
 
 fn effective_scope_of(session: &SessionInfo) -> SessionScope {
-    if session.full_granted {
+    if session.full_granted || session.scope == SessionScope::Full {
         SessionScope::Full
-    } else if session.auto_granted {
+    } else if session.auto_granted || session.scope == SessionScope::Auto {
         SessionScope::Auto
     } else {
         session.scope
@@ -1235,6 +1253,29 @@ mod tests {
         reg.clear();
         assert!(!reg.has_full(&id));
         assert_eq!(reg.effective_scope(&id), None);
+    }
+
+    #[test]
+    fn sync_all_base_scopes_upgrades_and_revokes_downgraded_grants() {
+        let reg = SessionRegistry::new();
+        let a = reg.create(SessionScope::Read);
+        let b = reg.create(SessionScope::Project);
+        reg.grant_auto(&a);
+        reg.grant_full(&b);
+
+        assert_eq!(reg.sync_all_base_scopes(SessionScope::Full), 2);
+        assert_eq!(reg.effective_scope(&a), Some(SessionScope::Full));
+        assert_eq!(reg.effective_scope(&b), Some(SessionScope::Full));
+
+        assert_eq!(reg.sync_all_base_scopes(SessionScope::Auto), 2);
+        assert_eq!(reg.effective_scope(&a), Some(SessionScope::Auto));
+        assert_eq!(reg.effective_scope(&b), Some(SessionScope::Auto));
+        assert!(!reg.has_full(&b));
+
+        assert_eq!(reg.sync_all_base_scopes(SessionScope::Read), 2);
+        assert_eq!(reg.effective_scope(&a), Some(SessionScope::Read));
+        assert_eq!(reg.effective_scope(&b), Some(SessionScope::Read));
+        assert!(!reg.has_auto(&a));
     }
 
     #[test]

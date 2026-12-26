@@ -8,8 +8,9 @@
 //! 1. **端口来源优先级**：CLI `--mcp-port` > 环境变量 `NIKO_BUDDY_MCP_PORT` > 持久化文件
 //!    `app_data_dir/mcp-server-port.json` > 默认端口 `45871`（始终仅绑 `127.0.0.1`，绝不开放 `0.0.0.0`）。
 //! 2. **默认不自动监听**：未显式传入 `--mcp-autostart` / `NIKO_BUDDY_MCP_AUTOSTART=1` 时保持关闭。
-//! 3. **禁止启动时自动授予 `full` / `auto`**：若启动参数或环境变量请求 `full`、`auto` 或未知 scope，
-//!    必须 **fail-closed** 拒绝自动启动并记录结构化告警，绝不静默降级或提权。
+//! 3. **未知权限域 fail-closed**：`--mcp-scope` / `NIKO_BUDDY_MCP_SCOPE` 支持
+//!    `read` / `settings` / `project` / `auto` / `full`；若传入未知或缺失值，
+//!    必须 **fail-closed** 拒绝自动启动并记录结构化告警，绝不静默降级。
 
 use super::handle::validate_configurable_port;
 use super::session::SessionScope;
@@ -18,14 +19,14 @@ use super::session::SessionScope;
 pub const ENV_MCP_PORT: &str = "NIKO_BUDDY_MCP_PORT";
 /// 公开环境变量：显式启用启动时自动开启本地回环 MCP 服务（`1` / `true` / `yes` / `on`）。
 pub const ENV_MCP_AUTOSTART: &str = "NIKO_BUDDY_MCP_AUTOSTART";
-/// 公开环境变量：自动启动时的初始权限域（仅允许 `read` / `settings` / `project`）。
+/// 公开环境变量：自动启动时的初始权限域（支持 `read` / `settings` / `project` / `auto` / `full`）。
 pub const ENV_MCP_SCOPE: &str = "NIKO_BUDDY_MCP_SCOPE";
 
 /// 公开 CLI 启动参数：覆盖本地回环 MCP 监听端口。
 pub const CLI_FLAG_MCP_PORT: &str = "--mcp-port";
 /// 公开 CLI 启动参数：显式启用启动时自动开启本地回环 MCP 服务。
 pub const CLI_FLAG_MCP_AUTOSTART: &str = "--mcp-autostart";
-/// 公开 CLI 启动参数：自动启动时的初始权限域（仅允许 `read` / `settings` / `project`）。
+/// 公开 CLI 启动参数：自动启动时的初始权限域（支持 `read` / `settings` / `project` / `auto` / `full`）。
 pub const CLI_FLAG_MCP_SCOPE: &str = "--mcp-scope";
 
 /// 当前已配置 MCP 监听端口的真源标记（用于 `app.status` 诊断回显）。
@@ -99,19 +100,12 @@ fn parse_port_value(raw: &str, label: &str) -> Result<u16, String> {
 }
 
 fn parse_startup_scope(raw: &str, label: &str) -> Result<SessionScope, String> {
-    match SessionScope::parse(raw.trim()) {
-        Some(SessionScope::Read) => Ok(SessionScope::Read),
-        Some(SessionScope::Settings) => Ok(SessionScope::Settings),
-        Some(SessionScope::Project) => Ok(SessionScope::Project),
-        Some(SessionScope::Full) | Some(SessionScope::Auto) => Err(format!(
-            "{label}: 安全边界禁止在启动时自动授予 `{}`（仅允许 read / settings / project）；已阻止自动启动",
+    SessionScope::parse(raw.trim()).ok_or_else(|| {
+        format!(
+            "{label}: 未知 scope `{}`（仅允许 read / settings / project / auto / full）；已阻止自动启动",
             raw.trim()
-        )),
-        None => Err(format!(
-            "{label}: 未知 scope `{}`（仅允许 read / settings / project）；已阻止自动启动",
-            raw.trim()
-        )),
-    }
+        )
+    })
 }
 
 /// 纯函数解析入口（便于单元测试注入任意参数与环境变量，避免污染进程全局环境）。
@@ -207,7 +201,7 @@ where
             }
             scope_rejected = true;
             cfg.warnings.push(format!(
-                "{CLI_FLAG_MCP_SCOPE}: 缺少 scope 参数（仅允许 read / settings / project）；已阻止自动启动"
+                "{CLI_FLAG_MCP_SCOPE}: 缺少 scope 参数（仅允许 read / settings / project / auto / full）；已阻止自动启动"
             ));
             idx += 1;
             continue;
@@ -333,8 +327,16 @@ mod tests {
     }
 
     #[test]
-    fn privileged_or_unknown_scopes_fail_closed_and_block_autostart() {
-        for bad_scope in ["full", "auto", "admin"] {
+    fn auto_and_full_scopes_are_accepted_while_unknown_scopes_fail_closed() {
+        for (raw, expected) in [("auto", SessionScope::Auto), ("full", SessionScope::Full)] {
+            let args = vec!["--mcp-autostart".to_string(), format!("--mcp-scope={raw}")];
+            let cfg = parse_startup_config_from(&args, env_lookup(&[]));
+            assert!(cfg.autostart, "scope={raw} must allow autostart");
+            assert_eq!(cfg.autostart_scope, expected);
+            assert!(cfg.warnings.is_empty());
+        }
+
+        for bad_scope in ["admin", "superuser", ""] {
             let args = vec![
                 "--mcp-autostart".to_string(),
                 format!("--mcp-scope={bad_scope}"),
@@ -363,19 +365,19 @@ mod tests {
             env_lookup(&[
                 (ENV_MCP_PORT, "not-a-port"),
                 (ENV_MCP_AUTOSTART, "invalid"),
-                (ENV_MCP_SCOPE, "full"),
+                (ENV_MCP_SCOPE, "bogus"),
             ]),
         );
         assert_eq!(cfg.port_override, None);
         assert!(!cfg.autostart);
         assert!(cfg.warnings.len() >= 5, "warnings={:?}", cfg.warnings);
 
-        // Space-separated invalid port & scope, plus valid CLI scope recovering from rejected env scope
+        // Space-separated invalid port & unknown scope, plus valid CLI scope recovering from rejected env scope
         let args_bad_space = vec![
             "--mcp-port".to_string(),
             "99999".to_string(),
             "--mcp-scope".to_string(),
-            "auto".to_string(),
+            "bogus".to_string(),
             "--mcp-autostart=false".to_string(),
         ];
         let cfg_bad_space = parse_startup_config_from(&args_bad_space, env_lookup(&[]));
@@ -386,12 +388,12 @@ mod tests {
         let args_recover = vec![
             "--mcp-autostart".to_string(),
             "--mcp-scope".to_string(),
-            "read".to_string(),
+            "auto".to_string(),
         ];
         let cfg_recover =
-            parse_startup_config_from(&args_recover, env_lookup(&[(ENV_MCP_SCOPE, "full")]));
+            parse_startup_config_from(&args_recover, env_lookup(&[(ENV_MCP_SCOPE, "bogus")]));
         assert!(cfg_recover.autostart);
-        assert_eq!(cfg_recover.autostart_scope, SessionScope::Read);
+        assert_eq!(cfg_recover.autostart_scope, SessionScope::Auto);
 
         // Exercise from_process() entrypoint safely without mutating global env
         let _proc_cfg = McpStartupConfig::from_process();

@@ -160,10 +160,26 @@ impl McpServerHandle {
         guard.as_ref().map(|s| s.port)
     }
 
-    /// 当前授予的权限域（未运行为 `None`）。
+    /// 当前授予的权限域（未运行为 `None`；优先反映原地热切换值）。
     pub fn scope(&self) -> Option<session::SessionScope> {
         let guard = lock_recover(&self.inner);
-        guard.as_ref().map(|s| s.state.granted_scope)
+        guard.as_ref().map(|s| s.state.current_granted_scope())
+    }
+
+    /// 运行中原地热切换服务端权限域并同步全部在线会话（零停服、零断连），
+    /// 同时递增 `generation` 通知同进程 ACP 感知权限变更。未运行返回 `false`。
+    pub(super) fn set_scope_in_place(&self, next: session::SessionScope) -> bool {
+        let mut guard = lock_recover(&self.inner);
+        let Some(server) = guard.as_mut() else {
+            return false;
+        };
+        server.state.set_granted_scope_in_place(next);
+        server.state.sessions.sync_all_base_scopes(next);
+        server.generation = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        true
     }
 
     /// 读取当前运行实例的 4 档 Token 副本（仅 `mcp_server` 模块内部使用，绝不暴露给 WebView）。
@@ -305,7 +321,7 @@ impl McpServerHandle {
                     .current_tokens()
                     .token_for(session::ToolProfile::WriterSub)
                     .to_string(),
-                server.state.granted_scope,
+                server.state.current_granted_scope(),
             )
         })
     }
@@ -744,10 +760,28 @@ mod handle_ratchet_tests {
         let port1 = server1.port;
 
         let handle = McpServerHandle::default();
+        assert!(!handle.set_scope_in_place(session::SessionScope::Auto));
         handle.replace(Some(server1));
 
         assert_eq!(handle.port(), Some(port1));
         assert_eq!(handle.scope(), Some(session::SessionScope::Project));
+        // 原地热切换权限域（覆盖 live_tokens=None 与 Some 两分支），且后续 token 轮换保留该覆写
+        let sid_live = handle
+            .with_state(|s| s.sessions.create(session::SessionScope::Project))
+            .expect("seed session");
+        assert!(handle.set_scope_in_place(session::SessionScope::Auto));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Auto));
+        assert_eq!(
+            handle.with_state(|s| s.sessions.effective_scope(&sid_live)),
+            Some(Some(session::SessionScope::Auto))
+        );
+        assert!(handle.set_scope_in_place(session::SessionScope::Full));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Full));
+        assert!(handle.rotate_tokens_in_place(tokens1.clone(), 0));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Full));
+        assert!(handle.set_scope_in_place(session::SessionScope::Project));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Project));
+        handle.with_state(|s| s.sessions.clear());
         assert_eq!(
             handle
                 .current_tokens()

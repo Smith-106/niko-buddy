@@ -12,35 +12,16 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
 fn parse_start_scope(scope: Option<&str>) -> Result<session::SessionScope, String> {
-    // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
-    let granted = match scope {
-        None => session::SessionScope::Read,
-        Some(raw) => match session::SessionScope::parse(raw) {
-            Some(parsed) => parsed,
-            None => {
-                return Err(format!(
-                    "未知 scope: {raw}（只接受 read / settings / project）"
-                ));
-            }
-        },
-    };
-    // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
-    // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
-    // `mcp_session_grant_auto`）。
-    if granted == session::SessionScope::Full {
-        return Err(
-            "full 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予完整写入」。".to_string(),
-        );
+    // 缺省 = 只读：不传 scope 的老调用方（含测试）保持最小权限默认。
+    match scope {
+        None => Ok(session::SessionScope::Read),
+        Some(raw) => session::SessionScope::parse(raw).ok_or_else(|| {
+            format!("未知 scope: {raw}（只接受 read / settings / project / auto / full）")
+        }),
     }
-    if granted == session::SessionScope::Auto {
-        return Err(
-            "auto 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予自动编排」。".to_string(),
-        );
-    }
-    Ok(granted)
 }
 
-/// 启动对外控制面。已在运行时幂等返回当前端口。
+/// 启动对外控制面。已在运行时幂等返回当前端口；权限域变化时原地热更新并同步在线会话（零断连）。
 #[tauri::command]
 pub async fn mcp_server_start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -55,13 +36,16 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
 
         let _lifecycle = handle.lifecycle.lock().await;
         if let Some(port) = handle.port() {
-            // 已在运行：scope 未变则幂等返回；变了就按新 scope 重启。
-            // 静默忽略 scope 变化会让界面上的开关看起来生效了、实际没生效。
+            // 已在运行：scope 未变则幂等返回；变了就原地热切换权限域并同步在线会话，不中断现有连接。
             if handle.scope() == Some(granted) {
                 return Ok(port);
             }
-            handle.replace(None);
-            log::info!("[mcp_server] scope changed to {granted:?}, restarting");
+            if handle.set_scope_in_place(granted) {
+                log::info!(
+                    "[mcp_server] scope updated in-place to {granted:?} on 127.0.0.1:{port} (active sessions synced without restart)"
+                );
+                return Ok(port);
+            }
         }
 
         let (tokens, migrated_from_legacy) =
@@ -401,20 +385,11 @@ async fn switch_mcp_server_port_inner<R: tauri::Runtime>(
 }
 
 /// 供 `setup_app` 在显式传入 `--mcp-autostart` / `NIKO_BUDDY_MCP_AUTOSTART=1` 时调用的自动启动入口。
-/// 严格尊重 App Lock 与 `read / settings / project` 权限边界，失败仅记录告警、不阻塞应用启动。
+/// 严格尊重 App Lock 与合法权限域（`read / settings / project / auto / full`），失败仅记录告警、不阻塞应用启动。
 pub async fn autostart_from_startup_config<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     scope: session::SessionScope,
 ) {
-    if matches!(
-        scope,
-        session::SessionScope::Full | session::SessionScope::Auto
-    ) {
-        log::warn!(
-            "[mcp_server] startup autostart refused for privileged scope={scope:?} (only read/settings/project allowed)"
-        );
-        return;
-    }
     if let Err(err) = crate::app_lock::require_unlocked_async().await {
         log::info!("[mcp_server] startup autostart skipped while app is locked: {err}");
         return;

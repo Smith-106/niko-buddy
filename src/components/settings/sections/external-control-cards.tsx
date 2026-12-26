@@ -18,6 +18,67 @@ export interface ExternalControlAccessCardProps {
   onChangeScope: (next: McpScope) => void
 }
 
+function ExternalControlFullScopeConfirmBanner({
+  busy,
+  onAccept,
+  onCancel,
+}: {
+  busy: boolean
+  onAccept: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <div
+      role="alertdialog"
+      aria-label={t("settings.sections.externalControl.scopeFullConfirmTitle", {
+        defaultValue: "Confirm server-wide Full Write permission",
+      })}
+      data-testid="external-control-full-confirm"
+      className="mt-3 space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs"
+    >
+      <div className="font-medium text-destructive">
+        {t("settings.sections.externalControl.scopeFullConfirmTitle", {
+          defaultValue: "Confirm enabling Full Write at server level?",
+        })}
+      </div>
+      <p className="text-muted-foreground">
+        {t("settings.sections.externalControl.scopeFullConfirmBody", {
+          defaultValue:
+            "All authenticated local clients connecting with the full-legacy profile will immediately receive direct formal-chapter and memory write access (chapter.write_direct, memory.write, undo_last). Automatic snapshots and immutable audit logs remain enforced, and reviewer/writer-sub profiles stay isolated.",
+        })}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          disabled={busy}
+          data-testid="external-control-full-confirm-accept"
+          onClick={onAccept}
+        >
+          {t("settings.sections.externalControl.scopeFullConfirmAccept", {
+            defaultValue: "Enable Full Write",
+          })}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          data-testid="external-control-full-confirm-cancel"
+          onClick={onCancel}
+        >
+          {t("settings.sections.externalControl.scopeFullConfirmCancel", {
+            defaultValue: "Cancel",
+          })}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function ExternalControlAccessCard({
   running,
   currentScope,
@@ -26,6 +87,22 @@ export function ExternalControlAccessCard({
   onChangeScope,
 }: ExternalControlAccessCardProps) {
   const { t } = useTranslation()
+  const [confirmingFullScope, setConfirmingFullScope] = useState(false)
+
+  useEffect(() => {
+    if (currentScope === "full") {
+      setConfirmingFullScope(false)
+    }
+  }, [currentScope])
+
+  const handleSelectScope = (next: McpScope) => {
+    if (next === "full" && currentScope !== "full") {
+      setConfirmingFullScope(true)
+      return
+    }
+    setConfirmingFullScope(false)
+    onChangeScope(next)
+  }
 
   return (
     <>
@@ -61,24 +138,27 @@ export function ExternalControlAccessCard({
         <p className="mt-1 text-xs text-muted-foreground">
           {t("settings.sections.externalControl.scopeHint", {
             defaultValue:
-              "Changing this while the listener is running restarts it and disconnects current clients. Sessions keep the scope they connected with, so a permission change only takes effect after the client reconnects.",
+              "Changing this while the listener is running updates permissions in place and syncs active sessions without restarting or disconnecting clients. Downgrading immediately revokes higher privileges.",
           })}
         </p>
         <div className="mt-3 space-y-2">
           {SCOPES.map((option) => {
             const selected = currentScope === option.value
+            const isFull = option.value === "full"
             return (
               <button
                 key={option.value}
                 type="button"
-                onClick={() => onChangeScope(option.value)}
+                onClick={() => handleSelectScope(option.value)}
                 disabled={busy}
                 aria-pressed={selected}
                 data-testid={`external-control-scope-${option.value}`}
                 className={
                   "flex w-full items-start gap-3 rounded-md border px-3 py-2 text-left transition-colors " +
                   (selected
-                    ? "border-primary bg-primary/5"
+                    ? isFull
+                      ? "border-destructive/60 bg-destructive/5"
+                      : "border-primary bg-primary/5"
                     : "border-border/60 hover:border-border")
                 }
               >
@@ -86,7 +166,11 @@ export function ExternalControlAccessCard({
                   aria-hidden
                   className={
                     "mt-1 h-3 w-3 shrink-0 rounded-full border " +
-                    (selected ? "border-primary bg-primary" : "border-muted-foreground/50")
+                    (selected
+                      ? isFull
+                        ? "border-destructive bg-destructive"
+                        : "border-primary bg-primary"
+                      : "border-muted-foreground/50")
                   }
                 />
                 <span>
@@ -99,13 +183,23 @@ export function ExternalControlAccessCard({
             )
           })}
         </div>
+        {confirmingFullScope && currentScope !== "full" ? (
+          <ExternalControlFullScopeConfirmBanner
+            busy={busy}
+            onAccept={() => {
+              setConfirmingFullScope(false)
+              onChangeScope("full")
+            }}
+            onCancel={() => setConfirmingFullScope(false)}
+          />
+        ) : null}
         <p
-          className="text-xs text-muted-foreground"
+          className="mt-2 text-xs text-muted-foreground"
           data-testid="external-control-full-note"
         >
           {t("settings.sections.externalControl.fullNote", {
             defaultValue:
-              "Full write (direct edits to formal chapters and memory) is never granted at startup. Grant it per session below, and revoke it any time.",
+              "Direct formal-chapter/memory tools (chapter.write_direct, memory.write) and admin settings tools also require connecting with the full-legacy profile; reviewer/writer-sub profiles remain role-isolated. You can still grant or revoke Auto / Full Write per session below.",
           })}
         </p>
       </div>

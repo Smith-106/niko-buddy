@@ -110,6 +110,7 @@ pub(super) struct LiveTokenOverlay {
     pub(super) current: Option<auth::ProfileTokens>,
     pub(super) previous: Option<(auth::ProfileTokens, std::time::Instant)>,
     pub(super) clipper: Option<clipper_auth::ClipperLiveAuth>,
+    pub(super) granted_scope_override: Option<session::SessionScope>,
 }
 
 /// 生成进程内 256-bit 随机通道鉴权密钥（仅驻留 Rust 内存，绝不落盘、绝不透传 WebView）。
@@ -196,7 +197,34 @@ impl ServerState {
         None
     }
 
-    /// 运行中原地热切换 MCP 4 档 Token 并开启平滑宽限窗（保留 Clipper 专属鉴权状态）。
+    /// 读取当前生效的服务端权限域（原地热切换后立即反映新值）。
+    pub(crate) fn current_granted_scope(&self) -> session::SessionScope {
+        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref overlay) = *guard {
+            if let Some(scope) = overlay.granted_scope_override {
+                return scope;
+            }
+        }
+        self.granted_scope
+    }
+
+    /// 运行中原地热切换服务端权限域（零停服、零断连，保留现有 Token 与 Clipper 覆盖状态）。
+    pub(super) fn set_granted_scope_in_place(&self, next: session::SessionScope) {
+        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
+        match *guard {
+            Some(ref mut overlay) => overlay.granted_scope_override = Some(next),
+            None => {
+                *guard = Some(LiveTokenOverlay {
+                    current: None,
+                    previous: None,
+                    clipper: None,
+                    granted_scope_override: Some(next),
+                });
+            }
+        }
+    }
+
+    /// 运行中原地热切换 MCP 4 档 Token 并开启平滑宽限窗（保留 Clipper 专属鉴权状态与权限域热覆写）。
     pub(super) fn rotate_tokens_in_place(&self, new_tokens: auth::ProfileTokens, grace_secs: u64) {
         let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
         let prev = match *guard {
@@ -207,6 +235,9 @@ impl ServerState {
             None => self.tokens.clone(),
         };
         let existing_clipper = guard.as_mut().and_then(|overlay| overlay.clipper.take());
+        let existing_scope_override = guard
+            .as_ref()
+            .and_then(|overlay| overlay.granted_scope_override);
         let previous = (grace_secs > 0).then(|| {
             (
                 prev,
@@ -217,6 +248,7 @@ impl ServerState {
             current: Some(new_tokens),
             previous,
             clipper: existing_clipper,
+            granted_scope_override: existing_scope_override,
         });
     }
 
@@ -291,7 +323,7 @@ impl RunningServer {
     fn binding(&self) -> LocalMcpBinding {
         LocalMcpBinding {
             port: self.port,
-            scope: self.state.granted_scope,
+            scope: self.state.current_granted_scope(),
             token_fingerprint: self.state.current_tokens().combined_fingerprint(),
             generation: self.generation,
         }
@@ -1036,6 +1068,7 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
         current: None,
         previous: None,
         clipper: Some(clipper_auth::ClipperLiveAuth::new(tok, clipper_allowlist)),
+        granted_scope_override: None,
     });
     let emit_event = state_bridge::emitter_from_app(app.clone());
     let mcp_control: Arc<dyn tools::McpControlBackend> =

@@ -931,10 +931,11 @@ pub(super) fn resolve_mcp_session_context(
             detect_tool_naming_style(requested_tool_naming, client_name.as_deref(), headers);
         let frozen_exposure_mode =
             requested_exposure_mode.unwrap_or(session::ToolExposureMode::Full);
+        let active_scope = state.current_granted_scope();
         let new_session_id = state
             .sessions
             .create_with_client_profile_token_naming_and_mode(
-                state.granted_scope,
+                active_scope,
                 client_name,
                 client_version,
                 frozen_profile,
@@ -945,7 +946,7 @@ pub(super) fn resolve_mcp_session_context(
         McpSessionOutcome::Ready {
             issued_session_id: Some(new_session_id.clone()),
             active_session_id: Some(new_session_id),
-            caller_scope: state.granted_scope,
+            caller_scope: active_scope,
             caller_profile: frozen_profile,
             caller_tool_naming: frozen_tool_naming,
             caller_exposure_mode: frozen_exposure_mode,

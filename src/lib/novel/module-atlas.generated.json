@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 8295,
-  "loc": 510792
+  "loc": 510904
  },
  "modules": [
   {
@@ -10164,7 +10164,7 @@
   {
    "p": "src/components/settings/sections/external-control-cards.tsx",
    "s": 16,
-   "l": 713,
+   "l": 807,
    "r": true,
    "o": false,
    "x": false,
@@ -10744,7 +10744,7 @@
   {
    "p": "src/components/settings/sections/use-external-control.ts",
    "s": 16,
-   "l": 744,
+   "l": 762,
    "r": true,
    "o": false,
    "x": false,

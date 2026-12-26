@@ -43,14 +43,16 @@ export const SCOPES: {
     labelKey: "settings.sections.externalControl.scopeRead",
     fallback: "Read only",
     hintKey: "settings.sections.externalControl.scopeReadHint",
-    hintFallback: "Query tools only. Nothing in the project or the settings can be changed.",
+    hintFallback:
+      "Query tools only (projects, chapters, drafts, world, knowledge base, reference packs, and diagnostics). Nothing can be modified.",
   },
   {
     value: "settings",
     labelKey: "settings.sections.externalControl.scopeSettings",
     fallback: "Read + settings",
     hintKey: "settings.sections.externalControl.scopeSettingsHint",
-    hintFallback: "Also allows settings.set. Every write is appended to the project audit log.",
+    hintFallback:
+      "Also allows settings.set, mcp.set_port, and mcp.sync_client_config. Every write is appended to the audit log and cannot be turned off.",
   },
   {
     value: "project",
@@ -58,7 +60,23 @@ export const SCOPES: {
     fallback: "Read + project actions",
     hintKey: "settings.sections.externalControl.scopeProjectHint",
     hintFallback:
-      "Also allows chapter.write, pipeline.run_chapter and gate.run. Output only ever lands in the draft area.",
+      "Also allows 45+ project tools (draft writing, gates, outline/world/character/timeline mutations, project lifecycle, export, and UI navigation). Prose output lands in drafts only.",
+  },
+  {
+    value: "auto",
+    labelKey: "settings.sections.externalControl.scopeAuto",
+    fallback: "Auto orchestration (settings + project actions)",
+    hintKey: "settings.sections.externalControl.scopeAutoHint",
+    hintFallback:
+      "Combines settings and project actions for end-to-end automated CLI workflows while keeping the Draft-first guardrail (never directly overwrites formal chapters or formal memory).",
+  },
+  {
+    value: "full",
+    labelKey: "settings.sections.externalControl.scopeFull",
+    fallback: "Full write (includes direct chapter & memory edits)",
+    hintKey: "settings.sections.externalControl.scopeFullHint",
+    hintFallback:
+      "Includes all Auto capabilities plus chapter.write_direct, memory.write, and undo_last. Requires explicit confirmation; automatic snapshots and immutable audit logs remain enforced.",
   },
 ]
 

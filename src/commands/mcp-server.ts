@@ -34,9 +34,9 @@ export interface McpSession {
 }
 
 /**
- * 服务端授予外部 Agent 的启动权限域（三项互斥，见 Rust `SessionScope::satisfies`）。
+ * 服务端授予外部 Agent 的权限域（`read` / `settings` / `project` / `auto` / `full`，见 Rust `SessionScope::satisfies`）。
  */
-export type McpScope = "read" | "settings" | "project"
+export type McpScope = "read" | "settings" | "project" | "auto" | "full"
 
 export interface McpServerStatus {
   running: boolean

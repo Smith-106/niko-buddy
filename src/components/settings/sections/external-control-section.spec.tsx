@@ -298,17 +298,44 @@ describe("ExternalControlSection", () => {
     })
   })
 
-  it("启动档位里没有 full，并明确说明 full 要逐会话授权", async () => {
-    invokeMock.mockResolvedValue(RUNNING_STATUS)
+  it("开放 5 档权限（含 auto 与需二次确认的 full），并说明 full-legacy 档位边界", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_start") return Promise.resolve(45871)
+      return Promise.resolve(RUNNING_STATUS)
+    })
     render(<ExternalControlSection />)
     await waitFor(() => {
       expect(screen.getByTestId("external-control-full-note")).toBeInTheDocument()
     })
-    // 三档按钮仍只有 read / settings / project —— full 不是可选的启动档。
     expect(screen.getByTestId("external-control-scope-read")).toBeInTheDocument()
     expect(screen.getByTestId("external-control-scope-settings")).toBeInTheDocument()
     expect(screen.getByTestId("external-control-scope-project")).toBeInTheDocument()
-    expect(screen.queryByTestId("external-control-scope-full")).toBeNull()
+    expect(screen.getByTestId("external-control-scope-auto")).toBeInTheDocument()
+    expect(screen.getByTestId("external-control-scope-full")).toBeInTheDocument()
+
+    // 点击 auto 直接下发 mcp_server_start({ scope: "auto" })
+    fireEvent.click(screen.getByTestId("external-control-scope-auto"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_start", { scope: "auto" })
+    })
+
+    // 点击 full 先弹出二次确认，未确认前不触发 mcp_server_start({ scope: "full" })
+    fireEvent.click(screen.getByTestId("external-control-scope-full"))
+    expect(screen.getByTestId("external-control-full-confirm")).toBeInTheDocument()
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_start", { scope: "full" })
+
+    // 点取消收回确认框，依然不触发 full
+    fireEvent.click(screen.getByTestId("external-control-full-confirm-cancel"))
+    expect(screen.queryByTestId("external-control-full-confirm")).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_start", { scope: "full" })
+
+    // 再次点击 full 并点确认启用，下发 mcp_server_start({ scope: "full" })
+    fireEvent.click(screen.getByTestId("external-control-scope-full"))
+    fireEvent.click(screen.getByTestId("external-control-full-confirm-accept"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_start", { scope: "full" })
+    })
+    expect(screen.queryByTestId("external-control-full-confirm")).toBeNull()
   })
 
   it("逐会话授予完整写入：调 grant 命令并刷新，不重启服务", async () => {

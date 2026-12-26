@@ -395,6 +395,7 @@ impl super::ServerState {
                     current: None,
                     previous: None,
                     clipper: Some(live),
+                    granted_scope_override: None,
                 });
             }
         }
@@ -422,6 +423,7 @@ impl super::ServerState {
                         new_token,
                         Arc::new(ClipperExtensionAllowlist::in_memory()),
                     )),
+                    granted_scope_override: None,
                 });
             }
         }

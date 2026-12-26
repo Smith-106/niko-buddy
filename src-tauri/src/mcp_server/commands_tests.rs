@@ -301,24 +301,12 @@ fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
         );
     }
 
-    // 启动非法 scope / full / auto 均被拒绝
+    // 启动非法 scope 仍被拒绝
     let bad = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "bogus" }))
         .expect_err("unknown scope");
     assert!(bad.as_str().unwrap_or_default().contains("未知 scope"));
-    let full = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "full" }))
-        .expect_err("full rejected at startup");
-    assert!(full
-        .as_str()
-        .unwrap_or_default()
-        .contains("full 不能在启动时授予"));
-    let auto = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "auto" }))
-        .expect_err("auto rejected at startup");
-    assert!(auto
-        .as_str()
-        .unwrap_or_default()
-        .contains("auto 不能在启动时授予"));
 
-    // 缺省启动 = read；同 scope 幂等返回；换 scope 重启
+    // 缺省启动 = read；同 scope 幂等返回；换 scope（含 settings / auto / full）原地热切换不踢掉在线会话
     let port1 = invoke_ipc_json(&win, "mcp_server_start", json!({}))
         .expect("start default read")
         .as_u64()
@@ -329,11 +317,28 @@ fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
         .as_u64()
         .expect("port u64");
     assert_eq!(port2, port1);
-    let port3 = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "settings" }))
-        .expect("restart settings")
-        .as_u64()
-        .expect("port u64");
-    assert_eq!(port3, u64::from(DEFAULT_PORT));
+
+    let live_sid = app
+        .state::<McpServerHandle>()
+        .with_state(|s| s.sessions.create(session::SessionScope::Read))
+        .expect("seed live session");
+
+    for next_scope in ["auto", "full", "settings"] {
+        let port_next = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": next_scope }))
+            .expect("in-place scope update")
+            .as_u64()
+            .expect("port u64");
+        assert_eq!(port_next, u64::from(DEFAULT_PORT));
+        let st = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status running");
+        assert_eq!(st["scope"], next_scope);
+        let kept_sessions = st["sessions"].as_array().expect("sessions array");
+        assert!(
+            kept_sessions
+                .iter()
+                .any(|item| item["id"] == live_sid && item["scope"] == next_scope),
+            "switching to {next_scope} must keep active session and sync scope in-place"
+        );
+    }
 
     let running = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status running");
     assert_eq!(running["running"], true);
@@ -1920,14 +1925,15 @@ fn startup_autostart_and_mcp_control_backend_switch_port_and_sync_config_end_to_
         .build()
         .expect("tokio rt");
     rt.block_on(async {
-        // 2. autostart 对 Full / Auto 必须 fail-closed 拒绝
-        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Full).await;
-        assert_eq!(handle.port(), None, "Full scope autostart must be refused");
+        // 2. autostart 支持全量 5 档权限域（含 Auto / Full），直接绑定 port_env
+        autostart_from_startup_config(app.handle().clone(), session::SessionScope::Auto).await;
+        assert_eq!(handle.port(), Some(port_env));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Auto));
 
-        // 3. Settings 作用域自动启动成功绑定 port_env
+        // 已在运行时再次 autostart 保持幂等（不覆盖当前实例）
         autostart_from_startup_config(app.handle().clone(), session::SessionScope::Settings).await;
         assert_eq!(handle.port(), Some(port_env));
-        assert_eq!(handle.scope(), Some(session::SessionScope::Settings));
+        assert_eq!(handle.scope(), Some(session::SessionScope::Auto));
 
         // 4. AppHandleMcpControlBackend 执行 mcp.sync_client_config 与 mcp.set_port
         let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
