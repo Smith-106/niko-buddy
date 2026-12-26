@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.52.0（2026-12-26）：企业级七波稳定性加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口与 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具）、移除 Monaco 与 Rust 原生剪贴板直写令牌。
+    version: "2.52.0",
+    date: "2026-12-26",
+    highlights: {
+      en: [
+        "Completed seven waves of enterprise stability hardening and an all-round Antigravity ACP upgrade supporting session/set_mode, session/list, session/fork, native agy ecosystem inspection, multimodal image and @file context attachments, additional workspace directories, and sandbox launch options.",
+        "Added a UI-configurable local loopback MCP port (1024-65535, default 45871, persisted in mcp-server-port.json with transactional live switching) and isolated MCP auth_backoff 429 cooldowns per client bucket so transient child-process exits never block other sessions.",
+        "Expanded the MCP server to 112 tools and delivered four official external-agent control pillars: mcp.set_port and mcp.sync_client_config over mcp-server-port.json, 18 writable settings.set keys, an official CLI and environment startup contract (--mcp-port, --mcp-autostart, --mcp-scope with fail-closed refusal of full/auto), and ui.navigate settings-category deep links.",
+        "Removed the legacy Monaco editor dependency to shrink bundle footprint and memory overhead, and routed MCP Bearer Token copying directly through the Rust OS clipboard with zero WebView exposure and 45-second hash-guarded auto-clear.",
+        "Hardened Rust and TypeScript test coverage across ACP, MCP, sync-target, and snapshot-write paths without relaxing any quality ratchet, synchronized 211 Tauri IPC commands and 173 DTO contracts, and updated Windows x64 open-source release manifests and security support windows.",
+      ],
+      zh: [
+        "完成七波企业级稳定性加固与 Antigravity ACP 全方位升级，新增 session/set_mode、session/list、session/fork、原生 agy 生态探测、多模态图片与 @file 上下文附件、附加工作区目录及沙箱启动选项。",
+        "支持在设置界面直接修改本地回环 MCP 监听端口（1024-65535，默认 45871，经 mcp-server-port.json 持久化并支持事务式热切换），并将 MCP auth_backoff 429 冷却按客户端隔离，避免子进程退出占槽连坐其他会话。",
+        "将 MCP 工具面扩展至 112 项并落地外部 Agent 正式控制四支柱：基于 mcp-server-port.json 的 mcp.set_port 与 mcp.sync_client_config、18 个可写 settings.set 设置键、官方 CLI 与环境变量启动契约（--mcp-port / --mcp-autostart / --mcp-scope，fail-closed 拒绝 full/auto）及 ui.navigate 设置分类直达。",
+        "移除旧版 Monaco 编辑器依赖以缩减包体与内存占用，并将 MCP Bearer Token 复制改为 Rust 原生操作系统剪贴板直写，零暴露给 WebView 且带 45 秒哈希校验自动清空。",
+        "在不放松任何质量棘轮的前提下补齐 ACP、MCP、同步目标与快照写入路径的 Rust/TS 覆盖率单测，同步 211 条 Tauri IPC 命令与 173 个 DTO 契约，并更新纯 Windows x64 开源发行清单与安全支持周期。",
+      ],
+    },
+  },
+  {
     // 2.51.0（2026-12-24）：AGY 订阅写作三模式全栈升级、Stage 0-2 引擎与三项高价值 UI 补接、安全漏洞清零与 PDF/MCP 稳定性加固。
     version: "2.51.0",
     date: "2026-12-24",

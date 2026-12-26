@@ -7,7 +7,13 @@ description: Niko Buddy 各版本完整工程变更、质量门禁与技术演�
 
 本页归档 Niko Buddy 各版本的工程向详细变更记录（涵盖架构重构、质量门禁、测试与发布语义）。若你是小说作者，想快速了解如何下载、安装和升级，请直接前往 [下载安装](/niko-buddy/download/)。
 
-> **当前稳定版 v2.51.0（2026-12-24）**：AGY 订阅写作三模式全栈升级（105 项 MCP 工具、`?compact=1`、60 秒令牌轮换宽限、分桶限流、StateBridge 纪元快速失败）、Stage 0–2 长篇引擎加固与三项高价值 UI 补接（删除血缘预览、断点续跑暂存记忆重建、机械门控反矫枉过正提示）、190 条 Tauri IPC 命令 / 164 个 DTO 契约同步、高危依赖与 PDF/MCP 稳定性缺陷清零，并维持纯 Windows x64 未签名开源交付（Ed25519 `.sig` + `SHA256SUMS.txt` + CycloneDX SBOM + SLSA 溯源）。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+> **当前稳定版 v2.52.0（2026-12-26）**：七波企业级稳定性加固与 Antigravity ACP 全方位升级（`session/set_mode` / `list` / `fork`、原生 `agy` 生态探测、多模态与 `@file` 附件、附加目录与沙箱启动）、UI 可配本地回环 MCP 端口（`mcp-server-port.json` 事务热切换）与跨客户端 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具、18 个 `settings.set` 可写键、官方 CLI/Env 启动契约与 `ui.navigate` 设置分类直达）、移除 Monaco 依赖与 Rust 原生剪贴板直写 Bearer Token、211 条 Tauri IPC 命令 / 173 个 DTO 契约同步，并维持纯 Windows x64 未签名开源交付（Ed25519 `.sig` + `SHA256SUMS.txt` + CycloneDX SBOM + SLSA 溯源）。完整逐项变更详见仓库 `CHANGELOG.md` 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
+
+## v2.52.0（2026-12-26，stable）
+
+- **七波企业级加固与 Antigravity ACP 全方位升级**：新增 `session/set_mode`、`session/list`、`session/fork`、`antigravity_acp_ecosystem_info`、多模态图片与 `@file` 上下文附件、附加工作区目录与沙箱启动选项；同步清理旧版 Monaco 编辑器依赖，并将 MCP Bearer Token 复制切换至 Rust 原生 OS 剪贴板直写（零 WebView 暴露 + 45 秒哈希校验自动清空）。
+- **UI 可配本地 MCP 端口、跨客户端 429 隔离与外部控制四支柱（112 项工具）**：支持在 UI 与 `mcp.set_port` / `mcp.sync_client_config` 中事务式修改回环端口（`1024..=65535`，持久化 `mcp-server-port.json`）；将 MCP `auth_backoff` 429 冷却按客户端隔离以消除子进程退出占槽连坐；开放 18 个 `settings.set` 可写键、官方 CLI/Env 启动契约（fail-closed 拒绝 `full` / `auto`）以及 `ui.navigate` 设置分类深链直达。
+- **契约同步与零降阈双栈覆盖率闭环**：同步 211 条 Tauri IPC 命令与 173 个 Serde DTO 契约，在不放松任何覆盖率、体积、死代码或 `panic_guard` 棘轮基线的前提下补齐 ACP、MCP 原生只读卸载、写盘审计与同步目标重试边界的 Linux/Windows 双栈测试，14/14 主干 CI 全绿。
 
 ## v2.51.0（2026-12-24，stable）
 

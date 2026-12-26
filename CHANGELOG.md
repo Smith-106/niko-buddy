@@ -7,6 +7,30 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.52.0] - 2026-12-26
+
+> 企业级七波稳定性加固、Antigravity ACP 全方位升级、UI 可配本地回环 MCP 端口与跨客户端 429 隔离、外部 Agent 正式控制四支柱（112 项 MCP 工具）、移除旧版 Monaco 编辑器依赖及 Rust 原生剪贴板安全复制：面向纯 Windows x64 未签名开源发行（保留 Tauri Ed25519 `.exe.sig`、PDFium SHA-256、`SHA256SUMS.txt`、CycloneDX 1.5 SBOM 与 SLSA 溯源证明）。
+
+### Added
+
+- **Antigravity ACP 全方位升级**：补齐 `session/set_mode`、`session/list`、`session/fork`、原生 `agy` 生态探测（`antigravity_acp_ecosystem_info`）、多模态图片与 `@file` 上下文附件、附加工作区目录及沙箱启动选项。
+- **UI 可配本地回环 MCP 端口与事务式热切换**：支持在设置界面自定义 `1024..=65535` 监听端口（默认 `45871`），持久化至 `mcp-server-port.json` 并在切换端口时执行事务式热重启与状态同步。
+- **外部 Agent 正式控制四支柱（112 项 MCP 工具）**：
+  - 新增 `mcp.set_port` 与 `mcp.sync_client_config` 工具（MCP 工具面扩展至 112 项），基于 `mcp-server-port.json` 完成端口与客户端配置受控同步；
+  - `settings.set` 扩展至 18 个可写设置键并保持白名单与审计落盘；
+  - 落地官方 CLI 与环境变量启动契约（`--mcp-port` / `NIKO_BUDDY_MCP_PORT`、`--mcp-autostart` / `NIKO_BUDDY_MCP_AUTOSTART`、`--mcp-scope` / `NIKO_BUDDY_MCP_SCOPE`），fail-closed 拒绝危险档位 `full` / `auto`；
+  - `ui.navigate` 支持 `action="open_view"` + `view="settings"` + `settingsCategory` 直达具体设置分类。
+
+### Changed
+
+- **移除旧版 Monaco 编辑器依赖与安全直写剪贴板**：清理旧版 Monaco 编辑器相关依赖以缩减包体与内存开销；将设置页 MCP Bearer Token 复制路径切至 Rust 原生操作系统剪贴板直写（零暴露给 WebView，45 秒后按哈希校验安全自动清空）。
+- **七波企业级稳定性加固与工程契约同步**：完成 Waves 1–7 跨模块健壮性修复；同步更新 211 条 Tauri IPC 命令、173 个 DTO 与 112 项 MCP 工具契约，并将 `SECURITY.md` 支持窗口推进至 `2.52.x`。
+
+### Fixed
+
+- **MCP 跨客户端 429 冷却隔离与槽位韧性**：将 MCP `auth_backoff` 429 冷却与会话槽位隔离细化至客户端维度，避免短生命周期子进程退出后占槽触发 429 连坐其他活跃客户端。
+- **零降阈双栈覆盖率补强**：在不放松任何覆盖率、体积、死代码与 panic-guard 棘轮基线的前提下，补齐 ACP 生态/分叉、MCP 原生只读卸载与写盘、WebDAV/ZIP 同步重试边界等跨模块 Rust/TS 覆盖率单测。
+
 ## [2.51.0] - 2026-12-24
 
 > AGY 订阅写作三模式全栈升级、Stage 0–2 记忆/检索/反 AI/PDF 深度加固、高价值 UI 补接与供应链安全收口：面向纯 Windows x64 未签名开源发行（保留 Tauri Ed25519 `.exe.sig`、PDFium SHA-256、`SHA256SUMS.txt`、CycloneDX 1.5 SBOM 与 SLSA 溯源证明）。
