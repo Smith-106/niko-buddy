@@ -424,16 +424,11 @@ fn resolve_chapter<'a>(
         }
         return Ok(&chapters[index - 1]);
     }
-    let suffix = format!("/{trimmed}");
-    if let Some(found) = chapters
-        .iter()
-        .find(|c| c.name == trimmed || c.display_path.ends_with(&suffix))
-        .or_else(|| {
-            chapters
-                .iter()
-                .find(|c| c.name.strip_suffix(".md") == Some(trimmed))
-        })
-    {
+    if let Some(found) = chapters.iter().find(|c| c.name == trimmed).or_else(|| {
+        chapters
+            .iter()
+            .find(|c| c.name.strip_suffix(".md") == Some(trimmed))
+    }) {
         return Ok(found);
     }
     reject_if_selector_is_symlink(chapters_dir, trimmed)?;
@@ -564,7 +559,7 @@ fn validate_outline_filename_native(raw: &str) -> Result<String, String> {
     }
     let stem = &raw[..raw.len() - 3];
     let first_seg = stem.split('.').next().unwrap_or_default().trim_end();
-    if stem.is_empty() || stem.ends_with('.') || is_windows_reserved_device_name(first_seg) {
+    if is_windows_reserved_device_name(first_seg) {
         return Err(format!("outline.read 的 filename 无效或命中保留名：{raw}"));
     }
     Ok(raw.to_string())
@@ -988,22 +983,22 @@ struct OutlineEnvelopeCtx<'a> {
 
 impl OutlineEnvelopeCtx<'_> {
     fn envelope(&self, mode: &str, page: OutlinePage) -> Map<String, Value> {
-        let Value::Object(map) = json!({
-            "projectPath": self.root.normalized_path,
-            "mode": mode,
-            "modelLoaded": self.model.loaded,
-            "modelError": self.model.error,
-            "outlineFiles": self.outline_files_json,
-            "total": page.0,
-            "filteredTotal": page.1,
-            "offset": page.2,
-            "limit": page.3,
-            "hasMore": page.4,
-            "meta": { "readOnly": true, "llmCalls": 0, "diskWrites": 0 }
-        }) else {
-            unreachable!();
-        };
-        map
+        Map::from_iter([
+            ("projectPath".into(), json!(self.root.normalized_path)),
+            ("mode".into(), json!(mode)),
+            ("modelLoaded".into(), json!(self.model.loaded)),
+            ("modelError".into(), json!(self.model.error)),
+            ("outlineFiles".into(), json!(self.outline_files_json)),
+            ("total".into(), json!(page.0)),
+            ("filteredTotal".into(), json!(page.1)),
+            ("offset".into(), json!(page.2)),
+            ("limit".into(), json!(page.3)),
+            ("hasMore".into(), json!(page.4)),
+            (
+                "meta".into(),
+                json!({ "readOnly": true, "llmCalls": 0, "diskWrites": 0 }),
+            ),
+        ])
     }
 
     fn chapter_page(

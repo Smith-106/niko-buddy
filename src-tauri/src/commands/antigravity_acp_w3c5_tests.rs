@@ -909,3 +909,427 @@ fn w3c11_unix_allround_acp_commands_live_mock_agy_roundtrip() {
     invoke_ipc_json(&win, "antigravity_acp_disconnect", json!({})).expect("disconnect ok");
     st.stop_sync();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn batch5_allround_acp_commands_locked_rejection() {
+    use tauri::Manager;
+
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+    });
+    let handle = app.handle().clone();
+    let st = app.state::<AntigravityAcpState>();
+    let mcp = app.state::<McpServerHandle>();
+
+    assert!(antigravity_acp_ecosystem_info()
+        .await
+        .unwrap_err()
+        .contains("[app_lock]"));
+    assert!(
+        antigravity_acp_set_mode(st.clone(), "s1".into(), "plan".into(), None)
+            .await
+            .unwrap_err()
+            .contains("[app_lock]")
+    );
+    assert!(
+        antigravity_acp_list_sessions(st.clone(), "/tmp".into(), None)
+            .await
+            .unwrap_err()
+            .contains("[app_lock]")
+    );
+    assert!(antigravity_acp_fork_session(
+        handle.clone(),
+        st.clone(),
+        mcp.clone(),
+        "s1".into(),
+        "/tmp".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+    assert!(antigravity_acp_set_config_option(
+        st.clone(),
+        "s1".into(),
+        "mode".into(),
+        "plan".into(),
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+    assert!(antigravity_acp_prompt(
+        handle.clone(),
+        st.clone(),
+        mcp.clone(),
+        "s1".into(),
+        "hi".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+    assert!(antigravity_acp_connect(
+        handle.clone(),
+        st.clone(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+    assert!(antigravity_acp_new_session(
+        handle.clone(),
+        st.clone(),
+        mcp.clone(),
+        "/tmp".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+    assert!(antigravity_acp_load_session(
+        handle,
+        st,
+        mcp,
+        "s1".into(),
+        "/tmp".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("[app_lock]"));
+}
+
+#[test]
+fn batch5_allround_acp_commands_air_gap_and_validation_edges() {
+    struct ResetAirGap;
+    impl Drop for ResetAirGap {
+        fn drop(&mut self) {
+            crate::commands::safe_http::set_air_gap_mode_enabled(false);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("batch5-airgap-val");
+    let valid_cwd = tmp.0.to_string_lossy().to_string();
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_connect,
+                antigravity_acp_new_session,
+                antigravity_acp_load_session,
+                antigravity_acp_prompt,
+                antigravity_acp_set_config_option,
+                antigravity_acp_set_mode,
+                antigravity_acp_list_sessions,
+                antigravity_acp_fork_session,
+            ])
+    });
+
+    {
+        let _air_gap = ResetAirGap;
+        crate::commands::safe_http::set_air_gap_mode_enabled(true);
+
+        for (cmd, args) in [
+            ("antigravity_acp_connect", json!({ "cwd": valid_cwd })),
+            ("antigravity_acp_new_session", json!({ "cwd": valid_cwd })),
+            (
+                "antigravity_acp_load_session",
+                json!({ "sessionId": "s1", "cwd": valid_cwd }),
+            ),
+            (
+                "antigravity_acp_prompt",
+                json!({ "sessionId": "s1", "text": "hello" }),
+            ),
+            (
+                "antigravity_acp_set_config_option",
+                json!({ "sessionId": "s1", "configId": "mode", "value": "plan" }),
+            ),
+            (
+                "antigravity_acp_set_mode",
+                json!({ "sessionId": "s1", "modeId": "plan" }),
+            ),
+            ("antigravity_acp_list_sessions", json!({ "cwd": valid_cwd })),
+            (
+                "antigravity_acp_fork_session",
+                json!({ "sessionId": "s1", "cwd": valid_cwd }),
+            ),
+        ] {
+            let err = invoke_ipc_json(&win, cmd, args)
+                .expect_err("air-gap mode must reject ACP command")
+                .to_string();
+            assert!(
+                err.contains("Air-Gap") || err.contains("air-gap") || err.contains("离线"),
+                "{cmd}: {err}"
+            );
+        }
+    }
+
+    // Invalid slot on set_config_option & prompt
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "s1", "configId": "model", "value": "x", "slot": "bogus" }),
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_prompt",
+        json!({ "sessionId": "s1", "text": "hi", "slot": "bogus" }),
+    )
+    .is_err());
+
+    // Excess extraContexts triggers validate_extra_contexts Err in prompt_cmd_inner
+    let too_many_ctx: Vec<Value> = (0..25)
+        .map(|i| json!({ "title": format!("f{i}.md"), "text": "content" }))
+        .collect();
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_prompt",
+        json!({ "sessionId": "s1", "text": "hi", "extraContexts": too_many_ctx }),
+    )
+    .is_err());
+
+    // fork_session rejects invalid cwd & un-opted full legacy profile
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_fork_session",
+        json!({ "sessionId": "s1", "cwd": "relative/bad" }),
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_fork_session",
+        json!({
+            "sessionId": "s1",
+            "cwd": valid_cwd,
+            "mcpProfile": "full",
+            "allowFullLegacy": false
+        }),
+    )
+    .is_err());
+}
+
+#[test]
+fn batch5_allround_acp_rpc_errors_and_mode_updates() {
+    use tauri::Manager;
+
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("batch5-rpc-errs");
+    let valid_cwd = tmp.0.to_string_lossy().to_string();
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_set_config_option,
+                antigravity_acp_set_mode,
+                antigravity_acp_list_sessions,
+            ])
+    });
+
+    let (stdin_tx, stdin_rx) = tokio::io::duplex(8192);
+    let pending_rpc: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+    let pending_permissions: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+    let responder_rpc = Arc::clone(&pending_rpc);
+
+    let responder = tauri::async_runtime::spawn(async move {
+        let mut reader = BufReader::new(stdin_rx);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            if let Ok(req) = serde_json::from_str::<Value>(line.trim()) {
+                let method = req["method"].as_str().unwrap_or_default();
+                let id = req["id"].as_u64().unwrap_or(0);
+                let resp = match method {
+                    "session/set_config_option" => {
+                        if req["params"]["configId"].as_str() == Some("err-cfg") {
+                            Err(AcpRpcError {
+                                code: -32000,
+                                message: "cfg failed Bearer secret-cfg-token".to_string(),
+                            })
+                        } else {
+                            Ok(json!({
+                                "configOptions": [{ "id": "mode", "currentValue": "plan" }]
+                            }))
+                        }
+                    }
+                    "session/set_mode" => Err(AcpRpcError {
+                        code: -32000,
+                        message: "mode failed Bearer secret-mode-token".to_string(),
+                    }),
+                    "session/list" => Err(AcpRpcError {
+                        code: -32000,
+                        message: "list failed Bearer secret-list-token".to_string(),
+                    }),
+                    _ => Ok(json!({})),
+                };
+                if let Some(tx) = responder_rpc.lock().await.remove(&format!("n:{id}")) {
+                    let _ = tx.send(resp);
+                }
+            }
+            line.clear();
+        }
+    });
+
+    let st = win.state::<AntigravityAcpState>();
+    let container = st.slot_container(AcpRoleSlot::Writer);
+    tauri::async_runtime::block_on(async {
+        let mut slots = HashMap::new();
+        slots.insert(
+            AcpRoleSlot::Writer,
+            AcpSlotSession {
+                slot: AcpRoleSlot::Writer,
+                session_id: "sess-b5".to_string(),
+                cwd: valid_cwd.clone(),
+                config_options: vec![],
+                attached_local_mcp: false,
+                local_mcp_scope: None,
+                effective_mcp_scope: None,
+                local_mcp_profile: None,
+                allow_full_legacy: false,
+                attached_mcp_binding: None,
+                parent_code_repo_warning: None,
+                extra_mcp_servers: vec![],
+                current_mode: Some("default".to_string()),
+                additional_dirs: vec![],
+                in_flight_prompt: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        *container.conn.lock().await = Some(ActiveAcpConnection {
+            epoch: 7,
+            child: None,
+            stdin: Arc::new(Mutex::new(
+                Box::new(stdin_tx) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
+            )),
+            next_id: AtomicU64::new(1),
+            pending_rpc: Arc::clone(&pending_rpc),
+            pending_permissions: Arc::clone(&pending_permissions),
+            binary_path: "agy".to_string(),
+            agent_name: Some("mock".to_string()),
+            agent_version: Some("1.6.1".to_string()),
+            protocol_version: Some(1),
+            auth_methods: vec![],
+            slots,
+            active_slot: AcpRoleSlot::Writer,
+            resetting_slots: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            connect_cwd: Some(valid_cwd.clone()),
+            connect_parent_code_repo_warning: None,
+            http_mcp_enabled: false,
+            supports_http_mcp: Some(false),
+            supports_load_session: Some(true),
+            supports_close_session: Some(true),
+            supports_image_prompt: Some(true),
+            supports_list_sessions: Some(true),
+            supports_fork_session: Some(true),
+            supports_additional_directories: Some(true),
+            additional_dirs: vec![],
+            selected_agent: None,
+            sandbox: false,
+            stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
+        });
+    });
+
+    // 1. set_config_option(configId="mode") rejects empty mode, then updates current_mode on ok, then maps RPC error
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "sess-b5", "configId": "mode", "value": "   ", "slot": "writer" }),
+    )
+    .is_err());
+
+    let mode_cfg_ok = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "sess-b5", "configId": "mode", "value": "plan", "slot": "writer" }),
+    )
+    .expect("set_config_option mode ok");
+    assert_eq!(
+        mode_cfg_ok["configOptions"][0]["currentValue"],
+        json!("plan")
+    );
+
+    let cfg_rpc_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "sess-b5", "configId": "err-cfg", "value": "x", "slot": "writer" }),
+    )
+    .expect_err("set_config_option rpc error must propagate")
+    .to_string();
+    assert!(!cfg_rpc_err.contains("secret-cfg-token"), "{cfg_rpc_err}");
+
+    // 2. set_mode rejects empty mode, then maps RPC error
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_mode",
+        json!({ "sessionId": "sess-b5", "modeId": "  ", "slot": "writer" }),
+    )
+    .is_err());
+
+    let mode_rpc_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_mode",
+        json!({ "sessionId": "sess-b5", "modeId": "plan", "slot": "writer" }),
+    )
+    .expect_err("set_mode rpc error must propagate")
+    .to_string();
+    assert!(
+        !mode_rpc_err.contains("secret-mode-token"),
+        "{mode_rpc_err}"
+    );
+
+    // 3. list_sessions explicit disconnected slot fails, connected slot maps RPC error
+    let disconn_list = invoke_ipc_json(
+        &win,
+        "antigravity_acp_list_sessions",
+        json!({ "cwd": valid_cwd, "slot": "reviewer" }),
+    )
+    .expect_err("disconnected explicit reviewer slot must fail")
+    .to_string();
+    assert!(disconn_list.contains("not connected"), "{disconn_list}");
+
+    let list_rpc_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_list_sessions",
+        json!({ "cwd": valid_cwd, "slot": "writer" }),
+    )
+    .expect_err("list_sessions rpc error must propagate")
+    .to_string();
+    assert!(
+        !list_rpc_err.contains("secret-list-token"),
+        "{list_rpc_err}"
+    );
+
+    tauri::async_runtime::block_on(async {
+        *container.conn.lock().await = None;
+    });
+    responder.abort();
+}

@@ -1119,3 +1119,185 @@ fn w3c_writes_unix_symlink_rebase_and_non_utf8_branches() {
     symlink(outside.path(), novel.join("snapshots")).unwrap();
     assert!(anchored_state_path(&snap_root, &snapshots_dir(&snap_root)).is_err());
 }
+
+#[test]
+fn batch5_writes_snapshot_error_and_unix_permission_branches() {
+    let project = TempProject::new("batch5-writes");
+    let root = canonical_project(project.path()).expect("canon project");
+    let chapters = root.join("QM/chapters");
+    std::fs::create_dir_all(&chapters).expect("mkdir chapters");
+
+    // 1. canonical_project rejects regular file
+    let reg_file = root.join("not-a-dir.txt");
+    std::fs::write(&reg_file, b"hello").expect("write file");
+    assert!(canonical_project(&reg_file)
+        .unwrap_err()
+        .contains("不是目录"));
+
+    // 2. resolve_existing_ancestor rejects empty path & file ancestor
+    assert!(resolve_existing_ancestor(Path::new("")).is_err());
+    assert!(resolve_existing_ancestor(&reg_file.join("missing.md")).is_err());
+
+    // 3. finalize_snapshot_write removes partial file, and reports cleanup failure when missing
+    let partial = root.join("partial.snap");
+    std::fs::write(&partial, b"tmp").expect("write partial");
+    let err_clean = finalize_snapshot_write(&partial, Err(std::io::Error::other("disk full")))
+        .expect_err("must fail");
+    assert!(err_clean.contains("disk full"));
+    assert!(!partial.exists());
+
+    let missing_partial = root.join("already-gone.snap");
+    let err_cleanup =
+        finalize_snapshot_write(&missing_partial, Err(std::io::Error::other("io fail")))
+            .expect_err("must fail with cleanup note");
+    assert!(err_cleanup.contains("清理未完成快照文件失败"));
+
+    // 4. write_snapshot_pair reports cleanup failure if body vanished before meta write error
+    let snap_dir = snapshots_dir(&root);
+    std::fs::create_dir_all(&snap_dir).expect("mkdir snap_dir");
+    let pair_err = write_snapshot_pair(&snap_dir, "snap_b5_pair", b"body", "{}", |_, _| {
+        std::fs::remove_file(body_path(&snap_dir, "snap_b5_pair")).expect("remove body");
+        Err("meta write failed".to_string())
+    })
+    .expect_err("meta write error must report body cleanup error");
+    assert!(pair_err.contains("清理未完成快照内容失败"));
+
+    // 5. restore_snapshot error branches: missing meta, malformed meta, mismatched meta.id,
+    //    absent snapshot with non-empty body, missing current target file
+    let target = chapters.join("ch-b5.md");
+    let h_v1 = sha256_hex(b"v1");
+    let h_v2 = sha256_hex(b"v2");
+    assert!(
+        restore_snapshot(project.path(), "snap_missing_b5", &target, &h_v1, &h_v2)
+            .unwrap_err()
+            .contains("找不到快照")
+    );
+
+    std::fs::write(meta_path(&snap_dir, "snap_badjson_b5"), b"{broken").expect("bad json");
+    assert!(
+        restore_snapshot(project.path(), "snap_badjson_b5", &target, &h_v1, &h_v2)
+            .unwrap_err()
+            .contains("快照元数据损坏")
+    );
+
+    std::fs::write(
+        meta_path(&snap_dir, "snap_idmismatch_b5"),
+        serde_json::json!({
+            "id": "snap_other_id",
+            "target": target.to_string_lossy(),
+            "existed": true,
+            "hash": h_v1,
+        })
+        .to_string(),
+    )
+    .expect("id mismatch meta");
+    assert!(
+        restore_snapshot(project.path(), "snap_idmismatch_b5", &target, &h_v1, &h_v2)
+            .unwrap_err()
+            .contains("元数据 id 或 hash 无效")
+    );
+
+    // Absent snapshot with non-empty body fails original_matches
+    std::fs::write(body_path(&snap_dir, "snap_absent_nonempty"), b"v1").expect("body");
+    std::fs::write(
+        meta_path(&snap_dir, "snap_absent_nonempty"),
+        serde_json::json!({
+            "id": "snap_absent_nonempty",
+            "target": target.to_string_lossy(),
+            "existed": false,
+            "hash": h_v1,
+        })
+        .to_string(),
+    )
+    .expect("meta");
+    assert!(restore_snapshot(
+        project.path(),
+        "snap_absent_nonempty",
+        &target,
+        "absent",
+        &h_v2
+    )
+    .unwrap_err()
+    .contains("原始内容身份"));
+
+    // Existing valid snapshot but target vanished on disk -> missing current target error
+    std::fs::write(&target, b"v1").expect("write target");
+    let snap_ok = create_snapshot(project.path(), &target).expect("create snap");
+    std::fs::remove_file(&target).expect("remove target");
+    assert!(
+        restore_snapshot(project.path(), &snap_ok.id, &target, &h_v1, &h_v2)
+            .unwrap_err()
+            .contains("不存在或无法回读")
+    );
+
+    // 6. Unix-specific ENOTDIR & chmod 0o000 / 0o555 branches (non-root probed)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct ModeRestore(PathBuf, u32);
+        impl Drop for ModeRestore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+            }
+        }
+
+        // ENOTDIR on file/child for resolve_existing_ancestor, require_regular_file_if_present, verify_direct_snapshot_child
+        let enotdir_path = reg_file.join("nested").join("child.md");
+        assert!(resolve_existing_ancestor(&enotdir_path).is_err());
+        assert!(require_regular_file_if_present(&enotdir_path).is_err());
+        assert!(verify_direct_snapshot_child(&reg_file.join("child.meta.json")).is_err());
+
+        // chmod 0o000 target -> create_snapshot read error
+        let locked_target = chapters.join("ch-locked.md");
+        std::fs::write(&locked_target, b"secret").expect("write locked");
+        std::fs::set_permissions(&locked_target, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod locked");
+        let _t_guard = ModeRestore(locked_target.clone(), 0o644);
+        if std::fs::read(&locked_target).is_err() {
+            assert!(create_snapshot(project.path(), &locked_target)
+                .unwrap_err()
+                .contains("读取目标失败"));
+        }
+
+        // chmod 0o000 meta file -> read_snapshot_entry_from_meta read error
+        let locked_meta = meta_path(&snap_dir, "snap_locked_meta");
+        std::fs::write(&locked_meta, b"{}").expect("write locked meta");
+        std::fs::set_permissions(&locked_meta, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod locked meta");
+        let _m_guard = ModeRestore(locked_meta.clone(), 0o644);
+        if std::fs::read_to_string(&locked_meta).is_err() {
+            assert!(
+                read_snapshot_entry_from_meta("snap_locked_meta", &locked_meta)
+                    .unwrap_err()
+                    .contains("无法读取快照元数据")
+            );
+        }
+
+        // chmod 0o555 snapshots dir -> prune_snapshots remove_file error
+        let ro_proj = TempProject::new("batch5-ro-prune");
+        let ro_root = canonical_project(ro_proj.path()).expect("canon ro");
+        let ro_sdir = snapshots_dir(&ro_root);
+        std::fs::create_dir_all(&ro_sdir).expect("mkdir ro sdir");
+        for (id, ts) in [("snap_ro_new", 2_000u64), ("snap_ro_old", 1_000u64)] {
+            std::fs::write(
+                meta_path(&ro_sdir, id),
+                serde_json::json!({ "id": id, "ts_ms": ts }).to_string(),
+            )
+            .expect("write ro meta");
+            std::fs::write(body_path(&ro_sdir, id), b"x").expect("write ro body");
+        }
+        std::fs::set_permissions(&ro_sdir, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod ro sdir");
+        let _s_guard = ModeRestore(ro_sdir.clone(), 0o755);
+        let probe = ro_sdir.join(".probe");
+        if std::fs::write(&probe, b"x").is_err() {
+            let far = 2_000u64 + MAX_AGE_SECS * 1000 + 5_000;
+            assert!(prune_snapshots(ro_proj.path(), far)
+                .unwrap_err()
+                .contains("无法裁剪快照文件"));
+        } else {
+            let _ = std::fs::remove_file(&probe);
+        }
+    }
+}

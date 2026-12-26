@@ -296,7 +296,7 @@ pub(crate) fn extract_whitelisted_state_files_from_zip_file(
             continue;
         };
 
-        let zf = archive
+        let mut zf = archive
             .by_index(index)
             .ctx_fmt(format_args!("[sync_target] open zip entry '{name}' failed"))?;
         let declared_size = zf.size();
@@ -314,25 +314,8 @@ pub(crate) fn extract_whitelisted_state_files_from_zip_file(
             ));
         }
 
-        let effective_limit = limits.max_file_bytes.min(remaining);
-        let mut buf = Vec::new();
-        std::io::Read::take(zf, effective_limit.saturating_add(1))
-            .read_to_end(&mut buf)
-            .ctx_fmt(format_args!("[sync_target] read zip entry '{name}' failed"))?;
-        let actual_size = buf.len() as u64;
-        if actual_size > limits.max_file_bytes {
-            return Err(format!(
-                "[sync_target] security: zip entry '{name}' actual size exceeds single-file limit {}",
-                limits.max_file_bytes
-            ));
-        }
-        if actual_size > remaining {
-            return Err(format!(
-                "[sync_target] security: zip total extracted size exceeds limit {}",
-                limits.max_total_bytes
-            ));
-        }
-        total_extracted = total_extracted.saturating_add(actual_size);
+        let buf = read_bounded_zip_entry(&mut zf, name, limits, remaining)?;
+        total_extracted = total_extracted.saturating_add(buf.len() as u64);
 
         let text = std::str::from_utf8(&buf).map_err(|e| {
             format!("[sync_target] security: zip state entry '{name}' is not valid UTF-8: {e}")
@@ -347,6 +330,33 @@ pub(crate) fn extract_whitelisted_state_files_from_zip_file(
     }
 
     Ok(select_state_bucket(buckets))
+}
+
+fn read_bounded_zip_entry(
+    reader: &mut dyn Read,
+    name: &str,
+    limits: ZipExtractLimits,
+    remaining: u64,
+) -> Result<Vec<u8>, String> {
+    let effective_limit = limits.max_file_bytes.min(remaining);
+    let mut buf = Vec::new();
+    std::io::Read::take(reader, effective_limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ctx_fmt(format_args!("[sync_target] read zip entry '{name}' failed"))?;
+    let actual_size = buf.len() as u64;
+    if actual_size > limits.max_file_bytes {
+        return Err(format!(
+            "[sync_target] security: zip entry '{name}' actual size exceeds single-file limit {}",
+            limits.max_file_bytes
+        ));
+    }
+    if actual_size > remaining {
+        return Err(format!(
+            "[sync_target] security: zip total extracted size exceeds limit {}",
+            limits.max_total_bytes
+        ));
+    }
+    Ok(buf)
 }
 
 fn stream_file_sha256_hex(path: &Path) -> Result<String, String> {

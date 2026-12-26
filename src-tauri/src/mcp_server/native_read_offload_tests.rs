@@ -1180,3 +1180,284 @@ async fn native_read_offload_covers_tiebreakers_walker_limits_volume_window_and_
         assert!(err.contains("符号链接"), "{err}");
     }
 }
+
+#[tokio::test]
+async fn native_read_offload_batch5_remaining_region_and_permission_branches() {
+    use super::{
+        chapter_order_key, fallback_ctx, includes_chapter_marker, parse_outline_chapter,
+        parse_outline_read_params, read_chapter_outline_direct_native,
+        read_frontmatter_chapter_number, select_outline_sources, to_outline_chapter_summary,
+        validate_and_resolve_project_root, validate_outline_filename_native, LoadedOutlineModel,
+        OutlineEnvelopeCtx, OutlineFileEntry, OutlineReadParams, OutlineWalker, MAX_CHAPTER_LIMIT,
+    };
+    use crate::mcp_server::registry::ToolError;
+
+    // 1. Additional bridge fallback phrases & PassToBridge with check_bridge_error=true
+    assert!(should_fallback_on_bridge_error("状态桥事件发送失败"));
+    assert!(should_fallback_on_bridge_error("状态桥请求被丢弃"));
+
+    let proj = TempProjectGuard::new("batch5-offload");
+    let bound_ctx = bound_headless_ctx(&proj.path_str(), None);
+    let pass_err = fallback_ctx(
+        &bound_ctx,
+        &StateQuery::new("draft-write"),
+        ToolError::internal("状态桥事件发送失败"),
+        true,
+    )
+    .await
+    .expect_err("PassToBridge must return original error");
+    assert!(pass_err.message.contains("状态桥事件发送失败"));
+
+    // 2. chapter_order_key u128 overflow + chapter-read empty path & clamping + dir named sub.md
+    assert_eq!(
+        chapter_order_key(&format!("ch{}.md", "9".repeat(45))),
+        u128::MAX
+    );
+    proj.write_rel("wiki/chapters/ch-1.md", "l1\nl2\nl3");
+    fs::create_dir_all(proj.path().join("wiki/chapters/sub.md")).expect("mkdir sub.md");
+    let listed = execute_native_read(&proj.path_str(), &StateQuery::new("chapter-list"), None)
+        .await
+        .expect("chapter-list skips directory named sub.md");
+    assert_eq!(listed["total"], json!(1));
+
+    assert!(execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", ""),
+        None
+    )
+    .await
+    .is_err());
+
+    let clamped_low = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "1").with_window(Some(0), Some(0)),
+        None,
+    )
+    .await
+    .expect("limit 0 clamped to 1");
+    assert_eq!(clamped_low["limit"], json!(1));
+    assert_eq!(clamped_low["content"], json!("l1"));
+
+    let clamped_high = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::with_path("chapter-read", "1").with_window(Some(999), Some(99_999)),
+        None,
+    )
+    .await
+    .expect("limit clamped to MAX and offset beyond EOF");
+    assert_eq!(clamped_high["limit"], json!(MAX_CHAPTER_LIMIT));
+    assert_eq!(clamped_high["content"], json!(""));
+    assert_eq!(clamped_high["truncated"], json!(false));
+
+    // 3. validate_outline_filename_native control chars & parse_outline_read_params edges
+    assert!(validate_outline_filename_native("a\x07.md").is_err());
+    assert!(validate_outline_filename_native("a/b.md").is_err());
+    assert!(validate_outline_filename_native("a\\b.md").is_err());
+
+    let from_null = parse_outline_read_params(Some(&Value::Null)).expect("null params ok");
+    assert!(from_null.filename.is_none());
+    let explicit_nulls = parse_outline_read_params(Some(&json!({
+        "filename": null,
+        "chapterNumber": null,
+        "window": null,
+        "volume": null,
+        "includeSummaryOnly": null,
+        "offset": null,
+        "limit": null
+    })))
+    .expect("explicit null fields ok");
+    assert!(!explicit_nulls.include_summary_only);
+
+    for bad_params in [
+        json!({ "filename": "a.md", "volume": 1 }),
+        json!({ "filename": "a.md", "window": 1 }),
+        json!({ "offset": 20_000_000 }),
+        json!({ "limit": 0 }),
+        json!({ "limit": 999_999 }),
+        json!({ "chapterNumber": 1, "window": 11 }),
+        json!({ "volume": 0 }),
+        json!({ "volume": 99_999 }),
+        json!({ "chapterNumber": "1" }),
+    ] {
+        assert!(
+            parse_outline_read_params(Some(&bad_params)).is_err(),
+            "expected err for {bad_params}"
+        );
+    }
+
+    // 4. select_outline_sources canonical-only and regular-only
+    let mk_entry = |name: &str| OutlineFileEntry {
+        name: name.to_string(),
+        display_path: format!("p/{name}"),
+        disk_path: proj.path().join(name),
+    };
+    assert_eq!(
+        select_outline_sources(vec![mk_entry("story-outline.md")]).len(),
+        1
+    );
+    assert_eq!(select_outline_sources(vec![mk_entry("arc-1.md")]).len(), 1);
+
+    // 5. parse_outline_chapter v1 existing string pov vs non-string pov + minimal summary defaults
+    let mut ch_with_pov = json!({ "chapter": 1, "title": "t", "pov": "林舟" });
+    let (_, parsed_keep) = parse_outline_chapter(&mut ch_with_pov, 1, true).expect("v1 keep pov");
+    assert_eq!(parsed_keep["pov"], json!("林舟"));
+    let mut ch_num_pov = json!({ "chapter": 2, "title": "t", "pov": 123 });
+    let (_, parsed_fix) = parse_outline_chapter(&mut ch_num_pov, 1, true).expect("v1 fix pov");
+    assert_eq!(parsed_fix["pov"], json!(""));
+
+    let min_summary = to_outline_chapter_summary(&json!({ "chapter": 1, "title": "t" }));
+    assert_eq!(min_summary["id"], json!(""));
+    assert_eq!(min_summary["volume"], json!(0));
+    assert_eq!(min_summary["goal"], json!(""));
+    assert_eq!(min_summary["entityCount"], json!(0));
+    assert_eq!(min_summary["foreshadowPlantCount"], json!(0));
+
+    // 6. Frontmatter & chapter marker edge cases
+    assert_eq!(
+        read_frontmatter_chapter_number("---\nno-colon-line\nchapter_number: '12'\n---\n"),
+        Some(12)
+    );
+    assert_eq!(
+        read_frontmatter_chapter_number("---\nchapter_number: abc\n---\n"),
+        None
+    );
+    assert_eq!(
+        read_frontmatter_chapter_number("---\nchapter_number: 9"),
+        Some(9)
+    );
+    assert!(includes_chapter_marker("第 12 章", 12));
+    assert!(includes_chapter_marker("subchapter 12 and chapter\t12", 12));
+    assert!(!includes_chapter_marker("chapter 99", 12));
+
+    // 7. OutlineWalker remaining==0, non-.md file skipped, missing direct outline entry, empty overview
+    proj.write_rel("wiki/outlines/notes.txt", "ignored");
+    proj.write_rel("wiki/outlines/a.md", "alpha");
+    proj.write_rel("wiki/outlines/b.md", "beta");
+    let verified = validate_and_resolve_project_root(&proj.path_str(), None).expect("verified");
+    let outlines_dir = verified.canon_root.join("wiki").join("outlines");
+    let mut zero_walker = OutlineWalker {
+        root: &verified,
+        remaining: 0,
+        out: Vec::new(),
+    };
+    zero_walker
+        .walk(&outlines_dir, "wiki/outlines", 0)
+        .expect("remaining=0 returns ok");
+    assert!(zero_walker.out.is_empty());
+
+    let mut all_walker = OutlineWalker {
+        root: &verified,
+        remaining: 10,
+        out: Vec::new(),
+    };
+    all_walker
+        .walk(&outlines_dir, "wiki/outlines", 0)
+        .expect("walk skips notes.txt");
+    assert_eq!(all_walker.out.len(), 2);
+
+    let missing_entry = OutlineFileEntry {
+        name: "vanished.md".to_string(),
+        display_path: "p/vanished.md".to_string(),
+        disk_path: verified.canon_root.join("wiki/outlines/vanished.md"),
+    };
+    assert_eq!(
+        read_chapter_outline_direct_native(&verified, std::slice::from_ref(&missing_entry), 1)
+            .expect("missing entry skipped"),
+        None
+    );
+
+    let empty_model = LoadedOutlineModel::default();
+    let env_ctx = OutlineEnvelopeCtx {
+        root: &verified,
+        model: &empty_model,
+        outline_files_json: Vec::new(),
+    };
+    let default_opts = OutlineReadParams {
+        chapter_number: None,
+        window: 0,
+        volume: None,
+        filename: None,
+        include_summary_only: false,
+        offset: 0,
+        limit: 50,
+    };
+    let ov_none = env_ctx
+        .overview_mode(&[], &default_opts)
+        .expect("overview without files");
+    assert!(ov_none["primaryMarkdown"].is_null());
+    let ov_missing = env_ctx
+        .overview_mode(&[missing_entry], &default_opts)
+        .expect("overview with vanished primary file");
+    assert!(ov_missing["primaryMarkdown"].is_null());
+
+    // 8. Unix-specific ENOTDIR, symlink-in-outlines, and chmod 0o000 read_dir/File::open errors
+    #[cfg(unix)]
+    {
+        use super::{inspect_contained_entry, list_chapters_native};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        struct ModeRestore(PathBuf, u32);
+        impl Drop for ModeRestore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+
+        // ENOTDIR on file/child hits inspect_contained_entry non-NotFound Err
+        let not_dir_target = verified
+            .canon_root
+            .join("wiki/outlines/a.md")
+            .join("child.md");
+        assert!(
+            inspect_contained_entry(&verified.canon_root, &not_dir_target, false, false).is_err()
+        );
+
+        // Symlink inside wiki/outlines is skipped cleanly by OutlineWalker (reject_symlink=false)
+        let outside = TempProjectGuard::new("batch5-out-sym");
+        outside.write_rel("ext.md", "external");
+        symlink(
+            outside.path().join("ext.md"),
+            verified.canon_root.join("wiki/outlines/sym-skip.md"),
+        )
+        .expect("symlink in outlines");
+        let mut sym_walker = OutlineWalker {
+            root: &verified,
+            remaining: 10,
+            out: Vec::new(),
+        };
+        sym_walker
+            .walk(&outlines_dir, "wiki/outlines", 0)
+            .expect("walker skips symlink");
+        assert_eq!(sym_walker.out.len(), 2);
+
+        // chmod 0o000 file -> read_safe_contained_file File::open Err (non-root probe)
+        let locked_file = verified.canon_root.join("wiki/outlines/locked.md");
+        fs::write(&locked_file, "secret").expect("write locked.md");
+        fs::set_permissions(&locked_file, fs::Permissions::from_mode(0o000)).expect("chmod file");
+        let _f_restore = ModeRestore(locked_file.clone(), 0o644);
+        if fs::File::open(&locked_file).is_err() {
+            assert!(read_safe_contained_file(&verified.canon_root, &locked_file).is_err());
+        }
+
+        // chmod 0o000 chapters dir -> list_chapters_native read_dir Err (non-root probe)
+        let ch_dir = verified.canon_root.join("wiki/chapters");
+        fs::set_permissions(&ch_dir, fs::Permissions::from_mode(0o000)).expect("chmod chapters");
+        let _ch_restore = ModeRestore(ch_dir.clone(), 0o755);
+        if fs::read_dir(&ch_dir).is_err() {
+            assert!(list_chapters_native(&verified).is_err());
+        }
+
+        // chmod 0o000 outlines dir -> OutlineWalker::walk read_dir Err (non-root probe)
+        fs::set_permissions(&outlines_dir, fs::Permissions::from_mode(0o000))
+            .expect("chmod outlines");
+        let _ol_restore = ModeRestore(outlines_dir.clone(), 0o755);
+        if fs::read_dir(&outlines_dir).is_err() {
+            let mut err_walker = OutlineWalker {
+                root: &verified,
+                remaining: 10,
+                out: Vec::new(),
+            };
+            assert!(err_walker.walk(&outlines_dir, "wiki/outlines", 0).is_err());
+        }
+    }
+}

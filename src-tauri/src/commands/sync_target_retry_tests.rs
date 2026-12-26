@@ -1442,3 +1442,289 @@ fn retry_policy_reqwest_errors_blocks_snapshot_edges_inspect_and_copy_dir() {
         hold.abort();
     });
 }
+
+#[test]
+fn sync_target_retry_batch5_tampered_zip_reqwest_and_unix_guards() {
+    // 1. validate_zip_entry_name trailing double slash & valid directory entry
+    assert!(validate_zip_entry_name("a//").is_err());
+    assert!(validate_zip_entry_name("dir/").is_ok());
+
+    // 2. classify_zip_state_entry reserved project segment & non-whitelisted state file
+    assert!(classify_zip_state_entry("projects/con/.novel/status.json").is_none());
+    assert!(classify_zip_state_entry("projects/ok/.novel/unlisted.json").is_none());
+
+    // 3. Tampered ZIP header fails zip read; read_bounded_zip_entry enforces both actual-size bounds
+    let tmp = TempTestDir::new("batch5-retry");
+    let bomb_path = tmp.root.join("tampered-size.zip");
+    let big_payload = format!(r#"{{"pad":"{}"}}"#, "x".repeat(80));
+    write_zip_entries(
+        &bomb_path,
+        &[(".novel/status.json", big_payload.as_bytes())],
+    );
+    let mut raw_zip = fs::read(&bomb_path).expect("read bomb zip");
+    let mut patched_local = false;
+    let mut patched_cd = false;
+    for i in 0..raw_zip.len().saturating_sub(28) {
+        if &raw_zip[i..i + 4] == b"PK\x03\x04" {
+            raw_zip[i + 22..i + 26].copy_from_slice(&4u32.to_le_bytes());
+            patched_local = true;
+        } else if &raw_zip[i..i + 4] == b"PK\x01\x02" {
+            raw_zip[i + 24..i + 28].copy_from_slice(&4u32.to_le_bytes());
+            patched_cd = true;
+        }
+    }
+    assert!(patched_local && patched_cd, "must patch both ZIP headers");
+    fs::write(&bomb_path, &raw_zip).expect("write tampered zip");
+
+    let err_tampered = extract_whitelisted_state_files_from_zip_file(
+        &bomb_path,
+        ZipExtractLimits {
+            max_entries: 16,
+            max_file_bytes: 32,
+            max_total_bytes: 1000,
+        },
+    )
+    .expect_err("tampered uncompressed size header must fail");
+    assert!(err_tampered.contains("read zip entry"), "{err_tampered}");
+
+    let err_actual_single = read_bounded_zip_entry(
+        &mut big_payload.as_bytes(),
+        ".novel/status.json",
+        ZipExtractLimits {
+            max_entries: 16,
+            max_file_bytes: 32,
+            max_total_bytes: 1000,
+        },
+        1000,
+    )
+    .expect_err("actual size > max_file_bytes must fail");
+    assert!(
+        err_actual_single.contains("actual size exceeds single-file limit"),
+        "{err_actual_single}"
+    );
+
+    let err_actual_total = read_bounded_zip_entry(
+        &mut big_payload.as_bytes(),
+        ".novel/status.json",
+        ZipExtractLimits {
+            max_entries: 16,
+            max_file_bytes: 100,
+            max_total_bytes: 20,
+        },
+        20,
+    )
+    .expect_err("actual size > remaining must fail");
+    assert!(
+        err_actual_total.contains("total extracted size exceeds limit"),
+        "{err_actual_total}"
+    );
+
+    // 4. extract_whitelisted_state_files_from_blocks rejects invalid block.hash segment
+    let blk_root = tmp.root.join("bad-hash-root");
+    fs::create_dir_all(blk_root.join(REMOTE_BLOCKS_DIR)).expect("mkdir blocks");
+    let bad_hash_manifest = archive::ArchiveManifest {
+        schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+        id: "0".repeat(64),
+        version: "2.51.0".into(),
+        created_at: "2026-12-25T00:00:00Z".into(),
+        blocks: vec![archive::BlockRef {
+            hash: "../evil".into(),
+            size: 10,
+        }],
+        content_digest: "0".repeat(64),
+    };
+    assert!(extract_whitelisted_state_files_from_blocks(
+        &blk_root,
+        &bad_hash_manifest,
+        false,
+        ZipExtractLimits::default(),
+    )
+    .is_err());
+
+    // 5. write_projected_state_files: protected .novel root & directory-at-target write failure
+    let mut valid_states = BTreeMap::new();
+    valid_states.insert("status.json".to_string(), br#"{"c":1}"#.to_vec());
+    let proj = tmp.root.join("proj-write");
+    fs::create_dir_all(proj.join(".novel")).expect("mkdir .novel");
+    assert!(write_projected_state_files(&proj, &proj.join(".novel"), &valid_states).is_err());
+    let snap_dir_conflict = proj.join(".novel/snapshots/remote-conflict");
+    fs::create_dir_all(snap_dir_conflict.join("status.json")).expect("mkdir status.json dir");
+    assert!(write_projected_state_files(&proj, &snap_dir_conflict, &valid_states).is_err());
+
+    // 6. is_retryable_reqwest_error: redirect -> false, decode -> false, body -> true
+    test_runtime().block_on(async {
+        let (ep_redir, _h1, j1) = spawn_scripted_http(vec![
+            (302, vec![("Location", "/a")], Vec::new()),
+            (302, vec![("Location", "/b")], Vec::new()),
+        ])
+        .await;
+        let redir_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::limited(1))
+            .build()
+            .unwrap();
+        let redir_err = redir_client
+            .get(format!("{ep_redir}/start"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(redir_err.is_redirect(), "{redir_err}");
+        assert!(!is_retryable_reqwest_error(&redir_err));
+        j1.abort();
+
+        let (ep_dec, _h2, j2) = spawn_scripted_http(vec![(
+            200,
+            vec![("Content-Type", "application/json")],
+            b"not-valid-json".to_vec(),
+        )])
+        .await;
+        let plain_client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let dec_err = plain_client
+            .get(format!("{ep_dec}/json"))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        assert!(dec_err.is_decode(), "{dec_err}");
+        assert!(!is_retryable_reqwest_error(&dec_err));
+        let _ = j2.await;
+
+        let (ep_status, _h3, j3) =
+            spawn_scripted_http(vec![(404, vec![], b"missing".to_vec())]).await;
+        let status_err = plain_client
+            .get(format!("{ep_status}/missing"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        assert!(status_err.is_status(), "{status_err}");
+        assert!(!is_retryable_reqwest_error(&status_err));
+        let _ = j3.await;
+    });
+
+    // 7. Unix symlink & chmod 0o000 guards across blocks/write_projected/snapshot/inspect/copy_dir
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        struct ModeRestore(PathBuf, u32);
+        impl Drop for ModeRestore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+
+        let good_zip = tmp.root.join("u-good.zip");
+        write_zip_entries(&good_zip, &[(".novel/status.json", br#"{"c":1}"#)]);
+        let good_bytes = fs::read(&good_zip).unwrap();
+        let good_hash = archive::block_hash(&good_bytes);
+        let good_manifest = archive::ArchiveManifest {
+            schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+            id: good_hash.clone(),
+            version: "2.51.0".into(),
+            created_at: "2026-12-25T00:00:00Z".into(),
+            blocks: vec![archive::BlockRef {
+                hash: good_hash.clone(),
+                size: good_bytes.len() as u64,
+            }],
+            content_digest: good_hash.clone(),
+        };
+
+        // Symlinked blocks/ dir
+        let sym_blks_root = tmp.root.join("u-sym-blks-root");
+        let real_blks = tmp.root.join("u-real-blks");
+        fs::create_dir_all(&sym_blks_root).unwrap();
+        fs::create_dir_all(&real_blks).unwrap();
+        symlink(&real_blks, sym_blks_root.join(REMOTE_BLOCKS_DIR)).unwrap();
+        assert!(extract_whitelisted_state_files_from_blocks(
+            &sym_blks_root,
+            &good_manifest,
+            false,
+            ZipExtractLimits::default(),
+        )
+        .is_err());
+
+        // Symlinked block file inside blocks/
+        let sym_blk_file_root = tmp.root.join("u-sym-blk-file-root");
+        fs::create_dir_all(sym_blk_file_root.join(REMOTE_BLOCKS_DIR)).unwrap();
+        symlink(
+            &good_zip,
+            sym_blk_file_root.join(REMOTE_BLOCKS_DIR).join(&good_hash),
+        )
+        .unwrap();
+        assert!(extract_whitelisted_state_files_from_blocks(
+            &sym_blk_file_root,
+            &good_manifest,
+            false,
+            ZipExtractLimits::default(),
+        )
+        .is_err());
+
+        // Symlinked snapshot_dir in write_projected_state_files
+        let real_snap = tmp.root.join("u-real-snap");
+        fs::create_dir_all(&real_snap).unwrap();
+        let sym_snap_link = proj.join(".novel/snapshots/remote-sym");
+        fs::create_dir_all(sym_snap_link.parent().unwrap()).unwrap();
+        symlink(&real_snap, &sym_snap_link).unwrap();
+        assert!(write_projected_state_files(&proj, &sym_snap_link, &valid_states).is_err());
+
+        // Symlinked ancestor dir in inspect_push_artifact
+        let real_art_dir = tmp.root.join("u-real-art");
+        fs::create_dir_all(&real_art_dir).unwrap();
+        fs::write(real_art_dir.join("a.zip"), b"z").unwrap();
+        let link_art_dir = proj.join("linked-exports");
+        symlink(&real_art_dir, &link_art_dir).unwrap();
+        assert!(inspect_push_artifact(&proj, &link_art_dir.join("a.zip")).is_err());
+
+        // Symlinked subdir in copy_dir destination
+        let c_src = tmp.root.join("u-c-src");
+        let c_dst = tmp.root.join("u-c-dst");
+        let c_real_sub = tmp.root.join("u-c-real-sub");
+        fs::create_dir_all(c_src.join("sub")).unwrap();
+        fs::write(c_src.join("sub/f.txt"), b"hi").unwrap();
+        fs::create_dir_all(&c_dst).unwrap();
+        fs::create_dir_all(&c_real_sub).unwrap();
+        symlink(&c_real_sub, c_dst.join("sub")).unwrap();
+        assert!(copy_dir(&c_src, &c_dst).is_err());
+
+        // chmod 0o000 unreadable files (guarded by non-root probe)
+        let ro_blk_root = tmp.root.join("u-ro-blk");
+        let ro_blk_path = ro_blk_root.join(REMOTE_BLOCKS_DIR).join(&good_hash);
+        fs::create_dir_all(ro_blk_path.parent().unwrap()).unwrap();
+        fs::write(&ro_blk_path, &good_bytes).unwrap();
+        fs::set_permissions(&ro_blk_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let _rb_guard = ModeRestore(ro_blk_path.clone(), 0o644);
+        if fs::File::open(&ro_blk_path).is_err() {
+            assert!(extract_whitelisted_state_files_from_blocks(
+                &ro_blk_root,
+                &good_manifest,
+                true,
+                ZipExtractLimits::default(),
+            )
+            .is_err());
+        }
+
+        let ro_snap = tmp.root.join("u-ro-snap");
+        fs::create_dir_all(ro_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+        let ro_manifest = ro_snap.join(REMOTE_MANIFEST_FILE);
+        fs::write(&ro_manifest, b"{}").unwrap();
+        fs::set_permissions(&ro_manifest, fs::Permissions::from_mode(0o000)).unwrap();
+        let _rm_guard = ModeRestore(ro_manifest.clone(), 0o644);
+        if fs::File::open(&ro_manifest).is_err() {
+            assert!(extract_state_files_from_remote_snapshot_dir(&ro_snap).is_err());
+        }
+
+        let ro_copy_src = tmp.root.join("u-ro-copy-src");
+        fs::create_dir_all(&ro_copy_src).unwrap();
+        let ro_src_file = ro_copy_src.join("secret.txt");
+        fs::write(&ro_src_file, b"abc").unwrap();
+        fs::set_permissions(&ro_src_file, fs::Permissions::from_mode(0o000)).unwrap();
+        let _rc_guard = ModeRestore(ro_src_file.clone(), 0o644);
+        if fs::File::open(&ro_src_file).is_err() {
+            assert!(copy_dir(&ro_copy_src, &tmp.root.join("u-ro-copy-dst")).is_err());
+        }
+    }
+}

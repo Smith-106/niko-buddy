@@ -2166,3 +2166,80 @@ fn mcp_server_set_port_write_failure_rollback_sync_warn_and_stopped_sync() {
         assert_eq!(res["port"], json!(port_b));
     });
 }
+
+#[test]
+fn mcp_server_commands_batch5_port_no_sync_write_errors_and_allowlist_edges() {
+    use crate::mcp_server::tools::McpControlBackend;
+    use tauri::Manager;
+
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault_guard = VaultStubGuard::install();
+    let _home = EnvHomeGuard::with_temp_home("cmd-batch5");
+    let (app, win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "cmd-batch5");
+    let _dir_cleanup = DirCleanup(app_data_dir.clone());
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    let pick_free_port = || -> u16 {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        l.local_addr().expect("local addr").port()
+    };
+    let port_a = pick_free_port();
+    let port_b = pick_free_port();
+    let port_file = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
+
+    // 1. Stopped write_persisted_port failure (port_file is a directory)
+    std::fs::create_dir_all(&port_file).expect("mkdir port_file blocker stopped");
+    assert!(invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_a })).is_err());
+    std::fs::remove_dir_all(&port_file).expect("rm port_file blocker stopped");
+
+    // 2. Start on port_a, then same-port write_persisted_port failure
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(port_a);
+    let started = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
+        .expect("start on port_a");
+    assert_eq!(started, json!(port_a));
+
+    std::fs::create_dir_all(&port_file).expect("mkdir port_file blocker same-port");
+    assert!(invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_a })).is_err());
+    std::fs::remove_dir_all(&port_file).expect("rm port_file blocker same-port");
+
+    // 3. Running switch with sync_antigravity = false via AppHandleMcpControlBackend
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
+        let res = backend
+            .set_port(port_b, false)
+            .await
+            .expect("switch port with sync_antigravity=false");
+        assert_eq!(res["port"], json!(port_b));
+        assert_eq!(res["antigravityConfigSynced"], json!(false));
+        tokio::time::sleep(Duration::from_millis(220)).await;
+    });
+
+    // 4. Clipper extension allowlist invalid ID rejected on remove; trusted root rejects system root
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_clipper_allowed_extensions_remove",
+        json!({ "extensionId": "not-a-valid-ext-id!" })
+    )
+    .is_err());
+    #[cfg(windows)]
+    let sys_root = r"C:\Windows";
+    #[cfg(not(windows))]
+    let sys_root = "/etc";
+    assert!(invoke_ipc_json(
+        &win,
+        "trusted_workspace_roots_add",
+        json!({ "path": sys_root })
+    )
+    .is_err());
+
+    app.state::<McpServerHandle>().stop();
+}
