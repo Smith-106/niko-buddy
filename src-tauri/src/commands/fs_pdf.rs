@@ -203,19 +203,18 @@ pub(crate) fn pdfium_candidate_paths() -> Vec<String> {
     v
 }
 
-fn bind_pdfium_with_fallback<T>(
+fn bind_pdfium_with_loader<T>(
     candidates: &[String],
-    bind_path: &mut dyn FnMut(&str) -> Result<T, String>,
-    bind_system: &mut dyn FnMut() -> Result<T, String>,
+    bind: &mut dyn FnMut(Option<&str>) -> Result<T, String>,
 ) -> Result<T, String> {
     for path in candidates {
-        if let Ok(instance) = bind_path(path) {
+        if let Ok(instance) = bind(Some(path)) {
             log::info!("[pdfium] loaded dynamic library from {path}");
             return Ok(instance);
         }
     }
     // Last resort: let the OS dynamic loader find it.
-    bind_system().map_err(|e| {
+    bind(None).map_err(|e| {
         format!(
             "Failed to locate Pdfium library. Tried: {} — and the system search path. Last error: {e}",
             if candidates.is_empty() {
@@ -227,31 +226,43 @@ fn bind_pdfium_with_fallback<T>(
     })
 }
 
+#[cfg(test)]
+fn bind_pdfium_with_fallback<T>(
+    candidates: &[String],
+    bind_path: &mut dyn FnMut(&str) -> Result<T, String>,
+    bind_system: &mut dyn FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    bind_pdfium_with_loader(candidates, &mut |opt| match opt {
+        Some(path) => bind_path(path),
+        None => bind_system(),
+    })
+}
+
+fn bind_pdfium_option(path: Option<&str>) -> Result<pdfium_render::prelude::Pdfium, String> {
+    use pdfium_render::prelude::*;
+    // 必须在 Pdfium::new(primary) 写入全局 BINDINGS 之前绑定只读 raw bindings，
+    // 否则 pdfium-render 0.9 会返回 PdfiumLibraryBindingsAlreadyInitialized；
+    // raw 永不调用 Pdfium::new 也永不 Drop（由进程级 static 持有）。
+    let (primary, raw) = match path {
+        Some(p) => (
+            Pdfium::bind_to_library(p).ctx_str()?,
+            Pdfium::bind_to_library(p).ok(),
+        ),
+        None => (
+            Pdfium::bind_to_system_library().ctx_str()?,
+            Pdfium::bind_to_system_library().ok(),
+        ),
+    };
+    let instance = Pdfium::new(primary);
+    let _ = PDFIUM_RAW_BINDINGS.set(raw);
+    Ok(instance)
+}
+
 pub(crate) fn pdfium() -> Result<&'static pdfium_render::prelude::Pdfium, String> {
     PDFIUM
         .get_or_init(|| {
-            use pdfium_render::prelude::*;
             let candidates = pdfium_candidate_paths();
-            bind_pdfium_with_fallback(
-                &candidates,
-                &mut |path| {
-                    let primary = Pdfium::bind_to_library(path).map_err(|e| e.to_string())?;
-                    // 必须在 Pdfium::new(primary) 写入全局 BINDINGS 之前绑定只读 raw bindings，
-                    // 否则 pdfium-render 0.9 会返回 PdfiumLibraryBindingsAlreadyInitialized；
-                    // raw 永不调用 Pdfium::new 也永不 Drop（由进程级 static 持有）。
-                    let raw = Pdfium::bind_to_library(path).ok();
-                    let instance = Pdfium::new(primary);
-                    let _ = PDFIUM_RAW_BINDINGS.set(raw);
-                    Ok(instance)
-                },
-                &mut || {
-                    let primary = Pdfium::bind_to_system_library().map_err(|e| e.to_string())?;
-                    let raw = Pdfium::bind_to_system_library().ok();
-                    let instance = Pdfium::new(primary);
-                    let _ = PDFIUM_RAW_BINDINGS.set(raw);
-                    Ok(instance)
-                },
-            )
+            bind_pdfium_with_loader(&candidates, &mut bind_pdfium_option)
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -264,10 +275,8 @@ struct RawDocGuard<'a> {
 
 impl Drop for RawDocGuard<'_> {
     fn drop(&mut self) {
-        if !self.doc.is_null() {
-            unsafe {
-                self.bindings.FPDF_CloseDocument(self.doc);
-            }
+        unsafe {
+            self.bindings.FPDF_CloseDocument(self.doc);
         }
     }
 }
@@ -279,10 +288,8 @@ struct RawPageGuard<'a> {
 
 impl Drop for RawPageGuard<'_> {
     fn drop(&mut self) {
-        if !self.page.is_null() {
-            unsafe {
-                self.bindings.FPDF_ClosePage(self.page);
-            }
+        unsafe {
+            self.bindings.FPDF_ClosePage(self.page);
         }
     }
 }
@@ -294,10 +301,8 @@ struct RawTextPageGuard<'a> {
 
 impl Drop for RawTextPageGuard<'_> {
     fn drop(&mut self) {
-        if !self.text_page.is_null() {
-            unsafe {
-                self.bindings.FPDFText_ClosePage(self.text_page);
-            }
+        unsafe {
+            self.bindings.FPDFText_ClosePage(self.text_page);
         }
     }
 }

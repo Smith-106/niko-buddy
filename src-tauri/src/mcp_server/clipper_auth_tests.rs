@@ -267,9 +267,47 @@ fn clipper_live_auth_and_server_state_rotation_grace_and_sync() {
         .as_mut()
         .unwrap()
         .clipper = None;
+    assert_eq!(
+        state2.authenticate_clipper(Some("Bearer clip-first"), Instant::now()),
+        None
+    );
+    assert!(!state2.is_clipper_extension_origin_allowed("chrome-extension://1111222233334444"));
+    state2.sync_clipper_allowed_extensions(vec!["1111222233334444".to_string()]);
     state2.rotate_clipper_token_in_place("clip-second".to_string(), 0);
     assert_eq!(
         state2.authenticate_clipper(Some("Bearer clip-second"), Instant::now()),
         Some(false)
     );
+
+    // rotate_token with whitespace previous token and grace_secs > 0 sets previous_token = None
+    let mut blank_live = ClipperLiveAuth::new("   ".to_string(), Arc::clone(&allowlist));
+    blank_live.rotate_token("clip-nonblank".to_string(), 60);
+    assert_eq!(
+        blank_live.verify_authorization(Some("Bearer    "), Instant::now()),
+        None
+    );
+    assert_eq!(
+        blank_live.verify_authorization(Some("Bearer clip-nonblank"), Instant::now()),
+        Some(false)
+    );
+
+    // Builtin allowlist helper covers match & mismatch branches
+    let empty_al = ClipperExtensionAllowlist::in_memory();
+    assert!(empty_al.is_allowed_id_with_builtins("aaaabbbbccccdddd", &["AAAABBBBCCCCDDDD"]));
+    assert!(!empty_al.is_allowed_id_with_builtins("eeeeffff00001111", &["AAAABBBBCCCCDDDD"]));
+
+    // persist_ids_atomic / add_id / remove_id propagate create_dir_all ENOTDIR failure
+    let tmp_err_dir = std::env::temp_dir().join(format!(
+        "nb-clipper-auth-enotdir-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp_err_dir).expect("create tmp dir");
+    let blocker = tmp_err_dir.join("plain-file");
+    fs::write(&blocker, b"x").expect("write blocker");
+    let blocked_allowlist =
+        ClipperExtensionAllowlist::load_from_file(blocker.join("allowlist.json"));
+    assert!(!blocked_allowlist.is_load_failed());
+    assert!(blocked_allowlist.add_id("aaaabbbbccccdddd").is_err());
+    assert!(blocked_allowlist.remove_id("aaaabbbbccccdddd").is_err());
+    let _ = fs::remove_dir_all(&tmp_err_dir);
 }

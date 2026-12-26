@@ -367,13 +367,13 @@ const MAX_LOGIN_SHELL_STDOUT_BYTES: usize = 64 * 1024;
 pub(crate) async fn child_path_env() -> Option<String> {
     let shell_path = tokio::task::spawn_blocking(|| {
         let cache = RESOLVED_SHELL_PATH.get_or_init(|| Mutex::new(None));
-        if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(cached) = crate::err_ctx::lock_recover(cache).clone() {
             return Some(cached);
         }
         // RS-08：仅缓存成功结果，防止瞬态超时被永久固化为 None。
         let resolved = login_shell_path(LOGIN_SHELL_PATH_TIMEOUT);
         if let Some(ref path) = resolved {
-            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+            *crate::err_ctx::lock_recover(cache) = Some(path.clone());
         }
         resolved
     })

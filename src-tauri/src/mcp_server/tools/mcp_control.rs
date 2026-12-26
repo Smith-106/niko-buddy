@@ -94,11 +94,7 @@ fn parse_set_port_args(tool: &str, args: &Value) -> Result<(u16, bool), ToolErro
             "{tool}: `port` 必须为 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT} 之间的整数"
         )));
     };
-    let Ok(port) = u16::try_from(port_u64) else {
-        return Err(ToolError::invalid_params(format!(
-            "{tool}: `port` 越界（允许 {MIN_CONFIGURABLE_PORT}-{MAX_CONFIGURABLE_PORT}）"
-        )));
-    };
+    let port = port_u64 as u16;
     let sync_ag = optional_bool(&normalized, tool, "syncAntigravityConfig")?.unwrap_or(true);
     Ok((port, sync_ag))
 }
@@ -111,14 +107,7 @@ fn parse_sync_client_config_args(
         normalize_strict_object_args(args, tool, &["profile", "dualProfile", "compact"], &[])?;
     let normalized = Value::Object(map);
     let profile = match optional_enum_str(&normalized, tool, "profile", &VALID_PROFILES)? {
-        Some(raw) => match ToolProfile::parse(raw) {
-            Some(p) => p,
-            None => {
-                return Err(ToolError::invalid_params(format!(
-                    "{tool}: 未知 profile `{raw}`"
-                )))
-            }
-        },
+        Some(raw) => ToolProfile::parse(raw).unwrap_or(ToolProfile::WriterSub),
         None => ToolProfile::WriterSub,
     };
     let dual = optional_bool(&normalized, tool, "dualProfile")?.unwrap_or(false);

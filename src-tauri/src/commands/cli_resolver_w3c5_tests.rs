@@ -364,6 +364,48 @@ mod unix_w3c5 {
         );
         std::env::set_var("SHELL", &noisy);
         assert_eq!(login_shell_path(Duration::from_secs(2)), None);
+
+        // 5. CurDir ('.') component normalization + non-temp symlink escaping into temp_dir under reject_direct_temp_dir=false.
+        let curdir_path = safe_bin.join(".").join(&tool_name);
+        assert!(path_is_inside_dir(&curdir_path, &safe_bin));
+
+        let non_temp_base = [
+            std::path::PathBuf::from("/var/tmp"),
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default(),
+        ]
+        .into_iter()
+        .find(|cand| {
+            !cand.as_os_str().is_empty()
+                && cand.is_dir()
+                && !is_path_in_temp_dir(cand)
+                && std::env::current_dir()
+                    .map(|cwd| !path_is_inside_dir(cand, &cwd))
+                    .unwrap_or(true)
+        });
+        if let Some(base) = non_temp_base {
+            let link_path = base.join(format!(
+                "nb-cli-res-escape-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            struct FileGuard(std::path::PathBuf);
+            impl Drop for FileGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_file(&self.0);
+                }
+            }
+            if std::os::unix::fs::symlink(&real_tool, &link_path).is_ok() {
+                let _guard = FileGuard(link_path.clone());
+                let esc_err =
+                    validate_resolved_cli_binary_with_policy(&link_path, None, false, false)
+                        .expect_err("non-temp symlink escaping into temp_dir must fail");
+                assert!(
+                    esc_err.contains("escaping into temporary directory"),
+                    "got: {esc_err}"
+                );
+            }
+        }
     }
 }
 

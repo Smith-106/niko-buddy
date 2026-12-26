@@ -618,4 +618,16 @@ fn w3c10_protected_dir_and_sensitive_path_edge_branches() {
         NormComponent::Normal("foo".to_string()),
     ];
     assert!(assert_not_sensitive_system_or_credential_dir(&win_prefix_no_root, "c:foo").is_ok());
+
+    #[cfg(unix)]
+    {
+        // ENOTDIR under a regular file triggers non-NotFound symlink_metadata error in is_path_or_existing_ancestor_trusted.
+        let file_blocker = tmp.path().join("blocker-file");
+        fs::write(&file_blocker, b"x").expect("write file_blocker");
+        let store = TrustedWorkspacesStore::in_memory();
+        let err = store
+            .is_path_or_existing_ancestor_trusted(file_blocker.join("child"))
+            .expect_err("ENOTDIR ancestor must error");
+        assert!(err.contains("Failed to inspect ancestor path"), "{err}");
+    }
 }

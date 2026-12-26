@@ -348,3 +348,66 @@ fn w3c10_apply_with_corrupt_projection_status_sets_updated_false() {
     assert_eq!(report.applied, vec!["book/c1.md".to_string()]);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "omega beta\n");
 }
+
+#[tokio::test]
+async fn w4_batch_replace_api_scope_and_validation_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = TempRoot::new("w4-api-errors");
+    let root_str = tmp.0.to_string_lossy().into_owned();
+    let rule = ReplaceRule {
+        find: "a".to_string(),
+        replace: "b".to_string(),
+        case_sensitive: true,
+    };
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp");
+
+    // 1) > MAX_FILES_PER_BATCH files rejected by both api::batch_replace_preview and apply
+    let too_many: Vec<String> = (0..=MAX_FILES_PER_BATCH)
+        .map(|i| format!("book/c{i}.md"))
+        .collect();
+    let err_prev_many =
+        api::batch_replace_preview(root_str.clone(), too_many.clone(), rule.clone())
+            .await
+            .expect_err("too many files must fail preview");
+    assert!(
+        err_prev_many.contains("file limit")
+            || err_prev_many.contains("200")
+            || err_prev_many.contains("201"),
+        "{err_prev_many}"
+    );
+
+    let err_apply_many = api::batch_replace_apply(root_str.clone(), too_many, rule.clone())
+        .await
+        .expect_err("too many files must fail apply");
+    assert!(!err_apply_many.is_empty());
+
+    // 2) Invalid relative path traversal rejected in assert_targets_within_scope
+    let err_bad_rel = api::batch_replace_preview(
+        root_str.clone(),
+        vec!["../escape.md".to_string()],
+        rule.clone(),
+    )
+    .await
+    .expect_err("traversal must fail");
+    assert!(!err_bad_rel.is_empty());
+
+    let err_bad_rel_apply =
+        api::batch_replace_apply(root_str.clone(), vec!["../escape.md".to_string()], rule)
+            .await
+            .expect_err("traversal apply must fail");
+    assert!(!err_bad_rel_apply.is_empty());
+
+    // 3) Inner batch_replace_preview error (empty find) propagates via api::batch_replace_preview
+    let empty_rule = ReplaceRule {
+        find: String::new(),
+        replace: "b".to_string(),
+        case_sensitive: true,
+    };
+    let err_empty_find =
+        api::batch_replace_preview(root_str, vec!["book/c1.md".to_string()], empty_rule)
+            .await
+            .expect_err("empty find must fail preview");
+    assert!(!err_empty_find.is_empty());
+}

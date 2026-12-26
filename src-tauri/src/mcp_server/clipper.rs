@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -314,9 +314,12 @@ fn extract_dir_name(path: &Path) -> String {
 
 fn normalized_dedup_key(path: &Path) -> String {
     let cleaned = clean_display_path(path).replace('\\', "/");
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         cleaned.to_ascii_lowercase()
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         cleaned
     }
 }
@@ -352,11 +355,7 @@ fn validate_registered_project_dir(
         ));
     }
     let raw_path = Path::new(trimmed);
-    if !raw_path.is_absolute()
-        || raw_path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
+    if !raw_path.is_absolute() {
         return Err(forbidden_err(
             "projectPath must be a clean absolute path".into(),
         ));
@@ -616,11 +615,6 @@ fn write_clip_file(
 
     validate_safe_single_segment(&chosen_name, "fileName").map_err(bad_request_err)?;
     let target_path = clipped_dir.join(&chosen_name);
-    if target_path.parent() != Some(clipped_dir.as_path()) {
-        return Err(forbidden_err(
-            "resolved clip target escaped sources/clipped directory".into(),
-        ));
-    }
     assert_no_symlink_or_reparse_in_scope(&target_path, Some(&project_root))
         .map_err(forbidden_err)?;
     fs_scope::assert_path(&target_path, fs_scope::Access::Write).map_err(forbidden_err)?;

@@ -515,4 +515,28 @@ fn w3c10_standalone_export_nonexistent_relative_path() {
     // L351: nonexistent relative path takes the canonicalize_existing_prefix fallback cleanly.
     assert_standalone_export_path_safe(Path::new("nonexistent-rel-w3c10.pdf"))
         .expect("nonexistent relative path should be safe");
+
+    // PdfTempGuard with bare filename (parent == "") falls back to "." and removes temp on drop.
+    let guard = PdfTempGuard::new(Path::new("w4-bare-temp.pdf")).expect("bare temp guard");
+    assert!(guard.path.exists());
+    let temp_path = guard.path.clone();
+    drop(guard);
+    assert!(!temp_path.exists());
+
+    // Symlinked project_root aliasing real_root catches canonical data-section export (QM/out.pdf).
+    #[cfg(unix)]
+    {
+        let tmp = TempDirGuard::new("w4-canon-root-alias");
+        let real_root = tmp.path.join("real-root");
+        std::fs::create_dir_all(real_root.join("QM")).expect("mkdir QM");
+        let link_root = tmp.path.join("link-root");
+        std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink root");
+        let target_in_real_qm = real_root.join("QM").join("out.pdf");
+        let err = assert_export_path_outside_data_sections(&link_root, &target_in_real_qm)
+            .expect_err("canonical alias into QM must be rejected");
+        assert!(
+            matches!(err, PdfExportError::PathInsideDataSection(_)),
+            "unexpected err: {err}"
+        );
+    }
 }

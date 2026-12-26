@@ -398,9 +398,8 @@ fn delete_path_locked_with_ops_and_check(
     ops: &mut DeleteRetryOps<'_>,
     check_target: DeleteTargetChecker<'_>,
 ) -> Result<(), String> {
-    let mut last_err: Option<std::io::Error> = None;
-    let mut was_dir = false;
-    for attempt in 0..4 {
+    let mut attempt = 0usize;
+    loop {
         let peek_is_dir = (ops.peek_is_dir)(p);
         let mut mutation_guard = if peek_is_dir {
             DeleteLockGuard::Global {
@@ -445,7 +444,6 @@ fn delete_path_locked_with_ops_and_check(
                 }
             };
         }
-        was_dir = is_dir;
         let result = if is_dir {
             (ops.remove_dir_all)(p)
         } else {
@@ -464,22 +462,14 @@ fn delete_path_locked_with_ops_and_check(
             }
             Err(err) if attempt < 3 && (ops.is_transient)(&err) => {
                 drop(mutation_guard);
-                last_err = Some(err);
                 (ops.sleep)(Duration::from_millis(250 * (1_u64 << attempt)));
+                attempt += 1;
             }
             Err(err) => {
                 let kind = if is_dir { "directory" } else { "file" };
                 return Err(format!("Failed to delete {kind} '{}': {}", path_label, err));
             }
         }
-    }
-    let kind = if was_dir { "directory" } else { "file" };
-    match last_err {
-        Some(err) => Err(format!("Failed to delete {kind} '{}': {}", path_label, err)),
-        None => Err(format!(
-            "Failed to delete {kind} '{}': delete failed",
-            path_label
-        )),
     }
 }
 

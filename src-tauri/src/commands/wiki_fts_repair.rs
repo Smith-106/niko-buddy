@@ -60,17 +60,13 @@ pub(super) fn is_sqlite_corruption_error(msg: &str) -> bool {
         || lower.contains("malformed")
 }
 
-pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String> {
-    let mut stmt = conn
-        .prepare("PRAGMA quick_check(1)")
-        .ctx("SQLite 完整性校验准备失败")?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .ctx("SQLite 完整性校验执行失败")?;
+fn evaluate_quick_check_rows(
+    rows: &mut dyn Iterator<Item = Result<String, String>>,
+) -> Result<(), String> {
     let mut issues = Vec::new();
     let mut row_count = 0usize;
     for item in rows {
-        let val = item.ctx("SQLite 完整性校验读取结果失败")?;
+        let val = item?;
         row_count += 1;
         if !val.eq_ignore_ascii_case("ok") {
             issues.push(val);
@@ -90,8 +86,28 @@ pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String>
     Ok(())
 }
 
+pub(super) fn verify_sqlite_quick_check(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA quick_check(1)")
+        .ctx("SQLite 完整性校验准备失败")?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .ctx("SQLite 完整性校验执行失败")?;
+    let mut mapped = rows.map(|item| item.ctx("SQLite 完整性校验读取结果失败"));
+    evaluate_quick_check_rows(&mut mapped)
+}
+
+fn current_epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 pub(super) fn quarantine_corrupt_wiki_fts_files(db_path: &Path) -> Result<Option<PathBuf>, String> {
-    quarantine_corrupt_wiki_fts_files_dyn(db_path, &mut |src, dst| fs::rename(src, dst))
+    quarantine_corrupt_wiki_fts_files_dyn(db_path, current_epoch_ms(), &mut |src, dst| {
+        fs::rename(src, dst)
+    })
 }
 
 fn is_windows_sharing_retryable(err: &std::io::Error) -> bool {
@@ -151,11 +167,24 @@ pub(super) fn quarantine_corrupt_wiki_fts_files_with<F>(
 where
     F: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
-    quarantine_corrupt_wiki_fts_files_dyn(db_path, &mut rename_fn)
+    quarantine_corrupt_wiki_fts_files_dyn(db_path, current_epoch_ms(), &mut rename_fn)
+}
+
+#[cfg(test)]
+pub(super) fn quarantine_corrupt_wiki_fts_files_at_epoch<F>(
+    db_path: &Path,
+    epoch_ms: u128,
+    mut rename_fn: F,
+) -> Result<Option<PathBuf>, String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    quarantine_corrupt_wiki_fts_files_dyn(db_path, epoch_ms, &mut rename_fn)
 }
 
 fn quarantine_corrupt_wiki_fts_files_dyn(
     db_path: &Path,
+    epoch_ms: u128,
     rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Option<PathBuf>, String> {
     let lock_key = wiki_fts_lock_key(db_path);
@@ -180,10 +209,7 @@ fn quarantine_corrupt_wiki_fts_files_dyn(
         ));
     }
 
-    let parent = db_path.parent().ok_or_fmt(format_args!(
-        "wiki-fts 数据库路径缺少父目录: {}",
-        db_path.display()
-    ))?;
+    let parent = db_path.parent().unwrap_or(Path::new(""));
     let file_name = db_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -191,11 +217,6 @@ fn quarantine_corrupt_wiki_fts_files_dyn(
             "wiki-fts 数据库文件名无效: {}",
             db_path.display()
         ))?;
-
-    let epoch_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
 
     let mut suffix = format!("corrupt-{epoch_ms}");
     let mut candidate = parent.join(format!("{file_name}.{suffix}"));
@@ -267,6 +288,13 @@ fn try_open_and_verify_write_connection(db_path: &Path) -> Result<Connection, St
     Ok(conn)
 }
 
+fn quarantine_and_reopen_clean(db_path: &Path) -> Result<Connection, String> {
+    let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
+    let fresh = init_write_connection(db_path)?;
+    verify_sqlite_quick_check(&fresh)?;
+    Ok(fresh)
+}
+
 pub(super) fn open_write_connection_with_self_heal(
     db_path: &Path,
 ) -> Result<(Connection, bool), String> {
@@ -274,9 +302,7 @@ pub(super) fn open_write_connection_with_self_heal(
         log::warn!(
             "[wiki-fts] detected corrupt SQLite header before open; quarantining DB and sidecars"
         );
-        let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
-        let fresh = init_write_connection(db_path)?;
-        verify_sqlite_quick_check(&fresh)?;
+        let fresh = quarantine_and_reopen_clean(db_path)?;
         return Ok((fresh, true));
     }
 
@@ -286,9 +312,7 @@ pub(super) fn open_write_connection_with_self_heal(
             log::warn!(
                 "[wiki-fts] detected SQLite corruption on open/quick_check ({err}); quarantining and recreating clean DB"
             );
-            let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
-            let fresh = init_write_connection(db_path)?;
-            verify_sqlite_quick_check(&fresh)?;
+            let fresh = quarantine_and_reopen_clean(db_path)?;
             Ok((fresh, true))
         }
         Err(err) => Err(err),
@@ -308,9 +332,7 @@ fn run_with_self_heal_dyn(
             log::warn!(
                 "[wiki-fts] {op_name} failed with SQLite corruption ({err}); quarantining and retrying once"
             );
-            let _ = quarantine_corrupt_wiki_fts_files(db_path)?;
-            let mut fresh = init_write_connection(db_path)?;
-            verify_sqlite_quick_check(&fresh)?;
+            let mut fresh = quarantine_and_reopen_clean(db_path)?;
             op(&mut fresh)?;
             Ok(true)
         }

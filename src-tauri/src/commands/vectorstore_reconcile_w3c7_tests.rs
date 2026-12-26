@@ -91,3 +91,169 @@ async fn w3c7_corrupt_data_files_propagate_all_scan_stream_collect_errors() {
 
     crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
 }
+
+#[tokio::test]
+async fn w4_startup_reconcile_classification_rescan_and_empty_table_paths() {
+    let mut expected_indexes: HashMap<String, HashSet<u32>> = HashMap::new();
+    expected_indexes.insert("p-ok".into(), HashSet::from([0u32]));
+    expected_indexes.insert("p-dup".into(), HashSet::from([0u32]));
+    expected_indexes.insert("p-miss".into(), HashSet::from([0u32, 1u32]));
+    expected_indexes.insert("p-absent".into(), HashSet::from([0u32]));
+
+    let mut actual_scans: HashMap<String, PageChunkScan> = HashMap::new();
+    actual_scans.insert(
+        "p-ok".into(),
+        PageChunkScan {
+            total_rows: 1,
+            unique_indexes: HashSet::from([0u32]),
+        },
+    );
+    actual_scans.insert(
+        "p-dup".into(),
+        PageChunkScan {
+            total_rows: 1,
+            unique_indexes: HashSet::from([0u32]),
+        },
+    );
+    actual_scans.insert(
+        "p-miss".into(),
+        PageChunkScan {
+            total_rows: 1,
+            unique_indexes: HashSet::from([0u32]),
+        },
+    );
+    actual_scans.insert(
+        "community:exempt".into(),
+        PageChunkScan {
+            total_rows: 1,
+            unique_indexes: HashSet::from([0u32]),
+        },
+    );
+    actual_scans.insert(
+        "stale-del".into(),
+        PageChunkScan {
+            total_rows: 1,
+            unique_indexes: HashSet::from([0u32]),
+        },
+    );
+
+    // 1) mid_scan_mutation = true (total_rows != scanned_total) collects rescan_pages.
+    let mut re_prov = HashSet::new();
+    let mut deletes = Vec::new();
+    let mut unchanged = Vec::new();
+    let classified = classify_startup_page_scans(
+        &expected_indexes,
+        &actual_scans,
+        99,
+        5,
+        &mut re_prov,
+        &mut deletes,
+        &mut unchanged,
+    );
+    assert!(!classified.fast_path_ok);
+    assert!(re_prov.contains("p-absent"));
+    assert_eq!(deletes, vec!["stale-del".to_string()]);
+    assert!(unchanged.contains(&"community:exempt".to_string()));
+    assert_eq!(classified.rescan_pages.len(), 3);
+
+    // 2) apply_rescan_actual_chunks exercises unchanged, duplicate-pair re-provision, reupsert, and upsert.
+    let expected_ids = vec![
+        ExpectedChunk {
+            page_id: "p-ok".into(),
+            chunk_index: 0,
+        },
+        ExpectedChunk {
+            page_id: "p-dup".into(),
+            chunk_index: 0,
+        },
+        ExpectedChunk {
+            page_id: "p-miss".into(),
+            chunk_index: 0,
+        },
+        ExpectedChunk {
+            page_id: "p-miss".into(),
+            chunk_index: 1,
+        },
+        ExpectedChunk {
+            page_id: "p-extra".into(),
+            chunk_index: 0,
+        },
+    ];
+    let mismatch_actual = vec![
+        ActualChunk {
+            page_id: "p-ok".into(),
+            chunk_index: 0,
+        },
+        ActualChunk {
+            page_id: "p-dup".into(),
+            chunk_index: 0,
+        },
+        ActualChunk {
+            page_id: "p-dup".into(),
+            chunk_index: 0,
+        },
+        ActualChunk {
+            page_id: "p-miss".into(),
+            chunk_index: 0,
+        },
+        ActualChunk {
+            page_id: "p-extra".into(),
+            chunk_index: 0,
+        },
+        ActualChunk {
+            page_id: "p-extra".into(),
+            chunk_index: 5,
+        },
+    ];
+    let mut rescan_list = classified.rescan_pages.clone();
+    rescan_list.push("p-extra".into());
+    apply_rescan_actual_chunks(
+        &expected_ids,
+        &rescan_list,
+        &mismatch_actual,
+        &mut unchanged,
+        &mut re_prov,
+    );
+    assert!(unchanged.contains(&"p-ok".to_string()));
+    assert!(!unchanged.contains(&"p-dup".to_string()));
+    assert!(re_prov.contains("p-dup"));
+    assert!(re_prov.contains("p-miss"));
+    assert!(re_prov.contains("p-extra"));
+
+    // 3) build_startup_reconcile_workset with missing table and empty (0-row) table.
+    let dir = DirGuard::new("empty-workset");
+    let pp = dir.0.to_string_lossy().into_owned();
+    let expected_input = vec![ExpectedChunkInput {
+        page_id: "p1".into(),
+        chunk_index: 0,
+        chunk_text: "hello".into(),
+        heading_path: String::new(),
+        embedding: vec![0.0; 4],
+    }];
+    let missing_ws = build_startup_reconcile_workset(&pp, expected_input.clone())
+        .await
+        .expect("missing table workset ok");
+    assert!(missing_ws.re_provision_pages.contains("p1"));
+
+    let db = crate::commands::vectorstore_ann::get_or_connect_db(&pp)
+        .await
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+    ]));
+    let empty_batch = RecordBatch::new_empty(schema);
+    let _tbl = db
+        .create_table(
+            crate::commands::vectorstore_lancedb::TABLE_V2,
+            vec![empty_batch],
+        )
+        .execute()
+        .await
+        .unwrap();
+    let zero_ws = build_startup_reconcile_workset(&pp, expected_input)
+        .await
+        .expect("zero-row table workset ok");
+    assert!(zero_ws.re_provision_pages.contains("p1"));
+    crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+}

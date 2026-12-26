@@ -459,6 +459,7 @@ async fn w3c4_remote_credential_cache_eviction_and_vault_token_guards() {
 async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
     use tokio::io::AsyncWriteExt;
 
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
     clear_remote_credential_cache();
 
@@ -1319,4 +1320,176 @@ async fn air_gap_blocks_non_loopback_mcp_remote_http_and_allows_loopback() {
         matches!(err_pub_msg, McpError::Transport(ref m) if m.contains("[SEC-AIRGAP]")),
         "got: {err_pub_msg:?}"
     );
+}
+
+#[tokio::test]
+async fn w4_legacy_sse_reconnect_ok_accepted_response_and_large_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let hold = std::sync::Arc::new(tokio::sync::Notify::new());
+    let hold_srv = std::sync::Arc::clone(&hold);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let mut sse_hits = 0usize;
+        for _ in 0..5usize {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut req_buf = [0u8; 2048];
+            let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut req_buf))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(0);
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+            let first_line = req.lines().next().unwrap_or_default().to_string();
+            if first_line.starts_with("GET /sse ") {
+                sse_hits += 1;
+                if sse_hits == 1 {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg1\n\n",
+                        )
+                        .await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let _ = s.shutdown().await;
+                } else {
+                    let hold_inner = std::sync::Arc::clone(&hold_srv);
+                    tokio::spawn(async move {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg2\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":102,\"result\":{\"ok\":true}}\n\n",
+                            )
+                            .await;
+                        let _ = s.flush().await;
+                        hold_inner.notified().await;
+                        let _ = s.shutdown().await;
+                    });
+                }
+            } else if first_line.starts_with("GET /accepted") {
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s.shutdown().await;
+            } else if first_line.starts_with("GET /large") {
+                let payload = "x".repeat(70 * 1024);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sse_url = format!("http://127.0.0.1:{port}/sse");
+    let plan = RemoteRequestPlan {
+        server_id: "w4-legacy-ok".into(),
+        project_key: Some("w4-proj".into()),
+        transport: "sse".into(),
+        endpoint: sse_url.clone(),
+        message_endpoint: Some(format!("http://127.0.0.1:{port}/msg1")),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 3_000,
+        max_response_bytes: 128 * 1024,
+        body: r#"{"jsonrpc":"2.0","id":101,"method":"initialize"}"#.into(),
+        ..Default::default()
+    };
+    let key = crate::mcp_remote_sse::legacy_stream_key(&plan);
+    crate::mcp_remote_sse::open_legacy_sse_session(
+        &key, &client, &sse_url, None, None, true, true, 8192,
+    )
+    .await
+    .expect("open initial sse");
+    for _ in 0..100 {
+        if crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(&key) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(
+        &key
+    ));
+
+    // 1) ensure_legacy_sse_before_post reconnects and returns Ok(Some(discovered)).
+    let discovered = ensure_legacy_sse_before_post(&key, &plan, None, "2024-11-05", true, true)
+        .await
+        .expect("reconnect should succeed");
+    assert_eq!(
+        discovered.as_deref(),
+        Some(format!("http://127.0.0.1:{port}/msg2").as_str())
+    );
+
+    // 2) resolve_accepted_response waits on legacy SSE for both initialize=true and initialize=false.
+    let accepted_url = format!("http://127.0.0.1:{port}/accepted");
+    let r1 = client
+        .get(&accepted_url)
+        .send()
+        .await
+        .expect("get accepted 1");
+    let id1 = serde_json::json!(101);
+    let out1 = resolve_accepted_response(
+        reqwest::StatusCode::ACCEPTED,
+        r1,
+        &key,
+        &plan,
+        Some(&id1),
+        true,
+        Some("sid-1".into()),
+        discovered.clone(),
+    )
+    .await
+    .expect("resolve accepted init");
+    assert_eq!(
+        out1.negotiated_protocol_version.as_deref(),
+        Some("2025-03-26")
+    );
+
+    let r2 = client
+        .get(&accepted_url)
+        .send()
+        .await
+        .expect("get accepted 2");
+    let id2 = serde_json::json!(102);
+    let out2 = resolve_accepted_response(
+        reqwest::StatusCode::ACCEPTED,
+        r2,
+        &key,
+        &plan,
+        Some(&id2),
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("resolve accepted non-init");
+    assert!(out2.negotiated_protocol_version.is_none());
+    assert!(out2.body.contains("\"ok\":true"));
+
+    // 3) read_http_response_body clamps Content-Length > 64 KiB cleanly.
+    let large_resp = client
+        .get(format!("http://127.0.0.1:{port}/large"))
+        .send()
+        .await
+        .expect("get large");
+    let large_body = read_http_response_body(large_resp, 128 * 1024)
+        .await
+        .expect("read large body");
+    assert_eq!(large_body.len(), 70 * 1024);
+
+    hold.notify_waiters();
+    crate::mcp_remote_sse::close_legacy_sse_stream(&key);
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .expect("mock server done")
+        .unwrap();
 }

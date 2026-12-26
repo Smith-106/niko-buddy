@@ -596,3 +596,104 @@ fn w3c9_windows_prepare_registration_path_resolved_qm_gate() {
     };
     assert!(prog_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
 }
+
+#[tokio::test]
+async fn w4_registry_shim_hash_exact_unregister_and_inner_entrypoints() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = TempDirGuard::new("w4-reg");
+
+    // 1) compute_mcp_tuple_sha256 with Some(shim) differs from None.
+    let env = BTreeMap::from([("KEY".to_string(), "VAL".to_string())]);
+    let h_no_shim =
+        compute_mcp_tuple_sha256("srv", "/bin/node", None, &["a.js".into()], None, &env);
+    let h_shim = compute_mcp_tuple_sha256(
+        "srv",
+        "/bin/node",
+        Some("/bin/srv.cmd"),
+        &["a.js".into()],
+        Some("/work"),
+        &env,
+    );
+    assert_ne!(h_no_shim, h_shim);
+
+    // 2) unregister_mcp_stdio_in_registry with resolvable executable hits exact_sha256 branch.
+    let reg_path = dir.path().join("exact.json");
+    let exe = std::env::current_exe().expect("current_exe");
+    let opts = McpStdioSpawnOptions {
+        command: exe.to_string_lossy().into_owned(),
+        args: Some(vec!["--version".into()]),
+        cwd: None,
+        env: None,
+    };
+    let prepared = prepare_mcp_registration(&opts).expect("prepare current_exe");
+    upsert_registry_entry(
+        &reg_path,
+        McpStdioRegisteredEntry {
+            tuple_sha256: prepared.tuple_sha256,
+            command: prepared.command,
+            program: prepared.program,
+            args: prepared.args,
+            cwd: prepared.cwd,
+            env_keys: prepared.env_keys,
+            registered_at: "2026-01-01T00:00:00Z".into(),
+        },
+    )
+    .expect("upsert exact");
+    assert!(unregister_mcp_stdio_in_registry(&reg_path, None, Some(opts.clone())).unwrap());
+    assert!(list_registered_mcp_stdio(&reg_path).unwrap().is_empty());
+
+    // 3) Unix ENOTDIR load error when parent path is a regular file.
+    #[cfg(unix)]
+    {
+        let blocker = dir.path().join("file-blocker");
+        std::fs::write(&blocker, b"x").expect("write blocker");
+        let enotdir_path = blocker.join("registry.json");
+        assert!(load_registry_entries_locked(&enotdir_path).is_err());
+    }
+
+    // 4) mcp_stdio_registry_path_from & *_inner entrypoints (Err dir, Ok flow, and locked state).
+    assert!(
+        mcp_stdio_registry_path_from(Err(tauri::Error::Io(std::io::Error::other(
+            "no config dir"
+        ))))
+        .is_err()
+    );
+
+    let cfg_dir = dir.path().join("cfg");
+    let mut approve =
+        |_prep: &PreparedMcpRegistration| -> ConfirmRegisterFuture<'_> { Box::pin(async { true }) };
+    let reg = mcp_stdio_register_inner(Ok(cfg_dir.clone()), opts.clone(), &mut approve)
+        .await
+        .expect("register inner ok");
+    let listed = mcp_stdio_list_registered_inner(Ok(cfg_dir.clone()))
+        .await
+        .expect("list inner ok");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tuple_sha256, reg.tuple_sha256);
+    assert!(
+        mcp_stdio_unregister_inner(Ok(cfg_dir.clone()), Some(reg.tuple_sha256), None)
+            .await
+            .expect("unregister inner ok")
+    );
+
+    // Err app_config_dir propagates cleanly on all 3 *_inner entrypoints.
+    assert!(mcp_stdio_register_inner(
+        Err(tauri::Error::Io(std::io::Error::other("cfg"))),
+        opts.clone(),
+        &mut approve
+    )
+    .await
+    .is_err());
+    assert!(mcp_stdio_unregister_inner(
+        Err(tauri::Error::Io(std::io::Error::other("cfg"))),
+        Some("x".into()),
+        None
+    )
+    .await
+    .is_err());
+    assert!(
+        mcp_stdio_list_registered_inner(Err(tauri::Error::Io(std::io::Error::other("cfg"))))
+            .await
+            .is_err()
+    );
+}

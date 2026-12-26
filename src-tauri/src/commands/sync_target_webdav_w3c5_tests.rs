@@ -494,4 +494,88 @@ async fn air_gap_blocks_non_loopback_webdav_target_and_dns_pin() {
     )
     .expect_err("air-gap must block non-loopback pinned IP");
     assert!(dns_err.contains("[SEC-AIRGAP]"), "got: {dns_err}");
+
+    // Invalid endpoint URL while air-gap is enabled covers pinned_http_client parse error closure.
+    let invalid = WebDavTarget::new("not-a-valid-url", "root", "nb:webdav:airgap-bad")
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let invalid_err = invalid
+        .list("")
+        .await
+        .expect_err("air-gap must block invalid WebDAV endpoint URL");
+    assert!(invalid_err.contains("[SEC-AIRGAP]"), "got: {invalid_err}");
+}
+
+#[tokio::test]
+async fn w4_webdav_exists_501_guards_connection_error_and_propfind_retry() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1) exists() rejects unsafe remote keys and invalid endpoint before network I/O.
+    let invalid_t = WebDavTarget::new("http://127.0.0.1:1", "root", "nb:webdav:w4")
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert!(invalid_t.exists("../escape").await.is_err());
+    assert!(invalid_t.exists("book/rev-1/blocks/a").await.is_err());
+
+    // 2) exists() handles 501 Not Implemented -> Ok(false) and closed loopback -> Err.
+    let raw_501 =
+        b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+    let u_501 = spawn_webdav_raw_response(raw_501).await;
+    let t_501 = WebDavTarget::new(&u_501, "root", "nb:webdav:w4-501")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz")
+        .with_retry_policy(RetryPolicy::new(1, 0));
+    assert!(!t_501
+        .exists("book/rev-1/blocks/a")
+        .await
+        .expect("501 should map to Ok(false)"));
+
+    let closed_port = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let t_closed = WebDavTarget::new(
+        &format!("http://127.0.0.1:{closed_port}"),
+        "root",
+        "nb:webdav:w4-closed",
+    )
+    .allow_loopback_for_test()
+    .with_test_auth("Basic dXNlcjpwYXNz")
+    .with_retry_policy(RetryPolicy::new(2, 0));
+    let conn_err = t_closed
+        .exists("book/rev-1/blocks/a")
+        .await
+        .expect_err("closed loopback must fail exists()");
+    assert!(conn_err.contains("HEAD"), "{conn_err}");
+
+    // 3) list() retries transient 503 and recovers on 207 Multi-Status.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let body_207 = r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/root/book/rev-1/manifest.json</d:href></d:response></d:multistatus>"#;
+        let responses = [
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string(),
+            format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body_207.len(),
+                body_207
+            ),
+        ];
+        for resp in responses {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+    let t_retry = WebDavTarget::new(&format!("http://{addr}"), "root", "nb:webdav:w4-retry")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz")
+        .with_retry_policy(RetryPolicy::new(2, 0));
+    let listed = t_retry.list("").await.expect("PROPFIND 503->207 recovery");
+    assert_eq!(listed, vec!["/root/book/rev-1/manifest.json".to_string()]);
+    let _ = srv.await;
 }

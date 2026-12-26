@@ -754,6 +754,101 @@ pub(super) struct StartupReconcileWorkset {
     pub(super) unchanged_pages: Vec<String>,
 }
 
+struct StartupScanClassification {
+    rescan_pages: Vec<String>,
+    fast_path_ok: bool,
+}
+
+fn classify_startup_page_scans(
+    expected_indexes_by_page: &HashMap<String, HashSet<u32>>,
+    actual_page_scans: &HashMap<String, PageChunkScan>,
+    total_rows: usize,
+    unique_expected_total: usize,
+    re_provision_pages: &mut HashSet<String>,
+    deletes: &mut Vec<String>,
+    unchanged_pages: &mut Vec<String>,
+) -> StartupScanClassification {
+    let scanned_total: usize = actual_page_scans.values().map(|s| s.total_rows).sum();
+    let mid_scan_mutation = total_rows != scanned_total;
+    let mut rescan_pages: Vec<String> = Vec::new();
+
+    for page_id in actual_page_scans.keys() {
+        if !expected_indexes_by_page.contains_key(page_id) {
+            if is_reconcile_exempt_page(page_id) {
+                unchanged_pages.push(page_id.clone());
+            } else {
+                deletes.push(page_id.clone());
+            }
+        }
+    }
+
+    let mut all_expected_exact = !mid_scan_mutation;
+    for (page_id, exp_indexes) in expected_indexes_by_page {
+        match actual_page_scans.get(page_id) {
+            None => {
+                all_expected_exact = false;
+                re_provision_pages.insert(page_id.clone());
+            }
+            Some(_) if mid_scan_mutation => {
+                all_expected_exact = false;
+                rescan_pages.push(page_id.clone());
+            }
+            Some(scan)
+                if scan.total_rows != exp_indexes.len() || scan.unique_indexes != *exp_indexes =>
+            {
+                all_expected_exact = false;
+                re_provision_pages.insert(page_id.clone());
+            }
+            Some(_) => unchanged_pages.push(page_id.clone()),
+        }
+    }
+
+    let extra_rows: usize = actual_page_scans
+        .iter()
+        .filter(|(p, _)| !expected_indexes_by_page.contains_key(*p))
+        .map(|(_, scan)| scan.total_rows)
+        .sum();
+    let fast_path_ok = all_expected_exact
+        && deletes.is_empty()
+        && total_rows == unique_expected_total + extra_rows;
+    StartupScanClassification {
+        rescan_pages,
+        fast_path_ok,
+    }
+}
+
+fn apply_rescan_actual_chunks(
+    expected_ids: &[ExpectedChunk],
+    rescan_pages: &[String],
+    mismatch_actual: &[ActualChunk],
+    unchanged_pages: &mut Vec<String>,
+    re_provision_pages: &mut HashSet<String>,
+) {
+    let mismatch_set: HashSet<&str> = rescan_pages.iter().map(String::as_str).collect();
+    let mismatch_expected: Vec<ExpectedChunk> = expected_ids
+        .iter()
+        .filter(|e| mismatch_set.contains(e.page_id.as_str()))
+        .cloned()
+        .collect();
+    let mut dup_pages: HashSet<String> = HashSet::new();
+    let mut seen_pair: HashSet<(&str, u32)> = HashSet::with_capacity(mismatch_actual.len());
+    for c in mismatch_actual {
+        if !seen_pair.insert((c.page_id.as_str(), c.chunk_index)) {
+            dup_pages.insert(c.page_id.clone());
+        }
+    }
+    let sub_plan = reconcile_chunks(&mismatch_expected, mismatch_actual);
+    unchanged_pages.extend(
+        sub_plan
+            .unchanged_pages
+            .into_iter()
+            .filter(|p| !dup_pages.contains(p)),
+    );
+    re_provision_pages.extend(dup_pages);
+    re_provision_pages.extend(sub_plan.to_reupsert_pages);
+    re_provision_pages.extend(sub_plan.to_upsert.into_iter().map(|c| c.page_id));
+}
+
 pub(super) async fn build_startup_reconcile_workset(
     project_path: &str,
     expected: Vec<ExpectedChunkInput>,
@@ -795,77 +890,25 @@ pub(super) async fn build_startup_reconcile_workset(
             re_provision_pages.extend(expected_by_page.keys().cloned());
         } else {
             let actual_page_scans = scan_table_page_counts(&table).await?;
-            let scanned_total: usize = actual_page_scans.values().map(|s| s.total_rows).sum();
-            let mid_scan_mutation = total_rows != scanned_total;
-            let mut rescan_pages: Vec<String> = Vec::new();
-
-            for page_id in actual_page_scans.keys() {
-                if !expected_indexes_by_page.contains_key(page_id) {
-                    if is_reconcile_exempt_page(page_id) {
-                        unchanged_pages.push(page_id.clone());
-                    } else {
-                        deletes.push(page_id.clone());
-                    }
-                }
-            }
-
-            let mut all_expected_exact = !mid_scan_mutation;
-            for (page_id, exp_indexes) in &expected_indexes_by_page {
-                match actual_page_scans.get(page_id) {
-                    None => {
-                        all_expected_exact = false;
-                        re_provision_pages.insert(page_id.clone());
-                    }
-                    Some(_) if mid_scan_mutation => {
-                        all_expected_exact = false;
-                        rescan_pages.push(page_id.clone());
-                    }
-                    Some(scan)
-                        if scan.total_rows != exp_indexes.len()
-                            || scan.unique_indexes != *exp_indexes =>
-                    {
-                        all_expected_exact = false;
-                        re_provision_pages.insert(page_id.clone());
-                    }
-                    Some(_) => unchanged_pages.push(page_id.clone()),
-                }
-            }
-
-            let extra_rows: usize = actual_page_scans
-                .iter()
-                .filter(|(p, _)| !expected_indexes_by_page.contains_key(*p))
-                .map(|(_, scan)| scan.total_rows)
-                .sum();
-            let fast_path_ok = all_expected_exact
-                && deletes.is_empty()
-                && total_rows == unique_expected_total + extra_rows;
-            if !fast_path_ok && !rescan_pages.is_empty() {
-                let mismatch_set: HashSet<&str> = rescan_pages.iter().map(String::as_str).collect();
-                let mismatch_expected: Vec<ExpectedChunk> = expected_ids
-                    .iter()
-                    .filter(|e| mismatch_set.contains(e.page_id.as_str()))
-                    .cloned()
-                    .collect();
+            let classified = classify_startup_page_scans(
+                &expected_indexes_by_page,
+                &actual_page_scans,
+                total_rows,
+                unique_expected_total,
+                &mut re_provision_pages,
+                &mut deletes,
+                &mut unchanged_pages,
+            );
+            if !classified.fast_path_ok && !classified.rescan_pages.is_empty() {
                 let mismatch_actual =
-                    scan_actual_chunks_for_pages(project_path, &rescan_pages).await?;
-                let mut dup_pages: HashSet<String> = HashSet::new();
-                let mut seen_pair: HashSet<(&str, u32)> =
-                    HashSet::with_capacity(mismatch_actual.len());
-                for c in &mismatch_actual {
-                    if !seen_pair.insert((c.page_id.as_str(), c.chunk_index)) {
-                        dup_pages.insert(c.page_id.clone());
-                    }
-                }
-                let sub_plan = reconcile_chunks(&mismatch_expected, &mismatch_actual);
-                unchanged_pages.extend(
-                    sub_plan
-                        .unchanged_pages
-                        .into_iter()
-                        .filter(|p| !dup_pages.contains(p)),
+                    scan_actual_chunks_for_pages(project_path, &classified.rescan_pages).await?;
+                apply_rescan_actual_chunks(
+                    &expected_ids,
+                    &classified.rescan_pages,
+                    &mismatch_actual,
+                    &mut unchanged_pages,
+                    &mut re_provision_pages,
                 );
-                re_provision_pages.extend(dup_pages);
-                re_provision_pages.extend(sub_plan.to_reupsert_pages);
-                re_provision_pages.extend(sub_plan.to_upsert.into_iter().map(|c| c.page_id));
             }
         }
     } else {

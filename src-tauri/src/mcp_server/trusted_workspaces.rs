@@ -294,7 +294,9 @@ fn assert_not_sensitive_system_or_credential_dir(
     Ok(())
 }
 
-pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
+fn validate_basic_absolute_dir_syntax_and_components(
+    raw: &str,
+) -> Result<(PathBuf, Vec<NormComponent>), String> {
     if raw.chars().any(|c| c == '\0' || c.is_control()) {
         return Err(
             "Trusted workspace path must not contain control or NUL characters".to_string(),
@@ -310,27 +312,28 @@ pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, S
         ));
     }
     let raw_path = Path::new(trimmed);
-    if raw_path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(format!(
-            "Path traversal ('..') is forbidden in trusted workspace path: '{trimmed}'"
-        ));
-    }
     if !raw_path.is_absolute() {
         return Err(format!(
             "Trusted workspace path must be an absolute path: '{trimmed}'"
         ));
     }
 
-    let clean = strip_verbatim_prefix(raw_path);
-    if !clean.is_absolute() {
-        return Err(format!(
-            "Trusted workspace path must be an absolute path: '{trimmed}'"
-        ));
-    }
-    let comps = normalize_components(&clean)?;
+    #[cfg(windows)]
+    let clean_buf = {
+        let stripped = strip_verbatim_prefix(raw_path);
+        if !stripped.is_absolute() {
+            return Err(format!(
+                "Trusted workspace path must be an absolute path: '{trimmed}'"
+            ));
+        }
+        stripped
+    };
+    #[cfg(windows)]
+    let clean: &Path = clean_buf.as_path();
+    #[cfg(not(windows))]
+    let clean: &Path = raw_path;
+
+    let comps = normalize_components(clean)?;
     if !has_normal_component(&comps) {
         return Err(format!(
             "Refusing filesystem or drive root as trusted workspace: '{trimmed}'"
@@ -338,7 +341,11 @@ pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, S
     }
     assert_not_sensitive_system_or_credential_dir(&comps, trimmed)?;
 
-    Ok(strip_trailing_entry_traversal(raw_path))
+    Ok((strip_trailing_entry_traversal(raw_path), comps))
+}
+
+pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
+    validate_basic_absolute_dir_syntax_and_components(raw).map(|(path, _)| path)
 }
 
 fn canonicalize_existing_safe_dir_with(
@@ -543,14 +550,10 @@ fn deduplicate_loaded_roots(
     let mut out: Vec<CachedRootEntry> = Vec::new();
 
     for entry in raw_roots {
-        let Ok(stripped) = validate_basic_absolute_dir_syntax(&entry) else {
+        let Ok((stripped, key)) = validate_basic_absolute_dir_syntax_and_components(&entry) else {
             continue;
         };
-        let Ok(key) = normalize_components(&stripped) else {
-            continue;
-        };
-        if !has_normal_component(&key)
-            || has_protected_dir_conflict(protected_dirs, &key)
+        if has_protected_dir_conflict(protected_dirs, &key)
             || out.iter().any(|existing| existing.components == key)
         {
             continue;
@@ -719,9 +722,7 @@ impl TrustedWorkspacesStore {
         let (canon_display, target_key) = canonicalize_existing_safe_dir(raw_path)?;
         let display_str = clean_display_path(&canon_display);
         self.assert_not_protected_dir(&target_key, &display_str)?;
-        let raw_stripped_key = validate_basic_absolute_dir_syntax(raw_path)
-            .ok()
-            .and_then(|s| normalize_components(&s).ok());
+        let (_, raw_stripped_key) = validate_basic_absolute_dir_syntax_and_components(raw_path)?;
 
         let mut guard = self.lock_roots();
         let mut next: Vec<CachedRootEntry> = Vec::with_capacity(guard.len() + 1);
@@ -729,9 +730,7 @@ impl TrustedWorkspacesStore {
 
         for existing in guard.iter() {
             let matches_target = existing.components == target_key
-                || raw_stripped_key
-                    .as_ref()
-                    .is_some_and(|rk| !existing.canonicalized && existing.components == *rk);
+                || (!existing.canonicalized && existing.components == raw_stripped_key);
             if matches_target {
                 if !inserted {
                     next.push(CachedRootEntry {
@@ -768,8 +767,8 @@ impl TrustedWorkspacesStore {
     /// 移除指定工作区根目录（按规范化路径匹配）并落盘。
     pub fn remove_root(&self, raw_path: &str) -> Result<Vec<String>, String> {
         self.assert_writable()?;
-        let stripped = validate_basic_absolute_dir_syntax(raw_path)?;
-        let raw_key = normalize_components(&stripped)?;
+        let (_, raw_key) = validate_basic_absolute_dir_syntax_and_components(raw_path)?;
+        #[cfg(any(windows, target_os = "macos"))]
         let canon_key = canonicalize_existing_safe_dir(raw_path)
             .ok()
             .map(|(_, key)| key);
@@ -781,6 +780,7 @@ impl TrustedWorkspacesStore {
                 if existing.components == raw_key {
                     return false;
                 }
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(ref ck) = canon_key {
                     if existing.components == *ck {
                         return false;
@@ -980,14 +980,10 @@ fn normalized_project_key_for_compare(raw: &str) -> Result<(bool, Vec<NormCompon
     match canonicalize_existing_safe_dir(raw) {
         Ok((_, key)) => Ok((true, key)),
         Err(canon_err) => {
-            let stripped = validate_basic_absolute_dir_syntax(raw)?;
+            let (stripped, key) = validate_basic_absolute_dir_syntax_and_components(raw)?;
             match fs::symlink_metadata(&stripped) {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 _ => return Err(canon_err),
-            }
-            let key = normalize_components(&stripped)?;
-            if !has_normal_component(&key) {
-                return Err("Refusing filesystem or drive root path".to_string());
             }
             Ok((false, key))
         }

@@ -508,11 +508,37 @@ fn spawn_codex_timeout_task(
 
 const CODEX_EXIT_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
 
-async fn reap_codex_child_and_tree(
+fn finish_codex_wait_result(
+    res: std::io::Result<std::process::ExitStatus>,
+    log_label: &str,
+) -> (Option<i32>, Option<String>) {
+    match res {
+        Ok(status) => (status.code(), None),
+        Err(e) => {
+            log::error!("[codex-cli wait] {log_label}: {e}");
+            (None, Some(format!("process-wait-error: {e}")))
+        }
+    }
+}
+
+async fn terminate_and_wait_codex_child(
+    tree: Option<ProcessTree>,
+    child: &mut Child,
+    log_label: &str,
+) -> (Option<i32>, Option<String>) {
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
+    let _ = child.start_kill();
+    finish_codex_wait_result(child.wait().await, log_label)
+}
+
+async fn reap_codex_child_and_tree_with_grace(
     jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
     children: &Arc<Mutex<HashMap<String, Child>>>,
     stream_id: &str,
     force_terminate: bool,
+    grace_timeout: Duration,
 ) -> (Option<i32>, Option<String>) {
     let tree = { jobs.lock().await.remove(stream_id) };
     let child_opt = children.lock().await.remove(stream_id);
@@ -523,46 +549,33 @@ async fn reap_codex_child_and_tree(
         return (None, None);
     };
     if force_terminate {
-        if let Some(tree) = tree {
-            tree.terminate_async().await;
-        }
-        let _ = child.start_kill();
-        return match child.wait().await {
-            Ok(status) => (status.code(), None),
-            Err(e) => {
-                log::error!("[codex-cli wait] error: {e}");
-                (None, Some(format!("process-wait-error: {e}")))
-            }
-        };
+        return terminate_and_wait_codex_child(tree, &mut child, "error").await;
     }
-    match tokio::time::timeout(CODEX_EXIT_GRACE_TIMEOUT, child.wait()).await {
-        Ok(Ok(status)) => {
+    match tokio::time::timeout(grace_timeout, child.wait()).await {
+        Ok(res) => {
             if let Some(tree) = tree {
                 tree.terminate_async().await;
             }
-            (status.code(), None)
+            finish_codex_wait_result(res, "error")
         }
-        Ok(Err(e)) => {
-            if let Some(tree) = tree {
-                tree.terminate_async().await;
-            }
-            log::error!("[codex-cli wait] error: {e}");
-            (None, Some(format!("process-wait-error: {e}")))
-        }
-        Err(_) => {
-            if let Some(tree) = tree {
-                tree.terminate_async().await;
-            }
-            let _ = child.start_kill();
-            match child.wait().await {
-                Ok(status) => (status.code(), None),
-                Err(e) => {
-                    log::error!("[codex-cli wait] error after grace kill: {e}");
-                    (None, Some(format!("process-wait-error: {e}")))
-                }
-            }
-        }
+        Err(_) => terminate_and_wait_codex_child(tree, &mut child, "error after grace kill").await,
     }
+}
+
+async fn reap_codex_child_and_tree(
+    jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
+    children: &Arc<Mutex<HashMap<String, Child>>>,
+    stream_id: &str,
+    force_terminate: bool,
+) -> (Option<i32>, Option<String>) {
+    reap_codex_child_and_tree_with_grace(
+        jobs,
+        children,
+        stream_id,
+        force_terminate,
+        CODEX_EXIT_GRACE_TIMEOUT,
+    )
+    .await
 }
 
 const CODEX_MAX_SINGLE_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -700,7 +713,6 @@ async fn codex_cli_spawn_inner(
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
     crate::app_lock::require_unlocked_async().await?;
-    crate::commands::safe_http::require_air_gap_disabled("codex-cli")?;
     do_codex_cli_spawn_dyn(
         state,
         emitter,

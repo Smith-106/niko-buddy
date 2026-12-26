@@ -839,6 +839,9 @@ async fn w4_codex_air_gap_oversized_suppress_cleanup_and_reap() {
     assert!(err_k.is_none());
 
     let c_fast = spawn_cmd(true);
+    if let Some(tree) = c_fast.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert("w4-reap-fast".into(), tree);
+    }
     state
         .children
         .lock()
@@ -848,4 +851,160 @@ async fn w4_codex_air_gap_oversized_suppress_cleanup_and_reap() {
         reap_codex_child_and_tree(&state.jobs, &state.children, "w4-reap-fast", false).await;
     assert_eq!(code_f, Some(0));
     assert!(err_f.is_none());
+
+    // 4) finish_codex_wait_result error mapping, orphan tree cleanup, and grace timeout kill.
+    let (wait_code, wait_err) =
+        finish_codex_wait_result(Err(std::io::Error::other("sim wait err")), "error");
+    assert_eq!(wait_code, None);
+    assert!(wait_err
+        .as_deref()
+        .is_some_and(|m| m.contains("process-wait-error")));
+
+    let c_orphan_target = spawn_cmd(false);
+    if let Some(tree) = c_orphan_target.id().and_then(process_tree::attach_pid) {
+        state
+            .jobs
+            .lock()
+            .await
+            .insert("w4-orphan-tree".into(), tree);
+    }
+    assert_eq!(
+        reap_codex_child_and_tree(&state.jobs, &state.children, "w4-orphan-tree", false).await,
+        (None, None)
+    );
+    drop(c_orphan_target);
+
+    let c_grace_timeout = spawn_cmd(false);
+    if let Some(tree) = c_grace_timeout.id().and_then(process_tree::attach_pid) {
+        state
+            .jobs
+            .lock()
+            .await
+            .insert("w4-reap-grace-timeout".into(), tree);
+    }
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-reap-grace-timeout".into(), c_grace_timeout);
+    let (_code_gt, err_gt) = reap_codex_child_and_tree_with_grace(
+        &state.jobs,
+        &state.children,
+        "w4-reap-grace-timeout",
+        false,
+        Duration::from_millis(20),
+    )
+    .await;
+    assert!(err_gt.is_none());
+
+    // 5) stderr truncation and io_error exit_code arms (Some(0) -> Some(-1), Some(7) -> Some(7)).
+    struct FailReadW4;
+    impl tokio::io::AsyncRead for FailReadW4 {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "forced stdout read err w4",
+            )))
+        }
+    }
+
+    #[derive(Clone)]
+    struct CaptureCodexCode {
+        done: Arc<tokio::sync::Notify>,
+        code: Arc<std::sync::Mutex<Option<i32>>>,
+        stderr: Arc<std::sync::Mutex<String>>,
+    }
+    impl CodexEmitter for CaptureCodexCode {
+        fn emit_data(&self, _stream_id: &str, _data: String) {}
+        fn emit_done(&self, _stream_id: &str, code: Option<i32>, stderr: String, _stdout: String) {
+            *self.code.lock().unwrap() = code;
+            *self.stderr.lock().unwrap() = stderr;
+            self.done.notify_one();
+        }
+    }
+
+    let spawn_exit = |code: i32| {
+        #[cfg(windows)]
+        let mut c = {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &format!("exit {code}")]);
+            suppress_windows_console(&mut cmd);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("exit {code}")]);
+            cmd
+        };
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn exit helper")
+    };
+
+    let cap_trunc = CaptureCodexCode {
+        done: Arc::new(tokio::sync::Notify::new()),
+        code: Arc::new(std::sync::Mutex::new(None)),
+        stderr: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-codex-io0".into(), spawn_exit(0));
+    spawn_codex_output_task_with_limits_and_suppress(
+        &state,
+        Arc::new(cap_trunc.clone()),
+        "w4-codex-io0".into(),
+        Box::new(FailReadW4),
+        Box::new(std::io::Cursor::new(b"12345678901234567890\n".to_vec())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        1,
+        1024,
+        10,
+    );
+    tokio::time::timeout(Duration::from_secs(3), cap_trunc.done.notified())
+        .await
+        .expect("io0 done");
+    assert_eq!(*cap_trunc.code.lock().unwrap(), Some(-1));
+    assert!(cap_trunc
+        .stderr
+        .lock()
+        .unwrap()
+        .contains("[stderr truncated]"));
+
+    let cap_io7 = CaptureCodexCode {
+        done: Arc::new(tokio::sync::Notify::new()),
+        code: Arc::new(std::sync::Mutex::new(None)),
+        stderr: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+    state
+        .children
+        .lock()
+        .await
+        .insert("w4-codex-io7".into(), spawn_exit(7));
+    spawn_codex_output_task_with_limits_and_suppress(
+        &state,
+        Arc::new(cap_io7.clone()),
+        "w4-codex-io7".into(),
+        Box::new(FailReadW4),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        1,
+        1024,
+        64,
+    );
+    tokio::time::timeout(Duration::from_secs(3), cap_io7.done.notified())
+        .await
+        .expect("io7 done");
+    assert_eq!(*cap_io7.code.lock().unwrap(), Some(7));
 }

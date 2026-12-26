@@ -1010,6 +1010,9 @@ async fn w4_claude_air_gap_bounded_stdin_overflow_suppress_and_reap() {
 
     // Fast-exiting child with force_terminate = false
     let fast = spawn_cmd(true);
+    if let Some(tree) = fast.id().and_then(process_tree::attach_pid) {
+        state.jobs.lock().await.insert("w4-reap-grace".into(), tree);
+    }
     state.children.lock().await.insert(
         "w4-reap-grace".into(),
         RunningClaudeCli {
@@ -1021,4 +1024,51 @@ async fn w4_claude_air_gap_bounded_stdin_overflow_suppress_and_reap() {
         reap_claude_child_and_tree(&state.jobs, &state.children, "w4-reap-grace", false).await;
     assert_eq!(code_grace, Some(0));
     assert!(err_grace.is_none());
+
+    // 5) finish_claude_wait_result error mapping, orphan tree cleanup, and grace timeout kill.
+    let (wait_code, wait_err) =
+        finish_claude_wait_result(Err(std::io::Error::other("sim wait err")), "error");
+    assert_eq!(wait_code, None);
+    assert!(wait_err
+        .as_deref()
+        .is_some_and(|m| m.contains("process-wait-error")));
+
+    let orphan_target = spawn_cmd(false);
+    if let Some(tree) = orphan_target.id().and_then(process_tree::attach_pid) {
+        state
+            .jobs
+            .lock()
+            .await
+            .insert("w4-claude-orphan".into(), tree);
+    }
+    assert_eq!(
+        reap_claude_child_and_tree(&state.jobs, &state.children, "w4-claude-orphan", false).await,
+        (None, None)
+    );
+    drop(orphan_target);
+
+    let grace_sleeper = spawn_cmd(false);
+    if let Some(tree) = grace_sleeper.id().and_then(process_tree::attach_pid) {
+        state
+            .jobs
+            .lock()
+            .await
+            .insert("w4-claude-grace-timeout".into(), tree);
+    }
+    state.children.lock().await.insert(
+        "w4-claude-grace-timeout".into(),
+        RunningClaudeCli {
+            child: grace_sleeper,
+            _temp_files: Vec::new(),
+        },
+    );
+    let (_code_gt, err_gt) = reap_claude_child_and_tree_with_grace(
+        &state.jobs,
+        &state.children,
+        "w4-claude-grace-timeout",
+        false,
+        Duration::from_millis(20),
+    )
+    .await;
+    assert!(err_gt.is_none());
 }

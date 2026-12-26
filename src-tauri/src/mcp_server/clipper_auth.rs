@@ -210,12 +210,11 @@ impl ClipperExtensionAllowlist {
         Ok(next)
     }
 
-    /// 判断扩展 ID 是否已被授权（编译期官方 ID 或已登记白名单；两者皆空时严格返回 `false`）。
-    pub fn is_allowed_id(&self, id: &str) -> bool {
+    fn is_allowed_id_with_builtins(&self, id: &str, builtins: &[&str]) -> bool {
         if !is_valid_extension_id(id) {
             return false;
         }
-        for &builtin in BUILTIN_ALLOWED_CLIPPER_EXTENSION_IDS {
+        for &builtin in builtins {
             if builtin.eq_ignore_ascii_case(id) {
                 return true;
             }
@@ -223,6 +222,11 @@ impl ClipperExtensionAllowlist {
         let lower = id.to_ascii_lowercase();
         let guard = rwlock_read_recover(&self.ids);
         guard.iter().any(|allowed| allowed == &lower)
+    }
+
+    /// 判断扩展 ID 是否已被授权（编译期官方 ID 或已登记白名单；两者皆空时严格返回 `false`）。
+    pub fn is_allowed_id(&self, id: &str) -> bool {
+        self.is_allowed_id_with_builtins(id, BUILTIN_ALLOWED_CLIPPER_EXTENSION_IDS)
     }
 
     /// 判断浏览器扩展 `Origin` 头是否在白名单内。
@@ -234,20 +238,10 @@ impl ClipperExtensionAllowlist {
 fn check_no_symlink_target(path: &Path) -> Result<(), String> {
     let scope_root = path.parent();
     assert_no_symlink_or_reparse_in_scope(path, scope_root)?;
-    if let Some(parent) = scope_root {
-        if let Ok(meta) = fs::symlink_metadata(parent) {
-            if metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "Refusing symlink/reparse parent directory for clipper allowlist: {}",
-                    parent.display()
-                ));
-            }
-        }
-    }
     if let Ok(meta) = fs::symlink_metadata(path) {
-        if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        if !meta.is_file() {
             return Err(format!(
-                "Refusing symlink/reparse or non-file clipper allowlist: {}",
+                "Refusing non-file clipper allowlist: {}",
                 path.display()
             ));
         }

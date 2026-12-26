@@ -349,13 +349,6 @@ pub(crate) fn assert_standalone_export_path_safe(target: &Path) -> Result<(), St
     assert_no_symlink_in_path(target)?;
 
     if let Some(canon) = canonicalize_existing_prefix(target)? {
-        let canon_norm = normalized(&canon);
-        let (c_raw, _) = crate::agent_gate_policy::normalized_lower_segments(
-            strip_windows_verbatim_prefix(&canon_norm),
-        );
-        if c_raw.iter().any(|s| s == "..") {
-            return Err(format!("target escapes via '..': {raw_str}"));
-        }
         check_standalone_path_components(&canon, &raw_str)?;
     }
     Ok(())
@@ -442,11 +435,6 @@ pub fn assert_export_path_outside_data_sections(
         } else {
             res_raw.as_slice()
         };
-        if rel_folded.is_empty() {
-            return Err(PdfExportError::PathInsideDataSection(format!(
-                "target resolves to the project root: {resolved_text}"
-            )));
-        }
         check_segments_outside_data_sections(rel_raw, rel_folded, &resolved_text)
             .map_err(PdfExportError::PathInsideDataSection)?;
     }

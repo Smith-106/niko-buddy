@@ -207,10 +207,13 @@ fn rebase_onto_canonical_root(root: &Path, candidate: &Path) -> PathBuf {
 
 /// `root` 是活动项目的规范路径。权限仅来自项目内的实际章节/记忆根和既有矩阵。
 pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let has_windows_half_relative = !target.is_absolute()
+        && (target.has_root() || matches!(target.components().next(), Some(Component::Prefix(_))));
+    #[cfg(not(windows))]
+    let has_windows_half_relative = false;
     if target.as_os_str().is_empty()
-        || (!target.is_absolute()
-            && (target.has_root()
-                || matches!(target.components().next(), Some(Component::Prefix(_)))))
+        || has_windows_half_relative
         || target.components().any(|part| match part {
             Component::ParentDir => true,
             // Windows 数据流不是独立的章节/记忆文件。

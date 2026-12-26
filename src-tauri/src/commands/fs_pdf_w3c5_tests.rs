@@ -340,4 +340,7 @@ fn w4_pdf_limits_resource_hint_and_unicode_probe() {
             assert_eq!(stats[1], (0, 0), "out-of-range page 1 should return (0,0)");
         }
     }
+
+    // 4. bind_pdfium_option error path for nonexistent explicit path.
+    assert!(bind_pdfium_option(Some("/nonexistent-w4-pdfium/libpdfium.so")).is_err());
 }

@@ -242,5 +242,75 @@ async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
     assert!(audit_body.contains("mcp.set_port"));
     assert!(audit_body.contains("mcp_server_port"));
 
+    // Best-effort audit skipped cleanly when emit_event is None (project_path fails)
+    let mut no_emit_ctx = ToolContext::for_test();
+    no_emit_ctx.mcp_control = Some(Arc::new(StubMcpControlBackend {
+        source: McpPortSource::Default,
+        calls: Mutex::new(Vec::new()),
+    }));
+    let no_emit_out = McpSetPortTool
+        .call(&no_emit_ctx, &json!({ "port": 45891 }))
+        .await
+        .expect("mcp.set_port ok without emit_event");
+    assert!(no_emit_out.get("auditLogPath").is_none());
+
+    // Best-effort audit skipped cleanly when projectPath is a regular file (open_audit_log fails)
+    let file_as_proj = proj.join("not-a-dir.txt");
+    std::fs::write(&file_as_proj, b"x").expect("write file_as_proj");
+    let mut bad_proj_ctx = ToolContext::for_test();
+    let bad_bridge = bad_proj_ctx.bridge.clone();
+    let bad_proj_str = file_as_proj.to_string_lossy().into_owned();
+    bad_proj_ctx.emit_event = Some(Arc::new(move |_ev, payload| {
+        let id = payload["id"].as_str().unwrap().to_string();
+        bad_bridge.resolve(
+            &id,
+            BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "projectPath": bad_proj_str })),
+                error: None,
+            },
+        );
+        Ok(())
+    }));
+    bad_proj_ctx.mcp_control = Some(Arc::new(StubMcpControlBackend {
+        source: McpPortSource::Env,
+        calls: Mutex::new(Vec::new()),
+    }));
+    let bad_proj_out = McpSetPortTool
+        .call(&bad_proj_ctx, &json!({ "port": 45892 }))
+        .await
+        .expect("mcp.set_port ok when audit path unwritable");
+    assert!(bad_proj_out.get("auditLogPath").is_none());
+
+    // Non-object backend return skips auditLogPath injection cleanly
+    struct ScalarBackend;
+    impl McpControlBackend for ScalarBackend {
+        fn port_source(&self) -> McpPortSource {
+            McpPortSource::Cli
+        }
+        fn set_port(
+            &self,
+            _port: u16,
+            _sync: bool,
+        ) -> ToolFuture<'static, Result<Value, ToolError>> {
+            Box::pin(async { Ok(json!(true)) })
+        }
+        fn sync_client_config(
+            &self,
+            _profile: ToolProfile,
+            _dual: bool,
+            _compact: bool,
+        ) -> ToolFuture<'static, Result<Value, ToolError>> {
+            Box::pin(async { Ok(json!(true)) })
+        }
+    }
+    let mut scalar_ctx = ToolContext::for_test();
+    scalar_ctx.mcp_control = Some(Arc::new(ScalarBackend));
+    let scalar_out = McpSetPortTool
+        .call(&scalar_ctx, &json!({ "port": 45893 }))
+        .await
+        .expect("scalar backend ok");
+    assert_eq!(scalar_out, json!(true));
+
     let _ = std::fs::remove_dir_all(&proj);
 }

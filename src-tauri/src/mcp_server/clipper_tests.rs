@@ -1643,3 +1643,39 @@ fn allocate_unique_clip_filename_falls_back_to_random_suffix_after_99_without_cl
     assert!(!dir.join(&chosen).exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w4_clipper_write_rejects_when_fs_scope_denies_write() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let proj = make_temp_project("clip-scope-deny");
+    let trusted = Arc::new(TrustedWorkspacesStore::in_memory());
+    trusted
+        .add_root(&proj.to_string_lossy())
+        .expect("trust temp project");
+    let state = ServerState {
+        tokens: test_tokens("mcp-profile-w4"),
+        port: 0,
+        registry: Arc::new(build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(SessionRegistry::new()),
+        trusted_workspaces: trusted,
+        granted_scope: SessionScope::Read,
+        previous_tokens: None,
+        live_tokens: std::sync::RwLock::new(None),
+        embedded_channel_secret: String::new(),
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    };
+    let payload = ClipPayload {
+        project_path: proj.to_string_lossy().into_owned(),
+        title: "Scope Deny".to_string(),
+        url: "https://example.com/a".to_string(),
+        content: "Body text".to_string(),
+    };
+    let (status, msg) = crate::fs_scope::with_test_scope_override(true, None, || {
+        super::write_clip_file(&state, &payload).expect_err("fs_scope deny must return 403")
+    });
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(msg.contains("FS_SCOPE_DENIED"), "{msg}");
+    let _ = fs::remove_dir_all(&proj);
+}

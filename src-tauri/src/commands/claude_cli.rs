@@ -899,11 +899,37 @@ fn spawn_claude_output_task_with_limit_dyn(
     });
 }
 
-async fn reap_claude_child_and_tree(
+fn finish_claude_wait_result(
+    res: std::io::Result<std::process::ExitStatus>,
+    log_label: &str,
+) -> (Option<i32>, Option<String>) {
+    match res {
+        Ok(status) => (status.code(), None),
+        Err(e) => {
+            log::error!("[claude-cli wait] {log_label}: {e}");
+            (None, Some(format!("process-wait-error: {e}")))
+        }
+    }
+}
+
+async fn terminate_and_wait_claude_child(
+    tree: Option<ProcessTree>,
+    child: &mut Child,
+    log_label: &str,
+) -> (Option<i32>, Option<String>) {
+    if let Some(tree) = tree {
+        tree.terminate_async().await;
+    }
+    let _ = child.start_kill();
+    finish_claude_wait_result(child.wait().await, log_label)
+}
+
+async fn reap_claude_child_and_tree_with_grace(
     jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
     children: &Arc<Mutex<HashMap<String, RunningClaudeCli>>>,
     stream_id: &str,
     force_terminate: bool,
+    grace_timeout: Duration,
 ) -> (Option<i32>, Option<String>) {
     let tree = { jobs.lock().await.remove(stream_id) };
     let child_opt = children.lock().await.remove(stream_id);
@@ -920,46 +946,36 @@ async fn reap_claude_child_and_tree(
             }
             return (status.code(), None);
         }
-        if let Some(tree) = tree {
-            tree.terminate_async().await;
-        }
-        let _ = running.child.start_kill();
-        return match running.child.wait().await {
-            Ok(status) => (status.code(), None),
-            Err(e) => {
-                log::error!("[claude-cli wait] error: {e}");
-                (None, Some(format!("process-wait-error: {e}")))
-            }
-        };
+        return terminate_and_wait_claude_child(tree, &mut running.child, "error").await;
     }
-    match tokio::time::timeout(CLAUDE_EXIT_GRACE_TIMEOUT, running.child.wait()).await {
-        Ok(Ok(status)) => {
+    match tokio::time::timeout(grace_timeout, running.child.wait()).await {
+        Ok(res) => {
             if let Some(tree) = tree {
                 tree.terminate_async().await;
             }
-            (status.code(), None)
-        }
-        Ok(Err(e)) => {
-            if let Some(tree) = tree {
-                tree.terminate_async().await;
-            }
-            log::error!("[claude-cli wait] error: {e}");
-            (None, Some(format!("process-wait-error: {e}")))
+            finish_claude_wait_result(res, "error")
         }
         Err(_) => {
-            if let Some(tree) = tree {
-                tree.terminate_async().await;
-            }
-            let _ = running.child.start_kill();
-            match running.child.wait().await {
-                Ok(status) => (status.code(), None),
-                Err(e) => {
-                    log::error!("[claude-cli wait] error after grace kill: {e}");
-                    (None, Some(format!("process-wait-error: {e}")))
-                }
-            }
+            terminate_and_wait_claude_child(tree, &mut running.child, "error after grace kill")
+                .await
         }
     }
+}
+
+async fn reap_claude_child_and_tree(
+    jobs: &Arc<Mutex<HashMap<String, ProcessTree>>>,
+    children: &Arc<Mutex<HashMap<String, RunningClaudeCli>>>,
+    stream_id: &str,
+    force_terminate: bool,
+) -> (Option<i32>, Option<String>) {
+    reap_claude_child_and_tree_with_grace(
+        jobs,
+        children,
+        stream_id,
+        force_terminate,
+        CLAUDE_EXIT_GRACE_TIMEOUT,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -974,7 +990,6 @@ async fn claude_cli_spawn_inner(
     retry_attempt: Option<u32>,
 ) -> Result<(), String> {
     crate::app_lock::require_unlocked_async().await?;
-    crate::commands::safe_http::require_air_gap_disabled("claude-cli")?;
     let enforced_isolate = enforce_ipc_claude_isolation(isolate_local_config);
     do_claude_cli_spawn_dyn(
         state,

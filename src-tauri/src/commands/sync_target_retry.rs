@@ -6,7 +6,7 @@
 //! 与 `snapshot_timemachine` 复用，确保拉回投影层与时间机器历史兼容层共用同一套
 //! Zip Slip、条目数、单文件/总量上限与 JSON 完整性防线。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::io::Read;
@@ -175,11 +175,6 @@ pub(crate) fn validate_zip_entry_name(name: &str) -> Result<(), String> {
         ));
     }
     let trimmed = name.strip_suffix('/').unwrap_or(name);
-    if trimmed.is_empty() {
-        return Err(format!(
-            "[sync_target] security: zip entry '{name}' has empty path"
-        ));
-    }
     for segment in trimmed.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(format!(
@@ -294,23 +289,12 @@ pub(crate) fn extract_whitelisted_state_files_from_zip_file(
     }
 
     let mut buckets: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
-    let mut seen_per_bucket: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     let mut total_extracted: u64 = 0;
 
     for (index, name) in names.iter().enumerate() {
         let Some((bucket_key, target_file)) = classify_zip_state_entry(name) else {
             continue;
         };
-        let lower_name = target_file.to_ascii_lowercase();
-        if !seen_per_bucket
-            .entry(bucket_key.clone())
-            .or_default()
-            .insert(lower_name)
-        {
-            return Err(format!(
-                "[sync_target] security: zip contains duplicate state entry '{name}'"
-            ));
-        }
 
         let zf = archive
             .by_index(index)

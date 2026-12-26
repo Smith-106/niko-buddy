@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1324,5 +1324,121 @@ fn retry_policy_reqwest_errors_blocks_snapshot_edges_inspect_and_copy_dir() {
         assert!(copy_dir(&sym_copy_src, &tmp.root.join("copy-dst-sym"))
             .unwrap_err()
             .contains("symlink"));
+
+        // Non-NotFound metadata error on blocks dir (file/blocks -> ENOTDIR).
+        let file_as_root = tmp.write("not-a-dir-root", b"x");
+        assert!(extract_whitelisted_state_files_from_blocks(
+            &file_as_root,
+            &archive::ArchiveManifest {
+                schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+                id: h1.clone(),
+                version: "2.51.0".into(),
+                created_at: "2026-12-25T00:00:00Z".into(),
+                blocks: vec![],
+                content_digest: h1.clone(),
+            },
+            false,
+            ZipExtractLimits::default(),
+        )
+        .unwrap_err()
+        .contains("inspect blocks dir"));
+
+        // Symlink blocks dir in remote snapshot.
+        let sym_blocks_snap = tmp.root.join("snap-sym-blocks");
+        fs::create_dir_all(&sym_blocks_snap).unwrap();
+        fs::write(sym_blocks_snap.join(REMOTE_MANIFEST_FILE), b"{}").unwrap();
+        std::os::unix::fs::symlink(
+            two_blk_root.join(REMOTE_BLOCKS_DIR),
+            sym_blocks_snap.join(REMOTE_BLOCKS_DIR),
+        )
+        .unwrap();
+        assert!(
+            extract_state_files_from_remote_snapshot_dir(&sym_blocks_snap)
+                .unwrap_err()
+                .contains("symlink")
+        );
     }
+
+    // 6) Additional sync_target_retry edge branches: empty bucket ZIP, duplicate ZIP entry,
+    //    missing ZIP file, invalid manifest schema, blocks-as-file snapshot, copy_dir errors,
+    //    and reqwest timeout error classification.
+    let no_state_zip = tmp.root.join("only-chapters.zip");
+    write_zip_entries(&no_state_zip, &[("QM/ch-01.md", b"# only chapter")]);
+    assert!(extract_whitelisted_state_files_from_zip_file(
+        &no_state_zip,
+        ZipExtractLimits::default()
+    )
+    .expect("zip with no state files returns empty")
+    .is_empty());
+
+    let bad_utf8_zip = tmp.root.join("bad-utf8-state.zip");
+    write_zip_entries(&bad_utf8_zip, &[(".novel/status.json", &[0xff, 0xfe])]);
+    assert!(extract_whitelisted_state_files_from_zip_file(
+        &bad_utf8_zip,
+        ZipExtractLimits::default()
+    )
+    .unwrap_err()
+    .contains("not valid UTF-8"));
+
+    assert!(extract_whitelisted_state_files_from_zip_file(
+        &tmp.root.join("missing-block.zip"),
+        ZipExtractLimits::default()
+    )
+    .unwrap_err()
+    .contains("open block"));
+
+    let file_blocks_snap = tmp.root.join("snap-file-blocks");
+    fs::create_dir_all(&file_blocks_snap).unwrap();
+    fs::write(file_blocks_snap.join(REMOTE_MANIFEST_FILE), b"{}").unwrap();
+    fs::write(file_blocks_snap.join(REMOTE_BLOCKS_DIR), b"not-dir").unwrap();
+    assert!(
+        extract_state_files_from_remote_snapshot_dir(&file_blocks_snap)
+            .unwrap()
+            .is_empty()
+    );
+
+    let invalid_schema_snap = tmp.root.join("snap-invalid-schema");
+    fs::create_dir_all(invalid_schema_snap.join(REMOTE_BLOCKS_DIR)).unwrap();
+    fs::write(
+        invalid_schema_snap.join(REMOTE_MANIFEST_FILE),
+        serde_json::json!({
+            "schemaVersion": 999,
+            "id": h1,
+            "version": "2.51.0",
+            "createdAt": "2026-12-25T00:00:00Z",
+            "blocks": [],
+            "contentDigest": h1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(extract_state_files_from_remote_snapshot_dir(&invalid_schema_snap).is_err());
+
+    assert!(
+        copy_dir(&tmp.root.join("missing-copy-src"), &tmp.root.join("dst-x"))
+            .unwrap_err()
+            .contains("walk failed")
+    );
+
+    let blocker_dst = tmp.write("copy-blocker-file", b"x");
+    assert!(copy_dir(&copy_src, &blocker_dst).is_err());
+
+    // Timeout reqwest error is retryable.
+    test_runtime().block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hold = tokio::spawn(async move {
+            let (_s, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let timeout_err = client
+            .get(format!("http://{addr}/slow"))
+            .timeout(Duration::from_millis(25))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(is_retryable_reqwest_error(&timeout_err));
+        hold.abort();
+    });
 }

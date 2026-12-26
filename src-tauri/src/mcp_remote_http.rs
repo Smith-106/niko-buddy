@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
 
-use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::mcp_remote::{
     credential_key, parse_remote_host, redact_endpoint, validate_remote_endpoint_with_policy,
     McpError, RemoteHost, RemoteRequestPlan, RemoteSession, MCP_PROTOCOL_VERSION,
@@ -332,6 +332,16 @@ where
     Ok(pinned)
 }
 
+fn parse_remote_endpoint_url(endpoint: &str, prefix: &str) -> Result<reqwest::Url, McpError> {
+    match reqwest::Url::parse(endpoint.trim()) {
+        Ok(url) => Ok(url),
+        Err(_) => Err(McpError::Transport(format!(
+            "{prefix}{}",
+            redact_endpoint(endpoint)
+        ))),
+    }
+}
+
 async fn build_pinned_client_with_timeout(
     endpoint: &str,
     allow_loopback: bool,
@@ -339,25 +349,16 @@ async fn build_pinned_client_with_timeout(
     timeout_ms: Option<u64>,
 ) -> Result<(reqwest::Client, PinnedClientCacheKey), McpError> {
     if crate::commands::safe_http::is_air_gap_mode_enabled() {
-        let parsed_ep = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
-            McpError::Transport(format!(
-                "[SEC-AIRGAP] Air-gap/offline mode is enabled: invalid remote endpoint {}",
-                redact_endpoint(endpoint)
-            ))
-        })?;
+        let parsed_ep = parse_remote_endpoint_url(
+            endpoint,
+            "[SEC-AIRGAP] Air-gap/offline mode is enabled: invalid remote endpoint ",
+        )?;
         crate::commands::safe_http::enforce_air_gap_url(&parsed_ep).map_err(McpError::Transport)?;
     }
     validate_remote_endpoint_with_policy(endpoint, allow_loopback, allow_plaintext_http)?;
-    let validated_url = reqwest::Url::parse(endpoint.trim()).map_err(|_| {
-        McpError::Transport(format!(
-            "remote endpoint is not a valid URL: {}",
-            redact_endpoint(endpoint)
-        ))
-    })?;
-    let port = validated_url
-        .port_or_known_default()
-        .ok_or_msg("remote endpoint missing default or explicit port")
-        .map_err(McpError::Transport)?;
+    let validated_url =
+        parse_remote_endpoint_url(endpoint, "remote endpoint is not a valid URL: ")?;
+    let port = validated_url.port_or_known_default().unwrap_or(443);
     let raw_host_default = validated_url
         .host_str()
         .unwrap_or_default()

@@ -230,5 +230,94 @@ fn self_heal_recovers_corrupt_header_and_runtime_corruption_and_propagates_other
     fs::create_dir_all(&dir_as_db).unwrap();
     assert!(open_write_connection_with_self_heal(&dir_as_db).is_err());
 
+    // Retry failure after self-heal quarantine propagates error
+    let retry_calls = Cell::new(0u32);
+    let retry_err = run_with_self_heal(&db, "retry-fail-op", |_c| -> Result<(), String> {
+        let n = retry_calls.get();
+        retry_calls.set(n + 1);
+        if n == 0 {
+            Err("database disk image is malformed".to_string())
+        } else {
+            Err("still failing after recreate".to_string())
+        }
+    })
+    .expect_err("retry failure must propagate");
+    assert!(retry_err.contains("still failing"), "{retry_err}");
+    assert_eq!(retry_calls.get(), 2);
+
+    // evaluate_quick_check_rows: empty, item error, non-ok issue, ok
+    let mut empty_iter = std::iter::empty::<Result<String, String>>();
+    assert!(evaluate_quick_check_rows(&mut empty_iter)
+        .unwrap_err()
+        .contains("returned no rows"));
+
+    let mut err_iter = [Err::<String, String>("row read boom".into())].into_iter();
+    assert!(evaluate_quick_check_rows(&mut err_iter)
+        .unwrap_err()
+        .contains("row read boom"));
+
+    let mut issue_iter = [Ok("ok".to_string()), Ok("corrupt leaf page".to_string())].into_iter();
+    assert!(evaluate_quick_check_rows(&mut issue_iter)
+        .unwrap_err()
+        .contains("corrupt leaf page"));
+
+    let mut ok_iter = [Ok("OK".to_string())].into_iter();
+    evaluate_quick_check_rows(&mut ok_iter).expect("ok quick check");
+
+    // Deterministic quarantine filename collision loop
+    let col_db = dir.join("collide.sqlite");
+    fs::write(&col_db, b"corrupt-primary").unwrap();
+    fs::write(dir.join("collide.sqlite.corrupt-4242"), b"existing-0").unwrap();
+    fs::write(dir.join("collide.sqlite.corrupt-4242-1"), b"existing-1").unwrap();
+    let col_dst =
+        quarantine_corrupt_wiki_fts_files_at_epoch(&col_db, 4242, |from, to| fs::rename(from, to))
+            .expect("collision quarantine ok")
+            .expect("quarantined path");
+    assert_eq!(
+        col_dst.file_name().and_then(|n| n.to_str()),
+        Some("collide.sqlite.corrupt-4242-2")
+    );
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        // Non-NotFound symlink_metadata error (ENOTDIR under regular file)
+        let blocker = dir.join("blocker-file");
+        fs::write(&blocker, b"not-a-dir").unwrap();
+        assert!(quarantine_corrupt_wiki_fts_files(&blocker.join("child.sqlite")).is_err());
+
+        // Non-UTF-8 regular filename triggers invalid filename error
+        let non_utf8 = dir.join(OsString::from_vec(vec![b'b', b'a', b'd', 0xff]));
+        if fs::write(&non_utf8, b"bad").is_ok() {
+            assert!(quarantine_corrupt_wiki_fts_files(&non_utf8)
+                .unwrap_err()
+                .contains("文件名无效"));
+            let _ = fs::remove_file(&non_utf8);
+        }
+
+        // Symlink sidecar triggers rollback
+        let sym_db = dir.join("sym-sidecar.sqlite");
+        let sym_target = dir.join("sym-sidecar-target");
+        fs::write(&sym_db, b"corrupt").unwrap();
+        fs::write(&sym_target, b"wal-target").unwrap();
+        std::os::unix::fs::symlink(&sym_target, dir.join("sym-sidecar.sqlite-wal")).unwrap();
+        assert!(quarantine_corrupt_wiki_fts_files(&sym_db)
+            .unwrap_err()
+            .contains("已回滚主库"));
+        assert!(sym_db.exists());
+
+        // Unreadable file returns false from has_corrupt_sqlite_header (skip if running as root)
+        let unreadable = dir.join("unreadable.sqlite");
+        fs::write(&unreadable, b"corrupt-bytes").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&unreadable).is_err() {
+            assert!(!has_corrupt_sqlite_header(&unreadable));
+        }
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644));
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

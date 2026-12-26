@@ -393,6 +393,7 @@ fn prepare_mcp_registration(
     let cwd = normalized_cwd.as_deref();
     let launch_spec = resolve_launch_spec(command, &args, cwd)?;
     check_resolved_program_gate(&launch_spec.program)?;
+    #[cfg(windows)]
     if let Some(shim_path) = launch_spec.shim.as_deref() {
         check_resolved_program_gate(shim_path)?;
     }
