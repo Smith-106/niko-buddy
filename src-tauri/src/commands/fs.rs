@@ -14,7 +14,9 @@ use super::fs_archive::extract_html_file;
 pub use super::fs_atomic_batch::do_write_files_atomic;
 use super::fs_atomic_batch::physical_rollback_key;
 pub(crate) use super::fs_atomic_batch::write_atomic_physical_bytes;
-use super::fs_dialog::{do_fs_pick_open, do_fs_pick_save};
+use super::fs_dialog::{
+    open_dialog_launcher, run_fs_pick_open, run_fs_pick_save, save_dialog_launcher,
+};
 pub use super::fs_dialog::{FsPickFilter, FsPickOpenOptions, FsPickOpenResult, FsPickSaveOptions};
 use super::fs_office::{extract_epub_text, extract_legacy_doc_text, extract_office_text};
 use super::fs_transfer::check_target_not_symlink_or_reparse;
@@ -1111,7 +1113,8 @@ pub async fn fs_pick_open<R: tauri::Runtime>(
 ) -> Result<Option<FsPickOpenResult>, String> {
     crate::panic_guard::run_guarded_async("fs_pick_open", async move {
         crate::app_lock::require_unlocked_async().await?;
-        do_fs_pick_open(app, options).await
+        let (launcher, is_dir, is_multiple) = open_dialog_launcher(&app, options);
+        run_fs_pick_open(launcher, is_dir, is_multiple).await
     })
     .await
 }
@@ -1124,7 +1127,8 @@ pub async fn fs_pick_save<R: tauri::Runtime>(
 ) -> Result<Option<String>, String> {
     crate::panic_guard::run_guarded_async("fs_pick_save", async move {
         crate::app_lock::require_unlocked_async().await?;
-        do_fs_pick_save(app, options).await
+        let launcher = save_dialog_launcher(&app, options);
+        run_fs_pick_save(launcher).await
     })
     .await
 }

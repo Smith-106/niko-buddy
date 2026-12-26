@@ -502,3 +502,76 @@ async fn w4_sync_scheduler_air_gap_lock_skip_stale_gen_and_wake_notify() {
         assert_eq!(state.lock().last_outcome.as_deref(), Some("skip:locked"));
     }
 }
+
+#[tokio::test]
+async fn w4_sync_scheduler_start_success_sync_now_running_and_stop() {
+    use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
+    use crate::commands::sync_target_local::LocalFolderConfig;
+
+    let _serial = global_test_serial_async().await;
+    let (app, _win) = build_mock_app(|b| b.manage(SyncSchedulerState::default()));
+    let state = app.state::<SyncSchedulerState>();
+    let tmp = TempDirGuard::new("w4-start-ok");
+    let proj = tmp.0.join("proj");
+    let local_dir = tmp.0.join("local");
+    let auto_dir = proj.join(AUTO_BACKUP_DIR);
+    fs::create_dir_all(&auto_dir).expect("mkdir auto");
+    fs::create_dir_all(&local_dir).expect("mkdir local");
+    fs::write(auto_dir.join("book.zip"), b"w4-sync-now-bytes").expect("write zip");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp");
+
+    let cfg = SyncConfigFile {
+        endpoint: "local".to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: Some(LocalFolderConfig {
+            local_path: local_dir.to_string_lossy().into_owned(),
+        }),
+        schedule: None,
+    };
+    save_config_file(&proj, &cfg).expect("save local config");
+    let proj_str = proj.to_string_lossy().into_owned();
+
+    // Start scheduler -> spawns scheduler_loop_dyn and sets running = true.
+    let started = sync_scheduler_start(
+        app.handle().clone(),
+        state.clone(),
+        proj_str.clone(),
+        "dev-w4".to_string(),
+        Some(15),
+    )
+    .await
+    .expect("sync_scheduler_start must succeed");
+    assert!(started.running);
+    assert_eq!(started.interval_minutes, 15);
+    assert!(started.sync_enabled);
+    assert!(started.next_run_at.is_some());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // sync_now rejects empty project_path and updates next_run_at when running.
+    let err_empty = sync_now(state.clone(), "   ".to_string(), "dev-w4".to_string())
+        .await
+        .expect_err("empty sync_now must fail");
+    assert!(err_empty.contains("must not be empty"), "{err_empty}");
+
+    let tick = sync_now(state.clone(), proj_str, "dev-w4".to_string())
+        .await
+        .expect("sync_now while running must succeed");
+    assert!(tick.ran);
+    {
+        let inner = state.lock();
+        assert!(inner.last_run_at.is_some());
+        assert!(inner.next_run_at.is_some());
+    }
+
+    // Stop scheduler cleanly.
+    let stopped = sync_scheduler_stop(state)
+        .await
+        .expect("sync_scheduler_stop must succeed");
+    assert!(!stopped.running);
+    assert!(stopped.sync_enabled);
+}

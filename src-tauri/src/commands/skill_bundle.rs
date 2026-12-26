@@ -134,14 +134,18 @@ async fn require_unlocked_and_host_dirs<R: tauri::Runtime>(
 
 fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String>), String> {
     use std::path::Component;
+    #[cfg(windows)]
     let mut prefix: Option<String> = None;
     let mut has_root = false;
     let mut segs: Vec<String> = Vec::new();
     for comp in path.components() {
         match comp {
+            #[cfg(windows)]
             Component::Prefix(p) => {
                 prefix = Some(p.as_os_str().to_string_lossy().to_ascii_lowercase());
             }
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => {
                 has_root = true;
             }
@@ -165,12 +169,15 @@ fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String
             }
         }
     }
+    #[cfg(windows)]
     let root_key = match (prefix, has_root) {
         (Some(p), true) => Some(format!("{p}/")),
         (Some(p), false) => Some(p),
         (None, true) => Some("/".to_string()),
         (None, false) => None,
     };
+    #[cfg(not(windows))]
+    let root_key = has_root.then(|| "/".to_string());
     Ok((root_key, segs))
 }
 
@@ -306,23 +313,46 @@ pub(crate) fn format_untrusted_bundle_label(
     }
 }
 
-pub(crate) fn confirm_trust_store_mutation_with(
-    title: &str,
-    message: &str,
-    prompt: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
-) -> Result<(), String> {
-    if prompt(title, message)? {
+pub(crate) fn check_native_confirm_approved(approved: bool) -> Result<(), String> {
+    if approved {
         Ok(())
     } else {
         Err("[skill_bundle] user cancelled native trust-store confirmation".to_string())
     }
 }
 
+#[cfg(test)]
+pub(crate) fn confirm_trust_store_mutation_with(
+    title: &str,
+    message: &str,
+    prompt: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
+    check_native_confirm_approved(prompt(title, message)?)
+}
+
+fn build_warning_confirm_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: &str,
+    message: String,
+) -> tauri_plugin_dialog::MessageDialogBuilder<R> {
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+}
+
 fn native_confirm_fn<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ConfirmFn<'static> {
     let dialog_app = app.clone();
     Box::new(move |title, msg| {
         let a = dialog_app.clone();
-        Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
+        Box::pin(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+            build_warning_confirm_dialog(&a, title, msg).show(move |approved| {
+                let _ = tx.send(approved);
+            });
+            check_native_confirm_approved(rx.await.unwrap_or(false))
+        })
     })
 }
 
@@ -471,24 +501,6 @@ pub async fn skill_bundle_list_trusted_publishers<R: tauri::Runtime>(
         skill_bundle_list_trusted_publishers_inner(app.path().app_data_dir().ok()),
     )
     .await
-}
-
-async fn confirm_trust_store_mutation_native<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    title: &str,
-    message: String,
-) -> Result<(), String> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    app.dialog()
-        .message(message.clone())
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |approved| {
-            let _ = tx.send(approved);
-        });
-    let approved = rx.await.unwrap_or(false);
-    confirm_trust_store_mutation_with(title, &message, &mut |_t, _m| Ok(approved))
 }
 
 async fn skill_bundle_add_trusted_publisher_inner(

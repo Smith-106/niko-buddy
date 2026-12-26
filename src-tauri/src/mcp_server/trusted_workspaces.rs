@@ -10,7 +10,9 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(windows)]
+use std::path::Prefix;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,7 @@ enum PersistedTrustedWorkspaces {
 /// 归一化后的路径组件，用于跨斜杠/大小写（Windows）/长路径前缀的精确组件边界比对。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NormComponent {
+    #[cfg(any(windows, test))]
     Prefix(String),
     Root,
     Normal(String),
@@ -90,6 +93,7 @@ fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, String> {
     let mut out = Vec::new();
     for comp in clean.components() {
         match comp {
+            #[cfg(windows)]
             Component::Prefix(prefix) => {
                 match prefix.kind() {
                     Prefix::DeviceNS(_) | Prefix::Verbatim(_) => {
@@ -101,12 +105,10 @@ fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, String> {
                     _ => {}
                 }
                 let raw_prefix = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                #[cfg(windows)]
-                let normalized = raw_prefix.to_lowercase();
-                #[cfg(not(windows))]
-                let normalized = raw_prefix;
-                out.push(NormComponent::Prefix(normalized));
+                out.push(NormComponent::Prefix(raw_prefix.to_lowercase()));
             }
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => out.push(NormComponent::Root),
             Component::CurDir => continue,
             Component::ParentDir => {
@@ -181,6 +183,7 @@ fn assert_not_sensitive_system_or_credential_dir(
     }
 
     // Windows 操作系统关键目录（保留 C:\Users 与 %TEMP% 以便用户项目与烟测正常运行）
+    #[cfg(any(windows, test))]
     if matches!(comps.first(), Some(NormComponent::Prefix(_)))
         && matches!(comps.get(1), Some(NormComponent::Root))
     {

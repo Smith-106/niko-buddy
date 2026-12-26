@@ -4,7 +4,9 @@
 //! `antigravity_subagent` 工作区路径 fail-closed 校验与解析子模块。
 //! 自 `antigravity_subagent.rs` 剥离以保持单文件体积低于棘轮上限。
 
-use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(windows)]
+use std::path::Prefix;
+use std::path::{Component, Path, PathBuf};
 
 use crate::agent_gate_policy::{
     assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
@@ -17,6 +19,7 @@ use super::local_cli_config::ensure_cli_workspace_dir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathSegKey {
+    #[cfg(windows)]
     Prefix(String),
     Root,
     Normal(String),
@@ -28,6 +31,7 @@ fn reject_unc_verbatim_or_device_prefix(raw: &str, path: &Path) -> Result<(), St
             "Invalid workspace_path `{raw}`: UNC, verbatim, and device path prefixes are not allowed"
         ));
     }
+    #[cfg(windows)]
     for component in path.components() {
         if let Component::Prefix(prefix) = component {
             if matches!(
@@ -44,6 +48,8 @@ fn reject_unc_verbatim_or_device_prefix(raw: &str, path: &Path) -> Result<(), St
             }
         }
     }
+    #[cfg(not(windows))]
+    let _ = path;
     Ok(())
 }
 
@@ -51,14 +57,13 @@ fn path_segment_keys(path: &Path) -> Option<Vec<PathSegKey>> {
     let mut keys = Vec::new();
     for component in path.components() {
         match component {
+            #[cfg(windows)]
             Component::Prefix(prefix) => {
                 let raw = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                #[cfg(windows)]
-                let normalized = raw.to_lowercase();
-                #[cfg(not(windows))]
-                let normalized = raw;
-                keys.push(PathSegKey::Prefix(normalized));
+                keys.push(PathSegKey::Prefix(raw.to_lowercase()));
             }
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => keys.push(PathSegKey::Root),
             Component::CurDir => continue,
             Component::ParentDir => return None,

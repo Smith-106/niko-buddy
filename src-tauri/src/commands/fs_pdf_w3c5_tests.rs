@@ -268,3 +268,76 @@ fn w3c8_render_save_error_scope_and_pdf_parser_edges() {
     assert!(decoded.contains("Outer (Inner) "), "{decoded:?}");
     assert!(decoded.contains("\n\r\t\\()"), "{decoded:?}");
 }
+
+fn build_minimal_valid_pdf_with_text(text: &str) -> Vec<u8> {
+    let stream = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+    let objs = vec![
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_string(),
+        format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
+            stream.len()
+        ),
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::with_capacity(objs.len());
+    for obj in &objs {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(obj.as_bytes());
+    }
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn w4_pdf_limits_resource_hint_and_unicode_probe() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = W3c8TempDir::new("w4-limits");
+
+    // 1. RESOURCE_DIR_HINT exercises platform resource candidate path builder.
+    set_resource_dir_hint(tmp.path.clone());
+    let candidates = pdfium_candidate_paths();
+    assert!(!candidates.is_empty());
+
+    // 2. parse_pure_rust_pdf_pages_with_limits file-size & stream-budget guards + missing file.
+    let missing = tmp.path.join("does-not-exist.pdf");
+    assert!(parse_pure_rust_pdf_pages(&missing.to_string_lossy())
+        .unwrap_err()
+        .contains("PDF_READ_ERROR"));
+
+    let sample_pdf = tmp.path.join("sample.pdf");
+    std::fs::write(&sample_pdf, build_minimal_valid_pdf_with_text("Hello"))
+        .expect("write sample pdf");
+    let too_large =
+        parse_pure_rust_pdf_pages_with_limits(&sample_pdf.to_string_lossy(), 8, 1024).unwrap_err();
+    assert!(too_large.contains("PDF_TOO_LARGE"), "{too_large}");
+    let _budget =
+        parse_pure_rust_pdf_pages_with_limits(&sample_pdf.to_string_lossy(), 1024 * 1024, 4);
+
+    // 3. probe_pdf_unicode_map_errors exercises valid page, out-of-range page, corrupt fallback, and missing file.
+    let corrupt_pdf = tmp.path.join("corrupt.pdf");
+    std::fs::write(&corrupt_pdf, b"%PDF-1.4\nnot-valid-body").expect("write corrupt pdf");
+    if pdfium().is_ok() {
+        let _guard = lock_pdfium();
+        assert!(probe_pdf_unicode_map_errors(&missing.to_string_lossy(), 1).is_none());
+        assert!(probe_pdf_unicode_map_errors(&corrupt_pdf.to_string_lossy(), 1).is_none());
+        if let Some(stats) = probe_pdf_unicode_map_errors(&sample_pdf.to_string_lossy(), 2) {
+            assert_eq!(stats.len(), 2);
+            assert!(stats[0].1 >= 5, "expected >=5 chars on page 0: {stats:?}");
+            assert_eq!(stats[1], (0, 0), "out-of-range page 1 should return (0,0)");
+        }
+    }
+}

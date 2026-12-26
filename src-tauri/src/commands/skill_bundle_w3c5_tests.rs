@@ -463,7 +463,7 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
     crate::fs_scope::grant_dir_subtree(&decl_dest).expect("grant decl_dest");
 
     let decl_res = skill_bundle_export_declarative_skill_md(
-        handle,
+        handle.clone(),
         imported.installed_dir,
         decl_dest.to_string_lossy().into_owned(),
         None,
@@ -473,4 +473,43 @@ async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
     .expect("export_declarative_skill_md should succeed");
     assert!(decl_res.declarative_only);
     assert_eq!(decl_res.trust_level, "reviewed");
+
+    // 6) Unlocked command wrappers early-fail before native dialog + dialog builder coverage
+    assert!(check_native_confirm_approved(true).is_ok());
+    assert!(check_native_confirm_approved(false).is_err());
+    let (dialog_app, _win) =
+        crate::tauri_test_harness::build_mock_app(|b| b.plugin(tauri_plugin_dialog::init()));
+    let _dlg = build_warning_confirm_dialog(
+        dialog_app.handle(),
+        "Confirm",
+        "Test warning message".to_string(),
+    );
+    assert!(skill_bundle_add_trusted_publisher(
+        handle.clone(),
+        None,
+        "pub".into(),
+        "k".into(),
+        "pk".into(),
+        false,
+    )
+    .await
+    .is_err());
+    assert!(skill_bundle_revoke_trusted_publisher(
+        handle.clone(),
+        None,
+        "pub".into(),
+        "k".into(),
+        false
+    )
+    .await
+    .is_err());
+    let missing_bundle = install_root.join("missing-unlocked.nbskill.zip");
+    assert!(skill_bundle_import(
+        handle,
+        missing_bundle.to_string_lossy().into_owned(),
+        install_root.to_string_lossy().into_owned(),
+        true,
+    )
+    .await
+    .is_err());
 }

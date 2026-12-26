@@ -11,6 +11,35 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
+fn parse_start_scope(scope: Option<&str>) -> Result<session::SessionScope, String> {
+    // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
+    let granted = match scope {
+        None => session::SessionScope::Read,
+        Some(raw) => match session::SessionScope::parse(raw) {
+            Some(parsed) => parsed,
+            None => {
+                return Err(format!(
+                    "未知 scope: {raw}（只接受 read / settings / project）"
+                ));
+            }
+        },
+    };
+    // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
+    // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
+    // `mcp_session_grant_auto`）。
+    if granted == session::SessionScope::Full {
+        return Err(
+            "full 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予完整写入」。".to_string(),
+        );
+    }
+    if granted == session::SessionScope::Auto {
+        return Err(
+            "auto 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予自动编排」。".to_string(),
+        );
+    }
+    Ok(granted)
+}
+
 /// 启动对外控制面。已在运行时幂等返回当前端口。
 #[tauri::command]
 pub async fn mcp_server_start<R: tauri::Runtime>(
@@ -22,31 +51,7 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
 ) -> Result<u16, String> {
     crate::panic_guard::run_guarded_async("mcp_server_start", async move {
         crate::app_lock::require_unlocked_async().await?;
-        // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
-        let granted = match scope.as_deref() {
-            None => session::SessionScope::Read,
-            Some(raw) => match session::SessionScope::parse(raw) {
-                Some(parsed) => parsed,
-                None => {
-                    return Err(format!(
-                        "未知 scope: {raw}（只接受 read / settings / project）"
-                    ));
-                }
-            },
-        };
-        // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
-        // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
-        // `mcp_session_grant_auto`）。
-        if granted == session::SessionScope::Full {
-            return Err(
-                "full 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予完整写入」。".to_string(),
-            );
-        }
-        if granted == session::SessionScope::Auto {
-            return Err(
-                "auto 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予自动编排」。".to_string(),
-            );
-        }
+        let granted = parse_start_scope(scope.as_deref())?;
 
         let _lifecycle = handle.lifecycle.lock().await;
         if let Some(port) = handle.port() {
@@ -563,47 +568,15 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                 return Err(ToolError::internal("MCP 服务端句柄未就绪"));
             };
             let active_port = handle.port().unwrap_or_else(|| handle.configured_port());
-            let result = write_antigravity_config_with_handle(
+            let result = write_antigravity_config_inner(
                 handle.inner(),
                 Some(profile.as_str().to_string()),
-                Box::new(move |port, parsed_profile| {
-                    crate::panic_guard::run_guarded("mcp_sync_client_config", || {
-                        let home = crate::commands::local_cli_config::resolve_home_dir()
-                            .ok_or_msg("Unable to resolve user home directory")?;
-                        let config_path =
-                            home.join(".gemini").join("config").join("mcp_config.json");
-                        let (tokens, _migrated) = auth::ensure_profile_tokens()?;
-                        if dual_profile {
-                            write_dual_profile_antigravity_mcp_config_to_path_with_options(
-                                &home,
-                                &config_path,
-                                port,
-                                &tokens,
-                                compact,
-                            )
-                        } else {
-                            write_antigravity_mcp_config_to_path_with_options(
-                                &home,
-                                &config_path,
-                                port,
-                                parsed_profile,
-                                &tokens,
-                                compact,
-                            )
-                        }
-                    })
-                }),
+                dual_profile,
+                compact,
             )
             .await
             .map_err(ToolError::internal)?;
-            let mut val = match serde_json::to_value(result) {
-                Ok(v) => v,
-                Err(e) => {
-                    return Err(ToolError::internal(format!(
-                        "serialize sync result failed: {e}"
-                    )));
-                }
-            };
+            let mut val = serde_json::to_value(result).unwrap_or(Value::Null);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("port".to_string(), json!(active_port));
             }
@@ -693,6 +666,45 @@ pub async fn mcp_server_copy_token(
     .await
 }
 
+async fn write_antigravity_config_inner(
+    handle: &McpServerHandle,
+    profile: Option<String>,
+    write_dual: bool,
+    use_compact: bool,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    write_antigravity_config_with_handle(
+        handle,
+        profile,
+        Box::new(move |port, parsed_profile| {
+            crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
+                let home = crate::commands::local_cli_config::resolve_home_dir()
+                    .ok_or_msg("Unable to resolve user home directory")?;
+                let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+                let (tokens, _migrated) = auth::ensure_profile_tokens()?;
+                if write_dual {
+                    write_dual_profile_antigravity_mcp_config_to_path_with_options(
+                        &home,
+                        &config_path,
+                        port,
+                        &tokens,
+                        use_compact,
+                    )
+                } else {
+                    write_antigravity_mcp_config_to_path_with_options(
+                        &home,
+                        &config_path,
+                        port,
+                        parsed_profile,
+                        &tokens,
+                        use_compact,
+                    )
+                }
+            })
+        }),
+    )
+    .await
+}
+
 /// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
 #[tauri::command]
 pub async fn mcp_server_write_antigravity_config(
@@ -705,37 +717,7 @@ pub async fn mcp_server_write_antigravity_config(
     let use_compact = compact.unwrap_or(true);
     crate::panic_guard::run_guarded_async("mcp_server_write_antigravity_config", async move {
         crate::app_lock::require_unlocked_async().await?;
-        write_antigravity_config_with_handle(
-            &handle,
-            profile,
-            Box::new(move |port, parsed_profile| {
-                crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
-                    let home = crate::commands::local_cli_config::resolve_home_dir()
-                        .ok_or_msg("Unable to resolve user home directory")?;
-                    let config_path = home.join(".gemini").join("config").join("mcp_config.json");
-                    let (tokens, _migrated) = auth::ensure_profile_tokens()?;
-                    if write_dual {
-                        write_dual_profile_antigravity_mcp_config_to_path_with_options(
-                            &home,
-                            &config_path,
-                            port,
-                            &tokens,
-                            use_compact,
-                        )
-                    } else {
-                        write_antigravity_mcp_config_to_path_with_options(
-                            &home,
-                            &config_path,
-                            port,
-                            parsed_profile,
-                            &tokens,
-                            use_compact,
-                        )
-                    }
-                })
-            }),
-        )
-        .await
+        write_antigravity_config_inner(&handle, profile, write_dual, use_compact).await
     })
     .await
 }
@@ -784,6 +766,36 @@ pub(super) fn build_rotate_token_result_with_grace(
     }
 }
 
+async fn rotate_token_with_handle(
+    handle: &McpServerHandle,
+) -> Result<McpTokenRotateResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let _lifecycle = handle.lifecycle.lock().await;
+    let port = handle.port().unwrap_or_else(|| handle.configured_port());
+    let tokens = crate::panic_guard::run_guarded_blocking(
+        "mcp_server_rotate_token",
+        auth::rotate_profile_tokens,
+    )
+    .await?;
+    let status = build_profile_tokens_status(&tokens);
+    let tokens_for_sync = tokens.clone();
+    let grace_secs = if handle.rotate_tokens_in_place(tokens, TOKEN_ROTATION_GRACE_SECS) {
+        TOKEN_ROTATION_GRACE_SECS
+    } else {
+        0
+    };
+    let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
+        port,
+        tokens_for_sync,
+    )
+    .await;
+    Ok(build_rotate_token_result_with_grace(
+        status,
+        sync_result,
+        grace_secs,
+    ))
+}
+
 /// 轮换 bearer token；若服务端在运行，则原地热切换新 token 并为上一代 token 保留 60s 平滑过渡宽限窗
 /// （零停服、零 TCP 断流、完整保留在途 `Mcp-Session-Id` 会话表；停服/吊销立即失效；仅返回脱敏状态，不返回明文）。
 #[tauri::command]
@@ -794,31 +806,7 @@ pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
     _trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenRotateResult, String> {
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
-        crate::app_lock::require_unlocked_async().await?;
-        let _lifecycle = handle.lifecycle.lock().await;
-        let port = handle.port().unwrap_or_else(|| handle.configured_port());
-        let tokens = crate::panic_guard::run_guarded_blocking(
-            "mcp_server_rotate_token",
-            auth::rotate_profile_tokens,
-        )
-        .await?;
-        let status = build_profile_tokens_status(&tokens);
-        let tokens_for_sync = tokens.clone();
-        let grace_secs = if handle.rotate_tokens_in_place(tokens, TOKEN_ROTATION_GRACE_SECS) {
-            TOKEN_ROTATION_GRACE_SECS
-        } else {
-            0
-        };
-        let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
-            port,
-            tokens_for_sync,
-        )
-        .await;
-        Ok(build_rotate_token_result_with_grace(
-            status,
-            sync_result,
-            grace_secs,
-        ))
+        rotate_token_with_handle(&handle).await
     })
     .await
 }
@@ -953,6 +941,43 @@ pub async fn mcp_clipper_get_pairing_token() -> Result<String, String> {
     .await
 }
 
+async fn clipper_allowed_extensions_get_inner(
+    app_data_dir: std::path::PathBuf,
+    slot: Option<handle::SharedClipperAllowlistSlot>,
+) -> Result<Vec<String>, String> {
+    crate::panic_guard::run_guarded_blocking("mcp_clipper_allowed_extensions_get", move || {
+        let store = match slot {
+            Some(s) => McpServerHandle::shared_clipper_allowlist_from_slot(&s, &app_data_dir),
+            None => std::sync::Arc::new(
+                clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir),
+            ),
+        };
+        Ok(store.list())
+    })
+    .await
+}
+
+async fn clipper_allowed_extensions_mutate_inner(
+    op_name: &'static str,
+    app_data_dir: std::path::PathBuf,
+    handle: &McpServerHandle,
+    extension_id: String,
+    add: bool,
+) -> Result<Vec<String>, String> {
+    let slot = handle.clipper_allowlist_slot();
+    let updated = crate::panic_guard::run_guarded_blocking(op_name, move || {
+        let store = McpServerHandle::shared_clipper_allowlist_from_slot(&slot, &app_data_dir);
+        if add {
+            store.add_id(&extension_id)
+        } else {
+            store.remove_id(&extension_id)
+        }
+    })
+    .await?;
+    handle.sync_clipper_allowed_extensions(updated.clone());
+    Ok(updated)
+}
+
 /// 查询已登记的 Web Clipper 浏览器扩展 ID 白名单（fail-closed：空列表拒绝所有浏览器扩展 Origin）。
 #[tauri::command]
 pub async fn mcp_clipper_allowed_extensions_get<R: tauri::Runtime>(
@@ -964,20 +989,11 @@ pub async fn mcp_clipper_allowed_extensions_get<R: tauri::Runtime>(
         let app_data_dir = app
             .path()
             .app_data_dir()
-            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
+            .ctx("failed to resolve app data directory")?;
         let slot = app
             .try_state::<McpServerHandle>()
             .map(|h| h.clipper_allowlist_slot());
-        crate::panic_guard::run_guarded_blocking("mcp_clipper_allowed_extensions_get", move || {
-            let store = match slot {
-                Some(s) => McpServerHandle::shared_clipper_allowlist_from_slot(&s, &app_data_dir),
-                None => std::sync::Arc::new(
-                    clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&app_data_dir),
-                ),
-            };
-            Ok(store.list())
-        })
-        .await
+        clipper_allowed_extensions_get_inner(app_data_dir, slot).await
     })
     .await
 }
@@ -995,19 +1011,15 @@ pub async fn mcp_clipper_allowed_extensions_add<R: tauri::Runtime>(
         let app_data_dir = app
             .path()
             .app_data_dir()
-            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
-        let slot = handle.clipper_allowlist_slot();
-        let updated = crate::panic_guard::run_guarded_blocking(
+            .ctx("failed to resolve app data directory")?;
+        clipper_allowed_extensions_mutate_inner(
             "mcp_clipper_allowed_extensions_add",
-            move || {
-                let store =
-                    McpServerHandle::shared_clipper_allowlist_from_slot(&slot, &app_data_dir);
-                store.add_id(&extension_id)
-            },
+            app_data_dir,
+            &handle,
+            extension_id,
+            true,
         )
-        .await?;
-        handle.sync_clipper_allowed_extensions(updated.clone());
-        Ok(updated)
+        .await
     })
     .await
 }
@@ -1025,19 +1037,15 @@ pub async fn mcp_clipper_allowed_extensions_remove<R: tauri::Runtime>(
         let app_data_dir = app
             .path()
             .app_data_dir()
-            .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
-        let slot = handle.clipper_allowlist_slot();
-        let updated = crate::panic_guard::run_guarded_blocking(
+            .ctx("failed to resolve app data directory")?;
+        clipper_allowed_extensions_mutate_inner(
             "mcp_clipper_allowed_extensions_remove",
-            move || {
-                let store =
-                    McpServerHandle::shared_clipper_allowlist_from_slot(&slot, &app_data_dir);
-                store.remove_id(&extension_id)
-            },
+            app_data_dir,
+            &handle,
+            extension_id,
+            false,
         )
-        .await?;
-        handle.sync_clipper_allowed_extensions(updated.clone());
-        Ok(updated)
+        .await
     })
     .await
 }

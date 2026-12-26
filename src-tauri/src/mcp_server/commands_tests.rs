@@ -2102,3 +2102,67 @@ fn autostart_control_backend_and_clipper_error_branches_are_covered() {
 
     app.state::<McpServerHandle>().stop();
 }
+
+#[test]
+fn mcp_server_set_port_write_failure_rollback_sync_warn_and_stopped_sync() {
+    use crate::mcp_server::tools::McpControlBackend;
+    use tauri::Manager;
+
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault_guard = VaultStubGuard::install();
+    let home = EnvHomeGuard::with_temp_home("port-rollback");
+    let (app, win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "port-rollback");
+    let _dir_cleanup = DirCleanup(app_data_dir.clone());
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    let pick_free_port = || -> u16 {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        l.local_addr().expect("local addr").port()
+    };
+    let port_a = pick_free_port();
+    let port_b = pick_free_port();
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(port_a);
+
+    let started = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
+        .expect("start on port_a");
+    assert_eq!(started, json!(port_a));
+
+    // 1. Place a directory at mcp-server-port.json so write_persisted_port fails -> rollback next_server.
+    let port_file = app_data_dir.join(MCP_SERVER_PORT_FILENAME);
+    std::fs::create_dir_all(&port_file).expect("mkdir port_file blocker");
+    assert!(invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_b })).is_err());
+    assert_eq!(app.state::<McpServerHandle>().port(), Some(port_a));
+    std::fs::remove_dir_all(&port_file).expect("rm port_file blocker");
+
+    // 2. Place a directory at mcp_config.json so best-effort Antigravity sync warns without failing switch.
+    let cfg_path = home
+        .path()
+        .join(".gemini")
+        .join("config")
+        .join("mcp_config.json");
+    std::fs::create_dir_all(&cfg_path).expect("mkdir cfg_path blocker");
+    let switched = invoke_ipc_json(&win, "mcp_server_set_port", json!({ "port": port_b }))
+        .expect("switch to port_b succeeds despite sync warning");
+    assert_eq!(switched["port"], json!(port_b));
+    std::fs::remove_dir_all(&cfg_path).expect("rm cfg_path blocker");
+
+    // 3. Stopped sync_client_config hits configured_port() fallback closure.
+    app.state::<McpServerHandle>().stop();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
+        let res = backend
+            .sync_client_config(session::ToolProfile::WriterSub, false, true)
+            .await
+            .expect("stopped sync_client_config");
+        assert_eq!(res["port"], json!(port_b));
+    });
+}

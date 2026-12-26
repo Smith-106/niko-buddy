@@ -922,6 +922,17 @@ async fn mcp_stdio_spawn_inner(
     .await
 }
 
+fn build_register_confirm_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    message: String,
+) -> tauri_plugin_dialog::MessageDialogBuilder<R> {
+    app.dialog()
+        .message(message)
+        .title("确认授权 MCP 本地子进程")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+}
+
 #[tauri::command]
 pub async fn mcp_stdio_register<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -935,15 +946,9 @@ pub async fn mcp_stdio_register<R: tauri::Runtime>(
             let app_handle = app.clone();
             Box::pin(async move {
                 let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-                app_handle
-                    .dialog()
-                    .message(message)
-                    .title("确认授权 MCP 本地子进程")
-                    .kind(MessageDialogKind::Warning)
-                    .buttons(MessageDialogButtons::OkCancel)
-                    .show(move |confirmed| {
-                        let _ = tx.send(confirmed);
-                    });
+                build_register_confirm_dialog(&app_handle, message).show(move |confirmed| {
+                    let _ = tx.send(confirmed);
+                });
                 rx.await.unwrap_or(false)
             })
         })

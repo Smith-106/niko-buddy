@@ -998,3 +998,185 @@ async fn native_read_offload_covers_all_validation_chinese_frontmatter_and_model
     .await
     .is_err());
 }
+
+#[tokio::test]
+async fn native_read_offload_covers_tiebreakers_walker_limits_volume_window_and_oversize() {
+    use super::{
+        compare_natural_ci, slice_utf16_window, validate_and_resolve_project_root, OutlineWalker,
+        MAX_NATIVE_READ_FILE_BYTES, MAX_OUTLINE_TREE_DEPTH,
+    };
+
+    let proj = TempProjectGuard::new("tiebreak-limits");
+    // 1. Same chapter_order_key triggers `.then_with(|| compare_natural_ci(&a.name, &b.name))`
+    proj.write_rel("wiki/chapters/ch-1-b.md", "b");
+    proj.write_rel("wiki/chapters/ch-1-a.md", "a");
+    proj.write_rel("wiki/chapters/prologue.md", "p");
+    proj.write_rel("wiki/chapters/epilogue.md", "e");
+    let listed = execute_native_read(&proj.path_str(), &StateQuery::new("chapter-list"), None)
+        .await
+        .expect("chapter-list tiebreak");
+    let names: Vec<&str> = listed["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["ch-1-a.md", "ch-1-b.md", "epilogue.md", "prologue.md"]
+    );
+    assert_eq!(
+        compare_natural_ci("ch001a", "ch01b"),
+        std::cmp::Ordering::Less
+    );
+
+    // 2. chapter_window_mode with valid outline-model.json AND volume filter (covers closure L1068)
+    let model = json!({
+        "schemaVersion": 2,
+        "volumes": [
+            {
+                "number": 1,
+                "title": "卷一",
+                "arc": "起",
+                "chapters": [
+                    { "chapter": 5, "volume": 1, "title": "五", "pov": "甲" },
+                    { "chapter": 6, "volume": 1, "title": "六", "pov": "甲" }
+                ]
+            },
+            {
+                "number": 2,
+                "title": "卷二",
+                "arc": "承",
+                "chapters": [
+                    { "chapter": 7, "volume": 2, "title": "七", "pov": "乙" }
+                ]
+            }
+        ]
+    });
+    proj.write_rel(".novel/outline-model.json", &model.to_string());
+    // Outline file matching chapter 7 ONLY via display_path filename marker (without includeSummaryOnly)
+    proj.write_rel("wiki/outlines/chapter 7 notes.md", "普通内容不含章号");
+    // Case-distinct outline names on case-sensitive FS (Linux) hit `.then_with(|| a.1.cmp(&b.1))`
+    proj.write_rel("wiki/outlines/Alpha.md", "A");
+    #[cfg(unix)]
+    proj.write_rel("wiki/outlines/alpha.md", "a");
+
+    let ch_vol_ok = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({
+            "chapterNumber": 6,
+            "window": 2,
+            "volume": 1
+        })),
+        None,
+    )
+    .await
+    .expect("chapter_window + volume match");
+    assert_eq!(ch_vol_ok["filteredTotal"], json!(2));
+    assert_eq!(ch_vol_ok["volume"], json!(1));
+
+    let ch7_marker = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({
+            "chapterNumber": 7,
+            "window": 0,
+            "volume": 2,
+            "includeSummaryOnly": false
+        })),
+        None,
+    )
+    .await
+    .expect("chapter 7 filename marker fallback");
+    assert_eq!(ch7_marker["directMarkdown"], json!("普通内容不含章号"));
+
+    // Paging hasMore=true in volume mode
+    let paged = execute_native_read(
+        &proj.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({
+            "volume": 1,
+            "offset": 0,
+            "limit": 1
+        })),
+        None,
+    )
+    .await
+    .expect("paged volume mode");
+    assert_eq!(paged["hasMore"], json!(true));
+
+    // 3. Overview mode without model: empty primary markdown + includeSummaryOnly=true
+    let empty_ov = TempProjectGuard::new("empty-ov");
+    empty_ov.write_rel("wiki/outlines/story-outline.md", "");
+    let ov1 = execute_native_read(&empty_ov.path_str(), &StateQuery::new("outline-read"), None)
+        .await
+        .expect("empty primary markdown ok");
+    assert!(ov1["primaryMarkdown"].is_null());
+    let ov2 = execute_native_read(
+        &empty_ov.path_str(),
+        &StateQuery::new("outline-read").with_params(json!({ "includeSummaryOnly": true })),
+        None,
+    )
+    .await
+    .expect("summary-only overview ok");
+    assert!(ov2["primaryMarkdown"].is_null());
+
+    // 4. OutlineWalker depth & remaining limits + UTF-16 surrogate slicing
+    let verified = validate_and_resolve_project_root(&proj.path_str(), None).expect("verified");
+    let outlines_dir = verified.canon_root.join("wiki").join("outlines");
+    let mut depth_walker = OutlineWalker {
+        root: &verified,
+        remaining: 10,
+        out: Vec::new(),
+    };
+    depth_walker
+        .walk(&outlines_dir, "wiki/outlines", MAX_OUTLINE_TREE_DEPTH)
+        .expect("depth limit returns ok");
+    assert!(depth_walker.out.is_empty());
+
+    let mut cap_walker = OutlineWalker {
+        root: &verified,
+        remaining: 1,
+        out: Vec::new(),
+    };
+    cap_walker
+        .walk(&outlines_dir, "wiki/outlines", 0)
+        .expect("remaining limit stops cleanly");
+    assert_eq!(cap_walker.out.len(), 1);
+
+    let (slice, total, start, more) = slice_utf16_window("😀a", 0, 2);
+    assert_eq!((slice.as_str(), total, start, more), ("😀", 3, 0, true));
+    let (empty_s, total2, start2, more2) = slice_utf16_window("abc", 99, 5);
+    assert_eq!((empty_s.as_str(), total2, start2, more2), ("", 3, 3, false));
+
+    // 5. Oversize file check (>16 MiB sparse file)
+    let huge_path = verified
+        .canon_root
+        .join("wiki")
+        .join("outlines")
+        .join("huge.md");
+    let f = fs::File::create(&huge_path).expect("create huge sparse file");
+    f.set_len(MAX_NATIVE_READ_FILE_BYTES + 1)
+        .expect("set_len sparse");
+    drop(f);
+    let err_huge = read_safe_contained_file(&verified.canon_root, &huge_path)
+        .expect_err("oversize file must fail");
+    assert!(err_huge.contains("上限"), "{err_huge}");
+
+    // 6. Empty chapters dir with symlink selector triggers reject_if_selector_is_symlink
+    #[cfg(unix)]
+    {
+        let sym_proj = TempProjectGuard::new("empty-ch-sym");
+        fs::create_dir_all(sym_proj.path().join("wiki/chapters")).unwrap();
+        let outside = TempProjectGuard::new("empty-ch-out");
+        outside.write_rel("x.md", "secret");
+        let link = sym_proj.path().join("wiki/chapters/evil.md");
+        std::os::unix::fs::symlink(outside.path().join("x.md"), &link).unwrap();
+        let err = execute_native_read(
+            &sym_proj.path_str(),
+            &StateQuery::with_path("chapter-read", "evil.md"),
+            None,
+        )
+        .await
+        .expect_err("symlink in empty chapters dir must fail");
+        assert!(err.contains("符号链接"), "{err}");
+    }
+}

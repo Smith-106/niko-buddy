@@ -14,40 +14,17 @@ struct StubLauncher {
 }
 
 impl FileDialogLauncher for StubLauncher {
-    #[cfg(desktop)]
-    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback) {
+    fn launch_single(self: Box<Self>, _kind: SinglePickKind, on_done: SinglePickCallback) {
+        match self.reply {
+            StubReply::Single(v) => on_done(v),
+            StubReply::Multiple(_) => panic!("expected single reply for launch_single"),
+        }
+    }
+
+    fn launch_multi(self: Box<Self>, _kind: MultiPickKind, on_done: MultiPickCallback) {
         match self.reply {
             StubReply::Multiple(v) => on_done(v),
-            StubReply::Single(_) => panic!("expected multiple reply for pick_folders"),
-        }
-    }
-
-    #[cfg(desktop)]
-    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.reply {
-            StubReply::Single(v) => on_done(v),
-            StubReply::Multiple(_) => panic!("expected single reply for pick_folder"),
-        }
-    }
-
-    fn pick_files(self: Box<Self>, on_done: MultiPickCallback) {
-        match self.reply {
-            StubReply::Multiple(v) => on_done(v),
-            StubReply::Single(_) => panic!("expected multiple reply for pick_files"),
-        }
-    }
-
-    fn pick_file(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.reply {
-            StubReply::Single(v) => on_done(v),
-            StubReply::Multiple(_) => panic!("expected single reply for pick_file"),
-        }
-    }
-
-    fn save_file(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.reply {
-            StubReply::Single(v) => on_done(v),
-            StubReply::Multiple(_) => panic!("expected single reply for save_file"),
+            StubReply::Single(_) => panic!("expected multiple reply for launch_multi"),
         }
     }
 }

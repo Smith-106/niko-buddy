@@ -160,6 +160,7 @@ const SENSITIVE_CREDENTIAL_SEGMENTS: [&str; 9] = [
     ".npmrc",
 ];
 
+#[cfg(any(windows, test))]
 const WINDOWS_SYSTEM_DIRS: [&str; 9] = [
     "windows",
     "program files",
@@ -255,104 +256,45 @@ fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
 /// 纯策略裁决函数：按 7 步优先级验证 `path` 的 `access` 请求是否处于授权作用域内。
 #[cfg(test)]
 pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<(), String> {
-    let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
-
-    // Step 1 & Step 2: 拒绝空/控制字节/相对路径/`..` 并规范化目标路径组件。
-    let target_comps = match resolve_path_and_components(path) {
-        Ok((_, comps)) => comps,
-        Err(err) => return Err(format_resolve_denied(path, err)),
+    let snap = ResolvedScopeSnapshot {
+        project_roots: cfg
+            .project_roots
+            .iter()
+            .filter_map(|p| normalize_scope_entry(p))
+            .collect(),
+        user_assets: cfg.user_assets_root.as_ref().map(|raw| ResolvedUserAssets {
+            raw: raw.clone(),
+            comps: None,
+            resolved_existing: false,
+        }),
+        readonly_roots: cfg
+            .readonly_roots
+            .iter()
+            .filter_map(|p| normalize_scope_entry(p))
+            .collect(),
+        grants: cfg
+            .grants
+            .iter()
+            .filter_map(|g| match g {
+                Grant::OpenFile(p) => normalize_scope_entry(p).map(ResolvedGrant::OpenFile),
+                Grant::SaveFile(p) => normalize_scope_entry(p).map(ResolvedGrant::SaveFile),
+                Grant::DirSubtree(p) => normalize_scope_entry(p).map(ResolvedGrant::DirSubtree),
+            })
+            .collect(),
+        deny_roots: cfg
+            .deny_roots
+            .iter()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| match normalize_scope_entry(d) {
+                Some(comps) => ResolvedDenyRoot::Resolved {
+                    raw: d.clone(),
+                    comps,
+                },
+                None => ResolvedDenyRoot::Unresolvable(d.clone()),
+            })
+            .collect(),
     };
-    if target_comps.is_empty() {
-        return denied();
-    }
-
-    // 纵深防御：禁止通过写入接口改写 `.git` 目录或技能发布者信任库 `trusted-publishers.json`。
-    if matches!(access, Access::Write)
-        && (path_hits_git_dir(&target_comps) || path_hits_trusted_publishers_file(&target_comps))
-    {
-        return denied();
-    }
-
-    // Step 3: user_assets_root 放行普通用户资产，同时绝对屏蔽安全真源文件名与内部目录。
-    if let Some(assets_root) = cfg.user_assets_root.as_deref() {
-        if let Some(assets_comps) = normalize_scope_entry(assets_root) {
-            if is_components_prefix(&assets_comps, &target_comps) {
-                let rel = &target_comps[assets_comps.len()..];
-                if rel_hits_blocked_security_truth(rel) {
-                    return denied();
-                }
-                return Ok(());
-            }
-        }
-    }
-
-    // Step 4: deny_roots（高于一切项目根与对话框授权；非空项若无法规范化必须 fail-closed）。
-    for deny_root in &cfg.deny_roots {
-        if deny_root.as_os_str().is_empty() {
-            continue;
-        }
-        let Some(deny_comps) = normalize_scope_entry(deny_root) else {
-            log::error!(
-                "[fs_scope] failed to normalize deny_root '{}' (fail-closed)",
-                deny_root.display()
-            );
-            return denied();
-        };
-        if is_components_prefix(&deny_comps, &target_comps) {
-            return denied();
-        }
-    }
-
-    // Step 5: 已注册项目根目录或显式文件/目录授权。
-    for project_root in &cfg.project_roots {
-        if let Some(proj_comps) = normalize_scope_entry(project_root) {
-            if is_components_prefix(&proj_comps, &target_comps) {
-                return Ok(());
-            }
-        }
-    }
-
-    for grant in &cfg.grants {
-        match grant {
-            Grant::OpenFile(file_path) => {
-                if access == Access::Read {
-                    if let Some(file_comps) = normalize_scope_entry(file_path) {
-                        if target_comps == file_comps {
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            Grant::SaveFile(file_path) => {
-                if let Some(file_comps) = normalize_scope_entry(file_path) {
-                    if target_comps == file_comps {
-                        return Ok(());
-                    }
-                }
-            }
-            Grant::DirSubtree(dir_path) => {
-                if let Some(dir_comps) = normalize_scope_entry(dir_path) {
-                    if is_components_prefix(&dir_comps, &target_comps) {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 6: 只读应用资源/可执行目录（仅允许 Read）。
-    if access == Access::Read {
-        for ro_root in &cfg.readonly_roots {
-            if let Some(ro_comps) = normalize_scope_entry(ro_root) {
-                if is_components_prefix(&ro_comps, &target_comps) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    // Step 7: 默认拒绝。
-    denied()
+    check_with_snapshot(path, access, &snap)
 }
 
 #[cfg(test)]
@@ -840,6 +782,7 @@ fn is_exact_home_or_users_root(comps: &[NormComponent]) -> bool {
     }
 
     match comps {
+        #[cfg(any(windows, test))]
         [NormComponent::Prefix(_), NormComponent::Root, NormComponent::Normal(first)] => {
             first.eq_ignore_ascii_case("users")
         }
@@ -878,6 +821,7 @@ fn assert_not_credential_dir(comps: &[NormComponent], raw_root: &Path) -> Result
 }
 
 fn assert_not_os_system_dir(comps: &[NormComponent], raw_root: &Path) -> Result<(), String> {
+    #[cfg(any(windows, test))]
     if matches!(comps.first(), Some(NormComponent::Prefix(_)))
         && matches!(comps.get(1), Some(NormComponent::Root))
     {
@@ -890,6 +834,7 @@ fn assert_not_os_system_dir(comps: &[NormComponent], raw_root: &Path) -> Result<
                 ));
             }
         }
+        #[cfg(windows)]
         for key in ["SystemRoot", "WINDIR"] {
             if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
                 if let Some(sys_comps) = normalize_scope_entry(Path::new(&val)) {
@@ -1064,7 +1009,10 @@ pub(crate) fn validate_project_root_with_app_dirs(
     let mut ancestor_missing = false;
     for comp in stripped.components() {
         match comp {
+            #[cfg(windows)]
             Component::Prefix(p) => cur.push(p.as_os_str()),
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => cur.push(comp.as_os_str()),
             Component::CurDir => continue,
             Component::ParentDir => {

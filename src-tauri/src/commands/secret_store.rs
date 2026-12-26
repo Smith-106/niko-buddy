@@ -91,75 +91,34 @@ trait SecretBackend {
 /// OS 原生安全存储后端（Windows Credential Manager / macOS Keychain / Linux Secret Service）。
 struct OsKeyringBackend;
 
-trait KeyringEntryOps {
-    fn set_password(&self, secret: &str) -> Result<(), keyring::Error>;
-    fn get_password(&self) -> Result<String, keyring::Error>;
-    fn delete_credential(&self) -> Result<(), keyring::Error>;
+fn format_open_entry_err(error: &keyring::Error) -> String {
+    format!("[secret_store] open entry failed: {}", opaque(error))
 }
 
-impl KeyringEntryOps for keyring::Entry {
-    fn set_password(&self, secret: &str) -> Result<(), keyring::Error> {
-        keyring::Entry::set_password(self, secret)
-    }
-
-    fn get_password(&self) -> Result<String, keyring::Error> {
-        keyring::Entry::get_password(self)
-    }
-
-    fn delete_credential(&self) -> Result<(), keyring::Error> {
-        keyring::Entry::delete_credential(self)
-    }
-}
-
-fn entry_ops(
-    entry: &Result<keyring::Entry, keyring::Error>,
-) -> Result<&dyn KeyringEntryOps, &keyring::Error> {
-    match entry {
+fn open_entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
+    match keyring::Entry::new(service, account) {
         Ok(entry) => Ok(entry),
-        Err(e) => Err(e),
+        Err(e) => Err(format_open_entry_err(&e)),
     }
 }
 
-fn set_with_entry(
-    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
-    secret: &str,
-) -> Result<(), String> {
-    let entry = match entry {
-        Ok(entry) => entry,
-        Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
-        }
-    };
-    match entry.set_password(secret) {
+fn map_set_result(res: Result<(), keyring::Error>) -> Result<(), String> {
+    match res {
         Ok(()) => Ok(()),
         Err(e) => Err(format!("[secret_store] write failed: {}", opaque(&e))),
     }
 }
 
-fn get_with_entry(
-    entry: Result<&dyn KeyringEntryOps, &keyring::Error>,
-) -> Result<Option<String>, String> {
-    let entry = match entry {
-        Ok(entry) => entry,
-        Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
-        }
-    };
-    match entry.get_password() {
+fn map_get_result(res: Result<String, keyring::Error>) -> Result<Option<String>, String> {
+    match res {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("[secret_store] read failed: {}", opaque(&e))),
     }
 }
 
-fn delete_with_entry(entry: Result<&dyn KeyringEntryOps, &keyring::Error>) -> Result<bool, String> {
-    let entry = match entry {
-        Ok(entry) => entry,
-        Err(e) => {
-            return Err(format!("[secret_store] open entry failed: {}", opaque(e)));
-        }
-    };
-    match entry.delete_credential() {
+fn map_delete_result(res: Result<(), keyring::Error>) -> Result<bool, String> {
+    match res {
         Ok(()) => Ok(true),
         Err(keyring::Error::NoEntry) => Ok(false),
         Err(e) => Err(format!("[secret_store] delete failed: {}", opaque(&e))),
@@ -173,18 +132,18 @@ impl SecretBackend for OsKeyringBackend {
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(service, account);
-        set_with_entry(entry_ops(&entry), secret)
+        let entry = open_entry(service, account)?;
+        map_set_result(entry.set_password(secret))
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        let entry = keyring::Entry::new(service, account);
-        get_with_entry(entry_ops(&entry))
+        let entry = open_entry(service, account)?;
+        map_get_result(entry.get_password())
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        let entry = keyring::Entry::new(service, account);
-        delete_with_entry(entry_ops(&entry))
+        let entry = open_entry(service, account)?;
+        map_delete_result(entry.delete_credential())
     }
 }
 
@@ -456,8 +415,7 @@ pub fn is_github_credential_ref(credential_ref: &str) -> bool {
         .starts_with(GITHUB_CREDENTIAL_REF_PREFIX)
 }
 
-/// WebDAV 传输目标的专用凭据域与前缀（AUD-S02：禁止跨凭据域复用）。
-pub const WEBDAV_SECRET_DOMAIN: &str = "webdav";
+/// WebDAV 传输目标的专用凭据域前缀（AUD-S02：禁止跨凭据域复用）。
 pub const WEBDAV_CREDENTIAL_REF_PREFIX: &str = "nb:webdav:";
 
 /// 判别凭据引用是否属于 WebDAV 域。
@@ -475,13 +433,7 @@ pub fn require_webdav_credential_ref(credential_ref: &str) -> Result<(String, St
             "[secret_store] webdav credential_ref must start with {WEBDAV_CREDENTIAL_REF_PREFIX} (a different credential domain cannot be reused)"
         ));
     }
-    let (domain, account) = resolve_credential_ref(raw)?;
-    if domain != WEBDAV_SECRET_DOMAIN {
-        return Err(format!(
-            "[secret_store] webdav credential_ref must use the {WEBDAV_SECRET_DOMAIN} domain, got '{domain}'"
-        ));
-    }
-    Ok((domain, account))
+    resolve_credential_ref(raw)
 }
 
 /// 解析 GitHub 域引用；**非 `nb:github:` 域一律拒绝**（配置期门禁）。
@@ -495,13 +447,7 @@ pub fn require_github_credential_ref(credential_ref: &str) -> Result<(String, St
             "[secret_store] github credential_ref must start with {GITHUB_CREDENTIAL_REF_PREFIX} (a different credential domain cannot be reused)"
         ));
     }
-    let (domain, account) = resolve_credential_ref(raw)?;
-    if domain != GITHUB_SECRET_DOMAIN {
-        return Err(format!(
-            "[secret_store] github credential_ref must use the {GITHUB_SECRET_DOMAIN} domain, got '{domain}'"
-        ));
-    }
-    Ok((domain, account))
+    resolve_credential_ref(raw)
 }
 
 /// OS 凭据库探针（复用 `keyring::Entry::store_status` 门禁，与 [`credential_vault`] 同判）。

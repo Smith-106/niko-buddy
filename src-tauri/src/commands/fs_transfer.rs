@@ -617,11 +617,9 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
     verify_rollback_target_removed(path)
 }
 
+#[cfg(windows)]
 fn verify_rollback_target_removed(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
     const BACKOFF_MS: [u64; 5] = [0, 10, 20, 40, 80];
-    #[cfg(not(windows))]
-    const BACKOFF_MS: [u64; 1] = [0];
 
     for (idx, &delay_ms) in BACKOFF_MS.iter().enumerate() {
         if delay_ms > 0 {
@@ -656,6 +654,24 @@ fn verify_rollback_target_removed(path: &Path) -> Result<(), String> {
         "Rollback target '{}' still exists after guarded removal",
         path.display()
     ))
+}
+
+#[cfg(not(windows))]
+fn verify_rollback_target_removed(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            file_sync::mark_app_write_path(path);
+            Ok(())
+        }
+        Ok(_) => Err(format!(
+            "Rollback target '{}' still exists after guarded removal",
+            path.display()
+        )),
+        Err(error) => Err(format!(
+            "Could not verify removal of '{}': {error}",
+            path.display()
+        )),
+    }
 }
 
 pub(super) fn is_windows_transient_delete_error(err: &std::io::Error) -> bool {

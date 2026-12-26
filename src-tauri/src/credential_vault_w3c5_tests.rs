@@ -19,98 +19,41 @@ fn w3c5_os_vault_nonexistent_read_and_delete_when_store_available() {
     }
 }
 
-#[derive(Clone, Copy)]
-enum StubVaultEntryMode {
-    Ok,
-    NoEntry,
-    Fail,
-}
-
-struct StubVaultEntry {
-    mode: StubVaultEntryMode,
-}
-
-impl KeyringEntryOps for StubVaultEntry {
-    fn set_password(&self, _secret: &str) -> Result<(), keyring::Error> {
-        match self.mode {
-            StubVaultEntryMode::Ok => Ok(()),
-            StubVaultEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubVaultEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-vault-detail"),
-            ))),
-        }
-    }
-
-    fn get_password(&self) -> Result<String, keyring::Error> {
-        match self.mode {
-            StubVaultEntryMode::Ok => Ok("vault-val".to_string()),
-            StubVaultEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubVaultEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-vault-detail"),
-            ))),
-        }
-    }
-
-    fn delete_credential(&self) -> Result<(), keyring::Error> {
-        match self.mode {
-            StubVaultEntryMode::Ok => Ok(()),
-            StubVaultEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubVaultEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-vault-detail"),
-            ))),
-        }
-    }
-}
-
 #[test]
 fn w3c6_vault_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
     let open_err =
         keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("never-leak-vault-detail")));
-    let secret = "super-secret-vault-input";
-
-    assert!(entry_ops(&Err(keyring::Error::NoEntry)).is_err());
-
-    // open entry failures (L42/L53/L65)
-    let e_set_open = set_with_entry(Err(&open_err), secret).expect_err("set open err");
-    assert!(e_set_open.contains("[credential_vault] entry: no-storage-access"));
-    assert!(!e_set_open.contains("never-leak-vault-detail"));
-    assert!(!e_set_open.contains(secret));
-    let e_get_open = get_with_entry(Err(&open_err)).expect_err("get open err");
-    assert!(e_get_open.contains("[credential_vault] entry: no-storage-access"));
-    let e_del_open = delete_with_entry(Err(&open_err)).expect_err("delete open err");
-    assert!(e_del_open.contains("[credential_vault] entry: no-storage-access"));
-
-    let ok_entry = StubVaultEntry {
-        mode: StubVaultEntryMode::Ok,
+    let platform_err = || {
+        keyring::Error::PlatformFailure(Box::new(std::io::Error::other("never-leak-vault-detail")))
     };
-    let no_entry = StubVaultEntry {
-        mode: StubVaultEntryMode::NoEntry,
-    };
-    let fail_entry = StubVaultEntry {
-        mode: StubVaultEntryMode::Fail,
-    };
+
+    // open entry failure formatting
+    let e_open = format_entry_err(&open_err);
+    assert!(e_open.contains("[credential_vault] entry: no-storage-access"));
+    assert!(!e_open.contains("never-leak-vault-detail"));
 
     // Ok paths
-    assert!(set_with_entry(Ok(&ok_entry), secret).is_ok());
+    assert!(map_set_result(Ok(())).is_ok());
     assert_eq!(
-        get_with_entry(Ok(&ok_entry)),
+        map_get_result(Ok("vault-val".to_string())),
         Ok(Some("vault-val".to_string()))
     );
-    assert_eq!(delete_with_entry(Ok(&ok_entry)), Ok(true));
+    assert_eq!(map_delete_result(Ok(())), Ok(true));
 
     // NoEntry paths
-    assert_eq!(get_with_entry(Ok(&no_entry)), Ok(None));
-    assert_eq!(delete_with_entry(Ok(&no_entry)), Ok(false));
+    assert_eq!(map_get_result(Err(keyring::Error::NoEntry)), Ok(None));
+    assert_eq!(map_delete_result(Err(keyring::Error::NoEntry)), Ok(false));
 
-    // store/read/delete error paths (L45/L58/L70)
-    let e_set = set_with_entry(Ok(&fail_entry), secret).expect_err("set err");
+    // store/read/delete error paths
+    let e_set = map_set_result(Err(platform_err())).expect_err("set err");
     assert!(e_set.contains("[credential_vault] store: platform-failure"));
     assert!(!e_set.contains("never-leak-vault-detail"));
-    assert!(!e_set.contains(secret));
-    let e_get = get_with_entry(Ok(&fail_entry)).expect_err("get err");
+    let e_get = map_get_result(Err(platform_err())).expect_err("get err");
     assert!(e_get.contains("[credential_vault] read: platform-failure"));
-    let e_del = delete_with_entry(Ok(&fail_entry)).expect_err("delete err");
+    assert!(!e_get.contains("never-leak-vault-detail"));
+    let e_del = map_delete_result(Err(platform_err())).expect_err("delete err");
     assert!(e_del.contains("[credential_vault] delete: platform-failure"));
+    assert!(!e_del.contains("never-leak-vault-detail"));
 }
 
 #[test]

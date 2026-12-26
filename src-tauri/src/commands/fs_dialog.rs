@@ -199,109 +199,117 @@ async fn await_multiple_pick(
         .map(Some)
 }
 
-type SinglePickCallback = Box<dyn FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send>;
-type MultiPickCallback = Box<dyn FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send>;
+pub(super) type SinglePickCallback = Box<dyn FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send>;
+pub(super) type MultiPickCallback =
+    Box<dyn FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send>;
 
-trait FileDialogLauncher {
+pub(super) enum SinglePickKind {
     #[cfg(desktop)]
-    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback);
+    Folder,
+    File,
+    Save,
+}
+
+pub(super) enum MultiPickKind {
     #[cfg(desktop)]
-    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback);
-    fn pick_files(self: Box<Self>, on_done: MultiPickCallback);
-    fn pick_file(self: Box<Self>, on_done: SinglePickCallback);
-    fn save_file(self: Box<Self>, on_done: SinglePickCallback);
+    Folders,
+    Files,
+}
+
+pub(super) trait FileDialogLauncher {
+    fn launch_single(self: Box<Self>, kind: SinglePickKind, on_done: SinglePickCallback);
+    fn launch_multi(self: Box<Self>, kind: MultiPickKind, on_done: MultiPickCallback);
 }
 
 impl<R: tauri::Runtime> FileDialogLauncher for tauri_plugin_dialog::FileDialogBuilder<R> {
-    #[cfg(desktop)]
-    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_folders(*self, on_done);
+    fn launch_single(self: Box<Self>, kind: SinglePickKind, on_done: SinglePickCallback) {
+        match kind {
+            #[cfg(desktop)]
+            SinglePickKind::Folder => {
+                tauri_plugin_dialog::FileDialogBuilder::pick_folder(*self, on_done)
+            }
+            SinglePickKind::File => {
+                tauri_plugin_dialog::FileDialogBuilder::pick_file(*self, on_done)
+            }
+            SinglePickKind::Save => {
+                tauri_plugin_dialog::FileDialogBuilder::save_file(*self, on_done)
+            }
+        }
     }
 
-    #[cfg(desktop)]
-    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_folder(*self, on_done);
-    }
-
-    fn pick_files(self: Box<Self>, on_done: MultiPickCallback) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_files(*self, on_done);
-    }
-
-    fn pick_file(self: Box<Self>, on_done: SinglePickCallback) {
-        tauri_plugin_dialog::FileDialogBuilder::pick_file(*self, on_done);
-    }
-
-    fn save_file(self: Box<Self>, on_done: SinglePickCallback) {
-        tauri_plugin_dialog::FileDialogBuilder::save_file(*self, on_done);
+    fn launch_multi(self: Box<Self>, kind: MultiPickKind, on_done: MultiPickCallback) {
+        match kind {
+            #[cfg(desktop)]
+            MultiPickKind::Folders => {
+                tauri_plugin_dialog::FileDialogBuilder::pick_folders(*self, on_done)
+            }
+            MultiPickKind::Files => {
+                tauri_plugin_dialog::FileDialogBuilder::pick_files(*self, on_done)
+            }
+        }
     }
 }
 
-async fn run_fs_pick_open(
+pub(super) async fn run_fs_pick_open(
     launcher: Box<dyn FileDialogLauncher + Send>,
     is_dir: bool,
     is_multiple: bool,
 ) -> Result<Option<FsPickOpenResult>, String> {
+    #[cfg(not(desktop))]
     if is_dir {
-        #[cfg(desktop)]
-        {
-            if is_multiple {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                launcher.pick_folders(Box::new(move |res| {
-                    let _ = tx.send(res);
-                }));
-                let Some(paths) = await_multiple_pick(rx).await? else {
-                    return Ok(None);
-                };
-                let granted = grant_picked_open_paths(paths, true)?;
-                return Ok(Some(FsPickOpenResult::Multiple(granted)));
-            }
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            launcher.pick_folder(Box::new(move |res| {
-                let _ = tx.send(res);
-            }));
-            let Some(path) = await_single_pick(rx).await? else {
-                return Ok(None);
-            };
-            let granted = grant_picked_open_path(&path, true)?;
-            return Ok(Some(FsPickOpenResult::Single(granted)));
-        }
-        #[cfg(not(desktop))]
-        {
-            let _ = (launcher, is_multiple);
-            return Err("Directory picker is only supported on desktop".to_string());
-        }
+        let _ = (launcher, is_multiple);
+        return Err("Directory picker is only supported on desktop".to_string());
     }
 
     if is_multiple {
+        let kind = match is_dir {
+            #[cfg(desktop)]
+            true => MultiPickKind::Folders,
+            _ => MultiPickKind::Files,
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        launcher.pick_files(Box::new(move |res| {
-            let _ = tx.send(res);
-        }));
+        launcher.launch_multi(
+            kind,
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+        );
         let Some(paths) = await_multiple_pick(rx).await? else {
             return Ok(None);
         };
-        let granted = grant_picked_open_paths(paths, false)?;
+        let granted = grant_picked_open_paths(paths, is_dir)?;
         return Ok(Some(FsPickOpenResult::Multiple(granted)));
     }
 
+    let kind = match is_dir {
+        #[cfg(desktop)]
+        true => SinglePickKind::Folder,
+        _ => SinglePickKind::File,
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    launcher.pick_file(Box::new(move |res| {
-        let _ = tx.send(res);
-    }));
+    launcher.launch_single(
+        kind,
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    );
     let Some(path) = await_single_pick(rx).await? else {
         return Ok(None);
     };
-    let granted = grant_picked_open_path(&path, false)?;
+    let granted = grant_picked_open_path(&path, is_dir)?;
     Ok(Some(FsPickOpenResult::Single(granted)))
 }
 
-async fn run_fs_pick_save(
+pub(super) async fn run_fs_pick_save(
     launcher: Box<dyn FileDialogLauncher + Send>,
 ) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    launcher.save_file(Box::new(move |res| {
-        let _ = tx.send(res);
-    }));
+    launcher.launch_single(
+        SinglePickKind::Save,
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    );
     let Some(path) = await_single_pick(rx).await? else {
         return Ok(None);
     };
@@ -328,7 +336,7 @@ fn prepare_fs_pick_save(
     make_launcher(&opts)
 }
 
-fn open_dialog_launcher<R: tauri::Runtime>(
+pub(super) fn open_dialog_launcher<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     options: Option<FsPickOpenOptions>,
 ) -> (Box<dyn FileDialogLauncher + Send>, bool, bool) {
@@ -343,7 +351,7 @@ fn open_dialog_launcher<R: tauri::Runtime>(
     })
 }
 
-fn save_dialog_launcher<R: tauri::Runtime>(
+pub(super) fn save_dialog_launcher<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     options: Option<FsPickSaveOptions>,
 ) -> Box<dyn FileDialogLauncher + Send> {
@@ -356,22 +364,6 @@ fn save_dialog_launcher<R: tauri::Runtime>(
             false,
         ))
     })
-}
-
-pub(super) async fn do_fs_pick_open<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    options: Option<FsPickOpenOptions>,
-) -> Result<Option<FsPickOpenResult>, String> {
-    let (launcher, is_dir, is_multiple) = open_dialog_launcher(&app, options);
-    run_fs_pick_open(launcher, is_dir, is_multiple).await
-}
-
-pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    options: Option<FsPickSaveOptions>,
-) -> Result<Option<String>, String> {
-    let launcher = save_dialog_launcher(&app, options);
-    run_fs_pick_save(launcher).await
 }
 
 #[cfg(test)]

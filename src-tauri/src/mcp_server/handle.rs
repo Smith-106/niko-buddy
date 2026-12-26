@@ -10,13 +10,13 @@ use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 use super::startup_config::{McpPortSource, McpStartupConfig};
 use super::{auth, session, writes, LocalMcpBinding, RunningServer, ServerState, DEFAULT_PORT};
 
-type SharedClipperAllowlistInner = std::sync::Mutex<
+pub(super) type SharedClipperAllowlistInner = std::sync::Mutex<
     Option<(
         std::path::PathBuf,
         std::sync::Arc<super::clipper_auth::ClipperExtensionAllowlist>,
     )>,
 >;
-type SharedClipperAllowlistSlot = std::sync::Arc<SharedClipperAllowlistInner>;
+pub(super) type SharedClipperAllowlistSlot = std::sync::Arc<SharedClipperAllowlistInner>;
 
 /// 用户可配置的本地回环 MCP 监听端口区间（避开特权端口 <1024）与持久化配置文件名。
 pub const MIN_CONFIGURABLE_PORT: u16 = 1024;

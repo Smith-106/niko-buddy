@@ -583,7 +583,7 @@ fn handle_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tau
 fn dispatch_run_event(
     event: &tauri::RunEvent,
     on_ready: &mut dyn FnMut(),
-    on_reopen: &mut dyn FnMut(bool),
+    on_reopen: Option<&mut dyn FnMut(bool)>,
     on_exit: &mut dyn FnMut(),
 ) {
     match event {
@@ -592,7 +592,11 @@ fn dispatch_run_event(
         tauri::RunEvent::Reopen {
             has_visible_windows,
             ..
-        } => on_reopen(*has_visible_windows),
+        } => {
+            if let Some(cb) = on_reopen {
+                cb(*has_visible_windows);
+            }
+        }
         // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
         // start_status_watcher 内部先停旧后启新处理）。
         tauri::RunEvent::Exit => on_exit(),
@@ -602,6 +606,7 @@ fn dispatch_run_event(
     let _ = on_reopen;
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn handle_reopen_visibility<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     has_visible_windows: bool,
@@ -622,6 +627,12 @@ fn handle_run_event_inner<R: tauri::Runtime>(
 ) {
     use tauri::Manager;
     let mut called = false;
+    #[cfg(target_os = "macos")]
+    let mut reopen_cb = |has_visible_windows| handle_reopen_visibility(app, has_visible_windows);
+    #[cfg(target_os = "macos")]
+    let on_reopen: Option<&mut dyn FnMut(bool)> = Some(&mut reopen_cb);
+    #[cfg(not(target_os = "macos"))]
+    let on_reopen: Option<&mut dyn FnMut(bool)> = None;
     dispatch_run_event(
         &event,
         &mut || {
@@ -632,7 +643,7 @@ fn handle_run_event_inner<R: tauri::Runtime>(
                 }
             }
         },
-        &mut |has_visible_windows| handle_reopen_visibility(app, has_visible_windows),
+        on_reopen,
         &mut || cleanup_on_exit(app),
     );
 }

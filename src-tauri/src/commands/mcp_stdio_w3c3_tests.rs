@@ -1339,3 +1339,80 @@ async fn w3c10_mcp_stdio_stop_sync_skips_locked_process() {
     assert!(sync_state.children.lock().await.is_empty());
     let _ = terminate_child_process(&h).await;
 }
+
+#[test]
+fn w4_stdio_id_serde_visitors_capacity_and_register_dialog_builder() {
+    // Visitor expecting() error paths
+    assert!(serde_json::from_str::<StdioIdKey>("123").is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>("[]").is_err());
+
+    // StdioIdValue across all visitor branches
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>(r#""""#).unwrap().0,
+        None
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>(r#""abc""#).unwrap().0,
+        Some(StdioJsonRpcId::String("abc".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("-7").unwrap().0,
+        Some(StdioJsonRpcId::Number("-7".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("42").unwrap().0,
+        Some(StdioJsonRpcId::Number("42".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("0.0").unwrap().0,
+        Some(StdioJsonRpcId::Number("0".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("42.0").unwrap().0,
+        Some(StdioJsonRpcId::Number("42".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("1.5").unwrap().0,
+        Some(StdioJsonRpcId::Number("1.5".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("1e20").unwrap().0,
+        Some(StdioJsonRpcId::Number("100000000000000000000".into()))
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("true").unwrap().0,
+        None
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("null").unwrap().0,
+        None
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>("[1, 2]").unwrap().0,
+        None
+    );
+    assert_eq!(
+        serde_json::from_str::<StdioIdValue>(r#"{"k":1}"#)
+            .unwrap()
+            .0,
+        None
+    );
+
+    // StdioJsonRpcId::matches_request_id branches
+    let num_id = StdioJsonRpcId::Number("42".into());
+    let str_id = StdioJsonRpcId::String("n:42".into());
+    assert!(!num_id.matches_request_id(""));
+    assert!(num_id.matches_request_id("n:42"));
+    assert!(num_id.matches_request_id("42"));
+    assert!(!num_id.matches_request_id("s:42"));
+    assert!(str_id.matches_request_id("n:42"));
+    assert!(str_id.matches_request_id("s:n:42"));
+
+    // ensure_child_capacity boundary
+    assert!(ensure_child_capacity(0).is_ok());
+    assert!(ensure_child_capacity(MAX_MCP_STDIO_CHILDREN).is_err());
+
+    // Register confirmation dialog builder on MockRuntime (never calls .show()).
+    let (app, _win) = build_mock_app(|b| b.plugin(tauri_plugin_dialog::init()));
+    let _dialog = build_register_confirm_dialog(app.handle(), "confirm-mcp-stdio".to_string());
+}

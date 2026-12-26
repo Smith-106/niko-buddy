@@ -100,6 +100,25 @@ fn w3c5_snapshot_refresh_deny_roots_and_user_assets_root_edge_cases() {
         "{err_unresolvable}"
     );
 
+    // 6) `.git` and blocked security-truth names rejected as workspace root candidates.
+    let git_dir = ok_dir.join(".git");
+    fs::create_dir_all(&git_dir).expect("mkdir .git");
+    let err_git = assert_safe_workspace_root_candidate_with_snapshot(&git_dir, &base)
+        .expect_err(".git must be rejected as workspace root");
+    assert!(
+        err_git.contains("refusing internal or .git directory"),
+        "{err_git}"
+    );
+    let err_truth = assert_safe_workspace_root_candidate_with_snapshot(
+        &ok_dir.join("trusted-workspaces.json"),
+        &base,
+    )
+    .expect_err("blocked truth name must be rejected as workspace root");
+    assert!(
+        err_truth.contains("refusing internal or .git directory"),
+        "{err_truth}"
+    );
+
     // 3) `user_assets.resolved_existing == false` on now-existing dir triggers refresh (L516-524).
     {
         let mut custom = base.clone();

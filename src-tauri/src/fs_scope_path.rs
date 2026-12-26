@@ -10,7 +10,9 @@
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(windows)]
+use std::path::Prefix;
+use std::path::{Component, Path, PathBuf};
 
 use crate::agent_gate_policy::{
     is_os_canonical_system_symlink, metadata_is_symlink_or_reparse_point,
@@ -20,6 +22,7 @@ use crate::mcp_server::trusted_workspaces::strip_verbatim_prefix;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NormComponent {
+    #[cfg(any(windows, test))]
     Prefix(String),
     Root,
     Normal(String),
@@ -58,17 +61,16 @@ pub(crate) fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, ()
     let mut out = Vec::new();
     for comp in clean.components() {
         match comp {
+            #[cfg(windows)]
             Component::Prefix(prefix) => {
                 if matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_)) {
                     return Err(());
                 }
                 let raw_prefix = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                #[cfg(windows)]
-                let normalized = raw_prefix.to_lowercase();
-                #[cfg(not(windows))]
-                let normalized = raw_prefix;
-                out.push(NormComponent::Prefix(normalized));
+                out.push(NormComponent::Prefix(raw_prefix.to_lowercase()));
             }
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => out.push(NormComponent::Root),
             Component::CurDir => continue,
             Component::ParentDir => return Err(()),
@@ -116,7 +118,10 @@ fn verify_ancestor_chain_no_symlink(path: &Path) -> Result<(), ResolvePathError>
     let mut prev_was_non_dir = false;
     for comp in path.components() {
         match comp {
+            #[cfg(windows)]
             Component::Prefix(p) => cur.push(p.as_os_str()),
+            #[cfg(not(windows))]
+            Component::Prefix(_) => {}
             Component::RootDir => cur.push(comp.as_os_str()),
             Component::CurDir => continue,
             Component::ParentDir => return Err(ResolvePathError::Invalid),

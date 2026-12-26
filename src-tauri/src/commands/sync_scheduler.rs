@@ -511,6 +511,10 @@ fn outcome_label(result: &SyncTickResult) -> String {
 
 type WindowOpenCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
+fn window_open_check<R: tauri::Runtime>(app: AppHandle<R>) -> WindowOpenCheck {
+    Arc::new(move || window_open(&app))
+}
+
 /// 执行单档调度判定与周期任务。返回 `true` 表示继续循环，`false` 表示停机退出。
 #[allow(clippy::too_many_arguments)]
 async fn scheduler_step_dyn(
@@ -798,7 +802,7 @@ pub async fn sync_scheduler_start<R: tauri::Runtime>(
     interval_minutes: Option<u32>,
 ) -> Result<SyncSchedulerStatus, String> {
     crate::panic_guard::run_guarded_async("sync_scheduler_start", async move {
-        let is_window_open: WindowOpenCheck = Arc::new(move || window_open(&app));
+        let is_window_open = window_open_check(app);
         sync_scheduler_start_inner(
             is_window_open,
             &state,

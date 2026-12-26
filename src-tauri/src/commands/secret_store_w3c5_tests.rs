@@ -43,98 +43,40 @@ fn w3c5_resolve_target_nb_ref_and_legacy_prefix_edges() {
     assert!(err.contains("[a-z0-9_-]"), "{err}");
 }
 
-#[derive(Clone, Copy)]
-enum StubEntryMode {
-    Ok,
-    NoEntry,
-    Fail,
-}
-
-struct StubKeyringEntry {
-    mode: StubEntryMode,
-}
-
-impl KeyringEntryOps for StubKeyringEntry {
-    fn set_password(&self, _secret: &str) -> Result<(), keyring::Error> {
-        match self.mode {
-            StubEntryMode::Ok => Ok(()),
-            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-detail"),
-            ))),
-        }
-    }
-
-    fn get_password(&self) -> Result<String, keyring::Error> {
-        match self.mode {
-            StubEntryMode::Ok => Ok("stored-value".to_string()),
-            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-detail"),
-            ))),
-        }
-    }
-
-    fn delete_credential(&self) -> Result<(), keyring::Error> {
-        match self.mode {
-            StubEntryMode::Ok => Ok(()),
-            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
-            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
-                std::io::Error::other("never-leak-detail"),
-            ))),
-        }
-    }
-}
-
 #[test]
 fn w3c6_keyring_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
     let open_err =
         keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("never-leak-detail")));
-    let secret = "super-secret-input";
+    let platform_err =
+        || keyring::Error::PlatformFailure(Box::new(std::io::Error::other("never-leak-detail")));
 
-    assert!(entry_ops(&Err(keyring::Error::NoEntry)).is_err());
+    // open entry failure formatting
+    let e_open = format_open_entry_err(&open_err);
+    assert!(e_open.contains("open entry failed: no-storage-access"));
+    assert!(!e_open.contains("never-leak-detail"));
 
-    // open entry failures (L103/L116/L130)
-    let e_set_open = set_with_entry(Err(&open_err), secret).expect_err("set open err");
-    assert!(e_set_open.contains("open entry failed: no-storage-access"));
-    assert!(!e_set_open.contains("never-leak-detail"));
-    assert!(!e_set_open.contains(secret));
-    let e_get_open = get_with_entry(Err(&open_err)).expect_err("get open err");
-    assert!(e_get_open.contains("open entry failed: no-storage-access"));
-    let e_del_open = delete_with_entry(Err(&open_err)).expect_err("delete open err");
-    assert!(e_del_open.contains("open entry failed: no-storage-access"));
-
-    let ok_entry = StubKeyringEntry {
-        mode: StubEntryMode::Ok,
-    };
-    let no_entry = StubKeyringEntry {
-        mode: StubEntryMode::NoEntry,
-    };
-    let fail_entry = StubKeyringEntry {
-        mode: StubEntryMode::Fail,
-    };
-
-    // Ok paths (L107/L120/L134)
-    assert!(set_with_entry(Ok(&ok_entry), secret).is_ok());
+    // Ok paths
+    assert!(map_set_result(Ok(())).is_ok());
     assert_eq!(
-        get_with_entry(Ok(&ok_entry)),
+        map_get_result(Ok("stored-value".to_string())),
         Ok(Some("stored-value".to_string()))
     );
-    assert_eq!(delete_with_entry(Ok(&ok_entry)), Ok(true));
+    assert_eq!(map_delete_result(Ok(())), Ok(true));
 
-    // NoEntry paths (L121/L135)
-    assert_eq!(get_with_entry(Ok(&no_entry)), Ok(None));
-    assert_eq!(delete_with_entry(Ok(&no_entry)), Ok(false));
+    // NoEntry paths
+    assert_eq!(map_get_result(Err(keyring::Error::NoEntry)), Ok(None));
+    assert_eq!(map_delete_result(Err(keyring::Error::NoEntry)), Ok(false));
 
-    // operation error paths (L108/L122/L136)
-    let e_set = set_with_entry(Ok(&fail_entry), secret).expect_err("set err");
+    // operation error paths
+    let e_set = map_set_result(Err(platform_err())).expect_err("set err");
     assert!(e_set.contains("write failed: platform-failure"));
     assert!(!e_set.contains("never-leak-detail"));
-    assert!(!e_set.contains(secret));
-    let e_get = get_with_entry(Ok(&fail_entry)).expect_err("get err");
+    let e_get = map_get_result(Err(platform_err())).expect_err("get err");
     assert!(e_get.contains("read failed: platform-failure"));
-    let e_del = delete_with_entry(Ok(&fail_entry)).expect_err("delete err");
+    assert!(!e_get.contains("never-leak-detail"));
+    let e_del = map_delete_result(Err(platform_err())).expect_err("delete err");
     assert!(e_del.contains("delete failed: platform-failure"));
+    assert!(!e_del.contains("never-leak-detail"));
 
     // Same primary & legacy prefix collapses legacy_bound_account to None.
     let same = resolve_target_with_prefixes("webdav", "proj", "same16", Some("same16"))
@@ -281,8 +223,23 @@ async fn w3c11_domain_ref_guards_and_locked_secret_commands() {
             .contains("[app_lock]"));
     }
 
-    // Unlocked secret_available invokes available_async_with(default_backend).
+    // Unlocked secret commands exercise their blocking closures safely without writing OS keyring.
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let _gate = crate::app_lock::TestLockGateGuard::enable();
     let _ = secret_available().await;
+    let put_err = secret_put("mcp-server".into(), "acct".into(), "never-echo-sec".into())
+        .await
+        .expect_err("reserved or headless secret_put must fail safely");
+    assert!(
+        put_err.contains("Access denied") || put_err.contains("unavailable"),
+        "{put_err}"
+    );
+    assert!(!put_err.contains("never-echo-sec"), "{put_err}");
+    let del_err = secret_delete("mcp-server".into(), "acct".into())
+        .await
+        .expect_err("reserved or headless secret_delete must fail safely");
+    assert!(
+        del_err.contains("Access denied") || del_err.contains("unavailable"),
+        "{del_err}"
+    );
 }

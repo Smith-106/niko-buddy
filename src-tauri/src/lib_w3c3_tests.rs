@@ -128,32 +128,31 @@ fn w3c3_init_trusted_workspaces_store_covers_ok_corrupt_and_missing_dir() {
 #[test]
 fn w3c3_dispatch_run_event_and_non_lifecycle_event_handling() {
     let mut ready = 0usize;
-    let mut reopen = Vec::new();
     let mut exit = 0usize;
 
     dispatch_run_event(
         &tauri::RunEvent::Ready,
         &mut || ready += 1,
-        &mut |has_vis| reopen.push(has_vis),
+        None,
         &mut || exit += 1,
     );
-    assert_eq!((ready, reopen.len(), exit), (1, 0, 0));
+    assert_eq!((ready, exit), (1, 0));
 
     dispatch_run_event(
         &tauri::RunEvent::MainEventsCleared,
         &mut || ready += 1,
-        &mut |has_vis| reopen.push(has_vis),
+        None,
         &mut || exit += 1,
     );
-    assert_eq!((ready, reopen.len(), exit), (1, 0, 0));
+    assert_eq!((ready, exit), (1, 0));
 
     dispatch_run_event(
         &tauri::RunEvent::Exit,
         &mut || ready += 1,
-        &mut |has_vis| reopen.push(has_vis),
+        None,
         &mut || exit += 1,
     );
-    assert_eq!((ready, reopen.len(), exit), (1, 0, 1));
+    assert_eq!((ready, exit), (1, 1));
 
     let (app, _win) = build_mock_app(|b| b);
     let mut focused = false;

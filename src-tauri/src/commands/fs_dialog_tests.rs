@@ -13,40 +13,17 @@ struct MockDialogLauncher {
 }
 
 impl FileDialogLauncher for MockDialogLauncher {
-    #[cfg(desktop)]
-    fn pick_folders(self: Box<Self>, on_done: MultiPickCallback) {
+    fn launch_single(self: Box<Self>, _kind: SinglePickKind, on_done: SinglePickCallback) {
+        match self.response {
+            MockResponse::Single(v) => on_done(v),
+            MockResponse::Multiple(_) => panic!("unexpected multiple response for launch_single"),
+        }
+    }
+
+    fn launch_multi(self: Box<Self>, _kind: MultiPickKind, on_done: MultiPickCallback) {
         match self.response {
             MockResponse::Multiple(v) => on_done(v),
-            MockResponse::Single(_) => panic!("unexpected single response for pick_folders"),
-        }
-    }
-
-    #[cfg(desktop)]
-    fn pick_folder(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.response {
-            MockResponse::Single(v) => on_done(v),
-            MockResponse::Multiple(_) => panic!("unexpected multiple response for pick_folder"),
-        }
-    }
-
-    fn pick_files(self: Box<Self>, on_done: MultiPickCallback) {
-        match self.response {
-            MockResponse::Multiple(v) => on_done(v),
-            MockResponse::Single(_) => panic!("unexpected single response for pick_files"),
-        }
-    }
-
-    fn pick_file(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.response {
-            MockResponse::Single(v) => on_done(v),
-            MockResponse::Multiple(_) => panic!("unexpected multiple response for pick_file"),
-        }
-    }
-
-    fn save_file(self: Box<Self>, on_done: SinglePickCallback) {
-        match self.response {
-            MockResponse::Single(v) => on_done(v),
-            MockResponse::Multiple(_) => panic!("unexpected multiple response for save_file"),
+            MockResponse::Single(_) => panic!("unexpected single response for launch_multi"),
         }
     }
 }

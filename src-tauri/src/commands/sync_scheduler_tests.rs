@@ -46,7 +46,7 @@ pub(super) async fn scheduler_loop_with_sleep<R: tauri::Runtime>(
     generation: u64,
     sleep_duration: Duration,
 ) {
-    let is_open: WindowOpenCheck = Arc::new(move || window_open(&app));
+    let is_open = window_open_check(app);
     scheduler_loop_with_sleep_dyn(
         is_open,
         state,
