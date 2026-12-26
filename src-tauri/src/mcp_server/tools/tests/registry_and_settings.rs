@@ -107,6 +107,8 @@ fn registry_contains_expected_tools() {
             "creative.inspect_hub",
             "creative.inspect_style_engine",
             "creative.inspect_market_radar",
+            "creative.upsert_simulation",
+            "creative.upsert_style_engine",
             "ops.workbench_overview",
             "ops.status_dashboard",
             "ops.export_readiness",
@@ -137,6 +139,8 @@ fn registry_contains_expected_tools() {
             "canon.ingest_episode",
             "canon.upsert_entities",
             "canon.supersede_edges",
+            "bulk.seed_planning_graph",
+            "chapter.batch_import_verified",
         ]
     );
 }
@@ -679,6 +683,8 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "character.upsert_aura",
             "character.set_aura_binding",
             "review.update_anti_ai_rule",
+            "creative.upsert_simulation",
+            "creative.upsert_style_engine",
             "ops.export_book",
             "ui.navigate",
             "draft.rollback_if_regressed",
@@ -691,6 +697,8 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "canon.ingest_episode",
             "canon.upsert_entities",
             "canon.supersede_edges",
+            "bulk.seed_planning_graph",
+            "chapter.batch_import_verified",
         ]
     );
     assert_eq!(

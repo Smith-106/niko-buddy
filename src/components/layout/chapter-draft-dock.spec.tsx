@@ -1078,4 +1078,82 @@ describe("ChapterDraftDock A01 门禁", () => {
     expect(screen.getByTestId("chapter-draft-discard-d_old")).toBeTruthy()
     expect(screen.getByTestId("chapter-draft-discard-d_latest")).toBeTruthy()
   })
+
+  it("Wave B coverage: covers edit-in-editor, Escape cancel, overwrite diff success/failure/unoccupied, pathExists fallback, and openMemory action", async () => {
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const setSelectedFileSpy = vi.fn()
+    const setActiveViewSpy = vi.fn()
+    const origSelected = useWikiStore.getState().setSelectedFile
+    const origActive = useWikiStore.getState().setActiveView
+    useWikiStore.setState({ setSelectedFile: setSelectedFileSpy, setActiveView: setActiveViewSpy })
+
+    try {
+      const partialDraft: ChapterDraft = { ...draft, id: "d_partial", partial: true }
+      const onOpenMemory = vi.fn()
+      const readTargetFile = vi.fn()
+        .mockResolvedValueOnce("旧正文内容")
+        .mockRejectedValueOnce(new Error("read diff fail"))
+      const adoptAndIngest = vi.fn<ChapterDraftDockAdoptAndIngest>(async () => ({
+        formalChapterPath: "C:/book/wiki/chapters/第01章.md",
+        ingest: "ok",
+      }))
+
+      const { rerender } = render(
+        <ChapterDraftDock
+          projectPath="C:/book"
+          selectedFile="C:/book/正文/第01章.md"
+          listDrafts={async () => [draft, partialDraft]}
+          readTargetFile={readTargetFile}
+          adoptAndIngest={adoptAndIngest}
+          pathExists={async () => {
+            throw new Error("stat fail")
+          }}
+          onOpenMemory={onOpenMemory}
+        />,
+      )
+
+      // 1) 编辑 partial 草稿跳转到编辑器
+      fireEvent.click(await screen.findByTestId("chapter-draft-edit-d_partial"))
+      expect(setSelectedFileSpy).toHaveBeenCalledWith("C:/book/.qm-drafts/d_partial.md")
+      expect(setActiveViewSpy).toHaveBeenCalledWith("wiki")
+
+      // 2) pathExists 抛错回退为 occupied=true，打开覆盖 diff（成功与失败）及 Escape 取消确认
+      fireEvent.click(screen.getByTestId("chapter-draft-adopt-d1"))
+      expect((await screen.findByTestId("chapter-draft-confirm")).textContent).toContain("会覆盖")
+      fireEvent.click(screen.getByTestId("chapter-draft-confirm-diff"))
+      await waitFor(() => expect(readTargetFile).toHaveBeenCalledTimes(1))
+      fireEvent.keyDown(window, { key: "Tab" })
+      expect(screen.getByTestId("chapter-draft-confirm")).toBeTruthy()
+      fireEvent.keyDown(window, { key: "Escape" })
+      expect(screen.queryByTestId("chapter-draft-confirm")).toBeNull()
+
+      fireEvent.click(screen.getByTestId("chapter-draft-adopt-d1"))
+      await screen.findByTestId("chapter-draft-confirm")
+      fireEvent.click(screen.getByTestId("chapter-draft-confirm-diff"))
+      await waitFor(() => expect(readTargetFile).toHaveBeenCalledTimes(2))
+
+      // 3) 采纳成功后点击「查看记忆更新」
+      fireEvent.click(screen.getByTestId("chapter-draft-confirm-accept"))
+      const memBtn = await screen.findByTestId("chapter-draft-open-memory")
+      fireEvent.click(memBtn)
+      expect(onOpenMemory).toHaveBeenCalledTimes(1)
+
+      // 4) unoccupied=false 场景触发 diff（直接跳过 readTargetFile）
+      rerender(
+        <ChapterDraftDock
+          projectPath="C:/book-unocc"
+          selectedFile="C:/book-unocc/正文/第01章.md"
+          listDrafts={async () => [draft]}
+          readTargetFile={readTargetFile}
+          pathExists={async () => false}
+        />,
+      )
+      fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+      await screen.findByTestId("chapter-draft-confirm")
+      fireEvent.click(screen.getByTestId("chapter-draft-confirm-diff"))
+      expect(readTargetFile).toHaveBeenCalledTimes(2)
+    } finally {
+      useWikiStore.setState({ setSelectedFile: origSelected, setActiveView: origActive })
+    }
+  })
 })

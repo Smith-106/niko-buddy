@@ -411,6 +411,54 @@ describe("planning-write-tools — book rules, compass, foreshadowing & subplot 
     })
     expect(mergedEraNoTerms.rules.eraConstraints?.anachronismTerms).toEqual(["马车", "飞剑"])
 
+    // 5b. merge 模式保留完整 eraConstraints（含 period/region/severity/exemptContexts）及同人/配对字段
+    const mergedFullBase = await runRulesUpsertBookRules(
+      "/proj-rules-full-merge",
+      { mode: "merge", prohibitions: ["禁项X"] },
+      {
+        withLock: async (_pp, fn) => fn(),
+        loadBookRules: async () =>
+          ({
+            version: "1.0",
+            prohibitions: [],
+            allowedDeviations: [],
+            eraConstraints: {
+              enabled: true,
+              anachronismTerms: ["手机"],
+              period: "大唐",
+              region: "长安",
+              severity: "error",
+              exemptContexts: ["梦境"],
+            },
+            fanficMode: true,
+            canonLockNames: ["李白"],
+            auDeviations: ["架空"],
+            oocMarkers: ["口癖"],
+            pairing: ["甲", "乙"],
+          }) as unknown as BookRules,
+        saveBookRules: async () => {},
+      },
+    )
+    expect(mergedFullBase.rules.eraConstraints?.severity).toBe("error")
+    expect(mergedFullBase.rules.pairing).toEqual(["甲", "乙"])
+
+    const mergedNullPairing = await runRulesUpsertBookRules(
+      "/proj-rules-null-pair",
+      { mode: "merge", prohibitions: ["禁项Y"] },
+      {
+        withLock: async (_pp, fn) => fn(),
+        loadBookRules: async () =>
+          ({
+            version: "1.0",
+            prohibitions: [],
+            allowedDeviations: [],
+            pairing: null,
+          }) as unknown as BookRules,
+        saveBookRules: async () => {},
+      },
+    )
+    expect(mergedNullPairing.rules.pairing).toBeUndefined()
+
     // 6. runForeshadowingUpsert: 新建带 resolvedChapter + 更新省略 status
     const fsCreated = await runForeshadowingUpsert("/proj-fs-w28", {
       name: "断剑",

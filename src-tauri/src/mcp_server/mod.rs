@@ -21,6 +21,8 @@
 pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
+pub mod auth_diagnostics;
+pub mod autostart_prefs;
 pub(crate) mod clipboard;
 pub mod clipper;
 pub mod clipper_auth;
@@ -29,8 +31,10 @@ mod http_guards;
 pub(crate) mod native_outline_diagnostics;
 pub(crate) mod native_read_offload;
 pub mod project_lifecycle_tools;
+pub mod project_mcp_config;
 pub mod protocol;
 pub mod registry;
+mod registry_guidance;
 pub mod session;
 pub mod startup_config;
 pub mod state_bridge;
@@ -1181,6 +1185,8 @@ pub fn internal_error(message: impl Into<String>) -> ToolError {
 
 mod commands;
 pub use commands::*;
+mod commands_wave_b;
+pub use commands_wave_b::*;
 
 #[cfg(test)]
 #[path = "commands_tests.rs"]

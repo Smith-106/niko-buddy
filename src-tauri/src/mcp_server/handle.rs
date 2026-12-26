@@ -349,6 +349,29 @@ impl McpServerHandle {
         guard.as_ref().map(|running| f(&running.state))
     }
 
+    /// 返回运行中服务端的最近 20 条脱敏 401/403/429 拒登/退避诊断快照（未运行则返回空快照）。
+    pub fn auth_diagnostics(&self) -> super::auth_diagnostics::McpAuthDiagnosticsSnapshot {
+        self.with_state(|state| {
+            state
+                .rate_limiter
+                .diagnostics_snapshot(std::time::Instant::now())
+        })
+        .unwrap_or(super::auth_diagnostics::McpAuthDiagnosticsSnapshot {
+            active_backoff_buckets: 0,
+            max_retry_after_secs: 0,
+            events: Vec::new(),
+        })
+    }
+
+    /// 一键清空运行中服务端的鉴权失败退避桶与诊断记录（未运行则返回全 0）。
+    pub fn clear_auth_backoffs(&self) -> super::auth_diagnostics::McpClearBackoffResult {
+        self.with_state(|state| state.rate_limiter.clear_auth_backoffs())
+            .unwrap_or(super::auth_diagnostics::McpClearBackoffResult {
+                cleared_buckets: 0,
+                cleared_events: 0,
+            })
+    }
+
     pub(super) fn replace(&self, next: Option<RunningServer>) {
         let mut guard = lock_recover(&self.inner);
         if let Some(previous) = guard.take() {

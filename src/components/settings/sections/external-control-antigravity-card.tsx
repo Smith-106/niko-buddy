@@ -6,7 +6,12 @@ import { useTranslation } from "react-i18next"
 import { Check, Copy, Download, Loader2, RefreshCw, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { McpToolProfile, WriterPluginStatus } from "@/lib/antigravity-acp-client"
-import type { AntigravityMcpConfigWriteResult, McpScope } from "@/commands/mcp-server"
+import type {
+  AntigravityMcpConfigWriteResult,
+  McpScope,
+  ProjectAntigravityMcpConfigWriteResult,
+} from "@/commands/mcp-server"
+import { ExternalControlProjectMcpPanel } from "./external-control-project-mcp-panel"
 import {
   SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET,
   SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET,
@@ -125,12 +130,12 @@ function AntigravitySingleProfileControls({
         >
           <option value="full-legacy">
             {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-              defaultValue: "Full legacy (110 tools · ?profile=full-legacy)",
+              defaultValue: "Full legacy (122 tools · ?profile=full-legacy)",
             })}
           </option>
           <option value="writer-sub">
             {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-              defaultValue: "Recommended: Writer compact (95 tools · ?profile=writer-sub)",
+              defaultValue: "Recommended: Writer compact (99 tools · ?profile=writer-sub)",
             })}
           </option>
           <option value="reviewer">
@@ -140,7 +145,7 @@ function AntigravitySingleProfileControls({
           </option>
           <option value="architect">
             {t("settings.sections.externalControl.antigravityProfileArchitect", {
-              defaultValue: "Architect / outline (83 tools · ?profile=architect)",
+              defaultValue: "Architect / outline (87 tools · ?profile=architect)",
             })}
           </option>
         </select>
@@ -212,7 +217,7 @@ function AntigravityCompactModeToggle({
         >
           {t("settings.sections.externalControl.antigravityDualBloatWarning", {
             defaultValue:
-              "Dual-profile without Compact mode exposes 164 schemas (~137 KB) per turn. Enable Compact schema mode (?compact=1) to shrink to 36 core schemas (~42 KB, -69%) while preserving 100% tool access via tools.describe + tools.invoke.",
+              "Dual-profile without Compact mode exposes 168 schemas per turn. Enable Compact schema mode (?compact=1) to shrink to 36 core schemas while preserving 100% tool access via tools.describe + tools.invoke.",
           })}
         </p>
       ) : null}
@@ -385,10 +390,10 @@ function AntigravityProfileSnippetSection({
           <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
             {antigravityCompactMode
               ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
-                  defaultValue: "writer-sub (21/95) + reviewer (15/69)",
+                  defaultValue: "writer-sub (21/99) + reviewer (15/69)",
                 })
               : t("settings.sections.externalControl.antigravityDualBadge", {
-                  defaultValue: "writer-sub (95) + reviewer (69)",
+                  defaultValue: "writer-sub (99) + reviewer (69)",
                 })}
           </span>
           <span className="min-w-0 flex-1 leading-relaxed">
@@ -785,6 +790,9 @@ export interface ExternalControlAntigravityCardProps {
   writeConfigBusy: boolean
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
+  writeProjectConfigBusy?: boolean
+  writeProjectConfigResult?: ProjectAntigravityMcpConfigWriteResult | null
+  writeProjectConfigError?: string | null
   writerPluginStatus: WriterPluginStatus | null
   includeClaudeMd: boolean
   pluginSyncBusy: boolean
@@ -797,6 +805,7 @@ export interface ExternalControlAntigravityCardProps {
   onToggleCompactMode?: (compact: boolean) => void
   onSwitchToProjectScope?: () => void
   onWriteAntigravityConfig: () => void
+  onWriteProjectAntigravityConfig?: () => void
   onCopyAntigravityConfig: () => void
   onOpenAntigravityAcp: () => void
   onIncludeClaudeMdChange: (next: boolean) => void
@@ -913,6 +922,9 @@ export function ExternalControlAntigravityCard({
   writeConfigBusy,
   writeConfigResult,
   writeConfigError,
+  writeProjectConfigBusy = false,
+  writeProjectConfigResult = null,
+  writeProjectConfigError = null,
   writerPluginStatus,
   includeClaudeMd,
   pluginSyncBusy,
@@ -925,6 +937,7 @@ export function ExternalControlAntigravityCard({
   onToggleCompactMode,
   onSwitchToProjectScope,
   onWriteAntigravityConfig,
+  onWriteProjectAntigravityConfig,
   onCopyAntigravityConfig,
   onOpenAntigravityAcp,
   onIncludeClaudeMdChange,
@@ -957,6 +970,15 @@ export function ExternalControlAntigravityCard({
               "Create or open a novel project first before opening the Antigravity ACP Panel.",
           })}
         </p>
+      ) : null}
+      {onWriteProjectAntigravityConfig ? (
+        <ExternalControlProjectMcpPanel
+          projectPath={projectPath}
+          busy={writeProjectConfigBusy}
+          result={writeProjectConfigResult}
+          error={writeProjectConfigError}
+          onWriteProjectConfig={onWriteProjectAntigravityConfig}
+        />
       ) : null}
       <AntigravityProfileSnippetSection
         antigravityClientTab={antigravityClientTab}

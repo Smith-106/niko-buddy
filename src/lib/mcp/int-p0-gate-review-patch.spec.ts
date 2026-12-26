@@ -29,6 +29,9 @@ vi.mock("@/commands/fs", () => {
       mkdirSync(dirPath, { recursive: true })
     },
     readFile: async (filePath: string) => readFileSync(filePath, "utf8"),
+    deleteFile: async (filePath: string) => {
+      rmSync(filePath, { force: true })
+    },
     readFileAsBase64: async (filePath: string) => ({
       base64: Buffer.from(readFileSync(filePath)).toString("base64"),
       mimeType: "text/markdown",

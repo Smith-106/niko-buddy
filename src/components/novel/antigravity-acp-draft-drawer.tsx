@@ -36,6 +36,7 @@ import {
   buildZeroKeySnapshotExtractionPrompt,
 } from "./antigravity-acp-handoff-helpers"
 import { AcpDraftDrawerReviewScorecard } from "./antigravity-acp-review-scorecard"
+import { AntigravityAcpVerifiedAutoAcceptBar } from "./antigravity-acp-verified-auto-accept-bar"
 import { StagedSnapshotsPanel } from "./staged-snapshots-panel"
 
 export interface AntigravityAcpDraftDrawerProps {
@@ -424,6 +425,8 @@ export function AntigravityAcpDraftDrawer({
       className="flex h-full w-80 shrink-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/95 lg:w-96"
     >
       <AcpDraftDrawerHeader onOpenMainControlDrafts={onOpenMainControlDrafts} onClose={onClose} />
+
+      <AntigravityAcpVerifiedAutoAcceptBar projectPath={projectPath} />
 
       <AcpDraftDrawerMechanicalGatePanel
         projectPath={projectPath}

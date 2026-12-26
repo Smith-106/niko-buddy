@@ -41,6 +41,17 @@ const mockedFns = vi.hoisted(() => ({
   runSubplotUpsert: vi.fn(),
   activateProjectLifecycle: vi.fn(),
   recordDraftAdoptionGate: vi.fn(),
+  runWorkflowPrepareChapterBundle: vi.fn(),
+  runReviewAuditBundle: vi.fn(),
+  runReviewL9Diagnose: vi.fn(),
+  runDraftRollbackIfRegressed: vi.fn(),
+  runSnapshotStageCandidate: vi.fn(),
+  runDraftAccept: vi.fn(),
+  runSnapshotCommit: vi.fn(),
+  runEntityUpsert: vi.fn(),
+  runBulkSeedPlanningGraph: vi.fn(),
+  runChapterBatchImportVerified: vi.fn(),
+  writeChapterDraftDefault: vi.fn(),
 }))
 
 vi.mock("./mechanical-gate", async (importOriginal) => {
@@ -127,6 +138,35 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
     recordDraftAdoptionGate: mockedFns.recordDraftAdoptionGate,
   }
 })
+
+vi.mock("./bundle-tools", () => ({
+  runWorkflowPrepareChapterBundle: mockedFns.runWorkflowPrepareChapterBundle,
+  runReviewAuditBundle: mockedFns.runReviewAuditBundle,
+}))
+
+vi.mock("./l9-diagnose-tool", () => ({
+  runReviewL9Diagnose: mockedFns.runReviewL9Diagnose,
+  runDraftRollbackIfRegressed: mockedFns.runDraftRollbackIfRegressed,
+}))
+
+vi.mock("./snapshot-staging-tool", () => ({
+  runSnapshotStageCandidate: mockedFns.runSnapshotStageCandidate,
+}))
+
+vi.mock("./formal-commit-tools", () => ({
+  runDraftAccept: mockedFns.runDraftAccept,
+  runSnapshotCommit: mockedFns.runSnapshotCommit,
+  runEntityUpsert: mockedFns.runEntityUpsert,
+}))
+
+vi.mock("./bulk-import-tools", () => ({
+  runBulkSeedPlanningGraph: mockedFns.runBulkSeedPlanningGraph,
+  runChapterBatchImportVerified: mockedFns.runChapterBatchImportVerified,
+}))
+
+vi.mock("./draft-actions", () => ({
+  writeChapterDraft: mockedFns.writeChapterDraftDefault,
+}))
 
 const makeDraft = (overrides: Partial<ChapterDraft> = {}): ChapterDraft => ({
   id: "draft_01",
@@ -227,6 +267,22 @@ describe("state-bridge-handlers — settings & project activation branches", () 
       defaultFallbackDrafts,
     )
     expect(secretOk.ok).toBe(true)
+
+    const blockedDirect = await dispatchStateRequest(
+      req("set", { key: "verifiedAutoAcceptEnabled", value: true }),
+      makeDeps(),
+      defaultFallbackDrafts,
+    )
+    expect(blockedDirect.ok).toBe(false)
+    expect(blockedDirect.error).toContain("verifiedAutoAcceptEnabled")
+
+    const blockedNested = await dispatchStateRequest(
+      req("set", { key: "novelConfig.verifiedAutoAcceptEnabled", value: true }),
+      makeDeps(),
+      defaultFallbackDrafts,
+    )
+    expect(blockedNested.ok).toBe(false)
+    expect(blockedNested.error).toContain("verifiedAutoAcceptEnabled")
   })
 
   it("handles project-activate invalid params, default fallback, and injected dep", async () => {
@@ -973,5 +1029,89 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     expect(r2).toEqual({ ok: true, value: { committedCount: 1 } })
     expect(r3).toEqual({ ok: true, value: { entityType: "location", name: "青云山" } })
     expect(onDraftWritten).toHaveBeenCalledTimes(3)
+  })
+
+  it("dispatches bulk-seed-planning-graph / chapter-batch-import-verified and all default meta-handler imports", async () => {
+    const bulkSeedPlanningGraph = vi.fn(async () => ({ executed: 2 }))
+    const chapterBatchImportVerified = vi.fn(async () => ({ importedChapters: [1] }))
+    const onDraftWritten = vi.fn()
+    const injected = makeDeps({ bulkSeedPlanningGraph, chapterBatchImportVerified, onDraftWritten })
+    expect(
+      await dispatchStateRequest(req("bulk-seed-planning-graph", { params: { characters: [] } }), injected, defaultFallbackDrafts),
+    ).toEqual({ ok: true, value: { executed: 2 } })
+    expect(
+      await dispatchStateRequest(req("chapter-batch-import-verified", { params: { chapters: [] } }), injected, defaultFallbackDrafts),
+    ).toEqual({ ok: true, value: { importedChapters: [1] } })
+    expect(onDraftWritten).toHaveBeenCalledTimes(2)
+
+    mockedFns.runWorkflowPrepareChapterBundle.mockResolvedValueOnce({ bundle: 1 })
+    mockedFns.runReviewAuditBundle.mockResolvedValueOnce({ audit: 1 })
+    mockedFns.runReviewL9Diagnose.mockImplementationOnce(
+      async (_pp: string, _p: Record<string, unknown>, extra: { loadStatus: (p: string) => Promise<unknown> }) => ({
+        diag: await extra.loadStatus("/proj"),
+      }),
+    )
+    mockedFns.writeChapterDraftDefault.mockResolvedValueOnce({ draftId: "rb-1" })
+    mockedFns.runDraftRollbackIfRegressed.mockImplementationOnce(
+      async (
+        pp: string,
+        _p: Record<string, unknown>,
+        extra: { writeRollbackDraft: (t: string, rp: { chapterName: string; content: string; parentDraftId: string }) => Promise<unknown> },
+      ) => extra.writeRollbackDraft(pp, { chapterName: "第1章", content: "旧", parentDraftId: "d-0" }),
+    )
+    mockedFns.runSnapshotStageCandidate.mockResolvedValueOnce({ staged: true })
+    mockedFns.runDraftAccept.mockResolvedValueOnce({ accepted: 1 })
+    mockedFns.runSnapshotCommit.mockResolvedValueOnce({ committed: 1 })
+    mockedFns.runEntityUpsert.mockResolvedValueOnce({ entity: true })
+    mockedFns.runBulkSeedPlanningGraph.mockResolvedValueOnce({ seed: true })
+    mockedFns.runChapterBatchImportVerified.mockResolvedValueOnce({ batch: true })
+
+    const fallbackDeps = makeDeps({
+      readDraft: async () => makeDraft(),
+      runMechanicalGate: async () => ({} as MechanicalGateAnyReport),
+      onDraftWritten,
+    })
+    for (const op of [
+      "workflow-prepare-chapter-bundle",
+      "review-audit-bundle",
+      "review-l9-diagnose",
+      "draft-rollback-if-regressed",
+      "snapshot-stage-candidate",
+      "draft-accept",
+      "snapshot-commit",
+      "entity-upsert",
+      "bulk-seed-planning-graph",
+      "chapter-batch-import-verified",
+    ] as StateRequestPayload["op"][]) {
+      const r = await dispatchStateRequest(req(op, { params: {} }), fallbackDeps, defaultFallbackDrafts)
+      expect(r.ok).toBe(true)
+    }
+    const creativeRes = await dispatchStateRequest(
+      req("steward-creative-write" as StateRequestPayload["op"], { params: { action: "update_style_config" } }),
+      makeDeps({ runStewardOp: async () => ({ ok: true }) }),
+      defaultFallbackDrafts,
+    )
+    expect(creativeRes.ok).toBe(true)
+    expect(mockedFns.writeChapterDraftDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it("covers state-bridge-meta-handlers optional deps/params fallback branches", async () => {
+    const minimalDeps = makeDeps()
+    mockedFns.runReviewL9Diagnose.mockResolvedValueOnce({ diag: true })
+    mockedFns.runDraftRollbackIfRegressed.mockResolvedValueOnce({ rolledBack: false })
+    mockedFns.runDraftAccept.mockResolvedValueOnce({ accepted: 1 })
+    mockedFns.runEntityUpsert.mockResolvedValueOnce({ ok: true })
+
+    expect((await dispatchStateRequest(req("review-l9-diagnose"), minimalDeps, defaultFallbackDrafts)).ok).toBe(true)
+    expect((await dispatchStateRequest(req("draft-rollback-if-regressed"), minimalDeps, defaultFallbackDrafts)).ok).toBe(true)
+    expect((await dispatchStateRequest(req("draft-accept"), minimalDeps, defaultFallbackDrafts)).ok).toBe(true)
+    expect((await dispatchStateRequest(req("entity-upsert"), minimalDeps, defaultFallbackDrafts)).ok).toBe(true)
+
+    const acceptCalls = mockedFns.runDraftAccept.mock.calls
+    const acceptThirdArg = acceptCalls[acceptCalls.length - 1]?.[2] as Record<string, unknown>
+    expect("readDraft" in acceptThirdArg).toBe(false)
+    const rollbackCalls = mockedFns.runDraftRollbackIfRegressed.mock.calls
+    const rollbackThirdArg = rollbackCalls[rollbackCalls.length - 1]?.[2] as Record<string, unknown>
+    expect("runMechanicalGate" in rollbackThirdArg).toBe(false)
   })
 })

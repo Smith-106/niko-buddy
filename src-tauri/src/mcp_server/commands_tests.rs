@@ -717,7 +717,7 @@ async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
         &state,
         &rpc_req(
             "tools/call",
-            Some(json!({ "name": "chapter.write_direct", "arguments": {} })),
+            Some(json!({ "name": "settings.set", "arguments": {} })),
         ),
         session::SessionScope::Full,
         session::ToolProfile::WriterSub,
@@ -1911,6 +1911,7 @@ fn startup_autostart_and_mcp_control_backend_switch_port_and_sync_config_end_to_
     let startup_cfg = McpStartupConfig {
         port_override: Some((port_env, McpPortSource::Env)),
         autostart: true,
+        autostart_explicit: true,
         autostart_scope: session::SessionScope::Settings,
         warnings: Vec::new(),
     };
@@ -1940,7 +1941,7 @@ fn startup_autostart_and_mcp_control_backend_switch_port_and_sync_config_end_to_
         assert_eq!(backend.port_source(), McpPortSource::Env);
 
         let sync_res = backend
-            .sync_client_config(session::ToolProfile::WriterSub, false, true)
+            .sync_client_config(session::ToolProfile::WriterSub, false, true, None, None)
             .await
             .expect("sync_client_config");
         assert_eq!(sync_res["port"], json!(port_env));
@@ -2020,7 +2021,7 @@ fn autostart_control_backend_and_clipper_error_branches_are_covered() {
         assert_eq!(bare_backend.port_source(), McpPortSource::Default);
         assert!(bare_backend.set_port(46500, false).await.is_err());
         assert!(bare_backend
-            .sync_client_config(session::ToolProfile::WriterSub, false, false)
+            .sync_client_config(session::ToolProfile::WriterSub, false, false, None, None)
             .await
             .is_err());
 
@@ -2093,7 +2094,7 @@ fn autostart_control_backend_and_clipper_error_branches_are_covered() {
         // dual_profile = true branch of AppHandleMcpControlBackend::sync_client_config
         let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
         let dual_res = backend
-            .sync_client_config(session::ToolProfile::WriterSub, true, false)
+            .sync_client_config(session::ToolProfile::WriterSub, true, false, None, None)
             .await
             .expect("dual_profile sync_client_config");
         assert_eq!(dual_res["port"], json!(free_port));
@@ -2166,7 +2167,7 @@ fn mcp_server_set_port_write_failure_rollback_sync_warn_and_stopped_sync() {
     rt.block_on(async {
         let backend = commands::AppHandleMcpControlBackend::new(app.handle().clone());
         let res = backend
-            .sync_client_config(session::ToolProfile::WriterSub, false, true)
+            .sync_client_config(session::ToolProfile::WriterSub, false, true, None, None)
             .await
             .expect("stopped sync_client_config");
         assert_eq!(res["port"], json!(port_b));

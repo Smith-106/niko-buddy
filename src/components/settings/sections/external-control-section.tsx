@@ -10,6 +10,8 @@ import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ExternalControlTrustedRootsCard } from "./external-control-trusted-roots-card"
 import { ExternalControlClipperCard } from "./external-control-clipper-card"
+import { ExternalControlAutostartRow } from "./external-control-autostart-row"
+import { ExternalControlDiagnosticsCard } from "./external-control-diagnostics-card"
 import {
   ExternalControlAccessCard,
   ExternalControlCredentialsCard,
@@ -108,6 +110,37 @@ function useExternalControlClipboard(options: {
   }
 }
 
+function ExternalControlHeader() {
+  const { t } = useTranslation()
+  return (
+    <div>
+      <h2 className="text-xl font-semibold">
+        {t("settings.sections.externalControl.title", { defaultValue: "External Control" })}
+      </h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {t("settings.sections.externalControl.description", {
+          defaultValue:
+            "Let an external agent (Claude Code, PI) connect to this app over a loopback-only MCP endpoint. Read-only by default; write actions follow the scope and per-session grants below. The app must stay running.",
+        })}
+      </p>
+    </div>
+  )
+}
+
+function ExternalControlErrorBanner({ error }: { error: string | null }) {
+  if (!error) return null
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+      data-testid="external-control-error"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+      <span>{error}</span>
+    </div>
+  )
+}
+
 /**
  * 「外部控制」——让 Claude Code / PI 等外部 Agent 连进来控制本应用。
  *
@@ -118,7 +151,6 @@ function useExternalControlClipboard(options: {
  * 关掉就是真的停监听、端口释放、已握手会话清空。
  */
 export function ExternalControlSection() {
-  const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const projectPath = project?.path?.trim() || null
@@ -128,6 +160,7 @@ export function ExternalControlSection() {
   const antigravity = useExternalControlAntigravity({
     endpoint: server.status?.endpoint,
     running: server.running,
+    projectPath,
     onError: server.setError,
     onTokenStatus: server.setTokenStatus,
   })
@@ -156,17 +189,7 @@ export function ExternalControlSection() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold">
-          {t("settings.sections.externalControl.title", { defaultValue: "External Control" })}
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.externalControl.description", {
-            defaultValue:
-              "Let an external agent (Claude Code, PI) connect to this app over a loopback-only MCP endpoint. Read-only by default; write actions follow the scope and per-session grants below. The app must stay running.",
-          })}
-        </p>
-      </div>
+      <ExternalControlHeader />
 
       <ExternalControlAccessCard
         running={server.running}
@@ -179,16 +202,7 @@ export function ExternalControlSection() {
         onChangeScope={(next) => void server.changeScope(next)}
       />
 
-      {server.error ? (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
-          data-testid="external-control-error"
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{server.error}</span>
-        </div>
-      ) : null}
+      <ExternalControlErrorBanner error={server.error} />
 
       <ExternalControlCredentialsCard
         status={server.status}
@@ -228,6 +242,9 @@ export function ExternalControlSection() {
         writeConfigBusy={antigravity.writeConfigBusy}
         writeConfigResult={antigravity.writeConfigResult}
         writeConfigError={antigravity.writeConfigError}
+        writeProjectConfigBusy={antigravity.writeProjectConfigBusy}
+        writeProjectConfigResult={antigravity.writeProjectConfigResult}
+        writeProjectConfigError={antigravity.writeProjectConfigError}
         writerPluginStatus={plugin.writerPluginStatus}
         includeClaudeMd={plugin.includeClaudeMd}
         pluginSyncBusy={plugin.pluginSyncBusy}
@@ -240,6 +257,7 @@ export function ExternalControlSection() {
         onToggleCompactMode={antigravity.setAntigravityCompactMode}
         onSwitchToProjectScope={() => void server.changeScope("project")}
         onWriteAntigravityConfig={() => void antigravity.writeAntigravityConfig()}
+        onWriteProjectAntigravityConfig={() => void antigravity.writeProjectAntigravityConfig()}
         onCopyAntigravityConfig={() => void antigravity.copyAntigravityConfig()}
         onOpenAntigravityAcp={handleOpenAntigravityAcp}
         onIncludeClaudeMdChange={plugin.setIncludeClaudeMd}
@@ -247,9 +265,13 @@ export function ExternalControlSection() {
         onInstallGlobalWriterPlugin={() => void plugin.handleInstallGlobalWriterPlugin()}
       />
 
+      <ExternalControlAutostartRow loadEnabled={server.initialStatusSettled} />
+
       <ExternalControlTrustedRootsCard loadEnabled={server.initialStatusSettled} />
 
       <ExternalControlClipperCard loadEnabled={server.initialStatusSettled} />
+
+      <ExternalControlDiagnosticsCard loadEnabled={server.initialStatusSettled} />
 
       <ExternalControlSessionsCard
         toolCount={server.status?.tool_count ?? 0}

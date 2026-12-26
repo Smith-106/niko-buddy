@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! 批量事务型冷启动导入工具（`bulk.seed_planning_graph`、`chapter.batch_import_verified`）。
+//!
+//! 安全不变量：
+//! - `bulk.seed_planning_graph`：归属 `SessionScope::Project`，对 `ToolProfile::Reviewer` 严格隐藏；
+//!   仅写入规划期数据（大纲/角色/世界/实体/伏笔/支线/场景节拍/时间线/角色状态），单次上限 2 MiB。
+//! - `chapter.batch_import_verified`：归属 `SessionScope::Full`，对 `ToolProfile::Reviewer` 与
+//!   `ToolProfile::Architect` 严格隐藏；写前/写后强制落不可关闭 append-only 审计日志（C-008），单次上限 8 MiB。
+
+use serde_json::{json, Value};
+
+use crate::mcp_server::registry::{McpTool, ToolError};
+use crate::mcp_server::session::SessionScope;
+use crate::mcp_server::state_bridge::StateQuery;
+
+use super::formal_commit::append_formal_commit_audit;
+use super::shared::{normalize_strict_object_args, optional_bool, ToolContext, ToolFuture};
+
+const MAX_BULK_SEED_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BATCH_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BATCH_CHAPTERS: usize = 100;
+
+const BULK_SEED_FIELDS: &[&str] = &[
+    "dryRun",
+    "characters",
+    "entities",
+    "outlines",
+    "worldSections",
+    "foreshadowing",
+    "subplots",
+    "sceneBeats",
+    "storylines",
+    "chronicle",
+    "characterStates",
+];
+
+fn validate_optional_object_array(
+    obj: &serde_json::Map<String, Value>,
+    tool: &str,
+    field: &str,
+    max_items: usize,
+) -> Result<(), ToolError> {
+    let Some(raw) = obj.get(field) else {
+        return Ok(());
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `{field}` 必须是对象数组")))?;
+    if arr.len() > max_items {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 最多允许 {max_items} 条"
+        )));
+    }
+    for (idx, item) in arr.iter().enumerate() {
+        if !item.is_object() {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `{field}[{idx}]` 必须是对象"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `bulk.seed_planning_graph` —— 事务型冷启动批量写入规划图谱（支持 `dryRun` 预检与失败逆序回滚）。
+pub struct BulkSeedPlanningGraphTool;
+
+impl McpTool for BulkSeedPlanningGraphTool {
+    fn name(&self) -> &'static str {
+        "bulk.seed_planning_graph"
+    }
+
+    fn description(&self) -> &'static str {
+        "Transactional bulk cold-start planning graph seeder (characters, entities, outlines, worldSections, foreshadowing, subplots, sceneBeats, storylines, chronicle, characterStates). Pre-validates all items before mutating, supports dryRun, and rolls back in reverse order on failure. Project scope (hidden from Reviewer)."
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dryRun": { "type": "boolean", "description": "Validate payload only without writing to disk (default: false)." },
+                "characters": { "type": "array", "items": { "type": "object" } },
+                "entities": { "type": "array", "items": { "type": "object" } },
+                "outlines": { "type": "array", "items": { "type": "object" } },
+                "worldSections": { "type": "array", "items": { "type": "object" } },
+                "foreshadowing": { "type": "array", "items": { "type": "object" } },
+                "subplots": { "type": "array", "items": { "type": "object" } },
+                "sceneBeats": { "type": "array", "items": { "type": "object" } },
+                "storylines": { "type": "array", "items": { "type": "object" } },
+                "chronicle": { "type": "array", "items": { "type": "object" } },
+                "characterStates": { "type": "array", "items": { "type": "object" } }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        let tool = self.name();
+        let normalized = match normalize_strict_object_args(args, tool, BULK_SEED_FIELDS, &[]) {
+            Ok(m) => m,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let validation = (|| -> Result<Value, ToolError> {
+            let payload_val = Value::Object(normalized.clone());
+            let byte_len = serde_json::to_vec(&payload_val)
+                .map(|b| b.len())
+                .unwrap_or(usize::MAX);
+            if byte_len > MAX_BULK_SEED_BYTES {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 请求体超出 2 MiB 上限（{byte_len} bytes）"
+                )));
+            }
+            let _ = optional_bool(&payload_val, tool, "dryRun")?;
+            let mut total_items = 0usize;
+            for field in &BULK_SEED_FIELDS[1..] {
+                validate_optional_object_array(&normalized, tool, field, 200)?;
+                if let Some(arr) = normalized.get(*field).and_then(Value::as_array) {
+                    total_items += arr.len();
+                }
+            }
+            if total_items == 0 {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 至少需要提供一个非空规划集合字段"
+                )));
+            }
+            Ok(payload_val)
+        })();
+
+        match validation {
+            Ok(params) => Box::pin(async move {
+                ctx.bridge_query(StateQuery::new("bulk-seed-planning-graph").with_params(params))
+                    .await
+            }),
+            Err(e) => Box::pin(async move { Err(e) }),
+        }
+    }
+}
+
+/// `chapter.batch_import_verified` —— Full 权限事务型批量导入已核验章节与可选快照（写前/写后强制审计）。
+pub struct ChapterBatchImportVerifiedTool;
+
+impl McpTool for ChapterBatchImportVerifiedTool {
+    fn name(&self) -> &'static str {
+        "chapter.batch_import_verified"
+    }
+
+    fn description(&self) -> &'static str {
+        "Transactional batch import of pre-verified chapters with optional snapshot commits. Requires Full scope (hidden from Reviewer and Architect). Pre-validates chapter payloads, enforces append-only audit logs before and after writes, supports dryRun, and rolls back in reverse order on error."
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Full
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dryRun": { "type": "boolean", "description": "Validate payload only without modifying formal chapters (default: false)." },
+                "overwriteExisting": { "type": "boolean", "description": "Allow replacing existing chapters when true (default: false)." },
+                "commitSnapshots": { "type": "boolean", "description": "Commit inline chapter snapshots via commitPreparedChapterIngest when provided (default: true)." },
+                "chapters": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_CHAPTERS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                            "content": { "type": "string", "minLength": 1 },
+                            "expectedSha256": { "type": "string" },
+                            "snapshot": { "type": "object" }
+                        },
+                        "required": ["chapterNumber", "title", "content"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["chapters"],
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        let tool = self.name();
+        let normalized = match normalize_strict_object_args(
+            args,
+            tool,
+            &["dryRun", "overwriteExisting", "commitSnapshots", "chapters"],
+            &["chapters"],
+        ) {
+            Ok(m) => m,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let validation = (|| -> Result<(Value, bool, usize, String), ToolError> {
+            let payload_val = Value::Object(normalized.clone());
+            let encoded = serde_json::to_vec(&payload_val)
+                .map_err(|e| ToolError::invalid_params(format!("{tool}: JSON 序列化失败: {e}")))?;
+            if encoded.len() > MAX_BATCH_IMPORT_BYTES {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 请求体超出 8 MiB 上限（{} bytes）",
+                    encoded.len()
+                )));
+            }
+            let dry_run = optional_bool(&payload_val, tool, "dryRun")?.unwrap_or(false);
+            let _ = optional_bool(&payload_val, tool, "overwriteExisting")?;
+            let _ = optional_bool(&payload_val, tool, "commitSnapshots")?;
+            let chapters = normalized
+                .get("chapters")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `chapters` 必须是数组"))
+                })?;
+            if chapters.is_empty() || chapters.len() > MAX_BATCH_CHAPTERS {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `chapters` 数量必须在 1..={MAX_BATCH_CHAPTERS} 之间"
+                )));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for (idx, item) in chapters.iter().enumerate() {
+                let obj = item.as_object().ok_or_else(|| {
+                    ToolError::invalid_params(format!("{tool}: `chapters[{idx}]` 必须是对象"))
+                })?;
+                let ch_num = obj
+                    .get("chapterNumber")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| (1..=10_000).contains(&n))
+                    .ok_or_else(|| {
+                        ToolError::invalid_params(format!(
+                            "{tool}: `chapters[{idx}].chapterNumber` 必须是 1..=10000 的整数"
+                        ))
+                    })?;
+                if !seen.insert(ch_num) {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `chapters` 包含重复章号 {ch_num}"
+                    )));
+                }
+                let title = obj
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if title.is_empty() || title.contains('\0') || title.chars().count() > 200 {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `chapters[{idx}].title` 须为 1..=200 字符的非空字符串"
+                    )));
+                }
+                let content = obj.get("content").and_then(Value::as_str).unwrap_or("");
+                if content.trim().is_empty() || content.contains('\0') {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `chapters[{idx}].content` 不可为空或含空字节"
+                    )));
+                }
+            }
+            let digest = crate::mcp_server::writes::sha256_hex(&encoded);
+            Ok((payload_val, dry_run, chapters.len(), digest))
+        })();
+
+        match validation {
+            Ok((params, dry_run, count, digest)) => Box::pin(async move {
+                let label = format!("batch_import:{count}");
+                if !dry_run {
+                    let project_path = ctx.project_path().await?;
+                    append_formal_commit_audit(
+                        &project_path,
+                        "chapter.batch_import_verified",
+                        "batch_import_intent",
+                        &label,
+                        "none",
+                        &digest,
+                    )?;
+                    let res = ctx
+                        .bridge_query(
+                            StateQuery::new("chapter-batch-import-verified").with_params(params),
+                        )
+                        .await;
+                    let after_hash = match &res {
+                        Ok(_) => format!("ok:{digest}"),
+                        Err(_) => format!("err:{digest}"),
+                    };
+                    let _ = append_formal_commit_audit(
+                        &project_path,
+                        "chapter.batch_import_verified",
+                        "batch_import_result",
+                        &label,
+                        &digest,
+                        &after_hash,
+                    );
+                    res
+                } else {
+                    ctx.bridge_query(
+                        StateQuery::new("chapter-batch-import-verified").with_params(params),
+                    )
+                    .await
+                }
+            }),
+            Err(e) => Box::pin(async move { Err(e) }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::mcp_server::protocol::INVALID_PARAMS;
+    use crate::mcp_server::session::ToolProfile;
+    use crate::mcp_server::state_bridge::{BridgeOutcome, StateBridgeState};
+    use crate::mcp_server::tools::build_registry;
+    use crate::mcp_server::writes;
+
+    fn ctx_with_bridge<F>(project_path: &str, handler: F) -> ToolContext
+    where
+        F: Fn(&Value) -> BridgeOutcome + Send + Sync + 'static,
+    {
+        let bridge = StateBridgeState::new();
+        let bridge_clone = bridge.clone();
+        let proj = project_path.to_string();
+        let mut ctx = ToolContext::for_test();
+        ctx.bridge = bridge;
+        ctx.emit_event = Some(Arc::new(move |_event, payload| {
+            let id = payload["id"].as_str().expect("id").to_string();
+            let outcome = match payload["op"].as_str() {
+                Some("bulk-seed-planning-graph") | Some("chapter-batch-import-verified") => {
+                    handler(&payload)
+                }
+                _ => BridgeOutcome {
+                    ok: true,
+                    value: Some(json!({ "projectPath": proj })),
+                    error: None,
+                },
+            };
+            assert!(bridge_clone.resolve(&id, outcome));
+            Ok(())
+        }));
+        ctx
+    }
+
+    #[tokio::test]
+    async fn bulk_seed_planning_graph_validates_scope_args_and_dispatches() {
+        let reg = build_registry();
+        assert_eq!(
+            reg.required_scope("bulk.seed_planning_graph"),
+            Some(SessionScope::Project)
+        );
+        assert!(
+            !ToolProfile::Reviewer.allows("bulk.seed_planning_graph"),
+            "Reviewer must never see bulk.seed_planning_graph"
+        );
+
+        let proj = std::env::temp_dir().join(format!(
+            "niko-buddy-bulk-seed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&proj).expect("mkdir proj");
+        let proj_str = proj.to_string_lossy().to_string();
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let ctx = ctx_with_bridge(&proj_str, move |payload| {
+            assert_eq!(payload["op"], "bulk-seed-planning-graph");
+            seen_clone.lock().unwrap().push(payload.clone());
+            BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "ok": true, "totalPlanned": 1 })),
+                error: None,
+            }
+        });
+
+        // Empty collections -> INVALID_PARAMS
+        let err = BulkSeedPlanningGraphTool
+            .call(&ctx, &json!({}))
+            .await
+            .expect_err("empty collections must fail");
+        assert_eq!(err.code, INVALID_PARAMS);
+
+        // Non-object array element -> INVALID_PARAMS
+        let err2 = BulkSeedPlanningGraphTool
+            .call(&ctx, &json!({ "characters": ["not-an-object"] }))
+            .await
+            .expect_err("non-object element must fail");
+        assert_eq!(err2.code, INVALID_PARAMS);
+
+        // dryRun + normal dispatch
+        let dry = BulkSeedPlanningGraphTool
+            .call(
+                &ctx,
+                &json!({ "dryRun": true, "characters": [{ "name": "林舟" }] }),
+            )
+            .await
+            .expect("dryRun ok");
+        assert_eq!(dry["ok"], true);
+        let live = BulkSeedPlanningGraphTool
+            .call(&ctx, &json!({ "characters": [{ "name": "林舟" }] }))
+            .await
+            .expect("live dispatch ok");
+        assert_eq!(live["ok"], true);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&proj);
+    }
+
+    #[tokio::test]
+    async fn chapter_batch_import_verified_enforces_full_scope_validation_and_audit() {
+        let reg = build_registry();
+        assert_eq!(
+            reg.required_scope("chapter.batch_import_verified"),
+            Some(SessionScope::Full)
+        );
+        assert!(!ToolProfile::Reviewer.allows("chapter.batch_import_verified"));
+        assert!(!ToolProfile::Architect.allows("chapter.batch_import_verified"));
+
+        let proj = std::env::temp_dir().join(format!(
+            "niko-buddy-batch-import-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&proj).expect("mkdir proj");
+        let proj_str = proj.to_string_lossy().to_string();
+
+        let ctx = ctx_with_bridge(&proj_str, |payload| {
+            assert_eq!(payload["op"], "chapter-batch-import-verified");
+            BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "importedChapters": [1] })),
+                error: None,
+            }
+        });
+
+        // Duplicate chapter number, empty title, empty content -> INVALID_PARAMS
+        for bad in [
+            json!({
+                "chapters": [
+                    { "chapterNumber": 1, "title": "A", "content": "text" },
+                    { "chapterNumber": 1, "title": "B", "content": "text" }
+                ]
+            }),
+            json!({ "chapters": [{ "chapterNumber": 1, "title": "  ", "content": "text" }] }),
+            json!({ "chapters": [{ "chapterNumber": 1, "title": "A", "content": "   " }] }),
+        ] {
+            let err = ChapterBatchImportVerifiedTool
+                .call(&ctx, &bad)
+                .await
+                .expect_err("expected INVALID_PARAMS");
+            assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+        }
+
+        // Non-dryRun writes intent + result audit lines
+        let out = ChapterBatchImportVerifiedTool
+            .call(
+                &ctx,
+                &json!({
+                    "chapters": [{ "chapterNumber": 1, "title": "初见", "content": "第一章正文" }]
+                }),
+            )
+            .await
+            .expect("batch import ok");
+        assert_eq!(out["importedChapters"], json!([1]));
+
+        let audit_path = writes::external_audit_path(&proj).expect("audit path");
+        let audit_raw = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(audit_raw.contains("batch_import_intent"));
+        assert!(audit_raw.contains("batch_import_result"));
+
+        let _ = std::fs::remove_dir_all(&proj);
+    }
+}

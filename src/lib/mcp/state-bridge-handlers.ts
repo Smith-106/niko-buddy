@@ -89,6 +89,12 @@ async function handleSettingsOp(
           error: `凭据类设置不允许外部写入（C-009）：${key}。请在应用界面内修改。`,
         }
       }
+      if (key === "verifiedAutoAcceptEnabled" || key === "novelConfig.verifiedAutoAcceptEnabled") {
+        return {
+          ok: false,
+          error: "verifiedAutoAcceptEnabled 仅限应用 UI 勾选开启，严禁经外部 MCP 远程修改。",
+        }
+      }
       const entry = SETTINGS_BY_KEY.get(key)
       if (!entry) return { ok: false, error: `键未登记，拒绝访问: ${key}` }
       if (entry.scope !== "write") return { ok: false, error: `${key} 是只读键，不允许写入` }
@@ -974,6 +980,7 @@ const STEWARD_WRITE_OPS: ReadonlySet<StateOp> = new Set([
   "steward-world-write",
   "steward-character-write",
   "steward-review-write",
+  "steward-creative-write",
   "steward-ops-write",
 ])
 
@@ -1088,6 +1095,7 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "steward-review-read": (p, d) => handleStewardOp(p, d),
   "steward-review-write": (p, d) => handleStewardOp(p, d),
   "steward-creative-read": (p, d) => handleStewardOp(p, d),
+  "steward-creative-write": (p, d) => handleStewardOp(p, d),
   "steward-ops-read": (p, d) => handleStewardOp(p, d),
   "steward-ops-write": (p, d) => handleStewardOp(p, d),
   "steward-ui-navigate": (p, d) => handleStewardOp(p, d),
@@ -1101,6 +1109,8 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "draft-accept": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-commit": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "entity-upsert": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "bulk-seed-planning-graph": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "chapter-batch-import-verified": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "knowledge-search": (p, d) => handleKnowledgeWebOp(p, d),
   "knowledge-list": (p, d) => handleKnowledgeWebOp(p, d),
   "knowledge-read": (p, d) => handleKnowledgeWebOp(p, d),

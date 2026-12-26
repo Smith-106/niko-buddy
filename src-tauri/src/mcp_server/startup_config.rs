@@ -68,6 +68,7 @@ impl McpPortSource {
 pub struct McpStartupConfig {
     pub port_override: Option<(u16, McpPortSource)>,
     pub autostart: bool,
+    pub autostart_explicit: bool,
     pub autostart_scope: SessionScope,
     pub warnings: Vec<String>,
 }
@@ -77,6 +78,7 @@ impl Default for McpStartupConfig {
         Self {
             port_override: None,
             autostart: false,
+            autostart_explicit: false,
             autostart_scope: SessionScope::Read,
             warnings: Vec::new(),
         }
@@ -125,7 +127,10 @@ where
     }
     if let Some(raw_auto) = get_env(ENV_MCP_AUTOSTART).filter(|s| !s.trim().is_empty()) {
         match parse_bool_flag(&raw_auto) {
-            Some(enabled) => cfg.autostart = enabled,
+            Some(enabled) => {
+                cfg.autostart = enabled;
+                cfg.autostart_explicit = true;
+            }
             None => cfg.warnings.push(format!(
                 "{ENV_MCP_AUTOSTART}: 无效布尔值 `{}`（支持 1/0/true/false）",
                 raw_auto.trim()
@@ -170,12 +175,16 @@ where
         }
         if arg == CLI_FLAG_MCP_AUTOSTART {
             cfg.autostart = true;
+            cfg.autostart_explicit = true;
             idx += 1;
             continue;
         }
         if let Some(raw_val) = arg.strip_prefix("--mcp-autostart=") {
             match parse_bool_flag(raw_val) {
-                Some(enabled) => cfg.autostart = enabled,
+                Some(enabled) => {
+                    cfg.autostart = enabled;
+                    cfg.autostart_explicit = true;
+                }
                 None => cfg.warnings.push(format!(
                     "{CLI_FLAG_MCP_AUTOSTART}: 无效布尔值 `{}`（支持 true/false/1/0）",
                     raw_val.trim()

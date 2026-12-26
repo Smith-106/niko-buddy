@@ -14,6 +14,7 @@ import {
   type AntigravityMcpConfigWriteResult,
   type McpServerStatus,
   type McpTokenStatus,
+  type ProjectAntigravityMcpConfigWriteResult,
 } from "@/commands/mcp-server"
 import {
   buildProfiledEndpoint,
@@ -40,9 +41,13 @@ const mocks = vi.hoisted(() => ({
   grantMcpSessionAuto: vi.fn<(sessionId: string) => Promise<void>>(),
   revokeMcpSessionAuto: vi.fn<(sessionId: string) => Promise<void>>(),
   rotateMcpServerToken: vi.fn<() => Promise<McpTokenStatus>>(),
+  setMcpServerPort: vi.fn<(port: number) => Promise<McpServerStatus>>(),
   startMcpServer: vi.fn<(scope: string) => Promise<number>>(),
   stopMcpServer: vi.fn<() => Promise<void>>(),
   writeAntigravityMcpConfig: vi.fn<(profile: string) => Promise<AntigravityMcpConfigWriteResult>>(),
+  writeProjectAntigravityMcpConfig: vi.fn<
+    (projectPath: string, profile: string, options?: { dualProfile?: boolean; compact?: boolean }) => Promise<ProjectAntigravityMcpConfigWriteResult>
+  >(),
   getWriterPluginStatus: vi.fn<(projectPath: string) => Promise<WriterPluginStatus>>(),
   syncProjectWriterPlugin: vi.fn<(projectPath: string, includeClaudeMd: boolean) => Promise<WriterPluginSyncResult>>(),
   installGlobalWriterPlugin: vi.fn<(enable: boolean) => Promise<WriterPluginGlobalResult>>(),
@@ -66,9 +71,11 @@ vi.mock("@/commands/mcp-server", async (importOriginal) => {
     grantMcpSessionAuto: mocks.grantMcpSessionAuto,
     revokeMcpSessionAuto: mocks.revokeMcpSessionAuto,
     rotateMcpServerToken: mocks.rotateMcpServerToken,
+    setMcpServerPort: mocks.setMcpServerPort,
     startMcpServer: mocks.startMcpServer,
     stopMcpServer: mocks.stopMcpServer,
     writeAntigravityMcpConfig: mocks.writeAntigravityMcpConfig,
+    writeProjectAntigravityMcpConfig: mocks.writeProjectAntigravityMcpConfig,
   }
 })
 
@@ -156,6 +163,7 @@ beforeEach(() => {
   mocks.grantMcpSessionAuto.mockResolvedValue(undefined)
   mocks.revokeMcpSessionAuto.mockResolvedValue(undefined)
   mocks.rotateMcpServerToken.mockResolvedValue(VALID_TOKEN_STATUS)
+  mocks.setMcpServerPort.mockResolvedValue({ ...VALID_SERVER_STATUS, port: 45872 })
   mocks.startMcpServer.mockResolvedValue(45871)
   mocks.stopMcpServer.mockResolvedValue(undefined)
   mocks.getWriterPluginStatus.mockResolvedValue(VALID_PLUGIN_STATUS)
@@ -312,6 +320,27 @@ describe("useExternalControlServer coverage", () => {
     mutOk.resolve(undefined)
     mutErr.reject(new Error("mutation boom"))
     await Promise.all([pRefreshOk, pRefreshErr, pMutOk, pMutErr])
+  })
+
+  it("covers changePort with valid and non-object server status payloads", async () => {
+    const { result } = renderHook(() => useExternalControlServer())
+    await waitFor(() => expect(result.current.initialStatusSettled).toBe(true))
+
+    const updatedStatus: McpServerStatus = { ...VALID_SERVER_STATUS, running: true, port: 45880 }
+    mocks.setMcpServerPort.mockResolvedValueOnce(updatedStatus)
+    mocks.getMcpServerStatus.mockResolvedValueOnce(updatedStatus)
+    await act(async () => {
+      await result.current.changePort(45880)
+    })
+    expect(mocks.setMcpServerPort).toHaveBeenCalledWith(45880)
+    expect(result.current.status?.port).toBe(45880)
+
+    mocks.setMcpServerPort.mockResolvedValueOnce(null as unknown as McpServerStatus)
+    mocks.getMcpServerStatus.mockResolvedValueOnce(updatedStatus)
+    await act(async () => {
+      await result.current.changePort(45881)
+    })
+    expect(mocks.setMcpServerPort).toHaveBeenCalledWith(45881)
   })
 })
 
@@ -841,5 +870,118 @@ describe("useExternalControlAntigravity coverage", () => {
     writeErr.reject(new Error("write unmounted"))
     await pWriteErr
     expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it("covers writeProjectAntigravityConfig empty path, single/dual profile, busy guard, error, and unmount guards", async () => {
+    const onError = vi.fn()
+    const onTokenStatus = vi.fn()
+    const makeRes = (tokenStatus: McpTokenStatus): ProjectAntigravityMcpConfigWriteResult => ({
+      projectPath: "/book/demo",
+      gitignorePath: "/book/demo/.gitignore",
+      gitignoreUpdated: true,
+      registered: true,
+      config: {
+        configPath: "/book/demo/.agents/plugins/nb-local/mcp_config.json",
+        serverName: "niko-buddy",
+        endpoint: "http://127.0.0.1:45871/mcp",
+        profile: "writer-sub",
+        tokenStatus,
+      },
+    })
+
+    // 空项目路径直接跳过
+    const hEmpty = renderHook(() =>
+      useExternalControlAntigravity({
+        endpoint: "http://127.0.0.1:45871/mcp",
+        running: true,
+        projectPath: "   ",
+        onError,
+        onTokenStatus,
+      }),
+    )
+    await act(async () => {
+      await hEmpty.result.current.writeProjectAntigravityConfig()
+    })
+    expect(mocks.writeProjectAntigravityMcpConfig).not.toHaveBeenCalled()
+    hEmpty.unmount()
+
+    // 单档位写入成功并触发 onTokenStatus
+    const h = renderHook(() =>
+      useExternalControlAntigravity({
+        endpoint: "http://127.0.0.1:45871/mcp",
+        running: true,
+        projectPath: "/book/demo",
+        onError,
+        onTokenStatus,
+      }),
+    )
+    mocks.writeProjectAntigravityMcpConfig.mockResolvedValueOnce(makeRes(VALID_TOKEN_STATUS))
+    await act(async () => {
+      await h.result.current.writeProjectAntigravityConfig()
+    })
+    expect(mocks.writeProjectAntigravityMcpConfig).toHaveBeenLastCalledWith(
+      "/book/demo",
+      "writer-sub",
+      { compact: true },
+    )
+    expect(onTokenStatus).toHaveBeenCalledWith(VALID_TOKEN_STATUS)
+    expect(h.result.current.writeProjectConfigResult?.registered).toBe(true)
+
+    // 双档位写入 + busy 防重入 + 无效 tokenStatus 不触发 onTokenStatus
+    onTokenStatus.mockClear()
+    act(() => {
+      h.result.current.setAntigravityDualProfile(true)
+    })
+    const hold = createDeferred<ProjectAntigravityMcpConfigWriteResult>()
+    mocks.writeProjectAntigravityMcpConfig.mockReturnValueOnce(hold.promise)
+    let p1!: Promise<void>
+    act(() => {
+      p1 = h.result.current.writeProjectAntigravityConfig()
+    })
+    await act(async () => {
+      await h.result.current.writeProjectAntigravityConfig()
+    })
+    expect(mocks.writeProjectAntigravityMcpConfig).toHaveBeenCalledTimes(2)
+    expect(mocks.writeProjectAntigravityMcpConfig).toHaveBeenLastCalledWith(
+      "/book/demo",
+      "writer-sub",
+      { dualProfile: true, compact: true },
+    )
+    hold.resolve(makeRes(null as unknown as McpTokenStatus))
+    await act(async () => {
+      await p1
+    })
+    expect(onTokenStatus).not.toHaveBeenCalled()
+
+    // 失败写入 writeProjectConfigError
+    mocks.writeProjectAntigravityMcpConfig.mockRejectedValueOnce(new Error("proj write boom"))
+    await act(async () => {
+      await h.result.current.writeProjectAntigravityConfig()
+    })
+    expect(h.result.current.writeProjectConfigError).toBe("proj write boom")
+
+    // 卸载竞态：resolve / reject 不报错
+    const lateOk = createDeferred<ProjectAntigravityMcpConfigWriteResult>()
+    mocks.writeProjectAntigravityMcpConfig.mockReturnValueOnce(lateOk.promise)
+    const pLateOk = h.result.current.writeProjectAntigravityConfig()
+    h.unmount()
+    lateOk.resolve(makeRes(VALID_TOKEN_STATUS))
+    await pLateOk
+
+    const hErr = renderHook(() =>
+      useExternalControlAntigravity({
+        endpoint: "http://127.0.0.1:45871/mcp",
+        running: true,
+        projectPath: "/book/demo",
+        onError,
+        onTokenStatus,
+      }),
+    )
+    const lateErr = createDeferred<ProjectAntigravityMcpConfigWriteResult>()
+    mocks.writeProjectAntigravityMcpConfig.mockReturnValueOnce(lateErr.promise)
+    const pLateErr = hErr.result.current.writeProjectAntigravityConfig()
+    hErr.unmount()
+    lateErr.reject(new Error("late proj err"))
+    await pLateErr
   })
 })

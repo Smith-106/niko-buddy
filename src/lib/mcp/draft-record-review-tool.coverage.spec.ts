@@ -448,4 +448,134 @@ describe("draft-record-review-tool — 机械门控覆写、维度分合并、�
     expect(rebindRes.statusJsonReason).toBe("rebound_external_draft")
     expect(stRebind!.dimension_results?.[d2!]?.score).toBe(6.5)
   })
+
+  it("覆盖独立 reviewer 全门 PASS 且 status=ready 时触发 verifiedAutoCommit 的成功、跳过与异常捕获分支", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const runWithAutoCommit = async (
+      maybeAutoCommit: NonNullable<Parameters<typeof runDraftRecordReview>[2]>["maybeAutoCommit"],
+      callerProfile = "reviewer",
+      reviewerRole = "reviewer",
+    ) => {
+      let st: NovelSessionStatus | null = null
+      return runDraftRecordReview(
+        "/proj",
+        {
+          draftId: baseDraft.id,
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+          autoArmEnabled: true,
+          reviewerRole,
+        },
+        {
+          callerProfile,
+          listDrafts: async () => [baseDraft],
+          loadBookRules: async () => ({ loaded: false, rules: null }) as never,
+          maybeAutoCommit,
+          updateSessionStatus: async (_pp, mutator) => {
+            st = await mutator(st)
+            return st
+          },
+        },
+      )
+    }
+
+    // 1. 成功自动采纳：requiresHumanAccept=false，workflowHint 含自动采纳提示
+    const okRes = await runWithAutoCommit(async () => ({
+      attempted: true,
+      committed: true,
+      reason: "committed",
+      formalChapterPath: "/proj/wiki/chapters/001.md",
+      timelineSnapshotId: "ts-1",
+      fileSnapshotId: "fs-1",
+      stagedSnapshotCommitted: true,
+    }))
+    expect(okRes.verifiedAutoCommit?.committed).toBe(true)
+    expect(okRes.requiresHumanAccept).toBe(false)
+    expect(okRes.workflowHint).toContain("已通过项目级双门控验证自动采纳")
+
+    // 2. 自动采纳被跳过（attempted: false）：requiresHumanAccept 保持 true
+    const skipRes = await runWithAutoCommit(async () => ({
+      attempted: false,
+      committed: false,
+      reason: "project_opt_in_disabled",
+    }))
+    expect(skipRes.verifiedAutoCommit?.reason).toBe("project_opt_in_disabled")
+    expect(skipRes.requiresHumanAccept).toBe(true)
+
+    // 3. 自动采纳内部抛错：安全捕获不污染 draft.record_review 主返回
+    const errRes = await runWithAutoCommit(async () => {
+      throw new Error("commit boom")
+    })
+    expect(errRes.verifiedAutoCommit?.committed).toBe(false)
+    expect(errRes.verifiedAutoCommit?.reason).toContain("auto_commit_error:commit boom")
+
+    // 4. 非 reviewer 调用方（full-legacy）不触发 maybeAutoCommit
+    const spy = vi.fn()
+    const nonReviewer = await runWithAutoCommit(spy, "full-legacy", "reviewer")
+    expect(spy).not.toHaveBeenCalled()
+    expect(nonReviewer.verifiedAutoCommit).toBeUndefined()
+  })
+
+  it("覆盖多轮 reviewHistory 排序与 statusConflictMessage 冲突抛错分支", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const round2Draft: ChapterDraft = { ...baseDraft, revisionRound: 2 }
+    let st: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: baseDraft.id,
+        file_path: "/proj/.qm-drafts/draft_1.md",
+        draft_status: "pending",
+        updated_at: "2026-12-08T00:00:00Z",
+      },
+      external_draft_review_history: {
+        "chapter:1": [
+          { round: 3, p0Passed: true, updatedAt: "2026-12-08T00:00:00Z" },
+          { round: 1, p0Passed: false, updatedAt: "2026-12-07T00:00:00Z" },
+        ],
+      },
+    })
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: round2Draft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass" },
+        overallScore: 8.5,
+      },
+      {
+        listDrafts: async () => [round2Draft],
+        updateSessionStatus: async (_pp, mutator) => {
+          st = await mutator(st)
+          return st
+        },
+      },
+    )
+    const rounds = st!.external_draft_review_history?.["chapter:1"]?.map((x) => x.round)
+    expect(rounds).toEqual([1, 2, 3])
+
+    // 已采纳主槽且同 draft_id 不允许二次写回，应触发 statusConflictMessage 抛错
+    const acceptedSt: NovelSessionStatus = makeStatus({
+      status: "completed",
+      draft: {
+        draft_id: baseDraft.id,
+        file_path: "/proj/.qm-drafts/draft_1.md",
+        draft_status: "accepted",
+        accepted_at: "2026-12-08T00:00:00Z",
+        updated_at: "2026-12-08T00:00:00Z",
+      },
+    })
+    await expect(
+      runDraftRecordReview(
+        "/proj",
+        {
+          draftId: baseDraft.id,
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass" },
+        },
+        {
+          listDrafts: async () => [baseDraft],
+          updateSessionStatus: async (_pp, mutator) => mutator(acceptedSt),
+        },
+      ),
+    ).rejects.toThrow("DRAFT_CONFLICT")
+  })
 })

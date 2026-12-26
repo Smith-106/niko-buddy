@@ -5,6 +5,99 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+
+const mockedFormalDefaults = vi.hoisted(() => ({
+  listChapterDrafts: vi.fn(),
+  readChapterDraftById: vi.fn(),
+  listScopeFiles: vi.fn(),
+  resolveChapterDraftAdoptionTarget: vi.fn(),
+  acceptChapterDraftWithLifecycle: vi.fn(),
+  acceptDraftAndIngest: vi.fn(),
+  archiveStaleChapterDrafts: vi.fn(),
+  listStagedSnapshots: vi.fn(),
+  removeStagedSnapshot: vi.fn(),
+  prepareInteractiveChapterSnapshot: vi.fn(),
+  commitInteractiveChapterSnapshot: vi.fn(),
+  getState: vi.fn(),
+  createDirectory: vi.fn(),
+  writeFileAtomic: vi.fn(),
+  resolveEntityPath: vi.fn(),
+}))
+
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    listChapterDrafts: (...args: unknown[]) => mockedFormalDefaults.listChapterDrafts(...args),
+    readChapterDraftById: (...args: unknown[]) => mockedFormalDefaults.readChapterDraftById(...args),
+    resolveChapterDraftAdoptionTarget: (...args: unknown[]) =>
+      mockedFormalDefaults.resolveChapterDraftAdoptionTarget(...args),
+    acceptChapterDraftWithLifecycle: (...args: unknown[]) =>
+      mockedFormalDefaults.acceptChapterDraftWithLifecycle(...args),
+    archiveStaleChapterDrafts: (...args: unknown[]) =>
+      mockedFormalDefaults.archiveStaleChapterDrafts(...args),
+  }
+})
+
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
+  return {
+    ...actual,
+    listScopeFiles: (...args: unknown[]) => mockedFormalDefaults.listScopeFiles(...args),
+  }
+})
+
+vi.mock("@/lib/novel/host-port", () => ({
+  getWikiStorePort: () => ({
+    getState: () => mockedFormalDefaults.getState(),
+  }),
+}))
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    createDirectory: (...args: unknown[]) => mockedFormalDefaults.createDirectory(...args),
+    writeFileAtomic: (...args: unknown[]) => mockedFormalDefaults.writeFileAtomic(...args),
+  }
+})
+
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    resolveEntityPath: (...args: unknown[]) => mockedFormalDefaults.resolveEntityPath(...args),
+  }
+})
+
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    prepareInteractiveChapterSnapshot: (...args: unknown[]) =>
+      mockedFormalDefaults.prepareInteractiveChapterSnapshot(...args),
+    commitInteractiveChapterSnapshot: (...args: unknown[]) =>
+      mockedFormalDefaults.commitInteractiveChapterSnapshot(...args),
+  }
+})
+
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    acceptDraftAndIngest: (...args: unknown[]) => mockedFormalDefaults.acceptDraftAndIngest(...args),
+  }
+})
+
+vi.mock("./snapshot-staging-tool", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./snapshot-staging-tool")>()
+  return {
+    ...actual,
+    listStagedSnapshots: (...args: unknown[]) => mockedFormalDefaults.listStagedSnapshots(...args),
+    removeStagedSnapshot: (...args: unknown[]) => mockedFormalDefaults.removeStagedSnapshot(...args),
+  }
+})
+
 import {
   formatRelationshipLines,
   normalizeRelationshipInputs,
@@ -348,5 +441,215 @@ describe("formal-commit-tools — runEntityUpsert & relationship helpers", () =>
     expect(() => normalizeRelationshipInputs("not-arr", "entity.upsert")).toThrow("数组")
     expect(() => normalizeRelationshipInputs([{}], "entity.upsert")).toThrow("target")
     expect(formatRelationshipLines([{ target: "甲", relation: "师徒" }])).toEqual(["- [[甲]] — 师徒"])
+  })
+
+  it("covers default deps wiring, snapshot/draft batch edge branches, and entity edge branches", async () => {
+    // 1. 不传 depOverrides：覆盖 buildDefaultDeps 的全部默认箭头函数及 store.getState() 为空回退
+    const bumpSpy = vi.fn()
+    const readyDraft = makeDraft({ id: "d_def", chapterName: "第1章 开局.md" })
+    mockedFormalDefaults.listChapterDrafts.mockResolvedValueOnce([readyDraft])
+    mockedFormalDefaults.readChapterDraftById.mockResolvedValueOnce(readyDraft)
+    mockedFormalDefaults.resolveChapterDraftAdoptionTarget.mockResolvedValueOnce(
+      "/proj/wiki/chapters/第1章 开局.md",
+    )
+    mockedFormalDefaults.acceptChapterDraftWithLifecycle.mockResolvedValueOnce({})
+    mockedFormalDefaults.acceptDraftAndIngest.mockImplementationOnce(async (input) => {
+      await input.accept(input.formalChapterPath)
+      return { formalChapterPath: input.formalChapterPath, ingest: "ok" }
+    })
+    mockedFormalDefaults.listStagedSnapshots.mockResolvedValueOnce([])
+    mockedFormalDefaults.getState.mockReturnValue({
+      novelConfig: { autoIngestOnSave: false },
+      llmConfig: { provider: "openai", apiKey: "", baseUrl: "", model: "" },
+      novelMode: false,
+      bumpDataVersion: bumpSpy,
+    })
+
+    const defAccept = await runDraftAccept("/proj", { acceptAllReady: true })
+    expect(defAccept.acceptedCount).toBe(1)
+    expect(bumpSpy).toHaveBeenCalledTimes(1)
+
+    // draft.accept 单篇走默认 readDraft
+    mockedFormalDefaults.getState.mockReturnValue(null)
+    mockedFormalDefaults.listStagedSnapshots.mockResolvedValueOnce([])
+    mockedFormalDefaults.resolveChapterDraftAdoptionTarget.mockResolvedValueOnce(
+      "/proj/wiki/chapters/第1章 开局.md",
+    )
+    mockedFormalDefaults.acceptChapterDraftWithLifecycle.mockResolvedValueOnce({})
+    mockedFormalDefaults.acceptDraftAndIngest.mockImplementationOnce(async (input) => {
+      await input.accept(input.formalChapterPath)
+      return { formalChapterPath: input.formalChapterPath, ingest: "ok" }
+    })
+    const defSingle = await runDraftAccept("/proj", { draftId: "d_def" })
+    expect(defSingle.acceptedCount).toBe(1)
+
+    // snapshot.commit 走默认 listChapters + getState()==null
+    mockedFormalDefaults.listScopeFiles.mockResolvedValueOnce([
+      { name: "prologue.md", path: "/proj/wiki/chapters/第1章.md" },
+    ])
+    mockedFormalDefaults.listStagedSnapshots.mockResolvedValueOnce([makeStaged(1)])
+    mockedFormalDefaults.getState.mockReturnValueOnce(null)
+    mockedFormalDefaults.prepareInteractiveChapterSnapshot.mockResolvedValueOnce({
+      ok: true,
+      prepared: { chapterNumber: 1 },
+    })
+    mockedFormalDefaults.commitInteractiveChapterSnapshot.mockResolvedValueOnce({
+      memoryStatus: "committed",
+      ingestResult: { snapshot: null, canonOutcome: undefined },
+    })
+    const defSnap = await runSnapshotCommit("/proj", { chapterNumber: 1 })
+    expect(defSnap.committedCount).toBe(1)
+    expect((defSnap.results as Array<Record<string, unknown>>)[0]?.stagedFileRemoved).toBe(false)
+    expect((defSnap.results as Array<Record<string, unknown>>)[0]?.canonOutcome).toBeNull()
+
+    // snapshot.commit: chapterNumbers 去重升序排序 + stopOnError=false 部分失败 + stopOnError=true 多章中断
+    const snapDeps = makeDeps({
+      listStagedSnapshots: vi.fn(async () => [makeStaged(1), makeStaged(2)]),
+      listChapters: vi.fn(async () => [{ name: "第2章.md", path: "/proj/wiki/chapters/第2章.md" }]),
+    })
+    const partialSnap = await runSnapshotCommit(
+      "/proj",
+      { chapterNumbers: [2, 1, 2], stopOnError: false },
+      snapDeps,
+    )
+    expect(partialSnap.committedCount).toBe(1)
+    expect(partialSnap.failedCount).toBe(1)
+
+    const stopSnap = await runSnapshotCommit(
+      "/proj",
+      { chapterNumbers: [1, 2], stopOnError: true },
+      snapDeps,
+    )
+    expect(stopSnap.committedCount).toBe(0)
+    expect(stopSnap.failedCount).toBe(1)
+
+    // snapshot.commit: inline snapshot 校验 expectedSha256（匹配与不匹配）
+    const inlineObj = { summary: "sha-check" }
+    const inlineJson = JSON.stringify({ ...inlineObj, chapterNumber: 1 }, null, 2)
+    const inlineSha = await computeCheckpointDigest(inlineJson)
+    const shaOk = await runSnapshotCommit(
+      "/proj",
+      { chapterNumber: 1, snapshot: inlineObj, expectedSha256: inlineSha },
+      makeDeps(),
+    )
+    expect(shaOk.committedCount).toBe(1)
+    await expect(
+      runSnapshotCommit(
+        "/proj",
+        { chapterNumber: 1, snapshot: inlineObj, expectedSha256: "f".repeat(64) },
+        makeDeps(),
+      ),
+    ).rejects.toThrow("SHA256_MISMATCH")
+
+    // draft.accept: partial / manual / non-manual / 同 createdAt 按 revisionRound 胜出 / 无章号草稿 / draftIds 排序
+    const dPartial = makeDraft({ id: "d_partial", chapterName: "第1章.md", partial: true })
+    const dManual = makeDraft({
+      id: "d_manual",
+      chapterName: "番外甲",
+      adoptionGate: undefined,
+      sourceConversationId: "manual",
+      createdAt: 500,
+      revisionRound: 1,
+    })
+    const dManualNew = makeDraft({
+      id: "d_manual_new",
+      chapterName: "番外甲",
+      adoptionGate: undefined,
+      sourceConversationId: "manual",
+      createdAt: 500,
+      revisionRound: 3,
+    })
+    const dUnassessed = makeDraft({
+      id: "d_unassessed",
+      chapterName: "番外乙",
+      adoptionGate: undefined,
+      sourceConversationId: "agent",
+    })
+    const dCh2 = makeDraft({ id: "d_ch2", chapterName: "第2章.md", createdAt: 100 })
+    const dCh1 = makeDraft({ id: "d_ch1", chapterName: "第1章.md", createdAt: 200 })
+    const dExtra = makeDraft({ id: "d_extra", chapterName: "序章", createdAt: 300 })
+
+    const acceptAllRes = await runDraftAccept(
+      "/proj",
+      { acceptAllReady: true, commitStagedSnapshot: false, archiveStaleDrafts: true },
+      makeDeps({
+        listDrafts: vi.fn(async () => [dPartial, dManual, dManualNew, dUnassessed, dCh2, dCh1, dExtra]),
+        archiveStaleDrafts: vi.fn(async () => ({ archivedIds: [], keptIds: [] }) as never),
+      }),
+    )
+    expect(acceptAllRes.acceptedCount).toBe(4)
+
+    // draftIds 排序与无章号草稿
+    const byIdsOrder: string[] = []
+    await runDraftAccept(
+      "/proj",
+      { draftIds: ["d_extra", "d_ch2", "d_ch1"], commitStagedSnapshot: false },
+      makeDeps({
+        readDraft: vi.fn(async (_pp, id) =>
+          id === "d_extra" ? dExtra : id === "d_ch2" ? dCh2 : dCh1,
+        ),
+        acceptChapterDraft: vi.fn(async (input) => {
+          byIdsOrder.push(input.draftId)
+          return {} as never
+        }),
+      }),
+    )
+    expect(byIdsOrder).toEqual(["d_ch1", "d_ch2", "d_extra"])
+
+    // stopOnError=true 多章首章失败立即中断
+    const stopAccept = await runDraftAccept(
+      "/proj",
+      { draftIds: ["d_partial", "d_ch2"], commitStagedSnapshot: false, stopOnError: true },
+      makeDeps({
+        readDraft: vi.fn(async (_pp, id) => (id === "d_partial" ? dPartial : dCh2)),
+      }),
+    )
+    expect(stopAccept.acceptedCount).toBe(0)
+    expect(stopAccept.failedCount).toBe(1)
+
+    // acceptAllReady 为空且 archiveStaleDrafts: false
+    const emptyNoArchive = await runDraftAccept(
+      "/proj",
+      { acceptAllReady: true, archiveStaleDrafts: false },
+      makeDeps({ listDrafts: vi.fn(async () => []) }),
+    )
+    expect(emptyNoArchive.archivedStale).toBeNull()
+
+    // entity.upsert: relationships null/非对象元素、无 "/" 路径跳过 createDirectory、空 aliases/details
+    expect(normalizeRelationshipInputs(null, "entity.upsert")).toEqual([])
+    expect(() => normalizeRelationshipInputs(["bad"], "entity.upsert")).toThrow("必须是对象")
+    const noSlashDeps = makeDeps({
+      resolveEntityPath: vi.fn(async () => "plain-entity.md"),
+    })
+    const entOut = await runEntityUpsert(
+      "/proj",
+      { entityType: "concept", name: "道心", summary: "核心设定概念。" },
+      noSlashDeps,
+    )
+    expect(entOut.relationshipCount).toBe(0)
+    expect(noSlashDeps.createDirectory).toHaveBeenCalledTimes(1)
+
+    // entity.upsert 非字符串类型/name/summary/aliases/details 与 snapshot expectedSha256 回退计算
+    await expect(runEntityUpsert("/proj", { entityType: 123, name: "x", summary: "y" }, noSlashDeps)).rejects.toThrow("entityType")
+    await expect(runEntityUpsert("/proj", { entityType: "item", name: 123, summary: "y" }, noSlashDeps)).rejects.toThrow("name")
+    await expect(runEntityUpsert("/proj", { entityType: "item", name: "玉佩", summary: 123 }, noSlashDeps)).rejects.toThrow("summary")
+    const filteredEnt = await runEntityUpsert(
+      "/proj",
+      {
+        entityType: "item",
+        name: "玉佩",
+        summary: "古玉。",
+        aliases: ["  ", 42, "玄玉"],
+        details: ["", null, "温润"],
+      },
+      makeDeps(),
+    )
+    expect(filteredEnt.relationshipCount).toBe(0)
+    const noChDraftRes = await runDraftAccept(
+      "/proj",
+      { draftId: "d_extra", commitStagedSnapshot: false },
+      makeDeps({ readDraft: vi.fn(async () => dExtra) }),
+    )
+    expect(noChDraftRes.acceptedCount).toBe(1)
   })
 })

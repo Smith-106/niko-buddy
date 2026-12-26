@@ -49,8 +49,8 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     expect(writePrefixed).toEqual([])
   })
 
-  it("recognizes all 12 steward ops and rejects non-steward ops", () => {
-    expect(STEWARD_STATE_OPS).toHaveLength(12)
+  it("recognizes all 13 steward ops and rejects non-steward ops", () => {
+    expect(STEWARD_STATE_OPS).toHaveLength(13)
     for (const op of STEWARD_STATE_OPS) {
       expect(isStewardStateOp(op)).toBe(true)
     }
@@ -596,5 +596,154 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
       { createStewardTools: () => makeStubTools(() => ["raw"]) },
     )
     expect(arrOut).toEqual(["raw"])
+  })
+
+  it("Wave B: dispatches steward-creative-write actions, preserves empty enableStyleId, and validates frameworkId", async () => {
+    const seen: Record<string, unknown>[] = []
+    const res = await runStewardBridgeRequest(
+      "steward-creative-write",
+      "/book/demo",
+      { action: "update_style_config", enableStyleId: "" },
+      {
+        createStewardTools: () =>
+          makeStubTools((_toolName, args) => {
+            seen.push(args)
+            return { ok: true, enabledStyleId: null }
+          }),
+      },
+    ) as { ok: boolean }
+    expect(res.ok).toBe(true)
+    expect(seen).toEqual([{ action: "update_style_config", enableStyleId: "" }])
+
+    const simOk = await runStewardBridgeRequest(
+      "steward-creative-write",
+      "/book/demo",
+      { action: "upsert_simulation_framework", frameworkId: "  hero-arc  " },
+      {
+        createStewardTools: () =>
+          makeStubTools((_toolName, args) => {
+            seen.push(args)
+            return { ok: true }
+          }),
+      },
+    ) as { ok: boolean }
+    expect(simOk.ok).toBe(true)
+    expect(seen[seen.length - 1]).toEqual({
+      action: "upsert_simulation_framework",
+      frameworkId: "hero-arc",
+    })
+
+    for (const badId of ["../evil", "a/b", "a\\b", "   ", 123]) {
+      await expect(
+        runStewardBridgeRequest(
+          "steward-creative-write",
+          "/book/demo",
+          { action: "upsert_simulation_framework", frameworkId: badId },
+          { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+        ),
+      ).rejects.toThrow("frameworkId")
+    }
+
+    // 覆盖 parseStewardToolOutput 空响应/错误前缀/ok=false(error|message|默认)/纯文本回退 + 路径非法控制字符/./
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "update_style_config" },
+        {
+          createStewardTools: () =>
+            makeStubTools(() => {
+              return ""
+            }).map((t) => ({ ...t, execute: async () => "   " })),
+        },
+      ),
+    ).rejects.toThrow("返回空响应")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "update_style_config" },
+        {
+          createStewardTools: () =>
+            makeStubTools(() => ({})).map((t) => ({ ...t, execute: async () => "Error: bad op" })),
+        },
+      ),
+    ).rejects.toThrow("Error: bad op")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "update_style_config" },
+        {
+          createStewardTools: () =>
+            makeStubTools(() => ({ ok: false, error: "denied" })),
+        },
+      ),
+    ).rejects.toThrow("denied")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "update_style_config" },
+        {
+          createStewardTools: () =>
+            makeStubTools(() => ({ ok: false, message: "msg-fail" })),
+        },
+      ),
+    ).rejects.toThrow("msg-fail")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "update_style_config" },
+        {
+          createStewardTools: () =>
+            makeStubTools(() => ({ ok: false })),
+        },
+      ),
+    ).rejects.toThrow("执行失败")
+    const plainRes = await runStewardBridgeRequest(
+      "steward-creative-write",
+      "/book/demo",
+      { action: "update_style_config" },
+      {
+        createStewardTools: () =>
+          makeStubTools(() => ({})).map((t) => ({ ...t, execute: async () => "plain ok" })),
+      },
+    )
+    expect(plainRes).toEqual({ ok: true, action: "update_style_config", message: "plain ok" })
+
+    await expect(
+      runStewardBridgeRequest(
+        "steward-world-read",
+        "/book/demo",
+        { action: "read_source_file", relativePath: 123 },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow("路径非法")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-world-read",
+        "/book/demo",
+        { action: "read_source_file", relativePath: "sources/a\x00b.md" },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow("路径非法")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-world-read",
+        "/book/demo",
+        { action: "read_source_file", relativePath: "sources/./a.md" },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow("路径非法")
+    await expect(
+      runStewardBridgeRequest(
+        "steward-world-read",
+        "/book/demo",
+        { action: "read_source_file", relativePath: "sources/a.md", maxChars: 10 },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow()
   })
 })

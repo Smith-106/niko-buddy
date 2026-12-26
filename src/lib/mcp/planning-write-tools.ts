@@ -56,6 +56,10 @@ import {
 } from "./planning-write-parsers"
 
 export {
+  runBulkSeedPlanningGraph,
+  runChapterBatchImportVerified,
+} from "./bulk-import-tools"
+export {
   COMMIT_PHASE_KEYS,
   COMPASS_UPDATE_KEYS,
   CROSS_REF_KEYS,

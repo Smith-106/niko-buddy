@@ -27,6 +27,7 @@ use super::shared::{
 };
 
 const VALID_PROFILES: [&str; 4] = ["writer-sub", "reviewer", "architect", "full-legacy"];
+const VALID_SYNC_SCOPES: [&str; 3] = ["global", "project", "all"];
 
 /// 运行时无关的 MCP 服务端控制后端抽象（支持生产 `Wry`、`MockRuntime` 与单测桩实现）。
 pub(crate) trait McpControlBackend: Send + Sync {
@@ -40,12 +41,14 @@ pub(crate) trait McpControlBackend: Send + Sync {
         sync_antigravity_config: bool,
     ) -> ToolFuture<'static, Result<Value, ToolError>>;
 
-    /// 原子同步 `~/.gemini/config/mcp_config.json`（仅返回脱敏状态与指纹，零明文 Token）。
+    /// 原子同步全局或项目级 Antigravity `mcp_config.json`（仅返回脱敏状态与指纹，零明文 Token）。
     fn sync_client_config(
         &self,
         profile: ToolProfile,
         dual_profile: bool,
         compact: bool,
+        scope: Option<String>,
+        project_path: Option<String>,
     ) -> ToolFuture<'static, Result<Value, ToolError>>;
 }
 
@@ -99,12 +102,18 @@ fn parse_set_port_args(tool: &str, args: &Value) -> Result<(u16, bool), ToolErro
     Ok((port, sync_ag))
 }
 
+type SyncClientConfigArgs = (ToolProfile, bool, bool, Option<String>, Option<String>);
+
 fn parse_sync_client_config_args(
     tool: &str,
     args: &Value,
-) -> Result<(ToolProfile, bool, bool), ToolError> {
-    let map =
-        normalize_strict_object_args(args, tool, &["profile", "dualProfile", "compact"], &[])?;
+) -> Result<SyncClientConfigArgs, ToolError> {
+    let map = normalize_strict_object_args(
+        args,
+        tool,
+        &["profile", "dualProfile", "compact", "scope", "projectPath"],
+        &[],
+    )?;
     let normalized = Value::Object(map);
     let profile = match optional_enum_str(&normalized, tool, "profile", &VALID_PROFILES)? {
         Some(raw) => ToolProfile::parse(raw).unwrap_or(ToolProfile::WriterSub),
@@ -112,7 +121,21 @@ fn parse_sync_client_config_args(
     };
     let dual = optional_bool(&normalized, tool, "dualProfile")?.unwrap_or(false);
     let compact = optional_bool(&normalized, tool, "compact")?.unwrap_or(true);
-    Ok((profile, dual, compact))
+    let scope =
+        optional_enum_str(&normalized, tool, "scope", &VALID_SYNC_SCOPES)?.map(str::to_string);
+    let project_path = match normalized.get("projectPath") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v.as_str().map(str::trim).unwrap_or("");
+            if s.is_empty() || s.contains('\0') {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `projectPath` 必须为非空字符串"
+                )));
+            }
+            Some(s.to_string())
+        }
+    };
+    Ok((profile, dual, compact, scope, project_path))
 }
 
 /// `mcp.set_port` —— 经鉴权修改并持久化本地回环 MCP 监听端口（1024..=65535）。
@@ -216,6 +239,15 @@ impl McpTool for McpSyncClientConfigTool {
                 "compact": {
                     "type": "boolean",
                     "description": "Enable ?compact=1 initial tool listing to reduce context token footprint (default: true)."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": VALID_SYNC_SCOPES,
+                    "description": "Target config scope: global, project, or all (default: all when project configs exist, otherwise global)."
+                },
+                "projectPath": {
+                    "type": "string",
+                    "description": "Absolute book root path when writing project-level config (.agents/plugins/nb-local/mcp_config.json)."
                 }
             },
             "additionalProperties": false
@@ -230,14 +262,43 @@ impl McpTool for McpSyncClientConfigTool {
         let parsed = parse_sync_client_config_args(self.name(), args);
 
         Box::pin(async move {
-            let (profile, dual, compact) = parsed?;
+            let (profile, dual, compact, scope, project_path) = parsed?;
             let backend = ctx.mcp_control()?;
-            let result = backend.sync_client_config(profile, dual, compact).await?;
+            let effective_project = match (scope.as_deref(), project_path) {
+                (Some("project"), None) => ctx.project_path().await.ok(),
+                (Some("project"), Some(explicit)) => {
+                    let active = ctx.project_path().await.ok();
+                    let matches_active = active.as_deref().is_some_and(|a| {
+                        let norm = |s: &str| {
+                            s.trim()
+                                .replace('\\', "/")
+                                .trim_end_matches('/')
+                                .to_ascii_lowercase()
+                        };
+                        norm(a) == norm(&explicit)
+                    });
+                    let trusted = ctx
+                        .trusted_workspaces()
+                        .and_then(|tw| tw.is_path_trusted_or_child(Path::new(&explicit)).ok())
+                        .unwrap_or(false);
+                    if !matches_active && !trusted {
+                        return Err(ToolError::invalid_params(
+                            "mcp.sync_client_config: projectPath 必须为当前活动项目或位于受信任工作区根目录内",
+                        ));
+                    }
+                    Some(explicit)
+                }
+                (_, p) => p,
+            };
+            let result = backend
+                .sync_client_config(profile, dual, compact, scope.clone(), effective_project)
+                .await?;
             log::info!(
-                "[mcp_audit] tool=mcp.sync_client_config profile={} dual={} compact={}",
+                "[mcp_audit] tool=mcp.sync_client_config profile={} dual={} compact={} scope={}",
                 profile.as_str(),
                 dual,
-                compact
+                compact,
+                scope.as_deref().unwrap_or("default")
             );
             Ok(result)
         })

@@ -16,6 +16,7 @@ import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
 import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
 import { DraftDockFuseExtendButton, DraftDockHeaderArchiveButton } from "./chapter-draft-dock-fuse-actions"
+import { ChapterDraftDockBatchAccept } from "./chapter-draft-dock-batch-accept"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
   passed: "mainControl.draftGateBadgePassed",
@@ -802,15 +803,27 @@ export function ChapterDraftDock({
       ) : null}
       <div className="flex items-center justify-between gap-2">
         <p className="font-medium">{t("workspace.draftDock.title")}</p>
-        <DraftDockHeaderArchiveButton
-          projectPath={projectPath}
-          drafts={state.drafts}
-          t={t}
-          onDone={(tone, message, shouldReload) => {
-            state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
-            if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
-          }}
-        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ChapterDraftDockBatchAccept
+            projectPath={projectPath}
+            drafts={state.drafts}
+            adoptAndIngest={adoptAndIngest}
+            onAdopted={onAdopted}
+            onDone={(tone, message, shouldReload) => {
+              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
+              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
+            }}
+          />
+          <DraftDockHeaderArchiveButton
+            projectPath={projectPath}
+            drafts={state.drafts}
+            t={t}
+            onDone={(tone, message, shouldReload) => {
+              state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
+              if (shouldReload) { state.setReloadKey((k) => k + 1); bumpDataVersion?.() }
+            }}
+          />
+        </div>
       </div>
       {onRunInlineGenerate ? (
         <DraftDockInlineGenerateBox

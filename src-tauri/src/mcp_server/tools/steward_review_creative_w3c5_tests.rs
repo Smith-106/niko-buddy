@@ -77,3 +77,49 @@ async fn w3c5_review_and_creative_tools_cover_validation_error_branches() {
         assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
     }
 }
+
+#[tokio::test]
+async fn wave_b_creative_upsert_tools_dispatch_and_allow_style_disable() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_clone = Arc::clone(&seen);
+    let ctx = ctx_with_bridge(move |payload| {
+        assert_eq!(payload["op"], "steward-creative-write");
+        seen_clone.lock().unwrap().push(payload.clone());
+        BridgeOutcome {
+            ok: true,
+            value: Some(json!({ "ok": true })),
+            error: None,
+        }
+    });
+
+    // creative.upsert_simulation happy path
+    let sim_res = CreativeUpsertSimulationTool
+        .call(
+            &ctx,
+            &json!({
+                "frameworkId": "fw-01",
+                "title": "Test Sim",
+                "shortTitle": "Sim",
+                "userIdea": "Core conflict"
+            }),
+        )
+        .await
+        .expect("upsert simulation ok");
+    assert_eq!(sim_res["ok"], true);
+
+    // creative.upsert_style_engine allows empty enableStyleId to disable
+    let style_res = CreativeUpsertStyleEngineTool
+        .call(&ctx, &json!({ "enableStyleId": "" }))
+        .await
+        .expect("disable style engine ok");
+    assert_eq!(style_res["ok"], true);
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[0]["params"]["action"],
+        "upsert_simulation_framework"
+    );
+    assert_eq!(recorded[1]["params"]["action"], "update_style_config");
+    assert_eq!(recorded[1]["params"]["enableStyleId"], "");
+}

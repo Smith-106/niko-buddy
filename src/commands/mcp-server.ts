@@ -66,6 +66,49 @@ export interface AntigravityMcpConfigWriteResult {
   tokenStatus: McpTokenStatus
 }
 
+export interface ProjectAntigravityMcpConfigWriteResult {
+  config: AntigravityMcpConfigWriteResult
+  projectPath: string
+  gitignorePath: string
+  gitignoreUpdated: boolean
+  registered: boolean
+}
+
+export interface McpAutostartConfigDto {
+  enabled: boolean
+  scope: string
+  allowedScopes: string[]
+  warning?: string
+}
+
+export interface McpAuthDiagnosticEvent {
+  timestamp: string
+  status: number
+  outcome: string
+  bucket: string
+  tokenFingerprint: string
+  userAgent: string
+  retryAfterSecs: number
+}
+
+export interface McpAuthDiagnosticsSnapshot {
+  activeBackoffBuckets: number
+  maxRetryAfterSecs: number
+  events: McpAuthDiagnosticEvent[]
+}
+
+export interface McpClearBackoffResult {
+  clearedBuckets: number
+  clearedEvents: number
+}
+
+export interface FormalCommitGuardResult {
+  fileSnapshotId: string | null
+  timelineSnapshotId: string
+  copiedStateFiles: string[]
+  auditRecorded: boolean
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
   const proto = Object.getPrototypeOf(value)
@@ -149,6 +192,77 @@ export async function writeAntigravityMcpConfig(
     "mcp_server_write_antigravity_config",
     payload,
   )) as unknown as AntigravityMcpConfigWriteResult
+}
+
+/** 写入项目级隔离配置 `<book_root>/.agents/plugins/nb-local/mcp_config.json` 并自动维护 `.gitignore`。 */
+export async function writeProjectAntigravityMcpConfig(
+  projectPath: string,
+  profile: string,
+  options?: { dualProfile?: boolean; compact?: boolean },
+): Promise<ProjectAntigravityMcpConfigWriteResult> {
+  const payload: {
+    projectPath: string
+    profile?: string | null
+    dualProfile?: boolean | null
+    compact?: boolean | null
+  } = { projectPath, profile }
+  if (options?.dualProfile === true) {
+    payload.dualProfile = true
+  }
+  if (typeof options?.compact === "boolean") {
+    payload.compact = options.compact
+  }
+  return (await invokeTyped(
+    "mcp_server_write_project_antigravity_config",
+    payload,
+  )) as unknown as ProjectAntigravityMcpConfigWriteResult
+}
+
+/** 读取本地 MCP 启动时自动恢复配置（fail-closed：仅限 `read` / `project`）。 */
+export async function getMcpAutostartConfig(): Promise<McpAutostartConfigDto> {
+  return (await invokeTyped("mcp_server_get_autostart_config")) as unknown as McpAutostartConfigDto
+}
+
+/** 保存本地 MCP 启动时自动恢复配置（服务端硬拒绝 `full` / `auto` / `settings`）。 */
+export async function setMcpAutostartConfig(
+  enabled: boolean,
+  scope: "read" | "project",
+): Promise<McpAutostartConfigDto> {
+  return (await invokeTyped("mcp_server_set_autostart_config", {
+    enabled,
+    scope,
+  })) as unknown as McpAutostartConfigDto
+}
+
+/** 查询最近 20 条脱敏 401/403/429 拒登/异常请求诊断事件与活跃退避桶状态。 */
+export async function getMcpAuthDiagnostics(): Promise<McpAuthDiagnosticsSnapshot> {
+  return (await invokeTyped(
+    "mcp_server_get_auth_diagnostics",
+  )) as unknown as McpAuthDiagnosticsSnapshot
+}
+
+/** 一键清空所有本地 MCP 鉴权退避桶与诊断事件缓冲区。 */
+export async function clearMcpAuthBackoff(): Promise<McpClearBackoffResult> {
+  return (await invokeTyped("mcp_server_clear_auth_backoff")) as unknown as McpClearBackoffResult
+}
+
+/** 正式提交写前强制落盘时光机快照与不可关闭审计行。 */
+export async function recordFormalCommitGuard(input: {
+  projectPath: string
+  chapterNumber: number
+  targetRelPath?: string
+  tool?: string
+  reason?: string
+  expectedSha256?: string
+}): Promise<FormalCommitGuardResult> {
+  return (await invokeTyped("mcp_record_formal_commit_guard", {
+    projectPath: input.projectPath,
+    chapterNumber: input.chapterNumber,
+    targetRelPath: input.targetRelPath ?? null,
+    tool: input.tool ?? null,
+    reason: input.reason ?? null,
+    expectedSha256: input.expectedSha256 ?? null,
+  })) as unknown as FormalCommitGuardResult
 }
 
 /** 逐会话授予完整写入权限（full）。 */

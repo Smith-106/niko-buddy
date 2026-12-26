@@ -168,6 +168,14 @@ fn verify_clipper_guards(
     req_id: u64,
 ) -> Result<(bool, Option<String>), Box<Response>> {
     if !is_allowed_host(headers, state.port) {
+        state.rate_limiter.record_auth_event(
+            403,
+            "clipper_reject_host",
+            CLIPPER_AUTH_BUCKET,
+            "-",
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[clipper] req_id={req_id} outcome=reject_host status=403");
         return Err(Box::new(json_error(
             StatusCode::FORBIDDEN,
@@ -175,6 +183,14 @@ fn verify_clipper_guards(
         )));
     }
     let origin = validated_clipper_origin(state, headers).map_err(|()| {
+        state.rate_limiter.record_auth_event(
+            403,
+            "clipper_reject_origin",
+            CLIPPER_AUTH_BUCKET,
+            "-",
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[clipper] req_id={req_id} outcome=reject_origin status=403");
         Box::new(json_error(
             StatusCode::FORBIDDEN,
@@ -184,6 +200,15 @@ fn verify_clipper_guards(
 
     let now = Instant::now();
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
+        let ah = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+        state.rate_limiter.record_auth_event(
+            401,
+            "clipper_auth_revoked",
+            CLIPPER_AUTH_BUCKET,
+            &rejected_bearer_fingerprint(ah),
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[clipper] req_id={req_id} outcome=auth_revoked status=401");
         return Err(reject_with_cors(
             StatusCode::UNAUTHORIZED,
@@ -208,6 +233,14 @@ fn verify_clipper_guards(
     let token_fp = rejected_bearer_fingerprint(auth_header);
     let ua = audit_user_agent(headers);
     if let Err(retry_after) = state.rate_limiter.check_unauthenticated_request(now) {
+        state.rate_limiter.record_auth_event(
+            429,
+            "clipper_rate_limited",
+            CLIPPER_AUTH_BUCKET,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[clipper] req_id={req_id} outcome=rate_limited status=429 scope=unauth retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
@@ -220,6 +253,14 @@ fn verify_clipper_guards(
         .rate_limiter
         .check_auth_backoff_for_bucket(CLIPPER_AUTH_BUCKET, now)
     {
+        state.rate_limiter.record_auth_event(
+            429,
+            "clipper_auth_backoff",
+            CLIPPER_AUTH_BUCKET,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[clipper] req_id={req_id} outcome=auth_backoff status=429 active=true retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
@@ -232,6 +273,14 @@ fn verify_clipper_guards(
         .rate_limiter
         .record_auth_failure_for_bucket(CLIPPER_AUTH_BUCKET, now)
     {
+        state.rate_limiter.record_auth_event(
+            429,
+            "clipper_auth_backoff",
+            CLIPPER_AUTH_BUCKET,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[clipper] req_id={req_id} outcome=auth_backoff status=429 active=false retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
@@ -240,6 +289,14 @@ fn verify_clipper_guards(
             origin.as_deref(),
         )));
     }
+    state.rate_limiter.record_auth_event(
+        401,
+        "clipper_auth_failed",
+        CLIPPER_AUTH_BUCKET,
+        &token_fp,
+        &ua,
+        0,
+    );
     log::warn!(
         "[clipper] req_id={req_id} outcome=auth_failed status=401 auth_header_present={} token_fp={token_fp} ua={ua}",
         auth_header.is_some()

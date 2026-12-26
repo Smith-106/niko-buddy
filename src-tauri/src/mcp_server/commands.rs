@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::handle::write_antigravity_config_with_handle;
 use super::*;
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use tauri::Manager;
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
@@ -60,6 +61,10 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
         )
         .await?;
         let tokens_for_sync = migrated_from_legacy.then(|| tokens.clone());
+        let app_data_dir_for_sync = tokens_for_sync
+            .is_some()
+            .then(|| app.path().app_data_dir().ok())
+            .flatten();
         let target_port = handle.configured_port();
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
         let server = start_with_clipper_auth(
@@ -76,20 +81,24 @@ pub async fn mcp_server_start<R: tauri::Runtime>(
         let port = server.port;
         handle.replace(Some(server));
         if let Some(sync_tokens) = tokens_for_sync {
-            match antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
-                port,
-                sync_tokens,
-            )
-            .await
-            {
+            let (global_res, proj_synced, _proj_warns) =
+                antigravity_config::sync_all_antigravity_configs_after_change(
+                    app_data_dir_for_sync,
+                    port,
+                    sync_tokens,
+                )
+                .await;
+            match global_res {
                 Ok(true) => {
                     log::info!(
-                        "[mcp_server] retired legacy bearer token and synced Antigravity mcp_config.json with per-profile tokens"
+                        "[mcp_server] retired legacy bearer token and synced Antigravity mcp_config.json (project_configs={})",
+                        proj_synced.len()
                     );
                 }
                 Ok(false) => {
                     log::info!(
-                        "[mcp_server] retired legacy bearer token to per-profile tokens (no existing Antigravity mcp_config.json entries to sync)"
+                        "[mcp_server] retired legacy bearer token to per-profile tokens (global absent, project_configs={})",
+                        proj_synced.len()
                     );
                 }
                 Err(err) => {
@@ -343,13 +352,17 @@ async fn switch_mcp_server_port_inner<R: tauri::Runtime>(
         }
         let mut antigravity_config_synced = false;
         if sync_antigravity {
-            match antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
-                valid_port, tokens,
-            )
-            .await
-            {
-                Ok(synced) => antigravity_config_synced = synced,
+            let (global_res, proj_synced, _proj_warns) =
+                antigravity_config::sync_all_antigravity_configs_after_change(
+                    Some(app_data_dir.clone()),
+                    valid_port,
+                    tokens,
+                )
+                .await;
+            match global_res {
+                Ok(synced) => antigravity_config_synced = synced || !proj_synced.is_empty(),
                 Err(err) => {
+                    antigravity_config_synced = !proj_synced.is_empty();
                     log::warn!(
                         "[mcp_server] port switched to 127.0.0.1:{valid_port}, but best-effort Antigravity mcp_config.json sync failed: {err}"
                     );
@@ -532,6 +545,8 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
         profile: session::ToolProfile,
         dual_profile: bool,
         compact: bool,
+        scope: Option<String>,
+        project_path: Option<String>,
     ) -> tools::ToolFuture<'static, Result<Value, ToolError>> {
         let app = self.app.clone();
         Box::pin(async move {
@@ -543,6 +558,43 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
                 return Err(ToolError::internal("MCP 服务端句柄未就绪"));
             };
             let active_port = handle.port().unwrap_or_else(|| handle.configured_port());
+            let app_data_dir = app.path().app_data_dir().ok();
+            let target_scope = scope.as_deref().unwrap_or("all");
+
+            if target_scope == "project" {
+                let proj = project_path.ok_or_else(|| {
+                    ToolError::invalid_params(
+                        "mcp.sync_client_config: scope='project' 需要 projectPath 或活动项目",
+                    )
+                })?;
+                let dir =
+                    app_data_dir.ok_or_else(|| ToolError::internal("无法解析应用数据目录"))?;
+                let _lifecycle = handle.lifecycle.lock().await;
+                let res = crate::panic_guard::run_guarded_blocking(
+                    "mcp_sync_project_client_config",
+                    move || {
+                        let (tokens, _) = auth::ensure_profile_tokens()?;
+                        project_mcp_config::write_project_antigravity_mcp_config(
+                            &dir,
+                            &proj,
+                            active_port,
+                            profile,
+                            dual_profile,
+                            compact,
+                            &tokens,
+                        )
+                    },
+                )
+                .await
+                .map_err(ToolError::internal)?;
+                let mut val = serde_json::to_value(res).unwrap_or(Value::Null);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("port".to_string(), json!(active_port));
+                    obj.insert("scope".to_string(), json!("project"));
+                }
+                return Ok(val);
+            }
+
             let result = write_antigravity_config_inner(
                 handle.inner(),
                 Some(profile.as_str().to_string()),
@@ -551,9 +603,36 @@ impl<R: tauri::Runtime> tools::McpControlBackend for AppHandleMcpControlBackend<
             )
             .await
             .map_err(ToolError::internal)?;
+            let mut synced_projects = Vec::new();
+            if target_scope == "all" {
+                if let Some(dir) = app_data_dir {
+                    let tokens_res = crate::panic_guard::run_guarded_blocking(
+                        "mcp_sync_all_ensure_tokens",
+                        auth::ensure_profile_tokens,
+                    )
+                    .await;
+                    if let Ok((tokens, _)) = tokens_res {
+                        let (proj_synced, _) = crate::panic_guard::run_guarded_blocking(
+                            "mcp_sync_all_projects",
+                            move || {
+                                Ok(project_mcp_config::sync_registered_project_mcp_configs(
+                                    &dir,
+                                    active_port,
+                                    &tokens,
+                                ))
+                            },
+                        )
+                        .await
+                        .unwrap_or_default();
+                        synced_projects = proj_synced;
+                    }
+                }
+            }
             let mut val = serde_json::to_value(result).unwrap_or(Value::Null);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("port".to_string(), json!(active_port));
+                obj.insert("scope".to_string(), json!(target_scope));
+                obj.insert("syncedProjectPaths".to_string(), json!(synced_projects));
             }
             Ok(val)
         })
@@ -708,6 +787,8 @@ pub struct McpTokenRotateResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ide_sync_warning: Option<String>,
     pub grace_window_seconds: u64,
+    #[serde(default)]
+    pub synced_project_paths: Vec<String>,
 }
 
 #[cfg(test)]
@@ -718,31 +799,44 @@ pub(super) fn build_rotate_token_result(
     build_rotate_token_result_with_grace(token_status, sync_result, 0)
 }
 
+#[cfg(test)]
 pub(super) fn build_rotate_token_result_with_grace(
     token_status: McpTokenStatus,
     sync_result: Result<bool, String>,
     grace_window_seconds: u64,
 ) -> McpTokenRotateResult {
+    build_rotate_token_result_full(token_status, sync_result, grace_window_seconds, Vec::new())
+}
+
+pub(super) fn build_rotate_token_result_full(
+    token_status: McpTokenStatus,
+    sync_result: Result<bool, String>,
+    grace_window_seconds: u64,
+    synced_project_paths: Vec<String>,
+) -> McpTokenRotateResult {
     match sync_result {
         Ok(synced) => McpTokenRotateResult {
             token_status,
-            ide_config_synced: synced,
+            ide_config_synced: synced || !synced_project_paths.is_empty(),
             ide_sync_warning: None,
             grace_window_seconds,
+            synced_project_paths,
         },
         Err(err) => McpTokenRotateResult {
             token_status,
-            ide_config_synced: false,
+            ide_config_synced: !synced_project_paths.is_empty(),
             ide_sync_warning: Some(format!(
                 "Token rotated, but syncing Antigravity mcp_config.json failed (IDE may still hold the previous token; please re-write config manually): {err}"
             )),
             grace_window_seconds,
+            synced_project_paths,
         },
     }
 }
 
 async fn rotate_token_with_handle(
     handle: &McpServerHandle,
+    app_data_dir: Option<std::path::PathBuf>,
 ) -> Result<McpTokenRotateResult, String> {
     crate::app_lock::require_unlocked_async().await?;
     let _lifecycle = handle.lifecycle.lock().await;
@@ -759,15 +853,18 @@ async fn rotate_token_with_handle(
     } else {
         0
     };
-    let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
-        port,
-        tokens_for_sync,
-    )
-    .await;
-    Ok(build_rotate_token_result_with_grace(
+    let (sync_result, synced_project_paths, _proj_warnings) =
+        antigravity_config::sync_all_antigravity_configs_after_change(
+            app_data_dir,
+            port,
+            tokens_for_sync,
+        )
+        .await;
+    Ok(build_rotate_token_result_full(
         status,
         sync_result,
         grace_secs,
+        synced_project_paths,
     ))
 }
 
@@ -775,13 +872,15 @@ async fn rotate_token_with_handle(
 /// （零停服、零 TCP 断流、完整保留在途 `Mcp-Session-Id` 会话表；停服/吊销立即失效；仅返回脱敏状态，不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
-    _app: tauri::AppHandle<R>,
+    app: tauri::AppHandle<R>,
     handle: tauri::State<'_, McpServerHandle>,
     _bridge: tauri::State<'_, state_bridge::StateBridgeState>,
     _trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenRotateResult, String> {
     crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
-        rotate_token_with_handle(&handle).await
+        use tauri::Manager;
+        let app_data_dir = app.path().app_data_dir().ok();
+        rotate_token_with_handle(&handle, app_data_dir).await
     })
     .await
 }

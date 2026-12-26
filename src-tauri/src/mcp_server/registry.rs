@@ -59,6 +59,8 @@ const STEWARD_ARCHITECT_WRITES: &[&str] = &[
     "world.set_genre",
     "character.upsert_aura",
     "character.set_aura_binding",
+    "creative.upsert_simulation",
+    "creative.upsert_style_engine",
     "ui.navigate",
 ];
 
@@ -199,6 +201,7 @@ const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
     "foreshadowing.upsert",
     "subplot.upsert",
     "workflow.settle_arc",
+    "bulk.seed_planning_graph",
     "project.create",
     "project.open",
     "project.switch",
@@ -210,6 +213,7 @@ const WRITER_ONLY_WRITE_TOOLS: &[&str] = &[
     "draft.patch",
     "draft.rollback_if_regressed",
     "draft.accept",
+    "chapter.batch_import_verified",
     "chapter.write_direct",
     "memory.write",
     "undo_last",
@@ -281,400 +285,9 @@ impl ToolProfile {
 
     /// 当工具被当前 Profile 隐藏时，返回零 LLM 替代工具集合与清晰引导文案。
     ///
-    /// 不变量：返回切片中的每一个替代工具都必须本身被 `self.allows(...)` 放行，
-    /// 避免向只读 `reviewer` 或 `architect` 会话推荐其不可见的写工具。
-    fn blocked_pipeline_guidance(
-        self,
-        tool_name: &str,
-    ) -> Option<(&'static [&'static str], &'static str)> {
-        match tool_name {
-            "pipeline.run_chapter" | "chapter.batch" => Some(match self {
-                Self::Reviewer => (
-                    &[
-                        "context.prepare_write",
-                        "rules.get",
-                        "gate.check_mechanical",
-                        "draft.read",
-                    ],
-                    "Internal LLM pipeline tools are hidden in the read-only reviewer profile. Inspect context with context.prepare_write/rules.get, read drafts via draft.read, and audit via gate.check_mechanical.",
-                ),
-                Self::Architect => (
-                    &[
-                        "context.prepare_write",
-                        "rules.get",
-                        "outline.write",
-                        "character.upsert",
-                    ],
-                    "Internal LLM chapter pipelines are hidden in the architect profile. Plan structure with context.prepare_write, rules.get, outline.write, and character.upsert, or switch to writer-sub to draft chapters.",
-                ),
-                _ => (
-                    &[
-                        "context.prepare_write",
-                        "rules.get",
-                        "gate.check_mechanical",
-                        "chapter.write",
-                    ],
-                    "Internal LLM pipeline tools are hidden in this profile. Prepare context with context.prepare_write and rules.get, author directly with the host model, save drafts via chapter.write, and verify with gate.check_mechanical.",
-                ),
-            }),
-            "pipeline.status" => Some((
-                &["draft.list", "project.state"],
-                "Internal pipeline polling is hidden in this profile. Inspect project progress via project.state and pending drafts via draft.list.",
-            )),
-            "gate.run" => Some(match self {
-                Self::Architect => (
-                    &["context.prepare_write", "rules.get", "director.check"],
-                    "Internal LLM gate runner is hidden in the architect profile. Inspect planning readiness with context.prepare_write, rules.get, and director.check, or switch to reviewer/writer-sub for mechanical chapter checks.",
-                ),
-                _ => (
-                    &[
-                        "gate.check_mechanical",
-                        "context.inspect",
-                        "context.prepare_write",
-                    ],
-                    "Internal LLM gate runner is hidden in this profile. Run deterministic P0/P1 checks via gate.check_mechanical and inspect context/six-dim prompts via context.inspect or context.prepare_write.",
-                ),
-            }),
-            "outline.generate" => Some(match self {
-                Self::Reviewer => (
-                    &["director.check", "rules.get", "project.state"],
-                    "Internal LLM outline generation is hidden in the read-only reviewer profile. Inspect setup status via director.check, rules.get, and project.state, or switch to architect/writer-sub to edit outlines.",
-                ),
-                _ => (
-                    &["director.check", "rules.get", "outline.write"],
-                    "Internal LLM outline generation is hidden in this profile. Inspect setup status via director.check and rules.get, draft the outline with the host model, and save it via outline.write.",
-                ),
-            }),
-            "director.advance" => Some(match self {
-                Self::Reviewer => (
-                    &["director.check", "project.state", "canon.query"],
-                    "Internal LLM director advancement is hidden in the read-only reviewer profile. Diagnose setup gates via director.check, project.state, and canon.query, or switch to architect/writer-sub to update planning docs.",
-                ),
-                _ => (
-                    &["director.check", "character.upsert", "outline.write"],
-                    "Internal LLM director advancement is hidden in this profile. Diagnose gates via director.check, then write character entities and outlines directly via character.upsert and outline.write.",
-                ),
-            }),
-            "chapter.write_direct" => Some(match self {
-                Self::Reviewer => (
-                    &["draft.list", "draft.read", "gate.check_mechanical"],
-                    "Direct formal-chapter writes are hidden in the read-only reviewer profile. Inspect drafts via draft.list/draft.read and audit via gate.check_mechanical.",
-                ),
-                Self::Architect => (
-                    &["draft.list", "outline.write", "context.prepare_write"],
-                    "Direct formal-chapter writes are hidden in the architect profile. Use outline.write for planning, or switch to writer-sub to save Draft-first chapters.",
-                ),
-                _ => (
-                    &["chapter.write"],
-                    "Direct formal-chapter writes are hidden in this profile to preserve Draft-first safety. Save drafts via chapter.write and accept them in Niko Buddy.",
-                ),
-            }),
-            "memory.write" => Some(match self {
-                Self::Reviewer => (
-                    &["canon.query", "draft.read", "project.state"],
-                    "Direct formal-memory writes are hidden in the read-only reviewer profile. Query canon via canon.query and inspect drafts/project state without mutating formal memory.",
-                ),
-                Self::Architect => (
-                    &["canon.query", "character.upsert", "outline.write"],
-                    "Direct formal-memory writes are hidden in the architect profile to preserve Draft-first safety. Query canon via canon.query and maintain planning docs via character.upsert/outline.write.",
-                ),
-                _ => (
-                    &["canon.query", "character.upsert", "chapter.write"],
-                    "Direct formal-memory writes are hidden in this profile to preserve Draft-first safety. Query canon via canon.query, update planning characters via character.upsert, or keep draft changes via chapter.write.",
-                ),
-            }),
-            "undo_last" => Some((
-                &["draft.list", "project.state"],
-                "Direct-write rollback is hidden in this profile because direct formal writes are disabled. Inspect drafts via draft.list and state via project.state.",
-            )),
-            _ => None,
-        }
-    }
-
-    fn blocked_workflow_guidance(
-        self,
-        tool_name: &str,
-    ) -> Option<(&'static [&'static str], &'static str)> {
-        match tool_name {
-            "chapter.write" => Some(match self {
-                Self::Reviewer => (
-                    &["draft.list", "draft.read", "gate.check_mechanical"],
-                    "Write tools are hidden in the read-only reviewer profile. Inspect drafts with draft.list/draft.read and audit via gate.check_mechanical, or switch session to writer-sub.",
-                ),
-                Self::Architect => (
-                    &["outline.write", "character.upsert", "draft.list"],
-                    "Chapter drafting is hidden in the architect profile. Use outline.write and character.upsert for planning, or switch session to writer-sub to draft chapters.",
-                ),
-                _ => (
-                    &["draft.list"],
-                    "chapter.write is hidden by the active tool profile.",
-                ),
-            }),
-            "draft.patch" => Some(match self {
-                Self::Reviewer => (
-                    &["draft.list", "draft.read", "gate.check_mechanical"],
-                    "Draft patching is hidden in the read-only reviewer profile to enforce strict read-only isolation. Inspect drafts via draft.list/draft.read and audit via gate.check_mechanical, then hand structured patch instructions back to writer-sub.",
-                ),
-                Self::Architect => (
-                    &["outline.write", "character.upsert", "draft.list"],
-                    "Draft patching is hidden in the architect profile. Use outline.write and character.upsert for planning, or switch to writer-sub to patch chapter drafts.",
-                ),
-                _ => (
-                    &["draft.list"],
-                    "draft.patch is hidden by the active tool profile.",
-                ),
-            }),
-            "draft.record_review" => Some(match self {
-                Self::WriterSub => (
-                    &["gate.check_mechanical", "draft.read", "draft.list"],
-                    "Recording draft review verdicts is isolated from writer-sub to enforce independent reviewer verification. Run gate.check_mechanical and inspect drafts via draft.read/draft.list, then hand off to reviewer (niko-buddy-reviewer) to call draft.record_review.",
-                ),
-                Self::Architect => (
-                    &["workflow.next", "director.check", "draft.list"],
-                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or hand off to reviewer (niko-buddy-reviewer).",
-                ),
-                _ => (
-                    &["draft.list"],
-                    "draft.record_review is hidden by the active tool profile.",
-                ),
-            }),
-            "style.exemplars" => Some(match self {
-                Self::Architect => (
-                    &[
-                        "rules.get",
-                        "context.prepare_write",
-                        "outline.read",
-                        "character.read",
-                    ],
-                    "Prose style exemplars are hidden in the architect profile to keep planning context focused. Use rules.get, context.prepare_write, outline.read, and character.read for planning, or switch to writer-sub/reviewer.",
-                ),
-                _ => (
-                    &["rules.get"],
-                    "style.exemplars is hidden by the active tool profile.",
-                ),
-            }),
-            "draft.diff" => Some(match self {
-                Self::Architect => (
-                    &[
-                        "audit.longform_health",
-                        "draft.list",
-                        "chapter.read",
-                        "context.prepare_write",
-                    ],
-                    "Line-level draft diffing is hidden in the architect profile to keep planning context focused. Inspect book-wide health via audit.longform_health, check draft queue status via draft.list, or read chapters and planning context via chapter.read and context.prepare_write (or switch to writer-sub/reviewer).",
-                ),
-                _ => (
-                    &["draft.list", "draft.read"],
-                    "draft.diff is hidden by the active tool profile.",
-                ),
-            }),
-            "outline.write" | "character.upsert" => Some((
-                &["director.check", "project.state", "canon.query"],
-                "Planning write tools are hidden in the read-only reviewer profile. Inspect project state via director.check, project.state, and canon.query, or switch session to architect/writer-sub.",
-            )),
-            "director.upsert_world" | "director.commit_phase" => Some((
-                &["director.check", "workflow.next", "project.state"],
-                "Director planning mutations are hidden in the read-only reviewer profile. Inspect gate readiness via director.check, workflow.next, and project.state, or switch session to architect/writer-sub.",
-            )),
-            "rules.upsert_book_rules" => Some((
-                &["rules.get", "gate.check_mechanical", "project.state"],
-                "Book rules mutations are hidden in the read-only reviewer profile. Inspect active rules via rules.get and audit compliance via gate.check_mechanical, or switch session to architect/writer-sub.",
-            )),
-            "compass.update" | "foreshadowing.upsert" | "subplot.upsert" => Some((
-                &[
-                    "foreshadowing.list",
-                    "audit.longform_health",
-                    "rules.get",
-                    "project.state",
-                ],
-                "Planning ledger mutations are hidden in the read-only reviewer profile. Inspect foreshadowing, compass, and subplot health via foreshadowing.list, audit.longform_health, rules.get, and project.state, or switch session to architect/writer-sub.",
-            )),
-            "workflow.settle_arc" => Some((
-                &[
-                    "workflow.next",
-                    "outline.read",
-                    "foreshadowing.list",
-                    "audit.longform_health",
-                ],
-                "Arc settlement mutations are hidden in the read-only reviewer profile. Inspect arc readiness and summaries via workflow.next, outline.read, foreshadowing.list, and audit.longform_health, or switch session to writer-sub/architect.",
-            )),
-            "context.inspect" | "draft.read" | "gate.check_mechanical" => Some((
-                &[
-                    "context.prepare_write",
-                    "draft.list",
-                    "rules.get",
-                    "director.check",
-                ],
-                "Detailed chapter review tools are hidden in the architect profile. Use context.prepare_write, rules.get, and director.check for planning, or switch to writer-sub/reviewer.",
-            )),
-            "settings.schema" | "settings.list" | "settings.get" | "settings.set" => Some((
-                &["app.status", "rules.get", "project.state"],
-                "App settings tools are hidden in writing profiles to keep context focused. Read writing rules via rules.get or switch to full-legacy for settings administration.",
-            )),
-            "mcp.set_port" | "mcp.sync_client_config" => Some((
-                &["app.status"],
-                "MCP server administration tools (mcp.set_port, mcp.sync_client_config) require ?profile=full-legacy and settings scope, or configure via Settings UI / NIKO_BUDDY_MCP_PORT / --mcp-port.",
-            )),
-            "project.create" | "project.open" | "project.switch" => Some((
-                &["project.state", "app.status"],
-                "Project lifecycle management (create/open/switch) is disabled in the read-only reviewer profile. Inspect the active project via project.state or switch to writer-sub/architect to manage projects.",
-            )),
-            "export.run" => Some((
-                &["project.state", "draft.list"],
-                "Backup export is hidden in writing profiles. Inspect project status via project.state or switch to full-legacy to run project backup exports.",
-            )),
-            _ => None,
-        }
-    }
-
-    fn blocked_l9_and_staging_guidance(
-        self,
-        tool_name: &str,
-    ) -> Option<(&'static [&'static str], &'static str)> {
-        match tool_name {
-            "draft.rollback_if_regressed" => Some(match self {
-                Self::Reviewer => (
-                    &[
-                        "draft.list",
-                        "draft.read",
-                        "review.l9_diagnose",
-                        "gate.check_mechanical",
-                    ],
-                    "Draft rollback is hidden in the read-only reviewer profile to preserve strict read-only isolation. Inspect drafts via draft.read and review.l9_diagnose, then hand off rollback instructions to writer-sub.",
-                ),
-                Self::Architect => (
-                    &["draft.list", "outline.read", "audit.longform_health"],
-                    "Draft rollback is hidden in the architect profile. Switch to writer-sub to roll back chapter drafts.",
-                ),
-                _ => (
-                    &["draft.list"],
-                    "draft.rollback_if_regressed is hidden by the active tool profile.",
-                ),
-            }),
-            "snapshot.stage_candidate" => Some((
-                &["project.state", "canon.query", "chapter.read"],
-                "Snapshot staging is disabled in the read-only reviewer profile. Inspect chapter facts via chapter.read/canon.query, and hand off snapshot staging to writer-sub or architect.",
-            )),
-            "draft.accept" => Some(match self {
-                Self::Reviewer => (
-                    &["draft.list", "draft.read", "draft.record_review", "gate.check_mechanical"],
-                    "Formal draft acceptance is disabled in the read-only reviewer profile. Record your review verdict via draft.record_review and hand off acceptance to writer-sub (with Full scope).",
-                ),
-                Self::Architect => (
-                    &["draft.list", "outline.read", "audit.longform_health"],
-                    "Formal draft acceptance is hidden in the architect profile. Switch to writer-sub (with Full scope) to accept ready chapter drafts.",
-                ),
-                _ => (
-                    &["draft.list"],
-                    "draft.accept requires Full scope and a writing profile.",
-                ),
-            }),
-            "snapshot.commit" => Some((
-                &["project.state", "canon.query", "chapter.read"],
-                "Formal snapshot commits are disabled in the read-only reviewer profile. Query canon via canon.query and hand off snapshot commits to writer-sub or architect (with Full scope).",
-            )),
-            "entity.upsert" => Some((
-                &["character.read", "world.inspect", "canon.query"],
-                "Planning entity writes are disabled in the read-only reviewer profile. Inspect world and entities via world.inspect/character.read/canon.query, or switch to architect/writer-sub.",
-            )),
-            "canon.ingest_episode" | "canon.upsert_entities" | "canon.supersede_edges" => Some((
-                &["canon.query", "canon.facts_known_by", "canon.episodes"],
-                "Formal canon graph writes are disabled in the read-only reviewer profile. Query canon via canon.query/canon.facts_known_by/canon.episodes, and hand off mutations to writer-sub or architect (with Full scope).",
-            )),
-            "review.audit_bundle" | "review.l9_diagnose" => Some((
-                &[
-                    "workflow.prepare_chapter_bundle",
-                    "audit.longform_health",
-                    "rules.get",
-                ],
-                "Chapter-level L9 review audit tools are hidden in the architect profile. Use audit.longform_health and rules.get for planning, or switch to reviewer/writer-sub.",
-            )),
-            _ => None,
-        }
-    }
-
-    fn blocked_steward_guidance(
-        self,
-        tool_name: &str,
-    ) -> Option<(&'static [&'static str], &'static str)> {
-        match tool_name {
-            "planning.upsert_scene_beat"
-            | "planning.upsert_storyline"
-            | "planning.upsert_chronicle"
-            | "planning.upsert_character_state" => Some((
-                &[
-                    "planning.list_scene_beats",
-                    "planning.list_storylines",
-                    "planning.list_chronicle",
-                    "planning.inspect_state_ledger",
-                ],
-                "Planning steward writes are disabled in the read-only reviewer profile. Inspect beats, storylines, chronicle, and state ledger via read-only planning.* tools, or switch to architect/writer-sub.",
-            )),
-            "world.upsert_section" | "world.set_genre" => Some((
-                &["world.inspect", "world.list_genres", "world.list_assets"],
-                "World steward writes are disabled in the read-only reviewer profile. Inspect world blueprint and genres via world.inspect/world.list_genres, or switch to architect/writer-sub.",
-            )),
-            "character.upsert_aura" | "character.set_aura_binding" => Some((
-                &[
-                    "character.list_auras",
-                    "character.get_aura",
-                    "character.inspect_states",
-                ],
-                "Character soul writes are disabled in the read-only reviewer profile. Inspect auras and character states via character.list_auras/character.inspect_states, or switch to architect/writer-sub.",
-            )),
-            "review.update_anti_ai_rule" => Some(match self {
-                Self::Reviewer => (
-                    &["review.list_anti_ai_rules", "rules.get", "gate.check_mechanical"],
-                    "De-AI rule writes are disabled in the read-only reviewer profile. Inspect rules via review.list_anti_ai_rules/rules.get and audit via gate.check_mechanical, or hand off to writer-sub.",
-                ),
-                Self::Architect => (
-                    &["review.list_anti_ai_rules", "rules.get", "review.analyze_impact"],
-                    "De-AI rule writes are hidden in the architect profile. Inspect active De-AI rules via review.list_anti_ai_rules/rules.get or switch to writer-sub.",
-                ),
-                _ => (
-                    &["review.list_anti_ai_rules"],
-                    "review.update_anti_ai_rule is hidden by the active tool profile.",
-                ),
-            }),
-            "ui.navigate" => Some((
-                &["ui.list_views", "ops.workbench_overview"],
-                "In-app UI navigation is disabled in the read-only reviewer profile to prevent view disruption. Inspect views via ui.list_views or switch to writer-sub/architect.",
-            )),
-            "ops.export_book" => Some(match self {
-                Self::Reviewer => (
-                    &["ops.export_readiness", "ops.status_dashboard"],
-                    "Book export is disabled in the read-only reviewer profile. Check readiness via ops.export_readiness or switch to writer-sub.",
-                ),
-                Self::Architect => (
-                    &["ops.export_readiness", "ops.status_dashboard"],
-                    "Book export is hidden in the architect profile. Check readiness via ops.export_readiness or switch to writer-sub.",
-                ),
-                _ => (
-                    &["ops.export_readiness"],
-                    "ops.export_book is hidden by the active tool profile.",
-                ),
-            }),
-            _ => None,
-        }
-    }
-
+    /// 实现已拆分至 `registry_guidance.rs` 以遵守文件体积棘轮。
     pub fn blocked_guidance(self, tool_name: &str) -> (&'static [&'static str], &'static str) {
-        if let Some(hit) = self.blocked_pipeline_guidance(tool_name) {
-            return hit;
-        }
-        if let Some(hit) = self.blocked_workflow_guidance(tool_name) {
-            return hit;
-        }
-        if let Some(hit) = self.blocked_l9_and_staging_guidance(tool_name) {
-            return hit;
-        }
-        if let Some(hit) = self.blocked_steward_guidance(tool_name) {
-            return hit;
-        }
-        (
-            &["app.status", "project.state"],
-            "This tool is hidden by the active MCP tool profile. Switch to full-legacy if you explicitly need legacy tools.",
-        )
+        super::registry_guidance::blocked_guidance(self, tool_name)
     }
 }
 
@@ -1197,7 +810,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 118, "全量注册表应保持 118 个工具");
+        assert_eq!(reg.len(), 122, "全量注册表应保持 122 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -1208,17 +821,17 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 71);
         assert_eq!(full_settings.len(), 74);
-        assert_eq!(full_project.len(), 107);
-        assert_eq!(full_auto.len(), 110);
-        assert_eq!(full_all.len(), 118);
+        assert_eq!(full_project.len(), 110);
+        assert_eq!(full_auto.len(), 113);
+        assert_eq!(full_all.len(), 122);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 68);
-        assert_eq!(writer_proj.len(), 96);
-        assert_eq!(writer_full.len(), 104);
+        assert_eq!(writer_proj.len(), 99);
+        assert_eq!(writer_full.len(), 108);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -1311,8 +924,8 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 61);
-        assert_eq!(architect_proj.len(), 84);
-        assert_eq!(architect_full.len(), 88);
+        assert_eq!(architect_proj.len(), 87);
+        assert_eq!(architect_full.len(), 91);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",

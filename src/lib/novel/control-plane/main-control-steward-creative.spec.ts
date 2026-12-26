@@ -1934,4 +1934,43 @@ describe("main-control-steward-creative 市场雷达（marketRadar）", () => {
       remainingCount: 0,
     })
   })
+
+  it("upsert_simulation_framework 覆盖 shortTitle/userIdea 显式写入与继承已有值分支", async () => {
+    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
+
+    mocks.loadFrameworks.mockResolvedValueOnce([])
+    await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-meta",
+      title: "新推演",
+      shortTitle: "简题",
+      userIdea: "核心点子",
+    })
+    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
+      PROJECT_PATH,
+      expect.objectContaining({
+        id: "fw-meta",
+        shortTitle: "简题",
+        userIdea: "核心点子",
+      }),
+    )
+
+    mocks.loadFrameworks.mockResolvedValueOnce([
+      makeFramework({ id: "fw-meta", shortTitle: "继承简题", userIdea: "继承点子" }),
+    ])
+    await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-meta",
+      title: "更新标题",
+    })
+    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
+      PROJECT_PATH,
+      expect.objectContaining({
+        id: "fw-meta",
+        title: "更新标题",
+        shortTitle: "继承简题",
+        userIdea: "继承点子",
+      }),
+    )
+  })
 })

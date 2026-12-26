@@ -13,6 +13,118 @@ import type { StateBridgeDeps, StateRequestPayload, StateResponse } from "./stat
 
 export type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
 
+type MetaOpHandler = (
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+) => Promise<unknown>
+
+function buildL9DiagBaseDeps(deps: StateBridgeDeps, fallbackListDrafts: DraftLister) {
+  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  return {
+    listDrafts,
+    ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+    listChapters: deps.listChapters,
+    readFileText: deps.readFileText,
+    loadStatus: async (path: string) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+  }
+}
+
+const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
+  "workflow-prepare-chapter-bundle": async (projectPath, params, deps, fallbackListDrafts) => {
+    const runner =
+      deps.workflowPrepareChapterBundle
+      ?? (async (pp, p) => (await import("./bundle-tools")).runWorkflowPrepareChapterBundle(pp, p, deps, fallbackListDrafts))
+    return runner(projectPath, params)
+  },
+  "review-audit-bundle": async (projectPath, params, deps, fallbackListDrafts) => {
+    const runner =
+      deps.reviewAuditBundle
+      ?? (async (pp, p) => (await import("./bundle-tools")).runReviewAuditBundle(pp, p, deps, fallbackListDrafts))
+    return runner(projectPath, params)
+  },
+  "review-l9-diagnose": async (projectPath, params, deps, fallbackListDrafts) => {
+    const runner =
+      deps.reviewL9Diagnose
+      ?? (async (pp, p) =>
+        (await import("./l9-diagnose-tool")).runReviewL9Diagnose(
+          pp,
+          p,
+          buildL9DiagBaseDeps(deps, fallbackListDrafts),
+        ))
+    return runner(projectPath, params)
+  },
+}
+
+const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
+  "draft-rollback-if-regressed": async (projectPath, params, deps, fallbackListDrafts) => {
+    const runner =
+      deps.draftRollbackIfRegressed
+      ?? (async (pp, p) => {
+        const { writeChapterDraft: defaultWriteDraft } = await import("./draft-actions")
+        return (await import("./l9-diagnose-tool")).runDraftRollbackIfRegressed(pp, p, {
+          ...buildL9DiagBaseDeps(deps, fallbackListDrafts),
+          ...(deps.runMechanicalGate ? { runMechanicalGate: deps.runMechanicalGate } : {}),
+          writeChapterDraft: deps.writeChapterDraft,
+          writeRollbackDraft: (targetProject, rollbackParams) =>
+            defaultWriteDraft(
+              targetProject,
+              { chapterName: rollbackParams.chapterName, content: rollbackParams.content },
+              undefined,
+              { allowRollbackAtFuse: true, parentDraftId: rollbackParams.parentDraftId },
+            ),
+        })
+      })
+    return runner(projectPath, params)
+  },
+  "snapshot-stage-candidate": async (projectPath, params, deps) => {
+    const runner =
+      deps.snapshotStageCandidate
+      ?? (async (pp, p) => (await import("./snapshot-staging-tool")).runSnapshotStageCandidate(pp, p))
+    return runner(projectPath, params)
+  },
+  "draft-accept": async (projectPath, params, deps, fallbackListDrafts) => {
+    const listDrafts = deps.listDrafts ?? fallbackListDrafts
+    const runner =
+      deps.draftAccept
+      ?? (async (pp, p) =>
+        (await import("./formal-commit-tools")).runDraftAccept(pp, p, {
+          listDrafts,
+          ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+          listChapters: deps.listChapters,
+        }))
+    return runner(projectPath, params)
+  },
+  "snapshot-commit": async (projectPath, params, deps) => {
+    const runner =
+      deps.snapshotCommit
+      ?? (async (pp, p) =>
+        (await import("./formal-commit-tools")).runSnapshotCommit(pp, p, {
+          listChapters: deps.listChapters,
+        }))
+    return runner(projectPath, params)
+  },
+  "entity-upsert": async (projectPath, params, deps) => {
+    const runner =
+      deps.entityUpsert
+      ?? (async (pp, p) => (await import("./formal-commit-tools")).runEntityUpsert(pp, p))
+    return runner(projectPath, params)
+  },
+  "bulk-seed-planning-graph": async (projectPath, params, deps) => {
+    const runner =
+      deps.bulkSeedPlanningGraph
+      ?? (async (pp, p) => (await import("./bulk-import-tools")).runBulkSeedPlanningGraph(pp, p))
+    return runner(projectPath, params)
+  },
+  "chapter-batch-import-verified": async (projectPath, params, deps) => {
+    const runner =
+      deps.chapterBatchImportVerified
+      ?? (async (pp, p) => (await import("./bulk-import-tools")).runChapterBatchImportVerified(pp, p))
+    return runner(projectPath, params)
+  },
+}
+
 export async function handleMetaAndL9Op(
   payload: StateRequestPayload,
   deps: StateBridgeDeps,
@@ -20,100 +132,15 @@ export async function handleMetaAndL9Op(
 ): Promise<StateResponse> {
   const projectPath = requireProjectPath(deps)
   const params = payload.params ?? {}
-  const listDrafts = deps.listDrafts ?? fallbackListDrafts
-  switch (payload.op) {
-    case "workflow-prepare-chapter-bundle": {
-      const runner =
-        deps.workflowPrepareChapterBundle
-        ?? (async (pp, p) => (await import("./bundle-tools")).runWorkflowPrepareChapterBundle(pp, p, deps, fallbackListDrafts))
-      return { ok: true, value: await runner(projectPath, params) }
-    }
-    case "review-audit-bundle": {
-      const runner =
-        deps.reviewAuditBundle
-        ?? (async (pp, p) => (await import("./bundle-tools")).runReviewAuditBundle(pp, p, deps, fallbackListDrafts))
-      return { ok: true, value: await runner(projectPath, params) }
-    }
-    case "review-l9-diagnose": {
-      const runner =
-        deps.reviewL9Diagnose
-        ?? (async (pp, p) =>
-          (await import("./l9-diagnose-tool")).runReviewL9Diagnose(pp, p, {
-            listDrafts,
-            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
-            listChapters: deps.listChapters,
-            readFileText: deps.readFileText,
-            loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
-          }))
-      return { ok: true, value: await runner(projectPath, params) }
-    }
-    case "draft-rollback-if-regressed": {
-      const runner =
-        deps.draftRollbackIfRegressed
-        ?? (async (pp, p) => {
-          const { writeChapterDraft: defaultWriteDraft } = await import("./draft-actions")
-          return (await import("./l9-diagnose-tool")).runDraftRollbackIfRegressed(pp, p, {
-            listDrafts,
-            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
-            listChapters: deps.listChapters,
-            readFileText: deps.readFileText,
-            loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
-            ...(deps.runMechanicalGate ? { runMechanicalGate: deps.runMechanicalGate } : {}),
-            writeChapterDraft: deps.writeChapterDraft,
-            writeRollbackDraft: (targetProject, rollbackParams) =>
-              defaultWriteDraft(
-                targetProject,
-                { chapterName: rollbackParams.chapterName, content: rollbackParams.content },
-                undefined,
-                { allowRollbackAtFuse: true, parentDraftId: rollbackParams.parentDraftId },
-              ),
-          })
-        })
-      const value = await runner(projectPath, params)
-      deps.onDraftWritten?.()
-      return { ok: true, value }
-    }
-    case "snapshot-stage-candidate": {
-      const runner =
-        deps.snapshotStageCandidate
-        ?? (async (pp, p) => (await import("./snapshot-staging-tool")).runSnapshotStageCandidate(pp, p))
-      const value = await runner(projectPath, params)
-      deps.onDraftWritten?.()
-      return { ok: true, value }
-    }
-    case "draft-accept": {
-      const runner =
-        deps.draftAccept
-        ?? (async (pp, p) =>
-          (await import("./formal-commit-tools")).runDraftAccept(pp, p, {
-            listDrafts,
-            ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
-            listChapters: deps.listChapters,
-          }))
-      const value = await runner(projectPath, params)
-      deps.onDraftWritten?.()
-      return { ok: true, value }
-    }
-    case "snapshot-commit": {
-      const runner =
-        deps.snapshotCommit
-        ?? (async (pp, p) =>
-          (await import("./formal-commit-tools")).runSnapshotCommit(pp, p, {
-            listChapters: deps.listChapters,
-          }))
-      const value = await runner(projectPath, params)
-      deps.onDraftWritten?.()
-      return { ok: true, value }
-    }
-    case "entity-upsert": {
-      const runner =
-        deps.entityUpsert
-        ?? (async (pp, p) => (await import("./formal-commit-tools")).runEntityUpsert(pp, p))
-      const value = await runner(projectPath, params)
-      deps.onDraftWritten?.()
-      return { ok: true, value }
-    }
-    default:
-      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  const readHandler = READ_META_HANDLERS[payload.op]
+  if (readHandler) {
+    return { ok: true, value: await readHandler(projectPath, params, deps, fallbackListDrafts) }
   }
+  const writeHandler = WRITE_META_HANDLERS[payload.op]
+  if (writeHandler) {
+    const value = await writeHandler(projectPath, params, deps, fallbackListDrafts)
+    deps.onDraftWritten?.()
+    return { ok: true, value }
+  }
+  return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
 }

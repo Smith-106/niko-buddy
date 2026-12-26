@@ -78,6 +78,7 @@ export type StateOp =
   | "steward-review-read"
   | "steward-review-write"
   | "steward-creative-read"
+  | "steward-creative-write"
   | "steward-ops-read"
   | "steward-ops-write"
   | "steward-ui-navigate"
@@ -91,6 +92,8 @@ export type StateOp =
   | "draft-accept"
   | "snapshot-commit"
   | "entity-upsert"
+  | "bulk-seed-planning-graph"
+  | "chapter-batch-import-verified"
   | "knowledge-search"
   | "knowledge-list"
   | "knowledge-read"
@@ -326,6 +329,8 @@ export interface StateBridgeDeps {
   draftAccept?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotCommit?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   entityUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  bulkSeedPlanningGraph?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  chapterBatchImportVerified?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

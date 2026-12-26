@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 217 as const
+export const TAURI_IPC_COMMAND_COUNT = 223 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -113,20 +113,26 @@ export const TAURI_IPC_COMMANDS = [
   "mcp_clipper_get_pairing_token",
   "mcp_clipper_rotate_token",
   "mcp_clipper_token_status",
+  "mcp_record_formal_commit_guard",
   "mcp_remote_close",
   "mcp_remote_connect",
   "mcp_remote_delete_credential",
   "mcp_remote_has_credential",
   "mcp_remote_request",
   "mcp_remote_set_credential",
+  "mcp_server_clear_auth_backoff",
   "mcp_server_copy_token",
+  "mcp_server_get_auth_diagnostics",
+  "mcp_server_get_autostart_config",
   "mcp_server_rotate_token",
+  "mcp_server_set_autostart_config",
   "mcp_server_set_port",
   "mcp_server_start",
   "mcp_server_status",
   "mcp_server_stop",
   "mcp_server_token_status",
   "mcp_server_write_antigravity_config",
+  "mcp_server_write_project_antigravity_config",
   "mcp_session_grant_auto",
   "mcp_session_grant_full",
   "mcp_session_revoke_auto",
@@ -231,7 +237,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (176 types transitively referenced by IPC commands)
+// Rust Serde DTOs (182 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -877,6 +883,13 @@ export interface FileNode {
   "children"?: FileNode[]
 }
 
+export interface FormalCommitGuardResult {
+  "fileSnapshotId": string | null
+  "timelineSnapshotId": string
+  "copiedStateFiles": string[]
+  "auditRecorded": boolean
+}
+
 export interface FsPickFilter {
   "name": string
   "extensions": string[]
@@ -999,6 +1012,34 @@ export interface MarkStyleExemplarInput {
   "note"?: string | null
 }
 
+export interface McpAuthDiagnosticEvent {
+  "timestamp": string
+  "status": number
+  "outcome": string
+  "bucket": string
+  "tokenFingerprint": string
+  "userAgent": string
+  "retryAfterSecs": number
+}
+
+export interface McpAuthDiagnosticsSnapshot {
+  "activeBackoffBuckets": number
+  "maxRetryAfterSecs": number
+  "events": McpAuthDiagnosticEvent[]
+}
+
+export interface McpAutostartConfigDto {
+  "enabled": boolean
+  "scope": string
+  "allowedScopes": string[]
+  "warning"?: string
+}
+
+export interface McpClearBackoffResult {
+  "clearedBuckets": number
+  "clearedEvents": number
+}
+
 export interface McpServerStatus {
   "running": boolean
   "port": number | null
@@ -1031,6 +1072,7 @@ export interface McpTokenRotateResult {
   "ideConfigSynced": boolean
   "ideSyncWarning"?: string
   "graceWindowSeconds": number
+  "syncedProjectPaths": string[]
 }
 
 export interface McpTokenStatus {
@@ -1095,6 +1137,14 @@ export interface PendingGate {
   "created_at_ms": number
   "deadline_ms": number
   "diff_summary": string
+}
+
+export interface ProjectAntigravityMcpConfigWriteResult {
+  "config": AntigravityMcpConfigWriteResult
+  "projectPath": string
+  "gitignorePath": string
+  "gitignoreUpdated": boolean
+  "registered": boolean
 }
 
 export interface ProjectBackupInfo {
@@ -1729,7 +1779,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (217 commands)
+// Tauri IPC Command Contract Map (223 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1837,20 +1887,26 @@ export interface TauriIpcCommandContracts {
   "mcp_clipper_get_pairing_token": { args: Record<string, never>; result: string }
   "mcp_clipper_rotate_token": { args: Record<string, never>; result: McpTokenStatus }
   "mcp_clipper_token_status": { args: Record<string, never>; result: McpTokenStatus }
+  "mcp_record_formal_commit_guard": { args: { "projectPath": string; "chapterNumber": number; "targetRelPath"?: string | null; "tool"?: string | null; "reason"?: string | null; "expectedSha256"?: string | null }; result: FormalCommitGuardResult }
   "mcp_remote_close": { args: { "projectPath"?: string | null; "serverId": string }; result: boolean }
   "mcp_remote_connect": { args: { "projectPath": string; "serverId": string; "transport"?: string | null; "endpoint"?: string | null }; result: RemoteSession }
   "mcp_remote_delete_credential": { args: { "serverId": string }; result: boolean }
   "mcp_remote_has_credential": { args: { "serverId": string }; result: boolean }
   "mcp_remote_request": { args: { "projectPath": string; "serverId": string; "payload": string; "timeoutMs"?: number | null }; result: RemotePayload }
   "mcp_remote_set_credential": { args: { "serverId": string; "token": string }; result: boolean }
+  "mcp_server_clear_auth_backoff": { args: Record<string, never>; result: McpClearBackoffResult }
   "mcp_server_copy_token": { args: { "profile"?: string | null }; result: McpTokenStatus }
+  "mcp_server_get_auth_diagnostics": { args: Record<string, never>; result: McpAuthDiagnosticsSnapshot }
+  "mcp_server_get_autostart_config": { args: Record<string, never>; result: McpAutostartConfigDto }
   "mcp_server_rotate_token": { args: Record<string, never>; result: McpTokenRotateResult }
+  "mcp_server_set_autostart_config": { args: { "enabled": boolean; "scope": string }; result: McpAutostartConfigDto }
   "mcp_server_set_port": { args: { "port": number }; result: McpServerStatus }
   "mcp_server_start": { args: { "scope"?: string | null }; result: number }
   "mcp_server_status": { args: Record<string, never>; result: McpServerStatus }
   "mcp_server_stop": { args: Record<string, never>; result: void }
   "mcp_server_token_status": { args: Record<string, never>; result: McpTokenStatus }
   "mcp_server_write_antigravity_config": { args: { "profile"?: string | null; "dualProfile"?: boolean | null; "compact"?: boolean | null }; result: AntigravityMcpConfigWriteResult }
+  "mcp_server_write_project_antigravity_config": { args: { "projectPath": string; "profile"?: string | null; "dualProfile"?: boolean | null; "compact"?: boolean | null }; result: ProjectAntigravityMcpConfigWriteResult }
   "mcp_session_grant_auto": { args: { "sessionId": string }; result: void }
   "mcp_session_grant_full": { args: { "sessionId": string }; result: void }
   "mcp_session_revoke_auto": { args: { "sessionId": string }; result: void }

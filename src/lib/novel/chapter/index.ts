@@ -85,3 +85,13 @@ export type {
   ParagraphPatchApplyResult,
   ParagraphPatchOp,
 } from "./hot-fix-paragraph-patch"
+export {
+  acceptAllReadyDraftsSequentially,
+  selectOrderedReadyDrafts,
+} from "./batch-accept-ready-drafts"
+export type {
+  BatchAcceptItemResult,
+  BatchAcceptProgressEvent,
+  BatchAcceptReadyDraftsInput,
+  BatchAcceptSummary,
+} from "./batch-accept-ready-drafts"

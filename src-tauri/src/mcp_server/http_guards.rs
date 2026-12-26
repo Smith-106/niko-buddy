@@ -12,6 +12,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use super::auth_diagnostics::{
+    now_rfc3339, McpAuthDiagnosticEvent, McpAuthDiagnosticsSnapshot, McpClearBackoffResult,
+    MAX_AUTH_DIAGNOSTIC_EVENTS,
+};
 use super::protocol::JsonRpcRequest;
 use super::{auth, session, ServerState};
 
@@ -48,6 +52,7 @@ struct RateLimiterInner {
     max_requests: usize,
     unauth_timestamps: VecDeque<Instant>,
     auth_buckets: HashMap<String, AuthFailureBucket>,
+    recent_events: VecDeque<McpAuthDiagnosticEvent>,
 }
 
 /// T5 叶子限流器：未鉴权路径滑动窗口限流 + 分桶指数退避（锁绝不跨 `.await` 持有）。
@@ -74,6 +79,7 @@ impl RateLimiter {
                 max_requests,
                 unauth_timestamps: VecDeque::new(),
                 auth_buckets: HashMap::new(),
+                recent_events: VecDeque::with_capacity(MAX_AUTH_DIAGNOSTIC_EVENTS),
             }),
             has_auth_failures: AtomicBool::new(false),
         }
@@ -206,6 +212,67 @@ impl RateLimiter {
         inner.auth_buckets.remove(bucket_key);
         if inner.auth_buckets.is_empty() {
             self.has_auth_failures.store(false, Ordering::Release);
+        }
+    }
+
+    /// 记录一条已脱敏的 401/403/429 诊断事件（严格截断至最近 20 条，绝不存储明文 Token）。
+    pub(super) fn record_auth_event(
+        &self,
+        status: u16,
+        outcome: &str,
+        bucket: &str,
+        token_fp: &str,
+        ua: &str,
+        retry_after_secs: u64,
+    ) {
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        if inner.recent_events.len() >= MAX_AUTH_DIAGNOSTIC_EVENTS {
+            inner.recent_events.pop_front();
+        }
+        inner.recent_events.push_back(McpAuthDiagnosticEvent {
+            timestamp: now_rfc3339(),
+            status,
+            outcome: outcome.to_string(),
+            bucket: bucket.to_string(),
+            token_fingerprint: token_fp.to_string(),
+            user_agent: ua.to_string(),
+            retry_after_secs,
+        });
+    }
+
+    /// 构造供 UI 展示的拒登/退避诊断快照（最新记录在前）。
+    pub(super) fn diagnostics_snapshot(&self, now: Instant) -> McpAuthDiagnosticsSnapshot {
+        let inner = crate::err_ctx::lock_recover(&self.inner);
+        let mut active_buckets = 0usize;
+        let mut max_retry = 0u64;
+        for bucket in inner.auth_buckets.values() {
+            if let Some(until) = bucket.blocked_until {
+                if now < until {
+                    active_buckets += 1;
+                    max_retry =
+                        max_retry.max(until.saturating_duration_since(now).as_secs().max(1));
+                }
+            }
+        }
+        McpAuthDiagnosticsSnapshot {
+            active_backoff_buckets: active_buckets,
+            max_retry_after_secs: max_retry,
+            events: inner.recent_events.iter().rev().cloned().collect(),
+        }
+    }
+
+    /// 清空全部退避桶、未鉴权窗口与诊断历史，供用户在修复客户端 Token 后立即恢复连接。
+    pub(super) fn clear_auth_backoffs(&self) -> McpClearBackoffResult {
+        let mut inner = crate::err_ctx::lock_recover(&self.inner);
+        let cleared_buckets = inner.auth_buckets.len();
+        let cleared_events = inner.recent_events.len();
+        inner.auth_buckets.clear();
+        inner.unauth_timestamps.clear();
+        inner.recent_events.clear();
+        self.has_auth_failures.store(false, Ordering::Release);
+        McpClearBackoffResult {
+            cleared_buckets,
+            cleared_events,
         }
     }
 }
@@ -474,6 +541,14 @@ pub(super) fn verify_mcp_http_guards_traced(
     req_id: u64,
 ) -> Result<VerifiedAuth, Box<Response>> {
     if !is_allowed_host(headers, state.port) {
+        state.rate_limiter.record_auth_event(
+            403,
+            "reject_host",
+            EXTERNAL_GLOBAL_BUCKET,
+            "-",
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[mcp_server] req_id={req_id} outcome=reject_host status=403");
         return Err(Box::new(
             (
@@ -484,6 +559,14 @@ pub(super) fn verify_mcp_http_guards_traced(
         ));
     }
     if !is_allowed_origin(headers) {
+        state.rate_limiter.record_auth_event(
+            403,
+            "reject_origin",
+            EXTERNAL_GLOBAL_BUCKET,
+            "-",
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[mcp_server] req_id={req_id} outcome=reject_origin status=403");
         return Err(Box::new(
             (
@@ -498,6 +581,17 @@ pub(super) fn verify_mcp_http_guards_traced(
     let bucket_key = resolve_auth_bucket_key_with_secret(headers, &state.embedded_channel_secret);
 
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
+        let ah = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        state.rate_limiter.record_auth_event(
+            401,
+            "auth_revoked",
+            &bucket_key,
+            &rejected_bearer_fingerprint(ah),
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!("[mcp_server] req_id={req_id} outcome=auth_revoked status=401");
         return Err(Box::new(
             (
@@ -530,52 +624,94 @@ pub(super) fn verify_mcp_http_guards_traced(
         return Ok(verified);
     }
 
+    Err(handle_unauthenticated_mcp_request(
+        state,
+        headers,
+        auth_header,
+        &bucket_key,
+        now,
+        req_id,
+    ))
+}
+
+fn handle_unauthenticated_mcp_request(
+    state: &ServerState,
+    headers: &HeaderMap,
+    auth_header: Option<&str>,
+    bucket_key: &str,
+    now: Instant,
+    req_id: u64,
+) -> Box<Response> {
     let token_fp = rejected_bearer_fingerprint(auth_header);
     let ua = audit_user_agent(headers);
     if let Err(retry_after) = state.rate_limiter.check_unauthenticated_request(now) {
+        state.rate_limiter.record_auth_event(
+            429,
+            "rate_limited",
+            bucket_key,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=rate_limited status=429 scope=unauth retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
-        return Err(Box::new(rate_limited_response(
-            "rate limit exceeded",
-            retry_after,
-        )));
+        return Box::new(rate_limited_response("rate limit exceeded", retry_after));
     }
     if let Err(retry_after) = state
         .rate_limiter
-        .check_auth_backoff_for_bucket(&bucket_key, now)
+        .check_auth_backoff_for_bucket(bucket_key, now)
     {
+        state.rate_limiter.record_auth_event(
+            429,
+            "auth_backoff",
+            bucket_key,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 active=true retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
-        return Err(Box::new(rate_limited_response(
+        return Box::new(rate_limited_response(
             "too many authentication failures",
             retry_after,
-        )));
+        ));
     }
     if let Some(retry_after) = state
         .rate_limiter
-        .record_auth_failure_for_bucket(&bucket_key, now)
+        .record_auth_failure_for_bucket(bucket_key, now)
     {
+        state.rate_limiter.record_auth_event(
+            429,
+            "auth_backoff",
+            bucket_key,
+            &token_fp,
+            &ua,
+            retry_after,
+        );
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 active=false retry_after={retry_after} token_fp={token_fp} ua={ua}"
         );
-        return Err(Box::new(rate_limited_response(
+        return Box::new(rate_limited_response(
             "too many authentication failures",
             retry_after,
-        )));
+        ));
     }
+    state
+        .rate_limiter
+        .record_auth_event(401, "auth_failed", bucket_key, &token_fp, &ua, 0);
     log::warn!(
         "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={} token_fp={token_fp} ua={ua}",
         auth_header.is_some()
     );
-    Err(Box::new(
+    Box::new(
         (
             StatusCode::UNAUTHORIZED,
             axum::Json(json!({ "error": "missing or invalid bearer token" })),
         )
             .into_response(),
-    ))
+    )
 }
 
 pub(super) const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
@@ -876,6 +1012,17 @@ pub(super) fn verify_mcp_guards_and_profile(
         }
     };
     if let Err(forbidden) = caller_token_profile.permits_requested_profile(requested_profile) {
+        let ah = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        state.rate_limiter.record_auth_event(
+            403,
+            "profile_escalation_forbidden",
+            EXTERNAL_GLOBAL_BUCKET,
+            &rejected_bearer_fingerprint(ah),
+            &audit_user_agent(headers),
+            0,
+        );
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=profile_escalation_forbidden status=403 token_profile={} requested_profile={}",
             caller_token_profile.as_str(),

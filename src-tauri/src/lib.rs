@@ -321,9 +321,23 @@ fn setup_app_inner_with_mcp_config<R: tauri::Runtime>(
     // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
     app.manage(mcp_server::state_bridge::StateBridgeState::new());
     app.manage(prepared.trusted_workspaces);
+    let persisted_autostart_scope = if !mcp_startup.autostart && !mcp_startup.autostart_explicit {
+        resolved_paths
+            .app_data_dir
+            .as_deref()
+            .ok()
+            .and_then(mcp_server::autostart_prefs::read_persisted_autostart_target)
+    } else {
+        None
+    };
     if mcp_startup.autostart {
         let app_handle = app.handle().clone();
         let scope = mcp_startup.autostart_scope;
+        tauri::async_runtime::spawn(async move {
+            mcp_server::autostart_from_startup_config(app_handle, scope).await;
+        });
+    } else if let Some(scope) = persisted_autostart_scope {
+        let app_handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             mcp_server::autostart_from_startup_config(app_handle, scope).await;
         });
@@ -692,6 +706,12 @@ macro_rules! app_invoke_handler {
             mcp_server::mcp_server_token_status,
             mcp_server::mcp_server_copy_token,
             mcp_server::mcp_server_write_antigravity_config,
+            mcp_server::mcp_server_write_project_antigravity_config,
+            mcp_server::mcp_server_get_autostart_config,
+            mcp_server::mcp_server_set_autostart_config,
+            mcp_server::mcp_server_get_auth_diagnostics,
+            mcp_server::mcp_server_clear_auth_backoff,
+            mcp_server::mcp_record_formal_commit_guard,
             mcp_server::mcp_session_grant_full,
             mcp_server::mcp_session_revoke_full,
             mcp_server::mcp_session_grant_auto,

@@ -523,4 +523,34 @@ describe("AntigravityAcpDraftDrawer", () => {
       expect(mocks.setSelectedFile).toHaveBeenCalledWith("C:/books/demo/wiki/chapters/第4章.md")
     })
   })
+
+  it("sorts multiple pending drafts by createdAt (including missing timestamps) before running mechanical gate", async () => {
+    const older: ChapterDraft = { ...SAMPLE_DRAFT, id: "d_old", createdAt: undefined as unknown as number, content: "旧稿内容" }
+    const newer: ChapterDraft = { ...SAMPLE_DRAFT, id: "d_new", createdAt: 2_000_000_000_000, content: "最新稿内容" }
+    const middle: ChapterDraft = { ...SAMPLE_DRAFT, id: "d_mid", createdAt: undefined as unknown as number, content: "中稿内容" }
+    mocks.listChapterDrafts.mockResolvedValue([older, newer, middle])
+    mocks.runMechanicalGateForMcp.mockResolvedValueOnce({
+      detailLevel: "compact",
+      verdict: "pass",
+      summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0, totalIssues: 0 },
+      metricsSummary: { slopClassification: "clean", charCount: 100 },
+      issues: [],
+      pinpointHits: [],
+    })
+
+    render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo-sort"
+        selectedFile={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("acp-draft-drawer-run-gate-btn"))
+    await waitFor(() => {
+      expect(mocks.runMechanicalGateForMcp).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "最新稿内容" }),
+      )
+    })
+  })
 })

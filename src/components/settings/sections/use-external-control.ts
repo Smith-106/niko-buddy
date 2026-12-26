@@ -25,10 +25,12 @@ import {
   startMcpServer,
   stopMcpServer,
   writeAntigravityMcpConfig,
+  writeProjectAntigravityMcpConfig,
   type AntigravityMcpConfigWriteResult,
   type McpScope,
   type McpServerStatus,
   type McpTokenStatus,
+  type ProjectAntigravityMcpConfigWriteResult,
 } from "@/commands/mcp-server"
 
 export const SCOPES: {
@@ -85,18 +87,18 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 118,
+    toolCount: 122,
     compactToolCount: 29,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 118 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit under Full scope, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch; includes internal API pipelines, settings.* & mcp.set_port / mcp.sync_client_config administration tools, project lifecycle tools, 7-domain studio Steward tools, offline FTS5 reference packs, single-roundtrip bundles workflow.prepare_chapter_bundle / review.audit_bundle, L9 diagnostic & rollback review.l9_diagnose / draft.rollback_if_regressed, snapshot staging & commit, planning entity.upsert, Canon graph writes, and zero-LLM atomic read/planning tools).",
+      "Full legacy profile: exposes all 122 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit / chapter.batch_import_verified under Full scope, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
   },
   "writer-sub": {
-    toolCount: 96,
+    toolCount: 99,
     compactToolCount: 21,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 96 tools under Project scope (21 core tools in ?compact=1; expands to 104 tools / 23 compact with draft.accept, snapshot.commit, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes project.create / project.open / project.switch, entity.upsert, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, context.prepare_write, 7-domain studio Steward tools, offline reference packs, review.l9_diagnose, draft.rollback_if_regressed, snapshot.stage_candidate, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back stays isolated to the reviewer profile).",
+      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 99 tools under Project scope (21 core tools in ?compact=1; expands to 108 tools with draft.accept, snapshot.commit, chapter.batch_import_verified, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine, and draft-safe writing tools.",
   },
   reviewer: {
     toolCount: 69,
@@ -106,11 +108,11 @@ export const ANTIGRAVITY_PROFILE_META: Record<
       "Reviewer profile: 68 read-only tools + draft.record_review (69 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 84,
+    toolCount: 87,
     compactToolCount: 22,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (84 tools under Project scope, 22 core tools in ?compact=1; expands to 88 tools / 23 compact with snapshot.commit & canon.* graph writes under Full scope) — includes project.create / project.open / project.switch, entity.upsert, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, workflow.prepare_chapter_bundle, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, planning/world/character Steward tools & offline reference packs, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (87 tools under Project scope, 22 core tools in ?compact=1; expands to 91 tools with snapshot.commit & canon.* graph writes under Full scope) — includes bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine, project lifecycle, and planning writes.",
   },
 }
 
@@ -618,94 +620,100 @@ function buildAntigravityMcpSnippet(
   )
 }
 
-export function useExternalControlAntigravity(options: {
-  endpoint: string | undefined
-  running: boolean
-  onError: (msg: string) => void
+function useProjectAntigravityConfigWriter(options: {
+  projectPath: string | null
+  antigravityProfile: McpToolProfile
+  antigravityDualProfile: boolean
+  antigravityCompactMode: boolean
+  mountedRef: RefObject<boolean>
   onTokenStatus: (status: McpTokenStatus) => void
 }) {
-  const { endpoint, running, onError, onTokenStatus } = options
-  const [copiedAntigravity, setCopiedAntigravity] = useState(false)
-  const [antigravityClientTab, setAntigravityClientTab] =
-    useState<ExternalMcpClientTab>("antigravity")
-  const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
-  const [antigravityDualProfile, setAntigravityDualProfile] = useState(false)
-  const [antigravityCompactMode, setAntigravityCompactMode] = useState(true)
-  const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
-    "stopped_and_masked" | "masked" | null
-  >(null)
+  const {
+    projectPath,
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    mountedRef,
+    onTokenStatus,
+  } = options
+  const [writeProjectConfigBusy, setWriteProjectConfigBusy] = useState(false)
+  const [writeProjectConfigResult, setWriteProjectConfigResult] =
+    useState<ProjectAntigravityMcpConfigWriteResult | null>(null)
+  const [writeProjectConfigError, setWriteProjectConfigError] = useState<string | null>(null)
+
+  const clearProjectWriteConfigFeedback = useCallback(() => {
+    setWriteProjectConfigResult(null)
+    setWriteProjectConfigError(null)
+  }, [])
+
+  const writeProjectAntigravityConfig = useCallback(async () => {
+    const trimmed = projectPath?.trim()
+    if (!trimmed || writeProjectConfigBusy) return
+    setWriteProjectConfigBusy(true)
+    setWriteProjectConfigResult(null)
+    setWriteProjectConfigError(null)
+    try {
+      const res = antigravityDualProfile
+        ? await writeProjectAntigravityMcpConfig(trimmed, "writer-sub", {
+            dualProfile: true,
+            compact: antigravityCompactMode,
+          })
+        : await writeProjectAntigravityMcpConfig(trimmed, antigravityProfile, {
+            compact: antigravityCompactMode,
+          })
+      if (!mountedRef.current) return
+      setWriteProjectConfigResult(res)
+      if (isMcpTokenStatus(res?.config?.tokenStatus)) {
+        onTokenStatus(res.config.tokenStatus)
+      }
+    } catch (e) {
+      if (mountedRef.current) setWriteProjectConfigError(toErrorMessage(e))
+    } finally {
+      if (mountedRef.current) setWriteProjectConfigBusy(false)
+    }
+  }, [
+    antigravityCompactMode,
+    antigravityDualProfile,
+    antigravityProfile,
+    mountedRef,
+    onTokenStatus,
+    projectPath,
+    writeProjectConfigBusy,
+  ])
+
+  return {
+    writeProjectConfigBusy,
+    writeProjectConfigResult,
+    writeProjectConfigError,
+    clearProjectWriteConfigFeedback,
+    writeProjectAntigravityConfig,
+  }
+}
+
+function useGlobalAntigravityConfigWriter(options: {
+  antigravityProfile: McpToolProfile
+  antigravityDualProfile: boolean
+  antigravityCompactMode: boolean
+  mountedRef: RefObject<boolean>
+  onTokenStatus: (status: McpTokenStatus) => void
+}) {
+  const {
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    mountedRef,
+    onTokenStatus,
+  } = options
   const [writeConfigBusy, setWriteConfigBusy] = useState(false)
   const [writeConfigResult, setWriteConfigResult] = useState<AntigravityMcpConfigWriteResult | null>(
     null,
   )
   const [writeConfigError, setWriteConfigError] = useState<string | null>(null)
-  const mountedRef = useRef(true)
-  const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      if (copiedAntigravityTimerRef.current !== null) {
-        clearTimeout(copiedAntigravityTimerRef.current)
-        copiedAntigravityTimerRef.current = null
-      }
-    }
-  }, [])
-
-  const clearWriteConfigFeedback = useCallback(() => {
+  const clearGlobalWriteConfigFeedback = useCallback(() => {
     setWriteConfigResult(null)
     setWriteConfigError(null)
   }, [])
-
-  const selectAntigravityProfile = useCallback((profile: McpToolProfile) => {
-    setAntigravityProfile(profile)
-    setWriteConfigResult(null)
-    setWriteConfigError(null)
-    setAntigravityCopyWarning(null)
-  }, [])
-
-  const selectAntigravityDualProfile = useCallback((dual: boolean) => {
-    setAntigravityDualProfile(dual)
-    setWriteConfigResult(null)
-    setWriteConfigError(null)
-    setAntigravityCopyWarning(null)
-  }, [])
-
-  const selectAntigravityCompactMode = useCallback((compact: boolean) => {
-    setAntigravityCompactMode(compact)
-    setWriteConfigResult(null)
-    setWriteConfigError(null)
-    setAntigravityCopyWarning(null)
-  }, [])
-
-  const antigravityMcpSnippet = useMemo(
-    () =>
-      buildExternalClientMcpSnippet(
-        antigravityClientTab,
-        endpoint,
-        antigravityProfile,
-        antigravityDualProfile,
-        antigravityCompactMode,
-      ),
-    [antigravityClientTab, antigravityCompactMode, antigravityDualProfile, antigravityProfile, endpoint],
-  )
-
-  const copyAntigravityConfig = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(antigravityMcpSnippet)
-      if (!mountedRef.current) return
-      setCopiedAntigravity(true)
-      setAntigravityCopyWarning(!running ? "stopped_and_masked" : "masked")
-      if (copiedAntigravityTimerRef.current !== null) clearTimeout(copiedAntigravityTimerRef.current)
-      copiedAntigravityTimerRef.current = setTimeout(() => {
-        copiedAntigravityTimerRef.current = null
-        if (mountedRef.current) setCopiedAntigravity(false)
-      }, 1500)
-    } catch (e) {
-      if (mountedRef.current) onError(toErrorMessage(e))
-    }
-  }, [antigravityMcpSnippet, onError, running])
 
   const writeAntigravityConfig = useCallback(async () => {
     if (writeConfigBusy) return
@@ -735,9 +743,128 @@ export function useExternalControlAntigravity(options: {
     antigravityCompactMode,
     antigravityDualProfile,
     antigravityProfile,
+    mountedRef,
     onTokenStatus,
     writeConfigBusy,
   ])
+
+  return {
+    writeConfigBusy,
+    writeConfigResult,
+    writeConfigError,
+    clearGlobalWriteConfigFeedback,
+    writeAntigravityConfig,
+  }
+}
+
+export function useExternalControlAntigravity(options: {
+  endpoint: string | undefined
+  running: boolean
+  projectPath?: string | null
+  onError: (msg: string) => void
+  onTokenStatus: (status: McpTokenStatus) => void
+}) {
+  const { endpoint, running, projectPath = null, onError, onTokenStatus } = options
+  const [copiedAntigravity, setCopiedAntigravity] = useState(false)
+  const [antigravityClientTab, setAntigravityClientTab] =
+    useState<ExternalMcpClientTab>("antigravity")
+  const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
+  const [antigravityDualProfile, setAntigravityDualProfile] = useState(false)
+  const [antigravityCompactMode, setAntigravityCompactMode] = useState(true)
+  const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
+    "stopped_and_masked" | "masked" | null
+  >(null)
+  const mountedRef = useRef(true)
+  const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const globalWriter = useGlobalAntigravityConfigWriter({
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    mountedRef,
+    onTokenStatus,
+  })
+  const projectWriter = useProjectAntigravityConfigWriter({
+    projectPath,
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    mountedRef,
+    onTokenStatus,
+  })
+  const { clearGlobalWriteConfigFeedback } = globalWriter
+  const { clearProjectWriteConfigFeedback } = projectWriter
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copiedAntigravityTimerRef.current !== null) {
+        clearTimeout(copiedAntigravityTimerRef.current)
+        copiedAntigravityTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const clearWriteConfigFeedback = useCallback(() => {
+    clearGlobalWriteConfigFeedback()
+    clearProjectWriteConfigFeedback()
+  }, [clearGlobalWriteConfigFeedback, clearProjectWriteConfigFeedback])
+
+  const selectAntigravityProfile = useCallback(
+    (profile: McpToolProfile) => {
+      setAntigravityProfile(profile)
+      clearWriteConfigFeedback()
+      setAntigravityCopyWarning(null)
+    },
+    [clearWriteConfigFeedback],
+  )
+
+  const selectAntigravityDualProfile = useCallback(
+    (dual: boolean) => {
+      setAntigravityDualProfile(dual)
+      clearWriteConfigFeedback()
+      setAntigravityCopyWarning(null)
+    },
+    [clearWriteConfigFeedback],
+  )
+
+  const selectAntigravityCompactMode = useCallback(
+    (compact: boolean) => {
+      setAntigravityCompactMode(compact)
+      clearWriteConfigFeedback()
+      setAntigravityCopyWarning(null)
+    },
+    [clearWriteConfigFeedback],
+  )
+
+  const antigravityMcpSnippet = useMemo(
+    () =>
+      buildExternalClientMcpSnippet(
+        antigravityClientTab,
+        endpoint,
+        antigravityProfile,
+        antigravityDualProfile,
+        antigravityCompactMode,
+      ),
+    [antigravityClientTab, antigravityCompactMode, antigravityDualProfile, antigravityProfile, endpoint],
+  )
+
+  const copyAntigravityConfig = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(antigravityMcpSnippet)
+      if (!mountedRef.current) return
+      setCopiedAntigravity(true)
+      setAntigravityCopyWarning(!running ? "stopped_and_masked" : "masked")
+      if (copiedAntigravityTimerRef.current !== null) clearTimeout(copiedAntigravityTimerRef.current)
+      copiedAntigravityTimerRef.current = setTimeout(() => {
+        copiedAntigravityTimerRef.current = null
+        if (mountedRef.current) setCopiedAntigravity(false)
+      }, 1500)
+    } catch (e) {
+      if (mountedRef.current) onError(toErrorMessage(e))
+    }
+  }, [antigravityMcpSnippet, onError, running])
 
   return {
     copiedAntigravity,
@@ -750,12 +877,16 @@ export function useExternalControlAntigravity(options: {
     antigravityCompactMode,
     setAntigravityCompactMode: selectAntigravityCompactMode,
     antigravityCopyWarning,
-    writeConfigBusy,
-    writeConfigResult,
-    writeConfigError,
+    writeConfigBusy: globalWriter.writeConfigBusy,
+    writeConfigResult: globalWriter.writeConfigResult,
+    writeConfigError: globalWriter.writeConfigError,
+    writeProjectConfigBusy: projectWriter.writeProjectConfigBusy,
+    writeProjectConfigResult: projectWriter.writeProjectConfigResult,
+    writeProjectConfigError: projectWriter.writeProjectConfigError,
     antigravityMcpSnippet,
     copyAntigravityConfig,
-    writeAntigravityConfig,
+    writeAntigravityConfig: globalWriter.writeAntigravityConfig,
+    writeProjectAntigravityConfig: projectWriter.writeProjectAntigravityConfig,
     clearWriteConfigFeedback,
   }
 }

@@ -24,6 +24,10 @@ import {
   type MechanicalGateCompactReport,
   type MechanicalGateInput,
 } from "./mechanical-gate"
+import {
+  maybeAutoCommitVerifiedDraft,
+  type VerifiedAutoCommitOutcome,
+} from "./verified-auto-commit"
 import { projectRoot } from "./workflow-draft-shared"
 import {
   MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS,
@@ -64,6 +68,7 @@ export interface DraftRecordReviewDeps {
   loadBookRules?: typeof loadBookRulesReadOnly
   recordAdoptionGate?: typeof recordDraftAdoptionGate
   skipAdoptionGatePersistence?: boolean
+  maybeAutoCommit?: typeof maybeAutoCommitVerifiedDraft
   callerProfile?: string
   nowIso?: () => string
 }
@@ -103,6 +108,7 @@ export interface DraftRecordReviewResult {
   draftStatusBefore: NovelDraftStatus | null
   draftStatusAfter: NovelDraftStatus | null
   requiresHumanAccept: boolean
+  verifiedAutoCommit?: VerifiedAutoCommitOutcome
   workflowHint: string
 }
 
@@ -756,6 +762,157 @@ async function applyBookRulesQualityAdjudication(
   })
 }
 
+async function runVerifiedAutoCommitIfEligible(params: {
+  projectPath: string
+  draft: ChapterDraft
+  draftChapterNumber: number | undefined
+  expectedSha256: string
+  actualSha256: string
+  overallVerdict: DeepChapterGateVerdict
+  effectiveGates: DraftReviewGates
+  draftStatusAfter: NovelDraftStatus | null
+  depsOverrides?: Partial<DraftRecordReviewDeps>
+}): Promise<VerifiedAutoCommitOutcome | undefined> {
+  const {
+    projectPath,
+    draft,
+    draftChapterNumber,
+    expectedSha256,
+    actualSha256,
+    overallVerdict,
+    effectiveGates,
+    draftStatusAfter,
+    depsOverrides,
+  } = params
+  const eligible =
+    depsOverrides?.callerProfile === "reviewer"
+    && overallVerdict === "pass"
+    && effectiveGates.consistency === "pass"
+    && effectiveGates.anti_ai === "pass"
+    && effectiveGates.quality === "pass"
+    && draftStatusAfter === "ready"
+    && draft.partial !== true
+  if (!eligible) return undefined
+  try {
+    const autoCommitFn = depsOverrides.maybeAutoCommit ?? maybeAutoCommitVerifiedDraft
+    return await autoCommitFn({
+      projectPath,
+      draftId: draft.id,
+      chapterName: draft.chapterName,
+      chapterNumber: draftChapterNumber ?? null,
+      expectedSha256,
+      bodySha256: actualSha256,
+      callerProfile: depsOverrides.callerProfile,
+      overallVerdict,
+      gates: {
+        consistency: { status: effectiveGates.consistency },
+        anti_ai: { status: effectiveGates.anti_ai },
+        quality: { status: effectiveGates.quality },
+      },
+      draftStatusAfter,
+      partial: draft.partial,
+    })
+  } catch (err) {
+    logger.warn("mcp:draft-record-review", "verifiedAutoCommit failed (non-fatal)", {
+      draftId: draft.id,
+      error: toErrorMessage(err),
+    })
+    return {
+      attempted: true,
+      committed: false,
+      reason: `auto_commit_error:${toErrorMessage(err)}`,
+    }
+  }
+}
+
+function buildDraftRecordReviewResult(params: {
+  projectPath: string
+  draft: ChapterDraft
+  draftChapterNumber: number | undefined
+  actualSha256: string
+  recordedAt: string
+  parsed: ReturnType<typeof parseDraftRecordReviewInput>
+  callerProfile?: string
+  effectiveGates: DraftReviewGates
+  effectiveBlockingIssues: string[]
+  overallVerdict: DeepChapterGateVerdict
+  blockingGate: "consistency" | "anti_ai" | null
+  bookRulesAdjudication: BookRulesReviewAdjudication
+  effectiveAutoArmEnabled: boolean
+  autoArmDecision: { armed: boolean }
+  autoArmRecord: ReturnType<typeof buildDraftAutoArmRecord>
+  statusOutcome: DraftReviewStatusOutcome
+  verifiedAutoCommit?: VerifiedAutoCommitOutcome
+  overrides: DraftReviewMechanicalOverrideOutcome
+}): DraftRecordReviewResult {
+  const {
+    projectPath,
+    draft,
+    draftChapterNumber,
+    actualSha256,
+    recordedAt,
+    parsed,
+    callerProfile,
+    effectiveGates,
+    effectiveBlockingIssues,
+    overallVerdict,
+    blockingGate,
+    bookRulesAdjudication,
+    effectiveAutoArmEnabled,
+    autoArmDecision,
+    autoArmRecord,
+    statusOutcome,
+    verifiedAutoCommit,
+    overrides,
+  } = params
+  const baseHint = buildReviewWorkflowHint(
+    draft,
+    autoArmDecision.armed,
+    autoArmRecord.reason,
+    blockingGate,
+    effectiveGates,
+    overrides.mechanicalOverrideNotes,
+    statusOutcome.reason,
+  )
+  const finalHint = verifiedAutoCommit?.committed
+    ? `${baseHint}（已通过项目级双门控验证自动采纳并落时光机快照：${verifiedAutoCommit.formalChapterPath ?? ""}）`
+    : baseHint
+  return {
+    projectPath,
+    draftId: draft.id,
+    chapterName: draft.chapterName,
+    chapterNumber: draftChapterNumber ?? null,
+    bodySha256: actualSha256,
+    recordedAt,
+    reviewerRole: parsed.reviewerRole,
+    ...(callerProfile ? { reviewerProfile: callerProfile } : {}),
+    independentSlot: callerProfile === "reviewer",
+    gates: effectiveGates,
+    overallVerdict,
+    blockingGate,
+    overallScore: parsed.overallScore,
+    dimensionScores: parsed.dimensionScores,
+    summary: parsed.summary,
+    blockingIssues: effectiveBlockingIssues,
+    bookRulesAdjudication,
+    autoArm: {
+      enabled: effectiveAutoArmEnabled,
+      armed: autoArmDecision.armed,
+      target: autoArmRecord.target,
+      reason: autoArmRecord.reason,
+      gateSnapshot: autoArmRecord.gateSnapshot,
+    },
+    statusJsonUpdated: statusOutcome.updated,
+    statusJsonReason: statusOutcome.reason,
+    matchingDraftInStatus: statusOutcome.matchingDraftInStatus,
+    draftStatusBefore: statusOutcome.draftStatusBefore,
+    draftStatusAfter: statusOutcome.draftStatusAfter,
+    requiresHumanAccept: verifiedAutoCommit?.committed ? false : autoArmDecision.armed,
+    ...(verifiedAutoCommit ? { verifiedAutoCommit } : {}),
+    workflowHint: finalHint,
+  }
+}
+
 export async function runDraftRecordReview(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -861,45 +1018,37 @@ export async function runDraftRecordReview(
     throw new Error(statusConflictMessage)
   }
 
-  return {
+  // 项目级 opt-in 双门控验证自动采纳（默认关闭，仅独立 reviewer Profile 全门 PASS 且 status=ready 时触发；fail-closed 且永不抛错污染审阅结果）。
+  const verifiedAutoCommit = await runVerifiedAutoCommitIfEligible({
     projectPath,
-    draftId: draft.id,
-    chapterName: draft.chapterName,
-    chapterNumber: draftChapterNumber ?? null,
-    bodySha256: actualSha256,
+    draft,
+    draftChapterNumber,
+    expectedSha256: parsed.expectedSha256,
+    actualSha256,
+    overallVerdict,
+    effectiveGates,
+    draftStatusAfter: statusOutcome.draftStatusAfter,
+    depsOverrides,
+  })
+
+  return buildDraftRecordReviewResult({
+    projectPath,
+    draft,
+    draftChapterNumber,
+    actualSha256,
     recordedAt,
-    reviewerRole: parsed.reviewerRole,
-    ...(depsOverrides?.callerProfile ? { reviewerProfile: depsOverrides.callerProfile } : {}),
-    independentSlot: depsOverrides?.callerProfile === "reviewer",
-    gates: effectiveGates,
+    parsed,
+    callerProfile: depsOverrides?.callerProfile,
+    effectiveGates,
+    effectiveBlockingIssues,
     overallVerdict,
     blockingGate,
-    overallScore: parsed.overallScore,
-    dimensionScores: parsed.dimensionScores,
-    summary: parsed.summary,
-    blockingIssues: effectiveBlockingIssues,
     bookRulesAdjudication: bookRulesCheck.adjudication,
-    autoArm: {
-      enabled: effectiveAutoArmEnabled,
-      armed: autoArmDecision.armed,
-      target: autoArmRecord.target,
-      reason: autoArmRecord.reason,
-      gateSnapshot: autoArmRecord.gateSnapshot,
-    },
-    statusJsonUpdated: statusOutcome.updated,
-    statusJsonReason: statusOutcome.reason,
-    matchingDraftInStatus: statusOutcome.matchingDraftInStatus,
-    draftStatusBefore: statusOutcome.draftStatusBefore,
-    draftStatusAfter: statusOutcome.draftStatusAfter,
-    requiresHumanAccept: autoArmDecision.armed,
-    workflowHint: buildReviewWorkflowHint(
-      draft,
-      autoArmDecision.armed,
-      autoArmRecord.reason,
-      blockingGate,
-      effectiveGates,
-      overrides.mechanicalOverrideNotes,
-      statusOutcome.reason,
-    ),
-  }
+    effectiveAutoArmEnabled,
+    autoArmDecision,
+    autoArmRecord,
+    statusOutcome,
+    verifiedAutoCommit,
+    overrides,
+  })
 }

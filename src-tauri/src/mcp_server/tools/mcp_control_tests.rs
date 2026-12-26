@@ -41,10 +41,14 @@ impl McpControlBackend for StubMcpControlBackend {
         profile: ToolProfile,
         dual_profile: bool,
         compact: bool,
+        scope: Option<String>,
+        project_path: Option<String>,
     ) -> ToolFuture<'static, Result<Value, ToolError>> {
         self.calls.lock().unwrap().push(format!(
-            "sync:{}:{dual_profile}:{compact}",
-            profile.as_str()
+            "sync:{}:{dual_profile}:{compact}:{}:{}",
+            profile.as_str(),
+            scope.as_deref().unwrap_or("global"),
+            project_path.as_deref().unwrap_or("")
         ));
         Box::pin(async move {
             Ok(json!({
@@ -144,16 +148,14 @@ async fn mcp_sync_client_config_validates_and_dispatches_to_backend() {
     assert_eq!(
         *backend.calls.lock().unwrap(),
         vec![
-            "sync:writer-sub:false:true".to_string(),
-            "sync:architect:true:false".to_string()
+            "sync:writer-sub:false:true:global:".to_string(),
+            "sync:architect:true:false:global:".to_string()
         ]
     );
 }
 
 #[tokio::test]
 async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
-    use crate::mcp_server::state_bridge::BridgeOutcome;
-
     assert_eq!(McpSetPortTool.required_scope(), SessionScope::Settings);
     assert!(!McpSetPortTool.description().is_empty());
     assert!(McpSetPortTool.input_schema().is_object());
@@ -187,7 +189,7 @@ async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
         let id = payload["id"].as_str().unwrap().to_string();
         bridge.resolve(
             &id,
-            BridgeOutcome {
+            crate::mcp_server::state_bridge::BridgeOutcome {
                 ok: true,
                 value: Some(json!({ "projectPath": proj_for_cb })),
                 error: None,
@@ -264,7 +266,7 @@ async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
         let id = payload["id"].as_str().unwrap().to_string();
         bad_bridge.resolve(
             &id,
-            BridgeOutcome {
+            crate::mcp_server::state_bridge::BridgeOutcome {
                 ok: true,
                 value: Some(json!({ "projectPath": bad_proj_str })),
                 error: None,
@@ -300,6 +302,8 @@ async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
             _profile: ToolProfile,
             _dual: bool,
             _compact: bool,
+            _scope: Option<String>,
+            _project_path: Option<String>,
         ) -> ToolFuture<'static, Result<Value, ToolError>> {
             Box::pin(async { Ok(json!(true)) })
         }
@@ -311,6 +315,74 @@ async fn mcp_control_tools_cover_schema_scope_audit_write_and_error_paths() {
         .await
         .expect("scalar backend ok");
     assert_eq!(scalar_out, json!(true));
+
+    let _ = std::fs::remove_dir_all(&proj);
+}
+
+#[tokio::test]
+async fn wave_b_sync_client_config_validates_project_scope_and_untrusted_path() {
+    let proj = std::env::temp_dir().join(format!(
+        "niko-buddy-sync-scope-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&proj).expect("mkdir proj");
+    let proj_str = proj.to_string_lossy().to_string();
+
+    let backend = Arc::new(StubMcpControlBackend {
+        source: McpPortSource::Persisted,
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut ctx = ToolContext::for_test();
+    let bridge = ctx.bridge.clone();
+    let active_proj = proj_str.clone();
+    ctx.emit_event = Some(Arc::new(move |_ev, payload| {
+        let id = payload["id"].as_str().unwrap().to_string();
+        bridge.resolve(
+            &id,
+            crate::mcp_server::state_bridge::BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "projectPath": active_proj })),
+                error: None,
+            },
+        );
+        Ok(())
+    }));
+    ctx.mcp_control = Some(backend.clone());
+
+    // scope = "project" matching active project succeeds
+    let out_proj = McpSyncClientConfigTool
+        .call(
+            &ctx,
+            &json!({ "scope": "project", "projectPath": proj_str }),
+        )
+        .await
+        .expect("project scope matching active succeeds");
+    assert_eq!(out_proj["port"], json!(45871));
+
+    // scope = "all" dispatches cleanly
+    let out_all = McpSyncClientConfigTool
+        .call(&ctx, &json!({ "scope": "all" }))
+        .await
+        .expect("all scope succeeds");
+    assert_eq!(out_all["port"], json!(45871));
+
+    // explicit untrusted projectPath outside active project is rejected
+    let bad_path = std::env::temp_dir().join(format!(
+        "niko-buddy-untrusted-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let err = McpSyncClientConfigTool
+        .call(
+            &ctx,
+            &json!({ "scope": "project", "projectPath": bad_path.to_string_lossy() }),
+        )
+        .await
+        .expect_err("untrusted projectPath must be rejected");
+    assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS);
+
+    let recorded = backend.calls.lock().unwrap().clone();
+    assert!(recorded.iter().any(|c| c.contains(":project:")));
+    assert!(recorded.iter().any(|c| c.contains(":all:")));
 
     let _ = std::fs::remove_dir_all(&proj);
 }

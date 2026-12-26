@@ -20,7 +20,7 @@ use crate::mcp_server::state_bridge::StateQuery;
 use super::direct_write::{append_audit_line, open_audit_log, DirectWriteAudit};
 use super::shared::*;
 
-pub(super) fn append_formal_commit_audit(
+pub(in crate::mcp_server) fn append_formal_commit_audit(
     project_path: &str,
     tool: &'static str,
     kind: &'static str,

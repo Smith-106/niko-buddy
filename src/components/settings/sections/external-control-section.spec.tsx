@@ -1194,11 +1194,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("96")
+    expect(select.selectedOptions[0]?.textContent).toContain("99")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("96")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("99")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1322,6 +1322,21 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           status: pluginStatus,
         })
       }
+      if (cmd === "mcp_server_write_project_antigravity_config") {
+        return Promise.resolve({
+          projectPath: "C:\\books\\acp-novel",
+          gitignorePath: "C:\\books\\acp-novel\\.gitignore",
+          gitignoreUpdated: true,
+          registered: true,
+          config: {
+            configPath: "C:\\books\\acp-novel\\.agents\\plugins\\nb-local\\mcp_config.json",
+            serverName: "niko-buddy",
+            endpoint: "http://127.0.0.1:45871/mcp",
+            profile: "writer-sub",
+            tokenStatus: { configured: true, prefix: "nb_", maskedPreview: "nb_***", fingerprint: "abcd", length: 32 },
+          },
+        })
+      }
       if (cmd === "writer_plugin_install_global") {
         return Promise.resolve({
           ok: true,
@@ -1373,6 +1388,16 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           projectPath: "C:\\books\\acp-novel",
           includeClaudeMd: false,
         })
+      })
+      fireEvent.click(screen.getByTestId("external-control-write-project-mcp"))
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith(
+          "mcp_server_write_project_antigravity_config",
+          expect.objectContaining({
+            projectPath: "C:\\books\\acp-novel",
+            profile: "writer-sub",
+          }),
+        )
       })
       expect(screen.getByTestId("external-control-writer-plugin-state")).toHaveTextContent(
         /已同步|Project synced/,
@@ -1501,7 +1526,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 118,
+        count: 122,
         mustContain: [
           "project.create",
           "project.open",
@@ -1526,7 +1551,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 96,
+        count: 99,
         mustContain: [
           "project.create",
           "project.open",
@@ -1567,7 +1592,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 84,
+        count: 87,
         mustContain: [
           "project.create",
           "project.open",

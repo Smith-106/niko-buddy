@@ -91,6 +91,21 @@ fn all_guarded_commands_fail_closed_when_app_is_locked() {
         ("mcp_server_token_status", json!({})),
         ("mcp_server_copy_token", json!({})),
         ("mcp_server_write_antigravity_config", json!({})),
+        (
+            "mcp_server_write_project_antigravity_config",
+            json!({"projectPath": "/tmp/none"}),
+        ),
+        ("mcp_server_get_autostart_config", json!({})),
+        (
+            "mcp_server_set_autostart_config",
+            json!({"enabled": true, "scope": "read"}),
+        ),
+        ("mcp_server_get_auth_diagnostics", json!({})),
+        ("mcp_server_clear_auth_backoff", json!({})),
+        (
+            "mcp_record_formal_commit_guard",
+            json!({"projectPath": "/tmp/none", "chapterNumber": 1}),
+        ),
         ("mcp_session_grant_full", json!({"sessionId": "s1"})),
         ("mcp_session_revoke_full", json!({"sessionId": "s1"})),
         ("mcp_session_grant_auto", json!({"sessionId": "s1"})),

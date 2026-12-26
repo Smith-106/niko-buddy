@@ -53,6 +53,7 @@ export const STEWARD_STATE_OPS = [
   "steward-review-read",
   "steward-review-write",
   "steward-creative-read",
+  "steward-creative-write",
   "steward-ops-read",
   "steward-ops-write",
   "steward-ui-navigate",
@@ -168,6 +169,13 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
       "inspect_creative_hub",
       "inspect_style_engine",
       "inspect_market_radar",
+    ]),
+  },
+  "steward-creative-write": {
+    toolName: "research_creative_studio",
+    allowedActions: new Set([
+      "upsert_simulation_framework",
+      "update_style_config",
     ]),
   },
   "steward-ops-read": {
@@ -417,7 +425,29 @@ function sanitizeAndValidateParams(
     validateStewardNavigateParams(action, cleaned)
   }
 
+  // 硬红线 6（Wave B）：creative.upsert_simulation 拦截非法 frameworkId（路径穿越/分隔符）
+  if (op === "steward-creative-write") {
+    validateStewardCreativeWriteParams(action, cleaned)
+  }
+
+  // 注意：creative.upsert_style_engine 显式保留 enableStyleId === ""（语义为停用当前文风并置 null）。
   return cleaned
+}
+
+function validateStewardCreativeWriteParams(
+  action: string,
+  cleaned: Record<string, unknown>,
+): void {
+  if (action !== "upsert_simulation_framework" || cleaned.frameworkId === undefined) {
+    return
+  }
+  const fw = typeof cleaned.frameworkId === "string" ? cleaned.frameworkId.trim() : ""
+  if (!fw || fw.includes("/") || fw.includes("\\") || fw.includes("..")) {
+    throw new Error(
+      "creative.upsert_simulation 的 frameworkId 仅允许单层安全标识（禁止路径分隔符与 `..`）",
+    )
+  }
+  cleaned.frameworkId = fw
 }
 
 function validateStewardNavigateParams(

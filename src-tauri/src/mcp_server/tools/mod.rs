@@ -22,10 +22,11 @@
 
 mod app_settings;
 mod batch_export;
+mod bulk_import;
 mod canon;
 mod direct_write;
 mod drafts;
-mod formal_commit;
+pub(in crate::mcp_server) mod formal_commit;
 mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
@@ -52,6 +53,7 @@ pub use app_settings::{
     AppStatusTool, SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool,
 };
 pub use batch_export::{ChapterBatchTool, ExportRunTool};
+pub use bulk_import::{BulkSeedPlanningGraphTool, ChapterBatchImportVerifiedTool};
 pub use canon::{
     CanonEpisodesTool, CanonFactsKnownByTool, CanonIngestEpisodeTool, CanonQueryTool,
     CanonSupersedeEdgesTool, CanonUpsertEntitiesTool,
@@ -99,8 +101,9 @@ pub use steward_planning::{
 pub use steward_review_creative::{
     CreativeGetSimulationDetailTool, CreativeInspectBookAnalysisTool, CreativeInspectHubTool,
     CreativeInspectMarketRadarTool, CreativeInspectStyleEngineTool, CreativeListBookAnalysesTool,
-    CreativeListSimulationsTool, ReviewAnalyzeImpactTool, ReviewFollowUpQueueTool,
-    ReviewListAntiAiRulesTool, ReviewMemoryLintTool, ReviewUpdateAntiAiRuleTool,
+    CreativeListSimulationsTool, CreativeUpsertSimulationTool, CreativeUpsertStyleEngineTool,
+    ReviewAnalyzeImpactTool, ReviewFollowUpQueueTool, ReviewListAntiAiRulesTool,
+    ReviewMemoryLintTool, ReviewUpdateAntiAiRuleTool,
 };
 pub use steward_world_character::{
     CharacterGetAuraTool, CharacterInspectStatesTool, CharacterListAurasTool,
@@ -229,6 +232,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "character.upsert_aura",
             "character.set_aura_binding",
             "review.update_anti_ai_rule",
+            "creative.upsert_simulation",
+            "creative.upsert_style_engine",
             "ops.export_book",
             "ui.navigate",
             "draft.rollback_if_regressed",
@@ -241,6 +246,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "canon.ingest_episode",
             "canon.upsert_entities",
             "canon.supersede_edges",
+            "bulk.seed_planning_graph",
+            "chapter.batch_import_verified",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -273,6 +280,9 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(CanonIngestEpisodeTool));
     r.register(Arc::new(CanonUpsertEntitiesTool));
     r.register(Arc::new(CanonSupersedeEdgesTool));
+    // Wave B 批量冷启动导入工具（1 Project + 1 Full，均对 Reviewer 严格隐藏）
+    r.register(Arc::new(BulkSeedPlanningGraphTool));
+    r.register(Arc::new(ChapterBatchImportVerifiedTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。
@@ -312,6 +322,8 @@ fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(CreativeInspectHubTool));
     r.register(Arc::new(CreativeInspectStyleEngineTool));
     r.register(Arc::new(CreativeInspectMarketRadarTool));
+    r.register(Arc::new(CreativeUpsertSimulationTool));
+    r.register(Arc::new(CreativeUpsertStyleEngineTool));
     // 域 6 & 7：运维视图、沙箱导出与安全应用内导航域
     r.register(Arc::new(OpsWorkbenchOverviewTool));
     r.register(Arc::new(OpsStatusDashboardTool));

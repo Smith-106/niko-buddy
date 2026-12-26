@@ -329,6 +329,31 @@ pub(super) async fn sync_default_antigravity_mcp_config_after_rotation(
     result
 }
 
+/// 统一同步全局 `~/.gemini/config/mcp_config.json` 与全部已登记项目级配置。
+/// 返回 `(global_synced, global_error, synced_project_paths, project_warnings)`。
+pub(super) async fn sync_all_antigravity_configs_after_change(
+    app_data_dir: Option<std::path::PathBuf>,
+    port: u16,
+    tokens: auth::ProfileTokens,
+) -> (Result<bool, String>, Vec<String>, Vec<String>) {
+    let global_res = sync_default_antigravity_mcp_config_after_rotation(port, tokens.clone()).await;
+    let Some(dir) = app_data_dir else {
+        return (global_res, Vec::new(), Vec::new());
+    };
+    let (proj_synced, proj_warnings) = crate::panic_guard::run_guarded_blocking(
+        "sync_project_mcp_configs_after_change",
+        move || {
+            Ok(super::project_mcp_config::sync_registered_project_mcp_configs(&dir, port, &tokens))
+        },
+    )
+    .await
+    .unwrap_or_else(|e| (Vec::new(), vec![e]));
+    for warn in &proj_warnings {
+        log::warn!("[mcp_server] project mcp_config.json sync warning: {warn}");
+    }
+    (global_res, proj_synced, proj_warnings)
+}
+
 fn read_existing_config_or_empty(config_path: &Path) -> Result<Value, String> {
     match std::fs::symlink_metadata(config_path) {
         Ok(meta) => {

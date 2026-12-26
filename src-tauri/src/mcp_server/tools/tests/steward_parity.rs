@@ -56,8 +56,8 @@ const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
 #[test]
 fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 118);
-    assert_eq!(reg.privileged_tools().len(), 47);
+    assert_eq!(reg.len(), 122);
+    assert_eq!(reg.privileged_tools().len(), 51);
 
     for ref_tool in ["reference.inspect_pack", "reference.search_pack"] {
         assert_eq!(

@@ -310,6 +310,8 @@ export interface NovelConfig {
   mainControlMaxRounds?: number
   /** 主控总管家自主权限模式（默认 "standard"；"high_autonomy" 自动执行只读/常规规划与草稿写入，四大硬红线始终弹窗确认）。 */
   mainControlAutonomyMode?: MainControlAutonomyMode
+  /** 项目级双门控验证自动采纳开关（仅限 UI 勾选，默认关闭，严禁经 settings.set 远程修改）。 */
+  verifiedAutoAcceptEnabled?: boolean
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

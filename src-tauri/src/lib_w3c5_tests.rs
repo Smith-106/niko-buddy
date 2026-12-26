@@ -141,6 +141,7 @@ fn w3c11_setup_products_and_resolve_path_result_cover_custom_mcp_startup() {
     let custom_cfg = mcp_server::McpStartupConfig {
         port_override: Some((46871, mcp_server::startup_config::McpPortSource::Cli)),
         autostart: false,
+        autostart_explicit: false,
         autostart_scope: mcp_server::session::SessionScope::Read,
         warnings: vec!["w3c11 startup warning".to_string()],
     };

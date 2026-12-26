@@ -207,6 +207,8 @@ const STEWARD_TOOL_CATALOG: Readonly<
   "creative.get_simulation_detail": { domain: "creative", isWrite: false },
   "creative.inspect_hub": { domain: "creative", isWrite: false },
   "creative.inspect_style_engine": { domain: "creative", isWrite: false },
+  "creative.upsert_style_engine": { domain: "creative", isWrite: true },
+  "creative.upsert_simulation": { domain: "creative", isWrite: true },
   "creative.inspect_market_radar": { domain: "creative", isWrite: false },
   "ops.workbench_overview": { domain: "ops", isWrite: false },
   "ops.status_dashboard": { domain: "ops", isWrite: false },

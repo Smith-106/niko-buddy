@@ -1069,6 +1069,7 @@ fn setup_app_inner_with_mcp_config_and_clipper_acp_commands_dispatch() {
     let startup_cfg = mcp_server::McpStartupConfig {
         port_override: Some((46321, mcp_server::McpPortSource::Cli)),
         autostart: true,
+        autostart_explicit: true,
         // Full scope is fail-closed refused by autostart_from_startup_config, exercising
         // the spawn branch without binding a background port.
         autostart_scope: mcp_server::session::SessionScope::Full,

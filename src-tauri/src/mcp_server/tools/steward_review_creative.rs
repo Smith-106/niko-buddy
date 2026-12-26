@@ -669,6 +669,262 @@ impl McpTool for CreativeInspectMarketRadarTool {
     }
 }
 
+// ── 13. creative.upsert_simulation (Project) ────────────────────────────────
+
+pub struct CreativeUpsertSimulationTool;
+
+impl McpTool for CreativeUpsertSimulationTool {
+    fn name(&self) -> &'static str {
+        "creative.upsert_simulation"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM routine write: create or update a story simulation framework (aligned with StoryFramework). Hidden from Reviewer."
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "frameworkId": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "shortTitle": { "type": "string", "maxLength": 120 },
+                "premise": { "type": "string", "maxLength": 4000 },
+                "targetWords": { "type": "integer", "minimum": 500, "maximum": 500000 },
+                "simulationMode": { "type": "string", "enum": ["event-driven", "free-emergence", "decision-tree", "hybrid"] },
+                "userIdea": { "type": "string", "maxLength": 4000 },
+                "sourceChapters": { "type": "integer", "minimum": 1, "maximum": 200 },
+                "nodes": { "type": "array" }
+            },
+            "required": ["title"],
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        let tool = self.name();
+        let normalized = match normalize_strict_object_args(
+            args,
+            tool,
+            &[
+                "frameworkId",
+                "title",
+                "shortTitle",
+                "premise",
+                "targetWords",
+                "simulationMode",
+                "userIdea",
+                "sourceChapters",
+                "nodes",
+            ],
+            &["title"],
+        ) {
+            Ok(m) => Value::Object(m),
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let build = (|| -> Result<Value, ToolError> {
+            let title =
+                validate_optional_non_empty_text(&normalized, tool, "title", MAX_SHORT, true)?
+                    .ok_or_else(|| {
+                        ToolError::invalid_params(format!("{tool}: 需要非空 `title`"))
+                    })?;
+            let mut params = json!({
+                "action": "upsert_simulation_framework",
+                "title": title,
+            });
+            if let Some(fw) =
+                validate_optional_non_empty_text(&normalized, tool, "frameworkId", 128, true)?
+            {
+                if fw.contains('/') || fw.contains('\\') || fw.contains("..") {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `frameworkId` 不可含路径分隔符或 `..`"
+                    )));
+                }
+                params["frameworkId"] = json!(fw);
+            }
+            if let Some(st) =
+                validate_optional_text_allow_empty(&normalized, tool, "shortTitle", 120, false)?
+            {
+                params["shortTitle"] = json!(st);
+            }
+            if let Some(premise) =
+                validate_optional_text_allow_empty(&normalized, tool, "premise", 4_000, false)?
+            {
+                params["premise"] = json!(premise);
+            }
+            if let Some(tw) = optional_int_in_range(&normalized, tool, "targetWords", 500, 500_000)?
+            {
+                params["targetWords"] = json!(tw);
+            }
+            if let Some(mode) = optional_enum_str(
+                &normalized,
+                tool,
+                "simulationMode",
+                &["event-driven", "free-emergence", "decision-tree", "hybrid"],
+            )? {
+                params["simulationMode"] = json!(mode);
+            }
+            if let Some(idea) =
+                validate_optional_text_allow_empty(&normalized, tool, "userIdea", 4_000, false)?
+            {
+                params["userIdea"] = json!(idea);
+            }
+            if let Some(sc) = optional_int_in_range(&normalized, tool, "sourceChapters", 1, 200)? {
+                params["sourceChapters"] = json!(sc);
+            }
+            if let Some(nodes) = normalized.get("nodes") {
+                if !nodes.is_array() {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `nodes` 必须是数组"
+                    )));
+                }
+                params["nodes"] = nodes.clone();
+            }
+            Ok(params)
+        })();
+        match build {
+            Ok(params) => bridge_call(
+                ctx,
+                StateQuery::new("steward-creative-write").with_params(params),
+            ),
+            Err(e) => Box::pin(async move { Err(e) }),
+        }
+    }
+}
+
+// ── 14. creative.upsert_style_engine (Project) ──────────────────────────────
+
+pub struct CreativeUpsertStyleEngineTool;
+
+impl McpTool for CreativeUpsertStyleEngineTool {
+    fn name(&self) -> &'static str {
+        "creative.upsert_style_engine"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM routine write: enable/disable a writing style preset (pass empty enableStyleId \"\" to clear active preset) or update style presets and typography/punctuation settings. Hidden from Reviewer."
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dialoguePunctuationStyle": { "type": "string", "maxLength": 64 },
+                "paragraphIndent": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "boolean" }] },
+                "quoteConvention": { "type": "string", "maxLength": 64 },
+                "stylePresetId": { "type": "string", "maxLength": 128 },
+                "styleName": { "type": "string", "maxLength": 200 },
+                "sourceBook": { "type": "string", "maxLength": 200 },
+                "profilePatch": { "type": "object" },
+                "enableStyleId": { "type": "string", "maxLength": 128, "description": "Style preset ID to enable, or empty string \"\" to deactivate the active style." }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        let tool = self.name();
+        let normalized = match normalize_strict_object_args(
+            args,
+            tool,
+            &[
+                "dialoguePunctuationStyle",
+                "paragraphIndent",
+                "quoteConvention",
+                "stylePresetId",
+                "styleName",
+                "sourceBook",
+                "profilePatch",
+                "enableStyleId",
+            ],
+            &[],
+        ) {
+            Ok(m) => Value::Object(m),
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let build = (|| -> Result<Value, ToolError> {
+            let mut params = json!({ "action": "update_style_config" });
+            let mut has_any = false;
+            // 注意：enableStyleId 允许空串 ""（语义为停用当前文风并置为 null），严禁拦截空串。
+            if let Some(id) =
+                validate_optional_text_allow_empty(&normalized, tool, "enableStyleId", 128, false)?
+            {
+                params["enableStyleId"] = json!(id);
+                has_any = true;
+            }
+            for (field, max_len) in [
+                ("dialoguePunctuationStyle", 64usize),
+                ("quoteConvention", 64usize),
+                ("stylePresetId", 128usize),
+                ("styleName", 200usize),
+                ("sourceBook", 200usize),
+            ] {
+                if let Some(v) =
+                    validate_optional_text_allow_empty(&normalized, tool, field, max_len, true)?
+                {
+                    params[field] = json!(v);
+                    has_any = true;
+                }
+            }
+            if let Some(pi) = normalized.get("paragraphIndent") {
+                match pi {
+                    Value::Bool(b) => {
+                        params["paragraphIndent"] = json!(b);
+                        has_any = true;
+                    }
+                    Value::String(s) if s.chars().count() <= 64 && !s.contains('\0') => {
+                        params["paragraphIndent"] = json!(s.trim());
+                        has_any = true;
+                    }
+                    _ => {
+                        return Err(ToolError::invalid_params(format!(
+                            "{tool}: `paragraphIndent` 必须是布尔值或不超过 64 字符的字符串"
+                        )));
+                    }
+                }
+            }
+            if let Some(pp) = normalized.get("profilePatch") {
+                if !pp.is_object() {
+                    return Err(ToolError::invalid_params(format!(
+                        "{tool}: `profilePatch` 必须是对象"
+                    )));
+                }
+                params["profilePatch"] = pp.clone();
+                has_any = true;
+            }
+            if !has_any {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: 至少需要提供一个样式或排版参数"
+                )));
+            }
+            Ok(params)
+        })();
+        match build {
+            Ok(params) => bridge_call(
+                ctx,
+                StateQuery::new("steward-creative-write").with_params(params),
+            ),
+            Err(e) => Box::pin(async move { Err(e) }),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "steward_review_creative_w3c5_tests.rs"]
 mod w3c5_tests;

@@ -765,9 +765,19 @@ async function handleUpsertSimulationFramework(
   const framework: StoryFramework = {
     id: frameworkId,
     title,
+    ...(asString(params.shortTitle) !== undefined
+      ? { shortTitle: asString(params.shortTitle) }
+      : existing?.shortTitle !== undefined
+        ? { shortTitle: existing.shortTitle }
+        : {}),
     premise: asString(params.premise) ?? existing?.premise ?? title,
     targetWords: asNumber(params.targetWords) ?? existing?.targetWords ?? 3000,
     simulationMode: normalizeSimulationMode(params.simulationMode ?? existing?.simulationMode),
+    ...(asString(params.userIdea) !== undefined
+      ? { userIdea: asString(params.userIdea) }
+      : existing?.userIdea !== undefined
+        ? { userIdea: existing.userIdea }
+        : {}),
     sourceChapters: asNumber(params.sourceChapters) ?? existing?.sourceChapters ?? 10,
     nodes: nodes.length > 0 ? nodes : (existing?.nodes ?? []),
     createdAt: existing?.createdAt ?? new Date().toISOString(),
@@ -963,6 +973,8 @@ export function createResearchCreativeStudioTool(
       title: { type: "string", description: "拆文作品/推演框架/技能名称" },
       rawText: { type: "string", description: "拆文切章或市场雷达导入原文" },
       frameworkId: { type: "string", description: "故事模拟框架 ID" },
+      shortTitle: { type: "string", description: "故事模拟简短标题（不超过 10 字）" },
+      userIdea: { type: "string", description: "故事模拟原始创意想法" },
       premise: { type: "string", description: "故事模拟核心前提" },
       simulationMode: {
         type: "string",

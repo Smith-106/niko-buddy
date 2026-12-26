@@ -523,3 +523,48 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         session::ToolNamingStyle::Dot
     );
 }
+
+#[test]
+fn wave_b_auth_diagnostics_caps_at_20_masks_token_and_clears_backoff() {
+    let limiter = RateLimiter::default_policy();
+    let now = Instant::now();
+    for i in 0..25u32 {
+        let retry = if i >= 20 { 30 } else { 0 };
+        limiter.record_auth_event(
+            401,
+            "invalid_token",
+            &format!("bucket-{i}"),
+            "deadbeef",
+            "WaveBTestAgent/1.0",
+            retry,
+        );
+    }
+    let snap = limiter.diagnostics_snapshot(now);
+    assert_eq!(
+        snap.events.len(),
+        20,
+        "diagnostics ring buffer must cap at 20"
+    );
+    assert!(snap
+        .events
+        .iter()
+        .all(|e| e.token_fingerprint == "deadbeef" && e.user_agent == "WaveBTestAgent/1.0"));
+    assert_eq!(
+        snap.events[0].bucket, "bucket-24",
+        "latest event must be first"
+    );
+
+    for _ in 0..AUTH_FAIL_BACKOFF_THRESHOLD {
+        let _ = limiter.record_auth_failure_for_bucket("ext:global", now);
+    }
+    let snap_backoff = limiter.diagnostics_snapshot(now);
+    assert!(snap_backoff.active_backoff_buckets >= 1);
+    assert!(snap_backoff.max_retry_after_secs >= 1);
+
+    let cleared = limiter.clear_auth_backoffs();
+    assert!(cleared.cleared_buckets >= 1);
+    assert_eq!(cleared.cleared_events, 20);
+    let snap_after = limiter.diagnostics_snapshot(now);
+    assert_eq!(snap_after.active_backoff_buckets, 0);
+    assert!(snap_after.events.is_empty());
+}
