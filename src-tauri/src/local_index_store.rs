@@ -271,7 +271,8 @@ pub fn resolve_local_index_base() -> Option<PathBuf> {
     }
     #[cfg(test)]
     {
-        if let Some(override_opt) = TEST_LOCAL_INDEX_ROOT_OVERRIDE.with(|cell| cell.borrow().clone())
+        if let Some(override_opt) =
+            TEST_LOCAL_INDEX_ROOT_OVERRIDE.with(|cell| cell.borrow().clone())
         {
             return override_opt;
         }

@@ -20,10 +20,26 @@ import { ThrillDashboard } from "./thrill-dashboard"
 import { TechniquePanel } from "./technique-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 
-// Odyssey FIX：echarts 真实例在 jsdom 无 canvas 会崩，图表分区标题断言需要可解析的实例
+// Odyssey FIX：echarts 真实例在 jsdom 无 canvas 会崩，图表分区标题断言需要可解析的实例；
+// 同步 mock echarts 子模块，避免 React.lazy(() => import("./thrill-echarts")) 在并发单测高负载下
+// 动态加载完整 node_modules/echarts 与 zrender 触发 findByText 10s 超时。
 vi.mock("echarts/core", () => ({
   use: () => {},
   init: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
+}))
+vi.mock("echarts/charts", () => ({
+  BarChart: {},
+  LineChart: {},
+  RadarChart: {},
+}))
+vi.mock("echarts/components", () => ({
+  GridComponent: {},
+  LegendComponent: {},
+  RadarComponent: {},
+  TooltipComponent: {},
+}))
+vi.mock("echarts/renderers", () => ({
+  CanvasRenderer: {},
 }))
 import type { ArcProgressionInput, ArcProgressionResult, ThrillQuantifierResult, CompiledTechniqueRegistry } from "@/lib/novel/review"
 
