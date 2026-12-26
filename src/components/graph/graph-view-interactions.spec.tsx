@@ -1525,6 +1525,11 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     })
     expect(mocks.toastInfo).toHaveBeenCalled()
     expect(mocks.toastSuccess).toHaveBeenCalled()
+    await waitFor(() => {
+      expect(mocks.buildWikiGraph).toHaveBeenCalledTimes(2)
+      expect(mocks.findSurprisingConnections).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
+    })
 
     // Non-novel mode + document displayMode (hides search/frosted/rightWorkbench)
     mocks.state.novelMode = false
@@ -1563,6 +1568,9 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
       ;(captured.stage?.onSaveNodeEdit as () => void)()
     })
     await waitFor(() => {
+      expect(mocks.buildWikiGraph).toHaveBeenCalledTimes(2)
+      expect(mocks.findSurprisingConnections).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
       expect(captured.stage?.editStatus).toBe("graph.savedRealProfile")
     })
 
@@ -1664,6 +1672,7 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     fireEvent.click(screen.getByText("graph.editRealProfilePage"))
     await waitFor(() => {
       expect(mocks.state.setActiveView).toHaveBeenCalledWith("sources")
+      expect(screen.queryByText("graph.editRealProfilePage")).toBeNull()
     })
 
     // Action 2b: open profile page — new file with dir
@@ -1677,6 +1686,8 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     await waitFor(() => {
       expect(mocks.writeFileAtomic).toHaveBeenCalled()
       expect(mocks.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+      expect(mocks.buildWikiGraph).toHaveBeenCalledTimes(2)
+      expect(mocks.findSurprisingConnections).toHaveBeenCalledTimes(2)
       expect(screen.queryByText("graph.editRealProfilePage")).toBeNull()
       expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
     })
@@ -1697,6 +1708,8 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     await waitFor(() => {
       expect(mocks.writeFileAtomic).toHaveBeenCalledWith("flat.md", "# Flat")
       expect(mocks.state.bumpDataVersion).toHaveBeenCalledTimes(2)
+      expect(mocks.buildWikiGraph).toHaveBeenCalledTimes(3)
+      expect(mocks.findSurprisingConnections).toHaveBeenCalledTimes(3)
       expect(screen.queryByText("graph.editRealProfilePage")).toBeNull()
       expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
     })
