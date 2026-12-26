@@ -142,6 +142,15 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     ))
 }
 
+/// 分配本机空闲临时回环端口，避免单测硬绑定默认 45871 与宿主机运行中的桌面端冲突。
+fn pick_ephemeral_test_port() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral test port");
+    listener
+        .local_addr()
+        .expect("ephemeral test port local_addr")
+        .port()
+}
+
 fn test_tokens(prefix: &str) -> auth::ProfileTokens {
     auth::ProfileTokens {
         writer_sub: format!("{prefix}-writer-sub-token-0001"),
@@ -307,11 +316,14 @@ fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
     assert!(bad.as_str().unwrap_or_default().contains("未知 scope"));
 
     // 缺省启动 = read；同 scope 幂等返回；换 scope（含 settings / auto / full）原地热切换不踢掉在线会话
+    let test_port = pick_ephemeral_test_port();
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(test_port);
     let port1 = invoke_ipc_json(&win, "mcp_server_start", json!({}))
         .expect("start default read")
         .as_u64()
         .expect("port u64");
-    assert_eq!(port1, u64::from(DEFAULT_PORT));
+    assert_eq!(port1, u64::from(test_port));
     let port2 = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
         .expect("idempotent start read")
         .as_u64()
@@ -328,7 +340,7 @@ fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
             .expect("in-place scope update")
             .as_u64()
             .expect("port u64");
-        assert_eq!(port_next, u64::from(DEFAULT_PORT));
+        assert_eq!(port_next, u64::from(test_port));
         let st = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status running");
         assert_eq!(st["scope"], next_scope);
         let kept_sessions = st["sessions"].as_array().expect("sessions array");
@@ -342,7 +354,7 @@ fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
 
     let running = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status running");
     assert_eq!(running["running"], true);
-    assert_eq!(running["port"], DEFAULT_PORT);
+    assert_eq!(running["port"], test_port);
     assert_eq!(running["scope"], "settings");
 
     // 未知会话授权/吊销报错
@@ -450,6 +462,9 @@ fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
     let _stop = ServerStopGuard {
         app: app.handle().clone(),
     };
+    let test_port = pick_ephemeral_test_port();
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(test_port);
 
     // Branch A: Ok(false) — 无既有 mcp_config.json
     vault_put_secret(
@@ -459,7 +474,7 @@ fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
     .expect("seed legacy a");
     let p_a = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
         .expect("migrate branch a");
-    assert_eq!(p_a, DEFAULT_PORT);
+    assert_eq!(p_a, test_port);
     invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop a");
 
     // Branch B: Ok(true) — 既有 niko-buddy 配置需要同步
@@ -480,7 +495,7 @@ fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
         serde_json::to_string_pretty(&json!({
             "mcpServers": {
                 "niko-buddy": {
-                    "serverUrl": format!("http://127.0.0.1:{DEFAULT_PORT}/mcp?profile=reviewer"),
+                    "serverUrl": format!("http://127.0.0.1:{test_port}/mcp?profile=reviewer"),
                     "headers": { "Authorization": "Bearer legacy-token-branch-b" }
                 }
             }
@@ -490,7 +505,7 @@ fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
     .expect("write cfg");
     let p_b = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "project" }))
         .expect("migrate branch b");
-    assert_eq!(p_b, DEFAULT_PORT);
+    assert_eq!(p_b, test_port);
     invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop b");
 
     // Branch C: Err — 迁移成功但无法解析 HOME 导致同步告警
@@ -503,7 +518,7 @@ fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
     home.unset_home();
     let p_c = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
         .expect("migrate branch c still starts");
-    assert_eq!(p_c, DEFAULT_PORT);
+    assert_eq!(p_c, test_port);
     home.restore_temp_home();
     invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop c");
 }
@@ -1353,6 +1368,8 @@ fn mcp_server_commands_propagate_vault_errors() {
     let _stop = ServerStopGuard {
         app: app.handle().clone(),
     };
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(pick_ephemeral_test_port());
 
     invoke_ipc_json(&win, "mcp_server_start", json!({})).expect("start server");
     drop(vault_stub);
@@ -1381,16 +1398,19 @@ fn w3c10_mcp_server_start_and_rotate_fail_when_default_port_occupied() {
     let _gate = global_test_serial();
     let _vault_serial = crate::credential_vault::vault_test_serial();
     let _vault = VaultStubGuard::install();
-    let _blocker =
-        std::net::TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).expect("bind DEFAULT_PORT");
+    let _home = EnvHomeGuard::with_temp_home("w3c10-occupied");
+    let blocker = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind occupied test port");
+    let occupied_port = blocker.local_addr().expect("occupied test port").port();
     let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
     let _stop = ServerStopGuard {
         app: app.handle().clone(),
     };
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(occupied_port);
 
-    // L78: mcp_server_start fails after bind retries when DEFAULT_PORT is occupied.
+    // L78: mcp_server_start fails after bind retries when configured port is occupied.
     let start_err = invoke_ipc_json(&win, "mcp_server_start", json!({}))
-        .expect_err("start must fail when DEFAULT_PORT is occupied");
+        .expect_err("start must fail when configured port is occupied");
     assert!(
         start_err
             .as_str()
@@ -1399,7 +1419,7 @@ fn w3c10_mcp_server_start_and_rotate_fail_when_default_port_occupied() {
         "{start_err}"
     );
 
-    // In-place token rotation swaps tokens on the running server without rebinding DEFAULT_PORT.
+    // In-place token rotation swaps tokens on the running server without rebinding occupied port.
     let temp_server = tauri::async_runtime::block_on(start_headless_for_test(
         test_tokens("w3c10-rot"),
         session::SessionScope::Read,
@@ -1407,10 +1427,11 @@ fn w3c10_mcp_server_start_and_rotate_fail_when_default_port_occupied() {
     .expect("start temp port-0 server");
     app.state::<McpServerHandle>().replace(Some(temp_server));
     let rotated = invoke_ipc_json(&win, "mcp_server_rotate_token", json!({}))
-        .expect("in-place token rotation must succeed without rebinding DEFAULT_PORT");
+        .expect("in-place token rotation must succeed without rebinding occupied port");
     assert_eq!(rotated["configured"], json!(true));
     assert_eq!(rotated["graceWindowSeconds"], json!(60));
     app.state::<McpServerHandle>().stop();
+    drop(blocker);
 }
 
 #[test]
@@ -1444,10 +1465,15 @@ fn g23_mcp_clipper_commands_token_isolation_rotation_and_allowlist_via_mock_ipc(
     let _vault_serial = crate::credential_vault::vault_test_serial();
     let vault_guard = VaultStubGuard::install();
     let _home = EnvHomeGuard::with_temp_home("clipper-ipc");
-    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let (app, win, app_data_dir) =
+        build_mcp_mock_app_with_isolated_data_dir(Duration::from_secs(2), "clipper-ipc");
+    let _dir_cleanup = DirCleanup(app_data_dir);
     let _stop = ServerStopGuard {
         app: app.handle().clone(),
     };
+    let test_port = pick_ephemeral_test_port();
+    app.state::<McpServerHandle>()
+        .set_configured_port_memory(test_port);
 
     // 1. 启动前未配置 Clipper 令牌
     let before = invoke_ipc_json(&win, "mcp_clipper_token_status", json!({}))
@@ -1459,7 +1485,7 @@ fn g23_mcp_clipper_commands_token_isolation_rotation_and_allowlist_via_mock_ipc(
         .expect("start mcp server")
         .as_u64()
         .expect("port");
-    assert_eq!(port, u64::from(DEFAULT_PORT));
+    assert_eq!(port, u64::from(test_port));
 
     let after = invoke_ipc_json(&win, "mcp_clipper_token_status", json!({}))
         .expect("clipper token status after start");
@@ -1990,8 +2016,18 @@ fn autostart_control_backend_and_clipper_error_branches_are_covered() {
     // 1. Bare mock apps missing managed states exercise all guard branches of
     //    `autostart_from_startup_config`, `AppHandleMcpControlBackend`, and
     //    `mcp_clipper_allowed_extensions_get` without `McpServerHandle`.
+    let bare_dir = unique_temp_dir("ctrl-edge-bare");
+    std::fs::create_dir_all(&bare_dir).expect("create isolated bare app_data_dir");
+    let _bare_cleanup = DirCleanup(bare_dir.clone());
+    let mut bare_ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    bare_ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.ctrledgebare.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    bare_ctx.config_mut().app.app_directories_override =
+        Some(tauri::utils::config::AppDirectoriesOverride::Root(bare_dir));
     let bare_app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .build(bare_ctx)
         .expect("bare app");
     let handle_only_app = tauri::test::mock_builder()
         .manage(McpServerHandle::default())
