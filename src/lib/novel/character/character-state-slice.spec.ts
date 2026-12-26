@@ -95,4 +95,83 @@ describe("character-state-slice Wave A time slicing", () => {
     expect(sliced.filteredFutureCount).toBe(1)
     expect(sliced.store.characters.map((c) => c.characterName)).toEqual(["旧角色"])
   })
+
+  it("clones cultivation milestones, preserves alive/death flags, and handles legacy fallback branches", () => {
+    const withCult = makeCharacter({
+      lastUpdatedChapter: 3,
+      isAlive: false,
+      deathChapter: 3,
+      cultivation: {
+        realm: "筑基",
+        stage: "中期",
+        milestones: [{ chapter: 2, realm: "筑基", note: "破境" }],
+      },
+    })
+    const recorded = recordCharacterStateChapterSnapshot(undefined, withCult, 3, {
+      pruneFutureAfterChapter: 3,
+    })
+    expect(recorded.state.cultivation?.milestones).toEqual([{ chapter: 2, realm: "筑基", note: "破境" }])
+    expect(recorded.state.isAlive).toBe(false)
+    expect(recorded.state.deathChapter).toBe(3)
+
+    // 没有快照的旧角色，chapter <= cutoff 时保留；prune <= cutoff 时原样返回
+    const legacy = makeCharacter({ lastUpdatedChapter: 2 })
+    expect(resolveCharacterStateAsOf(legacy, 5)).toBe(legacy)
+    expect(resolveCharacterStateAsOf(legacy, 1)).toBeNull()
+    expect(pruneCharacterStateFutureSnapshots(legacy, 5).state).toBe(legacy)
+  })
+
+  it("Wave A Batch 3: empty ordered snapshots after prune, cultivation without milestones, and snapshot fallbacks", () => {
+    const emptyAfterPrune = recordCharacterStateChapterSnapshot(
+      undefined,
+      makeCharacter({ lastUpdatedChapter: 2 }),
+      2,
+      { pruneFutureAfterChapter: 0 },
+    )
+    expect(emptyAfterPrune.prunedSnapshots).toBe(1)
+    expect(emptyAfterPrune.state.chapterSnapshots).toBeUndefined()
+
+    const cultNoMilestones = makeCharacter({
+      lastUpdatedChapter: 4,
+      cultivation: { realm: "炼气", stage: "圆满" },
+    })
+    const recCult = recordCharacterStateChapterSnapshot(undefined, cultNoMilestones, 4)
+    expect(recCult.state.cultivation?.realm).toBe("炼气")
+    expect(recCult.state.cultivation?.milestones).toBeUndefined()
+
+    const preloaded = makeCharacter({
+      lastUpdatedChapter: 1,
+      lastUpdatedAt: "2026-12-01T00:00:00Z",
+      chapterSnapshots: {
+        "0": {
+          chapterNumber: 0,
+          currentLocation: "非法",
+          status: "异常",
+          equipment: [],
+          abilities: [],
+        },
+        "2": {
+          chapterNumber: 2,
+          currentLocation: "谷底",
+          status: "潜伏",
+          equipment: ["匕首"],
+          abilities: [],
+        },
+      },
+    })
+    const merged = recordCharacterStateChapterSnapshot(
+      undefined,
+      { ...preloaded, currentLocation: "山巅", lastUpdatedChapter: 1 },
+      1,
+    )
+    expect(merged.state.currentLocation).toBe("谷底")
+    expect(merged.state.lastUpdatedAt).toBe("2026-12-01T00:00:00Z")
+
+    const emptyUpdatedAt = recordCharacterStateChapterSnapshot(
+      undefined,
+      makeCharacter({ lastUpdatedAt: "", lastUpdatedChapter: 2 }),
+      2,
+    )
+    expect(emptyUpdatedAt.state.chapterSnapshots?.["2"]?.updatedAt).toBeUndefined()
+  })
 })

@@ -15,7 +15,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { listBindableNovelCharacters } from "./bindable-characters"
+import { invalidateBindableCharactersCache, listBindableNovelCharacters } from "./bindable-characters"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "../host-port"
 
 function mdNode(name: string, path: string) {
@@ -443,5 +443,131 @@ describe("bindable-characters listBindableNovelCharacters", () => {
     expect(names).toContain("沈舟")
     expect(names).toContain("顾长夜")
     expect(names.some((n) => n.startsWith("一、") || n.startsWith("二、") || n.startsWith("三、") || n.includes("S 级"))).toBe(false)
+  })
+
+  it("Wave A: handles archived outline fallback, non-character tables, placeholders, and table-only outlines", async () => {
+    fsMocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p.endsWith("/wiki/entities")) return []
+      if (p.endsWith("/wiki/outlines")) {
+        return [mdNode("archive/人物旧版.md", "/novel/wiki/outlines/archive/人物旧版.md")]
+      }
+      return []
+    })
+    fsMocks.readFile.mockResolvedValue(
+      [
+        "---",
+        "title: 人物总览",
+        "---",
+        "| 章节 | 地点 |",
+        "| --- | --- |",
+        "| 第1章 | 青云山 |",
+        "",
+        "| 姓名 | 备注 |",
+        "| --- | --- |",
+        "| 待定 | 占位 |",
+        "| **陆离**（少年） | 主角 |",
+        "| 这是一个带句号的说明。 | 非人名 |",
+        "",
+        "非表格结尾",
+      ].join("\n"),
+    )
+    const names = await listBindableNovelCharacters("/novel")
+    expect(names).toEqual(["陆离"])
+  })
+
+  it("Wave A Batch 3: cache invalidation, path mismatch, TTL expiry, extension fallback, table edges & heading levels", async () => {
+    invalidateBindableCharactersCache()
+
+    // 1. 活跃项目路径不匹配时跳过缓存；缓存过期后重新扫描
+    let fakeNow = 100_000
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow)
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({
+          project: { path: "/other-project" },
+          dataVersion: 1,
+        }),
+        setState: vi.fn(),
+      } as never,
+    })
+    try {
+      fsMocks.listDirectory.mockImplementation(async (p: string) => {
+        if (p.endsWith("/wiki/entities")) {
+          return [mdNode("无标题角色.md", "/novel/wiki/entities/无标题角色.md")]
+        }
+        return []
+      })
+      fsMocks.readFile.mockResolvedValue("---\ntype: entity\ntags: [character]\n---\n无一级标题正文")
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["无标题角色"])
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["无标题角色"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(2)
+
+      // 切换回匹配项目验证单路径失效与 TTL 过期
+      registerNovelHostPorts({
+        wikiStore: {
+          getState: () => ({
+            project: { path: "/novel" },
+            dataVersion: 7,
+          }),
+          setState: vi.fn(),
+        } as never,
+      })
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["无标题角色"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(3)
+      invalidateBindableCharactersCache("/novel/")
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["无标题角色"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(4)
+      fakeNow += 60_000
+      expect(await listBindableNovelCharacters("/novel")).toEqual(["无标题角色"])
+      expect(fsMocks.readFile).toHaveBeenCalledTimes(5)
+    } finally {
+      nowSpy.mockRestore()
+      resetNovelHostPortsForTest()
+      invalidateBindableCharactersCache()
+    }
+
+    // 2. 正式大纲与归档大纲并存时优先仅扫正式大纲；表格短行、末尾结束与全分组标题回退
+    fsMocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p.endsWith("/wiki/entities")) return []
+      if (p.endsWith("/wiki/outlines")) {
+        return [
+          mdNode("archive/人物旧版.md", "/novel/wiki/outlines/archive/人物旧版.md"),
+          mdNode("人物-分组.md", "/novel/wiki/outlines/人物-分组.md"),
+          mdNode("人物-短表.md", "/novel/wiki/outlines/人物-短表.md"),
+          mdNode("人物-层级.md", "/novel/wiki/outlines/人物-层级.md"),
+        ]
+      }
+      return []
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("人物旧版.md")) return "---\noutline_category: characters\n---\n## 归档旧角色"
+      if (p.endsWith("人物-分组.md")) return "---\ntitle: 人物总览\noutline_category: characters\n---\n## 一、总览\n## 二、附录"
+      if (p.endsWith("人物-短表.md")) {
+        return [
+          "---",
+          "outline_category: characters",
+          "---",
+          "| 备注 | 姓名 |",
+          "| --- | --- |",
+          "| 缺失姓名列 |",
+          "| 有效行 | 楚河 |",
+        ].join("\n")
+      }
+      if (p.endsWith("人物-层级.md")) {
+        return [
+          "---",
+          "outline_category: characters",
+          "---",
+          "## 一、主角组",
+          "## 二、配角组",
+          "### 谢危",
+          "### 姜雪宁",
+        ].join("\n")
+      }
+      return ""
+    })
+    const names = await listBindableNovelCharacters("/novel")
+    expect(names).toEqual(["楚河", "姜雪宁", "谢危"])
+    expect(names).not.toContain("归档旧角色")
   })
 })

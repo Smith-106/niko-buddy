@@ -5,7 +5,7 @@ import type { FileNode } from "@/types/wiki"
 import { acceptDraftAndIngest } from "./accept-draft-with-ingest"
 import { ingestChapter } from "./chapter-ingest"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
-import { acceptChapterDraft, acceptChapterDraftWithLifecycle, archiveStaleChapterDrafts, computeBaseSnapshotId, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, listChapterDraftSummaries, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, recoverInterruptedDrafts, writeDraft, type DraftManagerDeps } from "./draft-manager"
+import { acceptChapterDraft, acceptChapterDraftWithLifecycle, archiveStaleChapterDrafts, computeBaseSnapshotId, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, listChapterDraftSummaries, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, recoverInterruptedDrafts, writeDraft, type DraftManagerDeps } from "./draft-manager"
 
 vi.mock("./chapter-ingest", () => ({ ingestChapter: vi.fn() }))
 
@@ -1775,5 +1775,53 @@ describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
     expect(report.keptIds).toContain("draft_ch2")
     expect(files.get("C:/book/.qm-drafts/draft_old.md")).toContain("status: failed")
     expect(files.get("C:/book/.qm-drafts/draft_new.md")).toContain("status: draft")
+  })
+
+  it("Wave A: archiveStaleChapterDrafts handles empty project, skipped statuses, targetKey filter, tie-break, and invalid keep count", async () => {
+    const { files, deps } = memoryDeps()
+    await expect(archiveStaleChapterDrafts("", undefined, deps)).rejects.toThrow("没有项目")
+
+    files.set(
+      "C:/book/.qm-drafts/d_saved.md",
+      "---\ndraft_id: d_saved\nchapter_name: 第01章\nstatus: saved\ncreated_at: 500\n---\n\n已保存",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_tie_r1.md",
+      "---\ndraft_id: d_tie_r1\nchapter_name: 第01章\nstatus: draft\ncreated_at: 100\nrevision_round: 1\n---\n\n轮1",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_tie_r3.md",
+      "---\ndraft_id: d_tie_r3\nchapter_name: 第01章\nstatus: draft\ncreated_at: 100\nrevision_round: 3\n---\n\n轮3",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_other_ch.md",
+      "---\ndraft_id: d_other_ch\nchapter_name: 第02章\nstatus: draft\ncreated_at: 100\n---\n\n二章",
+    )
+
+    const report = await archiveStaleChapterDrafts(
+      "C:/book",
+      {
+        keepLatestPerChapter: Number.NaN,
+        targetKey: externalDraftTargetKey("C:/book", "第01章"),
+      },
+      deps,
+    )
+    expect(report.archivedIds).toEqual(["d_tie_r1"])
+    expect(report.keptIds).toEqual(["d_tie_r3"])
+    expect(report.skippedIds).toContain("d_saved")
+    expect(report.skippedIds).toContain("d_other_ch")
+
+    // 同 createdAt 且一份缺少 revision_round（覆盖 ?? 0 与省略 options 分支）
+    files.set(
+      "C:/book/.qm-drafts/d_tie_none.md",
+      "---\ndraft_id: d_tie_none\nchapter_name: 第03章\nstatus: draft\ncreated_at: 300\n---\n\n无轮次",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_tie_round2.md",
+      "---\ndraft_id: d_tie_round2\nchapter_name: 第03章\nstatus: draft\ncreated_at: 300\nrevision_round: 2\n---\n\n轮2",
+    )
+    const defaultOptReport = await archiveStaleChapterDrafts("C:/book", undefined, deps)
+    expect(defaultOptReport.archivedIds).toContain("d_tie_none")
+    expect(defaultOptReport.keptIds).toContain("d_tie_round2")
   })
 })

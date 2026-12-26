@@ -111,5 +111,70 @@ describe("Wave A evaluateRevisionFuse", () => {
     })
     expect(regression.trajectory).toBe("score_regression_loop")
     expect(regression.tripped).toBe(true)
+
+    const regressionBelowBase = evaluateRevisionFuse({
+      currentRound: 3,
+      configuredBaseLimit: 8,
+      extensionRounds: -2,
+      history: [
+        { round: 2, p0Passed: true, overallScore: 8.6 },
+        { round: 3, p0Passed: true, overallScore: 8.1 },
+      ],
+    })
+    expect(regressionBelowBase.trajectory).toBe("score_regression_loop")
+    expect(regressionBelowBase.extensionRounds).toBe(0)
+    expect(regressionBelowBase.tripped).toBe(false)
+
+    const stagnantEarly = evaluateRevisionFuse({
+      currentRound: 3,
+      configuredBaseLimit: 8,
+      history: [
+        { round: 1, p0Passed: false },
+        { round: 2, p0Passed: false },
+        { round: 3, p0Passed: false },
+      ],
+    })
+    expect(stagnantEarly.trajectory).toBe("p0_stagnation_loop")
+    expect(stagnantEarly.tripped).toBe(false)
+
+    const noScoreFlat = evaluateRevisionFuse({
+      currentRound: 2,
+      configuredBaseLimit: 5,
+      history: [
+        { round: 1, p0Passed: true },
+        { round: 2, p0Passed: true },
+      ],
+    })
+    expect(noScoreFlat.trajectory).toBe("insufficient_history")
+    expect(noScoreFlat.tripped).toBe(false)
+
+    const regressionWithExtension = evaluateRevisionFuse({
+      currentRound: 6,
+      configuredBaseLimit: 5,
+      extensionRounds: 5,
+      history: [
+        { round: 4, p0Passed: true, overallScore: 8.5 },
+        { round: 5, p0Passed: true, overallScore: 7.8 },
+      ],
+    })
+    expect(regressionWithExtension.trajectory).toBe("score_regression_loop")
+    expect(regressionWithExtension.effectiveLimit).toBe(10)
+    expect(regressionWithExtension.tripped).toBe(true)
+
+    const flatScores = evaluateRevisionFuse({
+      currentRound: 4,
+      configuredBaseLimit: 5,
+      history: [
+        { round: 3, p0Passed: true, overallScore: 8.0 },
+        { round: 4, p0Passed: true, overallScore: 8.0 },
+      ],
+    })
+    expect(flatScores.trajectory).toBe("insufficient_history")
+    expect(flatScores.tripped).toBe(false)
+
+    const noHistoryDefault = evaluateRevisionFuse({ currentRound: 1 })
+    expect(noHistoryDefault.baseLimit).toBe(HARD_FUSE_LIMIT)
+    expect(noHistoryDefault.extensionRounds).toBe(0)
+    expect(noHistoryDefault.tripped).toBe(false)
   })
 })

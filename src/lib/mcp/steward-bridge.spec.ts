@@ -540,4 +540,61 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     expect(navResp.ok).toBe(true)
     expect(onDraftWritten).toHaveBeenCalledTimes(1)
   })
+
+  it("Wave A: annotates primary vs archived outline sources on steward-world-read list_sources", async () => {
+    const annotated = await runStewardBridgeRequest(
+      "steward-world-read",
+      "/book/demo",
+      { action: "list_sources" },
+      {
+        createStewardTools: () =>
+          makeStubTools(() => ({
+            ok: true,
+            buckets: {
+              "wiki/outlines": [
+                "wiki/outlines/总大纲.md",
+                "wiki/outlines/archive/旧大纲.md",
+                "wiki/outlines/outline.backup.md",
+                123,
+              ],
+            },
+          })),
+      },
+    ) as {
+      primaryOutlineFiles: string[]
+      archivedOutlineFiles: string[]
+      archivedOutlineCount: number
+    }
+    expect(annotated.primaryOutlineFiles).toEqual(["wiki/outlines/总大纲.md"])
+    expect(annotated.archivedOutlineFiles).toEqual([
+      "wiki/outlines/archive/旧大纲.md",
+      "wiki/outlines/outline.backup.md",
+    ])
+    expect(annotated.archivedOutlineCount).toBe(2)
+
+    // 覆盖 buckets 缺失、wiki/outlines 非数组、parsed 非对象原样返回分支
+    const noBuckets = await runStewardBridgeRequest(
+      "steward-world-read",
+      "/book/demo",
+      { action: "list_sources" },
+      { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+    ) as Record<string, unknown>
+    expect(noBuckets.primaryOutlineFiles).toBeUndefined()
+
+    const badOutlines = await runStewardBridgeRequest(
+      "steward-world-read",
+      "/book/demo",
+      { action: "list_sources" },
+      { createStewardTools: () => makeStubTools(() => ({ ok: true, buckets: { "wiki/outlines": "bad" } })) },
+    ) as Record<string, unknown>
+    expect(badOutlines.primaryOutlineFiles).toBeUndefined()
+
+    const arrOut = await runStewardBridgeRequest(
+      "steward-world-read",
+      "/book/demo",
+      { action: "list_sources" },
+      { createStewardTools: () => makeStubTools(() => ["raw"]) },
+    )
+    expect(arrOut).toEqual(["raw"])
+  })
 })

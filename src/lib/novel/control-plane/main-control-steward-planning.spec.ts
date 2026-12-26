@@ -1425,4 +1425,138 @@ describe("main-control-steward-planning · Wave A 扩展筛选分页与时间切
     expect(out.characters[0]?.lastUpdatedChapter).toBe(2)
     expect(out.resources[0]?.currentBalance).toBe(20)
   })
+
+  it("Wave A 覆盖 string 数字参数、仅裁剪资源未来态与 list_scene_beats 全分页/错误分支", async () => {
+    const tool = createPlanningStudioTool("/proj", "high_autonomy")
+
+    // 1. inspect_state_ledger 字符串 asOfChapter
+    hoisted.loadCharacterStates.mockResolvedValueOnce({ lastUpdated: "2026-12-12", characters: [] })
+    hoisted.loadResourceLedger.mockResolvedValueOnce({ lastUpdated: "2026-12-12", entries: [] })
+    hoisted.loadForeshadowingTracker.mockResolvedValueOnce({ lastUpdated: "2026-12-12", items: [] })
+    const ledgerOut = JSON.parse(await tool.execute({ action: "inspect_state_ledger", asOfChapter: "3" })) as {
+      ok: boolean
+      asOfChapter: number
+    }
+    expect(ledgerOut.ok).toBe(true)
+    expect(ledgerOut.asOfChapter).toBe(3)
+
+    // 2. upsert_character_state 不传 itemName，仅传入 pruneFutureAfterChapter + canonicalKey 裁剪未来资源态
+    hoisted.loadCharacterStates.mockResolvedValueOnce({ lastUpdated: "2026-12-12", characters: [] })
+    hoisted.loadResourceLedger.mockResolvedValueOnce({
+      lastUpdated: "2026-12-12",
+      entries: [
+        {
+          item: "银票",
+          canonicalKey: "silvernote",
+          currentHolder: "王府",
+          acquiredChapter: 1,
+          currentBalance: 500,
+          chapterBalances: {
+            "2": { chapterNumber: 2, balance: 100, holder: "林舟" },
+            "9": { chapterNumber: 9, balance: 500, holder: "王府" },
+          },
+          transferHistory: [
+            { fromChapter: 2, fromHolder: "", toHolder: "林舟", kind: "gain", stockBalance: 100 },
+            { fromChapter: 9, fromHolder: "林舟", toHolder: "王府", kind: "transfer", stockBalance: 500 },
+          ],
+        },
+      ],
+    })
+    const pruneOut = JSON.parse(
+      await tool.execute({
+        action: "upsert_character_state",
+        characterName: "林舟",
+        chapterNumber: 3,
+        canonicalKey: "silver_note",
+        pruneFutureAfterChapter: 3,
+      }),
+    ) as { ok: boolean; prunedFutureResources: number }
+    expect(pruneOut.ok).toBe(true)
+    expect(pruneOut.prunedFutureResources).toBeGreaterThan(0)
+    expect(hoisted.saveResourceLedger).toHaveBeenCalled()
+
+    // 3. list_scene_beats：string offset/limit、volume/fromChapter/toChapter/summaryOnly、hasMore 分页及 fromChapter > toChapter 报错
+    hoisted.loadOutlineModel.mockResolvedValue({
+      model: makeOutlineModel([
+        makeChapter(1, { volume: 1, sceneBeats: [makeBeat({ id: "s1", title: "序" })] }),
+        makeChapter(2, { volume: 1, sceneBeats: [makeBeat({ id: "s2", title: "起" })] }),
+        makeChapter(3, { volume: 2, sceneBeats: [makeBeat({ id: "s3", title: "承" })] }),
+      ]),
+      diagnostics: [],
+    } as never)
+    const pageOut = JSON.parse(
+      await tool.execute({
+        action: "list_scene_beats",
+        volume: 1,
+        fromChapter: "1",
+        toChapter: "2",
+        summaryOnly: true,
+        offset: "0",
+        limit: "1",
+      }),
+    ) as {
+      ok: boolean
+      pagination: { hasMore: boolean; nextOffset: number | null }
+      chapters: Array<{ chapter: number; beats?: unknown }>
+    }
+    expect(pageOut.ok).toBe(true)
+    expect(pageOut.pagination.hasMore).toBe(true)
+    expect(pageOut.pagination.nextOffset).toBe(1)
+    expect(pageOut.chapters).toHaveLength(1)
+    expect(pageOut.chapters[0]?.beats).toBeUndefined()
+
+    const badRange = await tool.execute({
+      action: "list_scene_beats",
+      fromChapter: 5,
+      toChapter: 2,
+    })
+    expect(badRange).toContain("参数冲突")
+
+    // 4. inspect_state_ledger：dedupeCanonical=false 且无 asOfChapter（命中 asOfChapter ?? null）
+    hoisted.loadCharacterStates.mockResolvedValueOnce({ lastUpdated: "2026-12-12", characters: [] })
+    hoisted.loadResourceLedger.mockResolvedValueOnce({ lastUpdated: "2026-12-12", entries: [] })
+    hoisted.loadForeshadowingTracker.mockResolvedValueOnce({ lastUpdated: "2026-12-12", items: [] })
+    const noAsOfOut = JSON.parse(
+      await tool.execute({ action: "inspect_state_ledger", dedupeCanonical: false }),
+    ) as { ok: boolean; asOfChapter: number | null; dedupeCanonical: boolean }
+    expect(noAsOfOut.ok).toBe(true)
+    expect(noAsOfOut.asOfChapter).toBeNull()
+    expect(noAsOfOut.dedupeCanonical).toBe(false)
+
+    // 5. upsert_chronicle_event：不传 eventKey 且传入非法 importance
+    hoisted.upsertTimelineEntry.mockResolvedValueOnce({
+      version: 1,
+      serial: 10,
+      updatedAt: "2026-12-12",
+      entries: [{ chapterNumber: 7, event: "无键事件" }],
+    })
+    const noKeyEvt = JSON.parse(
+      await tool.execute({
+        action: "upsert_chronicle_event",
+        chapterNumber: 7,
+        event: "无键事件",
+        importance: "invalid_importance",
+      }),
+    ) as { ok: boolean; eventKey?: string }
+    expect(noKeyEvt.ok).toBe(true)
+    expect(noKeyEvt.eventKey).toBeUndefined()
+
+    // 6. upsert_character_state：传入 itemName + 非数字 itemBalance + itemUnit + note
+    hoisted.loadCharacterStates.mockResolvedValueOnce({ lastUpdated: "2026-12-12", characters: [] })
+    hoisted.loadResourceLedger.mockResolvedValueOnce({ lastUpdated: "2026-12-12", entries: [] })
+    const nonNumericBal = JSON.parse(
+      await tool.execute({
+        action: "upsert_character_state",
+        characterName: "林舟",
+        chapterNumber: 4,
+        itemName: "银两",
+        itemBalance: "not-a-number",
+        itemUnit: "两",
+        note: "盘点备注",
+      }),
+    ) as { ok: boolean; updatedItem?: string; canonicalKey?: string }
+    expect(nonNumericBal.ok).toBe(true)
+    expect(nonNumericBal.updatedItem).toBe("银两")
+    expect(nonNumericBal.canonicalKey).toBe("银两")
+  })
 })

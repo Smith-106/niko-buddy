@@ -198,5 +198,49 @@ describe("Wave A analyzeExclamationSplit & punctuationPolicy", () => {
     })
     expect(prompt).toContain("纯叙述")
     expect(prompt).toContain("8")
+
+    const custom = buildStructuredDeAiRules("都市", "medium", {
+      allowNarrationExclamation: true,
+      narrationExclamationMaxPerK: 1.5,
+    })
+    expect(custom).toContain("1.5/千字")
+    expect(custom).toContain("自然使用感叹号")
+
+    const empty = analyzeExclamationSplit("")
+    expect(empty.narrationPerK).toBe(0)
+    expect(empty.dialoguePerK).toBe(0)
+  })
+
+  it("Wave A Batch 3: covers narration-allowed without max, explicit cap 0, quote whitespace, and single-side texts", () => {
+    const narrationAllowed = analyzeExclamationSplit("砰！他停住了。", {
+      allowNarrationExclamation: true,
+    })
+    expect(narrationAllowed.narrationExceeded).toBe(false)
+    expect(narrationAllowed.dialogueChars).toBe(0)
+    expect(narrationAllowed.dialoguePerK).toBe(0)
+
+    const explicitLowCap = analyzeExclamationSplit("轰！炸！", {
+      allowNarrationExclamation: false,
+      narrationExclamationMaxPerK: 2,
+    })
+    expect(explicitLowCap.narrationExceeded).toBe(true)
+
+    const dialogueOnly = analyzeExclamationSplit("『快 跑！』", {
+      dialogueExclamationMaxPerK: 1000,
+    })
+    expect(dialogueOnly.narrationChars).toBe(0)
+    expect(dialogueOnly.narrationPerK).toBe(0)
+    expect(dialogueOnly.dialogueExceeded).toBe(false)
+
+    const allowWithoutMaxPrompt = buildStructuredDeAiRules("玄幻", "medium", {
+      allowNarrationExclamation: true,
+    })
+    expect(allowWithoutMaxPrompt).toContain("自然使用感叹号")
+    expect(allowWithoutMaxPrompt).not.toContain("禁止使用感叹号")
+
+    const zeroMaxOnlyPrompt = buildStructuredDeAiRules("玄幻", "medium", {
+      narrationExclamationMaxPerK: 0,
+    })
+    expect(zeroMaxOnlyPrompt).toContain("禁止使用感叹号")
   })
 })
