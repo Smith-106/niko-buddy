@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.52.2（2026-12-26）：开放外部控制服务端级 auto/full 权限域并支持运行中原地热切换不踢连接，消除 Windows 生产冒烟 PowerShell 轮询测量抖动，汇总交付 v2.52.0/v2.52.1 全量能力。
+    version: "2.52.2",
+    date: "2026-12-26",
+    highlights: {
+      en: [
+        "Opened server-level Auto (settings + project actions, Draft-first preserved) and Full Write (with explicit inline confirmation, automatic snapshots, and immutable audit logs) MCP scopes in both the External Control UI and CLI/environment startup contracts so short-lived external CLI agents work end-to-end without manual per-session clicking.",
+        "Upgraded running MCP scope switching to hot-update in place and synchronize all active sessions without restarting the listener or disconnecting clients, while immediately revoking higher per-session grants on downgrade.",
+        "Replaced per-tick PowerShell subprocess spawning in the Windows production release smoke probe with a single persistent watcher loop to eliminate measurement jitter while keeping the strict 15000ms cold-start budget intact.",
+        "Rolls up all v2.52.0 and v2.52.1 capabilities—zero rate limiting for authenticated local loopback MCP/Clipper clients, 256 LRU session capacity, seven waves of stability hardening, Antigravity ACP upgrades, UI-configurable local MCP port, 112 MCP tools, Monaco removal, and Rust OS clipboard token copy—into one official Windows x64 release.",
+      ],
+      zh: [
+        "在外部控制设置页与 CLI/环境变量启动契约中开放服务端级全流程编排（auto：设置 + 项目动作，仍守 Draft-first 护栏）与完整写入（full：带显式二次确认、自动快照与不可关闭审计日志），彻底适配 agy -p 等短生命周期外部 CLI Agent 无人值守全流程。",
+        "升级本地 MCP 权限域切换为运行中原地热生效并同步全部在线会话，不再重启监听或断开现有客户端；向低权限降级时立即收回逐会话高权限，同时修复会话升级优先级边界。",
+        "将 Windows 生产二进制冷启动冒烟探针由每轮重开 PowerShell 子进程改为单常驻轮询进程，在不放松 15000ms 冷启动预算的前提下消除子进程启动测量抖动。",
+        "汇总交付 v2.52.0 与 v2.52.1 全部能力：已鉴权本地 MCP/Clipper 零限流、256 活跃会话 LRU 池、七波企业级加固、Antigravity ACP 升级、UI 可配本地 MCP 端口、112 项 MCP 工具、Monaco 清理与 Rust 原生剪贴板直写令牌。",
+      ],
+    },
+  },
+  {
     // 2.52.1（2026-12-26）：彻底取消已鉴权本地回环 MCP / Web Clipper 滑动窗口限流、仅对未鉴权/错误令牌保留防爆破保护、活跃会话 LRU 上限扩至 256，汇总交付 v2.52.0 全量能力。
     version: "2.52.1",
     date: "2026-12-26",

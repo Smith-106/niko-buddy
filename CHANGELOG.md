@@ -7,6 +7,22 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.52.2] - 2026-12-26
+
+> 面向外部 CLI Agent 全流程无人值守协作的正式发行版（汇总交付 `v2.52.0` / `v2.52.1` 全量能力）：开放服务端级 `auto` 与 `full`（二次确认）权限域，支持运行中原地热切权限且不踢掉在线客户端，同时修复 Windows 生产二进制冷启动冒烟的 PowerShell 轮询测量抖动。
+
+### Added
+
+- **外部控制服务端级 5 档权限域（开放 `auto` 与 `full`）**：设置页「外部 Agent 可以做什么」与官方启动契约（`--mcp-scope` / `NIKO_BUDDY_MCP_SCOPE`）完整支持 `read` / `settings` / `project` / `auto` / `full`；其中 `auto` 合并设置与项目动作并严守 Draft-first，`full` 需在界面完成内联二次确认并强制保留自动快照、不可关闭审计日志与 `ToolProfile` 隔离。
+
+### Changed
+
+- **运行中原地热切换权限域（零重启、零断连）**：切换本地 MCP 权限域时通过 `ServerState::set_granted_scope_in_place` 与 `SessionRegistry::sync_all_base_scopes` 原地更新并同步全部在线会话，不再重启监听或强制断开客户端；向低权限降级时立即收回旧的逐会话高权限，并更新 5 档权限说明文案对齐真实工具能力。
+
+### Fixed
+
+- **会话有效权限升级优先级与 Windows 冷启动冒烟测量抖动**：修复 `effective_scope_of` 在逐会话 `auto_granted` 存在时反向压低服务端 `Full` 权限域的边界缺陷；将 `scripts/tauri-desktop-smoke.mjs` 的 Win32 原生窗口轮询重构为单常驻 PowerShell 进程内 50ms 探测，消除每轮重开子进程引入的测量抖动（严格维持 `15000ms` 冷启动预算不放松）。
+
 ## [2.52.1] - 2026-12-26
 
 > 面向高并发本地交互写作场景的正式补丁版（汇总交付 `v2.52.0` 全量能力）：彻底取消已通过 Bearer Token 鉴权的本地回环 `/mcp` 与 `/clipper/*` 请求限流，仅保留未鉴权/错误令牌防爆破保护，并将按 LRU 自动淘汰的活跃会话池上限由 `64` 扩容至 `256`。

@@ -295,37 +295,66 @@ async function runReleaseProductionSmoke() {
       childState.signal = signal
     })
     // D6.4 / D7.4: 验证真实生产二进制原生窗口就绪（MainWindowHandle != 0 + 标题含 Niko Buddy）与 WebView2 初始化及冷启动预算
+    // 使用单个常驻 PowerShell 进程内 50ms 轮询，消除每 tick 反复冷启 powershell.exe 带来的 400–800ms 测量抖动，保持 15000ms 预算不变。
     const coldStartBudgetMs = Number(process.env.RELEASE_COLD_START_BUDGET_MS ?? 15000)
     let windowReadyMs = null
     if (process.platform === "win32" && child.pid) {
-      await waitUntil(
-        () => {
-          if (childState.exited) {
-            throw new Error(
-              `Production release binary exited prematurely (code=${childState.code}, signal=${childState.signal})\nLogs:\n${childState.logs.slice(-1500)}`,
-            )
-          }
-          const probe = spawnSync(
-            "powershell",
-            [
-              "-NoProfile",
-              "-Command",
-              `$p = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowHandle -ne 0) { Write-Output ($p.MainWindowHandle.ToString() + '|' + $p.MainWindowTitle) }`,
-            ],
-            { encoding: "utf8", timeout: 5000 },
+      const psScript = [
+        `$targetPid = ${child.pid}`,
+        `$deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ${coldStartBudgetMs + 2000}`,
+        `while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $deadline) {`,
+        `  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue`,
+        `  if (-not $p) { Write-Output 'EXITED'; exit 0 }`,
+        `  $p.Refresh()`,
+        `  if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -match 'Niko Buddy') {`,
+        `    Write-Output ('READY|' + $p.MainWindowHandle.ToString() + '|' + $p.MainWindowTitle)`,
+        `    exit 0`,
+        `  }`,
+        `  Start-Sleep -Milliseconds 50`,
+        `}`,
+        `Write-Output 'TIMEOUT'`,
+      ].join("\n")
+      const probeResult = await new Promise((resolve, reject) => {
+        const ps = spawn("powershell", ["-NoProfile", "-Command", psScript], {
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        })
+        let out = ""
+        let err = ""
+        const killer = setTimeout(() => {
+          killProcessTree(ps.pid)
+          reject(
+            new Error(
+              `Timed out waiting for production release native Win32 window probe (${coldStartBudgetMs + 5000}ms)`,
+            ),
           )
-          const line = (probe.stdout || "").trim()
-          const [hwnd = "0", title = ""] = line.split("|")
-          if (hwnd && hwnd !== "0" && /Niko Buddy/i.test(title)) {
-            windowReadyMs = Date.now() - releaseLaunchStartedAt
-            return line
-          }
-          return false
-        },
-        "production release native Win32 window ready (MainWindowHandle != 0 and title matches /Niko Buddy/i)",
-        coldStartBudgetMs,
-        250,
-      )
+        }, coldStartBudgetMs + 5000)
+        ps.stdout?.on("data", (chunk) => {
+          out += chunk.toString("utf8")
+        })
+        ps.stderr?.on("data", (chunk) => {
+          err += chunk.toString("utf8")
+        })
+        ps.on("error", (spawnErr) => {
+          clearTimeout(killer)
+          reject(spawnErr)
+        })
+        ps.on("close", () => {
+          clearTimeout(killer)
+          resolve({ line: out.trim(), stderr: err.trim() })
+        })
+      })
+      if (childState.exited || probeResult.line.startsWith("EXITED")) {
+        throw new Error(
+          `Production release binary exited prematurely (code=${childState.code}, signal=${childState.signal})\nLogs:\n${childState.logs.slice(-1500)}`,
+        )
+      }
+      if (!probeResult.line.startsWith("READY|")) {
+        throw new Error(
+          `Production release native Win32 window did not become ready within ${coldStartBudgetMs}ms (probe=${probeResult.line || "empty"}, stderr=${probeResult.stderr})\nLogs:\n${childState.logs.slice(-1500)}`,
+        )
+      }
+      windowReadyMs = Date.now() - releaseLaunchStartedAt
       assert.ok(
         windowReadyMs !== null && windowReadyMs <= coldStartBudgetMs,
         `Production release cold-start exceeded budget (${windowReadyMs}ms > ${coldStartBudgetMs}ms)`,

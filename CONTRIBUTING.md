@@ -17,7 +17,7 @@
    - `shared -> stores` 仅允许 `import type`（新增跨层状态读取请通过 `src/lib/novel/host-port.ts` 注入）；
    - `src/lib/novel/*/index.ts` 禁止 `export *` 通配重导出；
    - `src-tauri/src/commands/` 内部子模块默认保持 `pub(crate)` 可见性。
-5. **版本与生成物同步**：发版版本号（当前 `v2.52.1`）跨 10 处单一真源一致，生成物不得手工编辑。
+5. **版本与生成物同步**：发版版本号（当前 `v2.52.2`）跨 10 处单一真源一致，生成物不得手工编辑。
 
 ## 验证命令
 

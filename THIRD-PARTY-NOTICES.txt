@@ -2,7 +2,7 @@
 Niko Buddy — Third-Party Software Notices and Attribution
 ================================================================================
 
-Application: niko-buddy 2.52.1
+Application: niko-buddy 2.52.2
 Application License: GPL-3.0-only (see accompanying LICENSE file)
 Generator: scripts/gen-third-party-notices.mjs (deterministic; regenerate via node scripts/gen-third-party-notices.mjs)
 

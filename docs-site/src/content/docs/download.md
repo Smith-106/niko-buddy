@@ -8,20 +8,20 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 ## 获取最新版本
 
 <!-- release-sync:latest:start -->
-**v2.52.1**（2026-12-26 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
+**v2.52.2**（2026-12-26 同步 —— **当前主干版本；以 GitHub Releases 实际已签发版本为准**）
 
-- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.52.1` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
-  - Windows x64 安装包：`niko-buddy_2.52.1_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.52.1_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.52.1_windows_X64_portable.zip`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.52.1_sbom.cdx.json`
+- 前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 获取实际已发布构建资产（Windows x64；若 `v2.52.2` 对应 tag Release 尚未在 GitHub 创建，请直接下载最新已签发版本，以免遇到 404）：
+  - Windows x64 安装包：`niko-buddy_2.52.2_windows_X64.exe`（配 Tauri Updater Ed25519 签名 `niko-buddy_2.52.2_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.52.2_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.52.2_sbom.cdx.json`
   - Authenticode 签名说明：官方当前采用开源未签名 Windows x64 发行模式（暂不附带商业 Windows Authenticode 证书，首次安装可能弹出 SmartScreen 提示）；应用内自动更新固定由 Ed25519 `.sig` 校验，请结合 `SHA256SUMS.txt` 与 SLSA 溯源核对完整性
 
-### v2.52.1 更新要点
+### v2.52.2 更新要点
 
-- 彻底取消已通过常时间 Bearer Token 鉴权的本地回环 MCP 与 Web Clipper 请求滑动窗口限流，多进程高并发成对调度 writer 与 reviewer 时永不返回 HTTP 429。
-- 仅对未鉴权与错误令牌请求保留滑动窗口限流及指数退避防暴力破解保护，旧终端错误令牌触发的 429 绝不连坐合法客户端。
-- 将按最久未活跃自动 LRU 淘汰的 MCP 会话池上限从 64 扩容至 256，避免高频并发建连时提前驱逐仍在等待模型响应的活跃会话。
-- 汇总交付 v2.52.0 全部企业级加固、Antigravity ACP 全方位升级、UI 可配本地 MCP 端口、外部 Agent 正式控制四支柱（112 项工具）、Monaco 清理与 Rust 原生剪贴板直写令牌能力。
+- 在外部控制设置页与 CLI/环境变量启动契约中开放服务端级全流程编排（auto：设置 + 项目动作，仍守 Draft-first 护栏）与完整写入（full：带显式二次确认、自动快照与不可关闭审计日志），彻底适配 agy -p 等短生命周期外部 CLI Agent 无人值守全流程。
+- 升级本地 MCP 权限域切换为运行中原地热生效并同步全部在线会话，不再重启监听或断开现有客户端；向低权限降级时立即收回逐会话高权限，同时修复会话升级优先级边界。
+- 将 Windows 生产二进制冷启动冒烟探针由每轮重开 PowerShell 子进程改为单常驻轮询进程，在不放松 15000ms 冷启动预算的前提下消除子进程启动测量抖动。
+- 汇总交付 v2.52.0 与 v2.52.1 全部能力：已鉴权本地 MCP/Clipper 零限流、256 活跃会话 LRU 池、七波企业级加固、Antigravity ACP 升级、UI 可配本地 MCP 端口、112 项 MCP 工具、Monaco 清理与 Rust 原生剪贴板直写令牌。
 <!-- release-sync:latest:end -->
 
 > 想查阅自 v2.4.0 起的详细工程变更、测试统计与发布语义？请移步 [完整工程发行记录](/niko-buddy/changelog-engineering/) 或 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
@@ -36,13 +36,13 @@ description: 下载并安装 Niko Buddy 桌面端（Windows 安装版与便携�
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前主干版本为 **v2.52.1**（2026-12-26 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.52.1` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
+当前主干版本为 **v2.52.2**（2026-12-26 同步）。请前往 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 或 [最新已签发版本](https://github.com/Smith-106/niko-buddy/releases/latest) 下载对应安装包（若 `v2.52.2` tag Release 尚未签发，请先选用最新已发布版本，避免直接访问未创建标签的 404 链接）。
 
-预期资产文件名：`niko-buddy_2.52.1_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
+预期资产文件名：`niko-buddy_2.52.2_windows_X64.exe`，下载后双击运行 NSIS 安装程序即可。当前阶段官方安装包以开源未签名（无商业 Windows Authenticode 证书）模式发行，首次运行 Windows SmartScreen 可能弹出“未知发布者”提示，请先核对发布页 `SHA256SUMS.txt` 与 SLSA 构建溯源后再点击“更多信息 → 仍要运行”。
 
 ## 便携版
 
-预期资产文件名：`niko-buddy_2.52.1_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
+预期资产文件名：`niko-buddy_2.52.2_windows_X64_portable.zip`（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。），同样请通过 [GitHub Releases 列表](https://github.com/Smith-106/niko-buddy/releases) 下载最新已签发版本对应资产。
 <!-- release-sync:assets:end -->
 
 ## 系统要求
