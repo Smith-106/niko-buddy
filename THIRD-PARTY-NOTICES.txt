@@ -19,7 +19,7 @@ License: Apache-2.0
 Upstream Sources:
   - https://pdfium.googlesource.com/pdfium/
   - https://github.com/bblanchon/pdfium-binaries
-Pinned Windows x64 pdfium.dll SHA-256: 5a0723ec5688592620ffa437f60a018aedaa0cf112c2ccd9504427c14f20033f
+Pinned Windows x64 pdfium.dll SHA-256: 6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b
 Pinned Release Archive SHA-256 Digests:
   - pdfium-linux-x64.tgz: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
   - pdfium-mac-arm64.tgz: ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45

@@ -28,7 +28,7 @@ export const PDFIUM_ARCHIVE_SHA256 = Object.freeze({
 
 /** Pinned SHA-256 digest of the committed Windows x64 PDFium binary (`src-tauri/pdfium/pdfium.dll`). */
 export const PDFIUM_WINDOWS_DLL_SHA256 =
-  "5a0723ec5688592620ffa437f60a018aedaa0cf112c2ccd9504427c14f20033f"
+  "6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b"
 
 export function verifyWindowsPdfiumDll(dllPath, expectedSha256 = PDFIUM_WINDOWS_DLL_SHA256) {
   assert.ok(/^[0-9a-f]{64}$/.test(expectedSha256), "Invalid pinned SHA-256 digest for pdfium.dll")
