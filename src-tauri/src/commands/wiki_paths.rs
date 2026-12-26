@@ -177,7 +177,9 @@ pub(crate) fn wiki_fts_db_path_from_root(
     let (db_path, is_local) =
         crate::local_index_store::resolve_wiki_fts_db_path(project_root, create_id)?;
     if is_local {
-        if let Some(base) = crate::local_index_store::resolve_local_index_base() {
+        if let Some(base) =
+            crate::local_index_store::resolve_local_index_base_for_project(project_root)
+        {
             crate::local_index_store::validate_managed_local_index_path(&base, &db_path)?;
         }
         return Ok(db_path);

@@ -23,6 +23,10 @@
 
 - **会话有效权限升级优先级与 Windows 冷启动冒烟测量抖动**：修复 `effective_scope_of` 在逐会话 `auto_granted` 存在时反向压低服务端 `Full` 权限域的边界缺陷；将 `scripts/tauri-desktop-smoke.mjs` 的 Win32 原生窗口轮询重构为单常驻 PowerShell 进程内 50ms 探测，消除每轮重开子进程引入的测量抖动（严格维持 `15000ms` 冷启动预算不放松）。
 
+### Option C 收敛收口（`ADR-008` / `TRACK-B`，2026-12-26）
+
+- **唯一活跃主线确立与单向 `MIT → GPL-3.0-only` 回流闭环**：依据 Owner 签署的 `DEC-OPT-C-BIZ = TRACK-B` 与 [`ADR-008`](docs/decision-log/ADR-008-final-single-mainline-convergence.md)，本仓库正式确立为 Niko Buddy 唯一活跃主线，完成 `Goal C-2B`（`98e65bfa`）纵深安全与 WAL 核心单向回流（`WEBVIEW_ALLOWED_PREFIXES = &[]` 保真流式、`air_gap.rs`、`backup_crypto.rs`、`clipboard_guard.rs`、`storage_wal*.rs`、`local_index_store.rs`、`split-debuginfo = "packed"`，均保留原 `MIT` SPDX 头，详见 `docs/legal/UPSTREAM-PROVENANCE-GPL3.md` §4.1）及 `Goal C-3` 真机桌面终审验收（详见 `docs/uat/OPTION-C-FINAL-UAT.md`）；`niko-buddy-clean` 双本地副本已转为永久只读归档。
+
 ## [2.52.1] - 2026-12-26
 
 > 面向高并发本地交互写作场景的正式补丁版（汇总交付 `v2.52.0` 全量能力）：彻底取消已通过 Bearer Token 鉴权的本地回环 `/mcp` 与 `/clipper/*` 请求限流，仅保留未鉴权/错误令牌防爆破保护，并将按 LRU 自动淘汰的活跃会话池上限由 `64` 扩容至 `256`。

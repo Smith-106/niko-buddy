@@ -25,7 +25,7 @@ use crate::commands::wiki_fts::{
 use crate::fs_scope;
 use crate::local_index_store::{
     ensure_project_uuid, resolve_lancedb_dir, resolve_wal_dir, resolve_wiki_fts_db_path,
-    set_local_index_root_override,
+    set_local_index_root_override_for_project,
 };
 use crate::storage_wal::{
     FsWriteSpec, IntentWalManager, LanceDbIntent, LanceDbWalBackend, SqliteIntent,
@@ -175,7 +175,10 @@ fn crash_recovery_500_rounds_rpo_zero_cross_store() {
     let _serial = crate::tauri_test_harness::global_test_serial();
     let project_tmp = TempDir::new().unwrap();
     let local_idx_tmp = TempDir::new().unwrap();
-    let _idx_override = set_local_index_root_override(Some(local_idx_tmp.path().to_path_buf()));
+    let _idx_override = set_local_index_root_override_for_project(
+        project_tmp.path(),
+        local_idx_tmp.path().to_path_buf(),
+    );
 
     let project_root = project_tmp.path();
     fs::create_dir_all(project_root.join("QM/chapters")).unwrap();

@@ -926,7 +926,7 @@ Draft-first 是硬边界：白名单只有只读工具 + `write_chapter(draftMod
 
 ## 许可证
 
-本项目整体采用 [GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE) 自由开源许可证分发，完整保留上游分叉版权归属（[QMAI](https://github.com/Mochocyang/QMAI) · Mochocyang，[LLM Wiki](https://github.com/nashsu/llm_wiki) · Yong Su）。分叉点 `1fcac3ac` 之后由 `Smith-106` 独立编写、带有 `SPDX-License-Identifier: MIT` 文件头的原创源码单向兼容并入整体 `GPL-3.0-only` 作品分发。详见 [docs/legal/UPSTREAM-PROVENANCE-GPL3.md](docs/legal/UPSTREAM-PROVENANCE-GPL3.md)。
+本项目整体采用 [GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE) 自由开源许可证分发，完整保留上游分叉版权归属（[QMAI](https://github.com/Mochocyang/QMAI) · Mochocyang，[LLM Wiki](https://github.com/nashsu/llm_wiki) · Yong Su）。依据终局收敛裁决 [`ADR-008`](docs/decision-log/ADR-008-final-single-mainline-convergence.md)（`Winning Track: TRACK-B`），本仓库为 Niko Buddy 唯一活跃主线；分叉点 `1fcac3ac` 之后由 `Smith-106` 独立编写、以及 Option C `Goal C-2B`（基线 `7cbe415`）单向回流并带有 `SPDX-License-Identifier: MIT` 文件头的原创源码均兼容并入整体 `GPL-3.0-only` 作品分发。详见 [docs/legal/UPSTREAM-PROVENANCE-GPL3.md](docs/legal/UPSTREAM-PROVENANCE-GPL3.md) 与真机终审验收 [docs/uat/OPTION-C-FINAL-UAT.md](docs/uat/OPTION-C-FINAL-UAT.md)。
 
 ---
 

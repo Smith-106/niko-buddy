@@ -29,8 +29,18 @@ const LANCEDB_DIR_NAME: &str = "lancedb";
 const WAL_DIR_NAME: &str = "wal";
 const ENV_LOCAL_INDEX_DIR: &str = "NIKO_BUDDY_LOCAL_INDEX_DIR";
 
+#[cfg(not(test))]
 static LOCAL_INDEX_OVERRIDE_SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
+#[cfg(not(test))]
 static LOCAL_INDEX_ROOT_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LOCAL_INDEX_ROOT_OVERRIDE: std::cell::RefCell<Option<Option<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+static TEST_LOCAL_INDEX_PROJECT_OVERRIDES: OnceLock<Mutex<HashMap<String, PathBuf>>> =
+    OnceLock::new();
 static PROJECT_FTS_PATH_INDEX: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,34 +52,94 @@ struct ProjectIdentityFile {
 }
 
 /// RAII test guard for overriding machine-local derived index root in tests.
-/// Holds a process-wide serialization lock until dropped so concurrent tests never collide.
+/// Under `#[cfg(test)]`, the override is thread-local so concurrent tests never collide.
 pub struct LocalIndexRootOverrideGuard {
+    #[cfg(not(test))]
     previous: Option<PathBuf>,
+    #[cfg(not(test))]
     _serial_guard: std::sync::MutexGuard<'static, ()>,
+    #[cfg(test)]
+    previous: Option<Option<PathBuf>>,
 }
 
 impl Drop for LocalIndexRootOverrideGuard {
     fn drop(&mut self) {
-        let lock = LOCAL_INDEX_ROOT_OVERRIDE.get_or_init(|| Mutex::new(None));
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = self.previous.take();
+        #[cfg(not(test))]
+        {
+            let lock = LOCAL_INDEX_ROOT_OVERRIDE.get_or_init(|| Mutex::new(None));
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = self.previous.take();
+        }
+        #[cfg(test)]
+        {
+            let prev = self.previous.take();
+            TEST_LOCAL_INDEX_ROOT_OVERRIDE.with(|cell| {
+                *cell.borrow_mut() = prev;
+            });
+        }
+    }
+}
+
+/// RAII test guard for overriding the machine-local derived index base directory
+/// only for a single project root (safe across tokio `spawn_blocking` threads without
+/// leaking into unrelated parallel tests).
+#[cfg(test)]
+pub(crate) struct LocalIndexProjectOverrideGuard {
+    project_key: String,
+    previous: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl Drop for LocalIndexProjectOverrideGuard {
+    fn drop(&mut self) {
+        let map = TEST_LOCAL_INDEX_PROJECT_OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = self.previous.take() {
+            guard.insert(self.project_key.clone(), prev);
+        } else {
+            guard.remove(&self.project_key);
+        }
     }
 }
 
 /// Install an explicit machine-local derived index base directory and restore
 /// the prior override on drop (intended for tests and crash-recovery harnesses).
 pub fn set_local_index_root_override(dir: Option<PathBuf>) -> LocalIndexRootOverrideGuard {
-    let serial_guard = LOCAL_INDEX_OVERRIDE_SERIAL
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let lock = LOCAL_INDEX_ROOT_OVERRIDE.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let previous = guard.clone();
-    *guard = dir;
-    LocalIndexRootOverrideGuard {
+    #[cfg(not(test))]
+    {
+        let serial_guard = LOCAL_INDEX_OVERRIDE_SERIAL
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let lock = LOCAL_INDEX_ROOT_OVERRIDE.get_or_init(|| Mutex::new(None));
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = guard.clone();
+        *guard = dir;
+        LocalIndexRootOverrideGuard {
+            previous,
+            _serial_guard: serial_guard,
+        }
+    }
+    #[cfg(test)]
+    {
+        let previous = TEST_LOCAL_INDEX_ROOT_OVERRIDE.with(|cell| cell.replace(Some(dir)));
+        LocalIndexRootOverrideGuard { previous }
+    }
+}
+
+/// Install a machine-local derived index base override scoped strictly to `project_root`.
+#[cfg(test)]
+pub(crate) fn set_local_index_root_override_for_project(
+    project_root: &Path,
+    dir: PathBuf,
+) -> LocalIndexProjectOverrideGuard {
+    let project_key = normalize_project_key(project_root);
+    let map = TEST_LOCAL_INDEX_PROJECT_OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = guard.insert(project_key.clone(), dir);
+    LocalIndexProjectOverrideGuard {
+        project_key,
         previous,
-        _serial_guard: serial_guard,
     }
 }
 
@@ -188,13 +258,23 @@ pub fn ensure_project_uuid(project_root: &Path) -> Result<String, String> {
 /// 3. Environment variable `NIKO_BUDDY_LOCAL_INDEX_DIR`
 /// 4. OS local data directory in non-test builds (`%LOCALAPPDATA%/niko-buddy`, etc.)
 pub fn resolve_local_index_base() -> Option<PathBuf> {
-    if let Some(override_dir) = LOCAL_INDEX_ROOT_OVERRIDE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    #[cfg(not(test))]
     {
-        return Some(override_dir);
+        if let Some(override_dir) = LOCAL_INDEX_ROOT_OVERRIDE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(override_dir);
+        }
+    }
+    #[cfg(test)]
+    {
+        if let Some(override_opt) = TEST_LOCAL_INDEX_ROOT_OVERRIDE.with(|cell| cell.borrow().clone())
+        {
+            return override_opt;
+        }
     }
 
     if let Some(app_local) = fs_scope::get_app_dirs().and_then(|d| d.app_local_data_dir) {
@@ -216,6 +296,25 @@ pub fn resolve_local_index_base() -> Option<PathBuf> {
     {
         None
     }
+}
+
+/// Resolve the machine-local base directory for a specific `project_root`,
+/// honoring per-project test overrides before falling back to `resolve_local_index_base()`.
+pub fn resolve_local_index_base_for_project(project_root: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        let key = normalize_project_key(project_root);
+        if !key.is_empty() {
+            let map = TEST_LOCAL_INDEX_PROJECT_OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()));
+            let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(dir) = guard.get(&key) {
+                return Some(dir.clone());
+            }
+        }
+    }
+    #[cfg(not(test))]
+    let _ = project_root;
+    resolve_local_index_base()
 }
 
 #[cfg(not(test))]
@@ -281,7 +380,7 @@ pub fn resolve_project_local_index_dir(
     project_root: &Path,
     create_identity_if_missing: bool,
 ) -> Result<Option<PathBuf>, String> {
-    let Some(base) = resolve_local_index_base() else {
+    let Some(base) = resolve_local_index_base_for_project(project_root) else {
         return Ok(None);
     };
     let project_uuid = if create_identity_if_missing {
