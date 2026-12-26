@@ -10,6 +10,7 @@ import type { NovelReviewResult } from "./review-adapter"
 import type { ContinuityFinding, ContinuityFindingType } from "./deterministic-continuity-engine"
 import { sliceChapterForReview } from "../chapter/chapter-window"
 import type { EvidenceVerificationResult } from "../de-ai/evidence-chain"
+import { buildStyle07ReviewPromptFragment } from "./style07-immersion"
 import type {
   DimensionReviewResult,
   DimensionReviewStatus,
@@ -288,6 +289,7 @@ export function buildDimensionSpecificPromptSuffix(
   const skillHooksExtra = hookFragments.length > 0 ? `\n${hookFragments.join("\n")}` : ""
   const universalRulesPrompt = loadReviewUniversalRulesPrompt(dimension.key)
   const universalRulesSection = universalRulesPrompt ? `\n\n${universalRulesPrompt}` : ""
+  const style07Section = dimension.key === "pull" ? `\n\n${buildStyle07ReviewPromptFragment()}` : ""
   return `六维独立审查维度：${dimension.label}
 审查目标：${dimension.objective}
 
@@ -295,7 +297,7 @@ export function buildDimensionSpecificPromptSuffix(
 ${dimension.checks.map((check) => `- ${check}`).join("\n")}
 
 阶段分析要求：
-请在同一轮回复中先逐项列出已核对依据与简要结论（必须对应上方章节正文的逐字证据），再在末尾直接输出最终 JSON 对象（严格遵循上文“结构化结果格式”，\`type\` 优先填写 "${dimension.key}"，JSON 合法无注释，不要用无关说明污染 JSON）。${goldExtra}${skillHooksExtra}${universalRulesSection}
+请在同一轮回复中先逐项列出已核对依据与简要结论（必须对应上方章节正文的逐字证据），再在末尾直接输出最终 JSON 对象（严格遵循上文“结构化结果格式”，\`type\` 优先填写 "${dimension.key}"，JSON 合法无注释，不要用无关说明污染 JSON）。${goldExtra}${skillHooksExtra}${universalRulesSection}${style07Section}
 
 专业工作流：
 ${dimension.stages.map((stage, index) => `${index + 1}. ${stage}`).join("\n")}`

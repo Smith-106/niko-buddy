@@ -23,6 +23,7 @@ import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { applyWaveABookRulesPatch } from "./planning-write-book-rules-wave-a"
+import { applyWaveCBookRulesPatch } from "./planning-write-book-rules-wave-c"
 import {
   COMMIT_PHASE_KEYS,
   COMPASS_UPDATE_KEYS,
@@ -493,6 +494,7 @@ export async function runRulesUpsertBookRules(
     eraConstraintsPatch,
     fanficMode,
     waveAPatch,
+    waveCPatch,
   } = parseRulesUpsertBookRulesParams(params, { toolName })
 
   const loadRules = deps?.loadBookRules ?? loadBookRules
@@ -541,6 +543,7 @@ export async function runRulesUpsertBookRules(
     }
 
     applyWaveABookRulesPatch(merged, base, waveAPatch, mode)
+    applyWaveCBookRulesPatch(merged, base, waveCPatch, mode)
 
     const normalized = normalizeBookRules(merged) ?? { ...EMPTY_BOOK_RULES }
     await saveRules(root, normalized)

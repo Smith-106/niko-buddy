@@ -40,7 +40,7 @@ export interface EraConstraints {
   exemptContexts?: string[]
 }
 
-export interface BookRules extends WaveABookRulesFields {
+export interface BookRules extends WaveABookRulesFields, WaveCBookRulesFields {
   version: string
   protagonist?: ProtagonistRule
   genreLock?: GenreLock
@@ -191,6 +191,11 @@ export interface RuleFinding {
     | "fanfic_canon_lock"
     | "fanfic_ooc_unmarked"
     | "fanfic_cp_missing_pair"
+    | "purge_term_hit"
+    | "spoiler_guard_hit"
+    | "ascii_digits_forbidden_hit"
+    | "em_dash_forbidden_hit"
+    | "ellipsis_forbidden_hit"
   /** 命中的约束词。 */
   term: string
   severity: "error" | "warn"
@@ -264,6 +269,7 @@ function hasNonExemptOccurrence(
 export function validateAgainstBookRules(
   rules: BookRules,
   text: string,
+  chapterNumber?: number,
 ): BookRulesValidation {
   const findings: RuleFinding[] = []
 
@@ -307,6 +313,8 @@ export function validateAgainstBookRules(
       }
     }
   }
+
+  findings.push(...validateWaveCBookRulesChapter(rules, text, chapterNumber))
 
   return {
     findings,
@@ -354,6 +362,7 @@ export function bookRulesToPromptFragment(rules: BookRules, targetChapter?: numb
   }
   lines.push(...stagedProhibitionsToPromptLines(rules.stagedProhibitions, targetChapter))
   lines.push(...waveABookRulesToPromptLines(rules))
+  lines.push(...waveCBookRulesToPromptLines(rules, targetChapter))
   if (lines.length === 0) return ""
   return ["## 书籍治理规则（必须遵守）", ...lines.map((l) => `- ${l}`)].join("\n")
 }
@@ -380,6 +389,15 @@ import {
   waveABookRulesToPromptLines,
   type WaveABookRulesFields,
 } from "./book-rules-wave-a"
+import {
+  WAVE_C_BOOK_RULES_KEYS,
+  WAVE_C_PARAGRAPH_RHYTHM_POLICY_KEYS,
+  attachNormalizedWaveCBookRules,
+  validateWaveCBookRulesChapter,
+  validateWaveCBookRulesSchema,
+  waveCBookRulesToPromptLines,
+  type WaveCBookRulesFields,
+} from "./book-rules-wave-c"
 
 export const BOOK_RULES_FILE = ".novel/book-rules.json"
 export const BOOK_RULES_SCHEMA_VERSION = "1.1"
@@ -478,8 +496,11 @@ export function normalizeBookRules(raw: unknown): BookRules | null {
     rules.pairing = [obj.pairing[0].trim(), obj.pairing[1].trim()]
   }
 
-  return attachNormalizedWaveABookRules(
-    attachNormalizedStagedProhibitions(rules, obj.stagedProhibitions),
+  return attachNormalizedWaveCBookRules(
+    attachNormalizedWaveABookRules(
+      attachNormalizedStagedProhibitions(rules, obj.stagedProhibitions),
+      obj,
+    ),
     obj,
   )
 }
@@ -572,10 +593,23 @@ export function evaluateBookRulesMechanicalPreflight(
   characterNames?: readonly string[],
   loaded = true,
   schemaErrors?: readonly BookRulesFieldIssue[],
+  chapterNumber?: number,
 ): BookRulesMechanicalPreflightResult {
-  const validation = rules.fanficMode
+  const baseValidation = rules.fanficMode
     ? validateFanficChapter(rules, chapterText, [...(characterNames ?? [])])
-    : validateAgainstBookRules(rules, chapterText)
+    : validateAgainstBookRules(rules, chapterText, chapterNumber)
+  const waveCFindings = rules.fanficMode
+    ? validateWaveCBookRulesChapter(rules, chapterText, chapterNumber)
+    : []
+  const mergedFindings = waveCFindings.length > 0
+    ? [...baseValidation.findings, ...waveCFindings]
+    : baseValidation.findings
+  const validation: BookRulesValidation = waveCFindings.length > 0
+    ? {
+        findings: mergedFindings,
+        verdict: mergedFindings.some((f) => f.severity === "error") ? "violate" : "comply",
+      }
+    : baseValidation
 
   const reviewResults: NovelReviewResult[] = validation.findings.map((finding) => ({
     severity: finding.severity === "error" ? "error" : "warning",
@@ -719,6 +753,7 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
     "pairing",
     "stagedProhibitions",
     ...WAVE_A_BOOK_RULES_KEYS,
+    ...WAVE_C_BOOK_RULES_KEYS,
   ],
   children: {
     protagonist: {
@@ -732,6 +767,9 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
     },
     punctuationPolicy: {
       fields: [...WAVE_A_PUNCTUATION_POLICY_KEYS],
+    },
+    paragraphRhythmPolicy: {
+      fields: [...WAVE_C_PARAGRAPH_RHYTHM_POLICY_KEYS],
     },
   },
 }
@@ -875,5 +913,6 @@ export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation
   }
   errors.push(...validateStagedProhibitionsSchema(raw.stagedProhibitions))
   errors.push(...validateWaveABookRulesSchema(raw))
+  errors.push(...validateWaveCBookRulesSchema(raw))
   return { valid: errors.length === 0, errors }
 }

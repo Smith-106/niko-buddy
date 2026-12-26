@@ -434,20 +434,41 @@ function sanitizeAndValidateParams(
   return cleaned
 }
 
+function validateSimulationHintArray(cleaned: Record<string, unknown>, field: "minefields" | "rhythmHints"): void {
+  const raw = cleaned[field]
+  if (raw === undefined) return
+  if (!Array.isArray(raw) || raw.length > 30) {
+    throw new Error(`creative.upsert_simulation 的 ${field} 必须是最多 30 项的字符串数组`)
+  }
+  const out: string[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i]
+    if (typeof item !== "string" || !item.trim() || item.trim().length > 300) {
+      throw new Error(`creative.upsert_simulation 的 ${field}[${i}] 必须是 1..300 字符的非空字符串`)
+    }
+    out.push(item.trim())
+  }
+  cleaned[field] = out
+}
+
 function validateStewardCreativeWriteParams(
   action: string,
   cleaned: Record<string, unknown>,
 ): void {
-  if (action !== "upsert_simulation_framework" || cleaned.frameworkId === undefined) {
+  if (action !== "upsert_simulation_framework") {
     return
   }
-  const fw = typeof cleaned.frameworkId === "string" ? cleaned.frameworkId.trim() : ""
-  if (!fw || fw.includes("/") || fw.includes("\\") || fw.includes("..")) {
-    throw new Error(
-      "creative.upsert_simulation 的 frameworkId 仅允许单层安全标识（禁止路径分隔符与 `..`）",
-    )
+  if (cleaned.frameworkId !== undefined) {
+    const fw = typeof cleaned.frameworkId === "string" ? cleaned.frameworkId.trim() : ""
+    if (!fw || fw.includes("/") || fw.includes("\\") || fw.includes("..")) {
+      throw new Error(
+        "creative.upsert_simulation 的 frameworkId 仅允许单层安全标识（禁止路径分隔符与 `..`）",
+      )
+    }
+    cleaned.frameworkId = fw
   }
-  cleaned.frameworkId = fw
+  validateSimulationHintArray(cleaned, "minefields")
+  validateSimulationHintArray(cleaned, "rhythmHints")
 }
 
 function validateStewardNavigateParams(

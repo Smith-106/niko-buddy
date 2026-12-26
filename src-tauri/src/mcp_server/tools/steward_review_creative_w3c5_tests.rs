@@ -100,12 +100,19 @@ async fn wave_b_creative_upsert_tools_dispatch_and_allow_style_disable() {
                 "frameworkId": "fw-01",
                 "title": "Test Sim",
                 "shortTitle": "Sim",
-                "userIdea": "Core conflict"
+                "userIdea": "Core conflict",
+                "minefields": ["No deus ex machina"],
+                "rhythmHints": ["Open with tension"]
             }),
         )
         .await
         .expect("upsert simulation ok");
     assert_eq!(sim_res["ok"], true);
+
+    let bad_hints = CreativeUpsertSimulationTool
+        .call(&ctx, &json!({ "title": "Bad", "minefields": "invalid" }))
+        .await;
+    assert!(bad_hints.is_err());
 
     // creative.upsert_style_engine allows empty enableStyleId to disable
     let style_res = CreativeUpsertStyleEngineTool

@@ -27,17 +27,145 @@ import {
   type AcpStatusSnapshot,
 } from "@/lib/antigravity-acp-client"
 import {
+  buildColdBlindReviewPackage,
+  loadColdBlindReviewContext,
+} from "@/lib/antigravity-acp-blind-handoff"
+import {
   buildArchitectParallelAuditPrompt,
   buildArchitectToWriterHandoffPrompt,
+  buildReviewerComposerHandoffText,
   buildReviewerHandoffContextFromDrafts,
-  buildReviewerHandoffPrompt,
   buildWriterRevisionHandoffPrompt,
   extractLatestAssistantSummary,
   extractLatestPrepareId,
   resolveEffectiveSlotProfileArg,
   summarizeDraftGateStatus,
 } from "./antigravity-acp-handoff-helpers"
+import { reapplyPersistedSlotModelPrefs } from "./antigravity-acp-slot-pref-helpers"
 import type { LocalMcpStatus } from "./antigravity-acp-view-helpers"
+
+async function refreshOrCreateReviewerSession(params: {
+  reviewerSlot: ReturnType<typeof useAntigravityAcpStore.getState>["slots"]["reviewer"]
+  cwd: string
+  attachLocalMcp: boolean
+  supportsLoadSession?: boolean
+  extraMcpServers?: AcpExtraMcpServerSpec[]
+}): Promise<{ res: AcpSessionResult; preserved: boolean }> {
+  const { reviewerSlot, cwd, attachLocalMcp, supportsLoadSession, extraMcpServers } = params
+  const hasExtraMcp = Boolean(extraMcpServers && extraMcpServers.length > 0)
+  let res: AcpSessionResult | null = null
+  let preserved = false
+  if (reviewerSlot.sessionId && reviewerSlot.localMcpStale && supportsLoadSession === true) {
+    try {
+      res = hasExtraMcp
+        ? await loadAntigravityAcpSession(reviewerSlot.sessionId, cwd, attachLocalMcp, "reviewer", "reviewer", undefined, extraMcpServers)
+        : await loadAntigravityAcpSession(reviewerSlot.sessionId, cwd, attachLocalMcp, "reviewer", "reviewer")
+      preserved = true
+    } catch (loadErr) {
+      logger.warn("antigravity-acp", "lossless reviewer load_session failed; creating new session", {
+        error: toErrorMessage(loadErr),
+      })
+    }
+  }
+  if (!res) {
+    res = hasExtraMcp
+      ? await createAntigravityAcpSession(cwd, attachLocalMcp, "reviewer", "reviewer", undefined, extraMcpServers)
+      : await createAntigravityAcpSession(cwd, attachLocalMcp, "reviewer", "reviewer")
+  }
+  return { res, preserved }
+}
+
+async function resolveReviewerSessionForHandoff(params: {
+  cwd: string
+  statusHttpMcpEnabled: boolean | undefined
+  supportsLoadSession?: boolean
+  enableHttpMcp: boolean
+  extraMcpServers?: AcpExtraMcpServerSpec[]
+  mountedRef: RefObject<boolean>
+  fetchMcpStatus: () => Promise<LocalMcpStatus | null>
+  clearSavedDraftsForSlot: (slotTranscript: readonly { id: string }[]) => void
+  applyStatusSnapshot: (st: AcpStatusSnapshot) => void
+  applySessionCreated: (
+    res: AcpSessionResult,
+    systemMessage?: string,
+    slot?: AcpRoleSlotId,
+    options?: { preserveTranscript?: boolean },
+  ) => void
+  appendSystemMessage: (text: string, slot?: AcpRoleSlotId) => void
+  setActiveSlot: (slot: AcpRoleSlotId) => void
+  setMcpStatus: Dispatch<SetStateAction<LocalMcpStatus | null>>
+  t: TFunction
+}): Promise<{ attachedLocalMcp: boolean; reviewerReused: boolean; aborted: boolean }> {
+  const {
+    cwd, statusHttpMcpEnabled, supportsLoadSession, enableHttpMcp, extraMcpServers,
+    mountedRef, fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot,
+    applySessionCreated, appendSystemMessage, setActiveSlot, setMcpStatus, t,
+  } = params
+  const reviewerSlot = useAntigravityAcpStore.getState().slots.reviewer
+
+  if (reviewerSlot.sessionId && !reviewerSlot.localMcpStale) {
+    const switched = await switchAntigravityAcpSlot("reviewer")
+    if (!mountedRef.current) return { attachedLocalMcp: false, reviewerReused: false, aborted: true }
+    if (switched && typeof switched === "object" && "connected" in switched) {
+      applyStatusSnapshot(switched)
+    }
+    if (useAntigravityAcpStore.getState().activeSlot !== "reviewer") {
+      setActiveSlot("reviewer")
+    }
+    appendSystemMessage(
+      t("antigravityAcp.handoff.reviewerReused", { sessionId: reviewerSlot.sessionId.slice(0, 8) }),
+      "reviewer",
+    )
+    return {
+      attachedLocalMcp: useAntigravityAcpStore.getState().slots.reviewer.attachedLocalMcp,
+      reviewerReused: true,
+      aborted: false,
+    }
+  }
+
+  const { res, preserved } = await refreshOrCreateReviewerSession({
+    reviewerSlot,
+    cwd,
+    attachLocalMcp: statusHttpMcpEnabled ?? enableHttpMcp,
+    supportsLoadSession,
+    extraMcpServers,
+  })
+  const latestMcp = await fetchMcpStatus()
+  if (mountedRef.current) {
+    if (latestMcp) setMcpStatus(latestMcp)
+    if (!preserved) clearSavedDraftsForSlot(reviewerSlot.transcript)
+  }
+  const sysMsg = preserved
+    ? t("antigravityAcp.sessionRefreshedLossless", { sessionId: res.sessionId.slice(0, 8) })
+    : res.attachedLocalMcp
+      ? t("antigravityAcp.handoff.reviewerStarted", { sessionId: res.sessionId.slice(0, 8) })
+      : t("antigravityAcp.handoff.reviewerStartedNoMcp", { sessionId: res.sessionId.slice(0, 8) })
+  applySessionCreated(res, sysMsg, "reviewer", preserved ? { preserveTranscript: true } : undefined)
+  return { attachedLocalMcp: res.attachedLocalMcp, reviewerReused: false, aborted: false }
+}
+
+async function buildOptionalBlindReviewPackageForDraft(
+  trimmedProjectPath: string | undefined,
+  drafts: Awaited<ReturnType<typeof listChapterDrafts>>,
+  language: string,
+) {
+  const latestPendingDraft = drafts
+    .filter((d) => d.status !== "saved" && d.status !== "failed")
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]
+  if (!latestPendingDraft) return null
+  const blindCtx = await loadColdBlindReviewContext(
+    trimmedProjectPath,
+    latestPendingDraft.chapterName,
+  )
+  return buildColdBlindReviewPackage({
+    chapterName: latestPendingDraft.chapterName,
+    draftId: latestPendingDraft.id,
+    draftBody: latestPendingDraft.content,
+    previousChapterTailAnchor: blindCtx.previousChapterTailAnchor,
+    bookRulesSummary: blindCtx.bookRulesSummary,
+    lang: language,
+  })
+}
 
 export async function runHandOffToReviewerAction(params: {
   connected: boolean
@@ -83,7 +211,6 @@ export async function runHandOffToReviewerAction(params: {
     setError(t("antigravityAcp.workspaceRequired"))
     return false
   }
-  const hasExtraMcp = Boolean(extraMcpServers && extraMcpServers.length > 0)
   setBusy(true)
   setError(null)
   try {
@@ -96,85 +223,56 @@ export async function runHandOffToReviewerAction(params: {
           return []
         })
       : []
-    const reviewerSlot = useAntigravityAcpStore.getState().slots.reviewer
-    let attachedLocalMcp = reviewerSlot.attachedLocalMcp
+    const sessionState = await resolveReviewerSessionForHandoff({
+      cwd,
+      statusHttpMcpEnabled,
+      supportsLoadSession,
+      enableHttpMcp,
+      extraMcpServers,
+      mountedRef,
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot,
+      setMcpStatus,
+      t,
+    })
+    if (sessionState.aborted) return false
 
-    if (reviewerSlot.sessionId && !reviewerSlot.localMcpStale) {
-      const switched = await switchAntigravityAcpSlot("reviewer")
-      if (!mountedRef.current) return false
-      if (switched && typeof switched === "object" && "connected" in switched) {
-        applyStatusSnapshot(switched)
-      }
-      if (useAntigravityAcpStore.getState().activeSlot !== "reviewer") {
-        setActiveSlot("reviewer")
-      }
-      attachedLocalMcp = useAntigravityAcpStore.getState().slots.reviewer.attachedLocalMcp
-      appendSystemMessage(
-        t("antigravityAcp.handoff.reviewerReused", {
-          sessionId: reviewerSlot.sessionId.slice(0, 8),
-        }),
-        "reviewer",
-      )
-    } else {
-      const attachLocalMcp = statusHttpMcpEnabled ?? enableHttpMcp
-      let res: AcpSessionResult | null = null
-      let preserved = false
-      if (reviewerSlot.sessionId && reviewerSlot.localMcpStale && supportsLoadSession === true) {
-        try {
-          res = hasExtraMcp
-            ? await loadAntigravityAcpSession(
-                reviewerSlot.sessionId,
-                cwd,
-                attachLocalMcp,
-                "reviewer",
-                "reviewer",
-                undefined,
-                extraMcpServers,
-              )
-            : await loadAntigravityAcpSession(
-                reviewerSlot.sessionId,
-                cwd,
-                attachLocalMcp,
-                "reviewer",
-                "reviewer",
-              )
-          preserved = true
-        } catch (loadErr) {
-          logger.warn("antigravity-acp", "lossless reviewer load_session failed; creating new session", {
-            error: toErrorMessage(loadErr),
-          })
-        }
-      }
-      if (!res) {
-        res = hasExtraMcp
-          ? await createAntigravityAcpSession(cwd, attachLocalMcp, "reviewer", "reviewer", undefined, extraMcpServers)
-          : await createAntigravityAcpSession(cwd, attachLocalMcp, "reviewer", "reviewer")
-      }
-      const latestMcp = await fetchMcpStatus()
-      if (mountedRef.current) {
-        if (latestMcp) setMcpStatus(latestMcp)
-        if (!preserved) clearSavedDraftsForSlot(reviewerSlot.transcript)
-      }
-      const sysMsg = preserved
-        ? t("antigravityAcp.sessionRefreshedLossless", { sessionId: res.sessionId.slice(0, 8) })
-        : res.attachedLocalMcp
-          ? t("antigravityAcp.handoff.reviewerStarted", { sessionId: res.sessionId.slice(0, 8) })
-          : t("antigravityAcp.handoff.reviewerStartedNoMcp", { sessionId: res.sessionId.slice(0, 8) })
-      if (preserved) {
-        applySessionCreated(res, sysMsg, "reviewer", { preserveTranscript: true })
-      } else {
-        applySessionCreated(res, sysMsg, "reviewer")
-      }
-      attachedLocalMcp = res.attachedLocalMcp
+    const acpState = useAntigravityAcpStore.getState()
+    const revSlotAfter = acpState.slots.reviewer
+    if (!sessionState.reviewerReused && revSlotAfter.sessionId) {
+      await reapplyPersistedSlotModelPrefs({
+        sessionId: revSlotAfter.sessionId,
+        slot: "reviewer",
+        slotArg: "reviewer",
+        configOptions: revSlotAfter.configOptions,
+        preferredModel: revSlotAfter.preferredModel,
+        preferredEffort: revSlotAfter.preferredEffort,
+        setConfigOptions: acpState.setConfigOptions,
+      })
     }
 
     const handoffCtx = buildReviewerHandoffContextFromDrafts(
       drafts,
-      useAntigravityAcpStore.getState().slots.writer.transcript,
-      attachedLocalMcp,
+      acpState.slots.writer.transcript,
+      sessionState.attachedLocalMcp,
       language,
     )
-    setSlotComposerText("reviewer", buildReviewerHandoffPrompt(handoffCtx, language))
+    const blindPackage = acpState.blindReviewHandoffMode
+      ? await buildOptionalBlindReviewPackageForDraft(trimmedProjectPath, drafts, language)
+      : null
+    setSlotComposerText(
+      "reviewer",
+      buildReviewerComposerHandoffText({
+        ctx: handoffCtx,
+        lang: language,
+        blindReviewMode: acpState.blindReviewHandoffMode,
+        blindPackage,
+      }),
+    )
     if (mountedRef.current) promptInputRef.current?.focus()
     return true
   } catch (e) {

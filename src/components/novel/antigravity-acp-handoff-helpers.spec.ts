@@ -7,8 +7,8 @@ import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import {
   ACP_HANDOFF_ENVELOPE_MAX_BYTES,
   buildArchitectToWriterHandoffPrompt,
+  buildReviewerComposerHandoffText,
   buildReviewerHandoffContextFromDrafts,
-  buildReviewerHandoffPrompt,
   buildWriterRevisionHandoffPrompt,
   extractLatestAssistantSummary,
   extractLatestPrepareId,
@@ -17,6 +17,17 @@ import {
   resolveSessionSlotArg,
   summarizeDraftGateStatus,
 } from "./antigravity-acp-handoff-helpers"
+
+const buildReviewerHandoffPrompt = (
+  ctx: Parameters<typeof buildReviewerComposerHandoffText>[0]["ctx"],
+  lang: string,
+) =>
+  buildReviewerComposerHandoffText({
+    ctx,
+    lang,
+    blindReviewMode: false,
+    blindPackage: null,
+  })
 import { resolveStopReasonBadge } from "./antigravity-acp-view-sections"
 
 const FORBIDDEN_WRITE_AND_LEGACY_TOOLS = [
@@ -353,5 +364,37 @@ describe("antigravity-acp-handoff-helpers", () => {
       )
       expect(encoder.encode(prompt).length).toBeLessThanOrEqual(ACP_HANDOFF_ENVELOPE_MAX_BYTES)
     }
+  })
+
+  it("buildReviewerComposerHandoffText routes between standard and cold blind-review package", () => {
+    const ctx = {
+      draftId: "draft-1",
+      chapterName: "第1章 启程",
+      attachedLocalMcp: true,
+    }
+    const standard = buildReviewerComposerHandoffText({
+      ctx,
+      lang: "zh",
+      blindReviewMode: false,
+      blindPackage: null,
+    })
+    expect(standard).toBe(buildReviewerHandoffPrompt(ctx, "zh"))
+
+    const blind = buildReviewerComposerHandoffText({
+      ctx,
+      lang: "zh",
+      blindReviewMode: true,
+      blindPackage: {
+        chapterName: "第1章 启程",
+        draftId: "draft-1",
+        pureDraftBody: "风吹过长街。",
+        previousChapterTailAnchor: "",
+        bookRulesSummary: "禁止现代梗",
+        scoringRedlines: ["Consistency(P0) > Anti-AI(P1) > Quality(P2)"],
+        strippedSignalsCount: 1,
+      },
+    })
+    expect(blind).toContain("【冷盲审净化包 · 独立只读审校】")
+    expect(blind).toContain("风吹过长街。")
   })
 })

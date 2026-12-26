@@ -237,6 +237,18 @@ export interface ContextPack {
    */
   segmentSummaries?: string
   /**
+   * Wave C: 战前 X 光推演卡（自动关联本章 simulation 排雷卡与节奏提示）。
+   * 空/无匹配框架时为 undefined（不渲染，字节级不变）。
+   */
+  simulationCard?: string
+  simulationCardData?: import("./pre-chapter-simulation-card").PreChapterSimulationCard
+  /**
+   * Wave C: 近 3-5 章开场/收尾/笑点原型去重指纹与防复用提醒。
+   * 空/首章时为 undefined（不渲染，字节级不变）。
+   */
+  archetypeFingerprints?: string
+  archetypeFingerprintsData?: import("./chapter-archetype-fingerprint").ChapterArchetypeFingerprintReport
+  /**
    * Phase 1-3 可观测性快照（纯只读诊断，不渲染进 prompt，供 ContextPackReplayPanel 透出）。
    */
   runtimeDiagnostics?: ContextPackRuntimeDiagnostics

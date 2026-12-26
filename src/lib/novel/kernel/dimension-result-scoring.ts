@@ -9,6 +9,7 @@
 
 import { validateSeverity } from "@/lib/utils"
 import type { NovelReviewResult } from "../review/review-adapter"
+import { parseStyle07ImmersionFromUnknown } from "../review/style07-immersion"
 import type {
   DimensionReviewIssue,
   DimensionReviewResult,
@@ -183,6 +184,7 @@ export function parseDimensionReviewResult(
   const resolved = parsed!
   const issues = Array.isArray(resolved.issues) ? resolved.issues : []
   const score = parseStrictDimensionScore(resolved.score, jsonMatch[0])
+  const style07Immersion = parseStyle07ImmersionFromUnknown(resolved.style07Immersion)
   return {
     dimensionKey: dimension.key,
     score,
@@ -190,6 +192,7 @@ export function parseDimensionReviewResult(
     summary: String(resolved.summary || ""),
     thinking: formatDimensionThinking(dimension, thinking),
     issues: issues.map((item) => normalizeIssue(dimension.key, item as Record<string, unknown>)),
+    ...(style07Immersion ? { style07Immersion } : {}),
   }
 }
 

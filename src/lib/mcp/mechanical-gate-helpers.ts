@@ -7,7 +7,14 @@
  */
 
 import type { BookRules } from "@/lib/novel/canon"
-import { analyzeExclamationSplit, type ExclamationSplitAnalysis } from "@/lib/novel/de-ai"
+import {
+  analyzeExclamationSplit,
+  analyzeParagraphRhythm,
+  analyzeTextHygieneAndMarkdownLeak,
+  type ExclamationSplitAnalysis,
+  type ParagraphRhythmReport,
+  type TextHygieneReport,
+} from "@/lib/novel/de-ai"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import type { NovelReviewResult } from "@/lib/novel/review"
 import type { MechanicalPinpointHit } from "./mechanical-gate"
@@ -116,4 +123,46 @@ export function evaluateMechanicalExclamationSplit(
     })
   }
   return result
+}
+
+/** 评估 Wave C 段落级韵律门（含 H11 段首前 3 汉字重复）与文本卫生/Markdown 泄露。 */
+export function evaluateMechanicalWaveCGates(
+  rawText: string,
+  body: string,
+  bookRules: BookRules,
+  p1ReviewResults: NovelReviewResult[],
+): { paragraphRhythm: ParagraphRhythmReport; textHygiene: TextHygieneReport } {
+  const paragraphRhythm = analyzeParagraphRhythm(body, bookRules.paragraphRhythmPolicy)
+  for (const finding of paragraphRhythm.findings) {
+    p1ReviewResults.push({
+      severity: finding.severity,
+      type: finding.code === "h11_opening_repeat" ? "anti_ai" : "style",
+      message: finding.message,
+      evidence: finding.evidence,
+      relatedMemory: ".novel/book-rules.json",
+      suggestion:
+        finding.code === "para_sd_tofu_block"
+          ? "拉长短段差距并打破等长豆腐块排版，保证叙述起伏"
+          : finding.code === "h11_opening_repeat"
+            ? "改写重复段首前 3 汉字，避免连续或跨段相同起手"
+            : "调整段落长度分布，避免碎段堆叠或超长非对话段",
+    })
+  }
+  const textHygiene = analyzeTextHygieneAndMarkdownLeak(rawText, body)
+  for (const finding of textHygiene.findings) {
+    p1ReviewResults.push({
+      severity: finding.severity,
+      type: "anti_ai",
+      message: finding.message,
+      evidence: finding.evidence,
+      relatedMemory: "",
+      suggestion:
+        finding.code === "utf8_bom"
+          ? "以 UTF-8 无 BOM 格式重新保存草稿"
+          : finding.code === "non_lf_newline"
+            ? "将换行符统一为纯 LF（\\n）"
+            : "清除正文残留的 Markdown 代码块/标题/加粗/列表/表格/链接标记",
+    })
+  }
+  return { paragraphRhythm, textHygiene }
 }

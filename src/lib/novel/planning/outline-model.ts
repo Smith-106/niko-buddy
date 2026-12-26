@@ -11,7 +11,18 @@ import {
 } from "./outline-io-contract"
 import { validateOutlineSceneBeats, type OutlineSceneBeat, type SceneBeatFunction } from "../director/scene-beats"
 import { validateVolumePeakFields, type OutlineVolumePeakTier } from "./book-peak-map"
+import { validateVolumeProductionKit, type VolumeProductionKit } from "./volume-production-kit"
 export type { OutlineSceneBeat, SceneBeatFunction, OutlineVolumePeakTier }
+export type {
+  ChapterDeterministicLedger,
+  ChapterLedgerBalanceTrack,
+  ChapterSeasonDateAnchor,
+  SeasonName,
+  VolumeChapterBlueprint,
+  VolumeCharacterVoiceQuota,
+  VolumeProductionKit,
+} from "./volume-production-kit"
+export { validateVolumeProductionKit } from "./volume-production-kit"
 export type {
   OutlineArcContractNode,
   OutlineEntryRequirements,
@@ -105,6 +116,8 @@ export interface OutlineModelVolume {
   peakIntensity?: number
   /** W2-4 可选卷级高潮核心事件摘要（缺省 undefined 不改变既有 v2 digest）。 */
   peakClimaxEvent?: string
+  /** Wave C 可选卷级三件套（声线配额、细纲、确定性账本；缺省 undefined 不改变既有 v2 digest）。 */
+  productionKit?: VolumeProductionKit
   chapters: OutlineModelChapter[]
 }
 
@@ -267,6 +280,15 @@ function validateOutlineChapterShape(
   }
 }
 
+function appendOptionalProductionKitIssues(
+  volume: Record<string, unknown>,
+  volumeNumber: number,
+  issues: string[],
+): void {
+  if (volume.productionKit === undefined) return
+  issues.push(...validateVolumeProductionKit(volume.productionKit as VolumeProductionKit, volumeNumber).issues)
+}
+
 export function validateOutlineModel(model: OutlineModel): OutlineModelValidation {
   const issues: string[] = []
   const raw = model as unknown as Record<string, unknown> | null | undefined
@@ -313,6 +335,7 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
       issues.push(...validateOutlineIoContractNodeShape(volume.ioContract, `卷 ${String(volume.number)}`))
     }
     issues.push(...validateVolumePeakFields(volume, `卷 ${String(volume.number)}`))
+    appendOptionalProductionKitIssues(volume, volumeNumber, issues)
     if (volume.arcs !== undefined) {
       if (!Array.isArray(volume.arcs)) {
         issues.push(`卷 ${String(volume.number)} 的 arcs 必须是数组`)
@@ -400,6 +423,7 @@ export function outlineModelContentKey(model: OutlineModel): string {
       ...(volume.peakTier !== undefined ? { peakTier: volume.peakTier } : {}),
       ...(volume.peakIntensity !== undefined ? { peakIntensity: volume.peakIntensity } : {}),
       ...(volume.peakClimaxEvent !== undefined ? { peakClimaxEvent: volume.peakClimaxEvent } : {}),
+      ...(volume.productionKit !== undefined ? { productionKit: volume.productionKit } : {}),
       chapters: volume.chapters.map((chapter) => ({
         id: chapter.id,
         title: chapter.title,

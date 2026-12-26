@@ -156,6 +156,13 @@ pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQ
             "requireAllSixDimensions",
             "blockReadyOnQualityWarning",
             "punctuationPolicy",
+            "purgeTerms",
+            "spoilerGuards",
+            "forbidAsciiAndDigitsUntilChapter",
+            "forbidEmDash",
+            "forbidEllipsis",
+            "requireStyle07Immersion",
+            "paragraphRhythmPolicy",
         ],
         &[],
     )?);
@@ -222,6 +229,14 @@ pub(super) fn build_rules_upsert_book_rules_query(args: &Value) -> Result<StateQ
     }
 
     if super::world_mutations_book_rules_wave_a::parse_wave_a_book_rules_args(
+        &normalized,
+        tool,
+        &mut params,
+    )? {
+        has_rule_field = true;
+    }
+
+    if super::world_mutations_book_rules_wave_c::parse_wave_c_book_rules_args(
         &normalized,
         tool,
         &mut params,
@@ -330,6 +345,9 @@ impl crate::mcp_server::registry::McpTool for RulesUpsertBookRulesTool {
             "additionalProperties": false
         });
         super::world_mutations_book_rules_wave_a::extend_book_rules_input_schema_properties(
+            &mut schema,
+        );
+        super::world_mutations_book_rules_wave_c::extend_book_rules_input_schema_properties(
             &mut schema,
         );
         schema

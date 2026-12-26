@@ -2252,6 +2252,20 @@ describe("W6 split coverage — prepare-params / projection / prepare 边界", (
     expect(resolveChapterFileNumber("prologue.md")).toBeUndefined()
     expect(resolveChapterFileNumber("000.md")).toBeUndefined()
     await expect(slicePaginatedText("abc", 10, 5, "test")).rejects.toThrow("offset 超出长度")
+
+    const partialNoPre = await slicePaginatedText("abcdefghij", 2, 4, "test")
+    expect(partialNoPre.text).toBe("cdef")
+    expect(partialNoPre.hasMore).toBe(true)
+    expect(partialNoPre.nextOffset).toBe(6)
+    expect(partialNoPre.pageSha256).not.toBe(partialNoPre.promptSha256)
+
+    const partialPre = await slicePaginatedText("abcdefghij", 2, 4, "test", "pre-sha")
+    expect(partialPre.promptSha256).toBe("pre-sha")
+    expect(partialPre.pageSha256).not.toBe("pre-sha")
+
+    const fullPre = await slicePaginatedText("abcdefghij", 0, 10, "test", "pre-sha")
+    expect(fullPre.promptSha256).toBe("pre-sha")
+    expect(fullPre.pageSha256).toBe("pre-sha")
   })
 
   it("projection 默认依赖、非数组 consensusReviewModels 与标量字段元数据", async () => {

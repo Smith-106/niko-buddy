@@ -55,6 +55,8 @@ function makeSlot(
     sessionHistory: [],
     attachContextMode: "none",
     savedDraftMsgMap: {},
+    preferredModel: null,
+    preferredEffort: null,
     ...overrides,
   }
 }
@@ -157,6 +159,11 @@ describe("AntigravityAcpSlotBar", () => {
 
     fireEvent.keyDown(writerTab, { key: "ArrowLeft" })
     expect(onSwitchSlot).toHaveBeenCalledWith("architect")
+    expect(document.activeElement).toBe(architectTab)
+
+    fireEvent.keyDown(reviewerTab, { key: "Home" })
+    expect(document.activeElement).toBe(writerTab)
+    fireEvent.keyDown(writerTab, { key: "End" })
     expect(document.activeElement).toBe(architectTab)
 
     // Clicking active tab does not re-trigger switch; clicking inactive tab does
@@ -286,5 +293,85 @@ describe("AntigravityAcpSlotBar", () => {
       />,
     )
     expect(screen.getByTestId("acp-handoff-architect-to-writer-btn")).toBeDisabled()
+  })
+
+  it("renders per-slot model/effort badge and blind-review toggle button", () => {
+    const onToggleBlindReviewMode = vi.fn()
+    render(
+      <AntigravityAcpSlotBar
+        activeSlot="writer"
+        slots={makeSlots({
+          writer: { preferredModel: "gemini-neon-high", preferredEffort: "high" },
+          reviewer: { preferredModel: "gemini-helium-high", preferredEffort: "xhigh" },
+        })}
+        connected={true}
+        busy={false}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        blindReviewHandoffMode={true}
+        onToggleBlindReviewMode={onToggleBlindReviewMode}
+        onSwitchSlot={vi.fn()}
+        onHandOffToReviewer={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId("acp-slot-model-badge-writer")).toHaveTextContent("gemini-neon-high · high")
+    expect(screen.getByTestId("acp-slot-model-badge-reviewer")).toHaveTextContent("gemini-helium-high · xhigh")
+    const toggleBtn = screen.getByTestId("acp-blind-review-toggle-btn")
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(toggleBtn)
+    expect(onToggleBlindReviewMode).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders parallel running badge when >=2 slots prompt and ignores tab keydown while busy", () => {
+    const onSwitchSlot = vi.fn()
+    render(
+      <AntigravityAcpSlotBar
+        activeSlot="writer"
+        slots={makeSlots({
+          writer: { sessionId: "w1", prompting: true },
+          reviewer: { sessionId: "r1", prompting: true },
+        })}
+        connected={true}
+        busy={true}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        onSwitchSlot={onSwitchSlot}
+        onHandOffToReviewer={vi.fn()}
+      />,
+    )
+    const badge = screen.getByTestId("acp-slot-parallel-badge")
+    expect(badge).toHaveAttribute("data-parallel-state", "running")
+
+    const writerTab = screen.getByTestId("acp-slot-tab-writer")
+    fireEvent.keyDown(writerTab, { key: "ArrowRight" })
+    fireEvent.keyDown(writerTab, { key: "Enter" })
+    expect(onSwitchSlot).not.toHaveBeenCalled()
+  })
+
+  it("handles non-nav keys, same-slot Home while idle, and model-only/effort-only badges", () => {
+    const onSwitchSlot = vi.fn()
+    render(
+      <AntigravityAcpSlotBar
+        activeSlot="writer"
+        slots={makeSlots({
+          writer: { preferredModel: "gemini-neon-high", preferredEffort: null },
+          reviewer: { preferredModel: null, preferredEffort: "high" },
+        })}
+        connected={true}
+        busy={false}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        onSwitchSlot={onSwitchSlot}
+        onHandOffToReviewer={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId("acp-slot-model-badge-writer")).toHaveTextContent("gemini-neon-high")
+    expect(screen.getByTestId("acp-slot-model-badge-reviewer")).toHaveTextContent("high")
+
+    const writerTab = screen.getByTestId("acp-slot-tab-writer")
+    fireEvent.keyDown(writerTab, { key: "Enter" })
+    fireEvent.keyDown(writerTab, { key: "Home" })
+    expect(onSwitchSlot).not.toHaveBeenCalled()
   })
 })

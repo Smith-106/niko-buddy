@@ -18,7 +18,8 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import { evaluateDraftAutoArm } from "@/lib/novel/director"
 import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus } from "@/lib/novel/governance"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
-import type { NovelReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
+import type { NovelReviewResult, SixReviewDimensionKey, Style07ImmersionChecks } from "@/lib/novel/review"
+import { applyStyle07ImmersionAdjudication } from "./draft-record-review-style07"
 import {
   runMechanicalGateForMcp,
   type MechanicalGateCompactReport,
@@ -94,6 +95,7 @@ export interface DraftRecordReviewResult {
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
   summary: string | null
   blockingIssues: string[]
+  style07Immersion?: Style07ImmersionChecks | null
   bookRulesAdjudication?: BookRulesReviewAdjudication
   autoArm: {
     enabled: boolean
@@ -737,6 +739,7 @@ async function applyBookRulesQualityAdjudication(
   overallScore: number | null,
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null,
   deps: DraftRecordReviewDeps,
+  style07Immersion?: Style07ImmersionChecks | null,
 ) {
   let loadedRules = null
   let rulesLoaded = false
@@ -752,7 +755,7 @@ async function applyBookRulesQualityAdjudication(
   } catch (err) {
     logger.warn("mcp:draft-record-review", "loadBookRulesReadOnly failed", { error: toErrorMessage(err) })
   }
-  return adjudicateReviewWithBookRules({
+  const base = adjudicateReviewWithBookRules({
     bookRules: loadedRules,
     rulesLoaded,
     gates,
@@ -760,6 +763,19 @@ async function applyBookRulesQualityAdjudication(
     dimensionScores,
     blockingIssues,
   })
+  const style07Outcome = applyStyle07ImmersionAdjudication({
+    bookRules: loadedRules,
+    style07Immersion,
+    gates: base.effectiveGates,
+    blockingIssues: base.effectiveBlockingIssues,
+  })
+  if (style07Outcome.overriddenQualityToFail) {
+    base.adjudication.overriddenQualityToFail = true
+  }
+  if (style07Outcome.violation) {
+    base.adjudication.violations.push(style07Outcome.violation)
+  }
+  return base
 }
 
 async function runVerifiedAutoCommitIfEligible(params: {
@@ -894,6 +910,7 @@ function buildDraftRecordReviewResult(params: {
     dimensionScores: parsed.dimensionScores,
     summary: parsed.summary,
     blockingIssues: effectiveBlockingIssues,
+    ...(parsed.style07Immersion ? { style07Immersion: parsed.style07Immersion } : {}),
     bookRulesAdjudication,
     autoArm: {
       enabled: effectiveAutoArmEnabled,
@@ -958,6 +975,7 @@ export async function runDraftRecordReview(
     parsed.overallScore,
     parsed.dimensionScores,
     deps,
+    parsed.style07Immersion,
   )
   if (bookRulesCheck.adjudication.overriddenQualityToFail) {
     overrides.mechanicalOverrideNotes.push("quality 被书规质量门槛强裁决覆写为 fail")

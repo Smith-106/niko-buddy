@@ -906,10 +906,15 @@ function readModelObject(raw: Record<string, unknown>, updatedAt: string): Outli
       built.updatedAt = readString(chapter.updatedAt) || updatedAt
       return built
     })
+    const productionKit =
+      volume.productionKit && typeof volume.productionKit === "object" && !Array.isArray(volume.productionKit)
+        ? (volume.productionKit as OutlineModelVolume["productionKit"])
+        : undefined
     return {
       number,
       title: readString(volume.title) || `第${number}卷`,
       arc: readString(volume.arc),
+      ...(productionKit ? { productionKit } : {}),
       chapters,
     }
   })

@@ -8352,10 +8352,14 @@
       "parallelRunningBadge": "{{count}} 槽并行运行中",
       "parallelReadyBadge": "{{count}} 槽并行就绪",
       "reviewerLockedHint": "审校槽已锁定为只读审校模式（仅允许读取与核查）",
-      "architectLockedHint": "策划槽已锁定为策划大纲模式（74 项工具）"
+      "architectLockedHint": "策划槽已锁定为策划大纲模式（74 项工具）",
+      "modelPrefBadgeTitle": "已绑定槽位偏好：模型 {{model}} / 思考强度 {{effort}}"
     },
     "handoff": {
       "toReviewerBtn": "交接至独立审校槽",
+      "blindReviewToggle": "冷盲审",
+      "blindReviewToggleActive": "冷盲审已开",
+      "blindReviewTooltip": "开启后交接审校将剥离主笔思维链、自夸摘要与改稿辩解，仅传递纯正文、前章尾帧硬锚、书规与评分红线（仅预填不自动发送）",
       "toWriterRevisionBtn": "带审校结论回交主笔改稿",
       "architectToWriterBtn": "带大纲方案交接主笔起草",
       "parallelAuditBtn": "并行双槽预备（审校+策划）",

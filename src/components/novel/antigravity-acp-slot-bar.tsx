@@ -24,6 +24,8 @@ export interface AntigravityAcpSlotBarProps {
   workspaceReady: boolean
   hasRecentDraftWrite: boolean
   hidden?: boolean
+  blindReviewHandoffMode?: boolean
+  onToggleBlindReviewMode?: () => void
   onSwitchSlot: (slot: AcpRoleSlotId) => void
   onHandOffToReviewer: () => void
   onHandOffReviewerToWriter?: () => void
@@ -38,6 +40,8 @@ function AcpSlotHandoffActions({
   hasRecentDraftWrite,
   hasReviewerAssistantReply,
   hasArchitectAssistantReply,
+  blindReviewHandoffMode,
+  onToggleBlindReviewMode,
   onHandOffToReviewer,
   onHandOffReviewerToWriter,
   onHandOffArchitectToWriter,
@@ -49,6 +53,8 @@ function AcpSlotHandoffActions({
   hasRecentDraftWrite: boolean
   hasReviewerAssistantReply: boolean
   hasArchitectAssistantReply: boolean
+  blindReviewHandoffMode?: boolean
+  onToggleBlindReviewMode?: () => void
   onHandOffToReviewer: () => void
   onHandOffReviewerToWriter?: () => void
   onHandOffArchitectToWriter?: () => void
@@ -83,6 +89,22 @@ function AcpSlotHandoffActions({
         >
           <PenLine className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {t("antigravityAcp.handoff.architectToWriterBtn")}
+        </Button>
+      )}
+      {onToggleBlindReviewMode && (
+        <Button
+          type="button"
+          variant={blindReviewHandoffMode ? "default" : "outline"}
+          size="sm"
+          className="h-7 px-2 text-xs"
+          aria-pressed={Boolean(blindReviewHandoffMode)}
+          onClick={onToggleBlindReviewMode}
+          data-testid="acp-blind-review-toggle-btn"
+          title={t("antigravityAcp.handoff.blindReviewTooltip")}
+        >
+          {blindReviewHandoffMode
+            ? t("antigravityAcp.handoff.blindReviewToggleActive")
+            : t("antigravityAcp.handoff.blindReviewToggle")}
         </Button>
       )}
       <Button
@@ -198,6 +220,18 @@ function AcpSlotTabButton({
           <span className="sr-only">[{slotState.mcpProfile}]</span>
         </span>
       )}
+      {(slotState.preferredModel || slotState.preferredEffort) && (
+        <span
+          data-testid={`acp-slot-model-badge-${slot}`}
+          className="max-w-[9rem] truncate rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+          title={t("antigravityAcp.slots.modelPrefBadgeTitle", {
+            model: slotState.preferredModel ?? "-",
+            effort: slotState.preferredEffort ?? "-",
+          })}
+        >
+          {[slotState.preferredModel, slotState.preferredEffort].filter(Boolean).join(" · ")}
+        </span>
+      )}
       {slotState.prompting && (
         <span
           data-testid={`acp-slot-prompting-${slot}`}
@@ -222,7 +256,8 @@ function AcpSlotTabButton({
 
 export function AntigravityAcpSlotBar({
   activeSlot, slots, connected, busy, workspaceReady, hasRecentDraftWrite,
-  hidden = false, onSwitchSlot, onHandOffToReviewer,
+  hidden = false, blindReviewHandoffMode = false, onToggleBlindReviewMode,
+  onSwitchSlot, onHandOffToReviewer,
   onHandOffReviewerToWriter, onHandOffArchitectToWriter, onPrepareParallelAudit,
 }: AntigravityAcpSlotBarProps) {
   const { t } = useTranslation()
@@ -318,6 +353,8 @@ export function AntigravityAcpSlotBar({
         hasRecentDraftWrite={hasRecentDraftWrite}
         hasReviewerAssistantReply={hasReviewerAssistantReply}
         hasArchitectAssistantReply={hasArchitectAssistantReply}
+        blindReviewHandoffMode={blindReviewHandoffMode}
+        onToggleBlindReviewMode={onToggleBlindReviewMode}
         onHandOffToReviewer={onHandOffToReviewer}
         onHandOffReviewerToWriter={onHandOffReviewerToWriter}
         onHandOffArchitectToWriter={onHandOffArchitectToWriter}

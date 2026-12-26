@@ -3,7 +3,11 @@
 
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { i18n as I18nInstance, TFunction } from "i18next"
-import type { AcpRoleSlotState, AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import { useAntigravityAcpStore, type AcpRoleSlotState, type AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import {
+  persistSlotConfigChangePref,
+  reapplyPersistedSlotModelPrefs,
+} from "./antigravity-acp-slot-pref-helpers"
 import type { WikiState } from "@/stores/wiki-store"
 import type {
   AcpConfigOption,
@@ -291,7 +295,7 @@ function useAntigravityAcpPluginAndConfigHandlers(params: UseAntigravityAcpSessi
     activeSessionId, activeSlot, fetchWriterPluginStatus, includeClaudeMd, mountedRef,
     pluginGlobalBusy, pluginSyncBusy, project, setConfigOptions, setError,
     setGlobalInstallResult, setPluginError, setPluginFeedback, setPluginGlobalBusy,
-    setPluginSyncBusy, setWorkspacePath, setWriterPluginStatus, status, t,
+    setPluginSyncBusy, setWorkspacePath, setWriterPluginStatus, status, t, workspacePath,
   } = params
 
   const handleSyncProjectWriterPlugin = useCallback(
@@ -319,12 +323,20 @@ function useAntigravityAcpPluginAndConfigHandlers(params: UseAntigravityAcpSessi
   )
 
   const handleConfigChange = useCallback(
-    (configId: string, value: string) =>
-      runConfigChangeAction({
+    (configId: string, value: string) => {
+      persistSlotConfigChangePref({
+        workspacePath,
+        slot: activeSlot,
+        configId,
+        value,
+        setSlotModelPref: useAntigravityAcpStore.getState().setSlotModelPref,
+      })
+      return runConfigChangeAction({
         configId, value, activeSessionId, activeSlot,
         statusActiveSlot: status?.activeSlot, setConfigOptions, setError,
-      }),
-    [activeSessionId, activeSlot, setConfigOptions, setError, status?.activeSlot],
+      })
+    },
+    [activeSessionId, activeSlot, setConfigOptions, setError, status?.activeSlot, workspacePath],
   )
 
   return {
@@ -449,9 +461,42 @@ function useAntigravityAcpSlotAndPluginHandlers(
 }
 
 export function useAntigravityAcpSessionActions(params: UseAntigravityAcpSessionActionsParams) {
-  const mcpHandlers = useAntigravityAcpMcpHandlers(params)
-  const connectionHandlers = useAntigravityAcpConnectionHandlers(params, mcpHandlers.clearSavedDraftsForSlot)
-  const slotAndPluginHandlers = useAntigravityAcpSlotAndPluginHandlers(params, mcpHandlers.clearSavedDraftsForSlot)
+  const { applySessionCreated, activeSlot, setConfigOptions } = params
+  const applySessionCreatedWithPrefs = useCallback(
+    (
+      res: AcpSessionResult,
+      systemMessage?: string,
+      slot?: AcpRoleSlotId,
+      options?: { preserveTranscript?: boolean },
+    ) => {
+      if (options === undefined) {
+        applySessionCreated(res, systemMessage, slot)
+      } else {
+        applySessionCreated(res, systemMessage, slot, options)
+      }
+      const targetSlot = slot ?? activeSlot
+      const updated = useAntigravityAcpStore.getState().slots[targetSlot]
+      if (updated?.sessionId && (updated.preferredModel || updated.preferredEffort)) {
+        void reapplyPersistedSlotModelPrefs({
+          sessionId: updated.sessionId,
+          slot: targetSlot,
+          slotArg: targetSlot,
+          configOptions: updated.configOptions,
+          preferredModel: updated.preferredModel,
+          preferredEffort: updated.preferredEffort,
+          setConfigOptions,
+        })
+      }
+    },
+    [activeSlot, applySessionCreated, setConfigOptions],
+  )
+  const wrappedParams: UseAntigravityAcpSessionActionsParams = {
+    ...params,
+    applySessionCreated: applySessionCreatedWithPrefs,
+  }
+  const mcpHandlers = useAntigravityAcpMcpHandlers(wrappedParams)
+  const connectionHandlers = useAntigravityAcpConnectionHandlers(wrappedParams, mcpHandlers.clearSavedDraftsForSlot)
+  const slotAndPluginHandlers = useAntigravityAcpSlotAndPluginHandlers(wrappedParams, mcpHandlers.clearSavedDraftsForSlot)
 
   return {
     ...mcpHandlers,

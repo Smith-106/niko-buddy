@@ -19,6 +19,11 @@ import {
   parseWaveABookRulesParams,
   type ParsedWaveABookRulesPatch,
 } from "./planning-write-book-rules-wave-a"
+import {
+  WAVE_C_UPSERT_BOOK_RULES_KEYS,
+  parseWaveCBookRulesParams,
+  type ParsedWaveCBookRulesPatch,
+} from "./planning-write-book-rules-wave-c"
 import type { ForeshadowingStatus } from "@/lib/novel/memory"
 
 const ASCII_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
@@ -114,6 +119,7 @@ export const UPSERT_BOOK_RULES_KEYS: ReadonlySet<string> = new Set([
   "eraConstraints",
   "fanficMode",
   ...WAVE_A_UPSERT_BOOK_RULES_KEYS,
+  ...WAVE_C_UPSERT_BOOK_RULES_KEYS,
 ])
 export const PROTAGONIST_KEYS: ReadonlySet<string> = new Set([
   "name",
@@ -597,6 +603,7 @@ export interface ParsedRulesUpsertBookRulesParams {
   }
   fanficMode?: FanficMode
   waveAPatch?: ParsedWaveABookRulesPatch
+  waveCPatch?: ParsedWaveCBookRulesPatch
   /** 仅包含调用方显式传入的已规范化字段（不合成 mode 等默认值） */
   cleanParams: Record<string, unknown>
 }
@@ -750,8 +757,10 @@ export function parseRulesUpsertBookRulesParams(
   }
 
   const waveAPatch = parseWaveABookRulesParams(clean, toolName)
+  const waveCPatch = parseWaveCBookRulesParams(clean, toolName)
   const hasRuleField =
     waveAPatch.hasAny
+    || waveCPatch.hasAny
     || hasAnyBookRulesField([
       version,
       prohibitions,
@@ -776,6 +785,7 @@ export function parseRulesUpsertBookRulesParams(
     ...(eraConstraintsPatch !== undefined ? { eraConstraints: eraConstraintsPatch } : {}),
     ...(fanficMode !== undefined ? { fanficMode } : {}),
     ...waveAPatch.cleanParams,
+    ...waveCPatch.cleanParams,
   }
 
   return {
@@ -788,6 +798,7 @@ export function parseRulesUpsertBookRulesParams(
     eraConstraintsPatch,
     fanficMode,
     waveAPatch,
+    waveCPatch,
     cleanParams,
   }
 }

@@ -646,6 +646,7 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
             "blockingIssues",
             "reviewerRole",
             "autoArmEnabled",
+            "style07Immersion",
         ],
         &["draftId", "expectedSha256", "gates"],
     )?);
@@ -719,7 +720,37 @@ pub(super) fn build_draft_record_review_query(args: &Value) -> Result<StateQuery
         params["autoArmEnabled"] = json!(flag);
     }
 
+    if let Some(raw_style07) = normalized.get("style07Immersion") {
+        params["style07Immersion"] = parse_style07_immersion(tool, raw_style07)?;
+    }
+
     Ok(StateQuery::new("draft-record-review").with_params(params))
+}
+
+fn parse_style07_immersion(tool: &str, v: &Value) -> Result<Value, ToolError> {
+    let sub = normalize_strict_object_args(
+        v,
+        "draft.record_review.style07Immersion",
+        &["emotionalArc", "sensoryAnchor", "readerQuestion", "notes"],
+        &["emotionalArc", "sensoryAnchor", "readerQuestion"],
+    )?;
+    let mut out = serde_json::Map::new();
+    for key in ["emotionalArc", "sensoryAnchor", "readerQuestion"] {
+        let b = sub.get(key).and_then(Value::as_bool).ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `style07Immersion.{key}` 必须是布尔值"))
+        })?;
+        out.insert(key.to_string(), json!(b));
+    }
+    if let Some(raw_notes) = sub.get("notes") {
+        let notes = raw_notes.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `style07Immersion.notes` 必须是字符串"))
+        })?;
+        let cleaned = validate_multiline_no_nul(notes, tool, "style07Immersion.notes", 0, 1_000)?;
+        if !cleaned.is_empty() {
+            out.insert("notes".to_string(), json!(cleaned));
+        }
+    }
+    Ok(Value::Object(out))
 }
 
 fn parse_review_gates_param(tool: &str, normalized: &Value) -> Result<Value, ToolError> {
@@ -928,6 +959,18 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
                 "autoArmEnabled": {
                     "type": "boolean",
                     "description": "Optional flag controlling whether passing P0+P1 arms pending -> ready promotion"
+                },
+                "style07Immersion": {
+                    "type": "object",
+                    "properties": {
+                        "emotionalArc": { "type": "boolean" },
+                        "sensoryAnchor": { "type": "boolean" },
+                        "readerQuestion": { "type": "boolean" },
+                        "notes": { "type": "string", "minLength": 0, "maxLength": 1000 }
+                    },
+                    "required": ["emotionalArc", "sensoryAnchor", "readerQuestion"],
+                    "additionalProperties": false,
+                    "description": "Optional STYLE-07 reader immersion 3-question check"
                 }
             },
             "required": ["draftId", "expectedSha256", "gates"],

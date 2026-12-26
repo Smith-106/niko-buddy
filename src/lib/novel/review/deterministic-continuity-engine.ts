@@ -1192,3 +1192,4 @@ export function detectForeshadowingConfiscation(
   }
   return findings
 }
+

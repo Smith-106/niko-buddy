@@ -1973,4 +1973,46 @@ describe("main-control-steward-creative 市场雷达（marketRadar）", () => {
       }),
     )
   })
+
+  it("upsert_simulation_framework 支持 minefields 与 rhythmHints 清洗写入与继承", async () => {
+    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
+
+    mocks.loadFrameworks.mockResolvedValueOnce([])
+    await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-wave-c",
+      title: "排雷推演",
+      minefields: ["  禁写降智反派  ", "", "禁用现代梗"],
+      rhythmHints: ["开篇 200 字见冲突"],
+    })
+    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
+      PROJECT_PATH,
+      expect.objectContaining({
+        id: "fw-wave-c",
+        minefields: ["禁写降智反派", "禁用现代梗"],
+        rhythmHints: ["开篇 200 字见冲突"],
+      }),
+    )
+
+    mocks.loadFrameworks.mockResolvedValueOnce([
+      makeFramework({
+        id: "fw-wave-c",
+        minefields: ["旧雷区"],
+        rhythmHints: ["旧节奏"],
+      }),
+    ])
+    await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-wave-c",
+      title: "仅改标题",
+    })
+    expect(mocks.saveFramework).toHaveBeenLastCalledWith(
+      PROJECT_PATH,
+      expect.objectContaining({
+        id: "fw-wave-c",
+        minefields: ["旧雷区"],
+        rhythmHints: ["旧节奏"],
+      }),
+    )
+  })
 })

@@ -11,6 +11,7 @@ export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation
 export { filterActiveStagedProhibitions, normalizeStagedProhibitions } from "../planning/book-rules-staged"
 export type { StagedProhibitionRule } from "../planning/book-rules-staged"
 export type { PunctuationPolicy, WaveABookRulesFields } from "../planning/book-rules-wave-a"
+export type { ParagraphRhythmPolicy, SpoilerGuardRule, WaveCBookRulesFields } from "../planning/book-rules-wave-c"
 export { MAX_PENDING_QUEUE, canonDeadletterPath, computeConsolidationWatermark, defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
 export { enrichCanonEntitiesWithEmbeddings, formatCanonEntityEmbeddingText } from "./canon-entity-embedding"
 export type { EnrichCanonEntitiesEmbeddingOptions } from "./canon-entity-embedding"

@@ -21,6 +21,23 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export const ACP_SLOT_SESSIONS_STORAGE_KEY = "niko-buddy:acp-slot-sessions:v1"
+const ACP_SLOT_MODEL_PREFS_STORAGE_KEY = "niko-buddy:acp-slot-model-prefs:v1"
+const ACP_BLIND_REVIEW_MODE_STORAGE_KEY = "niko-buddy:acp-blind-review-mode:v1"
+
+export type AcpEffortLevel = "low" | "medium" | "high" | "xhigh"
+const VALID_EFFORT_LEVELS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh"])
+const MAX_MODEL_ID_CHARS = 128
+
+export interface PersistedAcpSlotModelPref {
+  slot: AcpRoleSlotId
+  model?: string
+  effort?: AcpEffortLevel
+  updatedAt: number
+}
+
+export type PersistedWorkspaceSlotModelPrefs = Partial<
+  Record<AcpRoleSlotId, PersistedAcpSlotModelPref>
+>
 const MAX_PERSISTED_WORKSPACES = 20
 const MAX_PERSISTED_HISTORY_PER_SLOT = 8
 const PERSISTED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -436,6 +453,164 @@ export function savePersistedExtraMcpNames(names: readonly string[]): void {
     }
   } catch (err) {
     logger.warn("acp-session-persistence", "failed to save persisted extra MCP names", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+function sanitizePersistedModelId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_MODEL_ID_CHARS) return undefined
+  if (/[\r\n\0]/.test(trimmed)) return undefined
+  if (/\b(?:bearer|basic|x-api-key)\b|\b(?:sk-ant-|sk-|aiza|gh[pousr]_|ya29\.)/i.test(trimmed)) return undefined
+  return trimmed
+}
+
+function sanitizePersistedEffort(raw: unknown): AcpEffortLevel | undefined {
+  if (typeof raw !== "string") return undefined
+  const lower = raw.trim().toLowerCase()
+  return VALID_EFFORT_LEVELS.has(lower) ? (lower as AcpEffortLevel) : undefined
+}
+
+function sanitizeWorkspaceSlotModelPrefs(wsVal: unknown): PersistedWorkspaceSlotModelPrefs {
+  if (!wsVal || typeof wsVal !== "object" || Array.isArray(wsVal)) return {}
+  const cleanWs: PersistedWorkspaceSlotModelPrefs = {}
+  const wsObj = wsVal as Record<string, unknown>
+  for (const slot of ACP_ROLE_SLOTS) {
+    const entry = wsObj[slot]
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+    const rec = entry as Record<string, unknown>
+    const model = sanitizePersistedModelId(rec.model)
+    const effort = sanitizePersistedEffort(rec.effort)
+    if (!model && !effort) continue
+    const updatedAt =
+      typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) && rec.updatedAt > 0
+        ? rec.updatedAt
+        : Date.now()
+    cleanWs[slot] = {
+      slot,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      updatedAt,
+    }
+  }
+  return cleanWs
+}
+
+function readSlotModelPrefsEnvelope(): Record<string, PersistedWorkspaceSlotModelPrefs> {
+  const storage = getSafeStorage()
+  if (!storage) return {}
+  try {
+    const raw = storage.getItem(ACP_SLOT_MODEL_PREFS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const root = parsed as Record<string, unknown>
+    if (root.version !== 1 || !root.workspaces || typeof root.workspaces !== "object") return {}
+    const out: Record<string, PersistedWorkspaceSlotModelPrefs> = {}
+    for (const [key, wsVal] of Object.entries(root.workspaces as Record<string, unknown>)) {
+      if (!key.trim()) continue
+      const cleanWs = sanitizeWorkspaceSlotModelPrefs(wsVal)
+      if (Object.keys(cleanWs).length > 0) out[key] = cleanWs
+    }
+    return out
+  } catch (err) {
+    logger.warn("acp-session-persistence", "failed to load persisted slot model prefs", {
+      error: toErrorMessage(err),
+    })
+    return {}
+  }
+}
+
+/** 读取指定工作区三个槽位的持久化模型与思考强度偏好。 */
+export function loadPersistedAcpSlotModelPrefs(
+  workspacePath: string,
+): PersistedWorkspaceSlotModelPrefs {
+  const key = normalizePersistedWorkspaceKey(workspacePath)
+  if (!key) return {}
+  return { ...(readSlotModelPrefsEnvelope()[key] ?? {}) }
+}
+
+/** 增量持久化单个槽位的模型与/或思考强度偏好（严禁存储 Token 或换行）。 */
+export function savePersistedAcpSlotModelPref(
+  workspacePath: string,
+  slot: AcpRoleSlotId,
+  patch: { model?: string | null; effort?: AcpEffortLevel | string | null; updatedAt?: number },
+): void {
+  const key = normalizePersistedWorkspaceKey(workspacePath)
+  const storage = getSafeStorage()
+  if (!key || !storage) return
+  try {
+    const workspaces = readSlotModelPrefsEnvelope()
+    const prevWs = workspaces[key] ?? {}
+    const prevSlot = prevWs[slot]
+    const nextModel =
+      patch.model === null
+        ? undefined
+        : patch.model !== undefined
+          ? sanitizePersistedModelId(patch.model)
+          : prevSlot?.model
+    const nextEffort =
+      patch.effort === null
+        ? undefined
+        : patch.effort !== undefined
+          ? sanitizePersistedEffort(patch.effort)
+          : prevSlot?.effort
+    const nextWs: PersistedWorkspaceSlotModelPrefs = { ...prevWs }
+    if (!nextModel && !nextEffort) {
+      delete nextWs[slot]
+    } else {
+      nextWs[slot] = {
+        slot,
+        ...(nextModel ? { model: nextModel } : {}),
+        ...(nextEffort ? { effort: nextEffort } : {}),
+        updatedAt: patch.updatedAt ?? Date.now(),
+      }
+    }
+    if (Object.keys(nextWs).length === 0) {
+      delete workspaces[key]
+    } else {
+      workspaces[key] = nextWs
+    }
+    if (Object.keys(workspaces).length === 0) {
+      storage.removeItem(ACP_SLOT_MODEL_PREFS_STORAGE_KEY)
+    } else {
+      storage.setItem(ACP_SLOT_MODEL_PREFS_STORAGE_KEY, JSON.stringify({ version: 1, workspaces }))
+    }
+  } catch (err) {
+    logger.warn("acp-session-persistence", "failed to save persisted slot model pref", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+/** 读取审校冷盲审净化包模式开关（默认关闭 `false`，严格显式启用）。 */
+export function loadPersistedBlindReviewMode(): boolean {
+  const storage = getSafeStorage()
+  if (!storage) return false
+  try {
+    return storage.getItem(ACP_BLIND_REVIEW_MODE_STORAGE_KEY) === "1"
+  } catch (err) {
+    logger.warn("acp-session-persistence", "failed to load blind review mode", {
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
+/** 持久化审校冷盲审净化包模式开关。 */
+export function savePersistedBlindReviewMode(enabled: boolean): void {
+  const storage = getSafeStorage()
+  if (!storage) return
+  try {
+    if (enabled) {
+      storage.setItem(ACP_BLIND_REVIEW_MODE_STORAGE_KEY, "1")
+    } else {
+      storage.removeItem(ACP_BLIND_REVIEW_MODE_STORAGE_KEY)
+    }
+  } catch (err) {
+    logger.warn("acp-session-persistence", "failed to save blind review mode", {
       error: toErrorMessage(err),
     })
   }

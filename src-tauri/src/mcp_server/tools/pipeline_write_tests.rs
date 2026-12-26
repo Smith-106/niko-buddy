@@ -520,3 +520,41 @@ fn w3c9_draft_patch_edit_rejects_unknown_keys() {
         );
     }
 }
+
+#[test]
+fn wave_c_draft_record_review_style07_immersion_validation() {
+    let sha = "e".repeat(64);
+    let ok = build_draft_record_review_query(&json!({
+        "draftId": "d-style07",
+        "expectedSha256": sha,
+        "gates": { "consistency": "pass", "anti_ai": "pass" },
+        "style07Immersion": {
+            "emotionalArc": true,
+            "sensoryAnchor": true,
+            "readerQuestion": false,
+            "notes": "结尾钩子偏弱"
+        }
+    }))
+    .expect("valid style07Immersion should pass");
+    let params = ok.params.expect("params should be present");
+    assert_eq!(params["style07Immersion"]["emotionalArc"], json!(true));
+    assert_eq!(params["style07Immersion"]["readerQuestion"], json!(false));
+    assert_eq!(params["style07Immersion"]["notes"], json!("结尾钩子偏弱"));
+
+    for bad in [
+        json!({ "emotionalArc": true, "sensoryAnchor": true }),
+        json!({ "emotionalArc": "yes", "sensoryAnchor": true, "readerQuestion": true }),
+        json!({ "emotionalArc": true, "sensoryAnchor": true, "readerQuestion": true, "extra": 1 }),
+    ] {
+        assert!(
+            build_draft_record_review_query(&json!({
+                "draftId": "d-style07",
+                "expectedSha256": sha,
+                "gates": { "consistency": "pass", "anti_ai": "pass" },
+                "style07Immersion": bad
+            }))
+            .is_err(),
+            "expected error for style07Immersion={bad}"
+        );
+    }
+}

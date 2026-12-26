@@ -407,6 +407,42 @@ describe("loadFrameworks：反序列化与排序", () => {
     expect(fw.id).toMatch(/^fw-\d+$/)
     expect(fw.title).toBe("未命名框架")
   })
+
+  it("save → load 往返保留 minefields 与 rhythmHints，忽略空白与非匹配行", async () => {
+    await saveFramework(
+      PROJECT,
+      makeFramework({
+        id: "fw-hints-both",
+        minefields: ["禁提前揭晓", "   "],
+        rhythmHints: ["前300字起冲突", ""],
+      }),
+    )
+    const mdBoth = fsState.files.get(`${FRAMEWORKS_DIR}/fw-hints-both.md`)!
+    expect(mdBoth).toContain("## 排雷与节奏提示")
+    expect(mdBoth).toContain("- 排雷：禁提前揭晓")
+    expect(mdBoth).toContain("- 节奏：前300字起冲突")
+    // 插入非匹配行与空值行，验证解析容错
+    fsState.files.set(
+      `${FRAMEWORKS_DIR}/fw-hints-both.md`,
+      `${mdBoth}\n普通注释行\n- 排雷：   \n- 其他：忽略`,
+    )
+    await saveFramework(
+      PROJECT,
+      makeFramework({ id: "fw-hints-only-mine", minefields: ["单雷区"], rhythmHints: [] }),
+    )
+    await saveFramework(
+      PROJECT,
+      makeFramework({ id: "fw-hints-only-rhythm", minefields: [], rhythmHints: ["单节奏"] }),
+    )
+    const loaded = await loadFrameworks(PROJECT)
+    const both = loaded.find((f) => f.id === "fw-hints-both")
+    expect(both?.minefields).toEqual(["禁提前揭晓"])
+    expect(both?.rhythmHints).toEqual(["前300字起冲突"])
+    expect(loaded.find((f) => f.id === "fw-hints-only-mine")?.minefields).toEqual(["单雷区"])
+    expect(loaded.find((f) => f.id === "fw-hints-only-mine")?.rhythmHints).toBeUndefined()
+    expect(loaded.find((f) => f.id === "fw-hints-only-rhythm")?.minefields).toBeUndefined()
+    expect(loaded.find((f) => f.id === "fw-hints-only-rhythm")?.rhythmHints).toEqual(["单节奏"])
+  })
 })
 
 describe("deleteFramework", () => {

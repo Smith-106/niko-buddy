@@ -279,11 +279,34 @@ export function summarizeDraftGateStatus(
   return parts.join(sep)
 }
 
+import {
+  buildColdBlindReviewerHandoffPrompt,
+  type ColdBlindReviewPackage,
+} from "@/lib/antigravity-acp-blind-handoff"
+
+/**
+ * 统一构造审校槽预填文本：默认走既有 `buildReviewerHandoffPrompt`；
+ * 仅在显式开启 `blindReviewMode` 时切换至冷盲审净化包（严格仅预填零自动发送）。
+ */
+export function buildReviewerComposerHandoffText(params: {
+  ctx: ReviewerHandoffContext
+  lang: string
+  blindReviewMode: boolean
+  blindPackage?: ColdBlindReviewPackage | null
+}): string {
+  if (params.blindReviewMode && params.blindPackage) {
+    return buildColdBlindReviewerHandoffPrompt(params.blindPackage, params.lang, {
+      attachedLocalMcp: params.ctx.attachedLocalMcp,
+    })
+  }
+  return buildReviewerHandoffPrompt(params.ctx, params.lang)
+}
+
 /**
  * Build a deterministic, strictly read-only Reviewer [RO] handoff prompt for
  * composer pre-fill only (never auto-sent).
  */
-export function buildReviewerHandoffPrompt(ctx: ReviewerHandoffContext, lang: string): string {
+function buildReviewerHandoffPrompt(ctx: ReviewerHandoffContext, lang: string): string {
   const draftId = ctx.draftId?.trim() || null
   const chapterName = ctx.chapterName?.trim() || null
   const prepareId = ctx.prepareId?.trim() || null

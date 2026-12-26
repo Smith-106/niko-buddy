@@ -150,6 +150,10 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     markRecentDraftWrite: vi.fn(),
     appendSystemMessage: vi.fn(),
     hydratePersistedSlotSessions: vi.fn(),
+    hydratePersistedSlotModelPrefs: vi.fn(),
+    setSlotModelPref: vi.fn(),
+    setBlindReviewHandoffMode: vi.fn(),
+    blindReviewHandoffMode: false,
     clearPersistedSlotResume: vi.fn(),
     handleAcpEvent: vi.fn(),
   }
@@ -318,6 +322,10 @@ describe("AntigravityAcpView branch coverage", () => {
     expect(acpMocks.invoke).not.toHaveBeenCalled()
     expect(acpMocks.ensureAcpEventListener).not.toHaveBeenCalled()
     expect(await acpMocks.capturedFetchMcpStatus?.()).toBeNull()
+    // Exercise SlotBar onToggleBlindReviewMode callback wiring
+    const toggle = acpMocks.capturedSlotBarProps?.onToggleBlindReviewMode as (() => void) | undefined
+    toggle?.()
+    expect(acpMocks.storeStateRef?.setBlindReviewHandoffMode).toHaveBeenCalledWith(true)
 
     act(() => {
       window.dispatchEvent(new Event("focus"))

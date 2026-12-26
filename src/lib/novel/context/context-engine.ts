@@ -51,6 +51,7 @@ import * as foreshadowingTracker from "../planning/foreshadowing-tracker"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import { loadSanitizedReferenceBindings } from "../memory/reference-binding"
 import { auditContextPackFieldWithGap } from "../skills/prompt-injection-auditor"
+import { applyWaveCEnrichmentToPack, loadWaveCContextEnrichment, type WaveCContextEnrichment } from "./context-engine-wave-c"
 import type { BudgetExceededSinks, CompactBreakerState } from "./context-compact"
 import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "../memory/community-summary"
 
@@ -260,6 +261,7 @@ async function loadPackEnrichmentSources(params: {
   relatedChaptersText: string
   referencesResult: ReferenceContextResult | null
   hardInjectResult: Awaited<ReturnType<typeof loadHardInjectForContextBuild>> | null
+  waveC: WaveCContextEnrichment
 }> {
   const { pp, task, context, options, rawData, temporalFactsPreloaded, session, novelConfig, resolvedReferencePackPath } = params
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
@@ -316,7 +318,7 @@ async function loadPackEnrichmentSources(params: {
         resolveReferencePackPath: resolveBuildReferencePackPath,
       })
     : Promise.resolve(null)
-  const [pack, exemplars, activeEntities, relatedChaptersText, referencesResult, hardInjectResult] = await Promise.all([
+  const [pack, exemplars, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC] = await Promise.all([
     buildContextPackFromRawData(rawData as ContextRawData, context, temporalFactsPreloaded, foreshadowingStorePromise),
     novelConfig.exemplarEnabled
       ? loadStyleExemplars(pp).then((all) => pickTopKExemplars(all)).catch((error) => {
@@ -339,9 +341,10 @@ async function loadPackEnrichmentSources(params: {
     relatedChaptersPromise,
     referencesPromise,
     hardInjectPromise,
+    loadWaveCContextEnrichment(pp, context.chapterNumber, context.getSharedValidSnapshots),
   ])
   mountDualModeExemplarsToContext(pack, exemplars)
-  return { pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult }
+  return { pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC }
 }
 
 async function finalizeBuiltContextPack(params: {
@@ -358,8 +361,10 @@ async function finalizeBuiltContextPack(params: {
   relatedChaptersText: string
   referencesResult: ReferenceContextResult | null
   hardInjectResult: Awaited<ReturnType<typeof loadHardInjectForContextBuild>> | null
+  waveC: WaveCContextEnrichment
 }): Promise<ContextPack> {
-  const { pp, context, options, session, novelConfig, canonSource, techniqueText, timings, pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult } = params
+  const { pp, context, options, session, novelConfig, canonSource, techniqueText, timings, pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC } = params
+  applyWaveCEnrichmentToPack(pack, waveC)
   pack.gaps = session.collectGaps()
   pack.relatedChapters = relatedChaptersText
   const rawReferencesText = referencesResult?.text ?? ""

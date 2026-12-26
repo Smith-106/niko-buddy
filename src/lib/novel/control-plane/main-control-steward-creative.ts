@@ -749,6 +749,39 @@ async function handleGetSimulationDetail(pp: string, params: Record<string, unkn
   })
 }
 
+function sanitizeOptionalStringList(raw: unknown, maxItems = 30, maxChars = 300): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== "string") continue
+    const trimmed = item.trim().slice(0, maxChars)
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+function resolveWaveCSimulationHints(
+  params: Record<string, unknown>,
+  existing: StoryFramework | undefined,
+): { minefields?: string[]; rhythmHints?: string[] } {
+  const minefields =
+    params.minefields !== undefined
+      ? sanitizeOptionalStringList(params.minefields)
+      : existing?.minefields
+  const rhythmHints =
+    params.rhythmHints !== undefined
+      ? sanitizeOptionalStringList(params.rhythmHints)
+      : existing?.rhythmHints
+  return {
+    ...(minefields && minefields.length > 0 ? { minefields } : {}),
+    ...(rhythmHints && rhythmHints.length > 0 ? { rhythmHints } : {}),
+  }
+}
+
 async function handleUpsertSimulationFramework(
   pp: string,
   params: Record<string, unknown>,
@@ -762,24 +795,19 @@ async function handleUpsertSimulationFramework(
   }
   const existing = (await loadFrameworks(pp)).find((f) => f.id === frameworkId)
   const nodes = sanitizeStoryNodes(params.nodes)
+  const shortTitle = asString(params.shortTitle) ?? existing?.shortTitle
+  const userIdea = asString(params.userIdea) ?? existing?.userIdea
   const framework: StoryFramework = {
     id: frameworkId,
     title,
-    ...(asString(params.shortTitle) !== undefined
-      ? { shortTitle: asString(params.shortTitle) }
-      : existing?.shortTitle !== undefined
-        ? { shortTitle: existing.shortTitle }
-        : {}),
+    ...(shortTitle !== undefined ? { shortTitle } : {}),
     premise: asString(params.premise) ?? existing?.premise ?? title,
     targetWords: asNumber(params.targetWords) ?? existing?.targetWords ?? 3000,
     simulationMode: normalizeSimulationMode(params.simulationMode ?? existing?.simulationMode),
-    ...(asString(params.userIdea) !== undefined
-      ? { userIdea: asString(params.userIdea) }
-      : existing?.userIdea !== undefined
-        ? { userIdea: existing.userIdea }
-        : {}),
+    ...(userIdea !== undefined ? { userIdea } : {}),
     sourceChapters: asNumber(params.sourceChapters) ?? existing?.sourceChapters ?? 10,
     nodes: nodes.length > 0 ? nodes : (existing?.nodes ?? []),
+    ...resolveWaveCSimulationHints(params, existing),
     createdAt: existing?.createdAt ?? new Date().toISOString(),
   }
   await saveFramework(pp, framework)

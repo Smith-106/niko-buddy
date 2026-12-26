@@ -122,6 +122,8 @@ export interface DimensionReviewResult {
    * 为 true 时 `score: 0` 仅为占位值，门控折叠发非阻断 warning，禁止走 score-floor error 驱动伪修复。
    */
   executionFailed?: boolean
+  /** Wave C: STYLE-07 读者沉浸三问结构化字段（可选）。 */
+  style07Immersion?: import("./style07-immersion").Style07ImmersionChecks
 }
 
 export interface DimensionReviewCallbacks {

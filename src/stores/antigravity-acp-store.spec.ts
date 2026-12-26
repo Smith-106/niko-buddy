@@ -1133,4 +1133,27 @@ describe("useAntigravityAcpStore", () => {
     expect(useAntigravityAcpStore.getState().transcript).toEqual([])
     expect(useAntigravityAcpStore.getState().slots.writer.sessionHistory).toEqual([])
   })
+
+  it("persists preferredModel/preferredEffort across disconnects and manages blindReviewHandoffMode", () => {
+    const store = useAntigravityAcpStore.getState()
+    expect(store.blindReviewHandoffMode).toBe(false)
+    store.setBlindReviewHandoffMode(true)
+    expect(useAntigravityAcpStore.getState().blindReviewHandoffMode).toBe(true)
+
+    store.hydratePersistedSlotModelPrefs({
+      writer: { slot: "writer", model: "gemini-neon-high", effort: "high", updatedAt: 1000 },
+      reviewer: { slot: "reviewer", model: "gemini-helium-high", effort: "xhigh", updatedAt: 1000 },
+    })
+    store.setSlotModelPref("architect", { model: "gemini-argon-low", effort: "low" })
+    expect(useAntigravityAcpStore.getState().slots.writer.preferredModel).toBe("gemini-neon-high")
+    expect(useAntigravityAcpStore.getState().slots.reviewer.preferredEffort).toBe("xhigh")
+    expect(useAntigravityAcpStore.getState().slots.architect.preferredModel).toBe("gemini-argon-low")
+
+    // Disconnecting clears sessionId but preserves pinned model/effort prefs
+    store.handleAcpEvent({ kind: "disconnected", reason: "closed" })
+    const afterDisc = useAntigravityAcpStore.getState()
+    expect(afterDisc.slots.writer.preferredModel).toBe("gemini-neon-high")
+    expect(afterDisc.slots.reviewer.preferredEffort).toBe("xhigh")
+    expect(afterDisc.slots.architect.preferredModel).toBe("gemini-argon-low")
+  })
 })

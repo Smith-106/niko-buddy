@@ -644,6 +644,48 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
       ).rejects.toThrow("frameworkId")
     }
 
+    const simHintsOk = await runStewardBridgeRequest(
+      "steward-creative-write",
+      "/book/demo",
+      {
+        action: "upsert_simulation_framework",
+        frameworkId: "fw-hints",
+        minefields: ["禁用机械降神"],
+        rhythmHints: ["开篇 200 字抛出悬念"],
+      },
+      {
+        createStewardTools: () =>
+          makeStubTools((_toolName, args) => {
+            seen.push(args)
+            return { ok: true }
+          }),
+      },
+    ) as { ok: boolean }
+    expect(simHintsOk.ok).toBe(true)
+    expect(seen[seen.length - 1]).toMatchObject({
+      action: "upsert_simulation_framework",
+      minefields: ["禁用机械降神"],
+      rhythmHints: ["开篇 200 字抛出悬念"],
+    })
+
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "upsert_simulation_framework", minefields: "not-array" },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow("minefields")
+
+    await expect(
+      runStewardBridgeRequest(
+        "steward-creative-write",
+        "/book/demo",
+        { action: "upsert_simulation_framework", rhythmHints: [""] },
+        { createStewardTools: () => makeStubTools(() => ({ ok: true })) },
+      ),
+    ).rejects.toThrow("rhythmHints")
+
     // 覆盖 parseStewardToolOutput 空响应/错误前缀/ok=false(error|message|默认)/纯文本回退 + 路径非法控制字符/./
     await expect(
       runStewardBridgeRequest(

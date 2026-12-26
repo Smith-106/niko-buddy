@@ -33,7 +33,7 @@ import {
   buildMechanicalGateFixPrompt,
   buildNativeAgyHandoffBrief,
   buildReviewerHandoffContextFromDrafts,
-  buildReviewerHandoffPrompt,
+  buildReviewerComposerHandoffText,
   buildScorecardRevisionPrompt,
   buildSessionRecoveryFallbackPrompt,
   buildTranscriptMarkdownExport,
@@ -372,8 +372,8 @@ describe("antigravity-acp-handoff-helpers, ecosystem & context helpers bilingual
     expect(ctx.fallbackDraftText).toBe("正文内容节选")
 
     for (const lang of ["zh-CN", "en-US"]) {
-      expect(buildReviewerHandoffPrompt({ ...ctx, prepareId: "p1", attachedLocalMcp: false }, lang)).toContain("d1")
-      expect(buildReviewerHandoffPrompt({ attachedLocalMcp: true }, lang)).toContain("draft.list")
+      expect(buildReviewerComposerHandoffText({ ctx: { ...ctx, prepareId: "p1", attachedLocalMcp: false }, lang, blindReviewMode: false, blindPackage: null })).toContain("d1")
+      expect(buildReviewerComposerHandoffText({ ctx: { attachedLocalMcp: true }, lang, blindReviewMode: false, blindPackage: null })).toContain("draft.list")
       expect(
         buildWriterRevisionHandoffPrompt(
           {

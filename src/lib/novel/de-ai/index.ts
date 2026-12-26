@@ -41,3 +41,5 @@ export { formatNormalize, normalizeMojibakeWithScore, textBadnessScore } from ".
 export type { FormatNormalizeOptions, FormatNormalizeResult, MojibakeRepairResult } from "../export-kit/format-normalizer"
 export { compareOvercorrectionDelta, detectAntiOvercorrection } from "./anti-overcorrection-detector"
 export type { AntiOvercorrectionResult, OvercorrectionDeltaReport, OvercorrectionHit, OvercorrectionHitKind } from "./anti-overcorrection-detector"
+export { analyzeParagraphRhythm, analyzeTextHygieneAndMarkdownLeak } from "./paragraph-rhythm-gate"
+export type { ConsecutiveShortRun, H11HanziOpeningHit, MarkdownLeakHit, ParagraphRhythmFinding, ParagraphRhythmReport, TextHygieneFinding, TextHygieneReport } from "./paragraph-rhythm-gate"

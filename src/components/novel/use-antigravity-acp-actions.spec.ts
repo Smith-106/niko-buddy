@@ -538,6 +538,44 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
       true,
     )
 
+    // 偏好自动回放：当槽位已存 preferredModel / preferredEffort 时，applySessionCreatedWithPrefs 触发 setAntigravityAcpConfigOption
+    const prefSlots = createInitialDataState().slots
+    prefSlots.writer.sessionId = "sid-pref-replay"
+    prefSlots.writer.preferredModel = "gemini-helium-high"
+    prefSlots.writer.preferredEffort = "high"
+    prefSlots.writer.configOptions = [
+      { id: "model", name: "Model", currentValue: "old-model", options: [{ value: "gemini-helium-high", name: "Helium" }] },
+      { id: "effort", name: "Effort", currentValue: "low", options: [{ value: "high", name: "High" }] },
+    ]
+    useAntigravityAcpStore.setState({ slots: prefSlots, activeSlot: "writer" })
+    mocks.setAntigravityAcpConfigOption.mockResolvedValue({})
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sid-pref-replay" }),
+    )
+    const pPrefReplay = createSessionParams({
+      slots: prefSlots,
+      applySessionCreated: vi.fn((res, sysMsg, slot, opts) => {
+        expect(res.sessionId).toBe("sid-pref-replay")
+        expect(slot).toBe("writer")
+        expect(sysMsg).toBeTruthy()
+        expect(opts).toBeUndefined()
+      }),
+    })
+    const hPrefReplay = renderHook(() => useAntigravityAcpSessionActions(pPrefReplay))
+    await act(async () => hPrefReplay.result.current.handleNewSession())
+    expect(mocks.setAntigravityAcpConfigOption).toHaveBeenCalledWith(
+      "sid-pref-replay",
+      "model",
+      "gemini-helium-high",
+      "writer",
+    )
+    expect(mocks.setAntigravityAcpConfigOption).toHaveBeenCalledWith(
+      "sid-pref-replay",
+      "effort",
+      "high",
+      "writer",
+    )
+
     mocks.loadAntigravityAcpSession.mockRejectedValueOnce(new Error("ACP error -32000: expired"))
     await act(async () => hResumeOk.result.current.handleResumeSession())
     expect(pResumeOk.setAuthRequired).toHaveBeenCalledWith(true)

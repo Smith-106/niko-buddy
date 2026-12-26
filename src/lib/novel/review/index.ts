@@ -110,3 +110,22 @@ export {
   normalizeModelFamily,
 } from "./consensus-review"
 export type { SameModelFamilyWarning } from "./consensus-review"
+export {
+  STYLE07_QUESTION_KEYS,
+  buildStyle07ReviewPromptFragment,
+  evaluateStyle07Immersion,
+  parseStyle07ImmersionFromUnknown,
+} from "./style07-immersion"
+export type {
+  Style07ImmersionChecks,
+  Style07ImmersionEvaluation,
+  Style07QuestionKey,
+} from "./style07-immersion"
+export { reconcileDoubleEntryLedgers } from "./double-entry-ledger-validator"
+export type {
+  DoubleEntryDiscrepancy,
+  DoubleEntryDiscrepancyCode,
+  DoubleEntryReconciliationInput,
+  DoubleEntryReconciliationReport,
+  DoubleEntryVolumeInput,
+} from "./double-entry-ledger-validator"

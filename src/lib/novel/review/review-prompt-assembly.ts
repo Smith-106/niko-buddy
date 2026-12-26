@@ -9,6 +9,7 @@ import i18n from "@/i18n"
 import { contextPackToPrompt, type ContextPack } from "../context/context-engine"
 import type { TemporalFact } from "../memory/temporal-memory"
 import { sliceChapterForReview } from "../chapter/chapter-window"
+import { buildStyle07ReviewPromptFragment } from "./style07-immersion"
 // T24 (TASK-P3-24): 审查 type → 门控键映射改读 T22 GATE_MAPPING（唯一真源）。
 // getGateForDimension / ALL_AUDIT_DIMENSION_IDS 均为 audit-taxonomy 纯常量/纯函数
 // 导出，零 IO 零 LLM，不破坏本模块依赖纪律。
@@ -328,7 +329,7 @@ ${i18n.t("novel.reviewPrompt.outputFormat")}
   ]
 }
 
-${i18n.t("novel.reviewPrompt.emptyArrayFallback")}${buildGenreActivationSection(genre, characterOnly)}`
+${i18n.t("novel.reviewPrompt.emptyArrayFallback")}${characterOnly ? "" : `\n\n${buildStyle07ReviewPromptFragment()}`}${buildGenreActivationSection(genre, characterOnly)}`
 }
 
 /**

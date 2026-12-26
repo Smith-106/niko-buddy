@@ -267,6 +267,10 @@ export interface StoryFramework {
   userIdea?: string
   sourceChapters: number
   nodes: StoryNode[]
+  /** Wave C: 本框架对应的本章/本卷排雷清单（可选，注入 context.prepare_write 战前推演卡）。 */
+  minefields?: string[]
+  /** Wave C: 本框架对应的节奏提示（可选，注入 context.prepare_write 战前推演卡）。 */
+  rhythmHints?: string[]
   createdAt: string
 }
 

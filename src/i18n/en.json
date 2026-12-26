@@ -8352,10 +8352,14 @@
       "parallelRunningBadge": "{{count}} slots running in parallel",
       "parallelReadyBadge": "{{count}} slots parallel-ready",
       "reviewerLockedHint": "Reviewer slot is locked to read-only review mode (read and audit tools only)",
-      "architectLockedHint": "Architect slot is locked to Architect / Outline mode (74 tools)"
+      "architectLockedHint": "Architect slot is locked to Architect / Outline mode (74 tools)",
+      "modelPrefBadgeTitle": "Pinned slot preference: model {{model}} / effort {{effort}}"
     },
     "handoff": {
       "toReviewerBtn": "Hand off to Reviewer Slot",
+      "blindReviewToggle": "Blind Review",
+      "blindReviewToggleActive": "Blind Review On",
+      "blindReviewTooltip": "Strips writer chain-of-thought, self-praise, and revision excuses when handing off to Reviewer [RO], passing only pure prose, prior tail anchor, book rules, and scoring redlines (pre-fill only, never auto-sends)",
       "toWriterRevisionBtn": "Hand off Findings to Writer",
       "architectToWriterBtn": "Hand off Plan to Writer",
       "parallelAuditBtn": "Parallel Dual-Slot Prep",

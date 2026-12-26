@@ -27,7 +27,9 @@ import {
   type DimensionReviewResult,
   type NovelReviewResult,
   type SixReviewDimensionKey,
+  type Style07ImmersionChecks,
 } from "@/lib/novel/review"
+import { parseStyle07ImmersionParam } from "./draft-record-review-style07"
 import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
@@ -47,6 +49,7 @@ const DRAFT_RECORD_REVIEW_KEYS = new Set([
   "blockingIssues",
   "reviewerRole",
   "autoArmEnabled",
+  "style07Immersion",
 ])
 const RECORD_REVIEW_GATE_KEYS = new Set(["consistency", "anti_ai", "quality"])
 const BINARY_GATE_INPUTS = new Set(["pass", "fail", "not_evaluated"])
@@ -198,6 +201,7 @@ export interface ParsedDraftReviewInput {
   blockingIssues: string[]
   reviewerRole: string
   autoArmEnabled: boolean
+  style07Immersion?: Style07ImmersionChecks | null
 }
 
 export function toGateRunStatus(value: BinaryReviewGateInput): GateRunStatus | undefined {
@@ -485,7 +489,8 @@ export function parseDraftRecordReviewInput(
 
   const gates = parseDraftReviewGates(params.gates, toolName)
   const meta = parseDraftReviewScoresAndMeta(params, toolName, callerProfile)
-  return { draftId, expectedSha256, gates, ...meta }
+  const style07Immersion = parseStyle07ImmersionParam(params.style07Immersion, toolName)
+  return { draftId, expectedSha256, gates, ...meta, ...(style07Immersion ? { style07Immersion } : {}) }
 }
 
 export function normalizePartialDraftStatus(

@@ -46,6 +46,16 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
     listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
   }
 })
+vi.mock("@/lib/antigravity-acp-blind-handoff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/antigravity-acp-blind-handoff")>()
+  return {
+    ...actual,
+    loadColdBlindReviewContext: vi.fn().mockResolvedValue({
+      previousChapterTailAnchor: "尾帧锚点：石门缓缓合拢。",
+      bookRulesSummary: "禁止旧设定残词。",
+    }),
+  }
+})
 vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
@@ -101,7 +111,7 @@ import {
   buildMechanicalGateFixPrompt,
   buildNativeAgyHandoffBrief,
   buildReviewerHandoffContextFromDrafts,
-  buildReviewerHandoffPrompt,
+  buildReviewerComposerHandoffText,
   buildScorecardRevisionPrompt,
   buildSessionRecoveryFallbackPrompt,
   buildWriterRevisionHandoffPrompt,
@@ -362,10 +372,10 @@ describe("antigravity-acp-handoff-helpers bilingual & gate matrix sweep", () => 
         true,
         lang,
       )
-      expect(buildReviewerHandoffPrompt(ctxWithDraft, lang)).toBeTruthy()
+      expect(buildReviewerComposerHandoffText({ ctx: ctxWithDraft, lang, blindReviewMode: false, blindPackage: null })).toBeTruthy()
 
       const ctxNoDraft = buildReviewerHandoffContextFromDrafts([], [], false, lang)
-      expect(buildReviewerHandoffPrompt(ctxNoDraft, lang)).toBeTruthy()
+      expect(buildReviewerComposerHandoffText({ ctx: ctxNoDraft, lang, blindReviewMode: false, blindPackage: null })).toBeTruthy()
 
       expect(
         buildWriterRevisionHandoffPrompt(
@@ -732,6 +742,46 @@ describe("antigravity-acp-action-helpers, handoff-actions & store-helpers remain
     await runHandOffReviewerToWriterAction(baseHandoff)
     await runHandOffArchitectToWriterAction(baseHandoff)
     await runPrepareParallelAuditAction(baseHandoff)
+
+    // Cold blind review handoff mode: pending drafts (picks newest) & no pending drafts (returns null)
+    const blindSetComposer = vi.fn()
+    useAntigravityAcpStore.setState((s) => ({
+      blindReviewHandoffMode: true,
+      slots: {
+        ...s.slots,
+        reviewer: {
+          ...s.slots.reviewer,
+          sessionId: "r-blind",
+          localMcpStale: false,
+          preferredModel: "gemini-helium-high",
+          preferredEffort: "high",
+          configOptions: [
+            { id: "model", name: "Model", currentValue: "old", options: [{ value: "gemini-helium-high", name: "Helium" }] },
+          ],
+        },
+      },
+    }))
+    mockListChapterDrafts.mockResolvedValueOnce([
+      { id: "d-saved", chapterName: "第2章", content: "已保存正文", status: "saved", createdAt: 300 },
+      { id: "d-old", chapterName: "第3章", content: "旧草稿", status: "ready", createdAt: 100 },
+      { id: "d-new", chapterName: "第4章", content: "<thinking>隐藏推理</thinking>\n\n纯正文内容", status: "pending", createdAt: 200 },
+    ])
+    const blindOk = await runHandOffToReviewerAction({
+      ...baseHandoff,
+      setSlotComposerText: blindSetComposer,
+    })
+    expect(blindOk).toBe(true)
+    expect(blindSetComposer).toHaveBeenCalledWith("reviewer", expect.stringContaining("纯正文内容"))
+    expect(blindSetComposer).toHaveBeenCalledWith("reviewer", expect.not.stringContaining("隐藏推理"))
+
+    mockListChapterDrafts.mockResolvedValueOnce([
+      { id: "d-saved-only", chapterName: "第2章", content: "已保存", status: "saved", createdAt: 100 },
+      { id: "d-failed-only", chapterName: "第3章", content: "失败", status: "failed", createdAt: 200 },
+    ])
+    await runHandOffToReviewerAction({
+      ...baseHandoff,
+      setSlotComposerText: blindSetComposer,
+    })
 
     // Auth error in Architect->Writer & ParallelAudit
     mockLoadSession.mockRejectedValue(new Error("-32000 Authentication required"))

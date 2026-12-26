@@ -33,13 +33,13 @@ function buildCleanChapterProse(repeat = 46): string {
     const tag = `${leadsA[(i * 5 + 1) % leadsA.length]}${tags[i % tags.length]}`
     const variant = i % 4
     if (variant === 0) {
-      out.push(`${lead}静落，雨点敲${tag}石阶。陈砚倚伞${tag}，掏铜匙试${tag}旧锁芯，半圈松脱。檐水滴${tag}青苔，院门仍虚掩。`)
+      out.push(`${lead}静落，雨点敲${tag}石阶。陈砚试${tag}旧锁。`)
     } else if (variant === 1) {
-      out.push(`${lead}幽暗，案上留${tag}凉茶。他探指触${tag}瓷壁，冰凉彻骨，主客散于${tag}前。借条压${tag}桌角，折痕犹新。`)
+      out.push(`${lead}幽暗，案留${tag}凉茶。指触${tag}瓷壁，冰凉彻骨。`)
     } else if (variant === 2) {
-      out.push(`${lead}微响，卖菜老周推${tag}木车过街。车轮碾${tag}石缝，隔雨喊收摊，拐入${tag}东巷。街尾复归${tag}静谧。`)
+      out.push(`${lead}微响，老周推${tag}木车过街。车轮碾${tag}石缝，隔雨喊${tag}收摊。拐入${tag}东巷，街尾复归${tag}静谧。他把${tag}草帽压低，顺${tag}墙根摸行。忽闻${tag}低咳，门闩${tag}轻响。似自${tag}里头落锁，水漫${tag}鞋底边。檐水顺${tag}竹槽淌下，溅起${tag}细碎水花。远处传来${tag}犬吠，灯影落${tag}青石板。`)
     } else {
-      out.push(`${lead}湿润，纸背抄${tag}门牌号。墨迹洇开${tag}角落，他折纸入${tag}袖袋，轻掩木门。风过${tag}檐角，夜色沉静。`)
+      out.push(`${lead}湿润，纸背抄${tag}门牌。墨迹洇${tag}角落，折入${tag}袖袋，掩木门。风过${tag}檐角，夜沉静。更夫${tag}敲梆，雨雾${tag}纸灯摇，水洼照${tag}微光。`)
     }
   }
   return out.join("\n\n")
@@ -741,6 +741,8 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(cleanCompact.metricsSummary.tier1aHits).toBe(0)
     expect(cleanCompact.metricsSummary.repeatedOpeningCount).toBe(0)
     expect(cleanCompact.metricsSummary.distanceRepetitionCount).toBe(0)
+    expect(cleanCompact.paragraphRhythm?.h11Violations).toEqual([])
+    expect(cleanCompact.textHygiene?.markdownLeaks).toEqual([])
 
     const noisyProse = [
       "陈砚站在廊下，窗外的铜铃轻响不停，毫无疑问事情远没有表面那么简单。",

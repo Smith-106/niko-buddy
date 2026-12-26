@@ -427,6 +427,8 @@ export function buildStructuredDeAiRules(
     narrationExclamationMaxPerK?: number
     dialogueExclamationMaxPerK?: number
     allowNarrationExclamation?: boolean
+    forbidEmDash?: boolean
+    forbidEllipsis?: boolean
   },
 ): string {
   const rules = filterRulesBySeverity(DE_AI_STRUCTURED_RULES, minSeverity)
@@ -467,6 +469,12 @@ export function buildStructuredDeAiRules(
       lines.push(`- 引号内对话：感叹号上限 ${punctuationPolicy.dialogueExclamationMaxPerK}/千字`)
     } else {
       lines.push("- 引号内对话：允许随角色情绪自然使用感叹号")
+    }
+    if (punctuationPolicy.forbidEmDash === true) {
+      lines.push("- 破折号覆写（最高优先级）：书规已禁用破折号（—— / — / --），禁止倒装破折号或插入破折号")
+    }
+    if (punctuationPolicy.forbidEllipsis === true) {
+      lines.push("- 省略号覆写（最高优先级）：书规已禁用省略号（…… / … / ...），留白请改用短句或动作")
     }
   }
   return lines.join("\n")

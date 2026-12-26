@@ -29,6 +29,11 @@ import { withProjectLock } from "../novel-locks"
 import type { OutlineSceneBeat, SceneBeatFunction } from "../director/scene-beats"
 import type { Subplot, SubplotStatus } from "../planning/subplot-board"
 import type { StoryCalendarConfig, TimelineEventImportance } from "../planning/timeline"
+import {
+  handleEvaluatePreLaunchMaturity,
+  handleInspectVolumeProductionKit,
+  handleReconcileDoubleEntryLedger,
+} from "./main-control-steward-planning-wave-c"
 
 export const PLANNING_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardRiskTier>> = Object.freeze({
   list_scene_beats: "read",
@@ -43,6 +48,9 @@ export const PLANNING_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardRiskTi
   inspect_state_ledger: "read",
   upsert_character_state: "routine_write",
   inspect_foreshadowing_board: "read",
+  inspect_volume_production_kit: "read",
+  reconcile_double_entry_ledger: "read",
+  evaluate_pre_launch_maturity: "read",
 })
 
 export interface PlanningStudioDeps {
@@ -998,6 +1006,12 @@ export function createPlanningStudioTool(
             return await handleUpsertCharacterState(projectPath, params, deps)
           case "inspect_foreshadowing_board":
             return await handleInspectForeshadowingBoard(projectPath)
+          case "inspect_volume_production_kit":
+            return await handleInspectVolumeProductionKit(projectPath, params)
+          case "reconcile_double_entry_ledger":
+            return await handleReconcileDoubleEntryLedger(projectPath, params)
+          case "evaluate_pre_launch_maturity":
+            return await handleEvaluatePreLaunchMaturity(projectPath)
           default:
             return `错误：planning_studio 不支持的 action「${action || "(空)"}」。`
         }

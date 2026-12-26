@@ -6,11 +6,21 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   ACP_SLOT_SESSIONS_STORAGE_KEY,
   clearPersistedAcpSlotSessions,
+  loadPersistedAcpSlotModelPrefs,
   loadPersistedAcpSlotSessions,
+  loadPersistedBlindReviewMode,
+  loadPersistedExtraMcpNames,
   normalizePersistedWorkspaceKey,
   removePersistedAcpSlotSession,
+  savePersistedAcpSlotModelPref,
   savePersistedAcpSlotSession,
+  savePersistedBlindReviewMode,
+  savePersistedExtraMcpNames,
 } from "./antigravity-acp-session-persistence"
+
+const SLOT_MODEL_PREFS_STORAGE_KEY = "niko-buddy:acp-slot-model-prefs:v1"
+const BLIND_REVIEW_MODE_STORAGE_KEY = "niko-buddy:acp-blind-review-mode:v1"
+const EXTRA_MCP_NAMES_STORAGE_KEY = "niko-buddy:acp-extra-mcp-names:v1"
 
 describe("antigravity-acp-session-persistence", () => {
   beforeEach(() => {
@@ -239,8 +249,117 @@ describe("antigravity-acp-session-persistence", () => {
         }),
       ).not.toThrow()
       expect(() => clearPersistedAcpSlotSessions()).not.toThrow()
+      expect(loadPersistedAcpSlotModelPrefs("C:/books/blocked")).toEqual({})
+      expect(() => savePersistedAcpSlotModelPref("C:/books/blocked", "writer", { model: "x" })).not.toThrow()
+      expect(loadPersistedBlindReviewMode()).toBe(false)
+      expect(() => savePersistedBlindReviewMode(true)).not.toThrow()
+      expect(loadPersistedExtraMcpNames()).toEqual([])
+      expect(() => savePersistedExtraMcpNames(["a"])).not.toThrow()
     } finally {
       if (desc) Object.defineProperty(globalThis, "localStorage", desc)
+    }
+    expect(loadPersistedAcpSlotModelPrefs("   ")).toEqual({})
+    expect(() => savePersistedAcpSlotModelPref("   ", "writer", { model: "x" })).not.toThrow()
+  })
+
+  it("persists per-slot model/effort preferences with strict sanitization and blind-review mode toggle", () => {
+    savePersistedAcpSlotModelPref("C:\\Books\\Demo", "writer", { model: "gemini-neon-high", effort: "high" })
+    savePersistedAcpSlotModelPref("C:\\Books\\Demo", "reviewer", { model: "gemini-helium-high", effort: "xhigh" })
+    savePersistedAcpSlotModelPref("C:\\Books\\Demo", "architect", { model: "sk-secret-key", effort: "invalid" })
+    savePersistedAcpSlotModelPref("C:\\Books\\Demo", "architect", { model: "gemini-argon\ninjected", effort: "medium" })
+
+    const prefs = loadPersistedAcpSlotModelPrefs("c:/books/demo/")
+    expect(prefs.writer).toMatchObject({ slot: "writer", model: "gemini-neon-high", effort: "high" })
+    expect(prefs.reviewer).toMatchObject({ slot: "reviewer", model: "gemini-helium-high", effort: "xhigh" })
+    expect(prefs.architect).toMatchObject({ slot: "architect", effort: "medium" })
+    expect(prefs.architect?.model).toBeUndefined()
+    expect(localStorage.getItem(SLOT_MODEL_PREFS_STORAGE_KEY)).not.toContain("sk-secret-key")
+
+    // Clearing both fields deletes the slot entry cleanly
+    savePersistedAcpSlotModelPref("C:\\Books\\Demo", "architect", { model: null, effort: null })
+    expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Demo").architect).toBeUndefined()
+
+    // Blind review mode defaults to false and persists explicit toggles
+    expect(loadPersistedBlindReviewMode()).toBe(false)
+    savePersistedBlindReviewMode(true)
+    expect(loadPersistedBlindReviewMode()).toBe(true)
+    expect(localStorage.getItem(BLIND_REVIEW_MODE_STORAGE_KEY)).toBe("1")
+    savePersistedBlindReviewMode(false)
+    expect(loadPersistedBlindReviewMode()).toBe(false)
+    expect(localStorage.getItem(BLIND_REVIEW_MODE_STORAGE_KEY)).toBeNull()
+
+    // Partial patch keeps existing field; corrupt JSON and throwing storage degrade cleanly
+    savePersistedAcpSlotModelPref("C:\\Books\\Keep", "writer", { model: "gemini-neon-high", effort: "high" })
+    savePersistedAcpSlotModelPref("C:\\Books\\Keep", "writer", { effort: "low" })
+    expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Keep").writer).toMatchObject({
+      model: "gemini-neon-high",
+      effort: "low",
+    })
+    localStorage.setItem(SLOT_MODEL_PREFS_STORAGE_KEY, "{broken-json")
+    expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Keep")).toEqual({})
+
+    // Delete last slot of last workspace removes storage key completely
+    localStorage.clear()
+    savePersistedAcpSlotModelPref("C:\\Books\\Only", "writer", { model: "gemini-neon-high" })
+    expect(localStorage.getItem(SLOT_MODEL_PREFS_STORAGE_KEY)).not.toBeNull()
+    savePersistedAcpSlotModelPref("C:\\Books\\Only", "writer", { model: null, effort: null })
+    expect(localStorage.getItem(SLOT_MODEL_PREFS_STORAGE_KEY)).toBeNull()
+
+    // Malformed envelope & slot entries are sanitized safely
+    localStorage.setItem(SLOT_MODEL_PREFS_STORAGE_KEY, JSON.stringify([]))
+    expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Bad")).toEqual({})
+    localStorage.setItem(SLOT_MODEL_PREFS_STORAGE_KEY, JSON.stringify({ version: 2, workspaces: {} }))
+    expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Bad")).toEqual({})
+    localStorage.setItem(
+      SLOT_MODEL_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        workspaces: {
+          "   ": { writer: { model: "ok" } },
+          "c:/books/bad": "not-an-object",
+          "c:/books/mixed": {
+            writer: "bad",
+            reviewer: { model: "x".repeat(200), effort: "invalid" },
+            architect: { model: "gemini-pro", updatedAt: -5 },
+          },
+        },
+      }),
+    )
+    const mixed = loadPersistedAcpSlotModelPrefs("C:\\Books\\Mixed")
+    expect(mixed.writer).toBeUndefined()
+    expect(mixed.reviewer).toBeUndefined()
+    expect(mixed.architect?.model).toBe("gemini-pro")
+    expect(mixed.architect?.updatedAt).toBeGreaterThan(0)
+
+    // Extra MCP names persistence
+    expect(loadPersistedExtraMcpNames()).toEqual([])
+    savePersistedExtraMcpNames([" weknora ", "WeKnora", "filesystem", ""])
+    expect(loadPersistedExtraMcpNames()).toEqual(["weknora", "filesystem"])
+    savePersistedExtraMcpNames([])
+    expect(localStorage.getItem(EXTRA_MCP_NAMES_STORAGE_KEY)).toBeNull()
+    localStorage.setItem(EXTRA_MCP_NAMES_STORAGE_KEY, "{bad-json")
+    expect(loadPersistedExtraMcpNames()).toEqual([])
+
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        return {
+          getItem: () => { throw new Error("read err") },
+          setItem: () => { throw new Error("write err") },
+          removeItem: () => { throw new Error("remove err") },
+        }
+      },
+    })
+    try {
+      expect(loadPersistedAcpSlotModelPrefs("C:\\Books\\Keep")).toEqual({})
+      expect(() => savePersistedAcpSlotModelPref("C:\\Books\\Keep", "writer", { model: "x" })).not.toThrow()
+      expect(loadPersistedBlindReviewMode()).toBe(false)
+      expect(() => savePersistedBlindReviewMode(true)).not.toThrow()
+      expect(loadPersistedExtraMcpNames()).toEqual([])
+      expect(() => savePersistedExtraMcpNames(["a"])).not.toThrow()
+    } finally {
+      if (origDesc) Object.defineProperty(globalThis, "localStorage", origDesc)
     }
   })
 })

@@ -124,6 +124,21 @@ function frameworkToMarkdown(framework: StoryFramework): string {
     lines.push(`- 预期结果：${node.expectedOutcome}`)
     lines.push("")
   }
+  const hasMinefields = (framework.minefields?.length ?? 0) > 0
+  const hasRhythmHints = (framework.rhythmHints?.length ?? 0) > 0
+  if (hasMinefields || hasRhythmHints) {
+    lines.push("## 排雷与节奏提示")
+    lines.push("")
+    for (const item of framework.minefields ?? []) {
+      const trimmed = item.trim()
+      if (trimmed) lines.push(`- 排雷：${trimmed}`)
+    }
+    for (const item of framework.rhythmHints ?? []) {
+      const trimmed = item.trim()
+      if (trimmed) lines.push(`- 节奏：${trimmed}`)
+    }
+    lines.push("")
+  }
   return lines.join("\n")
 }
 
@@ -280,6 +295,20 @@ function markdownToFramework(
     const premise = extractSection(body, "前提")
     const nodesSection = extractSection(body, "故事节点")
     const nodes = parseNodes(nodesSection)
+    const hintsSection = extractSection(body, "排雷与节奏提示")
+    const minefields: string[] = []
+    const rhythmHints: string[] = []
+    if (hintsSection) {
+      for (const rawLine of hintsSection.split("\n")) {
+        const line = rawLine.trim()
+        const m = line.match(/^-\s*(排雷|节奏)[：:]\s*(.+)$/)
+        if (!m) continue
+        const val = m[2]!.trim()
+        if (!val) continue
+        if (m[1] === "排雷") minefields.push(val)
+        else rhythmHints.push(val)
+      }
+    }
 
     return {
       id,
@@ -291,6 +320,8 @@ function markdownToFramework(
       userIdea,
       sourceChapters,
       nodes,
+      ...(minefields.length > 0 ? { minefields } : {}),
+      ...(rhythmHints.length > 0 ? { rhythmHints } : {}),
       createdAt,
     }
   } catch (err) {

@@ -698,7 +698,17 @@ impl McpTool for CreativeUpsertSimulationTool {
                 "simulationMode": { "type": "string", "enum": ["event-driven", "free-emergence", "decision-tree", "hybrid"] },
                 "userIdea": { "type": "string", "maxLength": 4000 },
                 "sourceChapters": { "type": "integer", "minimum": 1, "maximum": 200 },
-                "nodes": { "type": "array" }
+                "nodes": { "type": "array" },
+                "minefields": {
+                    "type": "array",
+                    "maxItems": 30,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+                },
+                "rhythmHints": {
+                    "type": "array",
+                    "maxItems": 30,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+                }
             },
             "required": ["title"],
             "additionalProperties": false
@@ -724,6 +734,8 @@ impl McpTool for CreativeUpsertSimulationTool {
                 "userIdea",
                 "sourceChapters",
                 "nodes",
+                "minefields",
+                "rhythmHints",
             ],
             &["title"],
         ) {
@@ -787,6 +799,13 @@ impl McpTool for CreativeUpsertSimulationTool {
                     )));
                 }
                 params["nodes"] = nodes.clone();
+            }
+            for field in ["minefields", "rhythmHints"] {
+                if let Some(raw_arr) = normalized.get(field) {
+                    let items =
+                        validate_planning_string_array(raw_arr, tool, field, 30, 300, true)?;
+                    params[field] = json!(items);
+                }
             }
             Ok(params)
         })();

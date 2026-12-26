@@ -19,10 +19,13 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ensureAcpEventListener, useAntigravityAcpStore, type AcpTranscriptItem, type AntigravityAcpStoreState } from "@/stores/antigravity-acp-store"
 import {
+  loadPersistedAcpSlotModelPrefs,
   loadPersistedAcpSlotSessions,
+  loadPersistedBlindReviewMode,
   loadPersistedExtraMcpNames,
   removePersistedAcpSlotSession,
   savePersistedAcpSlotSession,
+  savePersistedBlindReviewMode,
 } from "@/stores/antigravity-acp-session-persistence"
 import { isTauri } from "@/lib/platform"
 import { getFileName } from "@/lib/path-utils"
@@ -106,6 +109,8 @@ function buildSlotMetaKey(slots: AntigravityAcpStoreState["slots"] | undefined):
         s.resumableAttachLocalMcp ? "1" : "0",
         s.resumableMcpProfile ?? "",
         s.resumableSource ?? "",
+        s.preferredModel ?? "",
+        s.preferredEffort ?? "",
       ].join(":")
     })
     .join("|")
@@ -197,6 +202,7 @@ function useAcpStoreSubscriptions() {
     attachContextMode: useAntigravityAcpStore((s) => s.attachContextMode),
     savedDraftMsgMap: useAntigravityAcpStore((s) => s.savedDraftMsgMap),
     allowWriterFullLegacy: useAntigravityAcpStore((s) => s.allowWriterFullLegacy),
+    blindReviewHandoffMode: useAntigravityAcpStore((s) => s.blindReviewHandoffMode),
     enabledExtraMcpNames: useAntigravityAcpStore((s) => s.enabledExtraMcpNames),
     draftDrawerOpen: useAntigravityAcpStore((s) => s.draftDrawerOpen),
     contextSidebarOpen: useAntigravityAcpStore((s) => s.contextSidebarOpen),
@@ -930,6 +936,9 @@ function usePersistedAcpSlotSync(params: {
     if (hasAny) {
       hydratePersistedSlotSessions(records)
     }
+    const prefs = loadPersistedAcpSlotModelPrefs(workspacePath)
+    if (Object.keys(prefs).length > 0) useAntigravityAcpStore.getState().hydratePersistedSlotModelPrefs(prefs)
+    useAntigravityAcpStore.getState().setBlindReviewHandoffMode(loadPersistedBlindReviewMode())
   }, [workspacePath, hydratePersistedSlotSessions])
   useEffect(() => {
     for (const slot of ACP_ROLE_SLOTS) {
@@ -1158,6 +1167,8 @@ export function AntigravityAcpView({
         activeSlot={acp.activeSlot} slots={acp.slots} connected={derived.connected} busy={local.busy}
         workspaceReady={Boolean(local.workspacePath.trim())} hasRecentDraftWrite={acp.slots.writer.hasRecentDraftWrite}
         hidden={derived.isCalmDisconnected} onSwitchSlot={cbs.handleSwitchSlot}
+        blindReviewHandoffMode={acp.blindReviewHandoffMode}
+        onToggleBlindReviewMode={() => { const next = !acp.blindReviewHandoffMode; useAntigravityAcpStore.getState().setBlindReviewHandoffMode(next); savePersistedBlindReviewMode(next) }}
         onHandOffToReviewer={() => void sessionActions.handleHandOffToReviewerSlot()}
         onHandOffReviewerToWriter={() => void sessionActions.handleHandOffReviewerToWriterSlot()}
         onHandOffArchitectToWriter={() => void sessionActions.handleHandOffArchitectToWriterSlot()}

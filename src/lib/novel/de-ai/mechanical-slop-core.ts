@@ -244,6 +244,10 @@ export interface SlopReport {
   zeroWidthCount?: number
   /** S1a: 被还原的同形字字符数 */
   homoglyphCount?: number
+  /** Wave C: 破折号命中次数（—— / — / --） */
+  emDashCount?: number
+  /** Wave C: 省略号命中次数（…… / … / ...） */
+  ellipsisCount?: number
 }
 
 /** 统计某词在文本中的出现次数 (indexOf 遍历, 中文无词界) */
@@ -440,6 +444,9 @@ let penalty: number
   }
   penalty = Math.max(0, Math.min(SLOP_PENALTY_MAX, penalty))
 
+  const emDashCount = (text.match(/——|—|--/g) ?? []).length
+  const ellipsisCount = (text.match(/……|…|\.\.\./g) ?? []).length
+
   return {
     tier1Hits,
     tier2Hits,
@@ -450,6 +457,8 @@ let penalty: number
     bypassCount,
     zeroWidthCount,
     homoglyphCount,
+    emDashCount,
+    ellipsisCount,
   }
 }
 

@@ -791,6 +791,44 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
     set({ allowWriterFullLegacy: allow })
   },
 
+  setBlindReviewHandoffMode: (enabled) => {
+    set({ blindReviewHandoffMode: enabled })
+  },
+
+  setSlotModelPref: (slot, pref) => {
+    set((state) => {
+      const prev = state.slots[slot]
+      const nextModel = pref.model !== undefined ? (pref.model?.trim() || null) : prev.preferredModel
+      const nextEffort = pref.effort !== undefined ? (pref.effort ?? null) : prev.preferredEffort
+      if (nextModel === prev.preferredModel && nextEffort === prev.preferredEffort) return state
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+        ...state.slots,
+        [slot]: { ...prev, preferredModel: nextModel, preferredEffort: nextEffort },
+      }
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
+  hydratePersistedSlotModelPrefs: (prefs) => {
+    set((state) => {
+      let changed = false
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
+      for (const slot of ACP_ROLE_SLOTS) {
+        const entry = prefs[slot]
+        if (!entry) continue
+        const prev = state.slots[slot]
+        const nextModel = entry.model ?? prev.preferredModel
+        const nextEffort = entry.effort ?? prev.preferredEffort
+        if (nextModel !== prev.preferredModel || nextEffort !== prev.preferredEffort) {
+          nextSlots[slot] = { ...prev, preferredModel: nextModel, preferredEffort: nextEffort }
+          changed = true
+        }
+      }
+      if (!changed) return state
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
   toggleEnabledExtraMcpName: (name, enabled) => {
     set((state) => {
       const next = enabled

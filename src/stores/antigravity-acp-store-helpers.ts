@@ -35,7 +35,11 @@ import {
   type TosTriggerCondition,
   type TosTriggerMonitorResult,
 } from "@/lib/tos-trigger-monitor"
-import type { HydratedWorkspaceAcpSessions } from "./antigravity-acp-session-persistence"
+import type {
+  AcpEffortLevel,
+  HydratedWorkspaceAcpSessions,
+  PersistedWorkspaceSlotModelPrefs,
+} from "./antigravity-acp-session-persistence"
 
 export type AcpResumableSource = "disconnect" | "persisted"
 
@@ -134,6 +138,8 @@ export interface AcpRoleSlotState {
   sessionHistory: AcpSessionHistoryEntry[]
   attachContextMode: AcpContextAttachMode
   savedDraftMsgMap: Record<string, string>
+  preferredModel: string | null
+  preferredEffort: AcpEffortLevel | null
 }
 
 export interface AntigravityAcpStoreState {
@@ -173,6 +179,7 @@ export interface AntigravityAcpStoreState {
   attachContextMode: AcpContextAttachMode
   savedDraftMsgMap: Record<string, string>
   allowWriterFullLegacy: boolean
+  blindReviewHandoffMode: boolean
   enabledExtraMcpNames: string[]
   draftDrawerOpen: boolean
   contextSidebarOpen: boolean
@@ -209,6 +216,12 @@ export interface AntigravityAcpStoreState {
   ) => void
   setMcpProfile: (profile: McpToolProfile, slot?: AcpRoleSlotId) => void
   setAllowWriterFullLegacy: (allow: boolean) => void
+  setBlindReviewHandoffMode: (enabled: boolean) => void
+  setSlotModelPref: (
+    slot: AcpRoleSlotId,
+    pref: { model?: string | null; effort?: AcpEffortLevel | null },
+  ) => void
+  hydratePersistedSlotModelPrefs: (prefs: PersistedWorkspaceSlotModelPrefs) => void
   toggleEnabledExtraMcpName: (name: string, enabled: boolean) => void
   hydrateEnabledExtraMcpNames: (names: string[]) => void
   setDraftDrawerOpen: (open: boolean) => void
@@ -271,6 +284,7 @@ export type AntigravityAcpDataState = Pick<
   | "attachContextMode"
   | "savedDraftMsgMap"
   | "allowWriterFullLegacy"
+  | "blindReviewHandoffMode"
   | "enabledExtraMcpNames"
   | "draftDrawerOpen"
   | "contextSidebarOpen"
@@ -350,6 +364,8 @@ function createInitialSlotState(slot: AcpRoleSlotId): AcpRoleSlotState {
     sessionHistory: [],
     attachContextMode: "none",
     savedDraftMsgMap: {},
+    preferredModel: null,
+    preferredEffort: null,
   }
 }
 
@@ -462,6 +478,7 @@ export function createInitialDataState(): AntigravityAcpDataState {
     authRequired: false,
     error: null,
     allowWriterFullLegacy: false,
+    blindReviewHandoffMode: false,
     enabledExtraMcpNames: [],
     draftDrawerOpen: false,
     contextSidebarOpen: false,
