@@ -1025,6 +1025,8 @@ export interface McpAuthDiagnosticEvent {
 export interface McpAuthDiagnosticsSnapshot {
   "activeBackoffBuckets": number
   "maxRetryAfterSecs": number
+  "activeSessionCount": number
+  "lastRejectedReason": string | null
   "events": McpAuthDiagnosticEvent[]
 }
 

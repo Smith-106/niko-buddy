@@ -19,9 +19,13 @@
 //! 这是有意的：用户把服务端升到 `settings` 之后，已经在读的老会话不应该凭空获得
 //! 写权限——要写就重连一次。降级则相反，服务端一停所有会话就清空（见 `stop`）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 显式断开会话墓碑集合上限（防止被 `DELETE /mcp` 主动终止的会话在回环重启恢复中被复活）。
+const MAX_REVOKED_SESSION_IDS: usize = 512;
 
 /// 会话表硬上限：满额时淘汰最久未活跃项，兼顾多进程高频成对并发写作/审校代理并防止无界增长。
 pub const MAX_SESSIONS: usize = 256;
@@ -38,7 +42,8 @@ pub const SESSION_FULL_EVICTION_INTERVAL_MS: u64 = 30_000;
 /// Antigravity CLI 1.6.0+（`agy 1.6.1`）的 MCP 工具校验器会静默丢弃含 `.` 的工具名，
 /// 因此对 Antigravity 客户端（或显式指定 `?tool_names=underscore` / `X-Niko-Tool-Names: underscore`）
 /// 在 `tools/list` 中暴露下划线名（如 `app_ping`、`chapter_write`），而 `tools/call` 同时兼容两套写法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ToolNamingStyle {
     /// 传统点号命名（如 `app.ping`、`project.state`）。
     #[default]
@@ -149,7 +154,7 @@ pub enum ValidateSessionOutcome {
 /// 所以 `full` 是**逐会话**的：会话先用普通 scope 连上，用户在设置页看到它、
 /// 明确点「授予完整写入」，它才拿到；随时可以单独吊销。见
 /// [`SessionRegistry::grant_full`] / [`SessionRegistry::revoke_full`]。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionScope {
     /// 只读：P0 的全部查询工具。
@@ -353,15 +358,19 @@ impl SessionInfo {
 }
 
 #[derive(Default)]
-struct SessionTable {
-    entries: HashMap<String, SessionInfo>,
-    last_full_eviction_ms: Option<u64>,
+pub(super) struct SessionTable {
+    pub(super) entries: HashMap<String, SessionInfo>,
+    pub(super) last_full_eviction_ms: Option<u64>,
+    /// 已被显式删除/断开的会话 ID 墓碑（绝不允许经回环重水复活）。
+    pub(super) revoked_ids: HashSet<String>,
 }
 
 /// 会话表。
 #[derive(Default)]
 pub struct SessionRegistry {
-    table: Mutex<SessionTable>,
+    pub(super) table: Mutex<SessionTable>,
+    pub(super) persistence: Option<super::session_persistence::SessionPersistence>,
+    pub(super) loopback_rehydrate: AtomicBool,
 }
 
 impl SessionRegistry {
@@ -629,6 +638,8 @@ impl SessionRegistry {
                 frontend_project_alias: None,
             },
         );
+        drop(guard);
+        self.persist_current_snapshot();
         id
     }
 
@@ -834,9 +845,12 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let mut guard = self.lock();
-        let session = guard.entries.get_mut(id)?;
-        Some(session.bind_project(trimmed))
+        let generation = {
+            let mut guard = self.lock();
+            guard.entries.get_mut(id)?.bind_project(trimmed)
+        };
+        self.persist_current_snapshot();
+        Some(generation)
     }
 
     /// 为指定会话绑定经安全规范化验证的项目路径，同时缓存热路径比对键。
@@ -849,10 +863,14 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let mut guard = self.lock();
-        let session = guard.entries.get_mut(id)?;
-        let generation = session.bind_project(trimmed);
-        session.verified_bound_key = Some(trimmed.to_string());
+        let generation = {
+            let mut guard = self.lock();
+            let session = guard.entries.get_mut(id)?;
+            let gen = session.bind_project(trimmed);
+            session.verified_bound_key = Some(trimmed.to_string());
+            gen
+        };
+        self.persist_current_snapshot();
         Some(generation)
     }
 
@@ -866,13 +884,20 @@ impl SessionRegistry {
         if trimmed.is_empty() {
             return None;
         }
-        let mut guard = self.lock();
-        let session = guard.entries.get_mut(id)?;
-        if let Some(existing) = session.bound_project_path.clone() {
-            return Some((existing, session.project_generation));
+        let (result, changed) = {
+            let mut guard = self.lock();
+            let session = guard.entries.get_mut(id)?;
+            if let Some(existing) = session.bound_project_path.clone() {
+                ((existing, session.project_generation), false)
+            } else {
+                let next_gen = session.bind_project(trimmed);
+                ((trimmed.to_string(), next_gen), true)
+            }
+        };
+        if changed {
+            self.persist_current_snapshot();
         }
-        let next_gen = session.bind_project(trimmed);
-        Some((trimmed.to_string(), next_gen))
+        Some(result)
     }
 
     /// 查询指定会话在当前代际下是否已缓存并校验过相同的绑定路径。
@@ -975,7 +1000,21 @@ impl SessionRegistry {
 
     /// 主动移除指定会话。返回是否存在并已移除。
     pub fn remove(&self, id: &str) -> bool {
-        self.lock().entries.remove(id).is_some()
+        let removed = {
+            let mut guard = self.lock();
+            let existed = guard.entries.remove(id).is_some();
+            if existed {
+                if guard.revoked_ids.len() >= MAX_REVOKED_SESSION_IDS {
+                    guard.revoked_ids.clear();
+                }
+                guard.revoked_ids.insert(id.to_string());
+            }
+            existed
+        };
+        if removed {
+            self.persist_current_snapshot();
+        }
+        removed
     }
 
     /// 按签发 Token 归属档位移除指定会话（MCP Streamable HTTP `DELETE /mcp` 使用，D2 反预言机隔离）。
@@ -983,16 +1022,29 @@ impl SessionRegistry {
     /// 仅当 `session.token_profile == caller_token_profile` 时才移除并返回 `true`；
     /// 跨 Token 或未知会话均静默无操作返回 `false`，绝不终止或探测他人活跃会话。
     pub fn remove_for_token(&self, id: &str, caller_token_profile: ToolProfile) -> bool {
-        let mut guard = self.lock();
-        if guard
-            .entries
-            .get(id)
-            .is_some_and(|session| session.token_profile == caller_token_profile)
-        {
-            guard.entries.remove(id).is_some()
-        } else {
-            false
+        let removed = {
+            let mut guard = self.lock();
+            if guard
+                .entries
+                .get(id)
+                .is_some_and(|session| session.token_profile == caller_token_profile)
+            {
+                let existed = guard.entries.remove(id).is_some();
+                if existed {
+                    if guard.revoked_ids.len() >= MAX_REVOKED_SESSION_IDS {
+                        guard.revoked_ids.clear();
+                    }
+                    guard.revoked_ids.insert(id.to_string());
+                }
+                existed
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.persist_current_snapshot();
         }
+        removed
     }
 
     /// 清空（停止服务时调用：监听一停，握手过期的会话就不该继续显示为"连着"）。
@@ -1002,7 +1054,7 @@ impl SessionRegistry {
         guard.last_full_eviction_ms = None;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, SessionTable> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, SessionTable> {
         match self.table.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -1020,11 +1072,11 @@ fn effective_scope_of(session: &SessionInfo) -> SessionScope {
     }
 }
 
-fn evict_expired_locked(guard: &mut HashMap<String, SessionInfo>, now: u64) {
+pub(super) fn evict_expired_locked(guard: &mut HashMap<String, SessionInfo>, now: u64) {
     guard.retain(|_, info| now.saturating_sub(info.last_call_at) < SESSION_IDLE_TTL_MS);
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

@@ -36,6 +36,7 @@ pub mod protocol;
 pub mod registry;
 mod registry_guidance;
 pub mod session;
+pub(crate) mod session_persistence;
 pub mod startup_config;
 pub mod state_bridge;
 pub mod tools;
@@ -65,9 +66,10 @@ use http_guards::{
     MAX_CLIENT_INFO_VERSION_CHARS,
 };
 use http_guards::{
-    log_mcp_dispatch_audit, next_mcp_request_id, resolve_mcp_session_context,
-    resolve_requested_exposure_mode, resolve_requested_tool_naming, verify_mcp_guards_and_profile,
-    McpSessionOutcome, RateLimiter, VerifiedAuth, TOKEN_ROTATION_GRACE_SECS,
+    is_strict_session_requested, log_mcp_dispatch_audit, next_mcp_request_id,
+    resolve_mcp_session_context_with_options, resolve_requested_exposure_mode,
+    resolve_requested_tool_naming, verify_mcp_guards_and_profile, McpSessionOutcome, RateLimiter,
+    VerifiedAuth, TOKEN_ROTATION_GRACE_SECS,
 };
 pub use http_guards::{
     AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
@@ -231,6 +233,7 @@ impl ServerState {
 
     /// 运行中原地热切换 MCP 4 档 Token 并开启平滑宽限窗（保留 Clipper 专属鉴权状态与权限域热覆写）。
     pub(super) fn rotate_tokens_in_place(&self, new_tokens: auth::ProfileTokens, grace_secs: u64) {
+        self.sessions.update_token_fingerprints(&new_tokens);
         let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
         let prev = match *guard {
             Some(ref overlay) => overlay
@@ -787,6 +790,7 @@ async fn handle_mcp(
     // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed + D2 反预言机）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
     // - 未知 / 已过期 / 已吊销 / 跨 Token 均返回同一 404 Not Found（严禁降级到 Read 或隐式建会话）。
+    let strict_session = is_strict_session_requested(raw_query.as_deref(), &headers);
     let (
         issued_session_id,
         active_session_id,
@@ -794,7 +798,7 @@ async fn handle_mcp(
         caller_profile,
         caller_tool_naming,
         caller_exposure_mode,
-    ) = match resolve_mcp_session_context(
+    ) = match resolve_mcp_session_context_with_options(
         &state,
         &headers,
         &req,
@@ -802,6 +806,8 @@ async fn handle_mcp(
         requested_profile,
         requested_tool_naming,
         requested_exposure_mode,
+        verified_auth.used_grace_token,
+        strict_session,
     ) {
         McpSessionOutcome::Ready {
             issued_session_id,
@@ -1062,12 +1068,13 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
     let canon_state = app
         .try_state::<crate::canon::commands::CanonCommandState>()
         .map(|s| s.inner().clone());
-    let clipper_allowlist = match app.path().app_data_dir() {
-        Ok(dir) => match app.try_state::<McpServerHandle>() {
-            Some(handle) => handle.shared_clipper_allowlist(&dir),
-            None => Arc::new(clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(&dir)),
+    let app_data_dir_opt = app.path().app_data_dir().ok();
+    let clipper_allowlist = match app_data_dir_opt.as_ref() {
+        Some(dir) => match app.try_state::<McpServerHandle>() {
+            Some(handle) => handle.shared_clipper_allowlist(dir),
+            None => Arc::new(clipper_auth::ClipperExtensionAllowlist::load_from_app_data_dir(dir)),
         },
-        Err(_) => Arc::new(clipper_auth::ClipperExtensionAllowlist::in_memory()),
+        None => Arc::new(clipper_auth::ClipperExtensionAllowlist::in_memory()),
     };
     let initial_overlay = clipper_token.map(|tok| LiveTokenOverlay {
         current: None,
@@ -1078,7 +1085,10 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
     let emit_event = state_bridge::emitter_from_app(app.clone());
     let mcp_control: Arc<dyn tools::McpControlBackend> =
         Arc::new(commands::AppHandleMcpControlBackend::new(app.clone()));
-    let sessions = Arc::new(session::SessionRegistry::new());
+    let sessions = Arc::new(match app_data_dir_opt {
+        Some(dir) => session::SessionRegistry::with_persistence(dir, &tokens, granted_scope),
+        None => session::SessionRegistry::new(),
+    });
     let registry = Arc::new(tools::build_registry());
     let state = ServerState {
         tokens,

@@ -76,7 +76,11 @@ export async function computeTruthFoldDrift(
     registryEntries.map(async ([, entry]): Promise<TruthFoldDrift> => {
       const file = entry.file!
       const live = await entry.load!(projectPath)
-      const replay = applyStoreArrayFieldCaps(file, entry.foldFromSnapshot!(snapshots, foldCtx))
+      const baseReplay = entry.foldFromSnapshot!(snapshots, foldCtx)
+      const effectiveReplay = entry.preserveManualOverlay
+        ? entry.preserveManualOverlay(live, baseReplay)
+        : baseReplay
+      const replay = applyStoreArrayFieldCaps(file, effectiveReplay)
       const [liveHash, replayHash] = await Promise.all([truthStoreHash(live), truthStoreHash(replay)])
       return { file, liveHash, replayHash, drifted: liveHash !== replayHash }
     }),

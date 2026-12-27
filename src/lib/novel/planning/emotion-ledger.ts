@@ -48,6 +48,8 @@ export const EMOTION_HISTORY_WINDOW = 20
 export const EMOTION_EXACT_RECENT_WINDOW = 5
 /** 超出精确近窗的历史条目每老 1 步的衰减因子：weight = 0.85^(age - 4)。 */
 export const EMOTION_HISTORY_DECAY = 0.85
+/** 跨章未更新陈旧宽限窗（章数）：超过该跨度后情绪债务按 EMOTION_HISTORY_DECAY 向 0 衰减（Issue #52）。 */
+export const EMOTION_STALE_GRACE_CHAPTERS = 5
 /** 情绪净值下限（防止百章单调负累积永久锁死熔断器）。 */
 export const EMOTION_NET_VALUE_MIN = -5
 /** 情绪净值上限（防止百章单调正累积掩盖新近承压）。 */
@@ -213,16 +215,61 @@ export async function loadEmotionLedger(
 }
 
 /**
+ * 计算按当前章跨度陈旧衰减后的有效情绪净值（纯函数，Issue #52）。
+ * 若 `currentChapter` 未提供或与 `entry.lastUpdatedChapter` 跨度不超过 `EMOTION_STALE_GRACE_CHAPTERS`，
+ * 原样返回 `entry.netValue`；否则按 `EMOTION_HISTORY_DECAY^(gap - grace)` 向 0 平滑衰减，
+ * 避免早期（如第 1 章）未再更新的负面账本在第 30 章仍永久触发 P0 熔断。
+ */
+export function computeChapterDecayedNetValue(
+  entry: EmotionLedgerEntry,
+  currentChapter?: number,
+): number {
+  if (
+    typeof currentChapter !== "number"
+    || !Number.isFinite(currentChapter)
+    || currentChapter <= 0
+    || !Number.isFinite(entry.lastUpdatedChapter)
+    || entry.lastUpdatedChapter <= 0
+  ) {
+    return entry.netValue
+  }
+  const staleGap = Math.floor(currentChapter) - Math.floor(entry.lastUpdatedChapter)
+  if (staleGap <= EMOTION_STALE_GRACE_CHAPTERS) return entry.netValue
+  return clampNetValue(
+    entry.netValue * Math.pow(EMOTION_HISTORY_DECAY, staleGap - EMOTION_STALE_GRACE_CHAPTERS),
+  )
+}
+
+/** 对整份情绪账本应用跨章陈旧衰减（纯函数，不修改原 store）。 */
+export function applyChapterStalenessDecay(
+  store: EmotionLedgerStore,
+  currentChapter?: number,
+): EmotionLedgerStore {
+  if (typeof currentChapter !== "number" || !Number.isFinite(currentChapter) || currentChapter <= 0) {
+    return store
+  }
+  return {
+    ...store,
+    entries: store.entries.map((entry) => {
+      const effectiveNet = computeChapterDecayedNetValue(entry, currentChapter)
+      return effectiveNet === entry.netValue ? entry : { ...entry, netValue: effectiveNet }
+    }),
+  }
+}
+
+/**
  * Q4 Decision Gate Circuit Breaker (ADR-17 fix-loop max_retry=3 配套):
  * 任一角色 netValue 低于 threshold (情绪债务超阈值) → tripped=true,
  * 生成层应 force SUSPEND 避免 fix-loop 在角色情绪已崩时继续无限重写。
- * 机械层判定, 零 LLM。
+ * 机械层判定, 零 LLM；传入 `currentChapter` 时对长期未更新的早期陈旧条目应用跨章衰减。
  */
 export function checkEmotionCircuitBreaker(
   store: EmotionLedgerStore,
   threshold: number,
+  currentChapter?: number,
 ): { tripped: boolean; reason: string } {
-  const worst = getTopEmotionalDebt(store, 1)[0]
+  const effectiveStore = applyChapterStalenessDecay(store, currentChapter)
+  const worst = getTopEmotionalDebt(effectiveStore, 1)[0]
   if (worst && worst.netValue < threshold) {
     return {
       tripped: true,
@@ -243,8 +290,10 @@ export function checkEmotionCircuitBreaker(
 export function getCircuitBreakerStatus(
   store: EmotionLedgerStore,
   threshold: number,
+  currentChapter?: number,
 ): { status: "tripped" | "armed" | "open"; reason: string } {
-  const worst = getTopEmotionalDebt(store, 1)[0]
+  const effectiveStore = applyChapterStalenessDecay(store, currentChapter)
+  const worst = getTopEmotionalDebt(effectiveStore, 1)[0]
   if (!worst) {
     return { status: "open", reason: "无情绪债务数据" }
   }

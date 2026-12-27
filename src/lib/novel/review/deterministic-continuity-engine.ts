@@ -364,9 +364,10 @@ export function classifyTimelineDriftSeverity(magnitude: number): ContinuitySeve
  * a) 事件时序矛盾 (order contradiction): 同 ref (角色) 事件按章序录制时
  *    referencedChapter 非单调递增 (叙事时间倒退) → 产 timeline_drift, severity 按
  *    回静止幅度 classify (info/warning/critical)。
- * b) 事件关联章号跳跃 (chapter jump): 当前 chapterNumber 与事件 referencedChapter
- *    差 > config.timelineDriftMaxChapterGap (默认 3) → 产 timeline_drift, severity
- *    按 gap classify。
+ * b) 事件关联章号跳跃 (chapter jump): 仅对当前章事件 (`ev.chapter === chapterNumber`)
+ *    检查当前 chapterNumber 与事件 referencedChapter 差 > config.timelineDriftMaxChapterGap
+ *    (默认 3) → 产 timeline_drift, severity 按 gap classify（历史章事件不拿当前章号做绝对差，
+ *    避免长篇 30+ 章后因历史事件永久触发 P0 阻断，见 Issue #50）。
  *
  * subtype 固定 'consistency_mechanical' (同其它机械检测器, 进 consistency gate)。
  * ref 沿用 TimelineDriftEvent.ref 实体标识, evidence 脱敏 (实体/章号, 不引正文守
@@ -380,8 +381,9 @@ export function detectTimelineDrift(
   const findings: ContinuityFinding[] = []
   const maxGap = config.timelineDriftMaxChapterGap
 
-  // b) 章号跳跃: 当前章与事件回引章差 > 阈值才产漂移 (阈值内不误报, 守 GRL-011 R3)。
+  // b) 章号跳跃: 仅检查当前章事件 (`ev.chapter === chapterNumber`) 的回引章差 > 阈值（阈值内与历史章事件不误报，守 GRL-011 R3 / Issue #50）。
   for (const ev of timelineEvents) {
+    if (ev.chapter !== chapterNumber) continue
     const gap = Math.abs(chapterNumber - ev.referencedChapter)
     if (gap <= maxGap) continue
     findings.push({

@@ -94,6 +94,10 @@ export interface McpAuthDiagnosticEvent {
 export interface McpAuthDiagnosticsSnapshot {
   activeBackoffBuckets: number
   maxRetryAfterSecs: number
+  /** 当前运行中的活跃会话数（Issue #54 诊断增强）。 */
+  activeSessionCount?: number
+  /** 最近一次拒绝/异常请求的状态与原因摘要（Issue #54 诊断增强）。 */
+  lastRejectedReason?: string | null
   events: McpAuthDiagnosticEvent[]
 }
 

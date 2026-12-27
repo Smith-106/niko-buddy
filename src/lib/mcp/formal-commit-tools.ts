@@ -554,6 +554,47 @@ async function executeDraftAcceptBatch(
   return { acceptedCount, failedCount, snapshotCommittedCount, results }
 }
 
+async function collectFormalChapterNumbers(
+  projectPath: string,
+  extraResults: readonly Record<string, unknown>[],
+  deps: FormalCommitDeps,
+): Promise<Set<number>> {
+  const formalChapterNumbers = new Set<number>()
+  try {
+    const chapters = await deps.listChapters(projectPath)
+    for (const ch of chapters) {
+      const num = extractChapterNumFromFile(ch)
+      if (num !== undefined && Number.isInteger(num) && num >= 1) {
+        formalChapterNumbers.add(num)
+      }
+    }
+  } catch (err) {
+    logger.warn("mcp:formal-commit", "failed to list formal chapters for stale draft archival", {
+      error: toErrorMessage(err),
+    })
+  }
+  for (const r of extraResults) {
+    if (r.ok === true && typeof r.chapterNumber === "number" && Number.isInteger(r.chapterNumber) && r.chapterNumber >= 1) {
+      formalChapterNumbers.add(r.chapterNumber)
+    }
+  }
+  return formalChapterNumbers
+}
+
+async function archiveStaleDraftsForFormalCommit(
+  projectPath: string,
+  extraResults: readonly Record<string, unknown>[],
+  deps: FormalCommitDeps,
+) {
+  const formalChapterNumbers = await collectFormalChapterNumbers(projectPath, extraResults, deps)
+  return deps.archiveStaleDrafts(projectPath, {
+    keepLatestPerChapter: 1,
+    formalChapterNumbers,
+    archiveUnreviewedForFormalChapters: true,
+    actor: "mcp:draft.accept",
+  })
+}
+
 /**
  * 执行 `draft.accept`：支持单章、批量指定或一键全部 ready 草稿按章号顺序转正，
  * 可选自动联动提交同章暂存快照与归档陈旧草稿。
@@ -568,7 +609,12 @@ export async function runDraftAccept(
   const targets = await resolveDraftAcceptTargets(projectPath, params, deps)
 
   if (targets.length === 0) {
-    const archived = opts.archiveStale ? await deps.archiveStaleDrafts(projectPath, { keepLatestPerChapter: 1 }) : null
+    const archived = opts.archiveStale
+      ? await archiveStaleDraftsForFormalCommit(projectPath, [], deps)
+      : null
+    if (archived && archived.archivedIds.length > 0) {
+      deps.bumpDataVersion()
+    }
     return {
       acceptedCount: 0,
       failedCount: 0,
@@ -584,7 +630,7 @@ export async function runDraftAccept(
   const batch = await executeDraftAcceptBatch(projectPath, targets, opts, stagedByChapter, deps)
 
   const archivedStale = opts.archiveStale
-    ? await deps.archiveStaleDrafts(projectPath, { keepLatestPerChapter: 1 })
+    ? await archiveStaleDraftsForFormalCommit(projectPath, batch.results, deps)
     : null
   if (archivedStale && archivedStale.archivedIds.length > 0) {
     deps.bumpDataVersion()

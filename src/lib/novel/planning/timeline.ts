@@ -223,6 +223,7 @@ export async function mergeSnapshotTimeline(
       }
     }
 
+    tl.entries.sort((a, b) => a.chapterNumber - b.chapterNumber)
     await saveTimeline(projectPath, tl)
   })
 }
@@ -338,6 +339,7 @@ export async function upsertTimelineEntry(
         tl.entries.push(clean)
       }
     }
+    tl.entries.sort((a, b) => a.chapterNumber - b.chapterNumber)
     tl.serial++
     await saveTimeline(pp, tl)
     return tl

@@ -666,6 +666,7 @@ export function collectEmotionHealth(
   topK: number,
   includeDetails: boolean,
   buckets: HealthTriggerBuckets,
+  effectiveCurrentChapter?: number,
 ): EmotionHealthSummary {
   const rawEntries: EmotionLedgerEntry[] = Array.isArray(emotionLedger.entries) ? emotionLedger.entries : []
   const scopedEntries = hasWindowFilter
@@ -682,8 +683,8 @@ export function collectEmotionHealth(
   const rawBeats: EmotionalArcBeat[] = Array.isArray(emotionalArcs.beats) ? emotionalArcs.beats : []
   const scopedBeats = hasWindowFilter ? rawBeats.filter((b) => chapterInWindow(b.chapterNumber)) : rawBeats
 
-  const breakerStatus = getCircuitBreakerStatus(scopedLedger, emotionBreakerThreshold)
-  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, emotionBreakerThreshold)
+  const breakerStatus = getCircuitBreakerStatus(scopedLedger, emotionBreakerThreshold, effectiveCurrentChapter)
+  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, emotionBreakerThreshold, effectiveCurrentChapter)
   const topDebt = getTopEmotionalDebt(scopedLedger, topK)
 
   if (breakerCheck.tripped) {

@@ -68,8 +68,9 @@ export async function isMissingFile(path: string, err: unknown): Promise<boolean
 
 export interface SnapshotKnownByLike {
   povCharacter?: string | null
-  presentCharacters?: readonly string[] | null
-  characters?: readonly string[] | null
+  presentCharacters?: readonly (string | { name?: string | null; characterName?: string | null })[] | null
+  characters?: readonly (string | { name?: string | null; characterName?: string | null })[] | null
+  characterStateChanges?: readonly (string | { characterName?: string | null; name?: string | null })[] | null
 }
 
 export interface CanonFactTriple {
@@ -78,9 +79,30 @@ export interface CanonFactTriple {
   targetId: string
 }
 
+function extractCharacterNameFromEntry(raw: unknown): string | null {
+  if (typeof raw === "string") return raw
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>
+    if (typeof rec.characterName === "string") return rec.characterName
+    if (typeof rec.name === "string") return rec.name
+  }
+  return null
+}
+
+function extractStateChangeCharacterName(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim()
+    const sepIdx = trimmed.search(/[：:]/)
+    if (sepIdx > 0) return trimmed.slice(0, sepIdx).trim()
+    return null
+  }
+  return extractCharacterNameFromEntry(raw)
+}
+
 /**
  * 收集快照中知晓事实的角色句柄集合（去重、trim、保序，忽略空串）。
- * 合并顺序：extraHolders → povCharacter → presentCharacters → characters。
+ * 合并顺序：extraHolders → povCharacter → presentCharacters → characters；
+ * 当 povCharacter 与 presentCharacters 均缺省时，兜底从 characterStateChanges 提取参与角色（Issue #52）。
  * 供 `chapter-ingest.ts` 与 `canon-backfill.ts` 共用，零 IO、零循环依赖。
  */
 export function collectSnapshotKnownBy(
@@ -100,12 +122,19 @@ export function collectSnapshotKnownBy(
     for (const h of extraHolders) push(h)
   }
   if (snapshotLike) {
+    const beforePov = result.length
     push(snapshotLike.povCharacter)
     if (Array.isArray(snapshotLike.presentCharacters)) {
-      for (const c of snapshotLike.presentCharacters) push(c)
+      for (const c of snapshotLike.presentCharacters) push(extractCharacterNameFromEntry(c))
     }
+    const hasExplicitPresence = result.length > beforePov
     if (Array.isArray(snapshotLike.characters)) {
-      for (const c of snapshotLike.characters) push(c)
+      for (const c of snapshotLike.characters) push(extractCharacterNameFromEntry(c))
+    }
+    if (!hasExplicitPresence && Array.isArray(snapshotLike.characterStateChanges)) {
+      for (const change of snapshotLike.characterStateChanges) {
+        push(extractStateChangeCharacterName(change))
+      }
     }
   }
   return result

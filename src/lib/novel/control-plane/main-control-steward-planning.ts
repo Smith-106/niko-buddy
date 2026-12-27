@@ -29,6 +29,7 @@ import { withProjectLock } from "../novel-locks"
 import type { OutlineSceneBeat, SceneBeatFunction } from "../director/scene-beats"
 import type { Subplot, SubplotStatus } from "../planning/subplot-board"
 import type { StoryCalendarConfig, TimelineEventImportance } from "../planning/timeline"
+import type { CharacterState } from "../character/character-state"
 import {
   handleEvaluatePreLaunchMaturity,
   handleInspectVolumeProductionKit,
@@ -791,7 +792,7 @@ async function handleUpsertCharacterState(
     const stamp = todayStamp()
     const idx = store.characters.findIndex((c) => c.characterName === characterName)
     const prev = idx >= 0 ? store.characters[idx] : undefined
-    let nextChar = {
+    let nextChar: CharacterState = {
       characterName,
       currentLocation:
         typeof params.currentLocation === "string"
@@ -806,6 +807,7 @@ async function handleUpsertCharacterState(
       relationships: prev?.relationships ?? {},
       lastUpdatedChapter: Math.max(prev?.lastUpdatedChapter ?? 0, chapterNumber),
       lastUpdatedAt: stamp,
+      source: prev?.source === "manual" ? "manual" as const : "mcp" as const,
       ...(prev?.emotion ? { emotion: prev.emotion } : {}),
       ...(prev?.cultivation ? { cultivation: prev.cultivation } : {}),
       ...(typeof params.isAlive === "boolean"

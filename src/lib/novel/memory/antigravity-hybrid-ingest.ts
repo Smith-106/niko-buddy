@@ -17,7 +17,7 @@
  */
 
 import { hasUsableLlm, type LlmProvider } from "@/lib/has-usable-llm"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import {
@@ -47,6 +47,7 @@ import { resolveNovelModel, type ModelResolverStoreSnapshot } from "../tools/mod
 import { buildSnapshotMemorySyncPreview } from "./snapshot-preview"
 import { assertUniqueFinalChapterSource } from "./snapshot-scanner"
 import { runTruthAuthorityCheck } from "../kernel/truth-authority-adapter"
+import { updateEmotionLedgerFromChapter } from "../planning/emotion-ledger"
 
 export type AntigravityMemoryMode = "pure_subscription" | "golden_hybrid" | "full_api"
 
@@ -81,6 +82,8 @@ export interface PreparedInteractiveChapterSnapshot {
   warnings: string[]
   chapterPath: string
   chapterNumber: number
+  /** 正式章正文（供 commitInteractiveChapterSnapshot 联动刷新 emotion-ledger.json，Issue #52）。 */
+  chapterBody?: string
 }
 
 export type PrepareInteractiveSnapshotErrorCode =
@@ -471,6 +474,9 @@ function parseAndNormalizeInteractiveSnapshot(
   }
 
   const canonicalized = canonicalizeSnapshotCharacters(normalized)
+  // Issue #52: 交互式/MCP 零 LLM 快照显式补齐空模态数组，避免落盘后被 classifySnapshotFields 误标缺失。
+  if (canonicalized.beliefFacts === undefined) canonicalized.beliefFacts = []
+  if (canonicalized.hypothesisFacts === undefined) canonicalized.hypothesisFacts = []
   if (isSnapshotSemanticallyEmpty(canonicalized)) {
     return {
       ok: false,
@@ -603,7 +609,28 @@ export async function prepareInteractiveChapterSnapshot(
       warnings,
       chapterPath,
       chapterNumber,
+      chapterBody: target.body,
     },
+  }
+}
+
+async function syncEmotionLedgerBestEffort(
+  projectPath: string,
+  chapterNumber: number,
+  chapterBody?: string,
+): Promise<void> {
+  if (typeof chapterBody !== "string" || chapterBody.trim().length === 0) return
+  try {
+    await updateEmotionLedgerFromChapter(projectPath, chapterNumber, chapterBody)
+  } catch (err) {
+    logger.warn(
+      "AntigravityHybridIngest",
+      "emotion ledger sync after interactive snapshot commit failed (non-fatal)",
+      {
+        chapterNumber,
+        error: toErrorMessage(err),
+      },
+    )
   }
 }
 
@@ -656,6 +683,7 @@ export async function commitInteractiveChapterSnapshot(
     : classifyMemoryIngest(ingestResult)
 
   if (ingestResult.snapshot !== null) {
+    await syncEmotionLedgerBestEffort(projectPath, source.chapterNumber, preparedSnapshot.chapterBody)
     options?.onDataVersionBump?.()
   }
 

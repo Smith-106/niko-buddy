@@ -43,7 +43,14 @@ export function normalizePositiveInteger(value: unknown): number | undefined {
 export function normalizeSnapshotList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value
-      .map((item) => normalizeSnapshotText(item).trim())
+      .map((item) => {
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const rec = item as Record<string, unknown>
+          const named = normalizeSnapshotText(rec.name ?? rec.characterName).trim()
+          if (named) return named
+        }
+        return normalizeSnapshotText(item).trim()
+      })
       .filter(Boolean)
   }
 
@@ -183,6 +190,9 @@ export function normalizeChapterSnapshot(
     // 不丢失；空/非字符串 → undefined，旧快照向后兼容）。与 chapter-ingest
     // ChapterSnapshot.povCharacter 同步维护。
     povCharacter: normalizeSnapshotText(raw.povCharacter) || undefined,
+    ...(Array.isArray(raw.presentCharacters) && normalizeSnapshotList(raw.presentCharacters).length > 0
+      ? { presentCharacters: normalizeSnapshotList(raw.presentCharacters) }
+      : {}),
   }
 }
 

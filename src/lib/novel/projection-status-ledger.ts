@@ -312,6 +312,11 @@ export interface ProjectionRegistryEntry {
   readonly applyToStore?: (store: unknown, snapshot: ChapterSnapshot, ctx: ProjectionFoldContext) => unknown
   /** 全量重放：从空 store 沿 committed snapshot 序列 fold（rebuild / drift 重放路径）。 */
   readonly foldFromSnapshot?: (snapshots: ChapterSnapshot[], ctx: ProjectionFoldContext) => unknown
+  /**
+   * 人工/MCP 叠加层保留钩子（Issue #51）：在全量重放重建与 drift 比对时，
+   * 将盘上 live store 中由人工/MCP 创建的条目与快照重放结果安全合并，避免重建清零。
+   */
+  readonly preserveManualOverlay?: (live: unknown, replayed: unknown) => unknown
   /** 写盘。 */
   readonly save?: (projectPath: string, store: unknown) => Promise<void>
   /** 非 store 型投影的确定性重建钩子（如 summary_structured_memory → 结构化记忆文档）。 */

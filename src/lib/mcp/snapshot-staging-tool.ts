@@ -121,6 +121,13 @@ export async function runSnapshotStageCandidate(
   const filePath = stagingFilePath(projectPath, chapterNumber)
   await fsDeps.createDirectory(dir)
   await fsDeps.writeFileAtomic(filePath, `${JSON.stringify(envelope, null, 2)}\n`)
+  const warnings: string[] = []
+  const povRaw = normalizedSnapshot.povCharacter
+  if (typeof povRaw !== "string" || !povRaw.trim()) {
+    warnings.push(
+      "snapshot 缺少 `povCharacter`（非阻断建议）：补充视角角色与 `presentCharacters` 可提升 `canon.facts_known_by` 归因与记忆完整度。",
+    )
+  }
   return {
     staged: true,
     chapterNumber,
@@ -128,6 +135,7 @@ export async function runSnapshotStageCandidate(
     sha256,
     stagedAt: envelope.stagedAt,
     formalMemoryMutated: false,
+    ...(warnings.length > 0 ? { warnings } : {}),
     nextAction:
       "请在 Niko Buddy 草稿抽屉或记忆中心点击该暂存候选进行只读预览，确认后通过 commitPreparedChapterIngest 入库正式记忆。",
   }

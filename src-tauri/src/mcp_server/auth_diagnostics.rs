@@ -32,6 +32,10 @@ pub struct McpAuthDiagnosticEvent {
 pub struct McpAuthDiagnosticsSnapshot {
     pub active_backoff_buckets: usize,
     pub max_retry_after_secs: u64,
+    #[serde(default)]
+    pub active_session_count: usize,
+    #[serde(default)]
+    pub last_rejected_reason: Option<String>,
     pub events: Vec<McpAuthDiagnosticEvent>,
 }
 
@@ -66,11 +70,15 @@ mod tests {
         let snap = McpAuthDiagnosticsSnapshot {
             active_backoff_buckets: 1,
             max_retry_after_secs: 16,
+            active_session_count: 2,
+            last_rejected_reason: Some("429 auth_backoff".into()),
             events: vec![ev],
         };
         let val = serde_json::to_value(&snap).expect("serialize snapshot");
         assert_eq!(val["activeBackoffBuckets"], 1);
         assert_eq!(val["maxRetryAfterSecs"], 16);
+        assert_eq!(val["activeSessionCount"], 2);
+        assert_eq!(val["lastRejectedReason"], "429 auth_backoff");
         assert_eq!(val["events"][0]["tokenFingerprint"], "abcd1234");
         assert_eq!(val["events"][0]["retryAfterSecs"], 16);
 

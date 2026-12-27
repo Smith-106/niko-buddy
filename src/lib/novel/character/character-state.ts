@@ -29,6 +29,8 @@ export interface CharacterCultivationProgress {
   milestones?: CultivationMilestone[]
 }
 
+export type CharacterStateSource = "manual" | "mcp" | "snapshot"
+
 export interface CharacterState {
   characterName: string
   currentLocation: string
@@ -38,6 +40,8 @@ export interface CharacterState {
   relationships: Record<string, string>
   lastUpdatedChapter: number
   lastUpdatedAt: string
+  /** 条目来源（Issue #51）：区分人工/MCP 维护与快照折叠，防止重建投影时清空人工/MCP 角色状态。 */
+  source?: CharacterStateSource
   // A19 机械层零 LLM (NovelForge-v5 EmotionTracker 移植, ISS-20260715-emotion-ledger):
   // 当前情绪快照入 CharacterState, 历史 delta 累积入独立 EmotionLedgerStore
   // (.novel/emotion-ledger.json) — 职责分离避免双真源。可选字段保向后兼容

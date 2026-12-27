@@ -254,10 +254,17 @@ impl RateLimiter {
                 }
             }
         }
+        let events: Vec<McpAuthDiagnosticEvent> =
+            inner.recent_events.iter().rev().cloned().collect();
+        let last_rejected_reason = events
+            .first()
+            .map(|ev| format!("{} {}", ev.status, ev.outcome));
         McpAuthDiagnosticsSnapshot {
             active_backoff_buckets: active_buckets,
             max_retry_after_secs: max_retry,
-            events: inner.recent_events.iter().rev().cloned().collect(),
+            active_session_count: 0,
+            last_rejected_reason,
+            events,
         }
     }
 
@@ -1036,10 +1043,15 @@ pub(super) fn verify_mcp_guards_and_profile(
     Ok((verified_auth, requested_profile))
 }
 
-/// 解析 MCP 请求的会话上下文（`initialize` 校验 D1 profile 上限后新建并冻结 profile、曝光密度与 token 归属；
-/// 其余请求按 `Mcp-Session-Id` + `caller_token_profile` 校验，跨 Token 统一返回 404 防存在性预言机）。
+#[cfg(test)]
+pub(super) use super::session_persistence::resolve_mcp_session_context;
+pub(super) use super::session_persistence::{
+    handle_unknown_or_expired_session, is_strict_session_requested,
+};
+
+/// 解析 MCP 请求的会话上下文（支持本地回环重启后携带有效当前 Bearer Token 的透明会话重水，Issue #54）。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn resolve_mcp_session_context(
+pub(super) fn resolve_mcp_session_context_with_options(
     state: &ServerState,
     headers: &HeaderMap,
     req: &JsonRpcRequest,
@@ -1047,6 +1059,8 @@ pub(super) fn resolve_mcp_session_context(
     requested_profile: Option<session::ToolProfile>,
     requested_tool_naming: Option<session::ToolNamingStyle>,
     requested_exposure_mode: Option<session::ToolExposureMode>,
+    used_grace_token: bool,
+    strict_session: bool,
 ) -> McpSessionOutcome {
     let effective_profile = match caller_token_profile.permits_requested_profile(requested_profile)
     {
@@ -1133,14 +1147,16 @@ pub(super) fn resolve_mcp_session_context(
                 caller_tool_naming: requested_tool_naming.unwrap_or(tool_naming),
                 caller_exposure_mode: requested_exposure_mode.unwrap_or(exposure_mode),
             },
-            session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
-                (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({
-                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                    })),
-                )
-                    .into_response(),
+            session::ValidateSessionOutcome::UnknownOrExpired => handle_unknown_or_expired_session(
+                state,
+                headers,
+                id,
+                effective_profile,
+                caller_token_profile,
+                requested_tool_naming,
+                requested_exposure_mode,
+                used_grace_token,
+                strict_session,
             ),
             session::ValidateSessionOutcome::ProfileMismatch { frozen } => {
                 let requested_str = requested_profile

@@ -8,6 +8,8 @@ export const FORESHADOWING_MAX_CHAPTER = 100_000
 /** 状态转移合法性：markAbandoned 仅允许 planted/advanced → abandoned。 */
 export const ABANDONABLE_STATUSES: readonly ForeshadowingStatus[] = ["planted", "advanced"]
 
+export type ForeshadowingSource = "manual" | "mcp" | "snapshot"
+
 export interface Foreshadowing {
   id: string
   name: string
@@ -19,6 +21,8 @@ export interface Foreshadowing {
   relatedCharacters: string[]
   relatedEvents: string[]
   notes: string
+  /** 条目来源（Issue #51）：区分人工/MCP 维护与快照折叠，防止重建投影时清空人工/MCP 条目。 */
+  source?: ForeshadowingSource
 }
 
 export interface ForeshadowingStore {

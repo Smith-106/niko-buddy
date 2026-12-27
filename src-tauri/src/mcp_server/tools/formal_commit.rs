@@ -353,7 +353,7 @@ impl McpTool for SnapshotCommitTool {
                     "description": "Batch of chapter numbers to commit in ascending order"
                 },
                 "commitAllStaged": { "type": "boolean", "description": "Commit all staged snapshots under .novel/staging/snapshots/ in ascending chapter order (default false)" },
-                "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON object (used with single chapterNumber)" },
+                "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON object (used with single chapterNumber; recommended fields: summary, povCharacter, presentCharacters, characters, events, characterStateChanges, foreshadowingChanges, newCanonFacts, beliefFacts, hypothesisFacts)" },
                 "expectedSha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Optional 64-char SHA-256 verifying staged snapshot integrity" },
                 "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
             },

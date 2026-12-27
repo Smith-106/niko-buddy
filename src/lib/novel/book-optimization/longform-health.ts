@@ -196,9 +196,9 @@ export async function collectLongformHealthWarnings(
     entries: Array.isArray(emotionRes.value.entries) ? emotionRes.value.entries : [],
     lastUpdated: emotionRes.value.lastUpdated ?? "",
   }
-  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, EMOTION_CB_THRESHOLD)
+  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, EMOTION_CB_THRESHOLD, effectiveCurrentChapter)
   if (breakerCheck.tripped) {
-    const breakerStatus = getCircuitBreakerStatus(scopedLedger, EMOTION_CB_THRESHOLD)
+    const breakerStatus = getCircuitBreakerStatus(scopedLedger, EMOTION_CB_THRESHOLD, effectiveCurrentChapter)
     warnings.push(`情绪账本已触发熔断：${breakerStatus.reason}`)
   }
 

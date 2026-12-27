@@ -330,16 +330,36 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     }
   }
 
+  const splitLintEntries = <T>(entries: readonly T[]) => {
+    const blocking: T[] = []
+    const advisories: T[] = []
+    for (const item of entries) {
+      const reason = item && typeof item === "object" ? (item as { reason?: unknown }).reason : undefined
+      if (reason === "missing_optional_field") {
+        advisories.push(item)
+      } else {
+        blocking.push(item)
+      }
+    }
+    return { blocking, advisories }
+  }
+  const snapshotSplit = splitLintEntries(snapshotScan.pending)
+  const finalChapterSplit = splitLintEntries(finalChapterScan.pending)
+
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_memory_lint",
     snapshotTotal: snapshotScan.total,
-    snapshotPendingCount: snapshotScan.pending.length,
-    snapshotPending: snapshotScan.pending.slice(0, 30),
+    snapshotPendingCount: snapshotSplit.blocking.length,
+    snapshotPending: snapshotSplit.blocking.slice(0, 30),
+    snapshotAdvisoryCount: snapshotSplit.advisories.length,
+    snapshotAdvisories: snapshotSplit.advisories.slice(0, 30),
     snapshotErrors: snapshotScan.errors.slice(0, 10),
     finalChaptersTotal: finalChapterScan.total,
-    finalChaptersPendingCount: finalChapterScan.pending.length,
-    finalChaptersPending: finalChapterScan.pending.slice(0, 30),
+    finalChaptersPendingCount: finalChapterSplit.blocking.length,
+    finalChaptersPending: finalChapterSplit.blocking.slice(0, 30),
+    finalChaptersAdvisoryCount: finalChapterSplit.advisories.length,
+    finalChaptersAdvisories: finalChapterSplit.advisories.slice(0, 30),
     batchDraftArtifact: batchDraftSummary,
   })
 }

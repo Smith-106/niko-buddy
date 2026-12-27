@@ -469,7 +469,7 @@ async function validateDraftAdoptionPreconditionsUnlocked(
   if (!await deps.fileExists(draftPath)) throw new Error("找不到草稿")
   const originalDraft = await readExactMarkdown(draftPath, deps)
   const draft = await validateStoredDraft(originalDraft, input.draftId)
-  assertDraftEligibleForAdoption(draft, input.expectedDraftContent)
+  assertDraftEligibleForAdoption(draft, input.expectedDraftContent, input.force === true)
   const gated = draft.adoptionGate !== undefined
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
   const stem = getFileStem(target)
@@ -601,6 +601,7 @@ function buildAdoptedChapterPrefix(params: {
 function assertDraftEligibleForAdoption(
   draft: ChapterDraft | null,
   expectedDraftContent: string | undefined,
+  force = false,
 ): asserts draft is ChapterDraft {
   if (!draft) throw new Error("找不到草稿")
   if (!draft.content.trim()) throw new Error("草稿没有正文")
@@ -610,7 +611,10 @@ function assertDraftEligibleForAdoption(
   const gated = draft.adoptionGate !== undefined
   const chapterNumber = readDraftChapterNumber(draft.chapterName)
   if (gated && chapterNumber === undefined) throw new Error(i18n.t("chat.draftReviewNeedsChapter"))
-  if (draftNeedsGateReview(draft)) throw new Error(i18n.t("mainControl.draftGateRequired"))
+  if (draft.partial === true || draft.adoptionGate?.status === "partial") {
+    throw new Error(i18n.t("mainControl.draftGateRequired"))
+  }
+  if (!force && draftNeedsGateReview(draft)) throw new Error(i18n.t("mainControl.draftGateRequired"))
   if (draft.status === "saved") throw new Error(i18n.t("mainControl.draftSavedAlready"))
   if (draft.status === "failed") throw new Error("草稿已丢弃，不能采纳")
 }
@@ -954,6 +958,7 @@ export interface ArchiveStaleDraftsOptions {
   targetKey?: string
   readyDraftIds?: ReadonlySet<string>
   formalChapterNumbers?: ReadonlySet<number>
+  formalChapterUpdatedAtMs?: ReadonlyMap<number, number>
   archiveUnreviewedForFormalChapters?: boolean
   actor?: string
 }

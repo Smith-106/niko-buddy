@@ -62,6 +62,8 @@ import {
 } from "../projection-status-ledger"
 import { mayEnterFoldReplay } from "../kernel/projection-self-heal"
 import { loadValidMemorySnapshots } from "./chapter-ingest-history"
+import type { CharacterState, CharacterStateStore } from "../character/character-state"
+import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 // ── writeStructuredMemoryDocuments ──
@@ -213,6 +215,121 @@ export function registryAliasMaps(ctx: ProjectionFoldContext, snapshot: ChapterS
   return ctx.aliasMaps ?? buildAliasMapsFromSnapshot(snapshot)
 }
 
+const SNAPSHOT_FORESHADOW_ID_RE = /^fs-\d+-\d+$/
+
+function isManualOrMcpForeshadowing(item: Foreshadowing): boolean {
+  if (item.source === "manual" || item.source === "mcp") return true
+  if (item.source === "snapshot") return false
+  return !SNAPSHOT_FORESHADOW_ID_RE.test(item.id)
+}
+
+function isManualOrMcpCharacter(character: CharacterState): boolean {
+  if (character.source === "manual" || character.source === "mcp") return true
+  if (character.source === "snapshot") return false
+  return Boolean(
+    character.cultivation
+    || (character.chapterSnapshots && Object.keys(character.chapterSnapshots).length > 0)
+    || character.currentLocation.trim().length > 0
+    || character.equipment.length > 0
+    || character.abilities.length > 0
+    || Object.keys(character.relationships).length > 0,
+  )
+}
+
+function mergeForeshadowingWithManual(live: Foreshadowing, replayed: Foreshadowing): Foreshadowing {
+  const advanced = Array.from(new Set([...live.advancedChapters, ...replayed.advancedChapters])).sort((a, b) => a - b)
+  const resolvedChapter = replayed.resolvedChapter ?? live.resolvedChapter
+  const status = resolvedChapter !== undefined
+    ? "resolved"
+    : replayed.status === "advanced" && live.status === "planted"
+      ? "advanced"
+      : live.status
+  return {
+    ...replayed,
+    ...live,
+    description: live.description || replayed.description,
+    status,
+    advancedChapters: advanced,
+    ...(resolvedChapter !== undefined ? { resolvedChapter } : {}),
+    notes: live.notes || replayed.notes,
+  }
+}
+
+/**
+ * 保留 live `foreshadowing-tracker.json` 中人工/MCP 维护的伏笔条目，
+ * 同时合入快照重放推导的伏笔变更并保持 live 原序（Issue #51）。
+ */
+export function preserveManualForeshadowingOverlay(
+  live: ForeshadowingStore | null,
+  replayed: ForeshadowingStore,
+): ForeshadowingStore {
+  if (!live || !Array.isArray(live.items) || live.items.length === 0) return replayed
+  const replayById = new Map<string, Foreshadowing>()
+  const replayByName = new Map<string, Foreshadowing>()
+  for (const item of replayed.items) {
+    replayById.set(item.id, item)
+    replayByName.set(item.name.trim(), item)
+  }
+  const consumedReplayIds = new Set<string>()
+  const merged: Foreshadowing[] = []
+  for (const liveItem of live.items) {
+    const matched = replayById.get(liveItem.id) ?? replayByName.get(liveItem.name.trim())
+    if (matched) {
+      consumedReplayIds.add(matched.id)
+      merged.push(isManualOrMcpForeshadowing(liveItem) ? mergeForeshadowingWithManual(liveItem, matched) : matched)
+    } else if (isManualOrMcpForeshadowing(liveItem)) {
+      merged.push(liveItem)
+    }
+  }
+  for (const item of replayed.items) {
+    if (!consumedReplayIds.has(item.id)) merged.push(item)
+  }
+  return { ...replayed, items: merged }
+}
+
+function mergeCharacterWithManual(live: CharacterState, replayed: CharacterState): CharacterState {
+  const useLiveStatus = live.lastUpdatedChapter >= replayed.lastUpdatedChapter && Boolean(live.status.trim())
+  return {
+    ...replayed,
+    ...live,
+    status: useLiveStatus ? live.status : replayed.status,
+    lastUpdatedChapter: Math.max(live.lastUpdatedChapter, replayed.lastUpdatedChapter),
+    ...(live.lastSeenChapter !== undefined || replayed.lastSeenChapter !== undefined
+      ? { lastSeenChapter: Math.max(live.lastSeenChapter ?? 0, replayed.lastSeenChapter ?? 0) }
+      : {}),
+    ...(replayed.isAlive === false ? { isAlive: false, deathChapter: replayed.deathChapter ?? live.deathChapter } : {}),
+  }
+}
+
+/**
+ * 保留 live `character-states.json` 中人工/MCP 维护的角色状态，
+ * 同时合入快照重放推导的变更并保持 live 原序（Issue #51）。
+ */
+export function preserveManualCharacterOverlay(
+  live: CharacterStateStore | null,
+  replayed: CharacterStateStore,
+): CharacterStateStore {
+  if (!live || !Array.isArray(live.characters) || live.characters.length === 0) return replayed
+  const replayByName = new Map<string, CharacterState>(
+    replayed.characters.map((c) => [c.characterName, c]),
+  )
+  const consumedNames = new Set<string>()
+  const merged: CharacterState[] = []
+  for (const liveChar of live.characters) {
+    const matched = replayByName.get(liveChar.characterName)
+    if (matched) {
+      consumedNames.add(matched.characterName)
+      merged.push(isManualOrMcpCharacter(liveChar) ? mergeCharacterWithManual(liveChar, matched) : matched)
+    } else if (isManualOrMcpCharacter(liveChar)) {
+      merged.push(liveChar)
+    }
+  }
+  for (const ch of replayed.characters) {
+    if (!consumedNames.has(ch.characterName)) merged.push(ch)
+  }
+  return { ...replayed, characters: merged }
+}
+
 // ── storeEntry ──
 export function storeEntry<S>(
   file: string,
@@ -224,6 +341,8 @@ export function storeEntry<S>(
     shouldApply?: (snapshot: ChapterSnapshot) => boolean
     /** sync 直写标记（P2-IMP-14）：注册表派生 sync 直写子集的唯一真源。 */
     syncDirectWrite?: boolean
+    /** 人工/MCP 叠加层保留钩子（Issue #51）。 */
+    preserveManualOverlay?: (live: S | null, replayed: S) => S
   },
 ): ProjectionRegistryEntry {
   return {
@@ -238,6 +357,12 @@ export function storeEntry<S>(
     save: (projectPath, store) => impl.save(projectPath, store as S),
     ...(impl.shouldApply ? { shouldApply: impl.shouldApply } : {}),
     ...(impl.syncDirectWrite ? { syncDirectWrite: true as const } : {}),
+    ...(impl.preserveManualOverlay
+      ? {
+          preserveManualOverlay: (live: unknown, replayed: unknown) =>
+            impl.preserveManualOverlay!(live as S | null, replayed as S),
+        }
+      : {}),
   }
 }
 
@@ -255,7 +380,19 @@ export async function rebuildRegistryProjections(
     for (const [id, entry] of Object.entries(PROJECTION_REGISTRY)) {
       if (!entry.rebuildable || (onlyIds && !onlyIds.has(id))) continue
       if (entry.foldFromSnapshot && entry.save) {
-        await entry.save(pp, entry.foldFromSnapshot(snapshots, ctx))
+        const replayed = entry.foldFromSnapshot(snapshots, ctx)
+        let nextStore = replayed
+        if (entry.preserveManualOverlay && entry.load) {
+          try {
+            const live = await entry.load(pp)
+            nextStore = entry.preserveManualOverlay(live, replayed)
+          } catch (err) {
+            logger.warn("Chapter Ingest", `preserveManualOverlay load failed for ${id}, falling back to pure replay`, {
+              error: toErrorMessage(err),
+            })
+          }
+        }
+        await entry.save(pp, nextStore)
       } else if (entry.rebuildFromSnapshots) {
         await entry.rebuildFromSnapshots(pp, snapshots, ctx)
       } else {

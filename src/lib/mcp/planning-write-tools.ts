@@ -651,6 +651,10 @@ async function generateStableAsciiId(
   return candidate
 }
 
+function resolveUpsertedForeshadowSource(existing: Foreshadowing): "manual" | "mcp" {
+  return existing.source === "manual" ? "manual" : "mcp"
+}
+
 // parseForeshadowingUpsertParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
 
 export async function runForeshadowingUpsert(
@@ -709,6 +713,7 @@ export async function runForeshadowingUpsert(
         relatedCharacters: relatedCharacters ?? [...existing.relatedCharacters],
         relatedEvents: relatedEvents ?? [...existing.relatedEvents],
         notes: notes ?? existing.notes,
+        source: resolveUpsertedForeshadowSource(existing),
       }
       items[existingIndex] = upserted
     } else {
@@ -732,6 +737,7 @@ export async function runForeshadowingUpsert(
         relatedCharacters: relatedCharacters ?? [],
         relatedEvents: relatedEvents ?? [],
         notes: notes ?? "",
+        source: "mcp",
       }
       items.push(upserted)
     }

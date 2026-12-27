@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8491,
-  "loc": 522535
+  "edges": 8494,
+  "loc": 522968
  },
  "modules": [
   {
@@ -218,7 +218,7 @@
   {
    "p": "src/commands/mcp-server.ts",
    "s": 18,
-   "l": 337,
+   "l": 341,
    "r": true,
    "o": false,
    "x": false,
@@ -14966,7 +14966,7 @@
   {
    "p": "src/lib/mcp/formal-commit-tools.ts",
    "s": 18,
-   "l": 732,
+   "l": 778,
    "r": true,
    "o": false,
    "x": false,
@@ -15106,7 +15106,7 @@
   {
    "p": "src/lib/mcp/phase3-read-tools-health.ts",
    "s": 18,
-   "l": 901,
+   "l": 902,
    "r": true,
    "o": false,
    "x": false,
@@ -15138,7 +15138,7 @@
   {
    "p": "src/lib/mcp/phase3-read-tools.ts",
    "s": 18,
-   "l": 409,
+   "l": 430,
    "r": true,
    "o": false,
    "x": false,
@@ -15220,7 +15220,7 @@
   {
    "p": "src/lib/mcp/planning-write-tools.ts",
    "s": 18,
-   "l": 892,
+   "l": 898,
    "r": true,
    "o": false,
    "x": false,
@@ -15341,7 +15341,7 @@
   {
    "p": "src/lib/mcp/snapshot-staging-tool.ts",
    "s": 18,
-   "l": 202,
+   "l": 210,
    "r": true,
    "o": false,
    "x": false,
@@ -17182,7 +17182,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-drift.ts",
    "s": 8,
-   "l": 229,
+   "l": 233,
    "r": true,
    "o": false,
    "x": false,
@@ -17262,7 +17262,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-fold-registry.ts",
    "s": 8,
-   "l": 422,
+   "l": 559,
    "r": true,
    "o": false,
    "x": false,
@@ -17277,12 +17277,14 @@
     903,
     909,
     914,
+    966,
     1146,
     1147,
     1167,
     1193,
     1194,
     1205,
+    1260,
     1298,
     1427,
     1494,
@@ -17469,7 +17471,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-types.ts",
    "s": 8,
-   "l": 186,
+   "l": 188,
    "r": true,
    "o": false,
    "x": false,
@@ -17485,7 +17487,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-utils.ts",
    "s": 8,
-   "l": 262,
+   "l": 291,
    "r": true,
    "o": false,
    "x": false,
@@ -17500,7 +17502,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest.ts",
    "s": 8,
-   "l": 835,
+   "l": 839,
    "r": true,
    "o": false,
    "x": false,
@@ -17626,7 +17628,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-snapshot-normalize.ts",
    "s": 8,
-   "l": 220,
+   "l": 230,
    "r": true,
    "o": false,
    "x": false,
@@ -18301,7 +18303,7 @@
   {
    "p": "src/lib/novel/chapter/draft-manager.ts",
    "s": 6,
-   "l": 1017,
+   "l": 1022,
    "r": true,
    "o": false,
    "x": false,
@@ -18478,7 +18480,7 @@
   {
    "p": "src/lib/novel/chapter/stale-draft-archive.ts",
    "s": 6,
-   "l": 250,
+   "l": 288,
    "r": true,
    "o": false,
    "x": false,
@@ -18784,7 +18786,7 @@
   {
    "p": "src/lib/novel/character/character-state.ts",
    "s": 3,
-   "l": 314,
+   "l": 318,
    "r": true,
    "o": false,
    "x": false,
@@ -20538,7 +20540,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-steward-planning.ts",
    "s": 18,
-   "l": 1024,
+   "l": 1026,
    "r": true,
    "o": false,
    "x": false,
@@ -20599,7 +20601,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-steward-review.ts",
    "s": 10,
-   "l": 769,
+   "l": 789,
    "r": true,
    "o": false,
    "x": false,
@@ -22384,7 +22386,7 @@
   {
    "p": "src/lib/novel/memory/antigravity-hybrid-ingest.ts",
    "s": 8,
-   "l": 664,
+   "l": 692,
    "r": true,
    "o": false,
    "x": false,
@@ -22403,6 +22405,7 @@
     1206,
     1207,
     1221,
+    1256,
     1411,
     1494,
     1534
@@ -23648,7 +23651,7 @@
   {
    "p": "src/lib/novel/planning/emotion-ledger.ts",
    "s": 9,
-   "l": 551,
+   "l": 600,
    "r": true,
    "o": false,
    "x": false,
@@ -23697,7 +23700,7 @@
   {
    "p": "src/lib/novel/planning/foreshadowing-tracker.ts",
    "s": 9,
-   "l": 224,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,
@@ -24157,7 +24160,7 @@
   {
    "p": "src/lib/novel/planning/timeline.ts",
    "s": 18,
-   "l": 442,
+   "l": 444,
    "r": true,
    "o": false,
    "x": false,
@@ -24243,7 +24246,7 @@
   {
    "p": "src/lib/novel/projection-status-ledger.ts",
    "s": 8,
-   "l": 770,
+   "l": 775,
    "r": true,
    "o": false,
    "x": false,
@@ -24386,7 +24389,7 @@
   {
    "p": "src/lib/novel/review/deterministic-continuity-engine.ts",
    "s": 10,
-   "l": 1196,
+   "l": 1198,
    "r": true,
    "o": false,
    "x": false,
@@ -26992,7 +26995,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 2035,
+   "l": 2037,
    "r": true,
    "o": false,
    "x": false,

@@ -129,6 +129,26 @@ async function loadHealthSourcesAndOptionalPreflight(
   return { loaded, prefetchedCanonFindings, preflightDegraded }
 }
 
+function resolveEmotionReferenceChapter(
+  windowCtx: ReturnType<typeof resolveHealthChapterWindow>,
+  parsed: ReturnType<typeof parseAuditHealthParams>,
+): number {
+  let refChapter = windowCtx.effectiveCurrentChapter
+  if (parsed.chapterEnd !== undefined && parsed.chapterEnd < refChapter) {
+    refChapter = parsed.chapterEnd
+  }
+  if (windowCtx.volumeChapterSet !== null && windowCtx.volumeChapterSet.size > 0) {
+    let maxVolChapter = 0
+    for (const ch of windowCtx.volumeChapterSet) {
+      if (ch > maxVolChapter) maxVolChapter = ch
+    }
+    if (maxVolChapter > 0 && maxVolChapter < refChapter) {
+      refChapter = maxVolChapter
+    }
+  }
+  return refChapter
+}
+
 async function collectAuditLongformSections(params: {
   projectPath: string
   wanted: ReadonlySet<LongformHealthSection>
@@ -187,6 +207,7 @@ async function collectAuditLongformSections(params: {
       parsed.topK,
       parsed.includeDetails,
       buckets,
+      resolveEmotionReferenceChapter(windowCtx, parsed),
     )
   }
   if (wanted.has("drafts")) {

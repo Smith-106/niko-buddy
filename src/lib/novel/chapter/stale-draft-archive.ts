@@ -57,6 +57,7 @@ export interface ClassifyStaleDraftsOptions {
   targetKey?: string
   readyDraftIds?: ReadonlySet<string>
   formalChapterNumbers?: ReadonlySet<number>
+  formalChapterUpdatedAtMs?: ReadonlyMap<number, number>
   archiveUnreviewedForFormalChapters?: boolean
 }
 
@@ -89,6 +90,7 @@ function classifySingleChapterBucket(
   keepCount: number,
   options: ClassifyStaleDraftsOptions,
   deps: StaleDraftClassificationDeps,
+  latestSavedCreatedAt: number,
   out: StaleDraftClassificationResult,
 ): void {
   const sorted = [...bucket].sort(compareDraftsNewestFirst)
@@ -131,9 +133,14 @@ function classifySingleChapterBucket(
     && Boolean(options.formalChapterNumbers?.has(chapterNumber))
 
   if (hasFormalChapter) {
+    const formalCutoffMs = Math.max(
+      latestSavedCreatedAt,
+      options.formalChapterUpdatedAtMs?.get(chapterNumber) ?? 0,
+    )
     for (const draft of sorted) {
       const gate = deps.getGateStatus(draft)
-      if (gate === "passed") {
+      // 保护已通过门控的草稿，以及创建时间晚于已转正正式章的在写重写草稿（Issue #53）
+      if (gate === "passed" || (formalCutoffMs > 0 && draft.createdAt > formalCutoffMs)) {
         out.kept.push(draft)
         continue
       }
@@ -163,6 +170,27 @@ function classifySingleChapterBucket(
   }
 }
 
+function recordLatestSavedDraftTimestamp(
+  projectPath: string,
+  draft: ChapterDraft,
+  deps: StaleDraftClassificationDeps,
+  latestSavedCreatedAtByKey: Map<string, number>,
+): void {
+  if (draft.status !== "saved") return
+  try {
+    const savedKey = deps.getTargetKey(projectPath, draft.chapterName)
+    const prev = latestSavedCreatedAtByKey.get(savedKey) ?? 0
+    if (draft.createdAt > prev) {
+      latestSavedCreatedAtByKey.set(savedKey, draft.createdAt)
+    }
+  } catch (err) {
+    logger.warn("stale-draft-archive", "skip saved draft with invalid chapterName when computing formal cutoff", {
+      draftId: draft.id,
+      error: toErrorMessage(err),
+    })
+  }
+}
+
 /** 安全分类陈旧草稿（纯函数、零 I/O）。 */
 export function classifyStaleChapterDrafts(
   projectPath: string,
@@ -176,6 +204,7 @@ export function classifyStaleChapterDrafts(
   const filterKey = safeOpts.targetKey?.trim() || undefined
 
   const groups = new Map<string, ChapterDraft[]>()
+  const latestSavedCreatedAtByKey = new Map<string, number>()
   const out: StaleDraftClassificationResult = {
     toArchive: [],
     kept: [],
@@ -186,6 +215,7 @@ export function classifyStaleChapterDrafts(
   for (const draft of drafts) {
     if (draft.status !== "draft") {
       out.skippedIds.push(draft.id)
+      recordLatestSavedDraftTimestamp(projectPath, draft, deps, latestSavedCreatedAtByKey)
       continue
     }
     let key: string
@@ -209,7 +239,15 @@ export function classifyStaleChapterDrafts(
   }
 
   for (const [key, bucket] of groups.entries()) {
-    classifySingleChapterBucket(key, bucket, keepCount, safeOpts, deps, out)
+    classifySingleChapterBucket(
+      key,
+      bucket,
+      keepCount,
+      safeOpts,
+      deps,
+      latestSavedCreatedAtByKey.get(key) ?? 0,
+      out,
+    )
   }
 
   return out

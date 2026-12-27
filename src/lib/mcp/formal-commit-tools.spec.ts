@@ -224,7 +224,12 @@ describe("formal-commit-tools — runDraftAccept", () => {
       expect.objectContaining({ confirmed: true, verifyReadback: true }),
     )
     expect(deps.removeStagedSnapshot).toHaveBeenCalledWith("/proj", 1)
-    expect(deps.archiveStaleDrafts).toHaveBeenCalledWith("/proj", { keepLatestPerChapter: 1 })
+    expect(deps.archiveStaleDrafts).toHaveBeenCalledWith("/proj", {
+      keepLatestPerChapter: 1,
+      formalChapterNumbers: new Set([1, 2]),
+      archiveUnreviewedForFormalChapters: true,
+      actor: "mcp:draft.accept",
+    })
     expect(deps.bumpDataVersion).toHaveBeenCalled()
   })
 

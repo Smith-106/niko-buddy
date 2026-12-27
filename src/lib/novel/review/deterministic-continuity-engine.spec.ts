@@ -1288,9 +1288,9 @@ describe("F-002 detectTimelineDrift 第 6 检测项 (timeline_drift, additive)",
     expect(drift[0]!.message).toContain("时序矛盾")
   })
 
-  it("六分支 章号跳跃: 当前章与事件回引章差 > 阈值 → 严重级(>5) critical", () => {
-    const events: TimelineDriftEvent[] = [ev("character:配角", 2, 2)]
-    // current=10, gap=|10-2|=8 > 5 → critical
+  it("六分支 章号跳跃: 当前章事件回引章差 > 阈值 → 严重级(>5) critical", () => {
+    const events: TimelineDriftEvent[] = [ev("character:配角", 10, 2)]
+    // current=10, ev.chapter=10, gap=|10-2|=8 > 5 → critical
     const findings = detectTimelineDrift(events, 10, DEFAULT_CONTINUITY_CONFIG)
     const drift = findings.filter((f) => f.type === "timeline_drift")
     expect(drift).toHaveLength(1)
@@ -1298,13 +1298,23 @@ describe("F-002 detectTimelineDrift 第 6 检测项 (timeline_drift, additive)",
     expect(drift[0]!.message).toContain("章号跳跃")
   })
 
-  it("六分支 多事件漂移: 多事件多条 timeline_drift finding", () => {
+  it("Issue #50 回归: 历史章事件在后续长篇推进（如 Ch.31）时不触发误报章号跳跃", () => {
     const events: TimelineDriftEvent[] = [
-      ev("character:A", 1, 1),
-      ev("character:B", 2, 2),
-      ev("character:C", 3, 3),
+      ev("timeline:主线", 1, 1),
+      ev("timeline:主线", 17, 17),
+      ev("timeline:主线", 18, 18),
     ]
-    // current=10, 三条均为 gap 增大 (9,8,7) 均 >5 → 3 条 critical; 各 ref 独立单调
+    const findings = detectTimelineDrift(events, 31, DEFAULT_CONTINUITY_CONFIG)
+    expect(findings.filter((f) => f.type === "timeline_drift")).toHaveLength(0)
+  })
+
+  it("六分支 多事件漂移: 当前章多事件多条 timeline_drift finding", () => {
+    const events: TimelineDriftEvent[] = [
+      ev("character:A", 10, 1),
+      ev("character:B", 10, 2),
+      ev("character:C", 10, 3),
+    ]
+    // current=10, 三条均为当前章事件且 gap=(9,8,7) 均 >5 → 3 条 critical; 各 ref 独立单调
     const findings = detectTimelineDrift(events, 10, DEFAULT_CONTINUITY_CONFIG)
     const drift = findings.filter((f) => f.type === "timeline_drift")
     expect(drift).toHaveLength(3)
@@ -1318,7 +1328,7 @@ describe("F-002 detectTimelineDrift 第 6 检测项 (timeline_drift, additive)",
 
   it("六分支 阈值边界: gap 等于阈值不产漂移; classify 3 档分级边界", () => {
     // gap == maxGap(3) → 不产 (严格大于才触发)
-    const atThreshold = detectTimelineDrift([ev("character:X", 7, 7)], 10, DEFAULT_CONTINUITY_CONFIG)
+    const atThreshold = detectTimelineDrift([ev("character:X", 10, 7)], 10, DEFAULT_CONTINUITY_CONFIG)
     expect(atThreshold.filter((f) => f.type === "timeline_drift")).toHaveLength(0)
     // classifyTimelineDriftSeverity 边界: magnitude>5 critical, >3 warning, else info
     expect(classifyTimelineDriftSeverity(6)).toBe("critical")
@@ -1328,10 +1338,10 @@ describe("F-002 detectTimelineDrift 第 6 检测项 (timeline_drift, additive)",
     expect(classifyTimelineDriftSeverity(1)).toBe("info")
   })
 
-  it("集成: checkContinuity store 含 timelineEvents 时合并 timeline_drift findings", () => {
+  it("集成: checkContinuity store 含当前章 timelineEvents 时合并 timeline_drift findings", () => {
     const store = buildStore({
       currentChapter: 10,
-      timelineEvents: [ev("character:某", 2, 2)], // gap=8, while current=10
+      timelineEvents: [ev("character:某", 10, 2)], // gap=8, while current=10
     })
     const findings = checkContinuity(store, DEFAULT_CONTINUITY_CONFIG)
     const drift = findings.filter((f) => f.type === "timeline_drift")

@@ -102,6 +102,8 @@ export interface ChapterSnapshot {
    * P2-IMP-12 (M3a): 本章 POV 角色声明（快照人工真源）。
    */
   povCharacter?: string
+  /** 本章在场角色列表（供 canon.facts_known_by 精准归因，Issue #52）。 */
+  presentCharacters?: string[]
 }
 
 export type IngestFailReason =

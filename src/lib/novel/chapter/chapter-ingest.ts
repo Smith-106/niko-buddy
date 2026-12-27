@@ -43,6 +43,8 @@ export {
 } from "./chapter-ingest-history"
 import {
   cleanupSupersededEntityFiles,
+  preserveManualCharacterOverlay,
+  preserveManualForeshadowingOverlay,
   registryAliasMaps,
   storeEntry,
   syncFoldProjectionIds,
@@ -663,6 +665,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     save: saveCharacterStates,
     shouldApply: (snapshot) => snapshot.characterStateChanges.length > 0,
     syncDirectWrite: true,
+    preserveManualOverlay: preserveManualCharacterOverlay,
   }),
   foreshadow: storeEntry("foreshadowing-tracker.json", {
     load: loadForeshadowingTracker,
@@ -671,6 +674,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     save: saveForeshadowingTracker,
     shouldApply: (snapshot) => snapshot.foreshadowingChanges.length > 0,
     syncDirectWrite: true,
+    preserveManualOverlay: preserveManualForeshadowingOverlay,
   }),
   emotional_arc: storeEntry("emotional-arcs.json", {
     load: loadEmotionalArcs,

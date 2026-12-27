@@ -910,7 +910,7 @@ impl McpTool for SnapshotStageCandidateTool {
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Positive integer chapter number" },
-                "snapshot": { "type": "object", "description": "Structured ChapterSnapshot JSON object (summary, characters, events, newCanonFacts, foreshadowingChanges, etc.)" },
+                "snapshot": { "type": "object", "description": "Structured ChapterSnapshot JSON object (recommended fields: summary, povCharacter, presentCharacters, characters, events, characterStateChanges, foreshadowingChanges, newCanonFacts, beliefFacts, hypothesisFacts, timelineEvents)" },
                 "sourceDraftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional originating draft ID" }
             },
             "required": ["chapterNumber", "snapshot"],

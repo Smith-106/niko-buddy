@@ -349,16 +349,21 @@ impl McpServerHandle {
         guard.as_ref().map(|running| f(&running.state))
     }
 
-    /// 返回运行中服务端的最近 20 条脱敏 401/403/429 拒登/退避诊断快照（未运行则返回空快照）。
+    /// 返回运行中服务端的最近 20 条脱敏 401/403/404/429 拒登/退避诊断快照（未运行则返回空快照）。
     pub fn auth_diagnostics(&self) -> super::auth_diagnostics::McpAuthDiagnosticsSnapshot {
         self.with_state(|state| {
-            state
+            state.sessions.evict_expired();
+            let mut snap = state
                 .rate_limiter
-                .diagnostics_snapshot(std::time::Instant::now())
+                .diagnostics_snapshot(std::time::Instant::now());
+            snap.active_session_count = state.sessions.len();
+            snap
         })
         .unwrap_or(super::auth_diagnostics::McpAuthDiagnosticsSnapshot {
             active_backoff_buckets: 0,
             max_retry_after_secs: 0,
+            active_session_count: 0,
+            last_rejected_reason: None,
             events: Vec::new(),
         })
     }
