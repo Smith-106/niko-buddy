@@ -8,6 +8,7 @@ import { loadRecognizedCharacters } from "./recognized-character-store"
 import type {
   BookAnalysisMetadata,
   BookAnalysisResult,
+  BookStructureProfile,
   BookStyleProfile,
   CharacterSkill,
   ExtractedCharacter,
@@ -24,6 +25,7 @@ export interface BookAnalysisLibraryBook {
   characters: ExtractedCharacter[]
   skills: CharacterSkill[]
   styleProfile?: BookStyleProfile
+  structureProfile?: BookStructureProfile
   styleStatus: BookStyleStatus
   boundAurasCount: number
   addedAuraCharacterIds: string[]
@@ -185,6 +187,7 @@ export async function loadBookAnalysisLibraryState(projectPath: string): Promise
       : recognizedFromExtractedCharacters(entry.path, characters)
     const skills = await loadSkills(entry.path, metadata, characters)
     const styleProfile = await readJson<BookStyleProfile>(joinPath(entry.path, "style-profile.json"))
+    const structureProfile = await readJson<BookStructureProfile>(joinPath(entry.path, "structure-profile.json"))
     const styleStatus: BookStyleStatus =
       enabledStyle?.sourceBook === metadata.title ? "enabled" : styleProfile ? "available" : "missing"
 
@@ -196,6 +199,7 @@ export async function loadBookAnalysisLibraryState(projectPath: string): Promise
       characters,
       skills,
       styleProfile: styleProfile ?? undefined,
+      structureProfile: structureProfile ?? undefined,
       styleStatus,
       boundAurasCount: getBoundAurasCount(metadata.title, bindings, auraById),
       addedAuraCharacterIds: getAddedAuraCharacterIds(metadata.title, characters, auraStore.customAuras),
@@ -213,5 +217,6 @@ export function toBookAnalysisResult(book: BookAnalysisLibraryBook): BookAnalysi
     skills: book.skills,
     bookId: book.id,
     styleProfile: book.styleProfile,
+    structureProfile: book.structureProfile,
   }
 }

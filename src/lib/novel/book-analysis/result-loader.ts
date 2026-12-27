@@ -13,7 +13,9 @@ import type {
   ExtractedCharacter,
   CharacterSkill,
   BookStyleProfile,
+  BookStructureProfile,
 } from "./types"
+import { loadStructureProfile } from "./story-structure-engine"
 
 /** 读取已提取的作品文风画像（feature/book-style-extraction），不存在时返回 null。 */
 export async function loadStyleProfile(bookPath: string): Promise<BookStyleProfile | null> {
@@ -113,6 +115,8 @@ export async function loadBookAnalysisResult(
   }
 
   const styleProfile = (await loadStyleProfile(bookPath)) ?? undefined
+  const structureProfile: BookStructureProfile | undefined =
+    (await loadStructureProfile(bookPath)) ?? undefined
 
-  return { metadata, characters, skills, bookId, styleProfile, corruptFiles }
+  return { metadata, characters, skills, bookId, styleProfile, structureProfile, corruptFiles }
 }

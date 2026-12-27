@@ -36,6 +36,7 @@ mod read_novel;
 mod reference_pack_read;
 mod shared;
 mod skills_deduction;
+mod steward_creative_book_analysis;
 mod steward_ops_nav;
 mod steward_planning;
 mod steward_review_creative;
@@ -90,6 +91,10 @@ pub use reference_pack_read::{ReferenceInspectPackTool, ReferenceSearchPackTool}
 pub use shared::{ToolContext, ToolFuture};
 pub(crate) use shared::{ToolOptionCtxExt, ToolResultCtxExt};
 pub use skills_deduction::{DeductionListTool, DeductionReadTool, SkillsGetTool, SkillsListTool};
+pub use steward_creative_book_analysis::{
+    CreativeCompareBookAnalysesTool, CreativeImportBookAnalysisArtifactsTool,
+    CreativeReadBookAnalysisChaptersTool, CreativeUpsertWritingStylePresetTool,
+};
 pub use steward_ops_nav::{
     OpsDiagnosticsTool, OpsExportBookTool, OpsExportReadinessTool, OpsListBackupsTool,
     OpsStatusDashboardTool, OpsWorkbenchOverviewTool, UiListViewsTool, UiNavigateTool,
@@ -235,6 +240,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "review.update_anti_ai_rule",
             "creative.upsert_simulation",
             "creative.upsert_style_engine",
+            "creative.import_book_analysis_artifacts",
+            "creative.upsert_writing_style_preset",
             "ops.export_book",
             "ui.navigate",
             "draft.rollback_if_regressed",
@@ -325,6 +332,10 @@ fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(CreativeInspectMarketRadarTool));
     r.register(Arc::new(CreativeUpsertSimulationTool));
     r.register(Arc::new(CreativeUpsertStyleEngineTool));
+    r.register(Arc::new(CreativeReadBookAnalysisChaptersTool));
+    r.register(Arc::new(CreativeCompareBookAnalysesTool));
+    r.register(Arc::new(CreativeImportBookAnalysisArtifactsTool));
+    r.register(Arc::new(CreativeUpsertWritingStylePresetTool));
     // 域 6 & 7：运维视图、沙箱导出与安全应用内导航域
     r.register(Arc::new(OpsWorkbenchOverviewTool));
     r.register(Arc::new(OpsStatusDashboardTool));

@@ -12,6 +12,8 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type { BookStyleProfile } from "../book-analysis/types"
+import type { DualModeExemplarPair, StyleDimensions24Report } from "../de-ai/style-dual-mode"
+import type { StyleExemplar } from "../de-ai/style-exemplars-loader"
 import { withProjectLock } from "../novel-locks"
 
 export interface WritingStylePreset {
@@ -68,6 +70,27 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
 }
 
+function sanitizeDimensions24(raw: unknown): StyleDimensions24Report | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  if (raw.dimensionCount !== 24 || !isPlainRecord(raw.metrics) || !Array.isArray(raw.dimensions)) {
+    return undefined
+  }
+  return raw as unknown as StyleDimensions24Report
+}
+
+function sanitizeDualModeSamples(raw: unknown): DualModeExemplarPair | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  if (!Array.isArray(raw.colloquialShortBeat) || !Array.isArray(raw.narrativeLongSentence)) {
+    return undefined
+  }
+  return {
+    colloquialShortBeat: raw.colloquialShortBeat as DualModeExemplarPair["colloquialShortBeat"],
+    narrativeLongSentence: raw.narrativeLongSentence as DualModeExemplarPair["narrativeLongSentence"],
+    paired: Array.isArray(raw.paired) ? (raw.paired as DualModeExemplarPair["paired"]) : [],
+    hasCompletePair: Boolean(raw.hasCompletePair),
+  }
+}
+
 function sanitizeBookStyleProfile(raw: unknown): BookStyleProfile {
   const rec = isPlainRecord(raw) ? raw : {}
   const base = createDefaultProfile(
@@ -93,6 +116,10 @@ function sanitizeBookStyleProfile(raw: unknown): BookStyleProfile {
       dialogueTagStyle: typeof rec.voiceStyleGuide.dialogueTagStyle === "string" ? rec.voiceStyleGuide.dialogueTagStyle : "",
     }
   }
+  const dimensions24 = sanitizeDimensions24(rec.dimensions24)
+  if (dimensions24) sanitized.dimensions24 = dimensions24
+  const dualModeSamples = sanitizeDualModeSamples(rec.dualModeSamples)
+  if (dualModeSamples) sanitized.dualModeSamples = dualModeSamples
   return sanitized
 }
 
@@ -264,6 +291,18 @@ function mergeBookStyleProfile(base: BookStyleProfile, patch: WritingStyleProfil
     merged.voiceStyleGuide = voiceStyleGuide
   } else {
     delete merged.voiceStyleGuide
+  }
+  const nextDimensions24 = patch.dimensions24 !== undefined ? sanitizeDimensions24(patch.dimensions24) : base.dimensions24
+  if (nextDimensions24) {
+    merged.dimensions24 = nextDimensions24
+  } else {
+    delete merged.dimensions24
+  }
+  const nextDualMode = patch.dualModeSamples !== undefined ? sanitizeDualModeSamples(patch.dualModeSamples) : base.dualModeSamples
+  if (nextDualMode) {
+    merged.dualModeSamples = nextDualMode
+  } else {
+    delete merged.dualModeSamples
   }
   return merged
 }
@@ -507,4 +546,48 @@ export async function buildWritingStyleVoiceGuide(projectPath: string): Promise<
   if (lines.length === 0) return ""
   const label = preset.sourceBook.trim() || preset.name
   return [`当前启用文风《${label}》声线规范：`, ...lines].join("\n")
+}
+
+const DUAL_MODE_ISOLATION_TAG = "[拆书文风参考·只学句法节拍禁抄人名设定]"
+
+/**
+ * 读取当前启用文风预设携带的 `dualModeSamples` 并转为可挂载的 `StyleExemplar[]`（Issue #55）。
+ * 当项目未手工标记足够 style-exemplars 时作为安全回落，附带防抄袭隔离标签。
+ */
+export async function resolveEnabledStyleDualModeExemplars(
+  projectPath: string,
+): Promise<StyleExemplar[]> {
+  try {
+    const preset = await getEnabledWritingStyle(projectPath)
+    const dual = preset?.profile.dualModeSamples
+    if (!dual) return []
+    const combined = [...(dual.colloquialShortBeat ?? []), ...(dual.narrativeLongSentence ?? [])]
+    const seen = new Set<string>()
+    const out: StyleExemplar[] = []
+    for (const item of combined) {
+      if (!item || typeof item.text !== "string" || !item.text.trim()) continue
+      if (seen.has(item.exemplarId)) continue
+      seen.add(item.exemplarId)
+      const baseNote = item.note?.trim() ?? ""
+      out.push({
+        exemplarId: item.exemplarId,
+        chapterId: item.chapterId || "book-analysis",
+        text: item.text,
+        markType: item.markType,
+        createdAt: item.createdAt || new Date(0).toISOString(),
+        note: baseNote.includes(DUAL_MODE_ISOLATION_TAG)
+          ? baseNote
+          : baseNote
+            ? `${DUAL_MODE_ISOLATION_TAG} ${baseNote}`
+            : DUAL_MODE_ISOLATION_TAG,
+      })
+    }
+    return out
+  } catch (err) {
+    logger.warn("writing-style-store", "resolveEnabledStyleDualModeExemplars fallback empty", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
+    return []
+  }
 }

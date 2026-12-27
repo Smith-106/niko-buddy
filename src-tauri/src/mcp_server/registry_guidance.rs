@@ -359,9 +359,17 @@ fn blocked_steward_guidance(
             &["creative.list_simulations", "creative.inspect_hub"],
             "Simulation framework writes are disabled in the read-only reviewer profile. Inspect frameworks via creative.list_simulations/creative.inspect_hub, or switch to architect/writer-sub.",
         )),
-        "creative.upsert_style_engine" => Some((
+        "creative.upsert_style_engine" | "creative.upsert_writing_style_preset" => Some((
             &["creative.inspect_style_engine", "creative.inspect_hub"],
             "Style engine writes are disabled in the read-only reviewer profile. Inspect presets and typography via creative.inspect_style_engine, or switch to architect/writer-sub.",
+        )),
+        "creative.import_book_analysis_artifacts" => Some((
+            &[
+                "creative.list_book_analyses",
+                "creative.inspect_book_analysis",
+                "creative.read_book_analysis_chapters",
+            ],
+            "Book analysis artifact imports are disabled in the read-only reviewer profile. Inspect analyzed books via creative.list_book_analyses/creative.inspect_book_analysis, or switch to architect/writer-sub.",
         )),
         "world.upsert_section" | "world.set_genre" => Some((
             &["world.inspect", "world.list_genres", "world.list_assets"],

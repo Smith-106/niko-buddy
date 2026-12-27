@@ -164,6 +164,8 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
     allowedActions: new Set([
       "list_book_analyses",
       "inspect_book_analysis",
+      "read_book_analysis_chapters",
+      "compare_book_analyses",
       "list_simulations",
       "get_simulation_detail",
       "inspect_creative_hub",
@@ -176,6 +178,8 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
     allowedActions: new Set([
       "upsert_simulation_framework",
       "update_style_config",
+      "import_book_analysis_artifacts",
+      "upsert_writing_style_preset",
     ]),
   },
   "steward-ops-read": {
@@ -455,6 +459,16 @@ function validateStewardCreativeWriteParams(
   action: string,
   cleaned: Record<string, unknown>,
 ): void {
+  if (action === "import_book_analysis_artifacts") {
+    const bid = typeof cleaned.bookId === "string" ? cleaned.bookId.trim() : ""
+    if (!bid || bid.includes("/") || bid.includes("\\") || bid.includes("..")) {
+      throw new Error(
+        "creative.import_book_analysis_artifacts 的 bookId 仅允许单层安全标识（禁止路径分隔符与 `..`）",
+      )
+    }
+    cleaned.bookId = bid
+    return
+  }
   if (action !== "upsert_simulation_framework") {
     return
   }

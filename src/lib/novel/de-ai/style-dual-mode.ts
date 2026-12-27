@@ -416,6 +416,9 @@ function resolveBaselineMetrics(
   if (/短句/.test(baselineProfile.sentenceStyle)) constraints.push("prefer_short_sentence")
   if (/克制/.test(baselineProfile.rhetoricDensity)) constraints.push("restrain_rhetoric")
   if (/动作/.test(baselineProfile.emotionRendering)) constraints.push("prefer_action_emotion")
+  if (baselineProfile.dimensions24?.metrics) {
+    return { metrics: baselineProfile.dimensions24.metrics, constraints }
+  }
   const sampleText = (baselineProfile.samples ?? []).join("\n\n").trim()
   if (sampleText) {
     return { metrics: compute24RawMetrics(sampleText), constraints }

@@ -32,9 +32,76 @@ export interface BookStyleProfileWithDualMode extends BookStyleProfile {
 }
 
 const MAX_SAMPLE_CHAPTERS = 8
+const STYLE_SAMPLE_TOTAL_BUDGET = 48000
 const PER_CHAPTER_CHAR_LIMIT = 6000
 /** 跳过过短的纯过渡章，避免样本不具代表性。 */
 const MIN_SAMPLE_WORD_COUNT = 800
+
+function detectQuoteConvention(text: string): string {
+  const corner = (text.match(/[「」『』]/g) ?? []).length
+  const curly = (text.match(/[“”‘’]/g) ?? []).length
+  const straight = (text.match(/"/g) ?? []).length
+  if (corner >= curly && corner >= straight && corner > 0) return "直角引号「」为主"
+  if (curly >= straight && curly > 0) return "全角弯引号“”为主"
+  if (straight > 0) return "直引号\"\"为主"
+  return "中文常规标点为主"
+}
+
+/**
+ * 零 LLM 确定性声线指南统计（Issue #55）：
+ * 依据样本原文自动统计引号标点、段落均长/短段比与对话归属标签频次，作为 LLM 输出的兜底与补全。
+ */
+export function deriveDeterministicVoiceStyleGuide(
+  sampleText: string,
+): NonNullable<BookStyleProfile["voiceStyleGuide"]> {
+  const cleaned = sampleText.trim()
+  const quoteStyle = detectQuoteConvention(cleaned)
+  const dashes = (cleaned.match(/——/g) ?? []).length
+  const ellipses = (cleaned.match(/……|\.{3}/g) ?? []).length
+  const punctuationNotes: string[] = [quoteStyle]
+  if (dashes > 0) punctuationNotes.push(`破折号出现 ${dashes} 次`)
+  if (ellipses > 0) punctuationNotes.push(`省略号出现 ${ellipses} 次`)
+
+  const paragraphs = cleaned
+    .split(/\r?\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0 && !p.startsWith("【") && !p.startsWith("———"))
+  const avgParaChars = paragraphs.length > 0
+    ? Math.round(paragraphs.reduce((sum, p) => sum + p.length, 0) / paragraphs.length)
+    : 0
+  const shortParaPct = paragraphs.length > 0
+    ? Math.round((paragraphs.filter((p) => p.length <= 60).length / paragraphs.length) * 100)
+    : 0
+  const paraSummary = avgParaChars <= 70
+    ? `短段快节奏排版（均长约 ${avgParaChars} 字，≤60 字短段占比 ${shortParaPct}%）`
+    : `中长段推进排版（均长约 ${avgParaChars} 字，≤60 字短段占比 ${shortParaPct}%）`
+
+  const dialogueCount = (cleaned.match(/(?:“[^”]+”|"[^"]+"|「[^」]+」)/g) ?? []).length
+  const explicitTagCount = (cleaned.match(/(?:说道|冷声道|轻声道|沉声道|笑道|问道|怒道|淡淡道|开口道|回答道|道：|说：)/g) ?? []).length
+  const tagRatio = dialogueCount > 0 ? explicitTagCount / dialogueCount : 0
+  const dialogueTagStyle = dialogueCount === 0
+    ? "以叙述推进为主，少量直接引语"
+    : tagRatio < 0.25
+      ? `极简对话标签风格（约 ${Math.round(tagRatio * 100)}% 显式“道/说”标签，优先以动作神态带出说话人）`
+      : `显式归属标签与动作穿插（约 ${Math.round(tagRatio * 100)}% 对白带显式说话标签）`
+
+  return {
+    punctuationStyle: punctuationNotes.join("；"),
+    paragraphStyle: paraSummary,
+    dialogueTagStyle,
+  }
+}
+
+function mergeVoiceStyleGuideWithFallback(
+  parsed: BookStyleProfile["voiceStyleGuide"],
+  fallback: NonNullable<BookStyleProfile["voiceStyleGuide"]>,
+): NonNullable<BookStyleProfile["voiceStyleGuide"]> {
+  return {
+    punctuationStyle: parsed?.punctuationStyle?.trim() || fallback.punctuationStyle,
+    paragraphStyle: parsed?.paragraphStyle?.trim() || fallback.paragraphStyle,
+    dialogueTagStyle: parsed?.dialogueTagStyle?.trim() || fallback.dialogueTagStyle,
+  }
+}
 
 export interface AnalyzeWritingStyleOptions {
   onProgress?: (message: string) => void
@@ -91,11 +158,15 @@ export async function analyzeWritingStyle(
     ),
   )
   if (signal?.aborted) throw new Error("用户取消提取")
+  const perChapterLimit = Math.min(
+    PER_CHAPTER_CHAR_LIMIT,
+    Math.max(1500, Math.floor(STYLE_SAMPLE_TOTAL_BUDGET / Math.max(sampled.length, 1))),
+  )
   const sampleBlocks: string[] = []
   for (const [index, chapter] of sampled.entries()) {
     const raw = sampleRaw[index]
     if (raw === null) continue
-    const body = stripFrontmatter(raw).slice(0, PER_CHAPTER_CHAR_LIMIT)
+    const body = stripFrontmatter(raw).slice(0, perChapterLimit)
     if (body) sampleBlocks.push(`【${chapter.title}】\n${body}`)
   }
   if (sampleBlocks.length === 0) throw new Error("样本章节正文为空，无法分析文风")
@@ -133,9 +204,15 @@ export async function analyzeWritingStyle(
   const combinedRawSample = sampleBlocks.join("\n\n")
   const dualModeSamples = extractDualModeSamples(combinedRawSample, { perModeCount: 2 })
   const dimensions24 = evaluateStyleDimensions24(combinedRawSample)
+  const deterministicVoiceGuide = deriveDeterministicVoiceStyleGuide(combinedRawSample)
+  const voiceStyleGuide = mergeVoiceStyleGuideWithFallback(
+    parsedProfile.voiceStyleGuide,
+    deterministicVoiceGuide,
+  )
   const profile: BookStyleProfileWithDualMode = {
     ...parsedProfile,
     generatedAt: Date.now(),
+    voiceStyleGuide,
     dualModeSamples,
     dimensions24,
   }
@@ -152,7 +229,7 @@ export function styleProfileToMarkdown(profile: BookStyleProfileWithDualMode, bo
   const lines: string[] = [
     `# 《${bookTitle}》作品文风画像`,
     "",
-    `> 由拆书文风提取生成 · ${profile.sampledChapterIds.length} 章样本`,
+    `> 由拆书文风提取生成 · ${(profile.sampledChapterIds ?? []).length} 章样本`,
     "",
     "## 风格维度",
     "",
@@ -167,6 +244,12 @@ export function styleProfileToMarkdown(profile: BookStyleProfileWithDualMode, bo
     lines.push("（无）")
   } else {
     profile.samples.forEach((sample, i) => lines.push(`${i + 1}. ${sample}`, ""))
+  }
+  if (profile.voiceStyleGuide) {
+    lines.push("", "## 声线与排版指南", "")
+    lines.push(`- 标点与引号规范：${profile.voiceStyleGuide.punctuationStyle}`)
+    lines.push(`- 段落与排版风格：${profile.voiceStyleGuide.paragraphStyle}`)
+    lines.push(`- 对话标签风格：${profile.voiceStyleGuide.dialogueTagStyle}`)
   }
   if (profile.dualModeSamples) {
     lines.push("", "## 双态原文样本", "")

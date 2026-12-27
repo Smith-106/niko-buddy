@@ -2,6 +2,7 @@
  * 拆书分析系统 - 类型定义（精简版，聚焦角色提取）
  */
 import type { LlmConfig } from "@/types/app-config"
+import type { DualModeExemplarPair, StyleDimensions24Report } from "../de-ai/style-dual-mode"
 
 /** 6 维度分析深度档位（feature/book-analysis-6d-skill） */
 export type AnalysisDepth = "fast" | "standard" | "deep"
@@ -56,6 +57,7 @@ export type BookAnalysisStage =
   | "analyzing_six_dimension"  // 6 维度细粒度进度（feature/book-analysis-6d-skill）
   | "generating_skills"
   | "extracting_style"
+  | "analyzing_structure"
   | "completed"
   | "error"
 
@@ -184,6 +186,8 @@ export interface BookAnalysisResult {
   bookId?: string
   /** 作品级写作文风画像（feature/book-style-extraction），未提取时为 undefined。 */
   styleProfile?: BookStyleProfile
+  /** 商业网文结构与节奏拆解画像（Issue #56），未提取时为 undefined。 */
+  structureProfile?: BookStructureProfile
 }
 
 // 分析任务状态
@@ -214,6 +218,8 @@ export interface BookAnalysisTask {
   skills?: CharacterSkill[]
   /** 作品级写作文风画像（feature/book-style-extraction）。 */
   styleProfile?: BookStyleProfile
+  /** 商业网文结构与节奏拆解画像（Issue #56）。 */
+  structureProfile?: BookStructureProfile
 }
 
 // === 角色识别（feature/character-recognition-and-simple-mode）===
@@ -278,6 +284,100 @@ export interface BookStyleProfile {
     paragraphStyle: string
     dialogueTagStyle: string
   }
+  /** 24 维确定性文风指纹报告（零 LLM，可用于写作漂移基线与多书横向对比）。 */
+  dimensions24?: StyleDimensions24Report
+  /** 双态原文样本对（口语短节拍 + 叙述长句，可用于上下文自动回落锚点）。 */
+  dualModeSamples?: DualModeExemplarPair
+}
+
+// === 商业网文结构与留存拆解（Issue #56）===
+export type StoryHookType =
+  | "crisis_imminent"
+  | "info_gap_reveal"
+  | "faction_pressure"
+  | "emotional_break"
+  | "profit_reversal"
+  | "mystery_seed"
+  | "other"
+
+export type PayoffType =
+  | "face_slap"
+  | "upgrade"
+  | "harvest"
+  | "reversal"
+  | "comedy"
+  | "angst"
+  | "mystery_reveal"
+  | "none"
+
+export interface GoldenThreeHookItem {
+  chapterNumber: number
+  hookType: StoryHookType
+  hookExcerpt: string
+}
+
+export interface GoldenThreeAnalysis {
+  /** 首冲突出现字符偏移（距第 1 章开头字数）。 */
+  firstConflictCharOffset: number
+  /** 主角核心困境确立章号。 */
+  protagonistDilemmaChapter: number
+  /** 金手指 / 核心反差登场章号。 */
+  goldfingerOrHookChapter: number
+  /** 首轮爽点 / 破局落点章号。 */
+  firstPayoffChapter: number
+  /** 开篇前 3–10 章留存节奏总结。 */
+  openingRetentionSummary: string
+  /** 黄金三章章末钩子摘录与类型。 */
+  openingHooks: GoldenThreeHookItem[]
+}
+
+export interface ChapterMicroRhythm {
+  chapterNumber: number
+  chapterId?: string
+  title: string
+  charCount: number
+  dialogueRatio: number
+  conflict: string
+  infoGap: string
+  payoffType: PayoffType
+  /** 情绪张力分（1-10）。 */
+  tensionScore: number
+  hookType: StoryHookType
+  hookExcerpt: string
+}
+
+export interface WorldviewGoldfingerMechanism {
+  highConceptPitch: string
+  goldfingerCoreRule: string
+  costOrCooldown: string
+  upgradeLoop: string
+  volumeArcPattern: string
+}
+
+export interface DesensitizedStructureTemplate {
+  schemaVersion: 1
+  generatedAt: number
+  openingBeatPattern: string[]
+  chapterMicroBeatCycle: string[]
+  volumeArcTemplate: string
+  hookDistributionGuide: string
+  antiPlagiarismNotice: string
+}
+
+export interface BookStructureProfile {
+  schemaVersion: 1
+  generatedAt: number
+  analyzedChapterRange: {
+    start: number
+    end: number
+  }
+  goldenThree: GoldenThreeAnalysis
+  chapterBeats: ChapterMicroRhythm[]
+  hookCounts: Record<StoryHookType, number>
+  payoffCounts: Record<PayoffType, number>
+  worldviewGoldfinger: WorldviewGoldfingerMechanism
+  desensitizedTemplate: DesensitizedStructureTemplate
+  llmEnhanced: boolean
 }
 
 // 作品库信息

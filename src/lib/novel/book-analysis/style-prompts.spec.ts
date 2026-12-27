@@ -66,11 +66,36 @@ describe("buildStyleExtractionPrompt", () => {
     expect(prompt).toContain("一段原文样本。")
   })
 
-  it("handles empty sample text and truncates oversized samples", () => {
+  it("handles empty sample text, preserves 8x5000 full-book samples, and truncates above 48000", () => {
     const empty = buildStyleExtractionPrompt("", "书")
     expect(empty).toContain("书")
-    const long = buildStyleExtractionPrompt("甲".repeat(25000), "书")
+    expect(empty).toContain("voiceStyleGuide")
+    // Issue #55: 8 章各 5,000 字（约 40,000 字）完整进入 Prompt，不再被 24,000 静默腰斩
+    const eightChapters = Array.from({ length: 8 }, (_, i) => `【第${i + 1}章】\n${"文".repeat(5000)}`).join("\n\n———\n\n")
+    const fullPrompt = buildStyleExtractionPrompt(eightChapters, "长篇书")
+    expect(fullPrompt).toContain("【第1章】")
+    expect(fullPrompt).toContain("【第8章】")
+    expect(fullPrompt).not.toContain("样本过长已截断")
+    const long = buildStyleExtractionPrompt("甲".repeat(50000), "书")
     expect(long).toContain("已截断")
-    expect(long).not.toContain("甲".repeat(25000))
+    expect(long).not.toContain("甲".repeat(50000))
+  })
+
+  it("parses voiceStyleGuide when present in LLM JSON (#55)", () => {
+    const raw = JSON.stringify({
+      constitution: "1. 短句",
+      samples: ["片段"],
+      voiceStyleGuide: {
+        punctuationStyle: "直角引号「」为主",
+        paragraphStyle: "短段推进",
+        dialogueTagStyle: "动作带出说话人",
+      },
+    })
+    const parsed = parseStyleProfileResult(raw, ["ch-0001"])
+    expect(parsed.voiceStyleGuide).toEqual({
+      punctuationStyle: "直角引号「」为主",
+      paragraphStyle: "短段推进",
+      dialogueTagStyle: "动作带出说话人",
+    })
   })
 })

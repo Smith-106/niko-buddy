@@ -885,6 +885,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
                   <BookAnalysisVisualOverview
                     compact
                     characters={sortedCharacters}
+                    structureProfile={effectiveResult && "structureProfile" in effectiveResult ? effectiveResult.structureProfile : undefined}
                     selectedCharacterId={selectedCharacter?.id ?? null}
                     onSelectCharacter={(id) => {
                       const found = sortedCharacters.find((item) => item.id === id)

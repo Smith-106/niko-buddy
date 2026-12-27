@@ -138,4 +138,25 @@ describe("six-dimension-prompts", () => {
     const p = buildPublicMaterialPrompt({ character: c, corpus: "正文", bookTitle: "X" })
     expect(p).toContain("大郎、许银锣")
   })
+
+  it("Issue #57: removes fanfic skill-sheet bias and preserves head/mid/tail on long corpus truncation", () => {
+    const c = makeCharacter()
+    const head = `【早期起点】${"甲".repeat(8000)}`
+    const mid = `【中期转折】${"乙".repeat(8000)}`
+    const tail = `【后期终局】${"丙".repeat(1000)}`
+    const longCorpus = `${head}${mid}${tail}`
+
+    const speech = buildSpeechStylePrompt({ character: c, corpus: longCorpus, bookTitle: "大奉" })
+    const expr = buildExpressionDnaPrompt({ character: c, corpus: longCorpus, bookTitle: "大奉" })
+    const decision = buildDecisionLogPrompt({ character: c, corpus: longCorpus, bookTitle: "大奉" })
+    const timeline = buildTimelinePrompt({ character: c, corpus: longCorpus, bookTitle: "大奉" })
+
+    expect(speech).not.toContain("技能关联标注")
+    expect(expr).not.toContain("技能施展时的典型表现")
+    expect(decision).not.toContain("技能如何影响决策")
+    expect(timeline).not.toContain("技能发展曲线")
+    expect(timeline).toContain("早期起点")
+    expect(timeline).toContain("中期转折")
+    expect(timeline).toContain("后期终局")
+  })
 })

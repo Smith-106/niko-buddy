@@ -39,6 +39,7 @@ import { buildContextUsage } from "@/lib/context-usage"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
 import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "../de-ai/style-exemplars-loader"
 import { mountDualModeExemplarsToContext } from "../de-ai/style-drift-guard"
+import { resolveEnabledStyleDualModeExemplars } from "../skills/writing-style-store"
 import { reportRoutingROI } from "./context-telemetry"
 import { collectKbMetricsLive } from "../canon/kb-observability"
 import {
@@ -343,7 +344,11 @@ async function loadPackEnrichmentSources(params: {
     hardInjectPromise,
     loadWaveCContextEnrichment(pp, context.chapterNumber, context.getSharedValidSnapshots),
   ])
-  mountDualModeExemplarsToContext(pack, exemplars)
+  const mergedExemplars =
+    novelConfig.exemplarEnabled && exemplars.length < 2
+      ? [...exemplars, ...(await resolveEnabledStyleDualModeExemplars(pp)).filter((fb) => !exemplars.some((ex) => ex.exemplarId === fb.exemplarId))]
+      : exemplars
+  mountDualModeExemplarsToContext(pack, mergedExemplars)
   return { pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC }
 }
 

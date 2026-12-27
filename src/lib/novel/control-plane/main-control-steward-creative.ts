@@ -42,6 +42,7 @@ import { inspectExportableChapters } from "../export-kit/export"
 import { getOptionalWikiState } from "../host-port"
 import { startStewardJob } from "./main-control-job-hub"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools-shared"
+import { dispatchBookAnalysisExtensionAction } from "./main-control-steward-creative-book-analysis"
 import {
   resolveStewardActionPermission,
   stewardCatchFallback,
@@ -97,6 +98,10 @@ export const RESEARCH_CREATIVE_STUDIO_ACTION_TIERS: Readonly<Record<string, Stew
   Object.freeze({
     list_book_analyses: "read",
     inspect_book_analysis: "read",
+    read_book_analysis_chapters: "read",
+    compare_book_analyses: "read",
+    import_book_analysis_artifacts: "routine_write",
+    upsert_writing_style_preset: "routine_write",
     start_book_analysis_job: "routine_write",
     list_simulations: "read",
     get_simulation_detail: "read",
@@ -915,88 +920,112 @@ async function handleInspectMarketRadar(pp: string): Promise<string> {
   })
 }
 
+async function handleDeleteSimulationFramework(
+  pp: string,
+  params: Record<string, unknown>,
+  options: ResearchCreativeStudioOptions,
+): Promise<string> {
+  const frameworkId = asString(params.frameworkId)
+  if (!frameworkId) return "错误：delete_simulation_framework 必须提供 frameworkId。"
+  if (!isSafeSingleSegmentId(frameworkId)) {
+    return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
+  }
+  await deleteFramework(pp, frameworkId)
+  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
+  return formatMainControlMcpOutput({ ok: true, action: "delete_simulation_framework", deletedFrameworkId: frameworkId })
+}
+
+async function handleDeleteStylePreset(
+  pp: string,
+  params: Record<string, unknown>,
+  options: ResearchCreativeStudioOptions,
+): Promise<string> {
+  const stylePresetId = asString(params.stylePresetId)
+  if (!stylePresetId) return "错误：delete_style_preset 必须提供 stylePresetId。"
+  const next = await deleteWritingStylePreset(pp, stylePresetId)
+  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
+  return formatMainControlMcpOutput({
+    ok: true,
+    action: "delete_style_preset",
+    deletedStylePresetId: stylePresetId,
+    remainingCount: next.styles.length,
+    enabledStyleId: next.enabledStyleId,
+  })
+}
+
+async function handleDeleteUserSkill(
+  pp: string,
+  params: Record<string, unknown>,
+  options: ResearchCreativeStudioOptions,
+): Promise<string> {
+  const skillId = asString(params.skillId)
+  if (!skillId) return "错误：delete_user_skill 必须提供 skillId。"
+  const remaining = await withProjectLock(`user-skills:${pp}`, async () => {
+    const current = await loadUserSkillConfig(pp)
+    const next = deleteWritingSkill(current, skillId)
+    await saveUserSkillConfig(pp, next)
+    return next.skills.length
+  })
+  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
+  return formatMainControlMcpOutput({ ok: true, action: "delete_user_skill", deletedSkillId: skillId, remainingCount: remaining })
+}
+
+async function handleDeleteMarketRadarSignal(
+  pp: string,
+  params: Record<string, unknown>,
+  options: ResearchCreativeStudioOptions,
+): Promise<string> {
+  const signalId = asString(params.signalId)
+  if (!signalId) return "错误：delete_market_radar_signal 必须提供 signalId。"
+  const next = await removeMarketRadarSignal(pp, signalId)
+  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
+  return formatMainControlMcpOutput({
+    ok: true,
+    action: "delete_market_radar_signal",
+    deletedSignalId: signalId,
+    remainingCount: next.signals.length,
+  })
+}
+
+type ResearchCreativeHandler = (
+  pp: string,
+  params: Record<string, unknown>,
+  options: ResearchCreativeStudioOptions,
+) => Promise<string>
+
+const RESEARCH_CREATIVE_HANDLERS: Readonly<Record<string, ResearchCreativeHandler>> = {
+  list_book_analyses: (pp) => handleListBookAnalyses(pp),
+  inspect_book_analysis: (pp, params) => handleInspectBookAnalysis(pp, params),
+  start_book_analysis_job: handleStartBookAnalysisJob,
+  list_simulations: (pp) => handleListSimulations(pp),
+  get_simulation_detail: (pp, params) => handleGetSimulationDetail(pp, params),
+  upsert_simulation_framework: handleUpsertSimulationFramework,
+  start_simulation_job: handleStartSimulationJob,
+  delete_simulation_framework: handleDeleteSimulationFramework,
+  generate_titles: handleGenerateTitles,
+  inspect_creative_hub: (pp, _params, options) => handleInspectCreativeHub(pp, options),
+  inspect_style_engine: (pp, _params, options) => handleInspectStyleEngine(pp, options),
+  update_style_config: handleUpdateStyleConfig,
+  delete_style_preset: handleDeleteStylePreset,
+  list_user_skills: (pp) => handleListUserSkills(pp),
+  upsert_user_skill: handleUpsertUserSkill,
+  delete_user_skill: handleDeleteUserSkill,
+  inspect_market_radar: (pp) => handleInspectMarketRadar(pp),
+  upsert_market_radar: handleUpsertMarketRadar,
+  delete_market_radar_signal: handleDeleteMarketRadarSignal,
+}
+
 async function dispatchResearchCreativeAction(
   pp: string,
   action: string,
   params: Record<string, unknown>,
   options: ResearchCreativeStudioOptions,
 ): Promise<string> {
-  switch (action) {
-    case "list_book_analyses":
-      return handleListBookAnalyses(pp)
-    case "inspect_book_analysis":
-      return handleInspectBookAnalysis(pp, params)
-    case "start_book_analysis_job":
-      return handleStartBookAnalysisJob(pp, params, options)
-    case "list_simulations":
-      return handleListSimulations(pp)
-    case "get_simulation_detail":
-      return handleGetSimulationDetail(pp, params)
-    case "upsert_simulation_framework":
-      return handleUpsertSimulationFramework(pp, params, options)
-    case "start_simulation_job":
-      return handleStartSimulationJob(pp, params, options)
-    case "delete_simulation_framework": {
-      const frameworkId = asString(params.frameworkId)
-      if (!frameworkId) return "错误：delete_simulation_framework 必须提供 frameworkId。"
-      if (!isSafeSingleSegmentId(frameworkId)) {
-        return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
-      }
-      await deleteFramework(pp, frameworkId)
-      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-      return formatMainControlMcpOutput({ ok: true, action, deletedFrameworkId: frameworkId })
-    }
-    case "generate_titles":
-      return handleGenerateTitles(pp, params, options)
-    case "inspect_creative_hub":
-      return handleInspectCreativeHub(pp, options)
-    case "inspect_style_engine":
-      return handleInspectStyleEngine(pp, options)
-    case "update_style_config":
-      return handleUpdateStyleConfig(pp, params, options)
-    case "delete_style_preset": {
-      const stylePresetId = asString(params.stylePresetId)
-      if (!stylePresetId) return "错误：delete_style_preset 必须提供 stylePresetId。"
-      const next = await deleteWritingStylePreset(pp, stylePresetId)
-      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-      return formatMainControlMcpOutput({
-        ok: true,
-        action,
-        deletedStylePresetId: stylePresetId,
-        remainingCount: next.styles.length,
-        enabledStyleId: next.enabledStyleId,
-      })
-    }
-    case "list_user_skills":
-      return handleListUserSkills(pp)
-    case "upsert_user_skill":
-      return handleUpsertUserSkill(pp, params, options)
-    case "delete_user_skill": {
-      const skillId = asString(params.skillId)
-      if (!skillId) return "错误：delete_user_skill 必须提供 skillId。"
-      const remaining = await withProjectLock(`user-skills:${pp}`, async () => {
-        const current = await loadUserSkillConfig(pp)
-        const next = deleteWritingSkill(current, skillId)
-        await saveUserSkillConfig(pp, next)
-        return next.skills.length
-      })
-      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-      return formatMainControlMcpOutput({ ok: true, action, deletedSkillId: skillId, remainingCount: remaining })
-    }
-    case "inspect_market_radar":
-      return handleInspectMarketRadar(pp)
-    case "upsert_market_radar":
-      return handleUpsertMarketRadar(pp, params, options)
-    case "delete_market_radar_signal": {
-      const signalId = asString(params.signalId)
-      if (!signalId) return "错误：delete_market_radar_signal 必须提供 signalId。"
-      const next = await removeMarketRadarSignal(pp, signalId)
-      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-      return formatMainControlMcpOutput({ ok: true, action, deletedSignalId: signalId, remainingCount: next.signals.length })
-    }
-    default:
-      return `错误：research_creative_studio 不支持的 action「${action || "(空)"}」。`
-  }
+  const bookAnalysisExt = dispatchBookAnalysisExtensionAction(pp, action, params, options.bumpDataVersion)
+  if (bookAnalysisExt) return bookAnalysisExt
+  const handler = RESEARCH_CREATIVE_HANDLERS[action]
+  if (handler) return handler(pp, params, options)
+  return `错误：research_creative_studio 不支持的 action「${action || "(空)"}」。`
 }
 
 export function createResearchCreativeStudioTool(

@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
-import { llmRecognizeCharacters } from "./character-llm-recognizer"
+import {
+  buildLongformCandidateSummary,
+  extractChapterSnippet,
+  llmRecognizeCharacters,
+} from "./character-llm-recognizer"
+import { extractBalancedCharacterCorpus } from "./character-extraction-engine"
 
 const streamChatMock = vi.fn()
 const extractJsonArraySpanMock = vi.hoisted(() => {
@@ -343,5 +348,69 @@ describe("callLlmForRecognition（无 _llmCall 走 streamChat）", () => {
     await expect(
       llmRecognizeCharacters({ chapters, llmConfig, sourceBook: "x" }),
     ).rejects.toThrow("429 rate limited")
+  })
+})
+
+describe("Issue #57 longform sampling & balanced corpus", () => {
+  it("injects full-book heuristic candidate summary covering late-entering villains beyond sampled chapters", async () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({
+      index: i,
+      content:
+        i >= 20 && i <= 28
+          ? `第${i + 1}章 沈无咎笑道：“这局棋才刚刚开始。”`
+          : `第${i + 1}章 韩立默默赶路。`,
+    }))
+    let capturedPrompt = ""
+    await llmRecognizeCharacters({
+      chapters: many,
+      llmConfig,
+      sourceBook: "long",
+      _llmCall: async (p) => {
+        capturedPrompt = p
+        return JSON.stringify([{ name: "沈无咎", importanceScore: 80, category: "配角" }])
+      },
+    })
+    expect(capturedPrompt).toContain("全书预扫描候选人名统计")
+    expect(capturedPrompt).toContain("沈无咎")
+    expect(buildLongformCandidateSummary(many)).toContain("沈无咎")
+  })
+
+  it("supports chapterRange filtering and preserves head/mid/tail in extractChapterSnippet", async () => {
+    const longBody = `${"前段铺垫。".repeat(200)}中段反派谢长庚现身！${"后段过渡。".repeat(200)}尾段高潮决裂！`
+    const snippet = extractChapterSnippet(longBody, 600)
+    expect(snippet).toContain("前段铺垫")
+    expect(snippet).toContain("谢长庚")
+    expect(snippet).toContain("尾段高潮决裂")
+
+    const rangedChapters = Array.from({ length: 20 }, (_, i) => ({ index: i, content: `第${i + 1}章 角色${i + 1}道：好。` }))
+    let capturedPrompt = ""
+    await llmRecognizeCharacters({
+      chapters: rangedChapters,
+      chapterRange: { start: 11, end: 15 },
+      llmConfig,
+      _llmCall: async (p) => {
+        capturedPrompt = p
+        return "[]"
+      },
+    })
+    expect(capturedPrompt).toContain("【第 11 章】")
+    expect(capturedPrompt).toContain("【第 15 章】")
+    expect(capturedPrompt).not.toContain("【第 1 章】")
+  })
+
+  it("extractBalancedCharacterCorpus retains early, mid, and late appearances around character mentions", () => {
+    const filler = "无关场景描写。".repeat(800)
+    const corpus = extractBalancedCharacterCorpus(
+      [
+        { order: 1, title: "起势", content: `林渊初入宗门。${filler}` },
+        { order: 50, title: "转折", content: `${filler}林渊在中段识破阴谋。${filler}` },
+        { order: 100, title: "结局", content: `${filler}林渊最终斩断枷锁登顶。` },
+      ],
+      ["林渊"],
+      3000,
+    )
+    expect(corpus).toContain("初入宗门")
+    expect(corpus).toContain("识破阴谋")
+    expect(corpus).toContain("斩断枷锁")
   })
 })

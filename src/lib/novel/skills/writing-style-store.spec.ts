@@ -40,7 +40,9 @@ import {
   getEnabledWritingStyle,
   buildWritingStyleContext,
   buildWritingStyleVoiceGuide,
+  resolveEnabledStyleDualModeExemplars,
 } from "./writing-style-store"
+import { evaluateStyleDimensions24, extractDualModeSamples } from "../de-ai/style-dual-mode"
 import { __resetLocksForTest } from "../novel-locks"
 
 const PROJECT = "E:/Novel"
@@ -544,5 +546,44 @@ describe("writing-style-store", () => {
       fsHooks.readError = null
     }
     expect(mem.get(filePath)).toBe(validContent)
+  })
+
+  it("#55: preserves dimensions24 and dualModeSamples across sanitize/load/merge and feeds baseline + fallback exemplars", async () => {
+    const sampleText = [
+      "「你咋又回来啦？门锁不是刚换过嘛！」他冷哼道：「少来这套呗！」",
+      "",
+      "深秋的冷雨沿着青石阶缓缓流淌，远处檐角悬着的旧灯笼在夜风里轻轻晃动，将巷口那块斑驳界碑映得忽明忽暗，而林默只是沉默穿过长街。",
+    ].join("\n")
+    const dimensions24 = evaluateStyleDimensions24(sampleText)
+    const dualModeSamples = extractDualModeSamples(sampleText, { perModeCount: 2 })
+    const preset = await upsertWritingStylePreset(PROJECT, {
+      name: "巅峰榜·文风",
+      sourceBook: "巅峰榜样书",
+      profile: makeProfile({
+        voiceStyleGuide: {
+          punctuationStyle: "直角引号「」为主",
+          paragraphStyle: "短段快节奏",
+          dialogueTagStyle: "极简动作带出",
+        },
+        dimensions24,
+        dualModeSamples,
+      }),
+    })
+    await setEnabledWritingStyle(PROJECT, preset.id)
+
+    const loaded = await getEnabledWritingStyle(PROJECT)
+    expect(loaded?.profile.dimensions24?.dimensionCount).toBe(24)
+    expect(loaded?.profile.dualModeSamples?.hasCompletePair).toBe(true)
+    expect(loaded?.profile.voiceStyleGuide?.punctuationStyle).toBe("直角引号「」为主")
+
+    // evaluateStyleDimensions24 uses persisted dimensions24 as baseline directly
+    const evalReport = evaluateStyleDimensions24(sampleText, loaded!.profile)
+    expect(evalReport.overallAlignmentScore).toBeGreaterThanOrEqual(90)
+    expect(evalReport.driftedDimensions).toEqual([])
+
+    // Fallback exemplars carry anti-plagiarism isolation tag
+    const fallbackExemplars = await resolveEnabledStyleDualModeExemplars(PROJECT)
+    expect(fallbackExemplars.length).toBeGreaterThanOrEqual(2)
+    expect(fallbackExemplars.every((ex) => ex.note?.includes("只学句法节拍禁抄人名设定"))).toBe(true)
   })
 })

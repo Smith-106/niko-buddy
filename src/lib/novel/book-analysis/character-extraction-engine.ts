@@ -159,6 +159,79 @@ ${chapterContent.substring(0, 8000)} ${chapterContent.length > 8000 ? "...(内�
 }
 
 /**
+ * 按角色出场上下文窗口 + 早/中/晚三段均衡抽样组装角色语料（Issue #57）。
+ * 替代简单拼接前 20,000 字，避免前期章节撑爆语料预算而丢弃中后期成长与反转。
+ */
+export function extractBalancedCharacterCorpus(
+  chapters: ReadonlyArray<{ title: string; content: string; order: number }>,
+  names: readonly string[],
+  totalLimit = 18000,
+): string {
+  if (chapters.length === 0) return ""
+  const sorted = [...chapters].sort((a, b) => a.order - b.order)
+  const cleanNames = Array.from(new Set(names.map((n) => n.trim()).filter((n) => n.length > 0)))
+  const perChapterBudget = Math.max(600, Math.floor(totalLimit / sorted.length))
+  const windowRadius = 260
+
+  const extractChapterWindows = (content: string, budget: number): string => {
+    const trimmed = content.trim()
+    if (trimmed.length <= budget) return trimmed
+    if (cleanNames.length === 0) return trimmed.slice(0, budget)
+
+    const spans: Array<[number, number]> = []
+    for (const name of cleanNames) {
+      let from = 0
+      while (from < trimmed.length) {
+        const idx = trimmed.indexOf(name, from)
+        if (idx === -1) break
+        spans.push([Math.max(0, idx - windowRadius), Math.min(trimmed.length, idx + name.length + windowRadius)])
+        from = idx + name.length
+      }
+    }
+    if (spans.length === 0) return trimmed.slice(0, budget)
+    spans.sort((a, b) => a[0] - b[0])
+    const merged: Array<[number, number]> = []
+    for (const span of spans) {
+      const prev = merged[merged.length - 1]
+      if (prev && span[0] <= prev[1] + 40) {
+        prev[1] = Math.max(prev[1], span[1])
+      } else {
+        merged.push([span[0], span[1]])
+      }
+    }
+    // 若命中窗口过多，优先均匀抽取早/中/尾窗口
+    const selectedSpans =
+      merged.length <= 4
+        ? merged
+        : [merged[0]!, merged[Math.floor(merged.length / 2)]!, merged[merged.length - 1]!]
+    const pieces: string[] = []
+    let used = 0
+    for (const [s, e] of selectedSpans) {
+      const remaining = budget - used
+      if (remaining < 100) break
+      const seg = trimmed.slice(s, Math.min(e, s + remaining))
+      pieces.push(seg)
+      used += seg.length
+    }
+    return pieces.join("\n…\n")
+  }
+
+  const blocks: string[] = []
+  let usedTotal = 0
+  for (const ch of sorted) {
+    if (!ch.content.trim()) continue
+    const remaining = totalLimit - usedTotal
+    if (remaining < 200) break
+    const header = `【第 ${ch.order} 章 ${ch.title}】\n`
+    const snippet = extractChapterWindows(ch.content, Math.min(perChapterBudget, remaining - header.length))
+    if (!snippet) continue
+    blocks.push(`${header}${snippet}`)
+    usedTotal += header.length + snippet.length + 2
+  }
+  return blocks.join("\n\n").slice(0, totalLimit)
+}
+
+/**
  * 深度分析单个角色
  */
 async function analyzeCharacterDetails(
@@ -167,11 +240,8 @@ async function analyzeCharacterDetails(
   llmConfig: LlmConfig,
   signal?: AbortSignal
 ): Promise<ExtractedCharacter | null> {
-  // 收集角色相关的文本片段
-  const corpus = relevantChapters
-    .map(ch => ch.content)
-    .join("\n\n")
-    .substring(0, 20000) // 限制长度
+  // 按出场上下文窗 + 早/中/晚均衡抽样组装语料（Issue #57）
+  const corpus = extractBalancedCharacterCorpus(relevantChapters, [characterName], 18000)
 
   const prompt = `请深度分析小说角色"${characterName}"的详细信息。
 

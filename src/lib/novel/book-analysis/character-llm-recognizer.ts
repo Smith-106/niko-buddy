@@ -11,14 +11,16 @@ import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-client"
 import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
-import { classifyByScore, stableCharacterId } from "./character-recognition-engine"
+import { classifyByScore, heuristicRecognizeCharacters, stableCharacterId } from "./character-recognition-engine"
 import type { RecognizedCharacter, CharacterCategory } from "./types"
 
 // ============================================================
 // 入口类型
 // ============================================================
-/** 单次识别最多送入 LLM 的章节数，避免 prompt 过大导致代理超时（HTTP 524）。 */
-const MAX_RECOGNITION_CHAPTERS = 12
+/** 单次识别默认最多送入 LLM 的代表章节数，防代理超时（HTTP 524）；全书仍由零 LLM 预扫描全量覆盖。 */
+export const MAX_RECOGNITION_CHAPTERS = 12
+const MAX_CUSTOM_RECOGNITION_CHAPTERS = 36
+const TOTAL_RECOGNITION_SNIPPET_BUDGET = 24000
 
 /** 章节过多时首/中/尾均匀抽样，覆盖全书又不撑爆 prompt。 */
 function sampleChaptersForRecognition<T>(items: T[], max: number): T[] {
@@ -30,11 +32,59 @@ function sampleChaptersForRecognition<T>(items: T[], max: number): T[] {
   return Array.from(new Set(picked))
 }
 
+/**
+ * 单章早/中/尾均衡节选（Issue #57）：突破原 800 字头部硬截断，捕获中后段登场人物。
+ */
+export function extractChapterSnippet(content: string, charLimit: number): string {
+  const trimmed = content.trim()
+  if (trimmed.length <= charLimit) return trimmed
+  const headLen = Math.floor(charLimit * 0.45)
+  const midLen = Math.floor(charLimit * 0.3)
+  const tailLen = Math.max(120, charLimit - headLen - midLen)
+  const midStart = Math.max(headLen, Math.floor((trimmed.length - midLen) / 2))
+  const head = trimmed.slice(0, headLen)
+  const mid = trimmed.slice(midStart, midStart + midLen)
+  const tail = trimmed.slice(-tailLen)
+  return `${head}\n…(中段节选)…\n${mid}\n…(尾段节选)…\n${tail}`
+}
+
+/**
+ * 零 LLM 全书轻量预扫描（Issue #57）：
+ * 无论 50 章还是 1000 章，都在送入 LLM 前先扫完 100% 章节，把中后期高频登场人物与章节分布汇总给 LLM 做别名归并。
+ */
+export function buildLongformCandidateSummary(
+  chapters: ReadonlyArray<{ index: number; content: string }>,
+  maxCandidates = 40,
+): string {
+  if (chapters.length === 0) return ""
+  const minCh = chapters.length >= 20 ? 2 : 1
+  const raw = heuristicRecognizeCharacters({
+    chapters: [...chapters],
+    minChapters: minCh,
+    sourceBook: "",
+  })
+  const filtered = raw
+    .filter((c) => /^[\u4e00-\u9fa5]{2,4}$/.test(c.name))
+    .slice(0, maxCandidates)
+  if (filtered.length === 0) return ""
+  return filtered
+    .map((c) => {
+      const firstCh = (c.chapterIndices[0] ?? 0) + 1
+      const lastCh = (c.chapterIndices[c.chapterIndices.length - 1] ?? 0) + 1
+      return `- ${c.name}（约 ${c.appearances} 章，跨度 第${firstCh}–${lastCh}章）`
+    })
+    .join("\n")
+}
+
 export interface LlmRecognizeInput {
   chapters: { index: number; content: string }[]
   llmConfig: LlmConfig
   /** 失败兜底时会用此源书名生成稳定 id */
   sourceBook?: string
+  /** 可选章节范围过滤（1-based 闭区间），支持长篇按卷分批精拆 */
+  chapterRange?: { start?: number; end?: number }
+  /** 可选抽样章数上限（默认 12，最高 36） */
+  maxSampleChapters?: number
   signal?: AbortSignal
   /** 测试注入点：跳过真实 HTTP 调用，直接返回字符串。生产环境不传 */
   _llmCall?: (prompt: string) => Promise<string>
@@ -43,25 +93,27 @@ export interface LlmRecognizeInput {
 // ============================================================
 // Prompt 模板
 // ============================================================
-const RECOGNITION_PROMPT = `你是一个中文小说角色分析助手。下面是若干章节的小说节选（每章 800 字以内）。
+const RECOGNITION_PROMPT = `你是一个中文长篇小说角色分析助手。下面提供：
+1) 覆盖目标区间全部章节的零成本启发式候选统计（可能含噪声词，仅供查漏补缺与捕捉中后期反派/核心配角）；
+2) 均匀抽样的代表章节早/中/尾三段节选。
 
 # 任务
-识别文中**所有重要角色**（主角 + 配角），只输出有具体姓名的人物。**严格忽略**：
+结合候选统计与章节节选，识别文中**所有重要角色**（主角 + 核心配角 + 中后期关键反派），并把同一角色的简称/绰号/尊称归并到 aliases 中。只输出有具体姓名的人物。**严格忽略**：
 - 代词（"他/她/我/我们/他们/你"）
 - 副词 / 方位词（"这时/那时/这里/那里/突然/于是"）
-- 称呼（"皇上/陛下/大人/公子/小姐/姑娘"，没有具体姓名的）
+- 泛称呼（"皇上/陛下/大人/公子/小姐/姑娘"，没有具体姓名的）
 - 描述性短语（"那位老者/街上的路人/某个男子"）
 - 对话内容本身（引号里的句子）
 
 # 输出格式
 严格返回 JSON 数组，每个角色：
 - "name": 角色**全名**（**不要简称**，统一为最完整名。例：输出 "许七安" 而非 "许七"）
-- "importanceScore": 0-100 重要度（剧情参与度、戏份多少）
+- "importanceScore": 0-100 重要度（剧情参与度、戏份跨度与冲突权重）
 - "category": "主角" / "配角" / "次要"
 - "chapterIndices": 出现的章节索引（0-based 数组）
 - "aliases": 别名 / 简称列表（数组，可空）
 
-# 章节内容
+{{candidateSummary}}# 章节代表节选
 {{chapters}}
 
 # 输出
@@ -74,19 +126,37 @@ const RECOGNITION_PROMPT = `你是一个中文小说角色分析助手。下面�
 export async function llmRecognizeCharacters(
   input: LlmRecognizeInput
 ): Promise<RecognizedCharacter[]> {
-  const { chapters, llmConfig, sourceBook = "", signal, _llmCall } = input
+  const { chapters, llmConfig, sourceBook = "", chapterRange, maxSampleChapters, signal, _llmCall } = input
 
   if (chapters.length === 0) return []
 
-  // 1. 构造 prompt
-  //    章节数封顶 + 每章限 800 字：选太多章会让 prompt 巨大、模型迟迟不返回，
-  //    经 Cloudflare 类代理时常触发 HTTP 524 超时。识别主要/配角并不需要全书，
-  //    首/中/尾均匀抽样即可覆盖。
-  const sampledChapters = sampleChaptersForRecognition(chapters, MAX_RECOGNITION_CHAPTERS)
+  const scopedChapters = chapterRange
+    ? chapters.filter((ch) => {
+        const chNum = ch.index + 1
+        if (chapterRange.start !== undefined && chNum < chapterRange.start) return false
+        if (chapterRange.end !== undefined && chNum > chapterRange.end) return false
+        return true
+      })
+    : chapters
+  if (scopedChapters.length === 0) return []
+
+  // 1. 构造 prompt：全书零 LLM 候选预扫 + 动态单章早/中/尾三段抽样（防 HTTP 524 同时消除 12×800 盲区）
+  const sampleCap = Math.max(
+    1,
+    Math.min(MAX_CUSTOM_RECOGNITION_CHAPTERS, maxSampleChapters ?? MAX_RECOGNITION_CHAPTERS),
+  )
+  const sampledChapters = sampleChaptersForRecognition(scopedChapters, sampleCap)
+  const perChapterChars = Math.max(800, Math.min(2000, Math.floor(TOTAL_RECOGNITION_SNIPPET_BUDGET / sampledChapters.length)))
+  const candidateSummaryRaw = buildLongformCandidateSummary(scopedChapters)
+  const candidateSummaryBlock = candidateSummaryRaw
+    ? `# 全书预扫描候选人名统计（已覆盖全部 ${scopedChapters.length} 章，含噪声请剔除）\n${candidateSummaryRaw}\n\n`
+    : ""
   const chapterText = sampledChapters
-    .map((c) => `【第 ${c.index + 1} 章】\n${c.content.slice(0, 800)}`)
+    .map((c) => `【第 ${c.index + 1} 章】\n${extractChapterSnippet(c.content, perChapterChars)}`)
     .join("\n\n")
-  const prompt = RECOGNITION_PROMPT.replace("{{chapters}}", chapterText)
+  const prompt = RECOGNITION_PROMPT
+    .replace("{{candidateSummary}}", candidateSummaryBlock)
+    .replace("{{chapters}}", chapterText)
 
   // 2. 调 LLM（生产：streamChat 累积 token；测试：注入 _llmCall 直接返回字符串）
   let raw: string

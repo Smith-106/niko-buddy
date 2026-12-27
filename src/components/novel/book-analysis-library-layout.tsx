@@ -506,6 +506,7 @@ export function BookAnalysisLibraryLayout({
               <BookAnalysisVisualOverview
                 characters={selectedBook.characters}
                 dismantlingChapters={activeDismantlingProject?.chapters}
+                structureProfile={selectedBook.structureProfile}
                 dismantlingProjectTitle={activeDismantlingProject?.title}
                 selectedCharacterId={selectedCharacterId}
                 onSelectCharacter={onSelectCharacter}

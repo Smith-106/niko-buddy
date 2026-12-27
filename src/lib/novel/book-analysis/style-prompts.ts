@@ -22,7 +22,7 @@ export const STYLE_DIMENSIONS = [
 
 export type StyleDimensionKey = typeof STYLE_DIMENSIONS[number]["key"]
 
-const SAMPLE_TEXT_LIMIT = 24000
+export const SAMPLE_TEXT_LIMIT = 48000
 
 function truncate(value: string, limit: number): string {
   if (!value) return ""
@@ -61,6 +61,7 @@ export function buildStyleExtractionPrompt(sampleText: string, bookTitle: string
     `   绝不要泛泛而谈（如\u201C节奏适中\u201D\u201C描写生动\u201D），必须具体到可指导写作的程度。`,
     `2. \`constitution\`：把以上维度合成为 8~12 条**可执行的硬约束**（编号列表，写进同一个字符串，用换行分隔），用于约束 AI 之后按这种文风写作。每条约束必须具体到\u201C怎么写/不怎么写\u201D，并附带简短的理由，例如\u201C环境描写控制在2句以内，因为作者偏好用动作带出场景而非静态铺陈\u201D\u201C比喻只用日常喻体，因为作者的比喻总是接地气的而非文学化的\u201D。`,
     "3. `samples`：从上面提供的原文样本中，**原样摘抄** 4~6 段最能代表这种文风的片段（每段 80~300 字），放进字符串数组。必须是原文照抄，不要改写、不要自己编。优先选择能同时体现多个维度特征的段落。",
+    "4. `voiceStyleGuide`：对象，包含三个字符串字段：`punctuationStyle`（引号、破折号、省略号与叹问号使用习惯）、`paragraphStyle`（平均段长、短段断行与节奏排版习惯）、`dialogueTagStyle`（对话归属标签使用习惯，如极简动作带出还是显式“说道/冷声道”）。",
     "",
     "硬性要求：",
     "- 只分析文风，不要分析人物性格或剧情走向。",
@@ -83,6 +84,16 @@ function asString(value: unknown): string {
 function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return value.map((item) => asString(item)).filter(Boolean)
+}
+
+function parseVoiceStyleGuide(raw: unknown): BookStyleProfile["voiceStyleGuide"] | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const punctuationStyle = asString(rec.punctuationStyle)
+  const paragraphStyle = asString(rec.paragraphStyle)
+  const dialogueTagStyle = asString(rec.dialogueTagStyle)
+  if (!punctuationStyle && !paragraphStyle && !dialogueTagStyle) return undefined
+  return { punctuationStyle, paragraphStyle, dialogueTagStyle }
 }
 
 /**
@@ -119,6 +130,7 @@ export function parseStyleProfileResult(raw: string, sampledChapterIds: string[]
   }
 
   const constitution = asString(parsed.constitution)
+  const voiceStyleGuide = parseVoiceStyleGuide(parsed.voiceStyleGuide)
   return {
     ...base,
     narrativeDensity: asString(parsed.narrativeDensity),
@@ -132,5 +144,6 @@ export function parseStyleProfileResult(raw: string, sampledChapterIds: string[]
     thematicHabits: asString(parsed.thematicHabits),
     constitution: constitution || FALLBACK_STYLE_CONSTITUTION,
     samples: asStringArray(parsed.samples).slice(0, 6),
+    ...(voiceStyleGuide ? { voiceStyleGuide } : {}),
   }
 }

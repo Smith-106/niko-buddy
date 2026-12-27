@@ -25,7 +25,8 @@ import {
 import { CanvasRenderer } from "echarts/renderers"
 import { useResponsiveEChart } from "@/components/ui/use-responsive-echart"
 import { escapeHtml, type VisualThemePalette } from "@/lib/visual-theme-palette"
-import type { CharacterWeightBar, ChapterRhythmBar } from "./book-analysis-visual-charts"
+import { PAYOFF_TYPE_LABELS, STORY_HOOK_LABELS } from "@/lib/novel/book-analysis"
+import type { ChapterRhythmBar, ChapterRhythmMetric, CharacterWeightBar } from "./book-analysis-visual-charts"
 
 echarts.use([BarChart, GridComponent, MarkLineComponent, TooltipComponent, CanvasRenderer])
 
@@ -169,14 +170,19 @@ export function BookAnalysisCharacterWeightCanvas({
 export function BookAnalysisChapterRhythmCanvas({
   items,
   avgCharCount,
+  metric = "words",
+  avgMetricValue,
   palette,
 }: {
   readonly items: readonly ChapterRhythmBar[]
   readonly avgCharCount: number
+  readonly metric?: ChapterRhythmMetric
+  readonly avgMetricValue?: number
   readonly palette: VisualThemePalette
 }) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
+  const effectiveAvg = avgMetricValue ?? avgCharCount
 
   const option = useMemo<AnalysisBarOption | null>(() => {
     if (items.length === 0) return null
@@ -193,10 +199,21 @@ export function BookAnalysisChapterRhythmCanvas({
           const idx = typeof list[0]?.dataIndex === "number" ? list[0].dataIndex : -1
           const item = items[idx]
           if (!item) return ""
-          const wordsLine = t("visualStudio.bookAnalysis.tooltipChapterWords", {
-            count: item.charCount.toLocaleString(),
-          })
-          return `<div style="font-weight:600;margin-bottom:2px">${escapeHtml(item.label)} ${escapeHtml(item.title)}</div><div>${wordsLine}</div>`
+          const detailLine =
+            metric === "tension"
+              ? t("visualStudio.bookAnalysis.tooltipChapterTension", {
+                  score: item.tensionScore ?? 0,
+                  hook: escapeHtml(item.hookType ? STORY_HOOK_LABELS[item.hookType] : "-"),
+                  payoff: escapeHtml(item.payoffType ? PAYOFF_TYPE_LABELS[item.payoffType] : "-"),
+                })
+              : metric === "dialogue"
+                ? t("visualStudio.bookAnalysis.tooltipChapterDialogue", {
+                    pct: Math.round((item.dialogueRatio ?? 0) * 100),
+                  })
+                : t("visualStudio.bookAnalysis.tooltipChapterWords", {
+                    count: item.charCount.toLocaleString(),
+                  })
+          return `<div style="font-weight:600;margin-bottom:2px">${escapeHtml(item.label)} ${escapeHtml(item.title)}</div><div>${detailLine}</div>`
         },
       },
       grid: { top: 20, right: 18, bottom: 26, left: 48, containLabel: false },
@@ -209,6 +226,7 @@ export function BookAnalysisChapterRhythmCanvas({
       },
       yAxis: {
         type: "value",
+        ...(metric === "tension" ? { min: 0, max: 10 } : metric === "dialogue" ? { min: 0, max: 100 } : {}),
         axisLabel: { color: palette.mutedForeground, fontSize: 10 },
         splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
       },
@@ -217,14 +235,22 @@ export function BookAnalysisChapterRhythmCanvas({
           type: "bar",
           barMaxWidth: 22,
           data: items.map((item) => ({
-            value: item.charCount,
+            value:
+              metric === "tension"
+                ? (item.tensionScore ?? 0)
+                : metric === "dialogue"
+                  ? Math.round((item.dialogueRatio ?? 0) * 100)
+                  : item.charCount,
             itemStyle: {
-              color: chapterStatusColor(item.status, palette),
+              color:
+                metric === "tension" && (item.tensionScore ?? 0) >= 8
+                  ? palette.destructive
+                  : chapterStatusColor(item.status, palette),
               borderRadius: [5, 5, 0, 0],
             },
           })),
           markLine:
-            avgCharCount > 0
+            effectiveAvg > 0
               ? {
                   symbol: ["none", "none"],
                   silent: true,
@@ -233,16 +259,16 @@ export function BookAnalysisChapterRhythmCanvas({
                     color: palette.mutedForeground,
                     fontSize: 10,
                     formatter: t("visualStudio.bookAnalysis.avgMarkLine", {
-                      count: avgCharCount.toLocaleString(),
+                      count: metric === "dialogue" ? `${effectiveAvg}%` : effectiveAvg.toLocaleString(),
                     }),
                   },
-                  data: [{ yAxis: avgCharCount }],
+                  data: [{ yAxis: effectiveAvg }],
                 }
               : undefined,
         },
       ],
     }
-  }, [avgCharCount, items, palette, t])
+  }, [effectiveAvg, items, metric, palette, t])
 
   useResponsiveEChart(ref, option)
 

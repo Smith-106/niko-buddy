@@ -2158,7 +2158,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 99);
+    assert_eq!(list_names.len(), 103);
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"entity.upsert"));
@@ -2422,7 +2422,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 69);
+    assert_eq!(rev_names.len(), 71);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
@@ -2435,6 +2435,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         "canon.episodes",
         "deduction.list",
         "deduction.read",
+        "creative.read_book_analysis_chapters",
+        "creative.compare_book_analyses",
     ] {
         assert!(rev_names.contains(&new_read));
     }
@@ -2448,6 +2450,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         "director.commit_phase",
         "rules.upsert_book_rules",
         "compass.update",
+        "creative.import_book_analysis_artifacts",
+        "creative.upsert_writing_style_preset",
         "foreshadowing.upsert",
         "subplot.upsert",
         "workflow.settle_arc",
@@ -2519,7 +2523,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 87);
+    assert_eq!(arch_names.len(), 91);
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"entity.upsert"));
     assert!(!arch_names.contains(&"draft.accept"));
@@ -2634,8 +2638,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        108,
-        "bare initialize under Full scope must default to WriterSub (108 tools)"
+        112,
+        "bare initialize under Full scope must default to WriterSub (112 tools)"
     );
     assert!(bare_names.contains(&"draft.accept"));
     assert!(bare_names.contains(&"snapshot.commit"));
@@ -2686,7 +2690,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 122);
+    assert_eq!(full_names.len(), 126);
     assert!(full_names.contains(&"draft.accept"));
     assert!(full_names.contains(&"snapshot.commit"));
     assert!(full_names.contains(&"entity.upsert"));

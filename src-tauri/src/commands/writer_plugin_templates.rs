@@ -220,7 +220,7 @@ pub(crate) const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [
 Strictly **read-only** editorial-room persona for P0 continuity, POV cognition isolation, canon ledger, and timeline verification.
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 68 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 68 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 70 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 70 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Prefer `review.audit_bundle` for 1-roundtrip draft + mechanical gate + rules + `review.l9_diagnose` inspection, or check routing via `workflow.next` / `ops.status_dashboard` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
@@ -256,7 +256,7 @@ pub(crate) const AGENT_LITERARY_CRITIC: &str = r#"# Role Playbook: Literary Crit
 Strictly **read-only** editorial-room persona for six-dimension literary critique (`thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 68 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 68 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 70 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 70 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Verify Track A hard gate and Track L9 structural diagnostics first via `review.audit_bundle` or `gate.check_mechanical(draftId|chapter, detailLevel:"compact")` + `review.l9_diagnose`.
