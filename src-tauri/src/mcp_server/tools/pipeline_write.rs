@@ -286,7 +286,8 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
             "type": "object",
             "properties": {
                 "chapterName": { "type": "string", "description": "Chapter name, e.g. 第171章-破局" },
-                "content": { "type": "string", "description": "Full chapter draft text" }
+                "content": { "type": "string", "description": "Full chapter draft text" },
+                "expectedSha256": { "type": "string", "description": "Optional 64-hex SHA-256 of the latest active draft for same-chapter concurrent write conflict protection" }
             },
             "required": ["chapterName", "content"],
             "additionalProperties": false
@@ -305,11 +306,21 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteTool {
         Box::pin(async move {
             let chapter_name = require_str(args, "chapter.write", "chapterName")?;
             let content = require_str(args, "chapter.write", "content")?;
+            let mut params = json!({
+                "chapterName": chapter_name,
+                "content": content,
+            });
+            if let Some(v) = args.get("expectedSha256") {
+                if !v.is_null() {
+                    let raw = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params("chapter.write: `expectedSha256` 必须是字符串")
+                    })?;
+                    let sha = validate_sha256_hex(raw, "chapter.write", "expectedSha256")?;
+                    params["expectedSha256"] = Value::String(sha);
+                }
+            }
             let result = ctx
-                .bridge_query(StateQuery::new("draft-write").with_params(json!({
-                    "chapterName": chapter_name,
-                    "content": content,
-                })))
+                .bridge_query(StateQuery::new("draft-write").with_params(params))
                 .await?;
             Ok(result)
         })

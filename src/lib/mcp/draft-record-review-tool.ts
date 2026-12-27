@@ -29,6 +29,12 @@ import {
   maybeAutoCommitVerifiedDraft,
   type VerifiedAutoCommitOutcome,
 } from "./verified-auto-commit"
+import {
+  appendConvergenceHintToWorkflowHint,
+  evaluateDraftConvergence,
+  type DraftConvergenceHint,
+  type DraftRecommendedAction,
+} from "./draft-convergence-helpers"
 import { projectRoot } from "./workflow-draft-shared"
 import {
   MAX_DRAFT_REVIEW_BLOCKING_ISSUE_CHARS,
@@ -110,6 +116,9 @@ export interface DraftRecordReviewResult {
   draftStatusBefore: NovelDraftStatus | null
   draftStatusAfter: NovelDraftStatus | null
   requiresHumanAccept: boolean
+  convergenceHint: DraftConvergenceHint | null
+  recommendedAction: DraftRecommendedAction
+  convergenceReason: string | null
   verifiedAutoCommit?: VerifiedAutoCommitOutcome
   workflowHint: string
 }
@@ -150,6 +159,7 @@ interface DraftReviewStatusMutationContext {
   autoArmRecord: ReturnType<typeof buildDraftAutoArmRecord>
   autoArmPatch: ReturnType<typeof buildDraftAutoArmPatch>
   statusOutcome: DraftReviewStatusOutcome
+  historyCaptured?: ExternalDraftReviewRoundEntry[]
 }
 
 async function readTargetDraftForReview(
@@ -639,13 +649,22 @@ function appendReviewHistoryMap(
   const byRound = new Map<number, ExternalDraftReviewRoundEntry>()
   for (const item of prevList) byRound.set(item.round, item)
   const round = ctx.draft.revisionRound ?? 0
+  const p0Passed = ctx.effectiveGates.consistency === "pass"
+  const p1Passed = ctx.effectiveGates.anti_ai === "pass"
+  const minorP2Only = p0Passed && p1Passed && ctx.effectiveGates.quality !== "fail"
   byRound.set(round, {
     round,
-    p0Passed: ctx.effectiveGates.consistency === "pass",
+    p0Passed,
+    p1Passed,
+    ...(ctx.effectiveGates.quality !== "not_evaluated"
+      ? { qualityVerdict: ctx.effectiveGates.quality }
+      : {}),
+    minorP2Only,
     ...(ctx.overallScore !== null ? { overallScore: ctx.overallScore } : {}),
     updatedAt: ctx.recordedAt,
   })
   const nextList = [...byRound.values()].sort((a, b) => a.round - b.round).slice(-20)
+  ctx.historyCaptured = nextList
   return { ...(existingHistory ?? {}), [ctx.targetKey]: nextList }
 }
 
@@ -775,7 +794,11 @@ async function applyBookRulesQualityAdjudication(
   if (style07Outcome.violation) {
     base.adjudication.violations.push(style07Outcome.violation)
   }
-  return base
+  return {
+    ...base,
+    loadedRules,
+    style07Passed: !style07Outcome.violation,
+  }
 }
 
 async function runVerifiedAutoCommitIfEligible(params: {
@@ -858,6 +881,10 @@ function buildDraftRecordReviewResult(params: {
   autoArmDecision: { armed: boolean }
   autoArmRecord: ReturnType<typeof buildDraftAutoArmRecord>
   statusOutcome: DraftReviewStatusOutcome
+  minOverallScore?: number
+  blockReadyOnQualityWarning?: boolean
+  style07Passed: boolean
+  reviewHistory: readonly ExternalDraftReviewRoundEntry[]
   verifiedAutoCommit?: VerifiedAutoCommitOutcome
   overrides: DraftReviewMechanicalOverrideOutcome
 }): DraftRecordReviewResult {
@@ -878,17 +905,36 @@ function buildDraftRecordReviewResult(params: {
     autoArmDecision,
     autoArmRecord,
     statusOutcome,
+    minOverallScore,
+    blockReadyOnQualityWarning,
+    style07Passed,
+    reviewHistory,
     verifiedAutoCommit,
     overrides,
   } = params
-  const baseHint = buildReviewWorkflowHint(
-    draft,
-    autoArmDecision.armed,
-    autoArmRecord.reason,
-    blockingGate,
-    effectiveGates,
-    overrides.mechanicalOverrideNotes,
-    statusOutcome.reason,
+  const convergence = evaluateDraftConvergence({
+    partial: draft.partial === true,
+    p0Passed: effectiveGates.consistency === "pass",
+    p1Passed: effectiveGates.anti_ai === "pass",
+    qualityGate: effectiveGates.quality === "not_evaluated" ? "pending" : effectiveGates.quality,
+    overallScore: parsed.overallScore,
+    minOverallScore,
+    bookRulesViolationsCount: bookRulesAdjudication.violations.length,
+    style07Passed,
+    blockReadyOnQualityWarning,
+    history: reviewHistory,
+  })
+  const baseHint = appendConvergenceHintToWorkflowHint(
+    buildReviewWorkflowHint(
+      draft,
+      autoArmDecision.armed,
+      autoArmRecord.reason,
+      blockingGate,
+      effectiveGates,
+      overrides.mechanicalOverrideNotes,
+      statusOutcome.reason,
+    ),
+    convergence,
   )
   const finalHint = verifiedAutoCommit?.committed
     ? `${baseHint}（已通过项目级双门控验证自动采纳并落时光机快照：${verifiedAutoCommit.formalChapterPath ?? ""}）`
@@ -925,6 +971,9 @@ function buildDraftRecordReviewResult(params: {
     draftStatusBefore: statusOutcome.draftStatusBefore,
     draftStatusAfter: statusOutcome.draftStatusAfter,
     requiresHumanAccept: verifiedAutoCommit?.committed ? false : autoArmDecision.armed,
+    convergenceHint: convergence.convergenceHint,
+    recommendedAction: convergence.recommendedAction,
+    convergenceReason: convergence.reason,
     ...(verifiedAutoCommit ? { verifiedAutoCommit } : {}),
     workflowHint: finalHint,
   }
@@ -1066,6 +1115,10 @@ export async function runDraftRecordReview(
     autoArmDecision,
     autoArmRecord,
     statusOutcome,
+    minOverallScore: bookRulesCheck.loadedRules?.minOverallScore,
+    blockReadyOnQualityWarning: bookRulesCheck.loadedRules?.blockReadyOnQualityWarning,
+    style07Passed: bookRulesCheck.style07Passed,
+    reviewHistory: statusCtx.historyCaptured ?? [],
     verifiedAutoCommit,
     overrides,
   })

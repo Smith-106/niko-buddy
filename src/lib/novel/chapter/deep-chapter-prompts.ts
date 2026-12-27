@@ -75,7 +75,7 @@ export function resolveChapterLengthSpec(targetChars?: number): ChapterLengthSpe
 }
 
 function chapterLengthBoundary(lengthSpec: ChapterLengthSpec): string {
-  return `目标约 ${lengthSpec.targetChars} 字；低于 ${lengthSpec.minChars} 字视为正文初稿未完成。`
+  return `目标参考约 ${lengthSpec.targetChars} 字（参考上沿 ${lengthSpec.draftMaxChars} 字，仅为推荐参考值、非硬性上限，严禁为凑/压字数删改有效剧情）；低于 ${lengthSpec.minChars} 字视为正文初稿明显过短未写完。`
 }
 
 /**
@@ -562,7 +562,7 @@ export function buildDeepChapterDraftPrompt(
     "3. 不要输出分析、任务书、审稿说明、引用来源或后续建议。",
     "4. 严格承接上一章结尾，遵守大纲、记忆、人设、伏笔和时间线。",
     "5. 结尾必须留下适合下一章继续推进的钩子。",
-    `6. 字数必须接近完整章节长度：${chapterLengthBoundary(lengthSpec)}阶段3正文草稿最多 ${lengthSpec.draftMaxChars} 字，写到完整结尾后立即停止；不能提前收尾，也不能为了补细节新增额外场景。`,
+    `6. 字数以推荐参考为主：${chapterLengthBoundary(lengthSpec)}阶段3正文草稿推荐参考约 ${lengthSpec.targetChars} 字（参考上沿 ${lengthSpec.draftMaxChars} 字，仅为推荐参考值而非硬性上限），写到完整结尾后自然停止；仅当低于 ${lengthSpec.minChars} 字时视为明显过短未写完，严禁为了压字数删改有效剧情，也禁止为了凑字数注水新增无关场景。`,
     "7. 必须写成完整章节，不要只写一个片段；需要包含场景铺陈、行动推进、对话交锋、情绪变化、冲突升级和结尾钩子。",
     "8. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest"
 import { emptyDecisionGates } from "@/lib/novel/chapter"
 import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 import { createBaseStatus } from "@/lib/novel/kernel/novel-status-construction"
-import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
+import { evaluateChapterConvergenceFromStatus, resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 
 function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {
   const base = createBaseStatus(
@@ -102,5 +102,62 @@ describe("resolveChapterFuseEvaluation", () => {
     })
     expect(thrown.baseLimit).toBe(5)
     expect(thrown.tripped).toBe(false)
+  })
+
+  it("evaluateChapterConvergenceFromStatus derives latest score from review history and detects diminishing returns", () => {
+    const status = makeStatus({
+      external_draft_review_history: {
+        "chapter:1": [
+          { round: 1, p0Passed: true, p1Passed: true, overallScore: 8.5, updatedAt: "2026-12-27T00:00:00Z" },
+          { round: 2, p0Passed: true, p1Passed: true, overallScore: 8.6, updatedAt: "2026-12-27T00:01:00Z" },
+          { round: 3, p0Passed: true, p1Passed: true, overallScore: 8.65, updatedAt: "2026-12-27T00:02:00Z" },
+        ],
+      },
+    })
+    const assessment = evaluateChapterConvergenceFromStatus({
+      status,
+      targetKey: "chapter:1",
+      p0Passed: true,
+      p1Passed: true,
+      qualityGate: "fail",
+      minOverallScore: 9.0,
+    })
+    expect(assessment.convergenceHint).toBe("diminishing_returns_batch_once")
+    expect(assessment.recommendedAction).toBe("batch_p2_polish_once_and_stop")
+
+    const noTarget = evaluateChapterConvergenceFromStatus({
+      status: makeStatus(),
+      p0Passed: true,
+      p1Passed: true,
+      qualityGate: "pending",
+    })
+    expect(noTarget.recommendedAction).toBe("continue_polish")
+
+    const scorelessHistory = evaluateChapterConvergenceFromStatus({
+      status: makeStatus({
+        external_draft_review_history: {
+          "chapter:2": [
+            { round: 1, p0Passed: true, p1Passed: true, updatedAt: "2026-12-27T00:00:00Z" },
+          ],
+        },
+      }),
+      targetKey: "chapter:2",
+      p0Passed: true,
+      p1Passed: true,
+      qualityGate: "warning",
+      minOverallScore: 8.5,
+    })
+    expect(scorelessHistory.recommendedAction).toBe("continue_polish")
+
+    const explicitScore = evaluateChapterConvergenceFromStatus({
+      status: makeStatus(),
+      targetKey: "chapter:3",
+      p0Passed: true,
+      p1Passed: true,
+      qualityGate: "pass",
+      overallScore: 9.2,
+      minOverallScore: 8.5,
+    })
+    expect(explicitScore.convergenceHint).toBe("threshold_met_stop_polishing")
   })
 })

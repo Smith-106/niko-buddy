@@ -45,6 +45,8 @@ import { toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, MainControlAutonomyMode, NovelConfig } from "@/types/app-config"
 import { listSnapshots } from "../chapter/chapter-ingest-snapshot-io"
 import { loadCharacterStates } from "../character/character-state"
+import { loadEmotionalArcs } from "../planning/emotional-arcs"
+import { collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
 import { DATA_DOMAINS } from "../export-kit/data-domain-registry"
 import { listTrash, moveDomainToTrash, statAllDomains } from "../export-kit/data-manager"
 import { buildRedactedDiagnosticBundle } from "../tools/diagnostic-bundle"
@@ -288,24 +290,38 @@ async function handleInspectWorkbenchOverview(pp: string): Promise<string> {
 }
 
 async function handleInspectStatusDashboard(pp: string): Promise<string> {
-  const [chapterStats, snapshots, status, charStates, foreshadows, drafts] = await Promise.all([
+  const [chapterStats, snapshots, status, charStates, foreshadows, drafts, emotionalArcs] = await Promise.all([
     stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
     stewardCatchFallback(LOG_SCOPE, "列出章节快照", listSnapshots(pp), []),
     stewardCatchFallback(LOG_SCOPE, "读取会话状态", loadNovelSessionStatus(pp), null),
     stewardCatchFallback(LOG_SCOPE, "读取角色状态", loadCharacterStates(pp), null),
     stewardCatchFallback(LOG_SCOPE, "读取伏笔账本", loadForeshadowingTracker(pp), null),
     stewardCatchFallback(LOG_SCOPE, "列出章节草稿", listChapterDrafts(pp), []),
+    stewardCatchFallback(LOG_SCOPE, "读取情绪曲线", loadEmotionalArcs(pp), { beats: [], lastUpdated: "" }),
   ])
   const openForeshadows = (foreshadows?.items ?? []).filter(
     (f) => f.status !== "resolved" && f.status !== "abandoned",
   )
+  const finalChapterCount = chapterStats?.finalCount ?? 0
+  const readyStats = collectReadyDraftGapStats(drafts, status)
+  const arcBeatCount = emotionalArcs?.beats?.length ?? 0
+  const memoryGapWarning = evaluateFormalMemoryGapWarning({
+    readyDraftCount: readyStats.readyDraftCount,
+    finalChapterCount,
+    snapshotCount: snapshots.length,
+    arcBeatCount,
+    maxReadyChapterNumber: readyStats.maxReadyChapterNumber,
+  })
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_status_dashboard",
-    finalChapterCount: chapterStats?.finalCount ?? 0,
+    finalChapterCount,
     totalWords: chapterStats?.totalWords ?? 0,
     snapshotCount: snapshots.length,
     pendingDraftCount: drafts.length,
+    readyDraftCount: readyStats.readyDraftCount,
+    arcBeatCount,
+    memoryGapWarning,
     characterStateCount: charStates?.characters.length ?? 0,
     foreshadowTotal: foreshadows?.items.length ?? 0,
     foreshadowOpenCount: openForeshadows.length,

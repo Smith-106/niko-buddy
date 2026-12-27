@@ -59,3 +59,7 @@ export type { ConfirmedPlanRecord, ConfirmedPlanSource } from "./confirmed-plan-
 export { HARD_FUSE_LIMIT, FUSE_EXTENSION_STEP, DEFAULT_STAGNATION_WINDOW, evaluateRevisionFuse, ARBITER_CONSULT_LIMIT, GATE_PRIORITY } from "./control-sentinels"
 export type { RevisionFuseEvaluation, RevisionRoundRecord, RevisionTrajectoryKind } from "./control-sentinels"
 export { withProjectLock } from "../novel-locks"
+export { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } from "./simulation-lookahead-helpers"
+export type { SimulationLookaheadStatus } from "./simulation-lookahead-helpers"
+export { MEMORY_GAP_READY_DRAFT_THRESHOLD, collectReadyDraftGapStats, evaluateFormalMemoryGapWarning } from "./memory-gap-helpers"
+export type { FormalMemoryGapWarning, ReadyDraftGapStats } from "./memory-gap-helpers"

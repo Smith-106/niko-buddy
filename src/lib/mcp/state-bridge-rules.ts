@@ -138,6 +138,15 @@ async function readUserMemoryStoreReadOnly(
   }
 }
 
+const CHAPTER_LENGTH_POLICY = {
+  mode: "recommended_reference" as const,
+  enforceUpperCap: false,
+  underMinSeverity: "warning" as const,
+  overDraftMaxSeverity: "info" as const,
+  guidance:
+    "targetChars/draftMaxChars 仅为推荐参考字数而非硬性上限，严禁为凑/压字数删改有效剧情；仅低于 minChars 时提醒明显过短未写完。",
+} as const
+
 async function collectWritingStyleSection(input: {
   root: string
   projectPath: string
@@ -161,6 +170,7 @@ async function collectWritingStyleSection(input: {
       genre,
       genreBaseline,
       chapterLengthSpec,
+      chapterLengthPolicy: CHAPTER_LENGTH_POLICY,
       typography,
       enabledWritingSkills,
     }
@@ -194,6 +204,7 @@ async function collectWritingStyleSection(input: {
     genre,
     genreBaseline,
     chapterLengthSpec,
+    chapterLengthPolicy: CHAPTER_LENGTH_POLICY,
     typography,
     enabledWritingSkills,
   }
@@ -326,6 +337,7 @@ async function collectPlanningSection(
   return {
     novelMode: Boolean(novelMode),
     chapterLengthSpec,
+    chapterLengthPolicy: CHAPTER_LENGTH_POLICY,
     storyCompass,
     activeForeshadowings,
   }

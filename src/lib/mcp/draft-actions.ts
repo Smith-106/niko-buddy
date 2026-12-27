@@ -25,9 +25,16 @@ import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import {
   externalDraftTargetKey,
   formalChapterPathForDraft,
+  listChapterDrafts,
   readDraftChapterNumber,
   writeDraft,
 } from "@/lib/novel/chapter"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import {
+  assessChapterWriteConcurrency,
+  normalizeOptionalExpectedSha256,
+  type SameChapterConcurrencyWarning,
+} from "./draft-concurrency-helpers"
 import {
   DRAFTS_DIR,
   HARD_FUSE_LIMIT,
@@ -46,6 +53,8 @@ export interface ChapterDraftResult {
   /** 草稿文件路径（相对项目根）。 */
   path: string
   chars: number
+  bodySha256: string
+  concurrencyWarning?: SameChapterConcurrencyWarning | null
   /** 落盘位置说明，让调用方明白这不是正式章节。 */
   note: string
 }
@@ -115,15 +124,29 @@ export interface WriteChapterDraftOptions {
 /**
  * 写一章草稿。复用 `writeDraft`，不自己拼 frontmatter。
  */
+async function listDraftsSafeForConcurrency(projectPath: string): Promise<ChapterDraft[]> {
+  if (typeof listChapterDrafts !== "function") return []
+  try {
+    const res = await listChapterDrafts(projectPath)
+    return Array.isArray(res) ? res : []
+  } catch (err) {
+    logger.warn("mcp:draft-actions", "listChapterDrafts concurrency check fallback", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 export async function writeChapterDraft(
   projectPath: string,
-  params: { chapterName?: unknown; content?: unknown; partial?: unknown },
+  params: { chapterName?: unknown; content?: unknown; partial?: unknown; expectedSha256?: unknown },
   trustedAdoptionGate?: DraftGateStatus,
   options?: WriteChapterDraftOptions,
 ): Promise<ChapterDraftResult> {
   const chapterName = sanitizeName(requireText(params.chapterName, "chapterName"))
   const content = requireText(params.content, "content")
   const allowRollbackAtFuse = options?.allowRollbackAtFuse === true
+  const expectedSha256 = normalizeOptionalExpectedSha256(params.expectedSha256, "chapter.write")
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
   // 同一 targetKey 加项目级 FIFO 互斥锁，避免多 Subagent 并发写同章绕过 HARD_FUSE_LIMIT；
@@ -161,6 +184,17 @@ export async function writeChapterDraft(
         ? "mcp:deep-chapter"
         : "mcp:chapter.write"
 
+    const existingDrafts = await listDraftsSafeForConcurrency(projectPath)
+    const concurrency = await assessChapterWriteConcurrency({
+      projectPath,
+      targetKey,
+      drafts: existingDrafts,
+      expectedSha256,
+    })
+    if (concurrency.conflictError && !allowRollbackAtFuse) {
+      throw new Error(concurrency.conflictError)
+    }
+
     const draft: ChapterDraft = await writeDraft(projectPath, chapterName, content, {
       sourceConversationId,
       ...(trustedAdoptionGate && !allowRollbackAtFuse && { adoptionGate: trustedAdoptionGate }),
@@ -197,12 +231,16 @@ export async function writeChapterDraft(
       )
     }
 
+    const bodySha256 = await computeCheckpointDigest(content)
+    const warningSuffix = concurrency.warning ? `（并发预警：${concurrency.warning.message}）` : ""
     return {
       draftId: draft.id,
       chapterName: draft.chapterName,
       path: draftPath,
       chars: content.length,
-      note: "已写入草稿区，尚未进入正式章节。需在应用内确认后才会回填正式正文。",
+      bodySha256,
+      ...(concurrency.warning ? { concurrencyWarning: concurrency.warning } : {}),
+      note: `已写入草稿区，尚未进入正式章节。需在应用内确认后才会回填正式正文。${warningSuffix}`,
     }
   })
 }

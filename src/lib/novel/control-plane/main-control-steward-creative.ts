@@ -59,6 +59,7 @@ import {
 } from "../planning/market-radar-store"
 import { persistNovelConfigPatch } from "../novel-config-persist"
 import { withProjectLock } from "../novel-locks"
+import { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } from "./simulation-lookahead-helpers"
 import { buildAgents } from "../story-simulation/agent-profile-builder"
 import {
   deleteFramework,
@@ -793,7 +794,8 @@ async function handleUpsertSimulationFramework(
   if (!isSafeSingleSegmentId(frameworkId)) {
     return "错误：安全拦截——frameworkId 仅允许单层安全标识（字母/数字/._-，禁止路径穿越）。"
   }
-  const existing = (await loadFrameworks(pp)).find((f) => f.id === frameworkId)
+  const existingFrameworks = await loadFrameworks(pp)
+  const existing = existingFrameworks.find((f) => f.id === frameworkId)
   const nodes = sanitizeStoryNodes(params.nodes)
   const shortTitle = asString(params.shortTitle) ?? existing?.shortTitle
   const userIdea = asString(params.userIdea) ?? existing?.userIdea
@@ -811,6 +813,29 @@ async function handleUpsertSimulationFramework(
     createdAt: existing?.createdAt ?? new Date().toISOString(),
   }
   await saveFramework(pp, framework)
+  const formalStats = await stewardCatchFallback(
+    LOG_SCOPE,
+    "检查可导出章节（造卡超前检测）",
+    inspectExportableChapters(pp),
+    {
+      finalCount: 0,
+      draftCount: 0,
+      minChapter: null,
+      maxChapter: null,
+      totalWords: 0,
+      finalChapters: [] as ReadonlyArray<{ chapterNumber: number; title: string; path: string }>,
+    },
+  )
+  const latestFormalChapter = formalStats.finalChapters.reduce(
+    (max, ch) => (ch.chapterNumber > max ? ch.chapterNumber : max),
+    0,
+  )
+  const mergedFrameworks = [...existingFrameworks.filter((f) => f.id !== framework.id), framework]
+  const lookahead = evaluateSimulationLookahead({
+    frameworks: mergedFrameworks,
+    latestFormalChapter,
+    threshold: DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD,
+  })
   tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
   return formatMainControlMcpOutput({
     ok: true,
@@ -818,6 +843,12 @@ async function handleUpsertSimulationFramework(
     saved: true,
     frameworkId: framework.id,
     nodeCount: framework.nodes.length,
+    lookaheadSaturated: lookahead.lookaheadSaturated,
+    lookaheadLeadChapters: lookahead.leadChapters,
+    lookaheadThreshold: lookahead.threshold,
+    maxSimulationCardChapter: lookahead.maxSimulationCardChapter,
+    latestFormalChapter: lookahead.latestFormalChapter,
+    ...(lookahead.warning ? { lookaheadWarning: lookahead.warning } : {}),
   })
 }
 

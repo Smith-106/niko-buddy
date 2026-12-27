@@ -307,7 +307,10 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(p1Messages).toContain("改写痕迹警告")
     expect(p1Messages).toContain("统计因子警告")
     expect(p1Messages).toContain("命中用户避用词")
-    expect(p1Messages).toContain("章节字数超出初稿上限")
+    expect(p1Messages).toContain("推荐参考")
+    expect(p1Messages).toContain("非硬性上限")
+    const overMaxIssue = report.gates.anti_ai.issues.find((i) => i.message.includes("推荐参考"))
+    expect(overMaxIssue?.severity).toBe("info")
     expect(report.gates.quality.status).toBe("pending")
   })
 
@@ -875,6 +878,15 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       makeDeps(),
     )
     expect(overMaxReport.bodyStats.lengthStatus).toBe("over_draft_max")
+    const lengthInfo = overMaxReport.gates.anti_ai.issues.find((i) => i.message.includes("推荐参考"))
+    expect(lengthInfo?.severity).toBe("info")
+    expect(lengthInfo?.suggestion).toContain("严禁为凑/压字数删改有效剧情")
+    expect(overMaxReport.gates.anti_ai.warningCount).toBe(0)
+    expect(overMaxReport.gates.anti_ai.infoCount).toBeGreaterThanOrEqual(1)
+    expect(overMaxReport.summary.p1WarningCount).toBe(0)
+    expect(overMaxReport.verdict).toBe("mechanical_pass_pending_semantic")
+    const underMinIssue = emptyTextReport.gates.anti_ai.issues.find((i) => i.message.includes("低于下限"))
+    expect(underMinIssue?.severity).toBe("warning")
   })
 
   it("DEF-W2-012: 书规损坏/Schema 非法及角色/避用词/De-AI 覆写非 ENOENT 读取异常均转为 P0 阻断 error", async () => {

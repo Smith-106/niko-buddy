@@ -360,14 +360,14 @@ describe("runDeepChapterGeneration", () => {
 
     for (const prompt of [planningPrompt, draftPrompt]) {
       expect(prompt).toContain(`低于 ${DEEP_CHAPTER_MIN_CHARS} 字`)
-      expect(prompt).toContain("目标约 3000 字")
+      expect(prompt).toContain("目标参考约 3000 字")
       expect(prompt).not.toContain("2200-3200 字")
       expect(prompt).not.toContain("阶段4优化")
     }
-    expect(draftPrompt).toContain(`阶段3正文草稿最多 ${DEEP_CHAPTER_DRAFT_MAX_CHARS} 字`)
+    expect(draftPrompt).toContain(`参考上沿 ${DEEP_CHAPTER_DRAFT_MAX_CHARS} 字，仅为推荐参考值而非硬性上限`)
     for (const prompt of [revisionPrompt, finalPolishPrompt]) {
       expect(prompt).not.toContain(`低于 ${DEEP_CHAPTER_MIN_CHARS} 字`)
-      expect(prompt).not.toContain("目标约 3000 字")
+      expect(prompt).not.toContain("目标参考约 3000 字")
       expect(prompt).not.toContain("全文安全上限")
       expect(prompt).not.toContain("2200-3200 字")
     }

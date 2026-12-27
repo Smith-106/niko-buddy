@@ -115,6 +115,10 @@ describe("prompt-overrides-store descriptors & normalization", () => {
     ).toContain("TARGET_CHAPTER_NUMBER: 3")
     expect(isPromptOverrideId("nonExistentPrompt")).toBe(false)
     expect(getPromptOverrideDescriptor("nonExistentPrompt")).toBeUndefined()
+    const draftDescriptor = getPromptOverrideDescriptor("deepChapterDraft")
+    expect(draftDescriptor?.variables.find((v) => v.name === "draftMaxChars")?.description).toContain("推荐参考")
+    expect(draftDescriptor?.defaultTemplate).toContain("非硬性上限")
+    expect(draftDescriptor?.defaultTemplate).not.toContain("最多 {{draftMaxChars}} 字")
   })
 
   it("classifies 8 active vs 4 legacy descriptors with clear migration notes", () => {

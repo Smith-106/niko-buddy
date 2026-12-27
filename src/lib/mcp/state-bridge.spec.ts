@@ -3333,9 +3333,21 @@ describe("W6 split coverage — state-bridge-rules planning snapshot", () => {
       },
     )
     const planning = snap.planning as {
+      chapterLengthPolicy: {
+        mode: string
+        enforceUpperCap: boolean
+        underMinSeverity: string
+        overDraftMaxSeverity: string
+      }
       storyCompass: { endingDirection: string; openThreads: string[]; finalVolumeNumber?: number }
       activeForeshadowings: Array<{ id: string; name: string; status: string; plantedChapter: number }>
     }
+    expect(planning.chapterLengthPolicy).toMatchObject({
+      mode: "recommended_reference",
+      enforceUpperCap: false,
+      underMinSeverity: "warning",
+      overDraftMaxSeverity: "info",
+    })
     expect(planning.storyCompass.endingDirection).toBe("终战凯旋")
     expect(planning.storyCompass.openThreads).toEqual(["玉佩之谜"])
     expect(planning.storyCompass.finalVolumeNumber).toBe(4)

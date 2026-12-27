@@ -15,13 +15,14 @@
  */
 
 import { loadSubplotBoard } from "@/lib/novel/canon"
-import { listChapterDrafts } from "@/lib/novel/chapter"
+import { isDraftChapterFile, listChapterDrafts, listSnapshots } from "@/lib/novel/chapter"
 import { loadEmotionLedger, loadEmotionalArcs } from "@/lib/novel/character"
-import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { collectReadyDraftGapStats, evaluateFormalMemoryGapWarning, loadNovelSessionStatus, type FormalMemoryGapWarning } from "@/lib/novel/control-plane"
 import { loadOutlineModel } from "@/lib/novel/director"
 import { loadForeshadowingTracker } from "@/lib/novel/memory"
 import { runContinuityMechanicalPreflight } from "@/lib/novel/review"
 import { listScopeFiles } from "@/lib/novel/tools"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   assertProjectPath,
   READ_ONLY_META,
@@ -231,6 +232,69 @@ async function collectAuditLongformSections(params: {
   return sections
 }
 
+async function safeAuditGapRead<T>(
+  label: string,
+  fn: () => Promise<T>,
+  fallback: T,
+): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    logger.warn("mcp:audit-longform-health", label, { error: toErrorMessage(err) })
+    return fallback
+  }
+}
+
+async function computeAuditMemoryGapWarning(params: {
+  projectPath: string
+  wanted: ReadonlySet<LongformHealthSection>
+  explicitCurrentChapter: number | undefined
+  loaded: Awaited<ReturnType<typeof loadHealthSources>>
+  depsOverrides?: Partial<AuditLongformHealthDeps>
+  buckets: HealthTriggerBuckets
+}): Promise<FormalMemoryGapWarning | null> {
+  const { projectPath, wanted, explicitCurrentChapter, loaded, depsOverrides, buckets } = params
+  if (!wanted.has("drafts") && explicitCurrentChapter !== undefined) return null
+  const readyStats = collectReadyDraftGapStats(loaded.drafts, loaded.sessionStatus)
+  if (readyStats.readyDraftCount < 2) return null
+
+  let finalChapterCount = 0
+  if (explicitCurrentChapter === undefined) {
+    finalChapterCount = loaded.chapters.filter((ch) => !isDraftChapterFile(ch.name)).length
+  } else if (depsOverrides?.listChapters) {
+    const chs = await safeAuditGapRead("listChapters for memory gap", () => depsOverrides.listChapters!(projectPath), [])
+    finalChapterCount = chs.filter((ch) => !isDraftChapterFile(ch.name)).length
+  } else {
+    return null
+  }
+
+  const snapshotCount = depsOverrides?.listSnapshots
+    ? await safeAuditGapRead(
+        "listSnapshots override for memory gap",
+        async () => (await depsOverrides.listSnapshots!(projectPath)).length,
+        null,
+      )
+    : await safeAuditGapRead(
+        "listSnapshots for memory gap",
+        async () => (await listSnapshots(projectPath)).length,
+        null,
+      )
+  const arcBeatCount = wanted.has("emotion") ? loaded.emotionalArcs.beats.length : null
+  const warning = evaluateFormalMemoryGapWarning({
+    readyDraftCount: readyStats.readyDraftCount,
+    finalChapterCount,
+    snapshotCount,
+    arcBeatCount,
+    maxReadyChapterNumber: readyStats.maxReadyChapterNumber,
+  })
+  if (warning) {
+    buckets.p1Triggers.push(
+      `P1:formal_memory_gap(ready=${warning.readyDraftCount},final=${warning.finalChapterCount})`,
+    )
+  }
+  return warning
+}
+
 export async function runAuditLongformHealth(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -297,6 +361,15 @@ export async function runAuditLongformHealth(
     preflightDegraded,
   })
 
+  const memoryGapWarning = await computeAuditMemoryGapWarning({
+    projectPath,
+    wanted,
+    explicitCurrentChapter: parsed.explicitCurrentChapter,
+    loaded,
+    depsOverrides,
+    buckets,
+  })
+
   const degradedTriggers = buckets.degradedSignals.length > 0
     ? [`degraded_sources(${buckets.degradedSignals.length})`]
     : []
@@ -328,6 +401,7 @@ export async function runAuditLongformHealth(
     includeDetails: parsed.includeDetails,
     emotionBreakerThreshold: parsed.emotionBreakerThreshold,
     sections,
+    memoryGapWarning,
     degradedSignals: buckets.degradedSignals,
     meta: READ_ONLY_META,
   }

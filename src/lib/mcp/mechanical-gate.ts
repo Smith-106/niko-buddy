@@ -905,20 +905,20 @@ function collectMechanicalAvoidAndLengthSignals(
     p1ReviewResults.push({
       severity: "warning",
       type: "style",
-      message: `章节字数低于下限：当前 ${nonWhitespaceChars} 字，下限 ${lengthSpec.minChars} 字（目标 ${lengthSpec.targetChars} 字）`,
+      message: `章节字数低于下限：当前 ${nonWhitespaceChars} 字，下限 ${lengthSpec.minChars} 字（目标参考 ${lengthSpec.targetChars} 字）`,
       evidence: `nonWhitespaceChars=${nonWhitespaceChars}, minChars=${lengthSpec.minChars}, targetChars=${lengthSpec.targetChars}`,
       relatedMemory: "",
-      suggestion: `建议补充有效情节细节至 ${lengthSpec.minChars}–${lengthSpec.draftMaxChars} 字区间`,
+      suggestion: `建议补充完整情节推进（至少达到 ${lengthSpec.minChars} 字；目标参考约 ${lengthSpec.targetChars} 字，非硬性上限），避免正文明显过短未写完。`,
     })
   } else if (nonWhitespaceChars > lengthSpec.draftMaxChars) {
     lengthStatus = "over_draft_max"
     p1ReviewResults.push({
-      severity: "warning",
+      severity: "info",
       type: "style",
-      message: `章节字数超出初稿上限：当前 ${nonWhitespaceChars} 字，上限 ${lengthSpec.draftMaxChars} 字（目标 ${lengthSpec.targetChars} 字）`,
+      message: `章节字数（${nonWhitespaceChars} 字）高于推荐参考区间上沿（推荐参考 ${lengthSpec.targetChars} 字 / 参考上沿 ${lengthSpec.draftMaxChars} 字，非硬性上限）`,
       evidence: `nonWhitespaceChars=${nonWhitespaceChars}, draftMaxChars=${lengthSpec.draftMaxChars}, targetChars=${lengthSpec.targetChars}`,
       relatedMemory: "",
-      suggestion: `建议压缩冗余铺陈或拆章，使单章保持在 ${lengthSpec.minChars}–${lengthSpec.draftMaxChars} 字区间`,
+      suggestion: "此项仅为推荐参考字数提示、非硬性上限，不计入 P1 告警也不阻断门控；若剧情饱满且节奏成立可直接保留，严禁为凑/压字数删改有效剧情。",
     })
   }
 

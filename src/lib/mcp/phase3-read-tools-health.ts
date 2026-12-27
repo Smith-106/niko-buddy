@@ -28,6 +28,7 @@ import type {
   ChaseDebt,
   ChaseDebtStatus,
   ChaseDebtType,
+  FormalMemoryGapWarning,
   NovelSessionStatus,
 } from "@/lib/novel/control-plane"
 import { flattenOutlineChapters, type OutlineModel } from "@/lib/novel/director"
@@ -208,6 +209,7 @@ export interface AuditLongformHealthResult {
     drafts?: DraftsHealthSummary
     canonRisk?: CanonRiskHealthSummary
   }
+  memoryGapWarning: FormalMemoryGapWarning | null
   degradedSignals: LongformDegradedSignal[]
   meta: typeof READ_ONLY_META
 }
@@ -220,6 +222,7 @@ export interface AuditLongformHealthDeps {
   loadEmotionalArcs: (projectPath: string) => Promise<EmotionalArcStore>
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  listSnapshots?: (projectPath: string) => Promise<Array<{ chapterNumber: number }>>
   loadOutlineModel: (projectPath: string) => Promise<{ model: OutlineModel | null }>
   runContinuityPreflight: (
     projectPath: string,

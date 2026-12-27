@@ -12,10 +12,19 @@ import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
-import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
-import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
+import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus } from "@/lib/novel/control-plane"
+import { evaluateChapterConvergenceFromStatus, resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
+import {
+  appendConvergenceHintToWorkflowHint,
+  type DraftConvergenceHint,
+  type DraftRecommendedAction,
+} from "./draft-convergence-helpers"
+import {
+  assessWorkflowNextConcurrency,
+  type SameChapterConcurrencyWarning,
+} from "./draft-concurrency-helpers"
 import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
-import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
+import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadFrameworks, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type StoryFramework, type VolumeMeta } from "@/lib/novel/director"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -45,6 +54,7 @@ export interface WorkflowNextDeps {
   loadSegmentSummaries?: (projectPath: string) => Promise<SegmentSummaries>
   loadStoryCompass?: (projectPath: string) => Promise<StoryCompass | null>
   getChapterVolumes?: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
+  loadFrameworks?: (projectPath: string) => Promise<StoryFramework[]>
 }
 
 export interface WorkflowNextResult {
@@ -64,6 +74,14 @@ export interface WorkflowNextResult {
   recommendedProfile: RecommendedMcpProfile
   recommendedTools: string[]
   requiresHumanAccept: boolean
+  convergenceHint: DraftConvergenceHint | null
+  recommendedAction: DraftRecommendedAction
+  activeDraftSha256: string | null
+  activeDraftCreatedAt: number | null
+  sameChapterActiveDraftCount: number
+  concurrencyWarning: SameChapterConcurrencyWarning | null
+  lookaheadSaturated: boolean
+  lookaheadStatus: SimulationLookaheadStatus
   workflowHint: string
   controlState: RouteControlState
   summary: {
@@ -542,7 +560,7 @@ async function loadWorkflowNextStage2State(
   projectPath: string,
   completedChapters: number,
   lastCompletedChapter: number,
-  deps: Required<WorkflowNextDeps>,
+  deps: Required<Omit<WorkflowNextDeps, "loadFrameworks">>,
   depsOverrides?: Partial<WorkflowNextDeps>,
 ) {
   // 规划期（0 章无草稿）：仅加载导演态、世界蓝图、大纲模型与项目快照（跳过弧末摘要/指南针/卷元数据）。
@@ -604,7 +622,7 @@ async function loadWorkflowNextProjectState(
   parsed: { explicitTargetChapter?: number; explicitDraftId?: string },
   depsOverrides?: Partial<WorkflowNextDeps>,
 ) {
-  const deps: Required<WorkflowNextDeps> = {
+  const deps: Required<Omit<WorkflowNextDeps, "loadFrameworks">> = {
     loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
     listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
@@ -943,6 +961,86 @@ async function resolveActiveDraftRoundState(
   return { primaryMatchesActiveDraft, externalDraftState, revisionRound, fuseEval }
 }
 
+async function computeWorkflowNextWaveDSignals(params: {
+  projectPath: string
+  activeDraft?: ChapterDraft
+  activeDrafts: readonly ChapterDraft[]
+  status: NovelSessionStatus | null
+  resolvedDraftStatus: NovelDraftStatus | null
+  gates: RouteGates
+  hardFuseTripped: boolean
+  latestFormalChapter: number
+  depsOverrides?: Partial<WorkflowNextDeps>
+  baseHint: string
+}) {
+  const targetKey = params.activeDraft
+    ? externalDraftTargetKey(params.projectPath, params.activeDraft.chapterName)
+    : undefined
+  const convergence = evaluateChapterConvergenceFromStatus({
+    status: params.status,
+    targetKey,
+    partial: params.activeDraft?.partial === true,
+    p0Passed: params.gates.consistency === "pass",
+    p1Passed: params.gates.anti_ai === "pass",
+    qualityGate: params.gates.quality,
+    readyStatusConfirmed: params.resolvedDraftStatus === "ready",
+    fuseBlocked: params.hardFuseTripped,
+  })
+  const concurrency = await assessWorkflowNextConcurrency({
+    projectPath: params.projectPath,
+    activeDraft: params.activeDraft,
+    activeDrafts: params.activeDrafts,
+  })
+  const fwLoader = params.depsOverrides?.loadFrameworks ?? loadFrameworks
+  const frameworks = await readOptionalWorkflowDep("loadFrameworks", fwLoader(params.projectPath), [] as StoryFramework[])
+  const lookaheadStatus = evaluateSimulationLookahead({
+    frameworks,
+    latestFormalChapter: params.latestFormalChapter,
+    threshold: DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD,
+  })
+  let workflowHint = appendConvergenceHintToWorkflowHint(params.baseHint, convergence)
+  if (concurrency.concurrencyWarning) {
+    workflowHint = `${workflowHint}【并发预警】${concurrency.concurrencyWarning.message}`
+  }
+  if (lookaheadStatus.lookaheadSaturated && lookaheadStatus.warning) {
+    workflowHint = `${workflowHint}【造卡节流】${lookaheadStatus.warning}`
+  }
+  return { convergence, concurrency, lookaheadStatus, workflowHint }
+}
+
+function buildWorkflowNextResult(p: {
+  projectPath: string; targetChapter: number; activeDraftId: string | null; revisionRound: number
+  fuseEval: Awaited<ReturnType<typeof resolveWorkflowNextFuse>>; hardFuseTripped: boolean
+  instruction: RouteInstruction; failedGate: (typeof GATE_PRIORITY)[number] | undefined
+  recommendedProfile: RecommendedMcpProfile; recommendedTools: string[]; requiresHumanAccept: boolean
+  waveD: Awaited<ReturnType<typeof computeWorkflowNextWaveDSignals>>; controlState: RouteControlState
+  completedChapters: number; activeDraftCount: number; status: NovelSessionStatus | null
+  draftStatus: NovelDraftStatus | null
+}): WorkflowNextResult {
+  const { fuseEval, waveD, status } = p
+  return {
+    projectPath: p.projectPath, targetChapter: p.targetChapter, activeDraftId: p.activeDraftId,
+    revisionRound: p.revisionRound, hardFuseLimit: fuseEval.effectiveLimit, baseFuseLimit: fuseEval.baseLimit,
+    fuseExtensionRounds: fuseEval.extensionRounds, revisionTrajectory: fuseEval.trajectory,
+    arbiterConsultLimit: ARBITER_CONSULT_LIMIT, hardFuseTripped: p.hardFuseTripped, instruction: p.instruction,
+    firstFailedGate: p.failedGate ?? null, gatePriority: [...GATE_PRIORITY],
+    recommendedProfile: p.recommendedProfile, recommendedTools: p.recommendedTools,
+    requiresHumanAccept: p.requiresHumanAccept,
+    convergenceHint: waveD.convergence.convergenceHint, recommendedAction: waveD.convergence.recommendedAction,
+    activeDraftSha256: waveD.concurrency.activeDraftSha256,
+    activeDraftCreatedAt: waveD.concurrency.activeDraftCreatedAt,
+    sameChapterActiveDraftCount: waveD.concurrency.sameChapterActiveDraftCount,
+    concurrencyWarning: waveD.concurrency.concurrencyWarning,
+    lookaheadSaturated: waveD.lookaheadStatus.lookaheadSaturated, lookaheadStatus: waveD.lookaheadStatus,
+    workflowHint: waveD.workflowHint, controlState: p.controlState,
+    summary: {
+      formalChapterCount: p.completedChapters, activeDraftCount: p.activeDraftCount,
+      hasSessionStatus: status !== null, sessionStatus: status?.status ?? null, draftStatus: p.draftStatus,
+    },
+    meta: { readOnly: true, llmCalls: 0, diskWrites: 0 },
+  }
+}
+
 export async function runWorkflowNext(
   projectPath: string,
   params: Record<string, unknown> = {},
@@ -1034,44 +1132,43 @@ export async function runWorkflowNext(
   const recommendedTools = resolveRecommendedTools(instruction)
   const requiresHumanAccept =
     instruction.action === "judge" || instruction.action === "arbitrate"
-  const workflowHint = buildWorkflowNextHint({
+  const baseWorkflowHint = buildWorkflowNextHint({
     instruction,
     activeDraftId: activeDraft?.id ?? null,
     activeDraftPartial: activeDraft?.partial === true,
     targetChapter,
     firstFailedGate: failedGate ?? null,
   })
+  const waveD = await computeWorkflowNextWaveDSignals({
+    projectPath,
+    activeDraft,
+    activeDrafts,
+    status,
+    resolvedDraftStatus: stageAndGates.resolvedDraftStatus,
+    gates: controlState.gates,
+    hardFuseTripped,
+    latestFormalChapter: lastCompletedChapter,
+    depsOverrides,
+    baseHint: baseWorkflowHint,
+  })
 
-  return {
+  return buildWorkflowNextResult({
     projectPath,
     targetChapter,
     activeDraftId: activeDraft?.id ?? null,
     revisionRound,
-    hardFuseLimit: fuseEval.effectiveLimit,
-    baseFuseLimit: fuseEval.baseLimit,
-    fuseExtensionRounds: fuseEval.extensionRounds,
-    revisionTrajectory: fuseEval.trajectory,
-    arbiterConsultLimit: ARBITER_CONSULT_LIMIT,
+    fuseEval,
     hardFuseTripped,
     instruction,
-    firstFailedGate: failedGate ?? null,
-    gatePriority: [...GATE_PRIORITY],
+    failedGate,
     recommendedProfile,
     recommendedTools,
     requiresHumanAccept,
-    workflowHint,
+    waveD,
     controlState,
-    summary: {
-      formalChapterCount: completedChapters,
-      activeDraftCount: activeDrafts.length,
-      hasSessionStatus: status !== null,
-      sessionStatus: status?.status ?? null,
-      draftStatus: stageAndGates.resolvedDraftStatus,
-    },
-    meta: {
-      readOnly: true,
-      llmCalls: 0,
-      diskWrites: 0,
-    },
-  }
+    completedChapters,
+    activeDraftCount: activeDrafts.length,
+    status,
+    draftStatus: stageAndGates.resolvedDraftStatus,
+  })
 }

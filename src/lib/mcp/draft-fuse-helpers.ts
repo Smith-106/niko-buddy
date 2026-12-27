@@ -18,6 +18,12 @@ import {
   type RevisionFuseEvaluation,
 } from "@/lib/novel/control-plane"
 
+import {
+  evaluateDraftConvergence,
+  type DraftConvergenceAssessment,
+  type DraftConvergenceInput,
+} from "./draft-convergence-helpers"
+
 export interface ResolveChapterFuseOptions {
   projectPath: string
   targetKey: string
@@ -64,5 +70,28 @@ export async function resolveChapterFuseEvaluation(
     extensionRounds,
     history,
     stagnationWindow,
+  })
+}
+
+export interface EvaluateChapterConvergenceFromStatusOptions
+  extends Omit<DraftConvergenceInput, "history" | "overallScore"> {
+  status: NovelSessionStatus | null
+  targetKey?: string
+  overallScore?: number | null
+}
+
+/** 结合 `.novel/status.json` 既有审阅轨迹计算 Wave D 收敛提示（零额外 I/O）。 */
+export function evaluateChapterConvergenceFromStatus(
+  options: EvaluateChapterConvergenceFromStatusOptions,
+): DraftConvergenceAssessment {
+  const history = options.targetKey
+    ? getExternalDraftReviewHistory(options.status, options.targetKey)
+    : []
+  const latestHistoryScore =
+    history.length > 0 ? (history[history.length - 1]?.overallScore ?? null) : null
+  return evaluateDraftConvergence({
+    ...options,
+    overallScore: options.overallScore !== undefined ? options.overallScore : latestHistoryScore,
+    history,
   })
 }

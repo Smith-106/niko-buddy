@@ -1150,7 +1150,7 @@ describe("prompt-overrides.json 深章阶段2/3覆写消费与 digest 联动", (
       expect(draftPromptText.startsWith(stablePrefix)).toBe(true)
       expect(draftPromptText).toContain("【初稿覆写】目标章节：第3章|req=写第3章：雨夜旧屋|brief=")
       expect(expansionPromptText.startsWith(stablePrefix)).toBe(true)
-      expect(expansionPromptText).toContain(`【扩写覆写】目标章节：第3章|目标约 3000 字；低于 2200 字视为正文初稿未完成。|短稿=${shortDraft}`)
+      expect(expansionPromptText).toContain(`【扩写覆写】目标章节：第3章|目标参考约 3000 字（参考上沿 3500 字，仅为推荐参考值、非硬性上限，严禁为凑/压字数删改有效剧情）；低于 2200 字视为正文初稿明显过短未写完。|短稿=${shortDraft}`)
 
       for (const msgs of overrideMessages) {
         const content = msgs[0]?.content

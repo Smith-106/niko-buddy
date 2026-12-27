@@ -1823,5 +1823,36 @@ describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
     const defaultOptReport = await archiveStaleChapterDrafts("C:/book", undefined, deps)
     expect(defaultOptReport.archivedIds).toContain("d_tie_none")
     expect(defaultOptReport.keptIds).toContain("d_tie_round2")
+    expect(defaultOptReport.auditRecords.length).toBeGreaterThanOrEqual(1)
+    expect(defaultOptReport.auditLogPath).toContain("archive-audit.jsonl")
+    expect(files.get(defaultOptReport.auditLogPath!)).toContain('"draftId":"d_tie_none"')
+  })
+
+  it("Wave D: archiveStaleChapterDrafts never archives latest ready final draft even if newer unreviewed draft exists", async () => {
+    const { files, deps } = memoryDeps()
+    files.set(
+      "C:/book/.qm-drafts/d_unrev_old.md",
+      "---\ndraft_id: d_unrev_old\nchapter_name: 第05章\nstatus: draft\ncreated_at: 100\n---\n\n旧未审",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_ready_latest.md",
+      "---\ndraft_id: d_ready_latest\nchapter_name: 第05章\nstatus: draft\ncreated_at: 200\nadoption_gate: passed\n---\n\n最新终稿",
+    )
+    files.set(
+      "C:/book/.qm-drafts/d_wip_new.md",
+      "---\ndraft_id: d_wip_new\nchapter_name: 第05章\nstatus: draft\ncreated_at: 300\n---\n\n在写新稿",
+    )
+    const report = await archiveStaleChapterDrafts(
+      "C:/book",
+      { keepLatestPerChapter: 1, readyDraftIds: new Set(["d_ready_latest"]), actor: "ui:draft-dock" },
+      deps,
+    )
+    expect(report.protectedReadyIds).toEqual(["d_ready_latest"])
+    expect(report.keptIds).toContain("d_ready_latest")
+    expect(report.keptIds).toContain("d_wip_new")
+    expect(report.archivedIds).toEqual(["d_unrev_old"])
+    expect(files.get("C:/book/.qm-drafts/d_ready_latest.md")).toContain("status: draft")
+    expect(files.get("C:/book/.qm-drafts/d_unrev_old.md")).toContain("status: failed")
+    expect(report.auditRecords[0]?.reason).toBe("early_unreviewed_superseded_by_ready")
   })
 })

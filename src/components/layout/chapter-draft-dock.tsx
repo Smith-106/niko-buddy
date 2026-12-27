@@ -17,6 +17,8 @@ import { StagedSnapshotsPanel } from "@/components/novel/staged-snapshots-panel"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
 import { DraftDockFuseExtendButton, DraftDockHeaderArchiveButton } from "./chapter-draft-dock-fuse-actions"
 import { ChapterDraftDockBatchAccept } from "./chapter-draft-dock-batch-accept"
+import { ChapterDraftDockMemoryGapWarning, useDraftDockMemoryGapProbe } from "./chapter-draft-dock-memory-gap"
+import type { FormalMemoryGapWarning } from "@/lib/novel/control-plane"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
   passed: "mainControl.draftGateBadgePassed",
@@ -141,6 +143,8 @@ export interface ChapterDraftDockProps {
   readonly onRejectPendingWrite?: (step: MainControlStep) => Promise<{ ok: boolean; message?: string } | void> | void
   /** 外部容器（如 ACP 抽屉）已独立挂载 StagedSnapshotsPanel 时隐藏内部重复面板。 */
   readonly hideStagedSnapshots?: boolean
+  /** Wave D：可选外部注入正式记忆断层预警（缺省由组件按需探测）。 */
+  readonly memoryGapWarning?: FormalMemoryGapWarning | null
 }
 
 interface PendingAdopt {
@@ -771,6 +775,7 @@ export function ChapterDraftDock({
   onOpenExtractSettings, onOpenSnapshotIngest, onRunInlineGenerate, onRunInlineGateReview,
   pendingApprovals = [], busyApprovalCallId = null, onApprovePendingWrite, onRejectPendingWrite,
   hideStagedSnapshots = false,
+  memoryGapWarning: memoryGapWarningProp,
   listDrafts = listChapterDrafts, acceptDraft = acceptChapterDraft, discardDraft = discardChapterDraft,
   readTargetFile = readFile, adoptAndIngest, pathExists = fileExists,
 }: ChapterDraftDockProps) {
@@ -780,6 +785,13 @@ export function ChapterDraftDock({
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const state = useChapterDraftDockState(projectPath, listDrafts, dataVersion, t)
+  const memoryGapProbe = useDraftDockMemoryGapProbe(
+    projectPath,
+    state.drafts,
+    dataVersion,
+    Boolean(projectPath) && listDrafts === listChapterDrafts && memoryGapWarningProp === undefined,
+  )
+  const effectiveMemoryGapWarning = memoryGapWarningProp !== undefined ? memoryGapWarningProp : memoryGapProbe.warning
   const effectiveBusyApprovalCallId = busyApprovalCallId ?? state.localBusyApprovalId
   const inlineActions = useDraftDockInlineActions({
     state, effectiveBusyApprovalCallId, onRunInlineGenerate, onRunInlineGateReview,
@@ -817,6 +829,8 @@ export function ChapterDraftDock({
           <DraftDockHeaderArchiveButton
             projectPath={projectPath}
             drafts={state.drafts}
+            readyDraftIds={memoryGapProbe.readyDraftIds}
+            formalChapterNumbers={memoryGapProbe.formalChapterNumbers}
             t={t}
             onDone={(tone, message, shouldReload) => {
               state.setSettled(false); state.setNoteTone(tone); state.setLastIngestStatus(null); state.setNote(message)
@@ -825,6 +839,11 @@ export function ChapterDraftDock({
           />
         </div>
       </div>
+      <ChapterDraftDockMemoryGapWarning
+        warning={effectiveMemoryGapWarning}
+        onOpenMemory={onOpenMemory}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />
       {onRunInlineGenerate ? (
         <DraftDockInlineGenerateBox
           t={t} inlineGoal={state.inlineGoal} generating={state.generating}

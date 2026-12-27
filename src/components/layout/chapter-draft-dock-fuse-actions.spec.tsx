@@ -9,6 +9,7 @@ import type { ChapterDraft } from "@/lib/novel/control-plane"
 
 const archiveStaleMock = vi.fn()
 const grantExtensionMock = vi.fn()
+const loadStatusMock = vi.fn(async () => null as Record<string, unknown> | null)
 
 vi.mock("@/lib/novel/chapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
@@ -23,6 +24,7 @@ vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   return {
     ...actual,
     grantExternalDraftFuseExtension: (...args: unknown[]) => grantExtensionMock(...args),
+    loadNovelSessionStatus: () => loadStatusMock(),
   }
 })
 
@@ -48,6 +50,7 @@ afterEach(() => {
   cleanup()
   archiveStaleMock.mockReset()
   grantExtensionMock.mockReset()
+  loadStatusMock.mockReset().mockResolvedValue(null)
 })
 
 describe("chapter-draft-dock-fuse-actions", () => {
@@ -103,6 +106,11 @@ describe("chapter-draft-dock-fuse-actions", () => {
     const onDone = vi.fn()
     const { rerender } = render(
       <DraftDockFuseExtendButton projectPath="C:/book" draft={{ ...baseDraft, status: "saved", revisionRound: 6 }} t={t} onDone={onDone} />,
+    )
+    expect(screen.queryByTestId("chapter-draft-extend-fuse-d1")).toBeNull()
+
+    rerender(
+      <DraftDockFuseExtendButton projectPath="C:/book" draft={baseDraft} t={t} onDone={onDone} />,
     )
     expect(screen.queryByTestId("chapter-draft-extend-fuse-d1")).toBeNull()
 
@@ -164,7 +172,7 @@ describe("chapter-draft-dock-fuse-actions", () => {
     fireEvent.click(archiveBtn)
     fireEvent.click(archiveBtn)
     expect(archiveBtn.textContent).toBe("workspace.draftDock.archiveStaleBusy")
-    expect(archiveStaleMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(archiveStaleMock).toHaveBeenCalledTimes(1))
     resolveArchive({ archivedIds: ["d1"] })
     await waitFor(() => expect(archiveStaleMock).toHaveBeenCalledTimes(1))
 
@@ -175,5 +183,68 @@ describe("chapter-draft-dock-fuse-actions", () => {
     expect(grantExtensionMock).toHaveBeenCalledTimes(1)
     resolveExtend()
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(2))
+  })
+
+  it("merges status.json ready draft IDs before archiving and tolerates loadNovelSessionStatus error", async () => {
+    const onDone = vi.fn()
+    loadStatusMock.mockResolvedValueOnce({
+      draft: { draft_id: "d1", draft_status: "ready" },
+      external_draft_states: { d2: { draft_status: "ready" } },
+    })
+    archiveStaleMock.mockResolvedValueOnce({ archivedIds: [] })
+    render(
+      <DraftDockHeaderArchiveButton
+        projectPath="C:/book"
+        drafts={[baseDraft, { ...baseDraft, id: "d2", createdAt: 2 }]}
+        t={t}
+        onDone={onDone}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("chapter-draft-archive-stale"))
+    await waitFor(() => expect(archiveStaleMock).toHaveBeenCalledTimes(1))
+    expect(archiveStaleMock).toHaveBeenCalledWith(
+      "C:/book",
+      expect.objectContaining({
+        readyDraftIds: new Set(["d1", "d2"]),
+        actor: "ui:draft-dock",
+      }),
+    )
+
+    loadStatusMock.mockResolvedValueOnce({
+      draft: { draft_status: "ready" },
+      external_draft_states: { d3: { draft_status: "draft" } },
+    })
+    archiveStaleMock.mockResolvedValueOnce({ archivedIds: [] })
+    fireEvent.click(screen.getByTestId("chapter-draft-archive-stale"))
+    await waitFor(() => expect(archiveStaleMock).toHaveBeenCalledTimes(2))
+
+    loadStatusMock.mockRejectedValueOnce(new Error("status boom"))
+    archiveStaleMock.mockResolvedValueOnce({ archivedIds: ["d1"] })
+    fireEvent.click(screen.getByTestId("chapter-draft-archive-stale"))
+    await waitFor(() => expect(archiveStaleMock).toHaveBeenCalledTimes(3))
+
+    cleanup()
+    archiveStaleMock.mockResolvedValueOnce({ archivedIds: ["d1"] })
+    render(
+      <DraftDockHeaderArchiveButton
+        projectPath="C:/book"
+        drafts={[baseDraft, { ...baseDraft, id: "d2", createdAt: 2 }]}
+        readyDraftIds={new Set(["d2"])}
+        formalChapterNumbers={new Set([1])}
+        t={t}
+        onDone={onDone}
+      />,
+    )
+    fireEvent.click(screen.getByTestId("chapter-draft-archive-stale"))
+    await waitFor(() =>
+      expect(archiveStaleMock).toHaveBeenLastCalledWith(
+        "C:/book",
+        expect.objectContaining({
+          readyDraftIds: new Set(["d2"]),
+          formalChapterNumbers: new Set([1]),
+          archiveUnreviewedForFormalChapters: true,
+        }),
+      ),
+    )
   })
 })

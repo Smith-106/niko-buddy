@@ -16,6 +16,10 @@ import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
+  assessDraftPatchConcurrency,
+  type SameChapterConcurrencyWarning,
+} from "./draft-concurrency-helpers"
+import {
   DRAFT_ID_PATTERN,
   SHA256_HEX_PATTERN,
   assertObjectParams,
@@ -60,6 +64,7 @@ export interface DraftPatchResult {
   deltaChars: number
   editsApplied: number
   note: string | null
+  concurrencyWarning: SameChapterConcurrencyWarning | null
   workflowHint: string
 }
 
@@ -329,10 +334,16 @@ async function loadPatchParentDraft(
     listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
     readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   },
-): Promise<{ parent: ChapterDraft; targetKey: string }> {
-  const parent = deps.readDraft
-    ? await deps.readDraft(projectPath, draftId)
-    : (await deps.listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
+): Promise<{ parent: ChapterDraft; targetKey: string; preloadedDrafts?: ChapterDraft[] }> {
+  let parent: ChapterDraft | null = null
+  let preloadedDrafts: ChapterDraft[] | undefined
+  if (deps.readDraft) {
+    parent = await deps.readDraft(projectPath, draftId)
+  } else {
+    const listed = await deps.listDrafts(projectPath)
+    preloadedDrafts = Array.isArray(listed) ? listed : []
+    parent = preloadedDrafts.find((d) => d.id === draftId) ?? null
+  }
   if (!parent) throw new Error(`找不到草稿：${draftId}`)
   if (parent.status !== "draft") {
     throw new Error(
@@ -340,7 +351,24 @@ async function loadPatchParentDraft(
     )
   }
   const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
-  return { parent, targetKey }
+  return { parent, targetKey, ...(preloadedDrafts !== undefined ? { preloadedDrafts } : {}) }
+}
+
+async function loadDraftsForPatchConcurrency(
+  projectPath: string,
+  preloadedDrafts: ChapterDraft[] | undefined,
+  listDrafts: (projectPath: string) => Promise<ChapterDraft[]>,
+): Promise<ChapterDraft[]> {
+  if (preloadedDrafts !== undefined) return preloadedDrafts
+  try {
+    const res = await listDrafts(projectPath)
+    return Array.isArray(res) ? res : []
+  } catch (err) {
+    logger.warn("workflow-draft-tools", "draft.patch concurrency list fallback", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
 }
 
 async function verifyPatchFuseAndChecksum(
@@ -424,7 +452,7 @@ export async function runDraftPatch(
   // 并在内层获取章节目标锁 draft-target（严格顺序 draft -> draft-target -> session-status，无死锁），
   // 确保多 Subagent 并发调用 chapter.write 与 draft.patch 时修订轮次计数与硬熔断严格串行。
   return withProjectLock(`draft:${pp}/${DRAFTS_DIR}/${draftId}.md`, async () => {
-    const { parent, targetKey } = await loadPatchParentDraft(projectPath, draftId, deps)
+    const { parent, targetKey, preloadedDrafts } = await loadPatchParentDraft(projectPath, draftId, deps)
 
     return withProjectLock(`draft-target:${pp}:${targetKey}`, async () => {
       // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
@@ -436,6 +464,21 @@ export async function runDraftPatch(
         expectedSha256,
         deps.loadStatus,
       )
+
+      const allDraftsForConcurrency = await loadDraftsForPatchConcurrency(
+        projectPath,
+        preloadedDrafts,
+        deps.listDrafts,
+      )
+      const concurrencyWarning = await assessDraftPatchConcurrency({
+        projectPath,
+        targetKey,
+        parent,
+        drafts: allDraftsForConcurrency,
+      })
+      const concurrencySuffix = concurrencyWarning
+        ? `（并发预警：${concurrencyWarning.message}）`
+        : ""
 
       const nextContent = applyDeterministicDraftPatch(parent.content, edits)
       const nextRound = prevRound + 1
@@ -495,7 +538,8 @@ export async function runDraftPatch(
         deltaChars: nextContent.length - parent.content.length,
         editsApplied: edits.length,
         note,
-        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
+        concurrencyWarning,
+        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${fuseEval.effectiveLimit} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。${concurrencySuffix}`,
       }
     })
   })

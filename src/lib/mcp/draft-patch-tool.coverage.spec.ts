@@ -266,4 +266,40 @@ describe("draft-patch-tool — 确定性补丁边界、状态守卫与降级覆�
       ),
     ).rejects.toThrow(/HARD_FUSE_STATUS_SYNC_FAILED/)
   })
+
+  it("Wave D: 派生自非最新活跃草稿时返回 STALE_BASE_DRAFT 并发预警", async () => {
+    const older = makeDraft({ id: "d_older", createdAt: 1000 })
+    const newer = makeDraft({ id: "d_newer", createdAt: 5000, content: "newer content" })
+    const sha = await computeCheckpointDigest(older.content)
+    const res = await runDraftPatch(
+      "/proj",
+      { draftId: older.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+      makeDeps([older, newer]),
+    )
+    expect(res.concurrencyWarning?.code).toBe("STALE_BASE_DRAFT")
+    expect(res.concurrencyWarning?.latestDraftId).toBe("d_newer")
+    expect(res.workflowHint).toContain("并发预警")
+
+    const listFailRes = await runDraftPatch(
+      "/proj",
+      { draftId: older.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+      makeDeps([older], {
+        readDraft: async () => older,
+        listDrafts: async () => {
+          throw new Error("list failed")
+        },
+      }),
+    )
+    expect(listFailRes.concurrencyWarning).toBeNull()
+
+    const listUndefRes = await runDraftPatch(
+      "/proj",
+      { draftId: older.id, expectedSha256: sha, edits: [{ find: "beta", replace: "BETA" }] },
+      makeDeps([older], {
+        readDraft: async () => older,
+        listDrafts: async () => undefined as never,
+      }),
+    )
+    expect(listUndefRes.concurrencyWarning).toBeNull()
+  })
 })

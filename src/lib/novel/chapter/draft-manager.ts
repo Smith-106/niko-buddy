@@ -934,59 +934,83 @@ export async function recordDraftAdoptionGate(
   })
 }
 
+import {
+  appendStaleDraftArchiveAuditLog,
+  classifyStaleChapterDrafts,
+  type ArchiveStaleDraftAuditRecord,
+} from "./stale-draft-archive"
+
 export interface ArchiveStaleDraftsReport {
   readonly archivedIds: string[]
   readonly keptIds: string[]
+  readonly protectedReadyIds: string[]
   readonly skippedIds: string[]
+  readonly auditRecords: ArchiveStaleDraftAuditRecord[]
+  readonly auditLogPath?: string
+}
+
+export interface ArchiveStaleDraftsOptions {
+  keepLatestPerChapter?: number
+  targetKey?: string
+  readyDraftIds?: ReadonlySet<string>
+  formalChapterNumbers?: ReadonlySet<number>
+  archiveUnreviewedForFormalChapters?: boolean
+  actor?: string
 }
 
 /**
- * 归档同章旧草稿：按 `externalDraftTargetKey` 分组全部 `status === "draft"` 草稿，
- * 每组保留最新 `keepLatestPerChapter`（默认 1，上限 5）份，其余经 `discardChapterDraft`
- * 原位原子标废为 `status: "failed"`（严禁调用 `deleteFile`）。
+ * 归档同章旧草稿（Wave D 安全增强）：
+ * 1. 每章最新 1 份 ready 终稿永久受保护、绝不被归档或删除；
+ * 2. 其余早期未审或已被更新草稿替代的旧草稿原位原子标废为 `status: "failed"`（严禁调用 `deleteFile`）；
+ * 3. 追加 JSONL 审计记录至 `.qm-drafts/archive-audit.jsonl`。
  */
 export async function archiveStaleChapterDrafts(
   projectPath: string,
-  options?: { keepLatestPerChapter?: number; targetKey?: string },
+  options?: ArchiveStaleDraftsOptions,
   deps: DraftManagerDeps = defaultDeps,
 ): Promise<ArchiveStaleDraftsReport> {
   const root = projectRoot(projectPath)
   if (!root) throw new Error("没有项目，不能归档旧草稿")
-  const rawKeep = options?.keepLatestPerChapter ?? 1
-  const keepCount = Math.max(1, Math.min(5, Number.isFinite(rawKeep) ? Math.floor(rawKeep) : 1))
-  const filterKey = options?.targetKey?.trim() || undefined
 
   const drafts = await listChapterDrafts(projectPath, deps)
-  const groups = new Map<string, ChapterDraft[]>()
-  const skippedIds: string[] = []
-  for (const draft of drafts) {
-    if (draft.status !== "draft") {
-      skippedIds.push(draft.id)
-      continue
-    }
-    const key = externalDraftTargetKey(projectPath, draft.chapterName)
-    if (filterKey && key !== filterKey) {
-      skippedIds.push(draft.id)
-      continue
-    }
-    const bucket = groups.get(key) ?? []
-    bucket.push(draft)
-    groups.set(key, bucket)
-  }
+  const classified = classifyStaleChapterDrafts(projectPath, drafts, options, {
+    getTargetKey: externalDraftTargetKey,
+    getGateStatus: getDraftGateStatus,
+    readChapterNumber: readDraftChapterNumber,
+  })
 
   const archivedIds: string[] = []
-  const keptIds: string[] = []
-  for (const bucket of groups.values()) {
-    const sorted = [...bucket].sort(
-      (a, b) => b.createdAt - a.createdAt || (b.revisionRound ?? 0) - (a.revisionRound ?? 0),
-    )
-    for (const kept of sorted.slice(0, keepCount)) {
-      keptIds.push(kept.id)
-    }
-    for (const stale of sorted.slice(keepCount)) {
-      await discardChapterDraft(projectPath, stale.id, deps)
-      archivedIds.push(stale.id)
-    }
+  const auditRecords: ArchiveStaleDraftAuditRecord[] = []
+  const actor = options?.actor ?? "system:archive_stale"
+  const timestamp = new Date().toISOString()
+
+  for (const item of classified.toArchive) {
+    await discardChapterDraft(projectPath, item.draft.id, deps)
+    archivedIds.push(item.draft.id)
+    auditRecords.push({
+      timestamp,
+      draftId: item.draft.id,
+      chapterName: item.draft.chapterName,
+      targetKey: item.targetKey,
+      previousGateStatus: item.previousGateStatus,
+      reason: item.reason,
+      ...(item.supersededByDraftId ? { supersededByDraftId: item.supersededByDraftId } : {}),
+      actor,
+    })
   }
-  return { archivedIds, keptIds, skippedIds }
+
+  const auditLogPath = await appendStaleDraftArchiveAuditLog(projectPath, auditRecords, {
+    fileExists: deps.fileExists,
+    readFile: deps.readFile,
+    writeFileAtomic: deps.writeFileAtomic,
+  })
+
+  return {
+    archivedIds,
+    keptIds: classified.kept.map((d) => d.id),
+    protectedReadyIds: classified.protectedReadyIds,
+    skippedIds: classified.skippedIds,
+    auditRecords,
+    ...(auditLogPath ? { auditLogPath } : {}),
+  }
 }

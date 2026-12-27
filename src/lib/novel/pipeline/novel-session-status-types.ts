@@ -103,10 +103,13 @@ export interface ExternalDraftStatusEntry {
   formal_chapter_path?: string
 }
 
-/** 单轮外部草稿审稿历史记录（用于区分精修爬升与停滞/退化死循环）。 */
+/** 单轮外部草稿审稿历史记录（用于区分精修爬升、停滞退化死循环与 P2 边际收益收敛）。 */
 export interface ExternalDraftReviewRoundEntry {
   round: number
   p0Passed: boolean
+  p1Passed?: boolean
+  qualityVerdict?: "pass" | "warning" | "fail"
+  minorP2Only?: boolean
   overallScore?: number
   updatedAt: string
 }

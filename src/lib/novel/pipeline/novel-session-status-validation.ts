@@ -631,6 +631,9 @@ const novelSessionStatusLoadSchema = z
           z.object({
             round: z.number().int().nonnegative(),
             p0Passed: z.boolean(),
+            p1Passed: z.boolean().optional(),
+            qualityVerdict: z.enum(["pass", "warning", "fail"]).optional(),
+            minorP2Only: z.boolean().optional(),
             overallScore: z.number().optional(),
             updatedAt: z.string(),
           }).passthrough(),

@@ -173,12 +173,28 @@ async fn coverage_pipeline_tools_metadata_and_bridge_calls() {
     assert_eq!(gate_ok["consistency"]["findingCount"], 1);
     assert_eq!(gate_ok["anti_ai"]["findingCount"], 0);
 
-    // ChapterWriteTool
+    // ChapterWriteTool (含可选 expectedSha256 并发锁透传与非法值拦截)
     let dw = ChapterWriteTool
         .call(&ctx, &json!({ "chapterName": "ch1", "content": "text" }))
         .await
         .unwrap();
     assert_eq!(dw["draftId"], "d-1");
+    let sha_lock = "b".repeat(64);
+    let dw_lock = ChapterWriteTool
+        .call(
+            &ctx,
+            &json!({ "chapterName": "ch1", "content": "text", "expectedSha256": sha_lock }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dw_lock["draftId"], "d-1");
+    let dw_bad_sha = ChapterWriteTool
+        .call(
+            &ctx,
+            &json!({ "chapterName": "ch1", "content": "text", "expectedSha256": "invalid" }),
+        )
+        .await;
+    assert!(dw_bad_sha.is_err());
 
     // DraftPatchTool call
     let sha = "a".repeat(64);

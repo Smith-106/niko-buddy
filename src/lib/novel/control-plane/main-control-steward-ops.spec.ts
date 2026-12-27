@@ -107,6 +107,13 @@ vi.mock("../export-kit/data-manager", () => ({
 
 vi.mock("../chapter/draft-manager", () => ({
   listChapterDrafts: hoisted.listChapterDrafts,
+  getDraftGateStatus: (d: { adoptionGate?: { status?: string }; partial?: boolean }) =>
+    d.adoptionGate?.status ?? (d.partial ? "partial" : "unassessed"),
+  readDraftChapterNumber: (name: string) => {
+    const m = /第(\d+)章|^chapter[- ](\d+)/i.exec(name)
+    const raw = m?.[1] ?? m?.[2]
+    return raw ? Number(raw) : undefined
+  },
 }))
 
 vi.mock("../export-kit/export", () => ({
@@ -370,6 +377,29 @@ describe("main-control-steward-ops 工作台、状态总览、ACP、书架与备
     expect(dashFallback.characterStateCount).toBe(0)
     expect(dashFallback.foreshadowTotal).toBe(0)
     expect(dashFallback.canonMigration).toBeNull()
+
+    // Wave D: finalChapterCount=0 且 readyDraftCount>=2 时主动输出高优先级 memoryGapWarning
+    hoisted.inspectExportableChapters.mockResolvedValueOnce({
+      finalCount: 0,
+      draftCount: 2,
+      totalWords: 0,
+      finalChapters: [],
+    } as never)
+    hoisted.listSnapshots.mockResolvedValueOnce([])
+    hoisted.loadNovelSessionStatus.mockResolvedValueOnce(null)
+    hoisted.loadCharacterStates.mockResolvedValueOnce({ characters: [], lastUpdated: "" } as never)
+    hoisted.loadForeshadowingTracker.mockResolvedValueOnce({ items: [], lastUpdated: "" } as never)
+    hoisted.listChapterDrafts.mockResolvedValueOnce([
+      { id: "r1", chapterName: "第01章", content: "正文1", createdAt: 1, status: "draft", adoptionGate: { status: "passed" } },
+      { id: "r2", chapterName: "第02章", content: "正文2", createdAt: 2, status: "draft", adoptionGate: { status: "passed" } },
+    ])
+    const gapDash = JSON.parse(await tool.execute({ action: "inspect_status_dashboard" })) as {
+      readyDraftCount: number
+      memoryGapWarning: { severity: string; code: string } | null
+    }
+    expect(gapDash.readyDraftCount).toBe(2)
+    expect(gapDash.memoryGapWarning?.severity).toBe("high")
+    expect(gapDash.memoryGapWarning?.code).toBe("FORMAL_MEMORY_GAP")
   })
 
   it("inspect_acp_status 与 inspect_bookshelf 覆盖非 Tauri、Tauri 成功/失败、空路径与默认受信任根目录", async () => {

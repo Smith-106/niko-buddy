@@ -378,5 +378,52 @@ describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞�
     expect(p0FailRes.blockingGate).toBe("consistency")
     expect(p0FailRes.gates.quality).toBe("fail")
     expect(p0FailRes.autoArm.armed).toBe(false)
+    expect(p0FailRes.convergenceHint).toBeNull()
+    expect(p0FailRes.recommendedAction).toBe("fix_p0_or_p1_blockers")
+  })
+
+  it("Wave D: 达标即停返回 threshold_met_stop_polishing 与 finalize_ready", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const rules = {
+      loaded: true,
+      rules: {
+        version: "1",
+        prohibitions: [],
+        allowedDeviations: [],
+        minOverallScore: 8.5,
+        blockReadyOnQualityWarning: false,
+      },
+    }
+    let persisted: NovelSessionStatus | null = null
+    const passRes = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "warning" },
+        overallScore: 8.9,
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        loadBookRules: async () => rules as never,
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+      },
+    )
+    expect(passRes.convergenceHint).toBe("threshold_met_stop_polishing")
+    expect(passRes.recommendedAction).toBe("finalize_ready")
+    expect(passRes.workflowHint).toContain("threshold_met_stop_polishing")
+    const saved = persisted as NovelSessionStatus | null
+    const hKeys = Object.keys(saved?.external_draft_review_history ?? {})
+    expect(saved?.external_draft_review_history?.[hKeys[0]!]?.[0]).toMatchObject({
+      p0Passed: true,
+      p1Passed: true,
+      qualityVerdict: "warning",
+      minorP2Only: true,
+    })
   })
 })

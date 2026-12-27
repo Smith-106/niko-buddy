@@ -2015,4 +2015,43 @@ describe("main-control-steward-creative 市场雷达（marketRadar）", () => {
       }),
     )
   })
+
+  it("Wave D: upsert_simulation_framework 超前造卡超过 10 章返回 lookaheadSaturated=true", async () => {
+    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
+    mocks.loadFrameworks.mockResolvedValueOnce([])
+    mocks.inspectExportableChapters.mockResolvedValueOnce({
+      finalCount: 2,
+      draftCount: 0,
+      totalWords: 6000,
+      finalChapters: [
+        { chapterNumber: 1, title: "ch1", path: "wiki/chapters/ch1.md" },
+        { chapterNumber: 2, title: "ch2", path: "wiki/chapters/ch2.md" },
+      ],
+    } as unknown as ExportableChaptersInspection)
+    const rawSaturated = await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-ch20",
+      title: "第20章作战卡",
+    })
+    const saturated = JSON.parse(rawSaturated) as Record<string, unknown>
+    expect(saturated.lookaheadSaturated).toBe(true)
+    expect(saturated.lookaheadLeadChapters).toBe(18)
+    expect(String(saturated.lookaheadWarning)).toContain("暂停超前造卡")
+
+    mocks.loadFrameworks.mockResolvedValueOnce([])
+    mocks.inspectExportableChapters.mockResolvedValueOnce({
+      finalCount: 15,
+      draftCount: 0,
+      totalWords: 45000,
+      finalChapters: [{ chapterNumber: 15, title: "ch15", path: "wiki/chapters/ch15.md" }],
+    } as unknown as ExportableChaptersInspection)
+    const rawNormal = await tool.execute({
+      action: "upsert_simulation_framework",
+      frameworkId: "fw-ch20",
+      title: "第20章作战卡",
+    })
+    const normal = JSON.parse(rawNormal) as Record<string, unknown>
+    expect(normal.lookaheadSaturated).toBe(false)
+    expect(normal.lookaheadLeadChapters).toBe(5)
+  })
 })

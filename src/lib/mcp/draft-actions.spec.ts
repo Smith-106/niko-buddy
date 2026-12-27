@@ -12,6 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const writeDraft = vi.hoisted(() => vi.fn())
+const listChapterDrafts = vi.hoisted(() => vi.fn(async () => [] as Array<Record<string, unknown>>))
 const loadNovelSessionStatus = vi.hoisted(() => vi.fn(async () => null as Record<string, unknown> | null))
 const syncExternalDraftToSessionStatus = vi.hoisted(() => vi.fn(async () => null))
 const fsMocks = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ const fsMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/novel/chapter", () => ({
   writeDraft,
+  listChapterDrafts,
   // 这里只验"是否委托给了应用自己的正式章路径规则"，规则本身由
   // draft-manager 的 spec 负责。所以 mock 出一个能区分委托与否的实现即可。
   formalChapterPathForDraft: (pp: string, name: string) => `${pp}/wiki/chapters/${name}.md`,
@@ -93,6 +95,7 @@ import { resolveFormalPath, writeChapterDraft } from "./draft-actions"
 
 beforeEach(() => {
   writeDraft.mockReset()
+  listChapterDrafts.mockReset().mockResolvedValue([])
   loadNovelSessionStatus.mockReset().mockResolvedValue(null)
   syncExternalDraftToSessionStatus.mockReset().mockResolvedValue(null)
   fsMocks.writeFile.mockClear()
@@ -268,6 +271,41 @@ describe("writeChapterDraft", () => {
     expect(fulfilled).toHaveLength(1)
     expect(rejected).toHaveLength(1)
     expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/HARD_FUSE_LIMIT_EXCEEDED/)
+  })
+
+  it("Wave D: 同章并发写冲突保护（expectedSha256 不一致强拦截，缺省返回 concurrencyWarning）", async () => {
+    const existing = {
+      id: "draft_latest",
+      chapterName: "第一章",
+      content: "现有最新正文",
+      createdAt: Date.now() - 30_000,
+      status: "draft",
+    }
+    listChapterDrafts.mockResolvedValue([existing])
+    await expect(
+      writeChapterDraft("/proj", {
+        chapterName: "第一章",
+        content: "并发覆盖正文",
+        expectedSha256: "f".repeat(64),
+      }),
+    ).rejects.toThrow(/DRAFT_CONCURRENT_WRITE_CONFLICT/)
+    expect(writeDraft).not.toHaveBeenCalled()
+
+    writeDraft.mockResolvedValueOnce({ id: "draft_warn", chapterName: "第一章", content: "正文" })
+    const warned = await writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" })
+    expect(warned.concurrencyWarning?.code).toBe("RECENT_SIBLING_OVERWRITE_RISK")
+    expect(warned.bodySha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(warned.note).toContain("并发预警")
+
+    listChapterDrafts.mockRejectedValueOnce(new Error("list boom"))
+    writeDraft.mockResolvedValueOnce({ id: "draft_fallback", chapterName: "第一章", content: "正文" })
+    const fb = await writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" })
+    expect(fb.draftId).toBe("draft_fallback")
+
+    listChapterDrafts.mockResolvedValueOnce(undefined as never)
+    writeDraft.mockResolvedValueOnce({ id: "draft_undef", chapterName: "第一章", content: "正文" })
+    const undefRes = await writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" })
+    expect(undefRes.draftId).toBe("draft_undef")
   })
 })
 

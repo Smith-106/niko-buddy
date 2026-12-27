@@ -823,6 +823,91 @@ describe("phase3-read-tools: audit.longform_health", () => {
     )
     expect(emptyCurrentDefault.currentChapter).toBe(1)
     expect(emptyCurrentDefault.sections.canonRisk?.checkedChapter).toBe(1)
+
+    // Wave D: finalChapterCount=0 && readyDraftCount>=2 触发 high memoryGapWarning 与 P1:formal_memory_gap
+    const gapRes = await runAuditLongformHealth(
+      "/proj",
+      {},
+      emptyDeps({
+        listChapters: async () => [],
+        listSnapshots: async () => [],
+        listDrafts: async () => [
+          { id: "r1", chapterName: "第01章", content: "正文1", createdAt: 1, status: "draft", adoptionGate: { status: "passed" } },
+          { id: "r2", chapterName: "第02章", content: "正文2", createdAt: 2, status: "draft", adoptionGate: { status: "passed" } },
+        ],
+      }),
+    )
+    expect(gapRes.memoryGapWarning?.code).toBe("FORMAL_MEMORY_GAP")
+    expect(gapRes.overallStatus).toBe("watch")
+    expect(gapRes.riskTriggers.some((t) => t.startsWith("P1:formal_memory_gap"))).toBe(true)
+  })
+
+  it("Wave D: audit.longform_health covers explicitCurrentChapter memory gap paths and snapshot fallback", async () => {
+    const readyDrafts: ChapterDraft[] = [
+      { id: "rd1", chapterName: "第1章", content: "正文1", createdAt: 1, status: "draft", adoptionGate: { status: "passed" } },
+      { id: "rd2", chapterName: "第2章", content: "正文2", createdAt: 2, status: "draft", adoptionGate: { status: "passed" } },
+    ]
+
+    const skippedSection = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 2, sections: ["emotion"] },
+      emptyDeps({ listDrafts: async () => readyDrafts }),
+    )
+    expect(skippedSection.memoryGapWarning).toBeNull()
+
+    const noListChaptersOverride = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 2, sections: ["drafts"] },
+      {
+        loadForeshadowing: async () => ({ items: [], lastUpdated: "" }),
+        loadStatus: async () => null,
+        loadSubplotBoard: async () => ({ items: [], lastUpdated: "" }),
+        loadEmotionLedger: async () => ({ entries: [], lastUpdated: "" }),
+        loadEmotionalArcs: async () => ({ beats: [], lastUpdated: "" }),
+        listDrafts: async () => readyDrafts,
+        loadOutlineModel: async () => ({ model: null }),
+        runContinuityPreflight: vi.fn(async () => []),
+      },
+    )
+    expect(noListChaptersOverride.memoryGapWarning).toBeNull()
+
+    const withOverrides = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 2, sections: ["drafts"] },
+      emptyDeps({
+        listDrafts: async () => readyDrafts,
+        listChapters: async () => {
+          throw new Error("listChapters failed")
+        },
+        listSnapshots: async () => {
+          throw new Error("listSnapshots failed")
+        },
+      }),
+    )
+    expect(withOverrides.memoryGapWarning?.code).toBe("FORMAL_MEMORY_GAP")
+    expect(withOverrides.memoryGapWarning?.snapshotCount).toBeNull()
+
+    const withEmotionAndSnap = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 2, sections: ["drafts", "emotion"] },
+      emptyDeps({
+        listDrafts: async () => readyDrafts,
+        listChapters: async () => [{ name: "001.md", path: "/p/001.md" }],
+        listSnapshots: async () => [{ chapterNumber: 1 } as never],
+      }),
+    )
+    expect(withEmotionAndSnap.memoryGapWarning?.code).toBe("FORMAL_MEMORY_GAP")
+    expect(withEmotionAndSnap.memoryGapWarning?.arcBeatCount).toBe(0)
+
+    const defaultSnapRes = await runAuditLongformHealth(
+      "/proj",
+      { sections: ["drafts"] },
+      emptyDeps({
+        listDrafts: async () => readyDrafts,
+        listChapters: async () => [],
+      }),
+    )
+    expect(defaultSnapRes.memoryGapWarning?.code).toBe("FORMAL_MEMORY_GAP")
   })
 })
 
