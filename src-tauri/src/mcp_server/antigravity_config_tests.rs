@@ -676,3 +676,118 @@ fn issue_71_inspect_antigravity_mcp_config_detects_missing_single_and_dual_witho
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn issue_89_detect_drift_and_reconcile_recovers_single_profile_rebuild_without_leaking_tokens() {
+    let home = new_temp_home("issue-89-drift");
+    let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+    let initial_tokens = sample_tokens("init_secret_89");
+
+    // 1. 写入双 Profile 配置后，与当前生效 Token/端口完全一致 -> 无漂移，reconcile 不重复落盘
+    write_dual_profile_antigravity_mcp_config_to_path_with_options(
+        &home,
+        &cfg,
+        45871,
+        &initial_tokens,
+        true,
+    )
+    .expect("write initial dual config");
+
+    let clean_report =
+        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &initial_tokens)
+            .expect("detect clean");
+    assert!(clean_report.exists);
+    assert!(clean_report.has_managed_entries);
+    assert!(!clean_report.has_drift);
+    assert_eq!(clean_report.entries.len(), 2);
+    assert!(clean_report
+        .entries
+        .iter()
+        .all(|e| !e.token_drifted && !e.port_drifted && e.active_token_fingerprint_prefix.len() == 8));
+
+    let synced_when_clean =
+        reconcile_antigravity_config_if_drifted_at_path(&home, &cfg, 45871, &initial_tokens, false)
+            .expect("reconcile clean");
+    assert!(
+        !synced_when_clean,
+        "when no drift and force_sync=false, reconcile must not rewrite config"
+    );
+
+    // 2. 模拟单 Profile（reviewer）密钥在 OS 凭据库重建（migrated_from_legacy == false）
+    let mut rebuilt_tokens = initial_tokens.clone();
+    rebuilt_tokens.reviewer = "rebuilt_reviewer_secret_999999".to_string();
+
+    let drift_report =
+        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
+            .expect("detect drift");
+    assert!(drift_report.has_drift);
+    let writer_entry = drift_report
+        .entries
+        .iter()
+        .find(|e| e.server_name == "niko-buddy-writer")
+        .expect("writer entry");
+    let reviewer_entry = drift_report
+        .entries
+        .iter()
+        .find(|e| e.server_name == "niko-buddy-reviewer")
+        .expect("reviewer entry");
+    assert!(!writer_entry.token_drifted);
+    assert!(reviewer_entry.token_drifted);
+    assert_ne!(
+        reviewer_entry.config_token_fingerprint_prefix,
+        reviewer_entry.active_token_fingerprint_prefix
+    );
+
+    // 序列化诊断报告绝不泄露任何明文 Token
+    let report_json = serde_json::to_string(&drift_report).expect("serialize drift report");
+    for (_, tok) in initial_tokens.entries().into_iter().chain(rebuilt_tokens.entries()) {
+        assert!(
+            !report_json.contains(tok),
+            "drift report must never expose plaintext token"
+        );
+    }
+
+    // 3. 自动对账（即使 force_sync=false）应原子修复漂移的配置，且保留 compact=1 与双 Profile 布局
+    let reconciled =
+        reconcile_antigravity_config_if_drifted_at_path(&home, &cfg, 45871, &rebuilt_tokens, false)
+            .expect("reconcile drift");
+    assert!(reconciled, "drifted config must be reconciled");
+
+    let after_report =
+        detect_antigravity_config_drift_at_path(&home, &cfg, 45871, &rebuilt_tokens)
+            .expect("detect after reconcile");
+    assert!(!after_report.has_drift);
+    let disk: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        disk["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+        format!("Bearer {}", rebuilt_tokens.reviewer)
+    );
+    assert!(
+        disk["mcpServers"]["niko-buddy-reviewer"]["serverUrl"]
+            .as_str()
+            .unwrap()
+            .contains("compact=1")
+    );
+
+    // 4. 端口变更同样触发漂移检测与自愈
+    let port_drift =
+        detect_antigravity_config_drift_at_path(&home, &cfg, 46123, &rebuilt_tokens)
+            .expect("detect port drift");
+    assert!(port_drift.has_drift);
+    assert!(port_drift.entries.iter().all(|e| e.port_drifted));
+    assert!(reconcile_antigravity_config_if_drifted_at_path(
+        &home,
+        &cfg,
+        46123,
+        &rebuilt_tokens,
+        false
+    )
+    .expect("reconcile port drift"));
+    assert!(
+        !detect_antigravity_config_drift_at_path(&home, &cfg, 46123, &rebuilt_tokens)
+            .expect("post port reconcile")
+            .has_drift
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}

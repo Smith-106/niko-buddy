@@ -203,11 +203,18 @@ export interface ProjectionAuditEntry {
   timestamp: string
 }
 
+/** Issue #98：旧已完成章节折叠归档区间（仅折叠全部投影 committed 的历史章）。 */
+export interface ArchivedCompletedChapterRange {
+  fromChapter: number
+  toChapter: number
+  chapterCount: number
+  archivedAt: string
+}
+
 export interface ProjectionStatusLedger {
   /**
    * 账本 schema 版本（#4 清偿，2026-09-07）：v1 文件无此字段，load 时按
-   * 兼容迁移补写 "2"，下次 save 自然升版；v2 = projections 键集与
-   * PROJECTION_REGISTRY 对齐 + auditTrail 滚动窗。
+   * 兼容迁移补写 "2"，下次 save 自然升版；读侧兼容 v2 / v3。
    */
   schemaVersion: string
   /** Static category mapping per C-002 mixed_per_projection. */
@@ -216,6 +223,8 @@ export interface ProjectionStatusLedger {
   chapters: Record<string, Record<string, ProjectionStatusEntry>>
   /** F-005: append-only audit history; additive optional field (older files lack it). */
   auditTrail?: ProjectionAuditEntry[]
+  /** Issue #98：已折叠归档的历史全完成章节区间（additive optional）。 */
+  archivedCompletedRanges?: ArchivedCompletedChapterRange[]
 }
 
 /**
@@ -442,8 +451,11 @@ export function emptyLedger(): ProjectionStatusLedger {
   }
 }
 
-/** 账本 schema 版本（#4 清偿：v1 文件 load 时 lazy 迁移至 v2）。 */
+/** 账本 schema 版本（#4 清偿：v1 文件 load 时 lazy 迁移至 v2；读侧兼容 v2/v3）。 */
 export const LEDGER_SCHEMA_VERSION = "2"
+const SUPPORTED_LEDGER_SCHEMA_VERSIONS: ReadonlySet<string> = new Set(["2", "3"])
+/** Issue #98：账本压缩默认保留最近 20 章全量明文单元。 */
+export const DEFAULT_LEDGER_RETAIN_LATEST_CHAPTERS = 20
 
 function ledgerPath(projectPath: string): string {
   const pp = normalizePath(projectPath)
@@ -456,13 +468,16 @@ export async function loadProjectionStatusLedger(projectPath: string): Promise<P
   const doc = await readLedgerDocument(projectPath)
   return {
     // #4: v1 legacy files lack schemaVersion — lazy migrate to "2" on load
-    // (next save writes it back); v2 files keep their version.
+    // (next save writes it back); v2/v3 files normalize to active schemaVersion.
     schemaVersion: LEDGER_SCHEMA_VERSION,
     projections: { ...PROJECTION_CATEGORIES, ...doc.projections },
     chapters: doc.chapters ?? {},
     // F-005: preserve the append-only trail across loads (legacy files → []).
     // C5: legacy files may exceed the cap — trim once on load.
     auditTrail: trimAuditTrail(doc.auditTrail ?? []),
+    ...(Array.isArray(doc.archivedCompletedRanges) && doc.archivedCompletedRanges.length > 0
+      ? { archivedCompletedRanges: doc.archivedCompletedRanges }
+      : {}),
   }
 }
 
@@ -479,6 +494,14 @@ function isProjectionCell(projection: string, value: unknown): boolean {
     && (value.status === "pending" || value.status === "committed" || value.status === "failed")
     && isNonEmptyString(value.updated_at) && typeof value.last_error === "string"
     && (value.attemptId === undefined || isNonEmptyString(value.attemptId))
+}
+
+function isArchivedCompletedRange(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  return typeof value.fromChapter === "number" && Number.isSafeInteger(value.fromChapter) && value.fromChapter >= 1
+    && typeof value.toChapter === "number" && Number.isSafeInteger(value.toChapter) && value.toChapter >= value.fromChapter
+    && typeof value.chapterCount === "number" && Number.isSafeInteger(value.chapterCount) && value.chapterCount >= 1
+    && isNonEmptyString(value.archivedAt)
 }
 
 function isProjectionAuditEvent(value: unknown): boolean {
@@ -503,6 +526,36 @@ async function preserveCorruptLedger(path: string): Promise<void> {
   if (saved.base64 !== base64) {
     throw new Error("[projection-status-ledger] corrupt ledger backup verification failed; original left unchanged")
   }
+}
+
+function isValidLedgerChaptersMap(chapters: unknown): boolean {
+  if (!isRecord(chapters)) return false
+  return Object.entries(chapters).every(
+    ([number, chapter]) =>
+      /^[1-9]\d*$/.test(number) &&
+      Number.isSafeInteger(Number(number)) &&
+      isRecord(chapter) &&
+      Object.entries(chapter).every(([projection, cell]) => isProjectionCell(projection, cell)),
+  )
+}
+
+function isValidLedgerDocumentShape(doc: Partial<ProjectionStatusLedger>): boolean {
+  if ((doc.schemaVersion !== undefined || doc.chapters !== undefined) && !isValidLedgerChaptersMap(doc.chapters)) {
+    return false
+  }
+  if (doc.projections !== undefined && (!isRecord(doc.projections) || !Object.values(doc.projections).every(isProjectionCategory))) {
+    return false
+  }
+  if (doc.auditTrail !== undefined && (!Array.isArray(doc.auditTrail) || !doc.auditTrail.every(isProjectionAuditEvent))) {
+    return false
+  }
+  if (
+    doc.archivedCompletedRanges !== undefined &&
+    (!Array.isArray(doc.archivedCompletedRanges) || !doc.archivedCompletedRanges.every(isArchivedCompletedRange))
+  ) {
+    return false
+  }
+  return true
 }
 
 /**
@@ -539,27 +592,12 @@ async function readLedgerDocument(projectPath: string, preserveCorrupt = false):
   if (!isRecord(parsed)) await invalidLedger()
 
   const doc = parsed as Partial<ProjectionStatusLedger>
-  if (doc.schemaVersion !== undefined && doc.schemaVersion !== LEDGER_SCHEMA_VERSION) {
+  if (doc.schemaVersion !== undefined && !SUPPORTED_LEDGER_SCHEMA_VERSIONS.has(doc.schemaVersion)) {
     throw new Error(
       `[projection-status-ledger] unsupported ledger schemaVersion "${doc.schemaVersion}" (expected "${LEDGER_SCHEMA_VERSION}") — fail-loud, refusing silent downgrade`,
     )
   }
-  // 结构性校验：v2 或带 chapters 的文档必须是「章号 → 投影 → 单元」两层记录。
-  if ((doc.schemaVersion === LEDGER_SCHEMA_VERSION || doc.chapters !== undefined)
-    && (!isRecord(doc.chapters)
-      || !Object.entries(doc.chapters).every(([number, chapter]) =>
-        /^[1-9]\d*$/.test(number) && Number.isSafeInteger(Number(number)) && isRecord(chapter)
-        && Object.entries(chapter).every(([projection, cell]) => isProjectionCell(projection, cell))))) {
-    await invalidLedger()
-  }
-  if (doc.projections !== undefined
-    && (!isRecord(doc.projections) || !Object.values(doc.projections).every(isProjectionCategory))) {
-    await invalidLedger()
-  }
-  if (doc.auditTrail !== undefined
-    && (!Array.isArray(doc.auditTrail) || !doc.auditTrail.every(isProjectionAuditEvent))) {
-    await invalidLedger()
-  }
+  if (!isValidLedgerDocumentShape(doc)) await invalidLedger()
   return doc
 }
 
@@ -572,10 +610,8 @@ export async function saveProjectionStatusLedger(
     const pp = normalizePath(projectPath)
     await readLedgerDocument(pp, true)
     await createDirectory(`${pp}/.novel`)
-    // F-002: atomic write (fs.rs:1190 temp+fsync+rename) — the ledger itself
-    // must not be corrupted by a crash mid-write, or it would defeat its
-    // purpose of making projection failures visible.
-    await writeFileAtomic(ledgerPath(projectPath), JSON.stringify(ledger, null, 2))
+    // F-002 + Issue #98: atomic compact JSON write (no pretty-print bloat).
+    await writeFileAtomic(ledgerPath(projectPath), JSON.stringify(ledger))
   })
 }
 
@@ -609,7 +645,7 @@ export async function appendProjectionAuditEntry(
     await createDirectory(`${pp}/.novel`)
     await writeFileAtomic(
       ledgerPath(pp),
-      JSON.stringify({ ...doc, auditTrail: trimAuditTrail([...existing, entry]) }, null, 2),
+      JSON.stringify({ ...doc, auditTrail: trimAuditTrail([...existing, entry]) }),
     )
   })
 }
@@ -637,7 +673,7 @@ export async function resettleInterruptedCommunitySummaries(
     await writeFileAtomic(ledgerPath(pp), JSON.stringify({
       ...doc,
       auditTrail: trimAuditTrail([...(doc.auditTrail ?? []), ...events]),
-    }, null, 2))
+    }))
   })
 }
 
@@ -690,7 +726,7 @@ export async function mergeProjectionLedgerDelta(
         projections: { ...PROJECTION_CATEGORIES, ...current.projections },
         chapters,
         auditTrail: trimAuditTrail([...trail, ...missing]),
-      }, null, 2),
+      }),
     )
     return applied
   })
@@ -717,18 +753,171 @@ export async function removeChapterFromProjectionLedger(
     await createDirectory(`${pp}/.novel`)
     await writeFileAtomic(
       ledgerPath(pp),
-      JSON.stringify(
-        {
-          ...current,
-          schemaVersion: LEDGER_SCHEMA_VERSION,
-          projections: { ...PROJECTION_CATEGORIES, ...current.projections },
-          chapters,
-        },
-        null,
-        2,
-      ),
+      JSON.stringify({
+        ...current,
+        schemaVersion: LEDGER_SCHEMA_VERSION,
+        projections: { ...PROJECTION_CATEGORIES, ...current.projections },
+        chapters,
+      }),
     )
     return true
+  })
+}
+
+export interface CompactProjectionStatusLedgerOptions {
+  retainLatestChapters?: number
+  archivedAt?: string
+  dryRun?: boolean
+}
+
+export interface CompactProjectionStatusLedgerResult {
+  compacted: boolean
+  foldedChapters: number
+  retainedChapters: number
+  archivedRangeCount: number
+  bytesBefore: number
+  bytesAfter: number
+}
+
+function mergeArchivedRanges(
+  existing: readonly ArchivedCompletedChapterRange[],
+  newlyFoldedChapters: readonly number[],
+  archivedAt: string,
+): ArchivedCompletedChapterRange[] {
+  const allRanges: ArchivedCompletedChapterRange[] = existing.map((r) => ({ ...r }))
+  const sortedNew = [...new Set(newlyFoldedChapters)].sort((a, b) => a - b)
+  let runStart: number | null = null
+  let runPrev: number | null = null
+  for (const ch of sortedNew) {
+    if (runStart === null) {
+      runStart = ch
+      runPrev = ch
+    } else if (ch === runPrev! + 1) {
+      runPrev = ch
+    } else {
+      allRanges.push({ fromChapter: runStart, toChapter: runPrev!, chapterCount: runPrev! - runStart + 1, archivedAt })
+      runStart = ch
+      runPrev = ch
+    }
+  }
+  if (runStart !== null && runPrev !== null) {
+    allRanges.push({ fromChapter: runStart, toChapter: runPrev, chapterCount: runPrev - runStart + 1, archivedAt })
+  }
+  allRanges.sort((a, b) => a.fromChapter - b.fromChapter || a.toChapter - b.toChapter)
+  const merged: ArchivedCompletedChapterRange[] = []
+  for (const range of allRanges) {
+    const last = merged[merged.length - 1]
+    if (last && range.fromChapter <= last.toChapter + 1) {
+      const nextEnd = Math.max(last.toChapter, range.toChapter)
+      last.toChapter = nextEnd
+      last.chapterCount = nextEnd - last.fromChapter + 1
+      last.archivedAt = archivedAt
+    } else {
+      merged.push({ ...range })
+    }
+  }
+  return merged
+}
+
+/**
+ * Issue #98：纯函数折叠旧全完成章节到 `archivedCompletedRanges`，
+ * 始终保留最近 `retainLatestChapters`（默认 20）章及任何含 `failed` / `pending` 的章节。
+ */
+export function foldCompletedLedgerChapters(
+  ledger: ProjectionStatusLedger,
+  opts?: Pick<CompactProjectionStatusLedgerOptions, "retainLatestChapters" | "archivedAt">,
+): { ledger: ProjectionStatusLedger; foldedChapters: number } {
+  const retainCount = Math.max(
+    1,
+    Math.floor(opts?.retainLatestChapters ?? DEFAULT_LEDGER_RETAIN_LATEST_CHAPTERS),
+  )
+  const chapterNums = Object.keys(ledger.chapters ?? {})
+    .map((k) => Number(k))
+    .filter((n) => Number.isSafeInteger(n) && n >= 1)
+    .sort((a, b) => a - b)
+  if (chapterNums.length <= retainCount) {
+    return { ledger, foldedChapters: 0 }
+  }
+  const latestWindow = new Set<number>(chapterNums.slice(chapterNums.length - retainCount))
+  const nextChapters: ProjectionStatusLedger["chapters"] = {}
+  const folded: number[] = []
+  for (const ch of chapterNums) {
+    const key = String(ch)
+    const cells = ledger.chapters[key]!
+    const entries = Object.values(cells)
+    const isCleanCompleted = entries.length > 0 && entries.every((cell) => cell.status === "committed")
+    if (!latestWindow.has(ch) && isCleanCompleted) {
+      folded.push(ch)
+    } else {
+      nextChapters[key] = cells
+    }
+  }
+  if (folded.length === 0) {
+    return { ledger, foldedChapters: 0 }
+  }
+  const archivedAt = opts?.archivedAt ?? new Date().toISOString()
+  const archivedCompletedRanges = mergeArchivedRanges(
+    ledger.archivedCompletedRanges ?? [],
+    folded,
+    archivedAt,
+  )
+  return {
+    ledger: {
+      ...ledger,
+      chapters: nextChapters,
+      archivedCompletedRanges,
+    },
+    foldedChapters: folded.length,
+  }
+}
+
+/**
+ * Issue #98：追溯压缩 `.novel/projection-status.json`（单写者：本模块）。
+ * 折叠旧已完成章节到 `archivedCompletedRanges`、保留最近 20 章与全部 failed/pending 章节，并重存紧凑 JSON。
+ */
+export async function compactProjectionStatusLedger(
+  projectPath: string,
+  opts?: CompactProjectionStatusLedgerOptions,
+): Promise<CompactProjectionStatusLedgerResult> {
+  const pp = normalizePath(projectPath)
+  const path = ledgerPath(pp)
+  return withProjectLock(`ledger:${pp}`, async () => {
+    let raw: string
+    try {
+      raw = await readFile(path, { exactUtf8: true })
+    } catch (err) {
+      if (await isMissingFile(path, err)) {
+        return { compacted: false, foldedChapters: 0, retainedChapters: 0, archivedRangeCount: 0, bytesBefore: 0, bytesAfter: 0 }
+      }
+      throw err
+    }
+    const bytesBefore = new TextEncoder().encode(raw).length
+    const doc = await readLedgerDocument(pp, true)
+    const normalized: ProjectionStatusLedger = {
+      schemaVersion: LEDGER_SCHEMA_VERSION,
+      projections: { ...PROJECTION_CATEGORIES, ...doc.projections },
+      chapters: doc.chapters ?? {},
+      auditTrail: trimAuditTrail(doc.auditTrail ?? []),
+      ...(Array.isArray(doc.archivedCompletedRanges) && doc.archivedCompletedRanges.length > 0
+        ? { archivedCompletedRanges: doc.archivedCompletedRanges }
+        : {}),
+    }
+    const { ledger: folded, foldedChapters } = foldCompletedLedgerChapters(normalized, opts)
+    const serialized = JSON.stringify(folded)
+    const bytesAfter = new TextEncoder().encode(serialized).length
+    const needsWrite = foldedChapters > 0 || raw.trim() !== serialized
+    if (needsWrite && !opts?.dryRun) {
+      await createDirectory(`${pp}/.novel`)
+      await writeFileAtomic(path, serialized)
+    }
+    return {
+      compacted: needsWrite,
+      foldedChapters,
+      retainedChapters: Object.keys(folded.chapters).length,
+      archivedRangeCount: folded.archivedCompletedRanges?.length ?? 0,
+      bytesBefore,
+      bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+    }
   })
 }
 

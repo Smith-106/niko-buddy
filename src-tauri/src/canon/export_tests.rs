@@ -391,6 +391,7 @@ fn auto_backup_creates_timestamped_zip_with_sidecar() {
         &CanonAutoBackupRequest {
             project_path: project.to_string_lossy().to_string(),
             reason: "pre supersede/迁移!".to_string(),
+            include_drafts: None,
         },
         None,
     )
@@ -415,6 +416,7 @@ fn auto_backup_creates_timestamped_zip_with_sidecar() {
         &CanonAutoBackupRequest {
             project_path: empty.to_string_lossy().to_string(),
             reason: "pre-migration".to_string(),
+            include_drafts: None,
         },
         None,
     )
@@ -1150,6 +1152,7 @@ async fn async_export_verify_and_auto_backup_run_via_spawn_blocking() {
         CanonAutoBackupRequest {
             project_path: project.to_string_lossy().to_string(),
             reason: "pre-spawn-blocking-check".to_string(),
+            include_drafts: None,
         },
     )
     .await
@@ -1309,6 +1312,7 @@ fn v2_full_export_verify_and_restore_covers_all_seven_components_and_qm_priority
         &CanonAutoBackupRequest {
             project_path: qm_only.to_string_lossy().to_string(),
             reason: "qm-only".to_string(),
+            include_drafts: None,
         },
         None,
     )
@@ -1734,6 +1738,7 @@ fn ancestor_symlink_or_junction_is_blocked_in_component_roots_restore_and_export
         &CanonAutoBackupRequest {
             project_path: proj_backups_link.to_string_lossy().to_string(),
             reason: "symlink-backups".to_string(),
+            include_drafts: None,
         },
         None,
     )
@@ -2321,6 +2326,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
         &CanonAutoBackupRequest {
             project_path: staged_dir.join("no-proj").to_string_lossy().to_string(),
             reason: "missing".into(),
+            include_drafts: None,
         },
         None,
         None,
@@ -2332,6 +2338,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
         &CanonAutoBackupRequest {
             project_path: project.to_string_lossy().to_string(),
             reason: "cancel".into(),
+            include_drafts: None,
         },
         None,
         Some(&cancelled),
@@ -2361,6 +2368,7 @@ async fn canon_export_restore_and_auto_backup_with_none_state_and_restore_failur
         CanonAutoBackupRequest {
             project_path: project.to_string_lossy().to_string(),
             reason: "none-state".into(),
+            include_drafts: None,
         },
     )
     .await
@@ -2540,6 +2548,7 @@ fn ipc_canon_export_verify_auto_backup_restore_emit_progress_and_enforce_lock() 
     let req_ab = CanonAutoBackupRequest {
         project_path: project.to_string_lossy().to_string(),
         reason: "lock".into(),
+        include_drafts: None,
     };
     rt.block_on(async move {
         let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
@@ -2644,6 +2653,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
         &CanonAutoBackupRequest {
             project_path: empty_proj.to_string_lossy().to_string(),
             reason: "empty".into(),
+            include_drafts: None,
         },
         None,
         None,
@@ -2658,6 +2668,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
         &CanonAutoBackupRequest {
             project_path: blocked_proj.to_string_lossy().to_string(),
             reason: "blk".into(),
+            include_drafts: None,
         },
         None,
         None,
@@ -2671,6 +2682,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
         &CanonAutoBackupRequest {
             project_path: corrupt_proj.to_string_lossy().to_string(),
             reason: "corrupt".into(),
+            include_drafts: None,
         },
         None,
         None,
@@ -2748,6 +2760,7 @@ fn export_unix_symlink_guards_for_export_restore_and_auto_backup() {
         &CanonAutoBackupRequest {
             project_path: proj_link.to_string_lossy().to_string(),
             reason: "sym".into(),
+            include_drafts: None,
         },
         None,
         None,
@@ -2814,6 +2827,7 @@ fn export_state_wrappers_reject_out_of_scope_and_invalidate_without_state() {
                 CanonAutoBackupRequest {
                     project_path: allowed.to_string_lossy().to_string(),
                     reason: "scope".into(),
+                    include_drafts: None,
                 },
             )
             .await;
@@ -2844,6 +2858,7 @@ fn export_state_wrappers_reject_out_of_scope_and_invalidate_without_state() {
             CanonAutoBackupRequest {
                 project_path: allowed.to_string_lossy().to_string(),
                 reason: "nostate".into(),
+                include_drafts: None,
             },
         )
         .await
@@ -2878,6 +2893,7 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
         &CanonAutoBackupRequest {
             project_path: "bad\0proj".into(),
             reason: "nul".into(),
+            include_drafts: None,
         },
         None,
         None
@@ -3111,4 +3127,166 @@ fn w3c5_win_export_symlink_junction_guards() {
     let _ = fs::remove_dir_all(&out_target);
     let _ = fs::remove_dir_all(&real);
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn issue_96_auto_backup_unique_filenames_drafts_exclusion_and_retention_pruning() {
+    let project = seed_project("issue96-auto");
+    fs::create_dir_all(project.join(".qm-drafts/pending")).unwrap();
+    fs::create_dir_all(project.join(".qm-drafts/archived")).unwrap();
+    fs::create_dir_all(project.join("QM/chapters")).unwrap();
+    fs::create_dir_all(project.join("QM/.cache")).unwrap();
+    fs::write(project.join(".qm-drafts/pending/ch01.md"), "active draft").unwrap();
+    fs::write(
+        project.join(".qm-drafts/archived/old-draft-1.md"),
+        "heavy archived draft",
+    )
+    .unwrap();
+    fs::write(project.join("QM/chapters/chapter-001.md"), "chapter body").unwrap();
+    fs::write(project.join("QM/.cache/extract.v2.txt"), "rebuildable cache").unwrap();
+
+    // 1. 同秒连续触发自动备份不会覆盖碰撞；默认排除 .qm-drafts/archived 与 .cache
+    let r1 = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "burst".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .expect("backup 1");
+    let r2 = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "burst".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .expect("backup 2");
+    assert!(r1.success && r2.success);
+    let p1 = PathBuf::from(r1.backup_path.as_ref().unwrap());
+    let p2 = PathBuf::from(r2.backup_path.as_ref().unwrap());
+    assert_ne!(p1, p2, "same-second auto backups must never collide");
+    assert!(p1.is_file() && p2.is_file());
+    assert!(sidecar_path(&p1).is_file() && sidecar_path(&p2).is_file());
+
+    // 检查默认自动备份 ZIP 内容并验证其通过完整校验
+    {
+        let archive = ZipArchive::new(fs::File::open(&p1).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "qm-drafts/pending/ch01.md"));
+        assert!(names.iter().any(|n| n == "wiki/chapters/chapter-001.md"));
+        assert!(
+            !names.iter().any(|n| n.starts_with("qm-drafts/archived/")),
+            "default auto-backup must exclude .qm-drafts/archived: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.contains("/.cache/")),
+            "default auto-backup must exclude rebuildable .cache: {names:?}"
+        );
+    }
+    let verified_default = verify_export_impl(&CanonVerifyRequest {
+        zip_path: p1.to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    })
+    .expect("verify default auto-backup");
+    assert!(verified_default.success, "{:?}", verified_default.error);
+
+    // 2. include_drafts = Some(true) 时包含 .qm-drafts/archived 与 .cache
+    let r_full = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "arc-1-milestone".into(),
+            include_drafts: Some(true),
+        },
+        None,
+    )
+    .expect("milestone backup with drafts");
+    assert!(r_full.success);
+    let p_milestone = PathBuf::from(r_full.backup_path.as_ref().unwrap());
+    {
+        let archive = ZipArchive::new(fs::File::open(&p_milestone).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|r| r.unwrap().into_owned())
+            .collect();
+        assert!(names
+            .iter()
+            .any(|n| n == "qm-drafts/archived/old-draft-1.md"));
+        assert!(names.iter().any(|n| n == "wiki/.cache/extract.v2.txt"));
+    }
+
+    // 3. 保留上限：再写入 1 份 arc-settle 备份 + 22 份常规备份（共 24 份常规 + 2 份里程碑）
+    //    常规备份必须裁剪至最新 20 份且同步清理配对 .sha256 sidecar，里程碑/卷结算备份原样保留
+    let r_settle = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "arc-settle-v1".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .expect("arc-settle backup");
+    let p_settle = PathBuf::from(r_settle.backup_path.as_ref().unwrap());
+
+    for i in 0..22 {
+        let r = auto_backup_impl_with_progress(
+            &CanonAutoBackupRequest {
+                project_path: project.to_string_lossy().to_string(),
+                reason: format!("regular-{i:02}"),
+                include_drafts: None,
+            },
+            None,
+        )
+        .expect("regular backup");
+        assert!(r.success);
+    }
+
+    let auto_dir = project.join(AUTO_BACKUP_DIR);
+    let mut regular_count = 0usize;
+    let mut sidecar_count = 0usize;
+    for entry in fs::read_dir(&auto_dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".zip") {
+            if !is_preserved_milestone_backup(&name) {
+                regular_count += 1;
+            }
+        } else if name.ends_with(".zip.sha256") {
+            sidecar_count += 1;
+        }
+    }
+    assert_eq!(regular_count, AUTO_BACKUP_MAX_RETAIN);
+    assert!(p_milestone.is_file(), "milestone backup must be preserved");
+    assert!(p_settle.is_file(), "arc-settle backup must be preserved");
+    assert!(
+        !p1.exists() && !sidecar_path(&p1).exists(),
+        "oldest regular backup and its .sha256 sidecar must be pruned"
+    );
+    assert_eq!(
+        sidecar_count,
+        AUTO_BACKUP_MAX_RETAIN + 2,
+        "every kept zip (20 regular + 2 milestone) must have its paired sidecar and no orphans"
+    );
+
+    // 4. 当 QM 是非目录普通文件时，自动备份必须显式返回 Err 而非静默跳过
+    let bad_qm_proj = tmp_dir("issue96-bad-qm");
+    fs::write(bad_qm_proj.join("QM"), b"not-a-dir").unwrap();
+    let err = auto_backup_impl_with_progress(
+        &CanonAutoBackupRequest {
+            project_path: bad_qm_proj.to_string_lossy().to_string(),
+            reason: "bad-qm".into(),
+            include_drafts: None,
+        },
+        None,
+    )
+    .expect_err("non-dir QM must return explicit error");
+    assert!(err.contains("不是目录"), "{err}");
+
+    let _ = fs::remove_dir_all(&project);
+    let _ = fs::remove_dir_all(&bad_qm_proj);
 }

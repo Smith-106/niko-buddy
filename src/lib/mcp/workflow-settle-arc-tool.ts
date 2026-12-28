@@ -517,9 +517,14 @@ async function runPostSettlementSideEffects(
     })
     return [] as Array<{ name: string; path: string }>
   })
+  const maxFormalChapterInDisk = chaptersAfterSettle.reduce((max, file) => {
+    const chNum = resolveChapterFileNumber(file.name)
+    return chNum !== undefined && chNum > max ? chNum : max
+  }, 0)
+  const effectiveLatestChapter = Math.max(maxFormalChapterInDisk, resolvedChapter ?? 0)
   await overviewFn(projectPath, {
     finalChapterCount: chaptersAfterSettle.length,
-    ...(resolvedChapter !== undefined ? { latestChapterNumber: resolvedChapter } : {}),
+    ...(effectiveLatestChapter > 0 ? { latestChapterNumber: effectiveLatestChapter } : {}),
     lastMilestone: milestoneSummary,
     nowIso: recordedAt,
   }).catch((err) => {

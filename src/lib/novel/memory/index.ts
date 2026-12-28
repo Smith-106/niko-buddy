@@ -97,8 +97,8 @@ export type {
   BatchExtractScopeSelection,
   SnapshotScanResult,
 } from "./snapshot-scanner"
-export { pruneTerminalPromotionRecords, replayPromotionRetryQueue, resolveNextPromotionRevision } from "./promotion-bridge"
-export type { PromotionRecord, PromotionRetryEntry, PromotionRetryReplayReport } from "./promotion-bridge"
+export { compactPromotionRecords, pruneTerminalPromotionRecords, replayPromotionRetryQueue, resolveNextPromotionRevision } from "./promotion-bridge"
+export type { CompactPromotionRecordsOptions, CompactPromotionRecordsResult, PromotionIndexMode, PromotionRecord, PromotionRetryEntry, PromotionRetryReplayReport } from "./promotion-bridge"
 export { detectAntigravityMemoryMode, buildInteractiveIngestPrompt, prepareInteractiveChapterSnapshot, commitInteractiveChapterSnapshot } from "./antigravity-hybrid-ingest"
 export type { AntigravityMemoryMode, AntigravityMemoryModeReasonCode, AntigravityMemoryModeInfo, BuildInteractiveIngestPromptOptions, PreparedInteractiveChapterSnapshot, PrepareInteractiveSnapshotErrorCode, PrepareInteractiveSnapshotResult, CommitInteractiveSnapshotOptions, CommitInteractiveSnapshotMemoryStatus, CommitInteractiveSnapshotResult } from "./antigravity-hybrid-ingest"
 export { buildSessionContextSummary, selectContextHistoryMessages, isSessionSummaryFresh, normalizeSessionContextSummary } from "./session-summary"
@@ -183,22 +183,30 @@ export type {
   SettingIncrementItem,
   SettingTopoSortResult,
 } from "./entity-rename-propagation"
-export { evaluateSourceLivenessForPendingAndApplied } from "./source-taint-tracker"
+export { compactSourceTaintLedger, evaluateSourceLivenessForPendingAndApplied } from "./source-taint-tracker"
 export type {
+  CompactSourceTaintLedgerOptions,
+  CompactSourceTaintLedgerResult,
   SourceBoundChangeRecord,
   SourceLivenessDecision,
   SourceLivenessKind,
 } from "./source-taint-tracker"
 export { generateCommunitySummaries } from "./community-summary"
 export {
+  DEFAULT_LEDGER_RETAIN_LATEST_CHAPTERS,
   appendProjectionAuditEntry,
+  compactProjectionStatusLedger,
   emptyLedger,
+  foldCompletedLedgerChapters,
   loadProjectionStatusLedger,
   mergeProjectionLedgerDelta,
   recordProjectionStatus,
   saveProjectionStatusLedger,
 } from "../projection-status-ledger"
 export type {
+  ArchivedCompletedChapterRange,
+  CompactProjectionStatusLedgerOptions,
+  CompactProjectionStatusLedgerResult,
   ProjectionAuditEntry,
   ProjectionStatusEntry,
   ProjectionStatusLedger,

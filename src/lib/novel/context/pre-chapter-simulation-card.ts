@@ -25,12 +25,23 @@ export interface PreChapterSimulationCard {
 }
 
 const MAX_LIST_ITEMS = 12
+const PUNCTUATION_ONLY_RE = /^[\s\p{P}\p{S}]+$/u
+const BARE_PLACEHOLDER_RE = /^(?:无|暂无|无特别|略|空|待定|待补充|none|n\/a|na|null|undefined|todo|tbd)$/i
+
+function sanitizeCardText(raw: string | undefined): string {
+  if (typeof raw !== "string") return ""
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  if (PUNCTUATION_ONLY_RE.test(trimmed)) return ""
+  if (BARE_PLACEHOLDER_RE.test(trimmed)) return ""
+  return trimmed
+}
 
 function dedupeTrimmed(items: readonly string[], limit = MAX_LIST_ITEMS): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const raw of items) {
-    const trimmed = raw.trim()
+    const trimmed = sanitizeCardText(raw)
     if (!trimmed || seen.has(trimmed)) continue
     seen.add(trimmed)
     out.push(trimmed)
@@ -90,7 +101,7 @@ function extractMinefieldsAndPacingFromFramework(
     }
   }
   const riskSignals = dedupeTrimmed(riskSignalsRaw)
-  const recommendationSummary = latestReport?.recommendation?.trim() || undefined
+  const recommendationSummary = sanitizeCardText(latestReport?.recommendation) || undefined
 
   if (minefields.length === 0 && rhythmHints.length === 0 && riskSignals.length === 0 && !recommendationSummary) {
     return null
@@ -136,23 +147,30 @@ export async function resolvePreChapterSimulationCard(
   }
 }
 
-/** 将战前排雷卡格式化为紧凑 Markdown 提示段；null 时返回空串（字节级兼容）。 */
+/** 将战前排雷卡格式化为紧凑 Markdown 提示段；null 或所有字段均为占位/空串时返回空串。 */
 export function formatSimulationCardPromptSection(card: PreChapterSimulationCard | null): string {
   if (!card) return ""
+  const minefields = dedupeTrimmed(card.minefields ?? [])
+  const rhythmHints = dedupeTrimmed(card.rhythmHints ?? [])
+  const riskSignals = dedupeTrimmed(card.riskSignals ?? [])
+  const recommendation = sanitizeCardText(card.recommendationSummary)
+  if (minefields.length === 0 && rhythmHints.length === 0 && riskSignals.length === 0 && !recommendation) {
+    return ""
+  }
   const lines: string[] = [
     `来源框架：${card.frameworkTitle}${card.matchedNodeTitle ? `（节点：${card.matchedNodeTitle}）` : ""}`,
   ]
-  if (card.minefields.length > 0) {
-    lines.push(`雷区清单：${card.minefields.map((m) => `【避雷】${m}`).join("；")}`)
+  if (minefields.length > 0) {
+    lines.push(`雷区清单：${minefields.map((m) => `【避雷】${m}`).join("；")}`)
   }
-  if (card.rhythmHints.length > 0) {
-    lines.push(`节奏提示：${card.rhythmHints.join("；")}`)
+  if (rhythmHints.length > 0) {
+    lines.push(`节奏提示：${rhythmHints.join("；")}`)
   }
-  if (card.riskSignals.length > 0) {
-    lines.push(`推演风险信号：${card.riskSignals.join("；")}`)
+  if (riskSignals.length > 0) {
+    lines.push(`推演风险信号：${riskSignals.join("；")}`)
   }
-  if (card.recommendationSummary) {
-    lines.push(`推演建议：${card.recommendationSummary}`)
+  if (recommendation) {
+    lines.push(`推演建议：${recommendation}`)
   }
   return lines.join("\n")
 }

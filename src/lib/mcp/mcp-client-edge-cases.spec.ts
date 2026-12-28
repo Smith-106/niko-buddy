@@ -2158,13 +2158,18 @@ describe("mcp-wave2 coverage", () => {
         runPrepareWriteContext("/proj", {}, makeDeps({ readProjectPath: () => "/other" })),
       ).rejects.toThrow("与请求项目不一致")
 
-      // 网络检索开启且未显式允许/local_only -> 拒绝
+      // Issue #97：网络检索开启且未显式允许 -> 优雅降级为 local_only 并附结构化警告
       const netCfg = makeConfig({
         embeddingConfig: { enabled: true, endpoint: "http://e", apiKey: "k", model: "m" },
       })
-      await expect(
-        runPrepareWriteContext("/proj", {}, makeDeps({ readRuntimeConfig: () => netCfg })),
-      ).rejects.toThrow("allowRetrievalNetwork=true")
+      const netFallback = await runPrepareWriteContext(
+        "/proj",
+        {},
+        makeDeps({ readRuntimeConfig: () => netCfg }),
+      )
+      expect(netFallback.buildPolicy.retrievalMode).toBe("local_only")
+      expect(netFallback.buildPolicy.networkRetrievalSkipped).toBe(true)
+      expect(netFallback.warnings.some((w) => w.includes("local_only"))).toBe(true)
 
       // allowRetrievalNetwork=true -> configured_network
       const netOk = await runPrepareWriteContext(

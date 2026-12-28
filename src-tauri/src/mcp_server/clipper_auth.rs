@@ -394,6 +394,7 @@ impl super::ServerState {
                 *guard = Some(super::LiveTokenOverlay {
                     current: None,
                     previous: None,
+                    revoked_token_digests: Vec::new(),
                     clipper: Some(live),
                     granted_scope_override: None,
                 });
@@ -419,6 +420,7 @@ impl super::ServerState {
                 *guard = Some(super::LiveTokenOverlay {
                     current: None,
                     previous: None,
+                    revoked_token_digests: Vec::new(),
                     clipper: Some(ClipperLiveAuth::new(
                         new_token,
                         Arc::new(ClipperExtensionAllowlist::in_memory()),

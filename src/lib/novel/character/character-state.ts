@@ -1,6 +1,12 @@
+import { readFile } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
 import { createAtomicJsonStore } from "../projection-store"
 import { toErrorMessage } from "@/lib/utils"
-import { compactCharacterChapterSnapshots } from "./character-state-slice"
+import { isMissingFile } from "../chapter/chapter-ingest-utils"
+import {
+  MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS,
+  compactCharacterChapterSnapshots,
+} from "./character-state-slice"
 
 /**
  * P0 修炼/战力进度单次突破记录（挂于 CharacterState.cultivation 可选字段，零第二真源）。
@@ -228,6 +234,80 @@ export async function loadCharacterStates(
   projectPath: string,
 ): Promise<CharacterStateStore> {
   return store.load(projectPath)
+}
+
+export interface CompactCharacterStateSnapshotsOptions {
+  maxSnapshotsPerCharacter?: number
+  dryRun?: boolean
+}
+
+export interface CompactCharacterStateSnapshotsResult {
+  compacted: boolean
+  charactersChecked: number
+  charactersCompacted: number
+  snapshotsRemoved: number
+  bytesBefore: number
+  bytesAfter: number
+}
+
+/**
+ * Issue #98：追溯压缩 `.novel/character-states.json`（单写者：本模块）。
+ * 对所有角色强制收口 `chapterSnapshots` 至 `<= 12`（或指定上限）并重存为紧凑 JSON。
+ */
+export async function compactCharacterStateSnapshots(
+  projectPath: string,
+  opts?: CompactCharacterStateSnapshotsOptions,
+): Promise<CompactCharacterStateSnapshotsResult> {
+  const filePath = `${normalizePath(projectPath)}/.novel/character-states.json`
+  let raw: string
+  try {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (await isMissingFile(filePath, err)) {
+      return {
+        compacted: false,
+        charactersChecked: 0,
+        charactersCompacted: 0,
+        snapshotsRemoved: 0,
+        bytesBefore: 0,
+        bytesAfter: 0,
+      }
+    }
+    throw err
+  }
+  const bytesBefore = new TextEncoder().encode(raw).length
+  const loaded = await store.load(projectPath)
+  const cap = Math.max(
+    1,
+    Math.floor(opts?.maxSnapshotsPerCharacter ?? MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS),
+  )
+  let charactersCompacted = 0
+  let snapshotsRemoved = 0
+  const nextCharacters = loaded.characters.map((character) => {
+    const beforeCount = Object.keys(character.chapterSnapshots ?? {}).length
+    const next = compactCharacterChapterSnapshots(sanitizeCharacterVitalConsistency(character), cap)
+    const afterCount = Object.keys(next.chapterSnapshots ?? {}).length
+    if (afterCount < beforeCount) {
+      charactersCompacted += 1
+      snapshotsRemoved += beforeCount - afterCount
+    }
+    return next
+  })
+  const nextStore: CharacterStateStore = { ...loaded, characters: nextCharacters }
+  const nextSerialized = JSON.stringify(nextStore)
+  const bytesAfter = new TextEncoder().encode(nextSerialized).length
+  const needsWrite = snapshotsRemoved > 0 || raw.trim() !== nextSerialized
+  if (needsWrite && !opts?.dryRun) {
+    await store.save(projectPath, nextStore)
+  }
+  return {
+    compacted: needsWrite,
+    charactersChecked: loaded.characters.length,
+    charactersCompacted,
+    snapshotsRemoved,
+    bytesBefore,
+    bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+  }
 }
 
 export function characterStatesToContextText(store: CharacterStateStore): string {

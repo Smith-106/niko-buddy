@@ -383,3 +383,44 @@ async fn w3c7_character_aura_single_field_and_missing_name_cases() {
 
     assert_eq!(calls.lock().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn issue_90_world_read_source_accepts_qm_and_wiki_prefixes_and_blocks_traversal() {
+    let (ctx, calls) = recording_ctx();
+
+    for ok_path in [
+        "QM/entities/hero.md",
+        "./QM/outlines/vol1.md",
+        "wiki/entities/hero.md",
+        "wiki/outlines/vol1.md",
+        "sources/ref.md",
+    ] {
+        assert!(
+            WorldReadSourceTool
+                .call(&ctx, &json!({ "relativePath": ok_path }))
+                .await
+                .is_ok(),
+            "world.read_source must accept `{ok_path}`"
+        );
+    }
+
+    for bad_path in [
+        "QM/entities/",
+        "QM/chapters/ch001.md",
+        "qm/entities/hero.md",
+        "QM/entities/../secret.md",
+        "/QM/entities/hero.md",
+    ] {
+        assert_eq!(
+            WorldReadSourceTool
+                .call(&ctx, &json!({ "relativePath": bad_path }))
+                .await
+                .unwrap_err()
+                .code,
+            INVALID_PARAMS,
+            "world.read_source must reject `{bad_path}`"
+        );
+    }
+
+    assert_eq!(calls.lock().unwrap().len(), 5);
+}

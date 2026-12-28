@@ -13,10 +13,12 @@ import {
 import {
   buildChapterPlan as buildChapterPlanProduction,
   contextPackToPrompt,
+  getDerivedStoreGapRepairHint,
   type BuildContextOptions,
   type ChapterPlanView,
   type ContextPack,
 } from "@/lib/novel/context"
+import { toErrorMessage } from "@/lib/utils"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { assessGoldScaleReadiness } from "@/lib/novel/de-ai"
 import { computeCheckpointDigest, stableCheckpointStringify } from "@/lib/novel/pipeline"
@@ -54,9 +56,14 @@ import {
   type PrepareWriteCache,
   type PrepareWriteContextDeps,
   type PrepareWriteContextParams,
-  type PrepareWriteContextResult,
+  type PrepareWriteContextResult as BasePrepareWriteContextResult,
   type PrepareWriteSnapshot,
 } from "./context-inspection-prepare-params"
+
+export type PrepareWriteContextResult = BasePrepareWriteContextResult & {
+  /** Issue #97：从上下文包透出的段摘要文本（存在时返回），便于外部 Agent 校验跨卷/弧压缩记忆。 */
+  segmentSummaries?: string
+}
 
 export {
   MAX_PREPARE_CACHE_ENTRIES,
@@ -70,7 +77,6 @@ export {
   type PrepareWriteCache,
   type PrepareWriteContextDeps,
   type PrepareWriteContextParams,
-  type PrepareWriteContextResult,
 }
 
 const defaultPrepareCache = createPrepareWriteCache()
@@ -275,21 +281,32 @@ async function resolveCachedPlanningView(input: {
   return builtPlan ? cloneSnapshotValue(builtPlan) : null
 }
 
+const REMOTE_RETRIEVAL_ERROR_RE =
+  /fetch\s+failed|econnrefused|etimedout|enotfound|enetunreach|network|unreachable|socket|timeout|embedding|rerank|502|503|504/i
+
 function resolvePrepareRetrievalMode(
   normalized: NormalizedPrepareWriteContextParams,
   configAtStart: ContextRuntimeConfig,
   effectiveNetworkEnabled: boolean,
-): { resolvedRetrievalMode: PrepareRetrievalMode; retrievalNetworkAllowed: boolean } {
+): {
+  resolvedRetrievalMode: PrepareRetrievalMode
+  retrievalNetworkAllowed: boolean
+  degradeWarning?: string
+} {
+  // Issue #97：当生效配置启用了 embedding/rerank 但调用方未显式授权联网时，
+  // 优雅降级为 local_only 并附带结构化警告，而非抛硬错误阻断写作准备。
   if (
     normalized.retrievalMode === undefined
     && !normalized.allowRetrievalNetwork
     && configAtStart.novelMode
     && effectiveNetworkEnabled
   ) {
-    throw new Error(
-      "context.prepare_write 拒绝构建：当前生效配置启用了 embedding/rerank 检索网络，" +
-        '但调用方未显式传 allowRetrievalNetwork=true 或 retrievalMode="local_only"。',
-    )
+    return {
+      resolvedRetrievalMode: "local_only",
+      retrievalNetworkAllowed: false,
+      degradeWarning:
+        "当前生效配置启用了 embedding/rerank 检索网络，但调用方未显式传入 allowRetrievalNetwork=true；已自动降级为 local_only 本地检索并跳过远程向量/重排调用。",
+    }
   }
   const resolvedRetrievalMode: PrepareRetrievalMode =
     normalized.retrievalMode !== undefined
@@ -309,6 +326,7 @@ async function resolveFreshPrepareTargets(input: {
   configAtStart: ContextRuntimeConfig
   effectiveNetworkEnabled: boolean
   deps: PrepareWriteContextDeps
+  warnings: string[]
 }): Promise<{
   resolvedRetrievalMode: PrepareRetrievalMode
   retrievalNetworkAllowed: boolean
@@ -320,12 +338,13 @@ async function resolveFreshPrepareTargets(input: {
   matchedDraft?: ChapterDraft
   matchedDraftSha256?: string
 }> {
-  const { projectPath, normalized, configAtStart, effectiveNetworkEnabled, deps } = input
-  const { resolvedRetrievalMode, retrievalNetworkAllowed } = resolvePrepareRetrievalMode(
+  const { projectPath, normalized, configAtStart, effectiveNetworkEnabled, deps, warnings } = input
+  const { resolvedRetrievalMode, retrievalNetworkAllowed, degradeWarning } = resolvePrepareRetrievalMode(
     normalized,
     configAtStart,
     effectiveNetworkEnabled,
   )
+  if (degradeWarning) warnings.push(degradeWarning)
 
   const [chapters, loadedDraft] = await Promise.all([
     deps.listChapters(projectPath),
@@ -381,6 +400,110 @@ async function resolveFreshPrepareTargets(input: {
   }
 }
 
+function makePrepareBuildOptions(
+  configAtStart: ContextRuntimeConfig,
+  mode: PrepareRetrievalMode,
+): BuildContextOptions {
+  const isLocalOnly = mode === "local_only"
+  return {
+    llmConfig: configAtStart.llmConfig,
+    novelConfig: configAtStart.novelConfig,
+    novelMode: configAtStart.novelMode,
+    ...(isLocalOnly ? { offlineMode: true } : {}),
+    embeddingConfig: isLocalOnly
+      ? { ...configAtStart.embeddingConfig, enabled: false }
+      : configAtStart.embeddingConfig,
+    rerankConfig: isLocalOnly
+      ? { ...configAtStart.rerankConfig, enabled: false }
+      : configAtStart.rerankConfig,
+    revisionFeedbackWindowConfig: configAtStart.revisionFeedbackWindowConfig,
+    telemetrySink: DISCARD_TELEMETRY_SINK,
+  }
+}
+
+async function executeFreshPrepareBuildWithFallback(input: {
+  projectPath: string
+  normalized: NormalizedPrepareWriteContextParams
+  configAtStart: ContextRuntimeConfig
+  targetChapter: number
+  task: string
+  resolvedRetrievalMode: PrepareRetrievalMode
+  retrievalNetworkAllowed: boolean
+  deps: PrepareWriteContextDeps
+  localOnlyRunner: <T>(fn: () => Promise<T>) => Promise<T>
+  warnings: string[]
+}): Promise<{
+  pack: ContextPack
+  planningView: ChapterPlanView | null | undefined
+  effectiveRetrievalMode: PrepareRetrievalMode
+  effectiveRetrievalNetworkAllowed: boolean
+  planningViewWarning: string | null
+}> {
+  const {
+    projectPath,
+    normalized,
+    configAtStart,
+    targetChapter,
+    task,
+    deps,
+    localOnlyRunner,
+    warnings,
+  } = input
+  let effectiveRetrievalMode = input.resolvedRetrievalMode
+  let effectiveRetrievalNetworkAllowed = input.retrievalNetworkAllowed
+  let planningViewWarning: string | null = null
+  const contextChapterCutoff = normalized.asOfChapter !== undefined ? normalized.asOfChapter + 1 : targetChapter
+
+  const executeBuilds = async (mode: PrepareRetrievalMode): Promise<{
+    pack: ContextPack
+    planningView: ChapterPlanView | null | undefined
+  }> => {
+    const [rawPack, builtPlanningView] = await Promise.all([
+      deps.buildContextPack(projectPath, task, contextChapterCutoff, makePrepareBuildOptions(configAtStart, mode)),
+      normalized.includePlanningView
+        ? deps.buildChapterPlan(
+            projectPath,
+            targetChapter,
+            normalized.povCharacter ? { povCharacter: normalized.povCharacter } : undefined,
+          )
+            .then((plan) => copySerializable(plan))
+            .catch(() => {
+              planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
+              warnings.push(planningViewWarning)
+              return null
+            })
+        : Promise.resolve(undefined),
+    ])
+    return { pack: copySerializable(rawPack), planningView: builtPlanningView }
+  }
+
+  let built: { pack: ContextPack; planningView: ChapterPlanView | null | undefined }
+  if (effectiveRetrievalMode === "local_only") {
+    built = await localOnlyRunner(() => executeBuilds("local_only"))
+  } else {
+    try {
+      built = await executeBuilds("configured_network")
+    } catch (err) {
+      const msg = toErrorMessage(err)
+      if (!REMOTE_RETRIEVAL_ERROR_RE.test(msg)) throw err
+      effectiveRetrievalMode = "local_only"
+      effectiveRetrievalNetworkAllowed = false
+      warnings.push(
+        `远程检索不可达（${msg}），已自动降级为 local_only 本地检索并继续完成上下文构建。`,
+      )
+      built = await localOnlyRunner(() => executeBuilds("local_only"))
+    }
+  }
+
+  return {
+    pack: built.pack,
+    planningView: built.planningView,
+    effectiveRetrievalMode,
+    effectiveRetrievalNetworkAllowed,
+    planningViewWarning,
+  }
+}
+
 async function buildFreshPrepareSnapshot(input: {
   projectPath: string
   normalized: NormalizedPrepareWriteContextParams
@@ -414,55 +537,22 @@ async function buildFreshPrepareSnapshot(input: {
     configAtStart,
     effectiveNetworkEnabled,
     deps,
+    warnings,
   })
   const { resolvedRetrievalMode, retrievalNetworkAllowed, targetChapter, task, matchedDraft, matchedDraftSha256 } = targets
+  const built = await executeFreshPrepareBuildWithFallback({
+    projectPath,
+    normalized,
+    configAtStart,
+    targetChapter,
+    task,
+    resolvedRetrievalMode,
+    retrievalNetworkAllowed,
+    deps,
+    localOnlyRunner,
+    warnings,
+  })
 
-  const buildOptions: BuildContextOptions = {
-    llmConfig: configAtStart.llmConfig,
-    novelConfig: configAtStart.novelConfig,
-    novelMode: configAtStart.novelMode,
-    ...(resolvedRetrievalMode === "local_only" ? { offlineMode: true } : {}),
-    embeddingConfig:
-      resolvedRetrievalMode === "local_only"
-        ? { ...configAtStart.embeddingConfig, enabled: false }
-        : configAtStart.embeddingConfig,
-    rerankConfig:
-      resolvedRetrievalMode === "local_only"
-        ? { ...configAtStart.rerankConfig, enabled: false }
-        : configAtStart.rerankConfig,
-    revisionFeedbackWindowConfig: configAtStart.revisionFeedbackWindowConfig,
-    telemetrySink: DISCARD_TELEMETRY_SINK,
-  }
-
-  let planningViewWarning: string | null = null
-  const contextChapterCutoff = normalized.asOfChapter !== undefined ? normalized.asOfChapter + 1 : targetChapter
-  const executeBuilds = async (): Promise<{
-    pack: ContextPack
-    planningView: ChapterPlanView | null | undefined
-  }> => {
-    const [rawPack, builtPlanningView] = await Promise.all([
-      deps.buildContextPack(projectPath, task, contextChapterCutoff, buildOptions),
-      normalized.includePlanningView
-        ? deps.buildChapterPlan(
-            projectPath,
-            targetChapter,
-            normalized.povCharacter ? { povCharacter: normalized.povCharacter } : undefined,
-          )
-            .then((plan) => copySerializable(plan))
-            .catch(() => {
-              planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
-              warnings.push(planningViewWarning)
-              return null
-            })
-        : Promise.resolve(undefined),
-    ])
-    return { pack: copySerializable(rawPack), planningView: builtPlanningView }
-  }
-
-  const built =
-    resolvedRetrievalMode === "local_only"
-      ? await localOnlyRunner(executeBuilds)
-      : await executeBuilds()
   const fullWritingPrompt = contextPackToPrompt(
     built.pack,
     configAtStart.novelConfig.contextTokenBudget,
@@ -500,8 +590,8 @@ async function buildFreshPrepareSnapshot(input: {
     existingChapterCount: targets.existingChapterCount,
     isNewBook: targets.isNewBook,
     task,
-    retrievalMode: resolvedRetrievalMode,
-    allowRetrievalNetwork: retrievalNetworkAllowed,
+    retrievalMode: built.effectiveRetrievalMode,
+    allowRetrievalNetwork: built.effectiveRetrievalNetworkAllowed,
     effectiveNetworkEnabled,
     privateConfigFingerprint,
     hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
@@ -512,7 +602,7 @@ async function buildFreshPrepareSnapshot(input: {
     effectiveConfig,
     planningView: built.planningView,
     planningViewLoaded: normalized.includePlanningView,
-    planningViewWarning,
+    planningViewWarning: built.planningViewWarning,
     ...(preloadedGold ? { gold: preloadedGold } : {}),
     initialDraftId: matchedDraft?.id,
     initialDraftSha256: matchedDraftSha256,
@@ -670,6 +760,56 @@ function assertPrepareEndIntegrityAndUpdateCache(input: {
   }
 }
 
+function collectEffectivePrepareWarnings(
+  warnings: readonly string[],
+  gaps: ContextPack["gaps"],
+): string[] {
+  const effectiveWarnings = [...warnings]
+  for (const gap of gaps ?? []) {
+    const repairHint = getDerivedStoreGapRepairHint(gap.ref, gap.reason)
+    if (repairHint && !effectiveWarnings.includes(repairHint)) {
+      effectiveWarnings.push(repairHint)
+    }
+  }
+  return effectiveWarnings
+}
+
+function attachOptionalPrepareResultFields(
+  result: PrepareWriteContextResult,
+  input: {
+    normalized: NormalizedPrepareWriteContextParams
+    snapshot: PrepareWriteSnapshot
+    planningView: ChapterPlanView | null | undefined
+    matchedDraft?: ChapterDraft
+    matchedDraftSha256?: string
+    draftChapterNumber?: number
+    dimensionSection?: PrepareWriteContextResult["dimension"]
+  },
+): void {
+  const { normalized, snapshot, planningView, matchedDraft, matchedDraftSha256, draftChapterNumber, dimensionSection } = input
+  if (normalized.includePack) result.contextPack = cloneSnapshotValue(snapshot.pack)
+  if (typeof snapshot.pack.segmentSummaries === "string" && snapshot.pack.segmentSummaries.trim()) {
+    result.segmentSummaries = snapshot.pack.segmentSummaries
+  }
+  if (snapshot.pack.simulationCardData) result.simulationCard = cloneSnapshotValue(snapshot.pack.simulationCardData)
+  if (snapshot.pack.archetypeFingerprintsData) result.archetypeFingerprints = cloneSnapshotValue(snapshot.pack.archetypeFingerprintsData)
+  if (normalized.includePlanningView) result.planningView = planningView ?? null
+  if (matchedDraft && matchedDraftSha256 !== undefined) {
+    result.draft = {
+      draftId: matchedDraft.id,
+      chapterName: matchedDraft.chapterName,
+      chapterNumber: draftChapterNumber ?? null,
+      status: matchedDraft.status,
+      createdAt: matchedDraft.createdAt,
+      chars: matchedDraft.content.length,
+      partial: matchedDraft.partial === true,
+      textSha256: matchedDraftSha256,
+    }
+  }
+  if (matchedDraft && normalized.includeDraft) result.draftText = matchedDraft.content
+  if (dimensionSection) result.dimension = dimensionSection
+}
+
 function buildPrepareWriteContextResult(input: {
   projectPath: string
   normalized: NormalizedPrepareWriteContextParams
@@ -721,6 +861,8 @@ function buildPrepareWriteContextResult(input: {
     dimensionSection,
   })
 
+  const effectiveWarnings = collectEffectivePrepareWarnings(warnings, snapshot.pack.gaps)
+
   const result: PrepareWriteContextResult = {
     projectPath,
     prepareId: snapshot.prepareId,
@@ -741,8 +883,8 @@ function buildPrepareWriteContextResult(input: {
     isNewBook: snapshot.isNewBook,
     task: snapshot.task,
     novelMode: configAtStart.novelMode,
-    warning: warnings.length > 0 ? warnings.join("；") : null,
-    warnings,
+    warning: effectiveWarnings.length > 0 ? effectiveWarnings.join("；") : null,
+    warnings: effectiveWarnings,
     effectiveConfig,
     buildPolicy: {
       telemetryDiscarded: true,
@@ -767,24 +909,15 @@ function buildPrepareWriteContextResult(input: {
     },
   }
 
-  if (normalized.includePack) result.contextPack = cloneSnapshotValue(snapshot.pack)
-  if (snapshot.pack.simulationCardData) result.simulationCard = cloneSnapshotValue(snapshot.pack.simulationCardData)
-  if (snapshot.pack.archetypeFingerprintsData) result.archetypeFingerprints = cloneSnapshotValue(snapshot.pack.archetypeFingerprintsData)
-  if (normalized.includePlanningView) result.planningView = planningView ?? null
-  if (matchedDraft && matchedDraftSha256 !== undefined) {
-    result.draft = {
-      draftId: matchedDraft.id,
-      chapterName: matchedDraft.chapterName,
-      chapterNumber: draftChapterNumber ?? null,
-      status: matchedDraft.status,
-      createdAt: matchedDraft.createdAt,
-      chars: matchedDraft.content.length,
-      partial: matchedDraft.partial === true,
-      textSha256: matchedDraftSha256,
-    }
-  }
-  if (matchedDraft && normalized.includeDraft) result.draftText = matchedDraft.content
-  if (dimensionSection) result.dimension = dimensionSection
+  attachOptionalPrepareResultFields(result, {
+    normalized,
+    snapshot,
+    planningView,
+    matchedDraft,
+    matchedDraftSha256,
+    draftChapterNumber,
+    dimensionSection,
+  })
 
   return result
 }

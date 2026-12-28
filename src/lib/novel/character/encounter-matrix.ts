@@ -1,5 +1,8 @@
+import { readFile } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
 import { canonicalizeForHash, createAtomicJsonStore, type FoldContext } from "../projection-store"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { matchesAnyAlias } from "../book-analysis/alias-resolver"
 import type { NameAliasMap } from "../book-analysis/types"
 
@@ -60,18 +63,48 @@ export interface EncounterChapterScene {
   participants: string[]
 }
 
+/**
+ * Issue #91：标准完全图共现团内的稀疏单边覆写（仅存与标准团不同的 context /
+ * revisedAt / witnessedBy 或翻转的 (a, b)），避免单条修订将整章 C(K,2) 边
+ * 退化展开到 `customEdges`。
+ */
+export interface EncounterEdgeOverride {
+  chapter: number
+  a: string
+  b: string
+  context?: string
+  witnessedBy?: string[]
+  revisedAt?: string
+}
+
 interface EncounterMatrixWireV2 {
   formatVersion: 2
   chapterScenes: EncounterChapterScene[]
+  edgeOverrides?: EncounterEdgeOverride[]
   customEdges: MeetingEdge[]
   lastUpdated: string
 }
 
-function collectStandardCliqueParticipants(edges: readonly MeetingEdge[]): string[] | null {
+export interface EncounterMatrixMigrationResult {
+  migrated: boolean
+  previousFormatVersion: 1 | 2 | "missing"
+  bytesBefore: number
+  bytesAfter: number
+  edgeCount: number
+  sceneCount: number
+  overrideCount: number
+  customEdgeCount: number
+}
+
+function encounterPairKey(chapter: number, a: string, b: string): string {
+  return a < b ? `${chapter}\0${a}\0${b}` : `${chapter}\0${b}\0${a}`
+}
+
+function collectCliqueParticipants(edges: readonly MeetingEdge[]): string[] | null {
   const participants: string[] = []
   const seen = new Set<string>()
   for (const e of edges) {
-    if (e.context !== "" || e.revisedAt !== undefined || !e.a || !e.b || e.a === e.b) return null
+    if (!e.a || !e.b || e.a === e.b) return null
     for (const name of [e.a, e.b]) {
       if (!seen.has(name)) {
         seen.add(name)
@@ -98,18 +131,46 @@ function matchesExpectedWitnesses(
   return true
 }
 
-function isStandardCliqueChapter(edges: readonly MeetingEdge[]): string[] | null {
-  const participants = collectStandardCliqueParticipants(edges)
+function buildEdgeOverrideIfNeeded(
+  edge: MeetingEdge,
+  participants: readonly string[],
+  i: number,
+  j: number,
+): EncounterEdgeOverride | null {
+  const canonicalOrder = edge.a === participants[i] && edge.b === participants[j]
+  const sameWitnesses = matchesExpectedWitnesses(edge.witnessedBy, participants, i, j)
+  if (canonicalOrder && edge.context === "" && edge.revisedAt === undefined && sameWitnesses) {
+    return null
+  }
+  return {
+    chapter: edge.chapter,
+    a: edge.a,
+    b: edge.b,
+    ...(edge.context !== "" ? { context: edge.context } : {}),
+    ...(!sameWitnesses ? { witnessedBy: [...edge.witnessedBy] } : {}),
+    ...(edge.revisedAt !== undefined ? { revisedAt: edge.revisedAt } : {}),
+  }
+}
+
+function extractCliqueWithOverrides(
+  edges: readonly MeetingEdge[],
+): { participants: string[]; overrides: EncounterEdgeOverride[] } | null {
+  const participants = collectCliqueParticipants(edges)
   if (!participants) return null
+  const overrides: EncounterEdgeOverride[] = []
   let idx = 0
   for (let i = 0; i < participants.length; i++) {
     for (let j = i + 1; j < participants.length; j++) {
       const edge = edges[idx++]
-      if (!edge || edge.a !== participants[i] || edge.b !== participants[j]) return null
-      if (!matchesExpectedWitnesses(edge.witnessedBy, participants, i, j)) return null
+      const pi = participants[i]!
+      const pj = participants[j]!
+      const matchesPair = edge && ((edge.a === pi && edge.b === pj) || (edge.a === pj && edge.b === pi))
+      if (!matchesPair) return null
+      const override = buildEdgeOverrideIfNeeded(edge, participants, i, j)
+      if (override) overrides.push(override)
     }
   }
-  return participants
+  return { participants, overrides }
 }
 
 /** 将运行态 `EncounterMatrixStore` 无损压缩为 v2 紧凑格式（供 `saveEncounterMatrix` 与测试使用）。 */
@@ -126,12 +187,14 @@ export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): R
     bucket.push(edge)
   }
   const chapterScenes: EncounterChapterScene[] = []
+  const edgeOverrides: EncounterEdgeOverride[] = []
   const customEdges: MeetingEdge[] = []
   for (const chapter of chapterOrder) {
     const bucket = byChapter.get(chapter)!
-    const participants = isStandardCliqueChapter(bucket)
-    if (participants) {
-      chapterScenes.push({ chapter, participants })
+    const extracted = extractCliqueWithOverrides(bucket)
+    if (extracted) {
+      chapterScenes.push({ chapter, participants: extracted.participants })
+      if (extracted.overrides.length > 0) edgeOverrides.push(...extracted.overrides)
     } else {
       customEdges.push(...bucket)
     }
@@ -139,10 +202,67 @@ export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): R
   const wire: EncounterMatrixWireV2 = {
     formatVersion: 2,
     chapterScenes,
+    ...(edgeOverrides.length > 0 ? { edgeOverrides } : {}),
     customEdges,
     lastUpdated: storeData.lastUpdated ?? "",
   }
   return wire as unknown as Record<string, unknown>
+}
+
+function buildEdgeOverrideMap(rawOverrides: unknown): Map<string, EncounterEdgeOverride> {
+  const map = new Map<string, EncounterEdgeOverride>()
+  if (!Array.isArray(rawOverrides)) return map
+  for (const item of rawOverrides) {
+    if (!item || typeof item !== "object") continue
+    const ov = item as Partial<EncounterEdgeOverride>
+    if (typeof ov.chapter !== "number" || !Number.isInteger(ov.chapter) || ov.chapter < 1) continue
+    if (typeof ov.a !== "string" || !ov.a || typeof ov.b !== "string" || !ov.b) continue
+    map.set(encounterPairKey(ov.chapter, ov.a, ov.b), {
+      chapter: ov.chapter,
+      a: ov.a,
+      b: ov.b,
+      ...(typeof ov.context === "string" ? { context: ov.context } : {}),
+      ...(Array.isArray(ov.witnessedBy)
+        ? { witnessedBy: ov.witnessedBy.filter((w): w is string => typeof w === "string") }
+        : {}),
+      ...(typeof ov.revisedAt === "string" ? { revisedAt: ov.revisedAt } : {}),
+    })
+  }
+  return map
+}
+
+function decodeChapterSceneEdges(
+  sceneRaw: unknown,
+  overrideMap: ReadonlyMap<string, EncounterEdgeOverride>,
+  out: MeetingEdge[],
+): void {
+  if (!sceneRaw || typeof sceneRaw !== "object") return
+  const scene = sceneRaw as Partial<EncounterChapterScene>
+  const chapter = typeof scene.chapter === "number" && Number.isInteger(scene.chapter) ? scene.chapter : 0
+  const participants = Array.isArray(scene.participants)
+    ? scene.participants.filter((n): n is string => typeof n === "string" && n.length > 0)
+    : []
+  if (chapter < 1 || participants.length < 2) return
+  for (let i = 0; i < participants.length; i++) {
+    for (let j = i + 1; j < participants.length; j++) {
+      const a = participants[i]!
+      const b = participants[j]!
+      const defaultWitnesses = participants.filter((_, k) => k !== i && k !== j)
+      const override = overrideMap.get(encounterPairKey(chapter, a, b))
+      if (override) {
+        out.push({
+          a: override.a,
+          b: override.b,
+          chapter,
+          context: override.context ?? "",
+          witnessedBy: override.witnessedBy ? [...override.witnessedBy] : defaultWitnesses,
+          ...(override.revisedAt !== undefined ? { revisedAt: override.revisedAt } : {}),
+        })
+      } else {
+        out.push({ a, b, chapter, context: "", witnessedBy: defaultWitnesses })
+      }
+    }
+  }
 }
 
 /** 从 v2 紧凑格式或遗留 v1 `{ edges }` 格式无损还原 `EncounterMatrixStore`。 */
@@ -150,22 +270,9 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
   const lastUpdated = typeof raw.lastUpdated === "string" ? raw.lastUpdated : ""
   if (raw.formatVersion === 2 && Array.isArray(raw.chapterScenes)) {
     const edges: MeetingEdge[] = []
+    const overrideMap = buildEdgeOverrideMap(raw.edgeOverrides)
     for (const sceneRaw of raw.chapterScenes) {
-      if (!sceneRaw || typeof sceneRaw !== "object") continue
-      const scene = sceneRaw as Partial<EncounterChapterScene>
-      const chapter = typeof scene.chapter === "number" && Number.isInteger(scene.chapter) ? scene.chapter : 0
-      const participants = Array.isArray(scene.participants)
-        ? scene.participants.filter((n): n is string => typeof n === "string" && n.length > 0)
-        : []
-      if (chapter < 1 || participants.length < 2) continue
-      for (let i = 0; i < participants.length; i++) {
-        for (let j = i + 1; j < participants.length; j++) {
-          const a = participants[i]!
-          const b = participants[j]!
-          const witnessedBy = participants.filter((_, k) => k !== i && k !== j)
-          edges.push({ a, b, chapter, context: "", witnessedBy })
-        }
-      }
+      decodeChapterSceneEdges(sceneRaw, overrideMap, edges)
     }
     if (Array.isArray(raw.customEdges)) {
       for (const edgeRaw of raw.customEdges) {
@@ -180,6 +287,64 @@ export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): Enco
     edges: Array.isArray(raw.edges) ? (raw.edges as MeetingEdge[]) : [],
     lastUpdated,
   }
+}
+
+/**
+ * Issue #91：幂等迁移/压缩 `.novel/encounter-matrix.json`（单写者：本模块）。
+ * 检测遗留 v1 `{ edges }` 或未压缩/膨胀 v2，按紧凑 v2（`chapterScenes + edgeOverrides`）重写。
+ */
+export async function migrateEncounterMatrixV1ToV2(
+  projectPath: string,
+  opts?: { dryRun?: boolean },
+): Promise<EncounterMatrixMigrationResult> {
+  const filePath = `${normalizePath(projectPath)}/.novel/encounter-matrix.json`
+  let raw: string
+  try {
+    raw = await readFile(filePath)
+  } catch (err) {
+    if (await isMissingFile(filePath, err)) {
+      return {
+        migrated: false,
+        previousFormatVersion: "missing",
+        bytesBefore: 0,
+        bytesAfter: 0,
+        edgeCount: 0,
+        sceneCount: 0,
+        overrideCount: 0,
+        customEdgeCount: 0,
+      }
+    }
+    throw err
+  }
+  const bytesBefore = new TextEncoder().encode(raw).length
+  const parsed = JSON.parse(raw) as Record<string, unknown>
+  const previousFormatVersion: 1 | 2 = parsed.formatVersion === 2 ? 2 : 1
+  const decoded = decodeEncounterMatrixCompact(parsed)
+  const encoded = encodeEncounterMatrixCompact(decoded) as unknown as EncounterMatrixWireV2
+  const compactJson = JSON.stringify(encoded)
+  const bytesAfter = new TextEncoder().encode(compactJson).length
+  const needsWrite = previousFormatVersion === 1 || raw.trim() !== compactJson
+  if (needsWrite && !opts?.dryRun) {
+    await store.save(projectPath, decoded)
+  }
+  return {
+    migrated: needsWrite,
+    previousFormatVersion,
+    bytesBefore,
+    bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+    edgeCount: decoded.edges.length,
+    sceneCount: encoded.chapterScenes.length,
+    overrideCount: encoded.edgeOverrides?.length ?? 0,
+    customEdgeCount: encoded.customEdges.length,
+  }
+}
+
+/** Issue #91 / #98 维护压缩入口（委托给幂等 `migrateEncounterMatrixV1ToV2`）。 */
+export async function compactEncounterMatrixFile(
+  projectPath: string,
+  opts?: { dryRun?: boolean },
+): Promise<EncounterMatrixMigrationResult> {
+  return migrateEncounterMatrixV1ToV2(projectPath, opts)
 }
 
 export function createEmptyEncounterMatrixStore(): EncounterMatrixStore {

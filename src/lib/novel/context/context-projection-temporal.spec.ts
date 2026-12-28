@@ -457,7 +457,8 @@ describe("无章号 golden 与 gap 生命周期", () => {
     expect(gap).not.toHaveBeenCalled()
     for (const reader of readers) expect(await reader(PROJECT, { beforeChapter: 2, recordGap: gap })).toBe("")
     expect(gap.mock.calls.every(([, reason]) => reason === "temporal_history_unavailable")).toBe(true)
-    expect(gap).toHaveBeenCalledTimes(5)
+    // Issue #97：aura-evolution.json 为可选空库，文件缺失/未初始化时不误报 auraEvolution gap（其余 4 个账本仍报 unavailable）
+    expect(gap).toHaveBeenCalledTimes(4)
   })
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])("非法目标章 %s 不退回最新状态", async (beforeChapter) => {

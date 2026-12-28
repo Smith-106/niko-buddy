@@ -78,6 +78,8 @@ vi.mock("@/commands/canon", () => ({
 vi.mock("@/commands/fs", () => ({
   listDirectory: hoisted.listDirectory,
   readFile: hoisted.readFile,
+  fileExists: vi.fn(async () => false),
+  pathIsDirectory: vi.fn(async () => false),
 }))
 
 vi.mock("../novel-config-persist", () => ({

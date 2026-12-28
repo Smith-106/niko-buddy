@@ -238,7 +238,14 @@ fn w3c8_component_roots_probe_matrix_and_corrupt_zip_stream() {
         map.insert(project.join(LANCEDB_REL), EntryProbe::Dir);
         map.insert(project.join(SNAPSHOTS_REL), EntryProbe::Dir);
         map.insert(project.join(QM_DRAFTS_REL), non_dir);
-        map.insert(project.join(QM_REL), non_dir);
+        map.insert(
+            project.join(QM_REL),
+            if matches!(non_dir, EntryProbe::File | EntryProbe::Other) {
+                EntryProbe::Symlink
+            } else {
+                non_dir
+            },
+        );
         map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Dir);
         map.insert(project.join("soul.md"), non_dir);
         let roots = ComponentRoots::from_project_with_probe(project, |p| {
@@ -262,13 +269,8 @@ fn w3c8_component_roots_probe_matrix_and_corrupt_zip_stream() {
         }
     }
 
-    // 3) Legacy wiki non-Dir variants (Missing, Symlink, File, Other) yield None.
-    for non_dir in [
-        EntryProbe::Missing,
-        EntryProbe::Symlink,
-        EntryProbe::File,
-        EntryProbe::Other,
-    ] {
+    // 3) Legacy wiki non-Dir variants: Missing/Symlink -> Ok(None); File/Other -> Err (Issue #96).
+    for non_dir in [EntryProbe::Missing, EntryProbe::Symlink] {
         let mut map = std::collections::HashMap::new();
         map.insert(project.to_path_buf(), EntryProbe::Dir);
         map.insert(project.join(QM_REL), EntryProbe::Missing);
@@ -278,6 +280,16 @@ fn w3c8_component_roots_probe_matrix_and_corrupt_zip_stream() {
         })
         .unwrap();
         assert!(roots.wiki.is_none());
+    }
+    for bad_kind in [EntryProbe::File, EntryProbe::Other] {
+        let mut map = std::collections::HashMap::new();
+        map.insert(project.to_path_buf(), EntryProbe::Dir);
+        map.insert(project.join(QM_REL), EntryProbe::Missing);
+        map.insert(project.join(LEGACY_WIKI_REL), bad_kind);
+        assert!(ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        })
+        .is_err());
     }
 
     // 4) Err propagation on every probed path including schema.md and purpose.md.

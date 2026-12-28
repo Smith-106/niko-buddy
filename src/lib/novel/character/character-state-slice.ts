@@ -34,6 +34,8 @@ export interface CharacterStateSnapshotOptions {
   overwriteFuture?: boolean
   pruneFutureAfterChapter?: number
   note?: string
+  /** 单角色保留快照上限（默认 MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS = 12）。 */
+  maxRetainedSnapshots?: number
 }
 
 export interface CharacterStateSliceResult {
@@ -163,11 +165,16 @@ export function recordCharacterStateChapterSnapshot(
     delete base.chapterSnapshots
     return { state: base, prunedSnapshots }
   }
+  const cap =
+    options?.maxRetainedSnapshots !== undefined
+      ? Math.max(1, Math.floor(options.maxRetainedSnapshots))
+      : MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS
+  const combined: CharacterState = {
+    ...applySnapshotOntoCharacter(base, latest),
+    chapterSnapshots: existingMap,
+  }
   return {
-    state: {
-      ...applySnapshotOntoCharacter(base, latest),
-      chapterSnapshots: existingMap,
-    },
+    state: compactCharacterChapterSnapshots(combined, cap),
     prunedSnapshots,
   }
 }
@@ -263,8 +270,9 @@ export function compactCharacterChapterSnapshots(
 ): CharacterState {
   const snapshots = character.chapterSnapshots
   if (!snapshots) return character
+  const safeMax = Math.max(1, Math.floor(maxRetained))
   const ordered = sortedSnapshots(snapshots)
-  if (ordered.length <= maxRetained) return character
+  if (ordered.length <= safeMax) return character
 
   const deduped: CharacterStateChapterSnapshot[] = []
   let prevSig: string | null = null
@@ -279,9 +287,11 @@ export function compactCharacterChapterSnapshots(
   }
 
   const kept =
-    deduped.length <= maxRetained
+    deduped.length <= safeMax
       ? deduped
-      : [deduped[0]!, ...deduped.slice(-(Math.max(1, maxRetained - 1)))]
+      : safeMax === 1
+        ? [deduped[deduped.length - 1]!]
+        : [deduped[0]!, ...deduped.slice(-(safeMax - 1))]
   const compacted: Record<string, CharacterStateChapterSnapshot> = {}
   for (const snap of kept) {
     compacted[String(snap.chapterNumber)] = snap

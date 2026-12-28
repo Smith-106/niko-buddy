@@ -330,22 +330,30 @@ async function handleUpsertCanonFact(
 }
 
 async function handleListSources(projectPath: string): Promise<string> {
-  const { listDirectory } = await import("@/commands/fs")
+  const [{ listDirectory }, { resolveProjectKnowledgeDirName, toProjectKnowledgeDisplayPath }] =
+    await Promise.all([
+      import("@/commands/fs"),
+      import("../canon/wiki-root-display"),
+    ])
   const root = normalizePath(projectPath).replace(/\/+$/, "")
-  const dirs = [`${root}/sources`, `${root}/wiki/entities`, `${root}/wiki/outlines`]
+  const knowledgeDir = await resolveProjectKnowledgeDirName(root)
+  const dirs = [`${root}/sources`, `${root}/${knowledgeDir}/entities`, `${root}/${knowledgeDir}/outlines`]
   const buckets: Record<string, string[]> = {}
   for (const dir of dirs) {
     const entries = await stewardCatchFallback("steward-world", `列出目录 ${dir}`, listDirectory(dir), [])
-    buckets[dir.slice(root.length + 1)] = entries
+    const bucketKey = dir.slice(root.length + 1)
+    buckets[bucketKey] = entries
       .slice(0, 80)
       .map((item) => {
         const normalized = normalizePath(item.path)
-        return normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized
+        const rel = normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized
+        return toProjectKnowledgeDisplayPath(root, rel, knowledgeDir)
       })
   }
   return formatMainControlMcpOutput({
     ok: true,
     projectPath: root,
+    knowledgeDir,
     directories: buckets,
   })
 }
@@ -362,10 +370,26 @@ async function handleReadSourceFile(projectPath: string, params: Record<string, 
   if (!resolved || (!isPathInside(resolved, root) && resolved !== root)) {
     return "错误：filePath 超出当前项目目录边界，已拒绝读取。"
   }
-  const content = await readFile(resolved)
+  let effectivePath = resolved
+  let content: string
+  try {
+    content = await readFile(resolved)
+  } catch (err) {
+    const rel = resolved.startsWith(`${root}/`) ? resolved.slice(root.length + 1) : ""
+    const altRel = rel.startsWith("QM/")
+      ? `wiki/${rel.slice(3)}`
+      : rel.startsWith("wiki/")
+        ? `QM/${rel.slice(5)}`
+        : null
+    if (!altRel) throw err
+    const altPath = normalizeLexicalPath(`${root}/${altRel}`)
+    if (!altPath || !isPathInside(altPath, root)) throw err
+    content = await readFile(altPath)
+    effectivePath = altPath
+  }
   return formatMainControlMcpOutput({
     ok: true,
-    filePath: resolved,
+    filePath: effectivePath,
     chars: content.length,
     content: content.slice(0, 7500),
     truncated: content.length > 7500,

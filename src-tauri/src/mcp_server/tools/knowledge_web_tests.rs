@@ -423,3 +423,56 @@ async fn knowledge_and_web_tools_cover_metadata_and_every_param_error_closure() 
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn issue_90_knowledge_tools_accept_both_qm_and_wiki_prefixes_while_preserving_guards() {
+    let (ctx, seen) = capturing_ctx(json!({ "ok": true }));
+    let ks = KnowledgeSearchTool;
+    let kl = KnowledgeListTool;
+    let kr = KnowledgeReadTool;
+
+    // QM/ 与 QM 目录前缀在 search / list / read 均合法
+    ks.call(
+        &ctx,
+        &json!({ "query": "茶壶", "pathPrefix": "./QM/entities/" }),
+    )
+    .await
+    .expect("knowledge.search must accept QM/ pathPrefix");
+    kl.call(&ctx, &json!({ "pathPrefix": "QM" }))
+        .await
+        .expect("knowledge.list must accept QM directory prefix");
+    kr.call(
+        &ctx,
+        &json!({ "relativePath": "QM/entities/items/teapot.md" }),
+    )
+    .await
+    .expect("knowledge.read must accept QM/ file path");
+
+    // 大小写敏感与穿越守卫仍严格拦截
+    for bad in [
+        "QM",
+        "QM/",
+        "qm/entities/items/teapot.md",
+        "QM/../secret.md",
+        "QM/.git/config",
+        "/QM/entities/a.md",
+    ] {
+        assert!(
+            kr.call(&ctx, &json!({ "relativePath": bad })).await.is_err(),
+            "knowledge.read must reject `{bad}`"
+        );
+    }
+    assert!(ks
+        .call(&ctx, &json!({ "query": "x", "pathPrefix": "qm/entities" }))
+        .await
+        .is_err());
+
+    let captured = seen.lock().unwrap();
+    assert_eq!(captured.len(), 3);
+    assert_eq!(captured[0].params.as_ref().unwrap()["pathPrefix"], "QM/entities");
+    assert_eq!(captured[1].params.as_ref().unwrap()["pathPrefix"], "QM");
+    assert_eq!(
+        captured[2].params.as_ref().unwrap()["relativePath"],
+        "QM/entities/items/teapot.md"
+    );
+}

@@ -4271,6 +4271,7 @@ export const WORKFLOW_DRAFT_TOOLS_SOURCE_FILES = [
   "lib/mcp/workflow-draft-tools.ts",
   "lib/mcp/workflow-draft-shared.ts",
   "lib/mcp/workflow-next-tool.ts",
+  "lib/mcp/workflow-next-outline-boundary.ts",
   "lib/mcp/draft-patch-tool.ts",
   "lib/mcp/draft-record-review-tool.ts",
   "lib/mcp/workflow-settle-arc-tool.ts",

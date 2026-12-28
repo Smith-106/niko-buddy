@@ -15,6 +15,7 @@ export { appendExemplarABSample, exemplarABStats, loadCognitionState } from "./c
 export type { CognitionState, ExemplarABSample } from "./character-cognition"
 export {
   characterStatesToContextText,
+  compactCharacterStateSnapshots,
   createEmptyCharacterStateStore,
   excludeDeadFromCast,
   isCultivationGenre,
@@ -26,10 +27,13 @@ export type {
   CharacterCultivationProgress,
   CharacterState,
   CharacterStateStore,
+  CompactCharacterStateSnapshotsOptions,
+  CompactCharacterStateSnapshotsResult,
   CultivationMilestone,
   EmotionState,
 } from "./character-state"
 export {
+  MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS,
   compactCharacterChapterSnapshots,
   pruneCharacterStateFutureSnapshots,
   recordCharacterStateChapterSnapshot,
@@ -41,6 +45,21 @@ export type {
   CharacterStateSliceResult,
   CharacterStateSnapshotOptions,
 } from "./character-state-slice"
+export {
+  compactEncounterMatrixFile,
+  decodeEncounterMatrixCompact,
+  encodeEncounterMatrixCompact,
+  loadEncounterMatrix,
+  migrateEncounterMatrixV1ToV2,
+  saveEncounterMatrix,
+} from "./encounter-matrix"
+export type {
+  EncounterChapterScene,
+  EncounterEdgeOverride,
+  EncounterMatrixMigrationResult,
+  EncounterMatrixStore,
+  MeetingEdge,
+} from "./encounter-matrix"
 export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, filterEmotionLedgerForBreaker, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionBreakerRoleScope, loadEmotionLedger } from "../planning/emotion-ledger"

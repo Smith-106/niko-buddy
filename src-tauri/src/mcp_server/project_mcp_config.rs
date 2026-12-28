@@ -20,7 +20,8 @@ use crate::agent_gate_policy::{
 use crate::err_ctx::ResultCtxExt;
 
 use super::antigravity_config::{
-    sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path_with_options,
+    reconcile_antigravity_config_if_drifted_at_path, sync_existing_mcp_config_token,
+    write_antigravity_mcp_config_to_path_with_options,
     write_dual_profile_antigravity_mcp_config_to_path_with_options,
 };
 use super::trusted_workspaces::{clean_display_path, strip_verbatim_prefix};
@@ -289,6 +290,17 @@ pub fn sync_registered_project_mcp_configs(
     port: u16,
     tokens: &auth::ProfileTokens,
 ) -> (Vec<String>, Vec<String>) {
+    reconcile_registered_project_mcp_configs_if_drifted(app_data_dir, port, tokens, true)
+}
+
+/// 启动/自启动漂移对账：仅当已登记项目级 `mcp_config.json` 存在令牌/端口漂移或 `force_sync == true` 时原子写回。
+/// 返回 `(synced_paths, warnings)`。
+pub fn reconcile_registered_project_mcp_configs_if_drifted(
+    app_data_dir: &Path,
+    port: u16,
+    tokens: &auth::ProfileTokens,
+    force_sync: bool,
+) -> (Vec<String>, Vec<String>) {
     let registered = read_registered_project_configs(app_data_dir);
     let mut synced = Vec::new();
     let mut warnings = Vec::new();
@@ -301,7 +313,18 @@ pub fn sync_registered_project_mcp_configs(
             }
         };
         let config_path = project_mcp_config_path(&project_root);
-        match sync_existing_mcp_config_token(&project_root, &config_path, port, tokens) {
+        let res = if force_sync {
+            sync_existing_mcp_config_token(&project_root, &config_path, port, tokens)
+        } else {
+            reconcile_antigravity_config_if_drifted_at_path(
+                &project_root,
+                &config_path,
+                port,
+                tokens,
+                false,
+            )
+        };
+        match res {
             Ok(true) => {
                 let _ = ensure_project_gitignore(&project_root);
                 synced.push(clean_display_path(&config_path));
@@ -416,6 +439,43 @@ mod tests {
         assert!(gi.contains(GITIGNORE_ENTRY_CONFIG));
         assert!(!gi.contains("\r\n"));
 
+        let _ = std::fs::remove_dir_all(&book);
+    }
+
+    #[test]
+    fn issue_89_reconcile_registered_project_configs_only_syncs_drifted_entries() {
+        let app_data = temp_dir("appdata-reconcile");
+        let book = temp_dir("book-reconcile");
+        let initial = test_tokens();
+
+        write_project_antigravity_mcp_config(
+            &app_data,
+            &book.to_string_lossy(),
+            45871,
+            session::ToolProfile::WriterSub,
+            true,
+            true,
+            &initial,
+        )
+        .expect("write initial project config");
+
+        // 无漂移且 force_sync=false -> 不重复写回
+        let (synced_clean, warns_clean) =
+            reconcile_registered_project_mcp_configs_if_drifted(&app_data, 45871, &initial, false);
+        assert!(warns_clean.is_empty());
+        assert!(synced_clean.is_empty());
+
+        // 单 Profile 重建漂移 -> force_sync=false 也自动写回修复
+        let mut drifted = initial.clone();
+        drifted.writer_sub = "nb_writer_rebuilt_after_restart_89".into();
+        let (synced_drifted, warns_drifted) =
+            reconcile_registered_project_mcp_configs_if_drifted(&app_data, 45871, &drifted, false);
+        assert!(warns_drifted.is_empty());
+        assert_eq!(synced_drifted.len(), 1);
+        let raw_cfg = std::fs::read_to_string(project_mcp_config_path(&book)).unwrap();
+        assert!(raw_cfg.contains("nb_writer_rebuilt_after_restart_89"));
+
+        let _ = std::fs::remove_dir_all(&app_data);
         let _ = std::fs::remove_dir_all(&book);
     }
 }

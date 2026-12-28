@@ -252,6 +252,7 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
         &CanonAutoBackupRequest {
             project_path: link_proj.to_string_lossy().to_string(),
             reason: "sym".to_string(),
+            include_drafts: None,
         },
         None,
         None,

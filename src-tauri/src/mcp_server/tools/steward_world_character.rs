@@ -15,7 +15,13 @@ const MAX_SHORT: usize = 200;
 const MAX_LONG: usize = 8_000;
 const SOURCE_MAX_CHARS_MIN: u64 = 200;
 const SOURCE_MAX_CHARS_MAX: u64 = 7_500;
-const ALLOWED_SOURCE_PREFIXES: [&str; 3] = ["sources/", "wiki/entities/", "wiki/outlines/"];
+const ALLOWED_SOURCE_PREFIXES: [&str; 5] = [
+    "sources/",
+    "QM/entities/",
+    "QM/outlines/",
+    "wiki/entities/",
+    "wiki/outlines/",
+];
 const AURA_BINDING_ACTIONS: [&str; 2] = ["bind", "unbind"];
 
 fn bridge_call<'a>(
@@ -39,7 +45,7 @@ fn validate_safe_source_rel_path(raw: &str, tool: &str) -> Result<String, ToolEr
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: `relativePath` 必须是项目 sources/、wiki/entities/ 或 wiki/outlines/ 内的安全相对文件路径（禁止绝对路径、盘符或 `..`）"
+            "{tool}: `relativePath` 必须是项目 sources/、QM/entities/、QM/outlines/、wiki/entities/ 或 wiki/outlines/ 内的安全相对文件路径（禁止绝对路径、盘符或 `..`）"
         )));
     }
     let in_allowed_dir = ALLOWED_SOURCE_PREFIXES
@@ -47,7 +53,7 @@ fn validate_safe_source_rel_path(raw: &str, tool: &str) -> Result<String, ToolEr
         .any(|prefix| stripped.starts_with(prefix) && stripped.len() > prefix.len());
     if !in_allowed_dir {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: `relativePath` 仅允许读取 sources/、wiki/entities/ 或 wiki/outlines/ 下的资料文件"
+            "{tool}: `relativePath` 仅允许读取 sources/、QM/entities/、QM/outlines/、wiki/entities/ 或 wiki/outlines/ 下的资料文件"
         )));
     }
     Ok(stripped.to_string())

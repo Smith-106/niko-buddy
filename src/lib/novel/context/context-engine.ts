@@ -352,6 +352,102 @@ async function loadPackEnrichmentSources(params: {
   return { pack, activeEntities, relatedChaptersText, referencesResult, hardInjectResult, waveC }
 }
 
+function applyReferenceAndHardInjectToPack(
+  pack: ContextPack,
+  referencesResult: ReferenceContextResult | null,
+  hardInjectResult: Awaited<ReturnType<typeof loadHardInjectForContextBuild>> | null,
+): void {
+  const gaps = pack.gaps ?? []
+  pack.gaps = gaps
+  const rawReferencesText = referencesResult?.text ?? ""
+  if (referencesResult && referencesResult.truncated) {
+    gaps.push({ type: "truncated", ref: "references", reason: "budget_exceeded", originalLength: rawReferencesText.length + 1, retainedLength: rawReferencesText.length })
+  }
+  pack.references = auditContextPackFieldWithGap("references", rawReferencesText, gaps)
+  if (referencesResult && referencesResult.cause === "load_failed") {
+    gaps.push({ type: "load_failed", ref: "references", reason: "datasource_error", originalLength: 0, retainedLength: 0 })
+  }
+  if (!hardInjectResult) return
+  pack.hardInject = hardInjectResult.hardInject.length > 0 ? hardInjectResult.hardInject : undefined
+  pack.hardInjectUsage = hardInjectResult.usage
+  if (hardInjectResult.gaps.length > 0) {
+    pack.kbRoutingGaps = hardInjectResult.gaps
+    for (const gap of hardInjectResult.gaps) {
+      const isBudget = gap.message.includes("budget_exceeded") || gap.collection === "hardInject"
+      gaps.push({
+        type: isBudget ? "truncated" : "load_failed",
+        ref: gap.collection,
+        reason: isBudget ? "budget_exceeded" : "datasource_error",
+        originalLength: 0,
+        retainedLength: 0,
+      })
+    }
+  }
+  if (hardInjectResult.kbReferences && hardInjectResult.kbReferences.length > 0) {
+    pack.kbReferences = hardInjectResult.kbReferences
+  }
+}
+
+function applyTemporalAndEntityFinalization(
+  pack: ContextPack,
+  activeEntities: ContextEntity[],
+  novelConfig: NonNullable<BuildContextOptions["novelConfig"]>,
+  session: ContextBuildSession,
+  chNum: number,
+): void {
+  const gaps = pack.gaps ?? []
+  pack.gaps = gaps
+  const reranked = novelConfig.temporalFactsEnabled
+    ? rerankActiveEntitiesByTemporalFacts(activeEntities, pack.temporalFacts ?? null, chNum)
+    : activeEntities
+  const wired = truncateActiveEntitiesByBudget(reranked, session.budget?.activeEntitiesBudget, chNum)
+  pack.activeEntities = wired.entities
+  if (wired.gap) gaps.push(wired.gap)
+  const temporalAudit = auditTemporalFactsStatus({
+    enabled: novelConfig.temporalFactsEnabled === true,
+    chapterNumber: chNum,
+    facts: pack.temporalFacts ?? null,
+  })
+  if (temporalAudit.level === "empty_soft") {
+    logger.warn("ContextEngine", temporalAudit.message, {
+      chapterNumber: chNum,
+      factCount: temporalAudit.factCount,
+    })
+  }
+  if (temporalAudit.shouldRecordGap) {
+    gaps.push({
+      type: "load_failed",
+      ref: temporalEmptySoftGapRef(chNum),
+      reason: "datasource_error",
+      originalLength: 0,
+      retainedLength: 0,
+    })
+  }
+}
+
+function computeContextPackUsage(
+  pack: ContextPack,
+  budget: NonNullable<ContextBuildSession["budget"]>,
+  userMemoryStore: Awaited<ReturnType<typeof loadUserMemoryForProject>> | null,
+): ContextPack["contextUsage"] {
+  const canonMemoryChars = [
+    pack.canonRules, pack.characterStates, pack.characterAuras, pack.cognitionStates,
+    pack.foreshadowingStates, pack.timeline, pack.relatedSettings, pack.soulDoc, pack.writingStyle,
+  ].reduce((sum, part) => sum + part.length, 0)
+  const snapshotMemoryChars =
+    pack.recentSummaries.reduce((sum, item) => sum + item.length, 0) + (pack.segmentSummaries?.length ?? 0)
+  const bodyChars =
+    (pack.recentChapterContents ?? []).reduce((sum, item) => sum + item.length, 0) + pack.previousChapterEnding.length
+  return buildContextUsage(budget, userMemoryStore, {
+    canonMemoryChars,
+    snapshotMemoryChars,
+    retrievalChars: pack.searchResults.length,
+    graphChars: pack.graphSearchResults.length,
+    bodyChars,
+    outlineChars: pack.outline.length + pack.chapterGoal.length,
+  })
+}
+
 async function finalizeBuiltContextPack(params: {
   pp: string
   context: ContextLoadContext
@@ -372,43 +468,11 @@ async function finalizeBuiltContextPack(params: {
   applyWaveCEnrichmentToPack(pack, waveC)
   pack.gaps = session.collectGaps()
   pack.relatedChapters = relatedChaptersText
-  const rawReferencesText = referencesResult?.text ?? ""
-  if (referencesResult && referencesResult.truncated) {
-    pack.gaps.push({ type: "truncated", ref: "references", reason: "budget_exceeded", originalLength: rawReferencesText.length + 1, retainedLength: rawReferencesText.length })
-  }
-  pack.references = auditContextPackFieldWithGap("references", rawReferencesText, pack.gaps)
-  if (referencesResult && referencesResult.cause === "load_failed") {
-    pack.gaps.push({
-      type: "load_failed",
-      ref: "references",
-      reason: "datasource_error",
-      originalLength: 0,
-      retainedLength: 0,
-    })
-  }
-  if (hardInjectResult) {
-    pack.hardInject = hardInjectResult.hardInject.length > 0 ? hardInjectResult.hardInject : undefined
-    pack.hardInjectUsage = hardInjectResult.usage
-    if (hardInjectResult.gaps.length > 0) {
-      pack.kbRoutingGaps = hardInjectResult.gaps
-      for (const gap of hardInjectResult.gaps) {
-        const isBudget = gap.message.includes("budget_exceeded") || gap.collection === "hardInject"
-        pack.gaps.push({
-          type: isBudget ? "truncated" : "load_failed",
-          ref: gap.collection,
-          reason: isBudget ? "budget_exceeded" : "datasource_error",
-          originalLength: 0,
-          retainedLength: 0,
-        })
-      }
-    }
-    if (hardInjectResult.kbReferences && hardInjectResult.kbReferences.length > 0) {
-      pack.kbReferences = hardInjectResult.kbReferences
-    }
-  }
+  applyReferenceAndHardInjectToPack(pack, referencesResult, hardInjectResult)
   const readCache = getBuildReadCache(context)
+  const chNum = context.chapterNumber ?? 0
   const [referenceBindingsOutcome, userMemoryStore, driftSample] = await Promise.all([
-    loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0).then(
+    loadSanitizedReferenceBindings(pp, chNum).then(
       (text) => ({ ok: true as const, text }),
       (error: unknown) => {
         logger.warn("ContextEngine", "reference bindings load failed, skipping injection", { error: toErrorMessage(error) })
@@ -434,33 +498,7 @@ async function finalizeBuiltContextPack(params: {
   pack.formerFacts = canonSource.former.length > 0 ? canonSource.former : undefined
   pack.techniqueBlocks = techniqueText || undefined
   pack.sourceTimingsMs = timings
-  const reranked = novelConfig.temporalFactsEnabled
-    ? rerankActiveEntitiesByTemporalFacts(activeEntities, pack.temporalFacts ?? null, context.chapterNumber ?? 0)
-    : activeEntities
-  const wired = truncateActiveEntitiesByBudget(reranked, session.budget?.activeEntitiesBudget, context.chapterNumber ?? 0)
-  pack.activeEntities = wired.entities
-  if (wired.gap) pack.gaps.push(wired.gap)
-  const chNum = context.chapterNumber ?? 0
-  const temporalAudit = auditTemporalFactsStatus({
-    enabled: novelConfig.temporalFactsEnabled === true,
-    chapterNumber: chNum,
-    facts: pack.temporalFacts ?? null,
-  })
-  if (temporalAudit.level === "empty_soft") {
-    logger.warn("ContextEngine", temporalAudit.message, {
-      chapterNumber: chNum,
-      factCount: temporalAudit.factCount,
-    })
-  }
-  if (temporalAudit.shouldRecordGap) {
-    pack.gaps.push({
-      type: "load_failed",
-      ref: temporalEmptySoftGapRef(chNum),
-      reason: "datasource_error",
-      originalLength: 0,
-      retainedLength: 0,
-    })
-  }
+  applyTemporalAndEntityFinalization(pack, activeEntities, novelConfig, session, chNum)
   reportRoutingROI(pp, {
     pack,
     activeEntities,
@@ -468,7 +506,7 @@ async function finalizeBuiltContextPack(params: {
     conditionalRoutingEnabled: novelConfig.conditionalRoutingEnabled,
   }, options.telemetrySink)
   if (session.budget) {
-    pack.contextUsage = buildContextUsage(session.budget, userMemoryStore)
+    pack.contextUsage = computeContextPackUsage(pack, session.budget, userMemoryStore)
   }
   pack.kbMetrics = await collectKbMetricsLive({
     projectPath: pp,

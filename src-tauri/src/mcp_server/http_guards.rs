@@ -537,13 +537,43 @@ pub(super) struct VerifiedAuth {
     pub grace_remaining_secs: Option<u64>,
 }
 
+/// 构造带结构化诊断码与脱敏 8 位服务端指纹前缀的 401 JSON 响应（Issue #89；保留既有 `error` 文案向后兼容，绝不泄露明文 Token）。
+fn unauthorized_bearer_response(
+    state: &ServerState,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    code: &str,
+) -> Response {
+    let target_profile = resolve_requested_profile(raw_query, headers).ok().flatten();
+    let server_fp_prefix = state.server_token_fingerprint_prefix(target_profile);
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(json!({
+            "error": "missing or invalid bearer token",
+            "code": code,
+            "serverTokenFingerprintPrefix": server_fp_prefix,
+        })),
+    )
+        .into_response()
+}
+
 /// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
 /// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、分通道限流/退避与 4 档 per-profile Bearer Token
 /// （含运行中轮换 60s 平滑宽限窗）。
 /// 通过时返回 [`VerifiedAuth`]；
 /// AUD-O04：所有拒绝与鉴权失败均写入结构化 `log::warn!`，绝不记录 Bearer Token 原文。
+#[cfg(test)]
 pub(super) fn verify_mcp_http_guards_traced(
     state: &ServerState,
+    headers: &HeaderMap,
+    req_id: u64,
+) -> Result<VerifiedAuth, Box<Response>> {
+    verify_mcp_http_guards_traced_with_query(state, None, headers, req_id)
+}
+
+pub(super) fn verify_mcp_http_guards_traced_with_query(
+    state: &ServerState,
+    raw_query: Option<&str>,
     headers: &HeaderMap,
     req_id: u64,
 ) -> Result<VerifiedAuth, Box<Response>> {
@@ -600,13 +630,12 @@ pub(super) fn verify_mcp_http_guards_traced(
             0,
         );
         log::warn!("[mcp_server] req_id={req_id} outcome=auth_revoked status=401");
-        return Err(Box::new(
-            (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({ "error": "missing or invalid bearer token" })),
-            )
-                .into_response(),
-        ));
+        return Err(Box::new(unauthorized_bearer_response(
+            state,
+            raw_query,
+            headers,
+            "TOKEN_REVOKED",
+        )));
     }
 
     let auth_header = headers
@@ -633,6 +662,7 @@ pub(super) fn verify_mcp_http_guards_traced(
 
     Err(handle_unauthenticated_mcp_request(
         state,
+        raw_query,
         headers,
         auth_header,
         &bucket_key,
@@ -643,6 +673,7 @@ pub(super) fn verify_mcp_http_guards_traced(
 
 fn handle_unauthenticated_mcp_request(
     state: &ServerState,
+    raw_query: Option<&str>,
     headers: &HeaderMap,
     auth_header: Option<&str>,
     bucket_key: &str,
@@ -705,268 +736,32 @@ fn handle_unauthenticated_mcp_request(
             retry_after,
         ));
     }
+    let code = if auth_header.is_none_or(|raw| raw.trim().is_empty()) {
+        "AUTH_HEADER_MISSING"
+    } else if state.matches_revoked_token(auth_header) {
+        "TOKEN_REVOKED"
+    } else {
+        "TOKEN_MISMATCH"
+    };
     state
         .rate_limiter
         .record_auth_event(401, "auth_failed", bucket_key, &token_fp, &ua, 0);
     log::warn!(
-        "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={} token_fp={token_fp} ua={ua}",
+        "[mcp_server] req_id={req_id} outcome=auth_failed status=401 code={code} auth_header_present={} token_fp={token_fp} ua={ua}",
         auth_header.is_some()
     );
-    Box::new(
-        (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({ "error": "missing or invalid bearer token" })),
-        )
-            .into_response(),
-    )
+    Box::new(unauthorized_bearer_response(
+        state, raw_query, headers, code,
+    ))
 }
 
 pub(super) const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
 pub(super) const MAX_CLIENT_INFO_VERSION_CHARS: usize = 64;
 
-/// 清洗 `initialize` 的 `params.clientInfo.{name, version}`：剥离控制字符并按字符数截断（UTF-8 安全）。
-pub(super) fn sanitize_client_info_field(raw: Option<&str>, max_chars: usize) -> Option<String> {
-    let value = raw?;
-    let cleaned: String = value
-        .chars()
-        .filter(|c| !c.is_control())
-        .skip_while(|c| c.is_whitespace())
-        .take(max_chars)
-        .collect();
-    let trimmed = cleaned.trim_end();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// 解析并严格校验请求携带的 MCP `ToolProfile`（来自 `?profile=` 查询参数与 `X-Niko-Profile` 头）。
-///
-/// 全部异常场景均 fail-closed 返回 `Err`（由 `handle_mcp` 映射为 HTTP `400 Bad Request`）：
-/// - 空值或未知 profile（如 `?profile`、`?profile=`、`?profile=admin`、`X-Niko-Profile: invalid`）；
-/// - 重复 `?profile` 查询参数或重复 `X-Niko-Profile` 请求头；
-/// - `X-Niko-Profile` 含非 ASCII/无效编码；
-/// - query 与 header 同时存在但值冲突。
-pub(super) fn resolve_requested_profile(
-    raw_query: Option<&str>,
-    headers: &HeaderMap,
-) -> Result<Option<session::ToolProfile>, String> {
-    let mut query_profile: Option<session::ToolProfile> = None;
-    if let Some(query) = raw_query {
-        for segment in query.split('&') {
-            if segment.is_empty() {
-                continue;
-            }
-            let (key, val_opt) = match segment.split_once('=') {
-                Some((k, v)) => (k, Some(v)),
-                None => (segment, None),
-            };
-            if key == "profile" {
-                if query_profile.is_some() {
-                    return Err("duplicate `profile` query parameter".to_string());
-                }
-                let raw_val = val_opt.unwrap_or("");
-                let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
-                    format!(
-                        "invalid MCP tool profile in query: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
-                    )
-                })?;
-                query_profile = Some(parsed);
-            }
-        }
-    }
-
-    let mut header_values = headers.get_all("x-niko-profile").iter();
-    let header_profile = match header_values.next() {
-        None => None,
-        Some(first) => {
-            if header_values.next().is_some() {
-                return Err("duplicate `X-Niko-Profile` header".to_string());
-            }
-            let raw_val = match first.to_str() {
-                Ok(v) => v,
-                Err(_) => return Err("invalid `X-Niko-Profile` header encoding".to_string()),
-            };
-            let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
-                format!(
-                    "invalid MCP tool profile in `X-Niko-Profile` header: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
-                )
-            })?;
-            Some(parsed)
-        }
-    };
-
-    match (query_profile, header_profile) {
-        (Some(q), Some(h)) if q != h => Err(format!(
-            "conflicting MCP tool profile: query `{}` vs header `{}`",
-            q.as_str(),
-            h.as_str()
-        )),
-        (Some(q), _) => Ok(Some(q)),
-        (None, Some(h)) => Ok(Some(h)),
-        (None, None) => Ok(None),
-    }
-}
-
-/// 解析并严格校验可选的 MCP 工具命名风格（`?tool_names=underscore|dot` 与 `X-Niko-Tool-Names` 头）。
-///
-/// 全部异常场景均 fail-closed 返回 `Err`（映射为 HTTP `400 Bad Request`）：
-/// 未知值、重复参数/头、非 UTF-8 头或 query/header 值冲突。
-pub(super) fn resolve_requested_tool_naming(
-    raw_query: Option<&str>,
-    headers: &HeaderMap,
-) -> Result<Option<session::ToolNamingStyle>, String> {
-    let mut query_style: Option<session::ToolNamingStyle> = None;
-    if let Some(query) = raw_query {
-        for segment in query.split('&') {
-            if segment.is_empty() {
-                continue;
-            }
-            let (key, val_opt) = match segment.split_once('=') {
-                Some((k, v)) => (k, Some(v)),
-                None => (segment, None),
-            };
-            if key == "tool_names" {
-                if query_style.is_some() {
-                    return Err("duplicate `tool_names` query parameter".to_string());
-                }
-                let raw_val = val_opt.unwrap_or("");
-                let parsed = session::ToolNamingStyle::parse(raw_val).ok_or_else(|| {
-                    format!(
-                        "invalid MCP tool_names in query: `{raw_val}` (expected dot | underscore)"
-                    )
-                })?;
-                query_style = Some(parsed);
-            }
-        }
-    }
-
-    let mut header_values = headers.get_all("x-niko-tool-names").iter();
-    let header_style = match header_values.next() {
-        None => None,
-        Some(first) => {
-            if header_values.next().is_some() {
-                return Err("duplicate `X-Niko-Tool-Names` header".to_string());
-            }
-            let raw_val = match first.to_str() {
-                Ok(v) => v,
-                Err(_) => return Err("invalid `X-Niko-Tool-Names` header encoding".to_string()),
-            };
-            let parsed = session::ToolNamingStyle::parse(raw_val).ok_or_else(|| {
-                format!(
-                    "invalid MCP tool naming style in `X-Niko-Tool-Names` header: `{raw_val}` (expected dot | underscore)"
-                )
-            })?;
-            Some(parsed)
-        }
-    };
-
-    match (query_style, header_style) {
-        (Some(q), Some(h)) if q != h => Err(format!(
-            "conflicting MCP tool naming style: query `{}` vs header `{}`",
-            q.as_str(),
-            h.as_str()
-        )),
-        (Some(q), _) => Ok(Some(q)),
-        (None, Some(h)) => Ok(Some(h)),
-        (None, None) => Ok(None),
-    }
-}
-
-/// 根据显式请求覆盖、`initialize` 的 `clientInfo.name` 与 HTTP `User-Agent` 自动判定工具命名风格。
-///
-/// Antigravity CLI 1.6.0+（`User-Agent: antigravity-client/1.6.1` / `clientInfo.name: antigravity-client`）
-/// 会静默丢弃含 `.` 的 MCP 工具名，因此自动协商为 `ToolNamingStyle::Underscore`；
-/// 其余客户端默认保持传统 `ToolNamingStyle::Dot` 以 100% 兼容既有调用方。
-pub(super) fn detect_tool_naming_style(
-    requested: Option<session::ToolNamingStyle>,
-    client_name: Option<&str>,
-    headers: &HeaderMap,
-) -> session::ToolNamingStyle {
-    if let Some(explicit) = requested {
-        return explicit;
-    }
-    if let Some(name) = client_name {
-        let lower = name.trim().to_ascii_lowercase();
-        if lower.starts_with("antigravity") {
-            return session::ToolNamingStyle::Underscore;
-        }
-    }
-    if let Some(ua) = headers
-        .get(axum::http::header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-    {
-        let lower = ua.trim().to_ascii_lowercase();
-        if lower.starts_with("antigravity-client/") || lower.starts_with("antigravity/") {
-            return session::ToolNamingStyle::Underscore;
-        }
-    }
-    session::ToolNamingStyle::Dot
-}
-
-/// 解析并严格校验可选的工具曝光密度模式（`?compact=1|0|true|false`、`?exposure=compact|full`
-/// 与 `X-Niko-Compact: 1|0|true|false` 头）。冲突或非法值一律 fail-closed 返回 `Err`（400）。
-pub(super) fn resolve_requested_exposure_mode(
-    raw_query: Option<&str>,
-    headers: &HeaderMap,
-) -> Result<Option<session::ToolExposureMode>, String> {
-    let mut query_mode: Option<session::ToolExposureMode> = None;
-    if let Some(query) = raw_query {
-        for segment in query.split('&') {
-            if segment.is_empty() {
-                continue;
-            }
-            let (key, val_opt) = match segment.split_once('=') {
-                Some((k, v)) => (k, Some(v)),
-                None => (segment, None),
-            };
-            if key == "compact" || key == "exposure" {
-                if query_mode.is_some() {
-                    return Err(format!("duplicate `{key}` / exposure query parameter"));
-                }
-                let raw_val = val_opt.unwrap_or("");
-                let parsed = session::ToolExposureMode::parse_flag(raw_val).ok_or_else(|| {
-                    format!(
-                        "invalid MCP exposure mode in query `{key}`: `{raw_val}` (expected 1|0|true|false|compact|full)"
-                    )
-                })?;
-                query_mode = Some(parsed);
-            }
-        }
-    }
-
-    let mut header_values = headers.get_all("x-niko-compact").iter();
-    let header_mode = match header_values.next() {
-        None => None,
-        Some(first) => {
-            if header_values.next().is_some() {
-                return Err("duplicate `X-Niko-Compact` header".to_string());
-            }
-            let raw_val = match first.to_str() {
-                Ok(v) => v,
-                Err(_) => return Err("invalid `X-Niko-Compact` header encoding".to_string()),
-            };
-            let parsed = session::ToolExposureMode::parse_flag(raw_val).ok_or_else(|| {
-                format!(
-                    "invalid MCP exposure mode in `X-Niko-Compact` header: `{raw_val}` (expected 1|0|true|false|compact|full)"
-                )
-            })?;
-            Some(parsed)
-        }
-    };
-
-    match (query_mode, header_mode) {
-        (Some(q), Some(h)) if q != h => Err(format!(
-            "conflicting MCP exposure mode: query `{}` vs header `{}`",
-            q.as_str(),
-            h.as_str()
-        )),
-        (Some(q), _) => Ok(Some(q)),
-        (None, Some(h)) => Ok(Some(h)),
-        (None, None) => Ok(None),
-    }
-}
+pub(super) use super::http_negotiation::{
+    detect_tool_naming_style, resolve_requested_exposure_mode, resolve_requested_profile,
+    resolve_requested_tool_naming, sanitize_client_info_field,
+};
 
 pub(super) enum McpSessionOutcome {
     Ready {
@@ -1007,7 +802,7 @@ pub(super) fn verify_mcp_guards_and_profile(
     headers: &HeaderMap,
     req_id: u64,
 ) -> Result<(VerifiedAuth, Option<session::ToolProfile>), Box<Response>> {
-    let verified_auth = verify_mcp_http_guards_traced(state, headers, req_id)?;
+    let verified_auth = verify_mcp_http_guards_traced_with_query(state, raw_query, headers, req_id)?;
     let caller_token_profile = verified_auth.token_profile;
     let requested_profile = match resolve_requested_profile(raw_query, headers) {
         Ok(p) => p,

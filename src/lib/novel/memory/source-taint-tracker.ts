@@ -13,6 +13,7 @@ import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { withProjectLock } from "../novel-locks"
 
 export type SourceLivenessKind = "outline" | "body"
@@ -22,6 +23,11 @@ export interface SourceCanonRef {
   versionOrHash: string
   sourceKind?: SourceLivenessKind
   chapterNumber?: number
+  /** Issue #98：紧凑事实标识（替代全句 `label` 避免 450 章体积膨胀）。 */
+  factId?: string
+  /** Issue #98：事实内容短哈希。 */
+  contentHash?: string
+  /** 遗留读兼容字段（新写入不再存储整句正文）。 */
   label?: string
 }
 
@@ -48,7 +54,10 @@ export interface SourceBoundChapterEntry {
   chapterNumber: number
   chapterId?: string
   path?: string
+  /** 遗留读兼容字段（新写入与压缩后改用 `summaryHash`）。 */
   summary?: string
+  /** Issue #98：章节摘要内容短哈希（避免在污点账本中重复存储整章摘要全文）。 */
+  summaryHash?: string
   sourceRefs: SourceCanonRef[]
   sourceReceiptHash: string
   needs_review: boolean
@@ -96,6 +105,12 @@ function sanitizeSourceRefs(raw: unknown): SourceCanonRef[] {
     }
     if (typeof rec.chapterNumber === "number" && Number.isFinite(rec.chapterNumber)) {
       ref.chapterNumber = rec.chapterNumber
+    }
+    if (typeof rec.factId === "string" && rec.factId.length > 0) {
+      ref.factId = rec.factId
+    }
+    if (typeof rec.contentHash === "string" && rec.contentHash.length > 0) {
+      ref.contentHash = rec.contentHash
     }
     if (typeof rec.label === "string") {
       ref.label = rec.label
@@ -215,6 +230,8 @@ function normalizeSourceRef(ref: string | SourceCanonRef): SourceCanonRef | null
     versionOrHash: String(ref.versionOrHash ?? "").trim(),
     ...(ref.sourceKind === "outline" || ref.sourceKind === "body" ? { sourceKind: ref.sourceKind } : {}),
     ...(typeof ref.chapterNumber === "number" ? { chapterNumber: ref.chapterNumber } : {}),
+    ...(ref.factId ? { factId: ref.factId } : {}),
+    ...(ref.contentHash ? { contentHash: ref.contentHash } : {}),
     ...(ref.label ? { label: ref.label } : {}),
   }
 }
@@ -247,11 +264,14 @@ export function buildChapterSourceRefsFromSnapshot(snapshot: ChapterSnapshot): S
   for (const fact of snapshot.newCanonFacts ?? []) {
     const clean = fact.trim()
     if (!clean) continue
+    const contentHash = sha256HexSync(clean).slice(0, 12)
+    const factId = `canon_fact:${contentHash}`
     refs.push({
-      sourceId: `canon_fact:${sha256HexSync(clean).slice(0, 12)}`,
+      sourceId: factId,
       versionOrHash: sha256HexSync(`ch${snapshot.chapterNumber}:${clean}`).slice(0, 16),
       chapterNumber: snapshot.chapterNumber,
-      label: clean,
+      factId,
+      contentHash,
     })
   }
   for (const belief of snapshot.beliefFacts ?? []) {
@@ -283,6 +303,7 @@ export function bindChapterSourceReceipt(
     chapterId?: string
     path?: string
     summary?: string
+    summaryHash?: string
     sourceRefs: readonly (string | SourceCanonRef)[]
     updatedAt?: string
   },
@@ -296,6 +317,7 @@ export function bindChapterSourceReceipt(
     ...(params.chapterId ? { chapterId: params.chapterId } : {}),
     ...(params.path ? { path: normalizePath(params.path) } : {}),
     ...(params.summary ? { summary: params.summary } : {}),
+    ...(params.summaryHash ? { summaryHash: params.summaryHash } : {}),
     sourceRefs: normalizedRefs,
     sourceReceiptHash,
     needs_review: false,
@@ -528,7 +550,108 @@ export async function saveSourceTaintLedger(projectPath: string, ledger: SourceT
     version: 1,
     entries: sanitizeTaintEntries(ledger.entries),
   }
-  await writeFileAtomic(`${pp}/.novel/${TAINT_LEDGER_FILENAME}`, JSON.stringify(sanitized, null, 2))
+  await writeFileAtomic(`${pp}/.novel/${TAINT_LEDGER_FILENAME}`, JSON.stringify(sanitized))
+}
+
+export interface CompactSourceTaintLedgerOptions {
+  dryRun?: boolean
+}
+
+export interface CompactSourceTaintLedgerResult {
+  compacted: boolean
+  entriesChecked: number
+  summariesStripped: number
+  labelsStripped: number
+  bytesBefore: number
+  bytesAfter: number
+}
+
+function compactSourceEntry(
+  entry: SourceBoundChapterEntry,
+): { entry: SourceBoundChapterEntry; summaryStripped: boolean; labelsStripped: number } {
+  let summaryStripped = false
+  let labelsStripped = 0
+  const { summary, ...restEntry } = entry
+  let summaryHash = restEntry.summaryHash
+  if (typeof summary === "string" && summary.length > 0) {
+    summaryStripped = true
+    if (!summaryHash) {
+      summaryHash = sha256HexSync(summary.trim()).slice(0, 16)
+    }
+  }
+  const nextRefs: SourceCanonRef[] = entry.sourceRefs.map((ref) => {
+    if (ref.label === undefined) return ref
+    labelsStripped += 1
+    const { label, ...restRef } = ref
+    const contentHash = restRef.contentHash ?? sha256HexSync(label.trim()).slice(0, 12)
+    const factId = restRef.factId ?? (restRef.sourceId.startsWith("canon_fact:") ? restRef.sourceId : undefined)
+    return {
+      ...restRef,
+      ...(factId ? { factId } : {}),
+      contentHash,
+    }
+  })
+  return {
+    entry: {
+      ...restEntry,
+      ...(summaryHash ? { summaryHash } : {}),
+      sourceRefs: nextRefs,
+    },
+    summaryStripped,
+    labelsStripped,
+  }
+}
+
+/**
+ * Issue #98：追溯压缩 `.novel/source-taint-ledger.json`（单写者：本模块）。
+ * 将遗留整章 `summary` 收口为 `summaryHash`、将 `sourceRefs[].label` 全句收口为
+ * `factId` / `contentHash`，完整保留 `sourceReceiptHash` 与污点判定语义，并重存紧凑 JSON。
+ */
+export async function compactSourceTaintLedger(
+  projectPath: string,
+  opts?: CompactSourceTaintLedgerOptions,
+): Promise<CompactSourceTaintLedgerResult> {
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/${TAINT_LEDGER_FILENAME}`
+  return withProjectLock(sourceTaintLockKey(projectPath), async () => {
+    let raw: string
+    try {
+      raw = await readFile(filePath)
+    } catch (err) {
+      if (await isMissingFile(filePath, err)) {
+        return { compacted: false, entriesChecked: 0, summariesStripped: 0, labelsStripped: 0, bytesBefore: 0, bytesAfter: 0 }
+      }
+      throw err
+    }
+    const bytesBefore = new TextEncoder().encode(raw).length
+    const parsed = JSON.parse(raw) as Partial<SourceTaintLedger>
+    const sanitizedEntries = sanitizeTaintEntries(parsed?.entries)
+    const nextEntries: Record<string, SourceBoundChapterEntry> = {}
+    let summariesStripped = 0
+    let labelsStripped = 0
+    for (const [key, entry] of Object.entries(sanitizedEntries)) {
+      const result = compactSourceEntry(entry)
+      nextEntries[key] = result.entry
+      if (result.summaryStripped) summariesStripped += 1
+      labelsStripped += result.labelsStripped
+    }
+    const nextLedger: SourceTaintLedger = { version: 1, entries: nextEntries }
+    const serialized = JSON.stringify(nextLedger)
+    const bytesAfter = new TextEncoder().encode(serialized).length
+    const needsWrite = summariesStripped > 0 || labelsStripped > 0 || raw.trim() !== serialized
+    if (needsWrite && !opts?.dryRun) {
+      await createDirectory(`${pp}/.novel`)
+      await writeFileAtomic(filePath, serialized)
+    }
+    return {
+      compacted: needsWrite,
+      entriesChecked: Object.keys(sanitizedEntries).length,
+      summariesStripped,
+      labelsStripped,
+      bytesBefore,
+      bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+    }
+  })
 }
 
 /** 持久化更新章节重命名/移动后的污点台账路径绑定（非致命）。 */
@@ -650,11 +773,12 @@ export async function recordIngestSourceReceipt(
           onlyCheckProvidedRefs: true,
         }).ledger
       }
+      const trimmedSummary = snapshot.summary?.trim()
       const next = bindChapterSourceReceipt(ledger, {
         chapterNumber: snapshot.chapterNumber,
         chapterId: snapshot.chapterId,
         path: chapterPath,
-        summary: snapshot.summary,
+        ...(trimmedSummary ? { summaryHash: sha256HexSync(trimmedSummary).slice(0, 16) } : {}),
         sourceRefs: refs,
         updatedAt,
       })

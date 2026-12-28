@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::borrow::Cow;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -44,7 +43,6 @@ const MEDIA_EXTS: &[&str] = &[
     "m4a", "wma",
 ];
 const LEGACY_DOC_EXTS: &[&str] = &["doc", "xls", "ppt", "pages", "numbers", "key"];
-pub(crate) const KNOWLEDGE_DIR: &str = "QM";
 
 /// Bumped whenever the cached extraction output for any format might
 /// change semantics (parser version, extraction rules, …). The value is
@@ -53,157 +51,14 @@ pub(crate) const KNOWLEDGE_DIR: &str = "QM";
 /// re-extraction — no manual cache invalidation needed.
 const EXTRACTOR_VERSION: u32 = 2;
 
-pub(super) const LEGACY_KNOWLEDGE_DIR: &str = "wiki";
-const META_DIR: &str = ".niko-buddy";
-const LEGACY_META_DIR: &str = ".llm-wiki";
-
-// ISS-20260731-002 处置：真死删——`replace_last_path_segment`（单段替换）在本仓零引用
-// （grep 仅定义点；多段场景由 `replace_all_path_segments` 承载）。已删除，误用时按需从 git 恢复。
-
-/// Replace **all** path segments matching `from` with `to`.
-/// Used when the path may contain multiple legacy directory names
-/// (e.g. `wiki/outlines/1/wiki/chapters/xxx.md` → `QM/outlines/1/QM/chapters/xxx.md`).
-fn replace_all_path_segments(path: &str, from: &str, to: &str) -> Option<String> {
-    let parts: Vec<&str> = path.split('/').collect();
-    let mut changed = false;
-    let replaced: Vec<String> = parts
-        .iter()
-        .map(|part| {
-            if *part == from {
-                changed = true;
-                to.to_string()
-            } else {
-                part.to_string()
-            }
-        })
-        .collect();
-    if changed {
-        Some(replaced.join("/"))
-    } else {
-        None
-    }
-}
-
-/// 段级路径卫生守卫（纵深防御，SEC-005 残余，对齐 TS isSafeIngestPath 的段卫生部分
-/// src/lib/ingest.ts:107-156）。仅拒绝路径卫生问题：
-///   - NUL / 控制字节（\x00-\x1f）
-///   - 归一化后任一段为 `..`
-///   - 任一段含 Windows 非法字符 `<>:"|?*`（盘符段 `C:` 除外——绝对路径合法）
-///   - 任一段以空格或 `.` 结尾
-///   - Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，大小写不敏感）
-///
-/// 注意：不拒绝绝对路径——本仓库全部合法写入路径均为绝对路径（项目根拼接/对话框
-/// 选择），绝对路径拒绝只存在于 TS 相对路径契约层（isSafeIngestPath 的 wiki/ 白名单）。
-fn reject_unsafe_storage_path(path: &str) -> Result<(), String> {
-    let normalized = path.replace('\\', "/");
-    if normalized.trim().is_empty() {
-        return Err("empty path".into());
-    }
-    if normalized.chars().any(|c| (c as u32) < 0x20) {
-        return Err(format!("path contains control bytes: {path}"));
-    }
-    for seg in normalized.split('/') {
-        if seg == ".." {
-            return Err(format!("path contains '..' segment: {path}"));
-        }
-        // Windows drive letter (e.g. `C:`) is legal for absolute paths.
-        if seg.is_empty()
-            || (seg.len() == 2
-                && seg.ends_with(':')
-                && seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
-        {
-            continue;
-        }
-        if seg.contains(['<', '>', ':', '"', '|', '?', '*']) {
-            return Err(format!(
-                "path segment '{seg}' contains Windows-illegal chars: {path}"
-            ));
-        }
-        if seg.ends_with(' ') || seg.ends_with('.') {
-            return Err(format!("path segment '{seg}' ends with space/dot: {path}"));
-        }
-        let stem = seg
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit()
-                && stem.as_bytes()[3] != b'0');
-        if reserved {
-            return Err(format!(
-                "path segment '{seg}' uses Windows reserved name: {path}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn resolve_project_storage_path_with_exists(
-    path: &str,
-    exists_fn: &mut dyn FnMut(&Path) -> std::io::Result<bool>,
-) -> Result<String, String> {
-    let normalized = path.replace('\\', "/");
-
-    // 段级卫生守卫（纵深防御）：先拒绝再段替换，替换目标段均为安全常量。
-    reject_unsafe_storage_path(&normalized)?;
-
-    // 先尝试替换所有 .llm-wiki → .niko-buddy（可能有多个嵌套）
-    if let Some(candidate) = replace_all_path_segments(&normalized, LEGACY_META_DIR, META_DIR) {
-        if exists_fn(Path::new(&candidate))
-            .ctx_quoted("Failed to check path existence for", &candidate)?
-            || !exists_fn(Path::new(&normalized))
-                .ctx_quoted("Failed to check path existence for", &normalized)?
-        {
-            return Ok(candidate);
-        }
-    }
-
-    // 再尝试替换所有 wiki → QM（可能有多个嵌套）
-    if let Some(candidate) =
-        replace_all_path_segments(&normalized, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR)
-    {
-        if exists_fn(Path::new(&candidate))
-            .ctx_quoted("Failed to check path existence for", &candidate)?
-            || !exists_fn(Path::new(&normalized))
-                .ctx_quoted("Failed to check path existence for", &normalized)?
-        {
-            return Ok(candidate);
-        }
-    }
-
-    Ok(normalized)
-}
-
-pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String> {
-    resolve_project_storage_path_with_exists(path, &mut |p| p.try_exists())
-}
-
-const KNOWLEDGE_SEGMENT_MID: &str = "/QM/";
-const LEGACY_KNOWLEDGE_SEGMENT_MID: &str = "/wiki/";
-const KNOWLEDGE_SEGMENT_TAIL: &str = "/QM";
-const LEGACY_KNOWLEDGE_SEGMENT_TAIL: &str = "/wiki";
-
-pub(super) fn virtualize_project_storage_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let normalized: Cow<'_, str> = if raw.contains('\\') {
-        Cow::Owned(raw.replace('\\', "/"))
-    } else {
-        raw
-    };
-    if normalized.contains(KNOWLEDGE_SEGMENT_MID) {
-        return normalized.replace(KNOWLEDGE_SEGMENT_MID, LEGACY_KNOWLEDGE_SEGMENT_MID);
-    }
-    if let Some(prefix) = normalized.strip_suffix(KNOWLEDGE_SEGMENT_TAIL) {
-        let mut out = String::with_capacity(prefix.len() + LEGACY_KNOWLEDGE_SEGMENT_TAIL.len());
-        out.push_str(prefix);
-        out.push_str(LEGACY_KNOWLEDGE_SEGMENT_TAIL);
-        return out;
-    }
-    normalized.into_owned()
-}
+#[cfg(test)]
+use super::fs_storage_path::{
+    resolve_project_storage_path_with_exists, resolve_project_storage_path_with_root_and_exists,
+    strip_project_root_prefix, virtualize_project_storage_path_with_root,
+};
+pub(crate) use super::fs_storage_path::{resolve_project_storage_path, KNOWLEDGE_DIR};
+pub(super) use super::fs_storage_path::{virtualize_project_storage_path, LEGACY_KNOWLEDGE_DIR};
+use super::fs_storage_path::reject_unsafe_storage_path;
 
 type TextExtractorFn = fn(&str) -> Result<String, String>;
 
@@ -1041,10 +896,30 @@ pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
     })
 }
 
+/// 原始磁盘目录探测（Issue #90）：跳过 `resolve_project_storage_path` 的透明 `wiki <-> QM` 映射，
+/// 仍严格执行 `reject_unsafe_storage_path` 与 `guard_fs_path`（作用域与符号链接/重解析点守卫）。
+pub fn do_path_is_directory_raw(path: &str) -> Result<bool, String> {
+    run_guarded("path_is_directory", || {
+        let normalized = path.replace('\\', "/");
+        reject_unsafe_storage_path(&normalized)?;
+        let p = Path::new(&normalized);
+        guard_fs_path(p, crate::fs_scope::Access::Read)?;
+        match fs::metadata(p) {
+            Ok(metadata) => Ok(metadata.file_type().is_dir()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("Failed to stat '{}': {}", p.display(), e)),
+        }
+    })
+}
+
 #[tauri::command]
-pub async fn path_is_directory(path: String) -> Result<bool, String> {
+pub async fn path_is_directory(path: String, raw: Option<bool>) -> Result<bool, String> {
     crate::panic_guard::run_guarded_blocking("path_is_directory", move || {
-        do_path_is_directory(&path)
+        if raw.unwrap_or(false) {
+            do_path_is_directory_raw(&path)
+        } else {
+            do_path_is_directory(&path)
+        }
     })
     .await
 }

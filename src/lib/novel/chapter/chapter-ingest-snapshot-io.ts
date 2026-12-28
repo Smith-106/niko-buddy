@@ -156,7 +156,157 @@ export async function saveSnapshot(projectPath: string, snapshot: ChapterSnapsho
 export type SaveChapterIngestOutputOptions = Pick<
   ChapterIngestOutputOptions,
   "title" | "draftText" | "physicalExtractOptions"
->
+> & {
+  /** Issue #98：落盘后自动按滑动窗口裁剪过期 ingest-output 产物（默认 true）。 */
+  autoPrune?: boolean
+}
+
+export const DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS = 10
+
+export interface PruneChapterIngestOutputsOptions {
+  retainLatestChapters?: number
+  protectedChapters?: Iterable<number>
+  dryRun?: boolean
+}
+
+export interface PruneChapterIngestOutputsResult {
+  prunedFiles: string[]
+  prunedChapters: number[]
+  retainedChapters: number[]
+  skippedProtectedChapters: number[]
+}
+
+const INGEST_OUTPUT_FILE_RE = /^(\d+)\.(output|wiki-patch|search-index|vector-index)\.json$/
+
+async function collectLedgerProtectedChapters(pp: string): Promise<Set<number> | null> {
+  try {
+    // 动态导入避免与 projection-status-ledger.ts 顶层导入 isMissingFile 形成循环依赖
+    const { loadProjectionStatusLedger } = await import("../projection-status-ledger")
+    const ledger = await loadProjectionStatusLedger(pp)
+    const protectedSet = new Set<number>()
+    for (const [chKey, cells] of Object.entries(ledger.chapters ?? {})) {
+      const chNum = Number(chKey)
+      if (!Number.isInteger(chNum) || chNum < 1 || !cells) continue
+      const hasUnfinished = Object.values(cells).some(
+        (cell) => cell && (cell.status === "failed" || cell.status === "pending"),
+      )
+      if (hasUnfinished) protectedSet.add(chNum)
+    }
+    return protectedSet
+  } catch (err) {
+    logger.warn("Chapter Ingest", "读取投影状态账本失败，为避免误删待重试章节跳过本次 ingest-output 裁剪", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+function groupIngestOutputFilesByChapter(
+  outputDir: string,
+  entries: ReadonlyArray<{ name: string }>,
+): Map<number, string[]> {
+  const filesByChapter = new Map<number, string[]>()
+  for (const entry of entries) {
+    const match = INGEST_OUTPUT_FILE_RE.exec(entry.name)
+    if (!match) continue
+    const chNum = parseInt(match[1]!, 10)
+    if (!Number.isInteger(chNum) || chNum < 1) continue
+    const bucket = filesByChapter.get(chNum) ?? []
+    bucket.push(`${outputDir}/${entry.name}`)
+    filesByChapter.set(chNum, bucket)
+  }
+  return filesByChapter
+}
+
+async function deleteChapterOutputFiles(
+  files: readonly string[],
+  dryRun: boolean,
+): Promise<{ deletedFiles: string[]; allDeleted: boolean }> {
+  const deletedFiles: string[] = []
+  let allDeleted = true
+  for (const filePath of files) {
+    if (!dryRun) {
+      try {
+        await deleteFile(filePath)
+      } catch (err) {
+        allDeleted = false
+        logger.warn("Chapter Ingest", "pruneChapterIngestOutputs delete failed (non-fatal)", {
+          path: filePath,
+          error: toErrorMessage(err),
+        })
+        continue
+      }
+    }
+    deletedFiles.push(filePath)
+  }
+  return { deletedFiles, allDeleted }
+}
+
+/**
+ * Issue #98：对 `.novel/chapter-ingest-output/` 执行滑动窗口保留（默认保留最新 10 章），
+ * 自动保护 `projection-status.json` 中存在 `failed` / `pending` 重试单元的章节。
+ */
+export async function pruneChapterIngestOutputs(
+  projectPath: string,
+  opts?: PruneChapterIngestOutputsOptions,
+): Promise<PruneChapterIngestOutputsResult> {
+  const pp = normalizePath(projectPath)
+  const outputDir = `${pp}/.novel/chapter-ingest-output`
+  let entries: Array<{ name: string; path?: string }>
+  try {
+    entries = await listDirectory(outputDir)
+  } catch (err) {
+    if (await isMissingFile(outputDir, err)) {
+      return { prunedFiles: [], prunedChapters: [], retainedChapters: [], skippedProtectedChapters: [] }
+    }
+    throw err
+  }
+
+  const filesByChapter = groupIngestOutputFilesByChapter(outputDir, entries)
+  const allChapters = [...filesByChapter.keys()].sort((a, b) => a - b)
+  const retainCount = Math.max(
+    1,
+    Math.floor(opts?.retainLatestChapters ?? DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS),
+  )
+  if (allChapters.length <= retainCount) {
+    return { prunedFiles: [], prunedChapters: [], retainedChapters: allChapters, skippedProtectedChapters: [] }
+  }
+
+  const ledgerProtected = await collectLedgerProtectedChapters(pp)
+  if (ledgerProtected === null) {
+    return { prunedFiles: [], prunedChapters: [], retainedChapters: allChapters, skippedProtectedChapters: allChapters }
+  }
+
+  const protectedSet = new Set<number>(ledgerProtected)
+  for (const ch of opts?.protectedChapters ?? []) {
+    if (Number.isInteger(ch) && ch >= 1) protectedSet.add(ch)
+  }
+
+  const latestWindow = new Set<number>(allChapters.slice(allChapters.length - retainCount))
+  const prunedFiles: string[] = []
+  const prunedChapters: number[] = []
+  const retainedChapters: number[] = []
+  const skippedProtectedChapters: number[] = []
+  const dryRun = opts?.dryRun === true
+
+  for (const ch of allChapters) {
+    if (latestWindow.has(ch)) {
+      retainedChapters.push(ch)
+      continue
+    }
+    if (protectedSet.has(ch)) {
+      retainedChapters.push(ch)
+      skippedProtectedChapters.push(ch)
+      continue
+    }
+    const { deletedFiles, allDeleted } = await deleteChapterOutputFiles(filesByChapter.get(ch) ?? [], dryRun)
+    prunedFiles.push(...deletedFiles)
+    if (allDeleted) prunedChapters.push(ch)
+    else retainedChapters.push(ch)
+  }
+
+  return { prunedFiles, prunedChapters, retainedChapters, skippedProtectedChapters }
+}
 
 export async function saveChapterIngestOutput(
   projectPath: string,
@@ -182,6 +332,17 @@ export async function saveChapterIngestOutput(
   ])
   const failure = writes.find((write): write is PromiseRejectedResult => write.status === "rejected")
   if (failure) throw failure.reason
+
+  if (options.autoPrune !== false && snapshot.chapterNumber > DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS) {
+    try {
+      await pruneChapterIngestOutputs(projectPath, { protectedChapters: [snapshot.chapterNumber] })
+    } catch (err) {
+      logger.warn("Chapter Ingest", "auto pruneChapterIngestOutputs failed (non-fatal)", {
+        chapterNumber: snapshot.chapterNumber,
+        error: toErrorMessage(err),
+      })
+    }
+  }
 
   return output
 }

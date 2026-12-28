@@ -782,7 +782,10 @@ describe("outlineDataSource / chapterOutlineDataSource", () => {
   it("outlineDataSource.load 返回 readOutlineContent 结果", async () => {
     mocks.readOutlineContent.mockResolvedValue("全书大纲")
     await expect(outlineDataSource.load(context)).resolves.toBe("全书大纲")
-    expect(mocks.readOutlineContent).toHaveBeenCalledWith("E:/Novel")
+    expect(mocks.readOutlineContent).toHaveBeenCalledWith("E:/Novel", {
+      chapterNumber: 3,
+      session: undefined,
+    })
   })
 
   it("chapterOutlineDataSource.load: 无 chapterNumber 返回空串, 有则读章节大纲并透传 buildSession", async () => {

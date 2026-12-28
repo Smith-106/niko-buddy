@@ -86,6 +86,7 @@ import {
 import {
   createWritingStylePreset,
   deleteWritingStylePreset,
+  inspectWritingStyleCorruption,
   loadWritingStyleStore,
   setEnabledWritingStyle,
   updateWritingStylePreset,
@@ -859,7 +860,12 @@ async function handleUpsertSimulationFramework(
 }
 
 async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStudioOptions): Promise<string> {
-  const styleStore = await loadWritingStyleStore(pp)
+  const [styleStore, corruption] = await Promise.all([
+    loadWritingStyleStore(pp),
+    typeof inspectWritingStyleCorruption === "function"
+      ? stewardCatchFallback(LOG_SCOPE, "检查文风存储样本完整性", inspectWritingStyleCorruption(pp), null)
+      : Promise.resolve(null),
+  ])
   const novelConfig = resolveRuntimeNovelConfig(options)
   return formatMainControlMcpOutput({
     ok: true,
@@ -873,6 +879,7 @@ async function handleInspectStyleEngine(pp: string, options: ResearchCreativeStu
       sampleCount: s.profile.samples.length,
       updatedAt: s.updatedAt,
     })),
+    ...(corruption ? { styleCorruption: corruption } : {}),
     typography: {
       dialoguePunctuationStyle: novelConfig?.dialoguePunctuationStyle ?? null,
       paragraphIndent: novelConfig?.paragraphIndent ?? null,

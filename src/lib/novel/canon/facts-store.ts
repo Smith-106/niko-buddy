@@ -46,6 +46,8 @@ export interface FactRecord {
   episodes: number[]
   /** 取代链: 本事实取代的事实 ids。 */
   supersedes?: string[]
+  /** 反向取代链 (Issue #93): 取代本事实的新事实 id。 */
+  supersededBy?: string
   /** 来源说明 (如 "chapter-ingest newCanonFacts")。 */
   source: string
   /** 抽取置信度 0..1。 */
@@ -183,8 +185,8 @@ export function addFact(
 }
 
 /**
- * 取代: 新事实取代旧事实 — 旧事实 invalid_at 闭合为 chapter, 新事实
- * supersedes 记录旧 id, 并记录 episode 溯源。对应 graphiti invalid_at 语义
+ * 取代: 新事实取代旧事实 — 旧事实 invalid_at 闭合为 chapter 并标记 supersededBy，
+ * 新事实 supersedes 记录旧 id, 并记录 episode 溯源。对应 graphiti invalid_at 语义
  * 与 temporal-memory.recordSupersession 的持久化版本。
  */
 export function supersedeFact(
@@ -193,20 +195,62 @@ export function supersedeFact(
   newFactInput: Omit<FactRecord, "id" | "reference_time" | "episodes" | "supersedes">,
   chapter: number,
 ): FactsFileShape {
-  const oldFact = state.facts.find((f) => f.id === oldFactId)
-  if (!oldFact) return addFact(state, { ...newFactInput, supersedes: undefined })
-  // 单调闭合: invalid_at 只收窄
-  const closedOld: FactRecord = {
-    ...oldFact,
-    invalid_at: oldFact.invalid_at !== undefined
-      ? Math.min(oldFact.invalid_at, chapter)
-      : chapter,
+  return supersedeFacts(state, [oldFactId], newFactInput, chapter)
+}
+
+/**
+ * 批量取代 (Issue #93): 一条新事实同时闭合多条同 (subject, predicate) 活跃旧事实。
+ * 若传入旧 id 均不存在，则退化为普通 addFact（保持与既有 supersedeFact 契约一致）。
+ */
+export function supersedeFacts(
+  state: FactsFileShape,
+  oldFactIds: readonly string[],
+  newFactInput: Omit<FactRecord, "id" | "reference_time" | "episodes" | "supersedes">,
+  chapter: number,
+): FactsFileShape {
+  const targetIds = new Set(oldFactIds.filter(Boolean))
+  const matchedIds = state.facts.filter((f) => targetIds.has(f.id)).map((f) => f.id)
+  if (matchedIds.length === 0) {
+    return addFact(state, { ...newFactInput, supersedes: undefined })
   }
+  const matchedSet = new Set(matchedIds)
+  const newFactId = `fact-${state.next_id}`
   const afterClose: FactsFileShape = {
     ...state,
-    facts: state.facts.map((f) => (f.id === oldFactId ? closedOld : f)),
+    facts: state.facts.map((f) => {
+      if (!matchedSet.has(f.id)) return f
+      return {
+        ...f,
+        invalid_at: f.invalid_at !== undefined ? Math.min(f.invalid_at, chapter) : chapter,
+        supersededBy: newFactId,
+      }
+    }),
   }
-  return addFact(afterClose, { ...newFactInput, supersedes: [oldFactId] })
+  return addFact(afterClose, { ...newFactInput, supersedes: matchedIds })
+}
+
+export interface FactsStoreSummary {
+  total: number
+  active: number
+  superseded: number
+  expired: number
+}
+
+/** 汇总 facts 表活跃 / 已取代 / 已软删计数（供 Issue #93 对账仪表盘消费）。 */
+export function summarizeFactsStore(state: FactsFileShape): FactsStoreSummary {
+  let active = 0
+  let superseded = 0
+  let expired = 0
+  for (const fact of state.facts) {
+    if (fact.expired_at !== undefined) {
+      expired += 1
+    } else if (fact.invalid_at !== undefined || fact.supersededBy !== undefined) {
+      superseded += 1
+    } else {
+      active += 1
+    }
+  }
+  return { total: state.facts.length, active, superseded, expired }
 }
 
 /** 软删除 (expired_at 标记; 不清除记录, 审计可查)。 */
@@ -280,7 +324,8 @@ export function removeChapterFacts(
       ? remainingFacts.map((fact) => {
           if (supersededByRemoved.has(fact.id) && fact.invalid_at === chapter) {
             factsChanged = true
-            return { ...fact, invalid_at: undefined }
+            const { supersededBy: _cleared, ...rest } = fact
+            return { ...rest, invalid_at: undefined }
           }
           return fact
         })

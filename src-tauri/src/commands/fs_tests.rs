@@ -3731,3 +3731,97 @@ fn wave3c_fs_guard_helper_and_error_branches() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&outside);
 }
+
+#[test]
+fn issue_90_project_root_anchored_remapping_preserves_ancestor_and_nested_segments() {
+    let wiki_ancestor_root = Path::new("D:/wiki/book");
+
+    // 1. 祖先目录含 `wiki` + 项目内为 `QM/` 且含深层嵌套 `wiki` 子目录：绝不污染祖先或嵌套段
+    let unchanged = resolve_project_storage_path_with_root_and_exists(
+        "D:/wiki/book/QM/sources/wiki/ref.md",
+        Some(wiki_ancestor_root),
+        &mut |_| Ok(false),
+    )
+    .expect("resolve under wiki ancestor");
+    assert_eq!(unchanged, "D:/wiki/book/QM/sources/wiki/ref.md");
+
+    // 2. 相对路径第 1 段为 `wiki`：仅重写第 1 段 `wiki` -> `QM`，保留祖先 `D:/wiki/` 与嵌套 `/sources/wiki/`
+    let first_seg_only = resolve_project_storage_path_with_root_and_exists(
+        "D:/wiki/book/wiki/sources/wiki/ref.md",
+        Some(wiki_ancestor_root),
+        &mut |_| Ok(false),
+    )
+    .expect("rewrite first segment only");
+    assert_eq!(first_seg_only, "D:/wiki/book/QM/sources/wiki/ref.md");
+
+    // 3. `.llm-wiki` 同样仅重写第 1 相对路径段，不破坏嵌套 `.llm-wiki`
+    let meta_first_only = resolve_project_storage_path_with_root_and_exists(
+        "D:/wiki/book/.llm-wiki/backup/.llm-wiki/state.json",
+        Some(wiki_ancestor_root),
+        &mut |_| Ok(false),
+    )
+    .expect("rewrite first meta segment only");
+    assert_eq!(
+        meta_first_only,
+        "D:/wiki/book/.niko-buddy/backup/.llm-wiki/state.json"
+    );
+
+    // 4. `virtualize_project_storage_path_with_root` 在项目根含 `QM` 祖先及嵌套 `QM` 时，仅虚拟化第 1 相对段
+    let qm_ancestor_root = Path::new("C:/QM/book");
+    assert_eq!(
+        virtualize_project_storage_path_with_root(
+            Path::new("C:/QM/book/QM/sources/QM/ref.md"),
+            Some(qm_ancestor_root),
+        ),
+        "C:/QM/book/wiki/sources/QM/ref.md"
+    );
+    assert_eq!(
+        virtualize_project_storage_path_with_root(
+            Path::new("C:/QM/book/sources/QM/ref.md"),
+            Some(qm_ancestor_root),
+        ),
+        "C:/QM/book/sources/QM/ref.md"
+    );
+    // 同前缀但非段边界的兄弟目录不误匹配项目根
+    assert!(strip_project_root_prefix("D:/wiki/book2/wiki/a.md", wiki_ancestor_root).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_90_path_is_directory_raw_skips_wiki_to_qm_remapping_and_enforces_guards() {
+    let project = make_temp_dir("issue90-raw-dir");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&project).expect("grant project root");
+
+    let qm_dir = project.join("QM");
+    fs::create_dir_all(&qm_dir).expect("create QM dir");
+    let missing_wiki = project.join("wiki");
+    let missing_wiki_str = missing_wiki.to_string_lossy().to_string();
+    let qm_str = qm_dir.to_string_lossy().to_string();
+
+    // 默认（非 raw）模式走透明映射：wiki -> QM 返回 true
+    assert!(
+        path_is_directory(missing_wiki_str.clone(), None)
+            .await
+            .expect("mapped probe"),
+        "default path_is_directory maps wiki -> QM"
+    );
+    // raw = Some(true) 跳过透明映射：磁盘无 wiki/ 必须返回 false，有 QM/ 返回 true
+    assert!(
+        !path_is_directory(missing_wiki_str.clone(), Some(true))
+            .await
+            .expect("raw wiki probe"),
+        "raw=true must NOT map missing wiki/ to existing QM/"
+    );
+    assert!(
+        path_is_directory(qm_str, Some(true))
+            .await
+            .expect("raw QM probe"),
+        "raw=true must report existing QM/ as directory"
+    );
+    // 安全守卫仍然生效：拒绝路径穿越
+    assert!(
+        do_path_is_directory_raw(&format!("{}/../escape", project.to_string_lossy())).is_err()
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}

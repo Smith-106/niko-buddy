@@ -28,6 +28,7 @@ pub mod clipper;
 pub mod clipper_auth;
 mod handle;
 mod http_guards;
+mod http_negotiation;
 pub(crate) mod native_outline_diagnostics;
 pub(crate) mod native_read_offload;
 pub mod project_lifecycle_tools;
@@ -39,16 +40,20 @@ pub mod session;
 pub(crate) mod session_persistence;
 pub mod startup_config;
 pub mod state_bridge;
+mod token_overlay;
 pub mod tools;
 pub mod trusted_workspaces;
 pub mod writes;
 
+use token_overlay::{generate_embedded_channel_secret, LiveTokenOverlay};
+
 pub use antigravity_config::{
-    inspect_antigravity_mcp_config_at_path, sync_existing_mcp_config_token,
+    detect_antigravity_config_drift_at_path, inspect_antigravity_mcp_config_at_path,
+    reconcile_antigravity_config_if_drifted_at_path, sync_existing_mcp_config_token,
     write_antigravity_mcp_config_to_path, write_antigravity_mcp_config_to_path_with_options,
     write_dual_profile_antigravity_mcp_config_to_path,
-    write_dual_profile_antigravity_mcp_config_to_path_with_options,
-    AntigravityMcpConfigInspection,
+    write_dual_profile_antigravity_mcp_config_to_path_with_options, AntigravityConfigDriftReport,
+    AntigravityMcpConfigInspection, AntigravityTokenDriftEntry,
 };
 pub use auth::ProfileTokens;
 pub use commands::autostart_from_startup_config;
@@ -112,24 +117,6 @@ pub const DEFAULT_PORT: u16 = 45871;
 /// 单次 HTTP 请求体硬上限（4 MiB）。
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// 运行中原地 Token 热切换覆盖层（受 `RwLock` 守护，避免轮换时重启服务端与清空活跃会话表），
-/// 并承载 Web Clipper 专属最小权限令牌与浏览器扩展白名单（G-23）。
-pub(super) struct LiveTokenOverlay {
-    pub(super) current: Option<auth::ProfileTokens>,
-    pub(super) previous: Option<(auth::ProfileTokens, std::time::Instant)>,
-    pub(super) clipper: Option<clipper_auth::ClipperLiveAuth>,
-    pub(super) granted_scope_override: Option<session::SessionScope>,
-}
-
-/// 生成进程内 256-bit 随机通道鉴权密钥（仅驻留 Rust 内存，绝不落盘、绝不透传 WebView）。
-pub(super) fn generate_embedded_channel_secret() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 /// 服务端运行态。
 pub struct ServerState {
     /// 启动时初始 4 档 per-profile Bearer token（若运行中发生原地热切换，以 `live_tokens` 为准）。
@@ -137,7 +124,7 @@ pub struct ServerState {
     /// 可选的初始上一代 Token 与宽限期截止时刻（单测注入用；运行中原地轮换优先走 `live_tokens`）。
     pub previous_tokens: Option<(auth::ProfileTokens, std::time::Instant)>,
     /// 运行中原地 Token 热切换状态（避免停服重启清空 `SessionRegistry` 与造成 TCP 断流）。
-    pub(super) live_tokens: std::sync::RwLock<Option<LiveTokenOverlay>>,
+    pub(in crate::mcp_server) live_tokens: std::sync::RwLock<Option<LiveTokenOverlay>>,
     /// 同进程嵌入式 ACP 专属 256-bit 随机通道密钥（用于常量时间验证 `X-Niko-Client-Channel: acp-embedded`）。
     pub(super) embedded_channel_secret: String,
     pub port: u16,
@@ -152,125 +139,6 @@ pub struct ServerState {
     pub granted_scope: session::SessionScope,
     revoked: std::sync::atomic::AtomicBool,
     rate_limiter: RateLimiter,
-}
-
-impl ServerState {
-    /// 读取当前生效的 4 档 per-profile Bearer Token（原地热切换后立即反映新值）。
-    pub(super) fn current_tokens(&self) -> auth::ProfileTokens {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref overlay) = *guard {
-            if let Some(ref current) = overlay.current {
-                return current.clone();
-            }
-        }
-        self.tokens.clone()
-    }
-
-    /// 校验 `/mcp` 请求的 Authorization Bearer 头（仅接受 4 档 MCP profile 令牌与未过期宽限令牌；
-    /// 绝不接受 Web Clipper 专属令牌）。
-    pub(in crate::mcp_server) fn authenticate_bearer(
-        &self,
-        auth_header: Option<&str>,
-        now: std::time::Instant,
-    ) -> Option<VerifiedAuth> {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
-        let (current, previous) = match *guard {
-            Some(ref overlay) => (
-                overlay.current.as_ref().unwrap_or(&self.tokens),
-                overlay.previous.as_ref().or(self.previous_tokens.as_ref()),
-            ),
-            None => (&self.tokens, self.previous_tokens.as_ref()),
-        };
-        if let Some(token_profile) = auth::authenticate_authorization(auth_header, current) {
-            return Some(VerifiedAuth {
-                token_profile,
-                used_grace_token: false,
-                grace_remaining_secs: None,
-            });
-        }
-        if let Some((prev_tokens, expires_at)) = previous {
-            if now < *expires_at {
-                if let Some(token_profile) =
-                    auth::authenticate_authorization(auth_header, prev_tokens)
-                {
-                    let remaining = expires_at.saturating_duration_since(now).as_secs().max(1);
-                    return Some(VerifiedAuth {
-                        token_profile,
-                        used_grace_token: true,
-                        grace_remaining_secs: Some(remaining),
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// 读取当前生效的服务端权限域（原地热切换后立即反映新值）。
-    pub(crate) fn current_granted_scope(&self) -> session::SessionScope {
-        let guard = self.live_tokens.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref overlay) = *guard {
-            if let Some(scope) = overlay.granted_scope_override {
-                return scope;
-            }
-        }
-        self.granted_scope
-    }
-
-    /// 运行中原地热切换服务端权限域（零停服、零断连，保留现有 Token 与 Clipper 覆盖状态）。
-    pub(super) fn set_granted_scope_in_place(&self, next: session::SessionScope) {
-        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
-        match *guard {
-            Some(ref mut overlay) => overlay.granted_scope_override = Some(next),
-            None => {
-                *guard = Some(LiveTokenOverlay {
-                    current: None,
-                    previous: None,
-                    clipper: None,
-                    granted_scope_override: Some(next),
-                });
-            }
-        }
-    }
-
-    /// 运行中原地热切换 MCP 4 档 Token 并开启平滑宽限窗（保留 Clipper 专属鉴权状态与权限域热覆写）。
-    pub(super) fn rotate_tokens_in_place(&self, new_tokens: auth::ProfileTokens, grace_secs: u64) {
-        self.sessions.update_token_fingerprints(&new_tokens);
-        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
-        let prev = match *guard {
-            Some(ref overlay) => overlay
-                .current
-                .clone()
-                .unwrap_or_else(|| self.tokens.clone()),
-            None => self.tokens.clone(),
-        };
-        let existing_clipper = guard.as_mut().and_then(|overlay| overlay.clipper.take());
-        let existing_scope_override = guard
-            .as_ref()
-            .and_then(|overlay| overlay.granted_scope_override);
-        let previous = (grace_secs > 0).then(|| {
-            (
-                prev,
-                std::time::Instant::now() + std::time::Duration::from_secs(grace_secs),
-            )
-        });
-        *guard = Some(LiveTokenOverlay {
-            current: Some(new_tokens),
-            previous,
-            clipper: existing_clipper,
-            granted_scope_override: existing_scope_override,
-        });
-    }
-
-    /// 停服/急停时立即清除宽限窗 Token（含 MCP 与 Clipper 宽限令牌）。
-    pub(super) fn clear_grace_tokens(&self) {
-        let mut guard = self.live_tokens.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut overlay) = *guard {
-            overlay.previous = None;
-            if let Some(ref mut clipper) = overlay.clipper {
-                clipper.clear_grace();
-            }
-        }
-    }
 }
 
 /// 本地回环 MCP 服务的运行期绑定指纹（供同进程 ACP 会话活体检测漂移/停机）。
@@ -748,6 +616,33 @@ fn reject_if_app_locked(req_id: u64) -> Option<Response> {
     None
 }
 
+fn attach_mcp_response_headers(
+    resp: &mut Response,
+    issued_session_id: Option<String>,
+    verified_auth: &VerifiedAuth,
+) {
+    if let Some(sid) = issued_session_id {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&sid) {
+            resp.headers_mut()
+                .insert(axum::http::HeaderName::from_static("mcp-session-id"), value);
+        }
+    }
+    if verified_auth.used_grace_token {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-niko-token-rotated"),
+            axum::http::HeaderValue::from_static("true"),
+        );
+        if let Some(secs) = verified_auth.grace_remaining_secs {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(
+                    axum::http::HeaderName::from_static("x-niko-token-grace-remaining-secs"),
+                    val,
+                );
+            }
+        }
+    }
+}
+
 /// HTTP 入口（MCP Streamable HTTP `POST /mcp`）。
 async fn handle_mcp(
     State(state): State<Arc<ServerState>>,
@@ -872,26 +767,7 @@ async fn handle_mcp(
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) => (StatusCode::OK, axum::Json(value)).into_response(),
     };
-    if let Some(sid) = issued_session_id {
-        if let Ok(value) = axum::http::HeaderValue::from_str(&sid) {
-            resp.headers_mut()
-                .insert(axum::http::HeaderName::from_static("mcp-session-id"), value);
-        }
-    }
-    if verified_auth.used_grace_token {
-        resp.headers_mut().insert(
-            axum::http::HeaderName::from_static("x-niko-token-rotated"),
-            axum::http::HeaderValue::from_static("true"),
-        );
-        if let Some(secs) = verified_auth.grace_remaining_secs {
-            if let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string()) {
-                resp.headers_mut().insert(
-                    axum::http::HeaderName::from_static("x-niko-token-grace-remaining-secs"),
-                    val,
-                );
-            }
-        }
-    }
+    attach_mcp_response_headers(&mut resp, issued_session_id, &verified_auth);
     resp
 }
 
@@ -1080,6 +956,7 @@ pub(super) async fn start_with_clipper_auth<R: tauri::Runtime>(
     let initial_overlay = clipper_token.map(|tok| LiveTokenOverlay {
         current: None,
         previous: None,
+        revoked_token_digests: Vec::new(),
         clipper: Some(clipper_auth::ClipperLiveAuth::new(tok, clipper_allowlist)),
         granted_scope_override: None,
     });

@@ -88,19 +88,22 @@ fn normalize_and_validate_kb_path(
         }
     }
     let allowed = if allow_directory_prefix {
-        normalized == "wiki"
+        normalized == "QM"
+            || normalized.starts_with("QM/")
+            || normalized == "wiki"
             || normalized.starts_with("wiki/")
             || normalized == "sources"
             || normalized.starts_with("sources/")
             || normalized == "purpose.md"
     } else {
-        normalized.starts_with("wiki/")
+        normalized.starts_with("QM/")
+            || normalized.starts_with("wiki/")
             || normalized.starts_with("sources/")
             || normalized == "purpose.md"
     };
     if !allowed {
         return Err(ToolError::invalid_params(format!(
-            "{tool}: `{field}` 仅允许访问 `wiki/`、`sources/` 或 `purpose.md`"
+            "{tool}: `{field}` 仅允许访问 `QM/`、`wiki/`、`sources/` 或 `purpose.md`"
         )));
     }
     Ok(normalized)

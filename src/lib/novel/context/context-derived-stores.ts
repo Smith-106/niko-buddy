@@ -45,6 +45,23 @@ function recordUnavailable(options: ContextProjectionReadOptions | undefined, re
   options?.recordGap?.(ref, "temporal_history_unavailable")
 }
 
+/**
+ * Issue #97：为派生时点存储 gap 提供可执行的修复建议，供 `context.prepare_write` 诊断输出消费。
+ */
+export function getDerivedStoreGapRepairHint(ref: string, reason?: string): string | undefined {
+  if (reason !== "temporal_history_unavailable") return undefined
+  if (ref === "resourceLedger") {
+    return "资源账本时点历史不完整（resourceLedger: temporal_history_unavailable）：请检查前置章节快照的 itemDetails.holder 与 .novel/resource-ledger.json 的 acquiredChapter / transferHistory，必要时补齐章节快照或运行重建投影（rebuild_projections）。"
+  }
+  if (ref === "auraEvolution") {
+    return "角色画像漂移历史缺少目标章前的有效记录（auraEvolution: temporal_history_unavailable）：如项目已启用画像演进，请确认记录中的 chapter 为小于目标章的正整数。"
+  }
+  if (ref === "emotionLedger") {
+    return "情绪账本缺少目标章前的完整时点条目（emotionLedger: temporal_history_unavailable）：请检查 .novel/emotion-ledger.json 的 lastUpdatedChapter 与 history 章号一致性。"
+  }
+  return undefined
+}
+
 function invalidBeforeChapter(options: ContextProjectionReadOptions | undefined, ref: string): boolean {
   const chapter = options?.beforeChapter
   if (chapter === undefined || (Number.isInteger(chapter) && chapter > 0)) return false
@@ -484,6 +501,10 @@ export async function readAuraEvolutionText(pp: string, options?: ContextProject
   if (invalidBeforeChapter(options, "auraEvolution")) return ""
   try {
     const store = await loadAuraEvolution(pp)
+    const rawNames = Object.keys(store.entries)
+    // Issue #97：`.novel/aura-evolution.json` 尚未初始化（文件缺失或无任何角色漂移记录）属于可选空库，
+    // 直接静默返回空串，避免在每次 context_prepare_write 时误报 auraEvolution 历史缺失。
+    if (rawNames.length === 0) return ""
     const beforeChapter = options?.beforeChapter
     const temporalStore = beforeChapter === undefined ? store : {
       ...store,
@@ -491,11 +512,10 @@ export async function readAuraEvolutionText(pp: string, options?: ContextProject
         .map(([name, history]) => [name, history.filter((entry) => isBeforeChapter(entry.chapter, beforeChapter))] as const)),
     }
     const names = Object.keys(temporalStore.entries)
-    if (beforeChapter !== undefined && (names.length === 0 || names.some((name) =>
+    if (beforeChapter !== undefined && names.some((name) =>
       temporalStore.entries[name].length === 0
       || store.entries[name].some((entry) => !Number.isInteger(entry.chapter) || entry.chapter <= 0),
-    ))) recordUnavailable(options, "auraEvolution")
-    if (names.length === 0) return ""
+    )) recordUnavailable(options, "auraEvolution")
     return names
       .map((n) => auraEvolutionToContextText(temporalStore, n, beforeChapter ?? 0))
       .filter((t) => t.length > 0)

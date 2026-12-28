@@ -146,6 +146,7 @@ fn w3c6_unix_export_eisdir_long_sidecar_and_permission_errors() {
             &CanonAutoBackupRequest {
                 project_path: proj_nox.to_string_lossy().to_string(),
                 reason: "w3c6".to_string(),
+                include_drafts: None,
             },
             None,
             None,

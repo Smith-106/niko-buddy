@@ -15,7 +15,9 @@ import { splitJsonlLines, writeJsonlWithRotation, type JsonlRotationOptions } fr
 import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "../pipeline/checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
+import { resolveCanonIndexMode, type CanonIndexMode } from "./canon-entity-embedding"
 import { promoteBatch, type PromoteInput } from "../memory/promotion-bridge"
+import type { EmbeddingConfig } from "@/types/app-config"
 import { upsertChunkKgRefsNative, type ChunkKgRefInput } from "../context/wiki-fts-native"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "../novel-locks"
@@ -812,20 +814,117 @@ export async function syncChunkKgRefsFromDualWriteOps(
   await upsertChunkKgRefsNative(projectPath, refs)
 }
 
+export interface ShadowWriteCanonOptions {
+  /** 显式传入的向量/FTS 索引模式（如来自 enrichCanonEntitiesWithEmbeddingsDetailed）。 */
+  indexMode?: CanonIndexMode
+  indexModeReason?: string
+  indexModeWarning?: string
+  /** 可选：用于自动推导诚实 indexMode。 */
+  embeddingConfig?: EmbeddingConfig
+  offlineMode?: boolean
+}
+
+export type ShadowWriteCanonReport = ShadowWriteReport & {
+  indexMode: CanonIndexMode
+  indexModeReason?: string
+  indexModeWarning?: string
+}
+
+/** Issue #93：诚实推导本次双写的索引模式，禁止向量关闭/未配置时伪装 full vector 成功。 */
+export function resolveShadowWriteIndexMode(
+  ops: readonly CanonDualWriteOp[],
+  options?: ShadowWriteCanonOptions,
+): { indexMode: CanonIndexMode; indexModeReason?: string; indexModeWarning?: string } {
+  if (options?.indexMode) {
+    return {
+      indexMode: options.indexMode,
+      ...(options.indexModeReason ? { indexModeReason: options.indexModeReason } : {}),
+      ...(options.indexModeWarning ? { indexModeWarning: options.indexModeWarning } : {}),
+    }
+  }
+  if (ops.length === 0) {
+    return { indexMode: "skipped", indexModeReason: "no_ops" }
+  }
+  if (options?.embeddingConfig !== undefined || options?.offlineMode !== undefined) {
+    const resolved = resolveCanonIndexMode({
+      embeddingConfig: options.embeddingConfig,
+      offlineMode: options.offlineMode,
+      totalCount: ops.length,
+      embeddedCount: options.embeddingConfig?.enabled && !options.offlineMode ? ops.length : 0,
+    })
+    return {
+      indexMode: resolved.indexMode,
+      ...(resolved.reason ? { indexModeReason: resolved.reason } : {}),
+      ...(resolved.warning ? { indexModeWarning: resolved.warning } : {}),
+    }
+  }
+  return {
+    indexMode: "fts_only",
+    indexModeReason: "embedding_unconfigured",
+    indexModeWarning: "未传入向量嵌入状态，默认按 FTS-only 索引模式记账，不伪造全量向量成功。",
+  }
+}
+
+function buildCanonDualWritePromoteInputs(
+  projectPath: string,
+  ops: readonly CanonDualWriteOp[],
+  results: readonly CanonWriteOutcome[],
+  replayedDigests: ReadonlySet<string>,
+  effectiveRevision: number,
+  indexInfo: { indexMode: CanonIndexMode; indexModeReason?: string },
+): PromoteInput[] {
+  const promoteInputs: PromoteInput[] = []
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!
+    const outcome = results[i]!
+    const settled = outcome.consistent || replayedDigests.has(outcome.digest)
+    if (!settled || op.canonPayload.kind !== "episode") continue
+    const ep = op.canonPayload.episode
+    const chapterId = typeof ep.entity_id === "string" ? ep.entity_id : `ch${ep.chapter_number}`
+    const parsedChapter = Number(ep.chapter_number)
+    if (!Number.isFinite(parsedChapter) || !Number.isInteger(parsedChapter) || parsedChapter < 1) {
+      logger.warn(
+        "promotion-bridge",
+        `canon-dual-write promote skipped: invalid chapter_number=${JSON.stringify(ep.chapter_number)} (chapterId=${chapterId})`,
+      )
+      continue
+    }
+    const resolvedDigest = op.digest ?? outcome.digest
+    const episodeEntity =
+      typeof ep.id === "string" && ep.id.trim().length > 0
+        ? ep.id.trim()
+        : (resolvedDigest ? `ch${parsedChapter}-ep-${resolvedDigest.slice(0, 12)}` : chapterId)
+    promoteInputs.push({
+      channel: "canon-dual-write",
+      projectPath,
+      chapterId,
+      chapterNumber: parsedChapter,
+      revision: effectiveRevision,
+      entity: episodeEntity,
+      gateContext: { isFinalChapter: true, dualWriteConsistent: true },
+      contentDigestPrefix: resolvedDigest ? resolvedDigest.slice(0, 16) : undefined,
+      indexMode: indexInfo.indexMode,
+      ...(indexInfo.indexModeReason ? { indexModeReason: indexInfo.indexModeReason } : {}),
+    })
+  }
+  return promoteInputs
+}
+
 export async function shadowWriteCanon(
   deps: CanonDualWriteDeps,
   projectPath: string,
   ops: CanonDualWriteOp[],
   now: number,
-  /** E-05 (C-4/C-6): 晋升通道接线。缺省 undefined = 不晋升（向后兼容）。
-   *  ingest 路径（T16 钩子）传 "canon-dual-write"；backfill 路径在
-   *  canon-backfill.ts 循环内自行按章晋升（带 snapshot revision）。 */
+  /** E-05 (C-4/C-6): 晋升通道接线。缺省 undefined = 不晋升（向后兼容）。 */
   promoteChannel?: "canon-dual-write",
   /** R3-M01: 透传自 ChapterSnapshot.revision（缺省 1，保既有单测向后兼容）。 */
   snapshotRevision?: number,
-): Promise<ShadowWriteReport> {
+  /** Issue #93: 诚实索引模式与嵌入降级透传（缺省按 fts_only 诚实记账）。 */
+  options?: ShadowWriteCanonOptions,
+): Promise<ShadowWriteCanonReport> {
   const pp = normalizePath(projectPath)
   const queuePath = canonPendingQueuePath(pp)
+  const indexInfo = resolveShadowWriteIndexMode(ops, options)
   const results: CanonWriteOutcome[] = await executeDualWriteBatch(deps, projectPath, ops)
   const incoming: CanonPendingRecord[] = []
   for (let i = 0; i < ops.length; i++) {
@@ -843,14 +942,7 @@ export async function shadowWriteCanon(
     incoming,
     now,
   )
-  // 54 号设计 ⑤: 写后对账薄编排 (lore-weave twoPhaseReconcile 吸收)。
-  // 一致时 noop 零开销; 不一致时重放待写队列; 重放后仍不一致才 alerted。
-  // 重放事件全程 trace 留痕, 绝不静默吞差异。
   const reconcile = await twoPhaseReconcile(deps, projectPath, results, now)
-  // E-05 (C-4/C-6) + R3-M01: canon-dual-write 通道晋升接线。
-  // reconcile 一致 → 对 episode 类 ops 批量晋升（含经 twoPhaseReconcile 重放自愈的
-  // replayedDigests，确保瞬态失败自愈后凭证不遗漏）。
-  // 使用真实 snapshotRevision 与 episode.id 作为 entity，使同章多条事实拥有唯一 replayKey。
   if (promoteChannel === "canon-dual-write" && reconcile.finalConsistent) {
     const replayedDigests = new Set(reconcile.replayedDigests)
     const effectiveRevision =
@@ -859,41 +951,14 @@ export async function shadowWriteCanon(
       snapshotRevision >= 1
         ? snapshotRevision
         : 1
-    const promoteInputs: PromoteInput[] = []
-    for (let i = 0; i < ops.length; i++) {
-      const op = ops[i]!
-      const outcome = results[i]!
-      const settled = outcome.consistent || replayedDigests.has(outcome.digest)
-      if (!settled || op.canonPayload.kind !== "episode") continue
-      const ep = op.canonPayload.episode
-      const chapterId =
-        typeof ep.entity_id === "string" ? ep.entity_id : `ch${ep.chapter_number}`
-      // DEBUG#8 修复（defensive D1）：chapter_number 非法时不再静默归为 0（会污染凭证层持久化）。
-      // 校验为有限正整数再晋升；非法则 warn 跳过，保留重放收敛语义（非致命）。
-      const parsedChapter = Number(ep.chapter_number)
-      if (!Number.isFinite(parsedChapter) || !Number.isInteger(parsedChapter) || parsedChapter < 1) {
-        logger.warn(
-          "promotion-bridge",
-          `canon-dual-write promote skipped: invalid chapter_number=${JSON.stringify(ep.chapter_number)} (chapterId=${chapterId})`,
-        )
-        continue
-      }
-      const resolvedDigest = op.digest ?? outcome.digest
-      const episodeEntity =
-        typeof ep.id === "string" && ep.id.trim().length > 0
-          ? ep.id.trim()
-          : (resolvedDigest ? `ch${parsedChapter}-ep-${resolvedDigest.slice(0, 12)}` : chapterId)
-      promoteInputs.push({
-        channel: "canon-dual-write",
-        projectPath,
-        chapterId,
-        chapterNumber: parsedChapter,
-        revision: effectiveRevision,
-        entity: episodeEntity,
-        gateContext: { isFinalChapter: true, dualWriteConsistent: true },
-        contentDigestPrefix: resolvedDigest ? resolvedDigest.slice(0, 16) : undefined,
-      })
-    }
+    const promoteInputs = buildCanonDualWritePromoteInputs(
+      projectPath,
+      ops,
+      results,
+      replayedDigests,
+      effectiveRevision,
+      indexInfo,
+    )
     if (promoteInputs.length > 0) {
       try {
         await promoteBatch(promoteInputs)
@@ -919,6 +984,9 @@ export async function shadowWriteCanon(
       })),
     },
     projectionAudit: buildMultiWayProjectionAudit({ projectPath: pp, timestamp: now, outcomes: results }),
+    indexMode: indexInfo.indexMode,
+    ...(indexInfo.indexModeReason ? { indexModeReason: indexInfo.indexModeReason } : {}),
+    ...(indexInfo.indexModeWarning ? { indexModeWarning: indexInfo.indexModeWarning } : {}),
   }
 }
 

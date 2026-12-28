@@ -1122,3 +1122,95 @@ fn w3c9_unix_export_and_import_backup_unlocked_with_projects_and_app_state() {
     assert!(imp_res.app_state.is_some());
     assert!(app_data_dir.join("app-state.json").is_file());
 }
+
+#[test]
+fn issue_96_pack_backup_project_rejects_symlink_knowledge_and_project_subdirs() {
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("issue96-backup-symlink");
+    let proj = dir.0.join("proj");
+    let outside = dir.0.join("outside-secret");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("leak.md"), b"TOP-SECRET").unwrap();
+    fs::write(proj.join("soul.md"), b"# Clean Soul").unwrap();
+
+    let qm_link = proj.join("QM");
+    let novel_link = proj.join(".novel");
+
+    #[cfg(windows)]
+    let links_created = {
+        let s1 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&qm_link)
+            .arg(&outside)
+            .status()
+            .is_ok_and(|s| s.success());
+        let s2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&novel_link)
+            .arg(&outside)
+            .status()
+            .is_ok_and(|s| s.success());
+        s1 && s2
+    };
+    #[cfg(unix)]
+    let links_created = {
+        std::os::unix::fs::symlink(&outside, &qm_link).is_ok()
+            && std::os::unix::fs::symlink(&outside, &novel_link).is_ok()
+    };
+
+    if !links_created {
+        return;
+    }
+
+    let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+    let mut fc = 0usize;
+    let mut tb = 0u64;
+    let mut warns = Vec::new();
+    let mut hashes = BTreeMap::new();
+    {
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor));
+        let opts = zip::write::SimpleFileOptions::default();
+        let info = ProjectBackupInfo {
+            id: "p-sym".to_string(),
+            path: proj.to_string_lossy().to_string(),
+            name: "SymProj".to_string(),
+        };
+        pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            2,
+            &info,
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .expect("pack_backup_project should safely skip symlink subdirs");
+        let _ = zw.finish().unwrap();
+    }
+
+    assert!(
+        warns.iter().any(|w| w.contains("跳过符号链接目录")),
+        "must warn on symlink/reparse dir: {warns:?}"
+    );
+    assert!(
+        !hashes.keys().any(|k| k.contains("leak.md")),
+        "outside symlink target must never be packed: {hashes:?}"
+    );
+    assert!(
+        hashes.contains_key("projects/p-sym/soul.md"),
+        "legitimate regular project files must still be packed"
+    );
+
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(&qm_link);
+        let _ = fs::remove_dir(&novel_link);
+    }
+}

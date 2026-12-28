@@ -43,19 +43,36 @@ fn component_roots_from_project_with_probe_covers_all_fallback_and_has_any_arms(
         .expect("all missing");
     assert!(!none.has_any());
 
-    // 3) QM is File / Symlink / Other -> must NOT fall back to legacy wiki/
-    for non_dir in [EntryProbe::File, EntryProbe::Symlink, EntryProbe::Other] {
+    // 3) QM is Symlink -> safely skipped without falling back to legacy wiki/
+    {
         let mut map = HashMap::new();
-        map.insert(project.join(QM_REL), non_dir);
+        map.insert(project.join(QM_REL), EntryProbe::Symlink);
         map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Dir);
         let roots = ComponentRoots::from_project_with_probe(project, |p| {
             Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
         })
-        .expect("non-dir QM must not fall back");
+        .expect("symlink QM must not fall back");
         assert!(roots.wiki.is_none());
     }
 
-    // 4) QM missing + legacy wiki is Dir -> selects legacy wiki; non-Dir wiki -> None
+    // 3b) Issue #96: QM is regular File or Other -> explicit descriptive Err (never silently skip)
+    for bad_qm in [EntryProbe::File, EntryProbe::Other] {
+        let mut map = HashMap::new();
+        map.insert(project.join(QM_REL), bad_qm);
+        map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Dir);
+        let err = match ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        }) {
+            Ok(_) => panic!("non-dir QM ({bad_qm:?}) must return explicit Err"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("不是目录") && err.contains(QM_REL),
+            "unexpected err for non-dir QM: {err}"
+        );
+    }
+
+    // 4) QM missing + legacy wiki is Dir -> selects legacy wiki; Symlink -> None; File/Other -> Err
     let mut legacy_map = HashMap::new();
     legacy_map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Dir);
     let legacy_roots = ComponentRoots::from_project_with_probe(project, |p| {
@@ -65,14 +82,29 @@ fn component_roots_from_project_with_probe_covers_all_fallback_and_has_any_arms(
     assert_eq!(legacy_roots.wiki, Some(project.join(LEGACY_WIKI_REL)));
     assert!(legacy_roots.has_any());
 
-    for bad_wiki in [EntryProbe::File, EntryProbe::Symlink, EntryProbe::Other] {
+    {
+        let mut sym_map = HashMap::new();
+        sym_map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Symlink);
+        let r = ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(sym_map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        })
+        .expect("symlink legacy wiki ignored");
+        assert!(r.wiki.is_none());
+    }
+
+    for bad_wiki in [EntryProbe::File, EntryProbe::Other] {
         let mut bad_map = HashMap::new();
         bad_map.insert(project.join(LEGACY_WIKI_REL), bad_wiki);
-        let r = ComponentRoots::from_project_with_probe(project, |p| {
+        let err = match ComponentRoots::from_project_with_probe(project, |p| {
             Ok(bad_map.get(p).copied().unwrap_or(EntryProbe::Missing))
-        })
-        .expect("non-dir legacy wiki ignored");
-        assert!(r.wiki.is_none());
+        }) {
+            Ok(_) => panic!("non-dir legacy wiki ({bad_wiki:?}) must return explicit Err"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("不是目录") && err.contains(LEGACY_WIKI_REL),
+            "unexpected err for non-dir legacy wiki: {err}"
+        );
     }
 
     // 5) Individual has_any() checks for every single component

@@ -119,7 +119,7 @@ pub(crate) fn now_stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
 
-/// 高精度唯一后缀（时间戳 + 纳秒 + 进程内单调序列），消除 Windows 低时钟分辨率并发碰撞。
+/// 高精度唯一后缀（时间戳 + 9 位补零纳秒 + 4 位补零进程内单调序列），消除 Windows 低时钟分辨率并发碰撞并保持字典序单调递增。
 pub(crate) fn unique_suffix() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -127,7 +127,7 @@ pub(crate) fn unique_suffix() -> String {
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}-{}", now_stamp(), nanos, seq)
+    format!("{}-{:09}-{:04}", now_stamp(), nanos, seq)
 }
 
 /// 归一化 reason 为文件名安全段：非 [a-zA-Z0-9_-] 一律替换为 '-'。
@@ -263,19 +263,29 @@ impl ComponentRoots {
         let status = project.join(STATUS_REL);
         let drafts = project.join(DRAFTS_REL);
         let lancedb = project.join(LANCEDB_REL);
-        // BLOCKING-1 铁律：QM/ 优先于 wiki/；仅当 QM/ 明确不存在（ErrorKind::NotFound）且 wiki/ 为真实目录时回退 wiki/。
+        // BLOCKING-1 + Issue #96：QM/ 优先于 wiki/；仅当 QM/ 明确不存在（ErrorKind::NotFound）且 wiki/ 为真实目录时回退 wiki/；
+        // 若 QM/ 或 wiki/ 以非目录普通文件/非常规条目存在于磁盘，显式报错而非静默跳过。
         let qm = project.join(QM_REL);
         let legacy_wiki = project.join(LEGACY_WIKI_REL);
         let wiki = match probe(&qm)? {
             EntryProbe::Dir => Some(qm),
             EntryProbe::Missing => match probe(&legacy_wiki)? {
                 EntryProbe::Dir => Some(legacy_wiki),
-                EntryProbe::Missing
-                | EntryProbe::Symlink
-                | EntryProbe::File
-                | EntryProbe::Other => None,
+                EntryProbe::Missing | EntryProbe::Symlink => None,
+                EntryProbe::File | EntryProbe::Other => {
+                    return Err(format!(
+                        "备份路径 '{}' 不是目录（检测到普通文件或非常规类型），已中止备份",
+                        legacy_wiki.display()
+                    ));
+                }
             },
-            EntryProbe::Symlink | EntryProbe::File | EntryProbe::Other => None,
+            EntryProbe::Symlink => None,
+            EntryProbe::File | EntryProbe::Other => {
+                return Err(format!(
+                    "备份路径 '{}' 不是目录（检测到普通文件或非常规类型），已中止备份",
+                    qm.display()
+                ));
+            }
         };
         let snapshots = project.join(SNAPSHOTS_REL);
         let qm_drafts = project.join(QM_DRAFTS_REL);

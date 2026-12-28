@@ -141,12 +141,15 @@ pub struct CanonVerifyResult {
 }
 
 /// `canon_auto_backup` 入参。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanonAutoBackupRequest {
     pub project_path: String,
     /// 备份原因标签（进文件名，如 "pre-supersede" / "pre-migration"）。
     pub reason: String,
+    /// 是否包含已归档草稿（`.qm-drafts/archived`）与可重建缓存；自动备份默认 `false`。
+    #[serde(default)]
+    pub include_drafts: Option<bool>,
 }
 
 /// `canon_auto_backup` 出参。

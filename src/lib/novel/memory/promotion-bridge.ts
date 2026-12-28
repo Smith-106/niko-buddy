@@ -1,52 +1,8 @@
 /**
  * promotion-bridge.ts — 单向晋升桥凭证层（E-05 / F-005，双库架构蓝图）。
- *
- * ## 职责（EPIC-05 + ARCH-promotion-bridge + REQ-dual-kb-boundary）
- *   晋升桥是双库之间**唯一跨库写路径**：把过程库中经 accept 的终稿，单向晋升为
- *   能力库语料。本模块承载三桥共享的**晋升凭证层**（schema / 幂等键 / 门控代数 /
- *   状态机 / 原子提交 / append-only 事件日志 / 冲突仲裁日志），三通道的执行半边
- *   复用既有锚点（formal-writeback.ts accept-commit 编排、canon-dual-write.ts
- *   T15 影子双写 + digest 幂等队列、canon-backfill.ts T30b 幂等重放），本模块
- *   只加凭证层 + 三个薄接线点。
- *
- * ## 单向性（DA-12，类型层不可逆）
- *   PromotionRecord **刻意缺回写字段**：无 writebackRef / reverseTarget /
- *   draftPatch / processStatus 等任何指向 .novel 真相文件的写回字段——逆向污染
- *   在类型层面不可表达（BND-PRM-03）。finalSnapshot 只存引用 + digest 前缀，
- *   不存终稿全文（铁律③：桥输出不得成为被检索原文副本）。
- *
- * ## 幂等键双语义定义文档（R-3 / C-3 硬要求，与 ingest 内容哈希显式区分）
- *   - 晋升键 replayKey = `${channel}:${chapterId}:${entity}:${revision}` ——
- *     **可重放语义**：重复晋升同版本 → 返回既有 PromotionRecord，不新增行、
- *     不重复写能力库（promotion_replay_success = 100%）。
- *   - ingest 键 digest = SHA-256(stable({chapter, fact}))（canon-dual-write.ts
- *     attemptDualWrite）——**去重语义**：同一原料重复摄入 → store 收敛单行。
- *   - 两者键空间、语义、失效条件（终稿版本推进 vs 内容变更）均不同，MUST NOT
- *     混用（BND-PRM-06 / C-3）。
- *
- * ## 原子性（DA-G3 在无事务底座上的诚实达成）
- *   canon_store 走 IPC、LanceDB 无 tx API（ANL-010 C4）→ 同步 all-or-nothing
- *   不可达。达成口径：**record = 唯一原子提交点**——`.novel/promotions.json`
- *   经 createAtomicJsonStore（temp+fsync+rename）原子提交，写失败旧文件完好 =
- *   结构上无半成品；双写层不一致 → 零 record + 既有持久队列重放收敛；半成品
- *   重新定义为「凭证与库状态不一致」，由 promotionAudit 双向对账兜底。
- *
- * ## 状态机（BND-PRM-12）
- *   DRAFT(决策态 pending/ready) ──accept(人工)──► ACCEPTED
- *   ACCEPTED ──formal-writeback + gatePass──► PROMOTED（= record 首次 append）
- *   ACCEPTED ──reject──► DISCARDED（不进能力库）
- *   PROMOTED ──► REFINED | SUPERSEDED（枚举槽位预留，治理迁移属 E-06）
- *   两套状态域（NovelDraftStatus 决策态 / PromotionStatus 晋升态）经 accept
- *   事件衔接，晋升态永不写 status.json（硬边界③ + BND-06 时间轴解耦）。
- *
- * ## 门控代数（BND-PRM-11，SME-G1）
- *   PROMOTION_GATE_ALGEBRA 声明式四元组 {condition, action, sideEffect,
- *   rollback} + evaluateGate 纯函数；触发条件歧义（acceptTimestamp 缺失 /
- *   rejected∧final 并存 / channel 未知）→ BLOCK + ambiguity_block 事件
- *   （BND-PRM-10：单向门不可误开，绝不默认放行）。
- *
- * 遵循 Niko Buddy CLAUDE.md：E-05 新增锚点（2026-09-04 三模型共识），落
- * `src/lib/novel/`；运行期数据在 `.novel/`（ADR-16）；报告工件非真相文件。
+ * 承载三桥共享的晋升凭证层（schema / replayKey 幂等键 / 门控代数 / 状态机 / 原子提交 / append-only 事件日志）。
+ * DA-12：PromotionRecord 刻意缺回写字段，finalSnapshot 仅存引用与 digest 前缀。
+ * BND-PRM-06：replayKey (`${channel}:${chapterId}:${entity}:${revision}`) 与 ingest 去重 digest 严禁混用。
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
@@ -58,15 +14,16 @@ import { isMissingFile } from "../chapter/chapter-ingest-utils"
 import { computeCheckpointDigest } from "../pipeline/checkpoint-digest"
 import { withProjectLock } from "../novel-locks"
 
-// ──────────────────────────────────────────────────────────────────────────
-// 类型（DA-12：缺回写字段 = 类型层不可逆）
-// ──────────────────────────────────────────────────────────────────────────
+// ── 类型（DA-12：缺回写字段 = 类型层不可逆） ──
 
 /** 三桥通道（BND-PRM-01）。 */
 export type PromotionChannel = "formal-writeback" | "canon-dual-write" | "canon-backfill"
 
 /** 晋升状态机（BND-PRM-12）。REFINED/SUPERSEDED 为枚举槽位预留（治理归 E-06）。 */
 export type PromotionStatus = "draft" | "accepted" | "promoted" | "refined" | "superseded" | "discarded"
+
+/** Issue #93：晋升凭证携带的诚实索引模式（禁止向量禁用/失败时静默伪装全量成功）。 */
+export type PromotionIndexMode = "vector" | "fts_only" | "skipped"
 
 /** 晋升事件类型（append-only 审计，BND-PRM-09）。 */
 export type PromotionEventType =
@@ -102,6 +59,10 @@ export interface PromotionRecord {
   status: PromotionStatus
   /** 记录时间（ISO）。 */
   recordedAt: string
+  /** Issue #93：本次晋升对应的实际索引模式（additive optional）。 */
+  indexMode?: PromotionIndexMode
+  /** Issue #93：降级或跳过向量索引时的原因说明。 */
+  indexModeReason?: string
   // ── 刻意不存在的字段（DA-12：缺回写字段 = 逆向污染类型层不可表达）──
   // writebackRef? / reverseTarget? / draftPatch? / processStatus? —— 一律不声明
 }
@@ -167,6 +128,10 @@ export interface PromoteInput {
   trustSource?: { adrTrust: "blocked" | "reference_only" | "full"; license: string }
   /** 终稿内容摘要（用于 finalSnapshot.contentDigestPrefix，不存全文）。 */
   contentDigestPrefix?: string
+  /** Issue #93：显式记录本次写入对应的向量/FTS 索引模式。 */
+  indexMode?: PromotionIndexMode
+  /** Issue #93：降级或跳过向量索引的原因说明。 */
+  indexModeReason?: string
 }
 
 /** 晋升编排结果（可辨识联合：blocked=true 时 record 精确为 null，非阻断时 record 必非空）。 */
@@ -229,9 +194,7 @@ export async function sha256Prefix(content: string, prefixLen = 16): Promise<str
   return digest.slice(0, prefixLen)
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// 常量与纯函数
-// ──────────────────────────────────────────────────────────────────────────
+// ── 常量与纯函数 ──
 
 /** 晋升状态机迁移表（BND-PRM-12；非法迁移 throw，单向门不可误开）。 */
 export const PROMOTION_TRANSITIONS: Record<PromotionStatus, PromotionStatus[]> = {
@@ -322,9 +285,7 @@ export function resolvePromotionEntity(fact: string | undefined, chapterId: stri
   return fact ? parseFactsSubject(fact) : chapterId
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// 存储（原子提交点 + append-only 审计）
-// ──────────────────────────────────────────────────────────────────────────
+// ── 存储（原子提交点 + append-only 审计） ──
 
 const MAX_RETAINED_TERMINAL_PROMOTION_RECORDS = 200
 const TERMINAL_PROMOTION_STATUSES: ReadonlySet<PromotionStatus> = new Set<PromotionStatus>([
@@ -554,9 +515,7 @@ export async function resolveNextPromotionRevision(
   return maxRevision > 0 ? maxRevision + 1 : 1
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// CapabilitySink（C-6：本期冻结接口 + 内存演练实现）
-// ──────────────────────────────────────────────────────────────────────────
+// ── CapabilitySink（C-6：冻结接口 + 内存演练实现） ──
 
 /**
  * 内存演练实现（验收 7：reset+重放×3 → hash 恒定）。
@@ -576,9 +535,7 @@ export const inMemoryCapabilitySink: CapabilitySink = {
   },
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// 编排（promote：三段短锁 + 补写 sink + 严禁 BLOCK 入重试队列）
-// ──────────────────────────────────────────────────────────────────────────
+// ── 编排（promote：三段短锁 + 补写 sink + 严禁 BLOCK 入重试队列） ──
 
 async function promoteInternal(
   input: PromoteInput,
@@ -657,6 +614,8 @@ function buildPromotionRecord(
     trustSource: input.trustSource ?? { adrTrust: "blocked", license: "unknown" },
     status: "promoted",
     recordedAt: nowIso,
+    ...(input.indexMode ? { indexMode: input.indexMode } : {}),
+    ...(input.indexModeReason ? { indexModeReason: input.indexModeReason } : {}),
   }
 }
 
@@ -1135,9 +1094,7 @@ export async function replayPromotionRetryQueue(
   }
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// 对账（promotionAudit：凭证与库状态一致性，BND-CON-03）
-// ──────────────────────────────────────────────────────────────────────────
+// ── 对账（promotionAudit：凭证与库状态一致性，BND-CON-03） ──
 
 /**
  * 对账：record 集合 vs 能力库条目集合。
@@ -1165,6 +1122,64 @@ export async function promotionAudit(
     entryWithoutRecord,
     consistent: recordWithoutEntry.length === 0 && entryWithoutRecord.length === 0,
   }
+}
+
+export interface CompactPromotionRecordsOptions {
+  maxTerminalRecords?: number
+  dryRun?: boolean
+}
+
+export interface CompactPromotionRecordsResult {
+  compacted: boolean
+  recordsBefore: number
+  recordsAfter: number
+  prunedCount: number
+  bytesBefore: number
+  bytesAfter: number
+}
+
+/**
+ * Issue #98：在单写者边界内追溯裁剪 `.novel/promotions.json` 冗余历史终态记录并重存紧凑 JSON。
+ */
+export async function compactPromotionRecords(
+  projectPath: string,
+  opts?: CompactPromotionRecordsOptions,
+): Promise<CompactPromotionRecordsResult> {
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/promotions.json`
+  const cap = Math.max(1, Math.floor(opts?.maxTerminalRecords ?? MAX_RETAINED_TERMINAL_PROMOTION_RECORDS))
+  return withProjectLock(`promotions:${pp}`, async () => {
+    let raw: string
+    try {
+      raw = await readFile(filePath)
+    } catch (err) {
+      if (await isMissingFile(filePath, err)) {
+        return { compacted: false, recordsBefore: 0, recordsAfter: 0, prunedCount: 0, bytesBefore: 0, bytesAfter: 0 }
+      }
+      throw err
+    }
+    const bytesBefore = new TextEncoder().encode(raw).length
+    const loaded = await promotionsStore.load(projectPath)
+    const recordsBefore = Object.keys(loaded.records).length
+    const prunedRecords = pruneTerminalPromotionRecords(loaded.records, cap)
+    const recordsAfter = Object.keys(prunedRecords).length
+    const prunedCount = Math.max(0, recordsBefore - recordsAfter)
+    const nextStore: PromotionStore = { records: prunedRecords }
+    const nextSerialized = JSON.stringify({ _schemaVersion: 1, ...nextStore })
+    const bytesAfter = new TextEncoder().encode(nextSerialized).length
+    const needsWrite = prunedCount > 0 || raw.trim() !== nextSerialized
+    if (needsWrite && !opts?.dryRun) {
+      await promotionsStore.save(projectPath, nextStore)
+    }
+    return {
+      compacted: needsWrite,
+      recordsBefore,
+      recordsAfter,
+      prunedCount,
+      bytesBefore,
+      bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+    }
+  })
 }
 
 /** promotion_replay_success 指标（验收 3）：重放成功 / 总晋升尝试。 */

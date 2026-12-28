@@ -24,7 +24,8 @@ import {
   validateCanonConflicts,
   validateEntityReferences,
 } from "./chapter-ingest-entity-validation"
-import { parseFactsSubject } from "./chapter-ingest-utils"
+import { parseCanonFactTriple, parseFactsSubject } from "./chapter-ingest-utils"
+import type { FactRecord, FactsFileShape } from "../canon/facts-store"
 import { runTruthAuthorityCheck } from "../kernel/truth-authority-adapter"
 import {
   archiveSnapshotJson,
@@ -104,6 +105,8 @@ export type CommitIngestSnapshotResult =
       receipt: IngestCommitReceipt | null
       /** facts.json 读写失败标志（仅 committed 携带；拒绝分支无此字段）。 */
       factsStoreFailed: boolean
+      /** Issue #93：本次同步在 facts.json 中闭合/取代的旧事实条数（可选，默认省略或 0）。 */
+      factsSupersededCount?: number
     }
   | { status: "source_changed"; sourceReadRef: IngestSourceBinding | null }
   | { status: "source_unavailable"; sourceReadRef: IngestSourceBinding | null; reason: string }
@@ -197,22 +200,129 @@ async function runCommitSnapshotValidation(
   }
 }
 
-async function syncSnapshotToFactsStore(pp: string, committedSnapshot: ChapterSnapshot): Promise<boolean> {
+interface ParsedFactEntry {
+  subject: string
+  predicate: string
+  object: string
+  structured: boolean
+}
+
+function parseIngestFactEntry(rawFact: string, chapterId: string): ParsedFactEntry {
+  const triple = parseCanonFactTriple(rawFact, chapterId)
+  if (triple.predicate !== "world_fact") {
+    return {
+      subject: triple.sourceId,
+      predicate: triple.predicate,
+      object: triple.targetId,
+      structured: true,
+    }
+  }
+  return {
+    subject: parseFactsSubject(rawFact),
+    predicate: "状态",
+    object: rawFact,
+    structured: false,
+  }
+}
+
+function matchesPriorActiveFactForSupersede(
+  fact: FactRecord,
+  incoming: ParsedFactEntry,
+  chapterNumber: number,
+  chapterId: string,
+): boolean {
+  if (fact.expired_at !== undefined || fact.invalid_at !== undefined) return false
+  if (fact.valid_at >= chapterNumber) return false
+  if (fact.subject === incoming.subject && fact.predicate === incoming.predicate) {
+    return fact.object !== incoming.object
+  }
+  // 兼容存量 legacy 行（predicate === "状态"，object 为原始整句）：反解析三元组以闭合旧状态
+  if (fact.predicate === "状态") {
+    const legacyTriple = parseCanonFactTriple(fact.object, chapterId)
+    if (
+      legacyTriple.predicate !== "world_fact" &&
+      legacyTriple.sourceId === incoming.subject &&
+      legacyTriple.predicate === incoming.predicate
+    ) {
+      return legacyTriple.targetId !== incoming.object
+    }
+  }
+  return false
+}
+
+function applyChapterFactsToStore(
+  factsState: FactsFileShape,
+  chapterNumber: number,
+  chapterId: string,
+  canonFacts: readonly string[],
+  ops: {
+    addFact: typeof import("../canon/facts-store").addFact
+    supersedeFacts: typeof import("../canon/facts-store").supersedeFacts
+  },
+): { next: FactsFileShape; factIds: Set<string>; superseded: number } {
+  const source = "chapter-ingest newCanonFacts"
+  let next = factsState
+  const factIds = new Set<string>()
+  let superseded = 0
+
+  for (const rawFact of canonFacts) {
+    const parsed = parseIngestFactEntry(rawFact, chapterId)
+    const legacySubject = parseFactsSubject(rawFact)
+    const existing = next.facts.find(
+      (f) =>
+        f.source === source &&
+        f.valid_at === chapterNumber &&
+        ((f.subject === parsed.subject && f.predicate === parsed.predicate && f.object === parsed.object) ||
+          (f.subject === legacySubject && f.predicate === "状态" && f.object === rawFact)),
+    )
+    if (existing) {
+      factIds.add(existing.id)
+      continue
+    }
+    if (next.next_id >= Number.MAX_SAFE_INTEGER || next.facts.some((f) => f.id === `fact-${next.next_id}`)) {
+      throw new Error("Invalid facts.json store; refusing to overwrite.")
+    }
+    const priorConflictIds = parsed.structured
+      ? next.facts
+          .filter((f) => matchesPriorActiveFactForSupersede(f, parsed, chapterNumber, chapterId))
+          .map((f) => f.id)
+      : []
+    if (priorConflictIds.length > 0) {
+      next = ops.supersedeFacts(
+        next,
+        priorConflictIds,
+        { subject: parsed.subject, predicate: parsed.predicate, object: parsed.object, valid_at: chapterNumber, source },
+        chapterNumber,
+      )
+      superseded += priorConflictIds.length
+    } else {
+      next = ops.addFact(next, {
+        subject: parsed.subject,
+        predicate: parsed.predicate,
+        object: parsed.object,
+        valid_at: chapterNumber,
+        source,
+      })
+    }
+    factIds.add(next.facts[next.facts.length - 1]!.id)
+  }
+
+  return { next, factIds, superseded }
+}
+
+async function syncSnapshotToFactsStore(
+  pp: string,
+  committedSnapshot: ChapterSnapshot,
+): Promise<{ failed: boolean; superseded: number }> {
   // 54 号设计 ③: facts-store 接线 (graphiti Fact 契约吸收)。
-  // newCanonFacts → facts 表 (JSON 文件唯一持久化源, ADR-26 无第二真源);
-  // 投影层 (temporal-memory) 仍为派生视图。additive: 写入失败仅 warn 不阻塞 ingest;
-  // 文件不存在自动重建 (emptyFactsFile)。
+  // Issue #93: 结构化三元组事实跨章冲突时调用 supersedeFacts 闭合旧事实（invalid_at + supersededBy）。
   try {
-    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, recordEpisode } = await import("../canon/facts-store")
+    const { emptyFactsFile, loadFactsFile, saveFactsFile, addFact, supersedeFacts, recordEpisode } =
+      await import("../canon/facts-store")
     const factsPath = `${pp}/.novel/facts.json`
     const canonFacts = committedSnapshot.newCanonFacts ?? []
-    // 项目级 facts 锁内完成读-改-写：同章同 source+valid_at+subject+predicate+object
-    // 重放复用既有行（含已退役行，绝不复活）；跨章/异源不去重、无遗漏删除。
-    // 表缺失 → 空表 fallback（与既有契约一致）；损坏/权限失败 → 外层 warn +
-    // factsStoreFailed，绝不把不可读的旧表当空表覆写。
-    // 空 canonFacts 仍保持既有一次读表契约。
+    let supersededTotal = 0
     await withProjectLock(`facts:${pp}`, async () => {
-      // 读失败与 JSON 解析失败分离：parse 错误绝不落 not-found 空表分支。
       let raw: string | undefined
       try {
         raw = await readFile(factsPath)
@@ -225,39 +335,33 @@ async function syncSnapshotToFactsStore(pp: string, committedSnapshot: ChapterSn
       }
       const factsState = raw === undefined ? emptyFactsFile() : loadFactsFile(raw, { strict: true })
       if (canonFacts.length > 0) {
-        const source = "chapter-ingest newCanonFacts"
-        let next = factsState
-        const factIds = new Set<string>()
-        for (const object of canonFacts) {
-          const subject = parseFactsSubject(object)
-          const predicate = "状态"
-          const existing = next.facts.find(f => f.source === source && f.valid_at === committedSnapshot.chapterNumber && f.subject === subject && f.predicate === predicate && f.object === object)
-          if (existing) { factIds.add(existing.id); continue }
-          // 分配守卫：next_id 溢出或将生成 id 与既有行冲突 → 拒绝覆写（非致命上抛）。
-          if (next.next_id >= Number.MAX_SAFE_INTEGER
-            || next.facts.some(f => f.id === `fact-${next.next_id}`)) {
-            throw new Error("Invalid facts.json store; refusing to overwrite.")
-          }
-          next = addFact(next, { subject, predicate, object, valid_at: committedSnapshot.chapterNumber, source })
-          factIds.add(next.facts[next.facts.length - 1]!.id)
-        }
-        const previousIds = new Set(factsState.episodes.find(e => e.chapter === committedSnapshot.chapterNumber)?.fact_ids)
-        if (next !== factsState || [...factIds].some(id => !previousIds.has(id))) {
-          const added = next.facts.length - factsState.facts.length
-          next = recordEpisode(next, committedSnapshot.chapterNumber, [...factIds])
-          await writeFileAtomic(factsPath, saveFactsFile(next))
-          // 54 ③ 读侧接线：facts.json 变更后失效 temporal cache（空路径键 0:0:0:0 不变）
+        const applied = applyChapterFactsToStore(
+          factsState,
+          committedSnapshot.chapterNumber,
+          committedSnapshot.chapterId,
+          canonFacts,
+          { addFact, supersedeFacts },
+        )
+        supersededTotal = applied.superseded
+        const previousIds = new Set(factsState.episodes.find((e) => e.chapter === committedSnapshot.chapterNumber)?.fact_ids)
+        if (applied.next !== factsState || [...applied.factIds].some((id) => !previousIds.has(id))) {
+          const added = applied.next.facts.length - factsState.facts.length
+          const finalState = recordEpisode(applied.next, committedSnapshot.chapterNumber, [...applied.factIds])
+          await writeFileAtomic(factsPath, saveFactsFile(finalState))
           clearTemporalFactsCache(pp)
-          logger.info("Chapter Ingest", `facts-store ADD ${added} facts (chapter ${committedSnapshot.chapterNumber})`)
+          logger.info(
+            "Chapter Ingest",
+            `facts-store ADD ${added} facts, SUPERSEDE ${supersededTotal} facts (chapter ${committedSnapshot.chapterNumber})`,
+          )
         }
       }
     })
-    return false
+    return { failed: false, superseded: supersededTotal }
   } catch (err) {
     logger.warn("Chapter Ingest", "facts-store write skipped", {
       error: toErrorMessage(err),
     })
-    return true
+    return { failed: true, superseded: 0 }
   }
 }
 
@@ -342,7 +446,8 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
   // Canon/receipt 共用这一个值（snapshot JSON 可能含 extraction 时不存在的新身份）。
   const committedSnapshot = persisted.snapshot
 
-  const factsStoreFailed = await syncSnapshotToFactsStore(pp, committedSnapshot)
+  const factsSync = await syncSnapshotToFactsStore(pp, committedSnapshot)
+  const factsStoreFailed = factsSync.failed
 
   // T16 / F-14: canon 影子双写钩子（仅 final/accepted 章触发，deps 缺省空操作）。
   // reject 先于双写断言：draft 章提前 return（not_final）不触达此处。
@@ -361,7 +466,15 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
       }
     : null
 
-  return { status: "committed", snapshot: committedSnapshot, canonOutcome, sourceBinding, receipt, factsStoreFailed }
+  return {
+    status: "committed",
+    snapshot: committedSnapshot,
+    canonOutcome,
+    sourceBinding,
+    receipt,
+    factsStoreFailed,
+    ...(factsSync.superseded > 0 ? { factsSupersededCount: factsSync.superseded } : {}),
+  }
 }
 
 /** 构造 saveChapterIngestOutput 选项（保留原始章节正文供物理属性提取，满足函数体积棘轮）。 */

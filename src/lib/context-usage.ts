@@ -14,9 +14,41 @@
 import type { ContextBudget } from "./context-budget"
 import type { UserMemoryStore } from "./user-memory/types"
 
+/** Issue #97：实测渲染字符拆分（区分用户记忆、正典设定与章节快照记忆）。 */
+export interface ContextRenderedCharsBreakdown {
+  userMemoryChars: number
+  canonMemoryChars: number
+  snapshotMemoryChars: number
+  memoryChars: number
+  retrievalChars: number
+  graphChars: number
+  bodyChars: number
+  outlineChars: number
+  totalRenderedChars: number
+}
+
+/** Issue #97：上下文窗口预算上限拆分。 */
+export interface ContextBudgetCapBreakdown {
+  retrievalCap: number
+  graphCap: number
+  bodyCap: number
+  responseReserve: number
+  maxCtx: number
+}
+
+/** 可选实测渲染字符入参（由 context-engine 传入真实 Canon/Snapshot 长度）。 */
+export interface RenderedContextCharsInput {
+  canonMemoryChars?: number
+  snapshotMemoryChars?: number
+  retrievalChars?: number
+  graphChars?: number
+  bodyChars?: number
+  outlineChars?: number
+}
+
 /** Character allocation snapshot for one context build. */
 export interface ContextUsage {
-  /** 记忆 — measured preference text length (0 when no store / no prefs). */
+  /** 记忆 — measured preference + Canon/Snapshot memory text length. */
   memoryChars: number
   /** 检索 — indexBudget. */
   retrievalChars: number
@@ -28,6 +60,10 @@ export interface ContextUsage {
   otherChars: number
   /** Full context window (chars). */
   maxCtx: number
+  /** Issue #97：实际渲染字符明细（含 Canon/Snapshot 真实字符数；历史快照可选）。 */
+  renderedChars?: ContextRenderedCharsBreakdown
+  /** Issue #97：预算上限明细（与 renderedChars 双轨展示，消除预算与实测混淆；历史快照可选）。 */
+  budgetCap?: ContextBudgetCapBreakdown
 }
 
 /** One ring segment (fraction of the full circle). */
@@ -47,17 +83,26 @@ const SEGMENT_LABELS: Record<RingSegment["key"], string> = {
   other: "其他",
 }
 
+function clampNonNegativeInt(val: number | undefined): number {
+  if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) return 0
+  return Math.floor(val)
+}
+
 /**
- * Assemble the usage snapshot from the budget + measured memory store.
- * Pure — no I/O, no state. `userMemoryStore` null/empty → memoryChars 0.
+ * Assemble the usage snapshot from the budget + measured memory store (+ optional rendered pack chars).
+ * Pure — no I/O, no state. `userMemoryStore` null/empty → userMemoryChars 0.
  */
 export function buildContextUsage(
   budget: ContextBudget,
   userMemoryStore: UserMemoryStore | null | undefined,
+  renderedInput?: RenderedContextCharsInput,
 ): ContextUsage {
-  const memoryChars = userMemoryStore
+  const userMemoryChars = userMemoryStore
     ? userMemoryStore.preferences.reduce((sum, pref) => sum + pref.value.length, 0)
     : 0
+  const canonMemoryChars = clampNonNegativeInt(renderedInput?.canonMemoryChars)
+  const snapshotMemoryChars = clampNonNegativeInt(renderedInput?.snapshotMemoryChars)
+  const memoryChars = userMemoryChars + canonMemoryChars + snapshotMemoryChars
   const retrievalChars = budget.indexBudget
   const graphChars =
     budget.activeEntitiesBudget.rank0Floor
@@ -68,7 +113,39 @@ export function buildContextUsage(
     0,
     budget.maxCtx - (memoryChars + retrievalChars + graphChars + bodyChars + budget.responseReserve),
   )
-  return { memoryChars, retrievalChars, graphChars, bodyChars, otherChars, maxCtx: budget.maxCtx }
+  const renderedRetrievalChars = clampNonNegativeInt(renderedInput?.retrievalChars)
+  const renderedGraphChars = clampNonNegativeInt(renderedInput?.graphChars)
+  const renderedBodyChars = clampNonNegativeInt(renderedInput?.bodyChars)
+  const renderedOutlineChars = clampNonNegativeInt(renderedInput?.outlineChars)
+  const totalRenderedChars =
+    memoryChars + renderedRetrievalChars + renderedGraphChars + renderedBodyChars + renderedOutlineChars
+
+  return {
+    memoryChars,
+    retrievalChars,
+    graphChars,
+    bodyChars,
+    otherChars,
+    maxCtx: budget.maxCtx,
+    renderedChars: {
+      userMemoryChars,
+      canonMemoryChars,
+      snapshotMemoryChars,
+      memoryChars,
+      retrievalChars: renderedRetrievalChars,
+      graphChars: renderedGraphChars,
+      bodyChars: renderedBodyChars,
+      outlineChars: renderedOutlineChars,
+      totalRenderedChars,
+    },
+    budgetCap: {
+      retrievalCap: retrievalChars,
+      graphCap: graphChars,
+      bodyCap: bodyChars,
+      responseReserve: budget.responseReserve,
+      maxCtx: budget.maxCtx,
+    },
+  }
 }
 
 /**

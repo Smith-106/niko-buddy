@@ -13,16 +13,47 @@
 
 import { fileExists, pathIsDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export type ProjectKnowledgeDirName = "QM" | "wiki"
 
 export interface KnowledgeDirProbeDeps {
+  /** Issue #90：原始路径（不做逻辑 wiki↔QM 映射）目录探测回调。 */
+  probeRawDirExists?: (path: string) => Promise<boolean>
   pathIsDirectory?: (path: string) => Promise<boolean>
   fileExists?: (path: string) => Promise<boolean>
 }
 
+async function probeRawTauriDir(path: string): Promise<boolean | undefined> {
+  if (!isTauri()) return undefined
+  try {
+    return Boolean(await invokeTyped("path_is_directory", { path, raw: true }))
+  } catch (err) {
+    logger.info("KnowledgeRoot", "raw path_is_directory probe fallback to default pathIsDirectory", {
+      path,
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
+}
+
 async function probeDirExists(path: string, deps?: KnowledgeDirProbeDeps): Promise<boolean> {
+  if (typeof deps?.probeRawDirExists === "function") {
+    try {
+      return Boolean(await deps.probeRawDirExists(path))
+    } catch (err) {
+      logger.info("KnowledgeRoot", "probeRawDirExists failed, falling back", {
+        path,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  if (!deps?.pathIsDirectory && !deps?.fileExists) {
+    const rawResult = await probeRawTauriDir(path)
+    if (rawResult !== undefined) return rawResult
+  }
   const checkDir = deps?.pathIsDirectory ?? pathIsDirectory
   try {
     if (typeof checkDir === "function") {

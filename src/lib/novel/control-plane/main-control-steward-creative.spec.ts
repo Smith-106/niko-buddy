@@ -268,6 +268,13 @@ vi.mock("../skills/user-skill-store", () => ({
 vi.mock("../skills/writing-style-store", () => ({
   createWritingStylePreset: mocks.createWritingStylePreset,
   deleteWritingStylePreset: mocks.deleteWritingStylePreset,
+  inspectWritingStyleCorruption: vi.fn(async () => ({
+    exists: false,
+    corrupted: false,
+    parseError: null,
+    corruptedSampleCount: 0,
+    affectedPresets: [],
+  })),
   loadWritingStyleStore: mocks.loadWritingStyleStore,
   setEnabledWritingStyle: mocks.setEnabledWritingStyle,
   updateWritingStylePreset: mocks.updateWritingStylePreset,

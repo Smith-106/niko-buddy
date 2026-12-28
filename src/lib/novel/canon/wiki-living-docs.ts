@@ -139,6 +139,64 @@ function renderAutoProgressBlock(input: WikiOverviewProgressInput): string {
   return rows.join("\n")
 }
 
+interface ParsedAutoProgress {
+  finalChapterCount?: number
+  latestChapterNumber?: number
+  latestChapterTitle?: string
+  totalWords?: number
+}
+
+function parseExistingAutoProgress(existing: string | null): ParsedAutoProgress {
+  if (!existing) return {}
+  const startIdx = existing.indexOf(AUTO_PROGRESS_START)
+  const endIdx = existing.indexOf(AUTO_PROGRESS_END)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return {}
+  const block = existing.slice(startIdx, endIdx)
+  const countMatch = block.match(/正式定稿章节数：\s*(\d+)\s*章/)
+  const latestMatch = block.match(/最新定稿章节：第\s*(\d+)\s*章(?:《([^》]+)》)?/)
+  const wordsMatch = block.match(/累计正文字数：约\s*([\d,]+)\s*字/)
+  const finalChapterCount = countMatch ? Number.parseInt(countMatch[1]!, 10) : undefined
+  const latestChapterNumber = latestMatch ? Number.parseInt(latestMatch[1]!, 10) : undefined
+  const latestChapterTitle = latestMatch?.[2]?.trim() || undefined
+  const totalWords = wordsMatch ? Number.parseInt(wordsMatch[1]!.replace(/,/g, ""), 10) : undefined
+  return {
+    ...(Number.isFinite(finalChapterCount) ? { finalChapterCount } : {}),
+    ...(Number.isFinite(latestChapterNumber) ? { latestChapterNumber } : {}),
+    ...(latestChapterTitle ? { latestChapterTitle } : {}),
+    ...(Number.isFinite(totalWords) ? { totalWords } : {}),
+  }
+}
+
+/** Issue #95：内建单调保护——防止历史弧补结算或滞后同步把 overview.md 既有进度倒退。 */
+function mergeMonotonicOverviewProgress(
+  existing: string | null,
+  input: WikiOverviewProgressInput,
+): WikiOverviewProgressInput {
+  const prev = parseExistingAutoProgress(existing)
+  const finalChapterCount = Math.max(prev.finalChapterCount ?? 0, input.finalChapterCount)
+  let latestChapterNumber = input.latestChapterNumber
+  let latestChapterTitle = input.latestChapterTitle
+  if (prev.latestChapterNumber !== undefined) {
+    if (latestChapterNumber === undefined || latestChapterNumber < prev.latestChapterNumber) {
+      latestChapterNumber = prev.latestChapterNumber
+      latestChapterTitle = prev.latestChapterTitle
+    } else if (latestChapterNumber === prev.latestChapterNumber && !latestChapterTitle && prev.latestChapterTitle) {
+      latestChapterTitle = prev.latestChapterTitle
+    }
+  }
+  const totalWords =
+    prev.totalWords !== undefined && (input.totalWords === undefined || input.totalWords < prev.totalWords)
+      ? prev.totalWords
+      : input.totalWords
+  return {
+    ...input,
+    finalChapterCount,
+    ...(latestChapterNumber !== undefined ? { latestChapterNumber } : {}),
+    ...(latestChapterTitle ? { latestChapterTitle } : {}),
+    ...(totalWords !== undefined ? { totalWords } : {}),
+  }
+}
+
 /**
  * 增量更新 `wiki/overview.md`（透明映射 `QM/overview.md`）中的自动进度锚点块，
  * 完整保留锚点块之外的所有人工撰写内容。
@@ -154,10 +212,11 @@ export async function syncWikiOverviewProgress(
   const writer = deps?.writeFileAtomic ?? writeFileAtomic
   const mkdir = deps?.createDirectory ?? createDirectory
   const dateStr = (input.nowIso ?? new Date().toISOString()).slice(0, 10)
-  const nextBlock = renderAutoProgressBlock(input)
 
   return withProjectLock(`wiki-living-docs:${pp}`, async () => {
     const existing = await readOptionalText(overviewPath, reader)
+    const effectiveInput = mergeMonotonicOverviewProgress(existing, input)
+    const nextBlock = renderAutoProgressBlock(effectiveInput)
     let nextContent: string
     if (!existing || !existing.trim()) {
       nextContent = [

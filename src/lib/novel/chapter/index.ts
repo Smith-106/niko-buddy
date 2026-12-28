@@ -106,6 +106,15 @@ export type {
   BatchAcceptSummary,
 } from "./batch-accept-ready-drafts"
 export {
+  DEFAULT_INGEST_OUTPUT_RETENTION_CHAPTERS,
+  pruneChapterIngestOutputs,
+} from "./chapter-ingest-snapshot-io"
+export type {
+  PruneChapterIngestOutputsOptions,
+  PruneChapterIngestOutputsResult,
+  SaveChapterIngestOutputOptions,
+} from "./chapter-ingest-snapshot-io"
+export {
   listPostAcceptProposals,
   resolvePostAcceptProposals,
 } from "./accept-draft-with-ingest"

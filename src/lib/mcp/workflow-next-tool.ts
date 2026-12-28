@@ -11,8 +11,8 @@
 import { readFile } from "@/commands/fs"
 import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
 import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
-import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
-import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus } from "@/lib/novel/control-plane"
+import { loadSegmentSummaries, type SegmentSummaries } from "@/lib/novel/context"
+import { ARBITER_CONSULT_LIMIT, DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, GATE_PRIORITY, HARD_FUSE_LIMIT, evaluateSimulationLookahead, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RevisionTrajectoryKind, type RouteControlState, type RouteGates, type RouteInstruction, type SimulationLookaheadStatus } from "@/lib/novel/control-plane"
 import { evaluateChapterConvergenceFromStatus, resolveChapterFuseEvaluation } from "./draft-fuse-helpers"
 import {
   appendConvergenceHintToWorkflowHint,
@@ -24,7 +24,8 @@ import {
   type SameChapterConcurrencyWarning,
 } from "./draft-concurrency-helpers"
 import { getEmbeddedCalibratedIndexMeta } from "@/lib/novel/de-ai"
-import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadFrameworks, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type StoryFramework, type VolumeMeta } from "@/lib/novel/director"
+import { collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadFrameworks, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type StoryFramework, type VolumeMeta } from "@/lib/novel/director"
+import { resolveArcAndFinaleState } from "./workflow-next-outline-boundary"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
@@ -75,7 +76,11 @@ export interface WorkflowNextResult {
   recommendedTools: string[]
   requiresHumanAccept: boolean
   convergenceHint: DraftConvergenceHint | null
-  recommendedAction: DraftRecommendedAction
+  recommendedAction: DraftRecommendedAction | "extend_rolling_outline"
+  outlineHorizonChapter?: number
+  volumePlannedEndChapter?: number
+  rollingOutlineTail?: boolean
+  rollingOutlineHint?: "extend_rolling_outline" | null
   activeDraftSha256: string | null
   activeDraftCreatedAt: number | null
   sameChapterActiveDraftCount: number
@@ -212,255 +217,6 @@ function buildWorkflowNextHint(input: {
       return `请由 writer-sub 调用 context.prepare_write、rules.get、foreshadowing.list 与 outline.read 组装第${targetChapter}章写作上下文。`
     case "halt":
       return "当前工作流已暂停，请通过 project.state 检查项目状态后再决定后续动作。"
-  }
-}
-
-interface DetectedArcVolumeBoundary {
-  isArcEnd: boolean
-  isVolumeEnd: boolean
-  hasNextVolume: boolean
-  needsExpansion: boolean
-  nextArc: number
-  currentVolumeNumber?: number
-  arcLabel: string
-  matchedVolumeMeta?: VolumeMeta
-  finaleAutoCompleted: boolean
-}
-
-function findMatchedVolumeMeta(
-  chapterVolumes: readonly VolumeMeta[],
-  lastCompletedChapter: number,
-): VolumeMeta | undefined {
-  return (
-    chapterVolumes.find((v) => v.chapterRangeEnd === lastCompletedChapter)
-    ?? chapterVolumes.find(
-      (v) =>
-        v.chapterRangeStart !== undefined
-        && v.chapterRangeEnd !== undefined
-        && lastCompletedChapter >= v.chapterRangeStart
-        && lastCompletedChapter <= v.chapterRangeEnd,
-    )
-  )
-}
-
-function detectOutlineArcAndVolumeBoundary(
-  lastCompletedChapter: number,
-  outlineModel: OutlineModel | null,
-  chapterVolumes: readonly VolumeMeta[],
-  storyCompass: StoryCompass | null,
-): DetectedArcVolumeBoundary {
-  let isArcEnd = false
-  let isVolumeEnd = false
-  let hasNextVolume = false
-  let needsExpansion = false
-  let nextArc = 0
-  let currentVolumeNumber: number | undefined
-  let arcLabel = ""
-  const matchedVolumeMeta = findMatchedVolumeMeta(chapterVolumes, lastCompletedChapter)
-
-  if (outlineModel && outlineModel.volumes.length > 0) {
-    const sortedVolumes = [...outlineModel.volumes].sort((a, b) => a.number - b.number)
-    for (const vol of sortedVolumes) {
-      const sortedChapters = [...vol.chapters].sort((a, b) => a.chapter - b.chapter)
-      const chIdx = sortedChapters.findIndex((c) => c.chapter === lastCompletedChapter)
-      if (chIdx === -1) continue
-
-      const matchedCh = sortedChapters[chIdx]!
-      const matchedVolMetaForVol =
-        chapterVolumes.find((v) => v.volumeNumber === vol.number)
-        ?? (matchedVolumeMeta?.volumeNumber === vol.number ? matchedVolumeMeta : undefined)
-      const explicitRangeEnd = matchedVolMetaForVol?.chapterRangeEnd
-      const explicitOpenRangeRemaining =
-        explicitRangeEnd !== undefined && lastCompletedChapter < explicitRangeEnd
-      const matchesExplicitRangeEnd = explicitRangeEnd === lastCompletedChapter
-      const isExplicitFinaleVol =
-        storyCompass?.finalVolumeDeclared === true && storyCompass.finalVolumeNumber === vol.number
-      currentVolumeNumber = vol.number
-      hasNextVolume =
-        sortedVolumes.some((v) => v.number > vol.number)
-        || chapterVolumes.some((v) => v.volumeNumber > vol.number)
-      const isClosedMultiChapterTail =
-        chIdx === sortedChapters.length - 1
-        && sortedChapters.length > 1
-        && !explicitOpenRangeRemaining
-      const isExplicitVolClosure =
-        chIdx === sortedChapters.length - 1
-        && !explicitOpenRangeRemaining
-        && (matchesExplicitRangeEnd || hasNextVolume || isExplicitFinaleVol)
-      isVolumeEnd = isClosedMultiChapterTail || isExplicitVolClosure
-
-      const currentArc = matchedCh.arc.trim()
-      const nextChapterInVol = sortedChapters[chIdx + 1]
-      const nextArcName = nextChapterInVol?.arc.trim() ?? ""
-      const isIntraVolumeArcEnd =
-        !isVolumeEnd && currentArc !== "" && nextArcName !== "" && nextArcName !== currentArc
-
-      isArcEnd = isVolumeEnd || isIntraVolumeArcEnd
-      arcLabel = currentArc || vol.arc.trim()
-
-      if (isIntraVolumeArcEnd && nextChapterInVol) {
-        const seenArcs = new Set<string>()
-        for (let i = 0; i <= chIdx; i += 1) {
-          const name = sortedChapters[i]!.arc.trim()
-          if (name) seenArcs.add(name)
-        }
-        nextArc = seenArcs.size + 1
-        needsExpansion =
-          nextChapterInVol.prose.goal.trim() === "" && nextChapterInVol.prose.scenes.length === 0
-      }
-      break
-    }
-  }
-
-  if (!isArcEnd && matchedVolumeMeta && matchedVolumeMeta.chapterRangeEnd === lastCompletedChapter) {
-    currentVolumeNumber = matchedVolumeMeta.volumeNumber
-    isVolumeEnd = true
-    isArcEnd = true
-    hasNextVolume =
-      Boolean(outlineModel?.volumes.some((v) => v.number > matchedVolumeMeta.volumeNumber))
-      || chapterVolumes.some((v) => v.volumeNumber > matchedVolumeMeta.volumeNumber)
-    arcLabel = matchedVolumeMeta.title
-  }
-
-  let finaleAutoCompleted = false
-  if (isVolumeEnd && currentVolumeNumber !== undefined && storyCompass) {
-    const finale = checkFinaleAutoComplete({
-      volumeComplete: true,
-      finalVolumeDeclared: storyCompass.finalVolumeDeclared,
-      currentVolumeNumber,
-      finalVolumeNumber: storyCompass.finalVolumeNumber,
-    })
-    finaleAutoCompleted = finale.completed
-  }
-
-  return {
-    isArcEnd,
-    isVolumeEnd,
-    hasNextVolume,
-    needsExpansion,
-    nextArc,
-    currentVolumeNumber,
-    arcLabel,
-    matchedVolumeMeta,
-    finaleAutoCompleted,
-  }
-}
-
-function collectArcSettlementFlags(input: {
-  lastCompletedChapter: number
-  currentVolumeNumber?: number
-  isVolumeEnd: boolean
-  arcLabel: string
-  segmentSummaries: SegmentSummaries
-  status: NovelSessionStatus | null
-  matchedVolumeMeta?: VolumeMeta
-}) {
-  const { lastCompletedChapter, currentVolumeNumber, isVolumeEnd, arcLabel, segmentSummaries, status, matchedVolumeMeta } = input
-  const candidateKeys = [
-    `chapter:${lastCompletedChapter}`,
-    ...(currentVolumeNumber !== undefined && arcLabel ? [`v${currentVolumeNumber}:${arcLabel}`] : []),
-    ...(arcLabel ? [`arc:${arcLabel}`] : []),
-    ...(currentVolumeNumber !== undefined && isVolumeEnd
-      ? [`v${currentVolumeNumber}`, `volume:${currentVolumeNumber}`]
-      : []),
-    String(lastCompletedChapter),
-  ]
-  const settlementMap = status?.arc_settlement_completed ?? {}
-  let settledReview = false
-  let settledSummary = false
-  let settledVolumeSummary = false
-  for (const key of candidateKeys) {
-    const rec = settlementMap[key]
-    if (!rec) continue
-    if (rec.arc_review === true) settledReview = true
-    if (rec.arc_summary === true) settledSummary = true
-    if (rec.volume_summary === true) settledVolumeSummary = true
-  }
-
-  const segKey = String(segmentIndexForChapter(lastCompletedChapter))
-  const segHasArcSummary = Boolean(
-    segmentSummaries[segKey]?.trim()
-    || segmentSummaries[`chapter:${lastCompletedChapter}`]?.trim()
-    || (currentVolumeNumber !== undefined && arcLabel && segmentSummaries[`v${currentVolumeNumber}:${arcLabel}`]?.trim())
-    || (arcLabel && segmentSummaries[`arc:${arcLabel}`]?.trim()),
-  )
-  const segHasVolumeSummary = Boolean(
-    currentVolumeNumber !== undefined
-      && (segmentSummaries[`volume:${currentVolumeNumber}`]?.trim()
-        || segmentSummaries[`v${currentVolumeNumber}`]?.trim()),
-  )
-
-  return {
-    hasArcReview: settledReview,
-    hasArcSummary: settledSummary || segHasArcSummary,
-    hasVolumeSummary:
-      settledVolumeSummary || segHasVolumeSummary || Boolean(matchedVolumeMeta?.summary?.trim()),
-  }
-}
-
-function resolveArcAndFinaleState(input: {
-  lastCompletedChapter: number
-  outlineModel: OutlineModel | null
-  chapterVolumes: readonly VolumeMeta[]
-  segmentSummaries: SegmentSummaries
-  storyCompass: StoryCompass | null
-  status: NovelSessionStatus | null
-}): {
-  arcBoundary?: ArcBoundary
-  hasArcReview: boolean
-  hasArcSummary: boolean
-  hasVolumeSummary: boolean
-  finaleAutoCompleted: boolean
-} {
-  const { lastCompletedChapter, outlineModel, chapterVolumes, segmentSummaries, storyCompass, status } = input
-  if (lastCompletedChapter <= 0) {
-    return {
-      hasArcReview: false,
-      hasArcSummary: false,
-      hasVolumeSummary: false,
-      finaleAutoCompleted: false,
-    }
-  }
-
-  const boundary = detectOutlineArcAndVolumeBoundary(
-    lastCompletedChapter,
-    outlineModel,
-    chapterVolumes,
-    storyCompass,
-  )
-  if (!boundary.isArcEnd) {
-    return {
-      hasArcReview: false,
-      hasArcSummary: false,
-      hasVolumeSummary: false,
-      finaleAutoCompleted: boundary.finaleAutoCompleted,
-    }
-  }
-
-  const settlement = collectArcSettlementFlags({
-    lastCompletedChapter,
-    currentVolumeNumber: boundary.currentVolumeNumber,
-    isVolumeEnd: boundary.isVolumeEnd,
-    arcLabel: boundary.arcLabel,
-    segmentSummaries,
-    status,
-    matchedVolumeMeta: boundary.matchedVolumeMeta,
-  })
-  const needsNewVolume =
-    boundary.isVolumeEnd && !boundary.hasNextVolume && !boundary.finaleAutoCompleted
-
-  return {
-    arcBoundary: {
-      isArcEnd: true,
-      isVolumeEnd: boundary.isVolumeEnd,
-      needsExpansion: boundary.needsExpansion,
-      needsNewVolume,
-      nextArc: boundary.nextArc,
-    },
-    hasArcReview: settlement.hasArcReview,
-    hasArcSummary: settlement.hasArcSummary,
-    hasVolumeSummary: settlement.hasVolumeSummary,
-    finaleAutoCompleted: boundary.finaleAutoCompleted,
   }
 }
 
@@ -1016,8 +772,18 @@ function buildWorkflowNextResult(p: {
   waveD: Awaited<ReturnType<typeof computeWorkflowNextWaveDSignals>>; controlState: RouteControlState
   completedChapters: number; activeDraftCount: number; status: NovelSessionStatus | null
   draftStatus: NovelDraftStatus | null
+  outlineHorizonChapter?: number
+  volumePlannedEndChapter?: number
+  rollingOutlineTail: boolean
 }): WorkflowNextResult {
   const { fuseEval, waveD, status } = p
+  const rollingHintSuffix = p.rollingOutlineTail
+    ? `【滚动大纲续写提示】当前滚动细纲覆盖至第${p.outlineHorizonChapter ?? p.completedChapters}章，尚未到达本卷计划终点（第${p.volumePlannedEndChapter}章）；可继续正常撰写第${p.targetChapter}章，并建议适时补充后续细纲（extend_rolling_outline）。`
+    : ""
+  const recommendedAction: WorkflowNextResult["recommendedAction"] =
+    p.rollingOutlineTail && p.activeDraftId === null
+      ? "extend_rolling_outline"
+      : waveD.convergence.recommendedAction
   return {
     projectPath: p.projectPath, targetChapter: p.targetChapter, activeDraftId: p.activeDraftId,
     revisionRound: p.revisionRound, hardFuseLimit: fuseEval.effectiveLimit, baseFuseLimit: fuseEval.baseLimit,
@@ -1026,13 +792,16 @@ function buildWorkflowNextResult(p: {
     firstFailedGate: p.failedGate ?? null, gatePriority: [...GATE_PRIORITY],
     recommendedProfile: p.recommendedProfile, recommendedTools: p.recommendedTools,
     requiresHumanAccept: p.requiresHumanAccept,
-    convergenceHint: waveD.convergence.convergenceHint, recommendedAction: waveD.convergence.recommendedAction,
+    convergenceHint: waveD.convergence.convergenceHint, recommendedAction,
+    ...(p.outlineHorizonChapter !== undefined ? { outlineHorizonChapter: p.outlineHorizonChapter } : {}),
+    ...(p.volumePlannedEndChapter !== undefined ? { volumePlannedEndChapter: p.volumePlannedEndChapter } : {}),
+    ...(p.rollingOutlineTail ? { rollingOutlineTail: true, rollingOutlineHint: "extend_rolling_outline" as const } : {}),
     activeDraftSha256: waveD.concurrency.activeDraftSha256,
     activeDraftCreatedAt: waveD.concurrency.activeDraftCreatedAt,
     sameChapterActiveDraftCount: waveD.concurrency.sameChapterActiveDraftCount,
     concurrencyWarning: waveD.concurrency.concurrencyWarning,
     lookaheadSaturated: waveD.lookaheadStatus.lookaheadSaturated, lookaheadStatus: waveD.lookaheadStatus,
-    workflowHint: waveD.workflowHint, controlState: p.controlState,
+    workflowHint: `${waveD.workflowHint}${rollingHintSuffix}`, controlState: p.controlState,
     summary: {
       formalChapterCount: p.completedChapters, activeDraftCount: p.activeDraftCount,
       hasSessionStatus: status !== null, sessionStatus: status?.status ?? null, draftStatus: p.draftStatus,
@@ -1093,6 +862,7 @@ export async function runWorkflowNext(
           hasArcSummary: false,
           hasVolumeSummary: false,
           finaleAutoCompleted: false,
+          rollingOutlineTail: false,
         }
 
   const bookCompleted = Boolean(
@@ -1170,5 +940,8 @@ export async function runWorkflowNext(
     activeDraftCount: activeDrafts.length,
     status,
     draftStatus: stageAndGates.resolvedDraftStatus,
+    outlineHorizonChapter: arcAndFinale.outlineHorizonChapter,
+    volumePlannedEndChapter: arcAndFinale.volumePlannedEndChapter,
+    rollingOutlineTail: arcAndFinale.rollingOutlineTail,
   })
 }

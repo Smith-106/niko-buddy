@@ -252,8 +252,8 @@ describe("F-002 loadProjectionStatusLedger 持久化读路径", () => {
   })
 
   it("rejects unknown newer schema versions fail-loud（拒绝静默降级）", async () => {
-    fsMocks.readFile.mockResolvedValue(JSON.stringify({ schemaVersion: "3", projections: {}, chapters: {} }))
-    await expect(loadProjectionStatusLedger("E:/Novel")).rejects.toThrow(/unsupported ledger schemaVersion "3"/)
+    fsMocks.readFile.mockResolvedValue(JSON.stringify({ schemaVersion: "4", projections: {}, chapters: {} }))
+    await expect(loadProjectionStatusLedger("E:/Novel")).rejects.toThrow(/unsupported ledger schemaVersion "4"/)
   })
 
   it("v1→v2 迁移写回往返：load(no version)→save→磁盘含 v2→reload 稳定（数据语义证据）", async () => {
@@ -560,11 +560,11 @@ describe("F-005 append-only auditTrail (projection-status.json additive)", () =>
   })
 
   it("rejects append and merge without writes for an unsupported schemaVersion", async () => {
-    const raw = JSON.stringify({ ...emptyLedger(), schemaVersion: "3" })
+    const raw = JSON.stringify({ ...emptyLedger(), schemaVersion: "4" })
     const files = installLedgerFile(raw)
 
-    await expect(appendProjectionAuditEntry(projectPath, audit())).rejects.toThrow(/unsupported ledger schemaVersion "3"/)
-    await expect(mergeProjectionLedgerDelta(projectPath, emptyLedger())).rejects.toThrow(/unsupported ledger schemaVersion "3"/)
+    await expect(appendProjectionAuditEntry(projectPath, audit())).rejects.toThrow(/unsupported ledger schemaVersion "4"/)
+    await expect(mergeProjectionLedgerDelta(projectPath, emptyLedger())).rejects.toThrow(/unsupported ledger schemaVersion "4"/)
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(fsMocks.createDirectory).not.toHaveBeenCalled()
     expect(files.get(ledgerFile)).toBe(raw)

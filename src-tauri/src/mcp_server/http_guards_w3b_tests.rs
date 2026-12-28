@@ -568,3 +568,111 @@ fn wave_b_auth_diagnostics_caps_at_20_masks_token_and_clears_backoff() {
     assert_eq!(snap_after.active_backoff_buckets, 0);
     assert!(snap_after.events.is_empty());
 }
+
+#[tokio::test]
+async fn issue_89_unauthorized_401_includes_structured_code_and_fingerprint_prefix_without_token_leak() {
+    async fn read_json_body(resp: Response) -> serde_json::Value {
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).expect("401 body must be valid JSON")
+    }
+
+    let state = hg_test_state(45871, RateLimiter::default_policy(), false);
+    let active_tokens = state.current_tokens();
+
+    let mut base_headers = HeaderMap::new();
+    base_headers.insert(
+        axum::http::header::HOST,
+        HeaderValue::from_static("127.0.0.1:45871"),
+    );
+
+    // 1) Missing Authorization header -> AUTH_HEADER_MISSING + combined 8-char prefix
+    let missing_resp = *verify_mcp_http_guards_traced_with_query(&state, None, &base_headers, 101)
+        .unwrap_err();
+    let missing_body = read_json_body(missing_resp).await;
+    assert_eq!(missing_body["error"], "missing or invalid bearer token");
+    assert_eq!(missing_body["code"], "AUTH_HEADER_MISSING");
+    let combined_prefix = missing_body["serverTokenFingerprintPrefix"]
+        .as_str()
+        .expect("serverTokenFingerprintPrefix");
+    assert_eq!(combined_prefix.len(), 8);
+    assert!(combined_prefix.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(
+        combined_prefix,
+        &active_tokens.combined_fingerprint()[..8]
+    );
+
+    // 2) Wrong bearer token with ?profile=reviewer -> TOKEN_MISMATCH + reviewer-specific 8-char prefix
+    let mut mismatch_headers = base_headers.clone();
+    mismatch_headers.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer completely_wrong_token_xyz"),
+    );
+    let mismatch_resp = *verify_mcp_http_guards_traced_with_query(
+        &state,
+        Some("profile=reviewer"),
+        &mismatch_headers,
+        102,
+    )
+    .unwrap_err();
+    let mismatch_body = read_json_body(mismatch_resp).await;
+    assert_eq!(mismatch_body["error"], "missing or invalid bearer token");
+    assert_eq!(mismatch_body["code"], "TOKEN_MISMATCH");
+    let reviewer_prefix = mismatch_body["serverTokenFingerprintPrefix"]
+        .as_str()
+        .expect("serverTokenFingerprintPrefix");
+    assert_eq!(reviewer_prefix.len(), 8);
+    assert_eq!(
+        reviewer_prefix,
+        crate::mcp_server::antigravity_config::token_fingerprint_prefix(&active_tokens.reviewer)
+    );
+
+    // 3) Rotate tokens with 0s grace -> old token immediately rejected as TOKEN_REVOKED
+    let old_writer_token = active_tokens.writer_sub.clone();
+    let new_tokens = auth::ProfileTokens {
+        writer_sub: "new_writer_token_issue_89_001".into(),
+        reviewer: "new_reviewer_token_issue_89_002".into(),
+        architect: "new_architect_token_issue_89_003".into(),
+        full_legacy: "new_full_legacy_token_issue_89_004".into(),
+    };
+    state.rotate_tokens_in_place(new_tokens.clone(), 0);
+
+    let mut rotated_headers = base_headers.clone();
+    rotated_headers.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {old_writer_token}")).unwrap(),
+    );
+    let revoked_resp = *verify_mcp_http_guards_traced_with_query(
+        &state,
+        Some("profile=writer-sub"),
+        &rotated_headers,
+        103,
+    )
+    .unwrap_err();
+    let revoked_body = read_json_body(revoked_resp).await;
+    assert_eq!(revoked_body["error"], "missing or invalid bearer token");
+    assert_eq!(revoked_body["code"], "TOKEN_REVOKED");
+    assert_eq!(
+        revoked_body["serverTokenFingerprintPrefix"],
+        crate::mcp_server::antigravity_config::token_fingerprint_prefix(&new_tokens.writer_sub)
+    );
+
+    // 4) Revoked server state -> TOKEN_REVOKED
+    let revoked_state = hg_test_state(45871, RateLimiter::default_policy(), true);
+    let srv_revoked_resp =
+        *verify_mcp_http_guards_traced_with_query(&revoked_state, None, &base_headers, 104)
+            .unwrap_err();
+    let srv_revoked_body = read_json_body(srv_revoked_resp).await;
+    assert_eq!(srv_revoked_body["error"], "missing or invalid bearer token");
+    assert_eq!(srv_revoked_body["code"], "TOKEN_REVOKED");
+
+    // 绝不泄露任何明文 Token
+    for body in [&missing_body, &mismatch_body, &revoked_body, &srv_revoked_body] {
+        let s = serde_json::to_string(body).unwrap();
+        for (_, tok) in active_tokens.entries().into_iter().chain(new_tokens.entries()) {
+            assert!(!s.contains(tok), "401 response leaked plaintext token: {s}");
+        }
+    }
+}

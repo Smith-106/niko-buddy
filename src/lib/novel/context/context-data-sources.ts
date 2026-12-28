@@ -224,7 +224,10 @@ export const outlineDataSource: DataSource<string> = {
   name: "outline",
   priority: 1,
   async load(context: ContextLoadContext): Promise<string> {
-    return await readOutlineContent(context.projectPath)
+    return await readOutlineContent(context.projectPath, {
+      chapterNumber: context.chapterNumber,
+      session: context.buildSession,
+    })
   },
 }
 

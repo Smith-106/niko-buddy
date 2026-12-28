@@ -73,7 +73,9 @@ import {
 } from "./main-control-steward-ops-bridge"
 import { persistNovelConfigPatch } from "../novel-config-persist"
 import { loadNovelSessionStatus } from "../novel-session-status"
-import { collectStatusDashboardExtras } from "./status-dashboard-extras"
+import { loadProjectionStatusLedger, type ProjectionStatusLedger } from "../projection-status-ledger"
+import { inspectWritingStyleCorruption } from "../skills/writing-style-store"
+import { buildCanonIndexReconciliation, collectStatusDashboardExtras } from "./status-dashboard-extras"
 
 function isActiveChapterDraft(draft: { status?: string }): boolean {
   return draft.status !== "saved" && draft.status !== "failed"
@@ -428,30 +430,174 @@ async function handleRestoreBackup(
   )
 }
 
+const INVALID_MODEL_ERROR_RE =
+  /invalid[_ ]?model|unknown[_ ]?model|model.*not[_ ]?found|model.*does not exist|unsupported[_ ]?model|\[object\s+[^\]]+\]|HTTP\s*404/i
+const MALFORMED_MODEL_VALUE_RE = /^(?:\[object\s+[^\]]+\]|undefined|null|none)$/i
+
+interface DiagnosticsProjectionFailureItem {
+  chapter: number
+  projection: string
+  error: string
+  updatedAt: string
+}
+
+interface DiagnosticsProjectionHealthSummary {
+  failedCount: number
+  communitySummaryFailedCount: number
+  communitySummaryConsecutiveFailures: number
+  latestCommunitySummaryError: string | null
+  failedProjections: DiagnosticsProjectionFailureItem[]
+  warnings: string[]
+}
+
+function countCommunityConsecutiveFailures(
+  ledger: ProjectionStatusLedger | null,
+  communityFailedCount: number,
+): number {
+  const trail = ledger?.auditTrail
+  if (Array.isArray(trail) && trail.length > 0) {
+    const communityEvents = trail.filter((ev) => ev.projection === "community_summary")
+    let streak = 0
+    for (let i = communityEvents.length - 1; i >= 0; i -= 1) {
+      if (communityEvents[i]!.status === "failed") streak += 1
+      else break
+    }
+    if (streak > 0) return streak
+  }
+  return communityFailedCount
+}
+
+function summarizeDiagnosticsProjectionHealth(
+  ledger: ProjectionStatusLedger | null,
+  llm: LlmConfig | null,
+  novel: NovelConfig | null,
+): DiagnosticsProjectionHealthSummary {
+  const warnings: string[] = []
+  const failedProjections: DiagnosticsProjectionFailureItem[] = []
+
+  if (ledger?.chapters) {
+    for (const [chKey, cellMap] of Object.entries(ledger.chapters)) {
+      if (!cellMap || typeof cellMap !== "object") continue
+      const chNum = Number(chKey)
+      const chapter = Number.isFinite(chNum) ? chNum : 0
+      for (const [projId, entry] of Object.entries(cellMap)) {
+        if (!entry || entry.status !== "failed") continue
+        const errText = entry.last_error || "unknown error"
+        failedProjections.push({
+          chapter,
+          projection: projId,
+          error: errText,
+          updatedAt: entry.updated_at || "",
+        })
+        if (INVALID_MODEL_ERROR_RE.test(errText)) {
+          warnings.push(`投影 ${projId}（第${chapter}章）触发模型配置异常（${errText}），请核查模型路由配置。`)
+        }
+      }
+    }
+  }
+  failedProjections.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.chapter - a.chapter)
+
+  const communityFailed = failedProjections.filter((item) => item.projection === "community_summary")
+  const communityConsecutive = countCommunityConsecutiveFailures(ledger, communityFailed.length)
+  const latestCommunitySummaryError = communityFailed[0]?.error ?? null
+  if (communityFailed.length > 0) {
+    warnings.push(
+      `社区摘要投影（community_summary）连续失败 ${communityConsecutive} 次（累计失败 ${communityFailed.length} 章，最近错误：${latestCommunitySummaryError ?? "未知错误"}），请检查 summaryModel/extractModel 配置后重建。`,
+    )
+  } else if (failedProjections.length > 0) {
+    warnings.push(`检测到 ${failedProjections.length} 条派生投影失败，建议在记忆中心或通过 MCP 复查修复。`)
+  }
+
+  const modelChecks: Array<[string, string | undefined]> = [
+    ["llm.model", llm?.model],
+    ["novel.summaryModel", novel?.summaryModel],
+    ["novel.extractModel", novel?.extractModel],
+  ]
+  for (const [label, value] of modelChecks) {
+    if (typeof value === "string" && value.trim() && MALFORMED_MODEL_VALUE_RE.test(value.trim())) {
+      warnings.push(`${label} 包含非法模型标识 "${value.trim()}"，请更正模型路由配置。`)
+    }
+  }
+
+  return {
+    failedCount: failedProjections.length,
+    communitySummaryFailedCount: communityFailed.length,
+    communitySummaryConsecutiveFailures: communityConsecutive,
+    latestCommunitySummaryError,
+    failedProjections: failedProjections.slice(0, 10),
+    warnings,
+  }
+}
+
+async function loadOptionalDiagnostic<T>(
+  label: string,
+  fn: ((projectPath: string) => Promise<T>) | undefined,
+  pp: string,
+): Promise<T | null> {
+  return typeof fn === "function" ? stewardCatchFallback(LOG_SCOPE, label, fn(pp), null) : null
+}
+
+function buildDiagnosticsConfigSummary(llm: LlmConfig | null, novel: NovelConfig | null): Record<string, unknown> {
+  return redactSecretFields({
+    provider: llm?.provider ?? null,
+    model: llm?.model ?? null,
+    summaryModel: novel?.summaryModel ?? null,
+    extractModel: novel?.extractModel ?? null,
+    autoPlanningEnabled: novel?.autoPlanningEnabled ?? null,
+    mainControlMaxRounds: novel?.mainControlMaxRounds ?? null,
+    mainControlAutonomyMode: novel?.mainControlAutonomyMode ?? null,
+  }) as Record<string, unknown>
+}
+
+function collectDiagnosticsWarnings(
+  projectionHealth: DiagnosticsProjectionHealthSummary,
+  writingStyleCorruption: Awaited<ReturnType<typeof inspectWritingStyleCorruption>> | null,
+  canonReconciliation: Awaited<ReturnType<typeof buildCanonIndexReconciliation>> | null,
+): string[] {
+  const warnings = [...projectionHealth.warnings]
+  if (writingStyleCorruption?.corrupted) {
+    warnings.push(
+      writingStyleCorruption.repairHint
+        ?? `writing-style.json 检测到 ${writingStyleCorruption.corruptedSampleCount} 条污染样本。`,
+    )
+  }
+  if (canonReconciliation?.warnings?.length) warnings.push(...canonReconciliation.warnings)
+  return warnings
+}
+
 async function handleRunDiagnostics(pp: string, options: MaintenanceOpsRuntimeOptions): Promise<string> {
-  const [chapterStats, snapshots, drafts] = await Promise.all([
+  const [chapterStats, snapshots, drafts, projectionLedger, writingStyleCorruption, canonReconciliation] = await Promise.all([
     stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
     stewardCatchFallback(LOG_SCOPE, "列出章节快照", listSnapshots(pp), []),
     stewardCatchFallback(LOG_SCOPE, "列出章节草稿", listChapterDrafts(pp), []),
+    loadOptionalDiagnostic("读取投影状态账本", loadProjectionStatusLedger, pp),
+    loadOptionalDiagnostic("检查文风预设样本完整性", inspectWritingStyleCorruption, pp),
+    loadOptionalDiagnostic("对账 facts 与 LanceDB 索引状态", buildCanonIndexReconciliation, pp),
   ])
-  const llm = resolveRuntimeLlmConfig(pp, options)
-  const novel = resolveRuntimeNovelConfig(pp, options)
+  const llm = resolveRuntimeLlmConfig(pp, options) ?? null
+  const novel = resolveRuntimeNovelConfig(pp, options) ?? null
+  const projectionHealth = summarizeDiagnosticsProjectionHealth(projectionLedger, llm, novel)
+  const diagnosticWarnings = collectDiagnosticsWarnings(projectionHealth, writingStyleCorruption, canonReconciliation)
   const bundle = buildRedactedDiagnosticBundle({
     userAuthorized: true,
-    configSummary: redactSecretFields({
-      provider: llm?.provider ?? null,
-      model: llm?.model ?? null,
-      autoPlanningEnabled: novel?.autoPlanningEnabled ?? null,
-      mainControlMaxRounds: novel?.mainControlMaxRounds ?? null,
-      mainControlAutonomyMode: novel?.mainControlAutonomyMode ?? null,
-    }) as Record<string, unknown>,
+    configSummary: buildDiagnosticsConfigSummary(llm, novel),
     snapshotSummary: {
       finalChapterCount: chapterStats?.finalCount ?? 0,
       snapshotCount: snapshots.length,
       pendingDraftCount: drafts.filter(isActiveChapterDraft).length,
+      projectionHealth,
+      ...(writingStyleCorruption ? { writingStyleCorruption } : {}),
+      ...(canonReconciliation ? { canonReconciliation } : {}),
     },
   })
-  return formatMainControlMcpOutput(redactSecretFields({ ok: true, action: "run_diagnostics", bundle }))
+  return formatMainControlMcpOutput(
+    redactSecretFields({
+      ok: true, action: "run_diagnostics", bundle, projectionHealth,
+      ...(writingStyleCorruption ? { writingStyleCorruption } : {}),
+      ...(canonReconciliation ? { canonReconciliation } : {}),
+      warnings: diagnosticWarnings,
+    }),
+  )
 }
 
 async function handleCleanOrphanCache(

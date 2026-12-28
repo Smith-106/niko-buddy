@@ -482,6 +482,7 @@ export interface BundleFileRef {
 export interface CanonAutoBackupRequest {
   "projectPath": string
   "reason": string
+  "includeDrafts"?: boolean | null
 }
 
 export interface CanonAutoBackupResult {
@@ -1944,7 +1945,7 @@ export interface TauriIpcCommandContracts {
   "open_file_location": { args: { "path": string }; result: void }
   "open_project": { args: { "path": string }; result: WikiProject }
   "open_project_folder": { args: { "path": string }; result: void }
-  "path_is_directory": { args: { "path": string }; result: boolean }
+  "path_is_directory": { args: { "path": string; "raw"?: boolean | null }; result: boolean }
   "preprocess_file": { args: { "path": string }; result: string }
   "read_file": { args: { "path": string; "exactUtf8"?: boolean | null }; result: string }
   "read_file_as_base64": { args: { "path": string }; result: FileBase64 }

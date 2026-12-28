@@ -27,6 +27,16 @@ use super::export_restore::{
     compare_container_checksum, replace_staged_components_with_rename, stage_verified_archive,
     StageArchiveParams,
 };
+#[cfg(test)]
+use super::export_retention::is_preserved_milestone_backup;
+pub use super::export_retention::auto_backup_impl_with_progress;
+pub(crate) use super::export_retention::{
+    parse_sidecar_checksum, parse_sidecar_checksum_strict, write_checksum_sidecar,
+};
+use super::export_retention::{
+    auto_backup_before_restore, auto_backup_impl_with_cancel, is_excluded_from_auto_backup,
+    PreRestoreBackup,
+};
 use super::export_sandbox::assert_canon_export_output_path_safe;
 #[cfg(test)]
 pub use super::export_types::archive_manifest_for_project;
@@ -39,12 +49,12 @@ use super::export_types::{ManifestComponents, ProjectBackupManifest};
 
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 #[cfg(test)]
-use super::export_fs::copy_and_hash;
+use super::export_fs::{copy_and_hash, sanitize_reason};
 use super::export_fs::PackLimits;
 pub(crate) use super::export_fs::{
     assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, enumerate_entries,
-    err_ctx, hex, normalize_pass, now_stamp, sanitize_reason, sidecar_path, stream_file_sha256,
-    unique_suffix, ComponentRoots, BACKUP_CANCELLED_ERR, DRAFTS_REL, LANCEDB_REL, STATUS_REL,
+    err_ctx, hex, normalize_pass, sidecar_path, stream_file_sha256, unique_suffix, ComponentRoots,
+    BACKUP_CANCELLED_ERR, DRAFTS_REL, LANCEDB_REL, STATUS_REL,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -55,7 +65,9 @@ pub(crate) use super::export_fs::{
 pub(super) const MANIFEST_ENTRY: &str = "manifest.json";
 
 /// 自动备份落点：`{project}/backups/auto/`。
-const AUTO_BACKUP_DIR: &str = "backups/auto";
+pub(super) const AUTO_BACKUP_DIR: &str = "backups/auto";
+/// 自动备份默认保留上限（最新 20 份常规自动备份；里程碑/卷结算/恢复前备份单独保留）。
+pub(super) const AUTO_BACKUP_MAX_RETAIN: usize = 20;
 
 /// 当前包格式版本（v2：P0-03 全量书稿 7 组件；校验/恢复兼容 1..=FORMAT_VERSION）。
 pub const FORMAT_VERSION: u32 = 2;
@@ -70,7 +82,7 @@ fn op_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 /// 单项目备份取消标志（契约 3：由 `commands::backup::cancel_backup` 联动触发）。
-static CANON_EXPORT_CANCEL: AtomicBool = AtomicBool::new(false);
+pub(super) static CANON_EXPORT_CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// 请求取消正在进行的单项目备份/自动备份。
 pub fn request_cancel() {
@@ -122,9 +134,10 @@ fn emit_canon_progress_dyn(
     });
 }
 
-type CanonProgressSender = std::sync::Arc<dyn Fn(&str, &str, usize, usize, &str) + Send + Sync>;
+pub(super) type CanonProgressSender =
+    std::sync::Arc<dyn Fn(&str, &str, usize, usize, &str) + Send + Sync>;
 
-fn make_progress_sender<R: tauri::Runtime>(
+pub(super) fn make_progress_sender<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
 ) -> Option<CanonProgressSender> {
     let h = app?.clone();
@@ -136,9 +149,9 @@ fn make_progress_sender<R: tauri::Runtime>(
     }))
 }
 
-type StageProgressBox<'a> = Box<dyn Fn(usize, usize, &str) + 'a>;
+pub(super) type StageProgressBox<'a> = Box<dyn Fn(usize, usize, &str) + 'a>;
 
-fn make_stage_cb<'a>(
+pub(super) fn make_stage_cb<'a>(
     sender: Option<&'a CanonProgressSender>,
     op: &'a str,
     stage: &'a str,
@@ -147,7 +160,7 @@ fn make_stage_cb<'a>(
     Some(Box::new(move |c, t, m| s(op, stage, c, t, m)))
 }
 
-fn ensure_project_dir_safe(project: &Path, raw_path: &str) -> Result<Option<String>, String> {
+pub(super) fn ensure_project_dir_safe(project: &Path, raw_path: &str) -> Result<Option<String>, String> {
     if check_symlink_or_reparse_point(project)? {
         return Ok(Some(format!(
             "安全拦截：项目根目录 {raw_path} 为符号链接或重解析点"
@@ -176,11 +189,11 @@ async fn lock_write_opt(
 // ──────────────────────────────────────────────────────────────────────────
 
 /// 打包输出信息。
-struct PackOutcome {
-    file_count: u64,
-    total_size: u64,
-    checksum_hex: String,
-    warnings: Vec<String>,
+pub(super) struct PackOutcome {
+    pub(super) file_count: u64,
+    pub(super) total_size: u64,
+    pub(super) checksum_hex: String,
+    pub(super) warnings: Vec<String>,
 }
 
 /// PERF-B3：泛型流式拷贝 + SHA-256（支持 `ZipWriter<BufWriter<File>>`，每 64 KiB 轮询取消标志）。
@@ -188,7 +201,7 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     matches!(cancel, Some(flag) if flag.load(Ordering::SeqCst))
 }
 
-fn project_name_of(project: &Path) -> String {
+pub(super) fn project_name_of(project: &Path) -> String {
     project
         .file_name()
         .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned())
@@ -418,13 +431,33 @@ fn finalize_packed_zip_with_meta(
 /// 把项目全量 7 组件打成 v2 zip + 写 `.sha256` sidecar（支持 64 KiB 粒度轮询取消；原子写暂存文件不破坏既有目标）。
 ///
 /// 被 export / restore 前置自动备份 / auto_backup 三方复用。
-fn pack_project_with_cancel(
+pub(super) fn pack_project_with_cancel(
     progress: Option<PackProgressCb<'_>>,
     project_path: &Path,
     output_zip: &Path,
     passphrase: Option<&str>,
     project_name: &str,
     cancel: Option<&AtomicBool>,
+) -> Result<PackOutcome, String> {
+    pack_project_with_options_and_cancel(
+        progress,
+        project_path,
+        output_zip,
+        passphrase,
+        project_name,
+        cancel,
+        true,
+    )
+}
+
+pub(super) fn pack_project_with_options_and_cancel(
+    progress: Option<PackProgressCb<'_>>,
+    project_path: &Path,
+    output_zip: &Path,
+    passphrase: Option<&str>,
+    project_name: &str,
+    cancel: Option<&AtomicBool>,
+    include_drafts: bool,
 ) -> Result<PackOutcome, String> {
     if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
@@ -444,7 +477,7 @@ fn pack_project_with_cancel(
         ));
     }
 
-    let roots = ComponentRoots::from_project(project_path)?;
+    let mut roots = ComponentRoots::from_project(project_path)?;
 
     let mut warnings = Vec::new();
     if roots.status.is_none() {
@@ -459,7 +492,17 @@ fn pack_project_with_cancel(
         warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
     }
 
-    let entries = enumerate_entries(&roots)?;
+    let mut entries = enumerate_entries(&roots)?;
+    if !include_drafts {
+        entries.retain(|(name, _)| !is_excluded_from_auto_backup(name));
+        if roots.qm_drafts.is_some()
+            && !entries
+                .iter()
+                .any(|(name, _)| name.starts_with(super::export_fs::QM_DRAFTS_PREFIX))
+        {
+            roots.qm_drafts = None;
+        }
+    }
     // 原子暂存：写完、刷盘、算 SHA-256 并复查取消后才 rename 覆盖 output_zip；出错/取消自动清理暂存，不损毁既有备份。
     let (staged_file, staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(output_zip, None)
@@ -482,59 +525,6 @@ fn pack_project_with_cancel(
     }
 
     finalize_packed_zip(staged, output_zip, packed, warnings, cancel)
-}
-
-/// 写标准 `sha256sum` 行格式：`<hex>  <filename>`（原子落盘）。
-///
-/// TASK-005 技能包复用同一 sidecar 范式（`<bundle>.sha256` 存 manifest sha256）。
-pub(crate) fn write_checksum_sidecar(
-    zip_path: &Path,
-    checksum_hex: &str,
-) -> Result<PathBuf, String> {
-    let sp = sidecar_path(zip_path);
-    let file_name = zip_path
-        .file_name()
-        .map_or_else(|| "backup.zip".into(), |n| n.to_string_lossy().into_owned());
-    let payload = format!("{checksum_hex}  {file_name}\n");
-    crate::commands::fs::write_atomic_physical_bytes(&sp, payload.as_bytes())
-        .ctx_fmt(format_args!("写入校验和文件 {} 失败", sp.display()))?;
-    Ok(sp)
-}
-
-/// 严格解析 `.sha256` sidecar 首个空白前的 64 位 SHA-256 十六进制串（DEF-W2-029）：
-/// - 仅当 sidecar 文件明确不存在（`ErrorKind::NotFound`）时返回 `Ok(None)`；
-/// - 任意读取 I/O 错误、非 UTF-8、空文件或非 64 位十六进制内容一律返回 `Err`，防止损坏/被篡改 sidecar 静默降级绕过校验。
-pub(crate) fn parse_sidecar_checksum_strict(zip_path: &Path) -> Result<Option<String>, String> {
-    let sp = sidecar_path(zip_path);
-    let bytes = match fs::read(&sp) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(format!(
-                "读取校验和文件 {} 失败，已中止校验: {e}",
-                sp.display()
-            ));
-        }
-    };
-    let text = String::from_utf8(bytes).ctx_fmt(format_args!(
-        "校验和文件 {} 非有效 UTF-8，已中止校验",
-        sp.display()
-    ))?;
-    let Some(token) = text.split_whitespace().next() else {
-        return Err(format!("校验和文件 {} 为空，已中止校验", sp.display()));
-    };
-    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "校验和文件 {} 格式非法（期望 64 位 SHA-256 十六进制串），已中止校验",
-            sp.display()
-        ));
-    }
-    Ok(Some(token.to_ascii_lowercase()))
-}
-
-/// 兼容包装（供 `skill_bundle` 等只接受 `Option<String>` 且将 `None` 视为硬拒的既有调用方使用）。
-pub(crate) fn parse_sidecar_checksum(zip_path: &Path) -> Option<String> {
-    parse_sidecar_checksum_strict(zip_path).ok().flatten()
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -730,68 +720,6 @@ fn validate_restore_roots(
     Some(failed_restore(err, None, None, warnings, 0))
 }
 
-enum PreRestoreBackup {
-    Done(Option<String>),
-    Abort(CanonRestoreResult),
-}
-
-#[allow(clippy::too_many_arguments)]
-fn auto_backup_before_restore(
-    progress: Option<PackProgressCb<'_>>,
-    project: &Path,
-    staging: &Path,
-    auto_dir: &Path,
-    stamp: &str,
-    checksum_verified: Option<bool>,
-    manifest_version: u32,
-    warnings: &mut Vec<String>,
-) -> Result<PreRestoreBackup, String> {
-    if !ComponentRoots::from_project(project)?.has_any() {
-        warnings.push("当前项目无可备份状态，跳过恢复前自动备份".to_string());
-        return Ok(PreRestoreBackup::Done(None));
-    }
-    if let Err(e) = assert_no_symlink_in_ancestors(project, auto_dir) {
-        let _ = fs::remove_dir_all(staging);
-        return Ok(PreRestoreBackup::Abort(failed_restore(
-            format!(
-                "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点，已中止恢复 ({e})",
-                auto_dir.display()
-            ),
-            checksum_verified,
-            None,
-            std::mem::take(warnings),
-            manifest_version,
-        )));
-    }
-    fs::create_dir_all(auto_dir).ctx("创建自动备份目录失败")?;
-    let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
-    let current_name = project_name_of(project);
-    match pack_project_with_cancel(progress, project, &auto_zip, None, &current_name, None) {
-        Ok(outcome) => {
-            warnings.extend(
-                outcome
-                    .warnings
-                    .into_iter()
-                    .map(|w| format!("[自动备份] {w}")),
-            );
-            Ok(PreRestoreBackup::Done(Some(
-                auto_zip.to_string_lossy().to_string(),
-            )))
-        }
-        Err(e) => {
-            // 数据安全原则：有现存状态但备份失败 → 不允许破坏性替换
-            let _ = fs::remove_dir_all(staging);
-            Ok(PreRestoreBackup::Abort(failed_restore(
-                format!("替换前自动备份失败，已中止恢复以保护现有数据: {e}"),
-                checksum_verified,
-                None,
-                std::mem::take(warnings),
-                manifest_version,
-            )))
-        }
-    }
-}
-
 /// 恢复项目备份包（③-3：可选进度回调，command 包装层传入 AppHandle；测试传 `None`）。
 pub fn restore_project_impl_with_progress(
     request: &CanonRestoreRequest,
@@ -909,7 +837,7 @@ fn restore_project_impl_with_app(
     })
 }
 
-fn failed_restore(
+pub(super) fn failed_restore(
     error: String,
     checksum_verified: Option<bool>,
     auto_backup_path: Option<String>,
@@ -931,73 +859,6 @@ fn failed_restore(
         restored_snapshots: false,
         restored_qm_drafts: false,
         restored_root_docs: false,
-    }
-}
-
-/// 自动备份（③-3：可选进度回调，command 包装层传入 AppHandle；测试传 `None`）。
-pub fn auto_backup_impl_with_progress(
-    request: &CanonAutoBackupRequest,
-    app: Option<&AppHandle>,
-) -> Result<CanonAutoBackupResult, String> {
-    #[cfg(test)]
-    let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
-    let sender = make_progress_sender(app);
-    let cb = make_stage_cb(sender.as_ref(), "canon_auto_backup", "pack");
-    auto_backup_impl_with_cancel(request, cb.as_deref(), Some(&CANON_EXPORT_CANCEL))
-}
-
-fn auto_backup_impl_with_cancel(
-    request: &CanonAutoBackupRequest,
-    progress: Option<PackProgressCb<'_>>,
-    cancel: Option<&AtomicBool>,
-) -> Result<CanonAutoBackupResult, String> {
-    let project = Path::new(&request.project_path);
-    if let Some(err) = ensure_project_dir_safe(project, &request.project_path)? {
-        return Ok(failed_auto_backup(err));
-    }
-    let roots = ComponentRoots::from_project(project)?;
-    if !roots.has_any() {
-        return Ok(failed_auto_backup(
-            "项目下没有任何可备份的状态（status/drafts/canon/QM/snapshots/qm-drafts/root-docs 均不存在）"
-                .to_string(),
-        ));
-    }
-
-    let auto_dir = project.join(AUTO_BACKUP_DIR);
-    if let Err(e) = assert_no_symlink_in_ancestors(project, &auto_dir) {
-        return Ok(failed_auto_backup(format!(
-            "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点 ({e})",
-            auto_dir.display()
-        )));
-    }
-    fs::create_dir_all(&auto_dir).ctx("创建自动备份目录失败")?;
-    let reason = sanitize_reason(&request.reason);
-    let output = auto_dir.join(format!("{}-{reason}.zip", now_stamp()));
-    let project_name = project_name_of(project);
-    let outcome =
-        match pack_project_with_cancel(progress, project, &output, None, &project_name, cancel) {
-            Ok(o) => o,
-            Err(e) if e == BACKUP_CANCELLED_ERR => {
-                return Ok(failed_auto_backup(BACKUP_CANCELLED_ERR.to_string()));
-            }
-            Err(e) => return Err(e),
-        };
-    Ok(CanonAutoBackupResult {
-        success: true,
-        backup_path: Some(output.to_string_lossy().to_string()),
-        checksum_sha256: Some(outcome.checksum_hex),
-        warnings: outcome.warnings,
-        error: None,
-    })
-}
-
-fn failed_auto_backup(error: String) -> CanonAutoBackupResult {
-    CanonAutoBackupResult {
-        success: false,
-        backup_path: None,
-        checksum_sha256: None,
-        warnings: vec![],
-        error: Some(error),
     }
 }
 

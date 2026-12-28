@@ -13,6 +13,11 @@
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 import { createReadWebPageTool } from "@/lib/agent/tools/read-web-page"
 import { buildRetrievalGraph, getRelatedNodes } from "@/lib/graph-relevance"
+import {
+  resolveProjectKnowledgeDirName,
+  toProjectKnowledgeDisplayPath,
+  type ProjectKnowledgeDirName,
+} from "@/lib/novel/canon"
 import { getOptionalWikiState } from "@/lib/novel/host-port"
 import { isDraftChapterFile } from "@/lib/novel/kernel"
 import {
@@ -213,11 +218,61 @@ function assertValidKbSegments(normalized: string): void {
   }
 }
 
+function isKnowledgeRootPrefix(normalized: string): boolean {
+  return (
+    normalized === "wiki"
+    || normalized === "QM"
+    || normalized.startsWith("wiki/")
+    || normalized.startsWith("QM/")
+  )
+}
+
+function toLogicalWikiRelativePath(relPath: string): string {
+  if (relPath === "QM") return "wiki"
+  if (relPath.startsWith("QM/")) return `wiki/${relPath.slice(3)}`
+  return relPath
+}
+
+function toAlternateKnowledgePath(relPath: string): string | null {
+  if (relPath.startsWith("QM/")) return `wiki/${relPath.slice(3)}`
+  if (relPath.startsWith("wiki/")) return `QM/${relPath.slice(5)}`
+  return null
+}
+
+function normalizeKnowledgeDisplayRelativePath(
+  projectPath: string,
+  relPath: string,
+  dirName: ProjectKnowledgeDirName,
+): string {
+  if (dirName === "QM") {
+    return toProjectKnowledgeDisplayPath(projectPath, relPath, "QM")
+  }
+  return relPath
+}
+
+async function resolveKnowledgeDirForTool(
+  pp: string,
+  deps: KnowledgeWebToolDeps,
+): Promise<ProjectKnowledgeDirName> {
+  if (deps.fileExists) {
+    return resolveProjectKnowledgeDirName(pp, {
+      pathIsDirectory: deps.fileExists,
+      fileExists: deps.fileExists,
+    })
+  }
+  return resolveProjectKnowledgeDirName(pp)
+}
+
 function isAllowedKbPath(normalized: string, allowDirectoryPrefix: boolean): boolean {
-  if (normalized === "purpose.md" || normalized.startsWith("wiki/") || normalized.startsWith("sources/")) {
+  if (
+    normalized === "purpose.md"
+    || normalized.startsWith("wiki/")
+    || normalized.startsWith("QM/")
+    || normalized.startsWith("sources/")
+  ) {
     return true
   }
-  return allowDirectoryPrefix && (normalized === "wiki" || normalized === "sources")
+  return allowDirectoryPrefix && (normalized === "wiki" || normalized === "QM" || normalized === "sources")
 }
 
 function normalizeKbRelativePath(raw: string, allowDirectoryPrefix: boolean): string {
@@ -240,7 +295,7 @@ function normalizeKbRelativePath(raw: string, allowDirectoryPrefix: boolean): st
   }
   assertValidKbSegments(normalized)
   if (!isAllowedKbPath(normalized, allowDirectoryPrefix)) {
-    throw new Error("知识库仅允许访问 `wiki/`、`sources/` 或 `purpose.md`")
+    throw new Error("知识库仅允许访问 `wiki/`、`QM/`、`sources/` 或 `purpose.md`")
   }
   return normalized
 }
@@ -271,7 +326,10 @@ function sectionForRelativePath(rel: string): KnowledgeSection {
 
 function matchesPrefix(relPath: string, prefix: string | null): boolean {
   if (!prefix) return true
-  return relPath === prefix || relPath.startsWith(`${prefix}/`)
+  if (relPath === prefix || relPath.startsWith(`${prefix}/`)) return true
+  const logicalRel = toLogicalWikiRelativePath(relPath)
+  const logicalPrefix = toLogicalWikiRelativePath(prefix)
+  return logicalRel === logicalPrefix || logicalRel.startsWith(`${logicalPrefix}/`)
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -448,6 +506,7 @@ async function collectRelatedWikiPages(
   pp: string,
   wikiHits: readonly KnowledgeSearchHit[],
   deps: KnowledgeWebToolDeps,
+  dirName: ProjectKnowledgeDirName,
 ): Promise<KnowledgeRelatedPage[]> {
   if (wikiHits.length === 0) return []
   try {
@@ -456,19 +515,20 @@ async function collectRelatedWikiPages(
     const graph = await buildGraph(pp, dataVersion)
     if (graph.nodes.size === 0) return []
 
-    const hitPaths = new Set(wikiHits.map((h) => h.relativePath))
+    const hitPaths = new Set(wikiHits.map((h) => toLogicalWikiRelativePath(h.relativePath)))
     const relatedByPath = new Map<string, KnowledgeRelatedPage>()
     for (const hit of wikiHits.slice(0, 3)) {
       const stem = getFileStem(hit.relativePath)
       if (!stem) continue
       for (const rel of getRelatedNodes(stem, graph, 3)) {
-        const relPath = toProjectRelativePath(pp, rel.node.path)
-        if (!relPath || hitPaths.has(relPath)) continue
-        const existing = relatedByPath.get(relPath)
+        const rawRelPath = toProjectRelativePath(pp, rel.node.path)
+        if (!rawRelPath || hitPaths.has(toLogicalWikiRelativePath(rawRelPath))) continue
+        const displayPath = normalizeKnowledgeDisplayRelativePath(pp, rawRelPath, dirName)
+        const existing = relatedByPath.get(displayPath)
         const rounded = Number(rel.relevance.toFixed(3))
         if (!existing || rounded > existing.relevance) {
-          relatedByPath.set(relPath, {
-            relativePath: relPath,
+          relatedByPath.set(displayPath, {
+            relativePath: displayPath,
             title: rel.node.title,
             type: rel.node.type,
             relevance: rounded,
@@ -485,9 +545,14 @@ async function collectRelatedWikiPages(
   }
 }
 
-function mapWikiSearchHit(pp: string, r: SearchResult): KnowledgeSearchHit | null {
-  const rel = toProjectRelativePath(pp, r.path)
-  if (!rel) return null
+function mapWikiSearchHit(
+  pp: string,
+  r: SearchResult,
+  dirName: ProjectKnowledgeDirName,
+): KnowledgeSearchHit | null {
+  const rawRel = toProjectRelativePath(pp, r.path)
+  if (!rawRel) return null
+  const rel = normalizeKnowledgeDisplayRelativePath(pp, rawRel, dirName)
   return {
     relativePath: rel,
     title: r.title,
@@ -511,24 +576,24 @@ export async function runKnowledgeSearch(
   const includeRelated = readOptionalBoolean(obj, "includeRelated", true)
 
   const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const dirName = await resolveKnowledgeDirForTool(pp, deps)
   let vectorDegradedReason: string | undefined
   const wikiHits: KnowledgeSearchHit[] = []
 
-  const shouldSearchWiki =
-    pathPrefix === null || pathPrefix === "wiki" || pathPrefix.startsWith("wiki/")
+  const shouldSearchWiki = pathPrefix === null || isKnowledgeRootPrefix(pathPrefix)
   if (shouldSearchWiki) {
     const searchFn = deps.searchWiki ?? searchWiki
     const rawWikiResults = await searchFn(pp, query, {
       topK,
       includeVector,
       rerank: false,
-      ...(pathPrefix && pathPrefix !== "wiki" ? { pathPrefix } : {}),
+      ...(pathPrefix && pathPrefix !== "wiki" && pathPrefix !== "QM" ? { pathPrefix } : {}),
       onDegraded: (info) => {
         if (info.stage === "vector") vectorDegradedReason = info.reason
       },
     })
     for (const r of rawWikiResults) {
-      const mapped = mapWikiSearchHit(pp, r)
+      const mapped = mapWikiSearchHit(pp, r, dirName)
       if (mapped && matchesPrefix(mapped.relativePath, pathPrefix)) {
         wikiHits.push(mapped)
       }
@@ -545,7 +610,7 @@ export async function runKnowledgeSearch(
   const hits = [...wikiHits, ...supplementalHits].slice(0, topK)
   const relatedPages =
     includeRelated && shouldSearchWiki
-      ? await collectRelatedWikiPages(pp, wikiHits, deps)
+      ? await collectRelatedWikiPages(pp, wikiHits, deps, dirName)
       : []
 
   const searchMode: KnowledgeSearchResponse["searchMode"] = !includeVector
@@ -564,29 +629,31 @@ export async function runKnowledgeSearch(
   }
 }
 
-export async function runKnowledgeList(
-  projectPath: string,
-  params: unknown = {},
-  deps: KnowledgeWebToolDeps = {},
-): Promise<KnowledgeListResponse> {
-  const obj = assertObjectParams(params)
-  const pathPrefix = readOptionalKbPrefix(obj)
-  const includeIndexSummary = readOptionalBoolean(obj, "includeIndexSummary", true)
-  const limit = readOptionalIntInRange(obj, "limit", 1, MAX_KB_LIST_LIMIT, DEFAULT_KB_LIST_LIMIT)
-
-  const pp = normalizePath(projectPath).replace(/\/+$/, "")
-  const listDir = deps.listDirectory ?? listDirectory
-  const readText = deps.readFileText ?? readFile
-  const existsFn = deps.fileExists ?? fileExists
-
+async function collectKnowledgeListItems(input: {
+  pp: string
+  dirName: ProjectKnowledgeDirName
+  pathPrefix: string | null
+  listDir: typeof listDirectory
+  existsFn: typeof fileExists
+}): Promise<KnowledgeListItem[]> {
+  const { pp, dirName, pathPrefix, listDir, existsFn } = input
   const items: KnowledgeListItem[] = []
-  const wantWiki = pathPrefix === null || pathPrefix === "wiki" || pathPrefix.startsWith("wiki/")
+  const wantWiki = pathPrefix === null || isKnowledgeRootPrefix(pathPrefix)
   const wantSources = pathPrefix === null || pathPrefix === "sources" || pathPrefix.startsWith("sources/")
   const wantPurpose = pathPrefix === null || pathPrefix === "purpose.md"
 
   if (wantWiki) {
-    const wikiTree = await safeListDir(listDir, `${pp}/wiki`)
-    items.push(...flattenFiles(wikiTree, pp, "wiki"))
+    const primaryTree = await safeListDir(listDir, `${pp}/${dirName}`)
+    const wikiTree =
+      primaryTree.length > 0 || dirName === "wiki"
+        ? primaryTree
+        : await safeListDir(listDir, `${pp}/wiki`)
+    for (const item of flattenFiles(wikiTree, pp, "wiki")) {
+      items.push({
+        ...item,
+        relativePath: normalizeKnowledgeDisplayRelativePath(pp, item.relativePath, dirName),
+      })
+    }
   }
   if (wantSources) {
     const sourceTree = await safeListDir(listDir, `${pp}/sources`)
@@ -601,29 +668,59 @@ export async function runKnowledgeList(
       logger.warn("mcp:knowledge-web", "purpose.md exists check skipped", { error: toErrorMessage(err) })
     }
   }
+  return items
+}
 
-  const filtered = items
-    .filter((item) => matchesPrefix(item.relativePath, pathPrefix))
-    .sort((a, b) => a.relativePath.localeCompare(b.relativePath, "en"))
-  const sliced = filtered.slice(0, limit)
-
-  let indexSummary: string | undefined
-  if (includeIndexSummary) {
+async function loadKnowledgeIndexSummary(
+  pp: string,
+  dirName: ProjectKnowledgeDirName,
+  readText: (path: string) => Promise<string>,
+): Promise<string | undefined> {
+  const indexCandidates = dirName === "QM" ? [`${pp}/QM/index.md`, `${pp}/wiki/index.md`] : [`${pp}/wiki/index.md`]
+  for (const indexPath of indexCandidates) {
     try {
-      const rawIndex = await readText(`${pp}/wiki/index.md`)
+      const rawIndex = await readText(indexPath)
       if (rawIndex.trim().length > 0) {
-        indexSummary =
-          rawIndex.length > KB_INDEX_SUMMARY_MAX_CHARS
-            ? `${rawIndex.slice(0, KB_INDEX_SUMMARY_MAX_CHARS)}\n...(truncated)`
-            : rawIndex
+        return rawIndex.length > KB_INDEX_SUMMARY_MAX_CHARS
+          ? `${rawIndex.slice(0, KB_INDEX_SUMMARY_MAX_CHARS)}\n...(truncated)`
+          : rawIndex
       }
+      return undefined
     } catch (err) {
       const msg = toErrorMessage(err)
       if (!MISSING_PATH_ERROR_RE.test(msg)) {
         logger.warn("mcp:knowledge-web", "wiki/index.md summary skipped", { error: msg })
+        return undefined
       }
     }
   }
+  return undefined
+}
+
+export async function runKnowledgeList(
+  projectPath: string,
+  params: unknown = {},
+  deps: KnowledgeWebToolDeps = {},
+): Promise<KnowledgeListResponse> {
+  const obj = assertObjectParams(params)
+  const pathPrefix = readOptionalKbPrefix(obj)
+  const includeIndexSummary = readOptionalBoolean(obj, "includeIndexSummary", true)
+  const limit = readOptionalIntInRange(obj, "limit", 1, MAX_KB_LIST_LIMIT, DEFAULT_KB_LIST_LIMIT)
+
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const dirName = await resolveKnowledgeDirForTool(pp, deps)
+  const listDir = deps.listDirectory ?? listDirectory
+  const readText = deps.readFileText ?? readFile
+  const existsFn = deps.fileExists ?? fileExists
+
+  const items = await collectKnowledgeListItems({ pp, dirName, pathPrefix, listDir, existsFn })
+  const filtered = items
+    .filter((item) => matchesPrefix(item.relativePath, pathPrefix))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath, "en"))
+  const sliced = filtered.slice(0, limit)
+  const indexSummary = includeIndexSummary
+    ? await loadKnowledgeIndexSummary(pp, dirName, readText)
+    : undefined
 
   return {
     totalFiles: filtered.length,
@@ -632,6 +729,34 @@ export async function runKnowledgeList(
     ...(indexSummary !== undefined ? { indexSummary } : {}),
     items: sliced,
   }
+}
+
+async function readKnowledgeFileWithFallback(
+  normRoot: string,
+  relativePath: string,
+  readText: (path: string) => Promise<string>,
+): Promise<string> {
+  const candidates = [relativePath]
+  const alt = toAlternateKnowledgePath(relativePath)
+  if (alt) candidates.push(alt)
+  let lastErr: unknown
+  for (const candidate of candidates) {
+    const resolvedAbs = normalizeLexicalPath(`${normRoot}/${candidate}`)
+    if (!resolvedAbs || !isPathInside(resolvedAbs, normRoot)) {
+      throw new Error("知识库路径越界，已拒绝读取")
+    }
+    try {
+      return await readText(resolvedAbs)
+    } catch (err) {
+      lastErr = err
+      if (!MISSING_PATH_ERROR_RE.test(toErrorMessage(err))) break
+    }
+  }
+  const msg = toErrorMessage(lastErr)
+  if (MISSING_PATH_ERROR_RE.test(msg)) {
+    throw new Error(`知识库文件不存在：${relativePath}`)
+  }
+  throw new Error(`读取知识库文件失败（${relativePath}）：${msg}`)
 }
 
 export async function runKnowledgeRead(
@@ -652,29 +777,20 @@ export async function runKnowledgeRead(
   )
 
   const normRoot = normalizeLexicalPath(projectPath)
-  const resolvedAbs = normRoot ? normalizeLexicalPath(`${normRoot}/${relativePath}`) : null
-  if (!normRoot || !resolvedAbs || !isPathInside(resolvedAbs, normRoot)) {
+  if (!normRoot) {
     throw new Error("知识库路径越界，已拒绝读取")
   }
-
+  const dirName = await resolveKnowledgeDirForTool(normRoot, deps)
   const readText = deps.readFileText ?? ((p: string) => readFile(p))
-  let raw: string
-  try {
-    raw = await readText(resolvedAbs)
-  } catch (err) {
-    const msg = toErrorMessage(err)
-    if (MISSING_PATH_ERROR_RE.test(msg)) {
-      throw new Error(`知识库文件不存在：${relativePath}`)
-    }
-    throw new Error(`读取知识库文件失败（${relativePath}）：${msg}`)
-  }
+  const raw = await readKnowledgeFileWithFallback(normRoot, relativePath, readText)
+  const displayPath = normalizeKnowledgeDisplayRelativePath(normRoot, relativePath, dirName)
 
   const totalChars = raw.length
   const content = raw.slice(offset, offset + maxChars)
   const returnedChars = content.length
   const hasMore = offset + returnedChars < totalChars
   return {
-    relativePath,
+    relativePath: displayPath,
     totalChars,
     offset,
     returnedChars,

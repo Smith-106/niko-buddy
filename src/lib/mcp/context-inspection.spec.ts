@@ -1444,16 +1444,22 @@ describe("context.prepare (runPrepareWriteContext) — R2-B2", () => {
       expect(h.calls).toHaveLength(0)
     }
 
-    // 启用了检索网络但未传 allowRetrievalNetwork=true 时在构建前拒绝
+    // Issue #97：启用了检索网络但未传 allowRetrievalNetwork=true 时自动降级为 local_only 并返回警告
     const netHarness = makePrepareHarness({
       config: makeConfig({
         embeddingConfig: { ...makeConfig().embeddingConfig, enabled: true },
       }),
     })
-    await expect(runPrepareWriteContext("/proj", {}, netHarness.deps)).rejects.toThrow(
-      /allowRetrievalNetwork/,
-    )
-    expect(netHarness.calls).toHaveLength(0)
+    const netDegraded = await runPrepareWriteContext("/proj", {}, netHarness.deps)
+    expect(netDegraded.buildPolicy).toMatchObject({
+      retrievalMode: "local_only",
+      retrievalNetworkAllowed: false,
+      effectiveNetworkEnabled: true,
+      networkRetrievalSkipped: true,
+    })
+    expect(netDegraded.warnings.some((w) => w.includes("local_only"))).toBe(true)
+    expect(netHarness.calls).toHaveLength(1)
+    expect(netHarness.calls[0]?.options.embeddingConfig?.enabled).toBe(false)
   })
 })
 
@@ -1609,14 +1615,20 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
       expect(h.calls).toHaveLength(0)
     }
 
-    // 双缺省且 rerank 启用 -> 仍 fail-closed 拒绝
+    // Issue #97：双缺省且 rerank 启用 -> 优雅降级为 local_only 并附结构化警告（不再抛硬错阻断）
     const rerankHarness = makePrepareHarness({
       config: makeConfig({ rerankConfig: { ...DEFAULT_RERANK_CONFIG, enabled: true } }),
     })
-    await expect(runPrepareWriteContext("/proj", {}, rerankHarness.deps)).rejects.toThrow(
-      /allowRetrievalNetwork/,
-    )
-    expect(rerankHarness.calls).toHaveLength(0)
+    const rerankDegraded = await runPrepareWriteContext("/proj", {}, rerankHarness.deps)
+    expect(rerankDegraded.buildPolicy).toMatchObject({
+      retrievalMode: "local_only",
+      retrievalNetworkAllowed: false,
+      effectiveNetworkEnabled: true,
+      networkRetrievalSkipped: true,
+    })
+    expect(rerankDegraded.warnings.some((w) => w.includes("local_only"))).toBe(true)
+    expect(rerankHarness.calls).toHaveLength(1)
+    expect(rerankHarness.calls[0]?.options.rerankConfig?.enabled).toBe(false)
   })
 
   it("4) runWithLocalOnlyRetrieval 为纯透传包装，并发调用绝不改写全局 offlineMode 且零 localStorage 写入", async () => {
