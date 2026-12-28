@@ -63,6 +63,7 @@ import {
 import { mayEnterFoldReplay } from "../kernel/projection-self-heal"
 import { loadValidMemorySnapshots } from "./chapter-ingest-history"
 import type { CharacterState, CharacterStateStore } from "../character/character-state"
+import type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-arcs"
 import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
 import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
@@ -463,6 +464,63 @@ export function preserveManualResourceLedgerOverlay(
     if (!consumedItems.has(entry.item.trim())) merged.push(entry)
   }
   return { ...replayed, entries: merged }
+}
+
+function isManualOrMcpEmotionalBeat(beat: EmotionalArcBeat): boolean {
+  return beat.source === "manual" || beat.source === "mcp"
+}
+
+function emotionalBeatKey(beat: EmotionalArcBeat): string {
+  return `${beat.character.trim()}|${beat.chapterNumber}`
+}
+
+/**
+ * 保留 live `emotional-arcs.json` 中人工/MCP 补录的情感弧线节拍（Issue #69），
+ * 同时保持 `replayed.beats` 的原始章节顺序（确保 `arrayFieldCaps` 截尾与 `computeTruthFoldDrift` 同源一致），
+ * 并保留人工/MCP 的强度、触发原因与备注。
+ */
+export function preserveManualEmotionalArcOverlay(
+  live: EmotionalArcStore | null,
+  replayed: EmotionalArcStore,
+): EmotionalArcStore {
+  if (!live || !Array.isArray(live.beats) || live.beats.length === 0) return replayed
+  const manualLiveByKey = new Map<string, EmotionalArcBeat>()
+  for (const liveBeat of live.beats) {
+    if (isManualOrMcpEmotionalBeat(liveBeat)) {
+      manualLiveByKey.set(emotionalBeatKey(liveBeat), liveBeat)
+    }
+  }
+  if (manualLiveByKey.size === 0) return replayed
+
+  const consumedKeys = new Set<string>()
+  const merged: EmotionalArcBeat[] = []
+  for (const beat of replayed.beats) {
+    const key = emotionalBeatKey(beat)
+    const manualLive = manualLiveByKey.get(key)
+    if (manualLive) {
+      consumedKeys.add(key)
+      merged.push({
+        ...beat,
+        ...manualLive,
+        emotion: manualLive.emotion.trim() || beat.emotion,
+        trigger: manualLive.trigger.trim() || beat.trigger,
+        notes: manualLive.notes.trim() || beat.notes,
+      })
+    } else {
+      merged.push(beat)
+    }
+  }
+  let addedLiveOnly = false
+  for (const [key, manualLive] of manualLiveByKey) {
+    if (!consumedKeys.has(key)) {
+      merged.push(manualLive)
+      addedLiveOnly = true
+    }
+  }
+  if (addedLiveOnly) {
+    merged.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  }
+  return { ...replayed, beats: merged }
 }
 
 // ── storeEntry ──

@@ -109,6 +109,8 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
       "upsert_storyline",
       "upsert_chronicle_event",
       "upsert_character_state",
+      "upsert_emotional_arc",
+      "upsert_resource_ledger",
     ]),
   },
   "steward-world-read": {

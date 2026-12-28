@@ -129,11 +129,23 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       ?? (async (pp, p) => (await import("./formal-commit-tools")).runEntityUpsert(pp, p))
     return runner(projectPath, params)
   },
+  "entity-merge-aliases": async (projectPath, params, deps) => {
+    const runner =
+      deps.entityMergeAliases
+      ?? (async (pp, p) => (await import("./governance-tools")).runEntityMergeAliases(pp, p))
+    return runner(projectPath, params)
+  },
   "projection-rebuild-community-summary": async (projectPath, params, deps) => {
     const runner =
       deps.projectionRebuildCommunitySummary
       ?? (async (pp, p) =>
         (await import("./governance-tools")).runProjectionRebuildCommunitySummary(pp, p))
+    return runner(projectPath, params)
+  },
+  "projection-retry-failed": async (projectPath, params, deps) => {
+    const runner =
+      deps.projectionRetryFailed
+      ?? (async (pp, p) => (await import("./governance-tools")).runProjectionRetryFailed(pp, p))
     return runner(projectPath, params)
   },
   "proposals-resolve": async (projectPath, params, deps) => {

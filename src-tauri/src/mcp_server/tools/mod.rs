@@ -31,6 +31,7 @@ mod governance_ops;
 mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
+mod param_validators;
 mod pipeline_write;
 mod planning_read;
 mod read_novel;
@@ -40,6 +41,7 @@ mod skills_deduction;
 mod steward_creative_book_analysis;
 mod steward_ops_nav;
 mod steward_planning;
+mod steward_planning_ledgers;
 mod steward_review_creative;
 mod steward_world_character;
 mod world_mutations_book_rules_wave_a;
@@ -67,8 +69,8 @@ pub use drafts::{
 };
 pub use formal_commit::{DraftAcceptTool, EntityUpsertTool, SnapshotCommitTool};
 pub use governance_ops::{
-    DraftArchiveTool, ProjectionRebuildCommunitySummaryTool, ProposalsListTool,
-    ProposalsResolveTool,
+    DraftArchiveTool, EntityMergeAliasesTool, ProjectionRebuildCommunitySummaryTool,
+    ProjectionRetryFailedTool, ProposalsListTool, ProposalsResolveTool,
 };
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
@@ -108,6 +110,9 @@ pub use steward_planning::{
     PlanningInspectStateLedgerTool, PlanningListChronicleTool, PlanningListSceneBeatsTool,
     PlanningListStorylinesTool, PlanningUpsertCharacterStateTool, PlanningUpsertChronicleTool,
     PlanningUpsertSceneBeatTool, PlanningUpsertStorylineTool,
+};
+pub use steward_planning_ledgers::{
+    PlanningUpsertEmotionalArcTool, PlanningUpsertResourceLedgerTool,
 };
 pub use steward_review_creative::{
     CreativeGetSimulationDetailTool, CreativeInspectBookAnalysisTool, CreativeInspectHubTool,
@@ -238,6 +243,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "planning.upsert_storyline",
             "planning.upsert_chronicle",
             "planning.upsert_character_state",
+            "planning.upsert_emotional_arc",
+            "planning.upsert_resource_ledger",
             "world.upsert_section",
             "world.set_genre",
             "character.upsert_aura",
@@ -264,6 +271,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "draft.archive",
             "projection.rebuild_community_summary",
             "proposals.resolve",
+            "projection.retry_failed",
+            "entity.merge_aliases",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -299,11 +308,13 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     // Wave B 批量冷启动导入工具（1 Project + 1 Full，均对 Reviewer 严格隐藏）
     r.register(Arc::new(BulkSeedPlanningGraphTool));
     r.register(Arc::new(ChapterBatchImportVerifiedTool));
-    // Issues #63-#65 治理闭环工具（1 Read + 3 Project；全部写口对 Reviewer 严格隐藏）
+    // Issues #63-#65 & #70/#72 治理闭环工具（1 Read + 5 Project；全部写口对 Reviewer 严格隐藏）
     r.register(Arc::new(DraftArchiveTool));
     r.register(Arc::new(ProjectionRebuildCommunitySummaryTool));
     r.register(Arc::new(ProposalsListTool));
     r.register(Arc::new(ProposalsResolveTool));
+    r.register(Arc::new(ProjectionRetryFailedTool));
+    r.register(Arc::new(EntityMergeAliasesTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。
@@ -317,6 +328,8 @@ fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(PlanningUpsertChronicleTool));
     r.register(Arc::new(PlanningInspectStateLedgerTool));
     r.register(Arc::new(PlanningUpsertCharacterStateTool));
+    r.register(Arc::new(PlanningUpsertEmotionalArcTool));
+    r.register(Arc::new(PlanningUpsertResourceLedgerTool));
     // 域 2 & 3：世界与资料域 + 角色灵魂域
     r.register(Arc::new(WorldInspectTool));
     r.register(Arc::new(WorldUpsertSectionTool));

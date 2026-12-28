@@ -15,7 +15,7 @@
  */
 
 import { createDirectory, writeFileAtomic } from "@/commands/fs"
-import { resolveEntityPath } from "@/lib/novel/canon"
+import { resolveEntityPath, syncWikiIndex } from "@/lib/novel/canon"
 import {
   acceptChapterDraftWithLifecycle,
   archiveStaleChapterDrafts,
@@ -767,6 +767,13 @@ export async function runEntityUpsert(
     relationships,
   })
   await deps.writeFileAtomic(filePath, markdown)
+  try {
+    await syncWikiIndex(projectPath)
+  } catch (err) {
+    logger.warn("mcp:entity.upsert", "syncWikiIndex failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
   deps.bumpDataVersion()
   return {
     name,

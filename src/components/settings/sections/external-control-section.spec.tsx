@@ -93,6 +93,7 @@ const TOKEN_STATUS_WITH_PROFILES: McpTokenStatus = {
 
 beforeEach(() => {
   invokeMock.mockReset()
+  window.localStorage.clear()
 })
 
 afterEach(() => {
@@ -1194,11 +1195,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("107")
+    expect(select.selectedOptions[0]?.textContent).toContain("111")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("107")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("111")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1526,7 +1527,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 130,
+        count: 134,
         mustContain: [
           "project.create",
           "project.open",
@@ -1551,7 +1552,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 107,
+        count: 111,
         mustContain: [
           "project.create",
           "project.open",
@@ -1592,7 +1593,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 94,
+        count: 98,
         mustContain: [
           "project.create",
           "project.open",
@@ -2289,6 +2290,84 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     await waitFor(() => {
       expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent(
         "http://127.0.0.1:45910/mcp",
+      )
+    })
+  })
+
+  it("Issue #71: 持久化记忆双配置隔离并在单配置写入可能覆盖 reviewer 时弹出二次确认", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_inspect_antigravity_config") {
+        return Promise.resolve({
+          exists: true,
+          configPath: "C:/Users/tester/.gemini/config/mcp_config.json",
+          hasSingleEntry: false,
+          hasWriterEntry: true,
+          hasReviewerEntry: true,
+          isDualProfile: true,
+          compact: true,
+        })
+      }
+      if (cmd === "mcp_server_write_antigravity_config") {
+        return Promise.resolve({
+          configPath: "C:/Users/tester/.gemini/config/mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1",
+          profile: "writer-sub",
+          tokenStatus: TOKEN_STATUS_CONFIGURED,
+        })
+      }
+      return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+    })
+
+    // 1. 首次挂载且无 localStorage 时，自动从磁盘探测到双配置隔离并切至双配置模式
+    const { unmount } = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-antigravity-mode-dual")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      )
+    })
+
+    // 2. 用户主动切换回单服务模式并点击写入：应触发防覆盖确认，不会静默覆写
+    fireEvent.click(screen.getByTestId("external-control-antigravity-mode-single"))
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-single-overwrite-confirm")).toBeInTheDocument()
+    })
+    expect(
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "mcp_server_write_antigravity_config"),
+    ).toHaveLength(0)
+
+    // 3. 点击「改为双配置隔离（推荐）」取消覆盖并持久化至 localStorage
+    fireEvent.click(screen.getByTestId("external-control-single-overwrite-switch-dual"))
+    expect(screen.queryByTestId("external-control-single-overwrite-confirm")).not.toBeInTheDocument()
+    expect(screen.getByTestId("external-control-antigravity-mode-dual")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+
+    // 4. 卸载重新挂载（即使磁盘探测返回非双配置），仍从 localStorage 持久恢复双配置模式
+    unmount()
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_inspect_antigravity_config") {
+        return Promise.resolve({
+          exists: false,
+          configPath: "C:/Users/tester/.gemini/config/mcp_config.json",
+          hasSingleEntry: false,
+          hasWriterEntry: false,
+          hasReviewerEntry: false,
+          isDualProfile: false,
+        })
+      }
+      return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+    })
+    render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-antigravity-mode-dual")).toHaveAttribute(
+        "aria-pressed",
+        "true",
       )
     })
   })

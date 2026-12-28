@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::session::SessionScope;
-use crate::mcp_server::state_bridge::StateQuery;
+use crate::mcp_server::state_bridge::{BATCH_COMMIT_TIMEOUT, HEAVY_COMMIT_TIMEOUT, StateQuery};
 
 use super::direct_write::{append_audit_line, open_audit_log, DirectWriteAudit};
 use super::shared::*;
@@ -43,6 +43,98 @@ pub(in crate::mcp_server) fn append_formal_commit_audit(
     };
     append_audit_line(&mut audit_file, &record)
         .map_err(|e| ToolError::internal(format!("{tool}: 审计落盘失败，中止操作: {e}")))
+}
+
+struct AuditedBridgeSpec {
+    tool: &'static str,
+    op: &'static str,
+    intent_kind: &'static str,
+    intent_before: &'static str,
+    commit_kind: &'static str,
+    failed_kind: &'static str,
+    target_label: String,
+    timeout: std::time::Duration,
+}
+
+async fn run_audited_formal_commit_bridge(
+    ctx: &ToolContext,
+    spec: AuditedBridgeSpec,
+    normalized: serde_json::Map<String, Value>,
+) -> Result<Value, ToolError> {
+    let project_path = ctx.project_path().await?;
+    let intent_digest = crate::mcp_server::writes::sha256_hex(
+        serde_json::to_string(&normalized)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    let pp_intent = project_path.clone();
+    let lbl_intent = spec.target_label.clone();
+    let dig_intent = intent_digest.clone();
+    let tool = spec.tool;
+    let intent_kind = spec.intent_kind;
+    let intent_before = spec.intent_before;
+    tokio::task::spawn_blocking(move || {
+        append_formal_commit_audit(
+            &pp_intent,
+            tool,
+            intent_kind,
+            &lbl_intent,
+            intent_before,
+            &dig_intent,
+        )
+    })
+    .await
+    .map_err(|e| ToolError::internal(format!("{tool} 审计线程异常: {e}")))??;
+
+    let bridge_res = ctx
+        .bridge_query(
+            StateQuery::new(spec.op)
+                .with_params(Value::Object(normalized))
+                .with_timeout(spec.timeout),
+        )
+        .await;
+
+    match bridge_res {
+        Ok(result) => {
+            let result_digest = crate::mcp_server::writes::sha256_hex(
+                serde_json::to_string(&result)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let commit_kind = spec.commit_kind;
+            let lbl = spec.target_label;
+            tokio::task::spawn_blocking(move || {
+                append_formal_commit_audit(
+                    &project_path,
+                    tool,
+                    commit_kind,
+                    &lbl,
+                    &intent_digest,
+                    &result_digest,
+                )
+            })
+            .await
+            .map_err(|e| ToolError::internal(format!("{tool} 审计线程异常: {e}")))??;
+            Ok(result)
+        }
+        Err(err) => {
+            let err_digest = crate::mcp_server::writes::sha256_hex(err.message.as_bytes());
+            let failed_kind = spec.failed_kind;
+            let lbl = spec.target_label;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = append_formal_commit_audit(
+                    &project_path,
+                    tool,
+                    failed_kind,
+                    &lbl,
+                    &intent_digest,
+                    &format!("err:{err_digest}"),
+                );
+            })
+            .await;
+            Err(err)
+        }
+    }
 }
 
 fn validate_optional_string_list(
@@ -270,7 +362,6 @@ impl McpTool for DraftAcceptTool {
                 }
             }
 
-            let project_path = ctx.project_path().await?;
             let target_label = if accept_all {
                 "draft.accept:all_ready".to_string()
             } else if let Some(id) = normalized.get("draftId").and_then(Value::as_str) {
@@ -278,52 +369,31 @@ impl McpTool for DraftAcceptTool {
             } else {
                 "draft.accept:batch".to_string()
             };
-            let intent_digest = crate::mcp_server::writes::sha256_hex(
-                serde_json::to_string(&normalized)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            let pp_intent = project_path.clone();
-            let lbl_intent = target_label.clone();
-            let dig_intent = intent_digest.clone();
-            tokio::task::spawn_blocking(move || {
-                append_formal_commit_audit(
-                    &pp_intent,
-                    "draft.accept",
-                    "formal_commit_intent",
-                    &lbl_intent,
-                    "pending",
-                    &dig_intent,
-                )
-            })
+            let is_batch_accept = accept_all
+                || normalized
+                    .get("draftIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() > 1);
+            let commit_timeout = if is_batch_accept {
+                BATCH_COMMIT_TIMEOUT
+            } else {
+                HEAVY_COMMIT_TIMEOUT
+            };
+            run_audited_formal_commit_bridge(
+                ctx,
+                AuditedBridgeSpec {
+                    tool: "draft.accept",
+                    op: "draft-accept",
+                    intent_kind: "formal_commit_intent",
+                    intent_before: "pending",
+                    commit_kind: "formal_commit",
+                    failed_kind: "formal_commit_failed",
+                    target_label,
+                    timeout: commit_timeout,
+                },
+                normalized,
+            )
             .await
-            .map_err(|e| ToolError::internal(format!("draft.accept 审计线程异常: {e}")))??;
-
-            let result = ctx
-                .bridge_query(
-                    StateQuery::new("draft-accept").with_params(Value::Object(normalized)),
-                )
-                .await?;
-
-            let result_digest = crate::mcp_server::writes::sha256_hex(
-                serde_json::to_string(&result)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            tokio::task::spawn_blocking(move || {
-                append_formal_commit_audit(
-                    &project_path,
-                    "draft.accept",
-                    "formal_commit",
-                    &target_label,
-                    &intent_digest,
-                    &result_digest,
-                )
-            })
-            .await
-            .map_err(|e| ToolError::internal(format!("draft.accept 审计线程异常: {e}")))??;
-
-            Ok(result)
         })
     }
 }
@@ -353,7 +423,68 @@ impl McpTool for SnapshotCommitTool {
                     "description": "Batch of chapter numbers to commit in ascending order"
                 },
                 "commitAllStaged": { "type": "boolean", "description": "Commit all staged snapshots under .novel/staging/snapshots/ in ascending chapter order (default false)" },
-                "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON object (used with single chapterNumber; recommended fields: summary, povCharacter, presentCharacters, characters, events, characterStateChanges, foreshadowingChanges, newCanonFacts, beliefFacts, hypothesisFacts)" },
+                "snapshot": {
+                    "type": "object",
+                    "description": "Optional inline ChapterSnapshot JSON object (used with single chapterNumber). Include `characterDetails` (with `arcChange`), `itemDetails` (with `holder`), and `knowledgeChanges` to populate EmotionalArcs, ResourceLedger, and CharacterKnowledge.",
+                    "properties": {
+                        "summary": { "type": "string" },
+                        "povCharacter": { "type": "string" },
+                        "presentCharacters": { "type": "array", "items": { "type": "string" } },
+                        "characters": { "type": "array", "items": { "type": "string" } },
+                        "events": { "type": "array", "items": { "type": "string" } },
+                        "characterStateChanges": { "type": "array", "items": { "type": "object" } },
+                        "characterDetails": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "object",
+                                "properties": {
+                                    "role": { "type": "string" },
+                                    "arcChange": { "type": "string" },
+                                    "traits": { "type": "array", "items": { "type": "string" } },
+                                    "relationships": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "additionalProperties": true
+                            }
+                        },
+                        "itemDetails": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "object",
+                                "properties": {
+                                    "holder": { "type": "string" },
+                                    "previousHolders": { "type": "array", "items": { "type": "string" } },
+                                    "function": { "type": "string" },
+                                    "description": { "type": "string" }
+                                },
+                                "additionalProperties": true
+                            }
+                        },
+                        "knowledgeChanges": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "character": { "type": "string" },
+                                    "learns": { "type": "array", "items": { "type": "string" } },
+                                    "forgets": { "type": "array", "items": { "type": "string" } },
+                                    "misbelieves": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "required": ["character"],
+                                "additionalProperties": true
+                            }
+                        },
+                        "characterAliases": {
+                            "type": "object",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "foreshadowingChanges": { "type": "array", "items": { "type": "object" } },
+                        "newCanonFacts": { "type": "array", "items": { "type": "string" } },
+                        "beliefFacts": { "type": "array", "items": { "type": "object" } },
+                        "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
+                        "timelineEvents": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "additionalProperties": true
+                },
                 "expectedSha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Optional 64-char SHA-256 verifying staged snapshot integrity" },
                 "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
             },
@@ -454,7 +585,6 @@ impl McpTool for SnapshotCommitTool {
                 }
             }
 
-            let project_path = ctx.project_path().await?;
             let target_label = if commit_all {
                 "snapshot.commit:all_staged".to_string()
             } else if let Some(ch) = normalized.get("chapterNumber").and_then(Value::as_u64) {
@@ -462,52 +592,31 @@ impl McpTool for SnapshotCommitTool {
             } else {
                 "snapshot.commit:batch".to_string()
             };
-            let intent_digest = crate::mcp_server::writes::sha256_hex(
-                serde_json::to_string(&normalized)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            let pp_intent = project_path.clone();
-            let lbl_intent = target_label.clone();
-            let dig_intent = intent_digest.clone();
-            tokio::task::spawn_blocking(move || {
-                append_formal_commit_audit(
-                    &pp_intent,
-                    "snapshot.commit",
-                    "snapshot_commit_intent",
-                    &lbl_intent,
-                    "staged",
-                    &dig_intent,
-                )
-            })
+            let is_batch_commit = commit_all
+                || normalized
+                    .get("chapterNumbers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() > 1);
+            let commit_timeout = if is_batch_commit {
+                BATCH_COMMIT_TIMEOUT
+            } else {
+                HEAVY_COMMIT_TIMEOUT
+            };
+            run_audited_formal_commit_bridge(
+                ctx,
+                AuditedBridgeSpec {
+                    tool: "snapshot.commit",
+                    op: "snapshot-commit",
+                    intent_kind: "snapshot_commit_intent",
+                    intent_before: "staged",
+                    commit_kind: "snapshot_commit",
+                    failed_kind: "snapshot_commit_failed",
+                    target_label,
+                    timeout: commit_timeout,
+                },
+                normalized,
+            )
             .await
-            .map_err(|e| ToolError::internal(format!("snapshot.commit 审计线程异常: {e}")))??;
-
-            let result = ctx
-                .bridge_query(
-                    StateQuery::new("snapshot-commit").with_params(Value::Object(normalized)),
-                )
-                .await?;
-
-            let result_digest = crate::mcp_server::writes::sha256_hex(
-                serde_json::to_string(&result)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            tokio::task::spawn_blocking(move || {
-                append_formal_commit_audit(
-                    &project_path,
-                    "snapshot.commit",
-                    "snapshot_commit",
-                    &target_label,
-                    &intent_digest,
-                    &result_digest,
-                )
-            })
-            .await
-            .map_err(|e| ToolError::internal(format!("snapshot.commit 审计线程异常: {e}")))??;
-
-            Ok(result)
         })
     }
 }

@@ -12,6 +12,102 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 const MANAGED_MCP_SERVER_NAMES: [&str; 3] =
     ["niko-buddy", "niko-buddy-writer", "niko-buddy-reviewer"];
 
+/// 只读探测全局 `mcp_config.json` 中受管 Niko Buddy 条目布局（Issue #71；绝不暴露明文 Token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityMcpConfigInspection {
+    pub exists: bool,
+    pub config_path: String,
+    pub has_single_entry: bool,
+    pub has_writer_entry: bool,
+    pub has_reviewer_entry: bool,
+    pub is_dual_profile: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<bool>,
+}
+
+/// 只读探测指定路径的 Antigravity `mcp_config.json` 是否已采用双配置隔离（零明文 Token 暴露）。
+pub fn inspect_antigravity_mcp_config_at_path(
+    home_root: &Path,
+    config_path: &Path,
+) -> Result<AntigravityMcpConfigInspection, String> {
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
+    let raw_display = config_path.to_string_lossy();
+    let clean_path = raw_display
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&raw_display)
+        .to_string();
+
+    match std::fs::symlink_metadata(config_path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Symlink or reparse point rejected: {}",
+                    config_path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!(
+                    "Expected regular file at '{}', refusing to inspect",
+                    config_path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AntigravityMcpConfigInspection {
+                exists: false,
+                config_path: clean_path,
+                has_single_entry: false,
+                has_writer_entry: false,
+                has_reviewer_entry: false,
+                is_dual_profile: false,
+                compact: None,
+            });
+        }
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect Antigravity mcp_config.json '{}': {e}",
+                config_path.display()
+            ));
+        }
+    }
+
+    let root_doc = read_existing_config_or_empty(config_path)?;
+    let Some(servers) = root_doc.get("mcpServers").and_then(Value::as_object) else {
+        return Ok(AntigravityMcpConfigInspection {
+            exists: true,
+            config_path: clean_path,
+            has_single_entry: false,
+            has_writer_entry: false,
+            has_reviewer_entry: false,
+            is_dual_profile: false,
+            compact: None,
+        });
+    };
+
+    let single_entry = servers.get("niko-buddy");
+    let writer_entry = servers.get("niko-buddy-writer");
+    let reviewer_entry = servers.get("niko-buddy-reviewer");
+    let has_single_entry = single_entry.is_some();
+    let has_writer_entry = writer_entry.is_some();
+    let has_reviewer_entry = reviewer_entry.is_some();
+    let is_dual_profile = has_writer_entry && has_reviewer_entry;
+    let compact = writer_entry
+        .or(reviewer_entry)
+        .or(single_entry)
+        .map(entry_requests_compact);
+
+    Ok(AntigravityMcpConfigInspection {
+        exists: true,
+        config_path: clean_path,
+        has_single_entry,
+        has_writer_entry,
+        has_reviewer_entry,
+        is_dual_profile,
+        compact,
+    })
+}
+
 fn build_antigravity_server_entry_with_extra_headers(
     port: u16,
     profile: session::ToolProfile,

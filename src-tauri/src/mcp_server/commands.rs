@@ -776,6 +776,23 @@ pub async fn mcp_server_write_antigravity_config(
     .await
 }
 
+/// 只读探测全局 `~/.gemini/config/mcp_config.json` 是否已启用双配置隔离（Issue #71；绝不返回明文 Token）。
+#[tauri::command]
+pub async fn mcp_server_inspect_antigravity_config(
+) -> Result<AntigravityMcpConfigInspection, String> {
+    crate::panic_guard::run_guarded_async("mcp_server_inspect_antigravity_config", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        crate::panic_guard::run_guarded_blocking("mcp_server_inspect_antigravity_config", || {
+            let home = crate::commands::local_cli_config::resolve_home_dir()
+                .ok_or_msg("Unable to resolve user home directory")?;
+            let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+            inspect_antigravity_mcp_config_at_path(&home, &config_path)
+        })
+        .await
+    })
+    .await
+}
+
 /// Token 轮换结果：通过 `#[serde(flatten)]` 完整保留 `McpTokenStatus` 全部既有字段（向后兼容前端），
 /// 并向上透传 Antigravity `mcp_config.json` 同步状态与平滑过渡宽限时长，避免静默吞错（DEF-W2-076）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

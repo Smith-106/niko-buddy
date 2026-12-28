@@ -66,6 +66,16 @@ export interface AntigravityMcpConfigWriteResult {
   tokenStatus: McpTokenStatus
 }
 
+export interface AntigravityMcpConfigInspection {
+  exists: boolean
+  configPath: string
+  hasSingleEntry: boolean
+  hasWriterEntry: boolean
+  hasReviewerEntry: boolean
+  isDualProfile: boolean
+  compact?: boolean
+}
+
 export interface ProjectAntigravityMcpConfigWriteResult {
   config: AntigravityMcpConfigWriteResult
   projectPath: string
@@ -143,6 +153,21 @@ export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
   return isMcpTokenStatusInternal(value, true)
 }
 
+export function isAntigravityMcpConfigInspection(
+  value: unknown,
+): value is AntigravityMcpConfigInspection {
+  if (!isPlainRecord(value)) return false
+  const obj = value as Partial<AntigravityMcpConfigInspection>
+  return (
+    typeof obj.exists === "boolean" &&
+    typeof obj.configPath === "string" &&
+    typeof obj.hasSingleEntry === "boolean" &&
+    typeof obj.hasWriterEntry === "boolean" &&
+    typeof obj.hasReviewerEntry === "boolean" &&
+    typeof obj.isDualProfile === "boolean"
+  )
+}
+
 /** 查询当前 MCP 服务运行态与已连接会话。 */
 export async function getMcpServerStatus(): Promise<McpServerStatus> {
   return (await invokeTyped("mcp_server_status")) as unknown as McpServerStatus
@@ -196,6 +221,14 @@ export async function writeAntigravityMcpConfig(
     "mcp_server_write_antigravity_config",
     payload,
   )) as unknown as AntigravityMcpConfigWriteResult
+}
+
+/** 只读探测全局 `~/.gemini/config/mcp_config.json` 是否已启用双配置隔离（不含明文 Token）。 */
+export async function inspectAntigravityMcpConfig(): Promise<AntigravityMcpConfigInspection | null> {
+  const res = (await invokeTyped(
+    "mcp_server_inspect_antigravity_config",
+  )) as unknown
+  return isAntigravityMcpConfigInspection(res) ? res : null
 }
 
 /** 写入项目级隔离配置 `<book_root>/.agents/plugins/nb-local/mcp_config.json` 并自动维护 `.gitignore`。 */

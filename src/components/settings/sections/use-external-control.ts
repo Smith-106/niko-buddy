@@ -17,6 +17,7 @@ import {
   getMcpServerTokenStatus,
   grantMcpSessionAuto,
   grantMcpSessionFull,
+  inspectAntigravityMcpConfig,
   isMcpTokenStatus,
   revokeMcpSessionAuto,
   revokeMcpSessionFull,
@@ -32,6 +33,69 @@ import {
   type McpTokenStatus,
   type ProjectAntigravityMcpConfigWriteResult,
 } from "@/commands/mcp-server"
+
+export const ANTIGRAVITY_PREFS_STORAGE_KEY =
+  "niko-buddy.external-control.antigravity-prefs.v1"
+
+interface PersistedAntigravityPrefs {
+  dualProfile?: boolean
+  compactMode?: boolean
+  profile?: McpToolProfile
+  clientTab?: ExternalMcpClientTab
+}
+
+const VALID_PROFILES = new Set<McpToolProfile>([
+  "full-legacy",
+  "writer-sub",
+  "reviewer",
+  "architect",
+])
+
+const VALID_CLIENT_TABS = new Set<ExternalMcpClientTab>([
+  "antigravity",
+  "claude-code",
+  "codex",
+  "cursor",
+])
+
+function readPersistedAntigravityPrefs(): PersistedAntigravityPrefs | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null
+    const raw = window.localStorage.getItem(ANTIGRAVITY_PREFS_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+    const result: PersistedAntigravityPrefs = {}
+    if (typeof parsed.dualProfile === "boolean") result.dualProfile = parsed.dualProfile
+    if (typeof parsed.compactMode === "boolean") result.compactMode = parsed.compactMode
+    if (typeof parsed.profile === "string" && VALID_PROFILES.has(parsed.profile as McpToolProfile)) {
+      result.profile = parsed.profile as McpToolProfile
+    }
+    if (
+      typeof parsed.clientTab === "string" &&
+      VALID_CLIENT_TABS.has(parsed.clientTab as ExternalMcpClientTab)
+    ) {
+      result.clientTab = parsed.clientTab as ExternalMcpClientTab
+    }
+    return result
+  } catch (err) {
+    logger.warn("ExternalControl", "readPersistedAntigravityPrefs failed", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+function writePersistedAntigravityPrefs(prefs: PersistedAntigravityPrefs): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return
+    window.localStorage.setItem(ANTIGRAVITY_PREFS_STORAGE_KEY, JSON.stringify(prefs))
+  } catch (err) {
+    logger.warn("ExternalControl", "writePersistedAntigravityPrefs failed", {
+      error: toErrorMessage(err),
+    })
+  }
+}
 
 export const SCOPES: {
   value: McpScope
@@ -87,18 +151,18 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 130,
+    toolCount: 134,
     compactToolCount: 29,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 130 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit / chapter.batch_import_verified under Full scope, draft.archive / projection.rebuild_community_summary / proposals.list / proposals.resolve, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
+      "Full legacy profile: exposes all 134 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit / chapter.batch_import_verified under Full scope, draft.archive / projection.rebuild_community_summary / projection.retry_failed / proposals.list / proposals.resolve / entity.merge_aliases / planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
   },
   "writer-sub": {
-    toolCount: 107,
+    toolCount: 111,
     compactToolCount: 21,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 107 tools under Project scope (21 core tools in ?compact=1; expands to 116 tools with draft.accept, snapshot.commit, chapter.batch_import_verified, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes draft.archive, projection.rebuild_community_summary, proposals.list / proposals.resolve, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, and draft-safe writing tools.",
+      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 111 tools under Project scope (21 core tools in ?compact=1; expands to 120 tools with draft.accept, snapshot.commit, chapter.batch_import_verified, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes draft.archive, projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, and draft-safe writing tools.",
   },
   reviewer: {
     toolCount: 72,
@@ -108,11 +172,11 @@ export const ANTIGRAVITY_PROFILE_META: Record<
       "Reviewer profile: 71 read-only tools + draft.record_review (72 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes proposals.list, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward, book-analysis read/compare & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 94,
+    toolCount: 98,
     compactToolCount: 22,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (94 tools under Project scope, 22 core tools in ?compact=1; expands to 98 tools with snapshot.commit & canon.* graph writes under Full scope) — includes projection.rebuild_community_summary, proposals.list / proposals.resolve, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, project lifecycle, and planning writes.",
+      "Architect / outline profile: focused on book setup and arc planning (98 tools under Project scope, 22 core tools in ?compact=1; expands to 102 tools with snapshot.commit & canon.* graph writes under Full scope) — includes projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, project lifecycle, and planning writes.",
   },
 }
 
@@ -705,21 +769,23 @@ function useGlobalAntigravityConfigWriter(options: {
     onTokenStatus,
   } = options
   const [writeConfigBusy, setWriteConfigBusy] = useState(false)
+  const writeConfigBusyRef = useRef(false)
   const [writeConfigResult, setWriteConfigResult] = useState<AntigravityMcpConfigWriteResult | null>(
     null,
   )
   const [writeConfigError, setWriteConfigError] = useState<string | null>(null)
+  const [pendingSingleOverwriteConfirm, setPendingSingleOverwriteConfirm] = useState(false)
 
   const clearGlobalWriteConfigFeedback = useCallback(() => {
     setWriteConfigResult(null)
     setWriteConfigError(null)
+    setPendingSingleOverwriteConfirm(false)
   }, [])
 
-  const writeAntigravityConfig = useCallback(async () => {
-    if (writeConfigBusy) return
-    setWriteConfigBusy(true)
+  const executeWriteAntigravityConfig = useCallback(async () => {
     setWriteConfigResult(null)
     setWriteConfigError(null)
+    setPendingSingleOverwriteConfirm(false)
     try {
       const res = antigravityDualProfile
         ? await writeAntigravityMcpConfig("writer-sub", {
@@ -737,6 +803,7 @@ function useGlobalAntigravityConfigWriter(options: {
     } catch (e) {
       if (mountedRef.current) setWriteConfigError(toErrorMessage(e))
     } finally {
+      writeConfigBusyRef.current = false
       if (mountedRef.current) setWriteConfigBusy(false)
     }
   }, [
@@ -745,15 +812,167 @@ function useGlobalAntigravityConfigWriter(options: {
     antigravityProfile,
     mountedRef,
     onTokenStatus,
-    writeConfigBusy,
   ])
+
+  const writeAntigravityConfig = useCallback(async () => {
+    if (writeConfigBusyRef.current) return
+    writeConfigBusyRef.current = true
+    setWriteConfigBusy(true)
+    // Issue #71：单配置模式写入前探测磁盘现有配置；若已存在双配置隔离（含 niko-buddy-reviewer），
+    // 先弹窗/内联确认，防止静默覆盖导致独立审校通道丢失。
+    if (!antigravityDualProfile) {
+      try {
+        const inspected = await inspectAntigravityMcpConfig()
+        if (!mountedRef.current) {
+          writeConfigBusyRef.current = false
+          return
+        }
+        if (inspected && (inspected.isDualProfile || inspected.hasReviewerEntry)) {
+          setWriteConfigResult(null)
+          setWriteConfigError(null)
+          setPendingSingleOverwriteConfirm(true)
+          writeConfigBusyRef.current = false
+          setWriteConfigBusy(false)
+          return
+        }
+      } catch (err) {
+        logger.warn("ExternalControl", "inspectAntigravityMcpConfig probe failed before write", {
+          error: toErrorMessage(err),
+        })
+      }
+    }
+    await executeWriteAntigravityConfig()
+  }, [antigravityDualProfile, executeWriteAntigravityConfig, mountedRef])
+
+  const confirmSingleOverwriteWrite = useCallback(async () => {
+    if (writeConfigBusyRef.current) return
+    writeConfigBusyRef.current = true
+    setWriteConfigBusy(true)
+    await executeWriteAntigravityConfig()
+  }, [executeWriteAntigravityConfig])
+
+  const cancelSingleOverwriteWrite = useCallback(() => {
+    setPendingSingleOverwriteConfirm(false)
+  }, [])
 
   return {
     writeConfigBusy,
     writeConfigResult,
     writeConfigError,
+    pendingSingleOverwriteConfirm,
     clearGlobalWriteConfigFeedback,
     writeAntigravityConfig,
+    confirmSingleOverwriteWrite,
+    cancelSingleOverwriteWrite,
+  }
+}
+
+function useAntigravityPreferences(
+  mountedRef: RefObject<boolean>,
+  onResetFeedback: () => void,
+) {
+  const initialPrefsRef = useRef<PersistedAntigravityPrefs | null | undefined>(undefined)
+  if (initialPrefsRef.current === undefined) {
+    initialPrefsRef.current = readPersistedAntigravityPrefs()
+  }
+  const initialPrefs = initialPrefsRef.current
+  const [antigravityClientTab, setAntigravityClientTabState] = useState<ExternalMcpClientTab>(
+    initialPrefs?.clientTab ?? "antigravity",
+  )
+  const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>(
+    initialPrefs?.profile ?? "writer-sub",
+  )
+  const [antigravityDualProfile, setAntigravityDualProfile] = useState<boolean>(
+    initialPrefs?.dualProfile ?? false,
+  )
+  const [antigravityCompactMode, setAntigravityCompactMode] = useState<boolean>(
+    initialPrefs?.compactMode ?? true,
+  )
+  const userTouchedPrefsRef = useRef(initialPrefs !== null)
+
+  // Issue #71：首次挂载且 localStorage 尚无记录时，静默探测全局 mcp_config.json；
+  // 若磁盘已配置双配置隔离，自动将 UI 初始化为双配置模式，避免回弹到单服务。
+  useEffect(() => {
+    if (userTouchedPrefsRef.current) return
+    let cancelled = false
+    void Promise.resolve(inspectAntigravityMcpConfig()).then(
+      (inspected) => {
+        if (cancelled || !mountedRef.current || userTouchedPrefsRef.current || !inspected) return
+        if (inspected.isDualProfile || inspected.hasReviewerEntry) {
+          setAntigravityDualProfile(true)
+          if (typeof inspected.compact === "boolean") {
+            setAntigravityCompactMode(inspected.compact)
+          }
+        }
+      },
+      (err: unknown) => {
+        logger.warn("ExternalControl", "inspectAntigravityMcpConfig initial probe failed", {
+          error: toErrorMessage(err),
+        })
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [mountedRef])
+
+  // 用户修改任一配置偏好后持久化至 localStorage，刷新/重开设置页自动记忆。
+  useEffect(() => {
+    if (!userTouchedPrefsRef.current) return
+    writePersistedAntigravityPrefs({
+      dualProfile: antigravityDualProfile,
+      compactMode: antigravityCompactMode,
+      profile: antigravityProfile,
+      clientTab: antigravityClientTab,
+    })
+  }, [
+    antigravityClientTab,
+    antigravityCompactMode,
+    antigravityDualProfile,
+    antigravityProfile,
+  ])
+
+  const selectAntigravityClientTab = useCallback((tab: ExternalMcpClientTab) => {
+    userTouchedPrefsRef.current = true
+    setAntigravityClientTabState(tab)
+  }, [])
+
+  const selectAntigravityProfile = useCallback(
+    (profile: McpToolProfile) => {
+      userTouchedPrefsRef.current = true
+      setAntigravityProfile(profile)
+      onResetFeedback()
+    },
+    [onResetFeedback],
+  )
+
+  const selectAntigravityDualProfile = useCallback(
+    (dual: boolean) => {
+      userTouchedPrefsRef.current = true
+      setAntigravityDualProfile(dual)
+      onResetFeedback()
+    },
+    [onResetFeedback],
+  )
+
+  const selectAntigravityCompactMode = useCallback(
+    (compact: boolean) => {
+      userTouchedPrefsRef.current = true
+      setAntigravityCompactMode(compact)
+      onResetFeedback()
+    },
+    [onResetFeedback],
+  )
+
+  return {
+    antigravityClientTab,
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    selectAntigravityClientTab,
+    selectAntigravityProfile,
+    selectAntigravityDualProfile,
+    selectAntigravityCompactMode,
   }
 }
 
@@ -765,17 +984,26 @@ export function useExternalControlAntigravity(options: {
   onTokenStatus: (status: McpTokenStatus) => void
 }) {
   const { endpoint, running, projectPath = null, onError, onTokenStatus } = options
+  const mountedRef = useRef(true)
+  const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const resetFeedbackRef = useRef<() => void>(() => {})
   const [copiedAntigravity, setCopiedAntigravity] = useState(false)
-  const [antigravityClientTab, setAntigravityClientTab] =
-    useState<ExternalMcpClientTab>("antigravity")
-  const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
-  const [antigravityDualProfile, setAntigravityDualProfile] = useState(false)
-  const [antigravityCompactMode, setAntigravityCompactMode] = useState(true)
   const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
     "stopped_and_masked" | "masked" | null
   >(null)
-  const mountedRef = useRef(true)
-  const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const invokeResetFeedback = useCallback(() => {
+    resetFeedbackRef.current()
+  }, [])
+  const {
+    antigravityClientTab,
+    antigravityProfile,
+    antigravityDualProfile,
+    antigravityCompactMode,
+    selectAntigravityClientTab,
+    selectAntigravityProfile,
+    selectAntigravityDualProfile,
+    selectAntigravityCompactMode,
+  } = useAntigravityPreferences(mountedRef, invokeResetFeedback)
 
   const globalWriter = useGlobalAntigravityConfigWriter({
     antigravityProfile,
@@ -811,32 +1039,14 @@ export function useExternalControlAntigravity(options: {
     clearProjectWriteConfigFeedback()
   }, [clearGlobalWriteConfigFeedback, clearProjectWriteConfigFeedback])
 
-  const selectAntigravityProfile = useCallback(
-    (profile: McpToolProfile) => {
-      setAntigravityProfile(profile)
-      clearWriteConfigFeedback()
-      setAntigravityCopyWarning(null)
-    },
-    [clearWriteConfigFeedback],
-  )
+  resetFeedbackRef.current = () => {
+    clearWriteConfigFeedback()
+    setAntigravityCopyWarning(null)
+  }
 
-  const selectAntigravityDualProfile = useCallback(
-    (dual: boolean) => {
-      setAntigravityDualProfile(dual)
-      clearWriteConfigFeedback()
-      setAntigravityCopyWarning(null)
-    },
-    [clearWriteConfigFeedback],
-  )
-
-  const selectAntigravityCompactMode = useCallback(
-    (compact: boolean) => {
-      setAntigravityCompactMode(compact)
-      clearWriteConfigFeedback()
-      setAntigravityCopyWarning(null)
-    },
-    [clearWriteConfigFeedback],
-  )
+  const switchToDualAndCancelOverwrite = useCallback(() => {
+    selectAntigravityDualProfile(true)
+  }, [selectAntigravityDualProfile])
 
   const antigravityMcpSnippet = useMemo(
     () =>
@@ -869,7 +1079,7 @@ export function useExternalControlAntigravity(options: {
   return {
     copiedAntigravity,
     antigravityClientTab,
-    setAntigravityClientTab,
+    setAntigravityClientTab: selectAntigravityClientTab,
     antigravityProfile,
     setAntigravityProfile: selectAntigravityProfile,
     antigravityDualProfile,
@@ -880,12 +1090,16 @@ export function useExternalControlAntigravity(options: {
     writeConfigBusy: globalWriter.writeConfigBusy,
     writeConfigResult: globalWriter.writeConfigResult,
     writeConfigError: globalWriter.writeConfigError,
+    pendingSingleOverwriteConfirm: globalWriter.pendingSingleOverwriteConfirm,
     writeProjectConfigBusy: projectWriter.writeProjectConfigBusy,
     writeProjectConfigResult: projectWriter.writeProjectConfigResult,
     writeProjectConfigError: projectWriter.writeProjectConfigError,
     antigravityMcpSnippet,
     copyAntigravityConfig,
     writeAntigravityConfig: globalWriter.writeAntigravityConfig,
+    confirmSingleOverwriteWrite: globalWriter.confirmSingleOverwriteWrite,
+    cancelSingleOverwriteWrite: globalWriter.cancelSingleOverwriteWrite,
+    switchToDualAndCancelOverwrite,
     writeProjectAntigravityConfig: projectWriter.writeProjectAntigravityConfig,
     clearWriteConfigFeedback,
   }

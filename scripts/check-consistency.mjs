@@ -2002,6 +2002,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/drafts/incubation-preview.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
   ".novel/incubator-write-audit.json": ["src/lib/novel/control-plane/autonomous-incubator.ts"],
   ".novel/market-radar.json": ["src/lib/novel/planning/market-radar-store.ts"],
+  ".novel/entity-aliases.json": ["src/lib/novel/canon/entity-alias-store.ts"],
   ".novel/narrative-state.json": ["src/lib/novel/planning/narrative-state.ts"],
   ".novel/outline-model.json": ["src/lib/novel/planning/outline-model-store.ts"],
   ".novel/particle-ledger.json": ["src/lib/novel/memory/particle-ledger.ts"],

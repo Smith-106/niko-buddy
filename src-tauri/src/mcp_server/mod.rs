@@ -44,10 +44,11 @@ pub mod trusted_workspaces;
 pub mod writes;
 
 pub use antigravity_config::{
-    sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path,
-    write_antigravity_mcp_config_to_path_with_options,
+    inspect_antigravity_mcp_config_at_path, sync_existing_mcp_config_token,
+    write_antigravity_mcp_config_to_path, write_antigravity_mcp_config_to_path_with_options,
     write_dual_profile_antigravity_mcp_config_to_path,
     write_dual_profile_antigravity_mcp_config_to_path_with_options,
+    AntigravityMcpConfigInspection,
 };
 pub use auth::ProfileTokens;
 pub use commands::autostart_from_startup_config;

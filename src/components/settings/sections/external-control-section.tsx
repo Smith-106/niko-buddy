@@ -242,6 +242,7 @@ export function ExternalControlSection() {
         writeConfigBusy={antigravity.writeConfigBusy}
         writeConfigResult={antigravity.writeConfigResult}
         writeConfigError={antigravity.writeConfigError}
+        pendingSingleOverwriteConfirm={antigravity.pendingSingleOverwriteConfirm}
         writeProjectConfigBusy={antigravity.writeProjectConfigBusy}
         writeProjectConfigResult={antigravity.writeProjectConfigResult}
         writeProjectConfigError={antigravity.writeProjectConfigError}
@@ -257,6 +258,9 @@ export function ExternalControlSection() {
         onToggleCompactMode={antigravity.setAntigravityCompactMode}
         onSwitchToProjectScope={() => void server.changeScope("project")}
         onWriteAntigravityConfig={() => void antigravity.writeAntigravityConfig()}
+        onConfirmSingleOverwriteWrite={() => void antigravity.confirmSingleOverwriteWrite()}
+        onCancelSingleOverwriteWrite={antigravity.cancelSingleOverwriteWrite}
+        onSwitchToDualAndCancelOverwrite={antigravity.switchToDualAndCancelOverwrite}
         onWriteProjectAntigravityConfig={() => void antigravity.writeProjectAntigravityConfig()}
         onCopyAntigravityConfig={() => void antigravity.copyAntigravityConfig()}
         onOpenAntigravityAcp={handleOpenAntigravityAcp}

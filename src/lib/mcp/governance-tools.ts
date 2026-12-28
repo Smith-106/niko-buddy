@@ -18,6 +18,7 @@
 import { fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { loadGlobalNovelConfig, loadNovelConfig } from "@/lib/project-store"
+import { mergeEntityAliases } from "@/lib/novel/canon"
 import {
   appendStaleDraftArchiveAuditLog,
   archiveStaleChapterDrafts,
@@ -30,7 +31,9 @@ import {
   readChapterDraftById,
   readDraftChapterNumber,
   resolvePostAcceptProposals,
+  retryFailedProjections,
   type ArchiveStaleDraftAuditRecord,
+  type RetryFailedProjectionsDeps,
 } from "@/lib/novel/chapter"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
@@ -542,4 +545,77 @@ export async function runProposalsResolve(
     ...(rejectionReason ? { rejectionReason } : {}),
   })
   return { ok: true, ...result }
+}
+
+/**
+ * `projection.retry_failed`（Issue #70）：按章号/投影类型精准重试 `.novel/projection-status.json` 中的失败投影单元。
+ */
+export async function runProjectionRetryFailed(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depsOverrides?: RetryFailedProjectionsDeps & {
+    communitySummaryDeps?: ProjectionRebuildDeps
+  },
+): Promise<Record<string, unknown>> {
+  const chapterNumber = parseOptionalChapterNumber(params.chapterNumber)
+  const projection =
+    typeof params.projection === "string" && params.projection.trim()
+      ? params.projection.trim()
+      : undefined
+  const dryRun = params.dryRun === true
+
+  const result = await retryFailedProjections(
+    projectPath,
+    {
+      ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+      ...(projection ? { projection } : {}),
+      dryRun,
+      rebuildCommunitySummary: async (ch) => {
+        const res = await runProjectionRebuildCommunitySummary(
+          projectPath,
+          { chapterNumber: ch },
+          depsOverrides?.communitySummaryDeps,
+        )
+        return {
+          ok: res.ok === true,
+          rebuilt: res.rebuilt === true,
+          ...(typeof res.error === "string" ? { error: res.error } : {}),
+          ...(typeof res.errorCode === "string" ? { errorCode: res.errorCode } : {}),
+          ...(typeof res.message === "string" ? { message: res.message } : {}),
+        }
+      },
+    },
+    depsOverrides,
+  )
+  return result as unknown as Record<string, unknown>
+}
+
+/**
+ * `entity.merge_aliases`（Issue #72）：合并称谓分裂的同名实体页、登记项目级别称映射并自动同步 `wiki/index.md`。
+ */
+export async function runEntityMergeAliases(
+  projectPath: string,
+  params: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const canonicalName =
+    typeof params.canonicalName === "string" ? params.canonicalName.trim() : ""
+  const aliasNames = Array.isArray(params.aliasNames)
+    ? params.aliasNames
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim())
+    : []
+  const entityType =
+    typeof params.entityType === "string" && params.entityType.trim()
+      ? params.entityType.trim()
+      : undefined
+  const archiveAliasPages = params.archiveAliasPages !== false
+
+  const res = await mergeEntityAliases(projectPath, {
+    canonicalName,
+    aliasNames,
+    ...(entityType ? { entityType } : {}),
+    archiveAliasPages,
+  })
+  getWikiStorePort().getState()?.bumpDataVersion?.()
+  return res as unknown as Record<string, unknown>
 }

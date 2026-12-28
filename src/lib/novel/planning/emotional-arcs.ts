@@ -21,6 +21,8 @@ import { createAtomicJsonStore } from "../projection-store"
  * thin wrappers — chapter-ingest.ts imports them by name.
  */
 
+export type EmotionalArcBeatSource = "manual" | "mcp" | "snapshot"
+
 export interface EmotionalArcBeat {
   /** Canonical character name (normalized via resolveCanonicalName upstream). */
   character: string
@@ -34,6 +36,8 @@ export interface EmotionalArcBeat {
   trigger: string
   /** Free-form notes. */
   notes: string
+  /** 条目来源（Issue #69）：区分人工/MCP 补录与快照折叠，防止重建投影时覆盖人工/MCP 情感弧线。 */
+  source?: EmotionalArcBeatSource
 }
 
 export interface EmotionalArcStore {

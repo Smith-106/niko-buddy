@@ -5,6 +5,8 @@ import { logger, toErrorMessage, uniqueNonEmpty } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { withProjectLock } from "./novel-locks"
 import { resolveEntityPath } from "./canon/entity-subdir-resolver"
+import { loadEntityAliases, mergeProjectAliasesIntoSnapshot } from "./canon/entity-alias-store"
+import { syncWikiIndex } from "./canon/wiki-index-sync"
 import { sanitizeEntitySlug } from "./kernel/entity-slug"
 import { NOVEL_RELATION_LABELS, type NovelNodeType } from "./kernel/graph-labels"
 import type { ChapterSnapshot } from "./chapter/chapter-ingest"
@@ -600,7 +602,16 @@ export async function writeSnapshotToWiki(
   onFailure?: (error: unknown) => void,
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
-  const canonicalSnapshot = canonicalizeSnapshotCharacters(snapshot)
+  let enrichedSnapshot = snapshot
+  try {
+    const projectAliases = await loadEntityAliases(pp)
+    enrichedSnapshot = mergeProjectAliasesIntoSnapshot(snapshot, projectAliases)
+  } catch (err) {
+    logger.warn("Graph Adapter", "loadEntityAliases skipped (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+  const canonicalSnapshot = canonicalizeSnapshotCharacters(enrichedSnapshot)
   const snapshotMeta = projectionSnapshotMeta(canonicalSnapshot)
   const nodes = snapshotToGraphNodes(canonicalSnapshot).filter(shouldPersistSnapshotNode)
   const allEdges = snapshotToGraphEdges(canonicalSnapshot)
@@ -720,6 +731,15 @@ export async function writeSnapshotToWiki(
   }
 
   await syncWikiFtsAfterWrite(pp, writtenPaths)
+  if (writtenPaths.length > 0) {
+    try {
+      await syncWikiIndex(pp)
+    } catch (err) {
+      logger.warn("Graph Adapter", "syncWikiIndex failed (non-fatal)", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
   return writtenPaths
 }
 

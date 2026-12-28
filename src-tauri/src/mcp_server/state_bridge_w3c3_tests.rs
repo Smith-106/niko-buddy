@@ -46,7 +46,12 @@ async fn w3c3_await_registered_request_with_dropped_sender_and_null_value() {
     drop(lock_recover(&bridge.pending).remove("id-drop"));
 
     let err = bridge
-        .await_registered_request(Ok(("id-drop".to_string(), "get".to_string(), rx)))
+        .await_registered_request(Ok((
+            "id-drop".to_string(),
+            "get".to_string(),
+            DEFAULT_TIMEOUT,
+            rx,
+        )))
         .await
         .expect_err("dropped sender must fail");
     assert!(err.contains("被丢弃"), "{err}");

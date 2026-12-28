@@ -41,5 +41,17 @@ export { checkPowerSystemProgression } from "./numeric-fact-checker"
 export { migrateRelationshipLibrary } from "../character/relationship-migration"
 export type { RelationshipMigrationDeps, RelationshipMigrationResult, RelationshipMigrationStatus } from "../character/relationship-migration"
 export { listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
+export {
+  createEmptyEntityAliasStore,
+  loadEntityAliases,
+  mergeEntityAliasesIntoStore,
+  mergeProjectAliasesIntoSnapshot,
+  saveEntityAliases,
+} from "./entity-alias-store"
+export type { EntityAliasStore } from "./entity-alias-store"
+export { syncWikiIndex } from "./wiki-index-sync"
+export type { SyncWikiIndexResult } from "./wiki-index-sync"
+export { mergeEntityAliases } from "./entity-alias-merge"
+export type { MergeEntityAliasesInput, MergeEntityAliasesResult } from "./entity-alias-merge"
 export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText } from "../planning/subplot-board"
 export type { Subplot, SubplotBoardStore, SubplotStatus } from "../planning/subplot-board"

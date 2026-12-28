@@ -490,6 +490,10 @@ pub(super) fn optional_int_in_range(
     }
 }
 
+pub(super) use super::param_validators::{
+    optional_enum, optional_string_array, optional_string_max, require_non_empty_string_max,
+};
+
 pub(super) const CONTEXT_INSPECT_POLL_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(250);
 pub(super) const CONTEXT_INSPECT_MAX_WAIT: std::time::Duration =

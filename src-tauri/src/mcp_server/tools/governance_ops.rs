@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_server::registry::{McpTool, ToolError};
 use crate::mcp_server::session::SessionScope;
-use crate::mcp_server::state_bridge::StateQuery;
+use crate::mcp_server::state_bridge::{StateQuery, HEAVY_COMMIT_TIMEOUT};
 
 use super::formal_commit::append_formal_commit_audit;
 use super::shared::*;
@@ -235,7 +235,80 @@ impl McpTool for ProjectionRebuildCommunitySummaryTool {
             }
             ctx.bridge_query(
                 StateQuery::new("projection-rebuild-community-summary")
-                    .with_params(Value::Object(normalized)),
+                    .with_params(Value::Object(normalized))
+                    .with_timeout(HEAVY_COMMIT_TIMEOUT),
+            )
+            .await
+        })
+    }
+}
+
+/// `projection.retry_failed`（Issue #70）—— 按章号/投影类型定向重试 `.novel/projection-status.json` 中的失败投影单元。
+pub struct ProjectionRetryFailedTool;
+
+impl McpTool for ProjectionRetryFailedTool {
+    fn name(&self) -> &'static str {
+        "projection.retry_failed"
+    }
+
+    fn description(&self) -> &'static str {
+        "Retry failed projection cells recorded in .novel/projection-status.json (optionally filtered by `chapterNumber` and/or `projection`, or previewed with `dryRun: true`). Replays fold_rebuildable stores, sync_snapshot_to_memory, graph_entity_pages, graph_entity_patch_fields, summary_structured_memory, community_summary, and vector projections, then marks healed cells as committed and returns before/after failed counts."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional 1-based chapter number filter" },
+                "projection": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_]+$", "description": "Optional projection ID filter (e.g. sync_snapshot_to_memory, graph_entity_pages, emotional_arc, resource_ledger, community_summary)" },
+                "dryRun": { "type": "boolean", "description": "Preview matching failed projection cells without replaying or mutating ledger (default false)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "projection.retry_failed",
+                &["chapterNumber", "projection", "dryRun"],
+                &[],
+            )?;
+            let obj = Value::Object(normalized.clone());
+            let _ = optional_int_in_range(
+                &obj,
+                "projection.retry_failed",
+                "chapterNumber",
+                1,
+                100_000,
+            )?;
+            let _ = optional_bool(&obj, "projection.retry_failed", "dryRun")?;
+            if let Some(v) = normalized.get("projection") {
+                let s = v.as_str().map(str::trim).unwrap_or("");
+                if s.is_empty()
+                    || s.len() > 64
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(ToolError::invalid_params(
+                        "projection.retry_failed: `projection` 必须为小写字母/数字/下划线标识（1..=64 字符）",
+                    ));
+                }
+            }
+            ctx.bridge_query(
+                StateQuery::new("projection-retry-failed")
+                    .with_params(Value::Object(normalized))
+                    .with_timeout(HEAVY_COMMIT_TIMEOUT),
             )
             .await
         })
@@ -458,6 +531,108 @@ impl McpTool for ProposalsResolveTool {
     }
 }
 
+/// `entity.merge_aliases`（Issue #72）—— 合并称谓分裂的同名实体页、登记 `.novel/entity-aliases.json` 并同步 `wiki/index.md`。
+pub struct EntityMergeAliasesTool;
+
+impl McpTool for EntityMergeAliasesTool {
+    fn name(&self) -> &'static str {
+        "entity.merge_aliases"
+    }
+
+    fn description(&self) -> &'static str {
+        "Merge split alias entity wiki pages into a single canonical entity page, register canonicalName -> aliasNames in .novel/entity-aliases.json so future chapter ingests normalize aliases automatically, rewrite [[alias]] backlinks across entity pages, archive merged alias pages non-destructively under .novel/archived-entity-aliases/, and refresh wiki/index.md. Requires Project scope (hidden from Reviewer)."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["canonicalName", "aliasNames"],
+            "properties": {
+                "canonicalName": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Canonical entity name to merge into" },
+                "aliasNames": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "description": "1..=30 alias names to fold into canonicalName (must differ from canonicalName)"
+                },
+                "entityType": {
+                    "type": "string",
+                    "enum": ["character", "location", "organization", "faction", "item", "event", "concept"],
+                    "description": "Entity category (default 'character'; 'faction' maps to 'organization')"
+                },
+                "archiveAliasPages": {
+                    "type": "boolean",
+                    "description": "Archive merged alias wiki files to .novel/archived-entity-aliases/ before removing duplicates (default true)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "entity.merge_aliases",
+                &[
+                    "canonicalName",
+                    "aliasNames",
+                    "entityType",
+                    "archiveAliasPages",
+                ],
+                &["canonicalName", "aliasNames"],
+            )?;
+            let obj = Value::Object(normalized.clone());
+            let canonical =
+                require_non_empty_string_max(&obj, "entity.merge_aliases", "canonicalName", 80)?;
+            let aliases =
+                optional_string_array(&obj, "entity.merge_aliases", "aliasNames", 30, 80)?
+                    .ok_or_else(|| {
+                        ToolError::invalid_params("entity.merge_aliases: 缺少 `aliasNames`")
+                    })?;
+            if aliases.is_empty() {
+                return Err(ToolError::invalid_params(
+                    "entity.merge_aliases: `aliasNames` 须至少包含 1 个别称",
+                ));
+            }
+            if aliases.iter().any(|a| a.trim() == canonical.trim()) {
+                return Err(ToolError::invalid_params(
+                    "entity.merge_aliases: `aliasNames` 不得包含与 `canonicalName` 相同的名称",
+                ));
+            }
+            let _ = optional_enum(
+                &obj,
+                "entity.merge_aliases",
+                "entityType",
+                &[
+                    "character",
+                    "location",
+                    "organization",
+                    "faction",
+                    "item",
+                    "event",
+                    "concept",
+                ],
+            )?;
+            let _ = optional_bool(&obj, "entity.merge_aliases", "archiveAliasPages")?;
+
+            ctx.bridge_query(
+                StateQuery::new("entity-merge-aliases").with_params(Value::Object(normalized)),
+            )
+            .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,27 +645,61 @@ mod tests {
             ProjectionRebuildCommunitySummaryTool.required_scope(),
             SessionScope::Project
         );
+        assert_eq!(
+            ProjectionRetryFailedTool.required_scope(),
+            SessionScope::Project
+        );
         assert_eq!(ProposalsListTool.required_scope(), SessionScope::Read);
         assert_eq!(ProposalsResolveTool.required_scope(), SessionScope::Project);
+        assert_eq!(EntityMergeAliasesTool.required_scope(), SessionScope::Project);
 
-        // Reviewer 只读隔离：只能看到 proposals.list，绝不可接触 3 个写工具
+        // Reviewer 只读隔离：只能看到 proposals.list，绝不可接触 5 个写工具
         assert!(ToolProfile::Reviewer.allows("proposals.list"));
         assert!(!ToolProfile::Reviewer.allows("draft.archive"));
         assert!(!ToolProfile::Reviewer.allows("projection.rebuild_community_summary"));
+        assert!(!ToolProfile::Reviewer.allows("projection.retry_failed"));
         assert!(!ToolProfile::Reviewer.allows("proposals.resolve"));
+        assert!(!ToolProfile::Reviewer.allows("entity.merge_aliases"));
 
-        // WriterSub 可用全部 4 个工具；Architect 可用 3 个（不含 draft.archive）
+        // WriterSub 可用全部 6 个工具；Architect 可用 5 个（不含 draft.archive）
         for name in [
             "draft.archive",
             "projection.rebuild_community_summary",
+            "projection.retry_failed",
             "proposals.list",
             "proposals.resolve",
+            "entity.merge_aliases",
         ] {
             assert!(ToolProfile::WriterSub.allows(name));
         }
         assert!(!ToolProfile::Architect.allows("draft.archive"));
         assert!(ToolProfile::Architect.allows("projection.rebuild_community_summary"));
+        assert!(ToolProfile::Architect.allows("projection.retry_failed"));
         assert!(ToolProfile::Architect.allows("proposals.list"));
         assert!(ToolProfile::Architect.allows("proposals.resolve"));
+        assert!(ToolProfile::Architect.allows("entity.merge_aliases"));
+    }
+
+    #[tokio::test]
+    async fn issue_70_and_72_tools_validate_params_strictly() {
+        let bare = ToolContext::for_test();
+        for bad in [
+            json!({ "chapterNumber": 0 }),
+            json!({ "projection": "INVALID-UPPER" }),
+            json!({ "dryRun": "yes" }),
+        ] {
+            let err = ProjectionRetryFailedTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
+
+        for bad in [
+            json!({}),
+            json!({ "canonicalName": "周守业", "aliasNames": [] }),
+            json!({ "canonicalName": "周守业", "aliasNames": ["周守业"] }),
+            json!({ "canonicalName": "周守业", "aliasNames": ["周执事"], "entityType": "invalid" }),
+        ] {
+            let err = EntityMergeAliasesTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
     }
 }

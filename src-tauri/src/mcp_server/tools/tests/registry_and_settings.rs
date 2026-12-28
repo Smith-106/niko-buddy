@@ -83,6 +83,8 @@ fn registry_contains_expected_tools() {
             "planning.upsert_chronicle",
             "planning.inspect_state_ledger",
             "planning.upsert_character_state",
+            "planning.upsert_emotional_arc",
+            "planning.upsert_resource_ledger",
             "world.inspect",
             "world.upsert_section",
             "world.list_assets",
@@ -149,6 +151,8 @@ fn registry_contains_expected_tools() {
             "projection.rebuild_community_summary",
             "proposals.list",
             "proposals.resolve",
+            "projection.retry_failed",
+            "entity.merge_aliases",
         ]
     );
 }
@@ -686,6 +690,8 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "planning.upsert_storyline",
             "planning.upsert_chronicle",
             "planning.upsert_character_state",
+            "planning.upsert_emotional_arc",
+            "planning.upsert_resource_ledger",
             "world.upsert_section",
             "world.set_genre",
             "character.upsert_aura",
@@ -712,6 +718,8 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "draft.archive",
             "projection.rebuild_community_summary",
             "proposals.resolve",
+            "projection.retry_failed",
+            "entity.merge_aliases",
         ]
     );
     assert_eq!(

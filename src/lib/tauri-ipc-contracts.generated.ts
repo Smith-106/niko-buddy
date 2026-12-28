@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 223 as const
+export const TAURI_IPC_COMMAND_COUNT = 224 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -124,6 +124,7 @@ export const TAURI_IPC_COMMANDS = [
   "mcp_server_copy_token",
   "mcp_server_get_auth_diagnostics",
   "mcp_server_get_autostart_config",
+  "mcp_server_inspect_antigravity_config",
   "mcp_server_rotate_token",
   "mcp_server_set_autostart_config",
   "mcp_server_set_port",
@@ -237,7 +238,7 @@ export const TAURI_IPC_COMMANDS = [
 export type TauriIpcCommandName = (typeof TAURI_IPC_COMMANDS)[number]
 
 // ──────────────────────────────────────────────────────────────────────────
-// Rust Serde DTOs (182 types transitively referenced by IPC commands)
+// Rust Serde DTOs (183 types transitively referenced by IPC commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface AcpAuthMethod {
@@ -396,6 +397,16 @@ export interface AirGapStatus {
   "lockedByEnv": boolean
   "corruptConfigFailClosed": boolean
   "source": string
+}
+
+export interface AntigravityMcpConfigInspection {
+  "exists": boolean
+  "configPath": string
+  "hasSingleEntry": boolean
+  "hasWriterEntry": boolean
+  "hasReviewerEntry": boolean
+  "isDualProfile": boolean
+  "compact"?: boolean
 }
 
 export interface AntigravityMcpConfigWriteResult {
@@ -1781,7 +1792,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (223 commands)
+// Tauri IPC Command Contract Map (224 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1900,6 +1911,7 @@ export interface TauriIpcCommandContracts {
   "mcp_server_copy_token": { args: { "profile"?: string | null }; result: McpTokenStatus }
   "mcp_server_get_auth_diagnostics": { args: Record<string, never>; result: McpAuthDiagnosticsSnapshot }
   "mcp_server_get_autostart_config": { args: Record<string, never>; result: McpAutostartConfigDto }
+  "mcp_server_inspect_antigravity_config": { args: Record<string, never>; result: AntigravityMcpConfigInspection }
   "mcp_server_rotate_token": { args: Record<string, never>; result: McpTokenRotateResult }
   "mcp_server_set_autostart_config": { args: { "enabled": boolean; "scope": string }; result: McpAutostartConfigDto }
   "mcp_server_set_port": { args: { "port": number }; result: McpServerStatus }

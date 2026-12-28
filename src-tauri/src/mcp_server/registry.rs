@@ -57,6 +57,8 @@ const STEWARD_ARCHITECT_WRITES: &[&str] = &[
     "planning.upsert_storyline",
     "planning.upsert_chronicle",
     "planning.upsert_character_state",
+    "planning.upsert_emotional_arc",
+    "planning.upsert_resource_ledger",
     "world.upsert_section",
     "world.set_genre",
     "character.upsert_aura",
@@ -208,7 +210,9 @@ const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
     "workflow.settle_arc",
     "bulk.seed_planning_graph",
     "projection.rebuild_community_summary",
+    "projection.retry_failed",
     "proposals.resolve",
+    "entity.merge_aliases",
     "project.create",
     "project.open",
     "project.switch",
@@ -818,7 +822,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 130, "全量注册表应保持 130 个工具");
+        assert_eq!(reg.len(), 134, "全量注册表应保持 134 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -829,17 +833,17 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 74);
         assert_eq!(full_settings.len(), 77);
-        assert_eq!(full_project.len(), 118);
-        assert_eq!(full_auto.len(), 121);
-        assert_eq!(full_all.len(), 130);
+        assert_eq!(full_project.len(), 122);
+        assert_eq!(full_auto.len(), 125);
+        assert_eq!(full_all.len(), 134);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 71);
-        assert_eq!(writer_proj.len(), 107);
-        assert_eq!(writer_full.len(), 116);
+        assert_eq!(writer_proj.len(), 111);
+        assert_eq!(writer_full.len(), 120);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -932,8 +936,8 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 64);
-        assert_eq!(architect_proj.len(), 94);
-        assert_eq!(architect_full.len(), 98);
+        assert_eq!(architect_proj.len(), 98);
+        assert_eq!(architect_full.len(), 102);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",

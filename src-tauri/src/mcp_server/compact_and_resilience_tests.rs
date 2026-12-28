@@ -88,7 +88,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
-    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 107);
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 111);
     assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 21);
     assert!(
         reduction_pct >= 72.0,
@@ -568,6 +568,7 @@ async fn state_bridge_unloading_fails_fast_and_retries_read_only_after_ready() {
             value: None,
             params: None,
             expected_project_path: Some("/novel".to_string()),
+            timeout: None,
         },
     )
     .await
@@ -622,6 +623,7 @@ async fn state_bridge_unloading_fails_fast_and_retries_read_only_after_ready() {
             value: None,
             params: None,
             expected_project_path: Some("/novel".to_string()),
+            timeout: None,
         },
     )
     .await
@@ -1592,6 +1594,7 @@ async fn mcp_ratchet_covers_poisoned_tokens_debug_helpers_413_delete_and_meta_ed
                 value: None,
                 params: None,
                 expected_project_path: None,
+                timeout: None,
             },
         )
         .await

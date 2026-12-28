@@ -32,17 +32,86 @@ function AntigravityStatusBanners({
   antigravityCopyWarning,
   writeConfigResult,
   writeConfigError,
+  pendingSingleOverwriteConfirm = false,
+  writeConfigBusy = false,
+  onConfirmSingleOverwriteWrite,
+  onCancelSingleOverwriteWrite,
+  onSwitchToDualAndCancelOverwrite,
 }: {
   hasStatus: boolean
   running: boolean
   antigravityCopyWarning: "stopped_and_masked" | "masked" | null
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
+  pendingSingleOverwriteConfirm?: boolean
+  writeConfigBusy?: boolean
+  onConfirmSingleOverwriteWrite?: () => void
+  onCancelSingleOverwriteWrite?: () => void
+  onSwitchToDualAndCancelOverwrite?: () => void
 }) {
   const { t } = useTranslation()
 
   return (
     <>
+      {pendingSingleOverwriteConfirm ? (
+        <div
+          role="alert"
+          data-testid="external-control-single-overwrite-confirm"
+          className="space-y-2 rounded-md border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+        >
+          <p className="leading-relaxed">
+            {t("settings.sections.externalControl.antigravitySingleOverwriteWarning", {
+              defaultValue:
+                "Existing global mcp_config.json uses Dual-profile isolation (including niko-buddy-reviewer). Writing Single server config will remove niko-buddy-reviewer.",
+            })}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {onSwitchToDualAndCancelOverwrite ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={onSwitchToDualAndCancelOverwrite}
+                data-testid="external-control-single-overwrite-switch-dual"
+              >
+                {t("settings.sections.externalControl.antigravitySingleOverwriteSwitchDualBtn", {
+                  defaultValue: "Switch to Dual-profile (Recommended)",
+                })}
+              </Button>
+            ) : null}
+            {onConfirmSingleOverwriteWrite ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                disabled={writeConfigBusy}
+                onClick={onConfirmSingleOverwriteWrite}
+                data-testid="external-control-single-overwrite-proceed"
+              >
+                {t("settings.sections.externalControl.antigravitySingleOverwriteProceedBtn", {
+                  defaultValue: "Overwrite with Single Server",
+                })}
+              </Button>
+            ) : null}
+            {onCancelSingleOverwriteWrite ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={onCancelSingleOverwriteWrite}
+                data-testid="external-control-single-overwrite-cancel"
+              >
+                {t("settings.sections.externalControl.antigravitySingleOverwriteCancelBtn", {
+                  defaultValue: "Cancel",
+                })}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {hasStatus && !running ? (
         <p
           role="status"
@@ -300,6 +369,82 @@ function AntigravityReadScopeAndClientTabs({
   )
 }
 
+function AntigravityModeSelector({
+  antigravityDualProfile,
+  onSelectDualProfile,
+}: {
+  antigravityDualProfile: boolean
+  onSelectDualProfile: (dual: boolean) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="group"
+      aria-label={t("settings.sections.externalControl.antigravityConfigModeLabel", {
+        defaultValue: "Antigravity MCP configuration mode",
+      })}
+      className="flex flex-wrap items-center gap-2 text-xs"
+    >
+      <Button
+        type="button"
+        variant={!antigravityDualProfile ? "secondary" : "outline"}
+        size="sm"
+        aria-pressed={!antigravityDualProfile}
+        className="h-7 px-2.5 text-xs"
+        data-testid="external-control-antigravity-mode-single"
+        onClick={() => onSelectDualProfile(false)}
+      >
+        {t("settings.sections.externalControl.antigravityModeSingle", {
+          defaultValue: "Single server (niko-buddy)",
+        })}
+      </Button>
+      <Button
+        type="button"
+        variant={antigravityDualProfile ? "secondary" : "outline"}
+        size="sm"
+        aria-pressed={antigravityDualProfile}
+        className="h-7 px-2.5 text-xs"
+        data-testid="external-control-antigravity-mode-dual"
+        onClick={() => onSelectDualProfile(true)}
+      >
+        {t("settings.sections.externalControl.antigravityModeDual", {
+          defaultValue: "Recommended: Dual-profile isolation (writer + reviewer)",
+        })}
+      </Button>
+    </div>
+  )
+}
+
+function AntigravityDualProfileBanner({
+  antigravityCompactMode,
+}: {
+  antigravityCompactMode: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-testid="external-control-antigravity-dual-desc"
+      className="flex flex-wrap items-start gap-2 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2 text-xs text-muted-foreground"
+    >
+      <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
+        {antigravityCompactMode
+          ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
+              defaultValue: "writer-sub (21/99) + reviewer (15/69)",
+            })
+          : t("settings.sections.externalControl.antigravityDualBadge", {
+              defaultValue: "writer-sub (99) + reviewer (69)",
+            })}
+      </span>
+      <span className="min-w-0 flex-1 leading-relaxed">
+        {t("settings.sections.externalControl.antigravityDualDesc", {
+          defaultValue:
+            "Registers both niko-buddy-writer (?profile=writer-sub, draft-safe writes) and niko-buddy-reviewer (?profile=reviewer, isolated read-only review + draft.record_review) in global mcp_config.json, matching the niko-buddy-writer plugin handoff protocol. Rotating the Bearer token updates both entries automatically.",
+        })}
+      </span>
+    </div>
+  )
+}
+
 function AntigravityProfileSnippetSection({
   antigravityClientTab = "antigravity",
   antigravityProfile,
@@ -313,11 +458,16 @@ function AntigravityProfileSnippetSection({
   antigravityCopyWarning,
   writeConfigResult,
   writeConfigError,
+  pendingSingleOverwriteConfirm = false,
+  writeConfigBusy = false,
   onSelectClientTab,
   onSelectProfile,
   onSelectDualProfile,
   onToggleCompactMode,
   onSwitchToProjectScope,
+  onConfirmSingleOverwriteWrite,
+  onCancelSingleOverwriteWrite,
+  onSwitchToDualAndCancelOverwrite,
 }: {
   antigravityClientTab?: ExternalMcpClientTab
   antigravityProfile: McpToolProfile
@@ -331,11 +481,16 @@ function AntigravityProfileSnippetSection({
   antigravityCopyWarning: "stopped_and_masked" | "masked" | null
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
+  pendingSingleOverwriteConfirm?: boolean
+  writeConfigBusy?: boolean
   onSelectClientTab?: (tab: ExternalMcpClientTab) => void
   onSelectProfile: (profile: McpToolProfile) => void
   onSelectDualProfile: (dual: boolean) => void
   onToggleCompactMode?: (compact: boolean) => void
   onSwitchToProjectScope?: () => void
+  onConfirmSingleOverwriteWrite?: () => void
+  onCancelSingleOverwriteWrite?: () => void
+  onSwitchToDualAndCancelOverwrite?: () => void
 }) {
   const { t } = useTranslation()
   const needsProjectScope =
@@ -343,66 +498,17 @@ function AntigravityProfileSnippetSection({
 
   return (
     <>
-      <div
-        role="group"
-        aria-label={t("settings.sections.externalControl.antigravityConfigModeLabel", {
-          defaultValue: "Antigravity MCP configuration mode",
-        })}
-        className="flex flex-wrap items-center gap-2 text-xs"
-      >
-        <Button
-          type="button"
-          variant={!antigravityDualProfile ? "secondary" : "outline"}
-          size="sm"
-          aria-pressed={!antigravityDualProfile}
-          className="h-7 px-2.5 text-xs"
-          data-testid="external-control-antigravity-mode-single"
-          onClick={() => onSelectDualProfile(false)}
-        >
-          {t("settings.sections.externalControl.antigravityModeSingle", {
-            defaultValue: "Single server (niko-buddy)",
-          })}
-        </Button>
-        <Button
-          type="button"
-          variant={antigravityDualProfile ? "secondary" : "outline"}
-          size="sm"
-          aria-pressed={antigravityDualProfile}
-          className="h-7 px-2.5 text-xs"
-          data-testid="external-control-antigravity-mode-dual"
-          onClick={() => onSelectDualProfile(true)}
-        >
-          {t("settings.sections.externalControl.antigravityModeDual", {
-            defaultValue: "Recommended: Dual-profile isolation (writer + reviewer)",
-          })}
-        </Button>
-      </div>
+      <AntigravityModeSelector
+        antigravityDualProfile={antigravityDualProfile}
+        onSelectDualProfile={onSelectDualProfile}
+      />
       <AntigravityCompactModeToggle
         antigravityCompactMode={antigravityCompactMode}
         antigravityDualProfile={antigravityDualProfile}
         onToggleCompactMode={onToggleCompactMode}
       />
       {antigravityDualProfile ? (
-        <div
-          data-testid="external-control-antigravity-dual-desc"
-          className="flex flex-wrap items-start gap-2 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2 text-xs text-muted-foreground"
-        >
-          <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
-            {antigravityCompactMode
-              ? t("settings.sections.externalControl.antigravityDualBadgeCompact", {
-                  defaultValue: "writer-sub (21/99) + reviewer (15/69)",
-                })
-              : t("settings.sections.externalControl.antigravityDualBadge", {
-                  defaultValue: "writer-sub (99) + reviewer (69)",
-                })}
-          </span>
-          <span className="min-w-0 flex-1 leading-relaxed">
-            {t("settings.sections.externalControl.antigravityDualDesc", {
-              defaultValue:
-                "Registers both niko-buddy-writer (?profile=writer-sub, draft-safe writes) and niko-buddy-reviewer (?profile=reviewer, isolated read-only review + draft.record_review) in global mcp_config.json, matching the niko-buddy-writer plugin handoff protocol. Rotating the Bearer token updates both entries automatically.",
-            })}
-          </span>
-        </div>
+        <AntigravityDualProfileBanner antigravityCompactMode={antigravityCompactMode} />
       ) : (
         <AntigravitySingleProfileControls
           antigravityProfile={antigravityProfile}
@@ -429,6 +535,11 @@ function AntigravityProfileSnippetSection({
         antigravityCopyWarning={antigravityCopyWarning}
         writeConfigResult={writeConfigResult}
         writeConfigError={writeConfigError}
+        pendingSingleOverwriteConfirm={pendingSingleOverwriteConfirm}
+        writeConfigBusy={writeConfigBusy}
+        onConfirmSingleOverwriteWrite={onConfirmSingleOverwriteWrite}
+        onCancelSingleOverwriteWrite={onCancelSingleOverwriteWrite}
+        onSwitchToDualAndCancelOverwrite={onSwitchToDualAndCancelOverwrite}
       />
       <p className="text-xs text-muted-foreground">
         {t("settings.sections.externalControl.antigravityMcpPathHint", {
@@ -790,6 +901,7 @@ export interface ExternalControlAntigravityCardProps {
   writeConfigBusy: boolean
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
+  pendingSingleOverwriteConfirm?: boolean
   writeProjectConfigBusy?: boolean
   writeProjectConfigResult?: ProjectAntigravityMcpConfigWriteResult | null
   writeProjectConfigError?: string | null
@@ -805,6 +917,9 @@ export interface ExternalControlAntigravityCardProps {
   onToggleCompactMode?: (compact: boolean) => void
   onSwitchToProjectScope?: () => void
   onWriteAntigravityConfig: () => void
+  onConfirmSingleOverwriteWrite?: () => void
+  onCancelSingleOverwriteWrite?: () => void
+  onSwitchToDualAndCancelOverwrite?: () => void
   onWriteProjectAntigravityConfig?: () => void
   onCopyAntigravityConfig: () => void
   onOpenAntigravityAcp: () => void
@@ -922,6 +1037,7 @@ export function ExternalControlAntigravityCard({
   writeConfigBusy,
   writeConfigResult,
   writeConfigError,
+  pendingSingleOverwriteConfirm = false,
   writeProjectConfigBusy = false,
   writeProjectConfigResult = null,
   writeProjectConfigError = null,
@@ -937,6 +1053,9 @@ export function ExternalControlAntigravityCard({
   onToggleCompactMode,
   onSwitchToProjectScope,
   onWriteAntigravityConfig,
+  onConfirmSingleOverwriteWrite,
+  onCancelSingleOverwriteWrite,
+  onSwitchToDualAndCancelOverwrite,
   onWriteProjectAntigravityConfig,
   onCopyAntigravityConfig,
   onOpenAntigravityAcp,
@@ -993,11 +1112,16 @@ export function ExternalControlAntigravityCard({
         antigravityCopyWarning={antigravityCopyWarning}
         writeConfigResult={writeConfigResult}
         writeConfigError={writeConfigError}
+        pendingSingleOverwriteConfirm={pendingSingleOverwriteConfirm}
+        writeConfigBusy={writeConfigBusy}
         onSelectClientTab={onSelectClientTab}
         onSelectProfile={onSelectProfile}
         onSelectDualProfile={onSelectDualProfile}
         onToggleCompactMode={onToggleCompactMode}
         onSwitchToProjectScope={onSwitchToProjectScope}
+        onConfirmSingleOverwriteWrite={onConfirmSingleOverwriteWrite}
+        onCancelSingleOverwriteWrite={onCancelSingleOverwriteWrite}
+        onSwitchToDualAndCancelOverwrite={onSwitchToDualAndCancelOverwrite}
       />
       <ExternalControlWriterPluginRow
         projectPath={projectPath}

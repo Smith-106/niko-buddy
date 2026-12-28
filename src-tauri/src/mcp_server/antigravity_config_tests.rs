@@ -623,3 +623,56 @@ fn w3c4_antigravity_config_enotdir_invalid_utf8_and_header_err() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn issue_71_inspect_antigravity_mcp_config_detects_missing_single_and_dual_without_exposing_tokens() {
+    let home = new_temp_home("inspect-dual");
+    let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+
+    // 1. 文件不存在返回 exists=false 且不报错
+    let missing = inspect_antigravity_mcp_config_at_path(&home, &cfg).expect("missing ok");
+    assert!(!missing.exists);
+    assert!(!missing.is_dual_profile);
+    assert!(!missing.has_reviewer_entry);
+    assert_eq!(missing.compact, None);
+
+    // 2. 双配置 + compact=1 被准确识别且序列化结果绝不含明文 Token
+    let tokens = sample_tokens("secret_inspect_999");
+    write_dual_profile_antigravity_mcp_config_to_path_with_options(
+        &home, &cfg, 45871, &tokens, true,
+    )
+    .expect("write dual");
+    let dual = inspect_antigravity_mcp_config_at_path(&home, &cfg).expect("inspect dual");
+    assert!(dual.exists);
+    assert!(dual.is_dual_profile);
+    assert!(dual.has_writer_entry);
+    assert!(dual.has_reviewer_entry);
+    assert!(!dual.has_single_entry);
+    assert_eq!(dual.compact, Some(true));
+    let serialized = serde_json::to_string(&dual).expect("serialize");
+    for (_, tok) in tokens.entries() {
+        assert!(
+            !serialized.contains(tok),
+            "inspection payload must never leak token"
+        );
+    }
+
+    // 3. 切回单配置 + compact=false 后准确反映
+    write_antigravity_mcp_config_to_path_with_options(
+        &home,
+        &cfg,
+        45871,
+        session::ToolProfile::WriterSub,
+        &tokens,
+        false,
+    )
+    .expect("write single");
+    let single = inspect_antigravity_mcp_config_at_path(&home, &cfg).expect("inspect single");
+    assert!(single.exists);
+    assert!(!single.is_dual_profile);
+    assert!(single.has_single_entry);
+    assert!(!single.has_reviewer_entry);
+    assert_eq!(single.compact, Some(false));
+
+    let _ = std::fs::remove_dir_all(&home);
+}

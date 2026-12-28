@@ -24,6 +24,7 @@ import type {
   ContinuityFinding,
   ReadonlyStore,
 } from "./deterministic-continuity-engine"
+import { resolveCharacterDeathChapter } from "./deterministic-continuity-core-detectors"
 
 // ============================================================================
 // 常量与维度声明
@@ -110,9 +111,12 @@ function detectCausalChain(
   const findings: ContinuityFinding[] = []
   const deadByName = new Map<string, number>()
   for (const ch of store.characters) {
-    const status = ch.status ?? ""
-    const isDead = config.deadCharacterPatterns.some((pat) => status.includes(pat))
-    if (isDead) deadByName.set(ch.characterName, ch.lastUpdatedChapter)
+    const deathCh = resolveCharacterDeathChapter(
+      ch,
+      store.currentChapter,
+      config.deadCharacterPatterns,
+    )
+    if (deathCh !== undefined) deadByName.set(ch.characterName, deathCh)
   }
   for (const ev of store.presenceEvents ?? []) {
     const name = ev.ref.replace(/^character:/, "")

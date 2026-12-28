@@ -285,7 +285,9 @@ impl McpTool for ChapterBatchImportVerifiedTool {
                     )?;
                     let res = ctx
                         .bridge_query(
-                            StateQuery::new("chapter-batch-import-verified").with_params(params),
+                            StateQuery::new("chapter-batch-import-verified")
+                                .with_params(params)
+                                .with_timeout(crate::mcp_server::state_bridge::BATCH_COMMIT_TIMEOUT),
                         )
                         .await;
                     let after_hash = match &res {

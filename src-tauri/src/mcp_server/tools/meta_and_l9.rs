@@ -910,7 +910,72 @@ impl McpTool for SnapshotStageCandidateTool {
             "type": "object",
             "properties": {
                 "chapterNumber": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Positive integer chapter number" },
-                "snapshot": { "type": "object", "description": "Structured ChapterSnapshot JSON object (recommended fields: summary, povCharacter, presentCharacters, characters, events, characterStateChanges, foreshadowingChanges, newCanonFacts, beliefFacts, hypothesisFacts, timelineEvents)" },
+                "snapshot": {
+                    "type": "object",
+                    "description": "Structured ChapterSnapshot JSON object. Populate `characterDetails` (with `arcChange`), `itemDetails` (with `holder` / `previousHolders`), and `knowledgeChanges` to keep EmotionalArcs, ResourceLedger, and CharacterKnowledge projections populated.",
+                    "properties": {
+                        "summary": { "type": "string", "description": "Chapter summary text" },
+                        "povCharacter": { "type": "string", "description": "POV character canonical name" },
+                        "presentCharacters": { "type": "array", "items": { "type": "string" }, "description": "Characters present on-screen in this chapter" },
+                        "characters": { "type": "array", "items": { "type": "string" }, "description": "Character names mentioned or appearing in this chapter" },
+                        "events": { "type": "array", "items": { "type": "string" }, "description": "Key plot events" },
+                        "characterStateChanges": { "type": "array", "items": { "type": "object" }, "description": "Per-character location/status/equipment/ability/vital updates" },
+                        "characterDetails": {
+                            "type": "object",
+                            "description": "Map of characterName -> detail object. Include `arcChange` (string) to feed emotional-arcs.json, plus optional `role`, `traits`, `relationships`.",
+                            "additionalProperties": {
+                                "type": "object",
+                                "properties": {
+                                    "role": { "type": "string" },
+                                    "arcChange": { "type": "string", "description": "Emotional / inner arc shift in this chapter (feeds emotional-arcs.json)" },
+                                    "traits": { "type": "array", "items": { "type": "string" } },
+                                    "relationships": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "additionalProperties": true
+                            }
+                        },
+                        "itemDetails": {
+                            "type": "object",
+                            "description": "Map of itemName -> detail object. Include `holder` (and optional `previousHolders`) to feed resource-ledger.json.",
+                            "additionalProperties": {
+                                "type": "object",
+                                "properties": {
+                                    "holder": { "type": "string", "description": "Current canonical holder name (feeds resource-ledger.json)" },
+                                    "previousHolders": { "type": "array", "items": { "type": "string" } },
+                                    "function": { "type": "string" },
+                                    "description": { "type": "string" }
+                                },
+                                "additionalProperties": true
+                            }
+                        },
+                        "knowledgeChanges": {
+                            "type": "array",
+                            "description": "Per-character epistemic updates (feeds character-knowledge.json).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "character": { "type": "string" },
+                                    "learns": { "type": "array", "items": { "type": "string" } },
+                                    "forgets": { "type": "array", "items": { "type": "string" } },
+                                    "misbelieves": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "required": ["character"],
+                                "additionalProperties": true
+                            }
+                        },
+                        "characterAliases": {
+                            "type": "object",
+                            "description": "Optional alias -> canonical character name map for this chapter",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "foreshadowingChanges": { "type": "array", "items": { "type": "object" }, "description": "Planted/advanced/resolved foreshadowing changes" },
+                        "newCanonFacts": { "type": "array", "items": { "type": "string" } },
+                        "beliefFacts": { "type": "array", "items": { "type": "object" } },
+                        "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
+                        "timelineEvents": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "additionalProperties": true
+                },
                 "sourceDraftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]{1,128}$", "description": "Optional originating draft ID" }
             },
             "required": ["chapterNumber", "snapshot"],

@@ -49,6 +49,10 @@ const READ_RETRY_WAIT_READY_TIMEOUT: Duration = Duration::from_millis(2200);
 /// 无论超时多长都只能等到超时。这是设计上的已知代价（重载即重建监听器），
 /// 不在超时值上调优就能解决的范围内。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 单章重型正式提交 / 投影重建状态桥超时预算（Issue #68：覆盖 50+ 章规模下正文落盘 + 13 项投影 + 图谱/向量同步）。
+pub const HEAVY_COMMIT_TIMEOUT: Duration = Duration::from_secs(90);
+/// 批量正式提交 / 全量导入状态桥超时预算（Issue #68：覆盖多章顺序转正与批导入）。
+pub const BATCH_COMMIT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// 前端状态桥在 `activeProjectPath != expectedProjectPath` 时返回的哨兵错误前缀（跨批次 Contract C）。
 pub(crate) const PROJECT_DRIFT_ERROR_PREFIX: &str = "__MCP_BRIDGE_PROJECT_DRIFT__:";
@@ -94,6 +98,8 @@ pub struct StateQuery {
     pub value: Option<Value>,
     pub params: Option<Value>,
     pub expected_project_path: Option<String>,
+    /// 单次查询的可选超时覆盖（Issue #68：重型提交/重建 op 突破默认 15s 预算）。
+    pub timeout: Option<Duration>,
 }
 
 impl StateQuery {
@@ -142,6 +148,43 @@ impl StateQuery {
     pub fn with_expected_project_path(mut self, path: impl Into<String>) -> Self {
         self.expected_project_path = Some(path.into());
         self
+    }
+
+    /// 显式覆盖本次桥请求的超时预算（Issue #68）。
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// 计算该查询的有效超时预算：显式 `timeout` > 重型 op 分级预算 > `DEFAULT_TIMEOUT`（15s）。
+    pub fn effective_timeout(&self) -> Duration {
+        if let Some(explicit) = self.timeout {
+            return explicit;
+        }
+        let is_batch_param = self.params.as_ref().is_some_and(|p| {
+            p.get("acceptAllReady").and_then(Value::as_bool) == Some(true)
+                || p.get("commitAllStaged").and_then(Value::as_bool) == Some(true)
+                || p.get("draftIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() > 1)
+                || p.get("chapterNumbers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() > 1)
+        });
+        match self.op.as_str() {
+            "chapter-batch-import-verified" | "bulk-seed-planning-graph" => BATCH_COMMIT_TIMEOUT,
+            "draft-accept" | "snapshot-commit" => {
+                if is_batch_param {
+                    BATCH_COMMIT_TIMEOUT
+                } else {
+                    HEAVY_COMMIT_TIMEOUT
+                }
+            }
+            "projection-rebuild-community-summary" | "projection-retry-failed" => {
+                HEAVY_COMMIT_TIMEOUT
+            }
+            _ => DEFAULT_TIMEOUT,
+        }
     }
 
     /// 严格判定该 op 是否 100% 只读无副作用（仅白名单内纯读 op 允许在 WebView 重载后透明重试 1 次）。
@@ -314,8 +357,8 @@ impl StateBridgeState {
         }
     }
 
-    fn timeout(&self) -> Duration {
-        self.timeout.unwrap_or(DEFAULT_TIMEOUT)
+    fn timeout_for(&self, query_timeout: Duration) -> Duration {
+        self.timeout.unwrap_or(query_timeout)
     }
 
     /// 读取当前桥接代际号（监控与单测用）。
@@ -401,12 +444,14 @@ impl StateBridgeState {
         (
             String,
             String,
+            Duration,
             tokio::sync::oneshot::Receiver<BridgeOutcome>,
         ),
         String,
     > {
         let id = uuid::Uuid::new_v4().to_string();
         let op = query.op.clone();
+        let query_timeout = query.effective_timeout();
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut guard = lock_recover(&self.pending);
@@ -439,7 +484,7 @@ impl StateBridgeState {
             return Err(format!("状态桥事件发送失败（op={op}）：{emit_err}"));
         }
         waiter_guard.disarm();
-        Ok((id, op, rx))
+        Ok((id, op, query_timeout, rx))
     }
 
     async fn await_registered_request(
@@ -448,14 +493,15 @@ impl StateBridgeState {
             (
                 String,
                 String,
+                Duration,
                 tokio::sync::oneshot::Receiver<BridgeOutcome>,
             ),
             String,
         >,
     ) -> Result<Value, String> {
-        let (id, op, rx) = prepared?;
+        let (id, op, query_timeout, rx) = prepared?;
         let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id);
-        let timeout = self.timeout();
+        let timeout = self.timeout_for(query_timeout);
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(outcome)) => {
                 // resolve() 已移除待决条目，解除 RAII 守卫避免冗余加锁。

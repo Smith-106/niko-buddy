@@ -273,3 +273,75 @@ async fn dropped_in_flight_request_cleans_up_pending_and_enforces_capacity_cap()
     drop(in_flight);
     assert_eq!(bridge.pending_count(), 0);
 }
+
+#[test]
+fn issue_68_effective_timeout_scales_for_heavy_and_batch_ops_and_respects_overrides() {
+    // 1. 普通查询维持 15s 默认超时
+    assert_eq!(StateQuery::new("get").effective_timeout(), DEFAULT_TIMEOUT);
+    assert_eq!(
+        StateQuery::new("chapter-read").effective_timeout(),
+        DEFAULT_TIMEOUT
+    );
+
+    // 2. 重型单章提交/投影重建自动升档至 90s
+    for op in [
+        "draft-accept",
+        "snapshot-commit",
+        "projection-rebuild-community-summary",
+        "projection-retry-failed",
+    ] {
+        assert_eq!(
+            StateQuery::new(op).effective_timeout(),
+            HEAVY_COMMIT_TIMEOUT,
+            "single {op} must use HEAVY_COMMIT_TIMEOUT"
+        );
+    }
+
+    // 3. 批量提交自动升档至 180s
+    assert_eq!(
+        StateQuery::new("draft-accept")
+            .with_params(json!({ "acceptAllReady": true }))
+            .effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+    assert_eq!(
+        StateQuery::new("draft-accept")
+            .with_params(json!({ "draftIds": ["d1", "d2"] }))
+            .effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+    assert_eq!(
+        StateQuery::new("snapshot-commit")
+            .with_params(json!({ "commitAllStaged": true }))
+            .effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+    assert_eq!(
+        StateQuery::new("snapshot-commit")
+            .with_params(json!({ "chapterNumbers": [1, 2] }))
+            .effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+    assert_eq!(
+        StateQuery::new("chapter-batch-import-verified").effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+    assert_eq!(
+        StateQuery::new("bulk-seed-planning-graph").effective_timeout(),
+        BATCH_COMMIT_TIMEOUT
+    );
+
+    // 4. 显式 with_timeout 覆盖单次查询超时；但 StateBridgeState::with_timeout 测试覆盖优先于单次超时
+    let custom_query = StateQuery::new("draft-accept").with_timeout(Duration::from_secs(42));
+    assert_eq!(custom_query.effective_timeout(), Duration::from_secs(42));
+    let default_bridge = StateBridgeState::new();
+    assert_eq!(
+        default_bridge.timeout_for(custom_query.effective_timeout()),
+        Duration::from_secs(42)
+    );
+    let fast_test_bridge = StateBridgeState::with_timeout(Duration::from_millis(50));
+    assert_eq!(
+        fast_test_bridge.timeout_for(custom_query.effective_timeout()),
+        Duration::from_millis(50)
+    );
+}

@@ -346,3 +346,37 @@ async fn canon_write_tools_validate_payloads_and_canon_core_roundtrips_with_audi
     )
     .expect("audit ok");
 }
+
+#[tokio::test]
+async fn issue_68_draft_accept_failure_records_failed_tail_audit_entry() {
+    let tmp = TempDirGuard::new("draft-fail-audit");
+    let proj = tmp.0.to_string_lossy().to_string();
+    let ctx = ctx_with_mock_bridge(proj.clone(), |op, _params| match op {
+        "draft-accept" => BridgeOutcome {
+            ok: false,
+            value: None,
+            error: Some("前端提交模拟失败".to_string()),
+        },
+        other => BridgeOutcome {
+            ok: false,
+            value: None,
+            error: Some(format!("unexpected op {other}")),
+        },
+    });
+
+    let err = DraftAcceptTool
+        .call(&ctx, &json!({ "draftId": "draft_ch1" }))
+        .await
+        .expect_err("must propagate bridge error");
+    assert!(err.message.contains("前端提交模拟失败"), "{}", err.message);
+
+    let audit_path = tmp
+        .0
+        .join(".novel")
+        .join("audit")
+        .join("external-writes.jsonl");
+    let audit_text = std::fs::read_to_string(&audit_path).expect("audit file written");
+    assert!(audit_text.contains("\"kind\":\"formal_commit_intent\""));
+    assert!(audit_text.contains("\"kind\":\"formal_commit_failed\""));
+    assert!(audit_text.contains("\"tool\":\"draft.accept\""));
+}

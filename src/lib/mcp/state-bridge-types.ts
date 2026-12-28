@@ -93,7 +93,9 @@ export type StateOp =
   | "draft-archive"
   | "snapshot-commit"
   | "entity-upsert"
+  | "entity-merge-aliases"
   | "projection-rebuild-community-summary"
+  | "projection-retry-failed"
   | "proposals-list"
   | "proposals-resolve"
   | "bulk-seed-planning-graph"
@@ -334,7 +336,9 @@ export interface StateBridgeDeps {
   draftArchive?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotCommit?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   entityUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  entityMergeAliases?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   projectionRebuildCommunitySummary?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  projectionRetryFailed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   proposalsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   proposalsResolve?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   bulkSeedPlanningGraph?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

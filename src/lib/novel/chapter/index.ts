@@ -58,6 +58,13 @@ export {
 } from "./chapter-ingest-mapreduce"
 export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"
 export { rebuildFromCommittedSnapshotStaged } from "./chapter-ingest-fold-registry"
+export { retryFailedProjections } from "./projection-retry"
+export type {
+  RetryFailedProjectionItem,
+  RetryFailedProjectionsDeps,
+  RetryFailedProjectionsOptions,
+  RetryFailedProjectionsResult,
+} from "./projection-retry"
 export {
   buildL9DebtTargetedDirective,
   computeSixDimL9Snapshot,

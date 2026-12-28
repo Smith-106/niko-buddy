@@ -317,9 +317,21 @@ fn blocked_l9_and_staging_guidance(
             &["ops.status_dashboard", "canon.query", "audit.longform_health"],
             "Community summary projection rebuild is disabled in the read-only reviewer profile. Inspect projectionHealth via ops.status_dashboard and hand off rebuilds to writer-sub or architect.",
         )),
+        "projection.retry_failed" => Some((
+            &["ops.status_dashboard", "audit.longform_health"],
+            "Retrying failed projections is disabled in the read-only reviewer profile. Inspect projectionHealth via ops.status_dashboard and hand off retries to writer-sub or architect.",
+        )),
         "proposals.resolve" => Some((
             &["proposals.list", "ops.status_dashboard", "review.follow_up_queue"],
             "Resolving or pruning post-accept proposals is disabled in the read-only reviewer profile. Inspect pending proposals via proposals.list and hand off mutations to writer-sub or architect.",
+        )),
+        "entity.merge_aliases" => Some((
+            &["character.read", "world.inspect", "canon.query"],
+            "Merging entity alias pages is disabled in the read-only reviewer profile. Inspect entities via character.read/world.inspect/canon.query and hand off merges to writer-sub or architect.",
+        )),
+        "planning.upsert_emotional_arc" | "planning.upsert_resource_ledger" => Some((
+            &["planning.inspect_state_ledger", "ops.status_dashboard"],
+            "Writing emotional arcs or resource ledger entries is disabled in the read-only reviewer profile. Inspect state via planning.inspect_state_ledger and hand off writes to writer-sub or architect.",
         )),
         "chapter.batch_import_verified" => Some(match profile {
             ToolProfile::Reviewer => (

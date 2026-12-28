@@ -44,6 +44,7 @@ export {
 import {
   cleanupSupersededEntityFiles,
   preserveManualCharacterOverlay,
+  preserveManualEmotionalArcOverlay,
   preserveManualForeshadowingOverlay,
   preserveManualResourceLedgerOverlay,
   preserveManualSubplotOverlay,
@@ -684,6 +685,7 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       applyEmotionalArcsToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveEmotionalArcs,
+    preserveManualOverlay: preserveManualEmotionalArcOverlay,
   }),
   resource_ledger: storeEntry("resource-ledger.json", {
     load: loadResourceLedger,

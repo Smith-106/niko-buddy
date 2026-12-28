@@ -82,6 +82,47 @@ function assertValidSnapshotObject(raw: unknown): Record<string, unknown> {
   return obj
 }
 
+function hasNonEmptyNestedString(
+  mapRaw: unknown,
+  field: string,
+): boolean {
+  if (!mapRaw || typeof mapRaw !== "object" || Array.isArray(mapRaw)) return false
+  return Object.values(mapRaw as Record<string, unknown>).some((detail) => {
+    if (!detail || typeof detail !== "object" || Array.isArray(detail)) return false
+    const value = (detail as Record<string, unknown>)[field]
+    return typeof value === "string" && value.trim().length > 0
+  })
+}
+
+function collectSnapshotAssetHints(normalizedSnapshot: Record<string, unknown>): string[] {
+  const hints: string[] = []
+  if (!hasNonEmptyNestedString(normalizedSnapshot.characterDetails, "arcChange")) {
+    hints.push(
+      "未包含 `characterDetails.<角色>.arcChange`：提交后 `emotional-arcs.json` 不会新增本章情感弧线（亦可通过 `planning.upsert_emotional_arc` 补录）。",
+    )
+  }
+  if (!hasNonEmptyNestedString(normalizedSnapshot.itemDetails, "holder")) {
+    hints.push(
+      "未包含 `itemDetails.<物品>.holder`：提交后 `resource-ledger.json` 不会记录本章物品归属（亦可通过 `planning.upsert_resource_ledger` 补录）。",
+    )
+  }
+  const knowledgeRaw = normalizedSnapshot.knowledgeChanges
+  const hasKnowledgeChanges =
+    Array.isArray(knowledgeRaw)
+    && knowledgeRaw.some(
+      (entry) =>
+        Boolean(entry && typeof entry === "object" && !Array.isArray(entry))
+        && typeof (entry as Record<string, unknown>).character === "string"
+        && ((entry as Record<string, unknown>).character as string).trim().length > 0,
+    )
+  if (!hasKnowledgeChanges) {
+    hints.push(
+      "未包含 `knowledgeChanges`：提交后 `character-knowledge.json` 不会更新本章角色认知变化（含 learns/forgets/misbelieves）。",
+    )
+  }
+  return hints
+}
+
 /** 校验并原子暂存 `ChapterSnapshot` 候选 JSON 到 `.novel/staging/snapshots/ch-<N>.json`。 */
 export async function runSnapshotStageCandidate(
   projectPath: string,
@@ -128,6 +169,7 @@ export async function runSnapshotStageCandidate(
       "snapshot 缺少 `povCharacter`（非阻断建议）：补充视角角色与 `presentCharacters` 可提升 `canon.facts_known_by` 归因与记忆完整度。",
     )
   }
+  const assetHints = collectSnapshotAssetHints(normalizedSnapshot)
   return {
     staged: true,
     chapterNumber,
@@ -136,6 +178,7 @@ export async function runSnapshotStageCandidate(
     stagedAt: envelope.stagedAt,
     formalMemoryMutated: false,
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(assetHints.length > 0 ? { assetHints } : {}),
     nextAction:
       "请在 Niko Buddy 草稿抽屉或记忆中心点击该暂存候选进行只读预览，确认后通过 commitPreparedChapterIngest 入库正式记忆。",
   }

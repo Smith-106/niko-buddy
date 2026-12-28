@@ -140,4 +140,63 @@ describe("deterministic-continuity-extended-detectors (full 8-detector branch co
     )
     expect(noErase).toEqual([])
   })
+
+  it("Issue #67: respects isAlive/deathChapter and disambiguates transitive/idiom phrases containing 死", () => {
+    const singleCharConfig = {
+      deadCharacterPatterns: ["死", "亡", "殒", "逝", "毙"],
+    } as ContinuityEngineConfig
+
+    const store = makeStore({
+      currentChapter: 49,
+      characters: [
+        // 真实复现场景 1：显式 isAlive: true 且 status 含「逼死」「死守」
+        {
+          characterName: "晏无瑕",
+          isAlive: true,
+          status: "逼死温伯衡后死守禁档暗阁",
+          lastUpdatedChapter: 48,
+        } as never,
+        // 真实复现场景 2：显式 isAlive: true 且 status 含「钉死」
+        {
+          characterName: "陆清筹",
+          isAlive: true,
+          status: "留驻公署钉死晏无瑕十日",
+          lastUpdatedChapter: 48,
+        } as never,
+        // 缺省 isAlive 但 status 为主动/固定复合词，不得误判死亡
+        {
+          characterName: "沈三",
+          status: "死咬线索不放，逼死对手并守住死角",
+          lastUpdatedChapter: 48,
+        } as never,
+        // 显式 isAlive: false + deathChapter，即使 status 不含「死」也必须判死并用 deathChapter
+        {
+          characterName: "温伯衡",
+          isAlive: false,
+          deathChapter: 47,
+          status: "退场",
+          lastUpdatedChapter: 48,
+        } as never,
+        // 缺省 isAlive 但为被动语态「被逼死」，仍应正确判死
+        {
+          characterName: "赵四",
+          status: "于牢中被逼死",
+          lastUpdatedChapter: 46,
+        } as never,
+      ],
+      presenceEvents: [
+        { ref: "character:晏无瑕", chapter: 49, location: "禁档暗阁" } as never,
+        { ref: "character:陆清筹", chapter: 49, location: "公署" } as never,
+        { ref: "character:沈三", chapter: 49, location: "长街" } as never,
+        { ref: "character:温伯衡", chapter: 49, location: "义庄" } as never,
+        { ref: "character:赵四", chapter: 49, location: "公堂" } as never,
+      ],
+    })
+
+    const findings = runExtendedContinuityDetectors(store, singleCharConfig)
+    const deadFindings = findings.filter((f) => f.taxonomyDimId === "causal_chain" && f.type === "dead_character_state")
+    expect(deadFindings.map((f) => f.ref).sort()).toEqual(["character:温伯衡", "character:赵四"])
+    const wenFinding = deadFindings.find((f) => f.ref === "character:温伯衡")
+    expect(wenFinding?.evidence).toContain("deadAtCh=47")
+  })
 })

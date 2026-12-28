@@ -35,6 +35,10 @@ import {
   handleInspectVolumeProductionKit,
   handleReconcileDoubleEntryLedger,
 } from "./main-control-steward-planning-wave-c"
+import {
+  handleUpsertEmotionalArc,
+  handleUpsertResourceLedger,
+} from "./main-control-steward-planning-ledgers"
 
 export const PLANNING_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardRiskTier>> = Object.freeze({
   list_scene_beats: "read",
@@ -48,6 +52,8 @@ export const PLANNING_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardRiskTi
   delete_chronicle_event: "hard_confirm",
   inspect_state_ledger: "read",
   upsert_character_state: "routine_write",
+  upsert_emotional_arc: "routine_write",
+  upsert_resource_ledger: "routine_write",
   inspect_foreshadowing_board: "read",
   inspect_volume_production_kit: "read",
   reconcile_double_entry_ledger: "read",
@@ -1006,6 +1012,10 @@ export function createPlanningStudioTool(
             return await handleInspectStateLedger(projectPath, params)
           case "upsert_character_state":
             return await handleUpsertCharacterState(projectPath, params, deps)
+          case "upsert_emotional_arc":
+            return await handleUpsertEmotionalArc(projectPath, params, deps)
+          case "upsert_resource_ledger":
+            return await handleUpsertResourceLedger(projectPath, params, deps)
           case "inspect_foreshadowing_board":
             return await handleInspectForeshadowingBoard(projectPath)
           case "inspect_volume_production_kit":
