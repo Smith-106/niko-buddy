@@ -692,7 +692,7 @@ impl McpTool for PlanningInspectStateLedgerTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only: inspect character states, cultivation realms, and item/resource ledger from .novel/character-states.json and .novel/resource-ledger.json."
+        "[Deprecated: prefer character.inspect_states] Read-only: inspect character states, cultivation realms, and item/resource ledger from .novel/character-states.json and .novel/resource-ledger.json."
     }
 
     fn input_schema(&self) -> Value {

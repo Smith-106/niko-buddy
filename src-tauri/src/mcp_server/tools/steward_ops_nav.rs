@@ -84,7 +84,7 @@ impl McpTool for OpsWorkbenchOverviewTool {
     }
 
     fn description(&self) -> &'static str {
-        "Zero-LLM read-only: inspect workbench progress overview (active project, chapters, drafts, session status, and steward jobs)."
+        "[Deprecated: prefer ops.status_dashboard] Zero-LLM read-only: inspect workbench progress overview (active project, chapters, drafts, session status, and steward jobs)."
     }
 
     fn input_schema(&self) -> Value {

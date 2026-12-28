@@ -1,5 +1,6 @@
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { withProjectLock } from "../novel-locks"
 import { canonicalizeForHash, createAtomicJsonStore, type FoldContext } from "../projection-store"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
@@ -297,46 +298,49 @@ export async function migrateEncounterMatrixV1ToV2(
   projectPath: string,
   opts?: { dryRun?: boolean },
 ): Promise<EncounterMatrixMigrationResult> {
-  const filePath = `${normalizePath(projectPath)}/.novel/encounter-matrix.json`
-  let raw: string
-  try {
-    raw = await readFile(filePath)
-  } catch (err) {
-    if (await isMissingFile(filePath, err)) {
-      return {
-        migrated: false,
-        previousFormatVersion: "missing",
-        bytesBefore: 0,
-        bytesAfter: 0,
-        edgeCount: 0,
-        sceneCount: 0,
-        overrideCount: 0,
-        customEdgeCount: 0,
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/encounter-matrix.json`
+  return withProjectLock(`encounter-matrix:${pp}`, async () => {
+    let raw: string
+    try {
+      raw = await readFile(filePath)
+    } catch (err) {
+      if (await isMissingFile(filePath, err)) {
+        return {
+          migrated: false,
+          previousFormatVersion: "missing",
+          bytesBefore: 0,
+          bytesAfter: 0,
+          edgeCount: 0,
+          sceneCount: 0,
+          overrideCount: 0,
+          customEdgeCount: 0,
+        }
       }
+      throw err
     }
-    throw err
-  }
-  const bytesBefore = new TextEncoder().encode(raw).length
-  const parsed = JSON.parse(raw) as Record<string, unknown>
-  const previousFormatVersion: 1 | 2 = parsed.formatVersion === 2 ? 2 : 1
-  const decoded = decodeEncounterMatrixCompact(parsed)
-  const encoded = encodeEncounterMatrixCompact(decoded) as unknown as EncounterMatrixWireV2
-  const compactJson = JSON.stringify(encoded)
-  const bytesAfter = new TextEncoder().encode(compactJson).length
-  const needsWrite = previousFormatVersion === 1 || raw.trim() !== compactJson
-  if (needsWrite && !opts?.dryRun) {
-    await store.save(projectPath, decoded)
-  }
-  return {
-    migrated: needsWrite,
-    previousFormatVersion,
-    bytesBefore,
-    bytesAfter: needsWrite ? bytesAfter : bytesBefore,
-    edgeCount: decoded.edges.length,
-    sceneCount: encoded.chapterScenes.length,
-    overrideCount: encoded.edgeOverrides?.length ?? 0,
-    customEdgeCount: encoded.customEdges.length,
-  }
+    const bytesBefore = new TextEncoder().encode(raw).length
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const previousFormatVersion: 1 | 2 = parsed.formatVersion === 2 ? 2 : 1
+    const decoded = decodeEncounterMatrixCompact(parsed)
+    const encoded = encodeEncounterMatrixCompact(decoded) as unknown as EncounterMatrixWireV2
+    const compactJson = JSON.stringify(encoded)
+    const bytesAfter = new TextEncoder().encode(compactJson).length
+    const needsWrite = previousFormatVersion === 1 || raw.trim() !== compactJson
+    if (needsWrite && !opts?.dryRun) {
+      await store.save(projectPath, decoded)
+    }
+    return {
+      migrated: needsWrite,
+      previousFormatVersion,
+      bytesBefore,
+      bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+      edgeCount: decoded.edges.length,
+      sceneCount: encoded.chapterScenes.length,
+      overrideCount: encoded.edgeOverrides?.length ?? 0,
+      customEdgeCount: encoded.customEdges.length,
+    }
+  })
 }
 
 /** Issue #91 / #98 维护压缩入口（委托给幂等 `migrateEncounterMatrixV1ToV2`）。 */

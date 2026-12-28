@@ -6,7 +6,14 @@
  * mechanical-gate-helpers.ts — `gate.check_mechanical` 纯位置/排序辅助、sha256 计算与叹号拆分评估。
  */
 
-import type { BookRules } from "@/lib/novel/canon"
+import {
+  evaluateDeclarativeInvariants,
+  INVARIANTS_FILE,
+  normalizeDeclarativeInvariantsConfig,
+  type BookRules,
+} from "@/lib/novel/canon"
+import { normalizePath } from "@/lib/path-utils"
+import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
 import {
   analyzeExclamationSplit,
   analyzeParagraphRhythm,
@@ -165,4 +172,45 @@ export function evaluateMechanicalWaveCGates(
     })
   }
   return { paragraphRhythm, textHygiene }
+}
+
+/** 严格只读加载并评估 `.novel/invariants.json` 声明式数值/边界/冷却/禁词不变量（Issue #101）。 */
+export async function loadAndEvaluateDeclarativeInvariants(
+  projectPath: string,
+  body: string,
+  chapterNumber: number | undefined,
+  readFileText: (path: string) => Promise<string>,
+): Promise<{ reviewResults: NovelReviewResult[]; loadError?: string }> {
+  const filePath = `${normalizePath(projectPath)}/${INVARIANTS_FILE}`
+  let raw: string
+  try {
+    raw = await readFileText(filePath)
+  } catch (err) {
+    if (isFileNotFoundError(err)) return { reviewResults: [] }
+    return { reviewResults: [], loadError: toErrorMessage(err) }
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    const config = normalizeDeclarativeInvariantsConfig(parsed)
+    const report = evaluateDeclarativeInvariants({
+      chapterNumber: chapterNumber ?? 1,
+      text: body,
+      config,
+    })
+    return {
+      reviewResults: report.findings.map((finding) => ({
+        severity: finding.severity === "P0" ? "error" : "warning",
+        type: "consistency_mechanical",
+        message: `[不变量 ${finding.ruleId}] ${finding.message}`,
+        evidence: finding.evidence ?? finding.ruleId,
+        relatedMemory: INVARIANTS_FILE,
+        suggestion:
+          finding.severity === "P0"
+            ? "违反项目声明式硬不变量（守恒/单调/冷却/章节区间禁词），请修正正文或显式记录变更"
+            : "触发声明式不变量提示，请核对章节设定与数值一致性",
+      })),
+    }
+  } catch (err) {
+    return { reviewResults: [], loadError: toErrorMessage(err) }
+  }
 }

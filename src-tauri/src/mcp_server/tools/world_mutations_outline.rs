@@ -517,7 +517,7 @@ impl crate::mcp_server::registry::McpTool for DirectorUpsertWorldTool {
     }
 
     fn description(&self) -> &'static str {
-        "Zero-LLM upsert/merge/replace of .novel/world-blueprint.json (13 world layers + crossRefs). Optionally derives layers from wiki/entities/* and/or deterministically fills missing required layers (axioms, background, geography, cultures, conflicts). Requires Project scope; never mutates formal chapters."
+        "[Deprecated: prefer world.upsert_section] Zero-LLM upsert/merge/replace of .novel/world-blueprint.json (13 world layers + crossRefs). Optionally derives layers from wiki/entities/* and/or deterministically fills missing required layers (axioms, background, geography, cultures, conflicts). Requires Project scope; never mutates formal chapters."
     }
 
     fn input_schema(&self) -> Value {

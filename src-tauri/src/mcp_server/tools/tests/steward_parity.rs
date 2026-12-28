@@ -56,8 +56,8 @@ const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
 #[test]
 fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 138);
-    assert_eq!(reg.privileged_tools().len(), 63);
+    assert_eq!(reg.len(), 146);
+    assert_eq!(reg.privileged_tools().len(), 66);
 
     for ref_tool in ["reference.inspect_pack", "reference.search_pack"] {
         assert_eq!(
@@ -130,7 +130,15 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
             "{name} 必须列入 privileged_tools"
         );
         assert!(ToolProfile::FullLegacy.allows(name));
-        assert!(ToolProfile::WriterSub.allows(name));
+        if name == "ui.navigate" {
+            // Issue #99: ui.navigate 收敛至 FullLegacy，不再暴露给 WriterSub / Architect
+            assert!(
+                !ToolProfile::WriterSub.allows(name),
+                "WriterSub 不得再暴露 {name}"
+            );
+        } else {
+            assert!(ToolProfile::WriterSub.allows(name));
+        }
         assert!(
             !ToolProfile::Reviewer.allows(name),
             "Reviewer 必须物理隔离写/导航工具 {name}"
@@ -144,7 +152,7 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         }
     }
 
-    // 4. Architect 边界：放行规划/世界/灵魂/导航，隐藏去 AI 规则写与整书导出。
+    // 4. Architect 边界：放行规划/世界/灵魂，隐藏 UI 导航、去 AI 规则写与整书导出。
     for arch_allowed in [
         "planning.upsert_scene_beat",
         "planning.upsert_storyline",
@@ -154,7 +162,6 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
         "world.set_genre",
         "character.upsert_aura",
         "character.set_aura_binding",
-        "ui.navigate",
         "review.analyze_impact",
     ] {
         assert!(
@@ -162,7 +169,7 @@ fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
             "Architect 应放行 {arch_allowed}"
         );
     }
-    for arch_denied in ["review.update_anti_ai_rule", "ops.export_book"] {
+    for arch_denied in ["ui.navigate", "review.update_anti_ai_rule", "ops.export_book"] {
         assert!(
             !ToolProfile::Architect.allows(arch_denied),
             "Architect 必须隔离 {arch_denied}"

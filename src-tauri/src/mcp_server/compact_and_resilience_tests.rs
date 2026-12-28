@@ -88,8 +88,8 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
-    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 115);
-    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 121);
+    assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 24);
     assert!(
         reduction_pct >= 72.0,
         "WriterSub compact wire reduction must be >= 72%, got {reduction_pct:.1}% ({compact_bytes} vs {full_bytes} bytes)"
@@ -129,7 +129,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         crate::mcp_server::session::ToolNamingStyle::Dot,
         ToolExposureMode::Compact,
     );
-    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 22);
+    assert_eq!(arch_compact["tools"].as_array().unwrap().len(), 24);
 
     let full_legacy_compact = reg.list_for_style_and_mode(
         SessionScope::Full,
@@ -143,7 +143,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
         .iter()
         .filter_map(|v| v["name"].as_str())
         .collect();
-    assert_eq!(full_legacy_names.len(), 29);
+    assert_eq!(full_legacy_names.len(), 32);
     assert!(full_legacy_names.contains(&"pipeline.run_chapter"));
     assert!(full_legacy_names.contains(&"pipeline.status"));
     assert!(full_legacy_names.contains(&"gate.run"));
@@ -387,7 +387,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .unwrap()
         .to_string();
 
-    // Compact tools/list returns 21 underscore-named tools on antigravity-client session
+    // Compact tools/list returns 24 underscore-named tools on antigravity-client session
     let list_resp: Value = client
         .post(&base_url)
         .bearer_auth(&new_tokens.writer_sub)
@@ -401,7 +401,7 @@ async fn bucketed_rate_limiter_isolates_external_401_from_acp_channel_and_grace_
         .json()
         .await
         .expect("json");
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 24);
 
     // tools_describe honors negotiated Underscore naming style & points to tools_invoke
     let desc_resp: Value = client

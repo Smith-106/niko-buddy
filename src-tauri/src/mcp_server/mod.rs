@@ -40,6 +40,7 @@ pub mod session;
 pub(crate) mod session_persistence;
 pub mod startup_config;
 pub mod state_bridge;
+pub mod state_bridge_direct_read;
 mod token_overlay;
 pub mod tools;
 pub mod trusted_workspaces;
@@ -501,7 +502,16 @@ async fn handle_tools_call(
             Some(Arc::clone(&state.trusted_workspaces)),
         )
         .with_tool_naming(tool_naming);
-    match tool.call(&ctx, args).await {
+    let normalized_args_owned = if tools::may_contain_canonical_alias_key(args) {
+        Some(tools::normalize_canonical_param_aliases(
+            &tool.input_schema(),
+            args,
+        ))
+    } else {
+        None
+    };
+    let effective_args = normalized_args_owned.as_ref().unwrap_or(args);
+    match tool.call(&ctx, effective_args).await {
         Ok(mut value) => {
             rewrite_tool_result_names(&mut value, &state.registry, tool_naming);
             ok_response(id, tool_result(&value))

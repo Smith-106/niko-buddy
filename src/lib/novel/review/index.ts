@@ -129,3 +129,26 @@ export type {
   DoubleEntryReconciliationReport,
   DoubleEntryVolumeInput,
 } from "./double-entry-ledger-validator"
+export {
+  DEFAULT_MACRO_FATIGUE_WINDOW,
+  ENDING_HOOK_CATEGORIES,
+  MAX_COOLDOWN_BLACKLIST_ITEMS,
+  analyzeMacroFatigue,
+  formatMacroFatiguePromptDigest,
+  inferEndingHookCategory,
+  scanProjectMacroFatigue,
+} from "./macro-fatigue-radar"
+export type {
+  CooldownBlacklistItem,
+  EndingHookCategory,
+  MacroFatigueChapterInput,
+  MacroFatigueHookAnalysis,
+  MacroFatigueOptions,
+  MacroFatigueReport,
+  MacroFatigueRiskLevel,
+  OpeningClicheCategory,
+  OpeningClicheEntry,
+  PhraseSpikeEntry,
+  RecentHookEntry,
+  ScanProjectMacroFatigueOptions,
+} from "./macro-fatigue-radar"

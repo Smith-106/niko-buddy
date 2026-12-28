@@ -24,7 +24,7 @@ import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, t
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type ExclamationSplitAnalysis, type ParagraphRhythmReport, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TextHygieneReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
 import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
-import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
+import { buildLineStartOffsets, computeMechanicalGateBodySha256, countLiteralOccurrences, countNonWhitespaceCodePoints, evaluateMechanicalExclamationSplit, evaluateMechanicalWaveCGates, isHighSurrogate, isLowSurrogate, loadAndEvaluateDeclarativeInvariants, offsetToLineColumn, pinpointTierRank, priorityRank, severityRank } from "./mechanical-gate-helpers"
 import {
   createDefaultStore,
   getAvoidWords,
@@ -618,7 +618,7 @@ async function loadMechanicalGateInputs(
       ? loadCharacterStates(input.projectPath)
       : undefined
   // 并发执行所有只读 I/O（零磁盘写）；非 ENOENT/损坏错误一律记为 P0 阻断项（DEF-W2-012）。
-  const [continuityResults, bookRulesLoad, worldBlueprintLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
+  const [continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
     await Promise.all([
       sharedCharStorePromise
         ? runContinuityMechanicalPreflight(input.projectPath, chapterNumber, {
@@ -634,6 +634,7 @@ async function loadMechanicalGateInputs(
           }),
       loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       loadWorldBlueprintReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
+      loadAndEvaluateDeclarativeInvariants(input.projectPath, body, chapterNumber, deps.readFileText),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
         : (sharedCharStorePromise
@@ -662,8 +663,9 @@ async function loadMechanicalGateInputs(
     ])
   if (bookRulesLoad.loadError) loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
   if (worldBlueprintLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界观蓝图文件", ".novel/world-blueprint.json", worldBlueprintLoad.loadError))
+  if (invariantsLoad.loadError) loadFailures.push(makeMechanicalLoadError("声明式不变量文件", ".novel/invariants.json", invariantsLoad.loadError))
   if (tieredDeAiLoad.loadError) loadFailures.push(makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError))
-  return { continuityResults, bookRulesLoad, worldBlueprintLoad, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
+  return { continuityResults, bookRulesLoad, worldBlueprintLoad, invariantsReviewResults: invariantsLoad.reviewResults, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
 }
 
 function collectMechanicalP0Issues(
@@ -1113,7 +1115,7 @@ export async function runMechanicalGateForMcp(
     depsOverrides?.runContinuityPreflight === undefined && depsOverrides?.loadCharacterNames === undefined
   const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps, shareDefaultCharStore)
   const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
-    inputs.continuityResults, inputs.bookRulesLoad, inputs.worldBlueprintLoad.blueprint, options.chapterNumber, options.body, inputs.characterNames, inputs.loadFailures,
+    inputs.continuityResults, inputs.bookRulesLoad, inputs.worldBlueprintLoad.blueprint, options.chapterNumber, options.body, inputs.characterNames, [...inputs.loadFailures, ...inputs.invariantsReviewResults],
   )
   // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 ─────
   const p1ReviewResults: NovelReviewResult[] = []

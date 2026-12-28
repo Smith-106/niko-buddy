@@ -1,0 +1,315 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.mock("@/commands/fs", () => ({
+  createDirectory: vi.fn(async () => {}),
+  readFile: vi.fn(async () => ""),
+  writeFileAtomic: vi.fn(async () => {}),
+}))
+
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { logger } from "@/lib/utils"
+import {
+  INVARIANTS_FILE,
+  INVARIANTS_SCHEMA_VERSION,
+  createEmptyInvariantsConfig,
+  evaluateDeclarativeInvariants,
+  invariantsFilePath,
+  loadDeclarativeInvariants,
+  parseChineseOrArabicNumber,
+  saveDeclarativeInvariants,
+  upsertDeclarativeInvariants,
+  type DeclarativeInvariantsConfig,
+} from "./declarative-invariants"
+
+const createDirectoryMock = vi.mocked(createDirectory)
+const readFileMock = vi.mocked(readFile)
+const writeFileAtomicMock = vi.mocked(writeFileAtomic)
+
+describe("declarative-invariants", () => {
+  beforeEach(() => {
+    createDirectoryMock.mockReset().mockResolvedValue(undefined)
+    readFileMock.mockReset().mockResolvedValue("")
+    writeFileAtomicMock.mockReset().mockResolvedValue(undefined)
+  })
+
+  describe("parseChineseOrArabicNumber", () => {
+    it("解析阿拉伯数字（千分位逗号、小数、正负号、中文量级后缀）", () => {
+      expect(parseChineseOrArabicNumber("3920")).toBe(3920)
+      expect(parseChineseOrArabicNumber("3,920")).toBe(3920)
+      expect(parseChineseOrArabicNumber("12,345.67")).toBe(12345.67)
+      expect(parseChineseOrArabicNumber("-50")).toBe(-50)
+      expect(parseChineseOrArabicNumber("+12")).toBe(12)
+      expect(parseChineseOrArabicNumber("3.5万")).toBe(35000)
+      expect(parseChineseOrArabicNumber("2千")).toBe(2000)
+      expect(parseChineseOrArabicNumber("1.2亿")).toBe(120_000_000)
+    })
+
+    it("解析常见中文数字与零占位、小数与负数", () => {
+      expect(parseChineseOrArabicNumber("零")).toBe(0)
+      expect(parseChineseOrArabicNumber("十")).toBe(10)
+      expect(parseChineseOrArabicNumber("十一")).toBe(11)
+      expect(parseChineseOrArabicNumber("二十一")).toBe(21)
+      expect(parseChineseOrArabicNumber("一百零八")).toBe(108)
+      expect(parseChineseOrArabicNumber("一千零二十")).toBe(1020)
+      expect(parseChineseOrArabicNumber("三千九百二十")).toBe(3920)
+      expect(parseChineseOrArabicNumber("三万零五十")).toBe(30050)
+      expect(parseChineseOrArabicNumber("十二万三千四百五十六")).toBe(123456)
+      expect(parseChineseOrArabicNumber("三千九")).toBe(3900)
+      expect(parseChineseOrArabicNumber("两百")).toBe(200)
+      expect(parseChineseOrArabicNumber("三点五")).toBe(3.5)
+      expect(parseChineseOrArabicNumber("负五十")).toBe(-50)
+    })
+
+    it("非法输入返回 null", () => {
+      expect(parseChineseOrArabicNumber("")).toBeNull()
+      expect(parseChineseOrArabicNumber("   ")).toBeNull()
+      expect(parseChineseOrArabicNumber("abc")).toBeNull()
+      expect(parseChineseOrArabicNumber("三千abc")).toBeNull()
+      expect(parseChineseOrArabicNumber("点五")).toBeNull()
+      expect(parseChineseOrArabicNumber("三点五点二")).toBeNull()
+      expect(parseChineseOrArabicNumber("负")).toBeNull()
+    })
+  })
+
+  describe("存储读写与原子 upsert", () => {
+    it("ENOENT 返回空配置且不抛错", async () => {
+      const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => {})
+      readFileMock.mockRejectedValueOnce(new Error("ENOENT: no such file or directory"))
+
+      const cfg = await loadDeclarativeInvariants("C:\\Books\\Demo")
+      expect(cfg).toEqual(createEmptyInvariantsConfig())
+      expect(INVARIANTS_FILE).toBe(".novel/invariants.json")
+      expect(invariantsFilePath("C:\\Books\\Demo\\")).toBe("C:/Books/Demo/.novel/invariants.json")
+      expect(infoSpy).toHaveBeenCalled()
+      infoSpy.mockRestore()
+    })
+
+    it("损坏 JSON 记录 logger.warn 并降级为空配置", async () => {
+      const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+      readFileMock.mockResolvedValueOnce("{corrupt json")
+
+      const cfg = await loadDeclarativeInvariants("/books/demo")
+      expect(cfg.schemaVersion).toBe(INVARIANTS_SCHEMA_VERSION)
+      expect(cfg.conservationRules).toEqual([])
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      warnSpy.mockRestore()
+    })
+
+    it("saveDeclarativeInvariants 原子写盘并自动建目录", async () => {
+      const cfg: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig("2026-12-28T00:00:00.000Z"),
+        cooldownRules: [
+          { id: "cd-1", name: "禁术冷却", triggerName: "焚血剑意", minIntervalChapters: 5, lastUsedChapter: 10 },
+        ],
+      }
+      await saveDeclarativeInvariants("/books/demo", cfg)
+      expect(createDirectoryMock).toHaveBeenCalledWith("/books/demo/.novel")
+      expect(writeFileAtomicMock).toHaveBeenCalledTimes(1)
+      const [path, payload] = writeFileAtomicMock.mock.calls[0]!
+      expect(path).toBe("/books/demo/.novel/invariants.json")
+      const parsed = JSON.parse(payload) as DeclarativeInvariantsConfig
+      expect(parsed.cooldownRules).toHaveLength(1)
+      expect(parsed.cooldownRules[0]!.id).toBe("cd-1")
+    })
+
+    it("upsertDeclarativeInvariants 支持按 id 合并与全量替换并拒绝非法 patch", async () => {
+      const initial: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig("2026-12-28T00:00:00.000Z"),
+        cooldownRules: [
+          { id: "cd-1", name: "旧冷却", triggerName: "雷遁", minIntervalChapters: 3 },
+          { id: "cd-2", name: "保留冷却", triggerName: "冰封", minIntervalChapters: 4 },
+        ],
+      }
+      readFileMock.mockResolvedValueOnce(JSON.stringify(initial))
+
+      const merged = await upsertDeclarativeInvariants(
+        "/books/demo",
+        {
+          cooldownRules: [{ id: "cd-1", name: "新冷却", triggerName: "雷遁", minIntervalChapters: 6 }],
+        },
+        { merge: true, now: "2026-12-28T01:00:00.000Z" },
+      )
+      expect(merged.cooldownRules).toHaveLength(2)
+      expect(merged.cooldownRules[0]!.minIntervalChapters).toBe(6)
+      expect(merged.cooldownRules[1]!.id).toBe("cd-2")
+
+      const replaced = await upsertDeclarativeInvariants(
+        "/books/demo",
+        {
+          cooldownRules: [{ id: "cd-3", name: "唯一冷却", triggerName: "剑阵", minIntervalChapters: 8 }],
+        },
+        { merge: false, now: "2026-12-28T02:00:00.000Z" },
+      )
+      expect(replaced.cooldownRules).toHaveLength(1)
+      expect(replaced.cooldownRules[0]!.id).toBe("cd-3")
+
+      await expect(
+        upsertDeclarativeInvariants("/books/demo", {
+          cooldownRules: [{ id: "", name: "坏规则", triggerName: "x", minIntervalChapters: 0 }],
+        }),
+      ).rejects.toThrow(/failed validation/)
+    })
+  })
+
+  describe("evaluateDeclarativeInvariants", () => {
+    it("守恒规则：三项之和等于 3920 通过，偏差或单项超限触发 P0", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        conservationRules: [
+          {
+            id: "cons-households",
+            name: "两村户数守恒",
+            terms: [
+              { key: "东山户", aliases: ["东山"], unit: "户" },
+              { key: "桥西已签", aliases: ["已签"], unit: "户" },
+              { key: "桥西未签", aliases: ["未签"], unit: "户" },
+            ],
+            expectedTotal: 3920,
+            tolerance: 0,
+          },
+        ],
+      }
+
+      const passReport = evaluateDeclarativeInvariants({
+        chapterNumber: 12,
+        text: "账房核对完毕：东山户一千八百二十户，桥西已签 1,200 户，桥西未签九百户。",
+        config,
+      })
+      expect(passReport.passed).toBe(true)
+      expect(passReport.blockingCount).toBe(0)
+      expect(passReport.extractedMetrics).toEqual({ 东山户: 1820, 桥西已签: 1200, 桥西未签: 900 })
+
+      const mismatchReport = evaluateDeclarativeInvariants({
+        chapterNumber: 12,
+        text: "账房核对完毕：东山户 1,820 户，桥西已签 1,300 户，桥西未签 900 户。",
+        config,
+      })
+      expect(mismatchReport.passed).toBe(false)
+      expect(mismatchReport.blockingCount).toBe(1)
+      expect(mismatchReport.findings[0]!.kind).toBe("conservation")
+      expect(mismatchReport.findings[0]!.lineNumber).toBe(1)
+
+      const overflowReport = evaluateDeclarativeInvariants({
+        chapterNumber: 12,
+        text: "斥候误报：东山户共计四千零一十户。",
+        config,
+      })
+      expect(overflowReport.passed).toBe(false)
+      expect(overflowReport.findings[0]!.kind).toBe("conservation")
+      expect(overflowReport.findings[0]!.evidence).toContain("4010")
+    })
+
+    it("单调性与上下界规则：校验单调不减、上限 <= 3、下限 >= 0 及反向槽位表述", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        monotonicBoundRules: [
+          { id: "mono-dao", name: "永久道行不减", metricKey: "永久道行", aliases: ["道行"], unit: "年", monotonic: "non_decreasing" },
+          { id: "bound-slots", name: "激活槽位上限", metricKey: "同时激活槽位", aliases: ["槽位"], max: 3 },
+          { id: "bound-silver", name: "现银不为负", metricKey: "现银结余", aliases: ["现银"], unit: "两", min: 0 },
+        ],
+      }
+
+      const badReport = evaluateDeclarativeInvariants({
+        chapterNumber: 18,
+        text: [
+          "他内视丹田，永久道行跌回八十年。",
+          "识海里强行亮起四个槽位，灵力几乎崩散。",
+          "翻开账本一看，现银结余：-50两。",
+        ].join("\n"),
+        config,
+        priorMetricValues: { 永久道行: 100 },
+      })
+
+      expect(badReport.passed).toBe(false)
+      expect(badReport.blockingCount).toBe(3)
+      expect(badReport.findings.map((f) => f.kind)).toEqual(["monotonic", "bounds", "bounds"])
+      expect(badReport.findings.map((f) => f.lineNumber)).toEqual([1, 2, 3])
+      expect(badReport.extractedMetrics).toEqual({ 永久道行: 80, 同时激活槽位: 4, 现银结余: -50 })
+
+      const okReport = evaluateDeclarativeInvariants({
+        chapterNumber: 19,
+        text: "永久道行已达一百二十年，同时激活槽位：3个，现银结余 240 两。现银的事一点没提。",
+        config,
+        priorMetricValues: { 永久道行: 100 },
+      })
+      expect(okReport.passed).toBe(true)
+      expect(okReport.extractedMetrics).toEqual({ 永久道行: 120, 同时激活槽位: 3, 现银结余: 240 })
+    })
+
+    it("冷却规则：间隔不足触发 P0，达到最小间隔放行并记录 detectedTriggers", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        cooldownRules: [
+          { id: "cd-sword", name: "太初剑匣冷却", triggerName: "太初剑匣", aliases: ["剑匣全开"], minIntervalChapters: 5, lastUsedChapter: 10 },
+        ],
+      }
+
+      const tooSoon = evaluateDeclarativeInvariants({
+        chapterNumber: 13,
+        text: "危急关头，他不得不再度令剑匣全开。",
+        config,
+      })
+      expect(tooSoon.passed).toBe(false)
+      expect(tooSoon.detectedTriggers).toEqual(["太初剑匣"])
+      expect(tooSoon.findings[0]!.kind).toBe("cooldown")
+      expect(tooSoon.findings[0]!.lineNumber).toBe(1)
+
+      const cooledDown = evaluateDeclarativeInvariants({
+        chapterNumber: 15,
+        text: "五章休养之后，太初剑匣终于恢复灵韵。",
+        config,
+        priorTriggerChapters: { 太初剑匣: 10 },
+      })
+      expect(cooledDown.passed).toBe(true)
+      expect(cooledDown.detectedTriggers).toEqual(["太初剑匣"])
+    })
+
+    it("分章节禁词与拉丁字母校验：支持章节范围、allowList 豁免与精确行号", () => {
+      const config: DeclarativeInvariantsConfig = {
+        ...createEmptyInvariantsConfig(),
+        chapterRangeProhibitions: [
+          {
+            id: "prohibit-early-scifi",
+            name: "前112章禁科幻词与拉丁字母",
+            chapterRange: [1, 112],
+            forbiddenTerms: ["量子", "人工智能", "基因"],
+            forbidLatinLetters: true,
+            allowList: ["OK", "基因堂"],
+            severity: "P0",
+          },
+          {
+            id: "prohibit-warn",
+            name: "提示级禁词",
+            chapterRange: [1, 112],
+            forbiddenTerms: ["系统面板"],
+            severity: "P1",
+          },
+        ],
+      }
+
+      const text = [
+        "第一行很正常，路过基因堂与 OK 标记都应豁免。",
+        "第二行却突然提到量子跃迁。",
+        "第三行不小心混入了 CPU 与系统面板。",
+      ].join("\n")
+
+      const inRange = evaluateDeclarativeInvariants({ chapterNumber: 50, text, config })
+      expect(inRange.passed).toBe(false)
+      expect(inRange.blockingCount).toBe(2)
+      expect(inRange.warningCount).toBe(1)
+      expect(inRange.findings.map((f) => ({ line: f.lineNumber, sev: f.severity }))).toEqual([
+        { line: 2, sev: "P0" },
+        { line: 3, sev: "P0" },
+        { line: 3, sev: "P1" },
+      ])
+
+      const outOfRange = evaluateDeclarativeInvariants({ chapterNumber: 120, text, config })
+      expect(outOfRange.passed).toBe(true)
+      expect(outOfRange.findings).toEqual([])
+    })
+  })
+})

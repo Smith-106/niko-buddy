@@ -237,9 +237,16 @@ impl ToolContext {
     ) -> Result<Value, ToolError> {
         let emitter = match self.event_emitter() {
             Ok(e) => e,
-            Err(e) => return native_read_offload::fallback_ctx(self, &query, e, false).await,
+            Err(e) => {
+                return crate::mcp_server::state_bridge_direct_read::fallback_ctx(
+                    self, &query, e, false,
+                )
+                .await
+            }
         };
-        let fallback_query = if native_read_offload::supports_native_read_offload(&query.op) {
+        let fallback_query = if native_read_offload::supports_native_read_offload(&query.op)
+            || crate::mcp_server::state_bridge_direct_read::supports_native_direct_read(&query)
+        {
             Some(query.clone())
         } else {
             None
@@ -253,7 +260,10 @@ impl ToolContext {
         match self.bridge_query_with_dyn(query, &mut send_dyn).await {
             Ok(val) => Ok(val),
             Err(e) => match fallback_query {
-                Some(q) => native_read_offload::fallback_ctx(self, &q, e, true).await,
+                Some(q) => {
+                    crate::mcp_server::state_bridge_direct_read::fallback_ctx(self, &q, e, true)
+                        .await
+                }
                 None => Err(e),
             },
         }

@@ -722,6 +722,7 @@ fn bootstrap_novel_status(root: &Path) -> Result<(), String> {
             "overall": "pending"
         },
         "evidence_refs": [],
+        // 保留：前端 composition-root.ts / canon-backfill.ts 消费该字段以跳过新项目的冗余启动回填
         "canon_migration": "dual"
     });
     let serialized = serde_json::to_string_pretty(&status)

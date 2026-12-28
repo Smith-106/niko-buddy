@@ -16,7 +16,7 @@ impl crate::mcp_server::registry::McpTool for ProjectStateTool {
     }
 
     fn description(&self) -> &'static str {
-        "Current project path plus the read-only projection of .novel/status.json (session status, current chapter, decision gates). Errors if no project is open."
+        "[Deprecated: prefer ops.status_dashboard] Current project path plus the read-only projection of .novel/status.json (session status, current chapter, decision gates). Errors if no project is open."
     }
 
     fn input_schema(&self) -> Value {

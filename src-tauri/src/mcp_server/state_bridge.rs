@@ -180,9 +180,9 @@ impl StateQuery {
                     HEAVY_COMMIT_TIMEOUT
                 }
             }
-            "projection-rebuild-community-summary" | "projection-retry-failed" => {
-                HEAVY_COMMIT_TIMEOUT
-            }
+            "projection-rebuild-community-summary"
+            | "projection-retry-failed"
+            | "chapter_commit_bundle" => HEAVY_COMMIT_TIMEOUT,
             _ => DEFAULT_TIMEOUT,
         }
     }
@@ -235,6 +235,11 @@ impl StateQuery {
                 | "knowledge-read"
                 | "web-search"
                 | "web-read-page"
+                | "gate_check_secrecy_locks"
+                | "review_macro_fatigue_scan"
+                | "audit_pacing_cadence"
+                | "batch_prepare_volume_pack"
+                | "review_compare_revisions"
         )
     }
 }
@@ -566,7 +571,7 @@ pub async fn request_with_emitter(
         }
     };
 
-    match attempt_once(query.clone()).await {
+    let outcome = match attempt_once(query.clone()).await {
         Ok(val) => Ok(val),
         Err(err) if can_retry_read && err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX) => {
             if bridge.unloading.load(Ordering::Acquire) {
@@ -575,7 +580,31 @@ pub async fn request_with_emitter(
                     let _ = tokio::time::timeout(READ_RETRY_WAIT_READY_TIMEOUT, notified).await;
                 }
             }
-            attempt_once(query).await
+            attempt_once(query.clone()).await
+        }
+        Err(err) => Err(err),
+    };
+
+    match outcome {
+        Ok(val) => Ok(val),
+        Err(err)
+            if super::state_bridge_direct_read::is_bridge_fallback_error(&err)
+                && super::state_bridge_direct_read::supports_native_direct_read(&query) =>
+        {
+            let q_clone = query.clone();
+            let fallback = tokio::task::spawn_blocking(move || {
+                super::state_bridge_direct_read::try_native_direct_read(
+                    q_clone.expected_project_path.as_deref(),
+                    &q_clone,
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+            match fallback {
+                Some(Ok(val)) => Ok(val),
+                _ => Err(err),
+            }
         }
         Err(err) => Err(err),
     }

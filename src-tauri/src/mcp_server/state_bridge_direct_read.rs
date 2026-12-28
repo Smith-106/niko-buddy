@@ -1,0 +1,781 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+//! WebView2 休眠/节流或桥接不可用时的 Rust 原生直读降级通道（Issue #99）。
+//!
+//! 覆盖 3 类高频零 LLM 纯只读操作：
+//! - `chapter_read` / `chapter-read`：直读 `<project>/QM/chapters`、`wiki/chapters` 或 `chapters`；
+//! - `knowledge_search` / `knowledge-search`：跨 `QM/` 或 `wiki/`（及 `sources/`）Markdown 大小写不敏感子串检索；
+//! - `ops_status_dashboard` / `project_state` / `project-state` / `steward-ops-read(inspect_status_dashboard)`：
+//!   读取 `.novel/status.json` 并统计正式章、快照与草稿数量，返回带 `"fallback": "rust_native_direct_read"` 的降级摘要。
+//!
+//! 安全边界：严格校验项目根合法性、防 `..` 路径遍历、拒绝符号链接/重解析点与越界逃逸，并在运行时尊重 `fs_scope`。
+
+use std::cmp::Ordering;
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::agent_gate_policy::{
+    assert_no_symlink_in_ancestors, metadata_is_symlink_or_reparse_point, strip_path_under_root,
+};
+use crate::fs_scope;
+use crate::mcp_server::state_bridge::{
+    StateQuery, PROJECT_DRIFT_ERROR_PREFIX, STATE_BRIDGE_RELOAD_ERROR_PREFIX,
+};
+use crate::mcp_server::trusted_workspaces::clean_existing_dir_forward;
+
+const DEFAULT_CHAPTER_LIMIT: u64 = 200;
+const MAX_CHAPTER_LIMIT: u64 = 2_000;
+const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_KB_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_KB_SCAN_FILES: usize = 2_000;
+const MAX_KB_SCAN_DEPTH: usize = 12;
+const DEFAULT_KB_TOP_K: usize = 10;
+const MAX_KB_TOP_K: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectReadOp {
+    ChapterRead,
+    KnowledgeSearch,
+    StatusSummary,
+}
+
+fn classify_direct_read_op(query: &StateQuery) -> Option<DirectReadOp> {
+    match query.op.as_str() {
+        "chapter_read" | "chapter-read" => Some(DirectReadOp::ChapterRead),
+        "knowledge_search" | "knowledge-search" => Some(DirectReadOp::KnowledgeSearch),
+        "ops_status_dashboard" | "ops-status-dashboard" | "project_state" | "project-state" => {
+            Some(DirectReadOp::StatusSummary)
+        }
+        "steward-ops-read"
+            if query
+                .params
+                .as_ref()
+                .and_then(|p| p.get("action"))
+                .and_then(Value::as_str)
+                == Some("inspect_status_dashboard") =>
+        {
+            Some(DirectReadOp::StatusSummary)
+        }
+        _ => None,
+    }
+}
+
+/// 判定查询是否属于原生直读降级支持的纯只读操作。
+pub fn supports_native_direct_read(query: &StateQuery) -> bool {
+    classify_direct_read_op(query).is_some()
+}
+
+/// 判定状态桥失败是否属于 WebView2 超时/休眠/重载/不可用类故障（严禁在项目漂移或业务错误上降级）。
+pub fn is_bridge_fallback_error(err: &str) -> bool {
+    if err.starts_with(PROJECT_DRIFT_ERROR_PREFIX) || err.contains("SESSION_PROJECT_MISMATCH") {
+        return false;
+    }
+    err.starts_with(STATE_BRIDGE_RELOAD_ERROR_PREFIX)
+        || err.contains("状态桥不可用")
+        || err.contains("状态桥事件发送失败")
+        || err.contains("状态桥请求被丢弃")
+        || err.contains("状态桥超时")
+        || err.contains("超时")
+        || err.contains("应用句柄未就绪")
+        || err.to_ascii_lowercase().contains("timeout")
+}
+
+/// 尝试对支持的只读操作执行零 WebView2 的 Rust 原生直读降级。
+///
+/// 返回 `None` 表示该 op 不支持降级或当前无法解析任何有效项目根目录（调用方保留原始错误）。
+pub fn try_native_direct_read(
+    project_root: Option<&str>,
+    query: &StateQuery,
+) -> Option<Result<Value, String>> {
+    let op = classify_direct_read_op(query)?;
+    let resolved_root = resolve_candidate_root(project_root, query)?;
+    Some(execute_direct_read(&resolved_root, op, query))
+}
+
+/// `ToolContext::bridge_query` 统一只读降级入口：优先走 `native_read_offload`，未覆盖时回退至本模块直读通道。
+pub(crate) async fn fallback_ctx(
+    ctx: &crate::mcp_server::tools::ToolContext,
+    query: &StateQuery,
+    original_err: crate::mcp_server::registry::ToolError,
+    check_bridge_error: bool,
+) -> Result<Value, crate::mcp_server::registry::ToolError> {
+    let err = match crate::mcp_server::native_read_offload::fallback_ctx(
+        ctx,
+        query,
+        original_err,
+        check_bridge_error,
+    )
+    .await
+    {
+        Ok(val) => return Ok(val),
+        Err(e) => e,
+    };
+    if check_bridge_error
+        && (err.code != crate::mcp_server::protocol::INTERNAL_ERROR
+            || !is_bridge_fallback_error(&err.message))
+    {
+        return Err(err);
+    }
+    if !supports_native_direct_read(query) {
+        return Err(err);
+    }
+    let bound = ctx
+        .session_id
+        .as_deref()
+        .zip(ctx.sessions.as_deref())
+        .and_then(|(sid, s)| s.bound_project_of(sid));
+    let q_clone = query.clone();
+    let fallback = tokio::task::spawn_blocking(move || {
+        try_native_direct_read(bound.as_deref(), &q_clone)
+    })
+    .await
+    .ok()
+    .flatten();
+    match fallback {
+        Some(Ok(val)) => Ok(val),
+        _ => Err(err),
+    }
+}
+
+fn resolve_candidate_root(explicit: Option<&str>, query: &StateQuery) -> Option<String> {
+    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(p.to_string());
+    }
+    if let Some(p) = query
+        .expected_project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(p.to_string());
+    }
+    crate::agent_gate::active_gate_project_root_cached()
+        .map(|cached| cached.stripped_canon.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+}
+
+struct VerifiedRoot {
+    canon_root: PathBuf,
+    normalized_path: String,
+    enforce_fs_scope: bool,
+}
+
+fn verify_project_root(raw_root: &str) -> Result<VerifiedRoot, String> {
+    let normalized = clean_existing_dir_forward(raw_root)?;
+    let raw_path = Path::new(&normalized);
+    if fs_scope::get_app_dirs().is_some() {
+        fs_scope::validate_project_root(raw_path)?;
+    }
+    let canon_root =
+        fs::canonicalize(raw_path).map_err(|e| format!("无法规范化项目目录 '{normalized}': {e}"))?;
+    let enforce_fs_scope = fs_scope::get_app_dirs().is_some();
+    Ok(VerifiedRoot {
+        canon_root,
+        normalized_path: normalized.trim_end_matches('/').to_string(),
+        enforce_fs_scope,
+    })
+}
+
+fn inspect_contained(
+    root: &VerifiedRoot,
+    target: &Path,
+    check_ancestors: bool,
+    reject_symlink: bool,
+) -> Result<Option<(fs::Metadata, PathBuf)>, String> {
+    if check_ancestors {
+        assert_no_symlink_in_ancestors(&root.canon_root, target)?;
+    }
+    let meta = match fs::symlink_metadata(target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("无法检查路径 '{}': {e}", target.display())),
+    };
+    if metadata_is_symlink_or_reparse_point(&meta) {
+        if reject_symlink {
+            return Err(format!("拒绝符号链接或重解析点：'{}'", target.display()));
+        }
+        return Ok(None);
+    }
+    let canon = fs::canonicalize(target)
+        .map_err(|e| format!("无法规范化路径 '{}': {e}", target.display()))?;
+    if strip_path_under_root(&root.canon_root, &canon).is_none() {
+        return Err(format!("路径越出项目根边界：'{}'", target.display()));
+    }
+    if root.enforce_fs_scope {
+        fs_scope::assert_path(&canon, fs_scope::Access::Read)?;
+    }
+    Ok(Some((meta, canon)))
+}
+
+fn read_contained_utf8(
+    root: &VerifiedRoot,
+    target: &Path,
+    max_bytes: u64,
+) -> Result<Option<String>, String> {
+    let Some((meta, canon)) = inspect_contained(root, target, true, true)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(format!("目标路径不是常规文件：'{}'", target.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("文件超过原生直读上限：'{}'", target.display()));
+    }
+    let file =
+        fs::File::open(&canon).map_err(|e| format!("打开文件失败 '{}': {e}", target.display()))?;
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取文件失败 '{}': {e}", target.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("文件超过原生直读上限：'{}'", target.display()));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| format!("文件不是合法 UTF-8 文本：'{}'", target.display()))
+}
+
+fn execute_direct_read(
+    raw_root: &str,
+    op: DirectReadOp,
+    query: &StateQuery,
+) -> Result<Value, String> {
+    let root = verify_project_root(raw_root)?;
+    match op {
+        DirectReadOp::ChapterRead => direct_chapter_read(&root, query),
+        DirectReadOp::KnowledgeSearch => direct_knowledge_search(&root, query),
+        DirectReadOp::StatusSummary => direct_status_summary(&root),
+    }
+}
+
+// ── 1. chapter_read ──────────────────────────────────────────────────────────
+
+struct ChapterItem {
+    name: String,
+    rel_path: String,
+    disk_path: PathBuf,
+}
+
+fn is_non_formal_chapter_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    name.starts_with('.')
+        || !lower.ends_with(".md")
+        || lower.ends_with("-去ai味稿.md")
+        || lower.ends_with(".draft.md")
+        || lower.ends_with(".tmp")
+}
+
+fn chapter_num_key(name: &str) -> u128 {
+    let Some(start) = name.bytes().position(|b| b.is_ascii_digit()) else {
+        return u128::MAX;
+    };
+    let len = name.as_bytes()[start..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    name[start..start + len]
+        .parse::<u128>()
+        .unwrap_or(u128::MAX)
+}
+
+fn find_chapters_dir(root: &VerifiedRoot) -> Result<Option<(PathBuf, String)>, String> {
+    for rel in ["QM/chapters", "wiki/chapters", "chapters"] {
+        let dir = root.canon_root.join(rel);
+        if let Some((meta, canon)) = inspect_contained(root, &dir, true, true)? {
+            if meta.is_dir() {
+                return Ok(Some((canon, rel.to_string())));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn list_formal_chapters(root: &VerifiedRoot) -> Result<(Option<PathBuf>, Vec<ChapterItem>), String> {
+    let Some((dir, rel_dir)) = find_chapters_dir(root)? else {
+        return Ok((None, Vec::new()));
+    };
+    let rd = fs::read_dir(&dir).map_err(|e| format!("读取章节目录失败 '{}': {e}", dir.display()))?;
+    let mut items = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_non_formal_chapter_name(&name) {
+            continue;
+        }
+        let Some((meta, canon)) = inspect_contained(root, &entry.path(), false, false)? else {
+            continue;
+        };
+        if meta.is_file() {
+            items.push(ChapterItem {
+                rel_path: format!("{}/{rel_dir}/{name}", root.normalized_path),
+                name,
+                disk_path: canon,
+            });
+        }
+    }
+    items.sort_by(|a, b| {
+        chapter_num_key(&a.name)
+            .cmp(&chapter_num_key(&b.name))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok((Some(dir), items))
+}
+
+fn extract_chapter_selector(query: &StateQuery) -> Result<String, String> {
+    if let Some(p) = query.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(p.to_string());
+    }
+    if let Some(params) = query.params.as_ref().and_then(Value::as_object) {
+        if let Some(p) = params
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(p.to_string());
+        }
+        for key in ["chapterNumber", "chapter"] {
+            if let Some(v) = params.get(key) {
+                if let Some(n) = v.as_u64() {
+                    return Ok(n.to_string());
+                }
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    return Ok(s.to_string());
+                }
+            }
+        }
+    }
+    Err("chapter_read 缺少章节序号或文件名（path / chapterNumber）".to_string())
+}
+
+fn direct_chapter_read(root: &VerifiedRoot, query: &StateQuery) -> Result<Value, String> {
+    let selector = extract_chapter_selector(query)?;
+    if selector.contains(['/', '\\'])
+        || selector.contains("..")
+        || selector.chars().any(char::is_control)
+    {
+        return Err(format!("非法章节选择器：{selector}"));
+    }
+    let (dir_opt, chapters) = list_formal_chapters(root)?;
+    if let Some(dir) = dir_opt.as_deref() {
+        let direct = dir.join(&selector);
+        if fs::symlink_metadata(&direct)
+            .is_ok_and(|m| metadata_is_symlink_or_reparse_point(&m))
+        {
+            return Err(format!("拒绝符号链接或重解析点：'{}'", direct.display()));
+        }
+    }
+    if chapters.is_empty() {
+        return Err(format!("项目下没有正式章节文件：{}", root.normalized_path));
+    }
+    let chosen = if selector.bytes().all(|b| b.is_ascii_digit()) {
+        let num = selector
+            .parse::<usize>()
+            .map_err(|_| format!("章节序号越界：{selector}"))?;
+        chapters
+            .iter()
+            .find(|c| chapter_num_key(&c.name) == num as u128)
+            .or_else(|| (1..=chapters.len()).contains(&num).then(|| &chapters[num - 1]))
+            .ok_or_else(|| format!("章节序号越界：{num}（当前共 {} 章）", chapters.len()))?
+    } else {
+        chapters
+            .iter()
+            .find(|c| c.name == selector || c.name.strip_suffix(".md") == Some(selector.as_str()))
+            .ok_or_else(|| format!("找不到章节文件：{selector}"))?
+    };
+
+    let content = read_contained_utf8(root, &chosen.disk_path, MAX_DIRECT_READ_BYTES)?
+        .ok_or_else(|| format!("找不到章节文件：{}", chosen.name))?;
+    let offset = query.offset.unwrap_or(0);
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_CHAPTER_LIMIT)
+        .clamp(1, MAX_CHAPTER_LIMIT);
+    let lines: Vec<&str> = content
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let total_lines = lines.len();
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total_lines);
+    let end = total_lines.min(start.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX)));
+    Ok(json!({
+        "fallback": "rust_native_direct_read",
+        "projectPath": root.normalized_path,
+        "name": chosen.name,
+        "path": chosen.rel_path,
+        "offset": offset,
+        "limit": limit,
+        "totalLines": total_lines,
+        "truncated": end < total_lines,
+        "content": lines[start..end].join("\n"),
+    }))
+}
+
+// ── 2. knowledge_search ──────────────────────────────────────────────────────
+
+struct KbHit {
+    rel_path: String,
+    matches: usize,
+    snippet: String,
+}
+
+fn extract_snippet(text: &str, query_lower: &str) -> String {
+    let lower = text.to_lowercase();
+    let Some(byte_pos) = lower.find(query_lower) else {
+        return text.chars().take(160).collect();
+    };
+    let char_pos = lower[..byte_pos].chars().count();
+    let start_char = char_pos.saturating_sub(40);
+    text.chars()
+        .skip(start_char)
+        .take(180)
+        .collect::<String>()
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+fn collect_md_files(
+    root: &VerifiedRoot,
+    dir: &Path,
+    rel_dir: &str,
+    depth: usize,
+    remaining: &mut usize,
+    out: &mut Vec<(String, PathBuf)>,
+) {
+    if depth > MAX_KB_SCAN_DEPTH || *remaining == 0 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(bool, String, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Ok(Some((meta, canon))) = inspect_contained(root, &entry.path(), false, false) {
+            entries.push((meta.is_dir(), name, canon));
+        }
+    }
+    entries.sort_by(|a, b| a.1.cmp(&b.1));
+    for (is_dir, name, canon) in entries {
+        if *remaining == 0 {
+            break;
+        }
+        let child_rel = format!("{rel_dir}/{name}");
+        if is_dir {
+            collect_md_files(root, &canon, &child_rel, depth + 1, remaining, out);
+        } else if name.to_ascii_lowercase().ends_with(".md") {
+            *remaining -= 1;
+            out.push((child_rel, canon));
+        }
+    }
+}
+
+fn direct_knowledge_search(root: &VerifiedRoot, query: &StateQuery) -> Result<Value, String> {
+    let params = query
+        .params
+        .as_ref()
+        .and_then(Value::as_object)
+        .ok_or_else(|| "knowledge_search 缺少 params".to_string())?;
+    let raw_query = params
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "knowledge_search 缺少非空 `query`".to_string())?;
+    let top_k = params
+        .get("topK")
+        .or_else(|| params.get("limit"))
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, MAX_KB_TOP_K))
+        .unwrap_or(DEFAULT_KB_TOP_K);
+    let path_prefix = params
+        .get("pathPrefix")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().replace('\\', "/").trim_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref p) = path_prefix {
+        if p.contains("..") || p.starts_with('/') || p.chars().any(char::is_control) {
+            return Err(format!("knowledge_search 的 `pathPrefix` 非法：{p}"));
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut remaining = MAX_KB_SCAN_FILES;
+    for dir_name in ["QM", "wiki", "sources"] {
+        let dir = root.canon_root.join(dir_name);
+        if let Ok(Some((meta, canon))) = inspect_contained(root, &dir, true, true) {
+            if meta.is_dir() {
+                collect_md_files(root, &canon, dir_name, 0, &mut remaining, &mut files);
+                if dir_name == "QM" {
+                    // 优先使用真实磁盘内容根，若 QM 已存在且 wiki 不存在自然跳过 wiki。
+                }
+            }
+        }
+    }
+
+    let needle = raw_query.to_lowercase();
+    let mut hits: Vec<KbHit> = Vec::new();
+    for (rel_path, disk_path) in files {
+        if let Some(ref prefix) = path_prefix {
+            if rel_path != *prefix && !rel_path.starts_with(&format!("{prefix}/")) {
+                continue;
+            }
+        }
+        let Ok(Some(text)) = read_contained_utf8(root, &disk_path, MAX_KB_FILE_BYTES) else {
+            continue;
+        };
+        let lower = text.to_lowercase();
+        let count = lower.matches(&needle).count();
+        if count > 0 {
+            hits.push(KbHit {
+                rel_path,
+                matches: count,
+                snippet: extract_snippet(&text, &needle),
+            });
+        }
+    }
+    hits.sort_by(|a, b| match b.matches.cmp(&a.matches) {
+        Ordering::Equal => a.rel_path.cmp(&b.rel_path),
+        other => other,
+    });
+    let total_matches = hits.len();
+    let results: Vec<Value> = hits
+        .into_iter()
+        .take(top_k)
+        .map(|h| {
+            json!({
+                "path": h.rel_path,
+                "relativePath": h.rel_path,
+                "matches": h.matches,
+                "snippet": h.snippet,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "fallback": "rust_native_direct_read",
+        "projectPath": root.normalized_path,
+        "query": raw_query,
+        "totalMatches": total_matches,
+        "results": results,
+    }))
+}
+
+// ── 3. ops_status_dashboard / project_state ──────────────────────────────────
+
+fn count_dir_files_with_ext(root: &VerifiedRoot, rel_dir: &str, exts: &[&str]) -> usize {
+    let dir = root.canon_root.join(rel_dir);
+    let Ok(Some((meta, canon))) = inspect_contained(root, &dir, true, false) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(rd) = fs::read_dir(&canon) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            !name.starts_with('.')
+                && exts.iter().any(|ext| name.ends_with(ext))
+                && entry.file_type().is_ok_and(|ft| ft.is_file())
+        })
+        .count()
+}
+
+fn direct_status_summary(root: &VerifiedRoot) -> Result<Value, String> {
+    let status_path = root.canon_root.join(".novel").join("status.json");
+    let (status_val, status_error) =
+        match read_contained_utf8(root, &status_path, MAX_DIRECT_READ_BYTES)? {
+            None => (Value::Null, None),
+            Some(raw) => {
+                let stripped = raw.trim_start_matches('\u{FEFF}').trim();
+                if stripped.is_empty() {
+                    (Value::Null, None)
+                } else {
+                    match serde_json::from_str::<Value>(stripped) {
+                        Ok(v) if v.is_object() => (v, None),
+                        Ok(_) => (Value::Null, Some("status.json 根节点不是 JSON 对象".to_string())),
+                        Err(e) => (Value::Null, Some(format!("解析 status.json 失败: {e}"))),
+                    }
+                }
+            }
+        };
+    let (_, chapters) = list_formal_chapters(root)?;
+    let snapshot_count = count_dir_files_with_ext(root, ".novel/snapshots", &[".json"]);
+    let staged_snapshot_count =
+        count_dir_files_with_ext(root, ".novel/staging/snapshots", &[".json"]);
+    let draft_count = count_dir_files_with_ext(root, ".qm-drafts", &[".json", ".md"]);
+
+    let mut out = json!({
+        "fallback": "rust_native_direct_read",
+        "degraded": true,
+        "projectPath": root.normalized_path,
+        "status": status_val,
+        "formalChapterCount": chapters.len(),
+        "snapshotCount": snapshot_count,
+        "stagedSnapshotCount": staged_snapshot_count,
+        "draftCount": draft_count,
+    });
+    if let Some(err) = status_error {
+        out["statusError"] = json!(err);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_server::state_bridge::{request_with_emitter, BridgeEmitter, StateBridgeState};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct TempBook(PathBuf);
+
+    impl TempBook {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "nb_direct_read_{tag}_{}_{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(dir.join("QM").join("chapters")).unwrap();
+            fs::create_dir_all(dir.join("QM").join("entities")).unwrap();
+            fs::create_dir_all(dir.join(".novel").join("snapshots")).unwrap();
+            fs::create_dir_all(dir.join(".novel").join("staging").join("snapshots")).unwrap();
+            fs::create_dir_all(dir.join(".qm-drafts")).unwrap();
+            fs::write(
+                dir.join("QM").join("chapters").join("chapter-001.md"),
+                "# 第一章\n青铜算盘落子。\n风起云涌。",
+            )
+            .unwrap();
+            fs::write(
+                dir.join("QM").join("chapters").join("chapter-002.md"),
+                "# 第二章\n白玉律尺。\n暗潮涌动。",
+            )
+            .unwrap();
+            fs::write(
+                dir.join("QM").join("entities").join("tea-pot.md"),
+                "# 裂纹老陶茶壶\n藏于后院青石之下，内含Ancient Seal。",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(".novel").join("status.json"),
+                r#"{"schema_version":"1","status":"completed"}"#,
+            )
+            .unwrap();
+            fs::write(dir.join(".novel").join("snapshots").join("ch-1.json"), "{}").unwrap();
+            fs::write(
+                dir.join(".novel")
+                    .join("staging")
+                    .join("snapshots")
+                    .join("ch-2.json"),
+                "{}",
+            )
+            .unwrap();
+            fs::write(dir.join(".qm-drafts").join("draft-ch3.json"), "{}").unwrap();
+            Self(dir)
+        }
+
+        fn path_str(&self) -> String {
+            self.0.to_string_lossy().replace('\\', "/")
+        }
+    }
+
+    impl Drop for TempBook {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn direct_read_handles_chapter_read_knowledge_search_and_status_dashboard_without_webview() {
+        let book = TempBook::new("basic");
+        let root = book.path_str();
+
+        // 1. chapter_read by chapterNumber
+        let ch_q = StateQuery::new("chapter_read").with_params(json!({ "chapterNumber": 2 }));
+        let ch_val = try_native_direct_read(Some(&root), &ch_q)
+            .expect("supported")
+            .expect("ok");
+        assert_eq!(ch_val["fallback"], "rust_native_direct_read");
+        assert_eq!(ch_val["name"], "chapter-002.md");
+        assert!(ch_val["content"].as_str().unwrap().contains("白玉律尺"));
+
+        // 2. knowledge_search case-insensitive
+        let kb_q = StateQuery::new("knowledge_search")
+            .with_params(json!({ "query": "ancient seal", "topK": 5 }));
+        let kb_val = try_native_direct_read(Some(&root), &kb_q)
+            .expect("supported")
+            .expect("ok");
+        assert_eq!(kb_val["fallback"], "rust_native_direct_read");
+        assert_eq!(kb_val["totalMatches"], 1);
+        assert_eq!(kb_val["results"][0]["path"], "QM/entities/tea-pot.md");
+
+        // 3. ops_status_dashboard & project_state
+        for q in [
+            StateQuery::new("ops_status_dashboard"),
+            StateQuery::new("project_state"),
+            StateQuery::new("steward-ops-read")
+                .with_params(json!({ "action": "inspect_status_dashboard" })),
+        ] {
+            let st_val = try_native_direct_read(Some(&root), &q)
+                .expect("supported")
+                .expect("ok");
+            assert_eq!(st_val["fallback"], "rust_native_direct_read");
+            assert_eq!(st_val["degraded"], true);
+            assert_eq!(st_val["formalChapterCount"], 2);
+            assert_eq!(st_val["snapshotCount"], 1);
+            assert_eq!(st_val["stagedSnapshotCount"], 1);
+            assert_eq!(st_val["draftCount"], 1);
+            assert_eq!(st_val["status"]["status"], "completed");
+        }
+
+        // 4. Rejects path traversal
+        let bad_q = StateQuery::with_path("chapter_read", "../secret.md");
+        assert!(try_native_direct_read(Some(&root), &bad_q)
+            .expect("handled")
+            .is_err());
+
+        // 5. Unsupported write op returns None
+        let write_q = StateQuery::new("draft-write");
+        assert!(try_native_direct_read(Some(&root), &write_q).is_none());
+    }
+
+    #[tokio::test]
+    async fn state_bridge_timeout_automatically_falls_back_to_native_direct_read() {
+        let book = TempBook::new("timeout_fallback");
+        let root = book.path_str();
+        let bridge = StateBridgeState::with_timeout(Duration::from_millis(30));
+        // 永不回复的 emitter 模拟 WebView2 休眠/节流超时
+        let silent_emitter: BridgeEmitter = Arc::new(|_ev, _payload| Ok(()));
+
+        let q = StateQuery::new("knowledge-search")
+            .with_params(json!({ "query": "青铜算盘" }))
+            .with_expected_project_path(root.clone());
+        let val = request_with_emitter(Arc::clone(&silent_emitter), &bridge, q)
+            .await
+            .expect("timeout should fall back to native direct read");
+        assert_eq!(val["fallback"], "rust_native_direct_read");
+        assert_eq!(val["totalMatches"], 1);
+        assert_eq!(val["results"][0]["path"], "QM/chapters/chapter-001.md");
+
+        let dash_q = StateQuery::new("steward-ops-read")
+            .with_params(json!({ "action": "inspect_status_dashboard" }))
+            .with_expected_project_path(root);
+        let dash = request_with_emitter(silent_emitter, &bridge, dash_q)
+            .await
+            .expect("dashboard timeout should fall back to native direct read");
+        assert_eq!(dash["fallback"], "rust_native_direct_read");
+        assert_eq!(dash["formalChapterCount"], 2);
+    }
+}

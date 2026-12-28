@@ -151,32 +151,32 @@ export const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; compactToolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 138,
-    compactToolCount: 29,
+    toolCount: 146,
+    compactToolCount: 30,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 138 registered tools (29 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit / chapter.batch_import_verified under Full scope, draft.archive / snapshot.prune_orphans / ops.create_backup / audit.list_chase_debts / audit.resolve_chase_debt / projection.rebuild_community_summary / projection.retry_failed / proposals.list / proposals.resolve / entity.merge_aliases / planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
+      "Full legacy profile: exposes all 146 registered tools (30 core tools in ?compact=1 mode including C1 pipeline.run_chapter / pipeline.status / gate.run / chapter.batch, draft.accept / snapshot.commit / chapter.commit_bundle / chapter.batch_import_verified under Full scope, rules.upsert_invariants / gate.check_secrecy_locks / review.macro_fatigue_scan / planning.upsert_pacing_blueprint / audit.pacing_cadence / batch.prepare_volume_pack / review.compare_revisions, draft.archive / snapshot.prune_orphans / ops.create_backup / audit.list_chase_debts / audit.resolve_chase_debt / projection.rebuild_community_summary / projection.retry_failed / proposals.list / proposals.resolve / entity.merge_aliases / planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, knowledge.search / knowledge.read, web.search / web.read_page, plus tools.describe + tools.invoke on-demand discovery & dispatch).",
   },
   "writer-sub": {
-    toolCount: 115,
-    compactToolCount: 21,
+    toolCount: 121,
+    compactToolCount: 22,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 115 tools under Project scope (21 core tools in ?compact=1; expands to 124 tools with draft.accept, snapshot.commit, chapter.batch_import_verified, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes draft.archive, snapshot.prune_orphans, ops.create_backup, audit.list_chase_debts / audit.resolve_chase_debt, projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, and draft-safe writing tools.",
+      "Writer compact profile (Recommended): zero internal API pipelines, Draft-first by default with 121 tools under Project scope (22 core tools in ?compact=1; expands to 131 tools with draft.accept, snapshot.commit, chapter.commit_bundle, chapter.batch_import_verified, canon.* formal writes, chapter.write_direct, memory.write & undo_last when Full scope is explicitly granted) — includes rules.upsert_invariants, gate.check_secrecy_locks, review.macro_fatigue_scan, planning.upsert_pacing_blueprint, audit.pacing_cadence, batch.prepare_volume_pack, review.compare_revisions, draft.archive, snapshot.prune_orphans, ops.create_backup, audit.list_chase_debts / audit.resolve_chase_debt, projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, and draft-safe writing tools.",
   },
   reviewer: {
-    toolCount: 73,
+    toolCount: 78,
     compactToolCount: 15,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer profile: 72 read-only tools + draft.record_review (73 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes audit.list_chase_debts, proposals.list, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward, book-analysis read/compare & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
+      "Reviewer profile: 77 read-only tools + draft.record_review (78 tools total; 15 core tools in ?compact=1 mode via tools.describe + tools.invoke) for isolated review — includes gate.check_secrecy_locks, review.macro_fatigue_scan, audit.pacing_cadence, batch.prepare_volume_pack, review.compare_revisions, audit.list_chase_debts, proposals.list, knowledge.search / knowledge.list / knowledge.read, web.search / web.read_page, workflow.next, review.audit_bundle, review.l9_diagnose, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, read-only studio Steward, book-analysis read/compare & reference pack tools, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 102,
-    compactToolCount: 22,
+    toolCount: 108,
+    compactToolCount: 24,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (102 tools under Project scope, 22 core tools in ?compact=1; expands to 106 tools with snapshot.commit & canon.* graph writes under Full scope) — includes snapshot.prune_orphans, ops.create_backup, audit.list_chase_debts / audit.resolve_chase_debt, projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, project lifecycle, and planning writes.",
+      "Architect / outline profile: focused on book setup and arc planning (108 tools under Project scope, 24 core tools in ?compact=1; expands to 112 tools with snapshot.commit & canon.* graph writes under Full scope) — includes rules.upsert_invariants, gate.check_secrecy_locks, review.macro_fatigue_scan, planning.upsert_pacing_blueprint, audit.pacing_cadence, batch.prepare_volume_pack, review.compare_revisions, snapshot.prune_orphans, ops.create_backup, audit.list_chase_debts / audit.resolve_chase_debt, projection.rebuild_community_summary, projection.retry_failed, proposals.list / proposals.resolve, entity.merge_aliases, planning.upsert_emotional_arc / planning.upsert_resource_ledger, bulk.seed_planning_graph, creative.upsert_simulation / creative.upsert_style_engine / creative.* book-analysis tools, project lifecycle, and planning writes.",
   },
 }
 

@@ -1165,7 +1165,7 @@ export async function compactPromotionRecords(
     const recordsAfter = Object.keys(prunedRecords).length
     const prunedCount = Math.max(0, recordsBefore - recordsAfter)
     const nextStore: PromotionStore = { records: prunedRecords }
-    const nextSerialized = JSON.stringify({ _schemaVersion: 1, ...nextStore })
+    const nextSerialized = JSON.stringify(nextStore)
     const bytesAfter = new TextEncoder().encode(nextSerialized).length
     const needsWrite = prunedCount > 0 || raw.trim() !== nextSerialized
     if (needsWrite && !opts?.dryRun) {

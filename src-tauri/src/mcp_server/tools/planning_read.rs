@@ -639,7 +639,7 @@ impl crate::mcp_server::registry::McpTool for CharacterReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only query of character entity cards, optional character state, aura/traits, and relationship edges. Zero LLM calls; never modifies character files or ledgers."
+        "[Deprecated: prefer character.inspect_states] Read-only query of character entity cards, optional character state, aura/traits, and relationship edges. Zero LLM calls; never modifies character files or ledgers."
     }
 
     fn input_schema(&self) -> Value {

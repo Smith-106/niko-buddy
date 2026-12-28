@@ -31,11 +31,13 @@ mod governance_ops;
 mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
+mod moat_and_batch;
 mod param_validators;
 mod pipeline_write;
 mod planning_read;
 mod read_novel;
 mod reference_pack_read;
+mod schema_validation;
 mod shared;
 mod skills_deduction;
 mod steward_creative_book_analysis;
@@ -49,8 +51,11 @@ mod world_mutations_book_rules_wave_c;
 mod world_mutations_lore;
 mod world_mutations_outline;
 
+pub(crate) use schema_validation::{
+    may_contain_canonical_alias_key, normalize_canonical_param_aliases,
+};
 #[cfg(test)]
-pub(crate) use meta_and_l9::validate_arguments_against_schema;
+pub(crate) use schema_validation::validate_arguments_against_schema;
 
 use std::sync::{Arc, OnceLock};
 
@@ -82,6 +87,11 @@ pub use meta_and_l9::{
     DraftRollbackIfRegressedTool, ReviewAuditBundleTool, ReviewL9DiagnoseTool,
     SnapshotStageCandidateTool, ToolsDescribeTool, ToolsInvokeTool,
     WorkflowPrepareChapterBundleTool,
+};
+pub use moat_and_batch::{
+    AuditPacingCadenceTool, BatchPrepareVolumePackTool, ChapterCommitBundleTool,
+    GateCheckSecrecyLocksTool, PlanningUpsertPacingBlueprintTool, ReviewCompareRevisionsTool,
+    ReviewMacroFatigueScanTool, RulesUpsertInvariantsTool,
 };
 pub use pipeline_write::{
     ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool, GateRunTool, PipelineRunChapterTool,
@@ -278,6 +288,9 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "entity.merge_aliases",
             "audit.resolve_chase_debt",
             "snapshot.prune_orphans",
+            "rules.upsert_invariants",
+            "planning.upsert_pacing_blueprint",
+            "chapter.commit_bundle",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -323,6 +336,8 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(AuditListChaseDebtsTool));
     r.register(Arc::new(AuditResolveChaseDebtTool));
     r.register(Arc::new(SnapshotPruneOrphansTool));
+    // Phase 2 长篇护城河与外部多 Agent 原子批处理原语（5 Read + 2 Project + 1 Full）
+    moat_and_batch::register_moat_and_batch_tools(r);
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。

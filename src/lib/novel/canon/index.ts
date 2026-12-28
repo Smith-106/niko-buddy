@@ -62,3 +62,54 @@ export { mergeEntityAliases } from "./entity-alias-merge"
 export type { MergeEntityAliasesInput, MergeEntityAliasesResult } from "./entity-alias-merge"
 export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText } from "../planning/subplot-board"
 export type { Subplot, SubplotBoardStore, SubplotStatus } from "../planning/subplot-board"
+export {
+  INVARIANTS_FILE,
+  INVARIANTS_SCHEMA_VERSION,
+  createEmptyInvariantsConfig,
+  evaluateDeclarativeInvariants,
+  invariantsFilePath,
+  loadDeclarativeInvariants,
+  normalizeDeclarativeInvariantsConfig,
+  parseChineseOrArabicNumber,
+  saveDeclarativeInvariants,
+  upsertDeclarativeInvariants,
+} from "./declarative-invariants"
+export type {
+  ChapterRangeProhibitionRule,
+  ConservationRule,
+  ConservationTerm,
+  CooldownRule,
+  DeclarativeInvariantsConfig,
+  DeclarativeInvariantsPatch,
+  DeclarativeInvariantsReport,
+  EvaluateDeclarativeInvariantsInput,
+  InvariantFinding,
+  InvariantFindingKind,
+  InvariantSeverity,
+  MonotonicBoundRule,
+  MonotonicDirection,
+} from "./declarative-invariants"
+export {
+  DEFAULT_TENSION_THRESHOLD_CHAPTERS,
+  SECRECY_LOCKS_FILE,
+  SECRECY_LOCKS_SCHEMA_VERSION,
+  createEmptySecrecyLocksStore,
+  evaluateSecrecyLocks,
+  loadSecrecyLocks,
+  normalizeSecrecyLocksStore,
+  saveSecrecyLocks,
+  secrecyLocksFilePath,
+  splitDraftIntoScenes,
+  upsertSecrecyLocks,
+} from "./secrecy-locks"
+export type {
+  DraftScene,
+  DraftSceneLine,
+  DramaticIronyTensionItem,
+  EvaluateSecrecyLocksInput,
+  SecrecyLeakFinding,
+  SecrecyLockAuditReport,
+  SecrecyLockRule,
+  SecrecyLockStatus,
+  SecrecyLocksStore,
+} from "./secrecy-locks"

@@ -8,9 +8,12 @@
  * - `review.audit_bundle`：单次调用聚合 `draft.read`/`chapter.read` + `gate.check_mechanical(compact)` + `rules.get(compact)` + `review.l9_diagnose`。
  */
 
+import { evaluateSecrecyLocks, loadSecrecyLocks } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { scanProjectMacroFatigue } from "@/lib/novel/review"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 import { runReviewL9Diagnose } from "./l9-diagnose-tool"
 import type { MechanicalGateInput } from "./mechanical-gate"
@@ -74,7 +77,7 @@ export async function runWorkflowPrepareChapterBundle(
   }
 
   const includeDrafts = params.includeDrafts !== false
-  const [preparedContext, rules, drafts] = await Promise.all([
+  const [preparedContext, rules, drafts, macroFatigue] = await Promise.all([
     prepareRunner(projectPath, {
       targetChapter: inferredTarget,
       includePlanningView: true,
@@ -87,6 +90,10 @@ export async function runWorkflowPrepareChapterBundle(
     }),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),
+    scanProjectMacroFatigue(projectPath, { chapterNumber: inferredTarget }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "scanProjectMacroFatigue skipped", { error: toErrorMessage(err) })
+      return null
+    }),
   ])
 
   const sortedDrafts = [...drafts]
@@ -100,6 +107,9 @@ export async function runWorkflowPrepareChapterBundle(
     workflowNext,
     preparedContext,
     rules,
+    ...(macroFatigue && macroFatigue.analyzedChapterCount > 0
+      ? { macroFatigue, cooldownBlacklist: macroFatigue.cooldownBlacklist }
+      : {}),
     drafts: {
       total: drafts.length,
       items: sortedDrafts,
@@ -174,7 +184,7 @@ export async function runReviewAuditBundle(
   }
 
   const includeContent = params.includeContent !== false
-  const [bodySha256, mechanicalGate, rules, l9Diagnosis] = await Promise.all([
+  const [bodySha256, mechanicalGate, rules, l9Diagnosis, secrecyLocksAudit] = await Promise.all([
     computeCheckpointDigest(text),
     gateRunner({ projectPath, text, chapterNumber, detailLevel: "compact" }),
     rulesRunner(),
@@ -195,6 +205,16 @@ export async function runReviewAuditBundle(
         loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
       },
     ),
+    loadSecrecyLocks(projectPath)
+      .then((store) =>
+        store.locks.length > 0
+          ? evaluateSecrecyLocks({ chapterNumber: chapterNumber ?? 1, text, store })
+          : null,
+      )
+      .catch((err) => {
+        logger.warn("mcp:bundle-tools", "evaluateSecrecyLocks skipped", { error: toErrorMessage(err) })
+        return null
+      }),
   ])
 
   return {
@@ -205,6 +225,7 @@ export async function runReviewAuditBundle(
     mechanicalGate,
     rules,
     l9Diagnosis,
+    ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
     singleRoundtrip: true,
     zeroLlm: true,
   }

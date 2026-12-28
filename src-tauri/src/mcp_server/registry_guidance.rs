@@ -205,6 +205,14 @@ fn blocked_workflow_guidance(
             &["rules.get", "gate.check_mechanical", "project.state"],
             "Book rules mutations are hidden in the read-only reviewer profile. Inspect active rules via rules.get and audit compliance via gate.check_mechanical, or switch session to architect/writer-sub.",
         )),
+        "rules.upsert_invariants" => Some((
+            &["rules.get", "gate.check_mechanical", "gate.check_secrecy_locks"],
+            "Invariant and secrecy-lock mutations are hidden in the read-only reviewer profile. Inspect rules via rules.get and audit via gate.check_mechanical/gate.check_secrecy_locks, or switch session to architect/writer-sub.",
+        )),
+        "planning.upsert_pacing_blueprint" => Some((
+            &["audit.pacing_cadence", "audit.longform_health", "outline.read"],
+            "Pacing blueprint mutations are hidden in the read-only reviewer profile. Audit cadence via audit.pacing_cadence and audit.longform_health, or switch session to architect/writer-sub.",
+        )),
         "compass.update" | "foreshadowing.upsert" | "subplot.upsert" => Some((
             &[
                 "foreshadowing.list",
@@ -280,7 +288,7 @@ fn blocked_l9_and_staging_guidance(
             &["project.state", "canon.query", "chapter.read"],
             "Snapshot staging is disabled in the read-only reviewer profile. Inspect chapter facts via chapter.read/canon.query, and hand off snapshot staging to writer-sub or architect.",
         )),
-        "draft.accept" => Some(match profile {
+        "draft.accept" | "chapter.commit_bundle" => Some(match profile {
             ToolProfile::Reviewer => (
                 &[
                     "draft.list",
@@ -288,15 +296,15 @@ fn blocked_l9_and_staging_guidance(
                     "draft.record_review",
                     "gate.check_mechanical",
                 ],
-                "Formal draft acceptance is disabled in the read-only reviewer profile. Record your review verdict via draft.record_review and hand off acceptance to writer-sub (with Full scope).",
+                "Formal draft acceptance / commit bundle is disabled in the read-only reviewer profile. Record your review verdict via draft.record_review and hand off acceptance to writer-sub (with Full scope).",
             ),
             ToolProfile::Architect => (
                 &["draft.list", "outline.read", "audit.longform_health"],
-                "Formal draft acceptance is hidden in the architect profile. Switch to writer-sub (with Full scope) to accept ready chapter drafts.",
+                "Formal draft acceptance / commit bundle is hidden in the architect profile. Switch to writer-sub (with Full scope) to finalize ready chapter drafts.",
             ),
             _ => (
                 &["draft.list"],
-                "draft.accept requires Full scope and a writing profile.",
+                "draft.accept and chapter.commit_bundle require Full scope and a writing profile.",
             ),
         }),
         "draft.archive" => Some(match profile {
@@ -443,10 +451,20 @@ fn blocked_steward_guidance(
                 "review.update_anti_ai_rule is hidden by the active tool profile.",
             ),
         }),
-        "ui.navigate" => Some((
-            &["ui.list_views", "ops.workbench_overview"],
-            "In-app UI navigation is disabled in the read-only reviewer profile to prevent view disruption. Inspect views via ui.list_views or switch to writer-sub/architect.",
-        )),
+        "ui.navigate" => Some(match profile {
+            ToolProfile::Reviewer => (
+                &["ui.list_views", "ops.status_dashboard"],
+                "In-app UI navigation is disabled in the read-only reviewer profile to prevent view disruption. Inspect views via ui.list_views or switch to full-legacy.",
+            ),
+            ToolProfile::WriterSub | ToolProfile::Architect => (
+                &["ui.list_views", "ops.status_dashboard"],
+                "In-app UI navigation is restricted to the full-legacy profile to keep writing and architect surfaces focused. Inspect views via ui.list_views or switch to full-legacy.",
+            ),
+            _ => (
+                &["ui.list_views"],
+                "ui.navigate is hidden by the active tool profile.",
+            ),
+        }),
         "ops.export_book" => Some(match profile {
             ToolProfile::Reviewer => (
                 &["ops.export_readiness", "ops.status_dashboard"],

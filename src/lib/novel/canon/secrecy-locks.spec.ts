@@ -1,0 +1,252 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.mock("@/commands/fs", () => ({
+  createDirectory: vi.fn(async () => {}),
+  readFile: vi.fn(async () => ""),
+  writeFileAtomic: vi.fn(async () => {}),
+}))
+
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { logger } from "@/lib/utils"
+import {
+  DEFAULT_TENSION_THRESHOLD_CHAPTERS,
+  SECRECY_LOCKS_FILE,
+  SECRECY_LOCKS_SCHEMA_VERSION,
+  createEmptySecrecyLocksStore,
+  evaluateSecrecyLocks,
+  loadSecrecyLocks,
+  saveSecrecyLocks,
+  secrecyLocksFilePath,
+  splitDraftIntoScenes,
+  upsertSecrecyLocks,
+  type SecrecyLockRule,
+  type SecrecyLocksStore,
+} from "./secrecy-locks"
+
+const createDirectoryMock = vi.mocked(createDirectory)
+const readFileMock = vi.mocked(readFile)
+const writeFileAtomicMock = vi.mocked(writeFileAtomic)
+
+describe("secrecy-locks", () => {
+  beforeEach(() => {
+    createDirectoryMock.mockReset().mockResolvedValue(undefined)
+    readFileMock.mockReset().mockResolvedValue("")
+    writeFileAtomicMock.mockReset().mockResolvedValue(undefined)
+  })
+
+  describe("存储读写与原子 upsert", () => {
+    it("ENOENT 返回空 store，损坏 JSON 记录 warn 并降级", async () => {
+      const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => {})
+      readFileMock.mockRejectedValueOnce(new Error("ENOENT: no such file"))
+
+      const empty = await loadSecrecyLocks("C:\\Books\\Demo\\")
+      expect(empty).toEqual(createEmptySecrecyLocksStore())
+      expect(SECRECY_LOCKS_FILE).toBe(".novel/secrecy-locks.json")
+      expect(secrecyLocksFilePath("C:\\Books\\Demo\\")).toBe("C:/Books/Demo/.novel/secrecy-locks.json")
+      expect(infoSpy).toHaveBeenCalled()
+      infoSpy.mockRestore()
+
+      const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+      readFileMock.mockResolvedValueOnce("{bad json")
+      const fallback = await loadSecrecyLocks("/books/demo")
+      expect(fallback.schemaVersion).toBe(SECRECY_LOCKS_SCHEMA_VERSION)
+      expect(fallback.locks).toEqual([])
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      warnSpy.mockRestore()
+    })
+
+    it("saveSecrecyLocks 与 upsertSecrecyLocks 支持合并、替换与参数校验", async () => {
+      const lockA: SecrecyLockRule = {
+        secretId: "sec-origin",
+        title: "穿越者身份",
+        holders: ["林渊"],
+        forbiddenWitnesses: ["苏清璃"],
+        triggerLexemes: ["系统面板", "穿越"],
+        plantedChapter: 1,
+        status: "active",
+      }
+      const lockB: SecrecyLockRule = {
+        secretId: "sec-relic",
+        title: "断剑真名",
+        holders: ["林渊"],
+        forbiddenWitnesses: ["陈长老"],
+        triggerLexemes: ["太初剑灵"],
+        plantedChapter: 8,
+        status: "active",
+      }
+
+      await saveSecrecyLocks("/books/demo", {
+        schemaVersion: 1,
+        locks: [lockA],
+        updatedAt: "2026-12-28T00:00:00.000Z",
+      })
+      expect(createDirectoryMock).toHaveBeenCalledWith("/books/demo/.novel")
+      expect(writeFileAtomicMock).toHaveBeenCalledTimes(1)
+
+      readFileMock.mockResolvedValueOnce(
+        JSON.stringify({ schemaVersion: 1, locks: [lockA], updatedAt: "2026-12-28T00:00:00.000Z" }),
+      )
+      const merged = await upsertSecrecyLocks(
+        "/books/demo",
+        [{ ...lockA, title: "穿越者真身" }, lockB],
+        { merge: true, now: "2026-12-28T01:00:00.000Z" },
+      )
+      expect(merged.locks).toHaveLength(2)
+      expect(merged.locks[0]!.title).toBe("穿越者真身")
+      expect(merged.locks[1]!.secretId).toBe("sec-relic")
+
+      const replaced = await upsertSecrecyLocks("/books/demo", [lockB], {
+        merge: false,
+        now: "2026-12-28T02:00:00.000Z",
+      })
+      expect(replaced.locks).toHaveLength(1)
+      expect(replaced.locks[0]!.secretId).toBe("sec-relic")
+
+      await expect(
+        upsertSecrecyLocks("/books/demo", [{ ...lockA, secretId: "   " }]),
+      ).rejects.toThrow(/secretId/)
+    })
+  })
+
+  describe("splitDraftIntoScenes", () => {
+    it("按 *** / --- / === 及连续双空行切分场景并保留精确 1-based 行号", () => {
+      const text = [
+        "场景一第一段。",
+        "",
+        "场景一第二段。",
+        "***",
+        "场景二第一段。",
+        "---",
+        "场景三第一段。",
+        "",
+        "",
+        "场景四第一段。",
+      ].join("\n")
+
+      const scenes = splitDraftIntoScenes(text)
+      expect(scenes).toHaveLength(4)
+      expect(scenes[0]).toMatchObject({ sceneIndex: 0, startLine: 1, endLine: 3 })
+      expect(scenes[1]).toMatchObject({ sceneIndex: 1, startLine: 5, endLine: 5 })
+      expect(scenes[2]).toMatchObject({ sceneIndex: 2, startLine: 7, endLine: 7 })
+      expect(scenes[3]).toMatchObject({ sceneIndex: 3, startLine: 10, endLine: 10 })
+    })
+  })
+
+  describe("evaluateSecrecyLocks", () => {
+    const baseStore: SecrecyLocksStore = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      locks: [
+        {
+          secretId: "sec-origin",
+          title: "穿越者身份",
+          holders: ["林渊"],
+          forbiddenWitnesses: ["苏清璃"],
+          witnessAliases: { 苏清璃: ["清璃师姐", "苏姑娘"] },
+          triggerLexemes: ["系统面板", "地球"],
+          unlockCondition: "筑基大典后坦白",
+          plantedChapter: 2,
+          status: "active",
+        },
+        {
+          secretId: "sec-unlocked",
+          title: "已揭晓旧秘密",
+          holders: ["林渊"],
+          forbiddenWitnesses: ["苏清璃"],
+          triggerLexemes: ["旧玉佩"],
+          plantedChapter: 1,
+          unlockedAtChapter: 15,
+          status: "active",
+        },
+        {
+          secretId: "sec-short",
+          title: "短期暗线",
+          holders: ["林渊"],
+          forbiddenWitnesses: ["赵长老"],
+          triggerLexemes: ["秘库钥匙"],
+          plantedChapter: 20,
+          status: "active",
+        },
+      ],
+    }
+
+    it("同场景内见证人别称与触发词共现触发疑似泄密并带复核标记", () => {
+      const text = [
+        "夜色渐深，清璃师姐推门端来一盏青灯。",
+        "林渊心神一震，脱口而出：“系统面板刚才明明亮了！”",
+        "***",
+        "苏清璃转身离开，院中再无他人。",
+      ].join("\n")
+
+      const report = evaluateSecrecyLocks({
+        chapterNumber: 25,
+        text,
+        store: baseStore,
+      })
+
+      expect(report.passed).toBe(false)
+      expect(report.activeLockCount).toBe(2)
+      expect(report.leakCount).toBe(1)
+      expect(report.findings[0]).toMatchObject({
+        secretId: "sec-origin",
+        severity: "P0",
+        witness: "苏清璃",
+        matchedWitnessTerm: "清璃师姐",
+        matchedLexeme: "系统面板",
+        sceneIndex: 0,
+        lineNumber: 2,
+        requiresReviewerConfirmation: true,
+      })
+      expect(report.findings[0]!.excerpt).toContain("系统面板")
+    })
+
+    it("跨场景分隔符不误报，且已解锁秘密不再触发告警", () => {
+      const text = [
+        "林渊独坐密室，默念系统面板与地球往事，又摩挲着旧玉佩。",
+        "---",
+        "苏清璃立在廊下，只当他闭关修炼，并未察觉异样，还问起旧玉佩的来历。",
+      ].join("\n")
+
+      const report = evaluateSecrecyLocks({
+        chapterNumber: 25,
+        text,
+        store: baseStore,
+      })
+
+      expect(report.passed).toBe(true)
+      expect(report.leakCount).toBe(0)
+      expect(report.findings).toEqual([])
+    })
+
+    it("戏剧反讽张力看板按潜伏章数降序排列并标注引爆建议", () => {
+      const report = evaluateSecrecyLocks({
+        chapterNumber: 25,
+        text: "本章无任何泄密桥段。",
+        store: baseStore,
+        tensionThresholdChapters: DEFAULT_TENSION_THRESHOLD_CHAPTERS,
+      })
+
+      expect(report.passed).toBe(true)
+      expect(report.tensionBoard).toHaveLength(2)
+      expect(report.tensionBoard[0]).toMatchObject({
+        secretId: "sec-origin",
+        plantedChapter: 2,
+        heldChapters: 23,
+        readyToDetonate: true,
+      })
+      expect(report.tensionBoard[0]!.suggestion).toContain("达到 20 章引爆阈值")
+      expect(report.tensionBoard[0]!.suggestion).toContain("筑基大典后坦白")
+
+      expect(report.tensionBoard[1]).toMatchObject({
+        secretId: "sec-short",
+        plantedChapter: 20,
+        heldChapters: 5,
+        readyToDetonate: false,
+      })
+    })
+  })
+})

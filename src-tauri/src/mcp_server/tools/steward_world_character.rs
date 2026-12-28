@@ -325,7 +325,7 @@ impl McpTool for WorldReadSourceTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only: read a single sandboxed reference file under sources/, wiki/entities/, or wiki/outlines/ (bounded by maxChars up to 7500, rejects traversal)."
+        "[Deprecated: prefer knowledge.read] Read-only: read a single sandboxed reference file under sources/, wiki/entities/, or wiki/outlines/ (bounded by maxChars up to 7500, rejects traversal)."
     }
 
     fn input_schema(&self) -> Value {

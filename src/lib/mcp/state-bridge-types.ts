@@ -108,6 +108,14 @@ export type StateOp =
   | "knowledge-read"
   | "web-search"
   | "web-read-page"
+  | "rules_upsert_invariants"
+  | "gate_check_secrecy_locks"
+  | "review_macro_fatigue_scan"
+  | "planning_upsert_pacing_blueprint"
+  | "audit_pacing_cadence"
+  | "chapter_commit_bundle"
+  | "batch_prepare_volume_pack"
+  | "review_compare_revisions"
 
 export interface StateRequestPayload {
   id: string

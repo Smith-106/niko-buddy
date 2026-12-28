@@ -70,6 +70,16 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
         }))
     return runner(projectPath, params)
   },
+  gate_check_secrecy_locks: async (projectPath, params, deps, fallbackListDrafts) =>
+    (await import("./moat-handlers")).runGateCheckSecrecyLocks(projectPath, params, deps, fallbackListDrafts),
+  review_macro_fatigue_scan: async (projectPath, params) =>
+    (await import("./moat-handlers")).runReviewMacroFatigueScan(projectPath, params),
+  audit_pacing_cadence: async (projectPath, params) =>
+    (await import("./moat-handlers")).runAuditPacingCadence(projectPath, params),
+  batch_prepare_volume_pack: async (projectPath, params) =>
+    (await import("./batch-primitives-tools")).runBatchPrepareVolumePack(projectPath, params),
+  review_compare_revisions: async (projectPath, params) =>
+    (await import("./batch-primitives-tools")).runReviewCompareRevisions(projectPath, params),
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -187,6 +197,12 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       ?? (async (pp, p) => (await import("./bulk-import-tools")).runChapterBatchImportVerified(pp, p))
     return runner(projectPath, params)
   },
+  rules_upsert_invariants: async (projectPath, params) =>
+    (await import("./moat-handlers")).runRulesUpsertInvariants(projectPath, params),
+  planning_upsert_pacing_blueprint: async (projectPath, params) =>
+    (await import("./moat-handlers")).runPlanningUpsertPacingBlueprint(projectPath, params),
+  chapter_commit_bundle: async (projectPath, params) =>
+    (await import("./batch-primitives-tools")).runChapterCommitBundle(projectPath, params),
 }
 
 export async function handleMetaAndL9Op(

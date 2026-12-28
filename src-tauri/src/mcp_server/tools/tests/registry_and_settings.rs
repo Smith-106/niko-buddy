@@ -157,6 +157,14 @@ fn registry_contains_expected_tools() {
             "audit.list_chase_debts",
             "audit.resolve_chase_debt",
             "snapshot.prune_orphans",
+            "rules.upsert_invariants",
+            "gate.check_secrecy_locks",
+            "review.macro_fatigue_scan",
+            "planning.upsert_pacing_blueprint",
+            "audit.pacing_cadence",
+            "chapter.commit_bundle",
+            "batch.prepare_volume_pack",
+            "review.compare_revisions",
         ]
     );
 }
@@ -727,6 +735,9 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "entity.merge_aliases",
             "audit.resolve_chase_debt",
             "snapshot.prune_orphans",
+            "rules.upsert_invariants",
+            "planning.upsert_pacing_blueprint",
+            "chapter.commit_bundle",
         ]
     );
     assert_eq!(

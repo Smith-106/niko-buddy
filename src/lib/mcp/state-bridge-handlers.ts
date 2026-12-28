@@ -1125,6 +1125,14 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "knowledge-read": (p, d) => handleKnowledgeWebOp(p, d),
   "web-search": (p, d) => handleKnowledgeWebOp(p, d),
   "web-read-page": (p, d) => handleKnowledgeWebOp(p, d),
+  rules_upsert_invariants: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  gate_check_secrecy_locks: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  review_macro_fatigue_scan: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  planning_upsert_pacing_blueprint: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  audit_pacing_cadence: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  chapter_commit_bundle: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  batch_prepare_volume_pack: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  review_compare_revisions: (p, d, f) => handleMetaAndL9Op(p, d, f),
 }
 
 export async function dispatchStateRequest(

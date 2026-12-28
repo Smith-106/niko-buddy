@@ -456,7 +456,7 @@ impl McpTool for CreativeListSimulationsTool {
     }
 
     fn description(&self) -> &'static str {
-        "Zero-LLM read-only: list saved story simulation frameworks and completed simulation reports."
+        "[Deprecated: prefer deduction.list] Zero-LLM read-only: list saved story simulation frameworks and completed simulation reports."
     }
 
     fn input_schema(&self) -> Value {

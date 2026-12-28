@@ -2158,7 +2158,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 115);
+    assert_eq!(list_names.len(), 121);
+    assert!(!list_names.contains(&"ui.navigate"));
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"entity.upsert"));
@@ -2422,7 +2423,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 73);
+    assert_eq!(rev_names.len(), 78);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
@@ -2523,7 +2524,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 102);
+    assert_eq!(arch_names.len(), 108);
+    assert!(!arch_names.contains(&"ui.navigate"));
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"entity.upsert"));
     assert!(!arch_names.contains(&"draft.accept"));
@@ -2638,9 +2640,11 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        124,
-        "bare initialize under Full scope must default to WriterSub (124 tools)"
+        131,
+        "bare initialize under Full scope must default to WriterSub (131 tools)"
     );
+    assert!(bare_names.contains(&"chapter.commit_bundle"));
+    assert!(!bare_names.contains(&"ui.navigate"));
     assert!(bare_names.contains(&"draft.accept"));
     assert!(bare_names.contains(&"snapshot.commit"));
     assert!(bare_names.contains(&"chapter.write_direct"));
@@ -2690,7 +2694,9 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 138);
+    assert_eq!(full_names.len(), 146);
+    assert!(full_names.contains(&"ui.navigate"));
+    assert!(full_names.contains(&"chapter.commit_bundle"));
     assert!(full_names.contains(&"draft.accept"));
     assert!(full_names.contains(&"snapshot.commit"));
     assert!(full_names.contains(&"entity.upsert"));

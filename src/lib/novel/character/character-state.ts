@@ -1,5 +1,6 @@
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { withProjectLock } from "../novel-locks"
 import { createAtomicJsonStore } from "../projection-store"
 import { toErrorMessage } from "@/lib/utils"
 import { isMissingFile } from "../chapter/chapter-ingest-utils"
@@ -258,56 +259,59 @@ export async function compactCharacterStateSnapshots(
   projectPath: string,
   opts?: CompactCharacterStateSnapshotsOptions,
 ): Promise<CompactCharacterStateSnapshotsResult> {
-  const filePath = `${normalizePath(projectPath)}/.novel/character-states.json`
-  let raw: string
-  try {
-    raw = await readFile(filePath)
-  } catch (err) {
-    if (await isMissingFile(filePath, err)) {
-      return {
-        compacted: false,
-        charactersChecked: 0,
-        charactersCompacted: 0,
-        snapshotsRemoved: 0,
-        bytesBefore: 0,
-        bytesAfter: 0,
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/character-states.json`
+  return withProjectLock(`character-states:${pp}`, async () => {
+    let raw: string
+    try {
+      raw = await readFile(filePath)
+    } catch (err) {
+      if (await isMissingFile(filePath, err)) {
+        return {
+          compacted: false,
+          charactersChecked: 0,
+          charactersCompacted: 0,
+          snapshotsRemoved: 0,
+          bytesBefore: 0,
+          bytesAfter: 0,
+        }
       }
+      throw err
     }
-    throw err
-  }
-  const bytesBefore = new TextEncoder().encode(raw).length
-  const loaded = await store.load(projectPath)
-  const cap = Math.max(
-    1,
-    Math.floor(opts?.maxSnapshotsPerCharacter ?? MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS),
-  )
-  let charactersCompacted = 0
-  let snapshotsRemoved = 0
-  const nextCharacters = loaded.characters.map((character) => {
-    const beforeCount = Object.keys(character.chapterSnapshots ?? {}).length
-    const next = compactCharacterChapterSnapshots(sanitizeCharacterVitalConsistency(character), cap)
-    const afterCount = Object.keys(next.chapterSnapshots ?? {}).length
-    if (afterCount < beforeCount) {
-      charactersCompacted += 1
-      snapshotsRemoved += beforeCount - afterCount
+    const bytesBefore = new TextEncoder().encode(raw).length
+    const loaded = await store.load(projectPath)
+    const cap = Math.max(
+      1,
+      Math.floor(opts?.maxSnapshotsPerCharacter ?? MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS),
+    )
+    let charactersCompacted = 0
+    let snapshotsRemoved = 0
+    const nextCharacters = loaded.characters.map((character) => {
+      const beforeCount = Object.keys(character.chapterSnapshots ?? {}).length
+      const next = compactCharacterChapterSnapshots(sanitizeCharacterVitalConsistency(character), cap)
+      const afterCount = Object.keys(next.chapterSnapshots ?? {}).length
+      if (afterCount < beforeCount) {
+        charactersCompacted += 1
+        snapshotsRemoved += beforeCount - afterCount
+      }
+      return next
+    })
+    const nextStore: CharacterStateStore = { ...loaded, characters: nextCharacters }
+    const nextSerialized = JSON.stringify(nextStore)
+    const bytesAfter = new TextEncoder().encode(nextSerialized).length
+    const needsWrite = snapshotsRemoved > 0 || raw.trim() !== nextSerialized
+    if (needsWrite && !opts?.dryRun) {
+      await store.save(projectPath, nextStore)
     }
-    return next
+    return {
+      compacted: needsWrite,
+      charactersChecked: loaded.characters.length,
+      charactersCompacted,
+      snapshotsRemoved,
+      bytesBefore,
+      bytesAfter: needsWrite ? bytesAfter : bytesBefore,
+    }
   })
-  const nextStore: CharacterStateStore = { ...loaded, characters: nextCharacters }
-  const nextSerialized = JSON.stringify(nextStore)
-  const bytesAfter = new TextEncoder().encode(nextSerialized).length
-  const needsWrite = snapshotsRemoved > 0 || raw.trim() !== nextSerialized
-  if (needsWrite && !opts?.dryRun) {
-    await store.save(projectPath, nextStore)
-  }
-  return {
-    compacted: needsWrite,
-    charactersChecked: loaded.characters.length,
-    charactersCompacted,
-    snapshotsRemoved,
-    bytesBefore,
-    bytesAfter: needsWrite ? bytesAfter : bytesBefore,
-  }
 }
 
 export function characterStatesToContextText(store: CharacterStateStore): string {
