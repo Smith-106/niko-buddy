@@ -24,7 +24,8 @@ import {
   parseWaveCBookRulesParams,
   type ParsedWaveCBookRulesPatch,
 } from "./planning-write-book-rules-wave-c"
-import type { ForeshadowingStatus } from "@/lib/novel/memory"
+import type { ForeshadowingHorizon, ForeshadowingStatus } from "@/lib/novel/memory"
+import { parseForeshadowingScheduleFields } from "./planning-write-foreshadowing-schedule"
 
 const ASCII_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
@@ -155,6 +156,10 @@ export const FORESHADOWING_UPSERT_KEYS: ReadonlySet<string> = new Set([
   "relatedCharacters",
   "relatedEvents",
   "notes",
+  "horizon",
+  "targetVolume",
+  "targetPayoffRange",
+  "nextTouchChapter",
 ])
 
 export const SUBPLOT_UPSERT_KEYS: ReadonlySet<string> = new Set([
@@ -917,6 +922,10 @@ export interface ParsedForeshadowingUpsertParams {
   relatedCharacters?: string[]
   relatedEvents?: string[]
   notes?: string
+  horizon?: ForeshadowingHorizon
+  targetVolume?: number
+  targetPayoffRange?: [number, number]
+  nextTouchChapter?: number
   /** 仅包含调用方显式传入的已规范化字段 */
   cleanParams: Record<string, unknown>
 }
@@ -992,6 +1001,11 @@ export function parseForeshadowingUpsertParams(
       : undefined
   const notes =
     "notes" in clean ? validateMultilineString(clean.notes, toolName, "notes", 0, 2_000) : undefined
+  const schedule = parseForeshadowingScheduleFields(clean, toolName, {
+    validatePositiveInt,
+    validatePositiveIntArray,
+    maxChapterNumber: MAX_CHAPTER_NUMBER,
+  })
 
   const cleanParams: Record<string, unknown> = {
     ...(id !== undefined ? { id } : {}),
@@ -1004,6 +1018,7 @@ export function parseForeshadowingUpsertParams(
     ...(relatedCharacters !== undefined ? { relatedCharacters } : {}),
     ...(relatedEvents !== undefined ? { relatedEvents } : {}),
     ...(notes !== undefined ? { notes } : {}),
+    ...schedule,
   }
 
   return {
@@ -1017,6 +1032,7 @@ export function parseForeshadowingUpsertParams(
     relatedCharacters,
     relatedEvents,
     notes,
+    ...schedule,
     cleanParams,
   }
 }

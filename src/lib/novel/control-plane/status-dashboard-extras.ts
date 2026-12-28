@@ -23,6 +23,7 @@ import { loadResourceLedger } from "../memory/resource-ledger"
 import { loadStoryCompass } from "../planning/story-compass"
 import { loadSubplotBoard } from "../planning/subplot-board"
 import { loadProjectionStatusLedger, type ProjectionStatusLedger } from "../projection-status-ledger"
+import { auditProjectStyleDriftRadar, type StyleSchemaHealth } from "../de-ai/style-drift-radar"
 import { loadWritingStyleStore } from "../skills/writing-style-store"
 import { stewardCatchFallback } from "./main-control-steward-policy"
 
@@ -260,6 +261,18 @@ function summarizeProjectionHealth(ledger: ProjectionStatusLedger | null): Proje
   }
 }
 
+export interface StyleDriftDashboardSummary {
+  schemaHealth: StyleSchemaHealth
+  scannedChapterCount: number
+  latestChapterNumber: number | null
+  hasBaseline24D: boolean
+  driftStatus: string | null
+  driftScore: number | null
+  retentionStatus: string
+  retentionScore: number
+  summary: string
+}
+
 export async function collectStatusDashboardExtras(
   projectPath: string,
   arcBeatCount: number,
@@ -267,6 +280,7 @@ export async function collectStatusDashboardExtras(
   projectionHealth: ProjectionHealthSummary
   longformAssets: LongformAssetsOverview
   canonIndexReconciliation: CanonIndexReconciliation
+  styleDriftSummary: StyleDriftDashboardSummary | null
 }> {
   const [
     ledger,
@@ -279,6 +293,7 @@ export async function collectStatusDashboardExtras(
     proposals,
     storyCompass,
     canonIndexReconciliation,
+    styleDriftReport,
   ] = await Promise.all([
     stewardCatchFallback(LOG_SCOPE, "读取投影状态账本", loadProjectionStatusLedger(projectPath), null),
     stewardCatchFallback(LOG_SCOPE, "读取角色灵韵预设", listCharacterAuras(projectPath), []),
@@ -306,6 +321,12 @@ export async function collectStatusDashboardExtras(
         healthy: true,
         warnings: [],
       },
+    ),
+    stewardCatchFallback(
+      LOG_SCOPE,
+      "构建 24 维风格漂移与黄金期摘要",
+      auditProjectStyleDriftRadar(projectPath),
+      null,
     ),
   ])
 
@@ -339,5 +360,18 @@ export async function collectStatusDashboardExtras(
       communitySummaryFailedCount: projectionHealth.communitySummaryFailedCount,
     },
     canonIndexReconciliation,
+    styleDriftSummary: styleDriftReport
+      ? {
+          schemaHealth: styleDriftReport.schemaHealth,
+          scannedChapterCount: styleDriftReport.scannedChapterCount,
+          latestChapterNumber: styleDriftReport.latestChapterNumber,
+          hasBaseline24D: styleDriftReport.hasBaseline24D,
+          driftStatus: styleDriftReport.driftRadar?.status ?? null,
+          driftScore: styleDriftReport.driftRadar?.driftScore ?? null,
+          retentionStatus: styleDriftReport.goldenPeriodRetention.status,
+          retentionScore: styleDriftReport.goldenPeriodRetention.score,
+          summary: styleDriftReport.summary,
+        }
+      : null,
   }
 }

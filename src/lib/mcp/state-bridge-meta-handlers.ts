@@ -80,6 +80,17 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./batch-primitives-tools")).runBatchPrepareVolumePack(projectPath, params),
   review_compare_revisions: async (projectPath, params) =>
     (await import("./batch-primitives-tools")).runReviewCompareRevisions(projectPath, params),
+  foreshadowing_upcoming_calendar: async (projectPath, params, deps) =>
+    (await import("./moat-handlers")).runForeshadowingUpcomingCalendar(projectPath, params, deps),
+  review_audit_character_voices: async (projectPath, params, deps, fallbackListDrafts) =>
+    (await import("./moat-handlers")).runReviewAuditCharacterVoices(
+      projectPath,
+      params,
+      deps,
+      fallbackListDrafts,
+    ),
+  planning_suggest_callbacks: async (projectPath, params, deps) =>
+    (await import("./moat-handlers")).runPlanningSuggestCallbacks(projectPath, params, deps),
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {

@@ -322,7 +322,8 @@ fn embedded_bundle_is_strictly_declarative_and_within_budget() {
         assert!(!ro_playbook.contains("70 read-only tools"));
         assert!(!ro_playbook.contains("71 read-only tools"));
         assert!(!ro_playbook.contains("72 read-only tools"));
-        assert!(ro_playbook.contains("77 read-only tools"));
+        assert!(!ro_playbook.contains("77 read-only tools"));
+        assert!(ro_playbook.contains("80 read-only tools"));
     }
     assert!(RULES_AGENTS_MD.contains("knowledge.search"));
     assert!(RULES_AGENTS_MD.contains("web.search"));

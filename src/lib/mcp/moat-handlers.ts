@@ -16,11 +16,23 @@ import {
 } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import {
+  buildUpcomingForeshadowingCalendar,
+  getForeshadowingWatermark,
+  loadForeshadowingTracker,
+} from "@/lib/novel/memory"
+import {
   auditProjectPacingCadence,
+  castCallbacksToContextText,
+  suggestProjectCastCallbacks,
   upsertPacingBlueprint,
   type PacingBlueprintPatch,
 } from "@/lib/novel/planning"
-import { scanProjectMacroFatigue } from "@/lib/novel/review"
+import {
+  auditProjectCharacterVoices,
+  formatCharacterVoiceAuditDigest,
+  scanProjectMacroFatigue,
+} from "@/lib/novel/review"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { selectChapter } from "./state-bridge-ops"
 import { DRAFT_ID_PATTERN, type StateBridgeDeps } from "./state-bridge-types"
 import type { DraftLister } from "./state-bridge-meta-handlers"
@@ -194,6 +206,163 @@ export async function runAuditPacingCadence(
     ok: true,
     projectPath,
     ...report,
+    zeroLlm: true,
+  }
+}
+
+function optionalIntParam(
+  params: Record<string, unknown>,
+  key: string,
+  min: number,
+  max?: number,
+): number | undefined {
+  const val = params[key]
+  if (typeof val !== "number" || !Number.isInteger(val) || val < min) return undefined
+  return max !== undefined ? Math.min(max, val) : val
+}
+
+function optionalTrimmedString(params: Record<string, unknown>, key: string): string | undefined {
+  const val = params[key]
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined
+}
+
+async function inferLatestChapterNumber(
+  projectPath: string,
+  deps: StateBridgeDeps,
+): Promise<number | undefined> {
+  try {
+    const chapters = await deps.listChapters(projectPath)
+    let maxNum = 0
+    for (const ch of chapters) {
+      const n = readDraftChapterNumber(ch.name)
+      if (n !== undefined && n > maxNum) maxNum = n
+    }
+    return maxNum > 0 ? maxNum : undefined
+  } catch (err) {
+    logger.warn("mcp:moat-handlers", "inferLatestChapterNumber skipped", {
+      error: toErrorMessage(err),
+    })
+    return undefined
+  }
+}
+
+export async function runForeshadowingUpcomingCalendar(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+): Promise<Record<string, unknown>> {
+  const store = await loadForeshadowingTracker(projectPath)
+  const explicitCurrent = optionalIntParam(params, "currentChapter", 1)
+  const currentChapter =
+    explicitCurrent
+    ?? (await inferLatestChapterNumber(projectPath, deps))
+    ?? Math.max(1, getForeshadowingWatermark(store.items))
+  const aheadChapters = optionalIntParam(params, "aheadChapters", 0, 1_000) ?? 15
+  const report = buildUpcomingForeshadowingCalendar(store, currentChapter, aheadChapters)
+  return {
+    ok: true,
+    projectPath,
+    ...report,
+    zeroLlm: true,
+  }
+}
+
+async function resolveVoiceAuditTarget(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<{ chapterNumber?: number; chapterText?: string }> {
+  const explicitChapter = optionalIntParam(params, "chapterNumber", 1)
+  if (typeof params.text === "string" && params.text.trim().length > 0) {
+    return { chapterNumber: explicitChapter, chapterText: params.text }
+  }
+  const draftId = optionalTrimmedString(params, "draftId")
+  if (!draftId) {
+    return { chapterNumber: explicitChapter }
+  }
+  if (!DRAFT_ID_PATTERN.test(draftId)) {
+    throw new Error(`review.audit_character_voices: 非法 draftId：${draftId}`)
+  }
+  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  const draft = deps.readDraft
+    ? await deps.readDraft(projectPath, draftId)
+    : (await listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
+  if (!draft) {
+    throw new Error(`review.audit_character_voices: 找不到草稿 ${draftId}`)
+  }
+  return {
+    chapterNumber: explicitChapter ?? readDraftChapterNumber(draft.chapterName),
+    chapterText: draft.content,
+  }
+}
+
+export async function runReviewAuditCharacterVoices(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<Record<string, unknown>> {
+  const { chapterNumber, chapterText } = await resolveVoiceAuditTarget(
+    projectPath,
+    params,
+    deps,
+    fallbackListDrafts,
+  )
+  const windowChapters = optionalIntParam(params, "windowChapters", 1, 50)
+  const rawSim = params.similarityThreshold
+  const similarityThreshold =
+    typeof rawSim === "number" && Number.isFinite(rawSim)
+      ? Math.max(0.1, Math.min(0.99, rawSim))
+      : undefined
+
+  const report = await auditProjectCharacterVoices(projectPath, {
+    ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    ...(chapterText !== undefined ? { chapterText } : {}),
+    ...(windowChapters !== undefined ? { windowChapters } : {}),
+    ...(similarityThreshold !== undefined ? { similarityThreshold } : {}),
+  })
+  return {
+    ok: true,
+    projectPath,
+    ...report,
+    digest: formatCharacterVoiceAuditDigest(report),
+    zeroLlm: true,
+  }
+}
+
+function parseOptionalTargetPeak(params: Record<string, unknown>): string | number | undefined {
+  const textPeak = optionalTrimmedString(params, "targetPeak")
+  if (textPeak !== undefined) return textPeak
+  return optionalIntParam(params, "targetPeak", 1)
+}
+
+export async function runPlanningSuggestCallbacks(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+): Promise<Record<string, unknown>> {
+  const currentChapter =
+    optionalIntParam(params, "currentChapter", 1)
+    ?? (await inferLatestChapterNumber(projectPath, deps))
+    ?? 1
+  const targetPeak = parseOptionalTargetPeak(params)
+  const protagonistName = optionalTrimmedString(params, "protagonistName")
+  const minAbsenceChapters = optionalIntParam(params, "minAbsenceChapters", 1, 10_000)
+  const maxSuggestions = optionalIntParam(params, "maxSuggestions", 1, 15)
+
+  const result = await suggestProjectCastCallbacks(projectPath, {
+    currentChapter,
+    ...(targetPeak !== undefined ? { targetPeak } : {}),
+    ...(protagonistName !== undefined ? { protagonistName } : {}),
+    ...(minAbsenceChapters !== undefined ? { minAbsenceChapters } : {}),
+    ...(maxSuggestions !== undefined ? { maxSuggestions } : {}),
+  })
+  return {
+    ok: true,
+    projectPath,
+    ...result,
+    contextText: castCallbacksToContextText(result),
     zeroLlm: true,
   }
 }

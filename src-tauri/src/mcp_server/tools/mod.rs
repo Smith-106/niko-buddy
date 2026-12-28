@@ -32,6 +32,7 @@ mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
 mod moat_and_batch;
+mod moat_phase3;
 mod param_validators;
 mod pipeline_write;
 mod planning_read;
@@ -92,6 +93,9 @@ pub use moat_and_batch::{
     AuditPacingCadenceTool, BatchPrepareVolumePackTool, ChapterCommitBundleTool,
     GateCheckSecrecyLocksTool, PlanningUpsertPacingBlueprintTool, ReviewCompareRevisionsTool,
     ReviewMacroFatigueScanTool, RulesUpsertInvariantsTool,
+};
+pub use moat_phase3::{
+    ForeshadowingUpcomingCalendarTool, PlanningSuggestCallbacksTool, ReviewAuditCharacterVoicesTool,
 };
 pub use pipeline_write::{
     ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool, GateRunTool, PipelineRunChapterTool,
@@ -338,6 +342,8 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(SnapshotPruneOrphansTool));
     // Phase 2 长篇护城河与外部多 Agent 原子批处理原语（5 Read + 2 Project + 1 Full）
     moat_and_batch::register_moat_and_batch_tools(r);
+    // Phase 3 长篇质量护城河只读工具（Issue #104，3 Read）
+    moat_phase3::register_moat_phase3_tools(r);
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。

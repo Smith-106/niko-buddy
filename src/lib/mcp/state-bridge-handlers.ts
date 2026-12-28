@@ -1133,6 +1133,9 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   chapter_commit_bundle: (p, d, f) => handleMetaAndL9Op(p, d, f),
   batch_prepare_volume_pack: (p, d, f) => handleMetaAndL9Op(p, d, f),
   review_compare_revisions: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  foreshadowing_upcoming_calendar: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  review_audit_character_voices: (p, d, f) => handleMetaAndL9Op(p, d, f),
+  planning_suggest_callbacks: (p, d, f) => handleMetaAndL9Op(p, d, f),
 }
 
 export async function dispatchStateRequest(

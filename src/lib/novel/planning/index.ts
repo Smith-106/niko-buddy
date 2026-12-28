@@ -67,3 +67,27 @@ export type {
   VolumePacingBudget,
   VolumePeakPlan,
 } from "./pacing-blueprint"
+export {
+  DEFAULT_MAX_CALLBACK_SUGGESTIONS,
+  DEFAULT_MIN_ABSENCE_CHAPTERS,
+  MAX_CALLBACK_SUGGESTIONS,
+  MAX_LOCATION_CALLBACKS,
+  MIN_CALLBACK_SUGGESTIONS,
+  PEAK_TRANSITION_WINDOW_CHAPTERS,
+  castCallbacksToContextText,
+  computeAbsenceWeight,
+  suggestCastCallbacks,
+  suggestProjectCastCallbacks,
+} from "./cast-callback-scheduler"
+export type {
+  CastCallbackForeshadowingRef,
+  CastCallbackResult,
+  CastCallbackScoreBreakdown,
+  CastCallbackSubplotRef,
+  CastCallbackSuggestion,
+  LocationCallbackSuggestion,
+  PeakTransitionHint,
+  SuggestCastCallbacksInput,
+  SuggestProjectCastCallbacksDeps,
+  SuggestProjectCastCallbacksOptions,
+} from "./cast-callback-scheduler"

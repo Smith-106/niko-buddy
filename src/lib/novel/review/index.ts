@@ -152,3 +152,21 @@ export type {
   RecentHookEntry,
   ScanProjectMacroFatigueOptions,
 } from "./macro-fatigue-radar"
+export {
+  DEFAULT_VOICE_SIMILARITY_THRESHOLD,
+  DEFAULT_VOICE_WINDOW_CHAPTERS,
+  auditChapterCharacterVoices,
+  auditProjectCharacterVoices,
+  extractAuraVoiceRules,
+  extractChapterDialogueSamples,
+  formatCharacterVoiceAuditDigest,
+} from "./character-voice-audit"
+export type {
+  AuditCharacterVoicesInput,
+  AuditProjectCharacterVoicesOptions,
+  CharacterForbiddenViolation,
+  CharacterVoiceAuditReport,
+  CharacterVoiceStats,
+  VoiceHomogenizationSummary,
+  VoiceSimilarityPair,
+} from "./character-voice-audit"

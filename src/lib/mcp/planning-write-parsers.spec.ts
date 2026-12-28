@@ -153,14 +153,18 @@ describe("planning-write-parsers — STD-W25-01 架构与枚举对齐边界", ()
     expect([...FORESHADOWING_UPSERT_KEYS].sort()).toEqual([
       "advancedChapters",
       "description",
+      "horizon",
       "id",
       "name",
+      "nextTouchChapter",
       "notes",
       "plantedChapter",
       "relatedCharacters",
       "relatedEvents",
       "resolvedChapter",
       "status",
+      "targetPayoffRange",
+      "targetVolume",
     ])
     expect(SUBPLOT_UPSERT_KEYS.size).toBe(13)
     expect([...SUBPLOT_UPSERT_KEYS].sort()).toEqual([

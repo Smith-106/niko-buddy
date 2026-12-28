@@ -10,6 +10,16 @@ export const ABANDONABLE_STATUSES: readonly ForeshadowingStatus[] = ["planted", 
 
 export type ForeshadowingSource = "manual" | "mcp" | "snapshot"
 
+/** 伏笔跨度层级：用于区分短线微伏笔与跨卷/史诗长线伏笔的提醒窗口。 */
+export type ForeshadowingHorizon = "micro" | "arc" | "volume" | "epic"
+
+export const FORESHADOWING_HORIZONS: readonly ForeshadowingHorizon[] = [
+  "micro",
+  "arc",
+  "volume",
+  "epic",
+]
+
 export interface Foreshadowing {
   id: string
   name: string
@@ -23,6 +33,14 @@ export interface Foreshadowing {
   notes: string
   /** 条目来源（Issue #51）：区分人工/MCP 维护与快照折叠，防止重建投影时清空人工/MCP 条目。 */
   source?: ForeshadowingSource
+  /** 伏笔跨度层级（Issue #104-1）：micro/arc/volume/epic。 */
+  horizon?: ForeshadowingHorizon
+  /** 预期回收所在卷号（正整数）。 */
+  targetVolume?: number
+  /** 预期回收章节窗口 `[minChapter, maxChapter]`。 */
+  targetPayoffRange?: [number, number]
+  /** 下次计划触达/推进章节号（正整数）。 */
+  nextTouchChapter?: number
 }
 
 export interface ForeshadowingStore {
@@ -42,33 +60,84 @@ function clampPositiveChapter(value: unknown, fallback = 1): number {
   return Math.min(num, FORESHADOWING_MAX_CHAPTER)
 }
 
-function sanitizeForeshadowingItem(item: Foreshadowing): Foreshadowing {
-  const plantedChapter = clampPositiveChapter(item.plantedChapter, 1)
-  const rawAdvanced = Array.isArray(item.advancedChapters) ? item.advancedChapters : []
-  const seenAdvanced = new Set<number>()
-  for (const ch of rawAdvanced) {
+function isForeshadowingHorizon(value: unknown): value is ForeshadowingHorizon {
+  return (
+    value === "micro" ||
+    value === "arc" ||
+    value === "volume" ||
+    value === "epic"
+  )
+}
+
+function sanitizeOptionalPositiveInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
+    return undefined
+  }
+  return Math.min(Math.floor(value), FORESHADOWING_MAX_CHAPTER)
+}
+
+function sanitizeTargetPayoffRange(value: unknown): [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined
+  const [rawStart, rawEnd] = value
+  if (
+    typeof rawStart !== "number" ||
+    !Number.isFinite(rawStart) ||
+    typeof rawEnd !== "number" ||
+    !Number.isFinite(rawEnd)
+  ) {
+    return undefined
+  }
+  const clampedStart = Math.min(Math.max(1, Math.floor(rawStart)), FORESHADOWING_MAX_CHAPTER)
+  const clampedEnd = Math.min(Math.max(1, Math.floor(rawEnd)), FORESHADOWING_MAX_CHAPTER)
+  return clampedStart <= clampedEnd ? [clampedStart, clampedEnd] : [clampedEnd, clampedStart]
+}
+
+function sanitizeAdvancedChapters(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<number>()
+  for (const ch of raw) {
     if (typeof ch === "number" && Number.isFinite(ch) && ch >= 1) {
-      seenAdvanced.add(Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
+      seen.add(Math.min(Math.floor(ch), FORESHADOWING_MAX_CHAPTER))
     }
   }
-  const advancedChapters = Array.from(seenAdvanced).sort((a, b) => a - b)
-  const hasValidResolved =
-    typeof item.resolvedChapter === "number" &&
-    Number.isFinite(item.resolvedChapter) &&
-    item.resolvedChapter >= 1
+  return Array.from(seen).sort((a, b) => a - b)
+}
+
+function setOrDeleteField<K extends keyof Foreshadowing>(
+  target: Foreshadowing,
+  key: K,
+  value: Foreshadowing[K] | undefined,
+): void {
+  if (value !== undefined) {
+    target[key] = value
+  } else if (key in target) {
+    delete target[key]
+  }
+}
+
+export function sanitizeForeshadowingItem(item: Foreshadowing): Foreshadowing {
   const sanitized: Foreshadowing = {
     ...item,
-    plantedChapter,
-    advancedChapters,
+    plantedChapter: clampPositiveChapter(item.plantedChapter, 1),
+    advancedChapters: sanitizeAdvancedChapters(item.advancedChapters),
   }
-  if (hasValidResolved) {
-    sanitized.resolvedChapter = Math.min(
-      Math.floor(item.resolvedChapter as number),
-      FORESHADOWING_MAX_CHAPTER,
-    )
-  } else if ("resolvedChapter" in sanitized) {
-    delete sanitized.resolvedChapter
-  }
+  setOrDeleteField(sanitized, "resolvedChapter", sanitizeOptionalPositiveInt(item.resolvedChapter))
+  setOrDeleteField(
+    sanitized,
+    "horizon",
+    isForeshadowingHorizon(item.horizon) ? item.horizon : undefined,
+  )
+  setOrDeleteField(sanitized, "targetVolume", sanitizeOptionalPositiveInt(item.targetVolume))
+  setOrDeleteField(
+    sanitized,
+    "targetPayoffRange",
+    sanitizeTargetPayoffRange(item.targetPayoffRange),
+  )
+  setOrDeleteField(
+    sanitized,
+    "nextTouchChapter",
+    sanitizeOptionalPositiveInt(item.nextTouchChapter),
+  )
   return sanitized
 }
 

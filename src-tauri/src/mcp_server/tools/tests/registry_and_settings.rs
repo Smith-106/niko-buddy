@@ -165,6 +165,9 @@ fn registry_contains_expected_tools() {
             "chapter.commit_bundle",
             "batch.prepare_volume_pack",
             "review.compare_revisions",
+            "foreshadowing.upcoming_calendar",
+            "review.audit_character_voices",
+            "planning.suggest_callbacks",
         ]
     );
 }

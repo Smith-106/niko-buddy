@@ -320,7 +320,10 @@ async function handleInspectStatusDashboard(pp: string): Promise<string> {
     arcBeatCount,
     maxReadyChapterNumber: readyStats.maxReadyChapterNumber,
   })
-  const { projectionHealth, longformAssets } = await collectStatusDashboardExtras(pp, arcBeatCount)
+  const { projectionHealth, longformAssets, styleDriftSummary } = await collectStatusDashboardExtras(
+    pp,
+    arcBeatCount,
+  )
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_status_dashboard",
@@ -335,6 +338,7 @@ async function handleInspectStatusDashboard(pp: string): Promise<string> {
     memoryGapWarning,
     projectionHealth,
     longformAssets,
+    ...(styleDriftSummary ? { styleDriftSummary } : {}),
     characterStateCount: charStates?.characters.length ?? 0,
     foreshadowTotal: foreshadows?.items.length ?? 0,
     foreshadowOpenCount: openForeshadows.length,

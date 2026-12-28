@@ -14,25 +14,32 @@ export type { DeleteNovelSourceMemoryPreview } from "./delete-source-memory"
 export { runFactCheck } from "./fact-snapshot"
 export type { FactCheckReport, FactCheckResult } from "./fact-snapshot"
 export {
+  APPROACHING_PAYOFF_WINDOW,
   DEFAULT_ADVANCED_STALE,
   DEFAULT_DENSITY_LIMIT,
   DEFAULT_PLANTED_STALE,
+  HORIZON_STALE_DEFAULTS,
   analyzeForeshadowingDebt,
+  buildUpcomingForeshadowingCalendar,
   classifyForeshadowingDebtItem,
   resolveForeshadowingWatermark,
 } from "../planning/foreshadowing-debt"
 export type {
   ForeshadowingActiveDebtLevel,
+  ForeshadowingCalendarBucket,
   ForeshadowingDebtItem,
   ForeshadowingDebtLevel,
   ForeshadowingDebtOptions,
   ForeshadowingDebtReport,
   ForeshadowingItemDebtClassification,
+  HorizonStaleThresholds,
+  UpcomingForeshadowingCalendarEntry,
+  UpcomingForeshadowingCalendarReport,
 } from "../planning/foreshadowing-debt"
 export { applyBulkDeleteAndAbandon, applyCleanupIssue, cleanupIssueKey, ruleBasedCleanupIssues, toForeshadowingSummary } from "../planning/foreshadowing-cleanup"
 export type { CleanupApplyAction, CleanupIssue, ForeshadowingSummary } from "../planning/foreshadowing-cleanup"
-export { ABANDONABLE_STATUSES, createEmptyForeshadowingStore, getActiveForeshadowings, getForeshadowingWatermark, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker } from "../planning/foreshadowing-tracker"
-export type { Foreshadowing, ForeshadowingStore, ForeshadowingStatus } from "../planning/foreshadowing-tracker"
+export { ABANDONABLE_STATUSES, FORESHADOWING_HORIZONS, createEmptyForeshadowingStore, getActiveForeshadowings, getForeshadowingWatermark, loadForeshadowingTracker, markAbandoned, sanitizeForeshadowingItem, saveForeshadowingTracker } from "../planning/foreshadowing-tracker"
+export type { Foreshadowing, ForeshadowingHorizon, ForeshadowingStore, ForeshadowingStatus } from "../planning/foreshadowing-tracker"
 export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNodes, narrativeEventsToGraphEdges } from "../graph-adapter"
 export { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "../canon/kb-shadow-wiring"
 export { loadMemoryCenterData } from "./memory-center"

@@ -116,6 +116,9 @@ export type StateOp =
   | "chapter_commit_bundle"
   | "batch_prepare_volume_pack"
   | "review_compare_revisions"
+  | "foreshadowing_upcoming_calendar"
+  | "review_audit_character_voices"
+  | "planning_suggest_callbacks"
 
 export interface StateRequestPayload {
   id: string

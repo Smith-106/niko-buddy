@@ -655,6 +655,66 @@ function resolveUpsertedForeshadowSource(existing: Foreshadowing): "manual" | "m
   return existing.source === "manual" ? "manual" : "mcp"
 }
 
+function buildSchedulePatch(
+  parsed: ReturnType<typeof parseForeshadowingUpsertParams>,
+  existing?: Foreshadowing,
+): Partial<Foreshadowing> {
+  const horizon = parsed.horizon ?? existing?.horizon
+  const targetVolume = parsed.targetVolume ?? existing?.targetVolume
+  const targetPayoffRange = parsed.targetPayoffRange ?? existing?.targetPayoffRange
+  const nextTouchChapter = parsed.nextTouchChapter ?? existing?.nextTouchChapter
+  return {
+    ...(horizon !== undefined ? { horizon } : {}),
+    ...(targetVolume !== undefined ? { targetVolume } : {}),
+    ...(targetPayoffRange !== undefined ? { targetPayoffRange } : {}),
+    ...(nextTouchChapter !== undefined ? { nextTouchChapter } : {}),
+  }
+}
+
+function mergeUpdatedForeshadowing(
+  base: Foreshadowing,
+  parsed: ReturnType<typeof parseForeshadowingUpsertParams>,
+): Foreshadowing {
+  const existing =
+    parsed.status === "abandoned" && base.status !== "abandoned" ? markAbandoned(base) : base
+  const nextResolvedChapter = parsed.resolvedChapter ?? existing.resolvedChapter
+  return {
+    ...existing,
+    name: parsed.name ?? existing.name,
+    description: parsed.description ?? existing.description,
+    status: parsed.status ?? existing.status,
+    plantedChapter: parsed.plantedChapter ?? existing.plantedChapter,
+    advancedChapters: parsed.advancedChapters ?? [...existing.advancedChapters],
+    ...(nextResolvedChapter !== undefined ? { resolvedChapter: nextResolvedChapter } : {}),
+    ...buildSchedulePatch(parsed, existing),
+    relatedCharacters: parsed.relatedCharacters ?? [...existing.relatedCharacters],
+    relatedEvents: parsed.relatedEvents ?? [...existing.relatedEvents],
+    notes: parsed.notes ?? existing.notes,
+    source: resolveUpsertedForeshadowSource(existing),
+  }
+}
+
+function createNewForeshadowing(
+  assignedId: string,
+  name: string,
+  parsed: ReturnType<typeof parseForeshadowingUpsertParams>,
+): Foreshadowing {
+  return {
+    id: assignedId,
+    name,
+    description: parsed.description ?? "",
+    status: parsed.status ?? "planted",
+    plantedChapter: parsed.plantedChapter ?? 1,
+    advancedChapters: parsed.advancedChapters ?? [],
+    ...(parsed.resolvedChapter !== undefined ? { resolvedChapter: parsed.resolvedChapter } : {}),
+    ...buildSchedulePatch(parsed),
+    relatedCharacters: parsed.relatedCharacters ?? [],
+    relatedEvents: parsed.relatedEvents ?? [],
+    notes: parsed.notes ?? "",
+    source: "mcp",
+  }
+}
+
 // parseForeshadowingUpsertParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
 
 export async function runForeshadowingUpsert(
@@ -664,18 +724,7 @@ export async function runForeshadowingUpsert(
 ): Promise<ForeshadowingUpsertResult> {
   const toolName = "foreshadowing.upsert"
   const root = assertProjectPath(projectPath, toolName)
-  const {
-    id,
-    name,
-    description,
-    status,
-    plantedChapter,
-    advancedChapters,
-    resolvedChapter,
-    relatedCharacters,
-    relatedEvents,
-    notes,
-  } = parseForeshadowingUpsertParams(params, { toolName })
+  const parsed = parseForeshadowingUpsertParams(params, { toolName })
 
   const loadTracker = deps?.loadForeshadowingTracker ?? loadForeshadowingTracker
   const saveTracker = deps?.saveForeshadowingTracker ?? saveForeshadowingTracker
@@ -685,60 +734,28 @@ export async function runForeshadowingUpsert(
     const store = await loadTracker(root)
     const items = [...store.items]
     const existingIndex =
-      id !== undefined
-        ? items.findIndex((entry) => entry.id === id)
-        : items.findIndex((entry) => entry.name.trim() === name)
+      parsed.id !== undefined
+        ? items.findIndex((entry) => entry.id === parsed.id)
+        : items.findIndex((entry) => entry.name.trim() === parsed.name)
 
     let action: "created" | "updated"
     let upserted: Foreshadowing
 
     if (existingIndex >= 0) {
       action = "updated"
-      let existing = items[existingIndex]
-      if (status === "abandoned" && existing.status !== "abandoned") {
-        // 复用既有不可逆转移守卫（禁止 resolved -> abandoned）
-        existing = markAbandoned(existing)
-      }
-      const nextStatus = status ?? existing.status
-      const nextResolvedChapter =
-        resolvedChapter !== undefined ? resolvedChapter : existing.resolvedChapter
-      upserted = {
-        ...existing,
-        name: name ?? existing.name,
-        description: description ?? existing.description,
-        status: nextStatus,
-        plantedChapter: plantedChapter ?? existing.plantedChapter,
-        advancedChapters: advancedChapters ?? [...existing.advancedChapters],
-        ...(nextResolvedChapter !== undefined ? { resolvedChapter: nextResolvedChapter } : {}),
-        relatedCharacters: relatedCharacters ?? [...existing.relatedCharacters],
-        relatedEvents: relatedEvents ?? [...existing.relatedEvents],
-        notes: notes ?? existing.notes,
-        source: resolveUpsertedForeshadowSource(existing),
-      }
+      upserted = mergeUpdatedForeshadowing(items[existingIndex], parsed)
       items[existingIndex] = upserted
     } else {
-      if (name === undefined) {
-        throw new Error(`${toolName}: 新建伏笔（id=${id} 不存在）时必须提供 \`name\``)
+      if (parsed.name === undefined) {
+        throw new Error(`${toolName}: 新建伏笔（id=${parsed.id} 不存在）时必须提供 \`name\``)
       }
-      if (status === "abandoned") {
+      if (parsed.status === "abandoned") {
         throw new Error(`${toolName}: 新建伏笔不允许直接设为 abandoned（请先创建 planted/advanced）`)
       }
       action = "created"
       const existingIds = new Set(items.map((entry) => entry.id))
-      const assignedId = id ?? (await generateStableAsciiId("fs", name, existingIds))
-      upserted = {
-        id: assignedId,
-        name,
-        description: description ?? "",
-        status: status ?? "planted",
-        plantedChapter: plantedChapter ?? 1,
-        advancedChapters: advancedChapters ?? [],
-        ...(resolvedChapter !== undefined ? { resolvedChapter } : {}),
-        relatedCharacters: relatedCharacters ?? [],
-        relatedEvents: relatedEvents ?? [],
-        notes: notes ?? "",
-        source: "mcp",
-      }
+      const assignedId = parsed.id ?? (await generateStableAsciiId("fs", parsed.name, existingIds))
+      upserted = createNewForeshadowing(assignedId, parsed.name, parsed)
       items.push(upserted)
     }
 

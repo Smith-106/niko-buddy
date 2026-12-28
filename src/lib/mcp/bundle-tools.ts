@@ -11,6 +11,7 @@
 import { evaluateSecrecyLocks, loadSecrecyLocks } from "@/lib/novel/canon"
 import { readDraftChapterNumber } from "@/lib/novel/chapter"
 import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import { auditProjectStyleDriftRadar, evaluateStyleDriftRadar24 } from "@/lib/novel/de-ai"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { scanProjectMacroFatigue } from "@/lib/novel/review"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -119,24 +120,22 @@ export async function runWorkflowPrepareChapterBundle(
   }
 }
 
-/** 单往返只读审校聚合（含正文 + SHA-256 + 机械门控 + 紧凑书规 + Track L9 结构诊断）。 */
-export async function runReviewAuditBundle(
+async function resolveAuditBundleTarget(
   projectPath: string,
   params: Record<string, unknown>,
   deps: StateBridgeDeps,
-  fallbackListDrafts: DraftLister,
-): Promise<Record<string, unknown>> {
-  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  listDrafts: DraftLister,
+): Promise<{
+  hasDraft: boolean
+  text: string
+  chapterNumber: number | undefined
+  targetMeta: Record<string, unknown>
+}> {
   const hasDraft = typeof params.draftId === "string" && params.draftId.trim().length > 0
   const hasChapter = typeof params.chapter === "string" && params.chapter.trim().length > 0
   if (hasDraft === hasChapter) {
     throw new Error("review.audit_bundle: 必须且只能提供 `draftId` 或 `chapter` 之一")
   }
-
-  let text = ""
-  let chapterNumber: number | undefined
-  let targetMeta: Record<string, unknown> = {}
-
   if (hasDraft) {
     const draftId = (params.draftId as string).trim()
     if (!DRAFT_ID_PATTERN.test(draftId)) {
@@ -146,26 +145,83 @@ export async function runReviewAuditBundle(
       ? await deps.readDraft(projectPath, draftId)
       : (await listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
     if (!matched) throw new Error(`review.audit_bundle: 找不到草稿 ${draftId}`)
-    text = matched.content
-    chapterNumber = readDraftChapterNumber(matched.chapterName)
-    targetMeta = {
-      kind: "draft",
-      ...summarizeDraftMetadata(projectPath, matched),
+    return {
+      hasDraft: true,
+      text: matched.content,
+      chapterNumber: readDraftChapterNumber(matched.chapterName),
+      targetMeta: { kind: "draft", ...summarizeDraftMetadata(projectPath, matched) },
     }
-  } else {
-    const chapters = await deps.listChapters(projectPath)
-    if (chapters.length === 0) throw new Error("review.audit_bundle: 项目下没有正式章节")
-    const selected = selectChapter(chapters, (params.chapter as string).trim())
-    text = await deps.readFileText(selected.path)
-    chapterNumber = selected.number
-    targetMeta = {
+  }
+  const chapters = await deps.listChapters(projectPath)
+  if (chapters.length === 0) throw new Error("review.audit_bundle: 项目下没有正式章节")
+  const selected = selectChapter(chapters, (params.chapter as string).trim())
+  const text = await deps.readFileText(selected.path)
+  return {
+    hasDraft: false,
+    text,
+    chapterNumber: selected.number,
+    targetMeta: {
       kind: "chapter",
       index: selected.index,
       number: selected.number,
       name: selected.name,
       path: selected.path,
-    }
+    },
   }
+}
+
+async function runAuditBundleSidecarChecks(
+  projectPath: string,
+  text: string,
+  chapterNumber: number | undefined,
+  hasDraft: boolean,
+): Promise<Record<string, unknown>> {
+  const [secrecyLocksAudit, projectStyleDrift] = await Promise.all([
+    loadSecrecyLocks(projectPath)
+      .then((store) =>
+        store.locks.length > 0
+          ? evaluateSecrecyLocks({ chapterNumber: chapterNumber ?? 1, text, store })
+          : null,
+      )
+      .catch((err) => {
+        logger.warn("mcp:bundle-tools", "evaluateSecrecyLocks skipped", { error: toErrorMessage(err) })
+        return null
+      }),
+    auditProjectStyleDriftRadar(projectPath, {
+      ...(chapterNumber !== undefined ? { targetChapterNumber: chapterNumber } : {}),
+    }).catch((err) => {
+      logger.warn("mcp:bundle-tools", "auditProjectStyleDriftRadar skipped", { error: toErrorMessage(err) })
+      return null
+    }),
+  ])
+  const draftStyleDrift =
+    hasDraft && text.trim().length > 0
+      ? evaluateStyleDriftRadar24({ chapterNumber: chapterNumber ?? 1, text })
+      : null
+  const hasProjectDrift =
+    projectStyleDrift
+    && (projectStyleDrift.scannedChapterCount > 0 || !projectStyleDrift.schemaHealth.healthy)
+  return {
+    ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
+    ...(hasProjectDrift ? { styleDriftRadar: projectStyleDrift } : {}),
+    ...(draftStyleDrift ? { draftStyleDrift } : {}),
+  }
+}
+
+/** 单往返只读审校聚合（含正文 + SHA-256 + 机械门控 + 紧凑书规 + Track L9 结构诊断）。 */
+export async function runReviewAuditBundle(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<Record<string, unknown>> {
+  const listDrafts = deps.listDrafts ?? fallbackListDrafts
+  const { hasDraft, text, chapterNumber, targetMeta } = await resolveAuditBundleTarget(
+    projectPath,
+    params,
+    deps,
+    listDrafts,
+  )
 
   const gateRunner =
     deps.runMechanicalGate
@@ -184,7 +240,7 @@ export async function runReviewAuditBundle(
   }
 
   const includeContent = params.includeContent !== false
-  const [bodySha256, mechanicalGate, rules, l9Diagnosis, secrecyLocksAudit] = await Promise.all([
+  const [bodySha256, mechanicalGate, rules, l9Diagnosis, sidecarChecks] = await Promise.all([
     computeCheckpointDigest(text),
     gateRunner({ projectPath, text, chapterNumber, detailLevel: "compact" }),
     rulesRunner(),
@@ -205,16 +261,7 @@ export async function runReviewAuditBundle(
         loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
       },
     ),
-    loadSecrecyLocks(projectPath)
-      .then((store) =>
-        store.locks.length > 0
-          ? evaluateSecrecyLocks({ chapterNumber: chapterNumber ?? 1, text, store })
-          : null,
-      )
-      .catch((err) => {
-        logger.warn("mcp:bundle-tools", "evaluateSecrecyLocks skipped", { error: toErrorMessage(err) })
-        return null
-      }),
+    runAuditBundleSidecarChecks(projectPath, text, chapterNumber, hasDraft),
   ])
 
   return {
@@ -225,7 +272,7 @@ export async function runReviewAuditBundle(
     mechanicalGate,
     rules,
     l9Diagnosis,
-    ...(secrecyLocksAudit ? { secrecyLocksAudit } : {}),
+    ...sidecarChecks,
     singleRoundtrip: true,
     zeroLlm: true,
   }

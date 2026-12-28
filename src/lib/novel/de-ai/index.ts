@@ -43,3 +43,19 @@ export { compareOvercorrectionDelta, detectAntiOvercorrection } from "./anti-ove
 export type { AntiOvercorrectionResult, OvercorrectionDeltaReport, OvercorrectionHit, OvercorrectionHitKind } from "./anti-overcorrection-detector"
 export { analyzeParagraphRhythm, analyzeTextHygieneAndMarkdownLeak } from "./paragraph-rhythm-gate"
 export type { ConsecutiveShortRun, H11HanziOpeningHit, MarkdownLeakHit, ParagraphRhythmFinding, ParagraphRhythmReport, TextHygieneFinding, TextHygieneReport } from "./paragraph-rhythm-gate"
+export {
+  auditProjectStyleDriftRadar,
+  evaluateGoldenPeriodRetention,
+  evaluateStyleDriftRadar24,
+} from "./style-drift-radar"
+export type {
+  Baseline24DInput,
+  GoldenPeriodRetentionOptions,
+  GoldenPeriodRetentionReport,
+  ProjectStyleDriftAuditOptions,
+  ProjectStyleDriftAuditReport,
+  StyleDriftRadarInput,
+  StyleDriftRadarReport,
+  StyleDriftRadarThresholds,
+  StyleSchemaHealth,
+} from "./style-drift-radar"
