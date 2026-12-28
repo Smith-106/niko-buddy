@@ -30,6 +30,7 @@ export type {
   EmotionState,
 } from "./character-state"
 export {
+  compactCharacterChapterSnapshots,
   pruneCharacterStateFutureSnapshots,
   recordCharacterStateChapterSnapshot,
   resolveCharacterStateAsOf,

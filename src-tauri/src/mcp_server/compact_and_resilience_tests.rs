@@ -88,7 +88,7 @@ fn compact_exposure_cuts_wire_schema_bytes_by_over_70_percent_and_enforces_descr
     let full_bytes = serde_json::to_string(&writer_full).unwrap().len();
     let compact_bytes = serde_json::to_string(&writer_compact).unwrap().len();
     let reduction_pct = 100.0 * (1.0 - (compact_bytes as f64 / full_bytes as f64));
-    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 113);
+    assert_eq!(writer_full["tools"].as_array().unwrap().len(), 115);
     assert_eq!(writer_compact["tools"].as_array().unwrap().len(), 21);
     assert!(
         reduction_pct >= 72.0,

@@ -46,8 +46,8 @@ const embOn: EmbeddingConfig = {
 }
 
 describe("vector-search-core.ts smoke", () => {
-  it("exports VECTOR_WIKI_DIRS with 14 dirs keeping entities first and memory + outlines included", () => {
-    expect(VECTOR_WIKI_DIRS).toHaveLength(14)
+  it("exports VECTOR_WIKI_DIRS with 15 dirs keeping entities first and memory + outlines included", () => {
+    expect(VECTOR_WIKI_DIRS).toHaveLength(15)
     expect(VECTOR_WIKI_DIRS[0]).toBe("entities")
     for (const sub of ENTITY_SUBDIRS) {
       expect(VECTOR_WIKI_DIRS).toContain(`entities/${sub}`)

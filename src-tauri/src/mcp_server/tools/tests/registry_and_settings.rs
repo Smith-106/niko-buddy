@@ -120,6 +120,7 @@ fn registry_contains_expected_tools() {
             "ops.export_readiness",
             "ops.diagnostics",
             "ops.list_backups",
+            "ops.create_backup",
             "ops.export_book",
             "ui.list_views",
             "ui.navigate",
@@ -155,6 +156,7 @@ fn registry_contains_expected_tools() {
             "entity.merge_aliases",
             "audit.list_chase_debts",
             "audit.resolve_chase_debt",
+            "snapshot.prune_orphans",
         ]
     );
 }
@@ -703,6 +705,7 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "creative.upsert_style_engine",
             "creative.import_book_analysis_artifacts",
             "creative.upsert_writing_style_preset",
+            "ops.create_backup",
             "ops.export_book",
             "ui.navigate",
             "draft.rollback_if_regressed",
@@ -723,6 +726,7 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "projection.retry_failed",
             "entity.merge_aliases",
             "audit.resolve_chase_debt",
+            "snapshot.prune_orphans",
         ]
     );
     assert_eq!(

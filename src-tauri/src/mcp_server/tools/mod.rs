@@ -71,7 +71,7 @@ pub use formal_commit::{DraftAcceptTool, EntityUpsertTool, SnapshotCommitTool};
 pub use governance_ops::{
     AuditListChaseDebtsTool, AuditResolveChaseDebtTool, DraftArchiveTool, EntityMergeAliasesTool,
     ProjectionRebuildCommunitySummaryTool, ProjectionRetryFailedTool, ProposalsListTool,
-    ProposalsResolveTool,
+    ProposalsResolveTool, SnapshotPruneOrphansTool,
 };
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
@@ -104,8 +104,9 @@ pub use steward_creative_book_analysis::{
     CreativeReadBookAnalysisChaptersTool, CreativeUpsertWritingStylePresetTool,
 };
 pub use steward_ops_nav::{
-    OpsDiagnosticsTool, OpsExportBookTool, OpsExportReadinessTool, OpsListBackupsTool,
-    OpsStatusDashboardTool, OpsWorkbenchOverviewTool, UiListViewsTool, UiNavigateTool,
+    OpsCreateBackupTool, OpsDiagnosticsTool, OpsExportBookTool, OpsExportReadinessTool,
+    OpsListBackupsTool, OpsStatusDashboardTool, OpsWorkbenchOverviewTool, UiListViewsTool,
+    UiNavigateTool,
 };
 pub use steward_planning::{
     PlanningInspectStateLedgerTool, PlanningListChronicleTool, PlanningListSceneBeatsTool,
@@ -255,6 +256,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "creative.upsert_style_engine",
             "creative.import_book_analysis_artifacts",
             "creative.upsert_writing_style_preset",
+            "ops.create_backup",
             "ops.export_book",
             "ui.navigate",
             "draft.rollback_if_regressed",
@@ -275,6 +277,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "projection.retry_failed",
             "entity.merge_aliases",
             "audit.resolve_chase_debt",
+            "snapshot.prune_orphans",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -319,6 +322,7 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(EntityMergeAliasesTool));
     r.register(Arc::new(AuditListChaseDebtsTool));
     r.register(Arc::new(AuditResolveChaseDebtTool));
+    r.register(Arc::new(SnapshotPruneOrphansTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。
@@ -372,6 +376,7 @@ fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(OpsExportReadinessTool));
     r.register(Arc::new(OpsDiagnosticsTool));
     r.register(Arc::new(OpsListBackupsTool));
+    r.register(Arc::new(OpsCreateBackupTool));
     r.register(Arc::new(OpsExportBookTool));
     r.register(Arc::new(UiListViewsTool));
     r.register(Arc::new(UiNavigateTool));

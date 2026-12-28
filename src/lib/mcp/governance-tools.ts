@@ -37,6 +37,7 @@ import {
 } from "@/lib/novel/chapter"
 import {
   loadNovelSessionStatus,
+  reconcileArchivedDraftsInStatus,
   updateChaseDebtStatus,
   updateNovelSessionStatus,
   type ChapterDraft,
@@ -64,6 +65,7 @@ export interface DraftArchiveDeps {
   discardDraft?: typeof discardChapterDraft
   archiveStaleDrafts?: typeof archiveStaleChapterDrafts
   appendAuditLog?: typeof appendStaleDraftArchiveAuditLog
+  reconcileStatus?: typeof reconcileArchivedDraftsInStatus
 }
 
 export interface RebuildConfigBundle {
@@ -289,6 +291,20 @@ export async function runDraftArchive(
     listDraftsFn(projectPath),
     [],
   )
+  const activeDraftIds = remainingDrafts
+    .filter((d) => d.status !== "saved" && d.status !== "failed")
+    .map((d) => d.id)
+  const reconcileStatusFn = depsOverrides?.reconcileStatus ?? reconcileArchivedDraftsInStatus
+  const reconciledStatus = await warnFallback(
+    "mcp:draft.archive",
+    "reconcileArchivedDraftsInStatus fallback",
+    reconcileStatusFn({
+      projectPath,
+      archivedDraftIds: archivedIds,
+      activeDraftIds,
+    }),
+    null,
+  )
   return {
     ok: true,
     archivedCount: archivedIds.length,
@@ -296,6 +312,7 @@ export async function runDraftArchive(
     skipped: explicitRes.skipped,
     staleReport,
     ...(orphanStagedReport ? { orphanStagedCleanup: orphanStagedReport } : {}),
+    statusJsonReconciled: reconciledStatus !== null,
     remainingActiveDraftCount: remainingDrafts.filter((d) => d.status === "draft").length,
     totalDraftCount: remainingDrafts.length,
     auditLogPath: auditLogPath ?? null,

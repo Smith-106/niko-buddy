@@ -12,6 +12,10 @@ import { exportPdf, validateExportTarget } from "@/lib/export/pdf-client"
 import { extractChapterNumber, flattenMdFilesBase } from "../chapter/chapter-utils"
 import { parseChapterNumber } from "../chapter/chapter-meta"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import {
+  resolveProjectKnowledgeDirName,
+  toProjectKnowledgeDisplayPath,
+} from "../canon/wiki-root-display"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { listSnapshots, loadSnapshot } from "../chapter/chapter-ingest"
 import { loadCharacterStates } from "../character/character-state"
@@ -399,6 +403,11 @@ export async function inspectExportableChapters(
       .filter((n): n is number => n !== null && Number.isFinite(n) && n > 0)
     const minChapter = validNumbers.length > 0 ? Math.min(...validNumbers) : null
     const maxChapter = validNumbers.length > 0 ? Math.max(...validNumbers) : null
+    const pp = normalizePath(projectPath)
+    const needsKnowledgeDirRemap = finalList.some((ch) => ch.relativePath.startsWith("wiki/"))
+    const knowledgeDir = needsKnowledgeDirRemap
+      ? await resolveProjectKnowledgeDirName(pp)
+      : "wiki"
     return {
       finalCount: finalList.length,
       draftCount: draftList.length,
@@ -408,7 +417,9 @@ export async function inspectExportableChapters(
       finalChapters: finalList.map((ch) => ({
         chapterNumber: ch.chapterNumber ?? 0,
         title: ch.baseTitle,
-        path: ch.relativePath,
+        path: needsKnowledgeDirRemap
+          ? toProjectKnowledgeDisplayPath(pp, ch.relativePath, knowledgeDir)
+          : ch.relativePath,
       })),
     }
   } catch (err) {

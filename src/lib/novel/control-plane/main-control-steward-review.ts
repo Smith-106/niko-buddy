@@ -18,8 +18,9 @@
  * 3. `forceFresh: true`（清空既有续跑批次）与 `delete_anti_ai_rule` 永久走 `hard_confirm`。
  */
 
-import { readFile } from "@/commands/fs"
+import { listDirectory, readFile } from "@/commands/fs"
 import type { Tool } from "@/lib/agent/types"
+import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, MainControlAutonomyMode, NovelConfig } from "@/types/app-config"
 import {
@@ -36,6 +37,7 @@ import { queryCanonEdges, type CanonFact } from "../canon/canon-graph-client"
 import type { RawCanonEdge } from "../canon/canon-wire-types"
 import { loadCharacterStates } from "../character/character-state"
 import { findChapterFileByNumber } from "../chapter/chapter-utils"
+import { listSnapshots } from "../chapter/chapter-ingest-snapshot-io"
 import { WEB_NOVEL_GENRES } from "../de-ai/de-ai-rules"
 import {
   createBlankProjectDeAiSkill,
@@ -301,14 +303,39 @@ async function handleInspectFollowUpQueue(pp: string): Promise<string> {
   })
 }
 
+async function scanOrphanStagedSnapshotsForLint(
+  pp: string,
+): Promise<Array<{ chapterNumber: number; path: string }>> {
+  const root = normalizePath(pp).replace(/\/+$/, "")
+  const stagingDir = `${root}/.novel/staging/snapshots`
+  const [stagedEntries, committedChapters] = await Promise.all([
+    stewardCatchFallback(LOG_SCOPE, "扫描暂存快照目录", listDirectory(stagingDir), []),
+    stewardCatchFallback(LOG_SCOPE, "读取已提交快照章号", listSnapshots(pp), [] as number[]),
+  ])
+  if (stagedEntries.length === 0 || committedChapters.length === 0) return []
+  const committedSet = new Set(committedChapters)
+  const orphans: Array<{ chapterNumber: number; path: string }> = []
+  for (const entry of stagedEntries) {
+    if (entry.is_dir) continue
+    const match = /^ch-(\d+)\.json$/.exec(entry.name)
+    if (!match) continue
+    const chapterNumber = Number.parseInt(match[1]!, 10)
+    if (committedSet.has(chapterNumber)) {
+      orphans.push({ chapterNumber, path: normalizePath(entry.path) })
+    }
+  }
+  return orphans.sort((a, b) => a.chapterNumber - b.chapterNumber)
+}
+
 async function handleInspectMemoryLint(pp: string, params: Record<string, unknown>): Promise<string> {
   const chaptersFilter = Array.isArray(params.chapters)
     ? params.chapters.filter((n): n is number => typeof n === "number" && Number.isFinite(n))
     : undefined
-  const [snapshotScan, finalChapterScan, characterStates] = await Promise.all([
+  const [snapshotScan, finalChapterScan, characterStates, orphanStagedSnapshots] = await Promise.all([
     scanSnapshotBackfill(pp, chaptersFilter ? { chapters: chaptersFilter } : {}),
     scanFinalChapterBackfill(pp),
     stewardCatchFallback(LOG_SCOPE, "读取角色状态", loadCharacterStates(pp), null),
+    scanOrphanStagedSnapshotsForLint(pp),
   ])
   const ghostDeathChapterWarnings = (characterStates?.characters ?? [])
     .filter((c) => c.isAlive === true && c.deathChapter != null)
@@ -395,6 +422,8 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     finalChaptersAdvisories: finalChapterSplit.advisories.slice(0, 30),
     ghostDeathChapterWarningCount: ghostDeathChapterWarnings.length,
     ghostDeathChapterWarnings: ghostDeathChapterWarnings.slice(0, 30),
+    orphanStagedSnapshotCount: orphanStagedSnapshots.length,
+    orphanStagedSnapshots: orphanStagedSnapshots.slice(0, 30),
     batchDraftArtifact: batchDraftSummary,
   })
 }

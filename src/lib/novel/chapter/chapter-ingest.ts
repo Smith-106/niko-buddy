@@ -19,6 +19,7 @@ export {
 import {
   archiveSnapshotJson,
   backupSnapshotBeforeOverwrite,
+  listSnapshots,
   readSnapshotForReplacement,
   saveSnapshot,
   withSnapshotWriteLock,
@@ -48,6 +49,7 @@ import {
   preserveManualForeshadowingOverlay,
   preserveManualResourceLedgerOverlay,
   preserveManualSubplotOverlay,
+  rebuildRegistryProjections,
   registryAliasMaps,
   storeEntry,
   syncFoldProjectionIds,
@@ -511,14 +513,24 @@ async function readMatchingExtraction(
   return current
 }
 
+export interface SyncSnapshotToMemoryOptions {
+  /** 跳过单章直写 store fold（通常由调用方统一执行全量升序重建）。 */
+  skipDirectStoreFolds?: boolean
+  /** 显式标记本次为历史章重放（跳过单章覆盖式 store fold 与破坏性旧实体卡清理）。 */
+  historicalReplay?: boolean
+  /** 仅在明确确认安全时允许历史重放执行旧实体清理（默认 false，防止误删后续活跃实体卡）。 */
+  allowSupersededCleanup?: boolean
+}
+
 export async function syncSnapshotToMemory(
   projectPath: string,
   snapshot: ChapterSnapshot,
   onDataVersionBump?: () => void,
+  options?: SyncSnapshotToMemoryOptions,
 ): Promise<SyncSnapshotToMemoryResult> {
   const pp = normalizePath(projectPath)
   return withSnapshotWriteLock(pp, snapshot.chapterNumber, () =>
-    syncSnapshotToMemoryUnlocked(pp, snapshot, onDataVersionBump, undefined))
+    syncSnapshotToMemoryUnlocked(pp, snapshot, onDataVersionBump, undefined, options))
 }
 
 async function resolveSyncBaselineSnapshot(
@@ -598,12 +610,62 @@ async function runSyncStoreFoldsLocked(
   }
 }
 
+async function detectHistoricalChapterReplay(
+  pp: string,
+  chapterNumber: number,
+  options?: SyncSnapshotToMemoryOptions,
+): Promise<boolean> {
+  if (options?.historicalReplay !== undefined) return options.historicalReplay
+  if (!Number.isInteger(chapterNumber) || chapterNumber <= 0) return false
+  try {
+    const committed = await listSnapshots(pp)
+    return committed.some((ch) => ch > chapterNumber)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "listSnapshots failed during historical replay check (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
+async function runHistoricalSyncStoreReplay(
+  pp: string,
+  syncedSnapshot: ChapterSnapshot,
+  failedProjections: string[],
+  failedProjectionDetails: SyncProjectionFailureDetail[],
+): Promise<void> {
+  const replayIds = [...syncFoldProjectionIds()]
+  if (replayIds.length === 0) return
+  try {
+    await rebuildRegistryProjections(
+      pp,
+      { now: new Date().toISOString() },
+      new Set(replayIds),
+      syncedSnapshot,
+    )
+  } catch (err) {
+    const reason = toErrorMessage(err)
+    logger.warn("Chapter Ingest", "historical ascending store rebuild failed", {
+      chapterNumber: syncedSnapshot.chapterNumber,
+      error: reason,
+    })
+    for (const id of replayIds) {
+      if (!failedProjections.includes(id)) failedProjections.push(id)
+    }
+    failedProjectionDetails.push({
+      projection: "sync_snapshot_to_memory",
+      reason: `historical ascending rebuild failed: ${reason}`,
+    })
+  }
+}
+
 async function syncSnapshotToMemoryUnlocked(
   pp: string,
   snapshot: ChapterSnapshot,
   onDataVersionBump: (() => void) | undefined,
   expectedExtractionSha256: string | undefined,
-  options?: { skipDirectStoreFolds?: boolean },
+  options?: SyncSnapshotToMemoryOptions,
 ): Promise<SyncSnapshotToMemoryResult> {
   const { extractionHistoryPath, currentSnapshot } = await resolveSyncBaselineSnapshot(
     pp, snapshot.chapterNumber, expectedExtractionSha256,
@@ -618,6 +680,7 @@ async function syncSnapshotToMemoryUnlocked(
     throw new Error("Invalid snapshot data.")
   }
   const syncedSnapshot = materializeNextCurrentSnapshot(normalizedSnapshot, currentSnapshot)
+  const isHistoricalReplay = await detectHistoricalChapterReplay(pp, syncedSnapshot.chapterNumber, options)
 
   const failedProjections: string[] = []
   const failedProjectionDetails: SyncProjectionFailureDetail[] = []
@@ -631,16 +694,27 @@ async function syncSnapshotToMemoryUnlocked(
     })
   }
 
+  const foldOptions = isHistoricalReplay
+    ? { ...options, skipDirectStoreFolds: true }
+    : options
   const saved = await runSyncStoreFoldsLocked(
     pp,
     syncedSnapshot,
     expectedExtractionSha256,
     failedProjections,
     failedProjectionDetails,
-    options,
+    foldOptions,
   )
+  if (isHistoricalReplay && !options?.skipDirectStoreFolds) {
+    // Issue #83 P0：历史章重放必须按章号升序全量重建直写 store（并保留手工叠加态），
+    // 禁止用旧章单条快照覆写最新章角色/伏笔/认知态。
+    await runHistoricalSyncStoreReplay(pp, saved, failedProjections, failedProjectionDetails)
+  }
   const writtenEntityPaths = await writeSnapshotToWiki(pp, syncedSnapshot, reportGraphFailure)
-  if (!failedProjections.includes("graph_entity_pages")) {
+  const shouldCleanupSuperseded =
+    !failedProjections.includes("graph_entity_pages")
+    && (!isHistoricalReplay || options?.allowSupersededCleanup === true)
+  if (shouldCleanupSuperseded) {
     await cleanupSupersededEntityFiles(pp, syncedSnapshot, writtenEntityPaths, reportGraphFailure)
   }
   const memoryPagePaths = await exportStructuredMemoryToWiki(pp, syncedSnapshot)

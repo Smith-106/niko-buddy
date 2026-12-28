@@ -888,6 +888,7 @@ pub(super) fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery
             "endingAnswered",
             "characterFatesClear",
             "userExpectationMet",
+            "createBackup",
         ],
         &[],
     )?);
@@ -974,6 +975,9 @@ pub(super) fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery
     }
     if let Some(v) = optional_bool(&normalized, tool, "userExpectationMet")? {
         params.insert("userExpectationMet".to_string(), json!(v));
+    }
+    if let Some(v) = optional_bool(&normalized, tool, "createBackup")? {
+        params.insert("createBackup".to_string(), json!(v));
     }
 
     let has_actionable = params.contains_key("arcReview")
@@ -1071,6 +1075,10 @@ impl crate::mcp_server::registry::McpTool for WorkflowSettleArcTool {
                 "userExpectationMet": {
                     "type": "boolean",
                     "description": "Optional completion checklist evidence: whether length and ending posture match user expectations"
+                },
+                "createBackup": {
+                    "type": "boolean",
+                    "description": "Optional: create an automatic milestone zip backup upon arc/volume settlement (default true on desktop runtime, non-fatal)"
                 }
             },
             "additionalProperties": false

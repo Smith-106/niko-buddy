@@ -1,0 +1,194 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * Issue #88：人类可读 Wiki 入口文档增量保鲜器（`QM/log.md` & `QM/overview.md`）。
+ *
+ * - `appendWikiMilestoneLog`：幂等追加章节定稿 / 弧末结算里程碑到 `wiki/log.md`（Rust fs 自动落 `QM/log.md`），
+ *   按稳定 dedupeKey 去重，保留原有手工内容；
+ * - `syncWikiOverviewProgress`：通过 HTML 注释锚点块（`<!-- niko-buddy:auto-progress:start/end -->`）
+ *   增量更新 `wiki/overview.md` 中的自动进度摘要，绝不覆盖作者手写的项目概览正文。
+ */
+
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "../novel-locks"
+
+const AUTO_PROGRESS_START = "<!-- niko-buddy:auto-progress:start -->"
+const AUTO_PROGRESS_END = "<!-- niko-buddy:auto-progress:end -->"
+const MAX_LOG_ENTRIES = 500
+
+export interface WikiLivingDocsFsDeps {
+  readFile?: typeof readFile
+  writeFileAtomic?: typeof writeFileAtomic
+  createDirectory?: typeof createDirectory
+}
+
+export interface WikiMilestoneLogEntry {
+  kind: "chapter_accept" | "arc_settle" | "milestone"
+  /** 幂等去重键（例如 `chapter-accept:ch-28` 或 `arc-settle:arc-1`）。 */
+  dedupeKey: string
+  summary: string
+  chapterNumber?: number
+  wordCount?: number
+  nowIso?: string
+}
+
+export interface WikiOverviewProgressInput {
+  finalChapterCount: number
+  latestChapterNumber?: number
+  latestChapterTitle?: string
+  totalWords?: number
+  lastMilestone?: string
+  nowIso?: string
+}
+
+async function readOptionalText(path: string, reader: typeof readFile): Promise<string | null> {
+  try {
+    return await reader(path)
+  } catch (err) {
+    logger.info("WikiLivingDocs", "existing doc not readable, initializing fresh", {
+      path,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+function buildInitialLogHeader(dateStr: string): string {
+  return [
+    "---",
+    'title: "创作日志"',
+    "type: log",
+    `updated: ${dateStr}`,
+    "---",
+    "",
+    "# 创作日志",
+    "",
+    "## 里程碑记录",
+    "",
+  ].join("\n")
+}
+
+/**
+ * 幂等追加一条创作里程碑到 `wiki/log.md`（透明映射 `QM/log.md`）。
+ */
+export async function appendWikiMilestoneLog(
+  projectPath: string,
+  entry: WikiMilestoneLogEntry,
+  deps?: WikiLivingDocsFsDeps,
+): Promise<{ updated: boolean; path: string }> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const logPath = `${pp}/wiki/log.md`
+  const reader = deps?.readFile ?? readFile
+  const writer = deps?.writeFileAtomic ?? writeFileAtomic
+  const mkdir = deps?.createDirectory ?? createDirectory
+  const iso = entry.nowIso ?? new Date().toISOString()
+  const dateStr = iso.slice(0, 10)
+  const tag = `[${entry.dedupeKey}]`
+
+  return withProjectLock(`wiki-living-docs:${pp}`, async () => {
+    const existing = await readOptionalText(logPath, reader)
+    if (existing && existing.includes(tag)) {
+      return { updated: false, path: logPath }
+    }
+    const base = existing?.trim() ? existing.trimEnd() : buildInitialLogHeader(dateStr).trimEnd()
+    const extras: string[] = []
+    if (entry.chapterNumber !== undefined && entry.chapterNumber > 0) {
+      extras.push(`第 ${entry.chapterNumber} 章`)
+    }
+    if (entry.wordCount !== undefined && entry.wordCount > 0) {
+      extras.push(`${entry.wordCount} 字`)
+    }
+    const suffix = extras.length > 0 ? `（${extras.join(" · ")}）` : ""
+    const line = `- ${dateStr} \`${entry.kind}\` ${entry.summary.trim()}${suffix} <!-- ${tag} -->`
+
+    const lines = `${base}\n${line}\n`.split(/\r?\n/)
+    const trimmedContent =
+      lines.length > MAX_LOG_ENTRIES + 20
+        ? [...lines.slice(0, 12), ...lines.slice(-(MAX_LOG_ENTRIES))].join("\n")
+        : lines.join("\n")
+
+    await mkdir(`${pp}/wiki`)
+    await writer(logPath, `${trimmedContent.trimEnd()}\n`)
+    return { updated: true, path: logPath }
+  })
+}
+
+function renderAutoProgressBlock(input: WikiOverviewProgressInput): string {
+  const dateStr = (input.nowIso ?? new Date().toISOString()).slice(0, 10)
+  const rows = [
+    AUTO_PROGRESS_START,
+    "## 自动进度摘要",
+    "",
+    `- 正式定稿章节数：${input.finalChapterCount} 章`,
+    ...(input.latestChapterNumber !== undefined && input.latestChapterNumber > 0
+      ? [
+          `- 最新定稿章节：第 ${input.latestChapterNumber} 章${input.latestChapterTitle ? `《${input.latestChapterTitle}》` : ""}`,
+        ]
+      : []),
+    ...(input.totalWords !== undefined && input.totalWords > 0
+      ? [`- 累计正文字数：约 ${input.totalWords.toLocaleString("en-US")} 字`]
+      : []),
+    ...(input.lastMilestone ? [`- 最近里程碑：${input.lastMilestone}`] : []),
+    `- 自动同步日期：${dateStr}`,
+    AUTO_PROGRESS_END,
+  ]
+  return rows.join("\n")
+}
+
+/**
+ * 增量更新 `wiki/overview.md`（透明映射 `QM/overview.md`）中的自动进度锚点块，
+ * 完整保留锚点块之外的所有人工撰写内容。
+ */
+export async function syncWikiOverviewProgress(
+  projectPath: string,
+  input: WikiOverviewProgressInput,
+  deps?: WikiLivingDocsFsDeps,
+): Promise<{ updated: boolean; path: string }> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const overviewPath = `${pp}/wiki/overview.md`
+  const reader = deps?.readFile ?? readFile
+  const writer = deps?.writeFileAtomic ?? writeFileAtomic
+  const mkdir = deps?.createDirectory ?? createDirectory
+  const dateStr = (input.nowIso ?? new Date().toISOString()).slice(0, 10)
+  const nextBlock = renderAutoProgressBlock(input)
+
+  return withProjectLock(`wiki-living-docs:${pp}`, async () => {
+    const existing = await readOptionalText(overviewPath, reader)
+    let nextContent: string
+    if (!existing || !existing.trim()) {
+      nextContent = [
+        "---",
+        'title: "项目概览"',
+        "type: overview",
+        `updated: ${dateStr}`,
+        "---",
+        "",
+        "# 项目概览",
+        "",
+        nextBlock,
+        "",
+      ].join("\n")
+    } else {
+      const startIdx = existing.indexOf(AUTO_PROGRESS_START)
+      const endIdx = existing.indexOf(AUTO_PROGRESS_END)
+      if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+        const before = existing.slice(0, startIdx).trimEnd()
+        const after = existing.slice(endIdx + AUTO_PROGRESS_END.length).trimStart()
+        nextContent = [before, nextBlock, after].filter((part) => part.length > 0).join("\n\n") + "\n"
+      } else {
+        nextContent = `${existing.trimEnd()}\n\n${nextBlock}\n`
+      }
+    }
+
+    if (existing !== null && existing === nextContent) {
+      return { updated: false, path: overviewPath }
+    }
+    await mkdir(`${pp}/wiki`)
+    await writer(overviewPath, nextContent)
+    return { updated: true, path: overviewPath }
+  })
+}

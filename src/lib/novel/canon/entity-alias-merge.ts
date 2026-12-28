@@ -30,6 +30,10 @@ import {
   saveEntityAliases,
 } from "./entity-alias-store"
 import { syncWikiIndex } from "./wiki-index-sync"
+import {
+  resolveProjectKnowledgeDirName,
+  toProjectKnowledgeDisplayPath,
+} from "./wiki-root-display"
 
 export interface MergeEntityAliasesInput {
   canonicalName: string
@@ -371,13 +375,16 @@ export async function mergeEntityAliases(
       })
     }
 
+    const knowledgeDir = await resolveProjectKnowledgeDirName(pp)
     return {
       ok: true,
       canonicalName,
-      canonicalPath,
+      canonicalPath: toProjectKnowledgeDisplayPath(pp, canonicalPath, knowledgeDir),
       entityType,
       registeredAliases,
-      mergedAliasPages,
+      mergedAliasPages: mergedAliasPages.map((p) =>
+        toProjectKnowledgeDisplayPath(pp, p, knowledgeDir),
+      ),
       archivedPaths,
       rewrittenBacklinks,
       indexUpdated,

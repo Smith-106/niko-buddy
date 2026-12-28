@@ -1,5 +1,6 @@
 import { createAtomicJsonStore } from "../projection-store"
 import { toErrorMessage } from "@/lib/utils"
+import { compactCharacterChapterSnapshots } from "./character-state-slice"
 
 /**
  * P0 修炼/战力进度单次突破记录（挂于 CharacterState.cultivation 可选字段，零第二真源）。
@@ -201,6 +202,7 @@ const store = createAtomicJsonStore<CharacterStateStore>(
   createEmptyCharacterStateStore,
   {
     onCorrupt: "throw",
+    compact: true,
     isMissingError: (err) => {
       const message = toErrorMessage(err)
       return /not found|ENOENT|does not exist|os error 2|系统找不到/i.test(message)
@@ -215,7 +217,9 @@ export async function saveCharacterStates(
 ): Promise<void> {
   const sanitized: CharacterStateStore = {
     ...storeData,
-    characters: storeData.characters.map(sanitizeCharacterVitalConsistency),
+    characters: storeData.characters.map((c) =>
+      compactCharacterChapterSnapshots(sanitizeCharacterVitalConsistency(c)),
+    ),
   }
   await store.save(projectPath, sanitized)
 }

@@ -215,6 +215,8 @@ const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
     "proposals.resolve",
     "entity.merge_aliases",
     "audit.resolve_chase_debt",
+    "snapshot.prune_orphans",
+    "ops.create_backup",
     "project.create",
     "project.open",
     "project.switch",
@@ -824,7 +826,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 136, "全量注册表应保持 136 个工具");
+        assert_eq!(reg.len(), 138, "全量注册表应保持 138 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -835,17 +837,17 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 75);
         assert_eq!(full_settings.len(), 78);
-        assert_eq!(full_project.len(), 124);
-        assert_eq!(full_auto.len(), 127);
-        assert_eq!(full_all.len(), 136);
+        assert_eq!(full_project.len(), 126);
+        assert_eq!(full_auto.len(), 129);
+        assert_eq!(full_all.len(), 138);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 72);
-        assert_eq!(writer_proj.len(), 113);
-        assert_eq!(writer_full.len(), 122);
+        assert_eq!(writer_proj.len(), 115);
+        assert_eq!(writer_full.len(), 124);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -938,8 +940,8 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 65);
-        assert_eq!(architect_proj.len(), 100);
-        assert_eq!(architect_full.len(), 104);
+        assert_eq!(architect_proj.len(), 102);
+        assert_eq!(architect_full.len(), 106);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",

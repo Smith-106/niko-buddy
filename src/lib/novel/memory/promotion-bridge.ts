@@ -326,6 +326,45 @@ export function resolvePromotionEntity(fact: string | undefined, chapterId: stri
 // 存储（原子提交点 + append-only 审计）
 // ──────────────────────────────────────────────────────────────────────────
 
+const MAX_RETAINED_TERMINAL_PROMOTION_RECORDS = 200
+const TERMINAL_PROMOTION_STATUSES: ReadonlySet<PromotionStatus> = new Set<PromotionStatus>([
+  "promoted",
+  "refined",
+  "superseded",
+  "discarded",
+])
+
+/**
+ * Issue #85：长篇运行期裁剪 `promotions.json` 中过多历史已完成/终态记录。
+ * 所有进行中记录（`draft` / `accepted`）永久保留；已完成/终态记录超过 200 条时仅保留最近 200 条（全量历史仍在 append-only `promotion-events.jsonl`）。
+ */
+export function pruneTerminalPromotionRecords(
+  records: Record<string, PromotionRecord>,
+  maxTerminal = MAX_RETAINED_TERMINAL_PROMOTION_RECORDS,
+): Record<string, PromotionRecord> {
+  const entries = Object.entries(records)
+  const terminal: Array<[string, PromotionRecord]> = []
+  for (const pair of entries) {
+    if (TERMINAL_PROMOTION_STATUSES.has(pair[1].status)) {
+      terminal.push(pair)
+    }
+  }
+  if (terminal.length <= maxTerminal) return records
+  terminal.sort((a, b) => {
+    const tsA = a[1].recordedAt || a[1].acceptTimestamp || ""
+    const tsB = b[1].recordedAt || b[1].acceptTimestamp || ""
+    return tsB.localeCompare(tsA)
+  })
+  const keptTerminal = new Set(terminal.slice(0, maxTerminal).map(([k]) => k))
+  const next: Record<string, PromotionRecord> = {}
+  for (const [k, rec] of entries) {
+    if (!TERMINAL_PROMOTION_STATUSES.has(rec.status) || keptTerminal.has(k)) {
+      next[k] = rec
+    }
+  }
+  return next
+}
+
 const promotionsStore = createAtomicJsonStore<PromotionStore>(
   "promotions.json",
   () => ({ records: {} }),
@@ -680,7 +719,9 @@ async function runPromotionBatchPhase1(
 
     if (createdCount > 0) {
       try {
-        await promotionsStore.save(projectPath, { records: workingRecords })
+        await promotionsStore.save(projectPath, {
+          records: pruneTerminalPromotionRecords(workingRecords),
+        })
       } catch (err) {
         return { items, saveError: err }
       }
@@ -753,7 +794,9 @@ async function syncPromotionBatchCapabilitySink(
         nextRecords[replayKey] = merged
         mergedByReplayKey.set(replayKey, merged)
       }
-      await promotionsStore.save(projectPath, { records: nextRecords })
+      await promotionsStore.save(projectPath, {
+        records: pruneTerminalPromotionRecords(nextRecords),
+      })
     })
   } catch (err) {
     mergedByReplayKey.clear()

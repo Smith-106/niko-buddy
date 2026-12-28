@@ -480,14 +480,14 @@ describe("coverage-ratchet: mcp/atomic-read-tools-search", () => {
         listChapters: async () => [
           { name: "ch01.md", path: "/proj/wiki/chapters/ch01.md" },
           { name: "ch02.md", path: "/proj/wiki/chapters/ch02.md" },
-          { name: "ch03.md", path: "/proj/QM/chapters/ch03.md" },
+          { name: "ch03.md", path: "/proj/QM/notes/ch03.md" },
         ],
         readFileText: readSpy,
       },
     )
 
     expect(res.results.map((r) => r.path)).toContain("/proj/wiki/chapters/ch01.md")
-    expect(res.results.map((r) => r.path)).toContain("/proj/QM/chapters/ch03.md")
+    expect(res.results.map((r) => r.path)).toContain("/proj/QM/notes/ch03.md")
     // 未命中索引的 /wiki/chapters/ch02.md 应被 skipUnmatchedWikiChapters 跳过
     expect(readSpy).not.toHaveBeenCalledWith("/proj/wiki/chapters/ch02.md")
 

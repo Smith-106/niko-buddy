@@ -333,6 +333,14 @@ fn blocked_l9_and_staging_guidance(
             &["audit.list_chase_debts", "audit.longform_health", "ops.status_dashboard"],
             "Resolving chase debts is disabled in the read-only reviewer profile. Inspect debts via audit.list_chase_debts/audit.longform_health and hand off resolution to writer-sub or architect.",
         )),
+        "snapshot.prune_orphans" => Some((
+            &["review.memory_lint", "ops.status_dashboard", "audit.longform_health"],
+            "Pruning orphan staged snapshots is disabled in the read-only reviewer profile. Inspect orphan counts via review.memory_lint and hand off cleanup to writer-sub or architect.",
+        )),
+        "ops.create_backup" => Some((
+            &["ops.list_backups", "ops.status_dashboard"],
+            "Creating project backup archives is disabled in the read-only reviewer profile. Inspect existing backups via ops.list_backups and hand off backup creation to writer-sub or architect.",
+        )),
         "planning.upsert_emotional_arc" | "planning.upsert_resource_ledger" => Some((
             &["planning.inspect_state_ledger", "ops.status_dashboard"],
             "Writing emotional arcs or resource ledger entries is disabled in the read-only reviewer profile. Inspect state via planning.inspect_state_ledger and hand off writes to writer-sub or architect.",

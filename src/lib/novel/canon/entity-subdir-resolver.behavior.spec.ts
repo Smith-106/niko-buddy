@@ -68,6 +68,7 @@ describe("entitySubdirOf：subtype → 子目录", () => {
       "locations",
       "organizations",
       "events",
+      "concepts",
     ])
   })
 })
@@ -127,7 +128,7 @@ describe("resolveEntityPath：读路径（子目录 → 扁平回退）", () => 
   it("全部子目录未命中 → 扁平路径（迁移期散装文件）", async () => {
     const result = await resolveEntityPath(PROJECT, "散装角色")
     expect(result).toBe("C:/proj/demo/wiki/entities/散装角色.md")
-    expect(fsMocks.fileExists).toHaveBeenCalledTimes(5)
+    expect(fsMocks.fileExists).toHaveBeenCalledTimes(ENTITY_SUBDIRS.length)
   })
 
   it("单次探测抛错不中断，继续后续候选", async () => {

@@ -235,6 +235,63 @@ export function resolveCharacterStateAsOf(
   return null
 }
 
+export const MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS = 12
+
+function snapshotStateSignature(snap: CharacterStateChapterSnapshot): string {
+  return JSON.stringify([
+    snap.currentLocation,
+    snap.status,
+    snap.equipment,
+    snap.abilities,
+    snap.cultivation?.system ?? "",
+    snap.cultivation?.realm ?? "",
+    snap.cultivation?.stage ?? "",
+    snap.isAlive ?? null,
+    snap.deathChapter ?? null,
+  ])
+}
+
+/**
+ * Issue #85：对超长篇角色的 `chapterSnapshots` 执行无损去重 + 滑动窗口压缩。
+ * 仅当切片数超过 `maxRetained`（默认 12）时触发：
+ * 1) 折叠状态完全未变化的连续章节切片；
+ * 2) 若仍超过上限，保留首章基线 + 最近 `maxRetained - 1` 章，控制单文件体积。
+ */
+export function compactCharacterChapterSnapshots(
+  character: CharacterState,
+  maxRetained = MAX_RETAINED_CHARACTER_CHAPTER_SNAPSHOTS,
+): CharacterState {
+  const snapshots = character.chapterSnapshots
+  if (!snapshots) return character
+  const ordered = sortedSnapshots(snapshots)
+  if (ordered.length <= maxRetained) return character
+
+  const deduped: CharacterStateChapterSnapshot[] = []
+  let prevSig: string | null = null
+  for (let i = 0; i < ordered.length; i += 1) {
+    const snap = ordered[i]!
+    const sig = snapshotStateSignature(snap)
+    const isLast = i === ordered.length - 1
+    if (deduped.length === 0 || sig !== prevSig || isLast) {
+      deduped.push(snap)
+      prevSig = sig
+    }
+  }
+
+  const kept =
+    deduped.length <= maxRetained
+      ? deduped
+      : [deduped[0]!, ...deduped.slice(-(Math.max(1, maxRetained - 1)))]
+  const compacted: Record<string, CharacterStateChapterSnapshot> = {}
+  for (const snap of kept) {
+    compacted[String(snap.chapterNumber)] = snap
+  }
+  return {
+    ...character,
+    chapterSnapshots: compacted,
+  }
+}
+
 /**
  * 对整份角色状态库执行按章时间切片（`asOfChapter` 未传时原样返回）。
  */

@@ -254,21 +254,25 @@ export async function removeStagedSnapshot(
 }
 
 export interface OrphanStagedSnapshotPruneResult {
+  dryRun: boolean
   cleanedChapters: number[]
   cleanedPaths: string[]
   remainingStagedChapters: number[]
 }
 
 /**
- * Issue #81：自动清扫 `.novel/staging/snapshots/ch-<N>.json` 中的孤儿暂存文件
+ * Issue #81 / #87：自动清扫 `.novel/staging/snapshots/ch-<N>.json` 中的孤儿暂存文件
  * （仅清理对应章号已在 `.novel/snapshots/` 正式入库的暂存快照，未入库草稿暂存绝不误删）。
+ * 支持 `dryRun: true` 仅扫描返回待清扫列表，不执行删除。
  */
 export async function pruneOrphanStagedSnapshots(
   projectPath: string,
   deps: Partial<SnapshotStagingFsDeps> & {
     listCommittedSnapshots?: (pp: string) => Promise<number[]>
+    dryRun?: boolean
   } = {},
 ): Promise<OrphanStagedSnapshotPruneResult> {
+  const dryRun = deps.dryRun === true
   const fsDeps: SnapshotStagingFsDeps = { ...defaultFsDeps, ...deps }
   const listCommittedFn = deps.listCommittedSnapshots ?? listSnapshots
   const [staged, committed] = await Promise.all([
@@ -281,7 +285,7 @@ export async function pruneOrphanStagedSnapshots(
     }),
   ])
   if (staged.length === 0) {
-    return { cleanedChapters: [], cleanedPaths: [], remainingStagedChapters: [] }
+    return { dryRun, cleanedChapters: [], cleanedPaths: [], remainingStagedChapters: [] }
   }
   const committedSet = new Set(committed)
   const cleanedChapters: number[] = []
@@ -290,6 +294,11 @@ export async function pruneOrphanStagedSnapshots(
 
   for (const item of staged) {
     if (committedSet.has(item.chapterNumber)) {
+      if (dryRun) {
+        cleanedChapters.push(item.chapterNumber)
+        cleanedPaths.push(item.path)
+        continue
+      }
       try {
         await fsDeps.deleteFile(item.path)
         cleanedChapters.push(item.chapterNumber)
@@ -308,5 +317,30 @@ export async function pruneOrphanStagedSnapshots(
   }
   cleanedChapters.sort((a, b) => a - b)
   remainingStagedChapters.sort((a, b) => a - b)
-  return { cleanedChapters, cleanedPaths, remainingStagedChapters }
+  return { dryRun, cleanedChapters, cleanedPaths, remainingStagedChapters }
+}
+
+/**
+ * Issue #87：独立 MCP 工具 `snapshot.prune_orphans` 处理器。
+ * 零 LLM、安全清扫（或 `dryRun: true` 预览）已正式入库但残留在 `.novel/staging/snapshots/` 的孤儿暂存快照。
+ */
+export async function runSnapshotPruneOrphans(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps: Partial<SnapshotStagingFsDeps> & {
+    listCommittedSnapshots?: (pp: string) => Promise<number[]>
+  } = {},
+): Promise<Record<string, unknown>> {
+  const dryRun = params.dryRun === true
+  const res = await pruneOrphanStagedSnapshots(projectPath, { ...deps, dryRun })
+  return {
+    ok: true,
+    dryRun,
+    orphanCount: res.cleanedChapters.length,
+    cleanedCount: dryRun ? 0 : res.cleanedChapters.length,
+    cleanedChapters: res.cleanedChapters,
+    cleanedPaths: res.cleanedPaths,
+    remainingStagedChapters: res.remainingStagedChapters,
+    formalMemoryMutated: false,
+  }
 }

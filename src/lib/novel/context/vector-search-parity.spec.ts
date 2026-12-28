@@ -148,9 +148,9 @@ describe("P1-IMP-14 向量孪生奇偶：公共面 deep-equal 且顺序一致", 
     filesExist({ [`${PP}/wiki/entities/evil.escape.md`]: "# Safe" })
     const { adapter, context } = await bothTwins("q", 1, embOn())
     const probed = mocks.readFile.mock.calls.map((c) => String(c[0]))
-    // 两侧各 probe VECTOR_WIKI_DIRS.length + 1 = 15 个候选（14 目录 + 根），共 30 次，且候选集完全相同。
+    // 两侧各 probe VECTOR_WIKI_DIRS.length + 1 = 16 个候选（15 目录 + 根），共 32 次，且候选集完全相同。
     const perTwin = VECTOR_WIKI_DIRS.length + 1
-    expect(perTwin).toBe(15)
+    expect(perTwin).toBe(16)
     expect(probed).toHaveLength(perTwin * 2)
     expect(probed.slice(0, perTwin)).toEqual(probed.slice(perTwin))
     expect(probed[0]).toBe(`${PP}/wiki/entities/evil.escape.md`)

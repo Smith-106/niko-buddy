@@ -14,11 +14,12 @@ export const ENTITY_SUBDIRS = [
   "locations",
   "organizations",
   "events",
+  "concepts",
 ] as const
 
 export type EntitySubdir = (typeof ENTITY_SUBDIRS)[number]
 
-/** entity_subtype / tags 值 → 子目录。event|record|system 统一入 events。 */
+/** entity_subtype / tags 值 → 子目录。event|record|system 统一入 events；concept 入 concepts。 */
 const SUBTYPE_TO_DIR: Record<string, EntitySubdir> = {
   character: "characters",
   item: "items",
@@ -27,6 +28,7 @@ const SUBTYPE_TO_DIR: Record<string, EntitySubdir> = {
   event: "events",
   record: "events",
   system: "events",
+  concept: "concepts",
 }
 
 export function entitySubdirOf(subtype?: string | null): EntitySubdir | null {
@@ -34,10 +36,10 @@ export function entitySubdirOf(subtype?: string | null): EntitySubdir | null {
   return SUBTYPE_TO_DIR[subtype] ?? null
 }
 
-/** tags[] → 子目录（无 entity_subtype 时的回退推导；优先级 character>organization>location>item）。 */
+/** tags[] → 子目录（无 entity_subtype 时的回退推导；优先级 character>organization>location>item>concept）。 */
 export function entitySubdirFromTags(tags?: readonly string[]): EntitySubdir | null {
   if (!tags || tags.length === 0) return null
-  for (const t of ["character", "organization", "location", "item"]) {
+  for (const t of ["character", "organization", "location", "item", "concept"]) {
     if (tags.includes(t)) return SUBTYPE_TO_DIR[t]
   }
   return null

@@ -14,8 +14,17 @@
  *   支持标准 `## 关联` `- [[目标]] — 关系标签`，避免未转正章节前知识图谱为空。
  */
 
+import { isTauri } from "@tauri-apps/api/core"
 import { createDirectory, writeFileAtomic } from "@/commands/fs"
-import { resolveEntityPath, syncWikiIndex } from "@/lib/novel/canon"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import {
+  appendWikiMilestoneLog,
+  resolveEntityPath,
+  resolveProjectKnowledgeDirName,
+  syncWikiIndex,
+  syncWikiOverviewProgress,
+  toProjectKnowledgeDisplayPath,
+} from "@/lib/novel/canon"
 import {
   acceptChapterDraftWithLifecycle,
   archiveStaleChapterDrafts,
@@ -25,7 +34,10 @@ import {
   readDraftChapterNumber,
   resolveChapterDraftAdoptionTarget,
 } from "@/lib/novel/chapter"
-import type { ChapterDraft } from "@/lib/novel/control-plane"
+import {
+  reconcileArchivedDraftsInStatus,
+  type ChapterDraft,
+} from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import {
   commitInteractiveChapterSnapshot,
@@ -606,6 +618,92 @@ async function archiveStaleDraftsForFormalCommit(
   })
 }
 
+async function appendAcceptedChapterLogs(
+  projectPath: string,
+  acceptedItems: readonly Record<string, unknown>[],
+): Promise<{ logUpdatedCount: number; latestChapterNumber: number; latestChapterTitle: string }> {
+  let logUpdatedCount = 0
+  let latestChapterNumber = 0
+  let latestChapterTitle = ""
+  for (const item of acceptedItems) {
+    const chNum = typeof item.chapterNumber === "number" ? item.chapterNumber : undefined
+    const chName = typeof item.chapterName === "string" ? item.chapterName : undefined
+    if (chNum !== undefined && chNum > latestChapterNumber) {
+      latestChapterNumber = chNum
+      latestChapterTitle = chName ?? ""
+    }
+    const key =
+      chNum !== undefined
+        ? `chapter-accept:ch-${chNum}`
+        : `chapter-accept:${String(item.draftId ?? chName ?? "unknown")}`
+    try {
+      const res = await appendWikiMilestoneLog(projectPath, {
+        kind: "chapter_accept",
+        dedupeKey: key,
+        summary: chName ? `采纳定稿《${chName}》` : "采纳章节定稿",
+        ...(chNum !== undefined ? { chapterNumber: chNum } : {}),
+      })
+      if (res.updated) logUpdatedCount += 1
+    } catch (err) {
+      logger.warn("mcp:formal-commit", "appendWikiMilestoneLog skipped (non-fatal)", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+  return { logUpdatedCount, latestChapterNumber, latestChapterTitle }
+}
+
+async function syncLivingDocsAfterDraftAccept(
+  projectPath: string,
+  batchResults: readonly Record<string, unknown>[],
+  deps: FormalCommitDeps,
+): Promise<{ logUpdatedCount: number; overviewUpdated: boolean }> {
+  const acceptedItems = batchResults.filter((r) => r.ok === true)
+  if (acceptedItems.length === 0) {
+    return { logUpdatedCount: 0, overviewUpdated: false }
+  }
+  const { logUpdatedCount, latestChapterNumber, latestChapterTitle } = await appendAcceptedChapterLogs(
+    projectPath,
+    acceptedItems,
+  )
+  let overviewUpdated = false
+  try {
+    const formalNumbers = await collectFormalChapterNumbers(projectPath, batchResults, deps)
+    const maxCh = formalNumbers.size > 0 ? Math.max(...formalNumbers) : latestChapterNumber
+    const res = await syncWikiOverviewProgress(projectPath, {
+      finalChapterCount: formalNumbers.size || acceptedItems.length,
+      ...(maxCh > 0 ? { latestChapterNumber: maxCh } : {}),
+      ...(latestChapterTitle ? { latestChapterTitle } : {}),
+      lastMilestone: latestChapterNumber > 0 ? `第 ${latestChapterNumber} 章定稿落库` : "章节定稿落库",
+    })
+    overviewUpdated = res.updated
+  } catch (err) {
+    logger.warn("mcp:formal-commit", "syncWikiOverviewProgress skipped (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+  return { logUpdatedCount, overviewUpdated }
+}
+
+async function maybeRunMilestoneAutoBackup(
+  projectPath: string,
+  reason: string,
+): Promise<boolean> {
+  if (!isTauri()) return false
+  try {
+    await invokeTyped("canon_auto_backup", {
+      request: { projectPath, reason },
+    })
+    return true
+  } catch (err) {
+    logger.warn("mcp:formal-commit", "milestone auto backup failed (non-fatal)", {
+      reason,
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
 /**
  * 执行 `draft.accept`：支持单章、批量指定或一键全部 ready 草稿按章号顺序转正，
  * 可选自动联动提交同章暂存快照与归档陈旧草稿。
@@ -645,14 +743,35 @@ export async function runDraftAccept(
     : null
   if (archivedStale && archivedStale.archivedIds.length > 0) {
     deps.bumpDataVersion()
+    await reconcileArchivedDraftsInStatus({
+      projectPath,
+      archivedDraftIds: archivedStale.archivedIds,
+    }).catch((err) => {
+      logger.warn("mcp:formal-commit", "reconcileArchivedDraftsInStatus skipped after draft.accept", {
+        error: toErrorMessage(err),
+      })
+    })
   }
 
   const orphanCleanup = await pruneOrphanStagedSnapshots(projectPath).catch((err) => {
     logger.warn("mcp:formal-commit", "pruneOrphanStagedSnapshots skipped after draft.accept", {
       error: toErrorMessage(err),
     })
-    return { cleanedChapters: [] as number[], cleanedPaths: [] as string[], remainingStagedChapters: [] as number[] }
+    return { dryRun: false, cleanedChapters: [] as number[], cleanedPaths: [] as string[], remainingStagedChapters: [] as number[] }
   })
+
+  const livingDocs = await syncLivingDocsAfterDraftAccept(projectPath, batch.results, deps)
+  const acceptedChapters = batch.results
+    .filter((r) => r.ok === true && typeof r.chapterNumber === "number")
+    .map((r) => r.chapterNumber as number)
+  const hitMilestoneBackupChapter = acceptedChapters.some((ch) => ch > 0 && ch % 10 === 0)
+  const milestoneBackupTriggered =
+    batch.acceptedCount > 0 && (params.createBackup === true || hitMilestoneBackupChapter)
+      ? await maybeRunMilestoneAutoBackup(
+          projectPath,
+          `draft-accept-milestone-ch-${Math.max(0, ...acceptedChapters)}`,
+        )
+      : false
 
   return {
     acceptedCount: batch.acceptedCount,
@@ -664,6 +783,10 @@ export async function runDraftAccept(
     ...(orphanCleanup.cleanedChapters.length > 0
       ? { cleanedOrphanStagedChapters: orphanCleanup.cleanedChapters }
       : {}),
+    ...(livingDocs.logUpdatedCount > 0 || livingDocs.overviewUpdated
+      ? { livingDocsUpdated: livingDocs }
+      : {}),
+    ...(milestoneBackupTriggered ? { milestoneBackupCreated: true } : {}),
   }
 }
 
@@ -796,10 +919,11 @@ export async function runEntityUpsert(
     })
   }
   deps.bumpDataVersion()
+  const knowledgeDir = await resolveProjectKnowledgeDirName(projectPath)
   return {
     name,
     entityType: normalizedType,
-    path: filePath,
+    path: toProjectKnowledgeDisplayPath(projectPath, filePath, knowledgeDir),
     relationshipCount: relationships.length,
   }
 }

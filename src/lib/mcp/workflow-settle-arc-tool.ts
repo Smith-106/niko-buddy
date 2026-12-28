@@ -9,6 +9,9 @@
  * 绝不修改正式章节。提交 `bookCompleted=true` 前强制校验 StoryCompass 与完结六项清单（GAP-06）。
  */
 
+import { isTauri } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import { appendWikiMilestoneLog, syncWikiOverviewProgress } from "@/lib/novel/canon"
 import { loadSegmentSummariesStrict, saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
 import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
@@ -38,6 +41,7 @@ const WORKFLOW_SETTLE_ARC_KEYS = new Set([
   "endingAnswered",
   "characterFatesClear",
   "userExpectationMet",
+  "createBackup",
 ])
 
 export interface WorkflowSettleArcDeps {
@@ -50,6 +54,9 @@ export interface WorkflowSettleArcDeps {
   loadStoryCompass: (projectPath: string) => Promise<StoryCompass>
   collectCompletionChecklistInput: typeof collectCompletionChecklistInput
   now: () => string
+  appendMilestoneLog?: typeof appendWikiMilestoneLog
+  syncOverviewProgress?: typeof syncWikiOverviewProgress
+  triggerMilestoneBackup?: (projectPath: string, reason: string) => Promise<boolean>
 }
 
 export interface WorkflowSettleArcCompletionGate {
@@ -456,6 +463,9 @@ function buildSettleArcDeps(depsOverrides?: Partial<WorkflowSettleArcDeps>): Wor
     collectCompletionChecklistInput:
       depsOverrides?.collectCompletionChecklistInput ?? collectCompletionChecklistInput,
     now: depsOverrides?.now ?? (() => new Date().toISOString()),
+    ...(depsOverrides?.appendMilestoneLog ? { appendMilestoneLog: depsOverrides.appendMilestoneLog } : {}),
+    ...(depsOverrides?.syncOverviewProgress ? { syncOverviewProgress: depsOverrides.syncOverviewProgress } : {}),
+    ...(depsOverrides?.triggerMilestoneBackup ? { triggerMilestoneBackup: depsOverrides.triggerMilestoneBackup } : {}),
   }
 }
 
@@ -470,6 +480,109 @@ function buildSettlementFlagPatch(flags: {
     ...(flags.effectiveArcSummary !== undefined ? { arcSummary: flags.effectiveArcSummary } : {}),
     ...(flags.effectiveVolumeSummary !== undefined ? { volumeSummary: flags.effectiveVolumeSummary } : {}),
     ...(flags.bookCompleted !== undefined ? { bookCompleted: flags.bookCompleted } : {}),
+  }
+}
+
+async function runPostSettlementSideEffects(
+  projectPath: string,
+  params: Record<string, unknown>,
+  settlementKey: string,
+  resolvedChapter: number | undefined,
+  resolvedArcLabel: string,
+  bookCompleted: boolean | undefined,
+  recordedAt: string,
+  deps: WorkflowSettleArcDeps,
+): Promise<boolean> {
+  const logFn = deps.appendMilestoneLog ?? appendWikiMilestoneLog
+  const overviewFn = deps.syncOverviewProgress ?? syncWikiOverviewProgress
+  const milestoneSummary =
+    bookCompleted === true
+      ? `全书完本结算完成（${settlementKey}）`
+      : `弧/卷末结算完成（${settlementKey}${resolvedArcLabel ? ` · ${resolvedArcLabel}` : ""}）`
+  await logFn(projectPath, {
+    kind: "arc_settle",
+    dedupeKey: `arc-settle:${settlementKey}`,
+    summary: milestoneSummary,
+    ...(resolvedChapter !== undefined ? { chapterNumber: resolvedChapter } : {}),
+    nowIso: recordedAt,
+  }).catch((err) => {
+    logger.warn("mcp:workflow.settle_arc", "appendWikiMilestoneLog failed (non-fatal)", {
+      settlementKey,
+      error: toErrorMessage(err),
+    })
+  })
+  const chaptersAfterSettle = await deps.listChapters(projectPath).catch((err) => {
+    logger.warn("mcp:workflow.settle_arc", "listChapters for overview sync failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+    return [] as Array<{ name: string; path: string }>
+  })
+  await overviewFn(projectPath, {
+    finalChapterCount: chaptersAfterSettle.length,
+    ...(resolvedChapter !== undefined ? { latestChapterNumber: resolvedChapter } : {}),
+    lastMilestone: milestoneSummary,
+    nowIso: recordedAt,
+  }).catch((err) => {
+    logger.warn("mcp:workflow.settle_arc", "syncWikiOverviewProgress failed (non-fatal)", {
+      settlementKey,
+      error: toErrorMessage(err),
+    })
+  })
+  const wantBackup =
+    params.createBackup === undefined
+      ? true
+      : readOptionalBoolParam(params, "createBackup", "workflow.settle_arc") === true
+  if (!wantBackup) return false
+  const runBackup =
+    deps.triggerMilestoneBackup ??
+    (async (pp: string, reason: string) => {
+      if (!isTauri()) return false
+      await invokeTyped("canon_auto_backup", { request: { projectPath: pp, reason } })
+      return true
+    })
+  return runBackup(projectPath, `arc-settlement-${settlementKey}`).catch((err) => {
+    logger.warn("mcp:workflow.settle_arc", "milestone auto backup failed (non-fatal)", {
+      settlementKey,
+      error: toErrorMessage(err),
+    })
+    return false
+  })
+}
+
+function buildSettleArcSuccessResult(input: {
+  projectPath: string
+  settlementKey: string
+  resolvedChapter: number | undefined
+  resolvedVolume: number | undefined
+  resolvedArcLabel: string
+  recordedAt: string
+  updatedFields: WorkflowSettleArcResult["updatedFields"]
+  segmentSummariesUpdated: boolean
+  updatedStatus: NovelSessionStatus | null
+  bookCompleted: boolean | undefined
+  backupCreated: boolean
+  completionGate: WorkflowSettleArcCompletionGate | undefined
+}): WorkflowSettleArcResult {
+  const workflowHint =
+    input.bookCompleted === true
+      ? `全书完本结算已通过完结门控并持久化至 status.json（settlementKey=${input.settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
+      : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${input.settlementKey}）${input.segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
+  return {
+    projectPath: input.projectPath,
+    settlementKey: input.settlementKey,
+    chapterNumber: input.resolvedChapter ?? null,
+    volumeNumber: input.resolvedVolume ?? null,
+    arcLabel: input.resolvedArcLabel || null,
+    recordedAt: input.recordedAt,
+    updatedFields: input.updatedFields,
+    segmentSummariesUpdated: input.segmentSummariesUpdated,
+    statusJsonUpdated: input.updatedStatus !== null,
+    arcSettlementCompleted: input.updatedStatus?.arc_settlement_completed ?? null,
+    bookCompletedState: input.updatedStatus?.book_completed ?? null,
+    ...(input.backupCreated ? { backupCreated: true } : {}),
+    ...(input.completionGate ? { refused: false, completionGate: input.completionGate } : {}),
+    workflowHint,
+    meta: { llmCalls: 0, formalChaptersMutated: false },
   }
 }
 
@@ -558,26 +671,29 @@ export async function runWorkflowSettleArc(
     ...updatedFields,
     now: recordedAt,
   })
+  const backupCreated = await runPostSettlementSideEffects(
+    projectPath,
+    params,
+    settlementKey,
+    resolvedChapter,
+    resolvedArcLabel,
+    parsed.bookCompleted,
+    recordedAt,
+    deps,
+  )
 
-  const workflowHint =
-    parsed.bookCompleted === true
-      ? `全书完本结算已通过完结门控并持久化至 status.json（settlementKey=${settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
-      : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${settlementKey}）${segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
-
-  return {
+  return buildSettleArcSuccessResult({
     projectPath,
     settlementKey,
-    chapterNumber: resolvedChapter ?? null,
-    volumeNumber: resolvedVolume ?? null,
-    arcLabel: resolvedArcLabel || null,
+    resolvedChapter,
+    resolvedVolume,
+    resolvedArcLabel,
     recordedAt,
     updatedFields,
     segmentSummariesUpdated,
-    statusJsonUpdated: updatedStatus !== null,
-    arcSettlementCompleted: updatedStatus?.arc_settlement_completed ?? null,
-    bookCompletedState: updatedStatus?.book_completed ?? null,
-    ...(completionGate ? { refused: false, completionGate } : {}),
-    workflowHint,
-    meta: { llmCalls: 0, formalChaptersMutated: false },
-  }
+    updatedStatus,
+    bookCompleted: parsed.bookCompleted,
+    backupCreated,
+    completionGate,
+  })
 }

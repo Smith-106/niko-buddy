@@ -1106,6 +1106,7 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "review-l9-diagnose": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-rollback-if-regressed": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-stage-candidate": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "snapshot-prune-orphans": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-accept": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "draft-archive": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "snapshot-commit": (p, d, f) => handleMetaAndL9Op(p, d, f),

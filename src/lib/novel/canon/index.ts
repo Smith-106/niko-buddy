@@ -40,7 +40,7 @@ export type { ParsedWorldConstraint, WorldBlueprintAxiomFinding, WorldConstraint
 export { checkPowerSystemProgression } from "./numeric-fact-checker"
 export { migrateRelationshipLibrary } from "../character/relationship-migration"
 export type { RelationshipMigrationDeps, RelationshipMigrationResult, RelationshipMigrationStatus } from "../character/relationship-migration"
-export { listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
+export { entitySubdirFromTags, entitySubdirOf, listEntityFiles, resolveEntityPath } from "./entity-subdir-resolver"
 export {
   createEmptyEntityAliasStore,
   loadEntityAliases,
@@ -51,6 +51,10 @@ export {
 export type { EntityAliasStore } from "./entity-alias-store"
 export { syncWikiIndex } from "./wiki-index-sync"
 export type { SyncWikiIndexResult } from "./wiki-index-sync"
+export { resolveProjectKnowledgeDirName, toProjectKnowledgeDisplayPath } from "./wiki-root-display"
+export type { KnowledgeDirProbeDeps, ProjectKnowledgeDirName } from "./wiki-root-display"
+export { appendWikiMilestoneLog, syncWikiOverviewProgress } from "./wiki-living-docs"
+export type { WikiLivingDocsFsDeps, WikiMilestoneLogEntry, WikiOverviewProgressInput } from "./wiki-living-docs"
 export { mergeEntityAliases } from "./entity-alias-merge"
 export type { MergeEntityAliasesInput, MergeEntityAliasesResult } from "./entity-alias-merge"
 export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText } from "../planning/subplot-board"

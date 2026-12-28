@@ -320,54 +320,116 @@ function applyVitalTransitionToCharacter(
   }
 }
 
+function isBareCharacterNameStatus(statusText: string, characterName: string): boolean {
+  const cleanStatus = statusText.trim().replace(/^[\s:：\-—·，。、；;]+|[\s:：\-—·，。、；;]+$/gu, "")
+  if (!cleanStatus) return true
+  const cleanName = characterName.trim()
+  if (!cleanName) return false
+  return cleanStatus === cleanName
+}
+
+function applyCharacterStatusEntry(
+  existingChars: CharacterStateStore,
+  canonical: string,
+  statusText: string,
+  snapshot: ChapterSnapshot,
+  ctx?: FoldContext,
+): void {
+  const trimmedStatus = statusText.trim()
+  if (isBareCharacterNameStatus(trimmedStatus, canonical)) return
+  const existing = existingChars.characters.find((c) => c.characterName === canonical)
+  if (existing) {
+    // Issue #83 P0 时序护栏：历史章重放（snapshot.chapterNumber < existing.lastUpdatedChapter）
+    // 绝不允许覆盖更新章节的状态、章号水位或生死标记，避免角色记忆倒退。
+    if (snapshot.chapterNumber < existing.lastUpdatedChapter) {
+      return
+    }
+    existing.status = trimmedStatus
+    existing.lastUpdatedChapter = snapshot.chapterNumber
+    existing.lastSeenChapter = Math.max(existing.lastSeenChapter ?? 0, snapshot.chapterNumber)
+    // E-03 (C-3): fold 纯性 — 缺省保留输入值, 不引入隐式时钟。
+    existing.lastUpdatedAt = ctx?.now ?? existing.lastUpdatedAt
+    applyVitalTransitionToCharacter(existing, trimmedStatus, snapshot.chapterNumber)
+    return
+  }
+  const isDead = isDeathStatus(trimmedStatus)
+  existingChars.characters.push({
+    characterName: canonical,
+    currentLocation: "",
+    status: trimmedStatus,
+    equipment: [],
+    abilities: [],
+    relationships: {},
+    lastUpdatedChapter: snapshot.chapterNumber,
+    lastSeenChapter: snapshot.chapterNumber,
+    // E-03 (C-3): 新条目无 ctx 时写 ""（不引入隐式时钟）。
+    lastUpdatedAt: ctx?.now ?? "",
+    // LE-2 Phase 2: 新角色死亡结构化标记
+    ...(isDead ? { isAlive: false as const, deathChapter: snapshot.chapterNumber } : {}),
+  })
+}
+
+function applyCharacterDetailsArcChanges(
+  existingChars: CharacterStateStore,
+  snapshot: ChapterSnapshot,
+  updatedCanonicalNames: ReadonlySet<string>,
+  bareNamedInStateChanges: ReadonlySet<string>,
+  aliasMaps?: readonly NameAliasMap[],
+  ctx?: FoldContext,
+): void {
+  const details = snapshot.characterDetails
+  if (!details || typeof details !== "object") return
+  for (const [rawName, detail] of Object.entries(details)) {
+    const arcChange = typeof detail?.arcChange === "string" ? detail.arcChange.trim() : ""
+    if (!arcChange) continue
+    const canonical = resolveCanonicalName(rawName, resolveMatchingMap(rawName, aliasMaps))
+    if (updatedCanonicalNames.has(canonical)) continue
+    const existsInStore = existingChars.characters.some((c) => c.characterName === canonical)
+    if (!existsInStore && !bareNamedInStateChanges.has(canonical)) continue
+    applyCharacterStatusEntry(existingChars, canonical, arcChange, snapshot, ctx)
+  }
+}
+
 export function applyCharacterStateChangesToStore(
   existingChars: CharacterStateStore,
   snapshot: ChapterSnapshot,
   aliasMaps?: readonly NameAliasMap[],
   ctx?: FoldContext,
 ): CharacterStateStore {
+  const updatedCanonicalNames = new Set<string>()
+  const bareNamedInStateChanges = new Set<string>()
+  const detailKeys = snapshot.characterDetails ? new Set(Object.keys(snapshot.characterDetails)) : null
   for (const change of snapshot.characterStateChanges) {
     const parsed = parseCharacterStateChange(change)
     if (parsed) {
       const { charName, changeDesc } = parsed
       const canonical = resolveCanonicalName(charName, resolveMatchingMap(charName, aliasMaps))
-      const existing = existingChars.characters.find(c => c.characterName === canonical)
-      if (existing) {
-        existing.status = changeDesc
-        existing.lastUpdatedChapter = snapshot.chapterNumber
-        existing.lastSeenChapter = snapshot.chapterNumber
-        // E-03 (C-3): fold 纯性 — 缺省保留输入值, 不引入隐式时钟。
-        existing.lastUpdatedAt = ctx?.now ?? existing.lastUpdatedAt
-        applyVitalTransitionToCharacter(existing, changeDesc, snapshot.chapterNumber)
+      applyCharacterStatusEntry(existingChars, canonical, changeDesc, snapshot, ctx)
+      if (!isBareCharacterNameStatus(changeDesc, canonical)) {
+        updatedCanonicalNames.add(canonical)
       } else {
-        const isDead = isDeathStatus(changeDesc)
-        existingChars.characters.push({
-          characterName: canonical,
-          currentLocation: "",
-          status: changeDesc,
-          equipment: [],
-          abilities: [],
-          relationships: {},
-          lastUpdatedChapter: snapshot.chapterNumber,
-          lastSeenChapter: snapshot.chapterNumber,
-          // E-03 (C-3): 新条目无 ctx 时写 ""（不引入隐式时钟）。
-          lastUpdatedAt: ctx?.now ?? "",
-          // LE-2 Phase 2: 新角色死亡结构化标记
-          ...(isDead ? { isAlive: false as const, deathChapter: snapshot.chapterNumber } : {}),
-        })
+        bareNamedInStateChanges.add(canonical)
       }
     } else {
-      const matched = existingChars.characters.find(c => change.includes(c.characterName))
-      if (matched) {
-        matched.status = change
-        matched.lastUpdatedChapter = snapshot.chapterNumber
-        matched.lastSeenChapter = snapshot.chapterNumber
-        // E-03 (C-3): fold 纯性 — 缺省保留输入值。
-        matched.lastUpdatedAt = ctx?.now ?? matched.lastUpdatedAt
-        applyVitalTransitionToCharacter(matched, change, snapshot.chapterNumber)
+      const trimmed = change.trim()
+      if (detailKeys && detailKeys.has(trimmed)) {
+        bareNamedInStateChanges.add(resolveCanonicalName(trimmed, resolveMatchingMap(trimmed, aliasMaps)))
+      }
+      const matched = existingChars.characters.find((c) => change.includes(c.characterName))
+      if (matched && !isBareCharacterNameStatus(change, matched.characterName)) {
+        applyCharacterStatusEntry(existingChars, matched.characterName, change, snapshot, ctx)
+        updatedCanonicalNames.add(matched.characterName)
       }
     }
   }
+  applyCharacterDetailsArcChanges(
+    existingChars,
+    snapshot,
+    updatedCanonicalNames,
+    bareNamedInStateChanges,
+    aliasMaps,
+    ctx,
+  )
   // E-03 (C-3): fold 纯性 — 缺省保留输入 store 时间戳（ISS-20260708-003 公共合一）。
   touchFoldTimestamp(existingChars, ctx)
   return existingChars

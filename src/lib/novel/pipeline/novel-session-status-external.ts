@@ -139,8 +139,22 @@ export async function grantExternalDraftFuseExtensionWithUpdater(
  * 仅对历史已转正章节的 `external_draft_states` 与 `external_draft_review_history` 做滚动裁剪，
  * 避免 200+ 章长篇导致 `status.json` 线性膨胀拖慢每次原子落盘。
  */
-const MAX_RETAINED_ACCEPTED_EXTERNAL_STATES = 30
-const MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES = 20
+const MAX_RETAINED_ACCEPTED_EXTERNAL_STATES = 15
+const MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES = 15
+const MAX_RETAINED_EVIDENCE_REFS = 60
+
+export interface ReconcileArchivedDraftsStatusInput {
+  projectPath: string
+  archivedDraftIds?: readonly string[]
+  /** `.qm-drafts/` 当前所有仍处于活跃态（未归档/未转正）的草稿 ID；传入后会同步清理幽灵 pending 条目。 */
+  activeDraftIds?: readonly string[]
+  nowIso?: string
+}
+
+function pruneEvidenceRefs(refs: readonly string[] | undefined): string[] | undefined {
+  if (!refs || refs.length <= MAX_RETAINED_EVIDENCE_REFS) return refs ? [...refs] : refs
+  return refs.slice(-MAX_RETAINED_EVIDENCE_REFS)
+}
 
 function pruneAcceptedExternalDraftStates(
   states: Record<string, ExternalDraftStatusEntry> | undefined,
@@ -303,10 +317,13 @@ export async function syncExternalDraftToSessionStatusWithUpdater(
       ...(effectiveRound !== undefined ? { revision_round: effectiveRound } : {}),
       updated_at: now,
     }
-    const nextExternalStates: Record<string, ExternalDraftStatusEntry> = {
-      ...(existing?.external_draft_states ?? {}),
-      [input.draftId]: entry,
-    }
+    const nextExternalStates = pruneAcceptedExternalDraftStates(
+      {
+        ...(existing?.external_draft_states ?? {}),
+        [input.draftId]: entry,
+      },
+      input.draftId,
+    ) ?? { [input.draftId]: entry }
 
     if (existing === null) {
       const sessionId = deps.createSessionId(new Date(now))
@@ -558,7 +575,7 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
         rejected_at: undefined,
         formal_chapter_path: normalizedFormalPath,
       },
-      evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath),
+      evidence_refs: pruneEvidenceRefs(mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath)) ?? [],
       ...sideFields,
     })
     const next: NovelSessionStatus = { ...existing, ...nextBuilt }
@@ -566,6 +583,81 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
       ...next,
       chase_debt: computeChaseDebtOnAccept(next, now, chapterNumber, input.finalChapterContent),
     }
+  })
+}
+
+function filterExternalDraftStatesForReconcile(
+  prevStates: Record<string, ExternalDraftStatusEntry>,
+  archivedSet: ReadonlySet<string>,
+  activeSet: ReadonlySet<string> | null,
+): { prunedStates: Record<string, ExternalDraftStatusEntry>; changed: boolean } {
+  const filtered: Record<string, ExternalDraftStatusEntry> = {}
+  let changed = false
+  for (const [id, entry] of Object.entries(prevStates)) {
+    const isArchived = archivedSet.has(id)
+    const isGhostPending = activeSet !== null && entry.draft_status !== "accepted" && !activeSet.has(id)
+    if (isArchived || isGhostPending) {
+      changed = true
+      continue
+    }
+    filtered[id] = entry
+  }
+  const prunedStates = pruneAcceptedExternalDraftStates(filtered) ?? {}
+  if (Object.keys(prunedStates).length !== Object.keys(prevStates).length) {
+    changed = true
+  }
+  return { prunedStates, changed }
+}
+
+export function reconcileArchivedDraftsInStatusWithUpdater(
+  input: ReconcileArchivedDraftsStatusInput,
+  updateSessionStatus: ExternalStatusUpdater,
+): Promise<NovelSessionStatus | null> {
+  const archivedSet = new Set(
+    (input.archivedDraftIds ?? []).map((id) => id.trim()).filter(Boolean),
+  )
+  const activeSet =
+    input.activeDraftIds !== undefined
+      ? new Set(input.activeDraftIds.map((id) => id.trim()).filter(Boolean))
+      : null
+  const now = input.nowIso ?? new Date().toISOString()
+
+  return updateSessionStatus(input.projectPath, (existing) => {
+    if (!existing) return null
+    const prevStates = existing.external_draft_states
+    const trimmedEvidence = pruneEvidenceRefs(existing.evidence_refs)
+    const evidenceChanged = Boolean(trimmedEvidence && trimmedEvidence.length !== existing.evidence_refs.length)
+    if (!prevStates || Object.keys(prevStates).length === 0) {
+      if (!evidenceChanged) return null
+      const nextBuilt = buildLifecycleStatus(existing, {
+        updated_at: now,
+        status: existing.status,
+        evidence_refs: trimmedEvidence,
+      })
+      return { ...existing, ...nextBuilt }
+    }
+
+    const { prunedStates, changed: statesChanged } = filterExternalDraftStatesForReconcile(
+      prevStates,
+      archivedSet,
+      activeSet,
+    )
+    const prunedHistory = pruneAcceptedReviewHistoryMap(
+      existing.external_draft_review_history,
+      prunedStates,
+    )
+    const historyChanged =
+      Object.keys(prunedHistory ?? {}).length !== Object.keys(existing.external_draft_review_history ?? {}).length
+    if (!statesChanged && !historyChanged && !evidenceChanged) return null
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      external_draft_states: prunedStates,
+      ...(prunedHistory !== undefined ? { external_draft_review_history: prunedHistory } : {}),
+      ...(trimmedEvidence !== undefined ? { evidence_refs: trimmedEvidence } : {}),
+    })
+    return { ...existing, ...nextBuilt }
   })
 }
 

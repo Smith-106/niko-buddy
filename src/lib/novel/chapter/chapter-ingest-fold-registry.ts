@@ -34,7 +34,11 @@ import { listEntityFiles } from "../canon/entity-subdir-resolver"
 import { isMissingFile } from "./chapter-ingest-snapshot-io"
 import { writeSnapshotToWiki } from "../graph-adapter"
 import { buildAliasMapsFromSnapshot, ensureSnapshotIdentity } from "./chapter-snapshot-normalize"
-import { buildStructuredMemoryDocuments } from "../memory/memory-rebuild"
+import {
+  buildStructuredMemoryDocuments,
+  type FoldConflictDocumentEntry,
+} from "../memory/memory-rebuild"
+import { loadCharacterStates, type CharacterState, type CharacterStateStore } from "../character/character-state"
 import {
   runStagedMemoryRebuild,
   type StagedMemoryRebuildOptions,
@@ -62,7 +66,6 @@ import {
 } from "../projection-status-ledger"
 import { mayEnterFoldReplay } from "../kernel/projection-self-heal"
 import { loadValidMemorySnapshots } from "./chapter-ingest-history"
-import type { CharacterState, CharacterStateStore } from "../character/character-state"
 import type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-arcs"
 import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
@@ -70,11 +73,52 @@ import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
 import { applySubplotChangesToStore } from "./chapter-ingest-store-apply"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
+async function loadOptionalFoldConflicts(pp: string): Promise<FoldConflictDocumentEntry[]> {
+  const path = `${pp}/.novel/fold-conflicts.jsonl`
+  try {
+    const raw = await readFile(path)
+    if (!raw.trim()) return []
+    const entries: FoldConflictDocumentEntry[] = []
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        const parsed = JSON.parse(trimmed) as unknown
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          entries.push(parsed as FoldConflictDocumentEntry)
+        }
+      } catch (err) {
+        logger.warn("Chapter Ingest", "skipping malformed fold-conflicts.jsonl line", {
+          error: toErrorMessage(err),
+        })
+      }
+    }
+    return entries
+  } catch (err) {
+    logger.info("Chapter Ingest", "fold-conflicts.jsonl unavailable during memory export", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 // ── writeStructuredMemoryDocuments ──
 export async function writeStructuredMemoryDocuments(projectPath: string, snapshots: ChapterSnapshot[]): Promise<string[]> {
   const pp = normalizePath(projectPath)
   const memoryDir = `${pp}/wiki/memory`
-  const memoryDocuments = buildStructuredMemoryDocuments(snapshots)
+  const [liveCharacterStates, foldConflicts] = await Promise.all([
+    loadCharacterStates(pp).catch((err) => {
+      logger.warn("Chapter Ingest", "loadCharacterStates failed during memory export (non-fatal)", {
+        error: toErrorMessage(err),
+      })
+      return null
+    }),
+    loadOptionalFoldConflicts(pp),
+  ])
+  const memoryDocuments = buildStructuredMemoryDocuments(snapshots, {
+    liveCharacterStates,
+    foldConflicts,
+  })
 
   await createDirectory(memoryDir)
   // PAT-IM1: 独立路径并行写，writtenPaths 按 entries 原序回填保序。

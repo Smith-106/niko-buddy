@@ -199,6 +199,7 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
     toolName: "maintenance_ops_studio",
     allowedActions: new Set([
       "export_book",
+      "create_backup",
     ]),
   },
   "steward-ui-navigate": {
@@ -218,7 +219,13 @@ const ALLOWED_ANTI_AI_WRITE_OPERATIONS: ReadonlySet<string> = new Set([
   "reset_builtin",
 ])
 
-const ALLOWED_SOURCE_PREFIXES = ["sources/", "wiki/entities/", "wiki/outlines/"] as const
+const ALLOWED_SOURCE_PREFIXES = [
+  "sources/",
+  "wiki/entities/",
+  "wiki/outlines/",
+  "QM/entities/",
+  "QM/outlines/",
+] as const
 const ALLOWED_EXPORT_MODES: ReadonlySet<string> = new Set(["all", "range"])
 
 function normalizeSafeRelativePath(raw: unknown): string | null {
@@ -239,6 +246,38 @@ function normalizeSafeRelativePath(raw: unknown): string | null {
     return null
   }
   return normalized
+}
+
+function sanitizeExportBookParams(cleaned: Record<string, unknown>): void {
+  if (cleaned.mode !== undefined) {
+    const rawMode = typeof cleaned.mode === "string" ? cleaned.mode.trim().toLowerCase() : ""
+    const normalizedMode = rawMode === "full" ? "all" : rawMode
+    if (!ALLOWED_EXPORT_MODES.has(normalizedMode)) {
+      throw new Error(`ops.export_book 拒绝不支持的导出模式「${rawMode || "(空)"}」（仅支持 all/range）`)
+    }
+    cleaned.mode = normalizedMode
+  }
+  if (cleaned.exportPath !== undefined) {
+    const safeExportPath = normalizeSafeRelativePath(cleaned.exportPath)
+    if (!safeExportPath || !safeExportPath.startsWith("exports/") || safeExportPath.length <= "exports/".length) {
+      throw new Error(
+        "ops.export_book 的 exportPath 必须位于项目 exports/ 沙箱目录内（例如 exports/book.md）",
+      )
+    }
+    cleaned.exportPath = safeExportPath
+  }
+}
+
+function sanitizeBackupCreateParams(cleaned: Record<string, unknown>): void {
+  if (cleaned.reason === undefined) return
+  if (typeof cleaned.reason !== "string") {
+    throw new Error("ops.create_backup 的 reason 必须是字符串")
+  }
+  const trimmed = cleaned.reason.trim()
+  if (/[\x00-\x1f\x7f]/.test(trimmed) || trimmed.length > 200) {
+    throw new Error("ops.create_backup 的 reason 不得包含控制字符且长度须不超过 200 字符")
+  }
+  cleaned.reason = trimmed || "mcp-manual-backup"
 }
 
 function sanitizeSourceAndExportParams(
@@ -278,23 +317,12 @@ function sanitizeSourceAndExportParams(
 
   // 硬红线 7：ops.export_book 归一化 mode="full"->"all" 并严格校验 exportPath 留在 exports/ 沙箱内
   if (op === "steward-ops-write" && action === "export_book") {
-    if (cleaned.mode !== undefined) {
-      const rawMode = typeof cleaned.mode === "string" ? cleaned.mode.trim().toLowerCase() : ""
-      const normalizedMode = rawMode === "full" ? "all" : rawMode
-      if (!ALLOWED_EXPORT_MODES.has(normalizedMode)) {
-        throw new Error(`ops.export_book 拒绝不支持的导出模式「${rawMode || "(空)"}」（仅支持 all/range）`)
-      }
-      cleaned.mode = normalizedMode
-    }
-    if (cleaned.exportPath !== undefined) {
-      const safeExportPath = normalizeSafeRelativePath(cleaned.exportPath)
-      if (!safeExportPath || !safeExportPath.startsWith("exports/") || safeExportPath.length <= "exports/".length) {
-        throw new Error(
-          "ops.export_book 的 exportPath 必须位于项目 exports/ 沙箱目录内（例如 exports/book.md）",
-        )
-      }
-      cleaned.exportPath = safeExportPath
-    }
+    sanitizeExportBookParams(cleaned)
+  }
+
+  // Issue #87：ops.create_backup 校验备注 reason 长度与安全字符（绝不允许控制字符）
+  if (op === "steward-ops-write" && action === "create_backup") {
+    sanitizeBackupCreateParams(cleaned)
   }
 
   return {}

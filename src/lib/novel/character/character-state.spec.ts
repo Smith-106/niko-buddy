@@ -65,7 +65,7 @@ describe("saveCharacterStates", () => {
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
       "E:/Novel/.novel/character-states.json",
-      JSON.stringify(store, null, 2),
+      JSON.stringify(store),
     )
   })
 })

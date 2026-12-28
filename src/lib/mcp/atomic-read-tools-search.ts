@@ -503,9 +503,13 @@ async function mergeLocalChapterHits(
     .slice(0, MAX_LOCAL_CHAPTER_SCAN)
 
   const chaptersToRead = skipUnmatchedWikiChapters
-    ? scopedChapters.filter(
-        (ch) => hitsByPath.has(ch.normPath) || !ch.normPath.includes("/wiki/chapters/"),
-      )
+    ? scopedChapters.filter((ch) => {
+        const lower = ch.normPath.toLowerCase()
+        return (
+          hitsByPath.has(ch.normPath)
+          || (!lower.includes("/wiki/chapters/") && !lower.includes("/qm/chapters/"))
+        )
+      })
     : scopedChapters
 
   const reads = await mapWithConcurrency(

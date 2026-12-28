@@ -1049,9 +1049,11 @@ describe("deleteChapterSnapshots (rebuild path)", () => {
 describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
   it("deletes entity files whose snapshot_id matches the current supersedes", async () => {
     const snapshot = baseSnapshot(1, { supersedes: "chapter-1-r1", revision: 2 })
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "旧阿宁.md", path: `${PROJECT}/wiki/entities/旧阿宁.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [{ name: "旧阿宁.md", path: `${PROJECT}/wiki/entities/旧阿宁.md`, is_dir: false }]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/旧阿宁.md")) {
         return "---\nsnapshot_id: chapter-1-r1\n---\n旧内容"
@@ -1068,9 +1070,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
 
   it("deletes entity files from an older revision of the same source chapter", async () => {
     const snapshot = baseSnapshot(1, { sourceType: "chapter", sourceSequence: 1, revision: 3 })
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "旧页.md", path: `${PROJECT}/wiki/entities/旧页.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [{ name: "旧页.md", path: `${PROJECT}/wiki/entities/旧页.md`, is_dir: false }]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/旧页.md")) {
         return "---\nsource_type: chapter\nsource_sequence: 1\nsource_revision: 2\n---\n旧内容"
@@ -1087,9 +1091,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
 
   it("keeps entity files that reference only other snapshots", async () => {
     const snapshot = baseSnapshot(1, { revision: 2, snapshotId: "chapter-1-r2" })
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "其他页.md", path: `${PROJECT}/wiki/entities/其他页.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [{ name: "其他页.md", path: `${PROJECT}/wiki/entities/其他页.md`, is_dir: false }]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/其他页.md")) {
         return "---\nsource: 001.snapshot.json 999.snapshot.json\n---\n其他内容"
@@ -1102,9 +1108,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
 
   it("deletes entity files that reference only the current snapshot source", async () => {
     const snapshot = baseSnapshot(1, { revision: 2, snapshotId: "chapter-1-r2" })
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "纯当前.md", path: `${PROJECT}/wiki/entities/纯当前.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [{ name: "纯当前.md", path: `${PROJECT}/wiki/entities/纯当前.md`, is_dir: false }]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/纯当前.md")) {
         return "---\nsource: 001.snapshot.json\n---\n内容"
@@ -1121,10 +1129,14 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
 
   it("skips unreadable entity files and ignores delete failures", async () => {
     const snapshot = baseSnapshot(1, { revision: 2, snapshotId: "chapter-1-r2" })
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "a.md", path: `${PROJECT}/wiki/entities/a.md`, is_dir: false },
-      { name: "b.md", path: `${PROJECT}/wiki/entities/b.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [
+            { name: "a.md", path: `${PROJECT}/wiki/entities/a.md`, is_dir: false },
+            { name: "b.md", path: `${PROJECT}/wiki/entities/b.md`, is_dir: false },
+          ]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/a.md")) return "---\nsource: 001.snapshot.json\n---\n"
       throw new Error("ENOENT")
@@ -1143,9 +1155,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
   it("keeps freshly written entity files out of the deletion candidates", async () => {
     const snapshot = baseSnapshot(1, { revision: 2, snapshotId: "chapter-1-r2" })
     moduleMocks.writeSnapshotToWiki.mockResolvedValue([`${PROJECT}/wiki/entities/阿宁.md`])
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "阿宁.md", path: `${PROJECT}/wiki/entities/阿宁.md`, is_dir: false },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [{ name: "阿宁.md", path: `${PROJECT}/wiki/entities/阿宁.md`, is_dir: false }]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       if (String(path).endsWith("wiki/entities/阿宁.md")) return "---\nsource: 001.snapshot.json\n---\n"
       throw new Error("ENOENT")
@@ -1159,18 +1173,22 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
     // 实际写出的只有嵌套 items/Same.md —— 顶层同名 Same.md 不得被 basename 误配成
     // written 而跳过（flatten 旧 bug），嵌套同路径本身受 writtenPaths 全路径保护。
     moduleMocks.writeSnapshotToWiki.mockResolvedValue([`${PROJECT}/wiki/entities/items/Same.md`])
-    fsMocks.listDirectory.mockResolvedValueOnce([
-      { name: "entities", path: `${PROJECT}/wiki/entities`, is_dir: true, children: [
-        { name: "Same.md", path: `${PROJECT}/wiki/entities/Same.md`, is_dir: false },
-        { name: "items", path: `${PROJECT}/wiki/entities/items`, is_dir: true, children: [
-          { name: "Same.md", path: `${PROJECT}/wiki/entities/items/Same.md`, is_dir: false },
-        ] },
-        { name: "characters", path: `${PROJECT}/wiki/entities/characters`, is_dir: true, children: [
-          { name: "Old.md", path: `${PROJECT}/wiki/entities/characters/Old.md`, is_dir: false },
-          { name: "Shared.md", path: `${PROJECT}/wiki/entities/characters/Shared.md`, is_dir: false },
-        ] },
-      ] },
-    ])
+    fsMocks.listDirectory.mockImplementation(async (dir: string) =>
+      String(dir).includes("wiki/entities")
+        ? [
+            { name: "entities", path: `${PROJECT}/wiki/entities`, is_dir: true, children: [
+              { name: "Same.md", path: `${PROJECT}/wiki/entities/Same.md`, is_dir: false },
+              { name: "items", path: `${PROJECT}/wiki/entities/items`, is_dir: true, children: [
+                { name: "Same.md", path: `${PROJECT}/wiki/entities/items/Same.md`, is_dir: false },
+              ] },
+              { name: "characters", path: `${PROJECT}/wiki/entities/characters`, is_dir: true, children: [
+                { name: "Old.md", path: `${PROJECT}/wiki/entities/characters/Old.md`, is_dir: false },
+                { name: "Shared.md", path: `${PROJECT}/wiki/entities/characters/Shared.md`, is_dir: false },
+              ] },
+            ] },
+          ]
+        : [],
+    )
     fsMocks.readFile.mockImplementation(async (path: string) => {
       const p = String(path)
       // 顶层同名文件：仅引用本章快照 → 孤儿，应删。

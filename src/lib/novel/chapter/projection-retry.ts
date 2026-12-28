@@ -35,6 +35,7 @@ import {
   type ProjectionStatusLedger,
 } from "../projection-status-ledger"
 import {
+  listSnapshots,
   loadSnapshot,
   syncSnapshotToMemory,
   type ChapterSnapshot,
@@ -95,6 +96,7 @@ export interface RetryFailedProjectionsDeps {
   loadLedger?: typeof loadProjectionStatusLedger
   mergeLedgerDelta?: typeof mergeProjectionLedgerDelta
   rebuildRegistry?: typeof rebuildRegistryProjections
+  listCommittedSnapshots?: typeof listSnapshots
   loadChapterSnapshot?: typeof loadSnapshot
   syncMemory?: typeof syncSnapshotToMemory
   writeWiki?: typeof writeSnapshotToWiki
@@ -115,6 +117,7 @@ interface ResolvedRetryDeps {
   loadLedger: typeof loadProjectionStatusLedger
   mergeLedgerDelta: typeof mergeProjectionLedgerDelta
   rebuildRegistry: typeof rebuildRegistryProjections
+  listCommittedSnapshots: typeof listSnapshots
   loadChapterSnapshot: typeof loadSnapshot
   syncMemory: typeof syncSnapshotToMemory
   writeWiki: typeof writeSnapshotToWiki
@@ -359,6 +362,19 @@ async function retryVectorItem(
   markHealed(state, item, Date.now() - startedAt)
 }
 
+async function isHistoricalChapterRetry(state: RetryRunState, chapterNumber: number): Promise<boolean> {
+  try {
+    const committed = await state.deps.listCommittedSnapshots(state.pp)
+    return committed.some((ch) => ch > chapterNumber)
+  } catch (err) {
+    logger.warn("ProjectionRetry", "listCommittedSnapshots failed before sync_snapshot_to_memory retry", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
 async function retrySnapshotBackedItem(
   state: RetryRunState,
   item: RetryFailedProjectionItem,
@@ -374,7 +390,13 @@ async function retrySnapshotBackedItem(
   }
   try {
     if (item.projection === "sync_snapshot_to_memory") {
-      const res = await state.deps.syncMemory(state.pp, snapshot)
+      const isHistoricalReplay = await isHistoricalChapterRetry(state, item.chapterNumber)
+      const res = isHistoricalReplay
+        ? await state.deps.syncMemory(state.pp, snapshot, undefined, {
+            historicalReplay: true,
+            allowSupersededCleanup: false,
+          })
+        : await state.deps.syncMemory(state.pp, snapshot)
       if (res.failedProjections.length > 0 || res.driftSuspected.length > 0) {
         const details = res.failedProjectionDetails ?? []
         const firstDetail = details[0]
@@ -460,6 +482,7 @@ function resolveRetryDeps(deps: RetryFailedProjectionsDeps): ResolvedRetryDeps {
     loadLedger: deps.loadLedger ?? loadProjectionStatusLedger,
     mergeLedgerDelta: deps.mergeLedgerDelta ?? mergeProjectionLedgerDelta,
     rebuildRegistry: deps.rebuildRegistry ?? rebuildRegistryProjections,
+    listCommittedSnapshots: deps.listCommittedSnapshots ?? listSnapshots,
     loadChapterSnapshot: deps.loadChapterSnapshot ?? loadSnapshot,
     syncMemory: deps.syncMemory ?? syncSnapshotToMemory,
     writeWiki: deps.writeWiki ?? writeSnapshotToWiki,

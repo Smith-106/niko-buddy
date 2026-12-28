@@ -37,6 +37,8 @@ export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNo
 export { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "../canon/kb-shadow-wiring"
 export { loadMemoryCenterData } from "./memory-center"
 export type { MemoryCenterData, MemoryCenterFilePreview, MemoryCenterSnapshotCard } from "./memory-center"
+export { buildStructuredMemoryDocuments } from "./memory-rebuild"
+export type { BuildStructuredMemoryOptions, FoldConflictDocumentEntry, StructuredMemoryDocuments } from "./memory-rebuild"
 export {
   TIMELINE_IMPORTANCE_LEVELS,
   deleteTimelineEntry,
@@ -95,8 +97,8 @@ export type {
   BatchExtractScopeSelection,
   SnapshotScanResult,
 } from "./snapshot-scanner"
-export { replayPromotionRetryQueue, resolveNextPromotionRevision } from "./promotion-bridge"
-export type { PromotionRetryEntry, PromotionRetryReplayReport } from "./promotion-bridge"
+export { pruneTerminalPromotionRecords, replayPromotionRetryQueue, resolveNextPromotionRevision } from "./promotion-bridge"
+export type { PromotionRecord, PromotionRetryEntry, PromotionRetryReplayReport } from "./promotion-bridge"
 export { detectAntigravityMemoryMode, buildInteractiveIngestPrompt, prepareInteractiveChapterSnapshot, commitInteractiveChapterSnapshot } from "./antigravity-hybrid-ingest"
 export type { AntigravityMemoryMode, AntigravityMemoryModeReasonCode, AntigravityMemoryModeInfo, BuildInteractiveIngestPromptOptions, PreparedInteractiveChapterSnapshot, PrepareInteractiveSnapshotErrorCode, PrepareInteractiveSnapshotResult, CommitInteractiveSnapshotOptions, CommitInteractiveSnapshotMemoryStatus, CommitInteractiveSnapshotResult } from "./antigravity-hybrid-ingest"
 export { buildSessionContextSummary, selectContextHistoryMessages, isSessionSummaryFresh, normalizeSessionContextSummary } from "./session-summary"

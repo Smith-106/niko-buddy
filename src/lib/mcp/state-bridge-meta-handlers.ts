@@ -99,6 +99,12 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
       ?? (async (pp, p) => (await import("./snapshot-staging-tool")).runSnapshotStageCandidate(pp, p))
     return runner(projectPath, params)
   },
+  "snapshot-prune-orphans": async (projectPath, params, deps) => {
+    const runner =
+      deps.snapshotPruneOrphans
+      ?? (async (pp, p) => (await import("./snapshot-staging-tool")).runSnapshotPruneOrphans(pp, p))
+    return runner(projectPath, params)
+  },
   "draft-accept": async (projectPath, params, deps, fallbackListDrafts) => {
     const listDrafts = deps.listDrafts ?? fallbackListDrafts
     const runner =

@@ -1,9 +1,29 @@
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import type { CharacterStateStore } from "../character/character-state"
 
 const UNCERTAIN_RE = /(可能|也许|似乎|疑似|或许|大概|推测|猜测|尚不确定|未证实)/u
 const PUNCTUATION_RE = /[，。；：？！“”‘’（）《》【】<>]/u
 const GENERIC_SUBJECT_RE = /^(?:\d+号.+|短发女人|长发女人|老太太|老头|老人|守卫|村民|灰白制服(?:人员|男人|女人)|两名灰白制服人员)$/u
 const EVENT_VERB_RE = /(发现|确认|试图|听见|引发|整理|逐步浮现|否定|建立|失踪|审问|追捕|偷听|回收|转送|封存)/u
+
+export interface FoldConflictDocumentEntry {
+  chapter?: number
+  domain?: string
+  entity?: string
+  field?: string
+  summary?: string
+  detail?: string
+  resolution?: string
+  ts?: string
+  [key: string]: unknown
+}
+
+export interface BuildStructuredMemoryOptions {
+  /** 权威实时角色状态表（`.novel/character-states.json`），用于补齐 character-states.md 最新状态与境界/位置/生死。 */
+  liveCharacterStates?: CharacterStateStore | null
+  /** 投影折叠冲突仲裁日志（`.novel/fold-conflicts.jsonl`），用于同步渲染至 conflicts.md。 */
+  foldConflicts?: readonly FoldConflictDocumentEntry[]
+}
 
 export interface StructuredMemoryDocuments {
   "chapter-snapshots.md": string
@@ -202,8 +222,126 @@ function buildCharacterCognitionDocument(snapshots: ChapterSnapshot[]): string {
   return `${lines.join("\n").trimEnd()}\n`
 }
 
-function buildCharacterStatesDocument(snapshots: ChapterSnapshot[]): string {
-  const latest = new Map<string, { detail: string; chapter: number }>()
+interface CharacterStateSummaryEntry {
+  detail: string
+  chapter: number
+  location?: string
+  cultivation?: string
+  vitalNote?: string
+}
+
+function isBareNameDetail(detail: string, subject: string): boolean {
+  const cleaned = detail.trim().replace(/^[\s:：\-—·，。、；;]+|[\s:：\-—·，。、；;]+$/gu, "")
+  if (!cleaned) return true
+  return cleaned === subject.trim()
+}
+
+function formatCharacterDetailSummary(
+  info: ChapterSnapshot["characterDetails"] extends Record<string, infer D> | undefined ? D | undefined : never,
+): { arcChange: string; candidateDetail: string } {
+  const arcChange = typeof info?.arcChange === "string" ? info.arcChange.trim() : ""
+  if (arcChange) return { arcChange, candidateDetail: arcChange }
+  const parts = [
+    typeof info?.identity === "string" ? info.identity.trim() : "",
+    typeof info?.faction === "string" && info.faction.trim() ? `势力：${info.faction.trim()}` : "",
+    typeof info?.goals === "string" && info.goals.trim() ? `目标：${info.goals.trim()}` : "",
+  ].filter(Boolean)
+  return { arcChange: "", candidateDetail: parts.join("；") }
+}
+
+function collectSnapshotCharacterDetails(
+  snapshot: ChapterSnapshot,
+  latest: Map<string, CharacterStateSummaryEntry>,
+): void {
+  const details = snapshot.characterDetails
+  if (!details || typeof details !== "object") return
+  for (const [rawName, info] of Object.entries(details)) {
+    const subject = rawName.trim()
+    if (!subject || !looksLikeStableNovelEntityLabel("character", subject) || GENERIC_SUBJECT_RE.test(subject)) {
+      continue
+    }
+    const { arcChange, candidateDetail } = formatCharacterDetailSummary(info)
+    if (!candidateDetail || isBareNameDetail(candidateDetail, subject)) continue
+    const prev = latest.get(subject)
+    if (!prev || snapshot.chapterNumber > prev.chapter || (snapshot.chapterNumber === prev.chapter && arcChange && !prev.detail)) {
+      latest.set(subject, {
+        ...(prev ?? {}),
+        detail: candidateDetail,
+        chapter: snapshot.chapterNumber,
+      })
+    }
+  }
+}
+
+interface LiveCharacterNormalized {
+  subject: string
+  liveStatus: string
+  hasMeaningfulStatus: boolean
+  cultivation?: string
+  location?: string
+  vitalNote?: string
+  liveChapter: number
+}
+
+function extractLiveCharacterNormalized(
+  char: CharacterStateStore["characters"][number],
+): LiveCharacterNormalized | null {
+  const subject = char.characterName?.trim()
+  if (!subject) return null
+  const liveStatus = char.status?.trim() ?? ""
+  const hasMeaningfulStatus = liveStatus.length > 0 && !isBareNameDetail(liveStatus, subject)
+  const realmParts = [char.cultivation?.system?.trim(), char.cultivation?.realm?.trim()].filter(Boolean)
+  const stagePart = char.cultivation?.stage?.trim() ? `（${char.cultivation.stage.trim()}）` : ""
+  const cultivation = realmParts.length > 0 ? `${realmParts.join("·")}${stagePart}` : undefined
+  const location = char.currentLocation?.trim() || undefined
+  const vitalNote =
+    char.isAlive === false
+      ? char.deathChapter != null
+        ? `已身亡（${chapterLabel(char.deathChapter)}）`
+        : "已身亡"
+      : undefined
+  const liveChapter = Math.max(char.lastUpdatedChapter || 0, char.lastSeenChapter || 0)
+  return { subject, liveStatus, hasMeaningfulStatus, cultivation, location, vitalNote, liveChapter }
+}
+
+function mergeSingleLiveCharacter(
+  norm: LiveCharacterNormalized,
+  latest: Map<string, CharacterStateSummaryEntry>,
+): void {
+  const prev = latest.get(norm.subject)
+  const hasAnyExtra = Boolean(norm.cultivation || norm.location || norm.vitalNote)
+  if (!norm.hasMeaningfulStatus && !prev && !hasAnyExtra) return
+  const useLiveStatus = norm.hasMeaningfulStatus && (!prev || norm.liveChapter >= prev.chapter)
+  const fallbackStatus = norm.hasMeaningfulStatus ? norm.liveStatus : norm.vitalNote ?? "暂无详细状态描述"
+  const nextEntry: CharacterStateSummaryEntry = {
+    detail: useLiveStatus ? norm.liveStatus : prev?.detail || fallbackStatus,
+    chapter: Math.max(prev?.chapter ?? 0, norm.liveChapter),
+  }
+  const location = norm.location ?? prev?.location
+  const cultivation = norm.cultivation ?? prev?.cultivation
+  const vitalNote = norm.vitalNote ?? prev?.vitalNote
+  if (location) nextEntry.location = location
+  if (cultivation) nextEntry.cultivation = cultivation
+  if (vitalNote) nextEntry.vitalNote = vitalNote
+  latest.set(norm.subject, nextEntry)
+}
+
+function mergeLiveCharacterStates(
+  liveCharacterStates: CharacterStateStore | null | undefined,
+  latest: Map<string, CharacterStateSummaryEntry>,
+): void {
+  if (!liveCharacterStates || !Array.isArray(liveCharacterStates.characters)) return
+  for (const char of liveCharacterStates.characters) {
+    const norm = extractLiveCharacterNormalized(char)
+    if (norm) mergeSingleLiveCharacter(norm, latest)
+  }
+}
+
+function buildCharacterStatesDocument(
+  snapshots: ChapterSnapshot[],
+  liveCharacterStates?: CharacterStateStore | null,
+): string {
+  const latest = new Map<string, CharacterStateSummaryEntry>()
   const candidates: string[] = []
 
   for (const snapshot of snapshots) {
@@ -217,12 +355,17 @@ function buildCharacterStatesDocument(snapshots: ChapterSnapshot[]): string {
       const subject = pickStableSubject(text, snapshot)
       if (!subject) continue
       const parsed = parseSubjectChange(text)
+      const detail = parsed ? parsed.detail : text
+      if (isBareNameDetail(detail, subject)) continue
       latest.set(subject, {
-        detail: parsed?.detail || text,
+        detail,
         chapter: snapshot.chapterNumber,
       })
     }
+    collectSnapshotCharacterDetails(snapshot, latest)
   }
+
+  mergeLiveCharacterStates(liveCharacterStates, latest)
 
   const lines = pageHeader("character-states", "人物状态记忆")
   lines.push("## 当前正式状态", "")
@@ -233,7 +376,10 @@ function buildCharacterStatesDocument(snapshots: ChapterSnapshot[]): string {
     for (const [subject, value] of entries) {
       lines.push(`### ${subject}`)
       lines.push(`- 当前状态：${value.detail}`)
-      lines.push(`- 最近更新：${chapterLabel(value.chapter)}`)
+      if (value.location) lines.push(`- 当前位置：${value.location}`)
+      if (value.cultivation) lines.push(`- 修炼境界：${value.cultivation}`)
+      if (value.vitalNote) lines.push(`- 生死状态：${value.vitalNote}`)
+      if (value.chapter > 0) lines.push(`- 最近更新：${chapterLabel(value.chapter)}`)
       lines.push("")
     }
   }
@@ -357,12 +503,57 @@ function buildSimpleFactDocument(
   return `${lines.join("\n").trimEnd()}\n`
 }
 
-export function buildStructuredMemoryDocuments(snapshots: ChapterSnapshot[]): StructuredMemoryDocuments {
+function formatFoldConflictLine(entry: FoldConflictDocumentEntry): string | null {
+  const chapterText =
+    typeof entry.chapter === "number" && Number.isFinite(entry.chapter) && entry.chapter > 0
+      ? `${chapterLabel(entry.chapter)} `
+      : ""
+  const target = [entry.domain, entry.entity, entry.field]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join("/")
+  const summary =
+    (typeof entry.summary === "string" && entry.summary.trim())
+    || (typeof entry.detail === "string" && entry.detail.trim())
+    || ""
+  const resolution = typeof entry.resolution === "string" && entry.resolution.trim() ? `［决议：${entry.resolution.trim()}］` : ""
+  const body = [target ? `\`${target}\`` : "", summary].filter(Boolean).join("：")
+  if (!body && !resolution) return null
+  return `- ${chapterText}${body}${resolution}`.trim()
+}
+
+function buildConflictsDocument(
+  snapshots: ChapterSnapshot[],
+  foldConflicts?: readonly FoldConflictDocumentEntry[],
+): string {
+  const baseDoc = buildSimpleFactDocument(snapshots, {
+    memoryType: "conflicts",
+    title: "冲突追踪记忆",
+    sectionTitle: "当前冲突",
+    pick: (snapshot) => snapshot.conflicts,
+    keep: (item) => item.length <= 100,
+  })
+  if (!foldConflicts || foldConflicts.length === 0) return baseDoc
+  const rendered: string[] = []
+  const seen = new Set<string>()
+  for (let i = foldConflicts.length - 1; i >= 0 && rendered.length < 50; i -= 1) {
+    const line = formatFoldConflictLine(foldConflicts[i]!)
+    if (!line || seen.has(line)) continue
+    seen.add(line)
+    rendered.push(line)
+  }
+  if (rendered.length === 0) return baseDoc
+  return `${baseDoc.trimEnd()}\n\n## 投影折叠冲突仲裁日志\n\n${rendered.join("\n")}\n`
+}
+
+export function buildStructuredMemoryDocuments(
+  snapshots: ChapterSnapshot[],
+  options?: BuildStructuredMemoryOptions,
+): StructuredMemoryDocuments {
   const sortedSnapshots = [...snapshots].sort((a, b) => a.chapterNumber - b.chapterNumber)
   return {
     "chapter-snapshots.md": buildChapterSnapshotsDocument(sortedSnapshots),
     "character-cognition.md": buildCharacterCognitionDocument(sortedSnapshots),
-    "character-states.md": buildCharacterStatesDocument(sortedSnapshots),
+    "character-states.md": buildCharacterStatesDocument(sortedSnapshots, options?.liveCharacterStates),
     "foreshadowing-tracker.md": buildForeshadowingDocument(sortedSnapshots),
     "timeline.md": buildSimpleFactDocument(sortedSnapshots, {
       memoryType: "timeline",
@@ -378,12 +569,6 @@ export function buildStructuredMemoryDocuments(snapshots: ChapterSnapshot[]): St
       pick: (snapshot) => snapshot.newCanonFacts,
       keep: (item) => item.length <= 100,
     }),
-    "conflicts.md": buildSimpleFactDocument(sortedSnapshots, {
-      memoryType: "conflicts",
-      title: "冲突追踪记忆",
-      sectionTitle: "当前冲突",
-      pick: (snapshot) => snapshot.conflicts,
-      keep: (item) => item.length <= 100,
-    }),
+    "conflicts.md": buildConflictsDocument(sortedSnapshots, options?.foldConflicts),
   }
 }

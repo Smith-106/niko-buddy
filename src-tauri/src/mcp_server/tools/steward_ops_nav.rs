@@ -242,6 +242,78 @@ impl McpTool for OpsListBackupsTool {
     }
 }
 
+// ── 5b. ops.create_backup (Project) ─────────────────────────────────────────
+
+pub struct OpsCreateBackupTool;
+
+impl McpTool for OpsCreateBackupTool {
+    fn name(&self) -> &'static str {
+        "ops.create_backup"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM project backup: create a timestamped project zip archive in backups/auto via canon_auto_backup (requires Project scope; restoring backups remains UI manual-confirm only)."
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Optional short label explaining why this backup was taken (e.g. 'arc-2-milestone')"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        let tool = self.name();
+        let normalized = match normalize_strict_object_args(args, tool, &["reason"], &[]) {
+            Ok(m) => m,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let mut params = serde_json::Map::new();
+        params.insert("action".into(), json!("create_backup"));
+        if let Some(v) = normalized.get("reason") {
+            let Some(s) = v.as_str() else {
+                return Box::pin(async move {
+                    Err(ToolError::invalid_params(
+                        "ops.create_backup: `reason` 必须是字符串",
+                    ))
+                });
+            };
+            let trimmed = s.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > 200
+                || trimmed.chars().any(|c| c.is_control())
+            {
+                return Box::pin(async move {
+                    Err(ToolError::invalid_params(
+                        "ops.create_backup: `reason` 必须为 1..=200 字符的无控制字符非空字符串",
+                    ))
+                });
+            }
+            params.insert("reason".into(), json!(trimmed));
+        }
+        bridge_call(
+            ctx,
+            StateQuery::new("steward-ops-write").with_params(Value::Object(params)),
+        )
+    }
+}
+
 // ── 6. ops.export_book (Project) ────────────────────────────────────────────
 
 pub struct OpsExportBookTool;

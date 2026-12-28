@@ -788,10 +788,59 @@ impl McpTool for AuditResolveChaseDebtTool {
     }
 }
 
+/// `snapshot.prune_orphans`（Issue #87）—— 独立清扫（或 `dryRun: true` 预览）已正式入库但残留在 `.novel/staging/snapshots/` 的孤儿暂存快照。
+pub struct SnapshotPruneOrphansTool;
+
+impl McpTool for SnapshotPruneOrphansTool {
+    fn name(&self) -> &'static str {
+        "snapshot.prune_orphans"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM cleanup: remove (or preview with `dryRun: true`) orphan .novel/staging/snapshots/ch-<N>.json files whose formal snapshot is already committed in .novel/snapshots/. Never deletes uncommitted staged drafts or mutates formal memory."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "dryRun": { "type": "boolean", "description": "Preview orphan staged snapshot chapters without deleting files (default false)" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "snapshot.prune_orphans",
+                &["dryRun"],
+                &[],
+            )?;
+            let obj = Value::Object(normalized.clone());
+            let _ = optional_bool(&obj, "snapshot.prune_orphans", "dryRun")?;
+            ctx.bridge_query(
+                StateQuery::new("snapshot-prune-orphans").with_params(Value::Object(normalized)),
+            )
+            .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mcp_server::session::ToolProfile;
+    use crate::mcp_server::tools::steward_ops_nav::OpsCreateBackupTool;
 
     #[test]
     fn governance_ops_scopes_and_profile_isolation_hold() {
@@ -812,8 +861,13 @@ mod tests {
             AuditResolveChaseDebtTool.required_scope(),
             SessionScope::Project
         );
+        assert_eq!(
+            SnapshotPruneOrphansTool.required_scope(),
+            SessionScope::Project
+        );
+        assert_eq!(OpsCreateBackupTool.required_scope(), SessionScope::Project);
 
-        // Reviewer 只读隔离：只能看到 proposals.list / audit.list_chase_debts，绝不可接触 6 个写工具
+        // Reviewer 只读隔离：只能看到 proposals.list / audit.list_chase_debts，绝不可接触写工具
         assert!(ToolProfile::Reviewer.allows("proposals.list"));
         assert!(ToolProfile::Reviewer.allows("audit.list_chase_debts"));
         assert!(!ToolProfile::Reviewer.allows("draft.archive"));
@@ -822,8 +876,10 @@ mod tests {
         assert!(!ToolProfile::Reviewer.allows("proposals.resolve"));
         assert!(!ToolProfile::Reviewer.allows("entity.merge_aliases"));
         assert!(!ToolProfile::Reviewer.allows("audit.resolve_chase_debt"));
+        assert!(!ToolProfile::Reviewer.allows("snapshot.prune_orphans"));
+        assert!(!ToolProfile::Reviewer.allows("ops.create_backup"));
 
-        // WriterSub 可用全部 8 个工具；Architect 可用 7 个（不含 draft.archive）
+        // WriterSub 可用全部 10 个工具；Architect 可用 9 个（不含 draft.archive）
         for name in [
             "draft.archive",
             "projection.rebuild_community_summary",
@@ -833,6 +889,8 @@ mod tests {
             "entity.merge_aliases",
             "audit.list_chase_debts",
             "audit.resolve_chase_debt",
+            "snapshot.prune_orphans",
+            "ops.create_backup",
         ] {
             assert!(ToolProfile::WriterSub.allows(name));
         }
@@ -844,6 +902,29 @@ mod tests {
         assert!(ToolProfile::Architect.allows("entity.merge_aliases"));
         assert!(ToolProfile::Architect.allows("audit.list_chase_debts"));
         assert!(ToolProfile::Architect.allows("audit.resolve_chase_debt"));
+        assert!(ToolProfile::Architect.allows("snapshot.prune_orphans"));
+        assert!(ToolProfile::Architect.allows("ops.create_backup"));
+    }
+
+    #[tokio::test]
+    async fn issue_87_backup_and_orphan_prune_validate_params_strictly() {
+        let bare = ToolContext::for_test();
+        for bad in [
+            json!({ "dryRun": "yes" }),
+            json!({ "unknown": true }),
+        ] {
+            let err = SnapshotPruneOrphansTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
+        for bad in [
+            json!({ "reason": 123 }),
+            json!({ "reason": "   " }),
+            json!({ "reason": "bad\nline" }),
+            json!({ "unknown": true }),
+        ] {
+            let err = OpsCreateBackupTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
     }
 
     #[tokio::test]

@@ -89,6 +89,7 @@ export type StateOp =
   | "review-l9-diagnose"
   | "draft-rollback-if-regressed"
   | "snapshot-stage-candidate"
+  | "snapshot-prune-orphans"
   | "draft-accept"
   | "draft-archive"
   | "snapshot-commit"
@@ -334,6 +335,7 @@ export interface StateBridgeDeps {
   reviewL9Diagnose?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftRollbackIfRegressed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotStageCandidate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  snapshotPruneOrphans?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftAccept?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftArchive?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotCommit?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

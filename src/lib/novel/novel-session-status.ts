@@ -63,11 +63,13 @@ export { digestManagedDraftBody, getManagedDraftAdoptionGate, migrateNovelSessio
 import {
   getExternalDraftFuseExtension, getExternalDraftReviewHistory, getExternalDraftRevisionCount,
   grantExternalDraftFuseExtensionWithUpdater, isActiveChatDeepChapterSession,
-  markExternalDraftAcceptedInStatusWithUpdater, recordArcSettlementWithUpdater,
-  setCanonMigrationModeWithUpdater,
+  markExternalDraftAcceptedInStatusWithUpdater, reconcileArchivedDraftsInStatusWithUpdater,
+  recordArcSettlementWithUpdater, setCanonMigrationModeWithUpdater,
   syncExternalDraftToSessionStatusWithUpdater,
+  type ReconcileArchivedDraftsStatusInput,
 } from "./pipeline/novel-session-status-external"
-export { getExternalDraftFuseExtension, getExternalDraftReviewHistory, getExternalDraftRevisionCount, isActiveChatDeepChapterSession }
+export type { ReconcileArchivedDraftsStatusInput }
+export { getExternalDraftFuseExtension, getExternalDraftReviewHistory, getExternalDraftRevisionCount, isActiveChatDeepChapterSession, reconcileArchivedDraftsInStatusWithUpdater }
 import {
   buildAcceptOverrides, buildCheckpointOverrides, buildCompletedOverrides,
   buildPausedOrBlockedOverrides, buildRejectOverrides, resolveAcceptedChaseDebt,
@@ -1164,6 +1166,12 @@ export async function markExternalDraftAcceptedInStatus(
   input: MarkExternalDraftAcceptedInput,
 ): Promise<NovelSessionStatus | null> {
   return markExternalDraftAcceptedInStatusWithUpdater(input, updateNovelSessionStatus, externalStatusDeps)
+}
+
+export async function reconcileArchivedDraftsInStatus(
+  input: ReconcileArchivedDraftsStatusInput,
+): Promise<NovelSessionStatus | null> {
+  return reconcileArchivedDraftsInStatusWithUpdater(input, updateNovelSessionStatus)
 }
 
 export async function setCanonMigrationMode(

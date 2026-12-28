@@ -1195,11 +1195,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("113")
+    expect(select.selectedOptions[0]?.textContent).toContain("115")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub&compact=1"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("113")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("115")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1527,7 +1527,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 136,
+        count: 138,
         mustContain: [
           "project.create",
           "project.open",
@@ -1552,7 +1552,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 113,
+        count: 115,
         mustContain: [
           "project.create",
           "project.open",
@@ -1593,7 +1593,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 100,
+        count: 102,
         mustContain: [
           "project.create",
           "project.open",

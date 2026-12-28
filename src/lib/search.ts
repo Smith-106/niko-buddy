@@ -184,14 +184,24 @@ function flattenMdFiles(nodes: FileNode[]): FileNode[] {
   return files
 }
 
+function stripProjectKnowledgeRoot(pp: string, normPath: string): string | null {
+  const wikiPrefix = `${pp}/wiki/`
+  if (normPath.startsWith(wikiPrefix)) return normPath.slice(wikiPrefix.length)
+  const qmPrefix = `${pp}/QM/`
+  if (normPath.startsWith(qmPrefix)) return normPath.slice(qmPrefix.length)
+  const lower = normPath.toLowerCase()
+  const qmPrefixLower = `${pp.toLowerCase()}/qm/`
+  if (lower.startsWith(qmPrefixLower)) return normPath.slice(qmPrefixLower.length)
+  return null
+}
+
 function wikiFileDirPriority(pp: string, filePath: string): number {
   const norm = normalizePath(filePath)
-  const wikiPrefix = `${pp}/wiki/`
-  if (!norm.startsWith(wikiPrefix)) return VECTOR_WIKI_DIRS.length + 2
-  const rel = norm.slice(wikiPrefix.length)
+  const rel = stripProjectKnowledgeRoot(pp, norm)
+  if (rel === null) return VECTOR_WIKI_DIRS.length + 2
   const lastSlash = rel.lastIndexOf("/")
   if (lastSlash === -1) {
-    // 顶层 wiki/*.md：排在声明目录之后但高于未知深层目录
+    // 顶层 wiki/*.md（或 QM/*.md）：排在声明目录之后但高于未知深层目录
     return VECTOR_WIKI_DIRS.length
   }
   const dirPart = rel.slice(0, lastSlash)
@@ -220,7 +230,8 @@ function buildWikiStemMap(pp: string, wikiFiles: readonly FileNode[]): Map<strin
       map.set(stem, file)
     }
     const norm = normalizePath(file.path)
-    if (norm.includes("/wiki/chapters/")) {
+    const lowerNorm = norm.toLowerCase()
+    if (lowerNorm.includes("/wiki/chapters/") || lowerNorm.includes("/qm/chapters/")) {
       const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
       if (numericAlias && !map.has(numericAlias)) {
         map.set(numericAlias, file)
@@ -302,11 +313,30 @@ function resolveSearchWikiPrefix(pp: string, options: SearchWikiOptions): string
   return null
 }
 
+function expandEquivalentKnowledgePrefixes(requiredPrefix: string): string[] {
+  const candidates = [requiredPrefix]
+  const wikiIdx = requiredPrefix.indexOf("/wiki/")
+  if (wikiIdx !== -1) {
+    candidates.push(`${requiredPrefix.slice(0, wikiIdx)}/QM/${requiredPrefix.slice(wikiIdx + "/wiki/".length)}`)
+  } else {
+    const qmMatch = /\/qm\//i.exec(requiredPrefix)
+    if (qmMatch && qmMatch.index !== undefined) {
+      candidates.push(
+        `${requiredPrefix.slice(0, qmMatch.index)}/wiki/${requiredPrefix.slice(qmMatch.index + qmMatch[0].length)}`,
+      )
+    }
+  }
+  return candidates
+}
+
 function matchesSearchWikiPrefix(filePath: string, requiredPrefix: string | null): boolean {
   if (!requiredPrefix) return true
   const norm = normalizePath(filePath)
-  const trimmedPrefix = requiredPrefix.endsWith("/") ? requiredPrefix.slice(0, -1) : requiredPrefix
-  return norm === trimmedPrefix || norm.startsWith(requiredPrefix)
+  for (const prefix of expandEquivalentKnowledgePrefixes(requiredPrefix)) {
+    const trimmedPrefix = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix
+    if (norm === trimmedPrefix || norm.startsWith(prefix)) return true
+  }
+  return false
 }
 
 function readFileCached(path: string): Promise<string> {

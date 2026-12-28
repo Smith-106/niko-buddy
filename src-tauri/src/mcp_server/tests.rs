@@ -2158,7 +2158,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 113);
+    assert_eq!(list_names.len(), 115);
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"entity.upsert"));
@@ -2523,7 +2523,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 100);
+    assert_eq!(arch_names.len(), 102);
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"entity.upsert"));
     assert!(!arch_names.contains(&"draft.accept"));
@@ -2638,8 +2638,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        122,
-        "bare initialize under Full scope must default to WriterSub (122 tools)"
+        124,
+        "bare initialize under Full scope must default to WriterSub (124 tools)"
     );
     assert!(bare_names.contains(&"draft.accept"));
     assert!(bare_names.contains(&"snapshot.commit"));
@@ -2690,7 +2690,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 136);
+    assert_eq!(full_names.len(), 138);
     assert!(full_names.contains(&"draft.accept"));
     assert!(full_names.contains(&"snapshot.commit"));
     assert!(full_names.contains(&"entity.upsert"));

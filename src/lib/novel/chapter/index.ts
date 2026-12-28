@@ -58,6 +58,7 @@ export {
 } from "./chapter-ingest-mapreduce"
 export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"
 export { rebuildFromCommittedSnapshotStaged } from "./chapter-ingest-fold-registry"
+export { applyCharacterStateChangesToStore } from "./chapter-ingest-store-apply"
 export { retryFailedProjections } from "./projection-retry"
 export type {
   RetryFailedProjectionItem,

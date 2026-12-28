@@ -261,6 +261,7 @@ impl McpTool for DraftAcceptTool {
                 "commitStagedSnapshot": { "type": "boolean", "description": "Automatically commit matching .novel/staging/snapshots/ch-<N>.json after accepting each chapter (default true)" },
                 "snapshot": { "type": "object", "description": "Optional inline ChapterSnapshot JSON to commit immediately after accepting a single draft" },
                 "archiveStaleDrafts": { "type": "boolean", "description": "Also archive older superseded/unassessed drafts via archiveStaleChapterDrafts (default false)" },
+                "createBackup": { "type": "boolean", "description": "Optional: create a project zip backup after accepting drafts (milestone chapters every 10 chapters also trigger automatic non-fatal backup)" },
                 "stopOnError": { "type": "boolean", "description": "Stop batch execution on first failure (default true)" }
             },
             "additionalProperties": false
@@ -289,6 +290,7 @@ impl McpTool for DraftAcceptTool {
                     "commitStagedSnapshot",
                     "snapshot",
                     "archiveStaleDrafts",
+                    "createBackup",
                     "stopOnError",
                 ],
                 &[],
@@ -345,6 +347,7 @@ impl McpTool for DraftAcceptTool {
                 "force",
                 "commitStagedSnapshot",
                 "archiveStaleDrafts",
+                "createBackup",
                 "stopOnError",
             ] {
                 let _ = optional_bool(&Value::Object(normalized.clone()), "draft.accept", flag)?;
