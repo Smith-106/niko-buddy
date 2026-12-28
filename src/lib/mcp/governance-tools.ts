@@ -35,8 +35,15 @@ import {
   type ArchiveStaleDraftAuditRecord,
   type RetryFailedProjectionsDeps,
 } from "@/lib/novel/chapter"
-import type { ChapterDraft } from "@/lib/novel/control-plane"
+import {
+  loadNovelSessionStatus,
+  updateChaseDebtStatus,
+  updateNovelSessionStatus,
+  type ChapterDraft,
+  type NovelSessionStatus,
+} from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
+import { pruneOrphanStagedSnapshots } from "./snapshot-staging-tool"
 import {
   emptyLedger,
   generateCommunitySummaries,
@@ -222,8 +229,11 @@ export async function runDraftArchive(
 
   const uniqueExplicitIds = parseExplicitDraftIds(params)
   const archiveStale = params.archiveStale === true
-  if (uniqueExplicitIds.length === 0 && !archiveStale) {
-    throw new Error("draft.archive 需要提供 draftId / draftIds，或传入 archiveStale: true 以批量归档陈旧草稿")
+  const cleanupOrphanStaged = params.cleanupOrphanStagedSnapshots === true
+  if (uniqueExplicitIds.length === 0 && !archiveStale && !cleanupOrphanStaged) {
+    throw new Error(
+      "draft.archive 需要提供 draftId / draftIds，或传入 archiveStale: true / cleanupOrphanStagedSnapshots: true",
+    )
   }
 
   const explicitRes = await archiveExplicitDraftIds(
@@ -269,6 +279,10 @@ export async function runDraftArchive(
     }
   }
 
+  const orphanStagedReport = cleanupOrphanStaged
+    ? await pruneOrphanStagedSnapshots(projectPath)
+    : null
+
   const remainingDrafts = await warnFallback(
     "mcp:draft.archive",
     "listDrafts fallback",
@@ -281,6 +295,7 @@ export async function runDraftArchive(
     archivedIds,
     skipped: explicitRes.skipped,
     staleReport,
+    ...(orphanStagedReport ? { orphanStagedCleanup: orphanStagedReport } : {}),
     remainingActiveDraftCount: remainingDrafts.filter((d) => d.status === "draft").length,
     totalDraftCount: remainingDrafts.length,
     auditLogPath: auditLogPath ?? null,
@@ -618,4 +633,168 @@ export async function runEntityMergeAliases(
   })
   getWikiStorePort().getState()?.bumpDataVersion?.()
   return res as unknown as Record<string, unknown>
+}
+
+export interface ChaseDebtToolsDeps {
+  loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
+  updateStatus?: typeof updateNovelSessionStatus
+  listSnapshots?: typeof listSnapshots
+}
+
+function computeEffectiveDebtStatus(
+  debt: NonNullable<NovelSessionStatus["chase_debt"]>["debts"][number],
+  currentChapter: number,
+): "active" | "overdue" | "paid" | "written_off" {
+  if (debt.status === "paid" || debt.status === "written_off") return debt.status
+  if (debt.status === "overdue" || (currentChapter > 0 && debt.due_chapter < currentChapter)) {
+    return "overdue"
+  }
+  return "active"
+}
+
+/**
+ * `audit.list_chase_debts`（Issue #81）：零 LLM 只读查询 `.novel/status.json` 中的追读欠账列表与近期变动日志。
+ */
+export async function runAuditListChaseDebts(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depsOverrides?: ChaseDebtToolsDeps,
+): Promise<Record<string, unknown>> {
+  const loadStatusFn = depsOverrides?.loadStatus ?? loadNovelSessionStatus
+  const listSnapshotsFn = depsOverrides?.listSnapshots ?? listSnapshots
+
+  const statusFilterRaw = typeof params.status === "string" ? params.status.trim() : "all"
+  const statusFilter =
+    statusFilterRaw === "active"
+    || statusFilterRaw === "overdue"
+    || statusFilterRaw === "paid"
+    || statusFilterRaw === "written_off"
+      ? statusFilterRaw
+      : "all"
+  const limit = parseIntInRange(params.limit, 1, 200) ?? 100
+
+  const [sessionStatus, snapshots] = await Promise.all([
+    warnFallback("mcp:audit.list_chase_debts", "loadStatus fallback", loadStatusFn(projectPath), null),
+    warnFallback("mcp:audit.list_chase_debts", "listSnapshots fallback", listSnapshotsFn(projectPath), []),
+  ])
+
+  const maxSnap = snapshots.reduce((m, n) => (n > m ? n : m), 0)
+  const currentChapter =
+    parseOptionalChapterNumber(params.currentChapter)
+    ?? Math.max(sessionStatus?.current_task?.chapter_number ?? 0, maxSnap)
+
+  const ledger = sessionStatus?.chase_debt
+  const allDebts = (ledger?.debts ?? []).map((debt) => {
+    const effectiveStatus = computeEffectiveDebtStatus(debt, currentChapter)
+    return {
+      ...debt,
+      effectiveStatus,
+      overdueChapters:
+        effectiveStatus === "overdue" && currentChapter > debt.due_chapter
+          ? currentChapter - debt.due_chapter
+          : 0,
+    }
+  })
+
+  const counts = { active: 0, overdue: 0, paid: 0, written_off: 0 }
+  for (const d of allDebts) {
+    counts[d.effectiveStatus] += 1
+  }
+
+  const filtered =
+    statusFilter === "all"
+      ? allDebts
+      : allDebts.filter((d) => d.effectiveStatus === statusFilter)
+
+  return {
+    ok: true,
+    currentChapter,
+    total: allDebts.length,
+    filteredCount: filtered.length,
+    counts,
+    debts: filtered.slice(0, limit),
+    recentEvents: (ledger?.debt_events ?? []).slice(-20),
+    updatedAt: ledger?.updated_at ?? null,
+  }
+}
+
+/**
+ * `audit.resolve_chase_debt`（Issue #81）：通过单写手会话锁原子核销历史追读欠账（paid / written_off + 理由留痕）。
+ */
+export async function runAuditResolveChaseDebt(
+  projectPath: string,
+  params: Record<string, unknown>,
+  depsOverrides?: ChaseDebtToolsDeps,
+): Promise<Record<string, unknown>> {
+  const updateStatusFn = depsOverrides?.updateStatus ?? updateNovelSessionStatus
+  const listSnapshotsFn = depsOverrides?.listSnapshots ?? listSnapshots
+
+  const debtId = typeof params.debtId === "string" ? params.debtId.trim() : ""
+  if (!debtId) {
+    throw new Error("audit.resolve_chase_debt: 缺少非空 `debtId`")
+  }
+  const resolutionRaw = typeof params.resolution === "string" ? params.resolution.trim() : ""
+  if (resolutionRaw !== "paid" && resolutionRaw !== "written_off") {
+    throw new Error("audit.resolve_chase_debt: `resolution` 必须为 `paid` 或 `written_off`")
+  }
+  const reason = typeof params.reason === "string" ? params.reason.trim() : ""
+  if (!reason) {
+    throw new Error("audit.resolve_chase_debt: 缺少核销理由 `reason`")
+  }
+  const snapshots = await warnFallback(
+    "mcp:audit.resolve_chase_debt",
+    "listSnapshots fallback",
+    listSnapshotsFn(projectPath),
+    [],
+  )
+  const maxSnap = snapshots.reduce((m, n) => (n > m ? n : m), 0)
+  const explicitChapter = parseOptionalChapterNumber(params.chapter)
+
+  let foundDebt: NonNullable<NovelSessionStatus["chase_debt"]>["debts"][number] | null = null
+  let alreadyResolved = false
+  let resolvedChapter = explicitChapter ?? Math.max(1, maxSnap)
+
+  const updated = await updateStatusFn(projectPath, (existing) => {
+    if (!existing?.chase_debt || !Array.isArray(existing.chase_debt.debts)) {
+      throw new Error(`CHASE_DEBT_NOT_FOUND: 项目 .novel/status.json 中不存在追读账本或欠账 ${debtId}`)
+    }
+    const target = existing.chase_debt.debts.find((d) => d.id === debtId)
+    if (!target) {
+      throw new Error(`CHASE_DEBT_NOT_FOUND: 未找到欠账 ${debtId}`)
+    }
+    resolvedChapter =
+      explicitChapter
+      ?? Math.max(1, existing.current_task?.chapter_number ?? 0, maxSnap)
+    if (target.status === resolutionRaw && target.current_amount === 0) {
+      foundDebt = target
+      alreadyResolved = true
+      return null
+    }
+    const next = updateChaseDebtStatus(existing, debtId, resolutionRaw, resolvedChapter, reason)
+    foundDebt = next.chase_debt?.debts.find((d) => d.id === debtId) ?? null
+    return next
+  })
+
+  const finalDebts = updated?.chase_debt?.debts ?? []
+  const remainingActiveCount = finalDebts.filter((d) => d.status === "active").length
+  const remainingOverdueCount = finalDebts.filter(
+    (d) => computeEffectiveDebtStatus(d, resolvedChapter) === "overdue",
+  ).length
+
+  if (!alreadyResolved) {
+    getWikiStorePort().getState()?.bumpDataVersion?.()
+  }
+
+  return {
+    ok: true,
+    resolved: true,
+    alreadyResolved,
+    debtId,
+    resolution: resolutionRaw,
+    reason,
+    chapter: resolvedChapter,
+    debt: foundDebt,
+    remainingActiveCount,
+    remainingOverdueCount,
+  }
 }

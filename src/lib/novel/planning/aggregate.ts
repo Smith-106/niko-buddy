@@ -355,11 +355,32 @@ function flattenStateDeltas(store: ChapterSummariesStore, chapters: number): Sta
   return items
 }
 
-/** 装载全部快照（计划层自建 6 行 fold；失败降级 []） */
-async function loadAllSnapshotsForPlan(projectPath: string): Promise<Array<{ character: string; chapters: number[] }>> {
+/** 装载全部快照（计划层自建 6 行 fold + Issue #78 最近前序快照 POV 回退；零额外磁盘 I/O） */
+async function loadAllSnapshotsForPlan(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<{
+  appearances: Array<{ character: string; chapters: number[] }>
+  latestPriorPov: string | null
+}> {
   const numbers = await listSnapshots(projectPath)
-  const snaps = await Promise.all(numbers.map((n) => loadSnapshot(projectPath, n)))
-  return buildAppearancesFromSnapshots(snaps.filter((s): s is NonNullable<typeof s> => s !== null))
+  const snaps = (await Promise.all(numbers.map((n) => loadSnapshot(projectPath, n)))).filter(
+    (s): s is NonNullable<typeof s> => s !== null,
+  )
+  let latestPriorPov: string | null = null
+  let bestChapter = -1
+  for (const snap of snaps) {
+    if (snap.chapterNumber >= chapterNumber || snap.chapterNumber <= bestChapter) continue
+    const pov = typeof snap.povCharacter === "string" ? snap.povCharacter.trim() : ""
+    if (pov) {
+      bestChapter = snap.chapterNumber
+      latestPriorPov = pov
+    }
+  }
+  return {
+    appearances: buildAppearancesFromSnapshots(snaps),
+    latestPriorPov,
+  }
 }
 
 /**
@@ -391,7 +412,7 @@ export async function buildChapterPlan(
     foreshadowing,
     characterStates,
     subplots,
-    appearances,
+    snapshotBundle,
     cognition,
     encounterMatrix,
     resources,
@@ -417,14 +438,14 @@ export async function buildChapterPlan(
       })
       return null
     }),
-    loadAllSnapshotsForPlan(projectPath),
+    loadAllSnapshotsForPlan(projectPath, chapterNumber),
     // P2-IMP-11 扩载（逐维 catch → 判别联合；Promise.all 永不整体 reject）
     loadDim(() => loadCognitionState(projectPath)),
     loadDim(() => loadEncounterMatrix(projectPath)),
     loadDim(() => loadResourceLedger(projectPath)),
     loadDim(() => loadParticleLedger(projectPath)),
     loadDim(() => loadChapterSummaries(projectPath)),
-    // POV：显式穿参优先，缺省回退既有解析器（真源未落地 → null → 三维 degraded）
+    // POV：显式穿参优先，缺省回退目标章快照解析器，再回退最近前序已提交快照（Issue #78）
     resolveChapterPovCharacter(projectPath, chapterNumber).catch((err) => {
       logger.warn("planning-aggregate", "failed to resolve chapter POV character, fallback null", {
         chapterNumber,
@@ -434,14 +455,18 @@ export async function buildChapterPlan(
     }),
   ])
 
-  const povCharacter = (options.povCharacter ?? "").trim() || (povResolved ?? "")
+  const explicitPov = (options.povCharacter ?? "").trim()
+  const povCharacter =
+    explicitPov
+    || (povResolved ?? "").trim()
+    || (options.povCharacter === undefined ? (snapshotBundle.latestPriorPov ?? "") : "")
 
   const view = buildChapterPlanView(
     {
       currentChapter: chapterNumber,
       foreshadowing: foreshadowing ?? { items: [], lastUpdated: "" },
       characterStates: characterStates ?? { characters: [], lastUpdated: "" },
-      appearances,
+      appearances: snapshotBundle.appearances,
       subplots: subplots?.items ?? [],
       povCharacter,
       cognition,

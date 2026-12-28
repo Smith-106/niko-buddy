@@ -69,8 +69,9 @@ pub use drafts::{
 };
 pub use formal_commit::{DraftAcceptTool, EntityUpsertTool, SnapshotCommitTool};
 pub use governance_ops::{
-    DraftArchiveTool, EntityMergeAliasesTool, ProjectionRebuildCommunitySummaryTool,
-    ProjectionRetryFailedTool, ProposalsListTool, ProposalsResolveTool,
+    AuditListChaseDebtsTool, AuditResolveChaseDebtTool, DraftArchiveTool, EntityMergeAliasesTool,
+    ProjectionRebuildCommunitySummaryTool, ProjectionRetryFailedTool, ProposalsListTool,
+    ProposalsResolveTool,
 };
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
@@ -273,6 +274,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "proposals.resolve",
             "projection.retry_failed",
             "entity.merge_aliases",
+            "audit.resolve_chase_debt",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -308,13 +310,15 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     // Wave B 批量冷启动导入工具（1 Project + 1 Full，均对 Reviewer 严格隐藏）
     r.register(Arc::new(BulkSeedPlanningGraphTool));
     r.register(Arc::new(ChapterBatchImportVerifiedTool));
-    // Issues #63-#65 & #70/#72 治理闭环工具（1 Read + 5 Project；全部写口对 Reviewer 严格隐藏）
+    // Issues #63-#65 & #70/#72/#81 治理闭环工具（2 Read + 6 Project；全部写口对 Reviewer 严格隐藏）
     r.register(Arc::new(DraftArchiveTool));
     r.register(Arc::new(ProjectionRebuildCommunitySummaryTool));
     r.register(Arc::new(ProposalsListTool));
     r.register(Arc::new(ProposalsResolveTool));
     r.register(Arc::new(ProjectionRetryFailedTool));
     r.register(Arc::new(EntityMergeAliasesTool));
+    r.register(Arc::new(AuditListChaseDebtsTool));
+    r.register(Arc::new(AuditResolveChaseDebtTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。

@@ -329,7 +329,7 @@ export function resolvePromotionEntity(fact: string | undefined, chapterId: stri
 const promotionsStore = createAtomicJsonStore<PromotionStore>(
   "promotions.json",
   () => ({ records: {} }),
-  { currentVersion: 1, onMissing: "empty", onCorrupt: "throw" },
+  { currentVersion: 1, onMissing: "empty", onCorrupt: "throw", compact: true },
 )
 
 /** 晋升事件日志路径（append-only 审计，BND-PRM-09）。 */

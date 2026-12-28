@@ -12,6 +12,7 @@
  */
 
 import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { listSnapshots } from "@/lib/novel/chapter"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { projectRoot } from "./state-bridge-types"
@@ -250,4 +251,62 @@ export async function removeStagedSnapshot(
       error: toErrorMessage(error),
     })
   }
+}
+
+export interface OrphanStagedSnapshotPruneResult {
+  cleanedChapters: number[]
+  cleanedPaths: string[]
+  remainingStagedChapters: number[]
+}
+
+/**
+ * Issue #81：自动清扫 `.novel/staging/snapshots/ch-<N>.json` 中的孤儿暂存文件
+ * （仅清理对应章号已在 `.novel/snapshots/` 正式入库的暂存快照，未入库草稿暂存绝不误删）。
+ */
+export async function pruneOrphanStagedSnapshots(
+  projectPath: string,
+  deps: Partial<SnapshotStagingFsDeps> & {
+    listCommittedSnapshots?: (pp: string) => Promise<number[]>
+  } = {},
+): Promise<OrphanStagedSnapshotPruneResult> {
+  const fsDeps: SnapshotStagingFsDeps = { ...defaultFsDeps, ...deps }
+  const listCommittedFn = deps.listCommittedSnapshots ?? listSnapshots
+  const [staged, committed] = await Promise.all([
+    listStagedSnapshots(projectPath, fsDeps),
+    listCommittedFn(projectPath).catch((error) => {
+      logger.warn("SnapshotStaging", "listCommittedSnapshots failed during orphan prune", {
+        error: toErrorMessage(error),
+      })
+      return [] as number[]
+    }),
+  ])
+  if (staged.length === 0) {
+    return { cleanedChapters: [], cleanedPaths: [], remainingStagedChapters: [] }
+  }
+  const committedSet = new Set(committed)
+  const cleanedChapters: number[] = []
+  const cleanedPaths: string[] = []
+  const remainingStagedChapters: number[] = []
+
+  for (const item of staged) {
+    if (committedSet.has(item.chapterNumber)) {
+      try {
+        await fsDeps.deleteFile(item.path)
+        cleanedChapters.push(item.chapterNumber)
+        cleanedPaths.push(item.path)
+      } catch (error) {
+        logger.warn("SnapshotStaging", "failed to prune orphan staged snapshot", {
+          chapterNumber: item.chapterNumber,
+          path: item.path,
+          error: toErrorMessage(error),
+        })
+        remainingStagedChapters.push(item.chapterNumber)
+      }
+    } else {
+      remainingStagedChapters.push(item.chapterNumber)
+    }
+  }
+  cleanedChapters.sort((a, b) => a - b)
+  remainingStagedChapters.sort((a, b) => a - b)
+  return { cleanedChapters, cleanedPaths, remainingStagedChapters }
 }

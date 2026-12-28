@@ -90,6 +90,7 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
             "prepareId",
             "targetChapter",
             "asOfChapter",
+            "povCharacter",
             "draftId",
             "task",
             "includePack",
@@ -133,6 +134,19 @@ pub(super) fn build_context_prepare_write_params(args: &Value) -> Result<Value, 
             }
         }
         params["asOfChapter"] = json!(as_of_chapter);
+    }
+
+    if let Some(v) = normalized.get("povCharacter") {
+        let raw = v
+            .as_str()
+            .ok_or_invalid_fmt(format_args!("{tool}: `povCharacter` 必须是字符串，收到 {v}"))?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > 80 {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `povCharacter` 必须是 1..=80 字符的非空字符串且不含空字节"
+            )));
+        }
+        params["povCharacter"] = json!(trimmed);
     }
 
     if let Some(v) = normalized.get("draftId") {
@@ -234,6 +248,12 @@ impl crate::mcp_server::registry::McpTool for ContextPrepareWriteTool {
                     "minimum": 0,
                     "maximum": JS_MAX_SAFE_INTEGER,
                     "description": "Optional state-ledger slice cutoff chapter (must be strictly < targetChapter)"
+                },
+                "povCharacter": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "Optional POV character canonical name for target chapter (populates planningView cognition/encounter/particles; falls back to latest prior committed snapshot POV when omitted)"
                 },
                 "draftId": {
                     "type": "string",

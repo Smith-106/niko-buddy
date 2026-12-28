@@ -48,6 +48,140 @@ export interface EncounterMatrixStore {
   lastUpdated: string
 }
 
+/**
+ * Issue #77：紧凑按章共现落盘格式（O(K) 替代 O(K^3)）。
+ * 当某章全部见面边构成由 `foldMeetingEdges` 产出的标准完全图共现团（无自定义 context / revisedAt、
+ * 且每条边的 witnessedBy 精确等于同章其余在场者）时，仅落盘一条 `{ chapter, participants }`；
+ * 含自定义 context / 非完全图 / revisedAt 的边原样落入 `customEdges`，读盘无损还原为等价 `edges[]`，
+ * 保证 `truthStoreHash` 与既有调用方零漂移、零破坏。
+ */
+export interface EncounterChapterScene {
+  chapter: number
+  participants: string[]
+}
+
+interface EncounterMatrixWireV2 {
+  formatVersion: 2
+  chapterScenes: EncounterChapterScene[]
+  customEdges: MeetingEdge[]
+  lastUpdated: string
+}
+
+function collectStandardCliqueParticipants(edges: readonly MeetingEdge[]): string[] | null {
+  const participants: string[] = []
+  const seen = new Set<string>()
+  for (const e of edges) {
+    if (e.context !== "" || e.revisedAt !== undefined || !e.a || !e.b || e.a === e.b) return null
+    for (const name of [e.a, e.b]) {
+      if (!seen.has(name)) {
+        seen.add(name)
+        participants.push(name)
+      }
+    }
+  }
+  const k = participants.length
+  return k >= 2 && edges.length === (k * (k - 1)) / 2 ? participants : null
+}
+
+function matchesExpectedWitnesses(
+  witnessedBy: readonly string[],
+  participants: readonly string[],
+  i: number,
+  j: number,
+): boolean {
+  if (witnessedBy.length !== participants.length - 2) return false
+  let wIdx = 0
+  for (let m = 0; m < participants.length; m++) {
+    if (m === i || m === j) continue
+    if (witnessedBy[wIdx++] !== participants[m]) return false
+  }
+  return true
+}
+
+function isStandardCliqueChapter(edges: readonly MeetingEdge[]): string[] | null {
+  const participants = collectStandardCliqueParticipants(edges)
+  if (!participants) return null
+  let idx = 0
+  for (let i = 0; i < participants.length; i++) {
+    for (let j = i + 1; j < participants.length; j++) {
+      const edge = edges[idx++]
+      if (!edge || edge.a !== participants[i] || edge.b !== participants[j]) return null
+      if (!matchesExpectedWitnesses(edge.witnessedBy, participants, i, j)) return null
+    }
+  }
+  return participants
+}
+
+/** 将运行态 `EncounterMatrixStore` 无损压缩为 v2 紧凑格式（供 `saveEncounterMatrix` 与测试使用）。 */
+export function encodeEncounterMatrixCompact(storeData: EncounterMatrixStore): Record<string, unknown> {
+  const byChapter = new Map<number, MeetingEdge[]>()
+  const chapterOrder: number[] = []
+  for (const edge of storeData.edges ?? []) {
+    let bucket = byChapter.get(edge.chapter)
+    if (!bucket) {
+      bucket = []
+      byChapter.set(edge.chapter, bucket)
+      chapterOrder.push(edge.chapter)
+    }
+    bucket.push(edge)
+  }
+  const chapterScenes: EncounterChapterScene[] = []
+  const customEdges: MeetingEdge[] = []
+  for (const chapter of chapterOrder) {
+    const bucket = byChapter.get(chapter)!
+    const participants = isStandardCliqueChapter(bucket)
+    if (participants) {
+      chapterScenes.push({ chapter, participants })
+    } else {
+      customEdges.push(...bucket)
+    }
+  }
+  const wire: EncounterMatrixWireV2 = {
+    formatVersion: 2,
+    chapterScenes,
+    customEdges,
+    lastUpdated: storeData.lastUpdated ?? "",
+  }
+  return wire as unknown as Record<string, unknown>
+}
+
+/** 从 v2 紧凑格式或遗留 v1 `{ edges }` 格式无损还原 `EncounterMatrixStore`。 */
+export function decodeEncounterMatrixCompact(raw: Record<string, unknown>): EncounterMatrixStore {
+  const lastUpdated = typeof raw.lastUpdated === "string" ? raw.lastUpdated : ""
+  if (raw.formatVersion === 2 && Array.isArray(raw.chapterScenes)) {
+    const edges: MeetingEdge[] = []
+    for (const sceneRaw of raw.chapterScenes) {
+      if (!sceneRaw || typeof sceneRaw !== "object") continue
+      const scene = sceneRaw as Partial<EncounterChapterScene>
+      const chapter = typeof scene.chapter === "number" && Number.isInteger(scene.chapter) ? scene.chapter : 0
+      const participants = Array.isArray(scene.participants)
+        ? scene.participants.filter((n): n is string => typeof n === "string" && n.length > 0)
+        : []
+      if (chapter < 1 || participants.length < 2) continue
+      for (let i = 0; i < participants.length; i++) {
+        for (let j = i + 1; j < participants.length; j++) {
+          const a = participants[i]!
+          const b = participants[j]!
+          const witnessedBy = participants.filter((_, k) => k !== i && k !== j)
+          edges.push({ a, b, chapter, context: "", witnessedBy })
+        }
+      }
+    }
+    if (Array.isArray(raw.customEdges)) {
+      for (const edgeRaw of raw.customEdges) {
+        if (edgeRaw && typeof edgeRaw === "object") {
+          edges.push(edgeRaw as MeetingEdge)
+        }
+      }
+    }
+    return { edges, lastUpdated }
+  }
+  return {
+    edges: Array.isArray(raw.edges) ? (raw.edges as MeetingEdge[]) : [],
+    lastUpdated,
+  }
+}
+
 export function createEmptyEncounterMatrixStore(): EncounterMatrixStore {
   return { edges: [], lastUpdated: "" }
 }
@@ -55,6 +189,11 @@ export function createEmptyEncounterMatrixStore(): EncounterMatrixStore {
 const store = createAtomicJsonStore<EncounterMatrixStore>(
   "encounter-matrix.json",
   createEmptyEncounterMatrixStore,
+  {
+    compact: true,
+    encode: encodeEncounterMatrixCompact,
+    decode: decodeEncounterMatrixCompact,
+  },
 )
 
 export async function saveEncounterMatrix(

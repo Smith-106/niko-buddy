@@ -70,7 +70,7 @@ export function createDefaultTrackBMultiObjectivePolicy(
 
 /**
  * Constraint block appended to Track B revision prompts.
- * Explicit multi-objective: lift thril without burning character/pull/FIX-1.
+ * Explicit multi-objective: lift thrill without burning character/pull/FIX-1.
  */
 export function buildTrackBMultiObjectiveConstraint(
   policy: TrackBMultiObjectivePolicy = createDefaultTrackBMultiObjectivePolicy(),
@@ -82,9 +82,9 @@ export function buildTrackBMultiObjectiveConstraint(
     "",
     "【Track B 多目标护栏】",
     `- 优先强化：${lift}（密度/选择代价/章末钩，非耳语堆叠）。`,
-    `- 必须保护：${protect}——不得为抬 thril 而牺牲人设声线、追读连贯、设定一致性。`,
+    `- 必须保护：${protect}——不得为抬 thrill 而牺牲人设声线、追读连贯、设定一致性。`,
     `- 禁止出现：${bans} 及机制说明书口吻（FIX-1）。`,
-    "- 若只能二选一：保留人物可信与设定自洽，放弃廉价 thril 堆料。",
+    "- 若只能二选一：保留人物可信与设定自洽，放弃廉价 thrill 堆料。",
     "- 本抛光不改变 Track A 门控；overall≥9 不是交付标准。",
   ].join("\n")
 }

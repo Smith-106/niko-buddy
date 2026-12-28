@@ -38,6 +38,7 @@ import type { LlmConfig, NovelConfig } from "@/types/app-config"
 
 import {
   listStagedSnapshots,
+  pruneOrphanStagedSnapshots,
   removeStagedSnapshot,
   type StagedSnapshotSummary,
 } from "./snapshot-staging-tool"
@@ -333,12 +334,22 @@ export async function runSnapshotCommit(
     }
   }
 
+  const orphanCleanup = await pruneOrphanStagedSnapshots(projectPath).catch((err) => {
+    logger.warn("mcp:formal-commit", "pruneOrphanStagedSnapshots skipped after snapshot.commit", {
+      error: toErrorMessage(err),
+    })
+    return { cleanedChapters: [] as number[], cleanedPaths: [] as string[], remainingStagedChapters: [] as number[] }
+  })
+
   return {
     committedCount,
     failedCount,
     totalRequested: targets.length,
     formalMemoryMutated: committedCount > 0,
     results,
+    ...(orphanCleanup.cleanedChapters.length > 0
+      ? { cleanedOrphanStagedChapters: orphanCleanup.cleanedChapters }
+      : {}),
   }
 }
 
@@ -636,6 +647,13 @@ export async function runDraftAccept(
     deps.bumpDataVersion()
   }
 
+  const orphanCleanup = await pruneOrphanStagedSnapshots(projectPath).catch((err) => {
+    logger.warn("mcp:formal-commit", "pruneOrphanStagedSnapshots skipped after draft.accept", {
+      error: toErrorMessage(err),
+    })
+    return { cleanedChapters: [] as number[], cleanedPaths: [] as string[], remainingStagedChapters: [] as number[] }
+  })
+
   return {
     acceptedCount: batch.acceptedCount,
     failedCount: batch.failedCount,
@@ -643,6 +661,9 @@ export async function runDraftAccept(
     snapshotCommittedCount: batch.snapshotCommittedCount,
     results: batch.results,
     archivedStale,
+    ...(orphanCleanup.cleanedChapters.length > 0
+      ? { cleanedOrphanStagedChapters: orphanCleanup.cleanedChapters }
+      : {}),
   }
 }
 

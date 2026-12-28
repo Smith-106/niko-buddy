@@ -20,6 +20,7 @@ import type { NameAliasMap } from "../book-analysis/types"
 import type {
   ChapterSnapshot,
   ModalityFact,
+  SnapshotParticleUpdate,
   ValidationWarning,
   CharacterDetail,
   LocationDetail,
@@ -218,6 +219,68 @@ export function normalizeModalityFacts(value: unknown): ModalityFact[] | undefin
   return out.length > 0 ? out : undefined
 }
 
+const VALID_PARTICLE_UPDATE_KINDS = new Set([
+  "money",
+  "injury",
+  "technique",
+  "scar",
+  "prop",
+  "fatigue",
+  "secret_mark",
+  "artifact",
+])
+
+function parseParticleUpdateKind(
+  rawKind: unknown,
+): SnapshotParticleUpdate["kind"] | undefined {
+  if (typeof rawKind !== "string") return undefined
+  const normalized = rawKind.trim().toLowerCase()
+  return VALID_PARTICLE_UPDATE_KINDS.has(normalized)
+    ? (normalized as SnapshotParticleUpdate["kind"])
+    : undefined
+}
+
+function buildOptionalParticleFields(
+  raw: Record<string, unknown>,
+): Partial<Pick<SnapshotParticleUpdate, "kind" | "reversible" | "delta" | "note">> {
+  const kind = parseParticleUpdateKind(raw.kind)
+  const delta = typeof raw.delta === "number" && Number.isFinite(raw.delta) ? raw.delta : undefined
+  const reversible = typeof raw.reversible === "boolean" ? raw.reversible : undefined
+  const note = normalizeSnapshotText(raw.note) || undefined
+  return {
+    ...(kind ? { kind } : {}),
+    ...(reversible !== undefined ? { reversible } : {}),
+    ...(delta !== undefined ? { delta } : {}),
+    ...(note ? { note } : {}),
+  }
+}
+
+function normalizeSingleParticleUpdate(item: unknown): SnapshotParticleUpdate | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null
+  const raw = item as Record<string, unknown>
+  const entity = normalizeSnapshotText(raw.entity ?? raw.character)
+  const partOrAspect = normalizeSnapshotText(raw.partOrAspect ?? raw.part ?? raw.name)
+  const status = normalizeSnapshotText(raw.status ?? raw.state)
+  if (!entity || (!partOrAspect && !status)) return null
+  return {
+    entity,
+    partOrAspect: partOrAspect || status.slice(0, 20),
+    status: status || partOrAspect,
+    ...buildOptionalParticleFields(raw),
+  }
+}
+
+/** Issue #80：清洗快照中的显式 `particleUpdates`（兼容 `entity`/`character`、`partOrAspect`/`name`、`status`/`state` 字段别名）。 */
+export function normalizeParticleUpdates(value: unknown): SnapshotParticleUpdate[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  const out: SnapshotParticleUpdate[] = []
+  for (const item of value) {
+    const normalized = normalizeSingleParticleUpdate(item)
+    if (normalized) out.push(normalized)
+  }
+  return out.length > 0 ? out : undefined
+}
+
 export function normalizeChapterSnapshot(
   value: unknown,
   fallback: Partial<Pick<ChapterSnapshot, "chapterId" | "chapterNumber">> = {},
@@ -272,6 +335,9 @@ export function normalizeChapterSnapshot(
     povCharacter: normalizeSnapshotText(raw.povCharacter) || undefined,
     ...(Array.isArray(raw.presentCharacters) && normalizeSnapshotList(raw.presentCharacters).length > 0
       ? { presentCharacters: normalizeSnapshotList(raw.presentCharacters) }
+      : {}),
+    ...(normalizeParticleUpdates(raw.particleUpdates)
+      ? { particleUpdates: normalizeParticleUpdates(raw.particleUpdates) }
       : {}),
   }
 }

@@ -81,6 +81,9 @@ export async function runWorkflowPrepareChapterBundle(
       retrievalMode: "local_only",
       limit,
       ...(typeof params.task === "string" && params.task.trim() ? { task: params.task.trim() } : {}),
+      ...(typeof params.povCharacter === "string" && params.povCharacter.trim()
+        ? { povCharacter: params.povCharacter.trim() }
+        : {}),
     }),
     rulesRunner(),
     includeDrafts ? listDrafts(projectPath) : Promise.resolve([] as ChapterDraft[]),

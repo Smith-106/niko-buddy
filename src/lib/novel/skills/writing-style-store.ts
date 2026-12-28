@@ -550,8 +550,57 @@ export async function buildWritingStyleVoiceGuide(projectPath: string): Promise<
 
 const DUAL_MODE_ISOLATION_TAG = "[拆书文风参考·只学句法节拍禁抄人名设定]"
 
+function collectDualModePresetExemplars(preset: WritingStylePreset): StyleExemplar[] {
+  const dual = preset.profile.dualModeSamples
+  if (!dual) return []
+  const seen = new Set<string>()
+  const out: StyleExemplar[] = []
+  const combined = [...(dual.colloquialShortBeat ?? []), ...(dual.narrativeLongSentence ?? [])]
+  for (const item of combined) {
+    if (!item || typeof item.text !== "string" || !item.text.trim()) continue
+    if (seen.has(item.exemplarId)) continue
+    seen.add(item.exemplarId)
+    const baseNote = item.note?.trim() ?? ""
+    const note = baseNote.includes(DUAL_MODE_ISOLATION_TAG)
+      ? baseNote
+      : baseNote
+        ? `${DUAL_MODE_ISOLATION_TAG} ${baseNote}`
+        : DUAL_MODE_ISOLATION_TAG
+    out.push({
+      exemplarId: item.exemplarId,
+      chapterId: item.chapterId || "book-analysis",
+      text: item.text,
+      markType: item.markType,
+      createdAt: item.createdAt || new Date(0).toISOString(),
+      note,
+    })
+  }
+  return out
+}
+
+function collectFallbackSampleExemplars(preset: WritingStylePreset): StyleExemplar[] {
+  const rawSamples = Array.isArray(preset.profile.samples) ? preset.profile.samples : []
+  const stampMs = preset.updatedAt || preset.createdAt || 0
+  const presetStamp = new Date(stampMs).toISOString()
+  const out: StyleExemplar[] = []
+  for (let i = 0; i < rawSamples.length; i += 1) {
+    const sampleText = typeof rawSamples[i] === "string" ? rawSamples[i]!.trim() : ""
+    if (!sampleText) continue
+    out.push({
+      exemplarId: `writing-style:${preset.id}:sample:${i + 1}`,
+      chapterId: "writing-style-preset",
+      text: sampleText,
+      markType: "style",
+      createdAt: presetStamp,
+      note: `${DUAL_MODE_ISOLATION_TAG} 启用风格预设「${preset.name}」样段 #${i + 1}`,
+    })
+  }
+  return out
+}
+
 /**
- * 读取当前启用文风预设携带的 `dualModeSamples` 并转为可挂载的 `StyleExemplar[]`（Issue #55）。
+ * 读取当前启用文风预设携带的 `dualModeSamples`（或当未拆出双态样段时回退至 `profile.samples`）
+ * 并转为可挂载的 `StyleExemplar[]`（Issues #55 / #79）。
  * 当项目未手工标记足够 style-exemplars 时作为安全回落，附带防抄袭隔离标签。
  */
 export async function resolveEnabledStyleDualModeExemplars(
@@ -559,30 +608,10 @@ export async function resolveEnabledStyleDualModeExemplars(
 ): Promise<StyleExemplar[]> {
   try {
     const preset = await getEnabledWritingStyle(projectPath)
-    const dual = preset?.profile.dualModeSamples
-    if (!dual) return []
-    const combined = [...(dual.colloquialShortBeat ?? []), ...(dual.narrativeLongSentence ?? [])]
-    const seen = new Set<string>()
-    const out: StyleExemplar[] = []
-    for (const item of combined) {
-      if (!item || typeof item.text !== "string" || !item.text.trim()) continue
-      if (seen.has(item.exemplarId)) continue
-      seen.add(item.exemplarId)
-      const baseNote = item.note?.trim() ?? ""
-      out.push({
-        exemplarId: item.exemplarId,
-        chapterId: item.chapterId || "book-analysis",
-        text: item.text,
-        markType: item.markType,
-        createdAt: item.createdAt || new Date(0).toISOString(),
-        note: baseNote.includes(DUAL_MODE_ISOLATION_TAG)
-          ? baseNote
-          : baseNote
-            ? `${DUAL_MODE_ISOLATION_TAG} ${baseNote}`
-            : DUAL_MODE_ISOLATION_TAG,
-      })
-    }
-    return out
+    if (!preset) return []
+    const dualExemplars = collectDualModePresetExemplars(preset)
+    if (dualExemplars.length > 0) return dualExemplars
+    return collectFallbackSampleExemplars(preset)
   } catch (err) {
     logger.warn("writing-style-store", "resolveEnabledStyleDualModeExemplars fallback empty", {
       projectPath,

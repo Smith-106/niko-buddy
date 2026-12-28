@@ -97,6 +97,28 @@ export function selectOutlineSources<T extends { path: string }>(sources: T[]): 
   return groupOutlineSources(sources).flat()
 }
 
+const CHAPTER_FILE_PATH_RE = /(?:^|\/)(?:wiki|qm)\/chapters\/|(?:^|\/)chapters\/[^/]+\.md$/i
+
+/**
+ * Issue #79：判断路径是否指向正文 `chapters/` 目录文件。
+ * 供 `readOutlineContent` 与 `readChapterOutlineContent` 的 FTS 回退过滤，避免正式章全文误灌入大纲区块。
+ */
+export function isChapterFilePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/")
+  return CHAPTER_FILE_PATH_RE.test(normalized)
+}
+
+/**
+ * Issue #79：判断已读 Markdown 内容是否属于已定稿正式章正文（`type: chapter` 且非骨架 `planned`/`outline`/`draft`）。
+ */
+export function isFinalChapterContent(content: string): boolean {
+  const fm = parseFrontmatter(content).frontmatter
+  if (!fm || fm.type !== "chapter") return false
+  const status = typeof fm.chapter_status === "string" ? fm.chapter_status.trim().toLowerCase() : ""
+  if (status === "planned" || status === "outline" || status === "draft") return false
+  return true
+}
+
 /** frontmatter.chapter_number → number（number|可转number的string，>0 有效）。 */
 export function readFrontmatterChapterNumber(content: string): number | undefined {
   const raw = parseFrontmatter(content).frontmatter?.chapter_number

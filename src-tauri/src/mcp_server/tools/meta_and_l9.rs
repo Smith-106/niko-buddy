@@ -482,6 +482,7 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
             "type": "object",
             "properties": {
                 "targetChapter": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional target chapter number (defaults to next chapter from workflow.next)" },
+                "povCharacter": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional POV character canonical name forwarded to context.prepare_write" },
                 "task": { "type": "string", "maxLength": 4000, "description": "Optional chapter drafting goal or scene focus" },
                 "limit": { "type": "integer", "minimum": 1000, "maximum": 50000, "description": "Prompt text character budget (default 50000)" },
                 "includeDrafts": { "type": "boolean", "description": "Include pending draft metadata list (default true)" }
@@ -499,7 +500,7 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
             let normalized = Value::Object(normalize_strict_object_args(
                 args,
                 "workflow.prepare_chapter_bundle",
-                &["targetChapter", "task", "limit", "includeDrafts"],
+                &["targetChapter", "povCharacter", "task", "limit", "includeDrafts"],
                 &[],
             )?);
             let target_chapter = optional_int_in_range(
@@ -529,6 +530,20 @@ impl McpTool for WorkflowPrepareChapterBundleTool {
             });
             if let Some(ch) = target_chapter {
                 params["targetChapter"] = json!(ch);
+            }
+            if let Some(v) = normalized.get("povCharacter") {
+                let raw = v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(
+                        "workflow.prepare_chapter_bundle: `povCharacter` 必须是字符串",
+                    )
+                })?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > 80 {
+                    return Err(ToolError::invalid_params(
+                        "workflow.prepare_chapter_bundle: `povCharacter` 须为 1..=80 字符的非空字符串且不含空字节",
+                    ));
+                }
+                params["povCharacter"] = json!(trimmed);
             }
             if let Some(v) = normalized.get("task") {
                 let raw = v.as_str().ok_or_else(|| {
@@ -661,11 +676,53 @@ impl McpTool for ReviewAuditBundleTool {
             {
                 params.insert("includeContent".into(), json!(inc));
             }
-            ctx.bridge_query(
-                StateQuery::new("review-audit-bundle").with_params(Value::Object(params)),
-            )
-            .await
+            let mut result = ctx
+                .bridge_query(
+                    StateQuery::new("review-audit-bundle").with_params(Value::Object(params)),
+                )
+                .await?;
+            if let Ok(project_path) = ctx.project_path().await {
+                rewrite_chapter_target_to_physical_path(&project_path, &mut result);
+            }
+            Ok(result)
         })
+    }
+}
+
+/// Issue #82：将 `review.l9_diagnose` / `review.audit_bundle` 返回的虚拟章节路径（如 `/wiki/chapters/...`）
+/// 通过统一真源 `resolve_wiki_file_path` 映射为真实物理路径（如 `.../QM/chapters/...`），
+/// 避免 QM 目录布局项目对外暴露不存在的 `/wiki/...` 假路径。
+pub(super) fn rewrite_chapter_target_to_physical_path(project_path: &str, value: &mut Value) {
+    let rewrite_target_obj = |target: &mut Value| {
+        let Some(obj) = target.as_object_mut() else {
+            return;
+        };
+        if obj.get("kind").and_then(Value::as_str) != Some("chapter") {
+            return;
+        }
+        let Some(raw_path) = obj.get("path").and_then(Value::as_str) else {
+            return;
+        };
+        if let Ok(resolved) = crate::commands::wiki_paths::resolve_wiki_file_path(
+            project_path,
+            raw_path,
+            crate::fs_scope::Access::Read,
+        ) {
+            let normalized_physical = resolved
+                .physical_path
+                .to_string_lossy()
+                .replace('\\', "/");
+            obj.insert("path".to_string(), json!(normalized_physical));
+        }
+    };
+
+    if let Some(target) = value.get_mut("target") {
+        rewrite_target_obj(target);
+    }
+    if let Some(l9) = value.get_mut("l9") {
+        if let Some(target) = l9.get_mut("target") {
+            rewrite_target_obj(target);
+        }
     }
 }
 
@@ -766,8 +823,13 @@ impl McpTool for ReviewL9DiagnoseTool {
             )?;
             let _ = optional_int_in_range(&normalized, "review.l9_diagnose", "round", 1, 5)?;
             let _ = validate_optional_character_names(&normalized, "review.l9_diagnose")?;
-            ctx.bridge_query(StateQuery::new("review-l9-diagnose").with_params(normalized))
-                .await
+            let mut result = ctx
+                .bridge_query(StateQuery::new("review-l9-diagnose").with_params(normalized))
+                .await?;
+            if let Ok(project_path) = ctx.project_path().await {
+                rewrite_chapter_target_to_physical_path(&project_path, &mut result);
+            }
+            Ok(result)
         })
     }
 }
@@ -977,7 +1039,25 @@ impl McpTool for SnapshotStageCandidateTool {
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
-                        "timelineEvents": { "type": "array", "items": { "type": "object" } }
+                        "timelineEvents": { "type": "array", "items": { "type": "object" } },
+                        "particleUpdates": {
+                            "type": "array",
+                            "description": "Explicit particle ledger updates (physical injuries/scars/mutations, artifact damage, secret marks, currency, or cultivation changes; feeds particle-ledger.json).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "entity": { "type": "string", "description": "Owner character canonical name" },
+                                    "kind": { "type": "string", "enum": ["money", "injury", "technique", "scar", "prop", "fatigue", "secret_mark", "artifact"] },
+                                    "partOrAspect": { "type": "string", "description": "Body part, artifact aspect, mark, or currency name" },
+                                    "status": { "type": "string", "description": "Current state/severity/change description" },
+                                    "reversible": { "type": "boolean" },
+                                    "delta": { "type": "number" },
+                                    "note": { "type": "string" }
+                                },
+                                "required": ["entity", "partOrAspect", "status"],
+                                "additionalProperties": true
+                            }
+                        }
                     },
                     "additionalProperties": true
                 },
@@ -1046,5 +1126,67 @@ impl McpTool for SnapshotStageCandidateTool {
             ctx.bridge_query(StateQuery::new("snapshot-stage-candidate").with_params(params))
                 .await
         })
+    }
+}
+
+#[cfg(test)]
+mod issues_78_80_82_tests {
+    use super::*;
+    use crate::fs_scope::with_test_scope_override;
+
+    #[test]
+    fn issue_78_and_80_schemas_expose_pov_character_and_particle_updates() {
+        let bundle_schema = WorkflowPrepareChapterBundleTool.input_schema();
+        assert!(
+            bundle_schema["properties"].get("povCharacter").is_some(),
+            "workflow.prepare_chapter_bundle 必须暴露 povCharacter 入参"
+        );
+        let stage_schema = SnapshotStageCandidateTool.input_schema();
+        assert!(
+            stage_schema["properties"]["snapshot"]["properties"]
+                .get("particleUpdates")
+                .is_some(),
+            "snapshot.stage_candidate 必须暴露 particleUpdates 通道"
+        );
+    }
+
+    #[test]
+    fn issue_82_rewrites_virtual_wiki_chapter_path_to_physical_qm_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "qmai_issue82_qm_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let chapters_dir = dir.join("QM").join("chapters");
+        std::fs::create_dir_all(&chapters_dir).expect("create QM/chapters");
+        let ch_file = chapters_dir.join("chapter-063.md");
+        std::fs::write(&ch_file, "第63章正文").expect("write chapter");
+
+        let proj_str = dir.to_string_lossy().replace('\\', "/");
+        with_test_scope_override(false, None, || {
+            let mut payload = json!({
+                "target": {
+                    "kind": "chapter",
+                    "number": 63,
+                    "path": format!("{proj_str}/wiki/chapters/chapter-063.md")
+                },
+                "l9": {
+                    "target": {
+                        "kind": "chapter",
+                        "number": 63,
+                        "path": format!("{proj_str}/wiki/chapters/chapter-063.md")
+                    }
+                }
+            });
+            rewrite_chapter_target_to_physical_path(&proj_str, &mut payload);
+            let expected = format!("{proj_str}/QM/chapters/chapter-063.md");
+            assert_eq!(payload["target"]["path"], json!(expected));
+            assert_eq!(payload["l9"]["target"]["path"], json!(expected));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

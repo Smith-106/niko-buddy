@@ -329,6 +329,10 @@ fn blocked_l9_and_staging_guidance(
             &["character.read", "world.inspect", "canon.query"],
             "Merging entity alias pages is disabled in the read-only reviewer profile. Inspect entities via character.read/world.inspect/canon.query and hand off merges to writer-sub or architect.",
         )),
+        "audit.resolve_chase_debt" => Some((
+            &["audit.list_chase_debts", "audit.longform_health", "ops.status_dashboard"],
+            "Resolving chase debts is disabled in the read-only reviewer profile. Inspect debts via audit.list_chase_debts/audit.longform_health and hand off resolution to writer-sub or architect.",
+        )),
         "planning.upsert_emotional_arc" | "planning.upsert_resource_ledger" => Some((
             &["planning.inspect_state_ledger", "ops.status_dashboard"],
             "Writing emotional arcs or resource ledger entries is disabled in the read-only reviewer profile. Inspect state via planning.inspect_state_ledger and hand off writes to writer-sub or architect.",

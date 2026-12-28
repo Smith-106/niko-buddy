@@ -82,7 +82,8 @@ const defaultPrepareDeps: PrepareWriteContextDeps = {
   listDrafts: (projectPath) => listChapterDrafts(projectPath),
   readDraft: (projectPath, draftId) => readChapterDraftById(projectPath, draftId),
   buildContextPack: defaultInspectionRuntimeDeps.buildContextPack,
-  buildChapterPlan: (projectPath, chapterNumber) => buildChapterPlanProduction(projectPath, chapterNumber),
+  buildChapterPlan: (projectPath, chapterNumber, options) =>
+    buildChapterPlanProduction(projectPath, chapterNumber, options),
   loadGoldMaterials: defaultInspectionRuntimeDeps.loadGoldMaterials,
   assessGoldReadiness: assessGoldScaleReadiness,
   runWithLocalOnlyRetrieval,
@@ -138,6 +139,9 @@ function assertPrepareCacheUnchanged(
   }
   if (normalized.asOfChapter !== undefined && normalized.asOfChapter !== cached.asOfChapter) {
     rejectPrepareDrift("prepareId 的 asOfChapter")
+  }
+  if (normalized.povCharacter !== undefined && normalized.povCharacter !== cached.povCharacter) {
+    rejectPrepareDrift("prepareId 的 povCharacter")
   }
   if (normalized.task !== undefined && normalized.task !== cached.task) {
     rejectPrepareDrift("prepareId 的冻结 task")
@@ -254,7 +258,8 @@ async function resolveCachedPlanningView(input: {
   }
   const loadPlan = async (): Promise<ChapterPlanView | null> => {
     try {
-      return copySerializable(await deps.buildChapterPlan(projectPath, snapshot.targetChapter))
+      const planOptions = snapshot.povCharacter ? { povCharacter: snapshot.povCharacter } : undefined
+      return copySerializable(await deps.buildChapterPlan(projectPath, snapshot.targetChapter, planOptions))
     } catch {
       snapshot.planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
       warnings.push(snapshot.planningViewWarning)
@@ -438,7 +443,11 @@ async function buildFreshPrepareSnapshot(input: {
     const [rawPack, builtPlanningView] = await Promise.all([
       deps.buildContextPack(projectPath, task, contextChapterCutoff, buildOptions),
       normalized.includePlanningView
-        ? deps.buildChapterPlan(projectPath, targetChapter)
+        ? deps.buildChapterPlan(
+            projectPath,
+            targetChapter,
+            normalized.povCharacter ? { povCharacter: normalized.povCharacter } : undefined,
+          )
             .then((plan) => copySerializable(plan))
             .catch(() => {
               planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
@@ -487,6 +496,7 @@ async function buildFreshPrepareSnapshot(input: {
     projectPath,
     targetChapter,
     asOfChapter: targets.asOfChapter,
+    ...(normalized.povCharacter ? { povCharacter: normalized.povCharacter } : {}),
     existingChapterCount: targets.existingChapterCount,
     isNewBook: targets.isNewBook,
     task,

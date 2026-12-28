@@ -132,16 +132,27 @@ export function accrueAllChaseDebtInterest(
   }
 }
 
-/** 更新 status.json 中某债务的状态 (additive: 无 chase_debt 字段则不动)。 */
+/** 更新 status.json 中某债务的状态 (additive: 无 chase_debt 字段或未命中 debtId 则不动；支持可选核销理由 note)。 */
 export function updateChaseDebtStatus(
   status: NovelSessionStatus,
   debtId: string,
   newStatus: ChaseDebtStatus,
   chapter: number,
+  note?: string,
 ): NovelSessionStatus {
   const ledger = status.chase_debt
   if (!ledger) return status
-  const debts = ledger.debts.map((d) => (d.id === debtId ? { ...d, status: newStatus } : d))
+  const isClosing = newStatus === "paid" || newStatus === "written_off"
+  const debts = ledger.debts.map((d) =>
+    d.id === debtId
+      ? {
+          ...d,
+          status: newStatus,
+          ...(isClosing ? { current_amount: 0 } : {}),
+        }
+      : d,
+  )
+  const trimmedNote = typeof note === "string" && note.trim() ? note.trim() : `status → ${newStatus}`
   return {
     ...status,
     chase_debt: {
@@ -160,7 +171,7 @@ export function updateChaseDebtStatus(
                   : "created",
           amount: 0,
           chapter,
-          note: `status → ${newStatus}`,
+          note: trimmedNote,
         },
       ],
       updated_at: new Date().toISOString(),

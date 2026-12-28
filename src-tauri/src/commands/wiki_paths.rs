@@ -273,7 +273,6 @@ fn resolve_wiki_file_path_inner(
 }
 
 /// Map an incoming `/wiki/...`, `/QM/...`, or relative path into a validated physical + virtual path.
-#[cfg(test)]
 pub(crate) fn resolve_wiki_file_path(
     project_path: &str,
     file_path: &str,

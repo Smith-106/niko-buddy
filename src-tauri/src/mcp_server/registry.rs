@@ -178,6 +178,7 @@ const SHARED_CORE_READ_TOOLS: &[&str] = &[
     "tools.invoke",
     "workflow.prepare_chapter_bundle",
     "proposals.list",
+    "audit.list_chase_debts",
 ];
 
 /// WriterSub 与 Reviewer 共享的草稿/审校/范例只读工具（Architect 不含）。
@@ -213,6 +214,7 @@ const WRITER_ARCHITECT_SHARED_WRITE_TOOLS: &[&str] = &[
     "projection.retry_failed",
     "proposals.resolve",
     "entity.merge_aliases",
+    "audit.resolve_chase_debt",
     "project.create",
     "project.open",
     "project.switch",
@@ -822,7 +824,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 134, "全量注册表应保持 134 个工具");
+        assert_eq!(reg.len(), 136, "全量注册表应保持 136 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -831,19 +833,19 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 74);
-        assert_eq!(full_settings.len(), 77);
-        assert_eq!(full_project.len(), 122);
-        assert_eq!(full_auto.len(), 125);
-        assert_eq!(full_all.len(), 134);
+        assert_eq!(full_read.len(), 75);
+        assert_eq!(full_settings.len(), 78);
+        assert_eq!(full_project.len(), 124);
+        assert_eq!(full_auto.len(), 127);
+        assert_eq!(full_all.len(), 136);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 71);
-        assert_eq!(writer_proj.len(), 111);
-        assert_eq!(writer_full.len(), 120);
+        assert_eq!(writer_read.len(), 72);
+        assert_eq!(writer_proj.len(), 113);
+        assert_eq!(writer_full.len(), 122);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -887,8 +889,8 @@ mod tests {
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 71);
-        assert_eq!(reviewer_full.len(), 72);
+        assert_eq!(reviewer_read.len(), 72);
+        assert_eq!(reviewer_full.len(), 73);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -935,9 +937,9 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 64);
-        assert_eq!(architect_proj.len(), 98);
-        assert_eq!(architect_full.len(), 102);
+        assert_eq!(architect_read.len(), 65);
+        assert_eq!(architect_proj.len(), 100);
+        assert_eq!(architect_full.len(), 104);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",

@@ -98,6 +98,8 @@ export type StateOp =
   | "projection-retry-failed"
   | "proposals-list"
   | "proposals-resolve"
+  | "audit-list-chase-debts"
+  | "audit-resolve-chase-debt"
   | "bulk-seed-planning-graph"
   | "chapter-batch-import-verified"
   | "knowledge-search"
@@ -341,6 +343,8 @@ export interface StateBridgeDeps {
   projectionRetryFailed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   proposalsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   proposalsResolve?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  auditListChaseDebts?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  auditResolveChaseDebt?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   bulkSeedPlanningGraph?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   chapterBatchImportVerified?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

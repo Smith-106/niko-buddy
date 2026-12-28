@@ -34,6 +34,7 @@ export interface PrepareWriteSnapshot {
   projectPath: string
   targetChapter: number
   asOfChapter: number
+  povCharacter?: string
   existingChapterCount: number
   isNewBook: boolean
   task: string
@@ -70,6 +71,7 @@ const CONTEXT_PREPARE_PARAM_KEYS = new Set([
   "page",
   "targetChapter",
   "asOfChapter",
+  "povCharacter",
   "draftId",
   "task",
   "includePack",
@@ -94,6 +96,7 @@ export interface PrepareWriteContextParams {
   page?: number
   targetChapter?: number
   asOfChapter?: number
+  povCharacter?: string
   draftId?: string
   task?: string
   includePack?: boolean
@@ -111,6 +114,7 @@ export interface NormalizedPrepareWriteContextParams {
   page?: number
   targetChapter?: number
   asOfChapter?: number
+  povCharacter?: string
   draftId?: string
   task?: string
   includePack: boolean
@@ -137,7 +141,11 @@ export interface PrepareWriteContextDeps {
     chapterNumber: number | undefined,
     options: BuildContextOptions,
   ) => Promise<ContextPack>
-  buildChapterPlan: (projectPath: string, chapterNumber: number) => Promise<ChapterPlanView>
+  buildChapterPlan: (
+    projectPath: string,
+    chapterNumber: number,
+    options?: { povCharacter?: string },
+  ) => Promise<ChapterPlanView>
   loadGoldMaterials: (projectPath: string) => Promise<GoldMaterials>
   assessGoldReadiness?: typeof assessGoldScaleReadiness
   /** 纯内存本地只读检索守卫（默认使用模块级引用计数 `runWithLocalOnlyRetrieval`）。 */
@@ -298,6 +306,7 @@ function parsePrepareCoreFields(params: Record<string, unknown>): {
   prepareId?: string
   targetChapter?: number
   asOfChapter?: number
+  povCharacter?: string
   draftId?: string
   task?: string
   dimension?: SixReviewDimensionKey
@@ -310,6 +319,13 @@ function parsePrepareCoreFields(params: Record<string, unknown>): {
     throw new Error(
       `context.prepare_write 参数冲突：asOfChapter (${asOfChapter}) 必须严格小于 targetChapter (${targetChapter})，禁止读取当前章或未来章状态`,
     )
+  }
+  let povCharacter: string | undefined
+  if (params.povCharacter !== undefined) {
+    if (typeof params.povCharacter !== "string" || params.povCharacter.trim() === "" || params.povCharacter.trim().length > 80) {
+      throw new Error("context.prepare_write 的 povCharacter 必须是 1..=80 字符的非空字符串")
+    }
+    povCharacter = params.povCharacter.trim()
   }
   const draftId = parseOptionalPrepareId(params.draftId, "draftId")
 
@@ -343,7 +359,7 @@ function parsePrepareCoreFields(params: Record<string, unknown>): {
     retrievalMode = params.retrievalMode
   }
 
-  return { prepareId, targetChapter, asOfChapter, draftId, task, dimension, retrievalMode }
+  return { prepareId, targetChapter, asOfChapter, povCharacter, draftId, task, dimension, retrievalMode }
 }
 
 function parsePreparePagination(params: Record<string, unknown>): {

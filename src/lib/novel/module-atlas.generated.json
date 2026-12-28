@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8615,
-  "loc": 530084
+  "edges": 8617,
+  "loc": 530971
  },
  "modules": [
   {
@@ -14706,7 +14706,7 @@
   {
    "p": "src/lib/mcp/bundle-tools.ts",
    "s": 18,
-   "l": 209,
+   "l": 212,
    "r": true,
    "o": false,
    "x": false,
@@ -14739,7 +14739,7 @@
   {
    "p": "src/lib/mcp/context-inspection-prepare-params.ts",
    "s": 18,
-   "l": 521,
+   "l": 537,
    "r": true,
    "o": false,
    "x": false,
@@ -14757,7 +14757,7 @@
   {
    "p": "src/lib/mcp/context-inspection-prepare.ts",
    "s": 18,
-   "l": 904,
+   "l": 914,
    "r": true,
    "o": false,
    "x": false,
@@ -14968,7 +14968,7 @@
   {
    "p": "src/lib/mcp/formal-commit-tools.ts",
    "s": 18,
-   "l": 785,
+   "l": 806,
    "r": true,
    "o": false,
    "x": false,
@@ -14990,7 +14990,7 @@
   {
    "p": "src/lib/mcp/governance-tools.ts",
    "s": 18,
-   "l": 622,
+   "l": 801,
    "r": true,
    "o": false,
    "x": false,
@@ -14998,6 +14998,7 @@
    "i": [
     6,
     691,
+    778,
     875,
     949,
     1042,
@@ -15366,7 +15367,7 @@
   {
    "p": "src/lib/mcp/snapshot-staging-tool.ts",
    "s": 18,
-   "l": 254,
+   "l": 313,
    "r": true,
    "o": false,
    "x": false,
@@ -15374,6 +15375,7 @@
    "i": [
     6,
     784,
+    949,
     1236,
     1507
    ]
@@ -15401,7 +15403,7 @@
   {
    "p": "src/lib/mcp/state-bridge-handlers.ts",
    "s": 18,
-   "l": 1138,
+   "l": 1140,
    "r": true,
    "o": false,
    "x": false,
@@ -15432,7 +15434,7 @@
   {
    "p": "src/lib/mcp/state-bridge-meta-handlers.ts",
    "s": 18,
-   "l": 190,
+   "l": 205,
    "r": true,
    "o": false,
    "x": false,
@@ -15500,7 +15502,7 @@
   {
    "p": "src/lib/mcp/state-bridge-types.ts",
    "s": 18,
-   "l": 367,
+   "l": 371,
    "r": true,
    "o": false,
    "x": false,
@@ -17605,7 +17607,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-types.ts",
    "s": 8,
-   "l": 195,
+   "l": 217,
    "r": true,
    "o": false,
    "x": false,
@@ -17636,7 +17638,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest.ts",
    "s": 8,
-   "l": 868,
+   "l": 870,
    "r": true,
    "o": false,
    "x": false,
@@ -17762,7 +17764,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-snapshot-normalize.ts",
    "s": 8,
-   "l": 310,
+   "l": 376,
    "r": true,
    "o": false,
    "x": false,
@@ -18990,7 +18992,7 @@
   {
    "p": "src/lib/novel/character/encounter-matrix.ts",
    "s": 18,
-   "l": 200,
+   "l": 339,
    "r": true,
    "o": false,
    "x": false,
@@ -19313,7 +19315,7 @@
   {
    "p": "src/lib/novel/context/context-engine-outline-helpers.ts",
    "s": 4,
-   "l": 151,
+   "l": 173,
    "r": true,
    "o": false,
    "x": false,
@@ -19326,7 +19328,7 @@
   {
    "p": "src/lib/novel/context/context-engine-outline.ts",
    "s": 4,
-   "l": 303,
+   "l": 342,
    "r": true,
    "o": false,
    "x": false,
@@ -20808,7 +20810,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-steward-review.ts",
    "s": 10,
-   "l": 803,
+   "l": 824,
    "r": true,
    "o": false,
    "x": false,
@@ -22897,14 +22899,14 @@
   {
    "p": "src/lib/novel/memory/particle-ledger.ts",
    "s": 9,
-   "l": 259,
+   "l": 326,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     836,
-    910,
+    908,
     1311
    ]
   },
@@ -23409,7 +23411,7 @@
   {
    "p": "src/lib/novel/pipeline/novel-session-status-chase-debt.ts",
    "s": 8,
-   "l": 170,
+   "l": 181,
    "r": true,
    "o": false,
    "x": false,
@@ -23422,7 +23424,7 @@
   {
    "p": "src/lib/novel/pipeline/novel-session-status-external.ts",
    "s": 8,
-   "l": 598,
+   "l": 701,
    "r": true,
    "o": false,
    "x": false,
@@ -23641,7 +23643,7 @@
   {
    "p": "src/lib/novel/planning/aggregate.ts",
    "s": 7,
-   "l": 464,
+   "l": 489,
    "r": true,
    "o": false,
    "x": false,
@@ -24513,7 +24515,7 @@
   {
    "p": "src/lib/novel/projection-store.ts",
    "s": 9,
-   "l": 409,
+   "l": 441,
    "r": true,
    "o": false,
    "x": false,
@@ -25726,7 +25728,7 @@
   {
    "p": "src/lib/novel/skills/writing-style-store.ts",
    "s": 13,
-   "l": 594,
+   "l": 623,
    "r": true,
    "o": false,
    "x": false,

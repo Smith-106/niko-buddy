@@ -59,6 +59,26 @@ export interface ModalityFact {
   object: string
 }
 
+/**
+ * Issue #80：快照显式粒子账本增量（身体暗伤/疤痕/异化、器物损毁、秘印、资财与修为等持久物理/资源痕记）。
+ */
+export interface SnapshotParticleUpdate {
+  /** 归属实体（角色名或持有者名）。 */
+  entity: string
+  /** 粒子分类（可选：money | injury | technique 或扩展语义标签 scar | prop | fatigue | secret_mark | artifact）。 */
+  kind?: "money" | "injury" | "technique" | "scar" | "prop" | "fatigue" | "secret_mark" | "artifact"
+  /** 部位、器物或维度名称（如「右臂」「白玉律尺尺脊」「灵石」「心口镇山副符」）。 */
+  partOrAspect: string
+  /** 当前状态描述（如「玄铜化」「冰裂」「折断」「冻伤」「愈合」）。 */
+  status: string
+  /** 是否可逆（可选，默认 true；false 时在账本备注标记不可逆）。 */
+  reversible?: boolean
+  /** 可选增量值（如银两/伤势 +1/-1）。 */
+  delta?: number
+  /** 可选触发说明。 */
+  note?: string
+}
+
 export interface ChapterSnapshot {
   chapterId: string
   chapterNumber: number
@@ -104,6 +124,8 @@ export interface ChapterSnapshot {
   povCharacter?: string
   /** 本章在场角色列表（供 canon.facts_known_by 精准归因，Issue #52）。 */
   presentCharacters?: string[]
+  /** Issue #80：显式粒子账本变更（直供 foldParticleEntries 折叠至 `.novel/particle-ledger.json`）。 */
+  particleUpdates?: SnapshotParticleUpdate[]
 }
 
 export type IngestFailReason =

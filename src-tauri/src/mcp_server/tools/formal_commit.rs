@@ -487,7 +487,25 @@ impl McpTool for SnapshotCommitTool {
                         "newCanonFacts": { "type": "array", "items": { "type": "string" } },
                         "beliefFacts": { "type": "array", "items": { "type": "object" } },
                         "hypothesisFacts": { "type": "array", "items": { "type": "object" } },
-                        "timelineEvents": { "type": "array", "items": { "type": "object" } }
+                        "timelineEvents": { "type": "array", "items": { "type": "object" } },
+                        "particleUpdates": {
+                            "type": "array",
+                            "description": "Explicit particle ledger updates (physical injuries/scars/mutations, artifact damage, secret marks, currency, or cultivation changes; feeds particle-ledger.json).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "entity": { "type": "string" },
+                                    "kind": { "type": "string", "enum": ["money", "injury", "technique", "scar", "prop", "fatigue", "secret_mark", "artifact"] },
+                                    "partOrAspect": { "type": "string" },
+                                    "status": { "type": "string" },
+                                    "reversible": { "type": "boolean" },
+                                    "delta": { "type": "number" },
+                                    "note": { "type": "string" }
+                                },
+                                "required": ["entity", "partOrAspect", "status"],
+                                "additionalProperties": true
+                            }
+                        }
                     },
                     "additionalProperties": true
                 },

@@ -153,6 +153,8 @@ fn registry_contains_expected_tools() {
             "proposals.resolve",
             "projection.retry_failed",
             "entity.merge_aliases",
+            "audit.list_chase_debts",
+            "audit.resolve_chase_debt",
         ]
     );
 }
@@ -720,6 +722,7 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "proposals.resolve",
             "projection.retry_failed",
             "entity.merge_aliases",
+            "audit.resolve_chase_debt",
         ]
     );
     assert_eq!(

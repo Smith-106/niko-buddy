@@ -77,7 +77,7 @@ export type ArrayFieldCapRule<Item = unknown> =
 
 export type ArrayFieldCaps = Record<string, ArrayFieldCapRule>
 
-export interface AtomicJsonStoreOptions {
+export interface AtomicJsonStoreOptions<T = unknown> {
   /** 当前 schema 版本 (缺省 1)。save 时 stamp fileVersion。 */
   currentVersion?: number
   /** 迁移链: 每步 forward/inverse 成对, 按 to 升序。load 时 fileVersion < currentVersion 则顺序执行 forward。 */
@@ -101,6 +101,18 @@ export interface AtomicJsonStoreOptions {
    * 缺省无 cap（向后兼容——只对显式声明的 store 生效）。
    */
   arrayFieldCaps?: ArrayFieldCaps
+  /**
+   * Issue #77：紧凑 JSON 序列化开关（省去 2 空格缩进与换行开销，大幅压低高频投影体积）。
+   */
+  compact?: boolean
+  /**
+   * Issue #77：落盘前自定义无损紧凑编码器（与 `decode` 成对使用，内存模型与 drift 哈希保持不变）。
+   */
+  encode?: (store: T) => Record<string, unknown>
+  /**
+   * Issue #77：读盘后自定义无损解码器（须向后兼容旧版直存 JSON）。
+   */
+  decode?: (raw: Record<string, unknown>) => T
 }
 
 /**
@@ -191,7 +203,7 @@ export function isDefaultMissingFileError(err: unknown): boolean {
 export function createAtomicJsonStore<T>(
   relativePath: string,
   emptyCtor: undefined,
-  options: AtomicJsonStoreOptions & { onMissing: "null"; onCorrupt: "throw" },
+  options: AtomicJsonStoreOptions<T> & { onMissing: "null"; onCorrupt: "throw" },
 ): {
   save: (projectPath: string, store: T) => Promise<void>
   load: (projectPath: string) => Promise<T | null>
@@ -199,17 +211,17 @@ export function createAtomicJsonStore<T>(
 export function createAtomicJsonStore<T>(
   relativePath: string,
   emptyCtor: undefined,
-  options: AtomicJsonStoreOptions & { onMissing: "throw"; onCorrupt: "throw" },
+  options: AtomicJsonStoreOptions<T> & { onMissing: "throw"; onCorrupt: "throw" },
 ): AtomicJsonStore<T>
 export function createAtomicJsonStore<T>(
   relativePath: string,
   emptyCtor: () => T,
-  options?: AtomicJsonStoreOptions,
+  options?: AtomicJsonStoreOptions<T>,
 ): AtomicJsonStore<T>
 export function createAtomicJsonStore<T>(
   relativePath: string,
   emptyCtor: (() => T) | undefined,
-  options: AtomicJsonStoreOptions = {},
+  options: AtomicJsonStoreOptions<T> = {},
 ): AtomicJsonStore<T> | {
   save: (projectPath: string, store: T) => Promise<void>
   load: (projectPath: string) => Promise<T | null>
@@ -242,10 +254,12 @@ export function createAtomicJsonStore<T>(
       // rebuild path itself.
       // 无界增长护栏：save 时截尾数组字段（arch-risk W2 / M2-07 同源纯函数）
       const toSave = applyArrayFieldCaps(store, arrayFieldCaps)
+      const encoded = options.encode ? options.encode(toSave) : (toSave as Record<string, unknown>)
       const payload = currentVersion > 1
-        ? { ...(toSave as Record<string, unknown>), fileVersion: currentVersion }
-        : toSave
-      await writeFileAtomic(`${pp}/.novel/${relativePath}`, JSON.stringify(payload, null, 2))
+        ? { ...encoded, fileVersion: currentVersion }
+        : encoded
+      const serialized = options.compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2)
+      await writeFileAtomic(`${pp}/.novel/${relativePath}`, serialized)
     },
     async load(projectPath: string): Promise<T> {
       const pp = normalizePath(projectPath)
@@ -280,32 +294,50 @@ export function createAtomicJsonStore<T>(
         // snapshot 重建 (fold_rebuildable)。
         return emptyCtor!()
       }
-      // E-03: schema 版本化 — 读 fileVersion (缺省 1 = 隐式 v1, 旧文件永不拒绝)。
-      const fileVersion = typeof parsed.fileVersion === "number" ? parsed.fileVersion : 1
-      if (fileVersion > currentVersion) {
-        // 未知新版本 fail-loud: 降级 emptyCtor 会静默毁掉新数据, 违背可逆性。
-        throw new Error(
-          `Truth file .novel/${relativePath} has fileVersion ${fileVersion} > current ${currentVersion}; ` +
-          `refusing to read (upgrade the reader or roll back the file)`,
-        )
-      }
-      if (fileVersion < currentVersion) {
-        let migrated = parsed
-        for (const step of migrations) {
-          if (step.from >= fileVersion && step.to <= currentVersion && step.from < step.to) {
-            if (step.reversibility === "R2" && !options.allowLossy) {
-              throw new Error(
-                `Migration ${step.from}→${step.to} for ${relativePath} is lossy (R2) and not opted in`,
-              )
-            }
-            migrated = step.forward(migrated)
-          }
-        }
-        return migrated as T
-      }
-      return parsed as T
+      const resolved = migrateAndDecodeStorePayload(
+        parsed,
+        relativePath,
+        currentVersion,
+        migrations,
+        options.allowLossy,
+        options.decode,
+      )
+      return resolved
     },
   }
+}
+
+function migrateAndDecodeStorePayload<T>(
+  parsed: Record<string, unknown>,
+  relativePath: string,
+  currentVersion: number,
+  migrations: readonly SchemaMigrationStep[],
+  allowLossy: boolean | undefined,
+  decode: ((raw: Record<string, unknown>) => T) | undefined,
+): T {
+  // E-03: schema 版本化 — 读 fileVersion (缺省 1 = 隐式 v1, 旧文件永不拒绝)。
+  const fileVersion = typeof parsed.fileVersion === "number" ? parsed.fileVersion : 1
+  if (fileVersion > currentVersion) {
+    // 未知新版本 fail-loud: 降级 emptyCtor 会静默毁掉新数据, 违背可逆性。
+    throw new Error(
+      `Truth file .novel/${relativePath} has fileVersion ${fileVersion} > current ${currentVersion}; ` +
+      `refusing to read (upgrade the reader or roll back the file)`,
+    )
+  }
+  let target = parsed
+  if (fileVersion < currentVersion) {
+    for (const step of migrations) {
+      if (step.from >= fileVersion && step.to <= currentVersion && step.from < step.to) {
+        if (step.reversibility === "R2" && !allowLossy) {
+          throw new Error(
+            `Migration ${step.from}→${step.to} for ${relativePath} is lossy (R2) and not opted in`,
+          )
+        }
+        target = step.forward(target)
+      }
+    }
+  }
+  return decode ? decode(target) : (target as T)
 }
 
 /**

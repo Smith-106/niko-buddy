@@ -342,18 +342,38 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     }
   }
 
+  const OPTIONAL_MODALITY_ONLY_FIELDS = new Set(["beliefFacts", "hypothesisFacts"])
+  const extractMissingFields = (rec: { missingFields?: unknown; detail?: unknown } | null): string[] => {
+    if (Array.isArray(rec?.missingFields)) {
+      return rec.missingFields.filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+    }
+    const detail = typeof rec?.detail === "string" ? rec.detail : ""
+    const fieldMatch = /^missing:\s*(.+)$/.exec(detail.trim())
+    return fieldMatch ? fieldMatch[1]!.split(",").map((s) => s.trim()).filter(Boolean) : []
+  }
   const splitLintEntries = <T>(entries: readonly T[]) => {
     const blocking: T[] = []
     const advisories: T[] = []
+    let optionalModalityOmittedCount = 0
     for (const item of entries) {
-      const reason = item && typeof item === "object" ? (item as { reason?: unknown }).reason : undefined
-      if (reason === "missing_optional_field") {
-        advisories.push(item)
-      } else {
+      const rec =
+        item && typeof item === "object"
+          ? (item as { reason?: unknown; missingFields?: unknown; detail?: unknown })
+          : null
+      if (rec?.reason !== "missing_optional_field") {
         blocking.push(item)
+        continue
       }
+      // Issue #81：若快照仅缺少可选模态三元组 beliefFacts / hypothesisFacts（本章无误信/假设时本就可省略），
+      // 归入低噪计数 optionalModalityOmittedCount，不再刷屏污染 snapshotAdvisories。
+      const missingList = extractMissingFields(rec)
+      if (missingList.length > 0 && missingList.every((field) => OPTIONAL_MODALITY_ONLY_FIELDS.has(field))) {
+        optionalModalityOmittedCount += 1
+        continue
+      }
+      advisories.push(item)
     }
-    return { blocking, advisories }
+    return { blocking, advisories, optionalModalityOmittedCount }
   }
   const snapshotSplit = splitLintEntries(snapshotScan.pending)
   const finalChapterSplit = splitLintEntries(finalChapterScan.pending)
@@ -366,6 +386,7 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     snapshotPending: snapshotSplit.blocking.slice(0, 30),
     snapshotAdvisoryCount: snapshotSplit.advisories.length,
     snapshotAdvisories: snapshotSplit.advisories.slice(0, 30),
+    snapshotOptionalModalityOmittedCount: snapshotSplit.optionalModalityOmittedCount,
     snapshotErrors: snapshotScan.errors.slice(0, 10),
     finalChaptersTotal: finalChapterScan.total,
     finalChaptersPendingCount: finalChapterSplit.blocking.length,

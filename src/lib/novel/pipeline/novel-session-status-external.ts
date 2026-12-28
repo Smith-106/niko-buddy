@@ -133,6 +133,80 @@ export async function grantExternalDraftFuseExtensionWithUpdater(
   })
 }
 
+/**
+ * Issue #77：长篇运行期 `.novel/status.json` 滚动留存上限。
+ * 所有活跃待审/就绪草稿（非 accepted）与刚刚转正的当前章均永久保留；
+ * 仅对历史已转正章节的 `external_draft_states` 与 `external_draft_review_history` 做滚动裁剪，
+ * 避免 200+ 章长篇导致 `status.json` 线性膨胀拖慢每次原子落盘。
+ */
+const MAX_RETAINED_ACCEPTED_EXTERNAL_STATES = 30
+const MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES = 20
+
+function pruneAcceptedExternalDraftStates(
+  states: Record<string, ExternalDraftStatusEntry> | undefined,
+  protectedDraftId?: string,
+): Record<string, ExternalDraftStatusEntry> | undefined {
+  if (!states) return states
+  const entries = Object.entries(states)
+  const acceptedEntries = entries.filter(
+    ([id, entry]) => entry.draft_status === "accepted" && id !== protectedDraftId,
+  )
+  if (acceptedEntries.length <= MAX_RETAINED_ACCEPTED_EXTERNAL_STATES) return states
+  const keepBudget = protectedDraftId
+    ? Math.max(0, MAX_RETAINED_ACCEPTED_EXTERNAL_STATES - 1)
+    : MAX_RETAINED_ACCEPTED_EXTERNAL_STATES
+  acceptedEntries.sort((a, b) => {
+    const tsA = a[1].accepted_at ?? a[1].updated_at ?? ""
+    const tsB = b[1].accepted_at ?? b[1].updated_at ?? ""
+    return tsB.localeCompare(tsA)
+  })
+  const keptAcceptedIds = new Set(acceptedEntries.slice(0, keepBudget).map(([id]) => id))
+  const next: Record<string, ExternalDraftStatusEntry> = {}
+  for (const [id, entry] of entries) {
+    if (entry.draft_status !== "accepted" || id === protectedDraftId || keptAcceptedIds.has(id)) {
+      next[id] = entry
+    }
+  }
+  return next
+}
+
+function pruneAcceptedReviewHistoryMap(
+  history: Record<string, ExternalDraftReviewRoundEntry[]> | undefined,
+  externalStates: Record<string, ExternalDraftStatusEntry> | undefined,
+  protectedTargetKey?: string,
+): Record<string, ExternalDraftReviewRoundEntry[]> | undefined {
+  if (!history) return history
+  const activeTargetKeys = new Set<string>()
+  if (protectedTargetKey) activeTargetKeys.add(protectedTargetKey)
+  for (const entry of Object.values(externalStates ?? {})) {
+    if (entry.draft_status !== "accepted" && entry.target_key) {
+      activeTargetKeys.add(entry.target_key)
+    }
+  }
+  const historicalKeys: Array<{ key: string; latestTs: string }> = []
+  for (const [key, rounds] of Object.entries(history)) {
+    if (activeTargetKeys.has(key)) continue
+    const latestTs =
+      Array.isArray(rounds) && rounds.length > 0
+        ? rounds.reduce((max, r) => (r.updatedAt > max ? r.updatedAt : max), "")
+        : ""
+    historicalKeys.push({ key, latestTs })
+  }
+  if (historicalKeys.length <= MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES) return history
+  historicalKeys.sort((a, b) => b.latestTs.localeCompare(a.latestTs))
+  const keepBudget = protectedTargetKey
+    ? Math.max(0, MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES - 1)
+    : MAX_RETAINED_ACCEPTED_REVIEW_HISTORIES
+  const keptHistoryKeys = new Set(historicalKeys.slice(0, keepBudget).map((x) => x.key))
+  const next: Record<string, ExternalDraftReviewRoundEntry[]> = {}
+  for (const [key, rounds] of Object.entries(history)) {
+    if (activeTargetKeys.has(key) || keptHistoryKeys.has(key)) {
+      next[key] = rounds
+    }
+  }
+  return next
+}
+
 function resolveUpdatedExternalEntryForAccept(
   prevEntry: ExternalDraftStatusEntry | undefined,
   input: MarkExternalDraftAcceptedInput,
@@ -322,6 +396,58 @@ export async function syncExternalDraftToSessionStatusWithUpdater(
   })
 }
 
+function resolveExternalAcceptSideFields(
+  existing: NovelSessionStatus | null,
+  input: MarkExternalDraftAcceptedInput,
+  fallbackDraftPath: string,
+  normalizedFormalPath: string,
+  chapterNumber: number | undefined,
+  targetKey: string | undefined,
+  now: string,
+): Partial<
+  Pick<
+    NovelSessionStatus,
+    "external_draft_revisions" | "external_draft_states" | "external_draft_review_history" | "pending_rewrites"
+  >
+> {
+  let nextRevisions = existing?.external_draft_revisions
+  if (targetKey && nextRevisions && Object.prototype.hasOwnProperty.call(nextRevisions, targetKey)) {
+    const cloned = { ...nextRevisions }
+    delete cloned[targetKey]
+    nextRevisions = cloned
+  }
+  let nextPendingRewrites = existing?.pending_rewrites
+  if (chapterNumber !== undefined && Array.isArray(nextPendingRewrites) && nextPendingRewrites.includes(chapterNumber)) {
+    nextPendingRewrites = nextPendingRewrites.filter((n) => n !== chapterNumber)
+  }
+  const rawExternalStates = input.draftId
+    ? {
+        ...(existing?.external_draft_states ?? {}),
+        [input.draftId]: resolveUpdatedExternalEntryForAccept(
+          existing?.external_draft_states?.[input.draftId],
+          input,
+          fallbackDraftPath,
+          normalizedFormalPath,
+          chapterNumber,
+          targetKey,
+          now,
+        ),
+      }
+    : existing?.external_draft_states
+  const nextExternalStates = pruneAcceptedExternalDraftStates(rawExternalStates, input.draftId)
+  const nextReviewHistory = pruneAcceptedReviewHistoryMap(
+    existing?.external_draft_review_history,
+    nextExternalStates,
+    targetKey,
+  )
+  return {
+    ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
+    ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
+    ...(nextReviewHistory !== undefined ? { external_draft_review_history: nextReviewHistory } : {}),
+    ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+  }
+}
+
 /**
  * 外部草稿（`.qm-drafts/`）经人工确认采纳落盘后，同步 `.novel/status.json` 唯一真源。
  */
@@ -343,32 +469,15 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
     : normalizedFormalPath
 
   return updateSessionStatus(input.projectPath, (existing) => {
-    let nextRevisions = existing?.external_draft_revisions
-    if (targetKey && nextRevisions && Object.prototype.hasOwnProperty.call(nextRevisions, targetKey)) {
-      const cloned = { ...nextRevisions }
-      delete cloned[targetKey]
-      nextRevisions = cloned
-    }
-
-    let nextPendingRewrites = existing?.pending_rewrites
-    if (chapterNumber !== undefined && Array.isArray(nextPendingRewrites) && nextPendingRewrites.includes(chapterNumber)) {
-      nextPendingRewrites = nextPendingRewrites.filter((n) => n !== chapterNumber)
-    }
-
-    const nextExternalStates = input.draftId
-      ? {
-          ...(existing?.external_draft_states ?? {}),
-          [input.draftId]: resolveUpdatedExternalEntryForAccept(
-            existing?.external_draft_states?.[input.draftId],
-            input,
-            fallbackDraftPath,
-            normalizedFormalPath,
-            chapterNumber,
-            targetKey,
-            now,
-          ),
-        }
-      : existing?.external_draft_states
+    const sideFields = resolveExternalAcceptSideFields(
+      existing,
+      input,
+      fallbackDraftPath,
+      normalizedFormalPath,
+      chapterNumber,
+      targetKey,
+      now,
+    )
 
     if (existing === null) {
       const sessionId = deps.createSessionId(new Date(now))
@@ -404,9 +513,7 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
         },
         decision_gates: cloneDecisionGates(),
         evidence_refs: mergeEvidenceRefs(fallbackDraftPath, normalizedFormalPath),
-        ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
-        ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
-        ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+        ...sideFields,
       }
       return {
         ...initialized,
@@ -420,9 +527,7 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
         updated_at: now,
         status: existing.status,
         evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath),
-        ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
-        ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
-        ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+        ...sideFields,
       })
       const next: NovelSessionStatus = { ...existing, ...nextBuilt }
       return {
@@ -454,9 +559,7 @@ export async function markExternalDraftAcceptedInStatusWithUpdater(
         formal_chapter_path: normalizedFormalPath,
       },
       evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath),
-      ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
-      ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
-      ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+      ...sideFields,
     })
     const next: NovelSessionStatus = { ...existing, ...nextBuilt }
     return {

@@ -61,6 +61,15 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
       ?? (async (pp, p) => (await import("./governance-tools")).runProposalsList(pp, p))
     return runner(projectPath, params)
   },
+  "audit-list-chase-debts": async (projectPath, params, deps) => {
+    const runner =
+      deps.auditListChaseDebts
+      ?? (async (pp, p) =>
+        (await import("./governance-tools")).runAuditListChaseDebts(pp, p, {
+          loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+        }))
+    return runner(projectPath, params)
+  },
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -152,6 +161,12 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     const runner =
       deps.proposalsResolve
       ?? (async (pp, p) => (await import("./governance-tools")).runProposalsResolve(pp, p))
+    return runner(projectPath, params)
+  },
+  "audit-resolve-chase-debt": async (projectPath, params, deps) => {
+    const runner =
+      deps.auditResolveChaseDebt
+      ?? (async (pp, p) => (await import("./governance-tools")).runAuditResolveChaseDebt(pp, p))
     return runner(projectPath, params)
   },
   "bulk-seed-planning-graph": async (projectPath, params, deps) => {

@@ -14,6 +14,8 @@ import {
   groupOutlineSources,
   selectOutlineSources,
   includesChapterMarker,
+  isChapterFilePath,
+  isFinalChapterContent,
   readFrontmatterChapterNumber,
 } from "./context-engine-outline-helpers"
 import {
@@ -70,22 +72,56 @@ export function emptyPack(task: string): ContextPack {
 export async function readOutlineContent(pp: string): Promise<string> {
   try {
     const results = await searchWiki(pp, "outline type:outline")
-    const selected = selectOutlineSources(results)
+    // Issue #79：排除 chapters/ 正文路径，防止 FTS 关键词命中某章正文后将整章正文误灌入 outline 区块。
+    const nonChapterResults = results.filter((result) => !isChapterFilePath(result.path))
+    const selected = selectOutlineSources(nonChapterResults)
     if (selected.length > 0) {
       const contents = await Promise.all(
         selected.map(async (result) => {
           try {
-            return await readFile(result.path)
+            const text = await readFile(result.path)
+            return isFinalChapterContent(text) ? "" : text
           } catch {
             logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1702 })
             return ""
           }
         }),
       )
-      return joinNonEmpty(contents, "\n\n---\n\n")
+      const joined = joinNonEmpty(contents, "\n\n---\n\n")
+      if (joined.trim()) return joined
     }
   } catch {
     logger.warn("context-engine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1711 })
+  }
+  // Issue #79：当 FTS 仅命中章节正文或无命中时，直接回退读取 wiki/outlines 目录内的主大纲文件。
+  try {
+    const tree = await listDirectory(`${pp}/wiki/outlines`)
+    const outlineFiles = selectOutlineSources(flattenOutlineMarkdownFiles(tree))
+      .filter((file) => !isChapterFilePath(file.path))
+      .slice(0, 8)
+    if (outlineFiles.length > 0) {
+      const contents = await Promise.all(
+        outlineFiles.map(async (file) => {
+          try {
+            const text = await readFile(file.path)
+            return isFinalChapterContent(text) ? "" : text
+          } catch (err) {
+            logger.warn("context-engine-outline", "readOutlineContent fallback readFile failed", {
+              path: file.path,
+              error: toErrorMessage(err),
+            })
+            return ""
+          }
+        }),
+      )
+      const joined = joinNonEmpty(contents, "\n\n---\n\n")
+      if (joined.trim()) return joined
+    }
+  } catch (err) {
+    logger.warn("context-engine-outline", "readOutlineContent wiki/outlines directory fallback unavailable", {
+      projectPath: pp,
+      error: toErrorMessage(err),
+    })
   }
   logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1709 })
   return ""
@@ -281,10 +317,13 @@ export async function readChapterOutlineContent(
   const allResults = await Promise.all(
     queries.map((query) => searchWiki(pp, query).catch((err) => { logger.warn("context-engine-outline", "searchWiki outline query failed, fallback empty", { query, error: toErrorMessage(err) }); return [] })),
   )
-  const selectedResults = selectOutlineSources(allResults.flat())
+  const selectedResults = selectOutlineSources(
+    allResults.flat().filter((result) => !isChapterFilePath(result.path)),
+  )
   for (const result of selectedResults) {
     try {
       const content = await readFile(result.path)
+      if (isFinalChapterContent(content)) continue
       return tieredSlice(
         content,
         "protected",

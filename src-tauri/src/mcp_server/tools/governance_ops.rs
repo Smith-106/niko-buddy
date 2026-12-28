@@ -41,6 +41,7 @@ impl McpTool for DraftArchiveTool {
                     "description": "Batch of draft IDs to archive"
                 },
                 "archiveStale": { "type": "boolean", "description": "Run stale draft classification and archive superseded/unreviewed drafts (default false)" },
+                "cleanupOrphanStagedSnapshots": { "type": "boolean", "description": "Remove orphan .novel/staging/snapshots/ch-<N>.json files whose formal snapshot is already committed in .novel/snapshots/ (default false)" },
                 "archiveObsoleteForFormalChapters": { "type": "boolean", "description": "When archiveStale=true, also archive older unreviewed drafts whose chapter is already formalized (default true)" },
                 "keepLatestPerChapter": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Number of latest active drafts to retain per chapter when archiveStale=true (default 1)" },
                 "force": { "type": "boolean", "description": "Allow archiving an explicit draftId even if it has passed gate status (default false)" }
@@ -66,6 +67,7 @@ impl McpTool for DraftArchiveTool {
                     "draftId",
                     "draftIds",
                     "archiveStale",
+                    "cleanupOrphanStagedSnapshots",
                     "archiveObsoleteForFormalChapters",
                     "keepLatestPerChapter",
                     "force",
@@ -105,9 +107,19 @@ impl McpTool for DraftArchiveTool {
                     has_selector = true;
                 }
             }
+            if let Some(v) = normalized.get("cleanupOrphanStagedSnapshots") {
+                let b = v.as_bool().ok_or_else(|| {
+                    ToolError::invalid_params(
+                        "draft.archive: `cleanupOrphanStagedSnapshots` 必须是布尔值",
+                    )
+                })?;
+                if b {
+                    has_selector = true;
+                }
+            }
             if !has_selector {
                 return Err(ToolError::invalid_params(
-                    "draft.archive: 必须提供 `draftId`、`draftIds` 或 `archiveStale: true`",
+                    "draft.archive: 必须提供 `draftId`、`draftIds`、`archiveStale: true` 或 `cleanupOrphanStagedSnapshots: true`",
                 ));
             }
             for flag in ["archiveObsoleteForFormalChapters", "force"] {
@@ -633,6 +645,149 @@ impl McpTool for EntityMergeAliasesTool {
     }
 }
 
+/// `audit.list_chase_debts`（Issue #81）—— 零 LLM 只读列出 `.novel/status.json` 中的追读欠账列表与近期变动日志。
+pub struct AuditListChaseDebtsTool;
+
+impl McpTool for AuditListChaseDebtsTool {
+    fn name(&self) -> &'static str {
+        "audit.list_chase_debts"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read-only, zero-LLM listing of chase_debt entries stored in .novel/status.json with effective active/overdue/paid/written_off status counts and recent debt_events."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["active", "overdue", "paid", "written_off", "all"],
+                    "description": "Filter chase debts by effective status (default 'all')"
+                },
+                "currentChapter": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "description": "Optional chapter anchor used to evaluate overdue status"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Maximum number of debt items to return (default 100, max 200)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "audit.list_chase_debts",
+                &["status", "currentChapter", "limit"],
+                &[],
+            )?;
+            let obj = Value::Object(normalized.clone());
+            let _ = optional_enum(
+                &obj,
+                "audit.list_chase_debts",
+                "status",
+                &["active", "overdue", "paid", "written_off", "all"],
+            )?;
+            let _ = optional_int_in_range(
+                &obj,
+                "audit.list_chase_debts",
+                "currentChapter",
+                1,
+                100_000,
+            )?;
+            let _ = optional_int_in_range(&obj, "audit.list_chase_debts", "limit", 1, 200)?;
+            ctx.bridge_query(
+                StateQuery::new("audit-list-chase-debts").with_params(Value::Object(normalized)),
+            )
+            .await
+        })
+    }
+}
+
+/// `audit.resolve_chase_debt`（Issue #81）—— 核销 `.novel/status.json` 中的历史追读欠账（`paid` / `written_off` + 核销理由留痕）。
+pub struct AuditResolveChaseDebtTool;
+
+impl McpTool for AuditResolveChaseDebtTool {
+    fn name(&self) -> &'static str {
+        "audit.resolve_chase_debt"
+    }
+
+    fn description(&self) -> &'static str {
+        "Resolve a historical chase_debt entry in .novel/status.json as `paid` or `written_off` with an audit reason through the single-writer session lock, zeroing current_amount so closed debts no longer trap audit.longform_health in permanent watch. Requires Project scope (hidden from Reviewer)."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["debtId", "resolution", "reason"],
+            "properties": {
+                "debtId": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Target chase_debt entry ID to resolve" },
+                "resolution": { "type": "string", "enum": ["paid", "written_off"], "description": "Target terminal status: paid or written_off" },
+                "reason": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Audit reason explaining how/where the debt was paid or why it is written off" },
+                "chapter": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Optional chapter number at which this resolution is recorded" }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> SessionScope {
+        SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let normalized = normalize_strict_object_args(
+                args,
+                "audit.resolve_chase_debt",
+                &["debtId", "resolution", "reason", "chapter"],
+                &["debtId", "resolution", "reason"],
+            )?;
+            let obj = Value::Object(normalized.clone());
+            let _ = require_non_empty_string_max(&obj, "audit.resolve_chase_debt", "debtId", 160)?;
+            let _ = optional_enum(
+                &obj,
+                "audit.resolve_chase_debt",
+                "resolution",
+                &["paid", "written_off"],
+            )?;
+            let _ = require_non_empty_string_max(&obj, "audit.resolve_chase_debt", "reason", 300)?;
+            let _ = optional_int_in_range(
+                &obj,
+                "audit.resolve_chase_debt",
+                "chapter",
+                1,
+                100_000,
+            )?;
+            ctx.bridge_query(
+                StateQuery::new("audit-resolve-chase-debt").with_params(Value::Object(normalized)),
+            )
+            .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,16 +807,23 @@ mod tests {
         assert_eq!(ProposalsListTool.required_scope(), SessionScope::Read);
         assert_eq!(ProposalsResolveTool.required_scope(), SessionScope::Project);
         assert_eq!(EntityMergeAliasesTool.required_scope(), SessionScope::Project);
+        assert_eq!(AuditListChaseDebtsTool.required_scope(), SessionScope::Read);
+        assert_eq!(
+            AuditResolveChaseDebtTool.required_scope(),
+            SessionScope::Project
+        );
 
-        // Reviewer 只读隔离：只能看到 proposals.list，绝不可接触 5 个写工具
+        // Reviewer 只读隔离：只能看到 proposals.list / audit.list_chase_debts，绝不可接触 6 个写工具
         assert!(ToolProfile::Reviewer.allows("proposals.list"));
+        assert!(ToolProfile::Reviewer.allows("audit.list_chase_debts"));
         assert!(!ToolProfile::Reviewer.allows("draft.archive"));
         assert!(!ToolProfile::Reviewer.allows("projection.rebuild_community_summary"));
         assert!(!ToolProfile::Reviewer.allows("projection.retry_failed"));
         assert!(!ToolProfile::Reviewer.allows("proposals.resolve"));
         assert!(!ToolProfile::Reviewer.allows("entity.merge_aliases"));
+        assert!(!ToolProfile::Reviewer.allows("audit.resolve_chase_debt"));
 
-        // WriterSub 可用全部 6 个工具；Architect 可用 5 个（不含 draft.archive）
+        // WriterSub 可用全部 8 个工具；Architect 可用 7 个（不含 draft.archive）
         for name in [
             "draft.archive",
             "projection.rebuild_community_summary",
@@ -669,6 +831,8 @@ mod tests {
             "proposals.list",
             "proposals.resolve",
             "entity.merge_aliases",
+            "audit.list_chase_debts",
+            "audit.resolve_chase_debt",
         ] {
             assert!(ToolProfile::WriterSub.allows(name));
         }
@@ -678,10 +842,12 @@ mod tests {
         assert!(ToolProfile::Architect.allows("proposals.list"));
         assert!(ToolProfile::Architect.allows("proposals.resolve"));
         assert!(ToolProfile::Architect.allows("entity.merge_aliases"));
+        assert!(ToolProfile::Architect.allows("audit.list_chase_debts"));
+        assert!(ToolProfile::Architect.allows("audit.resolve_chase_debt"));
     }
 
     #[tokio::test]
-    async fn issue_70_and_72_tools_validate_params_strictly() {
+    async fn issue_70_72_and_81_tools_validate_params_strictly() {
         let bare = ToolContext::for_test();
         for bad in [
             json!({ "chapterNumber": 0 }),
@@ -699,6 +865,25 @@ mod tests {
             json!({ "canonicalName": "周守业", "aliasNames": ["周执事"], "entityType": "invalid" }),
         ] {
             let err = EntityMergeAliasesTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
+
+        for bad in [
+            json!({ "status": "unknown" }),
+            json!({ "limit": 0 }),
+            json!({ "currentChapter": 0 }),
+        ] {
+            let err = AuditListChaseDebtsTool.call(&bare, &bad).await.unwrap_err();
+            assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
+        }
+
+        for bad in [
+            json!({}),
+            json!({ "debtId": "d1", "resolution": "overdue", "reason": "bad" }),
+            json!({ "debtId": "d1", "resolution": "paid", "reason": "   " }),
+            json!({ "debtId": "d1", "resolution": "written_off", "reason": "ok", "chapter": 0 }),
+        ] {
+            let err = AuditResolveChaseDebtTool.call(&bare, &bad).await.unwrap_err();
             assert_eq!(err.code, crate::mcp_server::protocol::INVALID_PARAMS, "bad={bad}");
         }
     }
