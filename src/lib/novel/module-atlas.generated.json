@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8614,
-  "loc": 529787
+  "edges": 8615,
+  "loc": 530084
  },
  "modules": [
   {
@@ -203,7 +203,7 @@
   {
    "p": "src/commands/fs.ts",
    "s": 18,
-   "l": 264,
+   "l": 275,
    "r": true,
    "o": false,
    "x": false,
@@ -15366,7 +15366,7 @@
   {
    "p": "src/lib/mcp/snapshot-staging-tool.ts",
    "s": 18,
-   "l": 253,
+   "l": 254,
    "r": true,
    "o": false,
    "x": false,
@@ -16835,7 +16835,7 @@
   {
    "p": "src/lib/novel/canon/entity-alias-merge.ts",
    "s": 3,
-   "l": 388,
+   "l": 387,
    "r": true,
    "o": false,
    "x": false,
@@ -17392,7 +17392,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-fold-registry.ts",
    "s": 8,
-   "l": 761,
+   "l": 766,
    "r": true,
    "o": false,
    "x": false,
@@ -17605,7 +17605,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-types.ts",
    "s": 8,
-   "l": 188,
+   "l": 195,
    "r": true,
    "o": false,
    "x": false,
@@ -17636,7 +17636,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest.ts",
    "s": 8,
-   "l": 845,
+   "l": 868,
    "r": true,
    "o": false,
    "x": false,
@@ -17762,7 +17762,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-snapshot-normalize.ts",
    "s": 8,
-   "l": 230,
+   "l": 310,
    "r": true,
    "o": false,
    "x": false,
@@ -18557,7 +18557,7 @@
   {
    "p": "src/lib/novel/chapter/projection-retry.ts",
    "s": 9,
-   "l": 494,
+   "l": 551,
    "r": true,
    "o": false,
    "x": false,
@@ -18913,7 +18913,7 @@
   {
    "p": "src/lib/novel/character/character-cognition.ts",
    "s": 3,
-   "l": 664,
+   "l": 689,
    "r": true,
    "o": false,
    "x": false,
@@ -18924,6 +18924,7 @@
     836,
     859,
     910,
+    916,
     1310,
     1311,
     1439,
@@ -22174,7 +22175,7 @@
   {
    "p": "src/lib/novel/graph-adapter.ts",
    "s": 18,
-   "l": 946,
+   "l": 951,
    "r": true,
    "o": false,
    "x": false,
@@ -23727,7 +23728,7 @@
   {
    "p": "src/lib/novel/planning/book-rules.ts",
    "s": 18,
-   "l": 919,
+   "l": 1001,
    "r": true,
    "o": false,
    "x": false,
@@ -27258,7 +27259,7 @@
   {
    "p": "src/lib/tauri-ipc-contracts.generated.ts",
    "s": 18,
-   "l": 2049,
+   "l": 2051,
    "r": true,
    "o": false,
    "x": false,

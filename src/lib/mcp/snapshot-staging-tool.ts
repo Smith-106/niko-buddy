@@ -111,13 +111,14 @@ function collectSnapshotAssetHints(normalizedSnapshot: Record<string, unknown>):
     Array.isArray(knowledgeRaw)
     && knowledgeRaw.some(
       (entry) =>
-        Boolean(entry && typeof entry === "object" && !Array.isArray(entry))
-        && typeof (entry as Record<string, unknown>).character === "string"
-        && ((entry as Record<string, unknown>).character as string).trim().length > 0,
+        (typeof entry === "string" && entry.trim().length > 0)
+        || (Boolean(entry && typeof entry === "object" && !Array.isArray(entry))
+          && typeof (entry as Record<string, unknown>).character === "string"
+          && ((entry as Record<string, unknown>).character as string).trim().length > 0),
     )
   if (!hasKnowledgeChanges) {
     hints.push(
-      "未包含 `knowledgeChanges`：提交后 `character-knowledge.json` 不会更新本章角色认知变化（含 learns/forgets/misbelieves）。",
+      "未包含 `knowledgeChanges`：提交后 `cognition-state.json` 不会更新本章角色认知变化（支持结构化 `{ character, learns/forgets/misbelieves }` 或自然语言字符串数组）。",
     )
   }
   return hints

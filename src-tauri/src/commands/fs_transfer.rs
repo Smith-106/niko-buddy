@@ -490,6 +490,86 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
     })
 }
 
+/// Core logic for governed lossless archive-and-remove of a derived entity wiki page (Issues #73 / #74).
+///
+/// Always archives the exact source bytes atomically to `archive_path` under
+/// `.novel/archived-entity-aliases/` or `.novel/archived-superseded-entities/` and
+/// records a synchronous `governedEntityArchive` audit entry before removing `source_path`.
+pub fn do_archive_and_remove_entity_page(
+    source_path: &str,
+    archive_path: &str,
+    reason: &str,
+) -> Result<(), String> {
+    run_guarded("archive_and_remove_entity_page", || {
+        let source_p = resolve_and_guard_fs_path(source_path, crate::fs_scope::Access::Write)?;
+        let archive_p = resolve_and_guard_fs_path(archive_path, crate::fs_scope::Access::Write)?;
+        let source_str = source_p.to_string_lossy().to_string();
+        let archive_str = archive_p.to_string_lossy().to_string();
+
+        let gate = crate::agent_gate::gate_authorize_governed_entity_archive(
+            &source_str,
+            &archive_str,
+            reason,
+        );
+        if !gate.may_proceed() {
+            return Err(crate::agent_gate::gate_error(&gate));
+        }
+
+        let archived = {
+            let _mutation = lock_file_mutations()?;
+            guard_fs_path(&source_p, crate::fs_scope::Access::Write)?;
+            guard_fs_path(&archive_p, crate::fs_scope::Access::Write)?;
+            let meta = match fs::symlink_metadata(&source_p) {
+                Ok(m) => m,
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+                Err(err) => {
+                    return Err(format!(
+                        "Failed to inspect entity page '{}': {err}",
+                        source_str
+                    ))
+                }
+            };
+            check_target_not_symlink_or_reparse(&source_p, "entity archive source")?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "Governed entity archive target '{}' is not a regular file",
+                    source_str
+                ));
+            }
+            let bytes = fs::read(&source_p)
+                .ctx_quoted("Failed to read entity page for governed archive", &source_str)?;
+            if let Some(parent) = archive_p.parent() {
+                fs::create_dir_all(parent)
+                    .ctx_quoted("Failed to create archive directory", &archive_str)?;
+            }
+            if archive_p.exists() {
+                check_target_not_symlink_or_reparse(&archive_p, "entity archive destination")?;
+            }
+            super::fs::write_atomic_physical_bytes(&archive_p, &bytes)?;
+            let arc_meta = fs::metadata(&archive_p)
+                .ctx_quoted("Failed to verify archived entity page", &archive_str)?;
+            if arc_meta.len() != bytes.len() as u64 {
+                return Err(format!(
+                    "Archived entity page '{}' size mismatch (expected {}, got {})",
+                    archive_str,
+                    bytes.len(),
+                    arc_meta.len()
+                ));
+            }
+            true
+        };
+
+        if archived {
+            if let Err(err) = delete_path_locked_with_retries(&source_p, &source_str) {
+                if source_p.exists() {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Core logic for guarded rollback deletion (`delete_file` with `expected_content`).
 pub fn do_delete_file_if_unchanged(path: &str, expected: &str) -> Result<(), String> {
     run_guarded("delete_file_if_unchanged", || {

@@ -1236,3 +1236,113 @@ fn wave3c_fs_transfer_scope_symlink_and_rollback_errors() {
         );
     }
 }
+
+#[test]
+fn do_archive_and_remove_entity_page_governs_alias_and_superseded_cleanup_without_weakening_delete_file()
+{
+    let _serial = crate::agent_gate::gate_test_serial();
+    let proj = GateProject::new("governed-entity-archive");
+    let root = proj.root();
+
+    let chars_dir = root.join("QM").join("entities").join("characters");
+    fs::create_dir_all(&chars_dir).expect("mkdir QM/entities/characters");
+
+    // 1. Issue #73: entity.merge_aliases 归档并移除分裂别名页（同步落盘审计 + 字节无损归档）
+    let alias_page = chars_dir.join("吕掌柜.md");
+    let alias_body = "---\ntitle: \"吕掌柜\"\n---\n\n# 吕掌柜\n\n账房老掌柜。\n";
+    fs::write(&alias_page, alias_body).expect("write alias page");
+    let alias_archive = root
+        .join(".novel")
+        .join("archived-entity-aliases")
+        .join("2026-12-28-吕掌柜.md");
+
+    do_archive_and_remove_entity_page(
+        &alias_page.to_string_lossy(),
+        &alias_archive.to_string_lossy(),
+        "entity_alias_merge",
+    )
+    .expect("governed alias archive must succeed");
+    assert!(!alias_page.exists(), "source alias page should be removed");
+    assert_eq!(
+        fs::read_to_string(&alias_archive).expect("read archived alias"),
+        alias_body
+    );
+
+    // 同步审计日志必须立刻可见（不依赖异步 flush）
+    let audit_log = fs::read_to_string(root.join(".novel").join("audit").join("gate-audit.jsonl"))
+        .expect("read gate audit log");
+    assert!(
+        audit_log.contains("governedEntityArchive") && audit_log.contains("entity_alias_merge"),
+        "expected synchronous governedEntityArchive audit record, got: {audit_log}"
+    );
+
+    // 2. Issue #74: superseded entity cleanup 归档并移除旧实体页，且幂等（已移除时重复调用返回 Ok）
+    let stale_page = root.join("QM").join("entities").join("旧实页.md");
+    let stale_body = "---\nsource: 028.snapshot.json\n---\n旧内容";
+    fs::write(&stale_page, stale_body).expect("write stale page");
+    let stale_archive = root
+        .join(".novel")
+        .join("archived-superseded-entities")
+        .join("ch-28-旧实页.md");
+
+    do_archive_and_remove_entity_page(
+        &stale_page.to_string_lossy(),
+        &stale_archive.to_string_lossy(),
+        "superseded_entity_cleanup",
+    )
+    .expect("superseded entity archive must succeed");
+    assert!(!stale_page.exists());
+    assert_eq!(
+        fs::read_to_string(&stale_archive).expect("read archived stale"),
+        stale_body
+    );
+    // 幂等重放
+    do_archive_and_remove_entity_page(
+        &stale_page.to_string_lossy(),
+        &stale_archive.to_string_lossy(),
+        "superseded_entity_cleanup",
+    )
+    .expect("idempotent replay when source already archived");
+
+    // 3. 安全红线不变：通用 delete_file 对 QM/entities/ 仍 100% 硬拒绝
+    let protected_char = chars_dir.join("周守业.md");
+    fs::write(&protected_char, "# 周守业\n").expect("write protected char");
+    let del_err = do_delete_file(&protected_char.to_string_lossy())
+        .expect_err("generic delete_file on QM/entities must remain GATE_DENIED");
+    assert!(
+        del_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "unexpected error: {del_err}"
+    );
+    assert!(protected_char.exists());
+
+    // 4. 安全红线不变：禁止用 archive_and_remove_entity_page 越界删除 QM/chapters/ 或归档到非法目录
+    let ch1 = root.join("QM").join("chapters").join("ch-01.md");
+    fs::write(&ch1, "# 第一章\n").expect("write ch1");
+    let chapter_err = do_archive_and_remove_entity_page(
+        &ch1.to_string_lossy(),
+        &root
+            .join(".novel")
+            .join("archived-entity-aliases")
+            .join("ch-01.md")
+            .to_string_lossy(),
+        "entity_alias_merge",
+    )
+    .expect_err("QM/chapters must never be allowed in governed entity archive");
+    assert!(
+        chapter_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "unexpected error: {chapter_err}"
+    );
+    assert!(ch1.exists());
+
+    let bad_arc_err = do_archive_and_remove_entity_page(
+        &protected_char.to_string_lossy(),
+        &root.join("backups").join("evil.md").to_string_lossy(),
+        "entity_alias_merge",
+    )
+    .expect_err("archive outside .novel/archived-{entity-aliases,superseded-entities} must fail");
+    assert!(
+        bad_arc_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "unexpected error: {bad_arc_err}"
+    );
+    assert!(protected_char.exists());
+}

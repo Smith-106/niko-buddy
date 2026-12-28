@@ -40,6 +40,86 @@ export function normalizePositiveInteger(value: unknown): number | undefined {
   return parsed
 }
 
+function extractKnowledgeFactList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => normalizeSnapshotText(item).trim())
+      .filter(Boolean)
+  }
+  const single = normalizeSnapshotText(value).trim()
+  return single ? [single] : []
+}
+
+const FORGET_KNOWLEDGE_ACTIONS = new Set([
+  "forgets",
+  "forget",
+  "doesnotknow",
+  "does_not_know",
+  "unknown",
+])
+const MISBELIEVE_KNOWLEDGE_ACTIONS = new Set(["misbelieves", "misbelieve", "misbelief"])
+
+function formatSingleKnowledgeFact(subject: string, rec: Record<string, unknown>): string | null {
+  const fact = normalizeSnapshotText(rec.fact ?? rec.info ?? rec.content).trim()
+  if (!fact) return null
+  const action = normalizeSnapshotText(rec.action ?? rec.type).trim().toLowerCase()
+  if (FORGET_KNOWLEDGE_ACTIONS.has(action)) return `${subject}不知道${fact}`
+  if (MISBELIEVE_KNOWLEDGE_ACTIONS.has(action)) return `${subject}误以为${fact}`
+  return `${subject}知道${fact}`
+}
+
+function expandStructuredKnowledgeEntry(
+  rec: Record<string, unknown>,
+  push: (entry: string) => void,
+): void {
+  const subject = normalizeSnapshotText(
+    rec.character ?? rec.name ?? rec.characterName ?? rec.subject,
+  ).trim()
+  if (subject) {
+    const learns = [...extractKnowledgeFactList(rec.learns), ...extractKnowledgeFactList(rec.knows)]
+    const forgets = [...extractKnowledgeFactList(rec.forgets), ...extractKnowledgeFactList(rec.doesNotKnow)]
+    const misbelieves = extractKnowledgeFactList(rec.misbelieves)
+    learns.forEach((fact) => push(`${subject}知道${fact}`))
+    forgets.forEach((fact) => push(`${subject}不知道${fact}`))
+    misbelieves.forEach((fact) => push(`${subject}误以为${fact}`))
+    if (learns.length === 0 && forgets.length === 0 && misbelieves.length === 0) {
+      const single = formatSingleKnowledgeFact(subject, rec)
+      if (single) push(single)
+    }
+  }
+  extractKnowledgeFactList(rec.readerKnows).forEach((fact) => push(`读者知道${fact}`))
+}
+
+/**
+ * Issue #76：规范化 `knowledgeChanges`，同时支持：
+ * 1) 新版结构化对象数组 `Array<{ character, learns?, forgets?, misbelieves?, knows?, doesNotKnow?, readerKnows?, action?, fact? }>`；
+ * 2) 旧版自然语言字符串数组 `string[]`（如 `"周守业知道真相"` / `"读者知道幕后黑手"`）。
+ *
+ * 统一展开为下游 `mergeCognitionFromSnapshot` 与 `cognitionForName` 可直接消费的确定性句子数组。
+ */
+export function normalizeKnowledgeChanges(value: unknown): string[] {
+  const rawItems = Array.isArray(value) ? value : value !== undefined && value !== null ? [value] : []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (entry: string) => {
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+
+  for (const item of rawItems) {
+    if (typeof item === "string") {
+      push(item)
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      expandStructuredKnowledgeEntry(item as Record<string, unknown>, push)
+    } else {
+      push(normalizeSnapshotText(item))
+    }
+  }
+  return out
+}
+
 export function normalizeSnapshotList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value
@@ -162,7 +242,7 @@ export function normalizeChapterSnapshot(
     events: normalizeSnapshotList(raw.events),
     characterStateChanges: normalizeSnapshotList(raw.characterStateChanges),
     relationshipChanges: normalizeSnapshotList(raw.relationshipChanges),
-    knowledgeChanges: normalizeSnapshotList(raw.knowledgeChanges),
+    knowledgeChanges: normalizeKnowledgeChanges(raw.knowledgeChanges),
     foreshadowingChanges: normalizeSnapshotList(raw.foreshadowingChanges),
     newCanonFacts: normalizeSnapshotList(raw.newCanonFacts),
     beliefFacts: normalizeModalityFacts(raw.beliefFacts),

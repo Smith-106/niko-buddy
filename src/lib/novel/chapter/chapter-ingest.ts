@@ -156,6 +156,7 @@ import type {
   ModalityFact,
   OrganizationDetail,
   PreparedChapterIngest,
+  SyncProjectionFailureDetail,
   SyncSnapshotToMemoryResult,
   ValidationWarning,
 } from "./chapter-ingest-types"
@@ -174,6 +175,7 @@ export type {
   ModalityFact,
   OrganizationDetail,
   PreparedChapterIngest,
+  SyncProjectionFailureDetail,
   SyncSnapshotToMemoryResult,
   ValidationWarning,
 }
@@ -542,6 +544,7 @@ async function runSyncStoreFoldsLocked(
   syncedSnapshot: ChapterSnapshot,
   expectedExtractionSha256: string | undefined,
   failedProjections: string[],
+  failedProjectionDetails: SyncProjectionFailureDetail[],
   options?: { skipDirectStoreFolds?: boolean },
 ): Promise<ChapterSnapshot> {
   const foldAudit: ProjectionAuditEntry[] = []
@@ -570,6 +573,7 @@ async function runSyncStoreFoldsLocked(
             failedProjections.push(id)
             status = "failed"
             error = toErrorMessage(err)
+            failedProjectionDetails.push({ projection: id, reason: error })
           }
           foldAudit.push({
             projection: id, chapter: syncedSnapshot.chapterNumber, status,
@@ -614,11 +618,25 @@ async function syncSnapshotToMemoryUnlocked(
   const syncedSnapshot = materializeNextCurrentSnapshot(normalizedSnapshot, currentSnapshot)
 
   const failedProjections: string[] = []
-  const reportGraphFailure = () => {
+  const failedProjectionDetails: SyncProjectionFailureDetail[] = []
+  const reportGraphFailure = (err?: unknown, context?: { targetEntity?: string; phase?: string }) => {
     if (!failedProjections.includes("graph_entity_pages")) failedProjections.push("graph_entity_pages")
+    const reason = err !== undefined ? toErrorMessage(err) : "graph_entity_pages 写入或清理失败"
+    failedProjectionDetails.push({
+      projection: "graph_entity_pages",
+      reason: context?.phase ? `[${context.phase}] ${reason}` : reason,
+      ...(context?.targetEntity ? { targetEntity: context.targetEntity } : {}),
+    })
   }
 
-  const saved = await runSyncStoreFoldsLocked(pp, syncedSnapshot, expectedExtractionSha256, failedProjections, options)
+  const saved = await runSyncStoreFoldsLocked(
+    pp,
+    syncedSnapshot,
+    expectedExtractionSha256,
+    failedProjections,
+    failedProjectionDetails,
+    options,
+  )
   const writtenEntityPaths = await writeSnapshotToWiki(pp, syncedSnapshot, reportGraphFailure)
   if (!failedProjections.includes("graph_entity_pages")) {
     await cleanupSupersededEntityFiles(pp, syncedSnapshot, writtenEntityPaths, reportGraphFailure)
@@ -629,6 +647,10 @@ async function syncSnapshotToMemoryUnlocked(
     const postWrite = await readSnapshotForReplacement(pp, syncedSnapshot.chapterNumber)
     if (!postWrite || postWrite.snapshot.snapshotId !== saved.snapshotId || postWrite.snapshot.revision !== saved.revision) {
       failedProjections.push("sync_snapshot_to_memory")
+      failedProjectionDetails.push({
+        projection: "sync_snapshot_to_memory",
+        reason: "post-write snapshot identity/revision mismatch",
+      })
     }
   }
 
@@ -645,6 +667,7 @@ async function syncSnapshotToMemoryUnlocked(
     memorySyncedAt,
     driftSuspected,
     failedProjections,
+    ...(failedProjectionDetails.length > 0 ? { failedProjectionDetails } : {}),
     ...(projectionReceipt ? { projectionReceipt } : {}),
   }
 }

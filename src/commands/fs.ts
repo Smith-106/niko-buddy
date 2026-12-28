@@ -126,6 +126,17 @@ export async function deleteFile(path: string, expectedContent?: string): Promis
   )
 }
 
+export async function archiveAndRemoveEntityPage(
+  sourcePath: string,
+  archivePath: string,
+  reason: string,
+): Promise<void> {
+  return wrapFsError(
+    "archive_and_remove_entity_page",
+    invokeTyped("archive_and_remove_entity_page", { sourcePath, archivePath, reason }),
+  )
+}
+
 export async function findRelatedWikiPages(
   projectPath: string,
   sourceName: string

@@ -19,6 +19,7 @@ const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(),
   createDirectory: vi.fn(),
   deleteFile: vi.fn(),
+  archiveAndRemoveEntityPage: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -32,6 +33,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       fileExists: (...args: unknown[]) => fsMocks.fileExists(...args),
       createDirectory: (...args: unknown[]) => fsMocks.createDirectory(...args),
       deleteFile: (...args: unknown[]) => fsMocks.deleteFile(...args),
+      archiveAndRemoveEntityPage: (...args: unknown[]) => fsMocks.archiveAndRemoveEntityPage(...args),
     
   }
 })
@@ -1057,7 +1059,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/wiki/entities/旧阿宁.md`)
+    expect(fsMocks.archiveAndRemoveEntityPage).toHaveBeenCalledWith(
+      `${PROJECT}/wiki/entities/旧阿宁.md`,
+      expect.stringContaining(`${PROJECT}/.novel/archived-superseded-entities/`),
+      "superseded_entity_cleanup",
+    )
   })
 
   it("deletes entity files from an older revision of the same source chapter", async () => {
@@ -1072,7 +1078,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/wiki/entities/旧页.md`)
+    expect(fsMocks.archiveAndRemoveEntityPage).toHaveBeenCalledWith(
+      `${PROJECT}/wiki/entities/旧页.md`,
+      expect.stringContaining(`${PROJECT}/.novel/archived-superseded-entities/`),
+      "superseded_entity_cleanup",
+    )
   })
 
   it("keeps entity files that reference only other snapshots", async () => {
@@ -1087,7 +1097,7 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+    expect(fsMocks.archiveAndRemoveEntityPage).not.toHaveBeenCalled()
   })
 
   it("deletes entity files that reference only the current snapshot source", async () => {
@@ -1102,7 +1112,11 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    expect(fsMocks.deleteFile).toHaveBeenCalledWith(`${PROJECT}/wiki/entities/纯当前.md`)
+    expect(fsMocks.archiveAndRemoveEntityPage).toHaveBeenCalledWith(
+      `${PROJECT}/wiki/entities/纯当前.md`,
+      expect.stringContaining(`${PROJECT}/.novel/archived-superseded-entities/`),
+      "superseded_entity_cleanup",
+    )
   })
 
   it("skips unreadable entity files and ignores delete failures", async () => {
@@ -1115,15 +1129,15 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       if (String(path).endsWith("wiki/entities/a.md")) return "---\nsource: 001.snapshot.json\n---\n"
       throw new Error("ENOENT")
     })
-    fsMocks.deleteFile.mockRejectedValue(new Error("delete denied"))
+    fsMocks.archiveAndRemoveEntityPage.mockRejectedValue(new Error("delete denied"))
     await syncSnapshotToMemory(PROJECT, snapshot)
     // b.md unreadable → skipped; a.md delete failure ignored
-    expect(fsMocks.deleteFile).toHaveBeenCalled()
+    expect(fsMocks.archiveAndRemoveEntityPage).toHaveBeenCalled()
   })
 
   it("is a no-op when the entities dir cannot be listed", async () => {
     await syncSnapshotToMemory(PROJECT, baseSnapshot(1))
-    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+    expect(fsMocks.archiveAndRemoveEntityPage).not.toHaveBeenCalled()
   })
 
   it("keeps freshly written entity files out of the deletion candidates", async () => {
@@ -1137,7 +1151,7 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+    expect(fsMocks.archiveAndRemoveEntityPage).not.toHaveBeenCalled()
   })
 
   it("全路径比对：同名嵌套/顶层文件不再被 basename 误配；混引其他章节的文件永不删", async () => {
@@ -1168,8 +1182,8 @@ describe("superseded-entity cleanup (cleanupSupersededEntityFiles)", () => {
       throw new Error("ENOENT")
     })
     await syncSnapshotToMemory(PROJECT, snapshot)
-    const deletes = fsMocks.deleteFile.mock.calls.map(([p]) => String(p))
-    // 精确删除两个孤儿路径：顶层同名 + 嵌套 stale。
+    const deletes = fsMocks.archiveAndRemoveEntityPage.mock.calls.map(([p]) => String(p))
+    // 精确归档清理两个孤儿路径：顶层同名 + 嵌套 stale。
     expect(deletes).toEqual([
       `${PROJECT}/wiki/entities/Same.md`,
       `${PROJECT}/wiki/entities/characters/Old.md`,

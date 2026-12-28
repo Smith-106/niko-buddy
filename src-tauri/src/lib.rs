@@ -757,6 +757,7 @@ macro_rules! app_invoke_handler {
             commands::fs::copy_directory,
             commands::fs::preprocess_file,
             commands::fs::delete_file,
+            commands::fs::archive_and_remove_entity_page,
             commands::fs::find_related_wiki_pages,
             commands::fs::create_directory,
             commands::fs::file_exists,

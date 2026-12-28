@@ -237,26 +237,104 @@ function isDeviationAllowed(hitTerm: string, allowedDeviations: string[]): boole
   return allowedDeviations.some((d) => d !== "" && (d.includes(hitTerm) || hitTerm.includes(d)))
 }
 
-/** 上下文窗口豁免检测：扫描全部命中，仅当至少一次命中不在 ±radius 豁免语境内才返回 true。 */
-function hasNonExemptOccurrence(
+/**
+ * Issue #75：传统古汉语成语与前现代固定表达白名单（绝非现代穿越元素）。
+ *
+ * 仅作用于 `eraConstraints.anachronismTerms`（`era_anachronism_hit`）的误判防护：
+ * 1) 若项目书规误将此类古白话成语填入 `anachronismTerms`，不将其误报为 P0「疑似穿越元素」；
+ * 2) 若短穿越词（≤2 字，如「利」「云」「电」）仅落在这类成语内部（如「连本带利」「声震云霄」「电光火石」），
+ *    不产生子串误杀。
+ * 注：若作者确需全书禁用某熟语作为文风约束，仍可通过 `prohibitions` 生效，不受本白名单影响。
+ */
+export const CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS: ReadonlySet<string> = new Set([
+  "连本带利",
+  "声震云霄",
+  "响彻云霄",
+  "直冲云霄",
+  "天理难容",
+  "自寻死路",
+  "不寒而栗",
+  "魂飞魄散",
+  "灰飞烟灭",
+  "化为齑粉",
+  "心头一凛",
+  "目光如炬",
+  "声如洪钟",
+  "声震寰宇",
+  "威震四海",
+  "雷霆万钧",
+  "风驰电掣",
+  "电光火石",
+  "电光石火",
+  "雷鸣电闪",
+  "电闪雷鸣",
+  "翻云覆雨",
+  "风起云涌",
+  "青云直上",
+  "风云变幻",
+  "云开雾散",
+  "一本万利",
+  "坐收渔利",
+  "利欲熏心",
+  "无往不利",
+  "利刃出鞘",
+  "闪电",
+  "雷电",
+  "雷电交加",
+])
+
+const SINGLE_CJK_CHAR_RE = /^[\u4e00-\u9fff]$/
+
+/** 判定词条是否属于传统古汉语成语/前现代自然词汇（非现代穿越元素）。 */
+export function isClassicalIdiomNonAnachronism(term: string): boolean {
+  return CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS.has(term.trim())
+}
+
+/** 判定短词（≤2 字）在 `start` 处的命中是否仅位于传统古汉语成语内部（防子串误杀）。 */
+function isEmbeddedInClassicalIdiom(text: string, start: number, term: string): boolean {
+  if (term.length === 0 || term.length > 2) return false
+  for (const idiom of CLASSICAL_IDIOM_NON_ANACHRONISM_TERMS) {
+    if (idiom.length <= term.length) continue
+    let idx = idiom.indexOf(term)
+    while (idx !== -1) {
+      const idiomStart = start - idx
+      if (idiomStart >= 0 && text.startsWith(idiom, idiomStart)) {
+        return true
+      }
+      idx = idiom.indexOf(term, idx + 1)
+    }
+  }
+  return false
+}
+
+/** 时代穿越词豁免检测：同时支持 ±radius 上下文豁免短语与古汉语成语子串豁免。 */
+function hasNonExemptAnachronismOccurrence(
   text: string,
   term: string,
   exemptContexts?: readonly string[],
   radius = 24,
 ): boolean {
   if (term === "") return false
-  if (!exemptContexts || exemptContexts.length === 0) return countOccurrences(text, term) > 0
   let from = 0
   while (from <= text.length) {
     const at = text.indexOf(term, from)
     if (at === -1) return false
-    const win = text.slice(Math.max(0, at - radius), Math.min(text.length, at + term.length + radius))
-    const exempt = exemptContexts.some((phrase) => {
-      const clean = phrase.trim()
-      return clean.length > 0 && win.includes(clean)
-    })
-    if (!exempt) return true
-    from = at + term.length
+    if (isEmbeddedInClassicalIdiom(text, at, term)) {
+      from = at + term.length
+      continue
+    }
+    if (exemptContexts && exemptContexts.length > 0) {
+      const win = text.slice(Math.max(0, at - radius), Math.min(text.length, at + term.length + radius))
+      const exempt = exemptContexts.some((phrase) => {
+        const clean = phrase.trim()
+        return clean.length > 0 && win.includes(clean)
+      })
+      if (exempt) {
+        from = at + term.length
+        continue
+      }
+    }
+    return true
   }
   return false
 }
@@ -298,17 +376,21 @@ export function validateAgainstBookRules(
   }
 
   if (rules.eraConstraints?.enabled) {
-    const eraSeverity = rules.eraConstraints.severity === "error" ? "error" : "warn"
+    const baseEraSeverity = rules.eraConstraints.severity === "error" ? "error" : "warn"
     for (const t of rules.eraConstraints.anachronismTerms) {
+      if (isClassicalIdiomNonAnachronism(t)) continue
       if (
-        hasNonExemptOccurrence(text, t, rules.eraConstraints.exemptContexts) &&
+        hasNonExemptAnachronismOccurrence(text, t, rules.eraConstraints.exemptContexts) &&
         !isDeviationAllowed(t, rules.allowedDeviations)
       ) {
+        const isAmbiguousSingleCjk = SINGLE_CJK_CHAR_RE.test(t.trim())
+        const eraSeverity = isAmbiguousSingleCjk ? "warn" : baseEraSeverity
+        const suffix = isAmbiguousSingleCjk ? "（单字模糊命中，已降级为复核警告）" : ""
         findings.push({
           code: "era_anachronism_hit",
           term: t,
           severity: eraSeverity,
-          message: `时代约束（${rules.eraConstraints.period ?? "未标注"}）：疑似穿越元素「${t}」`,
+          message: `时代约束（${rules.eraConstraints.period ?? "未标注"}）：疑似穿越元素「${t}」${suffix}`,
         })
       }
     }

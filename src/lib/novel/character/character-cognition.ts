@@ -4,6 +4,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { readFile } from "@/commands/fs"
 import type { ChapterSnapshot } from "../chapter/chapter-ingest"
+import { normalizeKnowledgeChanges } from "../chapter/chapter-snapshot-normalize"
 import { matchesAnyAlias } from "../book-analysis/alias-resolver"
 import type { NameAliasMap } from "../book-analysis/types"
 // T25 (F-13): canon 图投影读出口产物类型 + 禁句柄外泄兜底断言（defense-in-depth）。
@@ -15,6 +16,8 @@ export interface CharacterCognition {
   character: string
   knows: string[]
   doesNotKnow: string[]
+  /** 角色错误认知/误以为的事实（由 `knowledgeChanges[].misbelieves` 或「X误以为Y」折叠产生）。 */
+  misbelieves?: string[]
 }
 
 /**
@@ -107,6 +110,7 @@ export interface CognitionState {
 // E-03: 存储路径常量已由 createAtomicJsonStore 工厂接管 (cognition-state.json)。
 
 const NOT_KNOW_RE = /^(.+?)不知道(.+)$/
+const MISBELIEVE_RE = /^(.+?)(?:误以为|误信)(.+)$/
 const READER_KNOW_RE = /^读者知道[了了]?(.+)$/
 const KNOW_RE = /^(.+?)知道[了了]?(.+)$/
 const EXTRA_KNOW_RES = [/^(.+?)得知[了了]?(.+)$/, /^(.+?)察觉到?(.+)$/, /^(.+?)意识到(.+)$/]
@@ -167,7 +171,12 @@ export function mergeCognitionFromSnapshot(
   aliasMaps?: readonly NameAliasMap[],
 ): CognitionState {
   const next: CognitionState = {
-    characters: current.characters.map(c => ({ ...c, knows: [...c.knows], doesNotKnow: [...c.doesNotKnow] })),
+    characters: current.characters.map(c => ({
+      ...c,
+      knows: [...c.knows],
+      doesNotKnow: [...c.doesNotKnow],
+      ...(c.misbelieves !== undefined ? { misbelieves: [...c.misbelieves] } : {}),
+    })),
     readerKnows: [...current.readerKnows],
     lastUpdatedChapter: Math.max(current.lastUpdatedChapter, snapshot.chapterNumber),
     ...(current.routingROIBuckets !== undefined ? { routingROIBuckets: [...current.routingROIBuckets] } : {}),
@@ -175,7 +184,8 @@ export function mergeCognitionFromSnapshot(
     ...(current.rewriteRateABuckets !== undefined ? { rewriteRateABuckets: [...current.rewriteRateABuckets] } : {}),
   }
 
-  for (const change of snapshot.knowledgeChanges) {
+  const normalizedChanges = normalizeKnowledgeChanges(snapshot.knowledgeChanges)
+  for (const change of normalizedChanges) {
     const trimmed = change.trim()
     if (!trimmed) continue
 
@@ -186,6 +196,18 @@ export function mergeCognitionFromSnapshot(
       const entry = ensureCharacter(next, charName, resolveMatchingMap(charName, aliasMaps))
       if (!entry.doesNotKnow.includes(info)) {
         entry.doesNotKnow.push(info)
+      }
+      continue
+    }
+
+    const misbelieveMatch = trimmed.match(MISBELIEVE_RE)
+    if (misbelieveMatch) {
+      const charName = misbelieveMatch[1].trim()
+      const info = misbelieveMatch[2].trim()
+      const entry = ensureCharacter(next, charName, resolveMatchingMap(charName, aliasMaps))
+      entry.misbelieves ??= []
+      if (!entry.misbelieves.includes(info)) {
+        entry.misbelieves.push(info)
       }
       continue
     }
@@ -482,6 +504,9 @@ export function cognitionToContextText(state: CognitionState): string {
     }
     if (char.doesNotKnow.length > 0) {
       lines.push(`${char.character}不知道：${char.doesNotKnow.join("、")}`)
+    }
+    if (char.misbelieves && char.misbelieves.length > 0) {
+      lines.push(`${char.character}误以为：${char.misbelieves.join("、")}`)
     }
   }
 

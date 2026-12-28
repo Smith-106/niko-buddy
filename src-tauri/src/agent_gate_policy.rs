@@ -611,6 +611,109 @@ pub fn is_destructive_op(op: &str) -> bool {
     DESTRUCTIVE_OPS.iter().any(|d| d.eq_ignore_ascii_case(op))
 }
 
+/// 受治理的实体页无损归档并移除配对判定（Issues #73 / #74）：
+/// - 源路径必须严格位于 `QM/entities/.../*.md` 或 `wiki/entities/.../*.md`；
+/// - 归档目标必须严格位于 `.novel/archived-entity-aliases/.../*.md` 或 `.novel/archived-superseded-entities/.../*.md`；
+/// - 两侧均禁止 `..` 路径穿越；若未配置 `root` 导致为绝对路径，则强制要求两者同项目根前缀。
+pub(crate) fn is_governed_entity_archive_pair(
+    effective_source: &str,
+    effective_archive: &str,
+) -> bool {
+    let (src_raw, src_folded) = normalized_lower_segments(effective_source);
+    let (arc_raw, arc_folded) = normalized_lower_segments(effective_archive);
+    if src_raw.iter().any(|s| s == "..") || arc_raw.iter().any(|s| s == "..") {
+        return false;
+    }
+    if !src_folded.last().is_some_and(|s| s.ends_with(".md"))
+        || !arc_folded.last().is_some_and(|s| s.ends_with(".md"))
+    {
+        return false;
+    }
+    let Some(src_root_idx) = src_folded
+        .iter()
+        .rposition(|s| s == "qm" || s == "wiki")
+    else {
+        return false;
+    };
+    if src_folded.get(src_root_idx + 1).map(String::as_str) != Some("entities")
+        || src_folded.len() < src_root_idx + 3
+    {
+        return false;
+    }
+    if src_folded[src_root_idx + 2..]
+        .iter()
+        .any(|s| matches!(s.as_str(), "chapters" | "canon" | ".novel"))
+    {
+        return false;
+    }
+    let Some(arc_root_idx) = arc_folded.iter().rposition(|s| s == ".novel") else {
+        return false;
+    };
+    if !matches!(
+        arc_folded.get(arc_root_idx + 1).map(String::as_str),
+        Some("archived-entity-aliases" | "archived-superseded-entities")
+    ) || arc_folded.len() < arc_root_idx + 3
+    {
+        return false;
+    }
+    src_folded[..src_root_idx] == arc_folded[..arc_root_idx]
+}
+
+/// 构造受治理实体页归档裁决与审计条目（从 `agent_gate.rs` 剥离纯裁决逻辑以控制文件规模）。
+pub(crate) fn evaluate_governed_entity_archive(
+    root: Option<&Path>,
+    source_target: &str,
+    archive_target: &str,
+    reason: &str,
+    halt_request_id: Option<String>,
+) -> (GateOutcome, GateAuditRecord) {
+    let effective_src = relative_to_root(root, source_target);
+    let effective_arc = relative_to_root(root, archive_target);
+    let class = classify_rebuild_class(&effective_src);
+    let clean_reason = reason.trim();
+    let reason_tag = if clean_reason.is_empty() {
+        "unspecified"
+    } else {
+        clean_reason
+    };
+    let mut hits = vec![
+        "governed_entity_archive".to_string(),
+        format!("archive:{effective_arc}"),
+        format!("reason:{reason_tag}"),
+    ];
+    let (decision, req_id, msg) = if let Some(req_id) = halt_request_id {
+        hits.push("loop_halted".to_string());
+        (
+            Decision::Denied,
+            Some(req_id),
+            "loop halted; waiting for human ResumeAfterHalt",
+        )
+    } else if is_governed_entity_archive_pair(&effective_src, &effective_arc) {
+        (
+            Decision::Allowed,
+            None,
+            "allowed by governed lossless entity archive policy",
+        )
+    } else {
+        hits.push("outside_governed_entity_archive_surface".to_string());
+        (
+            Decision::Denied,
+            None,
+            "target is outside governed entity archive surface; not bypassable",
+        )
+    };
+    let audit = GateAuditRecord {
+        ts: now_ms(),
+        op: "governedEntityArchive".to_string(),
+        target: source_target.to_string(),
+        class,
+        hit_criteria: hits.clone(),
+        decision,
+        actor: GateActor::Agent,
+    };
+    (outcome(decision, class, hits, req_id, msg), audit)
+}
+
 /// 既有可重建投影目录根（与 TS 侧 `DERIVED_ROOTS` 镜像逐字对齐）。
 const DERIVED_ROOTS: [&str; 3] = [".niko-buddy/", ".novel/", "backups/"];
 
@@ -849,6 +952,7 @@ fn should_use_async_audit_writer(recs: &[GateAuditRecord]) -> bool {
         rec.decision == Decision::Allowed
             && !is_destructive_op(&rec.op)
             && !rec.op.eq_ignore_ascii_case("rollbackDeleteFile")
+            && !rec.op.eq_ignore_ascii_case("governedEntityArchive")
     })
 }
 

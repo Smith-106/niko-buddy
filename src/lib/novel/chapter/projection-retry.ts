@@ -34,7 +34,12 @@ import {
   type ProjectionAuditEntry,
   type ProjectionStatusLedger,
 } from "../projection-status-ledger"
-import { loadSnapshot, syncSnapshotToMemory, type ChapterSnapshot } from "./chapter-ingest"
+import {
+  loadSnapshot,
+  syncSnapshotToMemory,
+  type ChapterSnapshot,
+  type SyncProjectionFailureDetail,
+} from "./chapter-ingest"
 import { exportStructuredMemoryToWiki } from "./chapter-ingest-helpers"
 import { rebuildRegistryProjections } from "./chapter-ingest-fold-registry"
 import { findChapterFileByNumber } from "./chapter-utils"
@@ -66,6 +71,13 @@ export interface RetryFailedProjectionItem {
   previousError?: string
 }
 
+export interface RetryFailedProjectionFailure extends RetryFailedProjectionItem {
+  error: string
+  reason?: string
+  targetEntity?: string
+  subProjectionErrors?: SyncProjectionFailureDetail[]
+}
+
 export interface RetryFailedProjectionsResult {
   ok: boolean
   dryRun: boolean
@@ -74,7 +86,7 @@ export interface RetryFailedProjectionsResult {
   matchedCount: number
   retriedCount: number
   healed: RetryFailedProjectionItem[]
-  stillFailed: Array<RetryFailedProjectionItem & { error: string }>
+  stillFailed: RetryFailedProjectionFailure[]
   skipped: Array<RetryFailedProjectionItem & { reason: string }>
   matched?: RetryFailedProjectionItem[]
 }
@@ -123,7 +135,7 @@ interface RetryRunState {
   delta: ProjectionStatusLedger
   auditTrail: ProjectionAuditEntry[]
   healed: RetryFailedProjectionItem[]
-  stillFailed: Array<RetryFailedProjectionItem & { error: string }>
+  stillFailed: RetryFailedProjectionFailure[]
   skipped: Array<RetryFailedProjectionItem & { reason: string }>
 }
 
@@ -181,8 +193,21 @@ function markFailed(
   item: RetryFailedProjectionItem,
   durationMs: number,
   error: string,
+  detail?: {
+    reason?: string
+    targetEntity?: string
+    subProjectionErrors?: SyncProjectionFailureDetail[]
+  },
 ): void {
-  state.stillFailed.push({ ...item, error })
+  state.stillFailed.push({
+    ...item,
+    error,
+    ...(detail?.reason ? { reason: detail.reason } : { reason: error }),
+    ...(detail?.targetEntity ? { targetEntity: detail.targetEntity } : {}),
+    ...(detail?.subProjectionErrors && detail.subProjectionErrors.length > 0
+      ? { subProjectionErrors: detail.subProjectionErrors }
+      : {}),
+  })
   state.delta = recordProjectionStatus(state.delta, item.chapterNumber, item.projection, "failed", error)
   state.auditTrail.push({
     projection: item.projection,
@@ -284,10 +309,19 @@ async function retryGraphPatchFieldsItem(
   try {
     const patch = JSON.parse(patchText)
     let failureCause: unknown
-    await state.deps.writeWikiPatch(state.pp, patch, (cause) => {
+    let failureTarget: string | undefined
+    await state.deps.writeWikiPatch(state.pp, patch, (cause, ctx) => {
       failureCause ??= cause
+      if (!failureTarget && ctx?.targetEntity) failureTarget = ctx.targetEntity
     })
-    if (failureCause !== undefined) throw failureCause
+    if (failureCause !== undefined) {
+      const msg = toErrorMessage(failureCause)
+      markFailed(state, item, Date.now() - startedAt, msg, {
+        reason: msg,
+        ...(failureTarget ? { targetEntity: failureTarget } : {}),
+      })
+      return
+    }
     markHealed(state, item, Date.now() - startedAt)
   } catch (err) {
     markFailed(state, item, Date.now() - startedAt, toErrorMessage(err))
@@ -342,19 +376,42 @@ async function retrySnapshotBackedItem(
     if (item.projection === "sync_snapshot_to_memory") {
       const res = await state.deps.syncMemory(state.pp, snapshot)
       if (res.failedProjections.length > 0 || res.driftSuspected.length > 0) {
-        throw new Error(
-          `sync_snapshot_to_memory 未完全收敛 (failed=${res.failedProjections.join(",") || "none"}, drift=${res.driftSuspected.join(",") || "none"})`,
-        )
+        const details = res.failedProjectionDetails ?? []
+        const firstDetail = details[0]
+        const detailSummary = details
+          .map((d) =>
+            d.targetEntity
+              ? `${d.projection}(${d.targetEntity}): ${d.reason}`
+              : `${d.projection}: ${d.reason}`,
+          )
+          .join("; ")
+        const baseMsg = `sync_snapshot_to_memory 未完全收敛 (failed=${res.failedProjections.join(",") || "none"}, drift=${res.driftSuspected.join(",") || "none"})`
+        const fullMsg = detailSummary ? `${baseMsg} — ${detailSummary}` : baseMsg
+        markFailed(state, item, Date.now() - startedAt, fullMsg, {
+          reason: firstDetail?.reason ?? baseMsg,
+          ...(firstDetail?.targetEntity ? { targetEntity: firstDetail.targetEntity } : {}),
+          ...(details.length > 0 ? { subProjectionErrors: details } : {}),
+        })
+        return
       }
       markHealed(state, item, Date.now() - startedAt)
       return
     }
     if (item.projection === "graph_entity_pages") {
       let failureCause: unknown
-      await state.deps.writeWiki(state.pp, snapshot, (cause) => {
+      let failureTarget: string | undefined
+      await state.deps.writeWiki(state.pp, snapshot, (cause, ctx) => {
         failureCause ??= cause
+        if (!failureTarget && ctx?.targetEntity) failureTarget = ctx.targetEntity
       })
-      if (failureCause !== undefined) throw failureCause
+      if (failureCause !== undefined) {
+        const msg = toErrorMessage(failureCause)
+        markFailed(state, item, Date.now() - startedAt, msg, {
+          reason: msg,
+          ...(failureTarget ? { targetEntity: failureTarget } : {}),
+        })
+        return
+      }
       markHealed(state, item, Date.now() - startedAt)
       return
     }

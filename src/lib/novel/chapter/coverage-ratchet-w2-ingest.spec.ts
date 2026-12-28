@@ -605,13 +605,19 @@ describe("chapter-ingest-fold-registry Wave 2 ratchet", () => {
     mocks.listEntityFiles.mockRejectedValueOnce(new Error("EACCES"))
     mocks.isMissingFile.mockRejectedValueOnce(new Error("stat crashed"))
     await cleanupSupersededEntityFiles("/proj", snap, [], onFailure1)
-    expect(onFailure1).toHaveBeenCalledWith(expect.objectContaining({ message: "stat crashed" }))
+    expect(onFailure1).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "stat crashed" }),
+      { targetEntity: "/proj/wiki/entities", phase: "list_entities" },
+    )
 
     const onFailure2 = vi.fn()
     mocks.listEntityFiles.mockRejectedValueOnce(new Error("EACCES"))
     mocks.isMissingFile.mockResolvedValueOnce(false)
     await cleanupSupersededEntityFiles("/proj", snap, [], onFailure2)
-    expect(onFailure2).toHaveBeenCalledWith(expect.objectContaining({ message: "EACCES" }))
+    expect(onFailure2).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "EACCES" }),
+      { targetEntity: "/proj/wiki/entities", phase: "list_entities" },
+    )
   })
 
   it("rebuildRegistryProjections skips rebuildable entry without fold/rebuild hooks and rebuildFromCommittedSnapshot skips empty summaries", async () => {

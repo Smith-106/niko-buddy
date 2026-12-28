@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-28（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**224**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**225**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（224）
+## 注册命令（225）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -95,6 +95,7 @@
 | `start_project_file_watcher` | file_sync | ✓ |
 | `stop_project_file_watcher` | file_sync | ✓ |
 | `append_file` | fs | ✓ |
+| `archive_and_remove_entity_page` | fs | ✓ |
 | `copy_directory` | fs | ✓ |
 | `copy_file` | fs | ✓ |
 | `create_directory` | fs | ✓ |

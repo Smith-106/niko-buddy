@@ -461,16 +461,22 @@ impl McpTool for SnapshotCommitTool {
                         },
                         "knowledgeChanges": {
                             "type": "array",
+                            "description": "Per-character epistemic updates (feeds cognition-state.json). Accepts structured objects `{ character, learns?, forgets?, misbelieves? }` or legacy strings.",
                             "items": {
-                                "type": "object",
-                                "properties": {
-                                    "character": { "type": "string" },
-                                    "learns": { "type": "array", "items": { "type": "string" } },
-                                    "forgets": { "type": "array", "items": { "type": "string" } },
-                                    "misbelieves": { "type": "array", "items": { "type": "string" } }
-                                },
-                                "required": ["character"],
-                                "additionalProperties": true
+                                "oneOf": [
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "character": { "type": "string" },
+                                            "learns": { "type": "array", "items": { "type": "string" } },
+                                            "forgets": { "type": "array", "items": { "type": "string" } },
+                                            "misbelieves": { "type": "array", "items": { "type": "string" } }
+                                        },
+                                        "required": ["character"],
+                                        "additionalProperties": true
+                                    },
+                                    { "type": "string", "minLength": 1 }
+                                ]
                             }
                         },
                         "characterAliases": {

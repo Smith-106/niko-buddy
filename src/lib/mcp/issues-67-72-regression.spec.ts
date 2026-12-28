@@ -82,6 +82,14 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     deleteFile: vi.fn(async (path: string) => {
       virtualFiles.delete(norm(path))
     }),
+    archiveAndRemoveEntityPage: vi.fn(async (sourcePath: string, archivePath: string) => {
+      const srcKey = norm(sourcePath)
+      const content = virtualFiles.get(srcKey)
+      if (content !== undefined) {
+        virtualFiles.set(norm(archivePath), content)
+        virtualFiles.delete(srcKey)
+      }
+    }),
     listDirectory: vi.fn(async (path: string) => buildTreeForDir(path)),
   }
 })

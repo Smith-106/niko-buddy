@@ -5,7 +5,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core"
 
 /** 已注册 Tauri IPC 命令总数（与 Rust generate_handler! 1:1 对齐）。 */
-export const TAURI_IPC_COMMAND_COUNT = 224 as const
+export const TAURI_IPC_COMMAND_COUNT = 225 as const
 
 /** 已注册 Tauri IPC 命令全量白名单（字典序确定性生成）。 */
 export const TAURI_IPC_COMMANDS = [
@@ -35,6 +35,7 @@ export const TAURI_IPC_COMMANDS = [
   "app_lock_state",
   "app_lock_verify",
   "append_file",
+  "archive_and_remove_entity_page",
   "batch_replace_apply",
   "batch_replace_preview",
   "cancel_backup",
@@ -1792,7 +1793,7 @@ export interface WriterPluginSyncResult {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Tauri IPC Command Contract Map (224 commands)
+// Tauri IPC Command Contract Map (225 commands)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface TauriIpcCommandContracts {
@@ -1822,6 +1823,7 @@ export interface TauriIpcCommandContracts {
   "app_lock_state": { args: Record<string, never>; result: LockState }
   "app_lock_verify": { args: { "passphrase": string }; result: boolean }
   "append_file": { args: { "path": string; "contents": string }; result: void }
+  "archive_and_remove_entity_page": { args: { "sourcePath": string; "archivePath": string; "reason": string }; result: void }
   "batch_replace_apply": { args: { "projectPath": string; "files": string[]; "rule": ReplaceRule }; result: ApplyReport }
   "batch_replace_preview": { args: { "projectPath": string; "files": string[]; "rule": ReplaceRule }; result: FileDiff[] }
   "cancel_backup": { args: Record<string, never>; result: void }

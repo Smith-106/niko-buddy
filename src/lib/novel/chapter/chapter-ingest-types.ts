@@ -177,11 +177,18 @@ export type PreparedChapterIngest = {
   source: IngestSourceBinding
 }
 
+export interface SyncProjectionFailureDetail {
+  projection: string
+  reason: string
+  targetEntity?: string
+}
+
 export interface SyncSnapshotToMemoryResult {
   writtenEntityPaths: string[]
   memoryPagePaths: string[]
   memorySyncedAt: string
   driftSuspected: string[]
   failedProjections: string[]
+  failedProjectionDetails?: SyncProjectionFailureDetail[]
   projectionReceipt?: IngestProjectionReceipt
 }

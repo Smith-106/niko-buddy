@@ -22,7 +22,8 @@ use super::fs_office::{extract_epub_text, extract_legacy_doc_text, extract_offic
 use super::fs_transfer::check_target_not_symlink_or_reparse;
 pub(crate) use super::fs_transfer::remove_regular_file_if_unchanged;
 pub use super::fs_transfer::{
-    do_copy_directory, do_copy_file, do_delete_file, do_delete_file_if_unchanged,
+    do_archive_and_remove_entity_page, do_copy_directory, do_copy_file, do_delete_file,
+    do_delete_file_if_unchanged,
 };
 pub use super::fs_wiki_related::do_find_related_wiki_pages;
 
@@ -866,6 +867,18 @@ pub async fn delete_file(path: String, expected_content: Option<String>) -> Resu
     crate::panic_guard::run_guarded_blocking("delete_file", move || match expected_content {
         None => do_delete_file(&path),
         Some(expected) => do_delete_file_if_unchanged(&path, &expected),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn archive_and_remove_entity_page(
+    source_path: String,
+    archive_path: String,
+    reason: String,
+) -> Result<(), String> {
+    crate::panic_guard::run_guarded_blocking("archive_and_remove_entity_page", move || {
+        do_archive_and_remove_entity_page(&source_path, &archive_path, &reason)
     })
     .await
 }

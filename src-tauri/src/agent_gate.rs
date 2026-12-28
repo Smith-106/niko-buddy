@@ -17,8 +17,9 @@ use crate::err_ctx::{lock_recover, rwlock_read_recover, rwlock_write_recover};
 
 // M9-2：目标策略纯层已剥离至 `agent_gate_policy.rs`——file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use crate::agent_gate_policy::{
-    append_audit, append_audit_batch, audit_dir_path, effective_decision, fingerprint, halt_path,
-    is_audit_surface, normalize_target, outcome, protected_prefix, relative_to_root,
+    append_audit, append_audit_batch, audit_dir_path, effective_decision,
+    evaluate_governed_entity_archive, fingerprint, halt_path, is_audit_surface, normalize_target,
+    outcome, protected_prefix, relative_to_root,
 };
 pub use crate::agent_gate_policy::{
     classify_rebuild_class, hit_criteria, is_destructive_op, is_protected_target, now_ms,
@@ -870,6 +871,27 @@ pub(crate) fn gate_authorize_rollback_delete(
         return out;
     }
     gate_authorize("deleteFile", target, GateActor::Agent)
+}
+
+/// 受治理的派生实体页归档并移除门控入口（Issues #73 / #74）。
+pub(crate) fn gate_authorize_governed_entity_archive(
+    source_target: &str,
+    archive_target: &str,
+    reason: &str,
+) -> GateOutcome {
+    let (now, disk_probe) = (now_ms(), probe_disk_halt_outside_lock(true));
+    let (root, audits, result) = {
+        let mut g = lock_recover(state());
+        apply_disk_halt_probe(&mut g, disk_probe);
+        let mut audits = Vec::new();
+        let _ = sweep_timeouts(&mut g, now, &mut audits);
+        let halt_id = g.halt.as_ref().map(|h| h.request_id.clone());
+        let (out, audit) = evaluate_governed_entity_archive(g.root.as_deref(), source_target, archive_target, reason, halt_id);
+        audits.push(audit);
+        (g.root.clone(), audits, out)
+    };
+    append_audit_batch(root.as_deref(), &audits);
+    result
 }
 
 pub fn classify_impl(op: &str, target: &str, actor: GateActor) -> GateOutcome {

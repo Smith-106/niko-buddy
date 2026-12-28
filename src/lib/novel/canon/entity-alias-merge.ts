@@ -14,8 +14,8 @@
  */
 
 import {
+  archiveAndRemoveEntityPage,
   createDirectory,
-  deleteFile,
   fileExists,
   readFile,
   writeFileAtomic,
@@ -322,9 +322,8 @@ export async function mergeEntityAliases(
       if (archiveAliasPages) {
         await createDirectory(archiveDir)
         const archivePath = `${archiveDir}/${stamp}-${aliasSlug}.md`
-        await writeFileAtomic(archivePath, aliasContent)
+        await archiveAndRemoveEntityPage(aliasPath, archivePath, "entity_alias_merge")
         archivedPaths.push(archivePath)
-        await deleteFile(aliasPath)
       }
     }
 

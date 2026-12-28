@@ -25,7 +25,7 @@
  * 它是 `storeEntry` fold 落盘后的实体页收尾（`shouldDeleteSupersededProjectionContent`
  * 判定 superseded），与 fold 同簇；`rebuildFromCommittedSnapshot` 直接调用它。
  */
-import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
+import { archiveAndRemoveEntityPage, createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { EmbeddingConfig } from "@/types/app-config"
@@ -133,9 +133,10 @@ export async function cleanupSupersededEntityFiles(
   projectPath: string,
   snapshot: ChapterSnapshot,
   writtenEntityPaths: string[],
-  onFailure?: (error: unknown) => void,
+  onFailure?: (error: unknown, context?: { targetEntity?: string; phase?: string }) => void,
 ): Promise<void> {
-  const entitiesDir = `${projectPath}/wiki/entities`
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const entitiesDir = `${pp}/wiki/entities`
   // 全路径比对：同名嵌套/顶层文件不再被 basename 扁平误配（written 只保
   // 实际写出的那条路径）。
   const writtenPaths = new Set(writtenEntityPaths.map(normalizePath))
@@ -156,10 +157,10 @@ export async function cleanupSupersededEntityFiles(
       try {
         missing = await isMissingFile(entitiesDir, err)
       } catch (metaErr) {
-        onFailure(metaErr)
+        onFailure(metaErr, { targetEntity: entitiesDir, phase: "list_entities" })
         return
       }
-      if (!missing) onFailure(err)
+      if (!missing) onFailure(err, { targetEntity: entitiesDir, phase: "list_entities" })
     }
     return
   }
@@ -168,9 +169,8 @@ export async function cleanupSupersededEntityFiles(
   // Previously a serial `for (oldFile) await readFile + await deleteFile` —
   // N entity files of serial IPC on the syncSnapshotToMemory/cleanup hot path
   // (entities dir can reach hundreds of files in long novels). Now read all
-  // candidate files concurrently, classify in memory, then delete the
-  // superseded set in parallel. Reads are independent (no cross-file
-  // dependency); deletes target distinct files (safe to parallelize).
+  // candidate files concurrently, classify in memory, then archive-and-remove
+  // the superseded set in parallel via governed entity archive (Issue #74).
   const candidateFiles = oldEntityFiles
     .map(({ path }) => normalizePath(path))
     .filter((path) => !writtenPaths.has(path))
@@ -182,7 +182,7 @@ export async function cleanupSupersededEntityFiles(
       } catch (err) {
         // ISS-20260709-025 PAT-IM2: 逐文件探针失败记诊断，控制流不变（content:null 跳过）。
         logger.warn("Chapter Ingest", "entity probe read failed, skip file (non-fatal)", { path: filePath, error: toErrorMessage(err) })
-        onFailure?.(err)
+        onFailure?.(err, { targetEntity: filePath, phase: "probe_entity_file" })
         return { filePath, content: null }
       }
     }),
@@ -193,7 +193,7 @@ export async function cleanupSupersededEntityFiles(
     if (content === null) continue
     // exact token 匹配（防跨章节子串误伤）：任一 source 属于其他章节即
     // 跳过（混引永不删）；仅当引用全部属于本章候选，或内容经 metadata
-    // 判定为 superseded（保留既有 metadata 快捷删除）才删除。
+    // 判定为 superseded（保留既有 metadata 快捷删除）才归档清理。
     const sources = extractSnapshotSourceTokens(content)
     if (sources.some((source) => !snapshotSourceFiles.has(source))) continue
     if (sources.length > 0 || shouldDeleteSupersededProjectionContent(content, snapshot)) {
@@ -201,14 +201,19 @@ export async function cleanupSupersededEntityFiles(
     }
   }
 
+  const archiveDir = `${pp}/.novel/archived-superseded-entities`
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-")
   await Promise.all(
-    toDelete.map(async (filePath) => {
+    toDelete.map(async (filePath, idx) => {
+      const baseName = filePath.split("/").pop() || `entity-${idx}.md`
+      const safeName = baseName.replace(/[\\/:*?"<>|]/g, "_")
+      const archivePath = `${archiveDir}/ch-${snapshot.chapterNumber}-${stamp}-${idx}-${safeName}`
       try {
-        await deleteFile(filePath)
+        await archiveAndRemoveEntityPage(filePath, archivePath, "superseded_entity_cleanup")
       } catch (err) {
         // ISS-20260712-REL-1: 空 catch 收敛 — 记诊断不改控制流（清理失败不阻断）。
         logger.warn("Chapter Ingest", "cleanup superseded entity failed (non-fatal)", { path: filePath, error: toErrorMessage(err) })
-        onFailure?.(err)
+        onFailure?.(err, { targetEntity: filePath, phase: "cleanup_superseded" })
       }
     }),
   )
