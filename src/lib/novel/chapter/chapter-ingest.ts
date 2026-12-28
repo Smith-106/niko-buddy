@@ -45,6 +45,8 @@ import {
   cleanupSupersededEntityFiles,
   preserveManualCharacterOverlay,
   preserveManualForeshadowingOverlay,
+  preserveManualResourceLedgerOverlay,
+  preserveManualSubplotOverlay,
   registryAliasMaps,
   storeEntry,
   syncFoldProjectionIds,
@@ -689,12 +691,14 @@ const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
     applyToStore: (store, snapshot, ctx) =>
       applyResourceLedgerToStore(store, snapshot, registryAliasMaps(ctx, snapshot), ctx),
     save: saveResourceLedger,
+    preserveManualOverlay: preserveManualResourceLedgerOverlay,
   }),
   subplot_board: storeEntry("subplot-board.json", {
     load: loadSubplotBoard,
     createEmpty: (ctx) => createEmptySubplotBoardStore(ctx.now),
     applyToStore: (store, snapshot, ctx) => applySubplotChangesToStore(store, snapshot, ctx),
     save: saveSubplotBoard,
+    preserveManualOverlay: preserveManualSubplotOverlay,
   }),
   encounter_matrix: storeEntry("encounter-matrix.json", {
     load: loadEncounterMatrix,

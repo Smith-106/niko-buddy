@@ -78,7 +78,7 @@ export async function computeTruthFoldDrift(
       const live = await entry.load!(projectPath)
       const baseReplay = entry.foldFromSnapshot!(snapshots, foldCtx)
       const effectiveReplay = entry.preserveManualOverlay
-        ? entry.preserveManualOverlay(live, baseReplay)
+        ? entry.preserveManualOverlay(live, baseReplay, snapshots, foldCtx)
         : baseReplay
       const replay = applyStoreArrayFieldCaps(file, effectiveReplay)
       const [liveHash, replayHash] = await Promise.all([truthStoreHash(live), truthStoreHash(replay)])

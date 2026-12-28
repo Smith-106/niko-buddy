@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 8567,
-  "loc": 527254
+  "edges": 8570,
+  "loc": 527414
  },
  "modules": [
   {
@@ -17049,7 +17049,7 @@
   {
    "p": "src/lib/novel/chapter/accept-draft-training-rules.ts",
    "s": 6,
-   "l": 659,
+   "l": 660,
    "r": true,
    "o": false,
    "x": false,
@@ -17339,7 +17339,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest-fold-registry.ts",
    "s": 8,
-   "l": 559,
+   "l": 703,
    "r": true,
    "o": false,
    "x": false,
@@ -17350,6 +17350,7 @@
     868,
     898,
     903,
+    904,
     906,
     907,
     913,
@@ -17360,8 +17361,10 @@
     1173,
     1199,
     1200,
+    1208,
     1211,
     1267,
+    1297,
     1305,
     1434,
     1502,
@@ -17579,7 +17582,7 @@
   {
    "p": "src/lib/novel/chapter/chapter-ingest.ts",
    "s": 8,
-   "l": 839,
+   "l": 843,
    "r": true,
    "o": false,
    "x": false,
@@ -22907,7 +22910,7 @@
   {
    "p": "src/lib/novel/memory/resource-ledger.ts",
    "s": 9,
-   "l": 265,
+   "l": 269,
    "r": true,
    "o": false,
    "x": false,
@@ -24392,7 +24395,7 @@
   {
    "p": "src/lib/novel/projection-status-ledger.ts",
    "s": 8,
-   "l": 775,
+   "l": 782,
    "r": true,
    "o": false,
    "x": false,
@@ -26612,7 +26615,7 @@
   {
    "p": "src/lib/project-store-model-slots.ts",
    "s": 18,
-   "l": 44,
+   "l": 98,
    "r": true,
    "o": false,
    "x": false,
@@ -26624,7 +26627,7 @@
   {
    "p": "src/lib/project-store.ts",
    "s": 18,
-   "l": 1223,
+   "l": 1169,
    "r": true,
    "o": false,
    "x": false,

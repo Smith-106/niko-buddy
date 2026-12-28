@@ -64,6 +64,9 @@ import { mayEnterFoldReplay } from "../kernel/projection-self-heal"
 import { loadValidMemorySnapshots } from "./chapter-ingest-history"
 import type { CharacterState, CharacterStateStore } from "../character/character-state"
 import type { Foreshadowing, ForeshadowingStore } from "../planning/foreshadowing-tracker"
+import type { ResourceEntry, ResourceLedgerStore, ResourceTransfer } from "../memory/resource-ledger"
+import type { Subplot, SubplotBoardStore } from "../planning/subplot-board"
+import { applySubplotChangesToStore } from "./chapter-ingest-store-apply"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 // ── writeStructuredMemoryDocuments ──
@@ -330,6 +333,138 @@ export function preserveManualCharacterOverlay(
   return { ...replayed, characters: merged }
 }
 
+function cloneSubplot(item: Subplot): Subplot {
+  return {
+    ...item,
+    relatedCharacters: [...item.relatedCharacters],
+    progress: [...item.progress],
+  }
+}
+
+/**
+ * 保留 live `subplot-board.json` 中人工/MCP 维护的全部支线条目（Issue #66）。
+ *
+ * `applySubplotChangesToStore` 仅更新已存在支线的回收/废弃状态，从不凭空新建支线；
+ * 因此重建与 drift 重放必须以 live 支线为底盘，再幂等折叠 committed snapshots，
+ * 既避免重建清零用户/MCP 支线，又能自愈历史漏落盘的回收/废弃事件且不产生假漂移。
+ */
+export function preserveManualSubplotOverlay(
+  live: SubplotBoardStore | null,
+  replayed: SubplotBoardStore,
+  snapshots?: readonly ChapterSnapshot[],
+  ctx?: ProjectionFoldContext,
+): SubplotBoardStore {
+  if (!live || !Array.isArray(live.items) || live.items.length === 0) return replayed
+  const items: Subplot[] = live.items.map(cloneSubplot)
+  const seenIds = new Set(items.map((item) => item.id))
+  const seenTitles = new Set(items.map((item) => item.title.trim()).filter(Boolean))
+  for (const replayedItem of replayed.items) {
+    const titleKey = replayedItem.title.trim()
+    if (seenIds.has(replayedItem.id) || (titleKey && seenTitles.has(titleKey))) continue
+    items.push(cloneSubplot(replayedItem))
+  }
+  const board: SubplotBoardStore = { items, lastUpdated: replayed.lastUpdated }
+  if (snapshots && snapshots.length > 0) {
+    const foldCtx: ProjectionFoldContext = ctx ?? { now: replayed.lastUpdated }
+    for (const snapshot of snapshots) {
+      applySubplotChangesToStore(board, snapshot, foldCtx)
+    }
+  }
+  return board
+}
+
+function hasManualResourceTransferDetail(tr: ResourceTransfer): boolean {
+  return (
+    tr.kind !== undefined
+    || tr.delta !== undefined
+    || tr.stockBalance !== undefined
+    || Boolean(tr.evidence?.trim())
+    || Boolean(tr.unit?.trim())
+  )
+}
+
+function isManualOrMcpResourceEntry(entry: ResourceEntry): boolean {
+  if (entry.source === "manual" || entry.source === "mcp") return true
+  if (entry.source === "snapshot") return false
+  return Boolean(
+    entry.canonicalKey?.trim()
+    || (entry.aliases && entry.aliases.length > 0)
+    || (entry.chapterBalances && Object.keys(entry.chapterBalances).length > 0)
+    || entry.unit?.trim()
+    || entry.currentBalance !== undefined
+    || entry.lastAuditedChapter !== undefined
+    || entry.transferHistory.some(hasManualResourceTransferDetail),
+  )
+}
+
+function dedupeResourceTransfers(transfers: readonly ResourceTransfer[]): ResourceTransfer[] {
+  const seen = new Set<string>()
+  const merged: ResourceTransfer[] = []
+  for (const tr of transfers) {
+    const sig = `${tr.fromChapter}|${tr.fromHolder}|${tr.toHolder}|${tr.kind ?? ""}|${tr.delta ?? ""}|${tr.stockBalance ?? ""}|${tr.unit ?? ""}`
+    if (seen.has(sig)) continue
+    seen.add(sig)
+    merged.push({ ...tr })
+  }
+  return merged.sort((a, b) => a.fromChapter - b.fromChapter)
+}
+
+function latestResourceChapter(entry: ResourceEntry): number {
+  let maxCh = entry.lastAuditedChapter ?? entry.acquiredChapter
+  for (const tr of entry.transferHistory) {
+    if (tr.fromChapter > maxCh) maxCh = tr.fromChapter
+  }
+  return maxCh
+}
+
+function mergeResourceEntryWithManual(live: ResourceEntry, replayed: ResourceEntry): ResourceEntry {
+  const transferHistory = dedupeResourceTransfers([...live.transferHistory, ...replayed.transferHistory])
+  const preferReplayHolder =
+    latestResourceChapter(replayed) > latestResourceChapter(live) && Boolean(replayed.currentHolder.trim())
+  return {
+    ...replayed,
+    ...live,
+    currentHolder: preferReplayHolder ? replayed.currentHolder : live.currentHolder,
+    acquiredChapter: Math.min(live.acquiredChapter, replayed.acquiredChapter),
+    transferHistory,
+  }
+}
+
+/**
+ * 保留 live `resource-ledger.json` 中人工/MCP 维护的资源台账条目与结余元数据（Issue #66 同类孪生防护），
+ * 同时合入快照重放推导的归属转移历史并保持 live 原序。
+ */
+export function preserveManualResourceLedgerOverlay(
+  live: ResourceLedgerStore | null,
+  replayed: ResourceLedgerStore,
+): ResourceLedgerStore {
+  if (!live || !Array.isArray(live.entries) || live.entries.length === 0) return replayed
+  const replayByItem = new Map<string, ResourceEntry>()
+  for (const entry of replayed.entries) {
+    replayByItem.set(entry.item.trim(), entry)
+  }
+  const consumedItems = new Set<string>()
+  const merged: ResourceEntry[] = []
+  for (const liveEntry of live.entries) {
+    const itemKey = liveEntry.item.trim()
+    const matched = replayByItem.get(itemKey)
+    if (matched) {
+      consumedItems.add(itemKey)
+      merged.push(
+        isManualOrMcpResourceEntry(liveEntry)
+          ? mergeResourceEntryWithManual(liveEntry, matched)
+          : matched,
+      )
+    } else if (isManualOrMcpResourceEntry(liveEntry)) {
+      merged.push(liveEntry)
+    }
+  }
+  for (const entry of replayed.entries) {
+    if (!consumedItems.has(entry.item.trim())) merged.push(entry)
+  }
+  return { ...replayed, entries: merged }
+}
+
 // ── storeEntry ──
 export function storeEntry<S>(
   file: string,
@@ -341,8 +476,13 @@ export function storeEntry<S>(
     shouldApply?: (snapshot: ChapterSnapshot) => boolean
     /** sync 直写标记（P2-IMP-14）：注册表派生 sync 直写子集的唯一真源。 */
     syncDirectWrite?: boolean
-    /** 人工/MCP 叠加层保留钩子（Issue #51）。 */
-    preserveManualOverlay?: (live: S | null, replayed: S) => S
+    /** 人工/MCP 叠加层保留钩子（Issue #51 / #66）。 */
+    preserveManualOverlay?: (
+      live: S | null,
+      replayed: S,
+      snapshots?: readonly ChapterSnapshot[],
+      ctx?: ProjectionFoldContext,
+    ) => S
   },
 ): ProjectionRegistryEntry {
   return {
@@ -359,8 +499,12 @@ export function storeEntry<S>(
     ...(impl.syncDirectWrite ? { syncDirectWrite: true as const } : {}),
     ...(impl.preserveManualOverlay
       ? {
-          preserveManualOverlay: (live: unknown, replayed: unknown) =>
-            impl.preserveManualOverlay!(live as S | null, replayed as S),
+          preserveManualOverlay: (
+            live: unknown,
+            replayed: unknown,
+            snapshots?: readonly ChapterSnapshot[],
+            ctx?: ProjectionFoldContext,
+          ) => impl.preserveManualOverlay!(live as S | null, replayed as S, snapshots, ctx),
         }
       : {}),
   }
@@ -385,7 +529,7 @@ export async function rebuildRegistryProjections(
         if (entry.preserveManualOverlay && entry.load) {
           try {
             const live = await entry.load(pp)
-            nextStore = entry.preserveManualOverlay(live, replayed)
+            nextStore = entry.preserveManualOverlay(live, replayed, snapshots, ctx)
           } catch (err) {
             logger.warn("Chapter Ingest", `preserveManualOverlay load failed for ${id}, falling back to pure replay`, {
               error: toErrorMessage(err),

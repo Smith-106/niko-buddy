@@ -53,9 +53,13 @@ export interface ResourceChapterBalanceSnapshot {
   notes?: string
 }
 
+export type ResourceEntrySource = "manual" | "mcp" | "snapshot"
+
 export interface ResourceEntry {
   /** Item name (canonical, as surfaced in snapshot.items / ItemDetail). */
   item: string
+  /** 条目来源（Issue #66）：区分人工/MCP 维护与快照折叠，防止重建投影时清空人工/MCP 资源台账。 */
+  source?: ResourceEntrySource
   /** Wave A additive: 唯一归并主键（消除同物异名分裂重复行）。 */
   canonicalKey?: string
   /** Wave A additive: 归并过的别名集合。 */

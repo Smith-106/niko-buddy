@@ -165,6 +165,7 @@ import {
   deleteChapterSnapshots,
   ingestChapter,
   rebuildDerivedMemoryFromSnapshots,
+  rebuildRegistryProjections,
   selfHealFailedProjections,
   type ChapterSnapshot,
 } from "../chapter/chapter-ingest"
@@ -187,8 +188,8 @@ import { appendMeetingEdge, createEmptyEncounterMatrixStore, foldMeetingEdges } 
 import { createEmptyChapterSummariesStore, foldChapterSummary, upsertChapterSummary } from "../chapter/chapter-summaries"
 import { appendParticleEntry, createEmptyParticleLedgerStore, foldParticleEntries } from "../memory/particle-ledger"
 import { createEmptyEmotionalArcStore } from "../planning/emotional-arcs"
-import { createEmptyResourceLedgerStore } from "../memory/resource-ledger"
-import { createEmptySubplotBoardStore } from "../planning/subplot-board"
+import { createEmptyResourceLedgerStore, saveResourceLedger } from "../memory/resource-ledger"
+import { createEmptySubplotBoardStore, saveSubplotBoard } from "../planning/subplot-board"
 
 const PROJECT = "P"
 const NOW = "2026-09-06T00:00:00.000Z"
@@ -827,5 +828,107 @@ describe("R2-M02 / R2-M03 / R2-M05 / R2-M09 / R2-M11 集成回归守卫", () => 
     // 坏 JSON → 上抛 SyntaxError
     files.set(`${PROJECT}/.novel/snapshots/001.snapshot.json`, "{corrupted-json")
     await expect(readCurrentSnapshot(PROJECT, 1)).rejects.toThrow(SyntaxError)
+  })
+
+  it("Issue #66: rebuildRegistryProjections(subplot_board) 完整保留人工/MCP 支线并幂等叠加快照回收事件，且零漂移误报", async () => {
+    const files = makeFileMap()
+    installFs(files)
+
+    await saveSubplotBoard(PROJECT, {
+      items: [
+        {
+          id: "sp-manual-1",
+          title: "黑市丹方暗线",
+          status: "active",
+          startChapter: 1,
+          relatedCharacters: ["甲"],
+          summary: "追查流落黑市的古丹方来源",
+          progress: ["第1章拿到半张残页"],
+          notes: "MCP subplot.upsert 维护",
+          lastSeenChapter: 1,
+        },
+        {
+          id: "sp-manual-2",
+          title: "玉佩身世线",
+          status: "active",
+          startChapter: 1,
+          relatedCharacters: ["甲", "乙"],
+          summary: "追查玉佩来历",
+          progress: [],
+          notes: "UI 手动维护",
+        },
+      ],
+      lastUpdated: NOW,
+    })
+
+    // 场景 1：对不含支线新建/回收事件的快照序列运行 subplot_board 重建，既有 2 条支线不得被清空
+    await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["subplot_board"]))
+    const afterPlainRebuild = JSON.parse(files.get(`${PROJECT}/.novel/subplot-board.json`) ?? "{}") as {
+      items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number }>
+    }
+    expect(afterPlainRebuild.items.map((s) => s.id)).toEqual(["sp-manual-1", "sp-manual-2"])
+    expect(afterPlainRebuild.items.every((s) => s.status === "active")).toBe(true)
+
+    // 漂移检查：人工/MCP 支线不应触发 subplot-board.json 误报漂移
+    const driftClean = await computeTruthFoldDrift(PROJECT, NOW)
+    const subplotDriftClean = driftClean.find((d) => d.file === "subplot-board.json")
+    expect(subplotDriftClean?.drifted).toBe(false)
+
+    // 场景 2：第 2 章快照包含「回收伏笔：玉佩身世线」，重建后保留全部支线并将目标支线推进为 resolved
+    const snap2: ChapterSnapshot = {
+      ...SNAPSHOT1,
+      chapterId: "ch-2",
+      chapterNumber: 2,
+      foreshadowingChanges: ["回收伏笔：玉佩身世线-身世水落石出"],
+    }
+    files.set(`${PROJECT}/.novel/snapshots/002.snapshot.json`, JSON.stringify(snap2))
+    await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["subplot_board"]))
+    const afterResolveRebuild = JSON.parse(files.get(`${PROJECT}/.novel/subplot-board.json`) ?? "{}") as {
+      items: Array<{ id: string; title: string; status: string; targetResolutionChapter?: number; resolvedChapter?: number }>
+    }
+    expect(afterResolveRebuild.items.map((s) => s.id)).toEqual(["sp-manual-1", "sp-manual-2"])
+    expect(afterResolveRebuild.items[0]?.status).toBe("active")
+    expect(afterResolveRebuild.items[1]?.status).toBe("resolved")
+    expect(afterResolveRebuild.items[1]?.targetResolutionChapter).toBe(2)
+    expect(afterResolveRebuild.items[1]?.resolvedChapter).toBe(2)
+  })
+
+  it("Issue #66 同类防护: rebuildRegistryProjections(resource_ledger) 保留人工/MCP 资源台账条目与结余且不误报漂移", async () => {
+    const files = makeFileMap()
+    installFs(files)
+
+    await saveResourceLedger(PROJECT, {
+      entries: [
+        {
+          item: "下品灵石",
+          canonicalKey: "下品灵石",
+          currentHolder: "甲",
+          acquiredChapter: 1,
+          unit: "枚",
+          currentBalance: 120,
+          lastAuditedChapter: 1,
+          chapterBalances: {
+            "1": { chapterNumber: 1, balance: 120, holder: "甲", unit: "枚" },
+          },
+          transferHistory: [
+            { fromChapter: 1, fromHolder: "", toHolder: "甲", kind: "stock", stockBalance: 120, unit: "枚" },
+          ],
+        },
+      ],
+      lastUpdated: NOW,
+    })
+
+    await rebuildRegistryProjections(PROJECT, { now: NOW }, new Set(["resource_ledger"]))
+    const afterRebuild = JSON.parse(files.get(`${PROJECT}/.novel/resource-ledger.json`) ?? "{}") as {
+      entries: Array<{ item: string; currentBalance?: number; unit?: string }>
+    }
+    const spiritStone = afterRebuild.entries.find((e) => e.item === "下品灵石")
+    expect(spiritStone).toBeDefined()
+    expect(spiritStone?.currentBalance).toBe(120)
+    expect(spiritStone?.unit).toBe("枚")
+
+    const drift = await computeTruthFoldDrift(PROJECT, NOW)
+    const resourceDrift = drift.find((d) => d.file === "resource-ledger.json")
+    expect(resourceDrift?.drifted).toBe(false)
   })
 })

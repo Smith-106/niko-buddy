@@ -313,10 +313,17 @@ export interface ProjectionRegistryEntry {
   /** 全量重放：从空 store 沿 committed snapshot 序列 fold（rebuild / drift 重放路径）。 */
   readonly foldFromSnapshot?: (snapshots: ChapterSnapshot[], ctx: ProjectionFoldContext) => unknown
   /**
-   * 人工/MCP 叠加层保留钩子（Issue #51）：在全量重放重建与 drift 比对时，
+   * 人工/MCP 叠加层保留钩子（Issue #51 / #66）：在全量重放重建与 drift 比对时，
    * 将盘上 live store 中由人工/MCP 创建的条目与快照重放结果安全合并，避免重建清零。
+   * 可选传入 committed `snapshots` 与 `ctx`，便于仅做增量变更的投影（如 `subplot_board`）
+   * 以 live 人工条目为底盘重放快照事件。
    */
-  readonly preserveManualOverlay?: (live: unknown, replayed: unknown) => unknown
+  readonly preserveManualOverlay?: (
+    live: unknown,
+    replayed: unknown,
+    snapshots?: readonly ChapterSnapshot[],
+    ctx?: ProjectionFoldContext,
+  ) => unknown
   /** 写盘。 */
   readonly save?: (projectPath: string, store: unknown) => Promise<void>
   /** 非 store 型投影的确定性重建钩子（如 summary_structured_memory → 结构化记忆文档）。 */

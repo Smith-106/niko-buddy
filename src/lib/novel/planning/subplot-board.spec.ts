@@ -205,4 +205,10 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
     const keptTwo = retainSubplots([a, b, c], 2)
     expect(keptTwo.map((s) => s.id)).toEqual(["b", "c"])
   })
+
+  it("Issue #66: chapter-ingest 注册表中 subplot_board 与 resource_ledger 均挂载 preserveManualOverlay", () => {
+    const ingestSrc = readSource("../chapter/chapter-ingest.ts")
+    expect(ingestSrc).toMatch(/subplot_board:\s*storeEntry\([\s\S]*?preserveManualOverlay:\s*preserveManualSubplotOverlay/)
+    expect(ingestSrc).toMatch(/resource_ledger:\s*storeEntry\([\s\S]*?preserveManualOverlay:\s*preserveManualResourceLedgerOverlay/)
+  })
 })
