@@ -568,9 +568,10 @@ async function handleInspectCreativeHub(
   const chapterCount = chapterStats?.finalCount ?? 0
   const enabledStyle = styleStore.styles.find((s) => s.id === styleStore.enabledStyleId) ?? null
   const radarHealth = radarStore ? getMarketRadarHealth(radarStore) : null
+  const activeDraftCount = drafts.filter((d) => d.status !== "saved" && d.status !== "failed").length
   const recommendations: string[] = []
-  if (drafts.length > 0) {
-    recommendations.push(`当前有 ${drafts.length} 份待核对草稿，建议在章节库/审查中心先完成审阅采纳。`)
+  if (activeDraftCount > 0) {
+    recommendations.push(`当前有 ${activeDraftCount} 份待核对草稿，建议在章节库/审查中心先完成审阅采纳。`)
   }
   if (!enabledStyle && styleStore.styles.length > 0) {
     recommendations.push("项目已有文风预设但尚未启用，可通过 styleEngine 启用目标文风。")
@@ -582,7 +583,7 @@ async function handleInspectCreativeHub(
     ok: true,
     action: "inspect_creative_hub",
     chapterCount,
-    pendingDraftCount: drafts.length,
+    pendingDraftCount: activeDraftCount,
     stylePresetCount: styleStore.styles.length,
     enabledStyleName: enabledStyle?.name ?? null,
     marketSignalCount: radarStore?.signals.length ?? 0,

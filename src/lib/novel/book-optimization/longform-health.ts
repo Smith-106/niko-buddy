@@ -23,7 +23,9 @@ import type { ChapterDraft } from "../lifecycle-types"
 import {
   checkEmotionCircuitBreaker,
   getCircuitBreakerStatus,
+  loadEmotionBreakerRoleScope,
   loadEmotionLedger,
+  type EmotionCircuitBreakerOptions,
   type EmotionLedgerStore,
 } from "../planning/emotion-ledger"
 import { analyzeForeshadowingDebt } from "../planning/foreshadowing-debt"
@@ -42,6 +44,7 @@ export interface LongformHealthWarningDeps {
   loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
   loadSubplotBoard: (projectPath: string) => Promise<SubplotBoardStore>
   loadEmotionLedger: (projectPath: string) => Promise<EmotionLedgerStore>
+  loadEmotionBreakerScope?: (projectPath: string) => Promise<EmotionCircuitBreakerOptions>
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
   runContinuityPreflight: (
     projectPath: string,
@@ -124,12 +127,13 @@ export async function collectLongformHealthWarnings(
     loadStatus: loadNovelSessionStatus,
     loadSubplotBoard,
     loadEmotionLedger,
+    loadEmotionBreakerScope: loadEmotionBreakerRoleScope,
     listDrafts: listChapterDrafts,
     runContinuityPreflight: (pp, ch, opts) => runContinuityMechanicalPreflight(pp, ch, opts),
     ...depsOverrides,
   }
 
-  const [chaptersRes, foreshadowingRes, statusRes, subplotRes, emotionRes, draftsRes] = await Promise.all([
+  const [chaptersRes, foreshadowingRes, statusRes, subplotRes, emotionRes, draftsRes, breakerScopeRes] = await Promise.all([
     safeLoadSource(projectPath, "chapters", () => deps.listChapters(projectPath), []),
     safeLoadSource(projectPath, "foreshadowingTracker", () => deps.loadForeshadowing(projectPath), {
       items: [],
@@ -145,7 +149,16 @@ export async function collectLongformHealthWarnings(
       lastUpdated: "",
     }),
     safeLoadSource(projectPath, "chapterDrafts", () => deps.listDrafts(projectPath), []),
+    typeof deps.loadEmotionBreakerScope === "function"
+      ? safeLoadSource<EmotionCircuitBreakerOptions>(
+          projectPath,
+          "emotionBreakerScope",
+          () => deps.loadEmotionBreakerScope!(projectPath),
+          {},
+        )
+      : Promise.resolve({ value: {} as EmotionCircuitBreakerOptions, ok: true }),
   ])
+  const breakerScope = breakerScopeRes.value
 
   const effectiveCurrentChapter = computeEffectiveCurrentChapter(
     chaptersRes.value,
@@ -196,9 +209,19 @@ export async function collectLongformHealthWarnings(
     entries: Array.isArray(emotionRes.value.entries) ? emotionRes.value.entries : [],
     lastUpdated: emotionRes.value.lastUpdated ?? "",
   }
-  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, EMOTION_CB_THRESHOLD, effectiveCurrentChapter)
+  const breakerCheck = checkEmotionCircuitBreaker(
+    scopedLedger,
+    EMOTION_CB_THRESHOLD,
+    effectiveCurrentChapter,
+    breakerScope,
+  )
   if (breakerCheck.tripped) {
-    const breakerStatus = getCircuitBreakerStatus(scopedLedger, EMOTION_CB_THRESHOLD, effectiveCurrentChapter)
+    const breakerStatus = getCircuitBreakerStatus(
+      scopedLedger,
+      EMOTION_CB_THRESHOLD,
+      effectiveCurrentChapter,
+      breakerScope,
+    )
     warnings.push(`情绪账本已触发熔断：${breakerStatus.reason}`)
   }
 

@@ -73,6 +73,11 @@ import {
 } from "./main-control-steward-ops-bridge"
 import { persistNovelConfigPatch } from "../novel-config-persist"
 import { loadNovelSessionStatus } from "../novel-session-status"
+import { collectStatusDashboardExtras } from "./status-dashboard-extras"
+
+function isActiveChapterDraft(draft: { status?: string }): boolean {
+  return draft.status !== "saved" && draft.status !== "failed"
+}
 
 const MAINTENANCE_OPS_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardRiskTier>> =
   Object.freeze({
@@ -275,7 +280,7 @@ async function handleInspectWorkbenchOverview(pp: string): Promise<string> {
     finalChapterCount: chapterStats?.finalCount ?? 0,
     totalWords: chapterStats?.totalWords ?? 0,
     snapshotCount: snapshots.length,
-    pendingDraftCount: drafts.length,
+    pendingDraftCount: drafts.filter(isActiveChapterDraft).length,
     lifecycleStatus: status?.status ?? null,
     checkpointStage: status?.current_task?.checkpoint_stage ?? null,
     activeStewardJobs: activeJobs.map((j) => ({
@@ -302,6 +307,7 @@ async function handleInspectStatusDashboard(pp: string): Promise<string> {
   const openForeshadows = (foreshadows?.items ?? []).filter(
     (f) => f.status !== "resolved" && f.status !== "abandoned",
   )
+  const activeDrafts = drafts.filter(isActiveChapterDraft)
   const finalChapterCount = chapterStats?.finalCount ?? 0
   const readyStats = collectReadyDraftGapStats(drafts, status)
   const arcBeatCount = emotionalArcs?.beats?.length ?? 0
@@ -312,16 +318,21 @@ async function handleInspectStatusDashboard(pp: string): Promise<string> {
     arcBeatCount,
     maxReadyChapterNumber: readyStats.maxReadyChapterNumber,
   })
+  const { projectionHealth, longformAssets } = await collectStatusDashboardExtras(pp, arcBeatCount)
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_status_dashboard",
     finalChapterCount,
     totalWords: chapterStats?.totalWords ?? 0,
     snapshotCount: snapshots.length,
-    pendingDraftCount: drafts.length,
+    pendingDraftCount: activeDrafts.length,
+    totalDraftCount: drafts.length,
+    archivedDraftCount: Math.max(0, drafts.length - activeDrafts.length),
     readyDraftCount: readyStats.readyDraftCount,
     arcBeatCount,
     memoryGapWarning,
+    projectionHealth,
+    longformAssets,
     characterStateCount: charStates?.characters.length ?? 0,
     foreshadowTotal: foreshadows?.items.length ?? 0,
     foreshadowOpenCount: openForeshadows.length,
@@ -437,7 +448,7 @@ async function handleRunDiagnostics(pp: string, options: MaintenanceOpsRuntimeOp
     snapshotSummary: {
       finalChapterCount: chapterStats?.finalCount ?? 0,
       snapshotCount: snapshots.length,
-      pendingDraftCount: drafts.length,
+      pendingDraftCount: drafts.filter(isActiveChapterDraft).length,
     },
   })
   return formatMainControlMcpOutput(redactSecretFields({ ok: true, action: "run_diagnostics", bundle }))

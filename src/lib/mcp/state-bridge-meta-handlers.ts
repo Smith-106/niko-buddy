@@ -55,6 +55,12 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
         ))
     return runner(projectPath, params)
   },
+  "proposals-list": async (projectPath, params, deps) => {
+    const runner =
+      deps.proposalsList
+      ?? (async (pp, p) => (await import("./governance-tools")).runProposalsList(pp, p))
+    return runner(projectPath, params)
+  },
 }
 
 const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
@@ -96,6 +102,18 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
         }))
     return runner(projectPath, params)
   },
+  "draft-archive": async (projectPath, params, deps, fallbackListDrafts) => {
+    const listDrafts = deps.listDrafts ?? fallbackListDrafts
+    const runner =
+      deps.draftArchive
+      ?? (async (pp, p) =>
+        (await import("./governance-tools")).runDraftArchive(pp, p, {
+          listDrafts,
+          ...(deps.readDraft ? { readDraft: deps.readDraft } : {}),
+          listChapters: deps.listChapters,
+        }))
+    return runner(projectPath, params)
+  },
   "snapshot-commit": async (projectPath, params, deps) => {
     const runner =
       deps.snapshotCommit
@@ -109,6 +127,19 @@ const WRITE_META_HANDLERS: Record<string, MetaOpHandler> = {
     const runner =
       deps.entityUpsert
       ?? (async (pp, p) => (await import("./formal-commit-tools")).runEntityUpsert(pp, p))
+    return runner(projectPath, params)
+  },
+  "projection-rebuild-community-summary": async (projectPath, params, deps) => {
+    const runner =
+      deps.projectionRebuildCommunitySummary
+      ?? (async (pp, p) =>
+        (await import("./governance-tools")).runProjectionRebuildCommunitySummary(pp, p))
+    return runner(projectPath, params)
+  },
+  "proposals-resolve": async (projectPath, params, deps) => {
+    const runner =
+      deps.proposalsResolve
+      ?? (async (pp, p) => (await import("./governance-tools")).runProposalsResolve(pp, p))
     return runner(projectPath, params)
   },
   "bulk-seed-planning-graph": async (projectPath, params, deps) => {

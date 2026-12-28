@@ -47,11 +47,19 @@ export interface StateLedgerKpis {
 }
 
 export function isCharacterCurrentlyAlive(character: CharacterState): boolean {
-  return character.isAlive !== false && character.deathChapter == null
+  return character.isAlive === true || (character.isAlive !== false && character.deathChapter == null)
 }
 
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+}
+
+function stripGhostDeathChapter(state: CharacterState): CharacterState {
+  if (state.isAlive === true && state.deathChapter != null) {
+    const { deathChapter: _ghost, ...cleaned } = state
+    return cleaned
+  }
+  return state
 }
 
 function normalizeCharacterState(raw: unknown): CharacterState | null {
@@ -79,7 +87,7 @@ function normalizeCharacterState(raw: unknown): CharacterState | null {
       }
     : undefined
 
-  return {
+  const base = {
     ...(r as unknown as CharacterState),
     characterName,
     currentLocation: typeof r.currentLocation === "string" ? r.currentLocation : "",
@@ -95,6 +103,7 @@ function normalizeCharacterState(raw: unknown): CharacterState | null {
     lastUpdatedAt: typeof r.lastUpdatedAt === "string" ? r.lastUpdatedAt : "",
     ...(normalizedCult ? { cultivation: normalizedCult } : {}),
   }
+  return stripGhostDeathChapter(base)
 }
 
 export function normalizeCharacterStateStore(raw: unknown): CharacterStateStore {

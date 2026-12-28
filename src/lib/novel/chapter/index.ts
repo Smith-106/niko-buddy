@@ -34,7 +34,7 @@ export { resolveChapterLengthSpec } from "./deep-chapter-prompts"
 export type { ChapterLengthSpec } from "./deep-chapter-prompts"
 export { acceptChapterDraft, acceptChapterDraftWithLifecycle, archiveStaleChapterDrafts, beginDraftConfirmation, cancelDraftConfirmation, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, markChapterDraftSaved, markChapterDraftSaving, readChapterDraftById, readDraftChapterNumber, recordDraftAdoptionGate, recoverInterruptedDrafts, resolveChapterDraftAdoptionTarget, writeDraft } from "./draft-manager"
 export type { ArchiveStaleDraftsOptions, ArchiveStaleDraftsReport, DraftManagerDeps, InterruptedDraftRecoveryReport } from "./draft-manager"
-export { classifyStaleChapterDrafts } from "./stale-draft-archive"
+export { appendStaleDraftArchiveAuditLog, classifyStaleChapterDrafts } from "./stale-draft-archive"
 export type { ArchiveStaleDraftAuditRecord, ClassifyStaleDraftsOptions, StaleDraftArchiveReason, StaleDraftClassificationItem, StaleDraftClassificationResult } from "./stale-draft-archive"
 export { commitAcceptedDeepChapterDraft, buildManagedChapterDocument, finalizeAcceptedChapter, readManagedChapterForWrite } from "./formal-writeback"
 export type { CommitAcceptedDeepChapterDraftInput, FinalizeAcceptedChapterInput } from "./formal-writeback"
@@ -97,3 +97,14 @@ export type {
   BatchAcceptReadyDraftsInput,
   BatchAcceptSummary,
 } from "./batch-accept-ready-drafts"
+export {
+  listPostAcceptProposals,
+  resolvePostAcceptProposals,
+} from "./accept-draft-with-ingest"
+export type {
+  PostAcceptProposalEntry,
+  PostAcceptProposalListResult,
+  PostAcceptProposalSummary,
+  ResolvePostAcceptProposalsInput,
+  ResolvePostAcceptProposalsResult,
+} from "./accept-draft-with-ingest"

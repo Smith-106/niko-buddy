@@ -299,6 +299,28 @@ fn blocked_l9_and_staging_guidance(
                 "draft.accept requires Full scope and a writing profile.",
             ),
         }),
+        "draft.archive" => Some(match profile {
+            ToolProfile::Reviewer => (
+                &["draft.list", "draft.read", "audit.longform_health"],
+                "Draft archiving is disabled in the read-only reviewer profile. Inspect drafts via draft.list/draft.read and hand off archiving to writer-sub.",
+            ),
+            ToolProfile::Architect => (
+                &["draft.list", "audit.longform_health", "ops.status_dashboard"],
+                "Draft archiving is hidden in the architect profile. Switch to writer-sub to archive obsolete chapter drafts.",
+            ),
+            _ => (
+                &["draft.list"],
+                "draft.archive requires Project scope and writer-sub.",
+            ),
+        }),
+        "projection.rebuild_community_summary" => Some((
+            &["ops.status_dashboard", "canon.query", "audit.longform_health"],
+            "Community summary projection rebuild is disabled in the read-only reviewer profile. Inspect projectionHealth via ops.status_dashboard and hand off rebuilds to writer-sub or architect.",
+        )),
+        "proposals.resolve" => Some((
+            &["proposals.list", "ops.status_dashboard", "review.follow_up_queue"],
+            "Resolving or pruning post-accept proposals is disabled in the read-only reviewer profile. Inspect pending proposals via proposals.list and hand off mutations to writer-sub or architect.",
+        )),
         "chapter.batch_import_verified" => Some(match profile {
             ToolProfile::Reviewer => (
                 &["chapter.list", "chapter.read", "gate.check_mechanical"],

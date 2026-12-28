@@ -97,6 +97,8 @@ export interface ModelResolverStoreSnapshot {
   providerConfigs?: ProviderConfigs
   defaultLlmModel?: string
   aiChatModel?: string
+  /** 可选全局级 novelConfig，用于当项目级模型槽位留空时执行三层槽位继承（Issue #64）。 */
+  globalNovelConfig?: Partial<NovelConfig>
 }
 
 export function resolveDefaultModel(baseConfig: LlmConfig, storeSnapshot?: ModelResolverStoreSnapshot): LlmConfig {
@@ -120,15 +122,23 @@ export function resolveNovelModel(
   taskType: NovelTaskType,
   storeSnapshot?: ModelResolverStoreSnapshot,
 ): LlmConfig {
+  const g = storeSnapshot?.globalNovelConfig
+  const slotOrGlobal = (
+    projectVal: string | undefined,
+    globalVal: string | undefined,
+  ): string => (projectVal?.trim() || globalVal?.trim() || "")
+
   const modelMap: Record<NovelTaskType, string> = {
     writing: "", // 写作模型已移除，始终使用 AI 会话当前模型
-    review: novelConfig.reviewModel?.trim() ?? "",
-    summary: novelConfig.summaryModel?.trim() ?? "",
-    extract: novelConfig.extractModel?.trim() ?? "",
-    lint: novelConfig.reviewModel?.trim() ?? "",
-    planner: novelConfig.plannerModel?.trim() ?? "",
-    polish: novelConfig.polishModel?.trim() ?? "",
-    canon_audit: novelConfig.canonAuditModel?.trim() || novelConfig.reviewModel?.trim() || "",
+    review: slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
+    summary: slotOrGlobal(novelConfig.summaryModel, g?.summaryModel),
+    extract: slotOrGlobal(novelConfig.extractModel, g?.extractModel),
+    lint: slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
+    planner: slotOrGlobal(novelConfig.plannerModel, g?.plannerModel),
+    polish: slotOrGlobal(novelConfig.polishModel, g?.polishModel),
+    canon_audit:
+      slotOrGlobal(novelConfig.canonAuditModel, g?.canonAuditModel)
+      || slotOrGlobal(novelConfig.reviewModel, g?.reviewModel),
   }
 
   const { providerConfigs, defaultLlmModel, aiChatModel } = storeSnapshot

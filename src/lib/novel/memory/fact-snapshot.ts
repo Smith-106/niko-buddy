@@ -191,6 +191,14 @@ const CHARACTER_SEVERITY_LEVELS: Record<string, number> = {
   "已死": 0,
 }
 
+const CHARACTER_CRITICAL_MUTATION_RE =
+  /(?:重伤|濒死|死亡|已死|阵亡|身亡|毙命|陨落|失踪|被俘|俘虏|昏迷|瘫痪|废功|断臂|断腿)/u
+const CHARACTER_DEAD_STATE_RE = /(?:^|[，,；;、\s])(?:死亡|已死|阵亡|身亡|毙命|陨落|病逝)(?:$|[，,；;、\s。！])/u
+const CHARACTER_ALIVE_ACTIVE_RE = /(?:存活|活跃|现身|归来|脱困|健康|正常行动|巡逻|参战)/u
+const CHARACTER_RESURRECTION_RE = /(?:复活|重生|复生|假死|诈死|起死回生|夺舍)/u
+const CHARACTER_TRANSITION_SUPPORT_RE =
+  /(?:受伤|重伤|遇袭|伏击|中毒|战败|救治|治疗|失踪|被俘|俘虏|昏迷|杀|斩|死|陨落|自爆|坠崖|逃|脱困|复活|重生|苏醒|击伤|打伤|落败|围攻)/u
+
 const ITEM_GIVE_KEYWORDS = ["给", "交给", "夺取", "失去"] as const
 const ITEM_TAKE_KEYWORDS = ["获得", "拿到", "拾取"] as const
 const ORG_PREV_KEYWORDS = ["易主", "夺权", "换帅", "推翻"] as const
@@ -243,16 +251,46 @@ function checkCharacterJump(
     }
 
     if (prevState !== currState) {
-      results.push({
-        severity: "medium",
-        type: "character_jump",
-        message: `角色"${name}"状态从"${prevState}"变为"${currState}"，需要确认是否有对应事件支撑`,
-        evidenceA: `第${prev.chapterNumber}章：${name}=${prevState}`,
-        evidenceB: `第${curr.chapterNumber}章：${name}=${currState}`,
-        chapters: [prev.chapterNumber, curr.chapterNumber],
-        confidence: 0.7,
-        suggestion: "请确认该状态变化是否合理，若合理可忽略。",
-      })
+      // #60：死后无复活事件直接恢复存活活跃 → 阻断
+      const combinedContext = `${prev.events.join(" ")} ${curr.events.join(" ")} ${currState}`
+      if (
+        CHARACTER_DEAD_STATE_RE.test(prevState)
+        && CHARACTER_ALIVE_ACTIVE_RE.test(currState)
+        && !CHARACTER_RESURRECTION_RE.test(combinedContext)
+      ) {
+        results.push({
+          severity: "blocking",
+          type: "character_jump",
+          message: `角色"${name}"上一章已死亡，本章却出现存活/活跃状态且缺少复活过渡事件`,
+          evidenceA: `第${prev.chapterNumber}章：${name}=${prevState}`,
+          evidenceB: `第${curr.chapterNumber}章：${name}=${currState}`,
+          chapters: [prev.chapterNumber, curr.chapterNumber],
+          confidence: 0.95,
+          suggestion: `请在第${prev.chapterNumber}章到第${curr.chapterNumber}章之间补充复活/假死交代，或修正角色状态。`,
+        })
+        continue
+      }
+
+      // #60：仅当新状态突然出现明确伤亡/失踪/被俘/重伤/昏迷突变且缺少过渡事件支撑时才触发 medium；
+      // 常规自然语言剧情进度描述（如道行增长、情绪波动、行动推进）不再因字符串变化误报。
+      const currCriticalMatch = currState.match(CHARACTER_CRITICAL_MUTATION_RE)
+      const prevHasSameCritical = currCriticalMatch ? prevState.includes(currCriticalMatch[0]) : false
+      const eventsText = `${prev.events.join(" ")} ${curr.events.join(" ")}`
+      const hasEventSupport =
+        CHARACTER_TRANSITION_SUPPORT_RE.test(eventsText)
+        && (eventsText.includes(name) || currState.length >= 16 && CHARACTER_TRANSITION_SUPPORT_RE.test(currState))
+      if (currCriticalMatch && !prevHasSameCritical && !hasEventSupport) {
+        results.push({
+          severity: "medium",
+          type: "character_jump",
+          message: `角色"${name}"状态突变出现"${currCriticalMatch[0]}"，但缺少对应过渡事件支撑`,
+          evidenceA: `第${prev.chapterNumber}章：${name}=${prevState}`,
+          evidenceB: `第${curr.chapterNumber}章：${name}=${currState}`,
+          chapters: [prev.chapterNumber, curr.chapterNumber],
+          confidence: 0.75,
+          suggestion: "请确认该关键状态变化是否有对应事件支撑，若合理可忽略。",
+        })
+      }
     }
   }
 

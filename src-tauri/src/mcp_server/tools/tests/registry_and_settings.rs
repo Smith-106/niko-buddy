@@ -145,6 +145,10 @@ fn registry_contains_expected_tools() {
             "canon.supersede_edges",
             "bulk.seed_planning_graph",
             "chapter.batch_import_verified",
+            "draft.archive",
+            "projection.rebuild_community_summary",
+            "proposals.list",
+            "proposals.resolve",
         ]
     );
 }
@@ -705,6 +709,9 @@ fn only_settings_set_is_write_like_and_it_declares_write_scope() {
             "canon.supersede_edges",
             "bulk.seed_planning_graph",
             "chapter.batch_import_verified",
+            "draft.archive",
+            "projection.rebuild_community_summary",
+            "proposals.resolve",
         ]
     );
     assert_eq!(

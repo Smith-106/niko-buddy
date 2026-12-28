@@ -279,6 +279,7 @@ async function handleInspectFollowUpQueue(pp: string): Promise<string> {
       }
     : null
 
+  const activeDrafts = drafts.filter((d) => d.status !== "saved" && d.status !== "failed")
   return formatMainControlMcpOutput({
     ok: true,
     action: "inspect_follow_up_queue",
@@ -288,8 +289,9 @@ async function handleInspectFollowUpQueue(pp: string): Promise<string> {
     latestGateRun: latestGate,
     blockingGateCount: blockingGates.length,
     blockingGates,
-    pendingDraftCount: drafts.length,
-    pendingDrafts: drafts.slice(0, 20).map((d) => ({
+    pendingDraftCount: activeDrafts.length,
+    totalDraftCount: drafts.length,
+    pendingDrafts: activeDrafts.slice(0, 20).map((d) => ({
       id: d.id,
       chapterName: d.chapterName,
       status: d.status,
@@ -303,10 +305,20 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
   const chaptersFilter = Array.isArray(params.chapters)
     ? params.chapters.filter((n): n is number => typeof n === "number" && Number.isFinite(n))
     : undefined
-  const [snapshotScan, finalChapterScan] = await Promise.all([
+  const [snapshotScan, finalChapterScan, characterStates] = await Promise.all([
     scanSnapshotBackfill(pp, chaptersFilter ? { chapters: chaptersFilter } : {}),
     scanFinalChapterBackfill(pp),
+    stewardCatchFallback(LOG_SCOPE, "读取角色状态", loadCharacterStates(pp), null),
   ])
+  const ghostDeathChapterWarnings = (characterStates?.characters ?? [])
+    .filter((c) => c.isAlive === true && c.deathChapter != null)
+    .map((c) => ({
+      characterName: c.characterName,
+      isAlive: c.isAlive,
+      deathChapter: c.deathChapter,
+      reason: "ghost_death_chapter",
+      message: `角色「${c.characterName}」当前标记为存活（isAlive=true），但仍残留 deathChapter=${c.deathChapter}，建议保存刷新或重新提交快照以清除幽灵死亡标记。`,
+    }))
   let batchDraftSummary: Record<string, unknown> | null = null
   try {
     const artifact = await loadBatchDraftArtifact(pp)
@@ -360,6 +372,8 @@ async function handleInspectMemoryLint(pp: string, params: Record<string, unknow
     finalChaptersPending: finalChapterSplit.blocking.slice(0, 30),
     finalChaptersAdvisoryCount: finalChapterSplit.advisories.length,
     finalChaptersAdvisories: finalChapterSplit.advisories.slice(0, 30),
+    ghostDeathChapterWarningCount: ghostDeathChapterWarnings.length,
+    ghostDeathChapterWarnings: ghostDeathChapterWarnings.slice(0, 30),
     batchDraftArtifact: batchDraftSummary,
   })
 }

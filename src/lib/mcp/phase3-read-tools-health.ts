@@ -18,6 +18,7 @@ import {
   checkEmotionCircuitBreaker,
   getCircuitBreakerStatus,
   getTopEmotionalDebt,
+  type EmotionCircuitBreakerOptions,
   type EmotionLedgerEntry,
   type EmotionLedgerStore,
   type EmotionalArcBeat,
@@ -40,6 +41,7 @@ import {
   type ForeshadowingStore,
 } from "@/lib/novel/memory"
 import type { NovelReviewResult } from "@/lib/novel/review"
+import { logger } from "@/lib/utils"
 import {
   assertObjectParams,
   errorMessageOf,
@@ -133,6 +135,7 @@ export interface EmotionHealthSummary {
   breakerStatus: "tripped" | "armed" | "open"
   breakerTripped: boolean
   breakerReason: string
+  excludedBreakerCharacters?: string[]
   lowestNetValue: number | null
   topDebtCharacters: Array<{
     characterName: string
@@ -220,6 +223,7 @@ export interface AuditLongformHealthDeps {
   loadSubplotBoard: (projectPath: string) => Promise<SubplotBoardStore>
   loadEmotionLedger: (projectPath: string) => Promise<EmotionLedgerStore>
   loadEmotionalArcs: (projectPath: string) => Promise<EmotionalArcStore>
+  loadEmotionBreakerScope?: (projectPath: string) => Promise<EmotionCircuitBreakerOptions>
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
   listSnapshots?: (projectPath: string) => Promise<Array<{ chapterNumber: number }>>
@@ -360,6 +364,7 @@ export async function loadHealthSources(
     emotionLedger,
     emotionalArcs,
     drafts,
+    emotionBreakerScope,
   ] = await Promise.all([
     explicitCurrentChapter === undefined
       ? safeLoadSlot(0, "chapters", "scope", () => deps.listChapters(projectPath), [] as Array<{ name: string; path: string }>)
@@ -409,6 +414,15 @@ export async function loadHealthSources(
     wanted.has("drafts") || explicitCurrentChapter === undefined
       ? safeLoadSlot<ChapterDraft[]>(7, "chapterDrafts", "drafts", () => deps.listDrafts(projectPath), [])
       : Promise.resolve<ChapterDraft[]>([]),
+    wanted.has("emotion") && typeof deps.loadEmotionBreakerScope === "function"
+      ? deps.loadEmotionBreakerScope(projectPath).catch((err) => {
+          logger.warn("mcp:audit-longform-health", "emotion breaker scope fallback", {
+            projectPath,
+            error: errorMessageOf(err),
+          })
+          return {} as EmotionCircuitBreakerOptions
+        })
+      : Promise.resolve<EmotionCircuitBreakerOptions>({}),
   ])
   for (const list of slotDegraded) {
     if (list.length > 0) degradedSignals.push(...list)
@@ -428,11 +442,14 @@ export async function loadHealthSources(
     emotionLedger,
     emotionalArcs,
     drafts,
+    emotionBreakerScope,
   }
 }
 
 export function resolveHealthChapterWindow(
-  loaded: Awaited<ReturnType<typeof loadHealthSources>>,
+  loaded: Omit<Awaited<ReturnType<typeof loadHealthSources>>, "emotionBreakerScope"> & {
+    emotionBreakerScope?: EmotionCircuitBreakerOptions
+  },
   volume: number | undefined,
   chapterStart: number | undefined,
   chapterEnd: number | undefined,
@@ -667,6 +684,7 @@ export function collectEmotionHealth(
   includeDetails: boolean,
   buckets: HealthTriggerBuckets,
   effectiveCurrentChapter?: number,
+  breakerOptions?: EmotionCircuitBreakerOptions,
 ): EmotionHealthSummary {
   const rawEntries: EmotionLedgerEntry[] = Array.isArray(emotionLedger.entries) ? emotionLedger.entries : []
   const scopedEntries = hasWindowFilter
@@ -683,8 +701,23 @@ export function collectEmotionHealth(
   const rawBeats: EmotionalArcBeat[] = Array.isArray(emotionalArcs.beats) ? emotionalArcs.beats : []
   const scopedBeats = hasWindowFilter ? rawBeats.filter((b) => chapterInWindow(b.chapterNumber)) : rawBeats
 
-  const breakerStatus = getCircuitBreakerStatus(scopedLedger, emotionBreakerThreshold, effectiveCurrentChapter)
-  const breakerCheck = checkEmotionCircuitBreaker(scopedLedger, emotionBreakerThreshold, effectiveCurrentChapter)
+  const breakerStatus = getCircuitBreakerStatus(
+    scopedLedger,
+    emotionBreakerThreshold,
+    effectiveCurrentChapter,
+    breakerOptions,
+  )
+  const breakerCheck = checkEmotionCircuitBreaker(
+    scopedLedger,
+    emotionBreakerThreshold,
+    effectiveCurrentChapter,
+    breakerOptions,
+  )
+  const excludedBreakerCharacters = breakerOptions?.excludedCharacterNames
+    ? Array.from(breakerOptions.excludedCharacterNames).filter((name) =>
+        scopedEntries.some((entry) => entry.characterName.trim() === name.trim()),
+      )
+    : []
   const topDebt = getTopEmotionalDebt(scopedLedger, topK)
 
   if (breakerCheck.tripped) {
@@ -700,6 +733,7 @@ export function collectEmotionHealth(
     breakerStatus: breakerStatus.status,
     breakerTripped: breakerCheck.tripped,
     breakerReason: breakerStatus.reason,
+    ...(excludedBreakerCharacters.length > 0 ? { excludedBreakerCharacters } : {}),
     lowestNetValue: topDebt.length > 0 ? topDebt[0]!.netValue : null,
     topDebtCharacters: topDebt.map((e) => ({
       characterName: e.characterName,

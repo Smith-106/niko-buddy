@@ -38,6 +38,11 @@ import {
 } from "@/lib/credential-ref-helpers"
 import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
 import {
+  hasAnyEmptyNovelModelSlot,
+  inheritEmptyModelSlotsFromGlobal,
+  normalizeNovelBooleanAndStyleFields,
+} from "@/lib/project-store-model-slots"
+import {
   LAST_PROJECT_KEY,
   PROJECT_FILE_SYNC_KEY,
   PROJECT_NOVEL_CONFIG_KEY,
@@ -582,6 +587,28 @@ const NOVEL_CONFIG_KEY = "novelConfig"
 
 const NOVEL_CONFIG_FILE = ".niko-buddy/novel-config.json"
 
+/** 只读加载全局级 `novelConfig`（用于三层模型路由槽位回退，Issue #64）。 */
+export async function loadGlobalNovelConfig(): Promise<NovelConfig | null> {
+  try {
+    const store = await getStore()
+    return normalizeNovelConfig(await store.get<NovelConfig>(NOVEL_CONFIG_KEY), "全局配置")
+  } catch (err) {
+    logger.warn("ProjectStore", "loadGlobalNovelConfig failed", { error: toErrorMessage(err) })
+    return null
+  }
+}
+
+async function applyGlobalModelSlotFallback(config: NovelConfig): Promise<NovelConfig> {
+  if (!hasAnyEmptyNovelModelSlot(config)) return config
+  try {
+    const store = await getStore()
+    return inheritEmptyModelSlotsFromGlobal(config, await store.get<NovelConfig>(NOVEL_CONFIG_KEY))
+  } catch (err) {
+    logger.warn("ProjectStore", "applyGlobalModelSlotFallback failed", { error: toErrorMessage(err) })
+    return config
+  }
+}
+
 function novelConfigFilePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/${NOVEL_CONFIG_FILE}`
 }
@@ -622,7 +649,8 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
     const disk = await readProjectConfigFile(filePath, "loadNovelConfig")
     if (disk.found) {
       // GOV-OBS-05: 置于读盘 try/catch 之外，禁用安全不变量必须 fail-loud 向上抛出。
-      return normalizeNovelConfig(disk.parsed as Partial<NovelConfig>, `项目文件 ${filePath}`, projectPath)
+      const normalized = normalizeNovelConfig(disk.parsed as Partial<NovelConfig>, `项目文件 ${filePath}`, projectPath)
+      return normalized ? applyGlobalModelSlotFallback(normalized) : null
     }
     existedOnDisk = disk.existedOnDisk
   }
@@ -631,7 +659,8 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
   if (projectId) {
     const projectConfigs = await store.get<Record<string, NovelConfig>>(PROJECT_NOVEL_CONFIG_KEY)
     if (projectConfigs && projectConfigs[projectId]) {
-      config = normalizeNovelConfig(projectConfigs[projectId], `项目 ${projectId}`, projectPath)
+      const normalized = normalizeNovelConfig(projectConfigs[projectId], `项目 ${projectId}`, projectPath)
+      config = normalized ? await applyGlobalModelSlotFallback(normalized) : null
     }
   }
   if (!config) {
@@ -1052,60 +1081,6 @@ function normalizeNovelConfigOptionalFields(config: Partial<NovelConfig>): Parti
       ? { l9MaxLiftRounds: clampL9MaxLiftRounds(config.l9MaxLiftRounds) }
       : {}),
   }
-}
-
-const NOVEL_FALLBACK_KEYS = [
-  "autoIngestOnSave",
-  "autoExtractOnImport",
-  "reviewBeforeSave",
-  "deepPreviousChaptersAnalysis",
-  "deepChapterReview",
-  "literaryPolishAfterGate",
-  "residualCampaignEnabled",
-  "residualCampaignIncludeFreezeChapters",
-  "stageJournalEnabled",
-  "consensusEnabled",
-  "communitySummaryEnabled",
-  "communitySummaryAsync",
-  "autoGenerateChapterTitle",
-  "exemplarEnabled",
-  "relatedChaptersEnabled",
-  "sceneBreakdownEnabled",
-  "conditionalRoutingEnabled",
-  "inspectorEnabled",
-  "temporalFactsEnabled",
-  "entityBoostEnabled",
-  "stateDeltaLightCheckEnabled",
-  "stateDeltaBlocksTrackA",
-  "outlineThrillSoftGateEnabled",
-  "trustFilterEnabled",
-  "dualKbRoutingEnabled",
-  "hardInjectEnabled",
-  "usefulnessRerankEnabled",
-  "referenceEnabled",
-  "autoPlanningEnabled",
-  "dialoguePunctuationStyle",
-  "paragraphIndent",
-  "quoteConvention",
-] as const satisfies ReadonlyArray<keyof NovelConfig>
-
-function normalizeNovelBooleanAndStyleFields(
-  config: Partial<NovelConfig>,
-  d: NovelConfig,
-): Partial<NovelConfig> {
-  const out: Partial<NovelConfig> = {
-    preWriteGateMode:
-      config.preWriteGateMode === "block"
-        ? "block"
-        : config.preWriteGateMode === "warn"
-          ? "warn"
-          : (d.preWriteGateMode ?? "block"),
-  }
-  const target = out as Record<string, unknown>
-  for (const key of NOVEL_FALLBACK_KEYS) {
-    target[key] = config[key] ?? d[key]
-  }
-  return out
 }
 
 function normalizeNovelConfig(

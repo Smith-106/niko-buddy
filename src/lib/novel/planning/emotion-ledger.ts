@@ -24,6 +24,22 @@ import type {
   EmotionLedgerStore,
   EmotionState,
 } from "@/lib/novel/character/character-state"
+import {
+  filterEmotionLedgerForBreaker,
+  isAntagonistRoleText,
+  loadEmotionBreakerRoleScope,
+  parseCharacterEntityRoleMeta,
+  type EmotionBreakerRoleScope,
+  type EmotionCircuitBreakerOptions,
+} from "./emotion-breaker-scope"
+
+export {
+  filterEmotionLedgerForBreaker,
+  isAntagonistRoleText,
+  loadEmotionBreakerRoleScope,
+  parseCharacterEntityRoleMeta,
+}
+export type { EmotionBreakerRoleScope, EmotionCircuitBreakerOptions }
 
 // Re-export the schema types so same-layer siblings (specs, future callers)
 // can consume them from the emotion-ledger module without reaching into
@@ -267,8 +283,10 @@ export function checkEmotionCircuitBreaker(
   store: EmotionLedgerStore,
   threshold: number,
   currentChapter?: number,
+  options?: EmotionCircuitBreakerOptions,
 ): { tripped: boolean; reason: string } {
-  const effectiveStore = applyChapterStalenessDecay(store, currentChapter)
+  const scopedStore = filterEmotionLedgerForBreaker(store, options)
+  const effectiveStore = applyChapterStalenessDecay(scopedStore, currentChapter)
   const worst = getTopEmotionalDebt(effectiveStore, 1)[0]
   if (worst && worst.netValue < threshold) {
     return {
@@ -291,8 +309,10 @@ export function getCircuitBreakerStatus(
   store: EmotionLedgerStore,
   threshold: number,
   currentChapter?: number,
+  options?: EmotionCircuitBreakerOptions,
 ): { status: "tripped" | "armed" | "open"; reason: string } {
-  const effectiveStore = applyChapterStalenessDecay(store, currentChapter)
+  const scopedStore = filterEmotionLedgerForBreaker(store, options)
+  const effectiveStore = applyChapterStalenessDecay(scopedStore, currentChapter)
   const worst = getTopEmotionalDebt(effectiveStore, 1)[0]
   if (!worst) {
     return { status: "open", reason: "无情绪债务数据" }

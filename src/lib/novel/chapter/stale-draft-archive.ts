@@ -25,6 +25,7 @@ export type StaleDraftArchiveReason =
   | "early_unreviewed_superseded"
   | "superseded_by_newer_draft"
   | "early_unreviewed_obsolete_formal"
+  | "manual_archive"
 
 export interface ArchiveStaleDraftAuditRecord {
   timestamp: string

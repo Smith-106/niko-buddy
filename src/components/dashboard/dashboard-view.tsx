@@ -661,11 +661,15 @@ function DashboardHeaderBar({
   t,
   items,
   grouped,
+  ignoredCount,
+  onRestoreIgnored,
   headerActions,
 }: {
   t: DashboardTranslate
   items: DashItem[]
   grouped: Record<DashSeverity, DashItem[]>
+  ignoredCount: number
+  onRestoreIgnored: () => void
   headerActions?: ReactNode
 }) {
   return (
@@ -679,6 +683,17 @@ function DashboardHeaderBar({
             <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />{grouped.medium.length} {t("dashboard.severity.medium")}</span>
             <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground" aria-hidden="true" />{grouped.low.length} {t("dashboard.severity.low")}</span>
           </div>
+        )}
+        {ignoredCount > 0 && (
+          <button
+            type="button"
+            data-testid="dashboard-restore-ignored"
+            onClick={onRestoreIgnored}
+            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>{t("dashboard.ignoredCount", { count: ignoredCount })}</span>
+            <span className="underline underline-offset-2">{t("dashboard.restoreIgnored")}</span>
+          </button>
         )}
         {headerActions}
       </div>
@@ -1084,6 +1099,10 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
   const handleIgnoreDashItem = useCallback(async (item: DashItem) => {
     await persistIssueState({ ...issueState, ignored: { ...issueState.ignored, [item.id]: true } })
   }, [issueState, persistIssueState])
+  const handleRestoreIgnored = useCallback(async () => {
+    if (Object.keys(issueState.ignored).length === 0) return
+    await persistIssueState({ ...issueState, ignored: {} })
+  }, [issueState, persistIssueState])
 
   const rewrite = useDashboardRewriteHandlers({
     projectPath: project?.path, selectedFile, issueState, rewriteBusyId, rewriteError, t,
@@ -1123,7 +1142,14 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
 
   return (
     <div className="flex h-full flex-col">
-      <DashboardHeaderBar t={t} items={items} grouped={grouped} headerActions={headerActions} />
+      <DashboardHeaderBar
+        t={t}
+        items={items}
+        grouped={grouped}
+        ignoredCount={Object.keys(issueState.ignored).length}
+        onRestoreIgnored={() => void handleRestoreIgnored()}
+        headerActions={headerActions}
+      />
       <DashboardScrollBody
         t={t}
         projectPath={project?.path}

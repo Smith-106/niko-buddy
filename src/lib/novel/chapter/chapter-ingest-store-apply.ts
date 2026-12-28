@@ -285,9 +285,35 @@ export function parseForeshadowingChange(change: string):
 // DEFAULT_CONTINUITY_CONFIG.deadCharacterPatterns 保持一致，确保生产端写入与引擎
 // 读端同源。正则 fallback 保留（结构化缺失时降级匹配，行为向后兼容）。
 const DEATH_PATTERNS = ["死", "亡", "殒", "逝", "毙"] as const
+const NON_DEATH_SURVIVAL_IDIOMS_RE =
+  /死里逃生|九死一生|生死|装死|假死|诈死|免死|不死|未死|未亡|逃亡|流亡|存亡|拼死|死守|死战|死盯|死磕|死活|死咬|死死|差点死|险些死|死局|死路|死地|死罪|死契/gu
+const ALIVE_RECOVERY_RE =
+  /(?:存活|脱困|活跃|生还|苏醒|复活|重生|复生|归来|无恙|平安|健康|恢复正常|行动正常)/u
 
 export function isDeathStatus(status: string): boolean {
-  return status.length > 0 && DEATH_PATTERNS.some((p) => status.includes(p))
+  if (!status) return false
+  const stripped = status.replace(NON_DEATH_SURVIVAL_IDIOMS_RE, "")
+  return stripped.length > 0 && DEATH_PATTERNS.some((p) => stripped.includes(p))
+}
+
+function isAliveRecoveryStatus(status: string): boolean {
+  return status.length > 0 && !isDeathStatus(status) && ALIVE_RECOVERY_RE.test(status)
+}
+
+function applyVitalTransitionToCharacter(
+  target: CharacterStateStore["characters"][number],
+  statusText: string,
+  chapterNumber: number,
+): void {
+  if (isDeathStatus(statusText)) {
+    target.isAlive = false
+    target.deathChapter = chapterNumber
+    return
+  }
+  if (isAliveRecoveryStatus(statusText) || (target.isAlive === true && target.deathChapter != null)) {
+    target.isAlive = true
+    delete target.deathChapter
+  }
 }
 
 export function applyCharacterStateChangesToStore(
@@ -308,11 +334,7 @@ export function applyCharacterStateChangesToStore(
         existing.lastSeenChapter = snapshot.chapterNumber
         // E-03 (C-3): fold 纯性 — 缺省保留输入值, 不引入隐式时钟。
         existing.lastUpdatedAt = ctx?.now ?? existing.lastUpdatedAt
-        // LE-2 Phase 2: 结构化死亡标记写入端落地
-        if (isDeathStatus(changeDesc)) {
-          existing.isAlive = false
-          existing.deathChapter = snapshot.chapterNumber
-        }
+        applyVitalTransitionToCharacter(existing, changeDesc, snapshot.chapterNumber)
       } else {
         const isDead = isDeathStatus(changeDesc)
         existingChars.characters.push({
@@ -338,11 +360,7 @@ export function applyCharacterStateChangesToStore(
         matched.lastSeenChapter = snapshot.chapterNumber
         // E-03 (C-3): fold 纯性 — 缺省保留输入值。
         matched.lastUpdatedAt = ctx?.now ?? matched.lastUpdatedAt
-        // LE-2 Phase 2: 结构化死亡标记写入端落地
-        if (isDeathStatus(change)) {
-          matched.isAlive = false
-          matched.deathChapter = snapshot.chapterNumber
-        }
+        applyVitalTransitionToCharacter(matched, change, snapshot.chapterNumber)
       }
     }
   }

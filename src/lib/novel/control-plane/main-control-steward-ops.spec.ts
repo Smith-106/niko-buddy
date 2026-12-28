@@ -84,53 +84,89 @@ vi.mock("@/lib/platform", () => ({
   isTauri: hoisted.isTauri,
 }))
 
-vi.mock("@/lib/project-store", () => ({
-  getRecentProjects: hoisted.getRecentProjects,
-  loadMcpConfig: hoisted.loadMcpConfig,
-  saveMcpConfig: hoisted.saveMcpConfig,
-}))
+vi.mock("@/lib/project-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/project-store")>()
+  return {
+    ...actual,
+    getRecentProjects: hoisted.getRecentProjects,
+    loadMcpConfig: hoisted.loadMcpConfig,
+    saveMcpConfig: hoisted.saveMcpConfig,
+  }
+})
 
-vi.mock("../chapter/chapter-ingest-snapshot-io", () => ({
-  listSnapshots: hoisted.listSnapshots,
-}))
+vi.mock("../chapter/chapter-ingest-snapshot-io", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../chapter/chapter-ingest-snapshot-io")>()
+  return {
+    ...actual,
+    listSnapshots: hoisted.listSnapshots,
+  }
+})
 
-vi.mock("../character/character-state", () => ({
-  loadCharacterStates: hoisted.loadCharacterStates,
-}))
+vi.mock("../character/character-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../character/character-state")>()
+  return {
+    ...actual,
+    loadCharacterStates: hoisted.loadCharacterStates,
+  }
+})
 
-vi.mock("../export-kit/data-manager", () => ({
-  listTrash: hoisted.listTrash,
-  moveDomainToTrash: hoisted.moveDomainToTrash,
-  statAllDomains: hoisted.statAllDomains,
-  restoreDomainFromTrash: hoisted.restoreDomainFromTrash,
-}))
+vi.mock("../export-kit/data-manager", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../export-kit/data-manager")>()
+  return {
+    ...actual,
+    listTrash: hoisted.listTrash,
+    moveDomainToTrash: hoisted.moveDomainToTrash,
+    statAllDomains: hoisted.statAllDomains,
+    restoreDomainFromTrash: hoisted.restoreDomainFromTrash,
+  }
+})
 
-vi.mock("../chapter/draft-manager", () => ({
-  listChapterDrafts: hoisted.listChapterDrafts,
-  getDraftGateStatus: (d: { adoptionGate?: { status?: string }; partial?: boolean }) =>
-    d.adoptionGate?.status ?? (d.partial ? "partial" : "unassessed"),
-  readDraftChapterNumber: (name: string) => {
-    const m = /第(\d+)章|^chapter[- ](\d+)/i.exec(name)
-    const raw = m?.[1] ?? m?.[2]
-    return raw ? Number(raw) : undefined
-  },
-}))
+vi.mock("../chapter/draft-manager", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../chapter/draft-manager")>()
+  return {
+    ...actual,
+    listChapterDrafts: hoisted.listChapterDrafts,
+    getDraftGateStatus: (d: { adoptionGate?: { status?: string }; partial?: boolean }) =>
+      d.adoptionGate?.status ?? (d.partial ? "partial" : "unassessed"),
+    readDraftChapterNumber: (name: string) => {
+      const m = /第(\d+)章|^chapter[- ](\d+)/i.exec(name)
+      const raw = m?.[1] ?? m?.[2]
+      return raw ? Number(raw) : undefined
+    },
+  }
+})
 
-vi.mock("../export-kit/export", () => ({
-  inspectExportableChapters: hoisted.inspectExportableChapters,
-}))
+vi.mock("../export-kit/export", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../export-kit/export")>()
+  return {
+    ...actual,
+    inspectExportableChapters: hoisted.inspectExportableChapters,
+  }
+})
 
-vi.mock("../planning/foreshadowing-tracker", () => ({
-  loadForeshadowingTracker: hoisted.loadForeshadowingTracker,
-}))
+vi.mock("../planning/foreshadowing-tracker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../planning/foreshadowing-tracker")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: hoisted.loadForeshadowingTracker,
+  }
+})
 
-vi.mock("../novel-config-persist", () => ({
-  persistNovelConfigPatch: hoisted.persistNovelConfigPatch,
-}))
+vi.mock("../novel-config-persist", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../novel-config-persist")>()
+  return {
+    ...actual,
+    persistNovelConfigPatch: hoisted.persistNovelConfigPatch,
+  }
+})
 
-vi.mock("../novel-session-status", () => ({
-  loadNovelSessionStatus: hoisted.loadNovelSessionStatus,
-}))
+vi.mock("../novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../novel-session-status")>()
+  return {
+    ...actual,
+    loadNovelSessionStatus: hoisted.loadNovelSessionStatus,
+  }
+})
 
 vi.mock("./main-control-closure-tools", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./main-control-closure-tools")>()

@@ -16,7 +16,7 @@
 
 import { loadSubplotBoard } from "@/lib/novel/canon"
 import { isDraftChapterFile, listChapterDrafts, listSnapshots } from "@/lib/novel/chapter"
-import { loadEmotionLedger, loadEmotionalArcs } from "@/lib/novel/character"
+import { loadEmotionBreakerRoleScope, loadEmotionLedger, loadEmotionalArcs } from "@/lib/novel/character"
 import { collectReadyDraftGapStats, evaluateFormalMemoryGapWarning, loadNovelSessionStatus, type FormalMemoryGapWarning } from "@/lib/novel/control-plane"
 import { loadOutlineModel } from "@/lib/novel/director"
 import { loadForeshadowingTracker } from "@/lib/novel/memory"
@@ -208,6 +208,7 @@ async function collectAuditLongformSections(params: {
       parsed.includeDetails,
       buckets,
       resolveEmotionReferenceChapter(windowCtx, parsed),
+      loaded.emotionBreakerScope,
     )
   }
   if (wanted.has("drafts")) {
@@ -331,6 +332,7 @@ export async function runAuditLongformHealth(
     loadSubplotBoard,
     loadEmotionLedger,
     loadEmotionalArcs,
+    loadEmotionBreakerScope: loadEmotionBreakerRoleScope,
     listDrafts: listChapterDrafts,
     listChapters: (pp) => listScopeFiles(pp, "chapters"),
     loadOutlineModel: async (pp) => {

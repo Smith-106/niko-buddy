@@ -148,11 +148,19 @@ export function foldParticleEntries(
 
 // P2-IMP-04：technique 前置（境界/修为 优先于 money 的裸 金），money 收紧为
 // 金[币石子两]|银两|铜钱|灵石（金丹期 不再误归 money）。
+// Issue #62：injury 收紧为身体/医疗伤势词组并排除「血指印/断流/决断/裂纹」等非伤病复合词。
 const TECHNIQUE_CONTEXT = /境界|修为|功法|金丹|元婴|筑基|化神/i
+const NON_INJURY_COMPOUND_RE =
+  /血指印|血契|血誓|血脉|血统|血缘|热血|心血|血本|血汗|断流|决断|判断|果断|打断|垄断|中断|断绝|断案|断定|裂纹|裂缝|破裂|分裂|创举|创立|创业|创作|创新|愈发|愈加|愈来愈|伤心|伤感|伤脑筋|哀伤|悲伤|感伤/gu
 const PARTICLE_KIND_PATTERNS: Array<{ kind: ParticleKind; patterns: RegExp[] }> = [
   { kind: "technique", patterns: [/功法|修为|境界|层|阶|内力|灵力|真气|金丹|元婴|筑基/i] },
   { kind: "money", patterns: [/金[币石子两]|银两|铜钱|灵石|文钱|铜板/i] },
-  { kind: "injury", patterns: [/伤|创|断|裂|愈|血/i] },
+  {
+    kind: "injury",
+    patterns: [
+      /(?:重伤|轻伤|受伤|受创|外伤|内伤|箭伤|刀伤|剑伤|枪伤|烧伤|冻伤|毒伤|暗伤|旧伤|伤势|伤痕|伤重|伤残|负伤|创伤|重创|骨折|断臂|断腿|断骨|断指|断腕|断肋|筋断|骨裂|吐血|咳血|呕血|失血|流血|血崩|大出血|伤愈|痊愈|昏迷|瘫痪|残废|中毒|濒死)/i,
+    ],
+  },
 ]
 
 function parseParticleLine(
@@ -168,9 +176,11 @@ function parseParticleLine(
   if (!rest) return null
   // P2-IMP-04：分类测全行（含 name 侧语义词如 境界），technique-first + money 负向护栏
   // （境界上下文跳过 money，防 金丹 被 灵石/金币 误抢）。
+  const injurySanitizedLine = line.replace(NON_INJURY_COMPOUND_RE, "")
   for (const { kind, patterns } of PARTICLE_KIND_PATTERNS) {
     if (kind === "money" && TECHNIQUE_CONTEXT.test(line)) continue
-    if (!patterns.some((p) => p.test(line))) continue
+    const targetText = kind === "injury" ? injurySanitizedLine : line
+    if (!patterns.some((p) => p.test(targetText))) continue
     const character = resolveParticleName(name, aliasMaps)
     if (!character) return null
     return {

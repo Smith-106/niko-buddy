@@ -143,7 +143,16 @@ function characterRichness(character: CharacterState): number {
 }
 
 function isCharacterAlive(character: CharacterState): boolean {
-  return character.isAlive !== false && character.deathChapter == null
+  return character.isAlive === true || (character.isAlive !== false && character.deathChapter == null)
+}
+
+/** Issue #62：当角色明确标记 `isAlive === true` 时，自动清理残留幽灵 `deathChapter`。 */
+export function sanitizeCharacterVitalConsistency(character: CharacterState): CharacterState {
+  if (character.isAlive === true && character.deathChapter != null) {
+    const { deathChapter: _removed, ...rest } = character
+    return rest
+  }
+  return character
 }
 
 /**
@@ -204,7 +213,11 @@ export async function saveCharacterStates(
   projectPath: string,
   storeData: CharacterStateStore,
 ): Promise<void> {
-  await store.save(projectPath, storeData)
+  const sanitized: CharacterStateStore = {
+    ...storeData,
+    characters: storeData.characters.map(sanitizeCharacterVitalConsistency),
+  }
+  await store.save(projectPath, sanitized)
 }
 
 export async function loadCharacterStates(
@@ -306,7 +319,7 @@ export interface DeadCastSplitResult {
 export function excludeDeadFromCast(cast: readonly string[], store: CharacterStateStore): DeadCastSplitResult {
   const dead = new Set<string>()
   for (const c of store.characters) {
-    if (c.isAlive === false || c.deathChapter != null) dead.add(c.characterName)
+    if (c.isAlive === false || (c.isAlive !== true && c.deathChapter != null)) dead.add(c.characterName)
   }
   const alive: string[] = []
   const excluded: string[] = []

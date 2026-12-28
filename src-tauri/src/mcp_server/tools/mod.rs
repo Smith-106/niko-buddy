@@ -27,6 +27,7 @@ mod canon;
 mod direct_write;
 mod drafts;
 pub(in crate::mcp_server) mod formal_commit;
+mod governance_ops;
 mod knowledge_web;
 mod mcp_control;
 mod meta_and_l9;
@@ -65,6 +66,10 @@ pub use drafts::{
     DraftDiffTool, DraftListTool, DraftReadTool, GateCheckMechanicalTool, RulesGetTool,
 };
 pub use formal_commit::{DraftAcceptTool, EntityUpsertTool, SnapshotCommitTool};
+pub use governance_ops::{
+    DraftArchiveTool, ProjectionRebuildCommunitySummaryTool, ProposalsListTool,
+    ProposalsResolveTool,
+};
 pub use knowledge_web::{
     KnowledgeListTool, KnowledgeReadTool, KnowledgeSearchTool, WebReadPageTool, WebSearchTool,
 };
@@ -256,6 +261,9 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "canon.supersede_edges",
             "bulk.seed_planning_graph",
             "chapter.batch_import_verified",
+            "draft.archive",
+            "projection.rebuild_community_summary",
+            "proposals.resolve",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -291,6 +299,11 @@ fn register_meta_and_formal_tools(r: &mut super::registry::ToolRegistry) {
     // Wave B 批量冷启动导入工具（1 Project + 1 Full，均对 Reviewer 严格隐藏）
     r.register(Arc::new(BulkSeedPlanningGraphTool));
     r.register(Arc::new(ChapterBatchImportVerifiedTool));
+    // Issues #63-#65 治理闭环工具（1 Read + 3 Project；全部写口对 Reviewer 严格隐藏）
+    r.register(Arc::new(DraftArchiveTool));
+    r.register(Arc::new(ProjectionRebuildCommunitySummaryTool));
+    r.register(Arc::new(ProposalsListTool));
+    r.register(Arc::new(ProposalsResolveTool));
 }
 
 /// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。

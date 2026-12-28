@@ -55,7 +55,11 @@ import {
 } from "./deep-chapter-utils"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import { detectStage6MetaCommentaryLeak } from "../review/document-quality-gate"
-import { checkEmotionCircuitBreaker, loadEmotionLedger } from "../planning/emotion-ledger"
+import {
+  checkEmotionCircuitBreaker,
+  loadEmotionBreakerRoleScope,
+  loadEmotionLedger,
+} from "../planning/emotion-ledger"
 import { parseLiteraryContractFromTaskBrief } from "../de-ai/literary-contract"
 import {
   countEchoFamily,
@@ -759,7 +763,22 @@ export async function evaluateRepairCircuitBreakers(
   if (state.retryCount > 0) {
     try {
       const emotionStore = await loadEmotionLedger(input.projectPath)
-      const cb = checkEmotionCircuitBreaker(emotionStore, EMOTION_CB_THRESHOLD)
+      const breakerScope =
+        typeof loadEmotionBreakerRoleScope === "function"
+          ? await loadEmotionBreakerRoleScope(input.projectPath).catch((err) => {
+              logger.warn("emotion-ledger", "emotion breaker scope fallback", {
+                projectPath: input.projectPath,
+                error: toErrorMessage(err),
+              })
+              return undefined
+            })
+          : undefined
+      const cb = checkEmotionCircuitBreaker(
+        emotionStore,
+        EMOTION_CB_THRESHOLD,
+        input.chapterNumber,
+        breakerScope,
+      )
       if (cb.tripped) {
         return tripCircuitBreaker(ctx, state, "阶段5.5：情绪债务熔断转人工", [
           cb.reason, "", "角色情绪债务已达熔断阈值，继续自动返修将加深角色状态不一致，已转人工处理。", "",

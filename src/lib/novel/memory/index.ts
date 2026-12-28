@@ -187,3 +187,17 @@ export type {
   SourceLivenessDecision,
   SourceLivenessKind,
 } from "./source-taint-tracker"
+export { generateCommunitySummaries } from "./community-summary"
+export {
+  appendProjectionAuditEntry,
+  emptyLedger,
+  loadProjectionStatusLedger,
+  mergeProjectionLedgerDelta,
+  recordProjectionStatus,
+  saveProjectionStatusLedger,
+} from "../projection-status-ledger"
+export type {
+  ProjectionAuditEntry,
+  ProjectionStatusEntry,
+  ProjectionStatusLedger,
+} from "../projection-status-ledger"

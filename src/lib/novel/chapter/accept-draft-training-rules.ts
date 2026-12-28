@@ -415,6 +415,235 @@ export function applyTrainingRuleReviewDecisions(
   }
 }
 
+export interface PostAcceptProposalSummary {
+  id: string
+  status: "pending_review" | "reviewed"
+  draftOnly: boolean
+  createdAt: string
+  formalChapterPath?: string
+  chapterNumber?: number
+  kind?: "continuation_training_rules" | "mixed_post_accept"
+  replanItemCount: number
+  candidateRuleCount: number
+  trainingRuleTotal: number
+  trainingRulePendingCount: number
+  trainingRuleAcceptedCount: number
+  trainingRuleRejectedCount: number
+  agreementRate: number | null
+  reviewedAt?: string
+  resolutionAction?: "accepted" | "rejected"
+}
+
+export interface PostAcceptProposalListResult {
+  total: number
+  pendingCount: number
+  reviewedCount: number
+  entries: PostAcceptProposalSummary[]
+}
+
+export interface ResolvePostAcceptProposalsInput {
+  action: "accept" | "reject" | "prune"
+  ids?: readonly string[]
+  acceptAllPending?: boolean
+  rejectAllPending?: boolean
+  keepLatestReviewed?: number
+  rejectionReason?: string
+}
+
+export interface ResolvePostAcceptProposalsResult {
+  action: "accept" | "reject" | "prune"
+  beforeCount: number
+  afterCount: number
+  affectedIds: string[]
+  prunedCount: number
+  preservedAcceptedRuleEntries: number
+  pendingCount: number
+  reviewedCount: number
+}
+
+export function summarizePostAcceptProposalEntry(
+  entry: PostAcceptProposalEntry,
+): PostAcceptProposalSummary {
+  const training = Array.isArray(entry.continuationTrainingRules)
+    ? entry.continuationTrainingRules
+    : []
+  let trainingRulePendingCount = 0
+  let trainingRuleAcceptedCount = 0
+  let trainingRuleRejectedCount = 0
+  for (const item of training) {
+    if (item.status === "pending") trainingRulePendingCount += 1
+    else if (item.status === "accepted") trainingRuleAcceptedCount += 1
+    else if (item.status === "rejected") trainingRuleRejectedCount += 1
+  }
+  const extra = entry as PostAcceptProposalEntry & {
+    reviewedAt?: string
+    resolutionAction?: "accepted" | "rejected"
+  }
+  return {
+    id: entry.id,
+    status: entry.status,
+    draftOnly: entry.draftOnly,
+    createdAt: entry.createdAt,
+    ...(entry.formalChapterPath ? { formalChapterPath: entry.formalChapterPath } : {}),
+    ...(entry.chapterNumber !== undefined ? { chapterNumber: entry.chapterNumber } : {}),
+    ...(entry.kind ? { kind: entry.kind } : {}),
+    replanItemCount: Array.isArray(entry.replanDraft?.items) ? entry.replanDraft!.items.length : 0,
+    candidateRuleCount: Array.isArray(entry.candidateWritingRules?.rules)
+      ? entry.candidateWritingRules!.rules.length
+      : 0,
+    trainingRuleTotal: training.length,
+    trainingRulePendingCount,
+    trainingRuleAcceptedCount,
+    trainingRuleRejectedCount,
+    agreementRate:
+      typeof entry.judgeAgreement?.agreementRate === "number"
+        ? entry.judgeAgreement.agreementRate
+        : null,
+    ...(extra.reviewedAt ? { reviewedAt: extra.reviewedAt } : {}),
+    ...(extra.resolutionAction ? { resolutionAction: extra.resolutionAction } : {}),
+  }
+}
+
+function hasAcceptedTrainingRules(entry: PostAcceptProposalEntry): boolean {
+  return (
+    Array.isArray(entry.continuationTrainingRules)
+    && entry.continuationTrainingRules.some((r) => r.status === "accepted")
+  )
+}
+
+function prunePostAcceptProposals(
+  prevEntries: readonly PostAcceptProposalEntry[],
+  targetIdSet: ReadonlySet<string>,
+  rawKeepLatestReviewed?: number,
+): {
+  nextEntries?: PostAcceptProposalEntry[]
+  result: ResolvePostAcceptProposalsResult
+} {
+  const beforeCount = prevEntries.length
+  const keepLatestReviewed = Math.max(
+    0,
+    Math.min(200, Number.isFinite(rawKeepLatestReviewed) ? Math.floor(rawKeepLatestReviewed!) : 0),
+  )
+  const preserved: PostAcceptProposalEntry[] = []
+  const prunableReviewed: PostAcceptProposalEntry[] = []
+  const removedIds: string[] = []
+  let preservedAcceptedRuleEntries = 0
+
+  for (const entry of prevEntries) {
+    if (hasAcceptedTrainingRules(entry)) {
+      preserved.push(entry)
+      preservedAcceptedRuleEntries += 1
+      continue
+    }
+    if (targetIdSet.size > 0) {
+      if (targetIdSet.has(entry.id)) removedIds.push(entry.id)
+      else preserved.push(entry)
+      continue
+    }
+    if (entry.status === "reviewed") prunableReviewed.push(entry)
+    else preserved.push(entry)
+  }
+
+  if (targetIdSet.size === 0 && prunableReviewed.length > 0) {
+    const keptReviewedIds = new Set(
+      keepLatestReviewed > 0 ? prunableReviewed.slice(-keepLatestReviewed).map((e) => e.id) : [],
+    )
+    for (const item of prunableReviewed) {
+      if (keptReviewedIds.has(item.id)) preserved.push(item)
+      else removedIds.push(item.id)
+    }
+  }
+
+  const pendingCount = preserved.filter((e) => e.status === "pending_review").length
+  return {
+    ...(removedIds.length > 0 ? { nextEntries: preserved } : {}),
+    result: {
+      action: "prune",
+      beforeCount,
+      afterCount: preserved.length,
+      affectedIds: removedIds,
+      prunedCount: removedIds.length,
+      preservedAcceptedRuleEntries,
+      pendingCount,
+      reviewedCount: preserved.length - pendingCount,
+    },
+  }
+}
+
+function resolveSingleProposalEntry(
+  entry: PostAcceptProposalEntry,
+  action: "accept" | "reject",
+  nowIso: string,
+  rejectionReason?: string,
+): PostAcceptProposalEntry {
+  const nextTrainingRules = Array.isArray(entry.continuationTrainingRules)
+    ? entry.continuationTrainingRules.map((rule) => {
+        if (rule.status !== "pending") return rule
+        return action === "accept"
+          ? acceptPendingTrainingRule(rule)
+          : rejectPendingTrainingRule(rule, rejectionReason)
+      })
+    : entry.continuationTrainingRules
+  return {
+    ...entry,
+    status: "reviewed" as const,
+    ...(nextTrainingRules !== undefined ? { continuationTrainingRules: nextTrainingRules } : {}),
+    reviewedAt: nowIso,
+    resolutionAction: action === "accept" ? ("accepted" as const) : ("rejected" as const),
+  } as PostAcceptProposalEntry
+}
+
+/**
+ * 纯函数：对 `.novel/post-accept-proposals.json` 条目执行 `accept` / `reject` / `prune` 闭环处理。
+ * - `accept` / `reject`：标记匹配提案为 `reviewed`，同步更新待审训练规则状态（绝不绕过安全载荷校验）；
+ * - `prune`：清理已审阅或过期积压条目，永久保留含 `accepted` 训练规则的条目以防学习规则丢失。
+ */
+export function applyPostAcceptProposalResolution(
+  prevEntries: readonly PostAcceptProposalEntry[],
+  input: ResolvePostAcceptProposalsInput,
+  nowIso: string = new Date().toISOString(),
+): {
+  nextEntries?: PostAcceptProposalEntry[]
+  result: ResolvePostAcceptProposalsResult
+} {
+  const targetIdSet = new Set((input.ids ?? []).map((id) => id.trim()).filter(Boolean))
+  if (input.action === "prune") {
+    return prunePostAcceptProposals(prevEntries, targetIdSet, input.keepLatestReviewed)
+  }
+
+  const action: "accept" | "reject" = input.action
+  const resolveAllPending =
+    (action === "accept" && input.acceptAllPending === true)
+    || (action === "reject" && input.rejectAllPending === true)
+  const affectedIds: string[] = []
+  let changed = false
+
+  const nextEntries: PostAcceptProposalEntry[] = prevEntries.map((entry) => {
+    const matched =
+      (targetIdSet.size > 0 && targetIdSet.has(entry.id))
+      || (resolveAllPending && entry.status === "pending_review")
+    if (!matched) return entry
+    changed = true
+    affectedIds.push(entry.id)
+    return resolveSingleProposalEntry(entry, action, nowIso, input.rejectionReason)
+  })
+
+  const pendingCount = nextEntries.filter((e) => e.status === "pending_review").length
+  return {
+    ...(changed ? { nextEntries } : {}),
+    result: {
+      action: input.action,
+      beforeCount: prevEntries.length,
+      afterCount: nextEntries.length,
+      affectedIds,
+      prunedCount: 0,
+      preservedAcceptedRuleEntries: nextEntries.filter(hasAcceptedTrainingRules).length,
+      pendingCount,
+      reviewedCount: nextEntries.length - pendingCount,
+    },
+  }
+}
+
 /** 从提案条目集合中提取全部已人工采纳的学习规则为 `RulePackDefinition`（纯变换，零文件系统 IO）。 */
 export function extractAcceptedTrainingRulePack(entries: readonly PostAcceptProposalEntry[]): RulePackDefinition {
   const accepted: AcceptedLearnedTrainingRule[] = []

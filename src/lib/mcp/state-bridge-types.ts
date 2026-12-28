@@ -90,8 +90,12 @@ export type StateOp =
   | "draft-rollback-if-regressed"
   | "snapshot-stage-candidate"
   | "draft-accept"
+  | "draft-archive"
   | "snapshot-commit"
   | "entity-upsert"
+  | "projection-rebuild-community-summary"
+  | "proposals-list"
+  | "proposals-resolve"
   | "bulk-seed-planning-graph"
   | "chapter-batch-import-verified"
   | "knowledge-search"
@@ -327,8 +331,12 @@ export interface StateBridgeDeps {
   draftRollbackIfRegressed?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotStageCandidate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   draftAccept?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftArchive?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   snapshotCommit?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   entityUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  projectionRebuildCommunitySummary?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  proposalsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  proposalsResolve?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   bulkSeedPlanningGraph?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   chapterBatchImportVerified?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   knowledgeSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>

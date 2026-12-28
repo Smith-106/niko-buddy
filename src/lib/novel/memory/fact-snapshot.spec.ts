@@ -227,16 +227,33 @@ describe("runFactCheck — legacy rule engine", () => {
     expect(report.results).toEqual([])
   })
 
-  it("flags unknown-state changes as medium with 0.7 confidence", async () => {
+  it("does not false-positive on natural-language progress descriptions (Issue #60)", async () => {
     const report = await runFactCheck([
-      makeRuleSnapshot(1, { characterStateChanges: ["林晚：平静"] }),
-      makeRuleSnapshot(2, { characterStateChanges: ["林晚：紧张"] }),
+      makeRuleSnapshot(13, { characterStateChanges: ["陈守拙：道行由 700 缕升至 790 缕，完成灵田阵眼核验", "林晚：平静"] }),
+      makeRuleSnapshot(14, { characterStateChanges: ["陈守拙：道行由 790 缕升至 870 缕，准备前往外门大比", "林晚：紧张"] }),
     ])
+    expect(report.results).toEqual([])
+  })
+
+  it("flags abrupt critical character state mutations lacking transition events (Issue #60)", async () => {
+    const report = await runFactCheck([
+      makeRuleSnapshot(1, { characterStateChanges: ["林晚：健康巡逻"] }),
+      makeRuleSnapshot(2, { characterStateChanges: ["林晚：昏迷"] }),
+    ])
+    expect(report.results).toHaveLength(1)
     expect(report.results[0]).toMatchObject({
       severity: "medium",
       type: "character_jump",
-      confidence: 0.7,
+      confidence: 0.75,
     })
+  })
+
+  it("does not flag critical character state mutations when supported by chapter events (Issue #60)", async () => {
+    const report = await runFactCheck([
+      makeRuleSnapshot(1, { characterStateChanges: ["林晚：健康巡逻"], events: ["林晚夜巡遇袭被伏击打伤"] }),
+      makeRuleSnapshot(2, { characterStateChanges: ["林晚：重伤"] }),
+    ])
+    expect(report.results).toEqual([])
   })
 
   it("ignores characters only present in the current chapter", async () => {

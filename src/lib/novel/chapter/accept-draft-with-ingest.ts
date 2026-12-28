@@ -60,16 +60,21 @@ import {
 import { withProjectLock } from "../novel-locks"
 import type { RulePackDefinition } from "../governance/rule-stack"
 import {
+  applyPostAcceptProposalResolution,
   applyTrainingRuleReviewDecisions,
   computeJudgeHumanAgreement,
   computePostAcceptProposalSignature,
   extractAcceptedTrainingRulePack,
   extractCandidateWritingRulesFromAgreement,
   prepareStagedTrainingProposalEntry,
+  summarizePostAcceptProposalEntry,
   type AgreementFindingInput,
   type CandidateWritingRulesDraft,
   type JudgeHumanAgreementReport,
   type PostAcceptProposalEntry,
+  type PostAcceptProposalListResult,
+  type ResolvePostAcceptProposalsInput,
+  type ResolvePostAcceptProposalsResult,
 } from "./accept-draft-training-rules"
 
 export {
@@ -94,6 +99,10 @@ export type {
   HumanEditedDiffInput,
   JudgeHumanAgreementReport,
   PostAcceptProposalEntry,
+  PostAcceptProposalListResult,
+  PostAcceptProposalSummary,
+  ResolvePostAcceptProposalsInput,
+  ResolvePostAcceptProposalsResult,
   StagedTrainingRuleRecord,
 } from "./accept-draft-training-rules"
 
@@ -588,6 +597,52 @@ export async function loadAcceptedTrainingRulePackFromProposals(projectPath: str
   const stored = await safeReadJson<{ entries?: PostAcceptProposalEntry[] }>(`${pp}/.novel/post-accept-proposals.json`)
   const entries = Array.isArray(stored?.entries) ? stored.entries : []
   return extractAcceptedTrainingRulePack(entries)
+}
+
+/**
+ * 零 LLM 只读列出 `.novel/post-accept-proposals.json` 提案列表及摘要统计（Issue #65）。
+ */
+export async function listPostAcceptProposals(
+  projectPath: string,
+  options?: {
+    status?: "pending_review" | "reviewed" | "all"
+    chapterNumber?: number
+    limit?: number
+  },
+): Promise<PostAcceptProposalListResult> {
+  const pp = normalizePath(projectPath)
+  const stored = await safeReadJson<{ entries?: PostAcceptProposalEntry[] }>(`${pp}/.novel/post-accept-proposals.json`)
+  const rawEntries = Array.isArray(stored?.entries) ? stored.entries : []
+  const pendingCount = rawEntries.filter((e) => e.status === "pending_review").length
+  const reviewedCount = rawEntries.length - pendingCount
+  const statusFilter = options?.status ?? "all"
+  const filtered = rawEntries.filter((entry) => {
+    if (statusFilter !== "all" && entry.status !== statusFilter) return false
+    if (options?.chapterNumber !== undefined && entry.chapterNumber !== options.chapterNumber) return false
+    return true
+  })
+  const limit =
+    typeof options?.limit === "number" && Number.isFinite(options.limit) && options.limit > 0
+      ? Math.min(200, Math.floor(options.limit))
+      : 50
+  return {
+    total: rawEntries.length,
+    pendingCount,
+    reviewedCount,
+    entries: filtered.slice(-limit).reverse().map(summarizePostAcceptProposalEntry),
+  }
+}
+
+/**
+ * 原子审阅/清理 `.novel/post-accept-proposals.json` 积压提案（Issue #65，保持单写手白名单）。
+ */
+export async function resolvePostAcceptProposals(
+  projectPath: string,
+  input: ResolvePostAcceptProposalsInput,
+): Promise<ResolvePostAcceptProposalsResult> {
+  return mutatePostAcceptProposals(projectPath, (prevEntries) =>
+    applyPostAcceptProposalResolution(prevEntries, input),
+  )
 }
 
 async function persistPostAcceptProposals(
