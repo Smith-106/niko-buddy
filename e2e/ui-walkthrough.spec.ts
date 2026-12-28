@@ -13,8 +13,8 @@ import {
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import { waitForUiSettled } from "./wait-helpers"
 
-// 全站 48/48 activeView（43 个侧栏可达视图 + 5 个页内 Tab / 工作台嵌入式视图）UI 实操巡检
-// 断言：① 全部 48 个视图均可导航到达；② 主内容区渲染出可见文本；③ 全程零 console error / pageerror。
+// 全站 16 核心顶层视图 + 2 个设置页内嵌技能库页签 UI 实操巡检
+// 断言：① 全部 16 个顶层视图与内嵌页签均可导航到达；② 主内容区渲染出可见文本；③ 全程零 console error / pageerror。
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(MOCK_INIT)
@@ -26,10 +26,10 @@ test.beforeEach(async ({ page }) => {
   await expandNavGroups(page)
 })
 
-test("清单守恒：覆盖全部 43 个侧栏视图 + 5 个嵌入式视图（共 48/48）", async () => {
-  expect(new Set(ALL_SIDEBAR_VIEWS).size).toBe(43)
-  expect(new Set(EMBEDDED_VIEWS).size).toBe(5)
-  expect(new Set([...ALL_SIDEBAR_VIEWS, ...EMBEDDED_VIEWS]).size).toBe(48)
+test("清单守恒：覆盖全部 16 个核心顶层视图 + 2 个嵌入式技能库页签", async () => {
+  expect(new Set(ALL_SIDEBAR_VIEWS).size).toBe(16)
+  expect(new Set(EMBEDDED_VIEWS).size).toBe(2)
+  expect(new Set([...ALL_SIDEBAR_VIEWS, ...EMBEDDED_VIEWS]).size).toBe(18)
 })
 
 for (const batch of SIDEBAR_VIEW_BATCHES) {
@@ -56,13 +56,13 @@ for (const batch of SIDEBAR_VIEW_BATCHES) {
   })
 }
 
-test("5 个页内 Tab 与工作台嵌入式视图（writingSkillLibrary/skillFavorites/liveExecution/moduleHeatmap/pipelineMotion）可达 + 无 console error", async ({
+test("设置页内嵌技能库页签（writingSkillLibrary/skillFavorites）可达 + 无 console error", async ({
   page,
 }) => {
   test.setTimeout(120_000)
   const errors = collectErrors(page)
 
-  // 1. skillLibrary 内三个页签往返切换（覆盖 writingSkillLibrary + skillFavorites）
+  // 设置页内嵌技能库三个页签往返切换
   await openEmbeddedView(page, "writingSkillLibrary")
   await waitForUiSettled(page)
   await openEmbeddedView(page, "skillFavorites")
@@ -71,30 +71,6 @@ test("5 个页内 Tab 与工作台嵌入式视图（writingSkillLibrary/skillFav
   await expect(deAiTab).toBeVisible()
   await deAiTab.click()
   await expect(deAiTab).toHaveAttribute("aria-pressed", "true")
-
-  // 2. mainControl 页内「AI 实况」页签（liveExecution）
-  await openEmbeddedView(page, "liveExecution")
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => ((document.querySelector("main") ?? document.querySelector("#root"))?.innerText ?? "").trim().length),
-      { timeout: 10_000, message: "embedded view liveExecution should render visible content" },
-    )
-    .toBeGreaterThanOrEqual(20)
-  await waitForUiSettled(page)
-
-  // 3. 工作台开发者入口：moduleHeatmap + pipelineMotion
-  for (const devView of ["moduleHeatmap", "pipelineMotion"] as const) {
-    await openEmbeddedView(page, devView)
-    await expect
-      .poll(
-        async () =>
-          page.evaluate(() => ((document.querySelector("main") ?? document.querySelector("#root"))?.innerText ?? "").trim().length),
-        { timeout: 10_000, message: `embedded view "${devView}" should render visible content` },
-      )
-      .toBeGreaterThanOrEqual(20)
-    await waitForUiSettled(page)
-  }
 
   expect(errors, `console/page errors (embedded): ${errors.join(" | ")}`).toEqual([])
 })

@@ -14,11 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen } from "@/test-helpers/component-test-utils"
 import type { VisualThemePalette } from "@/lib/visual-theme-palette"
-import DiagnosticsBudgetEChartsDefault, {
-  DiagnosticsBudgetECharts,
-  type AttributionChartRowInput,
-  type FunnelChartStageInput,
-} from "./diagnostics-budget-echarts"
 import { BookQualityEChartsPanel } from "./book-quality-echarts"
 import type { BookQualityChapterPoint, BookQualitySeries } from "./book-quality-charts"
 import {
@@ -26,8 +21,6 @@ import {
   BookAnalysisCharacterWeightCanvas,
 } from "./book-analysis-echarts"
 import type { ChapterRhythmBar, CharacterWeightBar } from "./book-analysis-visual-charts"
-import { StatusEntityRelationBarCanvas } from "./status-dashboard-echarts"
-import type { DashboardBarItem } from "./status-dashboard-charts"
 
 type ClickHandler = (params: { dataIndex?: number; seriesIndex?: number; name?: string; value?: unknown }) => void
 
@@ -130,12 +123,6 @@ interface AxisTooltipOption {
   formatter: (raw: unknown) => string
 }
 
-interface AxisLabelOption {
-  axisLabel: {
-    formatter: (v: number) => string
-  }
-}
-
 interface SeriesItemOption {
   name?: string
   data?: Array<{
@@ -163,142 +150,6 @@ describe("visual-echarts.coverage", () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
-  })
-
-  describe("DiagnosticsBudgetECharts", () => {
-    const sampleStages: FunnelChartStageInput[] = [
-      { key: "retrieval", label: "上下文检索", count: 12, sharePct: 100, tone: "info" },
-      { key: "generate", label: "正文生成<tag>", count: 10, sharePct: 83, tone: "primary" },
-      { key: "gate-pass", label: "门控通过", count: 8, sharePct: 67, tone: "success" },
-      { key: "retry", label: "返修重试", count: 3, sharePct: 25, tone: "warning" },
-      { key: "fail", label: "阻断失败", count: 1, sharePct: 8, tone: "destructive" },
-      { key: "empty", label: "零事件阶段", count: 0, sharePct: 0, tone: "primary" },
-    ]
-
-    const sampleRows: AttributionChartRowInput[] = Array.from({ length: 8 }, (_, idx) => ({
-      key: `row-${idx}`,
-      label: idx === 0 ? `生成<script>&"'` : `阶段-${idx}`,
-      tokens: (8 - idx) * 600,
-      calls: 10 - idx,
-      wallclockMs: (idx + 1) * 1250,
-      eventsCounted: idx + 1,
-      sharePct: Math.round(((8 - idx) / 36) * 100),
-    }))
-
-    it("renders both charts, resolves all tones, escapes XSS, and invokes every formatter in tokens mode", () => {
-      expect(DiagnosticsBudgetEChartsDefault).toBe(DiagnosticsBudgetECharts)
-
-      const { unmount } = render(
-        <DiagnosticsBudgetECharts
-          funnelStages={sampleStages}
-          attributionRows={sampleRows}
-          metricMode="tokens"
-          palette={LIGHT_PALETTE}
-        />,
-      )
-
-      expect(screen.getByTestId("diagnostics-funnel-echarts")).toBeTruthy()
-      expect(screen.getByTestId("diagnostics-attribution-echarts")).toBeTruthy()
-      expect(mockInstances).toHaveLength(2)
-
-      // 漏斗图 option 与全部回调校验
-      const funnelOpt = lastOptionOf(0)
-      const funnelTooltip = funnelOpt.tooltip as AxisTooltipOption
-      const funnelHtml = funnelTooltip.formatter({ dataIndex: 1 })
-      expect(funnelHtml).toContain("正文生成&lt;tag&gt;")
-      expect(funnelHtml).toContain("10")
-      expect(funnelTooltip.formatter({ dataIndex: 99 })).toBe("")
-      expect(funnelTooltip.formatter({})).toBe("")
-      expect(funnelTooltip.formatter(null)).toBe("")
-
-      const funnelSeries = (funnelOpt.series as SeriesItemOption[])[0]
-      const funnelData = funnelSeries.data as Array<{ itemStyle: { color: string }; label: { color: string } }>
-      expect(funnelData).toHaveLength(5) // 过滤掉 count === 0
-      expect(funnelData.map((d) => d.itemStyle.color)).toEqual([
-        LIGHT_PALETTE.info,
-        LIGHT_PALETTE.primary,
-        LIGHT_PALETTE.success,
-        LIGHT_PALETTE.warning,
-        LIGHT_PALETTE.destructive,
-      ])
-      const funnelLabelFmt = funnelSeries.label?.formatter as (raw: unknown) => string
-      expect(funnelLabelFmt({ name: "门控通过", value: 8 })).toBe("门控通过 (8)")
-      expect(funnelLabelFmt({})).toBe(" (0)")
-
-      // 归因图 option、slice(0, 7) 倒序与全部 formatter 校验
-      const attrOpt = lastOptionOf(1)
-      const attrTooltip = attrOpt.tooltip as AxisTooltipOption
-      // topRows = rows.slice(0, 7).reverse() => index 6 对应 row-0
-      const attrHtmlArr = attrTooltip.formatter([{ dataIndex: 6 }])
-      expect(attrHtmlArr).toContain("生成&lt;script&gt;&amp;&quot;&#39;")
-      expect(attrHtmlArr).toContain("4,800")
-      const attrHtmlObj = attrTooltip.formatter({ dataIndex: 0 })
-      expect(attrHtmlObj).toContain("阶段-6")
-      expect(attrTooltip.formatter([])).toBe("")
-      expect(attrTooltip.formatter([{ dataIndex: 99 }])).toBe("")
-
-      const xAxis = attrOpt.xAxis as AxisLabelOption
-      expect(xAxis.axisLabel.formatter(1500)).toBe("1.5k")
-      expect(xAxis.axisLabel.formatter(800)).toBe("800")
-
-      const attrSeries = (attrOpt.series as SeriesItemOption[])[0]
-      expect(attrSeries.itemStyle?.opacity).toBe(0.78)
-      expect(attrSeries.data).toHaveLength(7)
-      const attrLabelFmt = attrSeries.label?.formatter as (raw: unknown) => string
-      expect(attrLabelFmt({ value: 2400 })).toBe("2.4k")
-      expect(attrLabelFmt({ value: 320 })).toBe("320")
-      expect(attrLabelFmt({})).toBe("0")
-
-      unmount()
-      expect(mockInstances[0].dispose).toHaveBeenCalledTimes(1)
-      expect(mockInstances[1].dispose).toHaveBeenCalledTimes(1)
-    })
-
-    it("supports calls and wallclockMs metric modes, dark palette opacity, and empty states", () => {
-      const { rerender, unmount } = render(
-        <DiagnosticsBudgetECharts
-          funnelStages={sampleStages}
-          attributionRows={sampleRows.slice(0, 2)}
-          metricMode="calls"
-          palette={DARK_PALETTE}
-        />,
-      )
-
-      const callsOpt = lastOptionOf(1)
-      const callsSeries = (callsOpt.series as SeriesItemOption[])[0]
-      expect(callsSeries.itemStyle?.opacity).toBe(0.85)
-      expect(callsSeries.data).toEqual([9, 10])
-
-      rerender(
-        <DiagnosticsBudgetECharts
-          funnelStages={sampleStages}
-          attributionRows={sampleRows.slice(0, 2)}
-          metricMode="wallclockMs"
-          palette={DARK_PALETTE}
-        />,
-      )
-
-      const durationOpt = lastOptionOf(1)
-      const durationSeries = (durationOpt.series as SeriesItemOption[])[0]
-      expect(durationSeries.data).toEqual([2.5, 1.25])
-      const durationFmt = durationSeries.label?.formatter as (raw: unknown) => string
-      expect(durationFmt({ value: 2.5 })).toBe("2.5s")
-      expect(durationFmt({})).toBe("0.0s")
-
-      // 空漏斗与空归因走占位文案
-      rerender(
-        <DiagnosticsBudgetECharts
-          funnelStages={[{ key: "zero", label: "零", count: 0, sharePct: 0, tone: "info" }]}
-          attributionRows={[]}
-          metricMode="tokens"
-          palette={LIGHT_PALETTE}
-        />,
-      )
-      expect(screen.queryByTestId("diagnostics-funnel-echarts")).toBeNull()
-      expect(screen.queryByTestId("diagnostics-attribution-echarts")).toBeNull()
-
-      unmount()
-    })
   })
 
   describe("BookQualityEChartsPanel", () => {
@@ -555,82 +406,6 @@ describe("visual-echarts.coverage", () => {
       // 空数据
       rerender(<BookAnalysisChapterRhythmCanvas items={[]} avgCharCount={0} palette={DARK_PALETTE} />)
       expect(mockInstances[0].dispose).toHaveBeenCalledTimes(1)
-
-      unmount()
-    })
-  })
-
-  describe("StatusEntityRelationBarCanvas", () => {
-    const items: DashboardBarItem[] = [
-      { key: "char", label: "角色<1>", count: 15, tone: "primary" },
-      { key: "loc", label: "地点", count: 9, tone: "success" },
-      { key: "org", label: "组织", count: 5, tone: "warning" },
-      { key: "evt", label: "事件", count: 4, tone: "destructive" },
-      { key: "rule", label: "铁律", count: 2, tone: "muted" },
-    ]
-
-    it("renders all 5 tone colors, reverses display order, escapes HTML in tooltip, and handles ResizeObserver + empty state", () => {
-      class FakeResizeObserver {
-        static last: FakeResizeObserver | null = null
-        readonly observe = vi.fn()
-        readonly disconnect = vi.fn()
-        private readonly cb: () => void
-        constructor(cb: () => void) {
-          this.cb = cb
-          FakeResizeObserver.last = this
-        }
-        fire() {
-          this.cb()
-        }
-      }
-
-      const rafQueue: FrameRequestCallback[] = []
-      vi.stubGlobal("ResizeObserver", FakeResizeObserver)
-      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-        rafQueue.push(cb)
-        return rafQueue.length
-      })
-      vi.stubGlobal("cancelAnimationFrame", vi.fn())
-
-      const { rerender, unmount } = render(
-        <StatusEntityRelationBarCanvas items={items} palette={LIGHT_PALETTE} unitLabel="项&条" />,
-      )
-
-      const host = screen.getByTestId("status-dashboard-entity-echarts")
-      expect(mockInstances).toHaveLength(1)
-
-      const opt = lastOptionOf(0)
-      const seriesData = ((opt.series as SeriesItemOption[])[0].data ?? []) as Array<{
-        value: number
-        itemStyle: { color: string }
-      }>
-      expect(seriesData.map((d) => d.itemStyle.color)).toEqual([
-        LIGHT_PALETTE.mutedForeground,
-        LIGHT_PALETTE.destructive,
-        LIGHT_PALETTE.warning,
-        LIGHT_PALETTE.success,
-        LIGHT_PALETTE.primary,
-      ])
-
-      const tooltip = opt.tooltip as AxisTooltipOption
-      const html = tooltip.formatter([{ dataIndex: 4 }])
-      expect(html).toContain("角色&lt;1&gt;")
-      expect(html).toContain("15 项&amp;条")
-      expect(tooltip.formatter(null)).toBe("")
-      expect(tooltip.formatter([{}])).toBe("")
-      expect(tooltip.formatter([{ dataIndex: 99 }])).toBe("")
-
-      // ResizeObserver 响应正尺寸变化
-      Object.defineProperty(host, "clientWidth", { configurable: true, value: 420 })
-      Object.defineProperty(host, "clientHeight", { configurable: true, value: 228 })
-      FakeResizeObserver.last?.fire()
-      for (const cb of rafQueue.splice(0, rafQueue.length)) cb(16)
-      expect(mockInstances[0].resize).toHaveBeenCalledTimes(1)
-
-      // 空数据释放实例
-      rerender(<StatusEntityRelationBarCanvas items={[]} palette={LIGHT_PALETTE} unitLabel="项" />)
-      expect(mockInstances[0].dispose).toHaveBeenCalledTimes(1)
-      expect(FakeResizeObserver.last?.disconnect).toHaveBeenCalledTimes(1)
 
       unmount()
     })

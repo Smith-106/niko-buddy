@@ -8,6 +8,10 @@ import {
   normalizeBookRules,
   type BookRules,
 } from "@/lib/novel/canon"
+import {
+  buildTwoLayerWritingGovernance,
+  type TwoLayerWritingGovernance,
+} from "@/lib/novel/planning"
 import { resolveChapterLengthSpec } from "@/lib/novel/chapter"
 import {
   CHINESE_NOVEL_DE_AI_RULES,
@@ -343,6 +347,50 @@ async function collectPlanningSection(
   }
 }
 
+function assembleTwoLayerGovernance(input: {
+  writingStyle?: Record<string, unknown>
+  antiAi?: Record<string, unknown>
+  bookRules?: Record<string, unknown>
+  genre: string | null
+  compact: boolean
+}): TwoLayerWritingGovernance {
+  const preset = input.writingStyle?.enabledPreset as { id?: unknown; name?: unknown } | null | undefined
+  const enabledSkills = Array.isArray(input.writingStyle?.enabledWritingSkills)
+    ? (input.writingStyle.enabledWritingSkills as Array<{ id?: unknown }>)
+        .map((s) => (typeof s?.id === "string" ? s.id : ""))
+        .filter(Boolean)
+    : []
+  const effectiveSkill = input.antiAi?.effectiveSkill as { id?: unknown } | null | undefined
+  const thresholds = input.antiAi?.thresholds as { slopWarn: number; slopBlock: number } | undefined
+  return buildTwoLayerWritingGovernance({
+    bookRules: {
+      loaded: input.bookRules?.loaded === true,
+      rules: (input.bookRules?.rules as BookRules | undefined) ?? EMPTY_BOOK_RULES,
+      promptFragment: typeof input.bookRules?.promptFragment === "string" ? input.bookRules.promptFragment : "",
+    },
+    deAiGates: {
+      loaded: input.antiAi !== undefined,
+      configSource: typeof input.antiAi?.configSource === "string" ? input.antiAi.configSource : undefined,
+      effectiveSkillId: typeof effectiveSkill?.id === "string" ? effectiveSkill.id : null,
+      defaultSkillId: typeof input.antiAi?.defaultSkillId === "string" ? input.antiAi.defaultSkillId : null,
+      avoidWords: Array.isArray(input.antiAi?.avoidWords) ? (input.antiAi.avoidWords as string[]) : [],
+      structuredRuleCount: typeof input.antiAi?.structuredRuleCount === "number" ? input.antiAi.structuredRuleCount : undefined,
+      thresholds,
+    },
+    writingStyle: {
+      loaded: Boolean(preset && typeof preset.id === "string"),
+      genre: input.genre,
+      enabledPresetId: typeof preset?.id === "string" ? preset.id : null,
+      enabledPresetName: typeof preset?.name === "string" ? preset.name : null,
+      omittedInCompact: input.compact && input.writingStyle !== undefined,
+    },
+    writingSkills: {
+      loaded: input.writingStyle !== undefined,
+      enabledSkillIds: enabledSkills,
+    },
+  })
+}
+
 export async function collectRulesSnapshotReadOnly(
   projectPath: string,
   sections: readonly RulesSection[],
@@ -402,6 +450,13 @@ export async function collectRulesSnapshotReadOnly(
   if (antiAi !== undefined) out.antiAi = antiAi
   if (bookRules !== undefined) out.bookRules = bookRules
   if (planning !== undefined) out.planning = planning
+  out.twoLayerGovernance = assembleTwoLayerGovernance({
+    writingStyle,
+    antiAi,
+    bookRules,
+    genre,
+    compact,
+  })
 
   return out
 }

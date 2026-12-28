@@ -405,18 +405,6 @@ export const AGENT_STUDIO_SETTING_CATALOG: readonly AgentStudioCatalogEntry[] = 
       "src/components/settings/settings-view.tsx:349",
     ],
   },
-  {
-    id: "modelRoutes.view",
-    label: "模型路由视图（modelRoutes）",
-    sourceFile: "src/components/novel/model-routes-view.tsx",
-    hasDefault: false,
-    defaultValue: null,
-    duplicatedIn: [
-      "src/components/layout/content-area.tsx:372",
-      "src/components/layout/nav-items.ts:89",
-      "src/components/layout/workbench-view.tsx:80",
-    ],
-  },
 ] as const
 
 /**

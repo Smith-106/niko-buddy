@@ -31,14 +31,6 @@ vi.mock("@/lib/novel/canon/fanfic-canon-import", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/canon/fanfic-canon-import")>()
   return { ...actual, loadFanficMergeProposal: vi.fn(async () => null) }
 })
-vi.mock("@/lib/novel/control-plane/interactive-io", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/interactive-io")>()
-  return { ...actual, loadInteractiveGraph: vi.fn(async () => null) }
-})
-vi.mock("@/lib/novel/control-plane/interactive-film-graph", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/interactive-film-graph")>()
-  return { ...actual, validateInteractiveGraph: vi.fn(() => []) }
-})
 vi.mock("@/lib/novel/planning/volume", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/planning/volume")>()
   return { ...actual, getChapterVolumes: vi.fn(async () => [{ volumeNumber: 2, title: "卷二", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 }]) }
@@ -125,8 +117,6 @@ describe("doctor-extras", () => {
 import { getCanonRevision } from "@/lib/novel/canon"
 import { loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
 import { loadFanficMergeProposal } from "@/lib/novel/canon/fanfic-canon-import"
-import { loadInteractiveGraph } from "@/lib/novel/control-plane/interactive-io"
-import { validateInteractiveGraph } from "@/lib/novel/control-plane/interactive-film-graph"
 import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
 import { getChapterVolumes } from "@/lib/novel/planning/volume"
 import { listDirectory } from "@/commands/fs"
@@ -139,7 +129,6 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     vi.mocked(loadNovelSessionStatus).mockRejectedValueOnce(new Error("status down"))
     vi.mocked(loadFanficMergeProposal).mockRejectedValueOnce(new Error("pending down"))
     vi.mocked(listDirectory).mockRejectedValueOnce(new Error("ls down"))
-    vi.mocked(loadInteractiveGraph).mockRejectedValueOnce(new Error("graph down"))
     const e = await collectDoctorExtras("/p/book")
     expect(e.canonDualWriteEnabled).toBe(false)
     expect(e.ftsIndexReady).toBe(false)
@@ -168,17 +157,6 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     expect(e.volumeArc).toBeNull()
     // 台账仍正常累计（默认 session：100+200 tokenCost，50+70 latencyMs，两条）
     expect(e.budgetTotals).toEqual({ tokenCost: 300, latencyMs: 120, entries: 2 })
-  })
-
-  it("对局图含命中/非命中诊断 → 仅计 missing_start/dangling_edge/empty_choice", async () => {
-    vi.mocked(loadInteractiveGraph).mockResolvedValueOnce({ nodes: [] } as never)
-    vi.mocked(validateInteractiveGraph).mockReturnValueOnce([
-      { code: "missing_start" },
-      { code: "dangling_edge" },
-      { code: "unrelated_note" },
-    ] as never)
-    const e = await collectDoctorExtras("/p/book")
-    expect(e.playGraphErrors).toBe(2)
   })
 
   it("重建索引抛错 → indexed=0 + 错误信息（不抛）", async () => {

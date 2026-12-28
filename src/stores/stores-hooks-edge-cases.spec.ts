@@ -658,12 +658,12 @@ describe("wiki-store", () => {
     const s = useWikiStore.getState()
 
     // 同视图保留 dirty 标志
-    useWikiStore.setState({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
-    s.setActiveView("skillLibrary")
+    useWikiStore.setState({ activeView: "settings", skillLibraryTab: "de-ai", skillLibraryDraftDirty: true })
+    s.setActiveView("settings")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    useWikiStore.setState({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
-    s.setActiveView("writingSkillLibrary")
+    useWikiStore.setState({ activeView: "settings", skillLibraryTab: "writing", writingSkillLibraryDraftDirty: true })
+    s.setActiveView("settings")
     expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(true)
 
     useWikiStore.setState({ activeView: "settings", settingsDraftDirty: true })
@@ -683,10 +683,10 @@ describe("wiki-store", () => {
     expect(useWikiStore.getState().activeView).toBe("wiki")
     expect(useWikiStore.getState().settingsDraftDirty).toBe(false)
 
-    // 离开脏 skillLibrary：确认前已被同步切到目标视图 -> !allowSameViewPatch && state.activeView === targetView 分支
+    // 离开脏 settings (skillLibrary)：确认前已被同步切到目标视图 -> !allowSameViewPatch && state.activeView === targetView 分支
     const deferredConfirm = createDeferred<boolean>()
     setConfirmDialogHandler(() => deferredConfirm.promise)
-    useWikiStore.setState({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
+    useWikiStore.setState({ activeView: "settings", skillLibraryDraftDirty: true })
     s.setActiveView("search")
     // 外部直接将 activeView 置为 search 且不递增 seq，验证回调内 return {}
     useWikiStore.setState({ activeView: "search", skillLibraryDraftDirty: true })
@@ -694,16 +694,16 @@ describe("wiki-store", () => {
     await flushMicrotasks()
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    // 离开脏 writingSkillLibrary：过期 seq 被丢弃
+    // 离开脏 settings (writingSkillLibrary)：过期 seq 被丢弃
     const staleDeferred = createDeferred<boolean>()
     setConfirmDialogHandler(() => staleDeferred.promise)
-    useWikiStore.setState({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
+    useWikiStore.setState({ activeView: "settings", writingSkillLibraryDraftDirty: true })
     s.setActiveView("search")
     // 触发新的同步切回当前视图，递增 activeViewConfirmSeq
-    s.setActiveView("writingSkillLibrary")
+    s.setActiveView("settings")
     staleDeferred.resolve(true)
     await flushMicrotasks()
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().activeView).toBe("settings")
 
     // navigateWithReturn（带选项与不带选项）+ returnToOrigin（无 ctx / 无 filePath / 有 filePath）
     useWikiStore.setState({
@@ -717,12 +717,12 @@ describe("wiki-store", () => {
     s.returnToOrigin() // 无 returnContext 时直接返回
     expect(useWikiStore.getState().activeView).toBe("wiki")
 
-    s.navigateWithReturn("worldLibrary", {
+    s.navigateWithReturn("canonEditor", {
       label: "来自第2章",
       worldLibraryTarget: { sectionId: "geo" },
       soulTab: "workstation",
     })
-    expect(useWikiStore.getState().activeView).toBe("worldLibrary")
+    expect(useWikiStore.getState().activeView).toBe("canonEditor")
     expect(useWikiStore.getState().returnContext).toEqual({
       view: "wiki",
       filePath: "E:/Book/ch2.md",

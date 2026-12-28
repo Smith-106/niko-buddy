@@ -20,7 +20,7 @@ export function FavoriteListView() {
   const removeFavorite = useFavoriteSkillStore((s) => s.removeFavorite)
   const copyToCurrentProject = useFavoriteSkillStore((s) => s.copyToCurrentProject)
   const project = useWikiStore((s) => s.project)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSkillLibraryTab = useWikiStore((s) => s.setSkillLibraryTab)
   const [searchQuery, setSearchQuery] = useState("")
   const [copyingId, setCopyingId] = useState<string | null>(null)
 
@@ -103,7 +103,7 @@ export function FavoriteListView() {
         description={t("skillLibrary.favoriteHint")}
         primaryAction={{
           label: t("components.skillLibrary.favoriteListView.browseSkillLibrary"),
-          onClick: () => setActiveView("skillLibrary"),
+          onClick: () => setSkillLibraryTab?.("de-ai"),
         }}
       />
     )

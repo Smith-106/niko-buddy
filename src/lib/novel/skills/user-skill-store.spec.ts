@@ -56,6 +56,8 @@ import {
   loadUserSkillConfig,
   saveUserSkillConfig,
   ensureBuiltinSkills,
+  installOptionalSkillPack,
+  pruneUnusedOptionalBuiltinSkills,
   exportSkillToJson,
   importSkillFromJson,
   exportSkillToMarkdown,
@@ -612,6 +614,16 @@ describe("ensureBuiltinSkills", () => {
       } as unknown as Partial<UserSkillConfig>),
     )
     expect(next.skills.find((s) => s.id === seeded.id)!.categoryId).toBe("skill-category:writing")
+  })
+
+  it("installOptionalSkillPack 与 pruneUnusedOptionalBuiltinSkills 支持按需装卸与瘦身迁移", () => {
+    const base = ensureBuiltinSkills(blankConfig())
+    expect(base.skills).toHaveLength(15)
+    const expanded = installOptionalSkillPack(base, "extended-core")
+    expect(expanded.skills).toHaveLength(15 + 9)
+    const pruned = pruneUnusedOptionalBuiltinSkills(expanded, ["悬念设计"])
+    expect(pruned.skills).toHaveLength(16)
+    expect(pruned.skills.some((s) => s.name === "悬念设计")).toBe(true)
   })
 
   it("自定义同名默认分类不重复追加", () => {

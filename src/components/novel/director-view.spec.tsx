@@ -308,7 +308,7 @@ describe("DirectorView（60 号设计：开书导演主视图）", () => {
     fireEvent.click(screen.getByTestId("director-goto-writing"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("wiki")
     fireEvent.click(screen.getByTestId("director-goto-main-control"))
-    expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
 
   it("LLM 未配置（F-010）→ 显示本地写作分流而非开书启动", async () => {

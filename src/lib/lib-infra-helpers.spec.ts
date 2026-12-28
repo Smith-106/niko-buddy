@@ -78,7 +78,6 @@ const mockActivateCanonDualMigration = vi.fn()
 const mockGetWikiFtsStatsNative = vi.fn()
 const mockLoadFtsIndex = vi.fn()
 const mockRebuildWikiFtsIndex = vi.fn()
-const mockLoadInteractiveGraph = vi.fn()
 const mockLintProjectOpenKbWiki = vi.fn()
 const mockGetChapterVolumes = vi.fn()
 
@@ -366,7 +365,6 @@ vi.mock("@/lib/novel/export-kit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/export-kit")>()
   return {
     ...actual,
-    loadInteractiveGraph: (pp: string) => mockLoadInteractiveGraph(pp),
   }
 })
 
@@ -2332,7 +2330,6 @@ describe("lib-infra-wave2 coverage", () => {
         .mockResolvedValueOnce([
           { name: "bak1.md", path: "/proj/.niko-buddy/chapter-backups/bak1.md", is_dir: false },
         ])
-      mockLoadInteractiveGraph.mockResolvedValueOnce({ startNodeId: "missing", nodes: [], edges: [] })
       mockLintProjectOpenKbWiki.mockResolvedValueOnce({
         issueCount: 2,
         scannedPages: 12,
@@ -2351,7 +2348,7 @@ describe("lib-infra-wave2 coverage", () => {
       expect(full.volumeArc?.volumeNumber).toBe(1)
       expect(full.fanficMergePending).toEqual({ sourceBookId: "src-book", mode: "append" })
       expect(full.translationDraftCount).toBe(1)
-      expect(full.playGraphErrors).toBeGreaterThanOrEqual(1)
+      expect(full.playGraphErrors).toBe(0)
       expect(full.openKbLintIssues).toBe(2)
 
       // 全部异步源报错 + FTS fallback 到 loadFtsIndex 报错
@@ -2361,7 +2358,6 @@ describe("lib-infra-wave2 coverage", () => {
       mockLoadNovelSessionStatus.mockRejectedValueOnce(new Error("status err"))
       mockLoadFanficMergeProposal.mockRejectedValueOnce(new Error("fanfic err"))
       mockListDirectory.mockRejectedValueOnce(new Error("drafts err")).mockRejectedValueOnce(new Error("bak err"))
-      mockLoadInteractiveGraph.mockRejectedValueOnce(new Error("graph err"))
       mockLintProjectOpenKbWiki.mockRejectedValueOnce(new Error("lint err"))
 
       const degraded = await collectDoctorExtras("/proj")
@@ -2378,7 +2374,6 @@ describe("lib-infra-wave2 coverage", () => {
       mockGetChapterVolumes.mockResolvedValueOnce([])
       mockLoadFanficMergeProposal.mockResolvedValueOnce(null)
       mockListDirectory.mockResolvedValue([])
-      mockLoadInteractiveGraph.mockResolvedValueOnce(null)
       mockLintProjectOpenKbWiki.mockResolvedValueOnce(null)
       expect((await collectDoctorExtras("/proj")).volumeArc).toBeNull()
 
@@ -2388,7 +2383,6 @@ describe("lib-infra-wave2 coverage", () => {
       mockGetChapterVolumes.mockResolvedValueOnce([{ volumeNumber: 2 }])
       mockLoadFanficMergeProposal.mockResolvedValueOnce(null)
       mockListDirectory.mockResolvedValue([])
-      mockLoadInteractiveGraph.mockResolvedValueOnce(null)
       mockLintProjectOpenKbWiki.mockResolvedValueOnce(null)
       expect((await collectDoctorExtras("/proj")).volumeArc?.volumeNumber).toBe(2)
 
@@ -2399,7 +2393,6 @@ describe("lib-infra-wave2 coverage", () => {
       mockGetChapterVolumes.mockRejectedValueOnce(new Error("vol err"))
       mockLoadFanficMergeProposal.mockResolvedValueOnce(null)
       mockListDirectory.mockResolvedValue([])
-      mockLoadInteractiveGraph.mockResolvedValueOnce(null)
       mockLintProjectOpenKbWiki.mockResolvedValueOnce(null)
       const volErr = await collectDoctorExtras("/proj")
       expect(volErr.ftsIndexReady).toBe(true)
@@ -2465,7 +2458,6 @@ describe("lib-infra-wave2 coverage", () => {
       mockLoadNovelSessionStatus.mockResolvedValue(null)
       mockLoadFanficMergeProposal.mockResolvedValue(null)
       mockListDirectory.mockResolvedValue([])
-      mockLoadInteractiveGraph.mockResolvedValue(null)
       mockLintProjectOpenKbWiki.mockResolvedValue(null)
       const bundle1 = await collectUserAuthorizedDiagnosticBundle("/proj", { userAuthorized: true })
       expect(bundle1.schemaVersion).toBeTruthy()

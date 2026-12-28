@@ -12,7 +12,6 @@ import { GRAPH_VISUAL_SETTINGS, type GraphLayoutPresetKey } from "@/lib/graph-la
 import { getSigmaThemeColors, type SigmaThemeColors } from "@/lib/graph-style"
 import type { KnowledgeGap, SurprisingConnection } from "@/lib/graph-insights"
 import type { PageRankResult, ShortestPathResult } from "@/lib/graph-algorithms"
-import type { JsonCanvasImportPreview } from "@/lib/novel/export-kit"
 import type { GraphHoverChannel } from "./graph-hover-card"
 import zhLocale from "@/i18n/zh.json"
 
@@ -181,7 +180,6 @@ vi.mock("@/components/layout/knowledge-tree", () => ({
 }))
 
 import {
-  GraphCanvasInteropBar,
   GraphCanvasStage,
   GraphChapterTimelineBar,
   GraphEmptyStateView,
@@ -434,92 +432,6 @@ describe("graph-view-stage — 空态/项目打开、Canvas 互操作、焦点�
       />,
     )
     expect(screen.getByText("graph.importSourcesHint")).toBeTruthy()
-  })
-
-  it("GraphCanvasInteropBar 覆盖导出、导入面板展开、文件读取、文本编辑、解析、报错、预览合并与取消", async () => {
-    const onExportCanvas = vi.fn()
-    const onToggleImport = vi.fn()
-    const onChangeImportText = vi.fn()
-    const onPickImportFile = vi.fn()
-    const onParsePreview = vi.fn()
-    const onConfirmMerge = vi.fn()
-    const onCancelImport = vi.fn()
-
-    const preview: JsonCanvasImportPreview = {
-      addedNodes: [{ id: "x", label: "X", type: "character", path: "x.md", linkCount: 0, community: 0 }],
-      updatedNodes: [],
-      addedEdges: [{ source: "x", target: "n1", weight: 1 }],
-      groups: [{ id: "g1", label: "组1", nodeIds: ["x"] }],
-    } as unknown as JsonCanvasImportPreview
-
-    const { rerender } = render(
-      <GraphCanvasInteropBar
-        importOpen={false}
-        importText=""
-        importError={null}
-        importPreview={null}
-        onExportCanvas={onExportCanvas}
-        onToggleImport={onToggleImport}
-        onChangeImportText={onChangeImportText}
-        onPickImportFile={onPickImportFile}
-        onParsePreview={onParsePreview}
-        onConfirmMerge={onConfirmMerge}
-        onCancelImport={onCancelImport}
-      />,
-    )
-    expect(screen.queryByTestId("graph-canvas-import-panel")).toBeNull()
-    fireEvent.click(screen.getByTestId("graph-export-canvas-btn"))
-    fireEvent.click(screen.getByTestId("graph-import-canvas-btn"))
-    expect(onExportCanvas).toHaveBeenCalledTimes(1)
-    expect(onToggleImport).toHaveBeenCalledTimes(1)
-
-    rerender(
-      <GraphCanvasInteropBar
-        importOpen
-        importText='{"nodes":[]}'
-        importError="格式无效"
-        importPreview={preview}
-        onExportCanvas={onExportCanvas}
-        onToggleImport={onToggleImport}
-        onChangeImportText={onChangeImportText}
-        onPickImportFile={onPickImportFile}
-        onParsePreview={onParsePreview}
-        onConfirmMerge={onConfirmMerge}
-        onCancelImport={onCancelImport}
-      />,
-    )
-    expect(screen.getByTestId("graph-canvas-import-error").textContent).toBe("格式无效")
-    expect(screen.getByTestId("graph-canvas-import-preview")).toBeTruthy()
-
-    fireEvent.click(screen.getByTestId("graph-import-canvas-pick-btn"))
-    expect(onPickImportFile).toHaveBeenCalledTimes(1)
-
-    fireEvent.change(screen.getByTestId("graph-import-canvas-textarea"), {
-      target: { value: '{"nodes":[1]}' },
-    })
-    expect(onChangeImportText).toHaveBeenCalledWith('{"nodes":[1]}')
-
-    fireEvent.click(screen.getByTestId("graph-import-canvas-parse-btn"))
-    expect(onParsePreview).toHaveBeenCalledWith('{"nodes":[]}')
-
-    fireEvent.click(screen.getByTestId("graph-canvas-confirm-merge"))
-    expect(onConfirmMerge).toHaveBeenCalledTimes(1)
-
-    fireEvent.click(screen.getByTestId("graph-canvas-cancel-import"))
-    expect(onCancelImport).toHaveBeenCalledTimes(1)
-
-    // 文件上传：空文件列表 & 有效文件
-    const fileInput = screen.getByTestId("graph-import-canvas-file")
-    fireEvent.change(fileInput, { target: { files: [] } })
-
-    const mockFile = {
-      text: vi.fn().mockResolvedValue('{"nodes":[],"edges":[]}'),
-    }
-    fireEvent.change(fileInput, { target: { files: [mockFile] } })
-    await waitFor(() => {
-      expect(onChangeImportText).toHaveBeenCalledWith('{"nodes":[],"edges":[]}')
-      expect(onParsePreview).toHaveBeenCalledWith('{"nodes":[],"edges":[]}')
-    })
   })
 
   it("GraphChapterTimelineBar 覆盖定时播放/暂停/滑块拖动/重置与边界停止", () => {

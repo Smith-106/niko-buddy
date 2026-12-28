@@ -90,11 +90,7 @@ function renderEntryIcon(kind: PaletteEntryKind) {
 }
 
 /** 关键视图的双语检索别名补充，确保中英文自然词均可一步命中。 */
-const NAV_EXTRA_KEYWORD_KEYS: Partial<Record<NavView, string>> = {
-  worldLibrary: "components.layout.commandPalette.navKeywordsWorldLibrary",
-  knowledgeLibrary: "components.layout.commandPalette.navKeywordsKnowledgeLibrary",
-  marketRadar: "components.layout.commandPalette.navKeywordsMarketRadar",
-}
+const NAV_EXTRA_KEYWORD_KEYS: Partial<Record<NavView, string>> = {}
 
 function isChapterFile(node: FileNode): boolean {
   return !node.is_dir && /\.md$/i.test(node.name) && node.path.replace(/\\/g, "/").includes("/wiki/chapters/")
@@ -226,6 +222,7 @@ function buildPaletteEntries(params: {
   t: PaletteTranslateFn
   isMac: boolean
   focusMode: boolean
+  enableLegacyAgentOs: boolean
   navMode: NavExperienceMode
   fileTree: FileNode[] | null | undefined
   setActiveView: (view: NavView | "search" | "settings") => void
@@ -239,7 +236,7 @@ function buildPaletteEntries(params: {
   allEntries: PaletteEntry[]
 } {
   const {
-    t, isMac, focusMode, navMode, fileTree,
+    t, isMac, focusMode, enableLegacyAgentOs, navMode, fileTree,
     setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
   } = params
   const mod = isMac ? "⌘" : "Ctrl+"
@@ -257,28 +254,32 @@ function buildPaletteEntries(params: {
       keywords: `focus zen ${t("layout.focusMode.label")} ${t("layout.focusMode.enter")} ${t("layout.focusMode.exit")}`,
       run: () => setFocusMode(!focusMode),
     },
-    {
-      id: "action:launch-campaign",
-      label: t("commandPalette.launchCampaign"),
-      hint: kindAction,
-      kind: "action",
-      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsCampaign")} ${t("commandPalette.launchCampaign")} ${t("commandPalette.launchCampaign", { lng: "en", defaultValue: "Launch Autonomous Campaign" })}`,
-      run: () => {
-        useMainControlRuntimeStore.getState().requestLaunchDialog("campaign")
-        setActiveView("mainControl")
-      },
-    },
-    {
-      id: "action:launch-incubator",
-      label: t("commandPalette.launchIncubator"),
-      hint: kindAction,
-      kind: "action",
-      keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsIncubator")} ${t("commandPalette.launchIncubator")} ${t("commandPalette.launchIncubator", { lng: "en", defaultValue: "Launch Novel Incubator" })}`,
-      run: () => {
-        useMainControlRuntimeStore.getState().requestLaunchDialog("incubator")
-        setActiveView("mainControl")
-      },
-    },
+    ...(enableLegacyAgentOs
+      ? [
+          {
+            id: "action:launch-campaign",
+            label: t("commandPalette.launchCampaign"),
+            hint: kindAction,
+            kind: "action" as const,
+            keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsCampaign")} ${t("commandPalette.launchCampaign")} ${t("commandPalette.launchCampaign", { lng: "en", defaultValue: "Launch Autonomous Campaign" })}`,
+            run: () => {
+              useMainControlRuntimeStore.getState().requestLaunchDialog("campaign")
+              setActiveView("antigravityAcp")
+            },
+          },
+          {
+            id: "action:launch-incubator",
+            label: t("commandPalette.launchIncubator"),
+            hint: kindAction,
+            kind: "action" as const,
+            keywords: `${i18n.t("components.layout.commandPalette.actionKeywordsIncubator")} ${t("commandPalette.launchIncubator")} ${t("commandPalette.launchIncubator", { lng: "en", defaultValue: "Launch Novel Incubator" })}`,
+            run: () => {
+              useMainControlRuntimeStore.getState().requestLaunchDialog("incubator")
+              setActiveView("antigravityAcp")
+            },
+          },
+        ]
+      : []),
     {
       id: "action:toggle-nav-mode",
       label: navMode === "writer" ? t("novel.nav.switchToAdvanced") : t("novel.nav.switchToWriter"),
@@ -410,6 +411,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const focusMode = useWikiStore((s) => s.focusMode)
+  const enableLegacyAgentOs = useWikiStore((s) => s.novelConfig?.enableLegacyAgentOs === true)
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
   const setTheme = useWikiStore((s) => s.setTheme)
   const fileTree = useWikiStore((s) => (open ? s.fileTree : EMPTY_FILE_TREE))
@@ -430,20 +432,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     () =>
       open
         ? buildPaletteEntries({
-            t,
-            isMac,
-            focusMode,
-            navMode,
-            fileTree,
-            setActiveView,
-            setActiveSettingsCategory,
-            setSelectedFile,
-            setFocusMode,
-            setTheme,
-            toggleNavMode,
+            t, isMac, focusMode, enableLegacyAgentOs, navMode, fileTree,
+            setActiveView, setActiveSettingsCategory, setSelectedFile, setFocusMode, setTheme, toggleNavMode,
           })
         : { defaultEntries: EMPTY_ENTRIES, allEntries: EMPTY_ENTRIES },
-    [fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
+    [enableLegacyAgentOs, fileTree, focusMode, isMac, navMode, open, setActiveSettingsCategory, setActiveView, setFocusMode, setSelectedFile, setTheme, t, toggleNavMode],
   )
 
   const filtered = useMemo(() => {

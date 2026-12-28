@@ -967,7 +967,7 @@ describe("useAntigravityAcpMessageActions — 全分支覆盖", () => {
     expect(peekMainControlTabHandoff("C:/proj")).toBe("live")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("novel")
-    expect(pScroll.setActiveView).toHaveBeenCalledWith("lint")
+    expect(pScroll.setActiveView).toHaveBeenCalledWith("antigravityAcp")
     expect(pScroll.setActiveView).toHaveBeenCalledWith("reviewCenter")
     expect(pScroll.setSnapshotIngestPreset).toHaveBeenCalledWith({
       rawJson: "{}",

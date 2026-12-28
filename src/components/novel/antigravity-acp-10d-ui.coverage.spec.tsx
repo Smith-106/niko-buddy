@@ -12,8 +12,6 @@ import { useWikiStore } from "@/stores/wiki-store"
 
 const mockListChapterDrafts = vi.fn()
 const mockLoadNovelSessionStatus = vi.fn()
-const mockRunMechanicalGateForMcp = vi.fn()
-const mockRunStewardBridgeRequest = vi.fn()
 const mockCreateSession = vi.fn()
 const mockLoadSession = vi.fn()
 const mockSwitchSlot = vi.fn()
@@ -30,22 +28,6 @@ vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   return {
     ...actual,
     loadNovelSessionStatus: (...args: unknown[]) => mockLoadNovelSessionStatus(...args),
-  }
-})
-
-vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mcp/mechanical-gate")>()
-  return {
-    ...actual,
-    runMechanicalGateForMcp: (...args: unknown[]) => mockRunMechanicalGateForMcp(...args),
-  }
-})
-
-vi.mock("@/lib/mcp/steward-bridge", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mcp/steward-bridge")>()
-  return {
-    ...actual,
-    runStewardBridgeRequest: (...args: unknown[]) => mockRunStewardBridgeRequest(...args),
   }
 })
 
@@ -75,7 +57,6 @@ import {
   resolveReviewScorecardSnapshot,
 } from "./antigravity-acp-review-scorecard"
 import { AcpStewardReceiptStrip } from "./antigravity-acp-steward-strip"
-import { MainControlZeroKeyStewardBar } from "./main-control-zero-key-steward-bar"
 
 const tStub = ((key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key) as unknown as TFunction
@@ -386,84 +367,6 @@ describe("AcpDraftDrawerReviewScorecard full coverage", () => {
     mockLoadNovelSessionStatus.mockRejectedValueOnce(new Error("status err"))
     fireEvent.click(screen.getByTestId("acp-review-scorecard-refresh"))
     await waitFor(() => expect(screen.queryByTestId("acp-review-scorecard")).toBeNull())
-  })
-})
-
-describe("MainControlZeroKeyStewardBar full coverage", () => {
-  it("runs all 4 zero-key actions, handles blocked/empty drafts, error alert, and dismiss", async () => {
-    const { rerender } = render(<MainControlZeroKeyStewardBar projectPath="  " t={tStub} />)
-    expect(screen.queryByTestId("main-control-zero-key-steward-bar")).toBeNull()
-
-    rerender(<MainControlZeroKeyStewardBar projectPath="C:/book" t={tStub} />)
-
-    // 1. Overview with record details
-    mockRunStewardBridgeRequest.mockResolvedValueOnce({
-      summary: "3 chapters ready",
-      chapterCount: 3,
-      healthy: true,
-      stage: "drafting",
-      pending: [1, 2],
-      extraIgnored: "fifth",
-    })
-    fireEvent.click(screen.getByTestId("main-control-zero-key-overview-btn"))
-    await waitFor(() => expect(screen.getByTestId("main-control-zero-key-result")).toBeTruthy())
-    expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("3 chapters ready")
-
-    // Dismiss result
-    fireEvent.click(screen.getByTestId("main-control-zero-key-dismiss-btn"))
-    expect(screen.queryByTestId("main-control-zero-key-result")).toBeNull()
-
-    // 2. Memory lint (plain string result)
-    mockRunStewardBridgeRequest.mockResolvedValueOnce("All clean")
-    fireEvent.click(screen.getByTestId("main-control-zero-key-memory-lint-btn"))
-    await waitFor(() =>
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("All clean"),
-    )
-
-    // 3. Follow-up (fallback summary)
-    mockRunStewardBridgeRequest.mockResolvedValueOnce({ workflowHint: "Review ch04" })
-    fireEvent.click(screen.getByTestId("main-control-zero-key-followup-btn"))
-    await waitFor(() =>
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("Review ch04"),
-    )
-
-    // 4. Mechanical gate: no draft -> pass -> blocked
-    mockListChapterDrafts.mockResolvedValueOnce([])
-    fireEvent.click(screen.getByTestId("main-control-zero-key-gate-btn"))
-    await waitFor(() =>
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("noDraftFound"),
-    )
-
-    mockListChapterDrafts.mockResolvedValueOnce([
-      { id: "d1", chapterName: "ch01.md", content: "正文", status: "ready", createdAt: 10 },
-    ])
-    mockRunMechanicalGateForMcp.mockResolvedValueOnce({
-      verdict: "pass",
-      summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
-      metricsSummary: { slopClassification: "low" },
-    })
-    fireEvent.click(screen.getByTestId("main-control-zero-key-gate-btn"))
-    await waitFor(() =>
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("gatePass"),
-    )
-
-    mockListChapterDrafts.mockResolvedValueOnce([
-      { id: "d2", chapterName: "ch02.md", content: "正文2", status: "ready", createdAt: 20 },
-    ])
-    mockRunMechanicalGateForMcp.mockResolvedValueOnce({
-      verdict: "fail",
-      summary: { p0ErrorCount: 1, p0WarningCount: 0, p1ErrorCount: 2, p1WarningCount: 0 },
-      metricsSummary: { slopClassification: "high" },
-    })
-    fireEvent.click(screen.getByTestId("main-control-zero-key-gate-btn"))
-    await waitFor(() =>
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("gateBlocked"),
-    )
-
-    // Error catch
-    mockRunStewardBridgeRequest.mockRejectedValueOnce(new Error("bridge failed"))
-    fireEvent.click(screen.getByTestId("main-control-zero-key-overview-btn"))
-    await waitFor(() => expect(screen.getByTestId("main-control-zero-key-error").textContent).toContain("bridge failed"))
   })
 })
 

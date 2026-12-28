@@ -375,8 +375,7 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(notice.textContent).toContain("novel.workflowEditor.consensusLabel")
     expect(notice.textContent).toContain("novel.workflowEditor.polishLabel")
 
-    fireEvent.click(screen.getByTestId("novel-open-workflow-editor"))
-    expect(useWikiStore.getState().activeView).toBe("workflowEditor")
+    expect(screen.queryByTestId("novel-open-workflow-editor")).toBeNull()
   })
 
   it("项目无 WorkflowEditor 覆写或加载失败时不渲染覆写横幅", async () => {

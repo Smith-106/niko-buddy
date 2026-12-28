@@ -4,6 +4,7 @@
 import i18n from "@/i18n"
 import type { AcpPendingPermission, LocalMcpStaleReason } from "@/lib/antigravity-acp-client"
 import { parseChapterOrdinal } from "@/lib/novel/chapter"
+import { resolveCanonicalView } from "@/lib/canonical-view"
 import { isValidStewardView } from "@/lib/novel/control-plane"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -209,7 +210,6 @@ const STEWARD_TOOL_CATALOG: Readonly<
   "creative.inspect_style_engine": { domain: "creative", isWrite: false },
   "creative.upsert_style_engine": { domain: "creative", isWrite: true },
   "creative.upsert_simulation": { domain: "creative", isWrite: true },
-  "creative.inspect_market_radar": { domain: "creative", isWrite: false },
   "ops.workbench_overview": { domain: "ops", isWrite: false },
   "ops.status_dashboard": { domain: "ops", isWrite: false },
   "ops.export_readiness": { domain: "ops", isWrite: false },
@@ -275,6 +275,14 @@ function normalizeSafeStewardRelativePath(raw: string): string | null {
   return normalized
 }
 
+function resolveStewardNavigateView(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (isValidStewardView(trimmed)) return trimmed
+  return resolveCanonicalView(trimmed)?.view
+}
+
 /**
  * 严格校验 `niko-buddy:steward-navigate` 自定义事件载荷，拒绝伪造或非法字段。
  */
@@ -283,27 +291,33 @@ export function parseStewardNavigateEventDetail(detail: unknown): StewardReceipt
   const rec = detail as Record<string, unknown>
   const action = rec.action
   if (action !== "open_view" && action !== "open_file") return null
-  const rawView = typeof rec.view === "string" && rec.view.trim() ? rec.view.trim() : undefined
-  const rawFilePath =
-    typeof rec.filePath === "string" && rec.filePath.trim() ? rec.filePath.trim() : undefined
-  if (action === "open_view") {
-    if (!rawView || !isValidStewardView(rawView)) return null
-  }
-  const safeFilePath =
-    action === "open_file" && rawFilePath ? normalizeSafeStewardRelativePath(rawFilePath) : null
-  if (action === "open_file" && !safeFilePath) return null
   const timestamp =
     typeof rec.timestamp === "number" && Number.isFinite(rec.timestamp)
       ? rec.timestamp
       : Date.now()
+  if (action === "open_view") {
+    const resolvedView = resolveStewardNavigateView(rec.view)
+    if (!resolvedView) return null
+    return {
+      id: `nav-open_view-${resolvedView}-${timestamp}`,
+      source: "navigate",
+      domain: "ui",
+      toolName: "ui.navigate",
+      action,
+      view: resolvedView,
+      timestamp,
+    }
+  }
+  const safeFilePath =
+    typeof rec.filePath === "string" ? normalizeSafeStewardRelativePath(rec.filePath) : null
+  if (!safeFilePath) return null
   return {
-    id: `nav-${action}-${rawView ?? safeFilePath ?? ""}-${timestamp}`,
+    id: `nav-open_file-${safeFilePath}-${timestamp}`,
     source: "navigate",
     domain: "ui",
     toolName: "ui.navigate",
     action,
-    ...(action === "open_view" && rawView ? { view: rawView } : {}),
-    ...(action === "open_file" && safeFilePath ? { filePath: safeFilePath } : {}),
+    filePath: safeFilePath,
     timestamp,
   }
 }

@@ -129,13 +129,11 @@ import {
   exportNovelEpub,
   exportNovelTxt,
   exportNovelPdf,
-  exportInteractiveStory,
   finalizeManuscript,
   countFinalChapters,
   inspectExportableChapters,
   stripMarkdownForPlainText,
 } from "./export"
-import type { InteractiveStoryGraph } from "../control-plane/interactive-film-graph"
 import { createDirectory, fileExists, listDirectory, writeFile } from "@/commands/fs"
 
 afterEach(() => {
@@ -752,35 +750,6 @@ describe("exportNovelEpub（54 号设计 ⑥）", () => {
   })
 })
 
-describe("exportInteractiveStory (64 号实施接线：P0-1 互动影游落盘)", () => {
-  const GRAPH = {
-    version: 1 as const,
-    startId: "k1",
-    nodes: [
-      { id: "k1", kind: "knot" as const, title: "雪夜", text: "风雪夜。" },
-      { id: "end1", kind: "end" as const, title: "终", text: "终。" },
-    ],
-    edges: [{ from: "k1", to: "end1" }],
-  }
-
-  it("合法图 → 写出 .ink + .html", async () => {
-    const before = fsState.writes.length
-    const result = await exportInteractiveStory({ projectPath: "/proj", exportPath: "/out", graph: GRAPH })
-    expect(result.success).toBe(true)
-    const paths = fsState.writes.slice(before).map((w) => w.path)
-    expect(paths.some((p) => p.endsWith("interactive.ink"))).toBe(true)
-    expect(paths.some((p) => p.endsWith("interactive.html"))).toBe(true)
-  })
-
-  it("缺 start 的图 → 不写脏文件", async () => {
-    const before = fsState.writes.length
-    const bad = { ...GRAPH, startId: "missing" }
-    const result = await exportInteractiveStory({ projectPath: "/proj", exportPath: "/out", graph: bad })
-    expect(result.success).toBe(false)
-    expect(fsState.writes.length).toBe(before)
-  })
-})
-
 describe("finalizeManuscript（P0 出箱定稿闭环）", () => {
   it("三件+校验单全成功 → artifacts 4件且 MANIFEST 可解析", async () => {
     fsState.reset()
@@ -851,29 +820,6 @@ describe("finalizeManuscript（P0 出箱定稿闭环）", () => {
 describe("故障降级路径（增补）", () => {
   afterEach(() => {
     pathUtilsStub.throwOnNormalize = false
-  })
-
-  const GRAPH: InteractiveStoryGraph = {
-    version: 1,
-    startId: "k1",
-    nodes: [
-      { id: "k1", kind: "knot", title: "雪夜", text: "风雪夜。" },
-      { id: "end1", kind: "end", title: "终", text: "终。" },
-    ],
-    edges: [{ from: "k1", to: "end1" }],
-  }
-
-  it("互动影游落盘失败（createDirectory 抛错）→ success:false 且带原因", async () => {
-    const before = fsState.writes.length
-    vi.mocked(createDirectory).mockRejectedValueOnce(new Error("ENOSPC: no space left"))
-    const result = await exportInteractiveStory({ projectPath: "/proj", exportPath: "/out", graph: GRAPH })
-    expect(result.success).toBe(false)
-    expect(result.chapterCount).toBe(0)
-    expect(result.exportedPath).toBe("/out")
-    expect(result.message).toContain("互动影游导出失败")
-    expect(result.message).toContain("ENOSPC")
-    // 诊断通过但落盘失败：一个文件都不许写（不留半成品）
-    expect(fsState.writes.length).toBe(before)
   })
 
   it("countFinalChapters 只数 final 章节（draft 章不计入空态门禁）", async () => {

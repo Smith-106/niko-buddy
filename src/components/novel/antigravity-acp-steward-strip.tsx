@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, Compass, ExternalLink, FileText, X } from "l
 import { Button } from "@/components/ui/button"
 import type { AcpRoleSlotId } from "@/lib/antigravity-acp-client"
 import { STEWARD_NAVIGATE_EVENT } from "@/lib/mcp/steward-bridge"
+import { resolveCanonicalView } from "@/lib/canonical-view"
 import { STEWARD_VIEW_CAPABILITY_MAP, isValidStewardView } from "@/lib/novel/control-plane"
 import { getFileName, isPathInside, normalizeLexicalPath, normalizePath } from "@/lib/path-utils"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
@@ -19,6 +20,34 @@ import {
 } from "./antigravity-acp-view-helpers"
 
 const MAX_STEWARD_RECEIPTS = 6
+
+const STEWARD_TOOL_TARGET_VIEW: Record<string, import("@/types/app-config").AppActiveView> = {
+  "ops.export_book": "backupExport",
+  "planning.upsert_storyline": "foreshadowingMap",
+  "planning.upsert_chronicle": "stateLedger",
+  "planning.upsert_character_state": "stateLedger",
+  "world.set_genre": "director",
+  "review.update_anti_ai_rule": "reviewCenter",
+}
+
+const STEWARD_DOMAIN_TARGET_VIEW: Record<string, import("@/types/app-config").AppActiveView> = {
+  planning: "wiki",
+  world: "canonEditor",
+  character: "soul",
+  review: "reviewCenter",
+}
+
+function resolveStewardReceiptTargetView(
+  receipt: StewardReceiptItem,
+): import("@/types/app-config").AppActiveView | null {
+  if (receipt.toolName && receipt.toolName in STEWARD_TOOL_TARGET_VIEW) {
+    return STEWARD_TOOL_TARGET_VIEW[receipt.toolName]
+  }
+  if (receipt.domain && receipt.domain in STEWARD_DOMAIN_TARGET_VIEW) {
+    return STEWARD_DOMAIN_TARGET_VIEW[receipt.domain]
+  }
+  return null
+}
 
 interface AcpStewardReceiptStripProps {
   activeSlot: AcpRoleSlotId
@@ -83,8 +112,14 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
 
   const handleOpenTargetView = useCallback(() => {
     if (!activeReceipt) return
-    if (activeReceipt.action === "open_view" && activeReceipt.view && isValidStewardView(activeReceipt.view)) {
-      setActiveView(activeReceipt.view)
+    if (activeReceipt.action === "open_view" && activeReceipt.view) {
+      const resolved = resolveCanonicalView(activeReceipt.view)
+      if (resolved) {
+        setActiveView(resolved.view)
+        if (resolved.view === "settings" && resolved.settingsCategory) {
+          useWikiStore.getState().setActiveSettingsCategory?.(resolved.settingsCategory)
+        }
+      }
       return
     }
     if (activeReceipt.action === "open_file" && activeReceipt.filePath) {
@@ -98,44 +133,9 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
       }
       return
     }
-    if (activeReceipt.toolName === "ops.export_book") {
-      setActiveView("workbench")
-      return
-    }
-    if (activeReceipt.toolName === "planning.upsert_storyline") {
-      setActiveView("storylineStudio")
-      return
-    }
-    if (activeReceipt.toolName === "planning.upsert_chronicle") {
-      setActiveView("storyChronicle")
-      return
-    }
-    if (activeReceipt.toolName === "planning.upsert_character_state") {
-      setActiveView("stateLedger")
-      return
-    }
-    if (activeReceipt.domain === "planning") {
-      setActiveView("sceneBeats")
-      return
-    }
-    if (activeReceipt.toolName === "world.set_genre") {
-      setActiveView("genreLibrary")
-      return
-    }
-    if (activeReceipt.domain === "world") {
-      setActiveView("worldLibrary")
-      return
-    }
-    if (activeReceipt.domain === "character") {
-      setActiveView("soul")
-      return
-    }
-    if (activeReceipt.toolName === "review.update_anti_ai_rule") {
-      setActiveView("antiAiRules")
-      return
-    }
-    if (activeReceipt.domain === "review") {
-      setActiveView("reviewCenter")
+    const mappedView = resolveStewardReceiptTargetView(activeReceipt)
+    if (mappedView) {
+      setActiveView(mappedView)
     }
   }, [activeReceipt, projectPath, setActiveView, setSelectedFile])
 
@@ -169,9 +169,11 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
   }
 
   const domainLabel = t(resolveStewardDomainI18nKey(activeReceipt.domain))
+  const resolvedReceiptView =
+    activeReceipt.view ? resolveCanonicalView(activeReceipt.view) : null
   const targetViewLabel =
-    activeReceipt.view && isValidStewardView(activeReceipt.view)
-      ? STEWARD_VIEW_CAPABILITY_MAP[activeReceipt.view].label
+    resolvedReceiptView && isValidStewardView(resolvedReceiptView.view)
+      ? STEWARD_VIEW_CAPABILITY_MAP[resolvedReceiptView.view].label
       : activeReceipt.view
   const targetFileLabel = activeReceipt.filePath ? getFileName(activeReceipt.filePath) : null
 
@@ -188,8 +190,7 @@ export const AcpStewardReceiptStrip = memo(function AcpStewardReceiptStrip({
             })
 
   const canJump =
-    (activeReceipt.action === "open_view" &&
-      Boolean(activeReceipt.view && isValidStewardView(activeReceipt.view))) ||
+    (activeReceipt.action === "open_view" && Boolean(resolvedReceiptView)) ||
     (activeReceipt.action === "open_file" &&
       Boolean(activeReceipt.filePath && projectPath.trim())) ||
     activeReceipt.toolName === "ops.export_book" ||

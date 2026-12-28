@@ -83,7 +83,7 @@ const ReviewSettingBridgeButtons = memo(function ReviewSettingBridgeButtons() {
         data-testid="review-finding-open-world"
         onClick={(event) => {
           event.stopPropagation()
-          useWikiStore.getState().navigateWithReturn?.("worldLibrary", {
+          useWikiStore.getState().navigateWithReturn?.("canonEditor", {
             worldLibraryTarget: { sectionId: "validation" },
           })
         }}

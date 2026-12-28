@@ -481,7 +481,7 @@ describe("workbench-widgets coverage", () => {
     fireEvent.click(screen.getByTestId("workbench-newbook-director"))
     fireEvent.click(screen.getByTestId("workbench-newbook-worldLibrary"))
     fireEvent.click(screen.getByTestId("workbench-newbook-wiki"))
-    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["director", "worldLibrary", "wiki"])
+    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["director", "canonEditor", "wiki"])
 
     // imported_book
     onOpenView.mockClear()
@@ -497,7 +497,7 @@ describe("workbench-widgets coverage", () => {
     fireEvent.click(screen.getByTestId("workbench-imported-world-cta"))
     fireEvent.click(screen.getByTestId("workbench-imported-characters-cta"))
     expect(onOpenOptimization).toHaveBeenCalledWith("legacy_polish")
-    expect(onOpenView).toHaveBeenCalledWith("worldLibrary")
+    expect(onOpenView).toHaveBeenCalledWith("canonEditor")
     expect(onOpenWorkstation).toHaveBeenCalledTimes(1)
 
     // active_serial with pending draft & latestChapterNumber
@@ -525,7 +525,7 @@ describe("workbench-widgets coverage", () => {
     fireEvent.click(screen.getByTestId("workbench-serial-repair-cta"))
     fireEvent.click(screen.getByRole("button", { name: "wb.stage.serialWorldCta" }))
     fireEvent.click(screen.getByRole("button", { name: "wb.stage.serialWorkstationCta" }))
-    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["wiki", "worldLibrary"])
+    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["wiki", "canonEditor"])
     expect(onOpenOptimization).toHaveBeenCalledWith("serial_threshold_repair")
     expect(onOpenWorkstation).toHaveBeenCalledTimes(2)
 
@@ -618,7 +618,7 @@ describe("workbench-mode-studio coverage", () => {
     fireEvent.click(screen.getByTestId("workbench-empty-director"))
     fireEvent.click(screen.getByTestId("workbench-empty-bookshelf"))
     fireEvent.click(screen.getByTestId("workbench-empty-dismantle"))
-    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["director", "bookshelf", "bookAnalysis"])
+    expect(onOpenView.mock.calls.map(([v]) => v)).toEqual(["director", "sources", "bookAnalysis"])
 
     cleanup()
     onOpenView.mockClear()
@@ -831,9 +831,9 @@ describe("workbench-mode-studio coverage", () => {
     fireEvent.click(screen.getByTestId("workbench-agent-card-creativeHub"))
     fireEvent.click(screen.getByTestId("workbench-agent-card-antigravityAcp"))
     expect(onOpenView.mock.calls.map(([v]) => v)).toEqual([
-      "mainControl",
+      "antigravityAcp",
       "director",
-      "creativeHub",
+      "wiki",
       "antigravityAcp",
     ])
     expect(onOpenOptimization.mock.calls.map(([m]) => m)).toEqual([

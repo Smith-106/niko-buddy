@@ -9,27 +9,29 @@ import {
   shouldAutoCollapseForBookOptimization,
 } from "./view-chrome-policy"
 
-describe("VIEW_CHROME_POLICY — 48 视图防三栏挤压策略", () => {
-  it("穷举覆盖全部 48 个 AppActiveView（tree=2, delegated=11, collapsed=35）", () => {
+describe("VIEW_CHROME_POLICY — 16 核心视图防三栏挤压策略", () => {
+  it("穷举覆盖全部 16 个 AppActiveView（tree=2, delegated=7, collapsed=7）", () => {
     const entries = Object.entries(VIEW_CHROME_POLICY)
-    expect(entries).toHaveLength(48)
+    expect(entries).toHaveLength(16)
 
     const counts = { tree: 0, delegated: 0, collapsed: 0 }
     for (const [, policy] of entries) {
       counts[policy.sidebarMode] += 1
     }
-    expect(counts).toEqual({ tree: 2, delegated: 11, collapsed: 35 })
+    expect(counts).toEqual({ tree: 2, delegated: 7, collapsed: 7 })
   })
 
-  it("worldLibrary / workbench / settings 默认 collapsed 回收 220px", () => {
-    expect(getViewChromePolicy("worldLibrary").sidebarMode).toBe("collapsed")
+  it("canonEditor / workbench / settings 默认 collapsed 回收 220px", () => {
+    expect(getViewChromePolicy("canonEditor").sidebarMode).toBe("collapsed")
     expect(getViewChromePolicy("workbench").sidebarMode).toBe("collapsed")
     expect(getViewChromePolicy("settings").sidebarMode).toBe("collapsed")
   })
 
-  it("lint 在小说模式下为 delegated，非小说模式回退 tree", () => {
-    expect(getViewChromePolicy("lint", true).sidebarMode).toBe("delegated")
-    expect(getViewChromePolicy("lint", false).sidebarMode).toBe("tree")
+  it("未知视图标识回落 collapsed + utility 策略", () => {
+    expect(getViewChromePolicy("nonexistentLegacyView")).toEqual({
+      sidebarMode: "collapsed",
+      chromeProfile: "utility",
+    })
   })
 
   it("reviewCenter 进入 book-optimization 且视口 <1360px 自动折叠外侧栏", () => {

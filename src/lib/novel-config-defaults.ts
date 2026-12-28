@@ -202,4 +202,5 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   enableUserMcpTools: false,
   enableProjectLifecycleTools: false,
   enableAntigravitySubagentTool: false,
+  enableLegacyAgentOs: false,
 }

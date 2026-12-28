@@ -510,17 +510,10 @@ describe("SidebarPanel 视图路由", () => {
     }
   })
 
-  it("director / skillLibrary / writingSkillLibrary / skillFavorites 视图渲染对应面板", () => {
-    for (const [view, testId] of [
-      ["director", "director-panel"],
-      ["skillLibrary", "skill-library-panel"],
-      ["writingSkillLibrary", "skill-library-panel"],
-      ["skillFavorites", "skill-library-panel"],
-    ] as const) {
-      const { unmount } = renderSidebar({ activeView: view })
-      expect(screen.getByTestId(testId)).toBeInTheDocument()
-      unmount()
-    }
+  it("director 视图渲染导演侧栏面板", () => {
+    const { unmount } = renderSidebar({ activeView: "director" })
+    expect(screen.getByTestId("director-panel")).toBeInTheDocument()
+    unmount()
   })
 
   it("search 视图：无历史时显示空态", () => {
@@ -538,202 +531,6 @@ describe("SidebarPanel 视图路由", () => {
     expect(mocks.state.setSearchTrigger).toHaveBeenCalledWith(expect.objectContaining({ query: "关键词一" }))
     const trigger = mocks.state.setSearchTrigger.mock.calls[0]?.[0] as { ts: number }
     expect(typeof trigger.ts).toBe("number")
-  })
-
-  it("lint+novelMode 且无项目时渲染记忆中心标题与禁用条目", async () => {
-    renderSidebar({ activeView: "lint", novelMode: true, project: null })
-    await flushAsync()
-    expect(screen.getByText("记忆中心")).toBeInTheDocument()
-    expect(mocks.loadMemoryCenterData).not.toHaveBeenCalled()
-    const buttons = screen.getAllByRole("button")
-    expect(buttons.some((b) => b.textContent === "最近章节快照0")).toBe(true)
-  })
-
-  it("lint+novelMode：加载中显示 spinner，成功后渲染条目计数", async () => {
-    let resolveData!: (value: MemoryCenterData | null) => void
-    mocks.loadMemoryCenterData.mockReturnValue(
-      new Promise((resolve) => {
-        resolveData = resolve
-      }),
-    )
-    const { setState } = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    expect(screen.getByText("正在加载记忆中心...")).toBeInTheDocument()
-    await waitFor(() => expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(1))
-
-    act(() => {
-      resolveData({
-        stats: { snapshotCount: 2, syncedSnapshotCount: 0, characterCount: 0, activeForeshadowingCount: 0, memoryFileCount: 0 },
-        snapshots: [{ chapterNumber: 1, summary: "", endingHook: "", memorySynced: false, snapshotPath: "", characterStateChanges: [], knowledgeChanges: [], foreshadowingChanges: [], timelineEvents: [], hasMoreCharacterStateChanges: false, hasMoreKnowledgeChanges: false, hasMoreForeshadowingChanges: false, hasMoreTimelineEvents: false }],
-        files: [
-          {
-            key: "character-states",
-            title: "character-states",
-            path: "/x",
-            sections: [{ title: "s", groups: [{ title: "g1", items: [] }, { title: "g2", items: [] }], items: ["a", "b", "c"] }],
-          },
-          {
-            key: "character-cognition",
-            title: "character-cognition",
-            path: "/x",
-            sections: [{ title: "s", groups: [], items: ["a"] }],
-          },
-        ],
-        dismantlingProjects: [],
-      })
-    })
-    await flushAsync()
-
-    expect(screen.getByText("人物状态")).toBeInTheDocument()
-    expect(screen.getByText("角色认知")).toBeInTheDocument()
-    expect(screen.getByText("伏笔推进")).toBeInTheDocument()
-    expect(screen.getByText("时间线")).toBeInTheDocument()
-    expect(screen.getByText("设定事实")).toBeInTheDocument()
-    expect(screen.getByText("冲突与矛盾")).toBeInTheDocument()
-    expect(screen.getByText("最近章节快照")).toBeInTheDocument()
-    // 条目计数：snapshots=2 / character-states=5 / cognition=1 / 缺失文件=0
-    const snapshotBtn = screen.getByRole("button", { name: /最近章节快照/ })
-    expect(snapshotBtn.textContent).toContain("2")
-    const statesBtn = screen.getByRole("button", { name: /人物状态/ })
-    expect(statesBtn.textContent).toContain("5")
-    const cognitionBtn = screen.getByRole("button", { name: /角色认知/ })
-    expect(cognitionBtn.textContent).toContain("1")
-    const timelineBtn = screen.getByRole("button", { name: /时间线/ })
-    expect(timelineBtn).toBeDisabled()
-    expect(timelineBtn.textContent).toContain("0")
-
-    fireEvent.click(statesBtn)
-    expect(mocks.state.setSelectedMemoryCenterEntry).toHaveBeenCalledWith("character-states")
-
-    // 刷新按钮再次加载
-    fireEvent.click(screen.getByTitle("刷新"))
-    await waitFor(() => expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(2))
-    await flushAsync()
-
-    // 离开 lint 视图后清理数据
-    setState({ activeView: "wiki" })
-    await flushAsync()
-    expect(screen.queryByText("正在加载记忆中心...")).not.toBeInTheDocument()
-  })
-
-  it("lint+novelMode：加载失败显示错误与刷新按钮", async () => {
-    mocks.loadMemoryCenterData.mockRejectedValue(new Error("memory boom"))
-    const { setState } = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    await waitFor(() => expect(screen.getByText("memory boom")).toBeInTheDocument())
-
-    mocks.loadMemoryCenterData.mockResolvedValue({ stats: { snapshotCount: 0, syncedSnapshotCount: 0, characterCount: 0, activeForeshadowingCount: 0, memoryFileCount: 0 }, snapshots: [], files: [], dismantlingProjects: [] })
-    fireEvent.click(screen.getByTitle("刷新"))
-    await waitFor(() => expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(2))
-    await flushAsync()
-    expect(screen.queryByText("memory boom")).not.toBeInTheDocument()
-
-    setState({ activeView: "lint", novelMode: true, project: null })
-    fireEvent.click(screen.getByTitle("刷新"))
-    await flushAsync()
-    expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(2)
-  })
-
-  it("lint+novelMode：入口为 dismantling-library 时自动清空选择", async () => {
-    const { setState } = renderSidebar({
-      activeView: "lint",
-      novelMode: true,
-      project: DEFAULT_PROJECT,
-      selectedMemoryCenterEntry: "dismantling-library",
-    })
-    await flushAsync()
-    expect(mocks.state.setSelectedMemoryCenterEntry).toHaveBeenCalledWith(null)
-
-    // 非 lint 视图不触发清空
-    mocks.state.setSelectedMemoryCenterEntry.mockClear()
-    setState({ activeView: "wiki" })
-    await flushAsync()
-    expect(mocks.state.setSelectedMemoryCenterEntry).not.toHaveBeenCalled()
-  })
-
-  it("非 lint 视图不加载记忆数据", async () => {
-    const { setState } = renderSidebar({ activeView: "wiki", project: DEFAULT_PROJECT })
-    await flushAsync()
-    expect(mocks.loadMemoryCenterData).not.toHaveBeenCalled()
-    setState({ activeView: "lint", novelMode: false, project: DEFAULT_PROJECT })
-    await flushAsync()
-    expect(mocks.loadMemoryCenterData).not.toHaveBeenCalled()
-  })
-
-  it("记忆加载：卸载后 resolve/reject 均跳过状态更新", async () => {
-    let resolveData!: (value: MemoryCenterData | null) => void
-    mocks.loadMemoryCenterData.mockReturnValue(
-      new Promise((resolve) => {
-        resolveData = resolve
-      }),
-    )
-    const first = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    first.unmount()
-    act(() => {
-      resolveData({ stats: { snapshotCount: 1, syncedSnapshotCount: 0, characterCount: 0, activeForeshadowingCount: 0, memoryFileCount: 0 }, snapshots: [], files: [], dismantlingProjects: [] })
-    })
-    await flushAsync()
-
-    let rejectData!: (reason: unknown) => void
-    mocks.loadMemoryCenterData.mockReturnValue(
-      new Promise((_resolve, reject) => {
-        rejectData = reject
-      }),
-    )
-    const second = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    second.unmount()
-    act(() => {
-      rejectData(new Error("late boom"))
-    })
-    await flushAsync()
-  })
-
-  it("记忆加载：非 Error 拒绝时显示 String(err)", async () => {
-    mocks.loadMemoryCenterData.mockRejectedValue("boom-str")
-    renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    await waitFor(() => expect(screen.getByText("boom-str")).toBeInTheDocument())
-  })
-
-  it("记忆中心：刷新失败显示错误，非 Error 拒绝同样显示", async () => {
-    const firstRender = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
-    await flushAsync()
-    expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(1)
-
-    mocks.loadMemoryCenterData.mockRejectedValue(new Error("refresh boom"))
-    fireEvent.click(screen.getByTitle("刷新"))
-    await waitFor(() => expect(screen.getByText("refresh boom")).toBeInTheDocument())
-    expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(2)
-
-    mocks.loadMemoryCenterData.mockRejectedValue("refresh-boom-str")
-    fireEvent.click(screen.getByTitle("刷新"))
-    await waitFor(() => expect(screen.getByText("refresh-boom-str")).toBeInTheDocument())
-    expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(3)
-    firstRender.unmount()
-  })
-
-  it("记忆中心：dataVersion 变化自动重新加载（R2-U11）", async () => {
-    const view = renderSidebar({
-      activeView: "lint",
-      novelMode: true,
-      project: DEFAULT_PROJECT,
-      dataVersion: 0,
-    })
-    await flushAsync()
-    expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(1)
-
-    view.setState({ dataVersion: 1 })
-    await waitFor(() => expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(2))
-    view.unmount()
-  })
-
-  it("记忆中心：选中条目时渲染 secondary 变体按钮", async () => {
-    renderSidebar({
-      activeView: "lint",
-      novelMode: true,
-      project: DEFAULT_PROJECT,
-      selectedMemoryCenterEntry: "character-states",
-    })
-    await flushAsync()
-    const statesBtn = screen.getByRole("button", { name: /人物状态/ })
-    expect(statesBtn).toBeInTheDocument()
   })
 
   it("记忆决策对话框：reopen 回调不关闭", async () => {
@@ -2016,16 +1813,14 @@ describe("SidebarPanel 创建流程", () => {
     expect(screen.queryByText("导入文件")).not.toBeInTheDocument()
   })
 
-  it("模式推断：wiki 强制知识模式，selectedFile 在 outlines 时切换文件模式", () => {
+  it("模式推断：wiki 强制知识模式，sources 强制文件模式", () => {
     // wiki 视图无视 selectedFile 路径
     const { setState } = renderSidebar({ activeView: "wiki", selectedFile: "/p/mybook/wiki/outlines/a.md" })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
 
-    // lint 非 novelMode 时依据 selectedFile 推断
-    setState({ activeView: "lint", novelMode: false, selectedFile: "/p/mybook/wiki/outlines/a.md" })
+    // sources 视图强制文件模式
+    setState({ activeView: "sources", selectedFile: "/p/mybook/wiki/chapters/b.md" })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("outline")
-    setState({ activeView: "lint", novelMode: false, selectedFile: "/p/mybook/wiki/chapters/b.md" })
-    expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")
   })
 
   it("模式推断：从大纲页切到收起侧栏的独立视图时自动收起，切回正文页时回到章节树且不残留大纲面板", () => {
@@ -2035,7 +1830,7 @@ describe("SidebarPanel 创建流程", () => {
     expect(screen.queryByTestId("kt-filter")).not.toBeInTheDocument()
     setState({ activeView: "sources", selectedFile: "/p/mybook/wiki/outlines/a.md" })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("outline")
-    setState({ activeView: "exportCenter", selectedFile: "/p/mybook/wiki/outlines/a.md" })
+    setState({ activeView: "backupExport", selectedFile: "/p/mybook/wiki/outlines/a.md" })
     expect(screen.queryByTestId("kt-filter")).not.toBeInTheDocument()
     setState({ activeView: "wiki", selectedFile: "/p/mybook/wiki/outlines/a.md" })
     expect(screen.getByTestId("kt-filter")).toHaveTextContent("chapter")

@@ -1,14 +1,17 @@
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import {
   AUDIT_TRAIL_MAX_ENTRIES,
+  CANONICAL_PROJECTION_DOMAINS,
   EXTERNAL_DATA_CLASSES,
   EXTERNAL_DATA_CLASS_ATTRIBUTES,
   LEDGER_SAVE_MAX_RETRIES,
   LEDGER_SCHEMA_VERSION,
   PROJECTION_CATEGORIES,
+  PROJECTION_TO_DOMAIN_MAP,
   appendProjectionAuditEntry,
   assertProjectionRegistryComplete,
   emptyLedger,
+  getProjectionDomain,
   isAutoRebuildableProjection,
   isExternalDataClass,
   isFoldReplayExcluded,
@@ -22,6 +25,7 @@ import {
   resolveExternalDataClass,
   saveProjectionStatusLedger,
   shouldRetryLedgerSave,
+  summarizeProjectionLedgerByDomain,
   syncDirectWriteProjectionIds,
   trimAuditTrail,
   type ProjectionAuditEntry,
@@ -836,5 +840,80 @@ describe("R2-M03 removeChapterFromProjectionLedger 短锁删章清理", () => {
     fsMocks.readFileAsBase64.mockResolvedValue({ base64: Buffer.from("{corrupt-json").toString("base64") })
     await expect(removeChapterFromProjectionLedger("C:/proj", 1)).rejects.toThrow("corrupt JSON; original ledger left unchanged")
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+})
+
+describe("Epic #100 Tier 2.4 投影 17 -> 6 权威领域映射与汇总", () => {
+  it("PROJECTION_TO_DOMAIN_MAP 穷举覆盖全部 17 个 PROJECTION_CATEGORIES 且落入 6 个权威域", () => {
+    expect(CANONICAL_PROJECTION_DOMAINS).toEqual([
+      "canon",
+      "characters",
+      "plot",
+      "ledgers",
+      "style_metrics",
+      "summaries",
+    ])
+    const catKeys = Object.keys(PROJECTION_CATEGORIES).sort()
+    const mapKeys = Object.keys(PROJECTION_TO_DOMAIN_MAP).sort()
+    expect(mapKeys).toEqual(catKeys)
+    expect(catKeys).toHaveLength(17)
+
+    const coveredDomains = new Set<string>()
+    for (const key of catKeys as Array<keyof typeof PROJECTION_TO_DOMAIN_MAP>) {
+      const domain = getProjectionDomain(key)
+      expect(CANONICAL_PROJECTION_DOMAINS).toContain(domain)
+      coveredDomains.add(domain)
+    }
+    expect(coveredDomains.size).toBe(6)
+    expect(getProjectionDomain("emotional_arc")).toBe("ledgers")
+    expect(getProjectionDomain("character")).toBe("characters")
+    expect(getProjectionDomain("foreshadow")).toBe("plot")
+    expect(getProjectionDomain("particle_ledger")).toBe("style_metrics")
+    expect(getProjectionDomain("chapter_summaries")).toBe("summaries")
+    expect(getProjectionDomain("vector")).toBe("canon")
+  })
+
+  it("summarizeProjectionLedgerByDomain 按 6 域汇总 idle / committed / pending / failed 状态", () => {
+    let ledger = emptyLedger()
+    ledger = recordProjectionStatus(ledger, 2, "vector", "committed")
+    ledger = recordProjectionStatus(ledger, 3, "character", "committed")
+    ledger = recordProjectionStatus(ledger, 3, "cognition", "failed", "parse error")
+    ledger = recordProjectionStatus(ledger, 4, "community_summary", "pending")
+    ledger = recordProjectionStatus(ledger, 5, "emotional_arc", "committed")
+
+    const summary = summarizeProjectionLedgerByDomain(ledger)
+    expect(summary).toHaveLength(6)
+    const byDomain = new Map(summary.map((item) => [item.domain, item]))
+
+    expect(byDomain.get("canon")).toMatchObject({
+      status: "committed",
+      failedCategories: [],
+      latestChapterNumber: 2,
+      pendingCount: 0,
+    })
+    expect(byDomain.get("characters")).toMatchObject({
+      status: "failed",
+      failedCategories: ["cognition"],
+      latestChapterNumber: 3,
+      pendingCount: 0,
+    })
+    expect(byDomain.get("plot")).toMatchObject({
+      status: "idle",
+      failedCategories: [],
+      latestChapterNumber: null,
+      pendingCount: 0,
+    })
+    expect(byDomain.get("ledgers")).toMatchObject({
+      status: "committed",
+      failedCategories: [],
+      latestChapterNumber: 5,
+      pendingCount: 0,
+    })
+    expect(byDomain.get("summaries")).toMatchObject({
+      status: "pending",
+      failedCategories: [],
+      latestChapterNumber: 4,
+      pendingCount: 1,
+    })
   })
 })

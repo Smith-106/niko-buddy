@@ -7,7 +7,7 @@ use crate::mcp_server::registry::McpTool;
 use crate::mcp_server::session::{SessionScope, ToolProfile};
 use crate::mcp_server::tools::*;
 
-const ALL_STEWARD_READ_TOOLS: [&str; 29] = [
+const ALL_STEWARD_READ_TOOLS: [&str; 28] = [
     "planning.list_scene_beats",
     "planning.list_storylines",
     "planning.list_chronicle",
@@ -30,7 +30,6 @@ const ALL_STEWARD_READ_TOOLS: [&str; 29] = [
     "creative.get_simulation_detail",
     "creative.inspect_hub",
     "creative.inspect_style_engine",
-    "creative.inspect_market_radar",
     "ops.workbench_overview",
     "ops.status_dashboard",
     "ops.export_readiness",
@@ -56,7 +55,7 @@ const ALL_STEWARD_WRITE_TOOLS: [&str; 11] = [
 #[test]
 fn steward_parity_scopes_rbac_and_hard_confirm_exclusions_hold() {
     let reg = build_registry();
-    assert_eq!(reg.len(), 149);
+    assert_eq!(reg.len(), 148);
     assert_eq!(reg.privileged_tools().len(), 66);
 
     for ref_tool in ["reference.inspect_pack", "reference.search_pack"] {
@@ -1027,26 +1026,6 @@ async fn steward_review_creative_ops_nav_and_reference_branches_are_covered() {
         &CreativeInspectStyleEngineTool,
         &ctx,
         json!({ "unknown": 1 }),
-    )
-    .await;
-
-    assert_passes_validation(&CreativeInspectMarketRadarTool, &ctx, json!({})).await;
-    assert_passes_validation(
-        &CreativeInspectMarketRadarTool,
-        &ctx,
-        json!({ "query": "爽点", "genre": "玄幻", "limit": 20 }),
-    )
-    .await;
-    assert_invalid_params(
-        &CreativeInspectMarketRadarTool,
-        &ctx,
-        json!({ "unknown": 1 }),
-    )
-    .await;
-    assert_invalid_params(
-        &CreativeInspectMarketRadarTool,
-        &ctx,
-        json!({ "limit": 500 }),
     )
     .await;
 

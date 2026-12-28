@@ -688,20 +688,21 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
   }, [setActiveSettingsCategory, setActiveView])
 
   const openModelRoutes = useCallback(() => {
-    setActiveView("modelRoutes")
-  }, [setActiveView])
+    setActiveSettingsCategory("llm")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
 
   const openMainControlDrafts = useCallback(() => {
     setMainControlTabHandoff("drafts", projectPathRef.current)
-    setActiveView("mainControl")
+    setActiveView("antigravityAcp")
   }, [projectPathRef, setActiveView])
 
   const openMainControlGateRerun = useCallback(() => {
     setMainControlTabHandoff("live", projectPathRef.current)
-    setActiveView("mainControl")
+    setActiveView("antigravityAcp")
   }, [projectPathRef, setActiveView])
 
-  const openMemoryCenter = useCallback(() => setActiveView("lint"), [setActiveView])
+  const openMemoryCenter = useCallback(() => setActiveView("reviewCenter"), [setActiveView])
   const openReviewCenter = useCallback(() => setActiveView("reviewCenter"), [setActiveView])
 
   const openManualSnapshotIngest = useCallback(() => {

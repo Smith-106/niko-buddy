@@ -16,6 +16,7 @@
  * resource-ledger/subplot-board 共享 boilerplate, 不新开第三套 save/load)。
  */
 
+import { logger, toErrorMessage } from "@/lib/utils"
 import { createAtomicJsonStore } from "../projection-store"
 import { loadCharacterStates } from "../character/character-state"
 import type {
@@ -24,6 +25,11 @@ import type {
   EmotionLedgerStore,
   EmotionState,
 } from "@/lib/novel/character/character-state"
+import {
+  loadEmotionalArcs,
+  syncEmotionDebtToEmotionalArcs,
+  type EmotionalArcStore,
+} from "./emotional-arcs"
 import {
   filterEmotionLedgerForBreaker,
   isAntagonistRoleText,
@@ -217,17 +223,99 @@ const emotionLedgerStore = createAtomicJsonStore<EmotionLedgerStore>(
   { arrayFieldCaps: { entries: { cap: 500, retain: retainEmotionLedgerEntries } } },
 )
 
+function resolveBeatEmotionAxes(emotion: string): { valence: number; arousal: number; dominance: number } {
+  const direct = EMOTION_TAG_AXES[emotion]
+  if (direct) return direct
+  for (const [tag, axes] of Object.entries(EMOTION_TAG_AXES)) {
+    if (emotion.includes(tag)) return axes
+  }
+  return { valence: 0, arousal: 0, dominance: 0 }
+}
+
+/**
+ * Epic #100 Tier 2.4：从权威情绪存储 `EmotionalArcStore` 确定性派生 `EmotionLedgerStore`（纯函数，零 LLM）。
+ * 优先复用 `store.debtLedger`；若仅存在 `beats`（例如仅经章节快照摄取），
+ * 按角色沿章序经 `EMOTION_TAG_AXES` 与 `applyEmotionDelta` 推导情绪债务条目，消除双库脑裂。
+ */
+export function deriveEmotionLedgerFromEmotionalArcs(
+  arcs: EmotionalArcStore,
+): EmotionLedgerStore {
+  if (Array.isArray(arcs.debtLedger) && arcs.debtLedger.length > 0) {
+    return {
+      entries: retainEmotionLedgerEntries(arcs.debtLedger, 500),
+      lastUpdated: arcs.lastUpdated,
+    }
+  }
+  if (!Array.isArray(arcs.beats) || arcs.beats.length === 0) {
+    return { entries: [], lastUpdated: arcs.lastUpdated }
+  }
+  const sortedBeats = [...arcs.beats].sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const byCharacter = new Map<string, EmotionLedgerEntry>()
+  for (const beat of sortedBeats) {
+    const name = beat.character?.trim()
+    if (!name) continue
+    const baseAxes = resolveBeatEmotionAxes(beat.emotion ?? "")
+    const scale = Number.isFinite(beat.intensity) && beat.intensity > 0 ? Math.min(1, beat.intensity) : 1
+    const current = byCharacter.get(name) ?? createEmptyEmotionLedgerEntry(name)
+    const updated = applyEmotionDelta(
+      current,
+      {
+        valence: baseAxes.valence * scale,
+        arousal: baseAxes.arousal * scale,
+        dominance: baseAxes.dominance * scale,
+        reason: beat.trigger || beat.emotion || "emotional-arc",
+      },
+      beat.chapterNumber,
+    )
+    byCharacter.set(name, updated)
+  }
+  return {
+    entries: retainEmotionLedgerEntries([...byCharacter.values()], 500),
+    lastUpdated: arcs.lastUpdated,
+  }
+}
+
 export async function saveEmotionLedger(
   projectPath: string,
   store: EmotionLedgerStore,
 ): Promise<void> {
-  await emotionLedgerStore.save(projectPath, store)
+  // 先写权威存储 emotional-arcs.json，避免写入失败时旧权威 debtLedger 静默覆盖新账本
+  const retained = retainEmotionLedgerEntries(store.entries, 500)
+  await syncEmotionDebtToEmotionalArcs(projectPath, retained, store.lastUpdated)
+  try {
+    await emotionLedgerStore.save(projectPath, store)
+  } catch (err) {
+    logger.warn("emotion-ledger", "sync legacy emotion-ledger.json mirror failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
 }
 
 export async function loadEmotionLedger(
   projectPath: string,
 ): Promise<EmotionLedgerStore> {
-  return emotionLedgerStore.load(projectPath)
+  let canonicalArcs: EmotionalArcStore | null = null
+  try {
+    canonicalArcs = await loadEmotionalArcs(projectPath)
+  } catch (err) {
+    logger.warn("emotion-ledger", "canonical emotional-arcs.json unreadable, falling back to legacy emotion-ledger.json", {
+      error: toErrorMessage(err),
+    })
+  }
+  if (canonicalArcs && Array.isArray(canonicalArcs.debtLedger) && canonicalArcs.debtLedger.length > 0) {
+    return {
+      entries: retainEmotionLedgerEntries(canonicalArcs.debtLedger, 500),
+      lastUpdated: canonicalArcs.lastUpdated,
+    }
+  }
+  const legacy = await emotionLedgerStore.load(projectPath)
+  if (legacy.entries.length > 0) {
+    return legacy
+  }
+  if (canonicalArcs && Array.isArray(canonicalArcs.beats) && canonicalArcs.beats.length > 0) {
+    return deriveEmotionLedgerFromEmotionalArcs(canonicalArcs)
+  }
+  return legacy
 }
 
 /**

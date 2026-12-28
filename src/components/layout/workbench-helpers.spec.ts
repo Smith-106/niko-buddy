@@ -10,15 +10,15 @@ describe("workbench-helpers 最近使用", () => {
     recordRecentView("reviewCenter")
     recordRecentView("wiki")
     expect(readRecentViews()).toEqual(["wiki", "reviewCenter"])
-    for (const v of ["graph", "soul", "sources", "lint", "director", "bookshelf"] as const) recordRecentView(v)
+    for (const v of ["graph", "soul", "sources", "director", "canonEditor", "bookAnalysis"] as const) recordRecentView(v)
     expect(readRecentViews()).toHaveLength(RECENT_VIEWS_LIMIT)
-    expect(readRecentViews()[0]).toBe("bookshelf")
+    expect(readRecentViews()[0]).toBe("bookAnalysis")
   })
 
-  it("工作台、设置与开发视图不计入", () => {
+  it("工作台、设置与搜索视图不计入", () => {
     recordRecentView("workbench")
     recordRecentView("settings")
-    recordRecentView("moduleHeatmap")
+    recordRecentView("search")
     expect(readRecentViews()).toEqual([])
   })
 
@@ -47,9 +47,9 @@ describe("workbench-helpers 最近使用", () => {
 
 describe("workbench-helpers 下一步推荐", () => {
   it("没有书时推荐开书路径", () => {
-    expect(nextStepRecommendations(false).map((i) => i.view)).toEqual(["director", "bookAnalysis", "bookshelf"])
+    expect(nextStepRecommendations(false).map((i) => i.view)).toEqual(["director", "bookAnalysis", "sources"])
   })
-  it("有书时推荐写作、审稿、跟进", () => {
-    expect(nextStepRecommendations(true).map((i) => i.view)).toEqual(["wiki", "reviewCenter", "followUpCenter"])
+  it("有书时推荐写作、审稿、AI 助手", () => {
+    expect(nextStepRecommendations(true).map((i) => i.view)).toEqual(["wiki", "reviewCenter", "antigravityAcp"])
   })
 })

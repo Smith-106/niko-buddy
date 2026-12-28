@@ -462,7 +462,7 @@ export function DataManagementSection() {
         <Button
           variant="outline"
           data-testid="data-management-open-export-center"
-          onClick={() => setActiveView?.("exportCenter")}
+          onClick={() => setActiveView?.("backupExport")}
         >
           <FileDown className="mr-2 h-4 w-4 shrink-0" />
           {t("settings.sections.dataManagement.openExportCenterBtn", {

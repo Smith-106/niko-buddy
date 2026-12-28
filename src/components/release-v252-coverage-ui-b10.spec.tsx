@@ -4,7 +4,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import "@testing-library/jest-dom/vitest"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { TFunction } from "i18next"
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -70,7 +69,6 @@ vi.mock("./novel/antigravity-acp-view", () => ({
 
 import { useFileSyncStore } from "@/stores/file-sync-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { PlannedView } from "./layout/planned-view"
 import {
   isBelowBookOptSidebarBreakpoint,
@@ -85,27 +83,8 @@ import {
   registerLifecycleFlush,
   runLifecycleFlushes,
 } from "@/lib/lifecycle-flush"
-import {
-  ReportCallout,
-  ReportPage,
-  ReportSection,
-  reportToneClass,
-} from "./novel/report-page"
 import { ExemplarMarkDialog } from "./chat/chat-exemplar-dialog"
-import {
-  BoundedReplanDraftPanel,
-  RevisionImpactKpiBar,
-  RippleCanonPanel,
-  RippleChaptersPanel,
-  RippleThreadsPanel,
-} from "./novel/revision-impact-panels"
 import { ThrillDashboard } from "./novel/craft/thrill-dashboard"
-import {
-  loadMainControlEngineMode,
-  MainControlAcpEmbeddedPane,
-  MainControlEngineSwitcher,
-  saveMainControlEngineMode,
-} from "./novel/main-control-acp-embedded"
 import { isMcpTokenStatus, writeAntigravityMcpConfig } from "@/commands/mcp-server"
 import {
   deleteGenerationHistoryEntry,
@@ -113,8 +92,6 @@ import {
   saveGenerationHistoryEntry,
   type GenerationHistoryKind,
 } from "@/lib/novel/review/generation-history"
-
-const tStub = ((key: string) => key) as unknown as TFunction
 
 describe("release v2.52 coverage UI batch 10", () => {
   beforeEach(() => {
@@ -219,7 +196,7 @@ describe("release v2.52 coverage UI batch 10", () => {
     unsubExpand()
   })
 
-  it("covers PlannedView, ReportPage/Section/Callout, and ExemplarMarkDialog branches", () => {
+  it("covers PlannedView and ExemplarMarkDialog branches", () => {
     // 1. PlannedView: known & unknown spec
     const known = render(<PlannedView view="known-planned" />)
     expect(screen.getByTestId("planned-view-title")).toHaveTextContent("planned.title")
@@ -233,27 +210,7 @@ describe("release v2.52 coverage UI batch 10", () => {
     expect(screen.queryByTestId("planned-view-desc")).toBeNull()
     unknown.unmount()
 
-    // 2. ReportPage / ReportSection / ReportCallout
-    const reportView = render(
-      <>
-        <ReportPage title="PlainTitle">
-          <ReportSection>
-            <ReportCallout tone="ok" compact>
-              ok-compact
-            </ReportCallout>
-          </ReportSection>
-        </ReportPage>
-        <ReportPage title="RichTitle" description="Desc" actions={<button type="button">Act</button>}>
-          <ReportSection title="SecTitle">
-            <ReportCallout tone="error">err-full</ReportCallout>
-          </ReportSection>
-        </ReportPage>
-      </>,
-    )
-    expect(reportToneClass("warn")).toContain("warning")
-    reportView.unmount()
-
-    // 3. ExemplarMarkDialog: all mark types, >60 char truncation, chapterId branches, delete confirm/cancel, A/B score, feedback
+    // 2. ExemplarMarkDialog: all mark types, >60 char truncation, chapterId branches, delete confirm/cancel, A/B score, feedback
     const callbacks = {
       onClose: vi.fn(),
       onMarkTypeChange: vi.fn(),
@@ -315,147 +272,6 @@ describe("release v2.52 coverage UI batch 10", () => {
       />,
     )
     emptyEx.unmount()
-  })
-
-  it("covers revision-impact-panels empty and populated branches", () => {
-    const emptyReport = {
-      riskLevel: "low" as const,
-      totalChaptersAfterSource: 3,
-      rippleChapters: [],
-      impactedForeshadows: [],
-      impactedSubplots: [],
-      impactedResources: [],
-      impactedTerms: [],
-      impact: { affectedEdges: [] },
-      replanDraft: { boundedCount: 0, totalStaleChapters: 0, items: [] },
-    }
-    const emptyView = render(
-      <>
-        <RevisionImpactKpiBar report={emptyReport as never} reviewedCount={0} />
-        <RippleChaptersPanel
-          chapters={[]}
-          reviewedChapters={new Set()}
-          onToggleReviewed={vi.fn()}
-          onOpenChapter={vi.fn()}
-        />
-        <RippleThreadsPanel
-          report={emptyReport as never}
-          onOpenForeshadowing={vi.fn()}
-          onOpenStorylines={vi.fn()}
-        />
-        <RippleCanonPanel
-          edges={[]}
-          resources={[]}
-          onOpenCanon={vi.fn()}
-          onOpenStateLedger={vi.fn()}
-        />
-        <BoundedReplanDraftPanel
-          report={emptyReport as never}
-          maxChapters={5}
-          copied={false}
-          onMaxChaptersChange={vi.fn()}
-          onCopyChecklist={vi.fn()}
-          onOpenSceneBeats={vi.fn()}
-          onOpenFollowUp={vi.fn()}
-          onOpenChapter={vi.fn()}
-        />
-      </>,
-    )
-    expect(screen.getByTestId("revision-impact-chapters-empty")).toBeInTheDocument()
-    emptyView.unmount()
-
-    const onToggleReviewed = vi.fn()
-    const onOpenChapter = vi.fn()
-    const onMaxChaptersChange = vi.fn()
-    const richReport = {
-      riskLevel: "high" as const,
-      totalChaptersAfterSource: 5,
-      rippleChapters: [
-        {
-          chapterNumber: 4,
-          title: "Ch4",
-          affectedEntities: ["Hero"],
-          signalKinds: ["prose", "outline"],
-          riskLevel: "high",
-          foreshadowingNames: [],
-          resourceNames: [],
-        },
-        {
-          chapterNumber: 5,
-          title: "Ch5",
-          affectedEntities: ["Sword"],
-          signalKinds: ["foreshadowing"],
-          riskLevel: "medium",
-          foreshadowingNames: [],
-          resourceNames: [],
-        },
-      ],
-      impactedForeshadows: [
-        { id: "f1", name: "F1", plantedChapter: 1, resolvedChapter: 5, description: "desc1" },
-        { id: "f2", name: "F2", plantedChapter: 2 },
-      ],
-      impactedSubplots: [
-        { id: "s1", title: "Sub1", status: "active", summary: "sum1" },
-        { id: "s2", title: "Sub2", status: "paused" },
-      ],
-      impactedResources: [
-        { item: "Gold", currentHolder: "Hero", acquiredChapter: 1, currentBalance: 50, unit: "枚" },
-        { item: "Ring", currentHolder: "", acquiredChapter: 2, currentBalance: 1 },
-        { item: "Scroll", currentHolder: "Mage", acquiredChapter: 3 },
-      ],
-      impactedTerms: [],
-      impact: {
-        affectedEdges: [
-          { id: "e1", source_id: "Hero", predicate: "owns", target_id: "Sword", edge_kind: "fact" },
-        ],
-      },
-      replanDraft: {
-        boundedCount: 2,
-        totalStaleChapters: 2,
-        items: [
-          { chapterNumber: 4, title: "Ch4", action: "replan_outline", affectedEntities: ["Hero"] },
-          { chapterNumber: 5, title: "Ch5", action: "recheck_continuity", affectedEntities: ["Sword"] },
-        ],
-      },
-    }
-    render(
-      <>
-        <RevisionImpactKpiBar report={richReport as never} reviewedCount={1} />
-        <RippleChaptersPanel
-          chapters={richReport.rippleChapters as never}
-          reviewedChapters={new Set([4])}
-          onToggleReviewed={onToggleReviewed}
-          onOpenChapter={onOpenChapter}
-        />
-        <RippleThreadsPanel
-          report={richReport as never}
-          onOpenForeshadowing={vi.fn()}
-          onOpenStorylines={vi.fn()}
-        />
-        <RippleCanonPanel
-          edges={richReport.impact.affectedEdges as never}
-          resources={richReport.impactedResources as never}
-          onOpenCanon={vi.fn()}
-          onOpenStateLedger={vi.fn()}
-        />
-        <BoundedReplanDraftPanel
-          report={richReport as never}
-          maxChapters={10}
-          copied={true}
-          onMaxChaptersChange={onMaxChaptersChange}
-          onCopyChecklist={vi.fn()}
-          onOpenSceneBeats={vi.fn()}
-          onOpenFollowUp={vi.fn()}
-          onOpenChapter={onOpenChapter}
-        />
-      </>,
-    )
-    fireEvent.click(screen.getByTestId("ripple-chapter-check-4"))
-    expect(onToggleReviewed).toHaveBeenCalledWith(4)
-    fireEvent.click(screen.getByTestId("ripple-chapter-open-5"))
-    expect(onOpenChapter).toHaveBeenCalledWith(5)
-    fireEvent.change(screen.getByTestId("revision-impact-max-replan"), { target: { value: "20" } })
-    expect(onMaxChaptersChange).toHaveBeenCalledWith(20)
   })
 
   it("covers ThrillDashboard empty, ratio tiers, sixDimScores, and chart error boundary", async () => {
@@ -536,88 +352,8 @@ describe("release v2.52 coverage UI batch 10", () => {
     errSpy.mockRestore()
   })
 
-  it("covers main-control-acp-embedded, commands/mcp-server guards, and generation-history kinds", async () => {
-    // 1. main-control-acp-embedded storage + error fallback + switcher + embedded pane
-    window.localStorage.setItem("niko-buddy:main-control-engine-mode:v1", "acp")
-    expect(loadMainControlEngineMode()).toBe("acp")
-    saveMainControlEngineMode("builtin")
-    expect(loadMainControlEngineMode()).toBe("builtin")
-
-    const origStorage = window.localStorage
-    Object.defineProperty(window, "localStorage", {
-      value: {
-        getItem: () => {
-          throw new Error("denied")
-        },
-        setItem: () => {
-          throw new Error("denied")
-        },
-      },
-      configurable: true,
-    })
-    expect(loadMainControlEngineMode()).toBe("builtin")
-    saveMainControlEngineMode("acp")
-    Object.defineProperty(window, "localStorage", { value: undefined, configurable: true })
-    expect(loadMainControlEngineMode()).toBe("builtin")
-    saveMainControlEngineMode("acp")
-    Object.defineProperty(window, "localStorage", { value: origStorage, configurable: true })
-
-    const prevAcp = useAntigravityAcpStore.getState()
-    const setComposerSpy = vi.fn()
-    try {
-      act(() => {
-        useAntigravityAcpStore.setState({
-          status: { ...(prevAcp.status ?? {}), connected: true } as never,
-          slots: {
-            ...prevAcp.slots,
-            writer: { ...prevAcp.slots.writer, pendingPermissions: [{ requestId: "p1" } as never] },
-          },
-          setSlotComposerText: setComposerSpy,
-        })
-      })
-      const onChange = vi.fn()
-      const onStandalone = vi.fn()
-      const paneView = render(
-        <>
-          <MainControlEngineSwitcher engineMode="acp" onChange={onChange} t={tStub} />
-          <MainControlEngineSwitcher engineMode="builtin" onChange={onChange} t={tStub} />
-          <MainControlAcpEmbeddedPane
-            goalText="推进下一章冲突"
-            onOpenDraftsTab={vi.fn()}
-            onOpenStandaloneAcp={onStandalone}
-            t={tStub}
-          />
-          <MainControlAcpEmbeddedPane
-            goalText="   "
-            onOpenDraftsTab={vi.fn()}
-            onOpenStandaloneAcp={onStandalone}
-            t={tStub}
-          />
-        </>,
-      )
-      await screen.findAllByTestId("mock-acp-view")
-      expect(screen.getAllByTestId("main-control-engine-acp-connected-dot")).toHaveLength(2)
-      expect(screen.getAllByTestId("main-control-engine-acp-perm-badge")).toHaveLength(2)
-      fireEvent.click(screen.getAllByTestId("main-control-engine-builtin")[0]!)
-      fireEvent.click(screen.getAllByTestId("main-control-engine-acp")[1]!)
-      expect(onChange).toHaveBeenCalledWith("builtin")
-      expect(onChange).toHaveBeenCalledWith("acp")
-      fireEvent.click(screen.getByTestId("main-control-acp-prefill-goal"))
-      expect(setComposerSpy).toHaveBeenCalledWith("writer", "推进下一章冲突")
-      fireEvent.click(screen.getAllByTestId("main-control-acp-open-standalone")[0]!)
-      expect(onStandalone).toHaveBeenCalled()
-      paneView.unmount()
-    } finally {
-      act(() => {
-        useAntigravityAcpStore.setState({
-          status: prevAcp.status,
-          slots: prevAcp.slots,
-          setSlotComposerText: prevAcp.setSlotComposerText,
-        })
-      })
-    }
-
-    // 2. commands/mcp-server writeAntigravityMcpConfig & isMcpTokenStatus edge branches
+  it("covers commands/mcp-server guards and generation-history kinds", async () => {
+    // 1. commands/mcp-server writeAntigravityMcpConfig & isMcpTokenStatus edge branches
     await writeAntigravityMcpConfig("writer-sub")
     await writeAntigravityMcpConfig("writer-sub", { dualProfile: true, compact: false })
     expect(mocks.invoke).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {

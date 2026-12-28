@@ -152,10 +152,8 @@ describe("useResponsiveEChart (REV2-035)", () => {
     expect(src).not.toMatch(/import\s*\(\s*["']@\/lib\/novel/)
 
     const echartsComponents = [
-      "src/components/novel/status-dashboard-echarts.tsx",
       "src/components/novel/book-quality-echarts.tsx",
       "src/components/novel/book-analysis-echarts.tsx",
-      "src/components/novel/diagnostics-budget-echarts.tsx",
       "src/components/layout/workbench-rhythm-echarts.tsx",
       "src/components/novel/craft/thrill-echarts.tsx",
     ]

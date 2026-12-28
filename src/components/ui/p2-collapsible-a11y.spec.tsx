@@ -15,7 +15,6 @@ const read = (rel: string) => readFileSync(resolve(ROOT, rel), "utf8")
 const SWEPT = [
   "src/components/novel/craft/technique-panel.tsx",
   "src/components/graph/mindmap-views.tsx",
-  "src/components/novel/main-control-view.tsx",
   "src/components/project/create-project-llm-service-section.tsx",
   "src/components/novel/campaign-dashboard-dialog.tsx",
   "src/components/novel/director-view.tsx",

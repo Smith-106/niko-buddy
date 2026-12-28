@@ -450,7 +450,7 @@ describe("SoulCharacterWorkstation 全链路与异常分支覆盖", () => {
     fireEvent.click(screen.getByTestId("workstation-jump-world-btn"))
     await flushMicrotasks()
     expect(mocks.saveCharacterWorkstationDraft).toHaveBeenCalledWith("C:/books/demo-novel", "林烬", "跳转前草稿")
-    expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("worldLibrary", {
+    expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("canonEditor", {
       worldLibraryTarget: { sectionId: "people-relations" },
     })
 

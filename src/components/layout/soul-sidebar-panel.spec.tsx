@@ -520,7 +520,7 @@ describe("SoulSidebarPanel", () => {
     const card = screen.getByTestId("soul-workstation-sidebar-card")
     expect(card).toBeInTheDocument()
     fireEvent.click(within(card).getByRole("button"))
-    expect(mocks.state.navigateWithReturn).toHaveBeenCalledWith("worldLibrary", {
+    expect(mocks.state.navigateWithReturn).toHaveBeenCalledWith("canonEditor", {
       worldLibraryTarget: { sectionId: "people-relations" },
     })
   })

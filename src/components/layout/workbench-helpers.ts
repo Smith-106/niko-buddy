@@ -14,8 +14,8 @@ type View = WikiState["activeView"]
 export const RECENT_VIEWS_KEY = "niko-buddy-recent-views"
 export const RECENT_VIEWS_LIMIT = 6
 
-/** 不进「最近使用」的视图：工作台自身、设置页、搜索浮层、开发用视图。 */
-const RECENT_EXCLUDED = new Set<string>(["workbench", "settings", "search", "moduleHeatmap", "pipelineMotion"])
+/** 不进「最近使用」的视图：工作台自身、设置页、搜索浮层。 */
+const RECENT_EXCLUDED = new Set<string>(["workbench", "settings", "search"])
 
 export function readRecentViews(): View[] {
   if (typeof localStorage === "undefined") return []
@@ -58,12 +58,12 @@ export function nextStepRecommendations(hasProject: boolean): NextStepItem[] {
     return [
       { view: "director", labelKey: "wb.next.director", descKey: "wb.next.directorDesc" },
       { view: "bookAnalysis", labelKey: "wb.next.dismantling", descKey: "wb.next.dismantlingDesc" },
-      { view: "bookshelf", labelKey: "wb.next.bookshelf", descKey: "wb.next.bookshelfDesc" },
+      { view: "sources", labelKey: "wb.next.bookshelf", descKey: "wb.next.bookshelfDesc" },
     ]
   }
   return [
     { view: "wiki", labelKey: "wb.next.write", descKey: "wb.next.writeDesc" },
     { view: "reviewCenter", labelKey: "wb.next.review", descKey: "wb.next.reviewDesc" },
-    { view: "followUpCenter", labelKey: "wb.next.followUp", descKey: "wb.next.followUpDesc" },
+    { view: "antigravityAcp", labelKey: "wb.next.followUp", descKey: "wb.next.followUpDesc" },
   ]
 }

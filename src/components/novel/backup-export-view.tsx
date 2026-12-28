@@ -18,7 +18,7 @@
  *   `canon_auto_backup`。
  */
 
-import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react"
+import { Suspense, lazy, useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { useTranslation } from "react-i18next"
 import {
@@ -951,6 +951,85 @@ function BackupCloudSection({
   )
 }
 
+const ExportCenterView = lazy(() =>
+  import("./export-center-view").then((m) => ({ default: m.ExportCenterView })),
+)
+
+function BackupExportHeaderBar({
+  activeTab,
+  onSelectTab,
+  t,
+}: {
+  activeTab: "backup" | "manuscript"
+  onSelectTab: (tab: "backup" | "manuscript") => void
+  t: BackupTranslateFn
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-semibold">{t("novel.backupExport.title")}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{t("novel.backupExport.description")}</p>
+      </div>
+      <div
+        role="tablist"
+        aria-label={t("novel.backupExport.title")}
+        className="inline-flex shrink-0 items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        data-testid="backup-export-tabs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "backup"}
+          data-testid="backup-export-tab-backup"
+          onClick={() => onSelectTab("backup")}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "backup" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {t("novel.backupExport.tabBackup")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "manuscript"}
+          data-testid="backup-export-tab-manuscript"
+          onClick={() => onSelectTab("manuscript")}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "manuscript" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {t("novel.backupExport.tabManuscript")}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function BackupExportManuscriptTab({
+  projectPath,
+  projectName,
+  t,
+}: {
+  projectPath: string
+  projectName?: string
+  t: BackupTranslateFn
+}) {
+  return (
+    <div className="min-h-[560px] overflow-hidden rounded-lg border bg-card" data-testid="backup-export-manuscript-panel">
+      <Suspense
+        fallback={
+          <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            {t("common.loading")}
+          </div>
+        }
+      >
+        <ExportCenterView projectPath={projectPath} projectName={projectName} />
+      </Suspense>
+    </div>
+  )
+}
+
 /**
  * 项目级备份/恢复/导出面板。挂在项目工作区侧栏/工具页使用；
  * 未打开项目时整体禁用。
@@ -962,6 +1041,7 @@ export function BackupExportView() {
   const projectPath = currentProject?.path ?? ""
   const lifecycle = useBackupExportLifecycle(projectPath)
   const BACKUP_HISTORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
+  const [activeTab, setActiveTab] = useState<"backup" | "manuscript">("backup")
 
   const t = useCallback<BackupTranslateFn>(
     (key, params) => rawT(key, params) as string,
@@ -980,20 +1060,14 @@ export function BackupExportView() {
   }
 
   return (
-    // 本视图是 ContentArea 的直接子节点（外层只有 h-full，再外层是 overflow-hidden），
-    // 自身必须持滚动：内容（口令卡 + 进度 + 5 张操作卡 + 云端备份 + 快照时间线）
-    // 实测 1962px > 720px 视口，缺 overflow-y-auto 时整块被裁剪且鼠标滚轮会去滚
-    // document（落到外壳泄露出来的 200px 上），用户观感『不能滚动』。
     <div className="@container/backup subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
       <div className="w-full space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold">
-          {t("novel.backupExport.title")}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("novel.backupExport.description")}
-        </p>
-      </div>
+      <BackupExportHeaderBar activeTab={activeTab} onSelectTab={setActiveTab} t={t} />
+
+      {activeTab === "manuscript" ? (
+        <BackupExportManuscriptTab projectPath={projectPath} projectName={currentProject?.name} t={t} />
+      ) : (
+        <>
 
       <div className="grid grid-cols-1 items-start gap-4 @[1040px]/backup:grid-cols-2">
         <BackupPassphraseCard
@@ -1089,6 +1163,8 @@ export function BackupExportView() {
           />
         </div>
       ) : null}
+        </>
+      )}
       </div>
     </div>
   )

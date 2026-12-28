@@ -52,7 +52,6 @@ import * as foreshadowingTracker from "../planning/foreshadowing-tracker"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import { loadSanitizedReferenceBindings } from "../memory/reference-binding"
 import { auditContextPackFieldWithGap } from "../skills/prompt-injection-auditor"
-import { applyWaveCEnrichmentToPack, loadWaveCContextEnrichment, type WaveCContextEnrichment } from "./context-engine-wave-c"
 import type { BudgetExceededSinks, CompactBreakerState } from "./context-compact"
 import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "../memory/community-summary"
 
@@ -99,11 +98,13 @@ import {
   applyPass1FieldTruncation,
   applyPass2CompactFallback,
   applyTemporalFactsToCanonRules,
+  applyWaveCEnrichmentToPack,
   createDataSourceRegistry,
   createLazyValidSnapshotsLoader,
   formatForeshadowingTrackerForChapter,
   loadBookRulesPromptFragment,
   loadTimelinePromptFragment,
+  loadWaveCContextEnrichment,
   normalizeRawSnapshots,
   rawStrField,
   resolveAuraMatchingText,
@@ -112,6 +113,7 @@ import {
   resolveForeshadowingSection,
   resolveSummaryBasics,
   resolveTimelineSection,
+  type WaveCContextEnrichment,
 } from "./context-engine-sections"
 export {
   applyTemporalFactsToCanonRules,
@@ -712,7 +714,6 @@ async function buildContextPackFromRawData(
     segmentSummaries: rawStrField(rawData.segmentSummaries) || undefined,
     worldBlueprint: derivedStores.worldBlueprint,
     narrativeVisibility: derivedStores.narrativeVisibility,
-    marketRadar: derivedStores.marketRadar,
     mustDo: buildMustDo(chapterGoal, previousChapterEnding, foreshadowingStates),
     mustAvoid: buildMustAvoid(canonRules, timeline, characterStates),
     nextChapterAdvice: buildNextChapterAdvice({

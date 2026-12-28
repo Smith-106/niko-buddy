@@ -2,7 +2,6 @@ import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { getCanonRevision, loadFanficMergeProposal } from "@/lib/novel/canon"
 import { getWikiFtsStatsNative, loadFtsIndex } from "@/lib/novel/context"
-import { loadInteractiveGraph, validateInteractiveGraph } from "@/lib/novel/export-kit"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/governance"
 import {
@@ -106,7 +105,7 @@ async function loadStatusAndVolumeArc(pp: string): Promise<{
 export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部独立 IO（status+volumeArc 链式重叠其他重 IO，native FTS5 就绪短路跳过 fts-index.json）
-  const [canonRev, ftsIndexReady, statusAndArc, proposal, drafts, graph, openKbLint, backupsPresent] =
+  const [canonRev, ftsIndexReady, statusAndArc, proposal, drafts, openKbLint, backupsPresent] =
     await Promise.all([
       getCanonRevision(pp).catch((err) => { logger.warn("DoctorExtras", "getCanonRevision failed", { error: toErrorMessage(err) }); return 0 }),
       resolveDoctorFtsIndexReady(pp),
@@ -115,7 +114,6 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       listDirectory(`${pp}/.novel/translation-drafts`)
         .then((tree) => tree.filter((n) => !n.is_dir).length)
         .catch((err) => { logger.warn("DoctorExtras", "listDirectory translation-drafts failed", { error: toErrorMessage(err) }); return 0 }),
-      loadInteractiveGraph(pp).catch((err) => { logger.warn("DoctorExtras", "loadInteractiveGraph failed", { error: toErrorMessage(err) }); return null }),
       lintProjectOpenKbWiki(pp).catch((err) => { logger.warn("DoctorExtras", "lintProjectOpenKbWiki failed", { error: toErrorMessage(err) }); return null }),
       listDirectory(`${pp}/.niko-buddy/chapter-backups`)
         .then((tree) => tree.some((n) => !n.is_dir))
@@ -143,11 +141,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
   const fanficMergePending = proposal
     ? { sourceBookId: proposal.sourceBookId, mode: proposal.mode }
     : null
-  const playGraphErrors = graph
-    ? validateInteractiveGraph(graph).filter((d) =>
-        ["missing_start", "dangling_edge", "empty_choice"].includes(d.code),
-      ).length
-    : 0
+  const playGraphErrors = 0
   const openKbLintIssues = openKbLint ? openKbLint.issueCount : 0
   const openKbLintSummary: DoctorOpenKbLintSummary | null = openKbLint
     ? {

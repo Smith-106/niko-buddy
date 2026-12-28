@@ -18,6 +18,7 @@ import type {
   SourceWatchConfig,
 } from "@/types/app-config"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import type { SkillLibrarySubTab } from "@/lib/canonical-view"
 import type { AppTheme } from "@/lib/theme-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
@@ -89,6 +90,7 @@ export interface NovelWikiStatePort {
   setFileTree: (tree: FileNode[]) => void
   setActiveView: (view: AppActiveView) => void
   setActiveSettingsCategory?: (category: SettingsCategoryId | null) => void
+  setSkillLibraryTab?: (tab: SkillLibrarySubTab) => void
   setSelectedFile: (path: string | null) => void
   setFileContent: (content: string) => void
   setChatDockPosition: (position: ChatDockPosition) => void

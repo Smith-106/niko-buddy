@@ -1,4 +1,8 @@
 import { createAtomicJsonStore } from "../projection-store"
+import type { EmotionLedgerEntry } from "../character/character-state"
+
+/** 唯一权威情绪存储文件名（Epic #100 Tier 2.4：统一情感弧线与情绪债务账本）。 */
+export const CANONICAL_EMOTION_STORE_FILE = "emotional-arcs.json"
 
 /**
  * R4 (S4 / ANL-013): EmotionalArcs projection — per-chapter character
@@ -43,6 +47,11 @@ export interface EmotionalArcBeat {
 export interface EmotionalArcStore {
   beats: EmotionalArcBeat[]
   lastUpdated: string
+  /**
+   * Epic #100 Tier 2.4：统一情绪债务账本条目（与 `beats` 共居权威文件 `.novel/emotional-arcs.json`）。
+   * 缺省或为空时不写入，确保既有空 store 与 `truthStoreHash` 零漂移向后兼容。
+   */
+  debtLedger?: EmotionLedgerEntry[]
 }
 
 export function createEmptyEmotionalArcStore(now = ""): EmotionalArcStore {
@@ -72,6 +81,25 @@ export async function loadEmotionalArcs(
   projectPath: string,
 ): Promise<EmotionalArcStore> {
   return emotionalArcsStore.load(projectPath)
+}
+
+/**
+ * Epic #100 Tier 2.4：将情绪债务账本条目原子同步写入权威情绪存储 `.novel/emotional-arcs.json`，
+ * 完整保留既有 `beats`，消除 `emotion-ledger.json` 与 `emotional-arcs.json` 双库脑裂。
+ * 本函数驻留 `emotional-arcs.ts`，严格满足 `.novel/emotional-arcs.json` 单一写入者约束。
+ */
+export async function syncEmotionDebtToEmotionalArcs(
+  projectPath: string,
+  entries: readonly EmotionLedgerEntry[],
+  lastUpdated?: string,
+): Promise<void> {
+  const existing = await loadEmotionalArcs(projectPath)
+  const nextStore: EmotionalArcStore = {
+    beats: Array.isArray(existing.beats) ? existing.beats : [],
+    lastUpdated: lastUpdated ?? existing.lastUpdated ?? new Date().toISOString(),
+    ...(entries.length > 0 ? { debtLedger: entries.slice(0, 500) } : {}),
+  }
+  await saveEmotionalArcs(projectPath, nextStore)
 }
 
 /**

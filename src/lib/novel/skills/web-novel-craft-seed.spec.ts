@@ -4,8 +4,9 @@
 import { describe, expect, it, vi } from "vitest"
 import { runSkillsGet, runSkillsList } from "@/lib/mcp/skills-read-tools"
 import { DEFAULT_SKILL_HUB_SKILLS } from "./skill-hub-seed"
-import { DEFAULT_BUILTIN_WRITING_SKILLS } from "./skill-seed"
+import { DEFAULT_BUILTIN_WRITING_SKILLS, getOptionalSkillPackSkills } from "./skill-seed"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
+import { USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, installOptionalSkillPack, normalizeUserSkillConfig } from "./user-skill-store"
 import { DEFAULT_WEB_NOVEL_CRAFT_SKILLS } from "./web-novel-craft-seed"
 
 describe("web-novel-craft-seed", () => {
@@ -42,16 +43,24 @@ describe("web-novel-craft-seed", () => {
     expect(byName.get("longform-book-volume-outline")?.categoryId).toBe(SKILL_ROUTE_CATEGORY_IDS.outline)
   })
 
-  it("appends all 51 guides to DEFAULT_BUILTIN_WRITING_SKILLS without mutating the 99 SkillHub entries", () => {
+  it("keeps DEFAULT_BUILTIN_WRITING_SKILLS lean (15 core skills) and registers the 51 guides in optional extension pack", () => {
     expect(DEFAULT_SKILL_HUB_SKILLS).toHaveLength(99)
-    expect(DEFAULT_BUILTIN_WRITING_SKILLS.length).toBe(24 + 99 + 51)
+    expect(DEFAULT_BUILTIN_WRITING_SKILLS).toHaveLength(15)
+    const pack = getOptionalSkillPackSkills("web-novel-craft")
+    expect(pack).toHaveLength(51)
     for (const skill of DEFAULT_WEB_NOVEL_CRAFT_SKILLS) {
-      expect(DEFAULT_BUILTIN_WRITING_SKILLS.some((item) => item.id === skill.id)).toBe(true)
+      expect(pack.some((item) => item.id === skill.id)).toBe(true)
+      expect(DEFAULT_BUILTIN_WRITING_SKILLS.some((item) => item.id === skill.id)).toBe(false)
     }
   })
 
-  it("surfaces guides via read-only MCP skills.list and skills.get with frontmatter stripped", async () => {
-    const readFileText = async () => {
+  it("surfaces guides via read-only MCP skills.list and skills.get with frontmatter stripped when pack is installed", async () => {
+    const installedConfig = installOptionalSkillPack(
+      ensureBuiltinSkills(normalizeUserSkillConfig(null)),
+      "web-novel-craft",
+    )
+    const readFileText = async (path: string) => {
+      if (path.endsWith(USER_SKILL_CONFIG_FILE)) return JSON.stringify(installedConfig)
       throw new Error("not found")
     }
     const listAll = await runSkillsList(

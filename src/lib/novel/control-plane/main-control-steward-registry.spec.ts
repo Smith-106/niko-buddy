@@ -31,15 +31,16 @@ const KNOWN_MAIN_CONTROL_PRIMARY_TOOLS = new Set<string>([
   "delegate_antigravity_subagent",
 ])
 
-describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
-  it("全部 NAV_ITEMS（40 项）+ search + settings 均在 STEWARD_VIEW_CAPABILITY_MAP 登记且元数据完整", () => {
+describe("main-control-steward-registry 16 核心视图穷举回归守卫", () => {
+  it("全部 NAV_ITEMS（13 项）+ search + settings + trash 均在 STEWARD_VIEW_CAPABILITY_MAP 登记且元数据完整", () => {
     const requiredViews: AppActiveView[] = [
       ...NAV_ITEMS.map((item) => item.view),
       SEARCH_NAV_ITEM.view,
       "settings",
+      "trash",
     ]
     const uniqueRequired = Array.from(new Set(requiredViews))
-    expect(uniqueRequired.length).toBeGreaterThanOrEqual(38)
+    expect(uniqueRequired).toHaveLength(16)
 
     for (const view of uniqueRequired) {
       expect(isValidStewardView(view), `视图 ${view} 必须在总管注册表中登记`).toBe(true)
@@ -53,11 +54,11 @@ describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
         `视图 ${view} 的 primaryTool=${cap.primaryTool} 必须是合法主控/总管家工具`,
       ).toBe(true)
     }
-    expect(ALL_STEWARD_COVERED_VIEWS.length).toBeGreaterThanOrEqual(uniqueRequired.length)
+    expect(ALL_STEWARD_COVERED_VIEWS).toHaveLength(16)
   })
 
-  it("ui_navigate：支持查看当前视图、按域列举视图、跳转视图与项目内文件打开，拒绝非法视图与越界路径", async () => {
-    let activeView: AppActiveView = "mainControl"
+  it("ui_navigate：支持查看当前视图、按域列举视图、跳转视图与旧视图别名重定向、项目内文件打开，拒绝非法视图与越界路径", async () => {
+    let activeView: AppActiveView = "antigravityAcp"
     let activeSettingsCategory: import("@/types/app-config").SettingsCategoryId | null = null
     let selectedFile: string | null = null
     const setActiveView = vi.fn((next: AppActiveView) => {
@@ -87,15 +88,18 @@ describe("main-control-steward-registry 38+ 视图穷举回归守卫", () => {
     expect(tool.permission).toBe("auto")
 
     const currentRaw = await tool.execute({ action: "get_current_view" })
-    expect((JSON.parse(currentRaw) as { activeView?: string }).activeView).toBe("mainControl")
+    expect((JSON.parse(currentRaw) as { activeView?: string }).activeView).toBe("antigravityAcp")
 
     const reviewViewsRaw = await tool.execute({ action: "list_views", domain: "review" })
     expect(reviewViewsRaw).toContain("reviewCenter")
-    expect(reviewViewsRaw).toContain("antiAiRules")
 
     const navRaw = await tool.execute({ action: "open_view", view: "sceneBeats" })
-    expect((JSON.parse(navRaw) as { navigatedTo?: string }).navigatedTo).toBe("sceneBeats")
-    expect(setActiveView).toHaveBeenCalledWith("sceneBeats")
+    expect(JSON.parse(navRaw)).toMatchObject({
+      ok: true,
+      navigatedTo: "wiki",
+      redirectedFrom: "sceneBeats",
+    })
+    expect(setActiveView).toHaveBeenCalledWith("wiki")
 
     const settingsNavRaw = await tool.execute({
       action: "open_view",

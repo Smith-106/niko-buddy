@@ -554,7 +554,7 @@ describe("DataManagementSection", () => {
     expect(screen.getByText("settings.sections.dataManagement.openExportCenterDesc")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("data-management-open-export-center"))
-    expect(mocks.setActiveView).toHaveBeenCalledWith("exportCenter")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("backupExport")
   })
 
   it("maintenance deep-link card navigates to Settings -> maintenance and removes duplicate VectorStoreCard", () => {

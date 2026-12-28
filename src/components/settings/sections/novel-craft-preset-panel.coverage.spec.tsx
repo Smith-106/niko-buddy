@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock("@/lib/novel/skills", () => ({
+  ALL_OPTIONAL_WRITING_SKILLS: [],
   BUILT_IN_CRAFT_PRESETS: [mocks.builtinPreset, mocks.secondPreset],
   DEFAULT_BUILTIN_WRITING_SKILLS: [],
   applyCraftPresetToProject: mocks.applyCraftPresetToProject,

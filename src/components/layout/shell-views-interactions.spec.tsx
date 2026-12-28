@@ -1078,7 +1078,7 @@ describe("AppLayout wave2 uncovered branches", () => {
 
 describe("WorkbenchView wave2 uncovered branches", () => {
   it("loads project metrics, renders planned cards, asset chips, rhythm chapter open (success & failure), and mode tabs", async () => {
-    mocks.plannedViews.add("marketRadar")
+    mocks.plannedViews.add("canonEditor")
     mocks.readFile
       .mockResolvedValueOnce("# 第一章正文")
       .mockRejectedValueOnce(new Error("read failed"))
@@ -1086,7 +1086,7 @@ describe("WorkbenchView wave2 uncovered branches", () => {
     render(<WorkbenchView />)
 
     // Planned card renders disabled state and badge
-    const plannedBtn = document.querySelector('[data-workbench-card="marketRadar"]') as HTMLButtonElement
+    const plannedBtn = document.querySelector('[data-workbench-card="canonEditor"]') as HTMLButtonElement
     expect(plannedBtn.disabled).toBe(true)
     expect(screen.getByText("wb.planned")).toBeTruthy()
 
@@ -1109,11 +1109,11 @@ describe("WorkbenchView wave2 uncovered branches", () => {
       expect(mocks.readFile).toHaveBeenCalledTimes(2)
     })
 
-    // Right rail shortcuts: worldLibrary and workstation (with navigateWithReturn)
+    // Right rail shortcuts: canonEditor and workstation (with navigateWithReturn)
     const railShortcuts = screen.getByTestId("workbench-rail-shortcuts")
     const railButtons = Array.from(railShortcuts.querySelectorAll("button"))
     fireEvent.click(railButtons[0])
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("canonEditor")
     fireEvent.click(railButtons[1])
     expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("soul", { soulTab: "workstation" })
 
@@ -1300,7 +1300,7 @@ describe("WritingWorkspace wave2 uncovered branches", () => {
     mocks.wikiState.fileContent = undefined
     mocks.capturedDraftDockProps.onGenerateDraft?.()
     mocks.wikiState.fileContent = prevContent
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("antigravityAcp")
 
     // Bottom chat splitter resolveDragValue with rect.height > 0 and after unmount (null)
     mocks.wikiState.chatDockPosition = "bottom"
@@ -1472,7 +1472,7 @@ describe("SidebarPanel wave2 uncovered branches", () => {
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")
 
     fireEvent.click(screen.getByTestId("sidebar-bridge-world"))
-    expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("worldLibrary")
+    expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("canonEditor")
     fireEvent.click(screen.getByTestId("sidebar-bridge-workstation"))
     expect(mocks.wikiState.navigateWithReturn).toHaveBeenCalledWith("soul", { soulTab: "workstation" })
 
@@ -1480,7 +1480,7 @@ describe("SidebarPanel wave2 uncovered branches", () => {
     mocks.wikiState.navigateWithReturn = undefined
     second.rerender(<SidebarPanel />)
     fireEvent.click(screen.getByTestId("sidebar-bridge-world"))
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("canonEditor")
     fireEvent.click(screen.getByTestId("sidebar-bridge-workstation"))
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("soul")
     second.unmount()
@@ -1680,7 +1680,7 @@ describe("FocusContextPeekDrawer wave2 uncovered branches", () => {
 describe("IconSidebar wave2 uncovered branches", () => {
   it("handles writer mode core/extra clicks, 99+ review badge, unknown activeView, nav mode events, and CoverPromptWorkbench dialog", async () => {
     localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, "writer")
-    mocks.wikiState.activeView = "worldLibrary"
+    mocks.wikiState.activeView = "canonEditor"
     mocks.reviewState.items = Array.from({ length: 5 }, () => ({ resolved: false }))
 
     const onNavigate = vi.fn()
@@ -1694,10 +1694,10 @@ describe("IconSidebar wave2 uncovered branches", () => {
     expect(onNavigate).toHaveBeenCalled()
 
     // Non-core active view extra button rendered and clickable
-    const extraBtn = document.querySelector('button[data-view="worldLibrary"]') as HTMLButtonElement
+    const extraBtn = document.querySelector('button[data-view="canonEditor"]') as HTMLButtonElement
     expect(extraBtn).toBeTruthy()
     fireEvent.click(extraBtn)
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("canonEditor")
 
     // Pending count > 99 shows "99+" and unknown activeView skips extra button
     mocks.reviewState.items = Array.from({ length: 105 }, () => ({ resolved: false }))

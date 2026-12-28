@@ -91,3 +91,14 @@ export type {
   SuggestProjectCastCallbacksDeps,
   SuggestProjectCastCallbacksOptions,
 } from "./cast-callback-scheduler"
+export {
+  TWO_LAYER_WRITING_GOVERNANCE_VERSION,
+  buildTwoLayerWritingGovernance,
+} from "./writing-governance"
+export type {
+  BuildTwoLayerWritingGovernanceInput,
+  GovernanceLayerSourceRef,
+  HardConstitutionLayer,
+  SoftCraftGuideLayer,
+  TwoLayerWritingGovernance,
+} from "./writing-governance"

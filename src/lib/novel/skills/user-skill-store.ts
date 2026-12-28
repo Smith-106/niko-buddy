@@ -9,7 +9,12 @@ import {
   type SkillStage,
   type UserSkill,
 } from "@/lib/novel/skills/skill-library"
-import { DEFAULT_BUILTIN_WRITING_SKILLS, getBuiltinSkillIds } from "./skill-seed"
+import {
+  DEFAULT_BUILTIN_WRITING_SKILLS,
+  getBuiltinSkillIds,
+  getOptionalSkillPackSkills,
+  type OptionalSkillPackId,
+} from "./skill-seed"
 import {
   DEFAULT_SKILL_ROUTE_CATEGORIES,
   inferSkillRoute,
@@ -566,7 +571,7 @@ export async function saveUserSkillConfig(projectPath: string, config: UserSkill
 }
 
 /**
- * Ensure built-in writing skills are always present.
+ * Ensure built-in writing skills are always present (15 core pack skills).
  */
 export function ensureBuiltinSkills(config: UserSkillConfig): UserSkillConfig {
   const categories = mergeDefaultSkillCategories(config.categories)
@@ -585,6 +590,42 @@ export function ensureBuiltinSkills(config: UserSkillConfig): UserSkillConfig {
     skills,
     categories,
   });
+}
+
+/** 按需装载指定可选题材/工艺扩展包（不自动污染新建项目默认核心包）。 */
+export function installOptionalSkillPack(
+  config: UserSkillConfig,
+  packId: OptionalSkillPackId,
+): UserSkillConfig {
+  const packSkills = getOptionalSkillPackSkills(packId)
+  if (packSkills.length === 0) return config
+  const merged = upsertWritingSkills(config, packSkills)
+  return ensureBuiltinSkills(merged)
+}
+
+/**
+ * 清理旧版 174 条 `writing-skills.json` 中未启用的非核心 `built-in` 技能，
+ * 保留全部 15 条默认核心包、用户自定义（uploaded/linked）技能与 `keepNames` 中显式引用的技能。
+ */
+export function pruneUnusedOptionalBuiltinSkills(
+  config: UserSkillConfig,
+  keepNames: readonly string[] = [],
+): UserSkillConfig {
+  const coreIds = getBuiltinSkillIds()
+  const keepSet = new Set(keepNames.map((name) => name.trim()).filter(Boolean))
+  const keptSkills = config.skills.filter((skill) => {
+    if (skill.source !== "built-in") return true
+    if (coreIds.has(skill.id)) return true
+    return keepSet.has(skill.id) || keepSet.has(skill.name)
+  })
+  const keptIds = new Set(keptSkills.map((s) => s.id))
+  return ensureBuiltinSkills(
+    normalizeUserSkillConfig({
+      ...config,
+      skills: keptSkills,
+      disabledSkillIds: config.disabledSkillIds.filter((id) => keptIds.has(id)),
+    }),
+  )
 }
 
 export function exportSkillToJson(skill: UserSkill): string {

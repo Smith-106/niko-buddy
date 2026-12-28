@@ -1920,6 +1920,19 @@ describe("handleStateRequest — B3 新增 op（draft-list / draft-read / rules-
         antiAi: { configSource: string; effectiveSkill: { id: string } | null; avoidWords: string[] }
         bookRules: { loaded: boolean; rules: { prohibitions: string[] } }
         planning: { novelMode: boolean }
+        twoLayerGovernance: {
+          precedence: string
+          hardConstitution: {
+            enforcement: string
+            bookRules: { loaded: boolean; rules: { prohibitions: string[] } }
+            deAiGates: { loaded: boolean; effectiveSkillId: string | null; avoidWords: string[] }
+          }
+          softCraftGuide: {
+            enforcement: string
+            writingStyle: { genre: string | null }
+            writingSkills: { loaded: boolean; enabledSkillCount: number }
+          }
+        }
       }
       expect(val.sections).toEqual(["writingStyle", "antiAi", "bookRules", "planning"])
       expect(val.writingStyle.soulDoc).toContain("克制、悬疑")
@@ -1929,6 +1942,16 @@ describe("handleStateRequest — B3 新增 op（draft-list / draft-read / rules-
       expect(val.antiAi.avoidWords).toEqual(["陡然", "骤然"])
       expect(val.bookRules.loaded).toBe(true)
       expect(val.bookRules.rules.prohibitions).toEqual(["现代热梗"])
+      // Epic #100 Tier 2.5：增量暴露两层写作治理视图（不破坏既有字段）
+      expect(val.twoLayerGovernance.precedence).toBe("hardConstitution > softCraftGuide")
+      expect(val.twoLayerGovernance.hardConstitution.enforcement).toBe("mechanical_hard_gate")
+      expect(val.twoLayerGovernance.hardConstitution.bookRules.loaded).toBe(true)
+      expect(val.twoLayerGovernance.hardConstitution.bookRules.rules.prohibitions).toEqual(["现代热梗"])
+      expect(val.twoLayerGovernance.hardConstitution.deAiGates.effectiveSkillId).toBe("project:custom-1")
+      expect(val.twoLayerGovernance.hardConstitution.deAiGates.avoidWords).toEqual(["陡然", "骤然"])
+      expect(val.twoLayerGovernance.softCraftGuide.enforcement).toBe("advisory_craft_guidance")
+      expect(val.twoLayerGovernance.softCraftGuide.writingStyle.genre).toBe("悬疑")
+      expect(val.twoLayerGovernance.softCraftGuide.writingSkills.loaded).toBe(true)
 
       // 按需过滤 sections & 校验非法 sections
       const partial = await handleStateRequest(

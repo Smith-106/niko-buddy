@@ -11,11 +11,13 @@ import {
   calculateEmotionNetValue,
   checkEmotionCircuitBreaker,
   createEmptyEmotionLedgerStore,
+  deriveEmotionLedgerFromEmotionalArcs,
   emotionLedgerToContextText,
   extractChapterEmotionTone,
   formatEmotionContext,
   getCircuitBreakerStatus,
   getTopEmotionalDebt,
+  loadEmotionLedger,
   resolveSceneCharacterNames,
   retainEmotionLedgerEntries,
   saveEmotionLedger,
@@ -24,6 +26,7 @@ import {
   type EmotionLedgerEntry,
   type EmotionLedgerStore,
 } from "./emotion-ledger"
+import { CANONICAL_EMOTION_STORE_FILE, createEmptyEmotionalArcStore } from "./emotional-arcs"
 
 // vi.hoisted: 内存文件系统 mock, 控制 loadCharacterStates/loadEmotionLedger 读 +
 // saveEmotionLedger 写 (走 @/commands/fs readFile/writeFileAtomic/createDirectory)。
@@ -610,5 +613,67 @@ describe("百章级情绪滑动窗口、衰减与有界钳制（TASK-004）", ()
     expect(saved.entries[0].characterName).toBe("首位主角")
     expect(saved.entries.some((e) => e.characterName === "角色-1")).toBe(false)
     expect(saved.entries.some((e) => e.characterName === "角色-510")).toBe(true)
+  })
+})
+
+describe("Epic #100 Tier 2.4 emotion-ledger 与 emotional-arcs 统一权威存储桥接", () => {
+  beforeEach(() => {
+    fsMocks.files.clear()
+    fsMocks.readFile.mockClear()
+    fsMocks.writeFileAtomic.mockClear()
+  })
+
+  it("saveEmotionLedger 同步镜像 debtLedger 到权威 emotional-arcs.json，且 loadEmotionLedger 优先读权威存储", async () => {
+    expect(CANONICAL_EMOTION_STORE_FILE).toBe("emotional-arcs.json")
+    const store: EmotionLedgerStore = {
+      entries: [makeEntry("林墨", -0.4, 0.3, -0.2, [{ chapter: 2, delta: -0.2, reason: "失约" }])],
+      lastUpdated: "2026-12-28T00:00:00.000Z",
+    }
+    await saveEmotionLedger("E:/Unified", store)
+
+    const canonicalRaw = fsMocks.files.get("E:/Unified/.novel/emotional-arcs.json")
+    expect(canonicalRaw).toBeTruthy()
+    const canonical = JSON.parse(canonicalRaw!)
+    expect(canonical.debtLedger).toHaveLength(1)
+    expect(canonical.debtLedger[0].characterName).toBe("林墨")
+
+    // 删除旧 emotion-ledger.json 后仍能从权威 emotional-arcs.json 完整读回
+    fsMocks.files.delete("E:/Unified/.novel/emotion-ledger.json")
+    const loaded = await loadEmotionLedger("E:/Unified")
+    expect(loaded.entries).toHaveLength(1)
+    expect(loaded.entries[0].characterName).toBe("林墨")
+    expect(loaded.entries[0].netValue).toBeCloseTo(store.entries[0].netValue, 5)
+  })
+
+  it("旧书仅有 emotion-ledger.json 时透明回退读取；仅有 emotional-arcs beats 时派生兼容账本", async () => {
+    // 1) 仅存在 legacy emotion-ledger.json
+    const legacy: EmotionLedgerStore = {
+      entries: [makeEntry("旧书主角", -0.5, 0.2, -0.3)],
+      lastUpdated: "2026-10-01T00:00:00.000Z",
+    }
+    fsMocks.files.set("E:/LegacyBook/.novel/emotion-ledger.json", JSON.stringify(legacy))
+    const fromLegacy = await loadEmotionLedger("E:/LegacyBook")
+    expect(fromLegacy.entries.map((e) => e.characterName)).toEqual(["旧书主角"])
+
+    // 2) 仅存在 emotional-arcs.json beats（无 debtLedger、无 legacy 文件）
+    const arcs = createEmptyEmotionalArcStore()
+    arcs.beats.push({
+      chapterNumber: 4,
+      character: "沈青",
+      emotion: "愤怒",
+      intensity: 0.8,
+      trigger: "发现真相",
+      notes: "",
+    })
+    arcs.lastUpdated = "2026-12-28T00:00:00.000Z"
+    fsMocks.files.set("E:/ArcOnly/.novel/emotional-arcs.json", JSON.stringify(arcs))
+    const derived = deriveEmotionLedgerFromEmotionalArcs(arcs)
+    expect(derived.entries).toHaveLength(1)
+    expect(derived.entries[0].characterName).toBe("沈青")
+    expect(derived.entries[0].valence).toBeLessThan(0)
+
+    const loadedFromBeats = await loadEmotionLedger("E:/ArcOnly")
+    expect(loadedFromBeats.entries).toHaveLength(1)
+    expect(loadedFromBeats.entries[0].characterName).toBe("沈青")
   })
 })

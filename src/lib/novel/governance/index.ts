@@ -20,8 +20,6 @@ export { TRUST_LEVELS, TRUST_ORIGINS, classifyTrustLevel, importEvidence, isTrus
 export type { TrustEvidence, TrustLevel, TrustOrigin } from "./trust-authority"
 export { DRAFT_AUTO_ARM_SCHEMA, AutoArmStatusError, applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord } from "./auto-arm-status"
 export type { DraftAutoArmPatch, DraftAutoArmStatus } from "./auto-arm-status"
-export { GateRetryDiffError, diffGateRunPair, diffLatestGateRetries } from "./gate-retry-diff"
-export type { GateRetryDiff, GateRunSide } from "./gate-retry-diff"
 export { buildDashboardEvidenceSnapshot, deriveBookHealthSummaries, deriveEvidenceGateStatuses, deriveSubGateAlerts } from "./dashboard-evidence"
 export type { BookHealthSummary, SubGateAlertItem } from "./dashboard-evidence"
 export { GATE_RUN_INTENT_REF_PREFIX, MAIN_CONTROL_RERUN_INTENT, NON_AUTHORITATIVE_GATE_RUN_INTENTS, isAuthoritativeGateRun, readGateRunIntent, selectAuthoritativeEvents, toAuthoritativeLedger } from "./gate-run-authority"

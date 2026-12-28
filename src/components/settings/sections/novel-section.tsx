@@ -685,7 +685,7 @@ export function NovelSection({ draft, setDraft }: Props) {
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel) ?? ""
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const project = useWikiStore((s) => s.project)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
 
   const ids = useId()
   const availableWritingSkills = useProjectAvailableWritingSkills(project?.path)
@@ -723,7 +723,7 @@ export function NovelSection({ draft, setDraft }: Props) {
           providerConfigs={providerConfigs}
           aiChatModel={aiChatModel}
           defaultLlmModel={defaultLlmModel}
-          onOpenModelRoutes={() => setActiveView?.("modelRoutes")}
+          onOpenModelRoutes={() => setActiveSettingsCategory?.("llm")}
         />
 
         <div className="space-y-2">

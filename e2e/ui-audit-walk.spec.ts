@@ -113,24 +113,19 @@ interface DesktopLayoutMetric {
 }
 
 const FLUID_WIDTH_VIEWS = new Set([
-  "revisionImpact",
-  "storyChronicle",
-  "storylineStudio",
-  "assetLibrary",
-  "exportCenter",
-  "backupExport",
   "reviewCenter",
-  "bookshelf",
-  "worldLibrary",
-  "marketRadar",
+  "stateLedger",
+  "foreshadowingMap",
+  "sources",
+  "backupExport",
+  "workbench",
+  "canonEditor",
 ])
 
 const MULTI_COLUMN_VIEWS = new Set([
-  "revisionImpact",
-  "assetLibrary",
-  "exportCenter",
+  "reviewCenter",
   "backupExport",
-  "worldLibrary",
+  "workbench",
 ])
 
 const DESKTOP_130_VIEWS: ReadonlyArray<{
@@ -138,17 +133,13 @@ const DESKTOP_130_VIEWS: ReadonlyArray<{
   navView: string
   screenshot: string
 }> = [
-  { view: "storyChronicle", navView: "storyChronicle", screenshot: "desktop-1440-130-storyChronicle.png" },
-  { view: "storylineStudio", navView: "storylineStudio", screenshot: "desktop-1440-130-storylineStudio.png" },
-  { view: "assetLibrary", navView: "knowledgeLibrary", screenshot: "desktop-1440-130-assetLibrary.png" },
-  { view: "exportCenter", navView: "exportCenter", screenshot: "desktop-1440-130-exportCenter.png" },
+  { view: "stateLedger", navView: "stateLedger", screenshot: "desktop-1440-130-stateLedger.png" },
+  { view: "foreshadowingMap", navView: "foreshadowingMap", screenshot: "desktop-1440-130-foreshadowingMap.png" },
+  { view: "sources", navView: "sources", screenshot: "desktop-1440-130-sources.png" },
   { view: "backupExport", navView: "backupExport", screenshot: "desktop-1440-130-backupExport.png" },
   { view: "settings", navView: "settings", screenshot: "desktop-1440-130-settings.png" },
-  { view: "reviewCenter", navView: "reviewCenter", screenshot: "desktop-1440-130-reviewCenter.png" },
-  { view: "skillLibrary", navView: "skillLibrary", screenshot: "desktop-1440-130-skillLibrary.png" },
-  { view: "bookshelf", navView: "bookshelf", screenshot: "desktop-1440-130-bookshelf.png" },
-  { view: "worldLibrary", navView: "worldLibrary", screenshot: "desktop-1440-130-worldLibrary.png" },
-  { view: "marketRadar", navView: "marketRadar", screenshot: "desktop-1440-130-marketRadar.png" },
+  { view: "workbench", navView: "workbench", screenshot: "desktop-1440-130-workbench.png" },
+  { view: "canonEditor", navView: "canonEditor", screenshot: "desktop-1440-130-canonEditor.png" },
 ]
 
 async function waitForLayoutSettle(page: Page): Promise<void> {
@@ -373,7 +364,7 @@ async function captureDesktopAuditSample(
   return metric
 }
 
-test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
+test.describe("UI 审计走查（16 核心视图 + 嵌入式页签全覆盖）", () => {
   test("写作闭环：未选章空态 + 选中章工具条度量 + 截图", async ({ page }) => {
     test.setTimeout(120_000)
     fs.mkdirSync(SHOT_DIR, { recursive: true })
@@ -431,7 +422,7 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
     })
   }
 
-  test("WCAG 2.1 AA 巡检分片 [embedded] 5 个页内 Tab 与工作台嵌入式视图", async ({ page }, testInfo) => {
+  test("WCAG 2.1 AA 巡检分片 [embedded] 设置内嵌技能库页签视图", async ({ page }, testInfo) => {
     test.setTimeout(240_000)
     resetModerateAxeSummary()
     fs.mkdirSync(SHOT_DIR, { recursive: true })
@@ -485,12 +476,12 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
     await assertUsageGuideClearOfSettings(page)
 
     await setUiFontScaleViaTitleBar(page, 100)
-    await openDesktopAuditView(page, "revisionImpact")
+    await openDesktopAuditView(page, "reviewCenter")
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
-        id: "revisionImpact-1920-100-paper",
-        view: "revisionImpact",
-        screenshot: "desktop-1920-100-revisionImpact-paper.png",
+        id: "reviewCenter-1920-100-paper",
+        view: "reviewCenter",
+        screenshot: "desktop-1920-100-reviewCenter-paper.png",
         viewport: "1920x1080",
         fontScale: 1,
         theme: "paper-ink",
@@ -501,8 +492,8 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
     await waitForLayoutSettle(page)
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
-        id: "revisionImpact-1440-100-paper",
-        view: "revisionImpact",
+        id: "reviewCenter-1440-100-paper",
+        view: "reviewCenter",
         screenshot: null,
         viewport: "1440x900",
         fontScale: 1,
@@ -513,9 +504,9 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
     await setUiFontScaleViaTitleBar(page, 130)
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
-        id: "revisionImpact-1440-130-paper",
-        view: "revisionImpact",
-        screenshot: "desktop-1440-130-revisionImpact-paper.png",
+        id: "reviewCenter-1440-130-paper",
+        view: "reviewCenter",
+        screenshot: "desktop-1440-130-reviewCenter-paper.png",
         viewport: "1440x900",
         fontScale: 1.3,
         theme: "paper-ink",
@@ -524,9 +515,9 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
     await setDesktopTheme(page, "dark")
     desktopMetrics.push(
       await captureDesktopAuditSample(page, {
-        id: "revisionImpact-1440-130-dark",
-        view: "revisionImpact",
-        screenshot: "desktop-1440-130-revisionImpact-dark.png",
+        id: "reviewCenter-1440-130-dark",
+        view: "reviewCenter",
+        screenshot: "desktop-1440-130-reviewCenter-dark.png",
         viewport: "1440x900",
         fontScale: 1.3,
         theme: "dark",
@@ -567,13 +558,8 @@ test.describe("UI 审计走查（48/48 视图全覆盖）", () => {
       .map((m) => `${m.id}: maxGridColumns=${m.maxGridColumns}`)
     expect(multiColumnFailures, "multi-column views maxGridColumns < 2").toEqual([])
 
-    const worldLibraryMetric = desktopMetrics.find((m) => m.id === "worldLibrary-1440-130-paper")
-    expect(worldLibraryMetric, "worldLibrary-1440-130-paper sample should exist").toBeDefined()
-    const worldLibraryRegionRatio = worldLibraryMetric?.mainRegionWidthRatio ?? null
-    expect(
-      worldLibraryRegionRatio !== null && worldLibraryRegionRatio >= 0.48,
-      `worldLibrary-1440-130-paper mainRegionWidthRatio=${worldLibraryRegionRatio ?? "null"} should be >= 0.48`,
-    ).toBe(true)
+    const canonEditorMetric = desktopMetrics.find((m) => m.id === "canonEditor-1440-130-paper")
+    expect(canonEditorMetric, "canonEditor-1440-130-paper sample should exist").toBeDefined()
   })
 
   test("D8.1 & D8.3：forced-colors 焦点环可见性 + WelcomeWizard 引导全流程与重置", async ({ page }) => {

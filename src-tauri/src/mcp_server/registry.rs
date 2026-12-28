@@ -41,7 +41,6 @@ const STEWARD_READ_TOOLS: &[&str] = &[
     "creative.get_simulation_detail",
     "creative.inspect_hub",
     "creative.inspect_style_engine",
-    "creative.inspect_market_radar",
     "ops.workbench_overview",
     "ops.status_dashboard",
     "ops.export_readiness",
@@ -280,10 +279,10 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 149 个已注册工具（Read 83 / Settings 86 / Project 136 / Auto 139 / Full 149）；
-    /// - `WriterSub`（Read 80 / Project 124 / Full 134 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存/规划实体与护城河不变量写工具（不含 `draft.record_review` 与 `ui.navigate`） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具；仅当会话显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.*` 正式入库与直写回滚原语，始终隐藏全部内部 API LLM 管线与 `settings.*`；
-    /// - `Reviewer`（Read 80 / Project & Full 81 个）：80 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 33 个只读工具、Phase 2–3 护城河与批处理 8 个只读工具，以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、删除、导航切换与导出）；
-    /// - `Architect`（Read 73 / Project 111 / Full 115 个）：聚焦开书/世界观/大纲/角色/规划实体/书规/不变量/配速蓝图/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存（Full 权限下开放 `snapshot.commit` 与 `canon.*` 图谱写口），不含正文写入、草稿修审转正（`draft.accept`/`chapter.commit_bundle`）、回滚、UI 导航（`ui.navigate`）、去 AI 规则写入、整书导出与风格范例工具。
+    /// - `FullLegacy`：全部 148 个已注册工具（Read 82 / Settings 85 / Project 135 / Auto 138 / Full 148）；
+    /// - `WriterSub`（Read 79 / Project 123 / Full 133 个）：零 LLM 读写原语 + 知识库/联网只读工具 + 懒发现/代理执行/单往返聚合/L9 诊断 + Draft-first 写与单调回滚/快照暂存/规划实体与护城河不变量写工具（不含 `draft.record_review` 与 `ui.navigate`） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具；仅当会话显式授予 `SessionScope::Full` 时额外开放 `draft.accept` / `snapshot.commit` / `chapter.commit_bundle` / `canon.*` 正式入库与直写回滚原语，始终隐藏全部内部 API LLM 管线与 `settings.*`；
+    /// - `Reviewer`（Read 79 / Project & Full 80 个）：79 个全只读工具（含知识库/联网 5 个只读工具、总管家 7 大域 32 个只读工具、Phase 2–3 护城河与批处理 8 个只读工具，以及 `tools.describe`/`tools.invoke`/`workflow.prepare_chapter_bundle`/`review.audit_bundle`/`review.l9_diagnose`） + `draft.record_review`（仅记录审校门控，禁止任何写操作、正式转正、回滚、快照暂存、删除、导航切换与导出）；
+    /// - `Architect`（Read 72 / Project 110 / Full 114 个）：聚焦开书/世界观/大纲/角色/规划实体/书规/不变量/配速蓝图/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/知识库与联网只读/改稿影响分析/离线参考包/快照暂存（Full 权限下开放 `snapshot.commit` 与 `canon.*` 图谱写口），不含正文写入、草稿修审转正（`draft.accept`/`chapter.commit_bundle`）、回滚、UI 导航（`ui.navigate`）、去 AI 规则写入、整书导出与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -841,7 +840,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 149, "全量注册表应保持 149 个工具");
+        assert_eq!(reg.len(), 148, "全量注册表应保持 148 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -850,19 +849,19 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 83);
-        assert_eq!(full_settings.len(), 86);
-        assert_eq!(full_project.len(), 136);
-        assert_eq!(full_auto.len(), 139);
-        assert_eq!(full_all.len(), 149);
+        assert_eq!(full_read.len(), 82);
+        assert_eq!(full_settings.len(), 85);
+        assert_eq!(full_project.len(), 135);
+        assert_eq!(full_auto.len(), 138);
+        assert_eq!(full_all.len(), 148);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 80);
-        assert_eq!(writer_proj.len(), 124);
-        assert_eq!(writer_full.len(), 134);
+        assert_eq!(writer_read.len(), 79);
+        assert_eq!(writer_proj.len(), 123);
+        assert_eq!(writer_full.len(), 133);
         assert!(!writer_proj.contains(&"ui.navigate"));
         assert!(!writer_full.contains(&"ui.navigate"));
         assert!(writer_full.contains(&"chapter.commit_bundle"));
@@ -910,8 +909,8 @@ mod tests {
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 80);
-        assert_eq!(reviewer_full.len(), 81);
+        assert_eq!(reviewer_read.len(), 79);
+        assert_eq!(reviewer_full.len(), 80);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",
@@ -958,9 +957,9 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 73);
-        assert_eq!(architect_proj.len(), 111);
-        assert_eq!(architect_full.len(), 115);
+        assert_eq!(architect_read.len(), 72);
+        assert_eq!(architect_proj.len(), 110);
+        assert_eq!(architect_full.len(), 114);
         for kb_web in [
             "knowledge.search",
             "knowledge.list",

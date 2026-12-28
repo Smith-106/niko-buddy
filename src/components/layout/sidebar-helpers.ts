@@ -1,26 +1,17 @@
-import { normalizePath } from "@/lib/path-utils"
 import { flattenMdFiles } from "@/lib/novel/chapter"
 import type { MemoryCenterFilePreview } from "@/lib/novel/memory"
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-function inferModeFromPath(path: string): "knowledge" | "files" {
-  const normalized = normalizePath(path)
-  if (normalized.includes("/wiki/outlines/")) return "files"
-  return "knowledge"
-}
-
 /**
  * 次级侧栏模式：wiki=章节树，sources=大纲树；
- * 只有 lint（非小说模式的通用页面视图）依据当前文件推断；
  * 其余视图没有专属面板时一律回到章节树，避免沿用上一次的大纲面板。
  */
 export function resolveSidebarMode(
   activeView: string,
-  selectedFile: string | null,
+  _selectedFile?: string | null,
 ): "knowledge" | "files" | null {
   if (activeView === "sources") return "files"
-  if (activeView === "lint") return selectedFile ? inferModeFromPath(selectedFile) : null
   return "knowledge"
 }
 

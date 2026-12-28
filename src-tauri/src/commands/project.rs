@@ -238,18 +238,13 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
     // G1 / WARN-001：在祖先与目标符号链接检查之后、任何 create_dir_all 之前校验项目根策略。
     crate::fs_scope::validate_project_root(&root)?;
 
-    // Bootstrap the standard directory layout.
+    // Bootstrap the standard directory layout (core web-novel tree).
     let subdirs: &[&str] = &[
-        "raw/sources",
-        "raw/assets",
-        "QM/entities",
-        "QM/concepts",
-        "QM/sources",
-        "QM/queries",
-        "QM/comparisons",
-        "QM/synthesis",
         "QM/chapters",
         "QM/outlines",
+        "QM/entities",
+        "QM/lore",
+        "QM/archives",
         ".niko-buddy",
         ".novel/snapshots",
     ];
@@ -640,7 +635,7 @@ fn bootstrap_obsidian_config(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root.join(".obsidian")).ctx("Failed to create .obsidian")?;
 
     let app_json = r#"{
-  "attachmentFolderPath": "raw/assets",
+  "attachmentFolderPath": "QM/archives",
   "userIgnoreFilters": [
     ".cache",
     ".niko-buddy",
@@ -742,11 +737,8 @@ fn schema_markdown_content() -> &'static str {
 | chapter | QM/chapters/ | 章节正文 |
 | outline | QM/outlines/ | 大纲（总纲/分卷/章节） |
 | entity | QM/entities/ | 人物、地点、组织、物品 |
-| concept | QM/concepts/ | 设定、能力体系、世界观规则 |
-| source | QM/sources/ | 参考资料 |
-| query | QM/queries/ | 待解决的创作问题 |
-| comparison | QM/comparisons/ | 对比分析 |
-| synthesis | QM/synthesis/ | 综合总结 |
+| lore | QM/lore/ | 设定、能力体系、世界观规则 |
+| archives | QM/archives/ | 归档资料与参考附件 |
 | overview | QM/ | 项目概述 |
 
 ## 命名规范
@@ -763,7 +755,7 @@ fn schema_markdown_content() -> &'static str {
 
 ```yaml
 ---
-type: chapter | outline | entity | concept | source | query | comparison | synthesis | overview
+type: chapter | outline | entity | lore | archives | overview
 title: 标题
 tags: []
 related: []
@@ -834,21 +826,15 @@ fn purpose_markdown_content() -> &'static str {
 fn index_markdown_content() -> &'static str {
     r#"# 索引
 
-## 人物
-
-## 设定
-
-## 参考资料
-
-## 待解决问题
-
-## 对比分析
-
-## 综合总结
-
 ## 章节
 
 ## 大纲
+
+## 人物与实体
+
+## 世界观与设定
+
+## 归档资料
 "#
 }
 
@@ -876,8 +862,8 @@ fn schema_stub_content() -> &'static str {
 | chapter | QM/chapters/ | 章节正文 |
 | outline | QM/outlines/ | 大纲（总纲/分卷/章节） |
 | entity | QM/entities/ | 人物、地点、组织、物品 |
-| concept | QM/concepts/ | 设定、能力体系、世界观规则 |
-| source | QM/sources/ | 参考资料 |
+| lore | QM/lore/ | 设定、能力体系、世界观规则 |
+| archives | QM/archives/ | 归档资料与参考附件 |
 | overview | QM/ | 概述页面 |
 
 ## Frontmatter
@@ -886,7 +872,7 @@ fn schema_stub_content() -> &'static str {
 
 ```yaml
 ---
-type: chapter | outline | entity | concept | source | overview
+type: chapter | outline | entity | lore | archives | overview
 title: 标题
 tags: []
 related: []

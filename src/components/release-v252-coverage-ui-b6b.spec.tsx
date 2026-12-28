@@ -181,8 +181,6 @@ import {
   useReviewBatchControls,
   useReviewProjectEffects,
 } from "@/components/review/review-view-helpers"
-import { MainControlDraftAdoptBlock } from "@/components/novel/main-control-draft-adopt-block"
-import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
 import {
   AntigravitySnapshotIngestDialog,
   collectFormalChapterCandidates,
@@ -623,91 +621,6 @@ describe("release v2.52 coverage UI batch 6B — editor, undo, find-replace, rev
     await openNovelReviewChapterAction({ project: proj as never, chapterNumber: 9, t, setReviewActionError: setErr, setSelectedFile: vi.fn(), setFileContent: vi.fn(), setActiveView: vi.fn() })
     mocks.findChapterFileByNumber.mockRejectedValueOnce(new Error("fs err"))
     await openNovelReviewChapterAction({ project: proj as never, chapterNumber: 9, t, setReviewActionError: setErr, setSelectedFile: vi.fn(), setFileContent: vi.fn(), setActiveView: vi.fn() })
-  })
-
-  it("covers MainControlDraftAdoptBlock startup recovery warn, switch-draft cancel warn, busy coordinator, diff error, and discard", async () => {
-    const draft1 = {
-      id: "d1",
-      chapterName: "第一章",
-      content: "正文一",
-      status: "confirming",
-      createdAt: 0,
-      adoptionGate: { status: "passed" },
-    }
-    const draft2 = {
-      id: "d2",
-      chapterName: "第二章",
-      content: "正文二",
-      status: "ready",
-      createdAt: Date.now(),
-      adoptionGate: { status: "passed" },
-    }
-    const partialDraft = {
-      id: "d3",
-      chapterName: "第三章",
-      content: "截断正文",
-      status: "ready",
-      partial: true,
-      createdAt: Number.NaN,
-      adoptionGate: { status: "partial" },
-    }
-
-    mocks.listChapterDrafts.mockResolvedValue([draft1, draft2, partialDraft])
-    mocks.recoverInterruptedDrafts.mockRejectedValueOnce(new Error("recover err"))
-    mocks.fileExists.mockResolvedValue(true)
-
-    const onAdopted = vi.fn().mockRejectedValueOnce(new Error("parent refresh fail"))
-    render(<MainControlDraftAdoptBlock projectPath="C:/books/demo" onAdopted={onAdopted} />)
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-row-d1")).toBeInTheDocument()
-    })
-
-    // Edit & discard partial draft (error then ok)
-    fireEvent.click(screen.getByTestId("main-control-draft-edit-d3"))
-    mocks.discardChapterDraft.mockRejectedValueOnce(new Error("discard fail"))
-    fireEvent.click(screen.getByTestId("main-control-draft-discard-d3"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-adopt-note")).toBeInTheDocument()
-    })
-    mocks.discardChapterDraft.mockResolvedValueOnce(undefined)
-    fireEvent.click(screen.getByTestId("main-control-draft-discard-d3"))
-
-    // Ask adopt d1 -> open diff with readFile error
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-d1"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-adopt-confirm")).toBeInTheDocument()
-    })
-    mocks.readFile.mockRejectedValueOnce(new Error("read diff fail"))
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-diff"))
-
-    // Switch pending to d2 when cancelDraftConfirmation throws (non-fatal) & beginDraftConfirmation fails
-    mocks.cancelDraftConfirmation.mockRejectedValueOnce(new Error("cancel prev fail"))
-    mocks.beginDraftConfirmation.mockRejectedValueOnce(new Error("begin confirm fail"))
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-d2"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-adopt-note")).toBeInTheDocument()
-    })
-
-    // Ask adopt d2 cleanly, lock coordinator to hit busy branch, then release and confirm with onAdopted throw
-    mocks.beginDraftConfirmation.mockResolvedValue(undefined)
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-d2"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-adopt-confirm-accept")).toBeInTheDocument()
-    })
-    const coord = getChapterWriteCoordinator()
-    const blockerOwner = {}
-    const blocker = coord.beginAdoption("C:/books/demo/chapters/ch01.md", blockerOwner)
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-accept"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-draft-adopt-note")).toBeInTheDocument()
-    })
-    if (blocker.ok && blocker.lease) coord.releaseAdoption(blocker.lease)
-
-    // Adopt succeeds even when onAdopted throws
-    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-accept"))
-    await waitFor(() => {
-      expect(onAdopted).toHaveBeenCalled()
-    })
   })
 
   it("covers AntigravitySnapshotIngestDialog autoPreview, backdrop/Escape, validation/commit failure reasons, stale preview, and prefill", async () => {

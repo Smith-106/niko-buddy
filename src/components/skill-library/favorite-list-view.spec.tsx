@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   project: null as { path: string } | null,
   load: vi.fn(async (_projectPath: string) => {}),
   setActiveView: vi.fn(),
+  setSkillLibraryTab: vi.fn(),
   removeFavorite: vi.fn(async (_id: string) => {}),
   copyToCurrentProject: vi.fn(
     async (_id: string): Promise<{ ok: boolean; reason?: string }> => ({ ok: true }),
@@ -38,8 +39,14 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-    useWikiStore: (selector: (s: { project: unknown; setActiveView: unknown }) => unknown) =>
-      selector({ project: mocks.project, setActiveView: mocks.setActiveView }),
+    useWikiStore: (
+      selector: (s: { project: unknown; setActiveView: unknown; setSkillLibraryTab: unknown }) => unknown,
+    ) =>
+      selector({
+        project: mocks.project,
+        setActiveView: mocks.setActiveView,
+        setSkillLibraryTab: mocks.setSkillLibraryTab,
+      }),
   }
 })
 
@@ -125,7 +132,7 @@ describe("FavoriteListView", () => {
     expect(screen.getByText("暂无收藏的技能")).toBeTruthy()
     expect(screen.getByText("点击技能卡片上的星标按钮即可收藏")).toBeTruthy()
     fireEvent.click(screen.getByText("去技能库挑一个"))
-    expect(mocks.setActiveView).toHaveBeenCalledWith("skillLibrary")
+    expect(mocks.setSkillLibraryTab).toHaveBeenCalledWith("de-ai")
   })
 
   it("按收藏时间降序排列并渲染标签与快照", () => {

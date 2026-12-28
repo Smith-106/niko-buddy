@@ -130,7 +130,8 @@ describe("UnifiedSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
       name: "测试项目",
       path: "C:/project",
     })
-    useWikiStore.getState().setActiveView("skillLibrary")
+    useWikiStore.getState().setActiveView("settings")
+    useWikiStore.getState().setSkillLibraryTab("de-ai")
     useWikiStore.getState().setSelectedSkillLibrarySkillId(null)
     useWikiStore.getState().setSelectedWritingSkillLibrarySkillId(null)
     useWikiStore.getState().setSkillLibraryDraftDirty(false)
@@ -229,7 +230,7 @@ describe("UnifiedSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
       "C:/project/.niko-buddy/de-ai-skills.json",
       expect.stringContaining("无描述技能"),
     )
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
     cleanup(root, container)
   })
 
@@ -244,7 +245,7 @@ describe("UnifiedSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     expect(openDialogMock).toHaveBeenCalled()
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.textContent).not.toContain("导入失败")
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("writing")
     cleanup(root, container)
   })
 

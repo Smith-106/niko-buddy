@@ -14,9 +14,6 @@ if (!fs.existsSync(vitestEntry)) {
   process.exit(1);
 }
 const files = [
-  "src/components/novel/work-heatmap-panel.spec.tsx",
-  "src/components/novel/module-heatmap-view.spec.tsx",
-  "src/lib/novel/tools/work-heatmap-projection.spec.ts",
   "src/lib/novel/novel-session-status.spec.ts",
 ];
 try {

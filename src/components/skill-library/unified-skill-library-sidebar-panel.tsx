@@ -205,7 +205,7 @@ export function UnifiedSkillLibrarySidebarPanel() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSkillLibraryTab = useWikiStore((s) => s.setSkillLibraryTab)
   const selectedSkillId = useWikiStore((s) => s.selectedSkillLibrarySkillId)
   const selectedWritingSkillId = useWikiStore((s) => s.selectedWritingSkillLibrarySkillId)
   const setSelectedSkillId = useWikiStore((s) => s.setSelectedSkillLibrarySkillId)
@@ -283,12 +283,12 @@ export function UnifiedSkillLibrarySidebarPanel() {
     if (entry.type === "writing") {
       setSelectedWritingSkillId(entry.sourceId)
       setSelectedSkillId(null)
-      setActiveView("writingSkillLibrary")
+      setSkillLibraryTab?.("writing")
       return
     }
     setSelectedSkillId(entry.sourceId)
     setSelectedWritingSkillId(null)
-    setActiveView("skillLibrary")
+    setSkillLibraryTab?.("de-ai")
   }
 
   function handleToggleFavorite(entry: UnifiedSkillEntry) {

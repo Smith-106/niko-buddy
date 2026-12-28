@@ -4,13 +4,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render } from "@testing-library/react"
-import { createEmptyWorldBlueprint } from "@/lib/novel/canon"
 import {
   loadCanvasLayoutSnapshot,
   useCanvasPagehideFlush,
   type CanvasViewportSnapshot,
 } from "./use-canvas-pagehide-flush"
-import { WorldTopologySection } from "./world-topology-canvas"
 import { CharacterRelationSection } from "./character-relation-canvas"
 
 function TestFlushHarness({
@@ -146,20 +144,11 @@ describe("use-canvas-pagehide-flush (W2-5)", () => {
     expect(loadCanvasLayoutSnapshot("null-canvas")).toBeNull()
   })
 
-  it("renders WorldTopologySection and CharacterRelationSection with parallel edges and restored viewport", () => {
+  it("renders CharacterRelationSection with parallel edges and restored viewport", () => {
     window.localStorage.setItem(
-      "qmai.canvas-layout.v1:world-topology",
+      "qmai.canvas-layout.v1:character-relation",
       JSON.stringify({ x: 10, y: 20, zoom: 1.1, updatedAt: 1 }),
     )
-    const bp = createEmptyWorldBlueprint("玄幻")
-    bp.crossRefs = [
-      { from: "magicSystem", to: "factions", term: "灵脉归属" },
-      { from: "factions", to: "magicSystem", term: "禁术封锁" },
-    ]
-    const { unmount: unmountWorld } = render(
-      <WorldTopologySection blueprint={bp} onSelectSection={() => {}} />,
-    )
-    unmountWorld()
 
     const { unmount: unmountChar } = render(
       <CharacterRelationSection

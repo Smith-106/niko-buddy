@@ -61,7 +61,8 @@ describe("图标栏 i18n 键双侧齐备", () => {
 
   it("至少提取到导航键（防止正则失效导致空断言）", () => {
     expect(keys.length).toBeGreaterThan(5)
-    expect(keys).toContain("novel.nav.skillLibrary")
+    expect(keys).toContain("novel.nav.wiki")
+    expect(keys).toContain("novel.nav.antigravityAcp")
   })
 
   it.each(keys)("%s 在 zh/en 双侧都有译文", (key) => {

@@ -70,7 +70,7 @@ describe("skills-read-tools（零 LLM / 零写盘只读技能桥）", () => {
     expect(wDefault.source).toBe("built_in_default")
     expect(wDefault.corrupt).toBe(false)
     expect(wDefault.config.skills.length).toBe(DEFAULT_BUILTIN_WRITING_SKILLS.length)
-    expect(wDefault.config.skills.length).toBeGreaterThanOrEqual(24)
+    expect(wDefault.config.skills.length).toBe(15)
 
     const dDefault = await loadDeAiSkillConfigReadOnly(PROJECT, emptyFs.readFileText)
     expect(dDefault.source).toBe("built_in_default")

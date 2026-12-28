@@ -608,67 +608,6 @@ impl McpTool for CreativeInspectStyleEngineTool {
     }
 }
 
-// ── 12. creative.inspect_market_radar (Read) ────────────────────────────────
-
-pub struct CreativeInspectMarketRadarTool;
-
-impl McpTool for CreativeInspectMarketRadarTool {
-    fn name(&self) -> &'static str {
-        "creative.inspect_market_radar"
-    }
-
-    fn description(&self) -> &'static str {
-        "Zero-LLM read-only: query local market radar signals and context injection health."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "query": { "type": "string" },
-                "genre": { "type": "string" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
-            },
-            "additionalProperties": false
-        })
-    }
-
-    fn call<'a>(
-        &'a self,
-        ctx: &'a ToolContext,
-        args: &'a Value,
-    ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        let tool = self.name();
-        let normalized =
-            match normalize_strict_object_args(args, tool, &["query", "genre", "limit"], &[]) {
-                Ok(m) => Value::Object(m),
-                Err(e) => return Box::pin(async move { Err(e) }),
-            };
-        let build = (|| -> Result<Value, ToolError> {
-            let mut params = json!({ "action": "inspect_market_radar" });
-            for field in ["query", "genre"] {
-                if let Some(val) =
-                    validate_optional_non_empty_text(&normalized, tool, field, MAX_SHORT, true)?
-                {
-                    params[field] = json!(val);
-                }
-            }
-            if let Some(lim) = optional_int_in_range(&normalized, tool, "limit", 1, 100)? {
-                params["limit"] = json!(lim);
-            }
-            Ok(params)
-        })();
-
-        match build {
-            Ok(params) => bridge_call(
-                ctx,
-                StateQuery::new("steward-creative-read").with_params(params),
-            ),
-            Err(e) => Box::pin(async move { Err(e) }),
-        }
-    }
-}
-
 // ── 13. creative.upsert_simulation (Project) ────────────────────────────────
 
 pub struct CreativeUpsertSimulationTool;

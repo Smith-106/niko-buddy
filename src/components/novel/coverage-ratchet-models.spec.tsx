@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { GateOutcome, PendingGate } from "@/lib/novel/kernel"
 import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
-import type { ProviderConfigs } from "@/types/app-config"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
 
 const gateMocks = vi.hoisted(() => ({
@@ -23,32 +22,13 @@ vi.mock("@/lib/novel/kernel", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/project-store", () => ({
-  saveNovelConfig: vi.fn(async () => {}),
-}))
-
-vi.mock("@/components/chat/chat-model-selector", () => ({
-  ChatModelSelector: (props: { value: string; onChange: (m: string) => void; disabled?: boolean }) => (
-    <select
-      aria-label="mock-route-model-selector"
-      value={props.value}
-      disabled={props.disabled}
-      onChange={(e) => props.onChange(e.target.value)}
-    >
-      <option value="">（跟随）</option>
-    </select>
-  ),
-}))
-
 import { ConfirmGateDialog, GateHaltBanner } from "@/components/gate/ConfirmGateDialog"
-import { useWikiStore } from "@/stores/wiki-store"
 import {
   buildForeshadowingChainIndex,
   buildForeshadowingChainModel,
   filterForeshadowingChainModel,
   resolveForeshadowingWatermark,
 } from "./foreshadowing-visual-model"
-import { loadModelRoutesSnapshot, ModelRoutesView } from "./model-routes-view"
 
 const NOW = 1_700_000_000_000
 const nowMs = () => NOW
@@ -166,112 +146,6 @@ describe("coverage-ratchet: components/novel/foreshadowing-visual-model", () => 
       windowId: volPreset!.id,
     })
     expect(fullModel.rows.length).toBeGreaterThan(0)
-  })
-})
-
-describe("coverage-ratchet: components/novel/model-routes-view", () => {
-  beforeEach(() => {
-    setupDomGlobals()
-    const prev = useWikiStore.getState()
-    useWikiStore.setState({
-      defaultLlmModel: "",
-      aiChatModel: "",
-      providerConfigs: {},
-      llmConfig: { ...prev.llmConfig, model: "" },
-      novelConfig: {
-        ...prev.novelConfig,
-        reviewModel: "",
-        summaryModel: "",
-        extractModel: "",
-        plannerModel: "",
-        polishModel: "",
-        canonAuditModel: "",
-        consensusEnabled: false,
-        consensusWritingModels: [],
-        consensusReviewModels: {},
-      },
-    })
-  })
-
-  afterEach(() => {
-    cleanup()
-  })
-
-  it("覆盖 loadModelRoutesSnapshot 全部 undefined 字段回退分支（L162-177 / L227-255）", () => {
-    const baseState = useWikiStore.getState()
-    // 1. 全空 / undefined -> 覆盖 L162-177 所有 ?? "" 分支并返回 null
-    const emptySnap = loadModelRoutesSnapshot({
-      aiChatModel: undefined as unknown as string,
-      defaultLlmModel: undefined as unknown as string,
-      llmConfig: { ...baseState.llmConfig, model: undefined as unknown as string },
-      novelConfig: {
-        ...baseState.novelConfig,
-        reviewModel: undefined as unknown as string,
-        summaryModel: undefined as unknown as string,
-        extractModel: undefined as unknown as string,
-        plannerModel: undefined as unknown as string,
-        polishModel: undefined as unknown as string,
-        canonAuditModel: undefined as unknown as string,
-      },
-      providerConfigs: {},
-    })
-    expect(emptySnap).toBeNull()
-
-    // 2. 有效主模型 + undefined 共识/savedModels/debateRounds -> 覆盖 L227 / L230 / L241 / L255
-    const providersWithOptional: ProviderConfigs = {
-      customEmpty: {
-        apiKey: "",
-        savedModels: undefined,
-      },
-    }
-    const snap1 = loadModelRoutesSnapshot({
-      aiChatModel: "openai/gpt-4o",
-      defaultLlmModel: "",
-      llmConfig: baseState.llmConfig,
-      novelConfig: {
-        ...baseState.novelConfig,
-        consensusWritingModels: undefined as unknown as string[],
-        consensusReviewModels: undefined as unknown as Record<string, string[]>,
-        consensusDebateRounds: undefined as unknown as number,
-      },
-      providerConfigs: providersWithOptional,
-    })
-    expect(snap1).not.toBeNull()
-    expect(snap1?.consensus.debateRounds).toBe(1)
-    expect(snap1?.sources.find((s) => s.id === "customEmpty")?.savedModelCount).toBe(0)
-
-    const snap2 = loadModelRoutesSnapshot({
-      aiChatModel: "openai/gpt-4o",
-      defaultLlmModel: "",
-      llmConfig: baseState.llmConfig,
-      novelConfig: {
-        ...baseState.novelConfig,
-        consensusReviewModels: {
-          pacing: undefined as unknown as string[],
-        } as typeof baseState.novelConfig.consensusReviewModels,
-      },
-      providerConfigs: {},
-    })
-    expect(snap2?.consensus.reviewGroups).toEqual([])
-  })
-
-  it("覆盖 ModelRoutesView 缺省 reviewModel 与共识开启但无独立席位的回退展示（L428 / L851 / L868）", () => {
-    const prev = useWikiStore.getState()
-    useWikiStore.setState({
-      defaultLlmModel: "openai/gpt-4o",
-      aiChatModel: "",
-      novelConfig: {
-        ...prev.novelConfig,
-        reviewModel: undefined as unknown as string,
-        consensusEnabled: true,
-        consensusWritingModels: [],
-        consensusReviewModels: {},
-      },
-    })
-    render(<ModelRoutesView projectPath="C:/proj" />)
-    const consensusBox = screen.getByTestId("model-routes-consensus")
-    expect(consensusBox.textContent).toContain("跟随主模型（未单独配置席位）")
-    expect(consensusBox.textContent).toContain("跟随章节审稿模型")
   })
 })
 

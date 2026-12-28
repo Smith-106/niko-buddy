@@ -12,11 +12,9 @@
  * - `creativeHub`（创作中枢：全书创意健康态与下一步建议动作聚合）
  * - `styleEngine`（文风学习：排版标点配置 + 文风预设增改与启用）
  * - `skillLibrary` / `writingSkillLibrary` / `skillFavorites`（自定义写作技能增删改查与启停）
- * - `marketRadar`（市场雷达：本地市场信号导入/检索/上下文注入开关与确认式替换/清空）
  *
  * 硬边界：
- * - 删除技能/预设/框架/市场信号，以及 `marketRadar` 的 `mode: "replace"` / `clear: true`，
- *   一律强制走 `hard_confirm`；
+ * - 删除技能/预设/框架一律强制走 `hard_confirm`；
  * - 绝不直写正式章节正文。
  */
 
@@ -49,15 +47,6 @@ import {
   tryStewardBumpDataVersion,
   type StewardRiskTier,
 } from "./main-control-steward-policy"
-import {
-  clearMarketRadarSignals,
-  getMarketRadarHealth,
-  importLocalMarketSignals,
-  loadMarketRadarStore,
-  removeMarketRadarSignal,
-  setMarketRadarUseInContext,
-  type LocalMarketFormat,
-} from "../planning/market-radar-store"
 import { persistNovelConfigPatch } from "../novel-config-persist"
 import { withProjectLock } from "../novel-locks"
 import { DEFAULT_SIMULATION_LOOKAHEAD_THRESHOLD, evaluateSimulationLookahead } from "./simulation-lookahead-helpers"
@@ -117,9 +106,6 @@ export const RESEARCH_CREATIVE_STUDIO_ACTION_TIERS: Readonly<Record<string, Stew
     list_user_skills: "read",
     upsert_user_skill: "routine_write",
     delete_user_skill: "hard_confirm",
-    inspect_market_radar: "read",
-    upsert_market_radar: "routine_write",
-    delete_market_radar_signal: "hard_confirm",
   })
 
 export interface ResearchCreativeStudioOptions {
@@ -442,7 +428,7 @@ async function handleStartSimulationJob(
     kind: "story_simulation",
     title: `故事模拟推演：${framework.title}`,
     projectPath: pp,
-    targetView: "storySimulation",
+    targetView: "director",
     progressTotal: 100,
     progressLabel: "正在提取项目角色、大纲与记忆上下文…",
     run: async ({ signal, updateProgress }) => {
@@ -556,19 +542,17 @@ async function handleInspectCreativeHub(
 ): Promise<string> {
   const emptyStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
   const loadSkills = options?.loadUserSkillConfig ?? loadUserSkillConfig
-  const [chapterStats, drafts, styleStore, radarStore, frameworks, bookState, skillConfig] =
+  const [chapterStats, drafts, styleStore, frameworks, bookState, skillConfig] =
     await Promise.all([
       stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
       stewardCatchFallback(LOG_SCOPE, "列出章节草稿", listChapterDrafts(pp), []),
       stewardCatchFallback(LOG_SCOPE, "读取文风库", loadWritingStyleStore(pp), emptyStyleStore),
-      stewardCatchFallback(LOG_SCOPE, "读取市场雷达", loadMarketRadarStore(pp), null),
       stewardCatchFallback(LOG_SCOPE, "读取故事推演框架", loadFrameworks(pp), []),
       stewardCatchFallback(LOG_SCOPE, "读取拆文库状态", loadBookAnalysisLibraryState(pp), null),
       stewardCatchFallback(LOG_SCOPE, "读取自定义写作技能", loadSkills(pp), null),
     ])
   const chapterCount = chapterStats?.finalCount ?? 0
   const enabledStyle = styleStore.styles.find((s) => s.id === styleStore.enabledStyleId) ?? null
-  const radarHealth = radarStore ? getMarketRadarHealth(radarStore) : null
   const activeDraftCount = drafts.filter((d) => d.status !== "saved" && d.status !== "failed").length
   const recommendations: string[] = []
   if (activeDraftCount > 0) {
@@ -587,8 +571,6 @@ async function handleInspectCreativeHub(
     pendingDraftCount: activeDraftCount,
     stylePresetCount: styleStore.styles.length,
     enabledStyleName: enabledStyle?.name ?? null,
-    marketSignalCount: radarStore?.signals.length ?? 0,
-    marketRadarHealth: radarHealth,
     simulationFrameworkCount: frameworks.length,
     analyzedBookCount: bookState?.books.length ?? 0,
     enabledSkillCount: skillConfig ? resolveEnabledWritingSkills(skillConfig).length : 0,
@@ -688,48 +670,6 @@ async function handleUpsertUserSkill(
   })
   tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
   return formatMainControlMcpOutput({ ok: true, action: "upsert_user_skill", ...result })
-}
-
-async function handleUpsertMarketRadar(
-  pp: string,
-  params: Record<string, unknown>,
-  options: ResearchCreativeStudioOptions,
-): Promise<string> {
-  if (params.clear === true) {
-    const store = await clearMarketRadarSignals(pp)
-    tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-    return formatMainControlMcpOutput({
-      ok: true,
-      action: "upsert_market_radar",
-      cleared: true,
-      signalCount: store.signals.length,
-    })
-  }
-  const rawText = typeof params.rawText === "string" ? params.rawText.trim() : ""
-  const useInContext = asBoolean(params.useInContext)
-  let latestStore = await loadMarketRadarStore(pp)
-  if (rawText) {
-    const formatRaw = asString(params.format)
-    const format: LocalMarketFormat =
-      formatRaw === "json" || formatRaw === "csv" || formatRaw === "markdown" || formatRaw === "tsv"
-        ? formatRaw
-        : "markdown"
-    const mode = params.mode === "replace" ? "replace" : "merge"
-    latestStore = await importLocalMarketSignals(pp, rawText, format, { mode })
-  }
-  if (useInContext !== undefined) {
-    latestStore = await setMarketRadarUseInContext(pp, useInContext)
-  }
-  if (!rawText && useInContext === undefined) {
-    return "错误：upsert_market_radar 需提供 rawText、useInContext 或 clear=true。"
-  }
-  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "upsert_market_radar",
-    useInContext: latestStore.useInContext,
-    signalCount: latestStore.signals.length,
-  })
 }
 
 async function handleGetSimulationDetail(pp: string, params: Record<string, unknown>): Promise<string> {
@@ -908,26 +848,6 @@ async function handleListUserSkills(pp: string): Promise<string> {
   })
 }
 
-async function handleInspectMarketRadar(pp: string): Promise<string> {
-  const store = await loadMarketRadarStore(pp)
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "inspect_market_radar",
-    useInContext: store.useInContext,
-    updatedAt: store.updatedAt,
-    signalCount: store.signals.length,
-    health: getMarketRadarHealth(store),
-    signals: store.signals.slice(0, 30).map((s) => ({
-      signalId: s.signalId,
-      topic: s.topic,
-      heat: s.heat,
-      sourceRef: s.sourceRef,
-      origin: s.origin,
-      capturedAt: s.capturedAt ?? null,
-    })),
-  })
-}
-
 async function handleDeleteSimulationFramework(
   pp: string,
   params: Record<string, unknown>,
@@ -978,23 +898,6 @@ async function handleDeleteUserSkill(
   return formatMainControlMcpOutput({ ok: true, action: "delete_user_skill", deletedSkillId: skillId, remainingCount: remaining })
 }
 
-async function handleDeleteMarketRadarSignal(
-  pp: string,
-  params: Record<string, unknown>,
-  options: ResearchCreativeStudioOptions,
-): Promise<string> {
-  const signalId = asString(params.signalId)
-  if (!signalId) return "错误：delete_market_radar_signal 必须提供 signalId。"
-  const next = await removeMarketRadarSignal(pp, signalId)
-  tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
-  return formatMainControlMcpOutput({
-    ok: true,
-    action: "delete_market_radar_signal",
-    deletedSignalId: signalId,
-    remainingCount: next.signals.length,
-  })
-}
-
 type ResearchCreativeHandler = (
   pp: string,
   params: Record<string, unknown>,
@@ -1018,9 +921,6 @@ const RESEARCH_CREATIVE_HANDLERS: Readonly<Record<string, ResearchCreativeHandle
   list_user_skills: (pp) => handleListUserSkills(pp),
   upsert_user_skill: handleUpsertUserSkill,
   delete_user_skill: handleDeleteUserSkill,
-  inspect_market_radar: (pp) => handleInspectMarketRadar(pp),
-  upsert_market_radar: handleUpsertMarketRadar,
-  delete_market_radar_signal: handleDeleteMarketRadarSignal,
 }
 
 async function dispatchResearchCreativeAction(
@@ -1043,11 +943,6 @@ export function createResearchCreativeStudioTool(
   const autonomyMode: MainControlAutonomyMode = options.autonomyMode ?? "standard"
 
   const resolveToolPermission = (params: Record<string, unknown>): "auto" | "confirm" => {
-    const action = asString(params.action) ?? ""
-    const mode = asString(params.mode)?.toLowerCase() ?? ""
-    if (action === "upsert_market_radar" && (params.clear === true || mode === "replace")) {
-      return "confirm"
-    }
     return resolveStewardActionPermission(RESEARCH_CREATIVE_STUDIO_ACTION_TIERS, params, autonomyMode)
   }
 
@@ -1057,7 +952,7 @@ export function createResearchCreativeStudioTool(
     permission: "confirm",
     resolvePermission: resolveToolPermission,
     description:
-      "拆文库、故事模拟、标题工坊、创作中枢、文风学习、自定义技能库与市场雷达总管。覆盖 bookAnalysis / storySimulation / titleStudio / creativeHub / styleEngine / skillLibrary / marketRadar。",
+      "拆文库、故事模拟、标题工坊、创作中枢、文风学习与自定义技能库总管。覆盖 bookAnalysis / storySimulation / titleStudio / creativeHub / styleEngine / skillLibrary。",
     parameters: {
       action: {
         type: "string",
@@ -1094,19 +989,6 @@ export function createResearchCreativeStudioTool(
       skillId: { type: "string", description: "自定义写作技能 ID" },
       description: { type: "string", description: "技能描述" },
       enabled: { type: "boolean", description: "技能启用状态" },
-      signalId: { type: "string", description: "市场雷达信号 ID" },
-      format: {
-        type: "string",
-        enum: ["json", "markdown", "csv", "tsv"],
-        description: "市场雷达导入格式（默认 markdown）",
-      },
-      mode: {
-        type: "string",
-        enum: ["merge", "replace"],
-        description: "市场雷达导入模式（replace 强制人工确认）",
-      },
-      clear: { type: "boolean", description: "清空市场雷达全部信号（强制人工确认）" },
-      useInContext: { type: "boolean", description: "市场雷达是否注入写作上下文" },
     },
     generatePreview: async (params) => {
       const action = typeof params.action === "string" ? params.action : "unknown"
@@ -1115,7 +997,6 @@ export function createResearchCreativeStudioTool(
         asString(params.frameworkId) ??
         asString(params.skillId) ??
         asString(params.stylePresetId) ??
-        asString(params.signalId) ??
         asString(params.title) ??
         ""
       const perm = resolveToolPermission(params)

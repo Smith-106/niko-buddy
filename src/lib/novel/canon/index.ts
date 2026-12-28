@@ -8,6 +8,8 @@
 
 export { BOOK_RULES_FILE, BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesPath, bookRulesToPromptFragment, evaluateBookRulesMechanicalPreflight, fanficPolicyFromRules, loadBookRules, loadBookRulesReadOnly, normalizeBookRules, runBookRulesMechanicalPreflight, saveBookRules, validateAgainstBookRules, validateFanficChapter } from "../planning/book-rules"
 export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation, EraConstraints, FanficMode, FanficPolicy, GenreLock, ProtagonistRule, RuleFinding, RunBookRulesMechanicalPreflightOptions } from "../planning/book-rules"
+export { TWO_LAYER_WRITING_GOVERNANCE_VERSION, buildTwoLayerWritingGovernance } from "../planning/writing-governance"
+export type { BuildTwoLayerWritingGovernanceInput, GovernanceLayerSourceRef, HardConstitutionLayer, SoftCraftGuideLayer, TwoLayerWritingGovernance } from "../planning/writing-governance"
 export { filterActiveStagedProhibitions, normalizeStagedProhibitions } from "../planning/book-rules-staged"
 export type { StagedProhibitionRule } from "../planning/book-rules-staged"
 export type { PunctuationPolicy, WaveABookRulesFields } from "../planning/book-rules-wave-a"

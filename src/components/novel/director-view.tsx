@@ -768,7 +768,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       </div>
       <DirectorNextStepBar
         onGotoWriting={() => setActiveView("wiki")}
-        onGotoMainControl={() => setActiveView("mainControl")}
+        onGotoMainControl={() => setActiveView("antigravityAcp")}
       />
     </div>
   )

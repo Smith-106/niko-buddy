@@ -108,7 +108,6 @@ fn registry_contains_expected_tools() {
             "creative.get_simulation_detail",
             "creative.inspect_hub",
             "creative.inspect_style_engine",
-            "creative.inspect_market_radar",
             "creative.upsert_simulation",
             "creative.upsert_style_engine",
             "creative.read_book_analysis_chapters",

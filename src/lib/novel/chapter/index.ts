@@ -59,6 +59,19 @@ export {
 export type { ChapterMapChunk } from "./chapter-ingest-mapreduce"
 export { rebuildFromCommittedSnapshotStaged } from "./chapter-ingest-fold-registry"
 export { applyCharacterStateChangesToStore } from "./chapter-ingest-store-apply"
+export {
+  CANONICAL_PROJECTION_DOMAINS,
+  PROJECTION_TO_DOMAIN_MAP,
+  getProjectionDomain,
+  summarizeProjectionLedgerByDomain,
+} from "../projection-status-ledger"
+export type {
+  CanonicalProjectionDomain,
+  ProjectionCategoryId,
+  ProjectionDomainStatus,
+  ProjectionDomainSummary,
+  ProjectionStatusLedger,
+} from "../projection-status-ledger"
 export { retryFailedProjections } from "./projection-retry"
 export type {
   RetryFailedProjectionItem,

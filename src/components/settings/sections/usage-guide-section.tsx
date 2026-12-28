@@ -13,7 +13,6 @@ import {
   setOnboardingFunnelOptIn,
 } from "@/lib/onboarding-funnel"
 import { toast } from "@/lib/toast"
-import { useWikiStore } from "@/stores/wiki-store"
 import { ResourceLink } from "../resource-link"
 
 /** External documentation links displayed in the usage guide panel (locale-aware). */
@@ -142,26 +141,14 @@ function UsageGuideOnboardingCard() {
 export function UsageGuideSection() {
   const { t, i18n } = useTranslation()
   const isEnglish = typeof i18n?.language === "string" && i18n.language.toLowerCase().startsWith("en")
-  const setActiveView = useWikiStore((s) => s.setActiveView)
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold">{t("settings.sections.usageGuide.title")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("settings.sections.usageGuide.description")}
-          </p>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="usage-guide-open-help"
-          onClick={() => setActiveView("help")}
-        >
-          {t("settings.sections.usageGuide.openHelp", { defaultValue: "Open In-App Help & FAQ" })}
-        </Button>
+      <div>
+        <h2 className="text-xl font-semibold">{t("settings.sections.usageGuide.title")}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t("settings.sections.usageGuide.description")}
+        </p>
       </div>
 
       {isEnglish && (

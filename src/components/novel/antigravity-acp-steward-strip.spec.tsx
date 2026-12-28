@@ -60,12 +60,12 @@ describe("AcpStewardReceiptStrip", () => {
 
     // 逐条翻页并点击跳转，验证每条 domain / toolName 映射
     const expectedViews = [
-      "genreLibrary",
-      "sceneBeats",
+      "director",
+      "wiki",
       "stateLedger",
-      "storyChronicle",
-      "storylineStudio",
-      "workbench",
+      "stateLedger",
+      "foreshadowingMap",
+      "backupExport",
     ]
     for (let i = 0; i < expectedViews.length; i += 1) {
       fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
@@ -100,7 +100,7 @@ describe("AcpStewardReceiptStrip", () => {
 
     render(<AcpStewardReceiptStrip activeSlot="architect" t={t} />)
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(setActiveView).toHaveBeenLastCalledWith("antiAiRules")
+    expect(setActiveView).toHaveBeenLastCalledWith("reviewCenter")
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
@@ -108,7 +108,7 @@ describe("AcpStewardReceiptStrip", () => {
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(setActiveView).toHaveBeenLastCalledWith("worldLibrary")
+    expect(setActiveView).toHaveBeenLastCalledWith("canonEditor")
 
     // 派发非法事件（应忽略）与合法 open_view / open_file 事件
     act(() => {

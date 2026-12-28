@@ -67,15 +67,6 @@ async fn w3c5_review_and_creative_tools_cover_validation_error_branches() {
             .expect_err("expected INVALID_PARAMS");
         assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
     }
-
-    // CreativeInspectMarketRadarTool: L651
-    for bad in [json!({ "query": "   " }), json!({ "genre": "bad\nline" })] {
-        let err = CreativeInspectMarketRadarTool
-            .call(&ctx, &bad)
-            .await
-            .expect_err("expected INVALID_PARAMS");
-        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
-    }
 }
 
 #[tokio::test]

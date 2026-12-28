@@ -532,14 +532,23 @@ export function preserveManualEmotionalArcOverlay(
   live: EmotionalArcStore | null,
   replayed: EmotionalArcStore,
 ): EmotionalArcStore {
-  if (!live || !Array.isArray(live.beats) || live.beats.length === 0) return replayed
+  if (!live) return replayed
+  const preservedDebt =
+    Array.isArray(live.debtLedger) && live.debtLedger.length > 0
+      ? { debtLedger: live.debtLedger }
+      : {}
+  if (!Array.isArray(live.beats) || live.beats.length === 0) {
+    return Object.keys(preservedDebt).length > 0 ? { ...replayed, ...preservedDebt } : replayed
+  }
   const manualLiveByKey = new Map<string, EmotionalArcBeat>()
   for (const liveBeat of live.beats) {
     if (isManualOrMcpEmotionalBeat(liveBeat)) {
       manualLiveByKey.set(emotionalBeatKey(liveBeat), liveBeat)
     }
   }
-  if (manualLiveByKey.size === 0) return replayed
+  if (manualLiveByKey.size === 0) {
+    return Object.keys(preservedDebt).length > 0 ? { ...replayed, ...preservedDebt } : replayed
+  }
 
   const consumedKeys = new Set<string>()
   const merged: EmotionalArcBeat[] = []
@@ -569,7 +578,7 @@ export function preserveManualEmotionalArcOverlay(
   if (addedLiveOnly) {
     merged.sort((a, b) => a.chapterNumber - b.chapterNumber)
   }
-  return { ...replayed, beats: merged }
+  return { ...replayed, beats: merged, ...preservedDebt }
 }
 
 // ── storeEntry ──

@@ -101,22 +101,26 @@ for (const relPath of CHARACTER_AURA_PATHS) {
 }
 
 console.log()
-console.log("--- 中文角色 SKILL.md 弯引号检查 ---")
-walk(NVWA, (file) => {
-  if (!file.endsWith("SKILL.md")) return
-  const content = readFileSync(file, "utf8")
-  const relPath = file.replace(ROOT, "").replace(/^[\\/]/, "")
-  checkCurlyQuotes(stripFrontmatter(content), relPath)
-})
+if (existsSync(NVWA)) {
+  console.log("--- 中文角色 SKILL.md 弯引号检查 ---")
+  walk(NVWA, (file) => {
+    if (!file.endsWith("SKILL.md")) return
+    const content = readFileSync(file, "utf8")
+    const relPath = file.replace(ROOT, "").replace(/^[\\/]/, "")
+    checkCurlyQuotes(stripFrontmatter(content), relPath)
+  })
 
-console.log()
-console.log("--- 中文角色研究文件弯引号检查 ---")
-walk(NVWA, (file) => {
-  if (!file.includes("research") || !file.endsWith(".md")) return
-  const content = readFileSync(file, "utf8")
-  const relPath = file.replace(ROOT, "").replace(/^[\\/]/, "")
-  checkCurlyQuotes(content, relPath)
-})
+  console.log()
+  console.log("--- 中文角色研究文件弯引号检查 ---")
+  walk(NVWA, (file) => {
+    if (!file.includes("research") || !file.endsWith(".md")) return
+    const content = readFileSync(file, "utf8")
+    const relPath = file.replace(ROOT, "").replace(/^[\\/]/, "")
+    checkCurlyQuotes(content, relPath)
+  })
+} else {
+  console.log("--- 跳过 skills/soulskill/ 检查（目录已移除） ---")
+}
 
 console.log()
 if (errors === 0) {

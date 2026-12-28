@@ -341,18 +341,11 @@ describe("projectAgentStudioSettings", () => {
 })
 
 describe("真实仓库探针（口径回归闸）", () => {
-  it("modelRoutes 视图已毕业：真源存在，行状态为 duplicated（三处接线声明并存）", () => {
+  it("modelRoutes 视图已收编入 settings：盘点表不再保留孤立的 modelRoutes.view 行", () => {
     const projection = projectAgentStudioSettings(realProbe())
 
     expect(projection.missingSources).not.toContain("src/components/novel/model-routes-view.tsx")
-    const row = projection.rows.find((r) => r.id === "modelRoutes.view")
-    expect(row?.status).toBe("duplicated")
-    // 真源存在 + 三处「同一声明」并存：content-area 分发 case + 侧栏导航 + 工作台卡片。
-    expect(row?.duplicatedIn).toEqual([
-      "src/components/layout/content-area.tsx:372",
-      "src/components/layout/nav-items.ts:89",
-      "src/components/layout/workbench-view.tsx:80",
-    ])
+    expect(projection.rows.find((r) => r.id === "modelRoutes.view")).toBeUndefined()
   })
 
   it("writingModel 投影行已下线：盘点表与投影里都不再有 novel.writingModel", () => {
@@ -385,9 +378,7 @@ describe("真实仓库探针（口径回归闸）", () => {
     //    （注释解释删除 / changelog 历史文本 / 迁移日志的旧键名）。出现新文件 → 本断言红。
     const stillMentioned = nonSpec.filter((rel) => readSource(rel).includes("writingModel"))
     expect(stillMentioned).toEqual([
-      "src/components/novel/main-control-settings-block.tsx", // 文件头注 + JSX 注释：已删除说明
       "src/lib/changelog.ts", // 历史 changelog 文本（字符串数据，不是字段）
-      "src/lib/novel/tools/novel-model-test.ts", // 注释：writing 任务无独立字段
       "src/lib/project-store.ts", // DEC-R5=A 迁移日志：旧键名只作为字符串比对，不是字段
       "src/test-helpers/eval/model-resolver.ts", // 文件头注：字段已删、writer/reviser 映射为 null
     ])
@@ -457,7 +448,8 @@ describe("agentStudioSourcePaths", () => {
     const paths = agentStudioSourcePaths()
     expect(paths).toContain("src/stores/wiki-store.ts")
     expect(paths).toContain("src/lib/env-llm-defaults.ts")
-    expect(paths).toContain("src/components/novel/model-routes-view.tsx")
+    expect(paths).toContain("src/components/settings/settings-view.tsx")
+    expect(paths).not.toContain("src/components/novel/model-routes-view.tsx")
     expect(paths.every((path) => !path.includes(":"))).toBe(true)
     expect(new Set(paths).size).toBe(paths.length)
     expect(paths).toEqual([...paths].sort(compareCodePoints))

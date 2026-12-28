@@ -26,6 +26,7 @@ import {
   isValidSettingsCategory,
   isValidStewardView,
   redactSecretFields,
+  resolveStewardNavigateTarget,
   type MainControlStewardToolName,
 } from "@/lib/novel/control-plane"
 import {
@@ -172,7 +173,6 @@ const OP_ACTION_ALLOWLIST: Readonly<Record<StewardStateOp, AllowedActionMapping>
       "get_simulation_detail",
       "inspect_creative_hub",
       "inspect_style_engine",
-      "inspect_market_radar",
     ]),
   },
   "steward-creative-write": {
@@ -332,7 +332,7 @@ function applyPostOutputFilters(
   op: StewardStateOp,
   action: string,
   parsed: unknown,
-  rawParams: Record<string, unknown>,
+  _rawParams: Record<string, unknown>,
   maxChars?: number,
 ): unknown {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -346,40 +346,6 @@ function applyPostOutputFilters(
         ...rec,
         content: rec.content.slice(0, maxChars),
         truncated: true,
-      }
-    }
-  }
-
-  if (op === "steward-creative-read" && action === "inspect_market_radar" && Array.isArray(rec.signals)) {
-    const query = typeof rawParams.query === "string" ? rawParams.query.trim().toLowerCase() : ""
-    const genre = typeof rawParams.genre === "string" ? rawParams.genre.trim().toLowerCase() : ""
-    const limit =
-      typeof rawParams.limit === "number" && Number.isInteger(rawParams.limit) && rawParams.limit > 0
-        ? rawParams.limit
-        : undefined
-    if (query || genre || limit !== undefined) {
-      const totalSignalCount =
-        typeof rec.signalCount === "number" ? rec.signalCount : rec.signals.length
-      let filtered = rec.signals.filter((item) => {
-        const haystack =
-          item && typeof item === "object"
-            ? Object.values(item as Record<string, unknown>)
-                .filter((v) => typeof v === "string")
-                .join(" ")
-                .toLowerCase()
-            : String(item ?? "").toLowerCase()
-        if (query && !haystack.includes(query)) return false
-        if (genre && !haystack.includes(genre)) return false
-        return true
-      })
-      if (limit !== undefined) {
-        filtered = filtered.slice(0, limit)
-      }
-      return {
-        ...rec,
-        totalSignalCount,
-        signalCount: filtered.length,
-        signals: filtered,
       }
     }
   }
@@ -521,7 +487,7 @@ function validateStewardNavigateParams(
 ): void {
   if (action === "open_view") {
     const view = typeof cleaned.view === "string" ? cleaned.view.trim() : ""
-    if (!view || !isValidStewardView(view)) {
+    if (!view || (!isValidStewardView(view) && !resolveStewardNavigateTarget(view))) {
       throw new Error(
         `ui.navigate(open_view) 收到未知或受限视图「${view || "(空)"}」；请先调用 ui.list_views 查询合法视图`,
       )

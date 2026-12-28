@@ -31,12 +31,6 @@ describe("SEQ-50 five async useEffect triage (ISS-20260712-013)", () => {
     expect(hasCancelledGuard(code)).toBe(true)
   })
 
-  it("lint-view.tsx history load has cancelled guard (project-switch race)", () => {
-    const code = src("src/components/lint/lint-view.tsx")
-    expect(code).toContain("loadHistory")
-    expect(hasCancelledGuard(code)).toBe(true)
-  })
-
   it("app-layout.tsx file-tree load has cancelled guard (project-switch race)", () => {
     const code = src("src/components/layout/app-layout.tsx")
     expect(code).toContain("listDirectory")

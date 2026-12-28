@@ -1427,16 +1427,6 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
       expect(errSpy).toHaveBeenCalled()
     })
 
-    // InteropBar callbacks
-    mocks.pickSave.mockResolvedValueOnce("/proj/demo/out.canvas")
-    mocks.pickOpen.mockResolvedValueOnce(null)
-    await act(async () => {
-      ;(captured.interopBar?.onExportCanvas as () => void)()
-      ;(captured.interopBar?.onToggleImport as () => void)()
-      ;(captured.interopBar?.onPickImportFile as () => void)()
-      ;(captured.interopBar?.onCancelImport as () => void)()
-    })
-
     // FrostedBar callbacks (including expandSelectedNeighbors with target & toggle fullscreen fallback)
     act(() => {
       ;(captured.frostedBar?.onStepBack as () => void)()

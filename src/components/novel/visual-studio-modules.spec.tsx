@@ -1,58 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import type { WorldBlueprint } from "@/lib/novel/canon"
 import { createBookOptimizationPresetPolicy } from "@/lib/novel/book-optimization"
 import {
   buildCharacterRelationGraph,
   CharacterRelationSection,
   classifyRelationTone,
 } from "./character-relation-canvas"
-import { buildWorldTopologyGraph, WorldTopologySection } from "./world-topology-canvas"
-import { parseWorldTimelineEvents, WorldHistoryTimeline } from "./world-history-timeline"
 import { BookQualityCharts, deriveBookQualitySeries } from "./book-quality-charts"
 import { WikilinkAutocompletePopover } from "@/components/editor/wikilink-autocomplete"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
 
-const sampleBlueprint: WorldBlueprint = {
-  version: "1.0",
-  worldType: "玄幻",
-  layers: {
-    axioms: ["灵气枯竭法则"],
-    geography: ["青石镇", "云海宗"],
-    magicSystem: ["灵脉吐纳"],
-    history: ["300年前：仙门裂变", "十年前：青石镇大火"],
-    conflicts: ["魔潮南下危机"],
-  },
-  crossRefs: [{ from: "magicSystem", to: "geography", term: "灵脉" }],
-}
-
 describe("Visual Studio & Backlinks Modules", () => {
   afterEach(cleanup)
-
-  it("builds world topology graph and renders fallback nodes with click jump", () => {
-    const graph = buildWorldTopologyGraph(sampleBlueprint, (key) => key)
-    expect(graph.nodes).toHaveLength(13)
-    expect(graph.edges).toHaveLength(1)
-
-    const onSelectSection = vi.fn()
-    render(<WorldTopologySection blueprint={sampleBlueprint} onSelectSection={onSelectSection} />)
-    expect(screen.getByTestId("world-topology-section")).toBeTruthy()
-    fireEvent.click(screen.getByTestId("world-topology-node-magicSystem"))
-    expect(onSelectSection).toHaveBeenCalledWith("rules-origin")
-  })
-
-  it("parses and renders world history & conflicts timeline ribbon", () => {
-    const events = parseWorldTimelineEvents(sampleBlueprint)
-    expect(events).toHaveLength(3)
-    expect(events[0]).toMatchObject({ era: "300年前", title: "仙门裂变", kind: "history" })
-    expect(events[2]).toMatchObject({ kind: "conflict", title: "魔潮南下危机" })
-
-    render(<WorldHistoryTimeline blueprint={sampleBlueprint} />)
-    expect(screen.getByTestId("world-history-timeline")).toBeTruthy()
-    expect(screen.getByText("仙门裂变")).toBeTruthy()
-    expect(screen.getByText("魔潮南下危机")).toBeTruthy()
-  })
 
   it("classifies character relation tones, builds radial graph, and filters interactively", () => {
     expect(classifyRelationTone("师徒情深")).toBe("ally")

@@ -560,7 +560,7 @@ function handleStartSnapshotScanJob(pp: string, params: Record<string, unknown>)
     kind: "snapshot_scan",
     title: "记忆中心快照与欠提全库扫描",
     projectPath: pp,
-    targetView: "lint",
+    targetView: "reviewCenter",
     progressTotal: 100,
     progressLabel: "正在扫描快照字段完整度…",
     run: async ({ signal, updateProgress }) => {

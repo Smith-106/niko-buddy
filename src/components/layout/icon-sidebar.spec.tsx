@@ -138,18 +138,17 @@ beforeEach(() => {
 })
 
 describe("IconSidebar", () => {
-  it("渲染全部导航项、搜索、回收站、主题、设置与切换项目按钮", () => {
+  it("渲染全部核心导航项、搜索、回收站、主题、设置与切换项目按钮", () => {
     renderSidebar()
-    // primary 常驻项首刷即见；lint 为 secondary，需先展开 More。
-    fireEvent.click(screen.getByTestId("nav-more-review"))
     const labels = [
       "novel.nav.wiki",
       "novel.nav.sources",
       "novel.nav.graph",
-      "novel.nav.lint",
       "novel.nav.soul",
       "novel.nav.dismantling",
       "novel.nav.reviewCenter",
+      "novel.nav.antigravityAcp",
+      "novel.nav.backupExport",
       "novel.nav.search",
       "nav.trash",
       "novel.nav.settings",
@@ -206,15 +205,11 @@ describe("IconSidebar", () => {
     expect(mocks.wikiState.setSelectedFile).not.toHaveBeenCalled()
   })
 
-  it("其余视图点击（graph/lint/soul/dismantling/reviewCenter）只切视图", async () => {
-    for (const view of ["graph", "lint", "soul", "bookAnalysis", "reviewCenter"]) {
+  it("其余视图点击（graph/soul/dismantling/reviewCenter/antigravityAcp）只切视图", async () => {
+    for (const view of ["graph", "soul", "bookAnalysis", "reviewCenter", "antigravityAcp"]) {
       mocks.wikiState.selectedFile = "/p/wiki/entities/x.md"
       renderSidebar()
-      // lint 为 secondary（批次三·10 归入审改组），需先展开 review 组 More。
-      if (view === "lint" && screen.queryByTestId("nav-more-review")) {
-        fireEvent.click(screen.getByTestId("nav-more-review"))
-      }
-      await clickTooltip(`novel.nav.${view === "bookAnalysis" ? "dismantling" : view === "reviewCenter" ? "reviewCenter" : view}`)
+      await clickTooltip(`novel.nav.${view === "bookAnalysis" ? "dismantling" : view}`)
       expect(mocks.wikiState.setSelectedFile).not.toHaveBeenCalled()
       expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith(view)
       cleanup()
@@ -355,59 +350,52 @@ describe("IconSidebar", () => {
     expect(String(buttonForTooltip("nav.trash").className)).toContain("qm-selected")
   })
 
-  it("六组分组展示：组头渲染+分组内导航项齐全+条目数徽标", () => {
-    // t mock 回显 key 本身，分组头文案即 key
+  it("六组分组展示：13 核心侧栏导航项按作者工作顺序归属齐全且无冗余 secondary 抽屉", () => {
     renderSidebar()
     const groupKeys = ["novel.nav.groupSi", "novel.nav.groupMa", "novel.nav.groupReview", "novel.nav.groupShen", "novel.nav.groupTools", "novel.nav.groupMaint"]
     for (const key of groupKeys) {
       expect(screen.getByText(key)).toBeTruthy()
     }
-    // 批次三·10：按作者工作顺序 开书 < 写作 < 审改 < 设定资料 < 创作工具 < 维护
     const html = document.body.innerHTML
     for (let i = 1; i < groupKeys.length; i++) {
       expect(html.indexOf(groupKeys[i - 1])).toBeLessThan(html.indexOf(groupKeys[i]))
     }
-    // 分层收纳：primary 首刷即见，secondary 需展开 More 后可达（bookshelf 已降级 secondary）。
-    const primaryViews = ["workbench", "wiki", "sceneBeats", "director", "storySimulation", "sources", "graph", "statusDashboard", "foreshadowingMap", "storylineStudio", "storyChronicle", "stateLedger", "soul", "bookAnalysis", "canonEditor", "reviewCenter", "revisionImpact", "followUpCenter", "mainControl", "creativeHub", "backupExport"]
+    // 13 项侧栏核心视图首刷全部可见，不再需要 More 抽屉
+    const primaryViews = [
+      "workbench",
+      "director",
+      "bookAnalysis",
+      "wiki",
+      "reviewCenter",
+      "sources",
+      "graph",
+      "foreshadowingMap",
+      "stateLedger",
+      "soul",
+      "canonEditor",
+      "antigravityAcp",
+      "backupExport",
+    ]
     for (const v of primaryViews) {
       expect(document.querySelector(`[data-view="${v}"]`), v).toBeTruthy()
     }
-    // secondary 首刷收起（More 未展开时不可见）
-    expect(document.querySelector('[data-view="bookshelf"]')).toBeNull()
-    expect(document.querySelector('[data-view="worldLibrary"]')).toBeNull()
-    expect(document.querySelector('[data-view="knowledgeLibrary"]')).toBeNull()
-    expect(document.querySelector('[data-view="lint"]')).toBeNull()
-    expect(document.querySelector('[data-view="marketRadar"]')).toBeNull()
-    // 展开各组 More 后 34 个有效 data-view 无缺失（含 worldLibrary/knowledgeLibrary/marketRadar）
     for (const g of ["si", "ma", "review", "shen", "tools", "maint"]) {
-      const moreBtn = document.querySelector(`[data-testid="nav-more-${g}"]`) as HTMLButtonElement | null
-      if (moreBtn) fireEvent.click(moreBtn)
+      expect(document.querySelector(`[data-testid="nav-more-${g}"]`)).toBeNull()
     }
-    const views = ["workbench", "wiki", "sceneBeats", "director", "sources", "graph", "statusDashboard", "foreshadowingMap", "storylineStudio", "storyChronicle", "stateLedger", "worldLibrary", "knowledgeLibrary", "lint", "soul", "skillLibrary", "storySimulation", "bookAnalysis", "canonEditor", "backupExport", "diagnosticsCenter", "reviewCenter", "revisionImpact", "dataManager", "followUpCenter", "mainControl", "creativeHub", "bookshelf", "genreLibrary", "storyModeLibrary", "titleStudio", "antigravityAcp", "styleEngine", "antiAiRules", "workflowEditor", "modelRoutes", "mcpManager", "exportCenter", "help"]
-    for (const v of views) {
-      expect(document.querySelector(`[data-view="${v}"]`), v).toBeTruthy()
-    }
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="marketRadar"]')).toBeTruthy()
-    // 分组内容归属：审校组不再包含备份/诊断/数据管理（审计 F-03 分组语义错位修正）
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="backupExport"]')).toBeNull()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="knowledgeLibrary"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="maint"] [data-view="backupExport"]')).toBeTruthy()
+    // 分组内容归属
+    expect(document.querySelector('[data-nav-group="si"] [data-view="director"]')).toBeTruthy()
     expect(document.querySelector('[data-nav-group="ma"] [data-view="wiki"]')).toBeTruthy()
-    // 组头显示条目数
     expect(document.querySelector('[data-nav-group="review"] [data-view="reviewCenter"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="review"] [data-view="followUpCenter"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="review"] [data-view="lint"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="creativeHub"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="maint"] [data-view="creativeHub"]')).toBeNull()
-    expect(document.querySelector('[data-nav-group="ma"] [data-view="exportCenter"]')).toBeNull()
-    expect(document.querySelector('[data-nav-group="maint"] [data-view="exportCenter"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="ma"] button[aria-expanded]')?.textContent).toContain("3")
-    expect(document.querySelector('[data-view="liveExecution"]')).toBeNull()
-    expect(document.querySelector('[data-nav-group="maint"] button[aria-expanded]')?.textContent).toContain("8")
-    expect(document.querySelector('[data-nav-group="si"] button[aria-expanded]')?.textContent).toContain("7")
-    expect(document.querySelector('[data-nav-group="review"] button[aria-expanded]')?.textContent).toContain("5")
-    expect(document.querySelector('[data-nav-group="shen"] button[aria-expanded]')?.textContent).toContain("11")
+    expect(document.querySelector('[data-nav-group="shen"] [data-view="canonEditor"]')).toBeTruthy()
+    expect(document.querySelector('[data-nav-group="tools"] [data-view="antigravityAcp"]')).toBeTruthy()
+    expect(document.querySelector('[data-nav-group="maint"] [data-view="backupExport"]')).toBeTruthy()
+    // 组头条目数（3 / 1 / 1 / 6 / 1 / 1 = 13）
+    expect(document.querySelector('[data-nav-group="si"] button[aria-expanded]')?.textContent).toContain("3")
+    expect(document.querySelector('[data-nav-group="ma"] button[aria-expanded]')?.textContent).toContain("1")
+    expect(document.querySelector('[data-nav-group="review"] button[aria-expanded]')?.textContent).toContain("1")
+    expect(document.querySelector('[data-nav-group="shen"] button[aria-expanded]')?.textContent).toContain("6")
+    expect(document.querySelector('[data-nav-group="tools"] button[aria-expanded]')?.textContent).toContain("1")
+    expect(document.querySelector('[data-nav-group="maint"] button[aria-expanded]')?.textContent).toContain("1")
   })
 
   it("首刷构思组默认收起：点开展开再收起（含 localStorage 持久化）", () => {
@@ -446,22 +434,13 @@ describe("IconSidebar", () => {
     window.localStorage.removeItem("niko-buddy-nav-collapsed-groups")
   })
 
-  it("More 收纳：secondary 首刷隐藏，点击 More 后展开", () => {
+  it("无折叠偏好时：命中被折叠组内的核心视图自动展开该组", () => {
+    window.localStorage.removeItem("niko-buddy-nav-collapsed-groups")
+    mocks.wikiState.activeView = "canonEditor"
     renderSidebar()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeNull()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="knowledgeLibrary"]')).toBeNull()
-    fireEvent.click(screen.getByTestId("nav-more-shen"))
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="knowledgeLibrary"]')).toBeTruthy()
-    fireEvent.click(screen.getByTestId("nav-more-shen"))
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeNull()
-  })
-
-  it("命中 secondary 时自动展开 More（外部跳转不落空）", () => {
-    mocks.wikiState.activeView = "worldLibrary"
-    renderSidebar()
-    expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeTruthy()
+    expect(document.querySelector('[data-nav-group="shen"] [data-view="canonEditor"]')).toBeTruthy()
     mocks.wikiState.activeView = "wiki"
+    window.localStorage.removeItem("niko-buddy-nav-collapsed-groups")
   })
 
   it("reviewCenter 徽标：novelReviewEntries（保存前审稿）未解决也计入", () => {
@@ -480,49 +459,6 @@ describe("IconSidebar", () => {
     expect(
       buttonForTooltip("novel.nav.reviewCenter").querySelector('[data-testid="nav-badge"]')?.textContent,
     ).toBe("2")
-  })
-
-  it("无折叠偏好时：首刷直接命中 secondary 会自动展开该组 More", () => {
-    window.localStorage.removeItem("niko-buddy-nav-collapsed-groups")
-    mocks.wikiState.activeView = "styleEngine"
-    const { rerender } = renderSidebar()
-    // 命中组（创作工具）的 secondary 自动展开，高亮项不会落在看不见的地方
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="styleEngine"]')).toBeTruthy()
-    // 其它组的 secondary 仍保持收起
-    expect(document.querySelector('[data-view="dataManager"]')).toBeNull()
-
-    // 同一组内再命中另一个 secondary：该组已在展开态，不重复追加
-    mocks.wikiState.activeView = "skillLibrary"
-    rerender(
-      <IconSidebar
-        onToggleSidebar={mocks.onToggleSidebar}
-        onOpenSidebar={mocks.onOpenSidebar}
-        onSwitchProject={mocks.onSwitchProject}
-      />,
-    )
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="skillLibrary"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="styleEngine"]')).toBeTruthy()
-    mocks.wikiState.activeView = "wiki"
-    window.localStorage.removeItem("niko-buddy-nav-collapsed-groups")
-  })
-
-  it("有折叠偏好时：同组内连续命中两个 secondary 只展开一次 More（第二次走已有展开态）", () => {
-    window.localStorage.setItem("niko-buddy-nav-collapsed-groups", JSON.stringify([]))
-    mocks.wikiState.activeView = "styleEngine"
-    const { rerender } = renderSidebar()
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="styleEngine"]')).toBeTruthy()
-
-    mocks.wikiState.activeView = "skillLibrary"
-    rerender(
-      <IconSidebar
-        onToggleSidebar={mocks.onToggleSidebar}
-        onOpenSidebar={mocks.onOpenSidebar}
-        onSwitchProject={mocks.onSwitchProject}
-      />,
-    )
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="skillLibrary"]')).toBeTruthy()
-    expect(document.querySelector('[data-nav-group="tools"] [data-view="styleEngine"]')).toBeTruthy()
-    mocks.wikiState.activeView = "wiki"
   })
 
   it("底部工具入口：封面 Prompt 工作台弹窗可打开，无端口的翻译/同人死弹窗已下架（P1-02）", async () => {
@@ -566,11 +502,11 @@ describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
     expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(0)
   })
 
-  it("作家模式下若程序切到高级视图，侧栏补齐当前高亮入口不丢失位置感", () => {
+  it("作家模式下若程序切到工作室视图，侧栏补齐当前高亮入口不丢失位置感", () => {
     localStorage.clear()
-    mocks.wikiState.activeView = "diagnosticsCenter"
+    mocks.wikiState.activeView = "canonEditor"
     renderSidebar()
-    expect(document.querySelector('[data-view="diagnosticsCenter"]')).toBeTruthy()
+    expect(document.querySelector('[data-view="canonEditor"]')).toBeTruthy()
     mocks.wikiState.activeView = "wiki"
   })
 
@@ -598,7 +534,7 @@ describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
     expect(document.querySelectorAll('[data-writer-core="true"]')).toHaveLength(6)
   })
 
-  it("P1-1：作家模式提供「创作工作室」折叠抽屉，2 步直达工作台与 6 大独立工作室", () => {
+  it("P1-1：作家模式提供「创作工作室」折叠抽屉，2 步直达工作台与 6 大核心工作室", () => {
     localStorage.clear()
     mocks.wikiState.activeView = "wiki"
     renderSidebar()
@@ -613,12 +549,12 @@ describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
     expect(localStorage.getItem("niko-buddy-writer-studios-open")).toBe("1")
     for (const view of [
       "workbench",
-      "sceneBeats",
       "foreshadowingMap",
-      "storylineStudio",
-      "storyChronicle",
       "stateLedger",
-      "revisionImpact",
+      "soul",
+      "canonEditor",
+      "bookAnalysis",
+      "graph",
     ]) {
       expect(document.querySelector(`[data-view="${view}"][data-writer-studio="true"]`), view).toBeTruthy()
     }

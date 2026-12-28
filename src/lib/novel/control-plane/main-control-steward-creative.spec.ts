@@ -20,7 +20,6 @@ import {
   RESEARCH_CREATIVE_STUDIO_ACTION_TIERS,
   createResearchCreativeStudioTool,
 } from "./main-control-steward-creative"
-import type { MarketRadarEntry, MarketRadarStore } from "../planning/market-radar-store"
 import type { PersistNovelConfigPatchInput } from "../novel-config-persist"
 import type { UserSkill } from "../skills/skill-library"
 import type {
@@ -29,7 +28,6 @@ import type {
   SimulationReport,
   StoryFramework,
 } from "../story-simulation/types"
-import type { TrendRadarHealth } from "../export-kit/trend-radar"
 import type { UserSkillConfig } from "../skills/user-skill-store"
 import type { WritingStylePreset, WritingStyleStore } from "../skills/writing-style-store"
 
@@ -76,23 +74,6 @@ const mocks = vi.hoisted(() => ({
   >(),
   getOptionalWikiState: vi.fn<() => Partial<NovelWikiStatePort> | null>(),
   getWikiStorePort: vi.fn<() => { getState: () => { bumpDataVersion: () => void } }>(),
-  clearMarketRadarSignals: vi.fn<(projectPath: string) => Promise<MarketRadarStore>>(),
-  getMarketRadarHealth: vi.fn<(store: MarketRadarStore) => TrendRadarHealth>(),
-  importLocalMarketSignals: vi.fn<
-    (
-      projectPath: string,
-      rawText: string,
-      format: string,
-      options?: { mode?: "merge" | "replace" },
-    ) => Promise<MarketRadarStore>
-  >(),
-  loadMarketRadarStore: vi.fn<(projectPath: string) => Promise<MarketRadarStore>>(),
-  removeMarketRadarSignal: vi.fn<
-    (projectPath: string, signalId: string) => Promise<MarketRadarStore>
-  >(),
-  setMarketRadarUseInContext: vi.fn<
-    (projectPath: string, useInContext: boolean) => Promise<MarketRadarStore>
-  >(),
   persistNovelConfigPatch: vi.fn<
     (input: PersistNovelConfigPatchInput) => Promise<{ next: NovelConfig }>
   >(),
@@ -216,15 +197,6 @@ vi.mock("../export-kit/export", () => ({
 vi.mock("../host-port", () => ({
   getOptionalWikiState: mocks.getOptionalWikiState,
   getWikiStorePort: mocks.getWikiStorePort,
-}))
-
-vi.mock("../planning/market-radar-store", () => ({
-  clearMarketRadarSignals: mocks.clearMarketRadarSignals,
-  getMarketRadarHealth: mocks.getMarketRadarHealth,
-  importLocalMarketSignals: mocks.importLocalMarketSignals,
-  loadMarketRadarStore: mocks.loadMarketRadarStore,
-  removeMarketRadarSignal: mocks.removeMarketRadarSignal,
-  setMarketRadarUseInContext: mocks.setMarketRadarUseInContext,
 }))
 
 vi.mock("../novel-config-persist", () => ({
@@ -383,27 +355,6 @@ function makeSkill(overrides: Partial<UserSkill> = {}): UserSkill {
   } as unknown as UserSkill
 }
 
-function makeMarketStore(overrides: Partial<MarketRadarStore> = {}): MarketRadarStore {
-  return {
-    schemaVersion: 1,
-    updatedAt: "2026-12-12T00:00:00Z",
-    useInContext: false,
-    signals: [],
-    artifact: null,
-    ...overrides,
-  }
-}
-
-function makeHealth(overrides: Partial<TrendRadarHealth> = {}): TrendRadarHealth {
-  return {
-    ok: true,
-    signalCount: 0,
-    staleCount: 0,
-    issues: [],
-    ...overrides,
-  } as TrendRadarHealth
-}
-
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getOptionalWikiState.mockReturnValue(null)
@@ -434,8 +385,6 @@ beforeEach(() => {
     enabledStyleId: null,
     styles: [],
   })
-  mocks.loadMarketRadarStore.mockResolvedValue(makeMarketStore())
-  mocks.getMarketRadarHealth.mockReturnValue(makeHealth())
   mocks.loadUserSkillConfig.mockResolvedValue({
     version: 1,
     selectedSkillId: null,
@@ -476,23 +425,6 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
       expect(autoTool.resolvePermission?.({ action }), `high_autonomy:${action}`).toBe(expectedAuto)
     }
 
-    // 市场雷达 clear=true / mode=replace 始终硬确认
-    expect(
-      autoTool.resolvePermission?.({ action: "upsert_market_radar", mode: "merge" }),
-    ).toBe("auto")
-    expect(
-      autoTool.resolvePermission?.({ action: "upsert_market_radar", mode: "replace" }),
-    ).toBe("confirm")
-    expect(
-      autoTool.resolvePermission?.({ action: " upsert_market_radar ", mode: " REPLACE " }),
-    ).toBe("confirm")
-    expect(
-      autoTool.resolvePermission?.({ action: "upsert_market_radar", clear: true }),
-    ).toBe("confirm")
-    expect(
-      autoTool.resolvePermission?.({ action: "upsert_market_radar", mode: 123 }),
-    ).toBe("auto")
-
     // 未知/空 action fail-closed
     expect(stdTool.resolvePermission?.({})).toBe("confirm")
     expect(autoTool.resolvePermission?.({})).toBe("confirm")
@@ -519,10 +451,6 @@ describe("main-control-steward-creative 权限矩阵、预览与入口校验", (
     expect(
       await autoTool.generatePreview?.({ action: "delete_style_preset", stylePresetId: "st-1" }),
     ).toContain("(st-1)")
-
-    expect(
-      await autoTool.generatePreview?.({ action: "delete_market_radar_signal", signalId: "sig-1" }),
-    ).toContain("(sig-1)")
 
     expect(
       await autoTool.generatePreview?.({ action: "upsert_simulation_framework", title: "新推演" }),
@@ -1356,19 +1284,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
       enabledStyleId: "s1",
       styles: [activeStyle],
     })
-    mocks.loadMarketRadarStore.mockResolvedValueOnce(
-      makeMarketStore({
-        signals: [
-          {
-            signalId: "sig-1",
-            topic: "悬疑热潮",
-            heat: 88,
-            sourceRef: "local",
-            origin: "local",
-          },
-        ],
-      }),
-    )
     mocks.loadFrameworks.mockResolvedValueOnce([makeFramework()])
     mocks.loadBookAnalysisLibraryState.mockResolvedValueOnce({
       books: [{ id: "b1" } as unknown as BookAnalysisLibraryBook],
@@ -1388,7 +1303,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
       chapterCount: number
       pendingDraftCount: number
       enabledStyleName: string | null
-      marketSignalCount: number
       simulationFrameworkCount: number
       analyzedBookCount: number
       enabledSkillCount: number
@@ -1398,7 +1312,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
     expect(healthy.chapterCount).toBe(12)
     expect(healthy.pendingDraftCount).toBe(1)
     expect(healthy.enabledStyleName).toBe("冷硬派")
-    expect(healthy.marketSignalCount).toBe(1)
     expect(healthy.simulationFrameworkCount).toBe(1)
     expect(healthy.analyzedBookCount).toBe(1)
     expect(healthy.enabledSkillCount).toBe(1)
@@ -1413,7 +1326,6 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
       enabledStyleId: null,
       styles: [activeStyle],
     })
-    mocks.loadMarketRadarStore.mockRejectedValueOnce(new Error("err4"))
     mocks.loadFrameworks.mockRejectedValueOnce(new Error("err5"))
     mocks.loadBookAnalysisLibraryState.mockRejectedValueOnce(new Error("err6"))
     mocks.loadUserSkillConfig.mockRejectedValueOnce(new Error("err7"))
@@ -1421,13 +1333,11 @@ describe("main-control-steward-creative 标题工坊与创作中枢（titleStudi
     const degraded = JSON.parse(await tool.execute({ action: "inspect_creative_hub" })) as {
       chapterCount: number
       enabledStyleName: string | null
-      marketRadarHealth: unknown
       enabledSkillCount: number
       recommendations: string[]
     }
     expect(degraded.chapterCount).toBe(0)
     expect(degraded.enabledStyleName).toBeNull()
-    expect(degraded.marketRadarHealth).toBeNull()
     expect(degraded.enabledSkillCount).toBe(0)
     expect(degraded.recommendations).toEqual(
       expect.arrayContaining([
@@ -1821,127 +1731,7 @@ describe("main-control-steward-creative 自定义写作技能库（userSkills）
   })
 })
 
-describe("main-control-steward-creative 市场雷达（marketRadar）", () => {
-  it("inspect_market_radar 返回健康状态、截断上限 30 条与缺省 capturedAt 归零", async () => {
-    const signals: MarketRadarEntry[] = Array.from({ length: 32 }, (_, idx) => ({
-      signalId: `sig-${idx + 1}`,
-      topic: `热点-${idx + 1}`,
-      heat: 80,
-      sourceRef: "local-import",
-      origin: "local",
-      ...(idx === 0 ? { capturedAt: "2026-12-12T01:00:00Z" } : {}),
-    }))
-    mocks.loadMarketRadarStore.mockResolvedValueOnce(
-      makeMarketStore({ useInContext: true, signals }),
-    )
-    mocks.getMarketRadarHealth.mockReturnValueOnce(makeHealth({ signalCount: 32 } as never))
-
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH)
-    const parsed = JSON.parse(await tool.execute({ action: "inspect_market_radar" })) as {
-      ok: boolean
-      useInContext: boolean
-      signalCount: number
-      signals: Array<{ signalId: string; capturedAt: string | null }>
-    }
-
-    expect(parsed.ok).toBe(true)
-    expect(parsed.useInContext).toBe(true)
-    expect(parsed.signalCount).toBe(32)
-    expect(parsed.signals).toHaveLength(30)
-    expect(parsed.signals[0]?.capturedAt).toBe("2026-12-12T01:00:00Z")
-    expect(parsed.signals[1]?.capturedAt).toBeNull()
-  })
-
-  it("upsert_market_radar 覆盖 clear、缺参拦截、全部格式与 merge/replace 模式及上下文开关", async () => {
-    const bumpDataVersion = vi.fn()
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH, { bumpDataVersion })
-
-    // 1. clear=true
-    mocks.clearMarketRadarSignals.mockResolvedValueOnce(makeMarketStore({ signals: [] }))
-    const cleared = JSON.parse(
-      await tool.execute({ action: "upsert_market_radar", clear: true }),
-    ) as { ok: boolean; cleared: boolean; signalCount: number }
-    expect(cleared).toEqual({
-      ok: true,
-      action: "upsert_market_radar",
-      cleared: true,
-      signalCount: 0,
-    })
-
-    // 2. 缺参拦截
-    expect(await tool.execute({ action: "upsert_market_radar" })).toBe(
-      "错误：upsert_market_radar 需提供 rawText、useInContext 或 clear=true。",
-    )
-
-    // 3. 各种 format（json/csv/markdown/tsv/未知回退 markdown）与 merge/replace
-    const importedStore = makeMarketStore({
-      useInContext: true,
-      signals: [
-        { signalId: "s1", topic: "悬疑", heat: 90, sourceRef: "local", origin: "local" },
-      ],
-    })
-    mocks.importLocalMarketSignals.mockResolvedValue(importedStore)
-    mocks.setMarketRadarUseInContext.mockResolvedValue(importedStore)
-
-    for (const [inputFmt, expectedFmt, mode, expectedMode] of [
-      ["json", "json", "replace", "replace"],
-      ["csv", "csv", "merge", "merge"],
-      ["markdown", "markdown", undefined, "merge"],
-      ["tsv", "tsv", "other", "merge"],
-      ["xml", "markdown", undefined, "merge"],
-    ] as const) {
-      await tool.execute({
-        action: "upsert_market_radar",
-        rawText: "topic,heat\n悬疑,90",
-        format: inputFmt,
-        ...(mode ? { mode } : {}),
-      })
-      expect(mocks.importLocalMarketSignals).toHaveBeenLastCalledWith(
-        PROJECT_PATH,
-        "topic,heat\n悬疑,90",
-        expectedFmt,
-        { mode: expectedMode },
-      )
-    }
-
-    // 4. 仅切换 useInContext（不导入 rawText）
-    mocks.setMarketRadarUseInContext.mockResolvedValueOnce(
-      makeMarketStore({ useInContext: true, signals: [] }),
-    )
-    const toggleOnly = JSON.parse(
-      await tool.execute({ action: "upsert_market_radar", useInContext: true }),
-    ) as { ok: boolean; useInContext: boolean; signalCount: number }
-    expect(toggleOnly).toEqual({
-      ok: true,
-      action: "upsert_market_radar",
-      useInContext: true,
-      signalCount: 0,
-    })
-    expect(bumpDataVersion).toHaveBeenCalledTimes(7)
-  })
-
-  it("delete_market_radar_signal 缺参拦截与正常删除", async () => {
-    const bumpDataVersion = vi.fn()
-    const tool = createResearchCreativeStudioTool(PROJECT_PATH, { bumpDataVersion })
-
-    expect(await tool.execute({ action: "delete_market_radar_signal" })).toBe(
-      "错误：delete_market_radar_signal 必须提供 signalId。",
-    )
-
-    mocks.removeMarketRadarSignal.mockResolvedValueOnce(makeMarketStore({ signals: [] }))
-    const parsed = JSON.parse(
-      await tool.execute({ action: "delete_market_radar_signal", signalId: "sig-1" }),
-    ) as { ok: boolean; deletedSignalId: string; remainingCount: number }
-    expect(mocks.removeMarketRadarSignal).toHaveBeenCalledWith(PROJECT_PATH, "sig-1")
-    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
-    expect(parsed).toEqual({
-      ok: true,
-      action: "delete_market_radar_signal",
-      deletedSignalId: "sig-1",
-      remainingCount: 0,
-    })
-  })
-
+describe("main-control-steward-creative 故事模拟扩展（simulation）", () => {
   it("upsert_simulation_framework 覆盖 shortTitle/userIdea 显式写入与继承已有值分支", async () => {
     const tool = createResearchCreativeStudioTool(PROJECT_PATH)
 

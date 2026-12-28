@@ -129,7 +129,8 @@ describe("UnifiedSkillLibraryView", () => {
       name: "测试项目",
       path: "C:/project",
     })
-    useWikiStore.getState().setActiveView("skillLibrary")
+    useWikiStore.getState().setActiveView("settings")
+    useWikiStore.getState().setSkillLibraryTab("de-ai")
     useWikiStore.getState().setSelectedSkillLibrarySkillId(null)
     useWikiStore.getState().setSelectedWritingSkillLibrarySkillId(null)
     useWikiStore.getState().setSkillLibraryDraftDirty(false)
@@ -211,7 +212,7 @@ describe("UnifiedSkillLibraryView", () => {
     })
     await flushEffects()
 
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("writing")
     expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toMatch(/^skill:/)
     expect(writeFileAtomicMock).toHaveBeenCalledWith(
       "C:/project/.niko-buddy/writing-skills.json",
@@ -244,7 +245,7 @@ describe("UnifiedSkillLibraryView", () => {
       "C:/project/.niko-buddy/de-ai-skills.json",
       expect.stringContaining("删掉解释，保留动作。"),
     )
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
 
     cleanup(root, container)
   })
@@ -256,10 +257,9 @@ describe("UnifiedSkillLibraryView", () => {
     expect(sidebar).not.toBeNull()
     expect(searchInput).not.toBeNull()
 
-    // 分页后初始视图为第 1 页（前 20 条内置写作技能）；自定义写作/去AI味条目在第 2 页，
-    // 双类型可达性改由下方搜索断言覆盖。
+    // 核心内置技能收敛至 15 条后，首页 20 条内即可同时容纳内置写作技能与自定义/去AI味条目
     expect(sidebar?.textContent).toContain("章节承接")
-    expect(sidebar?.querySelector('[data-testid="unified-skill-entry-de-ai:project:quiet"]')).toBeNull()
+    expect(sidebar?.querySelector('[data-testid="unified-skill-entry-de-ai:project:quiet"]')).not.toBeNull()
 
     await setInputValue(searchInput!, "三翻")
     expect(sidebar?.textContent).toContain("三翻四抖")
@@ -284,7 +284,7 @@ describe("UnifiedSkillLibraryView", () => {
     })
     await flushEffects()
 
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("writing")
     expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toBe("skill:three")
     expect(container.querySelector('[data-testid="writing-skill-library-view"]')).not.toBeNull()
 
@@ -295,7 +295,7 @@ describe("UnifiedSkillLibraryView", () => {
     })
     await flushEffects()
 
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
     expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe("project:quiet")
     expect(container.querySelector('[data-testid="skill-library-view"]')).not.toBeNull()
 
@@ -324,7 +324,7 @@ describe("UnifiedSkillLibraryView", () => {
     })
     await flushEffects()
 
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
     expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe("project:quiet")
     expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toBeNull()
     expect(deAiEntry?.getAttribute("aria-current")).toBe("true")
@@ -354,27 +354,28 @@ describe("UnifiedSkillLibraryView", () => {
     })
     const { container, root } = await renderLibrary()
     const sidebar = container.querySelector<HTMLElement>('[data-testid="unified-skill-library-sidebar"]')!
-    // 首页 20 条 + 分页控件出现，上一页禁用；自定义技能排在全部内置种子之后，首页不可见
+    // 首页 20 条（15 条核心内置 + gen-1..gen-5）+ 分页控件出现，上一页禁用；gen-6 位于第 2 页，首页不可见
     // （注：normalizeUserSkillConfig 会去掉 id 数字段前导零：skill:gen-01 → skill:gen-1）
     expect(sidebar.querySelectorAll('[data-testid^="unified-skill-entry-"]').length).toBe(20)
-    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-1"]')).toBeNull()
+    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-1"]')).not.toBeNull()
+    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-6"]')).toBeNull()
     expect(sidebar.querySelector('[data-testid="pagination"]')).not.toBeNull()
     expect(sidebar.querySelector<HTMLButtonElement>('[data-testid="pagination-prev"]')!.disabled).toBe(true)
-    // 翻页 → 第 2 页（第 21-40 条仍为内置种子 builtin:*/skillhub:*；首页首条被切走）
+    // 翻页 → 第 2 页（第 21-40 条含 gen-6；首页首条被切走）
     await act(async () => {
       sidebar.querySelector<HTMLButtonElement>('[data-testid="pagination-next"]')!.click()
     })
     await flushEffects()
-    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:builtin:dialogue-design"]')).not.toBeNull()
+    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-6"]')).not.toBeNull()
     expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:builtin:chapter-connection"]')).toBeNull()
     // 搜索变化 → 回到第 1 页，单页结果分页控件自动隐藏
-    await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="unified-skill-search-input"]')!, "分页技能01")
-    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-1"]')).not.toBeNull()
+    await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="unified-skill-search-input"]')!, "分页技能06")
+    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-6"]')).not.toBeNull()
     expect(sidebar.querySelector('[data-testid="pagination"]')).toBeNull()
     // 清空搜索 → 恢复首页 20 条
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="unified-skill-search-input"]')!, "")
     expect(sidebar.querySelectorAll('[data-testid^="unified-skill-entry-"]').length).toBe(20)
-    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-1"]')).toBeNull()
+    expect(sidebar.querySelector('[data-testid="unified-skill-entry-writing:skill:gen-6"]')).toBeNull()
 
     cleanup(root, container)
   })
@@ -398,7 +399,8 @@ describe("UnifiedSkillLibraryView 覆盖补齐（头部动作/导入/侧栏未�
       name: "测试项目",
       path: "C:/project",
     })
-    useWikiStore.getState().setActiveView("skillLibrary")
+    useWikiStore.getState().setActiveView("settings")
+    useWikiStore.getState().setSkillLibraryTab("de-ai")
     useWikiStore.getState().setSelectedSkillLibrarySkillId(null)
     useWikiStore.getState().setSelectedWritingSkillLibrarySkillId(null)
     useWikiStore.getState().setSkillLibraryDraftDirty(false)
@@ -423,7 +425,7 @@ describe("UnifiedSkillLibraryView 覆盖补齐（头部动作/导入/侧栏未�
       "C:/project/.niko-buddy/de-ai-skills.json",
       expect.stringContaining("新建去AI味技能"),
     )
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
     expect(useWikiStore.getState().selectedSkillLibrarySkillId).toMatch(/^project:/)
 
     cleanup(root, container)
@@ -470,7 +472,7 @@ describe("UnifiedSkillLibraryView 覆盖补齐（头部动作/导入/侧栏未�
       "C:/project/.niko-buddy/de-ai-skills.json",
       expect.stringContaining("JSON技能"),
     )
-    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("de-ai")
 
     cleanup(root, container)
   })
@@ -613,7 +615,7 @@ describe("UnifiedSkillLibraryView 覆盖补齐（头部动作/导入/侧栏未�
       expect.stringContaining("writing-skills.json"),
       expect.stringContaining("写作规则正文"),
     )
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("writing")
     expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toMatch(/^skill:/)
 
     cleanup(root, container)
@@ -636,7 +638,7 @@ describe("UnifiedSkillLibraryView 覆盖补齐（头部动作/导入/侧栏未�
       expect.stringContaining("writing-skills.json"),
       expect.stringContaining("JSON写作"),
     )
-    expect(useWikiStore.getState().activeView).toBe("writingSkillLibrary")
+    expect(useWikiStore.getState().skillLibraryTab).toBe("writing")
 
     cleanup(root, container)
   })

@@ -22,8 +22,6 @@ import {
 } from "../planning/world-blueprint"
 import { formatTimelineFileForContext, type TimelineFile } from "../planning/timeline"
 import { loadNarrativeState } from "../planning/narrative-state"
-import { loadMarketRadarStore, formatMarketRadarContext } from "../planning/market-radar-store"
-import { sanitizeContextWithFirewall } from "./context-firewall"
 import * as foreshadowingTracker from "../planning/foreshadowing-tracker"
 import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import { bookRulesToPromptFragment, normalizeBookRules } from "../planning/book-rules"
@@ -47,6 +45,16 @@ import type {
   RawSnapshotView,
   SummaryBasics,
 } from "./context-engine-types"
+import {
+  formatSimulationCardPromptSection,
+  resolvePreChapterSimulationCard,
+  type PreChapterSimulationCard,
+} from "./pre-chapter-simulation-card"
+import {
+  extractChapterArchetypeFingerprints,
+  formatArchetypeFingerprintPromptSection,
+  type ChapterArchetypeFingerprintReport,
+} from "./chapter-archetype-fingerprint"
 
 export function createLazyValidSnapshotsLoader(
   projectPath: string,
@@ -300,7 +308,7 @@ export async function resolveDerivedStoreSections(
   projectPath: string,
   recordGap?: (ref: string, reason?: ContextGapReason) => void,
 ): Promise<DerivedStoreSections> {
-  const [worldSections, narrativeVisibility, marketRadar] = await Promise.all([
+  const [worldSections, narrativeVisibility] = await Promise.all([
     loadWorldBlueprint(projectPath).then((bp) => {
       if (!bp) return { worldBlueprint: undefined, worldConstitution: undefined }
       const worldBlueprint = worldBlueprintToPromptFragment(bp) || undefined
@@ -318,27 +326,11 @@ export async function resolveDerivedStoreSections(
       recordGap?.("narrativeVisibility", "datasource_error")
       return undefined
     }),
-    loadMarketRadarStore(projectPath).then((store) => {
-      const formatted = formatMarketRadarContext(store)
-      if (!formatted) return undefined
-      const firewalled = sanitizeContextWithFirewall(formatted, {
-        sourceType: "external_import",
-        trustGrade: "reference_only",
-      })
-      return firewalled.allowed && firewalled.sanitizedText.trim()
-        ? firewalled.sanitizedText
-        : undefined
-    }).catch((error) => {
-      logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
-      recordGap?.("marketRadar", "datasource_error")
-      return undefined
-    }),
   ])
   return {
     worldBlueprint: worldSections.worldBlueprint,
     worldConstitution: worldSections.worldConstitution,
     narrativeVisibility,
-    marketRadar,
   }
 }
 
@@ -348,7 +340,6 @@ const TRIM_DROP_ORDER_FIELDS: ReadonlyArray<[keyof ContextPack, string]> = [
   ["references", "引用检索"],
   ["referenceBindings", "素材引用绑定"],
   ["relatedChapters", "关联章节"],
-  ["marketRadar", "市场雷达"],
   ["communitySummaries", "社区摘要"],
   ["segmentSummaries", "段摘要"],
   ["kbReferences", "知识库引用"],
@@ -496,4 +487,72 @@ export function applyPass2CompactFallback(
     }
   }
   return { total, ...(restorePack ? { restorePack } : {}) }
+}
+
+/** Wave C 上下文增强（战前 X 光推演卡 + 近 3-5 章原型去重指纹；由原 context-engine-wave-c 折叠并入）。 */
+export interface WaveCContextEnrichment {
+  simulationCard: PreChapterSimulationCard | null
+  simulationCardText: string
+  archetypeFingerprints: ChapterArchetypeFingerprintReport | null
+  archetypeFingerprintsText: string
+}
+
+async function loadArchetypeFingerprintsFromSnapshots(
+  targetChapter: number | undefined,
+  getSnapshots: (() => Promise<readonly ChapterSnapshot[]>) | undefined,
+): Promise<ChapterArchetypeFingerprintReport | null> {
+  if (!getSnapshots || targetChapter === undefined || !Number.isFinite(targetChapter) || targetChapter <= 1) {
+    return null
+  }
+  try {
+    const snapshots = await getSnapshots()
+    if (!snapshots || snapshots.length === 0) return null
+    const chapters = snapshots
+      .filter((s) => Number.isFinite(s.chapterNumber) && s.chapterNumber < targetChapter)
+      .map((s) => ({
+        chapterNumber: s.chapterNumber,
+        text: [s.summary, s.endingHook].filter(Boolean).join("\n"),
+      }))
+    return extractChapterArchetypeFingerprints(chapters, targetChapter, 5)
+  } catch (err) {
+    logger.warn("ContextEngineSections", "loadArchetypeFingerprints failed, degrading to null", {
+      targetChapter,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+/** 并行加载战前 X 光推演卡与近 3-5 章原型去重指纹。 */
+export async function loadWaveCContextEnrichment(
+  projectPath: string,
+  targetChapter: number | undefined,
+  getSnapshots?: () => Promise<readonly ChapterSnapshot[]>,
+): Promise<WaveCContextEnrichment> {
+  const [simulationCard, archetypeFingerprints] = await Promise.all([
+    resolvePreChapterSimulationCard(projectPath, targetChapter),
+    loadArchetypeFingerprintsFromSnapshots(targetChapter, getSnapshots),
+  ])
+  return {
+    simulationCard,
+    simulationCardText: formatSimulationCardPromptSection(simulationCard),
+    archetypeFingerprints,
+    archetypeFingerprintsText: formatArchetypeFingerprintPromptSection(archetypeFingerprints),
+  }
+}
+
+/** 将 Wave C 增强结果按非空原则挂载到 ContextPack（空数据零写入、字节级不变）。 */
+export function applyWaveCEnrichmentToPack(
+  pack: ContextPack,
+  waveC: WaveCContextEnrichment | undefined,
+): void {
+  if (!waveC) return
+  if (waveC.simulationCard && waveC.simulationCardText) {
+    pack.simulationCardData = waveC.simulationCard
+    pack.simulationCard = waveC.simulationCardText
+  }
+  if (waveC.archetypeFingerprints && waveC.archetypeFingerprintsText) {
+    pack.archetypeFingerprintsData = waveC.archetypeFingerprints
+    pack.archetypeFingerprints = waveC.archetypeFingerprintsText
+  }
 }

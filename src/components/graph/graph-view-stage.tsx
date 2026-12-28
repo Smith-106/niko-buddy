@@ -1,17 +1,15 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
 import { SigmaContainer, useSetSettings } from "@react-sigma/core"
 import type { Settings } from "sigma/settings"
-import { Download, FileText, Network, Pause, Play, Upload } from "lucide-react"
+import { FileText, Network, Pause, Play } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
 import { ErrorBoundary } from "@/components/error-boundary"
-import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { toast } from "@/lib/toast"
 import { normalizePath } from "@/lib/path-utils"
 import type { CommunityInfo, GraphEdge, GraphNode } from "@/lib/wiki-graph"
-import type { JsonCanvasImportPreview } from "@/lib/novel/export-kit"
 import type { GraphLayoutPresetKey } from "@/lib/graph-layout"
 import type { GraphMode } from "@/lib/graph-mode"
 import { getSigmaThemeColors, type GraphEdgeStyle, type GraphLabelDisplayMode, type SigmaThemeColors } from "@/lib/graph-style"
@@ -120,68 +118,6 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
     >
       <h1 className="sr-only">{t("novel.graph.title")}</h1>
     </EditorialEmptyState>
-  )
-}
-
-export interface GraphCanvasInteropBarProps {
-  readonly importOpen: boolean
-  readonly importText: string
-  readonly importError: string | null
-  readonly importPreview: JsonCanvasImportPreview | null
-  readonly onExportCanvas: () => void
-  readonly onToggleImport: () => void
-  readonly onChangeImportText: (raw: string) => void
-  readonly onPickImportFile: () => void
-  readonly onParsePreview: (raw: string) => void
-  readonly onConfirmMerge: () => void
-  readonly onCancelImport: () => void
-}
-
-export function GraphCanvasInteropBar({
-  importOpen, importText, importError, importPreview, onExportCanvas, onToggleImport,
-  onChangeImportText, onPickImportFile, onParsePreview, onConfirmMerge, onCancelImport,
-}: GraphCanvasInteropBarProps) {
-  const { t } = useTranslation()
-  return (
-    <div data-testid="graph-canvas-toolbar" className="shrink-0 border-b bg-background/95 px-3 py-1.5 text-xs">
-      <h1 className="sr-only">{t("novel.graph.title")}</h1>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-muted-foreground">{t("graph.jsonCanvasBadge", { defaultValue: "JSON Canvas 1.0 (.canvas)" })}</span>
-        <div className="flex items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" data-testid="graph-export-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onExportCanvas}>
-            <Download className="h-3 w-3" />{t("graph.exportCanvas")}
-          </Button>
-          <Button type="button" variant={importOpen ? "secondary" : "outline"} size="sm" data-testid="graph-import-canvas-btn" className="h-7 gap-1 px-2 text-xs" onClick={onToggleImport}>
-            <Upload className="h-3 w-3" />{t("graph.importCanvas")}
-          </Button>
-        </div>
-      </div>
-      {importOpen && (
-        <div data-testid="graph-canvas-import-panel" className="mt-2 space-y-2 rounded-md border bg-muted/20 p-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" data-testid="graph-import-canvas-pick-btn" className="h-7 text-xs" onClick={onPickImportFile}>
-              {t("graph.pickCanvasFile")}
-            </Button>
-            <input type="file" accept=".canvas,.json" data-testid="graph-import-canvas-file" className="text-xs text-muted-foreground" onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) void file.text().then((c) => { onChangeImportText(c); onParsePreview(c) })
-            }} />
-          </div>
-          <textarea data-testid="graph-import-canvas-textarea" value={importText} onChange={(e) => onChangeImportText(e.target.value)} placeholder={t("graph.pasteCanvasPlaceholder")} rows={3} className="w-full rounded border bg-background p-2 font-mono text-xs" />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="outline" data-testid="graph-import-canvas-parse-btn" className="h-7 text-xs" onClick={() => onParsePreview(importText)}>{t("graph.previewCanvasImport")}</Button>
-            <Button type="button" size="sm" variant="ghost" data-testid="graph-canvas-cancel-import" className="h-7 text-xs" onClick={onCancelImport}>{t("graph.cancel")}</Button>
-          </div>
-          {importError && <p data-testid="graph-canvas-import-error" role="alert" className="text-xs text-destructive">{importError}</p>}
-          {importPreview && (
-            <div data-testid="graph-canvas-import-preview" className="flex flex-wrap items-center justify-between gap-2 rounded border border-primary/30 bg-primary/5 px-2.5 py-1.5">
-              <span>{t("graph.canvasImportSummary", { addedNodes: importPreview.addedNodes.length, updatedNodes: importPreview.updatedNodes.length, addedEdges: importPreview.addedEdges.length, groups: importPreview.groups.length })}</span>
-              <Button type="button" size="sm" data-testid="graph-canvas-confirm-merge" className="h-7 text-xs" onClick={onConfirmMerge}>{t("graph.confirmCanvasMerge")}</Button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
   )
 }
 

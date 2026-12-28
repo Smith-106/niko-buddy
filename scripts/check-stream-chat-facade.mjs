@@ -29,7 +29,6 @@ export const STREAM_CHAT_FACADE_EXEMPT_FILES = new Set([
 
 export const STREAM_CHAT_RAW_ALLOWLIST = new Set([
   "src/lib/claude-cli-transport.ts",
-  "src/lib/novel/tools/novel-model-test.ts",
   "src/lib/settings-model-test.ts",
   "src/lib/vision-caption.ts",
 ])

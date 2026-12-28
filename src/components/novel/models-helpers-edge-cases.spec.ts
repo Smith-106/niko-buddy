@@ -18,8 +18,6 @@ import type { ChapterDraft } from "@/lib/novel/lifecycle-types"
 import type { WorkflowSettleArcResult } from "@/lib/mcp/workflow-settle-arc-tool"
 import type { DraftRecordReviewResult } from "@/lib/mcp/draft-record-review-tool"
 import type { WikiProject } from "@/types/wiki"
-import type { RawCanonEdge } from "@/types/canon-wire"
-import type { Subplot } from "@/lib/novel/planning/subplot-board"
 import { logger } from "@/lib/utils"
 import { useChatStore, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
@@ -532,11 +530,6 @@ import {
   buildForeshadowingChainIndex,
   filterForeshadowingChainModel,
 } from "./foreshadowing-visual-model"
-import {
-  extractSuggestedChapterEntities,
-  runRevisionImpactSimulation,
-  type RevisionImpactBundle,
-} from "./revision-impact-model"
 import { extractSnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import {
   applyLongSessionSummaryContext,
@@ -800,174 +793,6 @@ describe("2. foreshadowing-visual-model edge branches", () => {
     })
     expect(emptyPresetsModel.viewStartChapter).toBe(index.minChapter)
     expect(emptyPresetsModel.viewEndChapter).toBe(index.maxChapter)
-  })
-})
-
-describe("3. revision-impact-model edge branches", () => {
-  it("覆盖重复实体去重、空白自定义词、缺省数组与 low->medium 风险升级及 prose 兜底信号", () => {
-    const baseBundle: RevisionImpactBundle = {
-      chapters: [
-        { chapterNumber: 1, title: "第一章", path: "/P/wiki/chapters/ch1.md", content: "林澈带着玄玉佩离开雾港。" },
-        { chapterNumber: 2, title: "第二章", path: "/P/wiki/chapters/ch2.md", content: "雾港的钟声仍在回响。" },
-      ],
-      outlineChapters: [
-        {
-          id: outlineChapterId(1, 2),
-          volume: 1,
-          chapter: 2,
-          title: "第二章",
-          pov: "林澈",
-          arc: "初章",
-          entities: ["林澈"],
-          foreshadow: { plant: [], payoff: [] },
-          constraints: [],
-          prose: { goal: "推进剧情", scenes: ["街口对话"], emotion: "平静" },
-          updatedAt: "2026-12-11",
-        },
-      ],
-      foreshadows: [
-        {
-          id: "fs-1",
-          name: "林澈",
-          description: "关于林澈的伏笔",
-          status: "planted",
-          plantedChapter: 1,
-          advancedChapters: undefined as unknown as number[],
-          relatedCharacters: [],
-          relatedEvents: [],
-          notes: "",
-        },
-      ],
-      subplots: [
-        {
-          id: "sp-1",
-          title: "旧账",
-          status: "active",
-          startChapter: 1,
-          relatedCharacters: ["林澈"],
-          summary: "林澈旧账",
-          progress: [],
-          notes: "",
-        } as Subplot,
-      ],
-      characters: [
-        {
-          characterName: "林澈",
-          currentLocation: "雾港",
-          status: "正常",
-          equipment: [],
-          abilities: [],
-          relationships: {},
-          lastUpdatedChapter: 1,
-          lastUpdatedAt: "",
-        },
-        {
-          characterName: "林澈",
-          currentLocation: "雾港",
-          status: "正常",
-          equipment: [],
-          abilities: [],
-          relationships: {},
-          lastUpdatedChapter: 1,
-          lastUpdatedAt: "",
-        },
-      ],
-      resources: [
-        {
-          item: "玄玉佩",
-          currentHolder: "林澈",
-          acquiredChapter: 1,
-          transferHistory: undefined as unknown as ResourceTransfer[],
-        },
-        {
-          item: "青铜镜",
-          currentHolder: "苏七",
-          acquiredChapter: 1,
-          transferHistory: [{ fromChapter: 2, fromHolder: "林澈", toHolder: "苏七", evidence: undefined }],
-        },
-      ],
-      canonEdges: [],
-    }
-
-    // 触发 seen.has(key) 去重 (L128) 与空文本 includesTerm 保护 (L111)
-    expect(extractSuggestedChapterEntities("", baseBundle)).toEqual([])
-    const suggested = extractSuggestedChapterEntities("林澈持玄玉佩", baseBundle)
-    expect(suggested).toEqual(["林澈", "玄玉佩"])
-
-    // 触发空白 customTerm (L175)、undefined transferHistory & evidence (L202, L327)、undefined advancedChapters (L306)
-    const reportWithMissingArrays = runRevisionImpactSimulation(baseBundle, {
-      mode: "setting_term",
-      sourceChapterNumber: 1,
-      editedDraftText: "",
-      customTerms: ["   ", "林澈"],
-      maxReplanChapters: 5,
-    })
-    expect(reportWithMissingArrays.impactedResources.length).toBeGreaterThanOrEqual(2)
-    expect(reportWithMissingArrays.impactedForeshadows.length).toBeGreaterThanOrEqual(1)
-
-    // 通过 delegates.analyzeEditImpact 返回 riskLevel="low" 与上游 staleMark，精准触发：
-    // - L428 derived.signalKinds 为空时回落 ["prose"]
-    // - L353 resolveChapterRisk 返回 "low"
-    // - L457-464 effectiveRisk 从 "low" 升至 "medium"
-    // - L446 existingMark.reason 与 entities.join(", ") 双分支
-    delegates.analyzeEditImpact = () => ({
-      affectedEntities: [],
-      affectedEdges: [],
-      affectedForeshadows: [],
-      affectedSubplots: [{ id: "sp-missing-not-in-bundle", title: "幽灵支线" }],
-      affectedCharacters: [],
-      riskLevel: "low",
-      rationale: [],
-      staleChapters: [
-        {
-          chapterNumber: 1,
-          title: "第一章",
-          stale: true,
-          reason: "源章自身应跳过",
-          affectedEntities: ["密信"],
-        },
-        {
-          chapterNumber: 2,
-          title: "第二章",
-          stale: true,
-          reason: "上游密信改写",
-          affectedEntities: ["密信"],
-        },
-      ],
-    })
-    const lowRiskBundle: RevisionImpactBundle = {
-      chapters: [
-        { chapterNumber: 1, title: "第一章", path: "/P/wiki/chapters/ch1.md", content: "普通一章" },
-        { chapterNumber: 2, title: "第二章", path: "/P/wiki/chapters/ch2.md", content: "普通二章不含关键词" },
-        { chapterNumber: 3, title: "第三章", path: "/P/wiki/chapters/ch3.md", content: "普通三章不含关键词" },
-      ],
-      outlineChapters: [],
-      foreshadows: [],
-      subplots: [],
-      characters: [],
-      resources: [
-        {
-          item: "北境灯塔",
-          currentHolder: "守塔人",
-          acquiredChapter: 3,
-          transferHistory: [],
-        },
-      ],
-      canonEdges: [] as RawCanonEdge[],
-    }
-    const lowToMediumReport = runRevisionImpactSimulation(lowRiskBundle, {
-      mode: "setting_term",
-      sourceChapterNumber: 1,
-      editedDraftText: "",
-      customTerms: ["北境灯塔"],
-      maxReplanChapters: 3,
-    })
-    expect(lowToMediumReport.rippleChapters).toHaveLength(2)
-    expect(lowToMediumReport.rippleChapters[0]?.riskLevel).toBe("low")
-    expect(lowToMediumReport.rippleChapters[0]?.signalKinds).toEqual(["prose"])
-    expect(lowToMediumReport.rippleChapters[1]?.riskLevel).toBe("low")
-    expect(lowToMediumReport.rippleChapters[1]?.signalKinds).toEqual(["resource"])
-    expect(lowToMediumReport.riskLevel).toBe("medium")
   })
 })
 

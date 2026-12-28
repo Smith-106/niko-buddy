@@ -1208,12 +1208,12 @@ describe("main-control-steward-policy / registry / job-hub 深度边界覆盖", 
       activeView: string
       projectPath: string
     }
-    expect(curDefault.activeView).toBe("mainControl")
+    expect(curDefault.activeView).toBe("antigravityAcp")
     expect(curDefault.projectPath).toBe("/proj")
 
     // list_views 不传 domain -> 返回全部视图
     const allViews = JSON.parse(await portTool.execute({ action: "list_views" })) as { totalViews: number }
-    expect(allViews.totalViews).toBeGreaterThanOrEqual(38)
+    expect(allViews.totalViews).toBe(16)
 
     // open_view 缺 view
     expect(await portTool.execute({ action: "open_view" })).toContain("未知视图「(空)」")
@@ -1267,7 +1267,7 @@ describe("main-control-steward-policy / registry / job-hub 深度边界覆盖", 
     const emptyRootTool = createUiNavigateTool("", {
       getState: () => ({
         project: null,
-        activeView: "mainControl",
+        activeView: "antigravityAcp",
         selectedFile: null,
         setActiveView,
         setSelectedFile,

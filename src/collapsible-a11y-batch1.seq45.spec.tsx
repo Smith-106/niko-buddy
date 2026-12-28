@@ -51,41 +51,6 @@ describe("SEQ-45 collapsible a11y batch-1 (PAT-U5)", () => {
     // 全量并发下动态 import 组件树可能超过默认 15s：放宽单测上限，断言不变。
   }, 30_000)
 
-  it("diagnostics-center health expand toggle exposes aria-expanded and region", async () => {
-    const { DiagnosticsCenter } = await import("@/components/novel/diagnostics-center")
-    const report = {
-      overall: "healthy",
-      items: [
-        { id: "h1", status: "attention_required", objectName: "对象", userImpact: "影响", suggestedAction: "建议", evidenceSource: "证据", checkedAt: "2026-01-01", recoveries: [] },
-      ],
-      checkedAt: "2026-01-01",
-    } as never
-    render(
-      <DiagnosticsCenter
-        report={report}
-        historyView={[]}
-        bundlePreview={null}
-        loading={false}
-        recovering={null}
-        recoverNote={null}
-        bundleNote={null}
-        onRecheck={vi.fn()}
-        onRecover={vi.fn()}
-        onPreviewBundle={vi.fn()}
-        onExportBundle={vi.fn()}
-      />,
-    )
-    const toggle = screen.getByTestId("health-expand-h1")
-    expect(toggle).toHaveAttribute("aria-expanded", "false")
-    const controls = toggle.getAttribute("aria-controls")
-    expect(controls).toBeTruthy()
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute("aria-expanded", "true")
-    const region = document.getElementById(controls as string)
-    expect(region).not.toBeNull()
-    expect((region as HTMLElement).getAttribute("role")).toBe("region")
-  })
-
   it("activity-panel toggle exposes aria-expanded when items exist", async () => {
     const { ActivityPanel } = await import("@/components/layout/activity-panel")
     const { useActivityStore } = await import("@/stores/activity-store")

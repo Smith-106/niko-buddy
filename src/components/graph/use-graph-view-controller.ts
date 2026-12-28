@@ -1,23 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { createDirectory, pickOpen, pickSave, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { buildWikiGraph, type CommunityInfo, type GraphEdge, type GraphNode } from "@/lib/wiki-graph"
 import { buildEditableGraphNodePage } from "@/lib/graph-node-page"
 import { detectKnowledgeGaps, findSurprisingConnections, type KnowledgeGap, type SurprisingConnection } from "@/lib/graph-insights"
 import { normalizePath } from "@/lib/path-utils"
 import { DASHBOARD_FILTERS_EVENT, loadDashboardHiddenTypes } from "@/components/novel/dashboard-filter-storage"
-import {
-  graphToJsonCanvas,
-  parseJsonCanvas,
-  previewJsonCanvasImport,
-  serializeJsonCanvas,
-  type JsonCanvasImportPreview,
-} from "@/lib/novel/export-kit"
-import { formatOperationError } from "@/lib/format-operation-error"
 import type { GraphEdgeStyle, GraphLabelDisplayMode } from "@/lib/graph-style"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { toast } from "@/lib/toast"
 
 type WikiState = ReturnType<typeof useWikiStore.getState>
 
@@ -257,99 +248,4 @@ export async function saveEditedGraphNodeCore(params: {
   setFileContent(editingContent)
   bumpDataVersion()
   return embCfg.enabled && embCfg.model ? t("graph.savedRealProfileWithEmbedding") : t("graph.savedRealProfile")
-}
-
-export interface UseGraphCanvasInteropParams {
-  project: WikiState["project"]
-  nodes: GraphNode[]
-  edges: GraphEdge[]
-  displayNodes: GraphNode[]
-  displayEdges: GraphEdge[]
-  communities: CommunityInfo[]
-  t: TFunction
-  setNodes: Dispatch<SetStateAction<GraphNode[]>>
-  setEdges: Dispatch<SetStateAction<GraphEdge[]>>
-  setSurprisingConns: Dispatch<SetStateAction<SurprisingConnection[]>>
-  setKnowledgeGaps: Dispatch<SetStateAction<KnowledgeGap[]>>
-}
-
-/** 管理 JSON Canvas 1.0 (.canvas) 导出、读取预览与合并入视图 */
-export function useGraphCanvasInterop(params: UseGraphCanvasInteropParams) {
-  const {
-    project, nodes, edges, displayNodes, displayEdges, communities, t,
-    setNodes, setEdges, setSurprisingConns, setKnowledgeGaps,
-  } = params
-  const [canvasImportOpen, setCanvasImportOpen] = useState(false)
-  const [canvasImportText, setCanvasImportText] = useState("")
-  const [canvasImportError, setCanvasImportError] = useState<string | null>(null)
-  const [canvasImportPreview, setCanvasImportPreview] = useState<JsonCanvasImportPreview | null>(null)
-
-  const handleParseCanvasPreview = useCallback((raw: string) => {
-    const parsed = parseJsonCanvas(raw)
-    if (!parsed.ok) {
-      setCanvasImportError(parsed.errors.join("；"))
-      setCanvasImportPreview(null)
-      return
-    }
-    setCanvasImportError(null)
-    setCanvasImportPreview(previewJsonCanvasImport(nodes, edges, parsed.canvas))
-  }, [nodes, edges])
-
-  const handleExportCanvas = useCallback(async () => {
-    if (!project) return
-    const serialized = serializeJsonCanvas(
-      graphToJsonCanvas(displayNodes, displayEdges, { communities, projectPath: normalizePath(project.path) }),
-    )
-    const defaultPath = `${normalizePath(project.path)}/knowledge-graph.canvas`
-    let targetPath: string | null = null
-    try {
-      targetPath = await pickSave({ defaultPath, filters: [{ name: "JSON Canvas", extensions: ["canvas", "json"] }] })
-    } catch (err) {
-      logger.warn("graph-view-controller", "pickSave failed for canvas export, using default path", {
-        defaultPath,
-        error: toErrorMessage(err),
-      })
-      targetPath = defaultPath
-    }
-    if (!targetPath) return
-    try {
-      await writeFileAtomic(targetPath, serialized)
-      toast.success(t("graph.exportCanvasSuccess", { path: targetPath }))
-    } catch (err) {
-      toast.error(formatOperationError(t, err))
-    }
-  }, [project, displayNodes, displayEdges, communities, t])
-
-  const handlePickCanvasFile = useCallback(async () => {
-    try {
-      const picked = await pickOpen({ filters: [{ name: "JSON Canvas", extensions: ["canvas", "json"] }] })
-      if (!picked) return
-      const raw = await readFile(picked)
-      setCanvasImportText(raw)
-      handleParseCanvasPreview(raw)
-    } catch (err) {
-      setCanvasImportError(toErrorMessage(err))
-    }
-  }, [handleParseCanvasPreview])
-
-  const handleConfirmCanvasMerge = useCallback(() => {
-    if (!canvasImportPreview) return
-    setNodes(canvasImportPreview.mergedNodes)
-    setEdges(canvasImportPreview.mergedEdges)
-    setSurprisingConns(findSurprisingConnections(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
-    setKnowledgeGaps(detectKnowledgeGaps(canvasImportPreview.mergedNodes, canvasImportPreview.mergedEdges, communities))
-    toast.success(t("graph.importCanvasMerged"))
-    setCanvasImportOpen(false)
-    setCanvasImportPreview(null)
-    setCanvasImportError(null)
-    setCanvasImportText("")
-  }, [canvasImportPreview, communities, setEdges, setKnowledgeGaps, setNodes, setSurprisingConns, t])
-
-  return {
-    canvasImportOpen, setCanvasImportOpen,
-    canvasImportText, setCanvasImportText,
-    canvasImportError, setCanvasImportError,
-    canvasImportPreview, setCanvasImportPreview,
-    handleParseCanvasPreview, handleExportCanvas, handlePickCanvasFile, handleConfirmCanvasMerge,
-  }
 }

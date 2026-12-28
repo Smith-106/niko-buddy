@@ -300,7 +300,7 @@ export function SoulSidebarPanel() {
               size="sm"
               className="w-full justify-center text-xs"
               onClick={() =>
-                useWikiStore.getState().navigateWithReturn?.("worldLibrary", {
+                useWikiStore.getState().navigateWithReturn?.("canonEditor", {
                   worldLibraryTarget: { sectionId: "people-relations" },
                 })
               }

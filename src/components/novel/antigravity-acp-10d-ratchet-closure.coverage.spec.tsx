@@ -1054,7 +1054,7 @@ describe("permission-helpers, store-helpers, quick-actions, handoff-actions & st
     expect(setError).toHaveBeenCalled()
   })
 
-  it("covers steward-bridge path/export/maxChars/market_radar validation and post-output filters", async () => {
+  it("covers steward-bridge path/export/maxChars validation and post-output filters", async () => {
     const mockToolExecute = vi.fn().mockResolvedValue(
       JSON.stringify({
         content: "A".repeat(400),
@@ -1123,15 +1123,6 @@ describe("permission-helpers, store-helpers, quick-actions, handoff-actions & st
         deps as never,
       ),
     ).rejects.toThrow("exports/")
-
-    // research_creative_studio inspect_market_radar filter
-    const filtered = (await runStewardBridgeRequest(
-      "steward-creative-read",
-      "C:/book",
-      { action: "inspect_market_radar", query: "升级", genre: "xuanhuan" },
-      deps as never,
-    )) as { signals: Array<{ title: string }> }
-    expect(filtered.signals.length).toBe(1)
 
     // Additional steward-bridge branches: filePath fallback, no maxChars, non-truncated content, non-string mode, invalid path type, plain-text tool output
     await expect(

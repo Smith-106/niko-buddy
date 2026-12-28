@@ -132,7 +132,7 @@ pub use steward_planning_ledgers::{
 };
 pub use steward_review_creative::{
     CreativeGetSimulationDetailTool, CreativeInspectBookAnalysisTool, CreativeInspectHubTool,
-    CreativeInspectMarketRadarTool, CreativeInspectStyleEngineTool, CreativeListBookAnalysesTool,
+    CreativeInspectStyleEngineTool, CreativeListBookAnalysesTool,
     CreativeListSimulationsTool, CreativeUpsertSimulationTool, CreativeUpsertStyleEngineTool,
     ReviewAnalyzeImpactTool, ReviewFollowUpQueueTool, ReviewListAntiAiRulesTool,
     ReviewMemoryLintTool, ReviewUpdateAntiAiRuleTool,
@@ -384,7 +384,6 @@ fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
     r.register(Arc::new(CreativeGetSimulationDetailTool));
     r.register(Arc::new(CreativeInspectHubTool));
     r.register(Arc::new(CreativeInspectStyleEngineTool));
-    r.register(Arc::new(CreativeInspectMarketRadarTool));
     r.register(Arc::new(CreativeUpsertSimulationTool));
     r.register(Arc::new(CreativeUpsertStyleEngineTool));
     r.register(Arc::new(CreativeReadBookAnalysisChaptersTool));

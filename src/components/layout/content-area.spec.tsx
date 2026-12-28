@@ -47,14 +47,6 @@ vi.mock("@/components/sources/sources-view", () => ({
   SourcesView: () => <div>mock-sources</div>,
 }))
 
-vi.mock("@/components/lint/lint-view", () => ({
-  LintView: () => <div>mock-lint</div>,
-}))
-
-vi.mock("@/components/novel/memory-center-view", () => ({
-  MemoryCenterView: () => <div>mock-memory-center</div>,
-}))
-
 vi.mock("@/components/graph/graph-view", () => ({
   GraphView: () => <div>mock-graph</div>,
 }))
@@ -83,18 +75,6 @@ vi.mock("./planned-view", () => ({
   PlannedView: ({ view }: { view: string }) => <div>mock-planned-{view}</div>,
 }))
 
-vi.mock("@/components/novel/story-simulation/story-simulation-view", () => ({
-  StorySimulationView: () => <div>mock-story-simulation</div>,
-}))
-
-vi.mock("@/components/skill-library/unified-skill-library-view", () => ({
-  UnifiedSkillLibraryView: () => <div>mock-skill-library</div>,
-}))
-
-vi.mock("@/components/novel/status-dashboard-view", () => ({
-  StatusDashboardView: () => <div>mock-status-dashboard</div>,
-}))
-
 vi.mock("@/components/novel/foreshadowing-studio-view", () => ({
   ForeshadowingStudioView: () => <div>mock-foreshadowing-studio</div>,
 }))
@@ -103,28 +83,8 @@ vi.mock("@/components/novel/state-ledger-view", () => ({
   StateLedgerView: () => <div>mock-state-ledger</div>,
 }))
 
-vi.mock("@/components/novel/scene-beats-view", () => ({
-  SceneBeatsView: () => <div>mock-scene-beats</div>,
-}))
-
-vi.mock("@/components/novel/revision-impact-view", () => ({
-  RevisionImpactView: () => <div>mock-revision-impact</div>,
-}))
-
-vi.mock("@/components/novel/storyline-studio-view", () => ({
-  StorylineStudioView: () => <div>mock-storyline-studio</div>,
-}))
-
-vi.mock("@/components/novel/story-chronicle-view", () => ({
-  StoryChronicleView: () => <div>mock-story-chronicle</div>,
-}))
-
 vi.mock("@/components/novel/backup-export-view", () => ({
   BackupExportView: () => <div>mock-backup-export</div>,
-}))
-
-vi.mock("@/components/novel/diagnostics-center", () => ({
-  DiagnosticsCenterView: () => <div>mock-diagnostics</div>,
 }))
 
 vi.mock("@/components/canon-editor/canon-editor", () => ({
@@ -135,92 +95,8 @@ vi.mock("@/components/novel/director-view", () => ({
   DirectorView: () => <div>mock-director</div>,
 }))
 
-vi.mock("@/components/novel/module-heatmap-view", () => ({
-  ModuleHeatmapView: () => <div>mock-module-heatmap</div>,
-}))
-
-vi.mock("@/components/novel/pipeline-motion-view", () => ({
-  PipelineMotionView: () => <div>mock-pipeline-motion</div>,
-}))
-
-vi.mock("@/components/novel/live-execution-view", () => ({
-  LiveExecutionView: () => <div>mock-live-execution</div>,
-}))
-
-vi.mock("@/components/novel/followup-center-view", () => ({
-  FollowupCenterView: () => <div>mock-followup-center</div>,
-}))
-
-vi.mock("@/components/novel/creative-hub-view", () => ({
-  CreativeHubView: () => <div>mock-creative-hub</div>,
-}))
-
-vi.mock("@/components/novel/bookshelf-view", () => ({
-  BookshelfView: () => <div>mock-bookshelf</div>,
-}))
-
-vi.mock("@/components/novel/genre-library-view", () => ({
-  GenreLibraryView: () => <div>mock-genre-library</div>,
-}))
-
-vi.mock("@/components/novel/story-mode-library-view", () => ({
-  StoryModeLibraryView: () => <div>mock-story-mode-library</div>,
-}))
-
-vi.mock("@/components/novel/title-studio-view", () => ({
-  TitleStudioView: () => <div>mock-title-studio</div>,
-}))
-
-vi.mock("@/components/novel/style-engine-view", () => ({
-  StyleEngineView: () => <div>mock-style-engine</div>,
-}))
-
-vi.mock("@/components/novel/anti-ai-rules-view", () => ({
-  AntiAiRulesView: () => <div>mock-anti-ai-rules</div>,
-}))
-
-vi.mock("@/components/novel/model-routes-view", () => ({
-  ModelRoutesView: () => <div>mock-model-routes</div>,
-}))
-
-vi.mock("@/components/novel/mcp-manager-view", () => ({
-  McpManagerView: () => <div>mock-mcp-manager</div>,
-}))
-
 vi.mock("@/components/novel/antigravity-acp-view", () => ({
   AntigravityAcpView: () => <div>mock-antigravity-acp</div>,
-}))
-
-vi.mock("@/components/novel/workflow-editor-view", () => ({
-  WorkflowEditorView: () => <div>mock-workflow-editor</div>,
-}))
-
-vi.mock("@/components/novel/market-radar-view", () => ({
-  MarketRadarView: () => <div>mock-market-radar</div>,
-}))
-
-vi.mock("@/components/novel/help-view", () => ({
-  HelpView: () => <div>mock-help</div>,
-}))
-
-vi.mock("@/components/novel/export-center-view", () => ({
-  ExportCenterView: () => <div>mock-export-center</div>,
-}))
-
-vi.mock("@/components/novel/main-control-view", () => ({
-  MainControlView: () => <div>mock-main-control</div>,
-}))
-
-vi.mock("@/components/novel/data-manager-view", () => ({
-  DataManagerView: () => <div>mock-data-manager</div>,
-}))
-
-vi.mock("@/components/novel/asset-library-view", () => ({
-  AssetLibraryView: () => <div>mock-asset-library</div>,
-}))
-
-vi.mock("@/components/novel/world-library-view", () => ({
-  WorldLibraryView: () => <div>mock-world-library</div>,
 }))
 
 vi.mock("./workbench-view", () => ({
@@ -310,24 +186,6 @@ describe("ContentArea", () => {
     cleanup()
   })
 
-  it("lint 视图 + novelMode → MemoryCenterView", async () => {
-    mocks.state.activeView = "lint"
-    mocks.state.novelMode = true
-    const { container, cleanup } = renderContentArea()
-    await flushAsync()
-    expect(container.textContent).toContain("mock-memory-center")
-    cleanup()
-  })
-
-  it("lint 视图 + 非 novelMode → LintView", async () => {
-    mocks.state.activeView = "lint"
-    mocks.state.novelMode = false
-    const { container, cleanup } = renderContentArea()
-    await flushAsync()
-    expect(container.textContent).toContain("mock-lint")
-    cleanup()
-  })
-
   it("graph 视图 → GraphView", async () => {
     mocks.state.activeView = "graph"
     const { container, cleanup } = renderContentArea()
@@ -380,7 +238,7 @@ describe("ContentArea", () => {
   })
 })
 
-describe("ContentArea — W3 剩余视图全路由", () => {
+describe("ContentArea — 16 核心视图全路由", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.state.activeView = "wiki"
@@ -394,43 +252,12 @@ describe("ContentArea — W3 剩余视图全路由", () => {
   })
 
   const cases: Array<[string, string]> = [
-    ["storySimulation", "mock-story-simulation"],
-    ["skillLibrary", "mock-skill-library"],
-    ["writingSkillLibrary", "mock-skill-library"],
-    ["skillFavorites", "mock-skill-library"],
-    ["statusDashboard", "mock-status-dashboard"],
     ["foreshadowingMap", "mock-foreshadowing-studio"],
     ["stateLedger", "mock-state-ledger"],
-    ["sceneBeats", "mock-scene-beats"],
-    ["revisionImpact", "mock-revision-impact"],
-    ["storylineStudio", "mock-storyline-studio"],
-    ["storyChronicle", "mock-story-chronicle"],
     ["backupExport", "mock-backup-export"],
-    ["diagnosticsCenter", "mock-diagnostics"],
     ["canonEditor", "mock-canon-editor"],
     ["director", "mock-director"],
-    ["moduleHeatmap", "mock-module-heatmap"],
-    ["pipelineMotion", "mock-pipeline-motion"],
-    ["liveExecution", "mock-live-execution"],
-    ["followUpCenter", "mock-followup-center"],
-    ["creativeHub", "mock-creative-hub"],
-    ["bookshelf", "mock-bookshelf"],
-    ["genreLibrary", "mock-genre-library"],
-    ["storyModeLibrary", "mock-story-mode-library"],
-    ["titleStudio", "mock-title-studio"],
-    ["styleEngine", "mock-style-engine"],
-    ["antiAiRules", "mock-anti-ai-rules"],
-    ["modelRoutes", "mock-model-routes"],
-    ["mcpManager", "mock-mcp-manager"],
     ["antigravityAcp", "mock-antigravity-acp"],
-    ["workflowEditor", "mock-workflow-editor"],
-    ["marketRadar", "mock-market-radar"],
-    ["help", "mock-help"],
-    ["exportCenter", "mock-export-center"],
-    ["mainControl", "mock-main-control"],
-    ["dataManager", "mock-data-manager"],
-    ["worldLibrary", "mock-world-library"],
-    ["knowledgeLibrary", "mock-asset-library"],
     ["workbench", "mock-workbench"],
   ]
 

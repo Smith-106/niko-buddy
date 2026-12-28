@@ -17,6 +17,7 @@ import { syncAirGapModeToRust } from "@/lib/privacy-consent"
 import { DEFAULT_MULTIMODAL_CONCURRENCY, DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 
 import type { AppActiveView } from "@/types/app-config"
+import { resolveCanonicalView, type SkillLibrarySubTab } from "@/lib/canonical-view"
 import type {
   ChatDockPosition, SettingsCategoryId,
   RerankConfig, NovelConfig,
@@ -31,7 +32,7 @@ import {
   readStoredGraphEdgeColorHex, readStoredGraphEdgeStrengthPercent, readStoredGraphEdgeStyle,
   readStoredGraphEdgeLabelsAlways, confirmDiscardSkillLibraryDraft, confirmDiscardSettingsDraft,
 } from "./wiki-store-config"
-export type { AppActiveView }
+export type { AppActiveView, SkillLibrarySubTab }
 export type {
   ChatDockPosition, SettingsCategoryId, CustomApiMode, AzureModelFamily, ReasoningMode, ReasoningConfig, PromptCacheTtl,
   SearchProvider, SerpApiEngine, SearXngCategory, SearchProviderOverride, SearchProviderConfigs, RerankConfig, SearchRecipeId,
@@ -68,6 +69,7 @@ export interface WikiState {
   focusMode: boolean
   activeView: AppActiveView
   activeSettingsCategory: SettingsCategoryId | null
+  skillLibraryTab: SkillLibrarySubTab
   selectedSoulId: string | null
   selectedSoulTab: "project" | "character" | "workstation"
   selectedSoulSection: "builtIn" | "custom"
@@ -141,6 +143,7 @@ export interface WikiState {
   setFocusMode: (enabled: boolean) => void
   setActiveView: (view: WikiState["activeView"]) => void
   setActiveSettingsCategory: (category: SettingsCategoryId | null) => void
+  setSkillLibraryTab: (tab: SkillLibrarySubTab) => void
   setSelectedSoulId: (id: string | null) => void
   setSelectedSoulTab: (tab: "project" | "character" | "workstation") => void
   setSelectedSoulSection: (section: "builtIn" | "custom") => void
@@ -261,9 +264,9 @@ function buildViewTransitionPatch(
   )
   return {
     activeView: targetView,
-    skillLibraryDraftDirty: targetView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
+    skillLibraryDraftDirty: targetView === "settings" ? state.skillLibraryDraftDirty : false,
     writingSkillLibraryDraftDirty:
-      targetView === "writingSkillLibrary" ? state.writingSkillLibraryDraftDirty : false,
+      targetView === "settings" ? state.writingSkillLibraryDraftDirty : false,
     settingsDraftDirty: targetView === "settings" ? state.settingsDraftDirty : false,
     returnContext: options?.nextReturnContext ?? null,
     ...(targetView !== "reviewCenter" && !hasExplicitPreset
@@ -276,19 +279,27 @@ function buildViewTransitionPatch(
 function transitionActiveView(
   get: () => WikiState,
   set: WikiStoreSet,
-  targetView: WikiState["activeView"],
+  rawTargetView: WikiState["activeView"] | string,
   options?: ViewTransitionOptions,
 ): void {
   const current = get()
-  const leavingDirtySkill = (
-    current.activeView === "skillLibrary"
-    && targetView !== "skillLibrary"
-    && current.skillLibraryDraftDirty
-  ) || (
-    current.activeView === "writingSkillLibrary"
-    && targetView !== "writingSkillLibrary"
-    && current.writingSkillLibraryDraftDirty
-  )
+  const resolved = resolveCanonicalView(String(rawTargetView))
+  const targetView: AppActiveView = resolved?.view ?? "wiki"
+  const mergedExtraPatch: Partial<WikiState> = {
+    ...(resolved?.settingsCategory ? { activeSettingsCategory: resolved.settingsCategory } : {}),
+    ...(resolved?.skillLibraryTab ? { skillLibraryTab: resolved.skillLibraryTab } : {}),
+    ...(options?.extraPatch ?? {}),
+  }
+  const hasRedirectSideEffects = Boolean(resolved?.settingsCategory || resolved?.skillLibraryTab)
+  const resolvedOptions: ViewTransitionOptions = {
+    ...options,
+    extraPatch: Object.keys(mergedExtraPatch).length > 0 ? mergedExtraPatch : options?.extraPatch,
+    allowSameViewPatch: options?.allowSameViewPatch || hasRedirectSideEffects,
+  }
+  const leavingDirtySkill =
+    current.activeView === "settings"
+    && targetView !== "settings"
+    && (current.skillLibraryDraftDirty || current.writingSkillLibraryDraftDirty)
   const leavingDirtySettings =
     current.activeView === "settings"
     && targetView !== "settings"
@@ -296,7 +307,7 @@ function transitionActiveView(
   const needsConfirm = leavingDirtySkill || leavingDirtySettings
   const seq = ++activeViewConfirmSeq
   if (!needsConfirm) {
-    set((state) => buildViewTransitionPatch(state, targetView, options))
+    set((state) => buildViewTransitionPatch(state, targetView, resolvedOptions))
     return
   }
   const confirmPromise = leavingDirtySettings
@@ -309,8 +320,8 @@ function transitionActiveView(
       return
     }
     set((state) => {
-      if (!options?.allowSameViewPatch && state.activeView === targetView) return {}
-      return buildViewTransitionPatch(state, targetView, options)
+      if (!resolvedOptions.allowSameViewPatch && state.activeView === targetView) return {}
+      return buildViewTransitionPatch(state, targetView, resolvedOptions)
     })
   })
 }
@@ -366,6 +377,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   writingSkillLibraryDraftDirty: false,
   settingsDraftDirty: false,
   activeSettingsCategory: null,
+  skillLibraryTab: "de-ai",
   selectedSoulId: null,
   selectedSoulTab: "project",
   selectedSoulSection: "builtIn",
@@ -527,6 +539,26 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     transitionActiveView(get, set, activeView)
   },
   setActiveSettingsCategory: (activeSettingsCategory) => set({ activeSettingsCategory }),
+  setSkillLibraryTab: (tab) => {
+    const current = get()
+    if (current.skillLibraryTab === tab) return
+    const leavingDirty =
+      (current.skillLibraryTab === "de-ai" && current.skillLibraryDraftDirty) ||
+      (current.skillLibraryTab === "writing" && current.writingSkillLibraryDraftDirty)
+    if (!leavingDirty) {
+      set({ skillLibraryTab: tab })
+      return
+    }
+    const seq = ++activeViewConfirmSeq
+    void confirmDiscardSkillLibraryDraft().then((confirmed) => {
+      if (!confirmed || seq !== activeViewConfirmSeq) return
+      set({
+        skillLibraryTab: tab,
+        skillLibraryDraftDirty: tab === "de-ai" ? get().skillLibraryDraftDirty : false,
+        writingSkillLibraryDraftDirty: tab === "writing" ? get().writingSkillLibraryDraftDirty : false,
+      })
+    })
+  },
   setSelectedSoulId: (selectedSoulId) => set({ selectedSoulId }),
   setSelectedSoulTab: (selectedSoulTab) => set({ selectedSoulTab }),
   setSelectedSoulSection: (selectedSoulSection) => set({ selectedSoulSection }),

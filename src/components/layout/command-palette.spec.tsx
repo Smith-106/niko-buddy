@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     activeView: string
     fileTree: unknown[]
     focusMode: boolean
+    novelConfig?: { enableLegacyAgentOs?: boolean }
     setActiveView: ReturnType<typeof vi.fn>
     setSelectedFile: ReturnType<typeof vi.fn>
     setFocusMode: ReturnType<typeof vi.fn>
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => {
     activeView: "wiki",
     fileTree: [],
     focusMode: false,
+    novelConfig: undefined,
     setActiveView: vi.fn(),
     setSelectedFile: vi.fn(),
     setFocusMode: vi.fn(),
@@ -65,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   useMainControlRuntimeStore.getState().reset()
   mocks.state.activeView = "wiki"
+  mocks.state.novelConfig = undefined
   mocks.state.fileTree = [
     {
       name: "chapters",
@@ -225,11 +228,12 @@ describe("CommandPalette", () => {
     ;(Element.prototype as unknown as Record<string, unknown>).scrollIntoView = scrollSpy
     renderPalette()
     const options = screen.queryAllByRole("option")
-    expect(options.length).toBeGreaterThan(1)
-    fireEvent.mouseEnter(options[2])
-    expect(options[2].getAttribute("aria-selected")).toBe("true")
+    const viewOption = options.find((el) => el.id.startsWith("command-palette-view:"))
+    expect(viewOption).toBeTruthy()
+    fireEvent.mouseEnter(viewOption!)
+    expect(viewOption!.getAttribute("aria-selected")).toBe("true")
     // 语义锚点：悬停项与点击项一致，点击执行对应视图
-    fireEvent.click(options[2])
+    fireEvent.click(viewOption!)
     expect(mocks.state.setActiveView).toHaveBeenCalled()
   })
 
@@ -279,7 +283,7 @@ describe("CommandPalette", () => {
     const idleLabels = optionLabels()
     // 视图全部优先可见，不被百章挤出
     expect(idleLabels.some((l) => l.includes("novel.nav.wiki"))).toBe(true)
-    expect(idleLabels.some((l) => l.includes("novel.nav.mainControl"))).toBe(true)
+    expect(idleLabels.some((l) => l.includes("novel.nav.antigravityAcp"))).toBe(true)
     expect(idleLabels.some((l) => l.includes("novel.nav.search"))).toBe(true)
     expect(idleLabels.some((l) => l.includes("novel.nav.settings"))).toBe(true)
     // 空查询保留前 20 章预览
@@ -314,37 +318,48 @@ describe("CommandPalette", () => {
     expect(buildChapterKeywords("chapter-000", "/proj/wiki/chapters/chapter-000.md")).toBe("/proj/wiki/chapters/chapter-000.md")
   })
 
-  it("TASK-008 / TASK-W4-01：双语搜索命中 worldLibrary、knowledgeLibrary 与 marketRadar", () => {
+  it("16 核心视图收敛：命令面板命中 canonEditor、foreshadowingMap 与 antigravityAcp，且不暴露已下线视图", () => {
     const { onOpenChange } = renderPalette()
 
-    fireEvent.change(input(), { target: { value: "marketRadar" } })
-    expect(optionLabels().some((l) => l.includes("novel.nav.marketRadar"))).toBe(true)
+    fireEvent.change(input(), { target: { value: "canonEditor" } })
+    expect(optionLabels().some((l) => l.includes("novel.nav.canonEditor"))).toBe(true)
     fireEvent.keyDown(input(), { key: "Enter" })
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("marketRadar")
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-
-    fireEvent.change(input(), { target: { value: "世界蓝图" } })
-    expect(optionLabels().some((l) => l.includes("novel.nav.worldLibrary"))).toBe(true)
-    fireEvent.keyDown(input(), { key: "Enter" })
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("canonEditor")
     expect(onOpenChange).toHaveBeenCalledWith(false)
 
     mocks.state.setActiveView.mockClear()
-    fireEvent.change(input(), { target: { value: "asset library" } })
-    expect(optionLabels().some((l) => l.includes("novel.nav.knowledgeLibrary"))).toBe(true)
+    fireEvent.change(input(), { target: { value: "foreshadowingMap" } })
+    expect(optionLabels().some((l) => l.includes("novel.nav.foreshadowingMap"))).toBe(true)
     fireEvent.keyDown(input(), { key: "Enter" })
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("knowledgeLibrary")
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("foreshadowingMap")
+
+    mocks.state.setActiveView.mockClear()
+    fireEvent.change(input(), { target: { value: "antigravityAcp" } })
+    expect(optionLabels().some((l) => l.includes("novel.nav.antigravityAcp"))).toBe(true)
+    fireEvent.keyDown(input(), { key: "Enter" })
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+
+    fireEvent.change(input(), { target: { value: "marketRadar" } })
+    expect(optionLabels().some((l) => l.includes("novel.nav.marketRadar"))).toBe(false)
   })
 
-  it("TASK-008：Ctrl+K 一步启动长程战役（action:launch-campaign）与冷启动孵化（action:launch-incubator）", () => {
-    const { onOpenChange } = renderPalette()
+  it("Tier 2.2 门控：默认隐藏长程战役与冷启动孵化，仅 enableLegacyAgentOs=true 时展示并路由至 antigravityAcp", () => {
+    const { onOpenChange, rerender } = renderPalette()
+
+    fireEvent.change(input(), { target: { value: "长程战役" } })
+    expect(document.getElementById("command-palette-action:launch-campaign")).toBeNull()
+    fireEvent.change(input(), { target: { value: "incubator" } })
+    expect(document.getElementById("command-palette-action:launch-incubator")).toBeNull()
+
+    mocks.state.novelConfig = { enableLegacyAgentOs: true }
+    rerender(<CommandPalette open onOpenChange={onOpenChange} />)
 
     fireEvent.change(input(), { target: { value: "长程战役" } })
     const campaignOption = document.getElementById("command-palette-action:launch-campaign")
     expect(campaignOption).toBeTruthy()
     fireEvent.click(campaignOption!)
     expect(useMainControlRuntimeStore.getState().pendingLaunchDialog).toBe("campaign")
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
     expect(onOpenChange).toHaveBeenCalledWith(false)
 
     mocks.state.setActiveView.mockClear()
@@ -356,7 +371,7 @@ describe("CommandPalette", () => {
     expect(incubatorOption).toBeTruthy()
     fireEvent.click(incubatorOption!)
     expect(useMainControlRuntimeStore.getState().pendingLaunchDialog).toBe("incubator")
-    expect(mocks.state.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("antigravityAcp")
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 

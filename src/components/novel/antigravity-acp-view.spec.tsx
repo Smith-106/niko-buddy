@@ -929,7 +929,7 @@ describe("AntigravityAcpView", () => {
     // Click Main Control Drafts handoff button
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
 
     // Click Review Center handoff button
     fireEvent.click(screen.getByTestId("acp-handoff-review-center"))
@@ -976,7 +976,7 @@ describe("AntigravityAcpView", () => {
     expect(pendingBadge).toHaveTextContent("2")
     fireEvent.click(pendingBadge)
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
 
     // Assistant Markdown prose renders headings and escapes raw HTML safely
     act(() => {
@@ -1886,7 +1886,7 @@ describe("AntigravityAcpView", () => {
     const btn = screen.getByTestId("acp-open-model-routes-btn")
     expect(btn).not.toBeDisabled()
     fireEvent.click(btn)
-    expect(mocks.setActiveView).toHaveBeenCalledWith("modelRoutes")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("settings")
   })
 
   it("preserves pendingSlotHandoff('reviewer') across mount refreshState in both disconnected and connected states", async () => {
@@ -1998,7 +1998,7 @@ describe("AntigravityAcpView", () => {
     expect(screen.getByTestId("acp-pending-drafts-badge")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
     expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
-    expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
 
   it("renders per-message read-only snapshot preview button only on finalized assistant replies with ChapterSnapshot JSON and never auto-commits Step 3", async () => {

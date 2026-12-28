@@ -97,6 +97,7 @@ import {
   syncExternalDraftToSessionStatus,
   updateNovelSessionStatus,
 } from "../novel-session-status"
+import { assertLegacyAgentOsOptIn } from "../pipeline/legacy-agent-os-gate"
 
 /**
  * M2 巡航满血预设相对 `DEFAULT_NOVEL_CONFIG` 的显式增量覆盖项（DEF-064）。
@@ -265,6 +266,8 @@ export interface CampaignRunOptions {
   enableTimingTrace?: boolean
   /** P1-2 opt-in：自定义重叠门控评估器（缺省基于 decisionGates 机械判定）。 */
   overlapGateEvaluator?: (draft: CampaignOverlappedDraft) => Promise<OverlappedGateOutcome>
+  /** 被动/自动触发闸门：开启后要求 `novelConfig.enableLegacyAgentOs === true`，否则 fail-closed 拒绝。 */
+  requireLegacyAgentOsOptIn?: boolean
 }
 
 export interface CampaignOverlappedDraft {
@@ -705,6 +708,9 @@ export async function runAutonomousDraftCampaign(
   options: CampaignRunOptions,
 ): Promise<CampaignReport> {
   assertNoSalvageFailedGate(options, "runAutonomousDraftCampaign")
+  if (options.requireLegacyAgentOsOptIn === true) {
+    assertLegacyAgentOsOptIn("campaign_runner", options.novelConfig, "runAutonomousDraftCampaign")
+  }
   const {
     projectPath, startChapter: rawStartChapter, chapterCount: rawChapterCount, llmConfig, novelConfig = CRUISE_FULL_CONFIG,
     cruiseMode = false, confirmAutoAccept = false, buildChapterRequest, enableEventPool = false,

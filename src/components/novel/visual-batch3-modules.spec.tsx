@@ -21,10 +21,8 @@ import {
   type GraphFilterState,
 } from "@/lib/graph-filters"
 import { DEFAULT_LAYOUT_PRESET } from "@/lib/graph-layout"
-import { pickContrastTextColor } from "@/lib/visual-theme-palette"
 import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
-import type { HealthReport } from "@/lib/diagnostics/health-check"
-import type { RunEvent, RunEventLedger } from "@/lib/novel/pipeline"
+import type { RunEvent } from "@/lib/novel/pipeline"
 import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 import {
   WorkbenchRhythmPanel,
@@ -37,10 +35,6 @@ import {
   deriveGraphFilterComposition,
   selectVisibleRelationChips,
 } from "@/components/graph/graph-interactive-filter-panel"
-import {
-  DiagnosticsVisualCockpit,
-  deriveDiagnosticsVisualData,
-} from "./diagnostics-visual-cockpit"
 
 afterEach(() => cleanup())
 
@@ -51,49 +45,6 @@ function makeEvent(overrides: Partial<RunEvent> & { seq: number; kind: RunEvent[
     actor: "writer",
     evidenceRefs: [],
     ...overrides,
-  }
-}
-
-function makeSampleHealthReport(): HealthReport {
-  return {
-    checkedAt: "2026-12-10T12:00:00.000Z",
-    projectPath: "C:/books/demo",
-    overall: "degraded",
-    items: [
-      {
-        id: "fs",
-        status: "healthy",
-        objectName: "项目结构",
-        evidenceSource: "fs",
-        checkedAt: "2026-12-10T12:00:00.000Z",
-        userImpact: "完整",
-        suggestedAction: "无",
-        autoRecoverable: false,
-        recoveries: [],
-      },
-      {
-        id: "fts",
-        status: "degraded",
-        objectName: "全文索引",
-        evidenceSource: "fts",
-        checkedAt: "2026-12-10T12:00:00.000Z",
-        userImpact: "已回退扫描",
-        suggestedAction: "重建索引",
-        autoRecoverable: true,
-        recoveries: [],
-      },
-      {
-        id: "run",
-        status: "attention_required",
-        objectName: "写作会话",
-        evidenceSource: "status",
-        checkedAt: "2026-12-10T12:00:00.000Z",
-        userImpact: "需恢复",
-        suggestedAction: "继续会话",
-        autoRecoverable: true,
-        recoveries: [],
-      },
-    ],
   }
 }
 
@@ -520,160 +471,5 @@ describe("Workstream B: 剧情图谱交互筛选面板", () => {
     expect(findSpy).not.toHaveBeenCalled()
     expect(screen.getByTestId("graph-hidden-nodes-section").textContent).not.toContain("节点_199")
     expect(screen.getByTestId("graph-hidden-nodes-section").textContent).toContain("节点_399")
-  })
-})
-
-describe("Workstream C: 诊断与预算归因成本漏斗图", () => {
-  it("严格遵循 R-04 三态统计门控通过/失败，并按阶段/角色/模型正确聚合预算归因", () => {
-    const ledger: RunEventLedger = {
-      schemaVersion: "run-event-ledger/1.0",
-      events: [
-        makeEvent({
-          seq: 0,
-          kind: "retrieval",
-          actor: "system",
-          budgetCost: { tokens: 1200, calls: 1, wallclockMs: 420 },
-        }),
-        makeEvent({
-          seq: 1,
-          kind: "generate",
-          actor: "writer",
-          modelId: "claude-sonnet-4",
-          budgetCost: { tokens: 8500, calls: 1, wallclockMs: 4100 },
-        }),
-        makeEvent({
-          seq: 2,
-          kind: "gate-run",
-          actor: "critic",
-          modelId: "claude-haiku-4",
-          payload: { gate: "consistency", status: "fail", llmMediated: false },
-          budgetCost: { tokens: 1500, calls: 1, wallclockMs: 900 },
-        }),
-        makeEvent({
-          seq: 3,
-          kind: "retry",
-          actor: "reviser",
-          modelId: "claude-sonnet-4",
-          budgetCost: { tokens: 5200, calls: 1, wallclockMs: 2800 },
-        }),
-        makeEvent({
-          seq: 4,
-          kind: "gate-run",
-          actor: "critic",
-          modelId: "claude-haiku-4",
-          payload: { gate: "consistency", status: "pass", llmMediated: false },
-          budgetCost: { tokens: 1100, calls: 1, wallclockMs: 650 },
-        }),
-        makeEvent({
-          seq: 5,
-          kind: "accept",
-          actor: "user",
-        }),
-      ],
-    }
-
-    const report = makeSampleHealthReport()
-    const data = deriveDiagnosticsVisualData(report, ledger)
-
-    expect(data.health.total).toBe(3)
-    expect(data.health.healthy).toBe(1)
-    expect(data.health.healthyRatio).toBe(33)
-    expect(data.gateRunCount).toBe(2)
-    expect(data.gatePassCount).toBe(1)
-    expect(data.gateFailCount).toBe(1)
-    expect(data.retryCount).toBe(1)
-    expect(data.totalTokens).toBe(17500)
-    expect(data.totalCalls).toBe(5)
-    expect(data.byModel[0].key).toBe("claude-sonnet-4")
-    expect(data.byModel[0].tokens).toBe(13700)
-    expect(data.byActor[0].key).toBe("writer")
-
-    const ssrHtml = renderToStaticMarkup(<DiagnosticsVisualCockpit report={report} ledger={ledger} />)
-    expect(ssrHtml).toContain("diagnostics-visual-cockpit")
-    expect(ssrHtml).toContain("17,500")
-
-    render(<DiagnosticsVisualCockpit report={report} ledger={ledger} />)
-    fireEvent.click(screen.getByTestId("diagnostics-attribution-tab-model"))
-    expect(screen.getByText("claude-sonnet-4")).toBeTruthy()
-    fireEvent.click(screen.getByTestId("diagnostics-attribution-tab-actor"))
-    expect(screen.getByText("写手 Writer")).toBeTruthy()
-  })
-
-  it("账本为空时诚实展示零造数空态说明，空 budgetCost 过滤且对比度算法兼容亮暗主题", () => {
-    const report = makeSampleHealthReport()
-    render(<DiagnosticsVisualCockpit report={report} ledger={null} />)
-    expect(screen.getByTestId("diagnostics-budget-empty")).toBeTruthy()
-
-    // 暗色主题下浅灰填充 (#e5e5e5) 必须选用深色文字，亮色深赤褐 (#a84432) 选用浅色文字
-    expect(pickContrastTextColor("#e5e5e5")).toBe("#1c1917")
-    expect(pickContrastTextColor("#a84432")).toBe("#faf6ee")
-
-    // 空 budgetCost: {} 不应产出全 0 柱；仅 wallclockMs > 0 时按耗时归因
-    const emptyCostLedger: RunEventLedger = {
-      schemaVersion: "run-event-ledger/1.0",
-      events: [
-        makeEvent({ seq: 0, kind: "generate", actor: "writer", budgetCost: {} }),
-        makeEvent({ seq: 1, kind: "retrieval", actor: "system", budgetCost: { wallclockMs: 1200 } }),
-      ],
-    }
-    const derived = deriveDiagnosticsVisualData({ ...report, items: [] }, emptyCostLedger)
-    expect(derived.health.total).toBe(0)
-    expect(derived.byKind).toHaveLength(1)
-    expect(derived.byKind[0].key).toBe("retrieval")
-    expect(derived.byKind[0].sharePct).toBe(100)
-  })
-
-  it("REV2-030: DiagnosticsVisualCockpit 维度切换具备 WAI-ARIA tablist/tabpanel 配对与键盘导航", () => {
-    const report = makeSampleHealthReport()
-    const ledger: RunEventLedger = {
-      schemaVersion: "run-event-ledger/1.0",
-      events: [
-        makeEvent({
-          seq: 0,
-          kind: "generate",
-          actor: "writer",
-          modelId: "claude-sonnet-4",
-          budgetCost: { tokens: 1200, calls: 1, wallclockMs: 400 },
-        }),
-      ],
-    }
-
-    render(<DiagnosticsVisualCockpit report={report} ledger={ledger} />)
-
-    const tablist = screen.getByRole("tablist")
-    expect(tablist.getAttribute("aria-label")).toBeTruthy()
-    expect(tablist).toHaveAttribute("aria-orientation", "horizontal")
-
-    const kindTab = screen.getByTestId("diagnostics-attribution-tab-kind")
-    const actorTab = screen.getByTestId("diagnostics-attribution-tab-actor")
-    const modelTab = screen.getByTestId("diagnostics-attribution-tab-model")
-    const panel = screen.getByRole("tabpanel")
-
-    expect(kindTab).toHaveAttribute("aria-selected", "true")
-    expect(kindTab).toHaveAttribute("tabindex", "0")
-    expect(kindTab).toHaveAttribute("aria-controls", panel.id)
-    expect(panel).toHaveAttribute("aria-labelledby", kindTab.id)
-    expect(actorTab).toHaveAttribute("tabindex", "-1")
-    expect(actorTab).not.toHaveAttribute("aria-controls")
-
-    fireEvent.keyDown(kindTab, { key: "ArrowRight" })
-    expect(document.activeElement).toBe(actorTab)
-    expect(actorTab).toHaveAttribute("aria-selected", "true")
-    const actorPanel = screen.getByRole("tabpanel")
-    expect(actorTab).toHaveAttribute("aria-controls", actorPanel.id)
-    expect(actorPanel).toHaveAttribute("aria-labelledby", actorTab.id)
-
-    fireEvent.keyDown(actorTab, { key: "End" })
-    expect(document.activeElement).toBe(modelTab)
-    expect(modelTab).toHaveAttribute("aria-selected", "true")
-    expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument()
-
-    fireEvent.keyDown(modelTab, { key: "Home" })
-    expect(document.activeElement).toBe(kindTab)
-    expect(kindTab).toHaveAttribute("aria-selected", "true")
-
-    fireEvent.keyDown(kindTab, { key: "ArrowLeft" })
-    expect(document.activeElement).toBe(modelTab)
-    expect(modelTab).toHaveAttribute("aria-selected", "true")
   })
 })

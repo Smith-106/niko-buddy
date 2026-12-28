@@ -101,7 +101,7 @@ describe("ACP Steward-to-MCP helpers & receipt linkage", () => {
       source: "navigate",
       domain: "ui",
       action: "open_view",
-      view: "sceneBeats",
+      view: "wiki",
       timestamp: 123,
     })
 
@@ -154,7 +154,7 @@ describe("ACP Steward-to-MCP helpers & receipt linkage", () => {
     })
     expect(screen.getByTestId("acp-steward-receipt-strip")).toBeTruthy()
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(setActiveViewSpy).toHaveBeenCalledWith("sceneBeats")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("wiki")
 
     // Reviewer slot must never show write/navigation receipt banners
     rerender(<AcpStewardReceiptStrip activeSlot="reviewer" t={mockT} />)

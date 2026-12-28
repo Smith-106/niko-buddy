@@ -126,24 +126,13 @@ describe("steward-bridge full branch coverage", () => {
     ).rejects.toThrow("exports/ 沙箱目录内")
   })
 
-  it("handles read_source truncation, market_radar filtering, export normalization, and output parsing", async () => {
+  it("handles read_source truncation, export normalization, and output parsing", async () => {
     const receivedArgs: Record<string, unknown>[] = []
     const createTools = () => [
       makeTool("world_studio", async (args) => {
         receivedArgs.push(args)
         return JSON.stringify({ ok: true, content: "A".repeat(400) })
       }),
-      makeTool("research_creative_studio", async () =>
-        JSON.stringify({
-          ok: true,
-          signals: [
-            { title: "Xianxia Cultivation", tag: "fantasy" },
-            { title: "Cyberpunk Noir", tag: "scifi" },
-            "raw xianxia signal",
-            null,
-          ],
-        }),
-      ),
       makeTool("maintenance_ops_studio", async (args) => {
         receivedArgs.push(args)
         if (args.action === "run_diagnostics") {
@@ -163,23 +152,6 @@ describe("steward-bridge full branch coverage", () => {
     expect(readOut.truncated).toBe(true)
     expect((readOut.content as string).length).toBe(200)
     expect(receivedArgs[0]).toEqual({ action: "read_source_file", filePath: "sources/notes.md" })
-
-    const radarOut = (await runStewardBridgeRequest(
-      "steward-creative-read",
-      "/book",
-      { action: "inspect_market_radar", query: "xianxia", genre: "fantasy", limit: 1 },
-      { createStewardTools: createTools },
-    )) as Record<string, unknown>
-    expect(radarOut.totalSignalCount).toBe(4)
-    expect(radarOut.signalCount).toBe(1)
-
-    const radarRaw = (await runStewardBridgeRequest(
-      "steward-creative-read",
-      "/book",
-      { action: "inspect_market_radar" },
-      { createStewardTools: createTools },
-    )) as Record<string, unknown>
-    expect((radarRaw.signals as unknown[]).length).toBe(4)
 
     const exportOut = (await runStewardBridgeRequest(
       "steward-ops-write",

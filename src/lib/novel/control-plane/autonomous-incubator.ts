@@ -65,6 +65,7 @@ import {
   saveDirectorPersisted,
   type DirectorIdeaInput,
 } from "../planning/director-pipeline-store"
+import { assertLegacyAgentOsOptIn } from "../pipeline/legacy-agent-os-gate"
 
 export interface IncubatorPlannedFile {
   path: string
@@ -111,6 +112,8 @@ export interface NovelIncubatorOptions {
   confirmFormalWrite?: boolean
   /** 严格确认闸门：开启后若未显式传入 `confirmFormalWrite: true` 则 fail-closed 拒绝直写正式层。 */
   enforceFormalWriteConfirmation?: boolean
+  /** 被动/自动触发闸门：开启后要求 `novelConfig.enableLegacyAgentOs === true`，否则 fail-closed 拒绝。 */
+  requireLegacyAgentOsOptIn?: boolean
   /** 进度回调 */
   onProgress?: (info: { stage: string; current: number; total: number; message: string }) => void
   signal?: AbortSignal
@@ -1058,6 +1061,10 @@ export async function runAutonomousNovelIncubator(
     signal,
   } = options
 
+  if (options.requireLegacyAgentOsOptIn === true) {
+    assertLegacyAgentOsOptIn("autonomous_incubator", options.novelConfig, "runAutonomousNovelIncubator")
+  }
+
   if (enforceFormalWriteConfirmation && confirmFormalWrite !== true) {
     throw new Error(
       "[incubator] Draft-first 安全边界：正式写入骨架目录前必须获人工显式确认（confirmFormalWrite: true）",
@@ -1154,6 +1161,10 @@ export async function runEndToEndAutonomousNovelProduction(
 }> {
   const { autoStartCruise = false, cruiseChapterCount = 3, ...incubatorOptions } = options
 
+  if (autoStartCruise && options.requireLegacyAgentOsOptIn === true) {
+    assertLegacyAgentOsOptIn("campaign_runner", options.novelConfig, "runEndToEndAutonomousNovelProduction:autoStartCruise")
+  }
+
   // 步骤 1：全自动孵化冷启动
   const incubation = await runAutonomousNovelIncubator(incubatorOptions)
 
@@ -1167,6 +1178,7 @@ export async function runEndToEndAutonomousNovelProduction(
       llmConfig: options.llmConfig,
       novelConfig: options.novelConfig || DEFAULT_NOVEL_CONFIG,
       cruiseMode: false,
+      ...(options.requireLegacyAgentOsOptIn ? { requireLegacyAgentOsOptIn: true } : {}),
       incubationSkeletons: incubation.unpackedSkeletons.createdSkeletons,
       onProgress: options.onProgress,
       signal: options.signal,

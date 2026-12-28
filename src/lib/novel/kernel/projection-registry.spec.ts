@@ -51,10 +51,13 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import {
+  CANONICAL_PROJECTION_DOMAINS,
   PROJECTION_CATEGORIES,
   PROJECTION_REGISTRY,
+  PROJECTION_TO_DOMAIN_MAP,
   assertProjectionRegistryComplete,
   foldStoreRegistryEntries,
+  getProjectionDomain,
   isAutoRebuildableProjection,
   rebuildableRegistryEntries,
   registerProjections,
@@ -190,11 +193,19 @@ beforeEach(() => {
 })
 
 describe("P2-IMP-14 注册表三方键集等值（CI fail-loud）", () => {
-  it("注册表键集 == PROJECTION_CATEGORIES 键集（双向等值，assertProjectionRegistryComplete 不抛）", () => {
+  it("注册表键集 == PROJECTION_CATEGORIES 键集 == PROJECTION_TO_DOMAIN_MAP 键集（三方等值，assertProjectionRegistryComplete 不抛）", () => {
     expect(() => assertProjectionRegistryComplete()).not.toThrow()
     const registryKeys = new Set(Object.keys(PROJECTION_REGISTRY))
     const categoryKeys = new Set(Object.keys(PROJECTION_CATEGORIES))
+    const domainMapKeys = new Set(Object.keys(PROJECTION_TO_DOMAIN_MAP))
     expect([...categoryKeys].sort()).toEqual([...registryKeys].sort())
+    expect([...domainMapKeys].sort()).toEqual([...registryKeys].sort())
+    const domains = new Set(
+      (Object.keys(PROJECTION_TO_DOMAIN_MAP) as Array<keyof typeof PROJECTION_TO_DOMAIN_MAP>).map(
+        (id) => getProjectionDomain(id),
+      ),
+    )
+    expect([...domains].sort()).toEqual([...CANONICAL_PROJECTION_DOMAINS].sort())
   })
 
   it("runProjection 实际调用 id 集 ⊆ 注册表键集（字面调用点扫描 + 注册表遍历循环结构）", () => {

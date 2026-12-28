@@ -90,35 +90,35 @@ describe("setActiveView 草稿守卫", () => {
     setConfirmDialogHandler(() => false)
   }
 
-  it("skillLibrary 有未存草稿且用户取消 → 停留原视图", async () => {
-    reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
+  it("settings (skillLibrary) 有未存草稿且用户取消 → 停留原视图", async () => {
+    reset({ activeView: "settings", skillLibraryDraftDirty: true })
     denyDiscard()
     state().setActiveView("wiki")
     await Promise.resolve()
     await Promise.resolve()
-    expect(state().activeView).toBe("skillLibrary")
+    expect(state().activeView).toBe("settings")
     expect(state().skillLibraryDraftDirty).toBe(true)
   })
 
-  it("skillLibrary 有未存草稿且用户确认 → 切换并清 dirty", async () => {
-    reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
+  it("settings (skillLibrary) 有未存草稿且用户确认 → 切换并清 dirty", async () => {
+    reset({ activeView: "settings", skillLibraryDraftDirty: true })
     setConfirmDialogHandler(() => true)
     state().setActiveView("wiki")
     await vi.waitFor(() => expect(state().activeView).toBe("wiki"))
     expect(state().skillLibraryDraftDirty).toBe(false)
   })
 
-  it("writingSkillLibrary 有未存草稿且用户取消 → 停留原视图", async () => {
-    reset({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
+  it("settings (writingSkillLibrary) 有未存草稿且用户取消 → 停留原视图", async () => {
+    reset({ activeView: "settings", writingSkillLibraryDraftDirty: true })
     denyDiscard()
     state().setActiveView("wiki")
     await Promise.resolve()
     await Promise.resolve()
-    expect(state().activeView).toBe("writingSkillLibrary")
+    expect(state().activeView).toBe("settings")
   })
 
-  it("writingSkillLibrary 确认后切换并清 dirty", async () => {
-    reset({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
+  it("settings (writingSkillLibrary) 确认后切换并清 dirty", async () => {
+    reset({ activeView: "settings", writingSkillLibraryDraftDirty: true })
     setConfirmDialogHandler(() => true)
     state().setActiveView("search")
     await vi.waitFor(() => expect(state().activeView).toBe("search"))
@@ -130,9 +130,9 @@ describe("setActiveView 草稿守卫", () => {
     setConfirmDialogHandler(() => new Promise<boolean>((resolve) => {
       resolvePending = resolve
     }))
-    reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
+    reset({ activeView: "settings", skillLibraryDraftDirty: true })
     state().setActiveView("wiki")
-    expect(state().activeView).toBe("skillLibrary")
+    expect(state().activeView).toBe("settings")
 
     state().setSkillLibraryDraftDirty(false)
     state().setActiveView("search")
@@ -144,11 +144,11 @@ describe("setActiveView 草稿守卫", () => {
     expect(state().activeView).toBe("search")
   })
 
-  it("无 dirty 时直接切换；切入 skillLibrary 保留其 dirty", () => {
+  it("无 dirty 时直接切换；切入 settings 保留其 dirty", () => {
     state().setActiveView("search")
     expect(state().activeView).toBe("search")
     reset({ skillLibraryDraftDirty: true })
-    state().setActiveView("skillLibrary")
+    state().setActiveView("settings")
     expect(state().skillLibraryDraftDirty).toBe(true)
   })
 })
@@ -366,7 +366,7 @@ describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设
       selectedSoulTab: "project",
     })
     setConfirmDialogHandler(() => false)
-    state().navigateWithReturn("worldLibrary", {
+    state().navigateWithReturn("canonEditor", {
       label: "返回设置",
       worldLibraryTarget: { sectionId: "validation" },
       soulTab: "workstation",
@@ -383,12 +383,12 @@ describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设
 
     // 用户确认后原子切换并写入全部上下文
     setConfirmDialogHandler(() => true)
-    state().navigateWithReturn("worldLibrary", {
+    state().navigateWithReturn("canonEditor", {
       label: "返回设置",
       worldLibraryTarget: { sectionId: "validation" },
       soulTab: "workstation",
     })
-    await vi.waitFor(() => expect(state().activeView).toBe("worldLibrary"))
+    await vi.waitFor(() => expect(state().activeView).toBe("canonEditor"))
     expect(state().settingsDraftDirty).toBe(false)
     expect(state().returnContext).toEqual({
       view: "settings",
@@ -424,7 +424,7 @@ describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设
 
   it("REV2-042: openBookOptimization 尊重草稿守卫，取消时清未消费 preset 且不跳转，确认后原子生效", async () => {
     reset({
-      activeView: "skillLibrary",
+      activeView: "settings",
       skillLibraryDraftDirty: true,
       selectedReviewDimension: "thrill",
       pendingBookOptimizationPreset: "legacy_polish",
@@ -435,7 +435,7 @@ describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(state().activeView).toBe("skillLibrary")
+    expect(state().activeView).toBe("settings")
     expect(state().skillLibraryDraftDirty).toBe(true)
     expect(state().selectedReviewDimension).toBe("thrill")
     expect(state().pendingBookOptimizationPreset).toBeNull()

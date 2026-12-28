@@ -662,7 +662,7 @@ function WorkspaceChapterDock(props: {
   selectedFile: string | null
   foreshadowOverdue: { critical: number; warning: number } | null
   setSelectedFile: (path: string | null) => void
-  setActiveView: (view: "wiki" | "sources" | "lint" | "mainControl" | "settings" | "antigravityAcp") => void
+  setActiveView: (view: "wiki" | "sources" | "reviewCenter" | "settings" | "antigravityAcp") => void
   onAdoptedPath: (path: string) => void
   onGenerateDraft: () => void
   onOpenGateRerun: () => void
@@ -732,7 +732,7 @@ function WorkspaceChapterDock(props: {
           {deskTab === "drafts" ? (
             <ChapterDraftDock
               projectPath={props.projectPath} selectedFile={props.selectedFile} alerts={foreshadowOverdue}
-              onAdopted={props.onAdoptedPath} onGenerateDraft={props.onGenerateDraft} onOpenMemory={() => props.setActiveView("lint")}
+              onAdopted={props.onAdoptedPath} onGenerateDraft={props.onGenerateDraft} onOpenMemory={() => props.setActiveView("reviewCenter")}
               onOpenGateRerun={props.onOpenGateRerun} onOpenExtractSettings={props.onOpenExtractSettings} onOpenSnapshotIngest={props.onOpenSnapshotIngest}
               onRunInlineGenerate={props.onRunInlineGenerate} onRunInlineGateReview={props.onRunInlineGateReview}
               pendingApprovals={props.pendingApprovals} busyApprovalCallId={props.busyApprovalCallId}
@@ -1040,12 +1040,12 @@ export function WritingWorkspace() {
     onReloadDrafts: handleReloadDrafts, onChapterAdopted: handleChapterAdopted, onResetProjectUi: handleResetProjectUi,
   })
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
-  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : ""), projectPath); setActiveView("mainControl") }, [getCurrentChapterTitle, projectPath, selectedFile, setActiveView])
-  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("mainControl") }, [projectPath, setActiveView])
+  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : ""), projectPath); setActiveView("antigravityAcp") }, [getCurrentChapterTitle, projectPath, selectedFile, setActiveView])
+  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("antigravityAcp") }, [projectPath, setActiveView])
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
   const handleCloseStoryboard = useCallback(() => { setStoryboardOpen(false) }, [])
-  const handleOpenExportCenter = useCallback(() => { setActiveView("exportCenter") }, [setActiveView])
+  const handleOpenExportCenter = useCallback(() => { setActiveView("backupExport") }, [setActiveView])
   const handleOpenCampaign = useCallback(() => { setCampaignOpen(true) }, [])
   const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
   const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])

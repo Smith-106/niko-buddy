@@ -294,7 +294,7 @@ describe("WorkbenchView 三模式切换、创作者工具箱与诚实空态", ()
   it("7 步进度条与创作者工具箱点击可直达对应视图与角色工作台", () => {
     render(<WorkbenchView />)
     fireEvent.click(screen.getByTestId("workbench-step-world"))
-    expect(setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(setActiveView).toHaveBeenCalledWith("canonEditor")
 
     fireEvent.click(screen.getByTestId("workbench-step-characters"))
     expect(navigateWithReturn).toHaveBeenCalledWith("soul", { soulTab: "workstation" })
@@ -306,7 +306,7 @@ describe("WorkbenchView 三模式切换、创作者工具箱与诚实空态", ()
     expect(setActiveView).toHaveBeenCalledWith("foreshadowingMap")
 
     fireEvent.click(screen.getByTestId("workbench-craft-styleEngine"))
-    expect(setActiveView).toHaveBeenCalledWith("styleEngine")
+    expect(setActiveView).toHaveBeenCalledWith("bookAnalysis")
   })
 
   it("图谱分镜模式与 Agent 主控模式卡片点击正确触发视图切换与整书优化模式", () => {
@@ -336,7 +336,7 @@ describe("WorkbenchView 三模式切换、创作者工具箱与诚实空态", ()
     fireEvent.click(screen.getByTestId("workbench-empty-director"))
     expect(setActiveView).toHaveBeenCalledWith("director")
     fireEvent.click(screen.getByTestId("workbench-empty-bookshelf"))
-    expect(setActiveView).toHaveBeenCalledWith("bookshelf")
+    expect(setActiveView).toHaveBeenCalledWith("sources")
     fireEvent.click(screen.getByTestId("workbench-empty-dismantle"))
     expect(setActiveView).toHaveBeenCalledWith("bookAnalysis")
   })

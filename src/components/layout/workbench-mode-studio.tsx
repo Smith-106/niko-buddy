@@ -157,7 +157,7 @@ export function WorkbenchNoProjectHero({ onOpenView }: { onOpenView: (view: NavV
           <button
             type="button"
             data-testid="workbench-empty-bookshelf"
-            onClick={() => onOpenView("bookshelf")}
+            onClick={() => onOpenView("sources")}
             className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <BookMarked className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -318,14 +318,14 @@ function buildCraftToolGroups(
           titleKey: "wb.craft.storylineStudio",
           descKey: "wb.craft.storylineStudioDesc",
           icon: GitBranch,
-          onClick: () => onOpenView("storylineStudio"),
+          onClick: () => onOpenView("foreshadowingMap"),
         },
         {
           id: "storyChronicle",
           titleKey: "wb.craft.storyChronicle",
           descKey: "wb.craft.storyChronicleDesc",
           icon: Clock,
-          onClick: () => onOpenView("storyChronicle"),
+          onClick: () => onOpenView("stateLedger"),
         },
         {
           id: "characterStudio",
@@ -347,7 +347,7 @@ function buildCraftToolGroups(
           titleKey: "wb.craft.sceneBeats",
           descKey: "wb.craft.sceneBeatsDesc",
           icon: ListTree,
-          onClick: () => onOpenView("sceneBeats"),
+          onClick: () => onOpenView("wiki"),
         },
         {
           id: "canonEditor",
@@ -376,21 +376,21 @@ function buildCraftToolGroups(
           titleKey: "wb.craft.revisionImpact",
           descKey: "wb.craft.revisionImpactDesc",
           icon: Activity,
-          onClick: () => onOpenView("revisionImpact"),
+          onClick: () => onOpenView("reviewCenter"),
         },
         {
           id: "followUpCenter",
           titleKey: "wb.craft.followUpDrafts",
           descKey: "wb.craft.followUpDraftsDesc",
           icon: ListChecks,
-          onClick: () => onOpenView("followUpCenter"),
+          onClick: () => onOpenView("reviewCenter"),
         },
         {
           id: "styleEngine",
           titleKey: "wb.craft.styleDeAi",
           descKey: "wb.craft.styleDeAiDesc",
           icon: SlidersHorizontal,
-          onClick: () => onOpenView("styleEngine"),
+          onClick: () => onOpenView("bookAnalysis"),
         },
       ],
     },
@@ -410,14 +410,14 @@ function buildCraftToolGroups(
           titleKey: "wb.craft.knowledgeResearch",
           descKey: "wb.craft.knowledgeResearchDesc",
           icon: BookOpen,
-          onClick: () => onOpenView("knowledgeLibrary"),
+          onClick: () => onOpenView("sources"),
         },
         {
           id: "storySimulation",
           titleKey: "wb.craft.storySimulation",
           descKey: "wb.craft.storySimulationDesc",
           icon: Compass,
-          onClick: () => onOpenView("storySimulation"),
+          onClick: () => onOpenView("director"),
         },
       ],
     },
@@ -514,7 +514,7 @@ function buildCanvasStudioCards(
     },
     {
       id: "worldLibrary",
-      view: "worldLibrary",
+      view: "canonEditor",
       icon: Globe2,
       titleKey: "wb.canvasMode.worldTitle",
       descKey: "wb.canvasMode.worldDesc",
@@ -522,7 +522,7 @@ function buildCanvasStudioCards(
     },
     {
       id: "sceneBeats",
-      view: "sceneBeats",
+      view: "wiki",
       icon: ListTree,
       titleKey: "wb.canvasMode.sceneBeatsTitle",
       descKey: "wb.canvasMode.sceneBeatsDesc",
@@ -546,7 +546,7 @@ function buildCanvasStudioCards(
     },
     {
       id: "statusDashboard",
-      view: "statusDashboard",
+      view: "foreshadowingMap",
       icon: Gauge,
       titleKey: "wb.canvasMode.timelineTitle",
       descKey: "wb.canvasMode.timelineDesc",
@@ -554,21 +554,21 @@ function buildCanvasStudioCards(
     },
     {
       id: "revisionImpact",
-      view: "revisionImpact",
+      view: "reviewCenter",
       icon: Activity,
       titleKey: "wb.canvasMode.revisionImpactTitle",
       descKey: "wb.canvasMode.revisionImpactDesc",
     },
     {
       id: "storylineStudio",
-      view: "storylineStudio",
+      view: "foreshadowingMap",
       icon: GitBranch,
       titleKey: "wb.canvasMode.storylineTitle",
       descKey: "wb.canvasMode.storylineDesc",
     },
     {
       id: "storyChronicle",
-      view: "storyChronicle",
+      view: "stateLedger",
       icon: Clock,
       titleKey: "wb.canvasMode.chronicleTitle",
       descKey: "wb.canvasMode.chronicleDesc",
@@ -727,7 +727,7 @@ export function WorkbenchAgentModePanel({
       titleKey: "wb.agentMode.mainControlTitle",
       descKey: "wb.agentMode.mainControlDesc",
       primary: true,
-      onClick: () => onOpenView("mainControl"),
+      onClick: () => onOpenView("antigravityAcp"),
     },
     {
       id: "director",
@@ -755,7 +755,7 @@ export function WorkbenchAgentModePanel({
       icon: PenTool,
       titleKey: "wb.agentMode.creativeHubTitle",
       descKey: "wb.agentMode.creativeHubDesc",
-      onClick: () => onOpenView("creativeHub"),
+      onClick: () => onOpenView("wiki"),
     },
     {
       id: "antigravityAcp",

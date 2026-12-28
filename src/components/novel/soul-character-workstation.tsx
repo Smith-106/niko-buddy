@@ -263,7 +263,7 @@ export function SoulCharacterWorkstation() {
 
   const handleJumpToWorldLibrary = useCallback(() => {
     flushDraftPersist()
-    navigateWithReturn?.("worldLibrary", { worldLibraryTarget: { sectionId: "people-relations" } })
+    navigateWithReturn?.("canonEditor", { worldLibraryTarget: { sectionId: "people-relations" } })
   }, [flushDraftPersist, navigateWithReturn])
 
   const handleJumpToReview = useCallback(() => {

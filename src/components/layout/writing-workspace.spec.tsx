@@ -861,7 +861,7 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     const exportBtn = screen.getByTestId("workspace-tools-toggle-manuscript")
     expect(exportBtn).not.toHaveAttribute("aria-pressed")
     fireEvent.click(exportBtn)
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("exportCenter")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("backupExport")
     expect(screen.queryByTestId("manuscript-export-section")).toBeNull()
     expect(screen.getByTestId("chat-panel")).toBeTruthy()
   })
@@ -897,7 +897,7 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     expect(screen.getByTestId("workspace-tools-target").textContent).not.toContain("本地快照")
   })
 
-  it("生成本章草稿：预填主控目标并跳主控", async () => {
+  it("生成本章草稿：预填主控目标并跳 AI 助手", async () => {
     mocks.wikiState.project = { path: "C:/novels/demo" }
     mocks.wikiState.selectedFile = "C:/novels/demo/正文/第01章.md"
     mocks.wikiState.fileContent = "# 第一章 起点\n\n正文。"
@@ -905,7 +905,7 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     setActiveView.mockClear()
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-generate-draft"))
-    expect(setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
 
   it("长程战役调度按钮打开战役对话框", async () => {
@@ -1142,7 +1142,7 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     view.unmount()
   })
 
-  it("草稿抽屉 onGenerateDraft 走主控，onOpenMemory 走 lint", async () => {
+  it("草稿抽屉 onGenerateDraft 走 AI 助手，onOpenMemory 走 reviewCenter", async () => {
     novelMocks.loadForeshadowingTracker.mockResolvedValue({
       lastUpdated: "2026-01-01T00:00:00.000Z",
       items: [],
@@ -1156,9 +1156,9 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
     expect(await screen.findByTestId("chapter-draft-dock")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("draft-mock-generate"))
-    expect(setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
     fireEvent.click(screen.getByTestId("draft-mock-memory"))
-    expect(setActiveView).toHaveBeenCalledWith("lint")
+    expect(setActiveView).toHaveBeenCalledWith("reviewCenter")
   })
 })
 
@@ -1234,13 +1234,13 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
     expect(text).not.toContain(stale)
   })
 
-  it("无选中文件时生成本章草稿：空目标仍跳主控（L145 selectedFile falsy）", async () => {
+  it("无选中文件时生成本章草稿：空目标仍跳 AI 助手（L145 selectedFile falsy）", async () => {
     mocks.wikiState.project = { path: "C:/novels/demo" }
     const setActiveView = mocks.wikiState.setActiveView as unknown as ReturnType<typeof vi.fn>
     setActiveView.mockClear()
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-generate-draft"))
-    expect(setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
 
   it("终稿已落盘态：仅终稿章节显示已落盘标签，非终稿章不误显，且 dataVersion 变化会刷新 mtime", async () => {
@@ -1307,7 +1307,7 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
     })
   })
 
-  it("工具面板开关：PDF 二次点击关闭；导出书稿直跳独立 ExportCenterView", async () => {
+  it("工具面板开关：PDF 二次点击关闭；导出书稿直跳备份与导出视图", async () => {
     mocks.wikiState.project = { path: "C:/novels/demo" }
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
@@ -1317,7 +1317,7 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
     const exportBtn = screen.getByTestId("workspace-tools-toggle-manuscript")
     expect(exportBtn).not.toHaveAttribute("aria-pressed")
     fireEvent.click(exportBtn)
-    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("exportCenter")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("backupExport")
     expect(screen.queryByTestId("manuscript-export-section")).not.toBeInTheDocument()
   })
 
@@ -1375,7 +1375,7 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
 })
 
 describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清理", () => {
-  it("U-5：草稿抽屉 onOpenGateRerun 写入 live 页签交接并切主控", async () => {
+  it("U-5：草稿抽屉 onOpenGateRerun 写入 live 页签交接并切 AI 助手", async () => {
     novelMocks.loadForeshadowingTracker.mockResolvedValue({
       lastUpdated: "2026-01-01T00:00:00.000Z",
       items: [],
@@ -1388,7 +1388,7 @@ describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清
     expect(await screen.findByTestId("chapter-draft-dock")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("draft-mock-gate-rerun"))
     expect(peekMainControlTabHandoff("C:/novels/demo")).toBe("live")
-    expect(setActiveView).toHaveBeenCalledWith("mainControl")
+    expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
   })
 
   it("S3-PR2：右 Dock 原地生成与原地门控复核不切离写作台，透传 AbortSignal 且按 drafts 长度区分成败", async () => {

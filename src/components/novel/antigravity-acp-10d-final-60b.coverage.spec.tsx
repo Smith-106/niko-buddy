@@ -1055,8 +1055,8 @@ describe("10D final branch ratchet closure (handoff, actions, permission, store,
       }
     }
     expect(setActiveViewSpy).toHaveBeenCalledWith("soul")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("antiAiRules")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("genreLibrary")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("reviewCenter")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("director")
 
     // Also cover planning & world tool jump branches
     cleanup()
@@ -1087,12 +1087,11 @@ describe("10D final branch ratchet closure (handoff, actions, permission, store,
         fireEvent.click(nextBtn)
       }
     }
-    expect(setActiveViewSpy).toHaveBeenCalledWith("storylineStudio")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("storyChronicle")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("foreshadowingMap")
     expect(setActiveViewSpy).toHaveBeenCalledWith("stateLedger")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("sceneBeats")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("worldLibrary")
-    expect(setActiveViewSpy).toHaveBeenCalledWith("workbench")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("wiki")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("canonEditor")
+    expect(setActiveViewSpy).toHaveBeenCalledWith("backupExport")
   })
 
   it("covers antigravity-acp-store-helpers remaining 14 branches", () => {

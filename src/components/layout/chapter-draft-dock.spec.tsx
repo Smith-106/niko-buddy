@@ -613,7 +613,7 @@ describe("ChapterDraftDock A01 门禁", () => {
 
   it("R2-U02 / BLOCKING-3：展示 5 态门控徽章、预览正文、覆盖对比、截断稿去编辑器修订与 discardChapterDraft 丢弃", async () => {
     const { useWikiStore } = await import("@/stores/wiki-store")
-    useWikiStore.setState({ selectedFile: null, activeView: "mainControl" })
+    useWikiStore.setState({ selectedFile: null, activeView: "antigravityAcp" })
 
     const partialDraft: ChapterDraft = { ...draft, id: "d_partial", partial: true, content: "半截正文" }
     const discardedDraft: ChapterDraft = { ...draft, id: "d_failed", status: "failed", content: "已废弃" }

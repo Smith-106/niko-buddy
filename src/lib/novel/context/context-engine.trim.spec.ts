@@ -315,7 +315,7 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
     expect(new Set(out.trimmedFields ?? []).size).toBe((out.trimmedFields ?? []).length)
   })
 
-  it("L2 lightTrim：按 dropOrder（含 marketRadar）压缩可丢段，保留高优段与 canonRules", () => {
+  it("L2 lightTrim：按 dropOrder 压缩可丢段，保留高优段与 canonRules", () => {
     const canonRules = "正史规则：不可违背宗门铁律。".repeat(220)
     const pack = {
       task: "写第12章",
@@ -325,7 +325,6 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
       graphSearchResults: "图".repeat(2000),
       searchResults: "索".repeat(2000),
       relatedChapters: "联".repeat(2000),
-      marketRadar: "市".repeat(2000),
       characterStates: "人".repeat(2000),
       soulDoc: "魂".repeat(2000),
       recentChapterContents: [],
@@ -337,13 +336,11 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
     expect(out.pack.task).toBe("写第12章")
     expect(out.pack.outline).toBe("大纲锚点")
     expect(out.pack.mustAvoid).toBe("禁止现代词汇")
-    // dropOrder 低优段（图谱/检索/关联/marketRadar）被 lightTrim 缩减至 ~1/3，高优 soulDoc 完整保留
+    // dropOrder 低优段（图谱/检索/关联）被 lightTrim 缩减至 ~1/3，高优 soulDoc 完整保留
     expect((out.pack.graphSearchResults as string).length).toBeLessThan(1000)
-    expect((out.pack.marketRadar as string).length).toBeLessThan(1000)
     expect((out.pack.soulDoc as string).length).toBe(2000)
     const labels = out.trimmedFields ?? []
     expect(labels.indexOf("关联章节")).toBeGreaterThanOrEqual(0)
-    expect(labels.indexOf("关联章节")).toBeLessThan(labels.indexOf("市场雷达"))
     expect(out.finalChars).toBe(JSON.stringify(out.pack).length)
   })
 
@@ -424,7 +421,6 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
     expect(out.pack.formerFacts).toEqual(pack.formerFacts)
     // 可压缩段（含字符串与章节正文数组）在 L4 被彻底清空为类型安全空值（"" / []），绝不置 undefined
     expect(out.pack.searchResults).toBe("")
-    expect(out.pack.marketRadar).toBe("")
     expect(out.pack.soulDoc).toBe("")
     expect(out.pack.recentChapterContents).toEqual([])
     expect(out.prompt).toBe("写第200章")
@@ -444,7 +440,6 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
         task: "写第15章",
         canonRules: "正史规则。".repeat(500),
         searchResults: "索".repeat(3000),
-        marketRadar: "市".repeat(3000),
         recentChapterContents: [],
         recentSummaries: [],
       }) as unknown as ContextPack
@@ -456,7 +451,6 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
 
     const skippedOut = trimContextPack(makePack(), 500, { breaker })
     expect(skippedOut.pack.searchResults).toHaveLength(2000)
-    expect(skippedOut.pack.marketRadar).toHaveLength(2000)
     expect(skippedOut.pack.canonRules).toBe("正史规则。".repeat(500))
   })
 

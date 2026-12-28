@@ -1,11 +1,11 @@
-import { BookOpen, ExternalLink } from "lucide-react"
+import { BookOpen } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Button } from "@/components/ui/button"
-import { useWikiStore } from "@/stores/wiki-store"
+import { UnifiedSkillLibraryView } from "@/components/skill-library/unified-skill-library-view"
+import { UnifiedSkillLibrarySidebarPanel } from "@/components/skill-library/unified-skill-library-sidebar-panel"
 
 /**
- * 技能库设置入口卡片：直达统一技能库（UnifiedSkillLibraryView），
- * 消除旧只读 3 卡片硬编码占位与失真文案。
+ * 技能库设置分区：直接内嵌统一技能库（侧栏筛选 + 主编辑器），
+ * Epic #100 Tier 2.3 收编后用户零功能损失，无需跳转独立顶层视图。
  */
 export function SkillLibrarySection() {
   const { t } = useTranslation()
@@ -19,31 +19,28 @@ export function SkillLibrarySection() {
       aria-label={title}
       data-testid="skill-library-section"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-card p-4">
-        <div className="flex items-start gap-3">
-          <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold">{title}</h2>
-            <p className="text-sm text-muted-foreground">
-              {t("settings.sections.skillLibrary.description", {
-                defaultValue:
-                  "Browse, toggle, and customize built-in and custom de-AI, writing, and soul skills in the unified Skill Library.",
-              })}
-            </p>
-          </div>
+      <div className="flex items-start gap-3 rounded-lg border bg-card p-4">
+        <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold">{title}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t("settings.sections.skillLibrary.description", {
+              defaultValue:
+                "Browse, toggle, and customize built-in and custom de-AI, writing, and soul skills in the unified Skill Library.",
+            })}
+          </p>
         </div>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          data-testid="skill-library-open-unified"
-          onClick={() => useWikiStore.getState().setActiveView("skillLibrary")}
-        >
-          <ExternalLink className="h-4 w-4" />
-          {t("settings.sections.skillLibrary.openUnifiedBtn", {
-            defaultValue: "Open Skill Library",
-          })}
-        </Button>
+      </div>
+      <div
+        data-testid="skill-library-embedded-workspace"
+        className="flex h-[680px] min-h-[520px] overflow-hidden rounded-lg border bg-card"
+      >
+        <div className="w-64 shrink-0 overflow-hidden border-r">
+          <UnifiedSkillLibrarySidebarPanel />
+        </div>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <UnifiedSkillLibraryView />
+        </div>
       </div>
     </section>
   )

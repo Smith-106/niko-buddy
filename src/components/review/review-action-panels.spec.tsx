@@ -126,7 +126,7 @@ describe("NovelReviewResultsSection", () => {
     )
 
     fireEvent.click(screen.getByTestId("review-finding-open-world"))
-    expect(mockNavigate).toHaveBeenCalledWith("worldLibrary", { worldLibraryTarget: { sectionId: "validation" } })
+    expect(mockNavigate).toHaveBeenCalledWith("canonEditor", { worldLibraryTarget: { sectionId: "validation" } })
     fireEvent.click(screen.getByTestId("review-finding-open-workstation"))
     expect(mockNavigate).toHaveBeenCalledWith("soul", { soulTab: "workstation" })
 

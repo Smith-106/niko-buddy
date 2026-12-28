@@ -44,28 +44,10 @@ import {
 } from "./antigravity-acp-review-scorecard"
 import { AcpExternalMcpBridgeCard } from "./antigravity-acp-ops-sections"
 import { AcpStewardReceiptStrip } from "./antigravity-acp-steward-strip"
-import { MainControlZeroKeyStewardBar } from "./main-control-zero-key-steward-bar"
-import { STEWARD_NAVIGATE_EVENT, runStewardBridgeRequest } from "@/lib/mcp/steward-bridge"
-import { runMechanicalGateForMcp } from "@/lib/mcp/mechanical-gate"
+import { STEWARD_NAVIGATE_EVENT } from "@/lib/mcp/steward-bridge"
 import { listChapterDrafts } from "@/lib/novel/chapter"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
-
-vi.mock("@/lib/mcp/steward-bridge", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mcp/steward-bridge")>()
-  return {
-    ...actual,
-    runStewardBridgeRequest: vi.fn(),
-  }
-})
-
-vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mcp/mechanical-gate")>()
-  return {
-    ...actual,
-    runMechanicalGateForMcp: vi.fn(),
-  }
-})
 
 vi.mock("@/lib/novel/chapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
@@ -108,13 +90,13 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
       "utf8",
     )
 
-    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(149)
-    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(124)
-    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(81)
-    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(111)
+    expect(ANTIGRAVITY_PROFILE_META["full-legacy"].toolCount).toBe(148)
+    expect(ANTIGRAVITY_PROFILE_META["writer-sub"].toolCount).toBe(123)
+    expect(ANTIGRAVITY_PROFILE_META.reviewer.toolCount).toBe(80)
+    expect(ANTIGRAVITY_PROFILE_META.architect.toolCount).toBe(110)
 
-    expect(registrySrc).toContain("149")
-    expect(templatesSrc).toContain("80 read-only tools")
+    expect(registrySrc).toContain("148")
+    expect(templatesSrc).toContain("79 read-only tools")
     expect(templatesSrc).toContain('WRITER_PLUGIN_VERSION: &str = "1.6.0"')
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_ALLOW_ALWAYS_FORBIDDEN")
     expect(guardSrc).toContain("DRAFT_FIRST_GUARD_CONFIRM_REQUIRED")
@@ -276,38 +258,6 @@ describe("10D Hardening & Single-Source Parity Suite", () => {
     expect(redactBearerInPreview('{"Authorization": "Basic dXNlcjpwYXNz"}')).toBe(
       '{"Authorization": "Basic [REDACTED]"}',
     )
-  })
-
-  it("Dim 1: executes zero-LLM MainControl steward checks without any API key", async () => {
-    vi.mocked(runStewardBridgeRequest).mockResolvedValueOnce({
-      summary: "3 chapters, 1 pending draft",
-      pendingDrafts: 1,
-    })
-    vi.mocked(listChapterDrafts).mockResolvedValueOnce([
-      { id: "draft-ch04", chapterName: "第4章.md", content: "# 第4章\n\n正文内容。", status: "draft", createdAt: 1000 } as never,
-    ])
-    vi.mocked(runMechanicalGateForMcp).mockResolvedValueOnce({
-      detailLevel: "compact",
-      verdict: "mechanical_pass_pending_semantic",
-      summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 1 },
-      metricsSummary: { slopClassification: "clean" },
-    } as never)
-
-    render(<MainControlZeroKeyStewardBar projectPath="/novel/demo" t={mockT} />)
-    fireEvent.click(screen.getByTestId("main-control-zero-key-overview-btn"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("3 chapters, 1 pending draft")
-    })
-    expect(runStewardBridgeRequest).toHaveBeenCalledWith("steward-ops-read", "/novel/demo", {
-      action: "inspect_workbench_overview",
-    })
-
-    fireEvent.click(screen.getByTestId("main-control-zero-key-gate-btn"))
-    await waitFor(() => {
-      expect(screen.getByTestId("main-control-zero-key-result").textContent).toContain("draft-ch04")
-    })
-    fireEvent.click(screen.getByTestId("main-control-zero-key-dismiss-btn"))
-    expect(screen.queryByTestId("main-control-zero-key-result")).toBeNull()
   })
 
   it("Dim 4 & 7: computes per-turn context window fill, sanitizes manual sessionId, and builds schema-accurate redacted prompts", () => {

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash } from "node:crypto"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
@@ -35,7 +35,6 @@ import {
 } from "@/components/novel/antigravity-acp-handoff-helpers"
 import { assessPermissionWriteRisk } from "@/components/novel/antigravity-acp-permission-helpers"
 import { AcpStewardReceiptStrip } from "@/components/novel/antigravity-acp-steward-strip"
-import { MainControlZeroKeyStewardBar } from "@/components/novel/main-control-zero-key-steward-bar"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { useWikiStore } from "@/stores/wiki-store"
 
@@ -613,27 +612,5 @@ describe("ecosystem, handoff-helpers, permission-helpers, steward-bridge, stewar
     const openBtn = screen.queryByTestId("acp-steward-receipt-open-btn")
     if (openBtn) fireEvent.click(openBtn)
     expect(useWikiStore.getState().selectedFile).toBe("C:/book/chapters/ch01.md")
-  })
-
-  it("covers MainControlZeroKeyStewardBar blank path, string/verdict/nested summarizeRecord, and multi-draft undefined createdAt sort", async () => {
-    // 1. Blank projectPath renders null or disables buttons
-    const { rerender } = render(<MainControlZeroKeyStewardBar projectPath="   " t={tStub} />)
-    expect(screen.queryByTestId("main-control-zero-key-overview-btn")).toBeNull()
-
-    // 2. Multi-draft undefined createdAt sort in mechanical_gate (L70)
-    mockListChapterDrafts.mockResolvedValue([
-      { id: "d1", chapterName: "第1章", content: "正文1", status: "ready" },
-      { id: "d2", chapterName: "第2章", content: "正文2", status: "ready" },
-    ])
-    mockRunMechanicalGate.mockResolvedValue({
-      verdict: "pass",
-      summary: { p0ErrorCount: 0, p0WarningCount: 0, p1ErrorCount: 0, p1WarningCount: 0 },
-      metricsSummary: { slopClassification: "clean" },
-      issues: [],
-      pinpointHits: [],
-    })
-    rerender(<MainControlZeroKeyStewardBar projectPath="C:/book" t={tStub} />)
-    fireEvent.click(screen.getByTestId("main-control-zero-key-gate-btn"))
-    await waitFor(() => expect(screen.getByTestId("main-control-zero-key-result")).toBeTruthy())
   })
 })

@@ -123,13 +123,6 @@ vi.mock("@/lib/discarded-writing-config-notice", () => ({
 import { useWikiStore } from "@/stores/wiki-store"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import { APP_LOCK_STATE_CHANGED_EVENT } from "@/lib/app-lock-idle"
-import {
-  CreativeHubVisualCockpit,
-  FollowupVisualSummary,
-  GatePipelineTrack,
-  computeFollowupBarWidths,
-  normalizeStackedSegmentWidths,
-} from "@/components/novel/governance-visual-widgets"
 import { TitleBar } from "@/components/layout/title-bar"
 import { AppLockSection } from "@/components/settings/sections/app-lock-section"
 import { MaintenanceSection } from "@/components/settings/sections/maintenance-section"
@@ -151,104 +144,6 @@ describe("release v2.52 coverage UI batch 6", () => {
     cleanup()
     vi.useRealTimers()
     Object.defineProperty(document, "hidden", { value: false, configurable: true })
-  })
-
-  it("covers governance-visual-widgets edge cases (rounding overflow, verdicts, empty & active summaries)", () => {
-    expect(normalizeStackedSegmentWidths([0, -1, Number.NaN], 0, -5)).toEqual([0, 0, 0])
-    // Force rounding overflow > 100 across 3 equal values so largestIdx trim branch executes
-    const widths = normalizeStackedSegmentWidths([1, 1, 1, 1, 1, 1], 6, 20)
-    expect(widths.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(100)
-    const bar = computeFollowupBarWidths(1, 2, 3, 5)
-    expect(bar.pendingWidthPct + bar.resolvedWidthPct).toBeLessThanOrEqual(100)
-
-    const emptySnap = { blocked: false, blockingGate: null, cards: [] } as never
-    const { container: c1 } = render(<GatePipelineTrack snapshot={emptySnap} />)
-    expect(c1.firstChild).toBeNull()
-
-    const onSelectGate = vi.fn()
-    const snap = {
-      blocked: true,
-      blockingGate: "custom_gate",
-      cards: [
-        { gate: "quality", hasEvent: true, display: "pass", label: "Pass", score: 92, evidenceCount: 2 },
-        { gate: "custom_gate", hasEvent: true, display: "fail", label: "Fail", score: null, evidenceCount: 0 },
-        { gate: "anti_ai", hasEvent: false, display: "pending", label: "Pending", score: null, evidenceCount: 0 },
-      ],
-    } as never
-    render(<GatePipelineTrack snapshot={snap} onSelectGate={onSelectGate} />)
-    fireEvent.click(screen.getByTestId("gate-pipeline-node-custom_gate"))
-    expect(onSelectGate).toHaveBeenCalledWith("custom_gate")
-    cleanup()
-
-    // Non-interactive GatePipelineTrack without blockingGate
-    render(
-      <GatePipelineTrack
-        snapshot={{
-          blocked: false,
-          blockingGate: null,
-          cards: [{ gate: "consistency", hasEvent: false, display: "pending", label: "Pending", score: null, evidenceCount: 0 }],
-        } as never}
-      />,
-    )
-    cleanup()
-
-    const onOpenView = vi.fn()
-    const makeReport = (verdict: "critical" | "degraded" | "healthy") =>
-      ({
-        verdict,
-        findings: [
-          { id: "f1", severity: "ok", name: "F1" },
-          { id: "f2", severity: "warn", name: "F2", nameKey: "common.ok" },
-          { id: "f3", severity: "error", name: "F3" },
-        ],
-      }) as never
-
-    for (const v of ["critical", "degraded", "healthy"] as const) {
-      render(
-        <CreativeHubVisualCockpit
-          report={makeReport(v)}
-          snapshot={snap}
-          findingPlainLabels={{ f1: { title: "Label1", body: "B1" } }}
-          onOpenView={onOpenView}
-          resolveFindingView={() => ({ view: "reviewCenter", label: "Review" })}
-          resolveGateView={() => ({ view: "workbench", label: "WB" })}
-        />,
-      )
-      fireEvent.click(screen.getByTestId("creative-signal-tile-f2"))
-      fireEvent.click(screen.getByTestId("creative-signal-tile-f3"))
-      cleanup()
-    }
-
-    // FollowupVisualSummary empty -> null, then active with loopClosureRate & resolved/pending items
-    const { container: cEmpty } = render(
-      <FollowupVisualSummary
-        snapshot={null}
-        pendingCount={0}
-        resolvedCount={0}
-        items={[]}
-        novelReviewEntries={[]}
-        loopClosureRate={null}
-        typeLabels={{} as never}
-      />,
-    )
-    expect(cEmpty.firstChild).toBeNull()
-
-    render(
-      <FollowupVisualSummary
-        snapshot={snap}
-        pendingCount={0}
-        resolvedCount={2}
-        items={[
-          { id: "i1", type: "consistency", resolved: true } as never,
-          { id: "i2", type: "custom_x" as never, resolved: false } as never,
-        ]}
-        novelReviewEntries={[{ id: "e1", resolved: false } as never]}
-        loopClosureRate={0.75}
-        typeLabels={{ consistency: "一致性" } as never}
-        onSelectGate={onSelectGate}
-      />,
-    )
-    expect(screen.getByTestId("followup-visual-summary")).toBeInTheDocument()
   })
 
   it("covers TitleBar Tauri window lifecycle errors, unmount cancellation, missing isMaximized, and breadcrumb edges", async () => {
@@ -541,7 +436,6 @@ describe("release v2.52 coverage UI batch 6", () => {
       await waitFor(() => {
         expect(screen.getByTestId("novel-workflow-override-notice")).toBeInTheDocument()
       })
-      fireEvent.click(screen.getByTestId("novel-open-workflow-editor"))
       fireEvent.click(screen.getByTestId("novel-writing-model-discarded-notice-dismiss"))
 
       // Genre select (valid non-general option -> "general" -> undefined)

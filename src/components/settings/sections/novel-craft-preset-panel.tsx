@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { BUILT_IN_CRAFT_PRESETS, DEFAULT_BUILTIN_WRITING_SKILLS, applyCraftPresetToProject, computeMissingPresetSkills, computeRuntimeSkillBudgetTokens, loadCraftPresetJournal, loadCustomCraftPresets, loadUserSkillConfig, parseCustomCraftPresetsJson, resolveBuiltinSkillTagDisplayLabel, resolveBuiltinWritingSkillDisplayName, resolveEnabledWritingSkills, rollbackLastCraftPreset, saveCustomCraftPresets } from "@/lib/novel/skills"
+import { ALL_OPTIONAL_WRITING_SKILLS, BUILT_IN_CRAFT_PRESETS, DEFAULT_BUILTIN_WRITING_SKILLS, applyCraftPresetToProject, computeMissingPresetSkills, computeRuntimeSkillBudgetTokens, loadCraftPresetJournal, loadCustomCraftPresets, loadUserSkillConfig, parseCustomCraftPresetsJson, resolveBuiltinSkillTagDisplayLabel, resolveBuiltinWritingSkillDisplayName, resolveEnabledWritingSkills, rollbackLastCraftPreset, saveCustomCraftPresets } from "@/lib/novel/skills"
 import type { CraftPresetDefinition, CraftPresetJournalEntry, UserSkill } from "@/lib/novel/skills"
 import { estimateTokens } from "@/lib/token-estimator"
 import { toErrorMessage } from "@/lib/utils"
@@ -320,7 +320,9 @@ export function NovelCraftPresetPanel({
 }
 
 const DEFAULT_BUILTIN_WRITING_SKILL_BY_NAME = new Map(
-  (DEFAULT_BUILTIN_WRITING_SKILLS ?? []).map((skill) => [skill.name, skill] as const),
+  [...(DEFAULT_BUILTIN_WRITING_SKILLS ?? []), ...(ALL_OPTIONAL_WRITING_SKILLS ?? [])].map(
+    (skill) => [skill.name, skill] as const,
+  ),
 )
 
 function resolveTaskSkillDisplayName(

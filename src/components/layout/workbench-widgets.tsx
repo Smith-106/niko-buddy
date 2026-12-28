@@ -34,7 +34,7 @@ function WorkbenchNewBookStage({ onOpenView }: { onOpenView: (view: View) => voi
       icon: Globe2,
       title: t("wb.stage.newBookWorld"),
       desc: t("wb.stage.newBookWorldDesc"),
-      onClick: () => onOpenView("worldLibrary"),
+      onClick: () => onOpenView("canonEditor"),
     },
     {
       id: "wiki",
@@ -119,7 +119,7 @@ function WorkbenchImportedStage({
           <button
             type="button"
             data-testid="workbench-imported-world-cta"
-            onClick={() => onOpenView("worldLibrary")}
+            onClick={() => onOpenView("canonEditor")}
             className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Globe2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -191,7 +191,7 @@ function WorkbenchSerialStage({
           </button>
           <button
             type="button"
-            onClick={() => onOpenView("worldLibrary")}
+            onClick={() => onOpenView("canonEditor")}
             className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span>{t("wb.stage.serialWorldCta")}</span>

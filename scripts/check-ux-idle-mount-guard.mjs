@@ -100,13 +100,6 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
     ],
   })
 
-  verifyComponent("src/components/novel/followup-center-view.tsx", {
-    required: [
-      { re: /\buseReviewStore\s*(?:\(|\.\s*(?:getState|setState))/, message: "未接入 useReviewStore 状态源" },
-      { re: /\bloadRunEventLedgerStore\s*\(/, message: "未接入磁盘事件账本水合 loadRunEventLedgerStore" },
-    ],
-  })
-
   verifyComponent("src/components/settings/sections/maintenance-section.tsx", {
     required: [
       { re: /\brunDuplicateDetection\s*\(/, message: "未接入重复检测 runDuplicateDetection" },
@@ -119,21 +112,6 @@ export function runUxIdleMountGuardCheck(rootDir = DEFAULT_ROOT) {
     required: [
       { re: /\bvectorReconcilePages\s*\(/, message: "未接入向量对账 vectorReconcilePages" },
     ],
-  })
-
-  verifyComponent("src/components/layout/content-area.tsx", {
-    custom: (_cleaned, body) => {
-      const branchMatch = body.match(
-        /case\s+["']knowledgeLibrary["']\s*:([\s\S]*?)(?=\bcase\s+["']|\bdefault\s*:|\n\s*\})/,
-      )
-      if (!branchMatch) {
-        return ['缺少 case "knowledgeLibrary" 路由分支']
-      }
-      if (!/<AssetLibraryView\b/.test(branchMatch[1])) {
-        return ['case "knowledgeLibrary" 未挂载 <AssetLibraryView />']
-      }
-      return []
-    },
   })
 
   return {

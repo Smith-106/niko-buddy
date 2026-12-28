@@ -251,7 +251,6 @@ function NovelAiWorkflowModeBlock({
   const projectPath = useWikiStore((s) => s.project?.path ?? null)
   const storeAiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode)
   const setAiWorkflowMode = useWikiStore((s) => s.setAiWorkflowMode)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
   const activeWorkflowMode = storeAiWorkflowMode ?? draft.aiWorkflowMode
   const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | null>(null)
   const saveSeqRef = useRef(0)
@@ -358,16 +357,6 @@ function NovelAiWorkflowModeBlock({
             </p>
             <p className="text-muted-foreground">{activeWorkflowOverrides.join(" · ")}</p>
           </div>
-          <button
-            type="button"
-            data-testid="novel-open-workflow-editor"
-            onClick={() => setActiveView?.("workflowEditor")}
-            className="shrink-0 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t("novel.settings.workflowOverrideOpenEditor", {
-              defaultValue: "Open Workflow Editor",
-            })}
-          </button>
         </div>
       ) : null}
     </div>

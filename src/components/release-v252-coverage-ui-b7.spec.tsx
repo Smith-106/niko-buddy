@@ -69,14 +69,12 @@ import {
   useWritingUndoHistory,
 } from "@/components/editor/writing-undo-history"
 import { MonacoDiffEditor } from "@/components/novel/monaco-diff-editor"
-import { WorldGeographyPlanesPanel } from "@/components/novel/world-geography-planes-panel"
 import { AcpStewardReceiptStrip } from "@/components/novel/antigravity-acp-steward-strip"
 import {
   APP_LOCK_CONFIGURED_STORAGE_KEY,
   AppLockOverlay,
 } from "@/components/lock/AppLockOverlay"
 import { STEWARD_NAVIGATE_EVENT } from "@/lib/mcp/steward-bridge"
-import type { WorldBlueprint } from "@/lib/novel/canon"
 
 describe("v2.52.0 coverage UI batch 7", () => {
   beforeEach(() => {
@@ -227,63 +225,6 @@ describe("v2.52.0 coverage UI batch 7", () => {
     }
   })
 
-  it("covers WorldGeographyPlanesPanel Escape handling, validation errors, cyclic locations, and planes", async () => {
-    const onUpsertLocation = vi.fn(async () => true)
-    const onRemoveLocation = vi.fn(async () => true)
-    const onUpsertPlane = vi.fn(async () => true)
-    const onRemovePlane = vi.fn(async () => true)
-
-    const blueprint: WorldBlueprint = {
-      locations: [
-        { id: "l1", name: "北境", parentId: "l2", regionType: "region", faction: "玄宗" },
-        { id: "l2", name: "雪原", parentId: "l1", regionType: "city" },
-      ],
-      planes: [{ id: "p1", name: "秘境一", ruleOverride: "禁飞", timeRatio: "1:10", entryCondition: "筑基", riskNote: "雷劫" }],
-      layers: { factions: ["玄宗", "赤盟"] },
-    } as unknown as WorldBlueprint
-
-    render(
-      <WorldGeographyPlanesPanel
-        blueprint={blueprint}
-        castLocations={[{ location: "未收录古镇" }]}
-        projectPath="/proj"
-        saving={false}
-        onUpsertLocation={onUpsertLocation}
-        onRemoveLocation={onRemoveLocation}
-        onUpsertPlane={onUpsertPlane}
-        onRemovePlane={onRemovePlane}
-      />,
-    )
-
-    // Capture unlisted cast location
-    fireEvent.click(screen.getByTestId("world-location-capture-未收录古镇"))
-    expect(onUpsertLocation).toHaveBeenCalled()
-
-    // InlineConfirmDelete Escape closes confirm
-    fireEvent.click(screen.getByTestId("world-location-delete-l1"))
-    const alertDialog = screen.getByRole("alertdialog")
-    fireEvent.keyDown(alertDialog, { key: "Escape" })
-    expect(screen.queryByRole("alertdialog")).toBeNull()
-
-    // LocationEditorForm Escape closes form
-    fireEvent.click(screen.getByTestId("world-location-add-btn"))
-    const locForm = screen.getByTestId("world-location-form")
-    fireEvent.keyDown(locForm, { key: "Escape" })
-    expect(screen.queryByTestId("world-location-form")).toBeNull()
-
-    // Open planes accordion -> open plane form -> Escape -> reopen & save valid plane
-    fireEvent.click(screen.getByTestId("world-planes-toggle"))
-    fireEvent.click(screen.getByTestId("world-plane-add-btn"))
-    fireEvent.keyDown(screen.getByTestId("world-plane-form"), { key: "Escape" })
-    expect(screen.queryByTestId("world-plane-form")).toBeNull()
-
-    fireEvent.click(screen.getByTestId("world-plane-add-btn"))
-    fireEvent.change(screen.getByTestId("world-plane-name-input"), { target: { value: "虚界" } })
-    fireEvent.change(screen.getByTestId("world-plane-rule-input"), { target: { value: "灵力翻倍" } })
-    fireEvent.click(screen.getByTestId("world-plane-save-btn"))
-    await waitFor(() => expect(onUpsertPlane).toHaveBeenCalled())
-  })
-
   it("covers AcpStewardReceiptStrip navigation branches, invalid root guard, pagination, and dismiss", () => {
     uiMocks.transcript = [
       {
@@ -331,11 +272,11 @@ describe("v2.52.0 coverage UI batch 7", () => {
     // Dismiss nav receipt and step through tool receipts (ops.export_book, review.update_anti_ai_rule, character, world, world.set_genre)
     fireEvent.click(screen.getByTestId("acp-steward-receipt-dismiss-current"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(uiMocks.setActiveView).toHaveBeenCalledWith("workbench")
+    expect(uiMocks.setActiveView).toHaveBeenCalledWith("backupExport")
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(uiMocks.setActiveView).toHaveBeenCalledWith("antiAiRules")
+    expect(uiMocks.setActiveView).toHaveBeenCalledWith("reviewCenter")
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
@@ -343,11 +284,11 @@ describe("v2.52.0 coverage UI batch 7", () => {
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(uiMocks.setActiveView).toHaveBeenCalledWith("worldLibrary")
+    expect(uiMocks.setActiveView).toHaveBeenCalledWith("canonEditor")
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-next"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-open-btn"))
-    expect(uiMocks.setActiveView).toHaveBeenCalledWith("genreLibrary")
+    expect(uiMocks.setActiveView).toHaveBeenCalledWith("director")
 
     fireEvent.click(screen.getByTestId("acp-steward-receipt-prev"))
     fireEvent.click(screen.getByTestId("acp-steward-receipt-dismiss"))

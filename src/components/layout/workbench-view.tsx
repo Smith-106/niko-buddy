@@ -14,29 +14,23 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
-  Activity,
   ArchiveRestore,
   BookOpen,
-  BookMarked,
   Bot,
-  Brain,
   Clapperboard,
-  Flame,
-  Database,
+  FileText,
   FolderOpen,
   GitFork,
   Globe2,
   LayoutDashboard,
   ListChecks,
   Network,
-  PenTool,
   ScrollText,
+  Search,
   Settings,
-  Stethoscope,
   Sparkles,
-  TrendingUp,
+  Trash2,
   Users,
-  Workflow,
   type LucideIcon,
 } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -88,52 +82,28 @@ interface ModuleCard {
   group: "production" | "assets" | "config" | "data" | "dev"
 }
 
-const GROUP_ORDER: ModuleCard["group"][] = ["production", "assets", "config", "data", "dev"]
+const GROUP_ORDER: ModuleCard["group"][] = ["production", "assets", "config", "data"]
 
 const MODULE_CARDS: ModuleCard[] = [
   // 生产链
   { view: "director", icon: Clapperboard, labelKey: "wb.card.director", descKey: "wb.card.directorDesc", group: "production" },
+  { view: "wiki", icon: FileText, labelKey: "novel.nav.wiki", descKey: "wb.next.writeDesc", group: "production" },
   { view: "bookAnalysis", icon: BookOpen, labelKey: "wb.card.dismantling", descKey: "wb.card.dismantlingDesc", group: "production" },
   { view: "reviewCenter", icon: LayoutDashboard, labelKey: "wb.card.reviewCenter", descKey: "wb.card.reviewCenterDesc", group: "production" },
   { view: "graph", icon: Network, labelKey: "wb.card.graph", descKey: "wb.card.graphDesc", group: "production" },
-  { view: "mainControl", icon: Sparkles, labelKey: "wb.card.mainControl", descKey: "wb.card.mainControlDesc", group: "production" },
-  { view: "storySimulation", icon: Sparkles, labelKey: "wb.card.simulation", descKey: "wb.card.simulationDesc", group: "production" },
-  { view: "followUpCenter", icon: ListChecks, labelKey: "wb.card.followUp", descKey: "wb.card.followUpDesc", group: "production" },
-  { view: "bookshelf", icon: BookMarked, labelKey: "wb.card.bookshelf", descKey: "wb.card.bookshelfDesc", group: "production" },
-  { view: "creativeHub", icon: PenTool, labelKey: "wb.card.creativeHub", descKey: "wb.card.creativeHubDesc", group: "production" },
   { view: "foreshadowingMap", icon: GitFork, labelKey: "visualStudio.foreshadowingStudio.title", descKey: "visualStudio.foreshadowingStudio.subtitle", group: "production" },
-  { view: "statusDashboard", icon: LayoutDashboard, labelKey: "wb.card.statusDashboard", descKey: "wb.card.statusDashboardDesc", group: "production" },
   { view: "stateLedger", icon: ListChecks, labelKey: "wb.craft.stateLedger", descKey: "wb.craft.stateLedgerDesc", group: "production" },
-  { view: "sceneBeats", icon: ScrollText, labelKey: "wb.craft.sceneBeats", descKey: "wb.craft.sceneBeatsDesc", group: "production" },
-  { view: "revisionImpact", icon: Activity, labelKey: "wb.craft.revisionImpact", descKey: "wb.craft.revisionImpactDesc", group: "production" },
-  { view: "storylineStudio", icon: Workflow, labelKey: "wb.craft.storylineStudio", descKey: "wb.craft.storylineStudioDesc", group: "production" },
-  { view: "storyChronicle", icon: BookOpen, labelKey: "wb.craft.storyChronicle", descKey: "wb.craft.storyChronicleDesc", group: "production" },
   { view: "antigravityAcp", icon: Bot, labelKey: "wb.card.antigravityAcp", descKey: "wb.card.antigravityAcpDesc", group: "production" },
   // 资产库
-  { view: "skillLibrary", icon: Sparkles, labelKey: "wb.card.skillLibrary", descKey: "wb.card.skillLibraryDesc", group: "assets" },
   { view: "canonEditor", icon: ScrollText, labelKey: "wb.card.canonEditor", descKey: "wb.card.canonEditorDesc", group: "assets" },
-  { view: "knowledgeLibrary", icon: BookOpen, labelKey: "wb.card.knowledge", descKey: "wb.card.knowledgeDesc", group: "assets" },
-  { view: "worldLibrary", icon: FolderOpen, labelKey: "wb.card.worldLibrary", descKey: "wb.card.worldLibraryDesc", group: "assets" },
-  { view: "genreLibrary", icon: FolderOpen, labelKey: "wb.card.genreLibrary", descKey: "wb.card.genreLibraryDesc", group: "assets" },
-  { view: "storyModeLibrary", icon: FolderOpen, labelKey: "wb.card.storyMode", descKey: "wb.card.storyModeDesc", group: "assets" },
-  { view: "titleStudio", icon: PenTool, labelKey: "wb.card.titleStudio", descKey: "wb.card.titleStudioDesc", group: "assets" },
-  { view: "styleEngine", icon: Sparkles, labelKey: "wb.card.styleEngine", descKey: "wb.card.styleEngineDesc", group: "assets" },
-  { view: "antiAiRules", icon: Brain, labelKey: "wb.card.antiAi", descKey: "wb.card.antiAiDesc", group: "assets" },
-  { view: "marketRadar", icon: TrendingUp, labelKey: "wb.card.marketRadar", descKey: "wb.card.marketRadarDesc", group: "assets" },
-  // 配置
+  { view: "sources", icon: FolderOpen, labelKey: "novel.nav.sources", descKey: "wb.card.knowledgeDesc", group: "assets" },
+  { view: "soul", icon: Users, labelKey: "novel.nav.soul", descKey: "wb.craft.characterCognitionDesc", group: "assets" },
+  // 配置与检索
   { view: "settings", icon: Settings, labelKey: "wb.card.settings", descKey: "wb.card.settingsDesc", group: "config" },
-  { view: "modelRoutes", icon: Network, labelKey: "wb.card.modelRoutes", descKey: "wb.card.modelRoutesDesc", group: "config" },
-  { view: "mcpManager", icon: Network, labelKey: "wb.card.mcp", descKey: "wb.card.mcpDesc", group: "config" },
-  { view: "workflowEditor", icon: Workflow, labelKey: "wb.card.workflowEditor", descKey: "wb.card.workflowEditorDesc", group: "config" },
-  { view: "help", icon: BookOpen, labelKey: "wb.card.help", descKey: "wb.card.helpDesc", group: "config" },
+  { view: "search", icon: Search, labelKey: "novel.nav.search", descKey: "wb.card.knowledgeDesc", group: "config" },
   // 数据
-  { view: "diagnosticsCenter", icon: Stethoscope, labelKey: "wb.card.diagnostics", descKey: "wb.card.diagnosticsDesc", group: "data" },
   { view: "backupExport", icon: ArchiveRestore, labelKey: "wb.card.backup", descKey: "wb.card.backupDesc", group: "data" },
-  { view: "dataManager", icon: Database, labelKey: "wb.card.dataManager", descKey: "wb.card.dataManagerDesc", group: "data" },
-  { view: "exportCenter", icon: ArchiveRestore, labelKey: "wb.card.exportCenter", descKey: "wb.card.exportCenterDesc", group: "data" },
-  // 开发者视图（折叠）
-  { view: "moduleHeatmap", icon: Flame, labelKey: "wb.card.heatmap", descKey: "wb.card.heatmapDesc", group: "dev" },
-  { view: "pipelineMotion", icon: Activity, labelKey: "wb.card.pipelineMotion", descKey: "wb.card.pipelineMotionDesc", group: "dev" },
+  { view: "trash", icon: Trash2, labelKey: "novel.nav.trash", descKey: "wb.card.dataManagerDesc", group: "data" },
 ]
 
 function WorkbenchModuleCatalog({
@@ -399,7 +369,7 @@ function WorkbenchRightRail({
         <div className="flex flex-col gap-2">
           <button
             type="button"
-            onClick={() => onOpenView("worldLibrary")}
+            onClick={() => onOpenView("canonEditor")}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Globe2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />

@@ -2,7 +2,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { pickOpen, readFile } from "@/commands/fs"
 import i18n from "@/i18n"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type SkillLibrarySubTab } from "@/stores/wiki-store"
 import { createBlankProjectDeAiSkill, loadDeAiSkillConfig, normalizeDeAiSkillConfig, saveDeAiSkillConfig } from "@/lib/novel/de-ai"
 import { createBlankWritingSkill, importSkillFromJson, importWritingSkill, loadUserSkillConfig, normalizeUserSkillConfig, saveUserSkillConfig } from "@/lib/novel/skills"
 import type { DeAiSkill } from "@/lib/novel/de-ai"
@@ -13,10 +13,10 @@ import { logger, toErrorMessage } from "@/lib/utils"
 
 export { UnifiedSkillLibrarySidebarPanel } from "./unified-skill-library-sidebar-panel"
 
-const skillLibraryTabs = [
-  { view: "skillLibrary" as const, labelKey: "components.skillLibrary.unifiedView.tabDeAi" },
-  { view: "writingSkillLibrary" as const, labelKey: "components.skillLibrary.unifiedView.tabWriting" },
-  { view: "skillFavorites" as const, labelKey: "components.skillLibrary.unifiedView.tabFavorites" },
+const skillLibraryTabs: ReadonlyArray<{ tab: SkillLibrarySubTab; labelKey: string }> = [
+  { tab: "de-ai", labelKey: "components.skillLibrary.unifiedView.tabDeAi" },
+  { tab: "writing", labelKey: "components.skillLibrary.unifiedView.tabWriting" },
+  { tab: "favorites", labelKey: "components.skillLibrary.unifiedView.tabFavorites" },
 ]
 
 function fileBaseName(path: string): string {
@@ -82,43 +82,38 @@ function importedDeAiSkillFromContent(path: string, content: string): DeAiSkill 
 
 function SkillLibraryHeader({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation()
-  const activeView = useWikiStore((s) => s.activeView)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const activeTab = activeView === "writingSkillLibrary"
-    ? "writingSkillLibrary"
-    : activeView === "skillFavorites"
-    ? "skillFavorites"
-    : "skillLibrary"
+  const skillLibraryTab = useWikiStore((s) => s.skillLibraryTab) ?? "de-ai"
+  const setSkillLibraryTab = useWikiStore((s) => s.setSkillLibraryTab)
 
   return (
     <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b ${compact ? "px-2 py-2" : "px-4 py-3"}`}>
       <div className="flex items-center gap-1">
-        {skillLibraryTabs.map((tab) => (
+        {skillLibraryTabs.map((item) => (
           <button
-            key={tab.view}
+            key={item.tab}
             type="button"
-            aria-pressed={activeTab === tab.view}
-            onClick={() => setActiveView(tab.view)}
+            aria-pressed={skillLibraryTab === item.tab}
+            onClick={() => setSkillLibraryTab?.(item.tab)}
             className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
-              activeTab === tab.view
+              skillLibraryTab === item.tab
                 ? "bg-primary text-primary-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground"
             }`}
           >
-            {t(tab.labelKey)}
+            {t(item.labelKey)}
           </button>
         ))}
       </div>
-      <SkillLibraryHeaderActions activeTab={activeTab} />
+      <SkillLibraryHeaderActions activeTab={skillLibraryTab} />
     </div>
   )
 }
 
-function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | "writingSkillLibrary" | "skillFavorites" }) {
+function SkillLibraryHeaderActions({ activeTab }: { activeTab: SkillLibrarySubTab }) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setSkillLibraryTab = useWikiStore((s) => s.setSkillLibraryTab)
   const setSelectedSkillId = useWikiStore((s) => s.setSelectedSkillLibrarySkillId)
   const setSelectedWritingSkillId = useWikiStore((s) => s.setSelectedWritingSkillLibrarySkillId)
   const [message, setMessage] = useState("")
@@ -129,7 +124,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     try {
       await saveUserSkillConfig(projectPath, nextConfig)
       if (nextSkillId) setSelectedWritingSkillId(nextSkillId)
-      setActiveView("writingSkillLibrary")
+      setSkillLibraryTab?.("writing")
       bumpDataVersion()
       setMessage(t("components.skillLibrary.unifiedView.writingSaved"))
     } catch (err) {
@@ -144,7 +139,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     try {
       await saveDeAiSkillConfig(projectPath, nextConfig)
       setSelectedSkillId(nextSkillId)
-      setActiveView("skillLibrary")
+      setSkillLibraryTab?.("de-ai")
       bumpDataVersion()
       setMessage(t("components.skillLibrary.unifiedView.deAiSaved"))
     } catch (err) {
@@ -246,7 +241,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
 }
 
 interface SkillLibraryHeaderButtonsProps {
-  activeTab: "skillLibrary" | "writingSkillLibrary" | "skillFavorites"
+  activeTab: SkillLibrarySubTab
   disabled: boolean
   message: string
   onCreateDeAi: () => void
@@ -268,7 +263,7 @@ function SkillLibraryHeaderButtons({
   const buttonClass = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
   return (
     <div data-testid="skill-library-header-actions" className="flex flex-wrap items-center justify-end gap-2">
-      {activeTab === "skillLibrary" ? (
+      {activeTab === "de-ai" ? (
         <>
           <button type="button" onClick={onCreateDeAi} disabled={disabled} className={buttonClass}>
             {t("components.skillLibrary.unifiedView.newSkill")}
@@ -277,7 +272,7 @@ function SkillLibraryHeaderButtons({
             {t("components.skillLibrary.unifiedView.import")}
           </button>
         </>
-      ) : activeTab === "writingSkillLibrary" ? (
+      ) : activeTab === "writing" ? (
         <>
           <button type="button" onClick={onCreateWriting} disabled={disabled} className={buttonClass}>
             {t("components.skillLibrary.unifiedView.newWritingSkill")}
@@ -293,15 +288,15 @@ function SkillLibraryHeaderButtons({
 }
 
 export function UnifiedSkillLibraryView() {
-  const activeView = useWikiStore((s) => s.activeView)
+  const skillLibraryTab = useWikiStore((s) => s.skillLibraryTab) ?? "de-ai"
 
   return (
     <div data-testid="unified-skill-library-view" className="flex h-full flex-col overflow-hidden">
       <SkillLibraryHeader />
       <div className="min-h-0 flex-1 overflow-hidden">
-        {activeView === "writingSkillLibrary" ? (
+        {skillLibraryTab === "writing" ? (
           <WritingSkillLibraryView />
-        ) : activeView === "skillFavorites" ? (
+        ) : skillLibraryTab === "favorites" ? (
           <FavoriteListView />
         ) : (
           <SkillLibraryView />

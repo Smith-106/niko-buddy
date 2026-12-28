@@ -1055,9 +1055,9 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
       expect(screen.getAllByRole("switch", { name: "novel.settings.autoIngestOnSave" })).toHaveLength(1)
       expect(screen.getAllByRole("switch", { name: "novel.settings.reviewBeforeSave" })).toHaveLength(1)
 
-      // 一键打开模型路由（Writer Mode 与 Advanced Mode 下均通过 setActiveView("modelRoutes") 直达）
+      // 一键打开模型路由（收口至设置页 LLM 分区）
       fireEvent.click(screen.getByTestId("novel-open-model-routes"))
-      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("modelRoutes")
+      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("llm")
 
       // 零孤立 <label>
       const orphans = Array.from(document.querySelectorAll("label")).filter(

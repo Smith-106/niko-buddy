@@ -2,13 +2,11 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import type { BookAnalysisLibraryBook } from "@/lib/novel/character"
-import { useWikiStore } from "@/stores/wiki-store"
 import { BookAnalysisBookshelfSwitcher } from "./book-analysis-bookshelf-switcher"
-import { BookshelfView } from "./bookshelf-view"
 
 expect.extend(jestDomMatchers)
 
@@ -43,13 +41,8 @@ function makeBook(overrides: Partial<BookAnalysisLibraryBook> = {}): BookAnalysi
   }
 }
 
-beforeEach(() => {
-  useWikiStore.getState().setActiveView("bookshelf")
-})
-
 afterEach(() => {
   cleanup()
-  useWikiStore.getState().setActiveView("wiki")
 })
 
 describe("BookAnalysisBookshelfSwitcher", () => {
@@ -126,21 +119,5 @@ describe("BookAnalysisBookshelfSwitcher", () => {
 
     fireEvent.click(screen.getByTestId("book-analysis-bookshelf-delete-book-3"))
     expect(onDeleteBook).toHaveBeenCalledWith("book-3")
-  })
-})
-
-describe("BookshelfView 桥接拆文库视图按钮", () => {
-  it("点击顶部前往拆文库视图按钮（bookshelf-open-library-view）与空态 CTA（bookshelf-empty-cta）均切至 bookAnalysis", () => {
-    render(<BookshelfView projectPath="" />)
-    const bridgeBtn = screen.getByTestId("bookshelf-open-library-view")
-    expect(bridgeBtn).toBeInTheDocument()
-    fireEvent.click(bridgeBtn)
-    expect(useWikiStore.getState().activeView).toBe("bookAnalysis")
-
-    useWikiStore.getState().setActiveView("bookshelf")
-    const emptyCta = screen.getByTestId("bookshelf-empty-cta")
-    expect(emptyCta).toBeInTheDocument()
-    fireEvent.click(emptyCta)
-    expect(useWikiStore.getState().activeView).toBe("bookAnalysis")
   })
 })

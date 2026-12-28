@@ -232,6 +232,155 @@ export interface ProjectionStatusLedger {
  * chapter-ingest.ts and rebuildFromCommittedSnapshot both consult this to
  * decide the recovery strategy for a failed projection.
  */
+export type ProjectionCategoryId =
+  | "vector"
+  | "snapshot"
+  | "chapter_ingest_output"
+  | "cognition"
+  | "character"
+  | "foreshadow"
+  | "summary_structured_memory"
+  | "emotional_arc"
+  | "subplot_board"
+  | "resource_ledger"
+  | "encounter_matrix"
+  | "chapter_summaries"
+  | "particle_ledger"
+  | "graph_entity_pages"
+  | "graph_entity_patch_fields"
+  | "sync_snapshot_to_memory"
+  | "community_summary"
+
+/**
+ * Epic #100 Tier 2.4：17 个底层投影归并为 6 个权威语义域（单一投影域分类真源）。
+ */
+export const CANONICAL_PROJECTION_DOMAINS = [
+  "canon",
+  "characters",
+  "plot",
+  "ledgers",
+  "style_metrics",
+  "summaries",
+] as const
+
+export type CanonicalProjectionDomain = (typeof CANONICAL_PROJECTION_DOMAINS)[number]
+
+/**
+ * 17 -> 6 穷举域映射表：每个 `ProjectionCategoryId` 唯一归属一个权威域，
+ * 不改变 `PROJECTION_CATEGORIES` / `PROJECTION_REGISTRY` 的既有三方键集等值约束。
+ */
+export const PROJECTION_TO_DOMAIN_MAP: Readonly<Record<ProjectionCategoryId, CanonicalProjectionDomain>> = {
+  snapshot: "canon",
+  chapter_ingest_output: "canon",
+  graph_entity_pages: "canon",
+  graph_entity_patch_fields: "canon",
+  sync_snapshot_to_memory: "canon",
+  vector: "canon",
+  character: "characters",
+  cognition: "characters",
+  encounter_matrix: "characters",
+  foreshadow: "plot",
+  subplot_board: "plot",
+  emotional_arc: "ledgers",
+  resource_ledger: "ledgers",
+  particle_ledger: "style_metrics",
+  chapter_summaries: "summaries",
+  summary_structured_memory: "summaries",
+  community_summary: "summaries",
+}
+
+/** 返回指定投影所属的 6 大权威域之一。 */
+export function getProjectionDomain(category: ProjectionCategoryId): CanonicalProjectionDomain {
+  return PROJECTION_TO_DOMAIN_MAP[category]
+}
+
+export type ProjectionDomainStatus = "idle" | ProjectionStatus
+
+export interface ProjectionDomainSummary {
+  domain: CanonicalProjectionDomain
+  categories: ProjectionCategoryId[]
+  status: ProjectionDomainStatus
+  failedCategories: ProjectionCategoryId[]
+  latestChapterNumber: number | null
+  pendingCount: number
+}
+
+function categoriesForProjectionDomain(domain: CanonicalProjectionDomain): ProjectionCategoryId[] {
+  return (Object.entries(PROJECTION_TO_DOMAIN_MAP) as Array<[ProjectionCategoryId, CanonicalProjectionDomain]>)
+    .filter(([, mapped]) => mapped === domain)
+    .map(([category]) => category)
+}
+
+function archivedLatestChapterNumber(ledger: ProjectionStatusLedger): number | null {
+  const ranges = ledger.archivedCompletedRanges
+  if (!Array.isArray(ranges) || ranges.length === 0) return null
+  let maxCh: number | null = null
+  for (const range of ranges) {
+    if (Number.isSafeInteger(range.toChapter) && (maxCh === null || range.toChapter > maxCh)) {
+      maxCh = range.toChapter
+    }
+  }
+  return maxCh
+}
+
+function summarizeSingleProjectionDomain(
+  ledger: ProjectionStatusLedger,
+  domain: CanonicalProjectionDomain,
+  archivedMaxChapter: number | null,
+): ProjectionDomainSummary {
+  const categories = categoriesForProjectionDomain(domain)
+  const categorySet = new Set<string>(categories)
+  const failedSet = new Set<ProjectionCategoryId>()
+  let pendingCount = 0
+  let committedCount = 0
+  let latestChapterNumber: number | null = null
+
+  for (const [chapterKey, cells] of Object.entries(ledger.chapters ?? {})) {
+    const chNum = Number(chapterKey)
+    for (const [projection, cell] of Object.entries(cells)) {
+      if (!categorySet.has(projection)) continue
+      if (Number.isSafeInteger(chNum) && (latestChapterNumber === null || chNum > latestChapterNumber)) {
+        latestChapterNumber = chNum
+      }
+      if (cell.status === "failed") failedSet.add(projection as ProjectionCategoryId)
+      else if (cell.status === "pending") pendingCount += 1
+      else if (cell.status === "committed") committedCount += 1
+    }
+  }
+
+  const effectiveLatest = latestChapterNumber ?? archivedMaxChapter
+  const failedCategories = categories.filter((category) => failedSet.has(category))
+  const status: ProjectionDomainStatus =
+    failedCategories.length > 0
+      ? "failed"
+      : pendingCount > 0
+        ? "pending"
+        : committedCount > 0 || archivedMaxChapter !== null
+          ? "committed"
+          : "idle"
+
+  return {
+    domain,
+    categories,
+    status,
+    failedCategories,
+    latestChapterNumber: effectiveLatest,
+    pendingCount,
+  }
+}
+
+/**
+ * 按 6 个权威语义域汇总 `ProjectionStatusLedger` 状态（确定性纯函数，零 IO）。
+ */
+export function summarizeProjectionLedgerByDomain(
+  ledger: ProjectionStatusLedger,
+): ProjectionDomainSummary[] {
+  const archivedMax = archivedLatestChapterNumber(ledger)
+  return CANONICAL_PROJECTION_DOMAINS.map((domain) =>
+    summarizeSingleProjectionDomain(ledger, domain, archivedMax),
+  )
+}
+
 export const PROJECTION_CATEGORIES: Record<string, ProjectionCategory> = {
   vector: "single_snapshot_idempotent",
   snapshot: "single_snapshot_idempotent",

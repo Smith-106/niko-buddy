@@ -68,10 +68,7 @@ describe("P2-1 硬编码 Tailwind 色阶 → oklch token", () => {
       "src/components/layout/chapter-draft-dock.tsx",
       "src/components/layout/chapter-draft-pending-approval.tsx",
       "src/components/novel/de-ai-preview-dialog.tsx",
-      "src/components/novel/diagnostics-center.tsx",
-      "src/components/novel/report-page.tsx",
       "src/components/novel/style-radar-panel.tsx",
-      "src/components/novel/work-heatmap-panel.tsx",
     ]
     for (const rel of candidates) {
       const src = readSrc(rel)
@@ -331,9 +328,7 @@ describe("P2-1b 分类色板 token（ISS-20260712-005 A 类 sweep 收口）", ()
       "src/components/layout/review-center-sidebar-panel.tsx",
       "src/components/novel/autonomous-incubator-dialog.tsx",
       "src/components/novel/campaign-dashboard-dialog.tsx",
-      "src/components/novel/pipeline-motion-panel.tsx",
       "src/components/review/review-view.tsx",
-      "src/components/novel/story-simulation/framework-confirm-panel.tsx",
       "src/lib/novel/story-simulation/types.ts",
     ]
     for (const rel of files) {

@@ -37,7 +37,6 @@ import {
 import { GATE_MAPPING, GATE_PRIORITY_ORDER } from "../review/audit-taxonomy"
 import { LIBRARY_IDS, entrySchemaFor } from "../memory/asset-library"
 import { MODULE_ATLAS } from "../tools/module-atlas"
-import { MAIN_LANES, SUPPORT_LANES } from "@/components/novel/module-heatmap-view"
 
 const TS = "2026-10-19T00:00:00.000Z"
 
@@ -164,14 +163,6 @@ describe("V7-lib 三门硬门", () => {
 })
 
 describe("V9-lib 能力池矩阵（D4 替代）", () => {
-  it("MAIN_LANES 12 主泳道", () => {
-    expect(MAIN_LANES).toHaveLength(12)
-  })
-
-  it("SUPPORT_LANES 8 支撑泳道", () => {
-    expect(SUPPORT_LANES).toHaveLength(8)
-  })
-
   it("LIBRARY_IDS 现 6 库（不硬凑 17），每库有 schema 校验器）", () => {
     expect(LIBRARY_IDS).toHaveLength(6)
     for (const id of LIBRARY_IDS) {

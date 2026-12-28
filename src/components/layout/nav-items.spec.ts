@@ -51,72 +51,54 @@ describe("readCollapsedGroups", () => {
   })
 })
 
-describe("nav 六组（批次三·10）", () => {
-  it("旧「设置」组拆成创作工具与维护，每组至少一个常驻入口", () => {
+describe("nav 六组（Epic #100 Tier 2.3 收敛 13 项导航）", () => {
+  it("六组均存在且每组至少一个常驻入口", () => {
     const groups = new Set(NAV_ITEMS.map((i) => i.group))
     expect([...groups].sort()).toEqual(["ma", "maint", "review", "shen", "si", "tools"])
     for (const g of groups) {
       expect(NAV_ITEMS.some((i) => i.group === g && isNavPrimaryTier(i)), g).toBe(true)
     }
-    expect(NAV_ITEMS.filter((i) => i.group === "maint").map((i) => i.view)).not.toContain("creativeHub")
   })
 })
 
 describe("nav tier 分层", () => {
-  it("40 项总量（含 P0/P1 工作室），主次分层 23/17，maint 保持 8 项", () => {
-    expect(NAV_ITEMS).toHaveLength(40)
+  it("13 项核心侧栏入口全为 primary，覆盖六大工作流分组", () => {
+    expect(NAV_ITEMS).toHaveLength(13)
     const primary = NAV_ITEMS.filter(isNavPrimaryTier)
     const secondary = NAV_ITEMS.filter((i) => !isNavPrimaryTier(i))
-    expect(primary).toHaveLength(23)
-    expect(secondary).toHaveLength(17)
-    expect(NAV_ITEMS.some((i) => i.view === "liveExecution")).toBe(false)
-
-    const radarEntry = NAV_ITEMS.find((i) => i.view === "marketRadar")
-    expect(radarEntry).toBeDefined()
-    expect(radarEntry?.group).toBe("tools")
-    expect(radarEntry?.tier).toBe("secondary")
-    expect(radarEntry?.labelKey).toBe("novel.nav.marketRadar")
+    expect(primary).toHaveLength(13)
+    expect(secondary).toHaveLength(0)
 
     const acpEntry = NAV_ITEMS.find((i) => i.view === "antigravityAcp")
     expect(acpEntry?.group).toBe("tools")
     expect(acpEntry?.tier).toBe("primary")
 
-    const worldEntry = NAV_ITEMS.find((i) => i.view === "worldLibrary")
-    expect(worldEntry?.group).toBe("shen")
-    expect(worldEntry?.tier).toBe("secondary")
-    expect(worldEntry?.labelKey).toBe("novel.nav.worldLibrary")
+    const canonEntry = NAV_ITEMS.find((i) => i.view === "canonEditor")
+    expect(canonEntry?.group).toBe("shen")
+    expect(canonEntry?.tier).toBe("primary")
 
-    const knowledgeEntry = NAV_ITEMS.find((i) => i.view === "knowledgeLibrary")
-    expect(knowledgeEntry?.group).toBe("shen")
-    expect(knowledgeEntry?.tier).toBe("secondary")
-    expect(knowledgeEntry?.labelKey).toBe("novel.nav.knowledgeLibrary")
-
-    const bookshelfEntry = NAV_ITEMS.find((i) => i.view === "bookshelf")
-    expect(bookshelfEntry?.group).toBe("si")
-    expect(bookshelfEntry?.tier).toBe("secondary")
-
-    expect(NAV_ITEMS.filter((i) => i.group === "maint")).toHaveLength(8)
+    expect(NAV_ITEMS.filter((i) => i.group === "maint")).toHaveLength(1)
   })
 
-  it("主控直达：ma 组 primary，复用 content-area mainControl 分支", () => {
-    const entry = NAV_ITEMS.find((i) => i.view === "mainControl")
-    expect(entry?.group).toBe("ma")
-    expect(entry?.tier).toBe("primary")
-
-    const workflowEntry = NAV_ITEMS.find((i) => i.view === "workflowEditor")
-    expect(workflowEntry?.group).toBe("maint")
-    expect(workflowEntry?.tier).toBe("secondary")
-  })
-
-  it("高频入口常驻 primary，低频收进 secondary", () => {
+  it("核心视图均为 primary", () => {
     const byView = new Map<NavView, string>(NAV_ITEMS.map((i) => [i.view, i.tier ?? "primary"]))
-    const primaryViews: NavView[] = ["wiki", "reviewCenter", "mainControl", "workbench", "sources", "graph", "soul", "creativeHub", "storySimulation"]
-    const secondaryViews: NavView[] = ["bookshelf", "worldLibrary", "knowledgeLibrary", "antiAiRules", "workflowEditor", "mcpManager", "help", "exportCenter"]
+    const primaryViews: NavView[] = [
+      "wiki",
+      "reviewCenter",
+      "antigravityAcp",
+      "workbench",
+      "sources",
+      "graph",
+      "soul",
+      "director",
+      "bookAnalysis",
+      "foreshadowingMap",
+      "stateLedger",
+      "canonEditor",
+      "backupExport",
+    ]
     for (const v of primaryViews) {
       expect(byView.get(v)).toBe("primary")
-    }
-    for (const v of secondaryViews) {
-      expect(byView.get(v)).toBe("secondary")
     }
   })
 
@@ -138,7 +120,7 @@ describe("作家模式 / 高级模式（S3-PR1）", () => {
   it("WRITER_CORE_VIEWS 精确露出 6 项核心创作入口，readNavExperienceMode 默认返回 writer", () => {
     expect(WRITER_CORE_VIEWS).toHaveLength(6)
     expect(isWriterCoreView("wiki")).toBe(true)
-    expect(isWriterCoreView("mainControl")).toBe(false)
+    expect(isWriterCoreView("workbench")).toBe(false)
     expect(readNavExperienceMode()).toBe("writer")
     localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, "advanced")
     expect(readNavExperienceMode()).toBe("advanced")

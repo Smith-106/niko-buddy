@@ -60,9 +60,6 @@ vi.mock("react-i18next", async () => {
 import type { PendingGate } from "@/lib/novel/governance"
 import { ConfirmGateDialog } from "@/components/gate/ConfirmGateDialog"
 import { CharacterSelectionPanel } from "@/components/novel/character-selection-panel"
-import { ChapterDirectory } from "@/components/novel/chapter-directory"
-import { BookshelfView } from "@/components/novel/bookshelf-view"
-import { useWikiStore } from "@/stores/wiki-store"
 
 function readSrc(path: string): string {
   return readFileSync(path, "utf-8")
@@ -112,8 +109,6 @@ describe("G3-F1 审稿 delete: 分支删除确认", () => {
 
     const reviewViewSrc = readSrc("src/components/review/review-view.tsx")
     expect(reviewViewSrc).toContain("executeReviewItemAction(")
-    const followupCenterSrc = readSrc("src/components/novel/followup-center-view.tsx")
-    expect(followupCenterSrc).toContain("executeReviewItemAction(")
   })
 })
 
@@ -185,39 +180,6 @@ describe("G3-F4 角色选择行键盘可达", () => {
     onToggle.mockClear()
     fireEvent.keyDown(row, { key: " " })
     expect(onToggle).toHaveBeenCalledWith("c1")
-  })
-})
-
-describe("G3-F5 章节目录错误态重试", () => {
-  it("加载失败显示重试按钮，点击后重新装载", async () => {
-    useWikiStore.getState().setProject({ id: "g3", name: "g3", path: "/tmp/uxg3-nonavail" })
-    try {
-      const loader = vi.fn()
-        .mockRejectedValueOnce(new Error("boom"))
-        .mockResolvedValueOnce({ outlines: [], volumes: [] })
-      render(<ChapterDirectory loader={loader} />)
-      const retry = await screen.findByTestId("chapter-directory-retry")
-      expect(retry).toBeInTheDocument()
-      fireEvent.click(retry)
-      await waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
-    } finally {
-      useWikiStore.getState().setProject(null)
-    }
-  })
-})
-
-describe("G3-F6 书架空态直达入口", () => {
-  it("空书架出现去拆文库按钮，点击跳转 bookAnalysis", async () => {
-    const before = useWikiStore.getState().activeView
-    render(<BookshelfView projectPath="/tmp/uxg3-no-such-project" />)
-    try {
-      const cta = await screen.findByTestId("bookshelf-empty-cta")
-      expect(cta).toBeInTheDocument()
-      fireEvent.click(cta)
-      expect(useWikiStore.getState().activeView).toBe("bookAnalysis")
-    } finally {
-      useWikiStore.getState().setActiveView(before)
-    }
   })
 })
 

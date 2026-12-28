@@ -3,30 +3,19 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
-import {
-  BookText,
-  Brain,
-  CircleHelp,
-  Clock3,
-  FileText,
-  GitBranchPlus,
-  Sparkles,
-  Users,
-} from "lucide-react"
-import { countMemoryFileEntries, MEMORY_LABEL_KEYS, resolveSidebarMode, type PendingPageInfo } from "./sidebar-helpers"
+import { CircleHelp } from "lucide-react"
+import { resolveSidebarMode, type PendingPageInfo } from "./sidebar-helpers"
 import { SearchHistoryPanel } from "./sidebar-panels"
 import { KnowledgeTree, RawSourcesSection, type KnowledgeCreateRequest } from "./knowledge-tree"
 import { TrashPanel } from "./trash-panel"
 import { GraphSidebarPanel } from "./graph-sidebar-panel"
 import { SoulSidebarPanel } from "./soul-sidebar-panel"
 import { DirectorSidebarPanel } from "./director-sidebar-panel"
-import { UnifiedSkillLibrarySidebarPanel } from "@/components/skill-library/unified-skill-library-sidebar-panel"
 import { ReviewCenterSidebarPanel } from "./review-center-sidebar-panel"
 import { BookAnalysisSidebarPanel } from "./book-analysis-sidebar-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { flattenMdFiles } from "@/lib/novel/chapter"
-import type { MemoryCenterData } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
 import { listDirectory, readFile } from "@/commands/fs"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
@@ -39,9 +28,7 @@ import { getViewChromePolicy } from "./view-chrome-policy"
 import {
   SidebarHeaderBar,
   SidebarInlineCreateBar,
-  SidebarMemoryCenterView,
   SidebarMemoryDecisionDialog,
-  type MemoryCenterSidebarEntry,
   type SidebarResolvedLabels,
 } from "./sidebar-panel-sections"
 
@@ -104,16 +91,6 @@ function collectFileMtimeMap(nodes: FileNode[], out = new Map<string, number>())
   return out
 }
 
-const MEMORY_ICONS: Record<string, typeof Users> = {
-  snapshots: FileText,
-  "character-states": Users,
-  "character-cognition": Brain,
-  "foreshadowing-tracker": Sparkles,
-  timeline: Clock3,
-  "canon-facts": BookText,
-  conflicts: GitBranchPlus,
-}
-
 function buildSidebarLabels(t: TFunction): SidebarResolvedLabels {
   return {
     batchExtract: t("sidebar.batchExtract"),
@@ -133,36 +110,10 @@ function buildSidebarLabels(t: TFunction): SidebarResolvedLabels {
   }
 }
 
-function buildMemoryCenterEntries(memoryData: MemoryCenterData | null, t: TFunction): MemoryCenterSidebarEntry[] {
-  const fileMap = new Map(memoryData?.files.map((file) => [file.key, file]) ?? [])
-  return Object.keys(MEMORY_LABEL_KEYS).filter((key) => key !== "dismantling-library").map((key) => {
-    if (key === "snapshots") {
-      return {
-        key,
-        label: t(MEMORY_LABEL_KEYS[key]),
-        count: memoryData?.stats.snapshotCount ?? 0,
-        icon: MEMORY_ICONS[key] ?? FileText,
-        disabled: (memoryData?.snapshots.length ?? 0) === 0,
-      }
-    }
-    const file = fileMap.get(key)
-    return {
-      key,
-      label: t(MEMORY_LABEL_KEYS[key]),
-      count: countMemoryFileEntries(file),
-      icon: MEMORY_ICONS[key] ?? FileText,
-      disabled: !file,
-    }
-  })
-}
-
 function renderDelegatedSidebar(activeView: string): ReactNode {
   if (activeView === "graph") return <GraphSidebarPanel />
   if (activeView === "director") return <DirectorSidebarPanel />
   if (activeView === "soul") return <SoulSidebarPanel />
-  if (activeView === "skillLibrary" || activeView === "writingSkillLibrary" || activeView === "skillFavorites") {
-    return <UnifiedSkillLibrarySidebarPanel />
-  }
   if (activeView === "reviewCenter") return <ReviewCenterSidebarPanel />
   if (activeView === "bookAnalysis") return <BookAnalysisSidebarPanel />
   if (activeView === "search") return <SearchHistoryPanel />
@@ -318,73 +269,6 @@ function useSidebarTotalWordCount(
   return { sidebarTotalWordCount, sidebarWordCountFailed }
 }
 
-/** 管理小说模式记忆中心侧栏的数据拉取、刷新与旧拆文入口重置。 */
-function useSidebarMemoryCenter(
-  activeView: string,
-  novelMode: boolean,
-  projectPath: string | undefined,
-  dataVersion: number,
-  selectedMemoryCenterEntry: string | null,
-  setSelectedMemoryCenterEntry: (entry: string | null) => void,
-) {
-  const [memoryData, setMemoryData] = useState<MemoryCenterData | null>(null)
-  const [memoryLoading, setMemoryLoading] = useState(false)
-  const [memoryError, setMemoryError] = useState<string | null>(null)
-
-  const loadMemoryCenter = useCallback(async (targetPath: string) => {
-    const { loadMemoryCenterData } = await import("@/lib/novel/memory")
-    return loadMemoryCenterData(targetPath)
-  }, [])
-
-  useEffect(() => {
-    if (!(activeView === "lint" && novelMode)) return
-    setSelectedMemoryCenterEntry(null)
-  }, [activeView, novelMode, setSelectedMemoryCenterEntry])
-
-  useEffect(() => {
-    if (!(activeView === "lint" && novelMode)) return
-    if (selectedMemoryCenterEntry !== "dismantling-library") return
-    setSelectedMemoryCenterEntry(null)
-  }, [activeView, novelMode, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry])
-
-  useEffect(() => {
-    if (!(activeView === "lint" && novelMode) || !projectPath) {
-      setMemoryData(null)
-      setMemoryError(null)
-      setMemoryLoading(false)
-      return
-    }
-    let cancelled = false
-    setMemoryLoading(true)
-    setMemoryError(null)
-    void loadMemoryCenter(projectPath)
-      .then((nextData) => { if (!cancelled) setMemoryData(nextData) })
-      .catch((err) => {
-        const message = toErrorMessage(err)
-        logger.warn("sidebar-panel", "failed to load memory center data", { error: message })
-        if (!cancelled) setMemoryError(message)
-      })
-      .finally(() => { if (!cancelled) setMemoryLoading(false) })
-    return () => { cancelled = true }
-  }, [activeView, dataVersion, loadMemoryCenter, novelMode, projectPath])
-
-  const refreshMemoryCenter = () => {
-    if (!projectPath) return
-    setMemoryLoading(true)
-    setMemoryError(null)
-    void loadMemoryCenter(projectPath)
-      .then((nextData) => setMemoryData(nextData))
-      .catch((err) => {
-        const message = toErrorMessage(err)
-        logger.warn("sidebar-panel", "failed to refresh memory center data", { error: message })
-        setMemoryError(message)
-      })
-      .finally(() => setMemoryLoading(false))
-  }
-
-  return { memoryData, memoryLoading, memoryError, refreshMemoryCenter }
-}
-
 interface SidebarCreateActionsOptions {
   project: { path: string } | null
   isChapter: boolean
@@ -475,8 +359,6 @@ export function SidebarPanel() {
   const activeView = useWikiStore((s) => s.activeView)
   const novelMode = useWikiStore((s) => s.novelMode)
   const selectedFile = useWikiStore((s) => s.selectedFile)
-  const selectedMemoryCenterEntry = useWikiStore((s) => s.selectedMemoryCenterEntry)
-  const setSelectedMemoryCenterEntry = useWikiStore((s) => s.setSelectedMemoryCenterEntry)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
@@ -526,23 +408,8 @@ export function SidebarPanel() {
     () => createState.pendingPages.filter((page) => page.type === (isChapter ? "chapter" : "outline")),
     [createState.pendingPages, isChapter],
   )
-  const memory = useSidebarMemoryCenter(activeView, novelMode, project?.path, dataVersion, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry)
   const delegated = renderDelegatedSidebar(activeView)
   if (delegated) return delegated
-  if (activeView === "lint" && novelMode) {
-    return (
-      <SidebarMemoryCenterView
-        entries={buildMemoryCenterEntries(memory.memoryData, t)}
-        hasData={Boolean(memory.memoryData)}
-        memoryLoading={memory.memoryLoading}
-        memoryError={memory.memoryError}
-        selectedEntry={selectedMemoryCenterEntry}
-        t={t}
-        onRefresh={memory.refreshMemoryCenter}
-        onSelectEntry={setSelectedMemoryCenterEntry}
-      />
-    )
-  }
   if (getViewChromePolicy(activeView, novelMode).sidebarMode === "collapsed") {
     return null
   }
@@ -573,8 +440,8 @@ export function SidebarPanel() {
         onClickCreate={() => { if (isChapter) void createState.handleCreateNextChapter(); else createState.beginCreate({ kind: "outline" }) }}
         onSwitchTreeMode={(next) => setActiveView(next === "chapter" ? "wiki" : "sources")}
         onQuickOpenWorld={() => {
-          if (navigateWithReturn) navigateWithReturn("worldLibrary")
-          else setActiveView("worldLibrary")
+          if (navigateWithReturn) navigateWithReturn("canonEditor")
+          else setActiveView("canonEditor")
         }}
         onQuickOpenWorkstation={() => {
           if (navigateWithReturn) navigateWithReturn("soul", { soulTab: "workstation" })

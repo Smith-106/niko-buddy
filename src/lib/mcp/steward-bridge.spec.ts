@@ -251,19 +251,7 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
         categories: [],
       },
     }))
-    const executeSpy = vi.fn((_name: string, params: Record<string, unknown>) => {
-      if (params.action === "inspect_market_radar") {
-        return {
-          ok: true,
-          action: "inspect_market_radar",
-          signalCount: 3,
-          signals: [
-            { signalId: "s1", topic: "克苏鲁修仙热潮", sourceRef: "qidian", origin: "manual" },
-            { signalId: "s2", topic: "都市异能短剧", sourceRef: "fanqie", origin: "manual" },
-            { signalId: "s3", topic: "修仙种田流回暖", sourceRef: "qidian", origin: "manual" },
-          ],
-        }
-      }
+    const executeSpy = vi.fn((_name: string, _params: Record<string, unknown>) => {
       return { ok: true, action: "inspect_creative_hub" }
     })
 
@@ -283,21 +271,6 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     expect(capturedOptions?.deps?.creative?.loadUserSkillConfig).toBeTypeOf("function")
     await capturedOptions?.deps?.creative?.loadUserSkillConfig?.("/book/demo")
     expect(readWritingSkillsSpy).toHaveBeenCalledWith("/book/demo")
-
-    const filteredRadar = (await runStewardBridgeRequest(
-      "steward-creative-read",
-      "/book/demo",
-      { action: "inspect_market_radar", query: "修仙", limit: 1 },
-      {
-        createStewardTools: () => makeStubTools(executeSpy),
-        readWritingSkillConfigReadOnly: readWritingSkillsSpy,
-      },
-    )) as { totalSignalCount: number; signalCount: number; signals: Array<{ signalId: string }> }
-
-    expect(filteredRadar.totalSignalCount).toBe(3)
-    expect(filteredRadar.signalCount).toBe(1)
-    expect(filteredRadar.signals).toHaveLength(1)
-    expect(filteredRadar.signals[0]?.signalId).toBe("s1")
   })
 
   it("forces merge-only mode on world.upsert_section", async () => {
@@ -448,14 +421,14 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
     await runStewardBridgeRequest(
       "steward-ui-navigate",
       "/book/demo",
-      { action: "open_view", view: "sceneBeats", settingsCategory: "   " },
+      { action: "open_view", view: "wiki", settingsCategory: "   " },
       {
         createStewardTools: () => makeStubTools(executeSpy),
         emitNavigateReceipt: (r) => receipts.push(r),
       },
     )
     expect(receipts).toHaveLength(1)
-    expect(receipts[0]).toMatchObject({ action: "open_view", view: "sceneBeats" })
+    expect(receipts[0]).toMatchObject({ action: "open_view", view: "wiki" })
     expect(receipts[0]?.settingsCategory).toBeUndefined()
 
     await runStewardBridgeRequest(

@@ -95,12 +95,9 @@ describe("UsageGuideSection", () => {
     expect(screen.getByText("settings.sections.usageGuide.shortcuts.peekDrawer")).toBeInTheDocument()
   })
 
-  it("navigates to HelpView when clicking the cross-link button", () => {
+  it("does not render removed standalone HelpView cross-link button since UsageGuideSection is the in-app help", () => {
     render(<UsageGuideSection />)
-    const btn = screen.getByTestId("usage-guide-open-help")
-    expect(btn).toHaveTextContent("settings.sections.usageGuide.openHelp")
-    fireEvent.click(btn)
-    expect(useWikiStore.getState().activeView).toBe("help")
+    expect(screen.queryByTestId("usage-guide-open-help")).toBeNull()
   })
 
   it("exposes always-visible onboarding reset, completion rate stats, and local opt-in switch", () => {

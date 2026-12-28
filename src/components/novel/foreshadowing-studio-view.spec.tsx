@@ -40,7 +40,6 @@ import { useForeshadowingStoreSync } from "./use-foreshadowing-panel-state"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
 import { ForeshadowingPlotTree } from "./foreshadowing-plot-tree"
 import { ForeshadowingStudioView } from "./foreshadowing-studio-view"
-import { StatusDashboardDetailCards } from "./status-dashboard-visuals"
 
 configure({ asyncUtilTimeout: 15000 })
 vi.setConfig({ testTimeout: 30_000 })
@@ -603,72 +602,6 @@ describe("ForeshadowingStudioView 全屏工作台", () => {
     mocks.project = null
     render(<ForeshadowingStudioView />)
     expect(screen.getByTestId("foreshadowing-studio-no-project")).toBeTruthy()
-  })
-
-  it("状态总览伏笔卡支持「剧情树 / 时间链条 / 清单」三视图切换与一键进入工作台", () => {
-    const onOpenStudio = vi.fn()
-    const t = (key: string, opts?: Record<string, unknown>) => {
-      let node: unknown = zhLocale
-      for (const part of key.split(".")) {
-        if (node == null || typeof node !== "object") {
-          node = undefined
-          break
-        }
-        node = (node as Record<string, unknown>)[part]
-      }
-      let text = typeof node === "string" ? node : key
-      if (opts) {
-        for (const [k, v] of Object.entries(opts)) {
-          text = text.split(`{{${k}}}`).join(String(v)).split(`{{ ${k} }}`).join(String(v))
-        }
-      }
-      return text
-    }
-
-    render(
-      <StatusDashboardDetailCards
-        fullCounts={{ character: 2, chapter: 172 }}
-        edgeGroups={{ APPEARS_IN: 3 }}
-        edgeCount={3}
-        characterRows={{ matched: [], unmodeledCount: 0 }}
-        foreshadowingView={{
-          statusCounts: { planted: 1, advanced: 2, resolved: 1 },
-          debt: { debtScore: 0, criticalCount: 1, warningCount: 1, totalUnresolved: 3 },
-          visible: SAMPLE_ITEMS,
-          hiddenCount: 0,
-          total: SAMPLE_ITEMS.length,
-        }}
-        foreshadowingItems={SAMPLE_ITEMS}
-        anchor={172}
-        knownEntities={["白瞳", "周恒"]}
-        onOpenForeshadowingStudio={onOpenStudio}
-        canonFacts={[]}
-        canonCapped={false}
-        canonCap={500}
-        canonJoin={{ ruleCount: 0, timelineCount: 0 }}
-        tauriHost={false}
-        emptyText="暂无数据。"
-        t={t as never}
-      />,
-    )
-
-    // 默认展示剧情树 + 健康分口径修正为 "健康分：0/100"
-    expect(screen.getByTestId("foreshadowing-plot-tree")).toBeTruthy()
-    expect(document.body.textContent).toContain("健康分：0/100")
-
-    // 切换至时间链条与清单
-    fireEvent.click(screen.getByTestId("dashboard-foreshadowing-tab-timeline"))
-    expect(screen.getByTestId("foreshadowing-timeline-chain")).toBeTruthy()
-    fireEvent.click(screen.getByTestId("dashboard-foreshadowing-tab-list"))
-    expect(screen.getByText("道契司仲裁条款（第1章）")).toBeTruthy()
-
-    // 一键跳转伏笔脉络工作台
-    fireEvent.click(screen.getByTestId("dashboard-open-foreshadowing-studio"))
-    expect(onOpenStudio).toHaveBeenCalledTimes(1)
-
-    // REV2-006: dashboard-card-foreshadowing 内无重复 sr-only 计数播报
-    const foreshadowCard = screen.getByTestId("dashboard-card-foreshadowing")
-    expect(foreshadowCard.querySelectorAll(".sr-only")).toHaveLength(0)
   })
 
   it("REV2-005: 债务分级与里程碑单一真源一致（含空 advancedChapters 与同章推进），工作台 KPI 与筛选栏零矛盾", async () => {

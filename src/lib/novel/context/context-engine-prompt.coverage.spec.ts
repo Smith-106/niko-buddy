@@ -31,7 +31,6 @@ describe("context-engine-prompt extra branch coverage", () => {
       ] as unknown as ContextPack["styleExemplars"],
       voiceStyleGuide: "冷静克制，多动作少抒情。",
       techniqueBlocks: "冲突递增三步法。",
-      marketRadar: "当下流行快穿反转。",
       hardInject: [{ text: "主角左手骨折未愈" }] as unknown as ContextPack["hardInject"],
       activeEntities: [
         { entityId: "e1", type: "character", name: "林凡", tags: ["主角", "剑修"] },
@@ -57,7 +56,6 @@ describe("context-engine-prompt extra branch coverage", () => {
     expect(prompt).toContain("## 风格示范锚点（正向参考）")
     expect(prompt).toContain("## 声音与风格指南")
     expect(prompt).toContain("## 写作技法规则")
-    expect(prompt).toContain("## 市场热点参考")
     expect(prompt).toContain("- [节奏] 短句如刀。（注：快节奏）")
     expect(prompt).toContain("- [unknown_mark] 无备注句子。")
     expect(prompt).toContain("- [文风] 缺类型句子。")

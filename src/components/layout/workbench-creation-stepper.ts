@@ -153,7 +153,7 @@ function buildCreationSteps(
       order: 2,
       titleKey: "wb.stepper.world",
       hintKey: "wb.stepper.worldHint",
-      targetView: "worldLibrary",
+      targetView: "canonEditor",
       status: entityCount > 0 ? "done" : hasProject && (outlineCount > 0 || chapterCount > 0) ? "in_progress" : "pending",
       tone: entityCount > 0 ? "pass" : "default",
       count: entityCount,

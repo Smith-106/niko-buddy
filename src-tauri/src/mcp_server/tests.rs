@@ -2158,7 +2158,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 124);
+    assert_eq!(list_names.len(), 123);
     assert!(!list_names.contains(&"ui.navigate"));
     assert!(list_names.contains(&"tools.invoke"));
     assert!(list_names.contains(&"chapter.write"));
@@ -2423,7 +2423,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 81);
+    assert_eq!(rev_names.len(), 80);
     assert!(rev_names.contains(&"tools.invoke"));
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
@@ -2524,7 +2524,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 111);
+    assert_eq!(arch_names.len(), 110);
     assert!(!arch_names.contains(&"ui.navigate"));
     assert!(arch_names.contains(&"tools.invoke"));
     assert!(arch_names.contains(&"entity.upsert"));
@@ -2640,8 +2640,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        134,
-        "bare initialize under Full scope must default to WriterSub (134 tools)"
+        133,
+        "bare initialize under Full scope must default to WriterSub (133 tools)"
     );
     assert!(bare_names.contains(&"chapter.commit_bundle"));
     assert!(!bare_names.contains(&"ui.navigate"));
@@ -2694,7 +2694,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 149);
+    assert_eq!(full_names.len(), 148);
     assert!(full_names.contains(&"foreshadowing.upcoming_calendar"));
     assert!(full_names.contains(&"review.audit_character_voices"));
     assert!(full_names.contains(&"planning.suggest_callbacks"));

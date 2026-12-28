@@ -136,17 +136,12 @@ describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () =
     await vi.waitFor(() => expect(optMock).toHaveBeenCalledTimes(1))
   })
 
-  it("research_creative_studio：市场雷达 replace/clear、空白变体、删除操作强制 confirm，且严防 frameworkId/bookId 路径穿越", async () => {
+  it("research_creative_studio：删除操作强制 confirm，且严防 frameworkId/bookId 路径穿越", async () => {
     const creativeAuto = createResearchCreativeStudioTool("/proj", { autonomyMode: "high_autonomy" })
     expect(creativeAuto.resolvePermission?.({ action: "list_simulations" })).toBe("auto")
-    expect(creativeAuto.resolvePermission?.({ action: "upsert_market_radar", mode: "merge" })).toBe("auto")
-    expect(creativeAuto.resolvePermission?.({ action: "upsert_market_radar", mode: "replace" })).toBe("confirm")
-    expect(creativeAuto.resolvePermission?.({ action: " upsert_market_radar ", mode: " REPLACE " })).toBe("confirm")
-    expect(creativeAuto.resolvePermission?.({ action: "upsert_market_radar", clear: true })).toBe("confirm")
     expect(creativeAuto.resolvePermission?.({ action: "delete_simulation_framework" })).toBe("confirm")
     expect(creativeAuto.resolvePermission?.({ action: "delete_style_preset" })).toBe("confirm")
     expect(creativeAuto.resolvePermission?.({ action: "delete_user_skill" })).toBe("confirm")
-    expect(creativeAuto.resolvePermission?.({ action: "delete_market_radar_signal" })).toBe("confirm")
 
     // P0-2：拦截 frameworkId / bookId 路径穿越，防止绕过 Draft-first 写正式章节
     const traversalUpsert = await creativeAuto.execute({
@@ -251,10 +246,10 @@ describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () =
     expect(roundsJson.updatedConfig.mainControlMaxRounds).toBe(48)
     expect(persistMock).toHaveBeenCalledTimes(2)
 
-    // 能力目录列出全部 38+ 视图与 4 条红线
+    // 能力目录列出全部 16 个核心视图与 4 条红线
     const capsOut = await opsAuto.execute({ action: "list_steward_capabilities" })
     expect(capsOut).toContain("formal_draft_accept")
-    expect(capsOut).toContain("sceneBeats")
+    expect(capsOut).toContain("foreshadowingMap")
     expect(capsOut).toContain("reviewCenter")
 
     // 防自我提权开启 opt-in 权限开关

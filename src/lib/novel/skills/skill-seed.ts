@@ -155,16 +155,6 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     source: "built-in",
   }),
   normalizeUserSkill({
-    id: "builtin:post-revision-review",
-    name: "返修后复审",
-    description: "返修完成后检查问题是否闭环，避免新增回退。",
-    kind: ["review", "output"],
-    stages: ["review", "output"],
-    modes: ["standard", "strict"],
-    content: ["返修后复审检查：","1. 审稿指出的问题是否已经修到文本里","2. 修复是否引入新的人设、设定、时间线或伏笔冲突","3. 返修段落与前后文语气是否一致","4. 是否仍有解释腔、模板句或过程说明残留","5. 若复审通过，最终只输出正文，不输出复审清单"].join("\\n"),
-    source: "built-in",
-  }),
-  normalizeUserSkill({
     id: "builtin:output-protocol",
     name: "正文输出协议",
     description: "确保最终输出只包含纯净的章节正文，严格排除分析、Skill说明、元信息等过程内容。",
@@ -175,6 +165,59 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     source: "built-in",
     priority: 10,
     tags: ["输出", "格式"],
+  }),
+  normalizeUserSkill({
+    id: "builtin:setting-consistency",
+    name: "设定一致性",
+    description: "检查大纲、章纲和细纲里的规则、能力边界、信息公开度、代价限制和长期影响是否一致。",
+    kind: ["knowledge", "review"],
+    stages: ["planning", "review"],
+    modes: ["standard", "strict"],
+    content: settingConsistencyContent,
+    source: "built-in",
+    priority: 35,
+    tags: ["设定", "规则", "能力体系"],
+    categoryId: SKILL_ROUTE_CATEGORY_IDS.setting,
+  }),
+  normalizeUserSkill({
+    id: "builtin:dialogue-design",
+    name: "对话设计",
+    description: "通过潜台词三层结构和节奏控制技巧，让对话既符合人物又推动剧情还充满张力。",
+    kind: ["style", "structure"],
+    stages: ["planning", "drafting"],
+    modes: ["standard", "strict"],
+    content: dialogueDesignContent,
+    source: "built-in",
+    priority: 35,
+    tags: ["对话", "人物", "潜台词"],
+  }),
+  normalizeUserSkill({
+    id: "builtin:emotion-rendering",
+    name: "情绪渲染",
+    description: "用四种情绪外化方式和节奏曲线，调动读者共情，让情绪表达有力量而不泛滥。",
+    kind: ["style"],
+    stages: ["drafting", "review"],
+    modes: ["standard", "strict"],
+    content: emotionRenderingContent,
+    source: "built-in",
+    priority: 40,
+    tags: ["情绪", "氛围", "共情"],
+  }),
+]
+
+/**
+ * 进阶通用工艺扩展技能（9 条）：按需装载，不随新项目默认核心包自动落盘。
+ */
+export const EXTENDED_BUILTIN_WRITING_SKILLS: UserSkill[] = [
+  normalizeUserSkill({
+    id: "builtin:post-revision-review",
+    name: "返修后复审",
+    description: "返修完成后检查问题是否闭环，避免新增回退。",
+    kind: ["review", "output"],
+    stages: ["review", "output"],
+    modes: ["standard", "strict"],
+    content: ["返修后复审检查：","1. 审稿指出的问题是否已经修到文本里","2. 修复是否引入新的人设、设定、时间线或伏笔冲突","3. 返修段落与前后文语气是否一致","4. 是否仍有解释腔、模板句或过程说明残留","5. 若复审通过，最终只输出正文，不输出复审清单"].join("\\n"),
+    source: "built-in",
   }),
   normalizeUserSkill({
     id: "builtin:suspense-design",
@@ -211,19 +254,6 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     source: "built-in",
     priority: 45,
     tags: ["世界观", "设定", "信息"],
-  }),
-  normalizeUserSkill({
-    id: "builtin:setting-consistency",
-    name: "设定一致性",
-    description: "检查大纲、章纲和细纲里的规则、能力边界、信息公开度、代价限制和长期影响是否一致。",
-    kind: ["knowledge", "review"],
-    stages: ["planning", "review"],
-    modes: ["standard", "strict"],
-    content: settingConsistencyContent,
-    source: "built-in",
-    priority: 35,
-    tags: ["设定", "规则", "能力体系"],
-    categoryId: SKILL_ROUTE_CATEGORY_IDS.setting,
   }),
   normalizeUserSkill({
     id: "builtin:faction-structure",
@@ -264,18 +294,6 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     tags: ["场景", "描写", "氛围"],
   }),
   normalizeUserSkill({
-    id: "builtin:dialogue-design",
-    name: "对话设计",
-    description: "通过潜台词三层结构和节奏控制技巧，让对话既符合人物又推动剧情还充满张力。",
-    kind: ["style", "structure"],
-    stages: ["planning", "drafting"],
-    modes: ["standard", "strict"],
-    content: dialogueDesignContent,
-    source: "built-in",
-    priority: 35,
-    tags: ["对话", "人物", "潜台词"],
-  }),
-  normalizeUserSkill({
     id: "builtin:scene-transition",
     name: "转场过渡",
     description: "掌握五种转场类型和自然衔接技巧，让场景切换流畅不生硬，保持阅读节奏。",
@@ -286,18 +304,6 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     source: "built-in",
     priority: 55,
     tags: ["转场", "节奏", "衔接"],
-  }),
-  normalizeUserSkill({
-    id: "builtin:emotion-rendering",
-    name: "情绪渲染",
-    description: "用四种情绪外化方式和节奏曲线，调动读者共情，让情绪表达有力量而不泛滥。",
-    kind: ["style"],
-    stages: ["drafting", "review"],
-    modes: ["standard", "strict"],
-    content: emotionRenderingContent,
-    source: "built-in",
-    priority: 40,
-    tags: ["情绪", "氛围", "共情"],
   }),
   normalizeUserSkill({
     id: "builtin:quotable-lines",
@@ -311,9 +317,50 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     priority: 60,
     tags: ["金句", "台词", "记忆点"],
   }),
+]
+
+export type OptionalSkillPackId = "extended-core" | "genre-skillhub" | "web-novel-craft"
+
+export interface OptionalSkillPackDefinition {
+  readonly id: OptionalSkillPackId
+  readonly name: string
+  readonly description: string
+  readonly skills: readonly UserSkill[]
+}
+
+/** 可选题材与进阶工艺扩展包注册表（按需安装，不随新项目默认注入 writing-skills.json）。 */
+export const OPTIONAL_GENRE_SKILL_PACKS: readonly OptionalSkillPackDefinition[] = [
+  {
+    id: "extended-core",
+    name: "进阶通用写作工艺包",
+    description: "悬念设计、人物出场、世界观植入、势力结构、地图推进、场景描写、转场过渡、金句设计与返修复审（9 条）。",
+    skills: EXTENDED_BUILTIN_WRITING_SKILLS,
+  },
+  {
+    id: "genre-skillhub",
+    name: "题材流派与专家技能包（SkillHub）",
+    description: "男频/女频/短篇题材模板、大纲与世界观流派扩展技能（99 条）。",
+    skills: DEFAULT_SKILL_HUB_SKILLS,
+  },
+  {
+    id: "web-novel-craft",
+    name: "网文专项技法指南包",
+    description: "网文细分工艺与专项技法指南合集（51 条）。",
+    skills: DEFAULT_WEB_NOVEL_CRAFT_SKILLS,
+  },
+]
+
+export const ALL_OPTIONAL_WRITING_SKILLS: readonly UserSkill[] = [
+  ...EXTENDED_BUILTIN_WRITING_SKILLS,
   ...DEFAULT_SKILL_HUB_SKILLS,
   ...DEFAULT_WEB_NOVEL_CRAFT_SKILLS,
 ]
+
+export function getOptionalSkillPackSkills(packId?: OptionalSkillPackId): UserSkill[] {
+  if (!packId) return [...ALL_OPTIONAL_WRITING_SKILLS]
+  const found = OPTIONAL_GENRE_SKILL_PACKS.find((pack) => pack.id === packId)
+  return found ? [...found.skills] : []
+}
 
 export function getBuiltinSkillIds(): Set<string> {
   return new Set(DEFAULT_BUILTIN_WRITING_SKILLS.map((s) => s.id))
@@ -322,7 +369,7 @@ export function getBuiltinSkillIds(): Set<string> {
 const BUILTIN_WRITING_ID_PREFIX = "builtin:"
 
 const DEFAULT_BUILTIN_WRITING_NAME_BY_ID = new Map<string, string>(
-  DEFAULT_BUILTIN_WRITING_SKILLS
+  [...DEFAULT_BUILTIN_WRITING_SKILLS, ...EXTENDED_BUILTIN_WRITING_SKILLS]
     .filter((skill) => skill.id.startsWith(BUILTIN_WRITING_ID_PREFIX))
     .map((skill) => [skill.id, skill.name]),
 )

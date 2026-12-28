@@ -40,12 +40,10 @@ import {
   saveEditedGraphNodeCore,
   useCanvasPreferenceSync,
   useDashboardHiddenTypes,
-  useGraphCanvasInterop,
   useGraphDataLoader,
   useGraphNodeNavigation,
 } from "./use-graph-view-controller"
 import {
-  GraphCanvasInteropBar,
   GraphCanvasStage,
   GraphChapterTimelineBar,
   GraphEmptyStateView,
@@ -432,13 +430,6 @@ function useGraphViewControllerBundle(t: TFunction, tRef: RefObject<TFunction>) 
     edgeCount: derived.displayEdges.length, nodeCount: loader.nodes.length,
     edgeColorHex, edgeStyle, edgeLabelsAlwaysVisible, labelDisplayMode, themeColorsRef,
   })
-  const interop = useGraphCanvasInterop({
-    project, nodes: loader.nodes, edges: loader.edges,
-    displayNodes: derived.displayNodes, displayEdges: derived.displayEdges,
-    communities: nmem.effectiveCommunities, t,
-    setNodes: loader.setNodes, setEdges: loader.setEdges,
-    setSurprisingConns: loader.setSurprisingConns, setKnowledgeGaps: loader.setKnowledgeGaps,
-  })
 
   useEffect(() => {
     if (ui.orphanHighlight) setHighlightedNodes(new Set(derived.orphanNodeIds))
@@ -457,7 +448,7 @@ function useGraphViewControllerBundle(t: TFunction, tRef: RefObject<TFunction>) 
     setNodeMenu({ nodeId, x: rect ? x - rect.left : x, y: rect ? y - rect.top : y })
   }, [setNodeMenu, ui.graphContainerRef])
 
-  return { store, ui, nodeTypeLabels, loader, nav, edit, effectiveFilters, derived, nmem, sigmaSettings, visualSettings, interop, handleNodeContextMenu }
+  return { store, ui, nodeTypeLabels, loader, nav, edit, effectiveFilters, derived, nmem, sigmaSettings, visualSettings, handleNodeContextMenu }
 }
 
 type GraphControllerBundle = ReturnType<typeof useGraphViewControllerBundle>
@@ -703,7 +694,7 @@ export function GraphView() {
   const tRef = useRef(t)
   tRef.current = t
   const bundle = useGraphViewControllerBundle(t, tRef)
-  const { store, ui, loader, nav, edit, derived, nmem, interop } = bundle
+  const { store, ui, loader, nav, edit, derived, nmem } = bundle
   const { novelMode, project, setActiveView, displayMode } = store
   const {
     pushTrailNode, setSelectedMultiIds, setConnectModalOpen, setRightPanelOpen, setRightTab,
@@ -778,17 +769,6 @@ export function GraphView() {
         onEnableFocus={() => ui.setFocusOverride(true)}
         onShowFullGraph={() => ui.setFocusOverride(false)}
         onToggleRightPanel={() => nmem.setRightPanelOpen((v) => !v)}
-      />
-      <GraphCanvasInteropBar
-        importOpen={interop.canvasImportOpen} importText={interop.canvasImportText}
-        importError={interop.canvasImportError} importPreview={interop.canvasImportPreview}
-        onExportCanvas={() => void interop.handleExportCanvas()}
-        onToggleImport={() => interop.setCanvasImportOpen((v) => !v)}
-        onChangeImportText={interop.setCanvasImportText}
-        onPickImportFile={() => void interop.handlePickCanvasFile()}
-        onParsePreview={interop.handleParseCanvasPreview}
-        onConfirmMerge={interop.handleConfirmCanvasMerge}
-        onCancelImport={() => { interop.setCanvasImportOpen(false); interop.setCanvasImportPreview(null); interop.setCanvasImportError(null) }}
       />
       <div className="flex flex-1 min-h-0">
         <GraphCanvasWorkspace

@@ -228,14 +228,14 @@ impl SessionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolProfile {
-    /// 订阅写作主模式（Read 80 / Project 124 / Full 134 工具）：默认收敛档案，隐藏所有内部 API LLM 管线、`settings.*`、`ui.navigate` 与独立审校写回工具（`draft.record_review`），保留零 LLM 上下文/门控/护城河只读工具、离线参考包只读工具、Draft-first 写工具、7 大工作室域零 LLM 操控工具、规划治理/不变量/配速/结算写工具与项目生命周期工具；仅 Full scope 解锁 `draft.accept`/`snapshot.commit`/`chapter.commit_bundle`/`canon.*`。
+    /// 订阅写作主模式（Read 79 / Project 123 / Full 133 工具）：默认收敛档案，隐藏所有内部 API LLM 管线、`settings.*`、`ui.navigate` 与独立审校写回工具（`draft.record_review`），保留零 LLM 上下文/门控/护城河只读工具、离线参考包只读工具、Draft-first 写工具、7 大工作室域零 LLM 操控工具、规划治理/不变量/配速/结算写工具与项目生命周期工具；仅 Full scope 解锁 `draft.accept`/`snapshot.commit`/`chapter.commit_bundle`/`canon.*`。
     #[default]
     WriterSub,
-    /// 只读审查模式（Read 80 / Project & Full 81 工具：80 只读 + `draft.record_review`）：禁止正文/规划/不变量/结算/导航/导出写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
+    /// 只读审查模式（Read 79 / Project & Full 80 工具：79 只读 + `draft.record_review`）：禁止正文/规划/不变量/结算/导航/导出写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
     Reviewer,
-    /// 架构规划模式（Read 73 / Project 111 / Full 115 工具）：聚焦开书/世界观/大纲/场景细纲/故事线/年表/角色灵魂/书规/不变量/配速蓝图/指南针/伏笔/支线规划、离线参考包只读、改稿影响分析、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文/草稿写、`draft.accept`/`chapter.commit_bundle`、`ui.navigate`、去 AI 规则写与整书导出。
+    /// 架构规划模式（Read 72 / Project 110 / Full 114 工具）：聚焦开书/世界观/大纲/场景细纲/故事线/年表/角色灵魂/书规/不变量/配速蓝图/指南针/伏笔/支线规划、离线参考包只读、改稿影响分析、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文/草稿写、`draft.accept`/`chapter.commit_bundle`、`ui.navigate`、去 AI 规则写与整书导出。
     Architect,
-    /// 全量兼容模式（全部 149 工具：Read 83 / Settings 86 / Project 136 / Auto 139 / Full 149）：需显式通过 `?profile=full-legacy` 或 `X-Niko-Profile: full-legacy` 声明。
+    /// 全量兼容模式（全部 148 工具：Read 82 / Settings 85 / Project 135 / Auto 138 / Full 148）：需显式通过 `?profile=full-legacy` 或 `X-Niko-Profile: full-legacy` 声明。
     FullLegacy,
 }
 
