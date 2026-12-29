@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,13 +8,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
-use crate::canon::store_state::{tokenize_fts_cjk, tokenize_fts_query};
+use crate::canon::store_state::tokenize_fts_cjk;
 use crate::commands::wiki_paths::{
     is_draft_markdown_name, normalize_to_virtual_wiki_path, resolve_wiki_file_and_db_path,
     resolve_wiki_root, wiki_fts_db_path_from_root, ResolvedWikiRoot,
 };
 use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::fs_scope::Access;
+
+#[path = "wiki_fts_query.rs"]
+mod wiki_fts_query;
+#[cfg(test)]
+use wiki_fts_query::{
+    build_quoted_fts_queries, collect_wiki_markdown_files_with, make_snippet, MAX_QUERY_TOKENS,
+};
+use wiki_fts_query::{
+    build_fts_query_plan, collect_wiki_markdown_files, extract_snippet_needles,
+    format_windowed_snippet, CollectedWikiFiles, MAX_SNIPPET_CHARS,
+};
 
 #[path = "wiki_fts_repair.rs"]
 mod wiki_fts_repair;
@@ -27,8 +38,6 @@ use wiki_fts_repair::{
 };
 
 const SCHEMA_VERSION: &str = "1";
-const MAX_SNIPPET_CHARS: usize = 300;
-const MAX_QUERY_TOKENS: usize = 24;
 const MAX_SEARCH_LIMIT: usize = 100;
 const MAX_RO_POOL_CONNS: usize = 4;
 const WIKI_FTS_RO_POOL_IDLE_TTL: Duration = Duration::from_secs(120);
@@ -328,7 +337,15 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_doc ON chunk_kg_refs(doc_rel_path, chapter_num);
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_entity_edge ON chunk_kg_refs(entity_id, edge_id);
          CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_chapter ON chunk_kg_refs(chapter_num);
-         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_edge ON chunk_kg_refs(edge_id);",
+         CREATE INDEX IF NOT EXISTS idx_chunk_kg_refs_edge ON chunk_kg_refs(edge_id);
+         DELETE FROM chunk_kg_refs
+         WHERE rowid NOT IN (
+             SELECT MAX(rowid)
+             FROM chunk_kg_refs
+             GROUP BY chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, '')
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS uq_chunk_kg_refs_identity
+             ON chunk_kg_refs(chunk_id, doc_rel_path, COALESCE(entity_id, ''), COALESCE(edge_id, ''));",
     )
     .ctx("初始化 wiki-fts schema 失败")
 }
@@ -469,246 +486,7 @@ fn upsert_doc_in_tx(
     insert_doc_fresh_in_tx(conn, rel_path, virtual_path, title, content, updated_at)
 }
 
-struct CollectedWikiFiles {
-    files: Vec<(String, PathBuf)>,
-    skipped_drafts: usize,
-    errors: Vec<String>,
-}
-
-type DirEntryItem = (PathBuf, String, std::io::Result<fs::FileType>);
-type DirEntryResult = std::io::Result<DirEntryItem>;
-type DirReader<'a> = dyn Fn(&Path) -> std::io::Result<Vec<DirEntryResult>> + 'a;
 type PostSchemaHook<'a> = dyn Fn(&rusqlite::Transaction<'_>) -> Result<(), String> + 'a;
-
-fn collect_wiki_markdown_files(wiki_root: &Path) -> CollectedWikiFiles {
-    collect_wiki_markdown_files_with(wiki_root, &|dir| {
-        fs::read_dir(dir).map(|it| {
-            it.map(|r| {
-                r.map(|e| {
-                    (
-                        e.path(),
-                        e.file_name().to_string_lossy().into_owned(),
-                        e.file_type(),
-                    )
-                })
-            })
-            .collect()
-        })
-    })
-}
-
-fn collect_wiki_markdown_files_with(
-    wiki_root: &Path,
-    read_dir: &DirReader<'_>,
-) -> CollectedWikiFiles {
-    let mut files = Vec::new();
-    let mut skipped_drafts = 0usize;
-    let mut errors = Vec::new();
-    match fs::metadata(wiki_root) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return CollectedWikiFiles {
-                files,
-                skipped_drafts,
-                errors,
-            };
-        }
-        Err(e) => {
-            errors.push(format!("访问目录失败 {}: {e}", wiki_root.display()));
-            return CollectedWikiFiles {
-                files,
-                skipped_drafts,
-                errors,
-            };
-        }
-    }
-
-    let mut stack: Vec<(PathBuf, String)> = vec![(wiki_root.to_path_buf(), String::new())];
-    while let Some((dir, rel_prefix)) = stack.pop() {
-        let entries = match read_dir(&dir) {
-            Ok(it) => it,
-            Err(e) => {
-                errors.push(format!("读取目录失败 {}: {e}", dir.display()));
-                continue;
-            }
-        };
-        for entry_res in entries {
-            let (path, name, file_type_res) = match entry_res {
-                Ok(ent) => ent,
-                Err(e) => {
-                    errors.push(format!("遍历目录项失败: {e}"));
-                    continue;
-                }
-            };
-            if name.starts_with('.') {
-                continue;
-            }
-            let file_type = match file_type_res {
-                Ok(ft) => ft,
-                Err(e) => {
-                    errors.push(format!("读取元数据失败 {}: {e}", path.display()));
-                    continue;
-                }
-            };
-            if file_type.is_symlink()
-                || fs::symlink_metadata(&path).is_ok_and(|m| {
-                    crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&m)
-                })
-            {
-                continue;
-            }
-            let rel = if rel_prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{rel_prefix}/{name}")
-            };
-            if file_type.is_dir() {
-                stack.push((path, rel));
-            } else if file_type.is_file() {
-                if is_draft_markdown_name(&rel) {
-                    skipped_drafts += 1;
-                    continue;
-                }
-                if name.to_ascii_lowercase().ends_with(".md") {
-                    files.push((rel, path));
-                }
-            }
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    CollectedWikiFiles {
-        files,
-        skipped_drafts,
-        errors,
-    }
-}
-
-fn build_quoted_fts_queries(raw_query: &str) -> (String, Option<String>) {
-    let tokenized = tokenize_fts_query(raw_query);
-    let mut seen = HashSet::new();
-    let mut terms = Vec::new();
-    for tok in tokenized.split_whitespace() {
-        if tok.is_empty() {
-            continue;
-        }
-        let clean = format!("\"{}\"", tok.replace('"', "\"\""));
-        if seen.insert(clean.clone()) {
-            terms.push(clean);
-            if terms.len() >= MAX_QUERY_TOKENS {
-                break;
-            }
-        }
-    }
-    if terms.is_empty() {
-        return (String::new(), None);
-    }
-    let and_expr = terms.join(" ");
-    let or_expr = if terms.len() > 1 {
-        Some(terms.join(" OR "))
-    } else {
-        None
-    };
-    (and_expr, or_expr)
-}
-
-fn extract_snippet_needle(raw_query: &str) -> String {
-    raw_query
-        .split_whitespace()
-        .find(|w| w.chars().count() >= 2)
-        .unwrap_or(raw_query)
-        .trim()
-        .to_lowercase()
-}
-
-fn format_windowed_snippet(excerpt: &str, start_pos: usize, total_chars: usize) -> String {
-    let cleaned = excerpt.replace('\r', "");
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let has_leading = start_pos > 1;
-    let window_chars = excerpt.chars().count();
-    let end_pos = start_pos.saturating_sub(1).saturating_add(window_chars);
-    let has_trailing = end_pos < total_chars;
-
-    let mut out = String::with_capacity(trimmed.len() + 6);
-    if has_leading {
-        out.push('…');
-    }
-    out.push_str(trimmed);
-    if has_trailing {
-        out.push('…');
-    }
-    out
-}
-
-#[cfg(test)]
-fn make_snippet(content: &str, raw_query: &str) -> String {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.len() <= MAX_SNIPPET_CHARS || trimmed.chars().nth(MAX_SNIPPET_CHARS).is_none() {
-        return trimmed.replace('\r', "");
-    }
-    let needle = extract_snippet_needle(raw_query);
-
-    let start_byte = if needle.is_empty() {
-        0
-    } else if needle.is_ascii() {
-        let nb = needle.as_bytes();
-        trimmed
-            .as_bytes()
-            .windows(nb.len())
-            .position(|w| w.eq_ignore_ascii_case(nb))
-            .map(|match_byte| {
-                trimmed[..match_byte]
-                    .char_indices()
-                    .rev()
-                    .nth(59)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0)
-    } else if let Some(match_byte) = trimmed.find(&needle) {
-        trimmed[..match_byte]
-            .char_indices()
-            .rev()
-            .nth(59)
-            .map(|(idx, _)| idx)
-            .unwrap_or(0)
-    } else {
-        let lowered = trimmed.to_lowercase();
-        lowered
-            .find(&needle)
-            .map(|lower_byte| {
-                let char_offset = lowered[..lower_byte].chars().count();
-                let start_char = char_offset.saturating_sub(60);
-                trimmed
-                    .char_indices()
-                    .nth(start_char)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0)
-    };
-
-    let (slice, has_trailing) = match trimmed[start_byte..].char_indices().nth(MAX_SNIPPET_CHARS) {
-        Some((rel_end, _)) => (&trimmed[start_byte..start_byte + rel_end], true),
-        None => (&trimmed[start_byte..], false),
-    };
-    let cleaned = slice.replace('\r', "");
-    let body = cleaned.trim();
-    let mut out = String::with_capacity(body.len() + 6);
-    if start_byte > 0 {
-        out.push('…');
-    }
-    out.push_str(body);
-    if has_trailing {
-        out.push('…');
-    }
-    out
-}
 
 fn run_fts_query(
     conn: &Connection,
@@ -718,40 +496,64 @@ fn run_fts_query(
     normalized_project: &str,
     wiki_dir_name: &str,
 ) -> Result<Vec<WikiFtsHit>, String> {
-    let needle = extract_snippet_needle(raw_query);
-    // 先物化 FTS5 Top-K rowid，再仅对命中行在 SQLite 侧做有界 UTF-8 安全窗口切片，
-    // 避免整章 Markdown 正文跨 FFI 拷入 Rust 再做全文 lowercase + Vec<char>。
+    let [needle1, needle2, needle3] = extract_snippet_needles(raw_query);
+    // 先物化 FTS5 Top-K rowid，并在 `located` CTE 中对每行仅计算一次 `match_pos`（依次尝试 3 个候选 bigram/短语 needle），
+    // 避免原先每行重复 4 次 `instr(lower(d.content), ...)` 且解决无空格中文长句摘要退化为文首的问题。
     let sql = "WITH top_fts AS MATERIALIZED (
                    SELECT rowid, bm25(wiki_docs_fts, 3.0, 1.0) AS rank_score
                    FROM wiki_docs_fts
                    WHERE wiki_docs_fts MATCH ?1
                    ORDER BY rank_score ASC
                    LIMIT ?2
+               ),
+               located AS (
+                   SELECT d.rel_path,
+                          d.title,
+                          d.content,
+                          length(d.content) AS total_chars,
+                          top_fts.rank_score,
+                          CASE
+                            WHEN length(d.content) <= ?6 THEN 1
+                            ELSE COALESCE(
+                              NULLIF(CASE WHEN ?3 != '' THEN instr(lower(d.content), ?3) ELSE 0 END, 0),
+                              NULLIF(CASE WHEN ?4 != '' THEN instr(lower(d.content), ?4) ELSE 0 END, 0),
+                              NULLIF(CASE WHEN ?5 != '' THEN instr(lower(d.content), ?5) ELSE 0 END, 0),
+                              0
+                            )
+                          END AS match_pos
+                   FROM top_fts
+                   JOIN wiki_docs d ON d.id = top_fts.rowid
                )
-               SELECT d.rel_path,
-                      d.title,
+               SELECT rel_path,
+                      title,
                       CASE
-                        WHEN length(d.content) > ?4 AND ?3 != '' AND instr(lower(d.content), ?3) > 0 THEN
-                          substr(d.content, max(1, instr(lower(d.content), ?3) - 60), ?4)
+                        WHEN total_chars > ?6 AND match_pos > 0 THEN
+                          substr(content, max(1, match_pos - 60), ?6)
                         ELSE
-                          substr(d.content, 1, ?4)
+                          substr(content, 1, ?6)
                       END AS excerpt,
-                      length(d.content) AS total_chars,
+                      total_chars,
                       CASE
-                        WHEN length(d.content) > ?4 AND ?3 != '' AND instr(lower(d.content), ?3) > 0 THEN
-                          max(1, instr(lower(d.content), ?3) - 60)
+                        WHEN total_chars > ?6 AND match_pos > 0 THEN
+                          max(1, match_pos - 60)
                         ELSE 1
                       END AS start_pos,
-                      top_fts.rank_score
-               FROM top_fts
-               JOIN wiki_docs d ON d.id = top_fts.rowid
-               ORDER BY top_fts.rank_score ASC";
+                      rank_score
+               FROM located
+               ORDER BY rank_score ASC";
     let mut stmt = conn
         .prepare_cached(sql)
         .ctx("准备 wiki-fts 检索 SQL 失败")?;
     let rows = stmt
         .query_map(
-            params![fts_expr, limit as i64, needle, MAX_SNIPPET_CHARS as i64],
+            params![
+                fts_expr,
+                limit as i64,
+                needle1,
+                needle2,
+                needle3,
+                MAX_SNIPPET_CHARS as i64
+            ],
             |row| {
                 let rel_path: String = row.get(0)?;
                 let title: String = row.get(1)?;
@@ -783,6 +585,24 @@ fn run_fts_query(
         });
     }
     Ok(hits)
+}
+
+/// 首开书库 FTS 健康检查与自动建库入口（#121.2）：
+/// 若本机 FTS 数据库不存在或缺少核心表，则幂等触发一次全量建库；已就绪则返回 `Ok(false)`。
+pub(crate) fn ensure_wiki_fts_initialized(project_path: &str) -> Result<bool, String> {
+    let root = resolve_wiki_root(project_path)?;
+    if !root.wiki_root.is_dir() {
+        return Ok(false);
+    }
+    let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Read)?;
+    let ready = db_path.is_file()
+        && !wiki_fts_repair::has_corrupt_sqlite_header(&db_path)
+        && with_read_only_conn(&db_path, |_| Ok(())).ok().flatten().is_some();
+    if ready {
+        return Ok(false);
+    }
+    let _ = wiki_fts_rebuild_sync(project_path)?;
+    Ok(true)
 }
 
 fn wiki_fts_rebuild_sync(project_path: &str) -> Result<WikiFtsRebuildResult, String> {
@@ -1091,8 +911,8 @@ fn wiki_fts_search_sync(
     }
 
     let capped_limit = limit.unwrap_or(20).clamp(1, MAX_SEARCH_LIMIT);
-    let (and_expr, or_expr) = build_quoted_fts_queries(trimmed_query);
-    if and_expr.is_empty() {
+    let plan = build_fts_query_plan(trimmed_query);
+    if plan.and_expr.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -1106,14 +926,26 @@ fn wiki_fts_search_sync(
         with_read_only_conn(path, |conn| {
             let mut hits = run_fts_query(
                 conn,
-                &and_expr,
+                &plan.and_expr,
                 capped_limit,
                 trimmed_query,
                 &root.normalized_project,
                 root.wiki_dir_name,
             )?;
             if hits.is_empty() {
-                if let Some(fallback_or) = or_expr.as_deref() {
+                if let Some(fallback_near) = plan.near_expr.as_deref() {
+                    hits = run_fts_query(
+                        conn,
+                        fallback_near,
+                        capped_limit,
+                        trimmed_query,
+                        &root.normalized_project,
+                        root.wiki_dir_name,
+                    )?;
+                }
+            }
+            if hits.is_empty() {
+                if let Some(fallback_or) = plan.or_expr.as_deref() {
                     hits = run_fts_query(
                         conn,
                         fallback_or,

@@ -43,7 +43,11 @@ static TEST_LOCAL_INDEX_PROJECT_OVERRIDES: OnceLock<Mutex<HashMap<String, PathBu
     OnceLock::new();
 static PROJECT_FTS_PATH_INDEX: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 static FALLBACK_MIGRATION_DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static LEGACY_LANCEDB_MIGRATION_DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static FTS_MIGRATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+#[cfg(not(any(test, feature = "test-vault-stub")))]
+const APP_LOCAL_DATA_FALLBACK_DIR_NAME: &str = "com.niko-buddy.app";
+const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 fn deserialize_created_at<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
@@ -323,11 +327,16 @@ pub fn resolve_local_index_base() -> Option<PathBuf> {
         }
     }
 
-    #[cfg(not(test))]
+    if let Some(portable_dir) = crate::commands::app_runtime_info::resolve_portable_data_dir() {
+        return Some(portable_dir);
+    }
+
+    // #121.2: `#[cfg(test)]` 与 `--features test-vault-stub`（含集成测试）严禁回落至宿主机真实 `%LOCALAPPDATA%`
+    #[cfg(not(any(test, feature = "test-vault-stub")))]
     {
         resolve_os_default_local_data_dir()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-vault-stub"))]
     {
         None
     }
@@ -352,13 +361,13 @@ pub fn resolve_local_index_base_for_project(project_root: &Path) -> Option<PathB
     resolve_local_index_base()
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-vault-stub")))]
 fn resolve_os_default_local_data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
-            .map(|v| PathBuf::from(v).join("niko-buddy"))
+            .map(|v| PathBuf::from(v).join(APP_LOCAL_DATA_FALLBACK_DIR_NAME))
     }
     #[cfg(target_os = "macos")]
     {
@@ -366,19 +375,19 @@ fn resolve_os_default_local_data_dir() -> Option<PathBuf> {
             PathBuf::from(h)
                 .join("Library")
                 .join("Application Support")
-                .join("niko-buddy")
+                .join(APP_LOCAL_DATA_FALLBACK_DIR_NAME)
         })
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join("niko-buddy"));
+            return Some(PathBuf::from(xdg).join(APP_LOCAL_DATA_FALLBACK_DIR_NAME));
         }
         std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
             PathBuf::from(h)
                 .join(".local")
                 .join("share")
-                .join("niko-buddy")
+                .join(APP_LOCAL_DATA_FALLBACK_DIR_NAME)
         })
     }
 }
@@ -494,6 +503,82 @@ fn migrate_dir_component_if_missing(
     Ok(true)
 }
 
+fn is_valid_sqlite_file(path: &Path) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    std::io::Read::read_exact(&mut f, &mut header).is_ok() && &header == SQLITE_HEADER_MAGIC
+}
+
+/// 若源库为有效 SQLite 数据库且存在 `-wal`，先执行 `PRAGMA wal_checkpoint(TRUNCATE)`
+/// 将已提交事务合并回主库单文件，降低迁移阶段 sidecar 撕裂风险。
+fn try_checkpoint_sqlite_wal_truncate(db_path: &Path) {
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+    if !wal_path.is_file() || !is_valid_sqlite_file(db_path) {
+        return;
+    }
+    if let Ok(conn) = rusqlite::Connection::open(db_path) {
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
+fn cleanup_staged_fts_files(tmp_main: &Path, sidecars: &[(PathBuf, PathBuf)]) {
+    let _ = fs::remove_file(tmp_main);
+    for (tmp_side, _) in sidecars {
+        let _ = fs::remove_file(tmp_side);
+    }
+}
+
+fn stage_fts_sidecars_for_migration(
+    base: &Path,
+    src_db: &Path,
+    dst_db: &Path,
+    target_dir: &Path,
+    nonce: &str,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let mut staged_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["-wal", "-shm"] {
+        let src_side = PathBuf::from(format!("{}{}", src_db.to_string_lossy(), suffix));
+        let dst_side = PathBuf::from(format!("{}{}", dst_db.to_string_lossy(), suffix));
+        let side_meta = match fs::symlink_metadata(&src_side) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                cleanup_staged_fts_files(&PathBuf::new(), &staged_sidecars);
+                return Err(format!("LOCAL_INDEX_STAT_ERROR: '{}': {e}", src_side.display()));
+            }
+        };
+        if metadata_is_symlink_or_reparse_point(&side_meta) {
+            cleanup_staged_fts_files(&PathBuf::new(), &staged_sidecars);
+            return Err(format!(
+                "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
+                src_side.display()
+            ));
+        }
+        if side_meta.is_file() && side_meta.len() > 0 {
+            if let Err(e) = validate_managed_local_index_path(base, &src_side)
+                .and_then(|()| validate_managed_local_index_path(base, &dst_side))
+            {
+                cleanup_staged_fts_files(&PathBuf::new(), &staged_sidecars);
+                return Err(e);
+            }
+            let tmp_side = target_dir.join(format!(".migrate-wiki-fts-{nonce}{suffix}.tmp"));
+            if let Err(e) = fs::copy(&src_side, &tmp_side) {
+                let _ = fs::remove_file(&tmp_side);
+                cleanup_staged_fts_files(&PathBuf::new(), &staged_sidecars);
+                return Err(format!(
+                    "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
+                    src_side.display(),
+                    tmp_side.display()
+                ));
+            }
+            staged_sidecars.push((tmp_side, dst_side));
+        }
+    }
+    Ok(staged_sidecars)
+}
+
 fn migrate_fts_component_if_missing(
     base: &Path,
     fallback_dir: &Path,
@@ -539,74 +624,34 @@ fn migrate_fts_component_if_missing(
     fs::create_dir_all(target_dir)
         .map_err(|e| format!("LOCAL_INDEX_MKDIR_ERROR: '{}': {e}", target_dir.display()))?;
 
+    // #137.1: 迁移前尽量执行 WAL TRUNCATE checkpoint 合并已提交事务至主库。
+    try_checkpoint_sqlite_wal_truncate(&src_db);
+
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let tmp_db = target_dir.join(format!(".migrate-wiki-fts-{nonce}.tmp"));
-    let mut staged_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let cleanup_staged = |tmp_main: &Path, sidecars: &[(PathBuf, PathBuf)]| {
-        let _ = fs::remove_file(tmp_main);
-        for (tmp_side, _) in sidecars {
-            let _ = fs::remove_file(tmp_side);
-        }
-    };
-
     if let Err(e) = fs::copy(&src_db, &tmp_db) {
-        cleanup_staged(&tmp_db, &staged_sidecars);
+        let _ = fs::remove_file(&tmp_db);
         return Err(format!(
             "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
             src_db.display(),
             tmp_db.display()
         ));
     }
-
-    for suffix in ["-wal", "-shm"] {
-        let src_side = PathBuf::from(format!("{}{}", src_db.to_string_lossy(), suffix));
-        let dst_side = PathBuf::from(format!("{}{}", dst_db.to_string_lossy(), suffix));
-        let side_meta = match fs::symlink_metadata(&src_side) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                cleanup_staged(&tmp_db, &staged_sidecars);
-                return Err(format!(
-                    "LOCAL_INDEX_STAT_ERROR: '{}': {e}",
-                    src_side.display()
-                ));
-            }
-        };
-        if metadata_is_symlink_or_reparse_point(&side_meta) {
-            cleanup_staged(&tmp_db, &staged_sidecars);
-            return Err(format!(
-                "LOCAL_INDEX_SYMLINK_REJECTED: refusing symlink '{}'",
-                src_side.display()
-            ));
+    let staged_sidecars = match stage_fts_sidecars_for_migration(base, &src_db, &dst_db, target_dir, &nonce) {
+        Ok(list) => list,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_db);
+            return Err(e);
         }
-        if side_meta.is_file() {
-            if let Err(e) = validate_managed_local_index_path(base, &src_side)
-                .and_then(|()| validate_managed_local_index_path(base, &dst_side))
-            {
-                cleanup_staged(&tmp_db, &staged_sidecars);
-                return Err(e);
-            }
-            let tmp_side = target_dir.join(format!(".migrate-wiki-fts-{nonce}{suffix}.tmp"));
-            if let Err(e) = fs::copy(&src_side, &tmp_side) {
-                let _ = fs::remove_file(&tmp_side);
-                cleanup_staged(&tmp_db, &staged_sidecars);
-                return Err(format!(
-                    "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
-                    src_side.display(),
-                    tmp_side.display()
-                ));
-            }
-            staged_sidecars.push((tmp_side, dst_side));
-        }
-    }
+    };
 
     if fs::symlink_metadata(&dst_db).is_ok() {
-        cleanup_staged(&tmp_db, &staged_sidecars);
+        cleanup_staged_fts_files(&tmp_db, &staged_sidecars);
         return Ok(false);
     }
 
     if let Err(e) = fs::rename(&tmp_db, &dst_db) {
-        cleanup_staged(&tmp_db, &staged_sidecars);
+        cleanup_staged_fts_files(&tmp_db, &staged_sidecars);
         if dst_db.exists() {
             return Ok(false);
         }
@@ -617,21 +662,28 @@ fn migrate_fts_component_if_missing(
         ));
     }
 
+    let mut moved_sidecars: Vec<PathBuf> = Vec::new();
     for (idx, (tmp_side, dst_side)) in staged_sidecars.iter().enumerate() {
         if fs::symlink_metadata(dst_side).is_ok() {
             let _ = fs::remove_file(tmp_side);
             continue;
         }
         if let Err(e) = fs::rename(tmp_side, dst_side) {
+            // #137.1: sidecar rename 失败时回滚已移动的主库与 sidecar，防止下次跳过迁移永久丢失 -wal 事务。
             for (rem_tmp, _) in &staged_sidecars[idx..] {
                 let _ = fs::remove_file(rem_tmp);
             }
+            for moved in moved_sidecars.iter().rev() {
+                let _ = fs::remove_file(moved);
+            }
+            let _ = fs::remove_file(&dst_db);
             return Err(format!(
                 "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
                 tmp_side.display(),
                 dst_side.display()
             ));
         }
+        moved_sidecars.push(dst_side.clone());
     }
     Ok(true)
 }
@@ -755,10 +807,42 @@ pub fn resolve_wiki_fts_db_path(
 /// Resolve the LanceDB directory for a project:
 /// - Default (production / local index configured): `<app_local_data_dir>/project-indexes/<uuid>/lancedb`
 /// - Fallback (isolated unit test without `app_local_data_dir`): `<project>/.niko-buddy/lancedb`
+///
+/// When local index storage is active and the project exists on disk, idempotently
+/// migrates any legacy `<project>/.niko-buddy/lancedb` into the local directory once.
 pub fn resolve_lancedb_dir(project_root: &Path) -> PathBuf {
     let create_id = project_root.is_dir();
     if let Ok(Some(local_dir)) = resolve_project_local_index_dir(project_root, create_id) {
-        return local_dir.join(LANCEDB_DIR_NAME);
+        let local_lancedb = local_dir.join(LANCEDB_DIR_NAME);
+        if create_id {
+            let cache_key = format!(
+                "{}|{}",
+                normalize_project_key(project_root),
+                normalize_project_key(&local_lancedb)
+            );
+            let done_set = LEGACY_LANCEDB_MIGRATION_DONE.get_or_init(|| Mutex::new(HashSet::new()));
+            let already_checked = done_set
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&cache_key);
+            if !already_checked {
+                match maybe_migrate_legacy_lancedb(project_root, &local_lancedb) {
+                    Ok(_) => {
+                        done_set
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(cache_key);
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "[local_index_store] legacy LanceDB migration failed for '{}': {err}",
+                            project_root.display()
+                        );
+                    }
+                }
+            }
+        }
+        return local_lancedb;
     }
     project_root.join(PROJECT_META_DIR).join(LANCEDB_DIR_NAME)
 }
@@ -879,282 +963,126 @@ pub fn cleanup_legacy_synced_fts_files(project_root: &Path) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn ensures_uuid_and_routes_derived_indexes_into_local_app_data() {
-        let proj_tmp = TempDir::new().unwrap();
-        let local_tmp = TempDir::new().unwrap();
-        let _guard = set_local_index_root_override(Some(local_tmp.path().to_path_buf()));
-
-        let id1 = ensure_project_uuid(proj_tmp.path()).expect("create project uuid");
-        assert!(is_valid_project_uuid(&id1));
-        let id2 = ensure_project_uuid(proj_tmp.path()).expect("reload project uuid");
-        assert_eq!(id1, id2);
-
-        let (fts_path, is_local) =
-            resolve_wiki_fts_db_path(proj_tmp.path(), true).expect("resolve fts");
-        assert!(is_local);
-        assert!(fts_path.starts_with(local_tmp.path().join("project-indexes").join(&id1)));
-        assert!(!fts_path.starts_with(proj_tmp.path()));
-
-        let lance_dir = resolve_lancedb_dir(proj_tmp.path());
-        assert!(lance_dir.starts_with(local_tmp.path().join("project-indexes").join(&id1)));
-        assert!(!lance_dir.starts_with(proj_tmp.path()));
-
-        let wal_dir = resolve_wal_dir(proj_tmp.path());
-        assert!(wal_dir.starts_with(local_tmp.path().join("project-indexes").join(&id1)));
+/// Idempotent project-open hook (#200.6): migrates legacy `<project>/.niko-buddy/lancedb`
+/// and legacy `<project>/.niko-buddy/wiki-fts.sqlite*` into machine-local storage, and
+/// cleans up legacy synced FTS files only after the local copy is verified in place.
+pub fn ensure_legacy_indexes_migrated(project_root: &Path) -> Result<(), String> {
+    if !project_root.is_dir() {
+        return Ok(());
     }
+    let Some(base) = resolve_local_index_base_for_project(project_root) else {
+        return Ok(());
+    };
+    let Some(local_dir) = resolve_project_local_index_dir(project_root, true)? else {
+        return Ok(());
+    };
 
-    #[test]
-    fn migrates_legacy_lancedb_non_destructively_and_rejects_bad_uuids() {
-        assert!(!is_valid_project_uuid(""));
-        assert!(!is_valid_project_uuid(".."));
-        assert!(!is_valid_project_uuid("a/b"));
-        assert!(is_valid_project_uuid(
-            "550e8400-e29b-41d4-a716-446655440000"
-        ));
+    let local_lancedb = local_dir.join(LANCEDB_DIR_NAME);
+    let _ = maybe_migrate_legacy_lancedb(project_root, &local_lancedb)?;
 
-        let proj_tmp = TempDir::new().unwrap();
-        let local_tmp = TempDir::new().unwrap();
-        let _guard = set_local_index_root_override(Some(local_tmp.path().to_path_buf()));
-
-        let legacy_file = proj_tmp
-            .path()
-            .join(".niko-buddy/lancedb/canon_meta.lance/data.bin");
-        fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
-        fs::write(&legacy_file, b"legacy-payload").unwrap();
-
-        let local_lance = resolve_lancedb_dir(proj_tmp.path());
-        let migrated = maybe_migrate_legacy_lancedb(proj_tmp.path(), &local_lance).unwrap();
-        assert!(migrated);
-        assert_eq!(
-            fs::read(local_lance.join("canon_meta.lance/data.bin")).unwrap(),
-            b"legacy-payload"
-        );
-        // Second call is idempotent no-op
-        assert!(!maybe_migrate_legacy_lancedb(proj_tmp.path(), &local_lance).unwrap());
-    }
-
-    #[test]
-    fn corrupt_project_json_fallback_path_validation_and_fts_registration_contracts() {
-        let proj_tmp = TempDir::new().unwrap();
-        let local_tmp = TempDir::new().unwrap();
-        let _guard = set_local_index_root_override(Some(local_tmp.path().to_path_buf()));
-
-        // 损坏的 project.json 绝不覆写，回退到确定性路径哈希 UUID
-        let meta_dir = proj_tmp.path().join(PROJECT_META_DIR);
-        fs::create_dir_all(&meta_dir).unwrap();
-        let meta_file = meta_dir.join(PROJECT_IDENTITY_FILE);
-        fs::write(&meta_file, b"{corrupt-project-json").unwrap();
-        let fallback_id = ensure_project_uuid(proj_tmp.path()).unwrap();
-        assert!(!fallback_id.is_empty());
-        assert_eq!(fs::read(&meta_file).unwrap(), b"{corrupt-project-json");
-
-        // validate_managed_local_index_path 拦截路径穿越与越界目录
-        assert!(validate_managed_local_index_path(
-            local_tmp.path(),
-            &local_tmp.path().join("project-indexes/../escape")
-        )
-        .unwrap_err()
-        .contains("LOCAL_INDEX_TRAVERSAL_REJECTED"));
-        assert!(validate_managed_local_index_path(
-            local_tmp.path(),
-            &proj_tmp.path().join("outside")
-        )
-        .unwrap_err()
-        .contains("LOCAL_INDEX_OUTSIDE_MANAGED_ROOT"));
-
-        // create_identity_if_missing = false 与 FTS 路径注册查找
-        let readonly_dir = resolve_project_local_index_dir(proj_tmp.path(), false)
-            .unwrap()
-            .unwrap();
-        assert!(readonly_dir.starts_with(local_tmp.path().join(PROJECT_INDEXES_SUBDIR)));
-        let (fts_db, is_local) = resolve_wiki_fts_db_path(proj_tmp.path(), false).unwrap();
-        assert!(is_local);
-        assert_eq!(
-            lookup_registered_project_fts_db_path(&proj_tmp.path().to_string_lossy()),
-            Some(fts_db)
-        );
-        assert!(lookup_registered_project_fts_db_path("").is_none());
-
-        // 无本地目录覆盖时回退到临时 WAL 与项目内 legacy FTS
-        drop(_guard);
-        let _none_guard = set_local_index_root_override(None);
-        let fallback_wal = resolve_wal_dir(proj_tmp.path());
-        assert!(fallback_wal.to_string_lossy().contains("niko-buddy-wal"));
-        let (_, is_local_after) = resolve_wiki_fts_db_path(proj_tmp.path(), false).unwrap();
-        assert!(!is_local_after);
-    }
-
-    #[test]
-    fn issue_105_parses_numeric_iso_and_missing_created_at_and_keeps_corrupt_fallback() {
-        let proj_tmp = TempDir::new().unwrap();
-        let meta_dir = proj_tmp.path().join(PROJECT_META_DIR);
-        fs::create_dir_all(&meta_dir).unwrap();
-        let meta_file = meta_dir.join(PROJECT_IDENTITY_FILE);
-        let uuid = "550e8400-e29b-41d4-a716-446655440000";
-
-        // TS-written numeric epoch ms, float, ISO string, missing, null all parse cleanly
-        for payload in [
-            format!(r#"{{"id":"{uuid}","createdAt":1798139927134}}"#),
-            format!(r#"{{"id":"{uuid}","createdAt":1798139927134.5}}"#),
-            format!(r#"{{"id":"{uuid}","createdAt":"2026-12-24T00:00:00Z"}}"#),
-            format!(r#"{{"id":"{uuid}"}}"#),
-            format!(r#"{{"id":"{uuid}","createdAt":null}}"#),
-        ] {
-            fs::write(&meta_file, payload.as_bytes()).unwrap();
-            assert_eq!(ensure_project_uuid(proj_tmp.path()).unwrap(), uuid);
+    let legacy_meta_dir = project_root.join(PROJECT_META_DIR);
+    let legacy_fts = legacy_meta_dir.join(WIKI_FTS_DB_FILE);
+    let local_fts = local_dir.join(WIKI_FTS_DB_FILE);
+    if legacy_fts.is_file() {
+        if !local_fts.is_file() {
+            // Checkpoint legacy WAL before copying to machine-local dir.
+            try_checkpoint_sqlite_wal_truncate(&legacy_fts);
+            validate_managed_local_index_path(&base, &local_fts)?;
+            fs::create_dir_all(&local_dir)
+                .map_err(|e| format!("LOCAL_INDEX_MKDIR_ERROR: '{}': {e}", local_dir.display()))?;
+            let tmp_fts = local_dir.join(format!(
+                ".migrate-legacy-fts-{}.tmp",
+                uuid::Uuid::new_v4().simple()
+            ));
+            if let Err(e) = fs::copy(&legacy_fts, &tmp_fts) {
+                let _ = fs::remove_file(&tmp_fts);
+                return Err(format!(
+                    "LOCAL_INDEX_COPY_ERROR: '{}' -> '{}': {e}",
+                    legacy_fts.display(),
+                    tmp_fts.display()
+                ));
+            }
+            if let Err(e) = fs::rename(&tmp_fts, &local_fts) {
+                let _ = fs::remove_file(&tmp_fts);
+                if !local_fts.is_file() {
+                    return Err(format!(
+                        "LOCAL_INDEX_RENAME_ERROR: '{}' -> '{}': {e}",
+                        tmp_fts.display(),
+                        local_fts.display()
+                    ));
+                }
+            }
         }
-
-        // Missing id / invalid UUID still fall back to proj-<hash> without clobbering file
-        let fallback_id = deterministic_project_fallback_id(proj_tmp.path());
-        for bad in [
-            r#"{"createdAt":1798139927134}"#,
-            r#"{"id":"../escape","createdAt":1798139927134}"#,
-        ] {
-            fs::write(&meta_file, bad.as_bytes()).unwrap();
-            assert_eq!(ensure_project_uuid(proj_tmp.path()).unwrap(), fallback_id);
-            assert_eq!(fs::read_to_string(&meta_file).unwrap(), bad);
+        if local_fts.is_file() {
+            cleanup_legacy_synced_fts_files(project_root);
         }
     }
-
-    #[test]
-    fn issue_105_migrates_fallback_components_non_destructively_and_respects_readonly_guard() {
-        let proj_tmp = TempDir::new().unwrap();
-        let local_tmp = TempDir::new().unwrap();
-        let _guard = set_local_index_root_override(Some(local_tmp.path().to_path_buf()));
-
-        let uuid = "11111111-2222-3333-4444-555555555555";
-        let meta_dir = proj_tmp.path().join(PROJECT_META_DIR);
-        fs::create_dir_all(&meta_dir).unwrap();
-        fs::write(
-            meta_dir.join(PROJECT_IDENTITY_FILE),
-            format!(r#"{{"id":"{uuid}","createdAt":1798139927134}}"#),
-        )
-        .unwrap();
-
-        let fallback_id = deterministic_project_fallback_id(proj_tmp.path());
-        let fallback_dir = local_tmp
-            .path()
-            .join(PROJECT_INDEXES_SUBDIR)
-            .join(&fallback_id);
-        let uuid_dir = local_tmp.path().join(PROJECT_INDEXES_SUBDIR).join(uuid);
-
-        // Seed fallback components (lancedb, wiki-fts.sqlite + -wal/-shm, wal) + legacy lancedb
-        fs::create_dir_all(fallback_dir.join("lancedb/entities.lance")).unwrap();
-        fs::write(
-            fallback_dir.join("lancedb/entities.lance/data"),
-            b"fb-lance",
-        )
-        .unwrap();
-        fs::write(fallback_dir.join("wiki-fts.sqlite"), b"fb-fts").unwrap();
-        fs::write(fallback_dir.join("wiki-fts.sqlite-wal"), b"fb-wal").unwrap();
-        fs::write(fallback_dir.join("wiki-fts.sqlite-shm"), b"fb-shm").unwrap();
-        fs::create_dir_all(fallback_dir.join("wal")).unwrap();
-        fs::write(fallback_dir.join("wal/intent.log"), b"fb-intent").unwrap();
-
-        fs::create_dir_all(proj_tmp.path().join(".niko-buddy/lancedb/old.lance")).unwrap();
-        fs::write(
-            proj_tmp.path().join(".niko-buddy/lancedb/old.lance/data"),
-            b"legacy-stale",
-        )
-        .unwrap();
-
-        // Pre-seed existing UUID wal component -> must NEVER be overwritten
-        fs::create_dir_all(uuid_dir.join("wal")).unwrap();
-        fs::write(uuid_dir.join("wal/intent.log"), b"uuid-existing-wal").unwrap();
-
-        // Read-only lookup (create_identity_if_missing = false) must NOT trigger migration side effects
-        let ro_dir = resolve_project_local_index_dir(proj_tmp.path(), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(ro_dir, uuid_dir);
-        assert!(!uuid_dir.join("lancedb").exists());
-        assert!(!uuid_dir.join("wiki-fts.sqlite").exists());
-
-        // Active lookup triggers per-component migration
-        let rw_dir = resolve_project_local_index_dir(proj_tmp.path(), true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(rw_dir, uuid_dir);
-        assert_eq!(
-            fs::read(uuid_dir.join("lancedb/entities.lance/data")).unwrap(),
-            b"fb-lance"
-        );
-        assert_eq!(
-            fs::read(uuid_dir.join("wiki-fts.sqlite")).unwrap(),
-            b"fb-fts"
-        );
-        assert_eq!(
-            fs::read(uuid_dir.join("wiki-fts.sqlite-wal")).unwrap(),
-            b"fb-wal"
-        );
-        assert_eq!(
-            fs::read(uuid_dir.join("wiki-fts.sqlite-shm")).unwrap(),
-            b"fb-shm"
-        );
-        // Existing UUID wal untouched; fallback source kept intact for crash safety
-        assert_eq!(
-            fs::read(uuid_dir.join("wal/intent.log")).unwrap(),
-            b"uuid-existing-wal"
-        );
-        assert!(fallback_dir.join("lancedb/entities.lance/data").is_file());
-
-        // Fallback hash preferred over legacy .niko-buddy/lancedb
-        let local_lance = resolve_lancedb_dir(proj_tmp.path());
-        assert!(!maybe_migrate_legacy_lancedb(proj_tmp.path(), &local_lance).unwrap());
-        assert!(!local_lance.join("old.lance").exists());
-        // Zero leftover .migrate-wiki-fts-* temp files after atomic FTS migration
-        let leftovers: Vec<_> = fs::read_dir(&uuid_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".migrate-"))
-            .collect();
-        assert!(leftovers.is_empty());
-
-        // Read-only LanceDB discovery must never create .niko-buddy/project.json
-        let fresh_proj = TempDir::new().unwrap();
-        let ro_lance = resolve_lancedb_dir_readonly(fresh_proj.path());
-        assert!(ro_lance.starts_with(local_tmp.path().join(PROJECT_INDEXES_SUBDIR)));
-        assert!(!fresh_proj
-            .path()
-            .join(PROJECT_META_DIR)
-            .join(PROJECT_IDENTITY_FILE)
-            .exists());
-    }
-
-    #[test]
-    fn issue202_9_ensure_project_uuid_concurrent_opens_converge_to_single_uuid() {
-        use std::sync::{Arc, Barrier};
-
-        let proj_tmp = TempDir::new().unwrap();
-        let proj_path = Arc::new(proj_tmp.path().to_path_buf());
-        let threads = 16usize;
-        let barrier = Arc::new(Barrier::new(threads));
-        let mut handles = Vec::with_capacity(threads);
-
-        for _ in 0..threads {
-            let p = Arc::clone(&proj_path);
-            let b = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                b.wait();
-                ensure_project_uuid(&p).expect("ensure_project_uuid")
-            }));
-        }
-
-        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        let first = &ids[0];
-        assert!(is_valid_project_uuid(first), "invalid uuid: {first}");
-        for id in &ids {
-            assert_eq!(id, first, "concurrent opens must never split project UUID");
-        }
-        assert_eq!(
-            read_project_uuid_if_present(&proj_path).as_deref(),
-            Some(first.as_str())
-        );
-    }
+    Ok(())
 }
+
+fn is_leaked_test_virtual_path(vpath: &str) -> bool {
+    let lower = vpath.replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/temp/qmai_")
+        || lower.contains("/tmp/qmai_")
+        || lower.contains("/temp/niko-buddy-")
+        || lower.contains("/tmp/niko-buddy-")
+        || lower.contains("/temp/niko-kg-refs-")
+        || lower.contains("/.tmp")
+}
+
+/// Remove leaked test index directories under `<base_dir>/project-indexes/` (#121.2).
+/// Only deletes a directory when its `wiki-fts.sqlite` exclusively references temp test
+/// paths (and never touches user project indexes or symlinks).
+pub fn cleanup_leaked_test_project_indexes(base_dir: &Path) -> Result<usize, String> {
+    let root = base_dir.join(PROJECT_INDEXES_SUBDIR);
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    let entries = fs::read_dir(&root)
+        .map_err(|e| format!("LOCAL_INDEX_READDIR_ERROR: '{}': {e}", root.display()))?;
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let dir = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if metadata_is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+            continue;
+        }
+        if validate_managed_local_index_path(base_dir, &dir).is_err() {
+            continue;
+        }
+        let fts_db = dir.join(WIKI_FTS_DB_FILE);
+        if !fts_db.is_file() || !is_valid_sqlite_file(&fts_db) {
+            continue;
+        }
+        let is_test_only = rusqlite::Connection::open_with_flags(
+            &fts_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()
+        .and_then(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT virtual_path FROM wiki_docs LIMIT 32")
+                .ok()?;
+            let paths: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .ok()?
+                .filter_map(|r| r.ok())
+                .collect();
+            Some(!paths.is_empty() && paths.iter().all(|p| is_leaked_test_virtual_path(p)))
+        })
+        .unwrap_or(false);
+        if is_test_only && fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+#[path = "local_index_store_tests.rs"]
+mod tests;

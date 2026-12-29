@@ -144,9 +144,8 @@ pub fn rrf_contribution(rank_const: f64, rank: usize) -> f64 {
 
 /// 将 FTS + 向量两路召回融合为按 id 去重的中间项集合（未排序、未衰减）。
 ///
-/// 同一 id 在两源均出现 → 贡献相加（RRF 标准做法）。返回 `HashMap<id,
-/// (fusion_score, fts_rank, vector_rank)>`。纯函数：融合结果只依赖每个 id
-/// 在各源的 rank，与处理顺序无关（proptest 覆盖）。
+/// 同一 `(source, id)` 在同一来源内去重并保留最优（最小）rank，避免重复 ID 双计；
+/// 同一 id 在两源均出现 → 贡献相加（RRF 标准做法）。返回 `HashMap<id, FusedAccum>`。
 pub fn rrf_fuse(
     rank_const: f64,
     fts: &[RecallItem],
@@ -154,17 +153,27 @@ pub fn rrf_fuse(
 ) -> HashMap<String, FusedAccum> {
     let mut acc: HashMap<String, FusedAccum> = HashMap::new();
     let push = |acc: &mut HashMap<String, FusedAccum>, item: &RecallItem| {
-        let contrib = rrf_contribution(rank_const, item.rank);
         let entry = acc.entry(item.id.clone()).or_insert(FusedAccum {
             fusion_score: 0.0,
             fts_rank: None,
             vector_rank: None,
             reference_chapter: None,
         });
-        entry.fusion_score += contrib;
-        match item.source {
-            RecallSource::Fts => entry.fts_rank = Some(item.rank),
-            RecallSource::Vector => entry.vector_rank = Some(item.rank),
+        let slot = match item.source {
+            RecallSource::Fts => &mut entry.fts_rank,
+            RecallSource::Vector => &mut entry.vector_rank,
+        };
+        match *slot {
+            None => {
+                *slot = Some(item.rank);
+                entry.fusion_score += rrf_contribution(rank_const, item.rank);
+            }
+            Some(prev_rank) if item.rank < prev_rank => {
+                entry.fusion_score -= rrf_contribution(rank_const, prev_rank);
+                entry.fusion_score += rrf_contribution(rank_const, item.rank);
+                *slot = Some(item.rank);
+            }
+            Some(_) => {}
         }
         // 取最近的参考章节（首次命中即记；多源同 id 一致时无害）
         if entry.reference_chapter.is_none() {
@@ -227,7 +236,13 @@ pub fn chapter_distance(at_chapter: Option<i32>, reference_chapter: Option<i32>)
     }
 }
 
+/// 缺章号条目在存在 `at_chapter` 时的中性等效距离（避免缺章号条目误获 `d=0` 满分 1.0）。
+pub const MISSING_CHAPTER_NEUTRAL_DISTANCE: i32 = 10;
+
 /// 对一组融合累加项应用窗口衰减，产出 [`FusedResult`] 列表（未排序）。
+///
+/// 当 `at_chapter` 为 `Some(_)` 且条目 `reference_chapter` 为 `None` 时，使用中性等效距离
+/// [`MISSING_CHAPTER_NEUTRAL_DISTANCE`] 计算衰减权重，防止无章号条目无条件压过近期章节。
 pub fn window_decay(
     accum: HashMap<String, FusedAccum>,
     at_chapter: Option<i32>,
@@ -237,9 +252,43 @@ pub fn window_decay(
         .into_iter()
         .map(|(id, a)| {
             let d = chapter_distance(at_chapter, a.reference_chapter);
-            let w = decay(d, cfg.decay_alpha, cfg.decay_beta);
+            let effective_d = if at_chapter.is_some() && a.reference_chapter.is_none() {
+                MISSING_CHAPTER_NEUTRAL_DISTANCE
+            } else {
+                d
+            };
+            let w = decay(effective_d, cfg.decay_alpha, cfg.decay_beta);
             FusedResult {
                 decayed_score: a.fusion_score * w,
+                fusion_score: a.fusion_score,
+                fts_rank: a.fts_rank,
+                vector_rank: a.vector_rank,
+                chapter_distance: d,
+                id,
+            }
+        })
+        .collect()
+}
+
+/// 通道分离窗口衰减：结合 [`channel_separated_temporal_score`] 保留远古高语义伏笔，
+/// 同时对缺章号条目应用中性衰减权重。
+pub fn window_decay_channel_separated(
+    accum: HashMap<String, FusedAccum>,
+    at_chapter: Option<i32>,
+    cfg: &SearchConfig,
+) -> Vec<FusedResult> {
+    accum
+        .into_iter()
+        .map(|(id, a)| {
+            let d = chapter_distance(at_chapter, a.reference_chapter);
+            let effective_d = if at_chapter.is_some() && a.reference_chapter.is_none() {
+                MISSING_CHAPTER_NEUTRAL_DISTANCE
+            } else {
+                d
+            };
+            let w = decay(effective_d, cfg.decay_alpha, cfg.decay_beta);
+            FusedResult {
+                decayed_score: channel_separated_temporal_score(a.fusion_score, w),
                 fusion_score: a.fusion_score,
                 fts_rank: a.fts_rank,
                 vector_rank: a.vector_rank,
@@ -481,5 +530,49 @@ mod w1_5_pipeline_tests {
         assert_eq!(BitemporalValidity::NotYetValid.as_str(), "not_yet_valid");
         assert_eq!(TemporalIndexStatus::Verified.as_str(), "verified");
         assert_eq!(TemporalIndexStatus::Unavailable.as_str(), "unavailable");
+    }
+
+    #[test]
+    fn issue127_rrf_fuse_dedups_within_source_and_missing_chapter_uses_neutral_decay() {
+        // 同一来源重复 ID 保留最优 rank，绝不双计贡献
+        let fts = vec![
+            RecallItem::new("dup", RecallSource::Fts, 2, 0.5, Some(10)),
+            RecallItem::new("dup", RecallSource::Fts, 0, 1.0, Some(10)),
+            RecallItem::new("dup", RecallSource::Fts, 4, 0.2, Some(10)),
+        ];
+        let acc = rrf_fuse(1.0, &fts, &[]);
+        let dup = acc.get("dup").expect("dup entry");
+        assert_eq!(dup.fts_rank, Some(0));
+        assert!((dup.fusion_score - 1.0).abs() < 1e-12);
+
+        // 缺章号条目在 at_chapter=Some 时获得中性衰减（低于同章 1.0，高于远古 d=100）
+        let cfg = SearchConfig::default();
+        assert!((cfg.rrf_rank_const - 1.0).abs() < 1e-12);
+        let items = vec![
+            RecallItem::new("same-ch", RecallSource::Fts, 0, 1.0, Some(50)),
+            RecallItem::new("missing-ch", RecallSource::Fts, 0, 1.0, None),
+            RecallItem::new("far-ch", RecallSource::Fts, 0, 1.0, Some(1)),
+        ];
+        let mut map = HashMap::new();
+        for item in items {
+            let mut single = rrf_fuse(cfg.rrf_rank_const, &[item], &[]);
+            for (k, v) in single.drain() {
+                map.insert(k, v);
+            }
+        }
+        let decayed = window_decay(map.clone(), Some(50), &cfg);
+        let by_id: HashMap<&str, f64> = decayed
+            .iter()
+            .map(|r| (r.id.as_str(), r.decayed_score))
+            .collect();
+        assert!(by_id["same-ch"] > by_id["missing-ch"]);
+        assert!(by_id["missing-ch"] > by_id["far-ch"]);
+
+        // 通道分离版本同步应用中性衰减且保持远古高语义高于极低乘性衰减
+        let sep = window_decay_channel_separated(map, Some(50), &cfg);
+        let sep_by_id: HashMap<&str, f64> =
+            sep.iter().map(|r| (r.id.as_str(), r.decayed_score)).collect();
+        assert!(sep_by_id["same-ch"] > sep_by_id["missing-ch"]);
+        assert!(sep_by_id["far-ch"] > by_id["far-ch"]);
     }
 }

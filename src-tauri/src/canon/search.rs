@@ -671,6 +671,7 @@ use super::search_io::{
     collect_fts_recall_items, ensure_fts_index_on_table, get_or_open_connection,
     maybe_append_legacy_null_fts_matches, read_table_version_opt, table_has_legacy_null_fts_text,
 };
+use crate::canon::store_state::db_path;
 use crate::canon::types::{CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES};
 use arrow_array::{Array, Float32Array, StringArray};
 use futures::TryStreamExt;
@@ -678,11 +679,6 @@ use lancedb::index::scalar::FullTextSearchQuery;
 #[cfg(test)]
 use lancedb::index::IndexType;
 use lancedb::query::{ExecutableQuery, QueryBase};
-
-/// canon LanceDB 库路径（与 store.rs 同源约定：<project>/.niko-buddy/lancedb）。
-fn db_path(project_path: &str) -> String {
-    format!("{}/.niko-buddy/lancedb", project_path.replace('\\', "/"))
-}
 
 /// canon 混合检索 IO 包装：持有 LanceDB 连接，提供 FTS / 向量召回。
 pub struct CanonSearch {
@@ -699,7 +695,7 @@ impl CanonSearch {
         }
     }
 
-    /// 打开 canon 库连接（与 [`CanonStore::open`] 同库路径），按规范化库路径缓存复用连接句柄。
+    /// 打开 canon 库连接（与 [`CanonStore::open`] 同源本机索引路径），按规范化库路径缓存复用连接句柄。
     pub async fn open(project_path: &str) -> Result<Self, String> {
         crate::commands::vectorstore_ann::validate_absolute_project_path(
             "CanonSearch",
@@ -1152,16 +1148,7 @@ pub(crate) fn sql_like(term: &str) -> String {
 // （本任务 IO 层为「契约存在 + 编译通过」，自包含 Connection，不依赖
 // CanonStore 私有字段；T13 IPC 包装在 canon/commands.rs 统一落地。）
 
-// ──────────────────────────────────────────────────────────────────────────
-// 单元测试（纯逻辑层：RRF / 衰减 / 缓存 / 分词器 / 图遍历）
-// ──────────────────────────────────────────────────────────────────────────
-
-// ────────────────────────────────────────────────────────────────────────
-// Spec 子模块（T32）：窗口衰减表纯函数规格验证，见同目录
-// `search.spec.rs`（经 #[path] 注册为本文件 cfg(test) 子模块，
-// 不新增 mod.rs 注册行——改动面收敛在本任务允许的两个文件内）。
-// ────────────────────────────────────────────────────────────────────────
-
+// 单元测试子模块（纯逻辑 / Spec / Proptest / T32 调参 / 性能基准 / W3C）
 #[cfg(test)]
 #[path = "search.spec.rs"]
 mod canon_search_spec;
@@ -1170,29 +1157,13 @@ mod canon_search_spec;
 #[path = "search_tests.rs"]
 mod tests;
 
-// ──────────────────────────────────────────────────────────────────────────
-// proptest 属性测试（融合顺序无关 / 缓存命中幂等 / 衰减单调）
-// ──────────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 #[path = "search_proptest_tests.rs"]
 mod proptest_tests;
 
-// ──────────────────────────────────────────────────────────────────────────
-// T32 重调参测试：Niko Buddy 召回池代理 + α/β 扫描 + 默认值绑定
-// ──────────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 #[path = "search_t32_retune_tests.rs"]
 mod t32_retune_tests;
-
-// ──────────────────────────────────────────────────────────────────────────
-// 性能基准（T32：查询延迟基线入测试断言）
-// ──────────────────────────────────────────────────────────────────────────
-//
-// 口径：合成召回 200 FTS + 200 向量、top_k=50 / 2,000 节点图 depth=3 全起
-// 点遍历；预算为本机实测值 × 放宽系数（吸收 CI 虚拟化抖动），劣化超量级
-// 才报警。基线数字随 decision-log 落档；换机后以本测试重测为准。
 
 #[cfg(test)]
 #[path = "search_perf_tests.rs"]

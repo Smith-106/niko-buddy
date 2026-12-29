@@ -695,6 +695,11 @@ impl CanonStore {
         }
     }
 
+    /// `query_edges` 未显式指定 `limit` 时的安全默认上限（防止无界全表拉取 OOM）。
+    pub const DEFAULT_MAX_QUERY_EDGES_LIMIT: usize = 10_000;
+    /// `query_canon_events_paged` 未显式指定 `limit` 时的安全默认上限。
+    pub const DEFAULT_MAX_QUERY_EVENTS_LIMIT: usize = 1_000;
+
     /// 查询边：LanceDB 推 down archived + edge_kind + digest + predicates + entity_ids + valid_at_chapter，Rust 精细过滤认知轴/双时态。
     pub async fn query_edges(&self, filter: &CanonEdgeFilter) -> Result<Vec<CanonEdge>, String> {
         if has_empty_edge_filter(filter) || filter.limit == Some(0) {
@@ -705,7 +710,7 @@ impl CanonStore {
             .await?;
         let has_txn_cols = edges_table_has_txn_cols(&table).await?;
         let sql = build_edge_sql_filter(filter, has_txn_cols);
-        let limit = filter.limit.unwrap_or(usize::MAX);
+        let limit = filter.limit.unwrap_or(Self::DEFAULT_MAX_QUERY_EDGES_LIMIT);
 
         let mut out: Vec<CanonEdge> = Vec::new();
         scan_edge_json_stream(&table, sql, |json| {
@@ -751,7 +756,7 @@ impl CanonStore {
         let has_txn_cols = edges_table_has_txn_cols(&table).await?;
         let sql = build_edge_sql_filter(filter, has_txn_cols);
         let offset = filter.offset.unwrap_or(0);
-        let limit = filter.limit.unwrap_or(usize::MAX);
+        let limit = filter.limit.unwrap_or(Self::DEFAULT_MAX_QUERY_EDGES_LIMIT);
         let end = offset.saturating_add(limit);
         let sql_is_exact = has_txn_cols
             || (filter.as_of_txn_time.is_none() && filter.include_txn_retracted == Some(true));
@@ -827,7 +832,39 @@ impl CanonStore {
         Ok(())
     }
 
-    /// 读取全部审计事件（损坏行 Err 传播——done-when 升格，不静默跳过）。
+    /// 分页读取审计事件（仅投影 `data` 列并施加安全上限，防止全表拉取 OOM；损坏行 Err 传播）。
+    pub async fn query_canon_events_paged(
+        &self,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CanonEvent>, String> {
+        let cap = limit.unwrap_or(Self::DEFAULT_MAX_QUERY_EVENTS_LIMIT);
+        if cap == 0 {
+            return Ok(Vec::new());
+        }
+        let skip = offset.unwrap_or(0);
+        let table = self
+            .open_canon_table(CANON_TABLE_EVENTS, "open events")
+            .await?;
+        let mut query = table
+            .query()
+            .select(lancedb::query::Select::columns(&["data"]))
+            .limit(cap);
+        if skip > 0 {
+            query = query.offset(skip);
+        }
+        let batches = query
+            .execute()
+            .await
+            .ctx("query events")?
+            .try_collect::<Vec<_>>()
+            .await
+            .ctx("collect events")?;
+        read_events(&batches)
+    }
+
+    /// 读取全部审计事件（仅限测试使用，生产请调用有界分页的 `query_canon_events_paged`）。
+    #[cfg(test)]
     pub async fn query_canon_events(&self) -> Result<Vec<CanonEvent>, String> {
         let table = self
             .open_canon_table(CANON_TABLE_EVENTS, "open events")

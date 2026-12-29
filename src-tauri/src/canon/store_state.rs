@@ -39,8 +39,23 @@ pub(crate) fn sql_str(s: &str) -> String {
 // arrow schema（full current = v5；create_table 直接建满）
 // ──────────────────────────────────────────────────────────────────────────
 
-fn is_cjk_char(c: char) -> bool {
-    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
+/// 判断字符是否属于 CJK 统一表意文字（含基本区、兼容表意文字与 Ext A–I 扩展区）。
+pub(crate) fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4DBF}'      // CJK Ext A
+            | '\u{4E00}'..='\u{9FFF}' // CJK Unified Ideographs
+            | '\u{F900}'..='\u{FAFF}' // CJK Compatibility Ideographs
+            | '\u{20000}'..='\u{2A6DF}' // CJK Ext B
+            | '\u{2A700}'..='\u{2B73F}' // CJK Ext C
+            | '\u{2B740}'..='\u{2B81F}' // CJK Ext D
+            | '\u{2B820}'..='\u{2CEAF}' // CJK Ext E
+            | '\u{2CEB0}'..='\u{2EBEF}' // CJK Ext F
+            | '\u{2EBF0}'..='\u{2EE5F}' // CJK Ext I
+            | '\u{2F800}'..='\u{2FA1F}' // CJK Compatibility Ideographs Supplement
+            | '\u{30000}'..='\u{3134F}' // CJK Ext G
+            | '\u{31350}'..='\u{323AF}' // CJK Ext H
+    )
 }
 
 fn push_unique_token(
@@ -666,6 +681,20 @@ mod tests {
         assert_eq!(tokenize_fts_cjk("  ---  "), "");
         assert_eq!(tokenize_fts_query("  ---  "), "---");
         assert_eq!(tokenize_fts_query("  ABC! "), "abc");
+
+        // #127.1: CJK Unified Ideographs Extensions B–I must be tokenized
+        assert!(is_cjk_char('\u{20000}')); // Ext B
+        assert!(is_cjk_char('\u{2A700}')); // Ext C
+        assert!(is_cjk_char('\u{2B740}')); // Ext D
+        assert!(is_cjk_char('\u{2B820}')); // Ext E
+        assert!(is_cjk_char('\u{2CEB0}')); // Ext F
+        assert!(is_cjk_char('\u{30000}')); // Ext G
+        assert!(is_cjk_char('\u{31350}')); // Ext H
+        assert!(is_cjk_char('\u{2EBF0}')); // Ext I
+        let rare = "\u{20000}\u{30000}";
+        assert_eq!(tokenize_fts_query(rare), rare);
+        assert!(tokenize_fts_cjk(rare).contains('\u{20000}'));
+        assert!(tokenize_fts_cjk(rare).contains('\u{30000}'));
     }
 }
 

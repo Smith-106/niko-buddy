@@ -6,7 +6,9 @@
 //! （含 `"portableExe"` / `"profile"` 字段），或由用户手动放置 `.portable` 标记文件。
 //! 前端更新器据此拦截不支持的 NSIS 原地覆盖安装，改为引导前往 GitHub Releases 手动下载便携包。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(not(test))]
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +16,102 @@ use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 const VERSION_INFO_FILENAME: &str = "version-info.json";
 const PORTABLE_MARKER_FILENAME: &str = ".portable";
+const PORTABLE_DATA_SUBDIR: &str = "data";
 const DISTRIBUTION_MODE_PORTABLE: &str = "portable";
 const DISTRIBUTION_MODE_INSTALLED: &str = "installed";
+
+/// 便携版数据目录早期探测结果（供 `lib.rs`、`local_index_store.rs` 共享）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortableDataDirProbe {
+    pub is_portable: bool,
+    pub data_dir: Option<PathBuf>,
+    pub read_only_fallback: bool,
+}
+
+#[cfg(not(test))]
+static PORTABLE_DATA_DIR_CACHE: OnceLock<PortableDataDirProbe> = OnceLock::new();
+
+fn is_dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe_path = dir.join(format!(
+        ".portable-write-probe-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe_path);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 在指定可执行文件目录探测便携模式并解析可写的 `<exe_dir>/data/` 目录。
+///
+/// 若为便携模式但介质只读，则记录警告并返回 `read_only_fallback = true`、`data_dir = None`。
+pub fn probe_portable_data_dir_in_dir(exe_dir: &Path) -> PortableDataDirProbe {
+    let info = detect_portable_runtime_in_dir(exe_dir);
+    if !info.is_portable {
+        return PortableDataDirProbe {
+            is_portable: false,
+            data_dir: None,
+            read_only_fallback: false,
+        };
+    }
+    let candidate = exe_dir.join(PORTABLE_DATA_SUBDIR);
+    if is_dir_writable(&candidate) {
+        PortableDataDirProbe {
+            is_portable: true,
+            data_dir: Some(candidate),
+            read_only_fallback: false,
+        }
+    } else {
+        log::warn!(
+            "[app_runtime_info] portable mode detected in '{}' but '{}' is not writable; falling back to host data directory",
+            exe_dir.display(),
+            candidate.display()
+        );
+        PortableDataDirProbe {
+            is_portable: true,
+            data_dir: None,
+            read_only_fallback: true,
+        }
+    }
+}
+
+/// 进程级便携数据目录探测（启动早期与插件初始化前可安全调用；测试构建默认禁用以防读取 cargo test 目录）。
+pub fn resolve_portable_data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        PORTABLE_DATA_DIR_CACHE
+            .get_or_init(|| {
+                let Some(exe_dir) = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                else {
+                    return PortableDataDirProbe {
+                        is_portable: false,
+                        data_dir: None,
+                        read_only_fallback: false,
+                    };
+                };
+                probe_portable_data_dir_in_dir(&exe_dir)
+            })
+            .data_dir
+            .clone()
+    }
+}
 
 /// 桌面端运行时分发形态元数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,5 +351,21 @@ mod tests {
         assert!(obj.contains_key("is_portable"));
         assert!(obj.contains_key("distribution_mode"));
         assert!(obj.contains_key("version_info_path"));
+    }
+
+    #[test]
+    fn probes_portable_data_dir_when_marker_present() {
+        let temp = TempTestDir::new("portable-data-dir");
+        let installed = probe_portable_data_dir_in_dir(temp.path());
+        assert!(!installed.is_portable);
+        assert!(installed.data_dir.is_none());
+        assert!(!installed.read_only_fallback);
+
+        std::fs::write(temp.path().join(".portable"), "1").expect("write .portable");
+        let portable = probe_portable_data_dir_in_dir(temp.path());
+        assert!(portable.is_portable);
+        assert_eq!(portable.data_dir, Some(temp.path().join("data")));
+        assert!(!portable.read_only_fallback);
+        assert!(temp.path().join("data").is_dir());
     }
 }

@@ -280,19 +280,31 @@ pub fn normalized_cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
     Some((cos + 1.0) * 0.5)
 }
 
-/// 基于候选批次计算查询词元 BM25-IDF 权重（稀有专名权重高于泛词，空批次返回等权 1.0）。
-fn compute_batch_idf_weights<'a>(
+/// 候选预分词缓存：单次重排遍历中对每条候选仅分词一次，复用于 IDF、滑窗与 boost。
+struct PreTokenizedCandidate {
+    title_tokens: Vec<String>,
+    snippet_tokens: Vec<String>,
+}
+
+impl PreTokenizedCandidate {
+    fn from_candidate(cand: &LocalRerankCandidate) -> Self {
+        Self {
+            title_tokens: tokenize_for_rerank(&cand.title),
+            snippet_tokens: tokenize_for_rerank(&cand.snippet),
+        }
+    }
+}
+
+/// 基于预分词候选批次计算查询词元 BM25-IDF 权重（稀有专名权重高于泛词，空批次返回等权 1.0）。
+fn compute_batch_idf_weights_pretokenized<'a>(
     query: &PreparedQuery<'a>,
-    candidates: &[LocalRerankCandidate],
+    pretokenized: &[PreTokenizedCandidate],
 ) -> HashMap<&'a str, f64> {
-    let n = candidates.len() as f64;
+    let n = pretokenized.len() as f64;
     let mut df: HashMap<&'a str, usize> = HashMap::new();
-    for cand in candidates {
+    for cand in pretokenized {
         let mut present: HashSet<&str> = HashSet::new();
-        for tok in tokenize_for_rerank(&cand.title)
-            .iter()
-            .chain(tokenize_for_rerank(&cand.snippet).iter())
-        {
+        for tok in cand.title_tokens.iter().chain(cand.snippet_tokens.iter()) {
             if let Some(&q_ref) = query.seen_tokens.get(tok.as_str()) {
                 present.insert(q_ref);
             }
@@ -308,6 +320,29 @@ fn compute_batch_idf_weights<'a>(
         idf.insert(qt, val.max(0.1));
     }
     idf
+}
+
+/// 使用预分词结果对单条候选做滑窗 `max-pooling` 打分，返回 `(总分, 最佳窗口索引)`。
+fn score_pretokenized_max_pooling(
+    query: &PreparedQuery<'_>,
+    pre: &PreTokenizedCandidate,
+    cfg: SlidingWindowConfig,
+) -> (f64, usize) {
+    if query.is_empty() {
+        return (0.0, 0);
+    }
+    let mut best_score = 0.0_f64;
+    let mut best_window_index = 0usize;
+    let windows = build_token_windows(&pre.snippet_tokens, cfg);
+    for (idx, win) in windows {
+        let s = score_token_window_prepared(query, win);
+        if s > best_score {
+            best_score = s;
+            best_window_index = idx;
+        }
+    }
+    let title_score = score_token_window_prepared(query, &pre.title_tokens) * 0.25;
+    (best_score + title_score, best_window_index)
 }
 
 /// 计算单个滑窗与 query token 序列的局部交叉相关性得分（区间约 `[0.0, 1.0]`）。
@@ -561,11 +596,11 @@ fn compute_hybrid_candidate_score(
             Some(oq) => {
                 let cand_text = format!("{} {}", candidate.title, candidate.snippet);
                 let oc = project_text_to_local_dense_vec(&cand_text);
-                // 离线子词投影仅取正向余弦（cos.max(0.0)），避免正交无关文本获得基线抬升。
+                // 离线 128 维哈希投影易产生碰撞噪声，降权至 3% 仅作平局微调，以词法/IDF 为主。
                 let subword_sem = normalized_cosine_similarity(oq, &oc)
                     .map(|norm| (norm * 2.0 - 1.0).max(0.0))
                     .unwrap_or(0.0);
-                (0.82 * lexical_score + 0.18 * (subword_sem * 1.25)).min(1.25)
+                (0.97 * lexical_score + 0.03 * (subword_sem * 1.25)).min(1.25)
             }
             None => lexical_score,
         },
@@ -624,6 +659,38 @@ where
     )
 }
 
+fn compute_candidate_idf_boost(
+    prepared_query: &PreparedQuery<'_>,
+    idf_weights: Option<&HashMap<&str, f64>>,
+    pretokenized: Option<&[PreTokenizedCandidate]>,
+    idx: usize,
+) -> f64 {
+    let (Some(weights), Some(pre_list)) = (idf_weights, pretokenized) else {
+        return 0.0;
+    };
+    let pre = &pre_list[idx];
+    let cand_tokens: HashSet<&str> = pre
+        .title_tokens
+        .iter()
+        .chain(pre.snippet_tokens.iter())
+        .map(String::as_str)
+        .collect();
+    let mut matched_w = 0.0_f64;
+    let mut total_w = 0.0_f64;
+    for &qt in &prepared_query.unique_tokens {
+        let w = *weights.get(qt).unwrap_or(&1.0);
+        total_w += w;
+        if cand_tokens.contains(qt) {
+            matched_w += w;
+        }
+    }
+    if total_w > 0.0 {
+        0.10 * (matched_w / total_w)
+    } else {
+        0.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rerank_local_with_embeddings_dyn(
     query: &str,
@@ -668,13 +735,27 @@ fn rerank_local_with_embeddings_dyn(
     let prepared_query = PreparedQuery::new(&query_tokens);
     let offline_query_vec = (!has_dense_pair && !query.trim().is_empty())
         .then(|| project_text_to_local_dense_vec(query));
-    let idf_weights = if candidates.len() >= 2 && !prepared_query.is_empty() {
-        Some(compute_batch_idf_weights(&prepared_query, candidates))
-    } else {
-        None
-    };
     let started = Instant::now();
     let deadline = timeout_ms.map(Duration::from_millis);
+    // 仅当有时间预算且查询非空时对候选执行一次预分词，避免 IDF + 滑窗 + boost 三重分词。
+    let pretokenized: Option<Vec<PreTokenizedCandidate>> =
+        if !prepared_query.is_empty() && timeout_ms != Some(0) {
+            Some(
+                candidates
+                    .iter()
+                    .map(PreTokenizedCandidate::from_candidate)
+                    .collect(),
+            )
+        } else {
+            None
+        };
+    let idf_weights = pretokenized.as_ref().and_then(|pre| {
+        if pre.len() >= 2 {
+            Some(compute_batch_idf_weights_pretokenized(&prepared_query, pre))
+        } else {
+            None
+        }
+    });
 
     let mut scored_records: Vec<(usize, LocalRerankScoredItem)> = Vec::new();
     let mut unscored_records: Vec<LocalRerankScoredItem> = Vec::new();
@@ -694,31 +775,18 @@ fn rerank_local_with_embeddings_dyn(
             }
             break;
         }
-        let (lexical_raw, best_window_index) =
-            score_candidate_max_pooling_prepared(&prepared_query, candidate, cfg);
-        // BM25-IDF 稀有专名增益（保持 [0, 1.35] 尺度平滑）
-        let idf_boost = if let Some(ref weights) = idf_weights {
-            let mut matched_w = 0.0_f64;
-            let mut total_w = 0.0_f64;
-            let cand_tokens: HashSet<String> = tokenize_for_rerank(&candidate.title)
-                .into_iter()
-                .chain(tokenize_for_rerank(&candidate.snippet))
-                .collect();
-            for &qt in &prepared_query.unique_tokens {
-                let w = *weights.get(qt).unwrap_or(&1.0);
-                total_w += w;
-                if cand_tokens.contains(qt) {
-                    matched_w += w;
-                }
-            }
-            if total_w > 0.0 {
-                0.10 * (matched_w / total_w)
-            } else {
-                0.0
-            }
+        let (lexical_raw, best_window_index) = if let Some(ref pre_list) = pretokenized {
+            score_pretokenized_max_pooling(&prepared_query, &pre_list[idx], cfg)
         } else {
-            0.0
+            score_candidate_max_pooling_prepared(&prepared_query, candidate, cfg)
         };
+        // BM25-IDF 稀有专名增益（复用预分词结果，零重复分词）
+        let idf_boost = compute_candidate_idf_boost(
+            &prepared_query,
+            idf_weights.as_ref(),
+            pretokenized.as_deref(),
+            idx,
+        );
         let lexical_score = (lexical_raw + idf_boost).min(1.25);
         let final_score = compute_hybrid_candidate_score(
             lexical_score,
