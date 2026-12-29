@@ -85,6 +85,8 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
 
     expect(res.ok).toBe(true)
     expect(res.value).toEqual({
+      dryRun: false,
+      factsWouldUpdate: true,
       factsUpdated: true,
       subjectsCleaned: 0,
       predicatesEnriched: 2,

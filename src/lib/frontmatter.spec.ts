@@ -56,29 +56,25 @@ describe("parseFrontmatter", () => {
     expect(result.body).toBe("body")
   })
 
-  it("returns null frontmatter and preserves full body when YAML is unparseable in both passes", () => {
+  it("returns null frontmatter when YAML is unparseable in both passes", () => {
     const content = "---\n: : : not valid\n---\nbody"
     const result = parseFrontmatter(content)
     expect(result.frontmatter).toBeNull()
-    expect(result.body).toBe(content)
-    expect(result.rawBlock).toBe("")
+    expect(result.body).toBe("body")
+    expect(result.rawBlock).toBe("---\n: : : not valid\n---\n")
   })
 
-  it("returns null frontmatter and preserves full body for non-object YAML payloads", () => {
+  it("returns null frontmatter for non-object YAML payloads", () => {
     // Top-level arrays / scalars parse fine but cannot normalize to a map.
-    const arrayContent = "---\n- a\n- b\n---\nbody"
-    const arrayResult = parseFrontmatter(arrayContent)
+    const arrayResult = parseFrontmatter("---\n- a\n- b\n---\nbody")
     expect(arrayResult.frontmatter).toBeNull()
-    expect(arrayResult.body).toBe(arrayContent)
-    expect(arrayResult.rawBlock).toBe("")
-    const scalarContent = "---\n42\n---\nbody"
-    const scalarResult = parseFrontmatter(scalarContent)
+    expect(arrayResult.body).toBe("body")
+    const scalarResult = parseFrontmatter("---\n42\n---\nbody")
     expect(scalarResult.frontmatter).toBeNull()
-    expect(scalarResult.body).toBe(scalarContent)
-    expect(scalarResult.rawBlock).toBe("")
+    expect(scalarResult.body).toBe("body")
   })
 
-  it("ISSUE-195.4: treats leading lone --- or horizontal scene breaks as body rather than frontmatter", () => {
+  it("ISSUE-195.4: treats leading lone --- or horizontal scene breaks as body while keeping empty frontmatter", () => {
     const loneHr = "---"
     expect(parseFrontmatter(loneHr)).toEqual({ frontmatter: null, body: loneHr, rawBlock: "" })
 
@@ -103,11 +99,12 @@ describe("parseFrontmatter", () => {
       rawBlock: "",
     })
 
-    const emptyObject = "---\n{}\n---\nbody"
-    expect(parseFrontmatter(emptyObject)).toEqual({
+    // Legal empty frontmatter (`---\n\n---\nbody`) still strips cleanly for chapter readers
+    const emptyBlock = "---\n\n---\nbody"
+    expect(parseFrontmatter(emptyBlock)).toEqual({
       frontmatter: null,
-      body: emptyObject,
-      rawBlock: "",
+      body: "body",
+      rawBlock: "---\n\n---\n",
     })
   })
 

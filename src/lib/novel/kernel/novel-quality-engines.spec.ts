@@ -1201,18 +1201,20 @@ describe("book-rules coverage", () => {
     expect(warnEra.findings[0]?.severity).toBe("warn")
     expect(warnEra.findings[0]?.message).toContain("未标注")
 
-    // ooc 模式：未标记违例 vs 已标记通过
+    // ooc 模式：符合性格锁通过、未标记偏离违例、已标记偏离通过（#194.3 修复反转极性）
     const oocRules: BookRules = {
       ...EMPTY_BOOK_RULES,
       protagonist: { name: "主角", personalityLock: ["冷漠", "沉默"], behavioralConstraints: [] },
       fanficMode: "ooc",
     }
-    const oocFail = validateFanficChapter(oocRules, "他显得冷漠又沉默。", [])
+    expect(validateFanficChapter(oocRules, "他显得冷漠又沉默。", []).verdict).toBe("comply")
+
+    const oocFail = validateFanficChapter(oocRules, "他不再冷漠，也不再沉默。", [])
     expect(oocFail.verdict).toBe("violate")
     expect(oocFail.findings).toHaveLength(1)
     expect(oocFail.findings[0]?.code).toBe("fanfic_ooc_unmarked")
 
-    const oocPass = validateFanficChapter(oocRules, "(OOC) 他显得冷漠。", [])
+    const oocPass = validateFanficChapter(oocRules, "(OOC) 他不再冷漠。", [])
     expect(oocPass.verdict).toBe("comply")
 
     // cp 模式：缺一方 warn / 双方齐全通过 / 未配对跳过

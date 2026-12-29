@@ -1095,7 +1095,9 @@ export function WikiEditor({
   // on save so user-managed YAML survives untouched.
   const { frontmatter, body, rawBlock } = useMemo(() => {
     const parsed = parseFrontmatter(content)
-    return parsed.frontmatter ? parsed : { frontmatter: null, body: content, rawBlock: "" }
+    return parsed.frontmatter && Object.keys(parsed.frontmatter).length > 0
+      ? parsed
+      : { frontmatter: null, body: content, rawBlock: "" }
   }, [content])
 
   const effectiveMode = immersiveWriting ? "edit" : mode

@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7821,
-  "loc": 492681
+  "loc": 492686
  },
  "modules": [
   {
@@ -1594,7 +1594,7 @@
   {
    "p": "src/components/editor/wiki-editor.tsx",
    "s": 16,
-   "l": 1194,
+   "l": 1196,
    "r": true,
    "o": false,
    "x": false,
@@ -10756,7 +10756,7 @@
   {
    "p": "src/lib/frontmatter.ts",
    "s": 18,
-   "l": 206,
+   "l": 202,
    "r": true,
    "o": false,
    "x": false,
@@ -16559,7 +16559,7 @@
   {
    "p": "src/lib/novel/context/context-budget-pruner.ts",
    "s": 5,
-   "l": 668,
+   "l": 669,
    "r": true,
    "o": false,
    "x": false,
@@ -20901,7 +20901,7 @@
   {
    "p": "src/lib/novel/planning/book-rules.ts",
    "s": 18,
-   "l": 1098,
+   "l": 1104,
    "r": true,
    "o": false,
    "x": false,

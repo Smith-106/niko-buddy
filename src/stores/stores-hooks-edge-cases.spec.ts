@@ -490,7 +490,7 @@ describe("outline-chat-store", () => {
     expect(writeFileAtomic).not.toHaveBeenCalled()
 
     // createDirectory 失败 -> 设置 saveError
-    useOutlineChatStore.setState({ loadedProjectPath: "E:/SaveProj" })
+    useOutlineChatStore.setState({ loaded: true, loadedProjectPath: "E:/SaveProj" })
     ;(createDirectory as Mock).mockRejectedValueOnce(new Error("mkdir boom"))
     await useOutlineChatStore.getState().saveToDisk()
     expect(useOutlineChatStore.getState().saveError).toContain("mkdir boom")

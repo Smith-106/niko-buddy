@@ -109,7 +109,7 @@ export function fanficPolicyFromRules(rules: BookRules): FanficPolicy {
   }
 }
 
-const PERSONALITY_NEGATION_RE = /(?:不再|不是|从未|并非|拒绝|摒弃|抛弃|失去|毫无|全无|违背|打破|不再像)/
+const PERSONALITY_NEGATION_RE = /(?:不再|不是|从未|并非|并不|毫不|绝不|丝毫不|完全不|再也不|拒绝|摒弃|抛弃|失去|毫无|全无|违背|打破|不再像)/
 const PERSONALITY_OOC_SUFFIX_RE = /(?:不住|不了|不成|失控|崩坏|反常|一反常态)/
 const PROTAGONIST_EXPLICIT_OOC_RE = /(?:一反常态|性格大变|性情大变|完全不像(?:往常|平日|平时)|反常地|彻底崩坏)/
 
@@ -288,7 +288,9 @@ function countOccurrences(text: string, term: string): number {
   return count
 }
 
-/** 判断 text 中位于 at 处的 hitTerm 命中是否落在某条 allowedDeviation 完整跨度内。 */
+const EXPLICIT_DEVIATION_PREFIX_RE = /^(?:允许|豁免|放行|例外|保留)(?:出现|使用)?[：:\s]*/
+
+/** 判断 text 中位于 at 处的 hitTerm 命中是否落在某条 allowedDeviation 完整跨度内，或匹配显式豁免声明（如「允许系统面板」）。 */
 function isOccurrenceCoveredByDeviation(
   text: string,
   at: number,
@@ -299,6 +301,10 @@ function isOccurrenceCoveredByDeviation(
     const d = raw.trim()
     if (!d) continue
     if (hitTerm.includes(d)) return true
+    if (EXPLICIT_DEVIATION_PREFIX_RE.test(d)) {
+      const target = d.replace(EXPLICIT_DEVIATION_PREFIX_RE, "").trim()
+      if (target && target === hitTerm) return true
+    }
     if (!d.includes(hitTerm)) continue
     let offset = d.indexOf(hitTerm)
     while (offset !== -1) {

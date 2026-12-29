@@ -356,7 +356,7 @@ export async function buildCharacterAuraContext(
   const taskSyllables = toPinyinSyllables(normalizedTask)
   const latinTaskTokens = new Set((matchingText.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(Boolean))
   const simplifiedTask = toSimplified(normalizedTask)
-  const tokens = new Set(matchingText.split(/[\s，。、『』「」《》“”"'()（）【】[\]：:；;,.!?！？\-]+/).filter(Boolean))
+  const tokens = new Set(matchingText.split(/[\s，。、『』「」《》\u201C\u201D"'()（）【】[\]：:；;,.!?！？\-]+/).filter(Boolean))
   const matched = store.bindings.filter((binding) => {
     if (
       matchesCharacterCandidate(

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
-import type { SkillBundleImportResult, UserSkill, UserSkillConfig } from "@/lib/novel/skills"
+import { DEFAULT_BUILTIN_WRITING_SKILLS, type SkillBundleImportResult, type UserSkill, type UserSkillConfig } from "@/lib/novel/skills"
 import type { ImportResult } from "@/lib/novel/export-kit"
 import { WritingSkillLibraryView } from "./writing-skill-library-view"
 
@@ -405,20 +405,20 @@ describe("WritingSkillLibraryView branch coverage", () => {
       expect(screen.getByText("源技能内容为空，无法复制为可编辑技能")).toBeInTheDocument()
     })
 
-    // Select a built-in skill to hit built-in branch of clone, plus Copy / Export / Paste / Preview error
-    const builtIn = makeSkill({ id: "sk-builtin", name: "内置技", content: "内置正文内容", source: "built-in" })
+    // Select a real trusted built-in skill to hit built-in branch of clone, plus Copy / Export / Paste / Preview error
+    const builtIn = { ...DEFAULT_BUILTIN_WRITING_SKILLS[0]! }
     savedConfigJson = JSON.stringify(makeConfig([builtIn]))
     act(() => {
-      useWikiStore.getState().setSelectedWritingSkillLibrarySkillId("sk-builtin")
+      useWikiStore.getState().setSelectedWritingSkillLibrarySkillId(builtIn.id)
       useWikiStore.getState().bumpDataVersion()
     })
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "内置技" })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: builtIn.name })).toBeInTheDocument()
     })
 
     fireEvent.click(screen.getByTestId("writing-skill-clone-editable-button"))
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "内置技（可编辑副本）" })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: `${builtIn.name}（可编辑副本）` })).toBeInTheDocument()
     })
 
     // MD panel preview error when exportSkillToMarkdown throws

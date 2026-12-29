@@ -238,7 +238,7 @@ export const useOutlineChatStore = create<OutlineChatState>((set, get) => ({
         conversations: [],
         activeConversationId: null,
         loaded: false,
-        loadedProjectPath: projectPath,
+        loadedProjectPath: null,
         loadError: null,
         saveError: null,
       })

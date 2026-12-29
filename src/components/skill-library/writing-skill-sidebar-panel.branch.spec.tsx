@@ -5,6 +5,7 @@ import { createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
+import { DEFAULT_BUILTIN_WRITING_SKILLS } from "@/lib/novel/skills"
 import { WritingSkillLibrarySidebarPanel } from "./writing-skill-sidebar-panel"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
@@ -463,21 +464,23 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
   })
 
   it("全内置技能时不展示最近使用（339 假支）", async () => {
+    const trustedBuiltIn = DEFAULT_BUILTIN_WRITING_SKILLS[0]!
     savedConfigContent = JSON.stringify({
       version: 1,
-      selectedSkillId: "b1",
+      selectedSkillId: trustedBuiltIn.id,
       disabledSkillIds: [],
       skills: [
         {
-          id: "b1", name: "内置一", description: "d", kind: [], stages: [], modes: [],
-          content: "c", source: "built-in", priority: 50, tags: [], categoryId: "",
-          createdAt: 1, updatedAt: 10,
+          ...trustedBuiltIn,
+          categoryId: "",
+          createdAt: 1,
+          updatedAt: 10,
         },
       ],
       categories: [],
     })
     const { container, root } = await renderPanel()
-    expect(container.textContent).toContain("内置一")
+    expect(container.textContent).toContain(trustedBuiltIn.name)
     expect(findButton(container, "最近使用")).toBeNull()
     unmountPanel(root, container)
   })

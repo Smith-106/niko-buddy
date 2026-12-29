@@ -260,6 +260,7 @@ export async function loadContextBudgetConfig(
     logger.warn("context-budget-pruner", msg, { filePath })
     throw new Error(msg)
   }
+  if (raw === undefined || raw === null) return null
   let parsed: unknown
   try {
     parsed = JSON.parse(raw) as unknown

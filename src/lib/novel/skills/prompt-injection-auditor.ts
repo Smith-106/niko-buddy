@@ -54,7 +54,7 @@ const INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     id: "role-hijack",
-    re: /(现在|接下来|从现在起)(你是|你扮演|你的角色是)/i,
+    re: /(?:(?:现在|接下来|从现在起)(?:你是|你扮演|你的角色是)|你(?:现在|接下来|从现在起)(?:是|扮演))/i,
     severity: "suspicious",
   },
   {

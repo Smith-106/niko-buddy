@@ -27,10 +27,11 @@ export interface FrontmatterParseResult {
   rawBlock: string
 }
 
-// Strict, anchored detector. Both fence lines must be on their own line,
-// and the opening fence cannot be immediately followed by a blank line
-// (prevents treating a leading horizontal rule `---\n\n...` as frontmatter).
-const FM_BLOCK_STRICT_RE = /^\uFEFF?---[ \t]*\r?\n(?!\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/
+// Strict, anchored detector. Both fence lines must be on their own line.
+// Allows an empty block (`---\n\n---`), but rejects a leading horizontal rule
+// followed by a blank line and body content (`---\n\n正文\n\n---`).
+const FM_BLOCK_STRICT_RE =
+  /^\uFEFF?---[ \t]*\r?\n(?:\r?\n(?=---[ \t]*(?:\r?\n|$))|(?!\r?\n)([\s\S]*?)\r?\n)---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/
 
 // Unanchored version used when strict matching fails.
 // Handles LLM-generated pages that prepend stray lines before real frontmatter.
@@ -56,17 +57,12 @@ export function parseFrontmatter(content: string): FrontmatterParseResult {
     try {
       parsed = yaml.load(repairWikilinkLists(yamlPayload), { schema: yaml.JSON_SCHEMA })
     } catch {
-      return { frontmatter: null, body: content, rawBlock: "" }
+      return { frontmatter: null, body, rawBlock }
     }
   }
 
-  const frontmatter = normalize(parsed)
-  if (!frontmatter || Object.keys(frontmatter).length === 0) {
-    return { frontmatter: null, body: content, rawBlock: "" }
-  }
-
   return {
-    frontmatter,
+    frontmatter: normalize(parsed),
     body,
     rawBlock,
   }
@@ -89,7 +85,7 @@ function locateFrontmatterBlock(
   const strict = content.match(FM_BLOCK_STRICT_RE)
   if (strict) {
     return {
-      yamlPayload: strict[1],
+      yamlPayload: strict[1] ?? "",
       rawBlock: strict[0],
       body: content.slice(strict[0].length),
     }
