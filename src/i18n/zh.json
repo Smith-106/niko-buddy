@@ -328,27 +328,9 @@
     "craftWorkbench": "技法工作台",
     "craftToggle": "技法·卡文引导",
     "craftTabs": {
-      "arcWorkbench": "弧光工作台",
       "thrillDashboard": "爽点仪表盘",
-      "techniquePanel": "技法面板",
-      "wishDrive": "卡文引导",
       "styleRadar": "风格节奏雷达",
-      "l9Calibration": "L9 判官校准",
       "editorialReview": "主编终审"
-    },
-    "l9Calibration": {
-      "title": "多模型文学评分校准报告 (L9)",
-      "subtitle": "只读离线校验（零 LLM）：导入或粘贴 L9 JSON 样本，核验 P0 一致性 > P1 去 AI 味 > P2 质量门禁与跨评委一致性。",
-      "loadDemo": "载入离线演示样本",
-      "inputLabel": "L9 校准样本 JSON",
-      "inputPlaceholder": "{\"samples\": [...], \"mechanicalGates\": [...]}",
-      "emptyHint": "尚未载入 L9 样本 JSON。请粘贴真实多厂商评委导出结果，或点击右上角载入离线演示样本。",
-      "demoNotice": "当前展示为离线合成演示样本，仅用于核验校准算法与视图，不代表真实书稿 LLM 评分。",
-      "bookMedian": "全书中位",
-      "rawAgreement": "校准前跨评委一致性",
-      "calibratedAgreement": "校准后跨评委一致性",
-      "chaptersTitle": "分章门禁与校准分",
-      "pairwiseTitle": "Bradley-Terry 胜率排序"
     },
     "closeCraft": "关闭技法面板",
     "bookOptimizationTab": "整书优化",
@@ -2985,7 +2967,6 @@
       "settings": "模型与写作设置",
       "switchProject": "切换小说",
       "chat": "聊天",
-      "coverWorkbench": "封面工作台",
       "director": "开书导演",
       "translationWorkbench": "翻译工作台",
       "groupSi": "开书",
@@ -3305,14 +3286,6 @@
       "enableUserMcpToolsHint": "默认关闭。开启后，仅控制「全局主控」与「章节写作」会话初始化时默认勾选注入用户 MCP 工具（具体服务的启停、命令与远端传输授权仍在「设置 → MCP 工具」中统一管理，且需具备可信工作区授权）。",
       "workflowOverrideNotice": "当前项目在「工作流编排台」启用了项目级覆写，运行时会优先于上方全局或默认配置生效：",
       "workflowOverrideOpenEditor": "打开工作流编排台",
-      "kbShadowCollectionSection": "KB 影子采集（R5 双臂）",
-      "kbShadowCollectionHint": "双臂（baseline 全关 / experiment 全开）对 golden 34 参考库检索回归集逐例双跑，落 {项目}/.novel/telemetry/kb-shadow/dual-arm-*.jsonl；采集后 npm run eval:gov -- --shadow-input 消费（ADR-47 检索维实测解锁）。需先开启反 AI 遥测同意。",
-      "kbShadowRunButton": "开始采集（golden 34 × 双臂）",
-      "kbShadowRunning": "采集中…（串行互斥，勿关闭项目）",
-      "kbShadowDone": "采集完成：写入 {{written}} 行，失败 {{failed}}。",
-      "kbShadowSkipped": "未开启反 AI 遥测同意，未采集（零 IO）。请先开启上方同意开关。",
-      "kbShadowNoProject": "未打开项目：影子采集按项目目录落盘，需先打开项目。",
-      "kbShadowError": "采集失败：{{message}}",
       "outlineThrillChecklistTitle": "大纲爽点结构检查",
       "outlineThrillChecklistHint": "写前的结构提醒，只供参考，不决定能否交稿。",
       "outlineThrillAckButton": "我已看过，按本章大纲继续",
@@ -3325,24 +3298,10 @@
       "communitySummaryFailed": "社区摘要生成失败：{{message}}。下次触发时会自动重试。",
       "literaryPolishAfterGate": "检查通过后再做一轮文笔润色",
       "literaryPolishAfterGateHint": "开启后，一致性和 AI 味检查都没有拦截时，再针对爽感、节奏、追读做至多 1 次可选润色。不影响交付，也不会提前暴露设定。默认关闭。",
-      "l9AutoLiftEnabled": "自动多轮润色抬分（受限轮次）",
-      "l9AutoLiftEnabledHint": "开启后，在一致性和反 AI 门控全绿的前提下，围绕六维短板自动执行多轮定向抬分、平台期结构手术与单调回滚，力争达成 L9 均分目标（不作为产品硬门，绝不覆盖一致性与反 AI 拦截）。默认关闭。",
-      "l9TargetOverall": "L9 目标均分",
-      "l9TargetOverallHint": "自动润色目标六维均分（范围 7.5–9.8，默认 9.0）；达标后立即提前结束。",
-      "l9MaxLiftRounds": "L9 最大抬分轮次",
-      "l9MaxLiftRoundsHint": "单章最多执行的自动润色轮次（范围 1–5，默认 3）；任一轮引入冲突、剧透或质量回退均自动回滚至最佳稿。",
       "autoGenerateChapterTitle": "自动生成章节标题",
       "autoGenerateChapterTitleHint": "开启后，深度生成会在正文完成后额外调一次模型生成章节标题；模型失败或返回空时降级为「第N章」，正文照常落盘不受影响。关闭则完全不调标题模型。默认开启。",
       "autoPlanningEnabled": "自动聚合分章计划",
       "autoPlanningEnabledHint": "开启后，深度生成若没有手填的分章计划，会自动聚合本章分章计划并注入任务书；聚合失败静默降级，绝不阻塞生成。关闭则只用你手填的计划。默认开启。",
-      "residualCampaignEnabled": "未达标章节结构优先改写",
-      "residualCampaignEnabledHint": "开启后，对总分还没到 9 的章节（默认第 1/2/3/5 章；第 4/6 章已达标，不动）自动加上总分目标和「结构、爽感、节奏」改写计划；不开文学润色也能单独运行。默认关闭，不影响普通草稿。总分 ≥9 不是必过项。",
-      "residualCampaignIncludeFreezeChapters": "让封印章（第 4/6 章）也参与结构改写",
-      "residualCampaignIncludeFreezeChaptersHint": "注意：第 4/6 章是已达标的产品封印章，默认不参与 residual 改写。开启后封印解除，这两章一旦总分未达标就会被 residual（结构、爽感、节奏改写）命中并重写。这是解除产品封印，不是普通开关，建议仅在需要重做这两章时短暂开启。默认关闭。",
-      "stageJournalEnabled": "任务书缓存",
-      "stageJournalEnabledHint": "开启后，深度生成的阶段2写作任务书会被缓存复用：同一次生成任务崩溃重入时直接复用已算好的任务书，不再重新调用模型，并在思考流提示“缓存命中”。关闭后，每次都会重新生成（旧行为）。默认开启。",
-      "journalTtlMs": "任务书缓存有效期（毫秒）",
-      "journalTtlMsHint": "留空 = 使用默认有效期（1 小时）且不写入该项配置；填数字则只对当前项目生效，覆盖默认值（最短 1 分钟，最长 7 天）。注意不要填 0：0 会让缓存立即过期。",
       "outlineThrillLiveStatusTitle": "开写前爽点结构检查",
       "outlineThrillLiveStatusHint": "根据当前章节大纲自动估算，只作提醒。大纲里有提前剧透时不能靠确认跳过。",
       "outlineThrillStatusPass": "通过",
@@ -3370,6 +3329,8 @@
       "taskCustom_extract": "设定提取",
       "experimentalOptions": "实验性选项",
       "experimentalOptionsHint": "默认值保持零行为变更，改动前请先阅读各项说明",
+      "advancedGovernanceOptions": "高级设置与企业/治理开关",
+      "advancedGovernanceOptionsHint": "低频专家参数、记忆检索与治理控制，默认折叠以精简主视图",
       "taskCustomPromptAria": "{{task}} 附加提示词",
       "consensusSummary": "多模型协同写作与六维评审辩论（默认关闭）",
       "taskCustomSummary": "按任务自定义技能名单与附加提示词（留空用默认）",
@@ -3860,27 +3821,6 @@
       "loadError": "认知数据加载失败",
       "retry": "重试"
     },
-    "persona": {
-      "title": "多视角评审",
-      "advisoryHint": "咨询性 sidecar · 不改门控 · 不写 status.json",
-      "isolationTitle": "ADR-34 隔离",
-      "isolationBody": "仅读取 ready/accepted 草稿；输出写入 .novel/sidecars/personas/；绝不写入 decision_gates。",
-      "pickPersonas": "选择视角",
-      "run": "运行评审",
-      "running": "评审中…",
-      "needLlm": "请先配置可用的 LLM",
-      "noDraft": "未找到当前草稿（需要 deep-chapter 会话草稿）",
-      "pickOne": "请至少选择一个视角",
-      "draftNotReady": "草稿状态为 {{status}}，仅 ready/accepted 可运行（Draft-first）",
-      "draftMissing": "草稿文件不存在",
-      "emptyPersonas": "未选择有效视角",
-      "draftMeta": "草稿 {{id}} · 状态 {{status}}",
-      "results": "评审结果",
-      "statusOk": "完成",
-      "statusError": "失败",
-      "statusSkipped": "跳过",
-      "written": "已写入 {{path}}"
-    },
     "timeline": {
       "title": "小说时间线",
       "loading": "加载时间线...",
@@ -3944,26 +3884,6 @@
         "cliffhanger": "悬念",
         "resolved": "回收"
       }
-    },
-    "coverWorkbench": {
-      "title": "封面 Prompt 工作台",
-      "dialogHint": "选择平台 → 填写作品信息 → 复制生成好的封面 Prompt（纯本地生成，不调用 AI）",
-      "platform": "平台",
-      "styleLabel": "风格基调",
-      "noStyle": "未配置风格",
-      "dimensions": "尺寸",
-      "bookTitle": "书名",
-      "bookTitlePlaceholder": "输入小说书名",
-      "genre": "题材",
-      "genrePlaceholder": "如：东方玄幻 / 都市脑洞 / 古代言情",
-      "keywords": "氛围关键词",
-      "keywordsPlaceholder": "如：热血、逆袭、权谋",
-      "promptPreview": "Prompt 预览",
-      "copy": "复制 Prompt",
-      "copied": "已复制",
-      "hint": "纯客户端一次性产出：不调用 AI、不进入草稿流程。可粘贴到任意文生图工具。",
-      "emptyTemplates": "暂无平台模板（config/cover-platform-templates.json 为空或格式错误）",
-      "brief": "结构化封面契约（cover-brief）"
     },
     "foreshadowing": {
       "title": "伏笔管理",
@@ -4542,11 +4462,6 @@
       "noPending": "还没有合并草稿",
       "previewFailed": "预览失败"
     },
-    "coverGen": {
-      "failed": "封面生成失败",
-      "noPort": "未注入图像端口",
-      "generate": "生成封面图"
-    },
     "webhook": {
       "title": "Webhook 守护",
       "urlRequired": "请输入回调 URL",
@@ -4584,6 +4499,9 @@
       "reconciling": "对账中…",
       "reconcileHealNote": "向量对账 ok={{ok}} {{detail}}",
       "reconcileSkipped": "已跳过（无预置索引清单，请先触发索引构建）",
+      "backfillLegacyFacts": "回填历史事实",
+      "backfillingLegacyFacts": "回填中…",
+      "backfillLegacyFactsNote": "历史事实回填（{{ok}}）：{{detail}}",
       "capabilityReplay": "能力回放",
       "capabilityReplayEmpty": "暂无能力规划记录",
       "onboardingSummary": "引导诊断：{{status}} · 已访步骤 {{steps}}/3 · 风格 {{tone}} · 档位 {{depth}} · 完成 {{completedCount}} 次 · 跳过 {{skippedCount}} 次 · 完成率 {{rate}} · 重启 {{resetCount}} 次",
@@ -4813,9 +4731,13 @@
       "diagSkillDropped": "超预算丢弃：",
       "noAssembly": "无组装节选内容。",
       "gaps": "压缩/截断/加载失败 (gaps)",
+      "toggleExpandHint": "点击展开详情",
+      "toggleCollapseHint": "收起详情",
       "funnel": {
         "title": "检索漏斗与证据流失诊断",
         "empty": "当前上下文包暂无可分析的检索漏斗阶段记录。",
+        "emptyBadge": "暂无数据",
+        "stageSummary": "{{count}} 阶段",
         "monotonicPass": "漏斗单调性健康",
         "monotonicFail": "发现 {{count}} 处单调性异常",
         "stageCounts": "保留 {{kept}} · 折损 {{dropped}} ({{pct}}%)",
@@ -4960,58 +4882,6 @@
       "empty": "暂无子门/告警记录（未触发即无记录）",
       "evidenceCount": "证据 {{count}}",
       "loading": "记录装载中…"
-    },
-    "wishDriveTitle": "卡文引导 · 愿望驱动",
-    "wishNoCraft": "尚未摄取主角技法字段。",
-    "wishIngestFirst": "先在「设定校正」录入主角的愿望/动机/弧光阶段，再回到这里进入卡文引导。",
-    "wishIngestFirstShort": "去「设定校正」补齐主角愿望/动机/弧光阶段",
-    "wishIngestExample": "例如：愿望填“夺回被夺走的家传剑谱”，动机填“为家族雪冤”，鬼魂（过往创伤）填“灭门之夜亲眼目睹却无能为力”，弧光阶段选“主动推进”。",
-    "wishAssemblyBlocked": "装配校验未通过 —— 卡文引导入口关闭",
-    "wishAssembledCraft": "装配的技法字段",
-    "wishAssembledList": "装配的愿望清单",
-    "wishMotive": "动机：",
-    "wishActionEvidence": "行动证据：",
-    "wishQuestionQueue": "卡文引导问题序列",
-    "wishStageLabel": "弧光阶段",
-    "wishStageBadge": "弧光阶段：{{label}}",
-    "wishActionCount": "{{count}} 条",
-    "wishUndecidedStage": "未定阶段",
-    "wishStageGuidePrefix": "阶段指引：",
-    "wishFallbackTitle": "主角",
-    "wishSourceNote": "数据源 Canon 技法字段（愿望/动机/行动/弧光阶段）· 装配门校验",
-    "wishFallbackStageHint": "先校正弧光阶段再深化阶段指引",
-    "wishStepWishQ": "主角此刻最想要什么？",
-    "wishStepWishHint": "从装配的愿望清单中选定本章驱动力；多条愿望冲突时选最迫切的一条",
-    "wishStepMotiveQ": "他为什么想要？",
-    "wishStepMotiveHintWith": "动机与愿望要分开写：愿望=想要什么，动机=为什么想要",
-    "wishStepMotiveHintWithout": "动机清单为空：先回答「为什么」，否则行动没有情感根基",
-    "wishStepActionQ": "为了得到它，本章他能采取的最小可见行动是什么？",
-    "wishStepConfrontQ": "谁或什么在阻止他？",
-    "wishStepConfrontHint": "主要人物间的愿望应相互冲突以建构对抗性情节；写下与本愿望正面相撞的力量",
-    "wishStageLabels": {
-      "ghost_exposed": "鬼魂暴露",
-      "refusal": "拒绝召唤",
-      "commitment": "承诺行动",
-      "active": "主动推进",
-      "crisis": "危机升级",
-      "climax": "高潮对决",
-      "resolution": "解决收束"
-    },
-    "wishStageHints": {
-      "ghost_exposed": "让过去的创伤在本章以一个具体场景浮出水面，解释愿望为何开始生根",
-      "refusal": "写主角拒绝行动的理由：让他有充分理由说「不」，再让事件剥夺这个理由",
-      "commitment": "让主角主动做出不可撤回的承诺；承诺本身要付出可见代价",
-      "active": "围绕愿望设计递进行动链，每次行动都改变力量对比",
-      "crisis": "让对抗力量压制愿望：主角承压但不得退回原点",
-      "climax": "愿望与对抗正面对撞；胜负由主角的选择决定，禁止巧合收场",
-      "resolution": "展示愿望达成或转变后的新常态，兑现读者对主角愿望—命运的期待"
-    },
-    "wishViolation": {
-      "profile_missing": "主角技法画像缺失（尚未摄取愿望/动机/弧光阶段），卡文引导入口关闭",
-      "wish_empty": "愿望清单为空：先补齐主角愿望，再进入卡文引导",
-      "arc_stage_missing": "弧光阶段尚未摄取，无法验证与愿望清单自洽",
-      "arc_stage_invalid": "弧光阶段「{{stage}}」非法，无法验证与愿望清单自洽（应为 7 阶段之一）",
-      "stage_action_gap": "弧光处于「{{stageLabel}}」阶段但缺少行动证据：愿望—行动断层是卡文根因，先登记一条最小可见行动"
     },
     "outlineNewChat": "新建大纲对话",
     "outlineAskPlaceholder": "输入关于大纲的问题...",
@@ -6956,26 +6826,6 @@
   "batchreplace.replace.label": "替换为",
   "batchreplace.preview.action": "预览（只读）",
   "craft": {
-    "arcWorkbench": {
-      "confidence": "置信度",
-      "current": "当前",
-      "currentStage": "当前阶段",
-      "noData": "暂无弧光数据，请先摄取实体技法字段",
-      "reason": "检测依据",
-      "title": "弧光工作台",
-      "titleWithChar": "弧光工作台 — {{name}}",
-      "progressed": "阶段推进：{{from}} → {{to}}"
-    },
-    "techniquePanel": {
-      "noData": "暂无技法数据，请先编译技法规则包",
-      "title": "技法面板",
-      "statPacks": "规则包",
-      "statHookTypes": "钩子类型",
-      "statSnapshotVersion": "快照版本",
-      "hookRegistry": "钩子类型注册表",
-      "packDetails": "规则包详情 ({{n}} 包)",
-      "params": "参数"
-    },
     "thrillDashboard": {
       "chartFailed": "图表加载失败，请确认 echarts 依赖已安装",
       "noData": "暂无爽点量化数据，请先运行爽点量化",
@@ -7710,7 +7560,6 @@
       "followUp": "处理待办",
       "followUpDesc": "跟进中心汇总了待采纳草稿和返修任务"
     },
-    "planned": "即将上线",
     "group": {
       "production": "生产链",
       "assets": "资产库",
@@ -7785,10 +7634,6 @@
       "exportCenterDesc": "统一导出全部格式与场景",
       "statusDashboard": "状态总览",
       "statusDashboardDesc": "一屏聚合实体图谱、伏笔泳道与项目健康度指标"
-    },
-    "plannedView": {
-      "hint": "该模块尚未实现，当前仅为占位页面。",
-      "back": "返回工作台"
     }
   },
   "skillLibrary": {
@@ -10170,7 +10015,6 @@
         "favorite": "收藏",
         "loadFailed": "技能库加载失败",
         "title": "技能库",
-        "agentCapabilityMatrix": "Agent 能力矩阵（角色 × 技能）",
         "noMatchingSkills": "没有匹配的技能。"
       },
       "unifiedView": {
@@ -10295,36 +10139,6 @@
       }
     },
     "novelCraft": {
-      "arcWorkbench": {
-        "stageGhostExposed": "鬼魂暴露",
-        "stageRefusal": "拒绝召唤",
-        "stageCommitment": "承诺行动",
-        "stageActive": "主动推进",
-        "stageCrisis": "危机升级",
-        "stageClimax": "高潮对决",
-        "stageResolution": "解决收束",
-        "stageDescGhostExposed": "主角的过去创伤或未解心结被揭示",
-        "stageDescRefusal": "主角犹豫或回避冲突，不愿面对挑战",
-        "stageDescCommitment": "主角做出明确承诺，接受内心渴望与需求",
-        "stageDescActive": "主角主动推进行动，弧光基础分稳步提升",
-        "stageDescCrisis": "冲突升级，主角面临最严峻的考验",
-        "stageDescClimax": "主角与核心冲突正面交锋，做出最终抉择",
-        "stageDescResolution": "弧光闭环，主角达成转变或接受结局",
-        "emptyHint": "先写出第一章正文或导入拆书，再回来查看七阶段弧光推进。",
-        "goWrite": "去写第一章",
-        "goImport": "导入拆书",
-        "confidenceTooltip": "置信度 = 规则命中程度，越高越可信"
-      },
-      "techniquePanel": {
-        "packSummary": "{{fields}} 个 canon 字段 · {{blocks}} 条提示词块 · {{params}} 个参数",
-        "canonFieldTargets": "Canon 字段目标",
-        "promptBlocksCount": "提示词块 ({{count}})",
-        "provenance": "快照版本: {{version}} · 记忆源: {{sources}}",
-        "noHookTypes": "暂无钩子类型注册",
-        "openingHooks": "开端钩子 (edges.hook_type, {{count}} 型)",
-        "endingHooks": "章末钩子 (episodes.hook_type, {{count}} 型)",
-        "sourceMemoryTitle": "溯源: {{id}}"
-      },
       "thrillDashboard": {
         "tensionCurveTooltip": "Raw=该位置爽点原始叠加强度；Smoothed=滑动平均后的阅读体感节奏；取值 0–1",
         "tensionCurveHeading": "张力曲线（Raw 原始叠加 / Smoothed 阅读体感，0–1）",
@@ -10344,7 +10158,11 @@
         "emptyDescription": "先写出第一章正文或导入拆书，再回来生成张力曲线与爽点明细。",
         "goWrite": "去写第一章",
         "goImport": "导入拆书",
-        "hitsTableTitle": "爽点量化明细 ({{count}} 条)"
+        "hitsTableTitle": "爽点量化明细 ({{count}} 条)",
+        "nonGatingBadge": "非门控参考",
+        "analyticsToggle": "展开图表与量化明细（{{count}} 条）",
+        "analyticsCollapseHint": "点击展开/收起低频可视化分析",
+        "styleRadarSubheading": "风格 / 节奏机械代理雷达"
       },
       "thrillEcharts": {
         "rawTension": "原始张力",
@@ -10512,28 +10330,6 @@
       }
     },
     "novelA": {
-      "agentCapabilityMatrixPanel": {
-        "notApplicableNoSkills": "不适用（没有对应技能）",
-        "listSeparator": "、",
-        "andMoreTotal": "等 {{count}} 项",
-        "title": "Agent 能力矩阵（角色 × 技能）",
-        "scope": "能力 = 角色声明的类型/阶段标记 ∩ 技能声明的标记（复用技能库既有 kinds/stages）。本面板不生成技能、不改技能库、不决定模型路由。",
-        "summaryRolesLabel": "角色：",
-        "summarySkillsLabel": " · 技能：",
-        "summaryCoveredRolesLabel": " · 被覆盖角色：",
-        "summaryMissingCapabilitiesLabel": " · 无人覆盖能力：",
-        "summaryUnusedSkillsLabel": " · 无人需要技能：",
-        "skillsUnloadedSummary": "技能库未装载：覆盖结论整段不适用（不显示 0，避免把「没读到」读成「零覆盖」）。",
-        "emptyRoles": "没有角色定义（不是「不需要技能」，见下方不适用说明）。",
-        "availableSkillsLabel": "可用技能：",
-        "notApplicableUnloaded": "不适用（技能库未装载）",
-        "srNotApplicableUnloaded": "N/A（技能库未装载）",
-        "gapLabel": "缺口：",
-        "globalMissingLabel": "全角色合起来仍无人覆盖：",
-        "unusedSkillsLabel": "有技能但无角色声明需要（冗余候选，不是错误）：",
-        "naHeading": "不适用说明",
-        "none": "无"
-      },
       "agentStudioPanel": {
         "statusOk": "一致",
         "statusDuplicated": "重复真源",
@@ -11083,20 +10879,9 @@
         "noMissingSources": "无缺失真源：三个结构面都有真源。",
         "naSourceItem": "不适用：{{reason}}",
         "missingDataFallback": "缺资料"
-      },
-      "coverGenerateCard": {
-        "defaultComposition": "竖版人物居中",
-        "defaultPalette": "主题色",
-        "defaultConstraint": "无真实人脸特写"
       }
     },
     "novelC": {
-      "coverPromptWorkbench": {
-        "untitled": "未命名",
-        "untagged": "未标注",
-        "neutralTone": "中性",
-        "contractHint": "[契约提示] {{errors}}"
-      },
       "creativeHubView": {
         "gateConsistency": "一致性门",
         "gateAntiAi": "反 AI 味门",
@@ -11492,7 +11277,11 @@
         "axisLabelPrefix": "{{label}}：",
         "mechanicalAverageLabel": "机械层均分：",
         "emptyChart": "没有可画的轴：缺少章节正文（或轴数 < 3）→ 不画 0 分雷达。",
-        "notApplicableHeading": "明确不适用（防造假）"
+        "notApplicableHeading": "明确不适用（防造假）",
+        "nonGatingBadge": "非门控参考",
+        "collapsedSummary": "均分 {{score}}",
+        "collapsedEmptyBadge": "待正文统计",
+        "detailsToggle": "目标定位与适用边界说明"
       },
       "titleStudioView": {
         "reasonNoSeedMatch": "未命中任何种子模式",
@@ -12256,6 +12045,16 @@
     "loading": "加载中…",
     "emptyList": "暂无终审批注，可在上方录入原文摘录与修改意见。",
     "reopenBtn": "重新打开",
-    "resolveBtn": "标记已解决"
+    "resolveBtn": "标记已解决",
+    "ttsAnchorAnnotateBtn": "一键打锚点批注",
+    "patchPlanManualReview": "需人工复核",
+    "patchPlanCopied": "已复制",
+    "patchPlanCopyJson": "复制 JSON",
+    "drawerCopiedPlan": "已复制施工单 JSON",
+    "drawerNoChapter": "当前选中文件「{{fileName}}」未识别到有效章号，已跳过主编终审挂载。",
+    "drawerPlanSummary": "已生成第 {{chapterNumber}} 章施工单（{{count}} 条替换，{{status}}）",
+    "drawerPlanReady": "可直接交由 draft.patch 执行",
+    "drawerPlanNeedsReview": "含未命中或超限项需先复核",
+    "drawerCopyPlanBtn": "复制施工单 JSON"
   }
 }

@@ -7,13 +7,14 @@
  *
  * MIT License — independently implemented.
  */
+import { useState } from "react"
 import type {
   ContextPack,
   ContextPackRuntimeDiagnostics,
   RetrievalFunnelStageSnapshot,
 } from "@/lib/novel/context"
 import type { ContextUsage } from "@/lib/context-usage"
-import { FileText } from "lucide-react"
+import { ChevronRight, FileText } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import i18n from "@/i18n"
 import { deriveContextPackFunnelStages, RetrievalFunnelCard } from "./retrieval-funnel-card"
@@ -215,6 +216,107 @@ interface ContextPackReplayPanelProps {
   title?: string
   funnelStages?: readonly RetrievalFunnelStageSnapshot[]
   expectedEvidenceIds?: readonly string[]
+  defaultExpanded?: boolean
+}
+
+function ContextPackReplayBody({
+  replay,
+  resolvedFunnelStages,
+  resolvedExpectedIds,
+}: {
+  replay: PackReplay
+  resolvedFunnelStages: readonly RetrievalFunnelStageSnapshot[]
+  resolvedExpectedIds?: readonly string[]
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-3.5">
+      <ZoneTitle>{t("novel.replay.zoneSources")}</ZoneTitle>
+      <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-background/60">
+        {replay.sources.map((s) => (
+          <details key={s.key} className="group px-3 py-2" data-testid={`source-${s.key}`}>
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2" data-testid={`source-toggle-${s.key}`}>
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ${s.selected ? "bg-success/15 text-success-foreground" : "bg-muted text-muted-foreground"}`}
+                  data-source-status={s.key}
+                >
+                  {s.selected ? t("novel.replay.selected") : t("novel.replay.unselected")}
+                </span>
+                <span className="truncate">
+                  {s.label}
+                  <span className="sr-only">{`${s.label} ${s.key}`}</span>
+                </span>
+              </span>
+              <span className="text-xs text-muted-foreground" aria-hidden="true">▸</span>
+            </summary>
+            <p className="mt-2 border-t border-border/50 pt-2 text-xs leading-5 text-muted-foreground break-words" data-source-detail={s.key}>
+              {s.selected ? s.excerpt || t("novel.replay.selectedEmptyPreview") : t("novel.replay.notInjected")}
+            </p>
+          </details>
+        ))}
+      </div>
+
+      <ZoneTitle>{t("novel.replay.zoneGates")}</ZoneTitle>
+      <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-background/60">
+        {replay.gates.map((g) => (
+          <div key={g.key} className="flex items-start justify-between gap-2 px-3 py-2" data-gate={g.key}>
+            <div className="min-w-0">
+              <div className="font-medium">
+                {g.label}<span className="sr-only">({g.key})</span>
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{g.reason}</div>
+            </div>
+            <span
+              data-testid={`gate-${g.key}`}
+              className={`shrink-0 rounded px-2 py-0.5 font-semibold ${g.status === "PASS" ? "bg-success/15 text-success-foreground" : "bg-warning/15 text-warning-foreground"}`}
+            >
+              {g.status === "PASS" ? t("novel.replay.gatePass") : t("novel.replay.gateWarn")}
+              <span className="sr-only">{g.status}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <ZoneTitle>{t("novel.replay.zoneAssembly")}</ZoneTitle>
+      {replay.assemblyExcerpt ? (
+        <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted/35 p-3 text-xs leading-5 text-muted-foreground">
+          {replay.assemblyExcerpt}
+        </pre>
+      ) : (
+        <p className="rounded-lg bg-muted/35 px-3 py-2 text-xs text-muted-foreground">{t("novel.replay.noAssembly")}</p>
+      )}
+      {replay.usage ? (
+        <div className="flex flex-wrap gap-1.5 text-xs tabular-nums text-muted-foreground" data-usage>
+          <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageMemory", { count: replay.usage.memoryChars })}</span>
+          <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageRetrieval", { count: replay.usage.retrievalChars })}</span>
+          <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageGraph", { count: replay.usage.graphChars })}</span>
+          <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageBody", { count: replay.usage.bodyChars })}</span>
+          <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageOther", { count: replay.usage.otherChars })}</span>
+        </div>
+      ) : null}
+      {replay.hasGaps ? (
+        <div data-gaps className="rounded-lg bg-warning/10 px-3 py-2">
+          <div className="text-xs font-medium text-warning-foreground">{t("novel.replay.gaps")}</div>
+          <ul className="mt-1 list-disc pl-4">
+            {replay.gapNotes.map((n, i) => (
+              <li key={`gap-${String(n).slice(0, 32)}-${i}`} className="text-xs text-muted-foreground">
+                {t("novel.replay.gapNotice")}
+                <span className="sr-only">{n}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {replay.runtimeDiagnostics ? (
+        <ReplayRuntimeDiagnosticsSection diagnostics={replay.runtimeDiagnostics} />
+      ) : null}
+      <RetrievalFunnelCard
+        stages={resolvedFunnelStages}
+        expectedEvidenceIds={resolvedExpectedIds}
+      />
+    </div>
+  )
 }
 
 export function ContextPackReplayPanel({
@@ -222,8 +324,10 @@ export function ContextPackReplayPanel({
   title,
   funnelStages,
   expectedEvidenceIds,
+  defaultExpanded = false,
 }: ContextPackReplayPanelProps) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const resolvedTitle = title ?? t("novel.replay.defaultTitle")
   const replay = buildPackReplay(pack)
   const selectedCount = replay.sources.filter((s) => s.selected).length
@@ -233,114 +337,58 @@ export function ContextPackReplayPanel({
   return (
     <section
       data-testid="context-pack-replay-panel"
-      className="flex flex-col gap-3 rounded-xl bg-card p-3.5 text-sm text-foreground"
+      className="flex flex-col rounded-xl bg-card text-sm text-foreground"
       aria-label={resolvedTitle}
     >
-      <header className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-semibold">
-          <FileText className="h-4 w-4 text-primary" aria-hidden="true" />
-          {resolvedTitle}
-        </div>
-        {pack ? (
-          <span className="text-xs tabular-nums text-muted-foreground" data-selected-count>
-            {t("novel.replay.selectedCount", { count: selectedCount })}
-          </span>
-        ) : null}
-      </header>
-
-      {!pack ? (
-        <p className="rounded-lg bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground" data-empty-panel>
-          {t("novel.replay.emptyNotice")}
-          <span className="sr-only">{t("novel.replay.emptySrOnly")}</span>
-        </p>
-      ) : (
-        <div className="flex flex-col gap-3.5">
-          <ZoneTitle>{t("novel.replay.zoneSources")}</ZoneTitle>
-          <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-background/60">
-            {replay.sources.map((s) => (
-              <details key={s.key} className="group px-3 py-2" data-testid={`source-${s.key}`}>
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2" data-testid={`source-toggle-${s.key}`}>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ${s.selected ? "bg-success/15 text-success-foreground" : "bg-muted text-muted-foreground"}`}
-                      data-source-status={s.key}
-                    >
-                      {s.selected ? t("novel.replay.selected") : t("novel.replay.unselected")}
-                    </span>
-                    <span className="truncate">
-                      {s.label}
-                      <span className="sr-only">{`${s.label} ${s.key}`}</span>
-                    </span>
-                  </span>
-                  <span className="text-xs text-muted-foreground" aria-hidden="true">▸</span>
-                </summary>
-                <p className="mt-2 border-t border-border/50 pt-2 text-xs leading-5 text-muted-foreground break-words" data-source-detail={s.key}>
-                  {s.selected ? s.excerpt || t("novel.replay.selectedEmptyPreview") : t("novel.replay.notInjected")}
-                </p>
-              </details>
-            ))}
+      <details
+        open={expanded}
+        data-testid="context-pack-replay-disclosure"
+        className="group"
+      >
+        <summary
+          data-testid="context-pack-replay-toggle"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.preventDefault()
+            setExpanded((prev) => !prev)
+          }}
+          className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-xl p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+        >
+          <div className="flex min-w-0 items-center gap-2 font-semibold">
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
+              aria-hidden="true"
+            />
+            <FileText className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="truncate">{resolvedTitle}</span>
           </div>
-
-          <ZoneTitle>{t("novel.replay.zoneGates")}</ZoneTitle>
-          <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-background/60">
-            {replay.gates.map((g) => (
-              <div key={g.key} className="flex items-start justify-between gap-2 px-3 py-2" data-gate={g.key}>
-                <div className="min-w-0">
-                  <div className="font-medium">
-                    {g.label}<span className="sr-only">({g.key})</span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">{g.reason}</div>
-                </div>
-                <span
-                  data-testid={`gate-${g.key}`}
-                  className={`shrink-0 rounded px-2 py-0.5 font-semibold ${g.status === "PASS" ? "bg-success/15 text-success-foreground" : "bg-warning/15 text-warning-foreground"}`}
-                >
-                  {g.status === "PASS" ? t("novel.replay.gatePass") : t("novel.replay.gateWarn")}
-                  <span className="sr-only">{g.status}</span>
-                </span>
-              </div>
-            ))}
+          <div className="flex shrink-0 items-center gap-2">
+            {pack ? (
+              <span className="text-xs tabular-nums text-muted-foreground" data-selected-count>
+                {t("novel.replay.selectedCount", { count: selectedCount })}
+              </span>
+            ) : null}
+            <span className="text-xs text-muted-foreground">
+              {expanded ? t("novel.replay.toggleCollapseHint") : t("novel.replay.toggleExpandHint")}
+            </span>
           </div>
+        </summary>
 
-          <ZoneTitle>{t("novel.replay.zoneAssembly")}</ZoneTitle>
-          {replay.assemblyExcerpt ? (
-            <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted/35 p-3 text-xs leading-5 text-muted-foreground">
-              {replay.assemblyExcerpt}
-            </pre>
+        <div data-testid="context-pack-replay-body" className="border-t border-border/50 px-3.5 pb-3.5 pt-3">
+          {!pack ? (
+            <p className="rounded-lg bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground" data-empty-panel>
+              {t("novel.replay.emptyNotice")}
+              <span className="sr-only">{t("novel.replay.emptySrOnly")}</span>
+            </p>
           ) : (
-            <p className="rounded-lg bg-muted/35 px-3 py-2 text-xs text-muted-foreground">{t("novel.replay.noAssembly")}</p>
+            <ContextPackReplayBody
+              replay={replay}
+              resolvedFunnelStages={resolvedFunnelStages}
+              resolvedExpectedIds={resolvedExpectedIds}
+            />
           )}
-          {replay.usage ? (
-            <div className="flex flex-wrap gap-1.5 text-xs tabular-nums text-muted-foreground" data-usage>
-              <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageMemory", { count: replay.usage.memoryChars })}</span>
-              <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageRetrieval", { count: replay.usage.retrievalChars })}</span>
-              <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageGraph", { count: replay.usage.graphChars })}</span>
-              <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageBody", { count: replay.usage.bodyChars })}</span>
-              <span className="rounded bg-muted/60 px-2 py-1">{t("novel.replay.usageOther", { count: replay.usage.otherChars })}</span>
-            </div>
-          ) : null}
-          {replay.hasGaps ? (
-            <div data-gaps className="rounded-lg bg-warning/10 px-3 py-2">
-              <div className="text-xs font-medium text-warning-foreground">{t("novel.replay.gaps")}</div>
-              <ul className="mt-1 list-disc pl-4">
-                {replay.gapNotes.map((n, i) => (
-                  <li key={`gap-${String(n).slice(0, 32)}-${i}`} className="text-xs text-muted-foreground">
-                    {t("novel.replay.gapNotice")}
-                    <span className="sr-only">{n}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {replay.runtimeDiagnostics ? (
-            <ReplayRuntimeDiagnosticsSection diagnostics={replay.runtimeDiagnostics} />
-          ) : null}
-          <RetrievalFunnelCard
-            stages={resolvedFunnelStages}
-            expectedEvidenceIds={resolvedExpectedIds}
-          />
         </div>
-      )}
+      </details>
     </section>
   )
 }

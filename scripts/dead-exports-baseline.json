@@ -1,7 +1,7 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1688,
+  "testOnlyTotal": 1679,
   "files": {},
   "testOnlyFiles": {
     "src/commands/canon.ts": [
@@ -88,9 +88,6 @@
     "src/components/layout/nav-items.ts": [
       "DEFAULT_COLLAPSED_GROUPS",
       "readCollapsedGroups"
-    ],
-    "src/components/layout/planned-views.ts": [
-      "PLANNED_VIEWS"
     ],
     "src/components/layout/preview-panel-helpers.ts": [
       "CHAPTER_WRITE_KINDS",
@@ -215,11 +212,6 @@
     ],
     "src/components/novel/use-canvas-pagehide-flush.ts": [
       "loadCanvasLayoutSnapshot"
-    ],
-    "src/components/novel/wish-drive.tsx": [
-      "ACTION_EVIDENCE_STAGES",
-      "buildWishDriveGuide",
-      "validateWishAssembly"
     ],
     "src/components/project/welcome-wizard.tsx": [
       "WELCOME_WIZARD_DISMISSED_KEY",
@@ -636,6 +628,9 @@
       "parseDraftReviewGates",
       "parseDraftReviewScoresAndMeta"
     ],
+    "src/lib/mcp/mechanical-gate-helpers.ts": [
+      "clearPriorChapterInvariantCache"
+    ],
     "src/lib/mcp/phase3-read-tools-health.ts": [
       "parseHealthSections"
     ],
@@ -656,6 +651,9 @@
     ],
     "src/lib/mcp/state-bridge-ops.ts": [
       "clearInspectJobs"
+    ],
+    "src/lib/mcp/state-bridge-telemetry.ts": [
+      "extractTelemetryOutcomeAndGates"
     ],
     "src/lib/mcp/transport/json-rpc.ts": [
       "JsonRpcTransportError"
@@ -875,10 +873,7 @@
       "sortChapterImportCandidates"
     ],
     "src/lib/novel/chapter/chapter-ingest-commit.ts": [
-      "backfillLegacyFactsAndPromotions",
-      "backfillLegacyPromotionIndexModes",
       "extractEnrichedFactEntry",
-      "sanitizeAndSupersedeLegacyFacts",
       "sanitizeFactSubject"
     ],
     "src/lib/novel/chapter/chapter-ingest-entity-validation.ts": [
@@ -1284,9 +1279,6 @@
       "VECTOR_WIKI_DIRS",
       "extractTitle"
     ],
-    "src/lib/novel/control-plane/agent-capability-matrix.ts": [
-      "roleRequirementsFromDimensions"
-    ],
     "src/lib/novel/control-plane/agent-studio-projection.ts": [
       "AGENT_STUDIO_NOT_APPLICABLE",
       "AGENT_STUDIO_SETTING_CATALOG",
@@ -1626,13 +1618,6 @@
       "DOMAIN_STORE_CONTAINER_FILES",
       "domainContainerPath",
       "legacySlicePath"
-    ],
-    "src/lib/novel/export-kit/cover-brief.ts": [
-      "buildNodeIllustrationBrief"
-    ],
-    "src/lib/novel/export-kit/cover-image-provider.ts": [
-      "COVER_ASPECT_SIZE",
-      "slugify"
     ],
     "src/lib/novel/export-kit/data-domain-registry.ts": [
       "domainRequiresTypedConfirm",
@@ -2086,7 +2071,8 @@
       "findShortestTravelPath",
       "resolveLocationId",
       "saveWorldTopology",
-      "worldTopologyFilePath"
+      "worldTopologyFilePath",
+      "worldTopologyLockKey"
     ],
     "src/lib/novel/project-meta.ts": [
       "createDefaultNovelProjectMeta",
@@ -2159,6 +2145,9 @@
       "settleDimensionsWithWarmup",
       "validateDimensionScoreBand",
       "verifyEvidenceCitations"
+    ],
+    "src/lib/novel/review/editorial-annotations.ts": [
+      "MAX_EDITORIAL_PATCH_EDITS"
     ],
     "src/lib/novel/review/physical-continuity-extractor.ts": [
       "filterPromptSecretKnowledge"
@@ -2296,11 +2285,11 @@
       "setNovelSkillHookRegistry"
     ],
     "src/lib/novel/skills/prompt-artifacts.ts": [
-      "PROMPT_ARTIFACT_SCHEMA",
       "PromptArtifactRegistryError",
       "artifactToEventRefs",
       "bindGateRunLineage",
       "comparePromptVersions",
+      "computePromptTemplateHash",
       "createPromptArtifactRegistry",
       "lineageOfGateRunEvent",
       "missingTestRefs",
@@ -2446,10 +2435,6 @@
       "conflictFileName",
       "decidePull",
       "isRemoteKeyAllowed"
-    ],
-    "src/lib/novel/tools/visual-lineage.ts": [
-      "VISUAL_ASSET_LINEAGE_SCHEMA",
-      "VisualLineageError"
     ],
     "src/lib/persist.ts": [
       "__resetPersistCachesForTest",

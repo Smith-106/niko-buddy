@@ -74,23 +74,11 @@ vi.mock("@/lib/novel/review", () => ({
   }),
 }))
 
-vi.mock("@/components/novel/craft/arc-workbench", () => ({
-  ArcWorkbench: () => <div data-testid="drawer-arc-workbench" />,
-}))
 vi.mock("@/components/novel/craft/thrill-dashboard", () => ({
   ThrillDashboard: () => <div data-testid="drawer-thrill-dashboard" />,
 }))
-vi.mock("@/components/novel/craft/technique-panel", () => ({
-  TechniquePanel: () => <div data-testid="drawer-technique-panel" />,
-}))
-vi.mock("@/components/novel/wish-drive", () => ({
-  WishDrive: () => <div data-testid="drawer-wish-drive" />,
-}))
 vi.mock("@/components/novel/style-radar-panel", () => ({
   StyleRadarPanel: () => <div data-testid="drawer-style-radar" />,
-}))
-vi.mock("./l9-calibration-report-panel", () => ({
-  L9CalibrationReportPanel: () => <div data-testid="drawer-l9-calibration" />,
 }))
 
 import { LazySixDimRadarChart, ReviewCenterDrawers, type CraftTab } from "./review-center-drawers"
@@ -115,14 +103,13 @@ function DrawerHarness({
   onCraftChange?: (tab: CraftTab) => void
   onClose?: () => void
 }) {
-  const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
+  const [craftTab, setCraftTab] = useState<CraftTab>("thrill-dashboard")
 
   return (
     <ReviewCenterDrawers
       activeDrawer={drawer}
       craftTab={craftTab}
       projectPath="/book"
-      wishProfile={null}
       onCraftTabChange={(next) => {
         setCraftTab(next)
         onCraftChange?.(next)
@@ -141,33 +128,29 @@ describe("ReviewCenterDrawers · REV2-030 WAI-ARIA tablist/tabpanel 契约", () 
     const tablist = screen.getByRole("tablist")
     expect(tablist.getAttribute("aria-label")).toBeTruthy()
     const tabs = screen.getAllByRole("tab")
-    expect(tabs).toHaveLength(7)
+    expect(tabs).toHaveLength(3)
 
-    const [arcTab, thrillTab, , , styleTab, l9Tab, editorialTab] = tabs
+    const [thrillTab, styleTab, editorialTab] = tabs
     const panel = screen.getByRole("tabpanel")
-    expect(arcTab).toHaveAttribute("aria-selected", "true")
-    expect(arcTab).toHaveAttribute("tabindex", "0")
-    expect(arcTab).toHaveAttribute("aria-controls", panel.id)
-    expect(panel).toHaveAttribute("aria-labelledby", arcTab.id)
-    expect(thrillTab).not.toHaveAttribute("aria-controls")
-
-    arcTab.focus()
-    fireEvent.keyDown(arcTab, { key: "ArrowRight" })
-    expect(onCraftChange).toHaveBeenLastCalledWith("thrill-dashboard")
-    expect(document.activeElement).toBe(thrillTab)
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", thrillTab.id)
+    expect(thrillTab).toHaveAttribute("aria-selected", "true")
+    expect(thrillTab).toHaveAttribute("tabindex", "0")
+    expect(thrillTab).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toHaveAttribute("aria-labelledby", thrillTab.id)
+    expect(styleTab).not.toHaveAttribute("aria-controls")
     expect(screen.getByTestId("drawer-thrill-dashboard")).toBeInTheDocument()
 
-    fireEvent.keyDown(thrillTab, { key: "End" })
+    thrillTab.focus()
+    fireEvent.keyDown(thrillTab, { key: "ArrowRight" })
+    expect(onCraftChange).toHaveBeenLastCalledWith("style-radar")
+    expect(document.activeElement).toBe(styleTab)
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", styleTab.id)
+    expect(screen.getByTestId("drawer-style-radar")).toBeInTheDocument()
+
+    fireEvent.keyDown(styleTab, { key: "End" })
     expect(onCraftChange).toHaveBeenLastCalledWith("editorial-review")
     expect(document.activeElement).toBe(editorialTab)
 
     fireEvent.keyDown(editorialTab, { key: "ArrowLeft" })
-    expect(onCraftChange).toHaveBeenLastCalledWith("l9-calibration")
-    expect(document.activeElement).toBe(l9Tab)
-    expect(screen.getByTestId("drawer-l9-calibration")).toBeInTheDocument()
-
-    fireEvent.keyDown(l9Tab, { key: "ArrowLeft" })
     expect(onCraftChange).toHaveBeenLastCalledWith("style-radar")
     expect(document.activeElement).toBe(styleTab)
     expect(screen.getByTestId("drawer-style-radar")).toBeInTheDocument()
@@ -185,7 +168,6 @@ describe("ReviewCenterDrawers · Issue #151 EditorialReviewDrawerTab 与 LazySix
         activeDrawer="craft"
         craftTab="editorial-review"
         projectPath="/book"
-        wishProfile={null}
         onCraftTabChange={vi.fn()}
         onCloseDrawer={vi.fn()}
       />,
@@ -225,7 +207,6 @@ describe("ReviewCenterDrawers · Issue #151 EditorialReviewDrawerTab 与 LazySix
         activeDrawer="craft"
         craftTab="editorial-review"
         projectPath="/book"
-        wishProfile={null}
         onPatchPlanCompiled={onPatchPlanCompiled}
         onCraftTabChange={vi.fn()}
         onCloseDrawer={vi.fn()}
@@ -241,7 +222,6 @@ describe("ReviewCenterDrawers · Issue #151 EditorialReviewDrawerTab 与 LazySix
         activeDrawer="craft"
         craftTab="editorial-review"
         projectPath="/book"
-        wishProfile={null}
         onPatchPlanCompiled={onPatchPlanCompiled}
         onCraftTabChange={vi.fn()}
         onCloseDrawer={vi.fn()}

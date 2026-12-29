@@ -3,7 +3,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it } from "vitest"
-import { cleanup } from "@testing-library/react"
+import { cleanup, fireEvent } from "@testing-library/react"
 import { render, screen } from "@/test-helpers/component-test-utils"
 import "@/i18n"
 import type { ContextPack, RetrievalFunnelStageSnapshot } from "@/lib/novel/context"
@@ -12,13 +12,23 @@ import { deriveContextPackFunnelStages, RetrievalFunnelCard } from "./retrieval-
 afterEach(cleanup)
 
 describe("RetrievalFunnelCard", () => {
-  it("无阶段快照时渲染友好空态", () => {
+  it("无阶段快照时默认折叠且点击可展开友好空态", () => {
     render(<RetrievalFunnelCard stages={[]} />)
-    expect(screen.getByTestId("retrieval-funnel-card")).toBeInTheDocument()
+    const card = screen.getByTestId("retrieval-funnel-card")
+    const toggle = screen.getByTestId("retrieval-funnel-toggle")
+    expect(card).toBeInTheDocument()
+    expect(card).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(card).toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByTestId("retrieval-funnel-empty")).toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(card).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("单调健康且全部保留时展示健康徽章与零流失提示", () => {
+  it("单调健康且全部保留时默认折叠展示摘要徽章，点击展开查看各阶段与零流失提示", () => {
     const stages: RetrievalFunnelStageSnapshot[] = [
       { stage: "recall", keptIds: ["ev-1", "ev-2"], droppedCount: 0 },
       { stage: "filter", keptIds: ["ev-1", "ev-2"], droppedCount: 0 },
@@ -26,7 +36,15 @@ describe("RetrievalFunnelCard", () => {
     ]
     render(<RetrievalFunnelCard stages={stages} expectedEvidenceIds={["ev-1", "ev-2"]} />)
 
+    const card = screen.getByTestId("retrieval-funnel-card")
+    const toggle = screen.getByTestId("retrieval-funnel-toggle")
+    expect(card).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(screen.getByTestId("retrieval-funnel-monotonic-badge").textContent).toContain("健康")
+
+    fireEvent.click(toggle)
+    expect(card).toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByTestId("retrieval-funnel-stage-0")).toBeInTheDocument()
     expect(screen.getByTestId("retrieval-funnel-stage-2")).toBeInTheDocument()
     expect(screen.getByTestId("retrieval-funnel-loss-callout").textContent).toContain("全部 2 条")

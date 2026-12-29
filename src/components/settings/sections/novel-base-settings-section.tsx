@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { OUTLINE_GENRE_CODES } from "@/lib/novel/canon"
 import { DEFAULT_CHAPTER_BUDGET_LIMITS, estimateChapterGenerationBudget } from "@/lib/novel/chapter"
-import { loadWorkflowConfig, sanitizeJournalTtlMs, type WorkflowConfig } from "@/lib/novel/pipeline"
+import { loadWorkflowConfig, type WorkflowConfig } from "@/lib/novel/pipeline"
 import { saveAiWorkflowMode } from "@/lib/project-store"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -20,18 +20,12 @@ import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
 import {
   DEFAULT_NOVEL_CONFIG,
   L9_MAX_LIFT_ROUNDS_DEFAULT,
-  L9_MAX_LIFT_ROUNDS_MAX,
-  L9_MAX_LIFT_ROUNDS_MIN,
-  L9_TARGET_OVERALL_DEFAULT,
-  L9_TARGET_OVERALL_MAX,
-  L9_TARGET_OVERALL_MIN,
-  clampL9MaxLiftRounds,
-  clampL9TargetOverall,
   resolveNovelCommunitySummary,
   resolveNovelRetrieval,
 } from "@/lib/novel-config-defaults"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import {
+  NovelAdvancedDetails,
   NovelDecimalField,
   NovelExperimentalDetails,
   NovelNumberField,
@@ -41,15 +35,6 @@ import {
 import { WriterDepthProfileCard } from "./writer-depth-profile-card"
 
 // 兼容旧导入路径：NovelToggle / NovelSettingTooltip 现在实现于 novel-section-panels。
-
-/**
- * journalTtlMs 输入框边界（毫秒）。
- * `sanitizeJournalTtlMs` 只保证「有限正数」，没有上限（premium 全局链同样无上限），
- * 因此上限在 UI 侧收口：下限 1 分钟避免填出「立即过期」的极小值，
- * 上限 7 天避免把任务书缓存配成事实上的「永不过期」。
- */
-const JOURNAL_TTL_MIN_MS = 60_000
-const JOURNAL_TTL_MAX_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
  * 一次性告知横幅的关闭状态（只存浏览器侧，不新增配置项）。
@@ -594,49 +579,12 @@ function NovelWritingAndCampaignControls({
       <NovelSwitchRow label={t("novel.settings.deepPreviousChaptersAnalysis")} tipKey="deepPreviousChaptersAnalysisHint" checked={draft.novelConfig.deepPreviousChaptersAnalysis} onChange={() => updateNovelConfig({ deepPreviousChaptersAnalysis: !draft.novelConfig.deepPreviousChaptersAnalysis })} />
       <NovelSwitchRow label={t("novel.settings.deepChapterReview")} tipKey="deepChapterReviewHint" checked={draft.novelConfig.deepChapterReview} onChange={() => updateNovelConfig({ deepChapterReview: !draft.novelConfig.deepChapterReview })} />
       <NovelSwitchRow label={t("novel.settings.literaryPolishAfterGate")} tipKey="literaryPolishAfterGateHint" checked={!!draft.novelConfig.literaryPolishAfterGate} onChange={() => updateNovelConfig({ literaryPolishAfterGate: !draft.novelConfig.literaryPolishAfterGate })} />
-      <NovelSwitchRow label={t("novel.settings.l9AutoLiftEnabled")} tipKey="l9AutoLiftEnabledHint" checked={draft.novelConfig.l9AutoLiftEnabled === true} onChange={() => updateNovelConfig({ l9AutoLiftEnabled: !(draft.novelConfig.l9AutoLiftEnabled === true) })} />
-      {draft.novelConfig.l9AutoLiftEnabled === true && (
-        <div className="grid grid-cols-1 gap-3 pl-4 sm:grid-cols-2">
-          <NovelDecimalField
-            label={t("novel.settings.l9TargetOverall")}
-            tipKey="l9TargetOverallHint"
-            value={draft.novelConfig.l9TargetOverall ?? L9_TARGET_OVERALL_DEFAULT}
-            min={L9_TARGET_OVERALL_MIN}
-            max={L9_TARGET_OVERALL_MAX}
-            step={0.1}
-            onCommit={(n) => updateNovelConfig({ l9TargetOverall: clampL9TargetOverall(n) })}
-          />
-          <NovelNumberField
-            label={t("novel.settings.l9MaxLiftRounds")}
-            tipKey="l9MaxLiftRoundsHint"
-            value={draft.novelConfig.l9MaxLiftRounds ?? L9_MAX_LIFT_ROUNDS_DEFAULT}
-            min={L9_MAX_LIFT_ROUNDS_MIN}
-            max={L9_MAX_LIFT_ROUNDS_MAX}
-            step={1}
-            onCommit={(n) => updateNovelConfig({ l9MaxLiftRounds: clampL9MaxLiftRounds(n) })}
-          />
-        </div>
-      )}
       <NovelChapterBudgetEstimateBadge novelConfig={draft.novelConfig} />
       <NovelSwitchRow label={t("novel.settings.autoGenerateChapterTitle")} tipKey="autoGenerateChapterTitleHint" checked={!!draft.novelConfig.autoGenerateChapterTitle} onChange={() => updateNovelConfig({ autoGenerateChapterTitle: !draft.novelConfig.autoGenerateChapterTitle })} />
       <NovelSwitchRow label={t("novel.settings.autoPlanningEnabled")} tipKey="autoPlanningEnabledHint" checked={draft.novelConfig.autoPlanningEnabled !== false} onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })} />
       <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />
       <DiscardedWritingConfigNoticeBanner />
       <p data-testid="novel-writing-model-removed" className="text-xs text-muted-foreground">{t("mainControl.settingsWritingModelRemoved")}</p>
-      <NovelSwitchRow label={t("novel.settings.residualCampaignEnabled")} tipKey="residualCampaignEnabledHint" checked={!!draft.novelConfig.residualCampaignEnabled} onChange={() => updateNovelConfig({ residualCampaignEnabled: !draft.novelConfig.residualCampaignEnabled })} />
-      <NovelSwitchRow
-        label={t("novel.settings.residualCampaignIncludeFreezeChapters")}
-        hint={t("novel.settings.residualCampaignIncludeFreezeChaptersHint")}
-        checked={draft.novelConfig.residualCampaignIncludeFreezeChapters === true}
-        onChange={() => updateNovelConfig({ residualCampaignIncludeFreezeChapters: !(draft.novelConfig.residualCampaignIncludeFreezeChapters === true) })}
-      />
-      <NovelSwitchRow label={t("novel.settings.stageJournalEnabled")} tipKey="stageJournalEnabledHint" checked={draft.novelConfig.stageJournalEnabled !== false} onChange={() => updateNovelConfig({ stageJournalEnabled: draft.novelConfig.stageJournalEnabled === false })} />
-      <NovelNumberField
-        label={t("novel.settings.journalTtlMs")} hint={t("novel.settings.journalTtlMsHint")}
-        value={draft.novelConfig.journalTtlMs} min={JOURNAL_TTL_MIN_MS} max={JOURNAL_TTL_MAX_MS} step={60_000}
-        onCommit={(n) => updateNovelConfig({ journalTtlMs: sanitizeJournalTtlMs(n) })}
-        onClear={() => updateNovelConfig({ journalTtlMs: undefined })} className="w-32"
-      />
     </>
   )
 }
@@ -650,7 +598,11 @@ function NovelReviewAndMemoryControls({
   const communitySummary = resolveNovelCommunitySummary(draft.novelConfig)
   const retrieval = resolveNovelRetrieval(draft.novelConfig)
   return (
-    <>
+    <NovelAdvancedDetails
+      testId="novel-advanced-settings-details"
+      title={t("novel.settings.advancedGovernanceOptions")}
+      hint={t("novel.settings.advancedGovernanceOptionsHint")}
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">
           <span id={reasoningLabelId} className="text-sm leading-none font-medium">{t("novel.settings.reviewReasoningEffort")}</span>
@@ -726,7 +678,7 @@ function NovelReviewAndMemoryControls({
           />
         </>
       )}
-    </>
+    </NovelAdvancedDetails>
   )
 }
 

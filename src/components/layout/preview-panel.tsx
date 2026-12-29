@@ -251,7 +251,6 @@ function usePreviewUiState(selectedFile: string | null) {
   const [outlineSnapshotNumber, setOutlineSnapshotNumber] = useState<number | null>(null)
   const [outlineIngested, setOutlineIngested] = useState(false)
   const [showCognition, setShowCognition] = useState(false)
-  const [showPersona, setShowPersona] = useState(false)
   const [showUnpackOutlineDialog, setShowUnpackOutlineDialog] = useState(false)
   const [chapterTitleDraft, setChapterTitleDraft] = useState("")
   const [chapterTitleEditing, setChapterTitleEditing] = useState(false)
@@ -267,7 +266,7 @@ function usePreviewUiState(selectedFile: string | null) {
     restoringTrash, setRestoringTrash, showSnapshot, setShowSnapshot,
     showOutlineSnapshot, setShowOutlineSnapshot, outlineSnapshotNumber, setOutlineSnapshotNumber,
     outlineIngested, setOutlineIngested, showCognition, setShowCognition,
-    showPersona, setShowPersona, showUnpackOutlineDialog, setShowUnpackOutlineDialog,
+    showUnpackOutlineDialog, setShowUnpackOutlineDialog,
     chapterTitleDraft, setChapterTitleDraft, chapterTitleEditing, setChapterTitleEditing,
     chapterTitleInputRef, chapterTitleWidthPx, setChapterTitleWidthPx,
     chapterToolbarCompact, setChapterToolbarCompact, chapterToolbarMoreOpen, setChapterToolbarMoreOpen,
@@ -479,9 +478,7 @@ function usePreviewLifecycleWiring(
     setSaveStatus: ui.setSaveStatus,
     setSelectionTransformOpen: deAi.setSelectionTransformOpen,
     setShowCognition: ui.setShowCognition,
-    setShowPersona: ui.setShowPersona,
     showCognition: ui.showCognition,
-    showPersona: ui.showPersona,
     t,
     tRef,
     writeCoordinator,
@@ -827,10 +824,8 @@ const PreviewDialogs = memo(function PreviewDialogs({
       />
       <PreviewCognitionOverlays
         showCognition={ui.showCognition}
-        showPersona={ui.showPersona}
         projectPath={store.project?.path ?? null}
         onCloseCognition={() => ui.setShowCognition(false)}
-        onClosePersona={() => ui.setShowPersona(false)}
         t={t}
       />
       {deAi.deAiPreviewOpen ? (
@@ -995,7 +990,6 @@ function buildToolbarHeaderProps({
     onShowSnapshot: () => ui.setShowSnapshot(true),
     novelMode: store.novelMode,
     onShowCognition: () => ui.setShowCognition(true),
-    onShowPersona: () => ui.setShowPersona(true),
     onClosePreview: () => store.setSelectedFile(null),
     onTitleFocus: () => {
       const current = ui.chapterTitleInputRef.current

@@ -13,7 +13,6 @@ const CHECKS = [
   { id: "A2-arm-conjunction", file: "src/lib/novel/planning/director-modes.ts", pattern: /reason: `gate_not_evaluated/, note: "arm 缺事件 fail-closed" },
   { id: "A2b-arm-allpass", file: "src/lib/novel/planning/director-modes.ts", pattern: /all_required_gates_pass/, note: "arm 仅全 pass 合取" },
   { id: "A3-appliesTo-required", file: "src/lib/novel/skills/prompt-artifacts.ts", pattern: /appliesTo: z\.string\(\)\.min\(1\)/, note: "appliesTo 必填无 default" },
-  { id: "A3b-assert-consumer", file: "src/lib/novel/tools/visual-lineage.ts", pattern: /artifact\.appliesTo !== VISUAL_APPLIES_TO/, note: "唯一消费方 fail-loud" },
   { id: "A4-single-writer", file: "src/lib/novel/governance/auto-arm-status.ts", pattern: /patch\.draft_status === "ready" && current === "pending"/, note: "唯一自动化写入者精确匹配仅产 ready" },
   { id: "A5-containment-spec", file: "src/lib/novel/governance/dashboard-evidence.spec.ts", pattern: /事件收容矩阵回归/, note: "收容回归测试存在" },
   { id: "A6-matrix-comment", file: "src/lib/novel/pipeline/run-event-ledger.ts", pattern: /事件种类收容矩阵/, note: "收容矩阵契约注释固化" },

@@ -3,13 +3,11 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
-import { Button } from "@/components/ui/button"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useWikiStore } from "@/stores/wiki-store"
 
 import { persistNovelConfigPatch, NovelConfigPersistError } from "@/lib/novel/control-plane"
 import { applyAntiAiTelemetryConsentOnProjectOpen, loadAntiAiTelemetryConsent, saveAntiAiTelemetryConsent } from "@/lib/novel/de-ai"
-import { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "@/lib/novel/memory"
 import { WritingPreferenceSection } from "./writing-preference-section"
 import { NovelBaseSettingsSection } from "./novel-base-settings-section"
 import { NovelModelRoutesSummaryCard } from "./novel-antigravity-hybrid-card"
@@ -35,14 +33,6 @@ import { toast } from "@/lib/toast"
 interface Props {
   draft: SettingsDraft
   setDraft: DraftSetter
-}
-
-interface KbShadowRunState {
-  running: boolean
-  written: number | null
-  failed: number
-  skipped: boolean
-  error: string | null
 }
 
 function useNovelConfigUpdater({
@@ -96,17 +86,9 @@ function useNovelConfigUpdater({
 }
 
 function useAntiAiTelemetryState(projectPath?: string) {
-  const { t } = useTranslation()
   // F-34: 反 AI 遥测同意（app 级 store，不走 draft.novelConfig；null = 加载中）
   const [antiAiTelemetryConsent, setAntiAiTelemetryConsent] = useState<boolean | null>(null)
   const [consentError, setConsentError] = useState<string | null>(null)
-  const [kbShadowRun, setKbShadowRun] = useState<KbShadowRunState>({
-    running: false,
-    written: null,
-    failed: 0,
-    skipped: false,
-    error: null,
-  })
 
   useEffect(() => {
     let cancelled = false
@@ -138,45 +120,10 @@ function useAntiAiTelemetryState(projectPath?: string) {
     }
   }
 
-  const runKbShadowCollection = async () => {
-    if (!projectPath) {
-      setKbShadowRun({ running: false, written: null, failed: 0, skipped: false, error: t("novel.settings.kbShadowNoProject") })
-      return
-    }
-    setKbShadowRun({ running: true, written: null, failed: 0, skipped: false, error: null })
-    try {
-      const result = await runKbShadowArmsIfConsented(
-        projectPath,
-        "golden34",
-        goldenKbShadowCases(),
-        undefined,
-        undefined,
-        goldenCoverageOf,
-      )
-      setKbShadowRun({
-        running: false,
-        written: result.written,
-        failed: result.failed,
-        skipped: result.skipped,
-        error: null,
-      })
-    } catch (error) {
-      setKbShadowRun({
-        running: false,
-        written: null,
-        failed: 0,
-        skipped: false,
-        error: toErrorMessage(error),
-      })
-    }
-  }
-
   return {
     antiAiTelemetryConsent,
     consentError,
-    kbShadowRun,
     toggleAntiAiTelemetryConsent,
-    runKbShadowCollection,
   }
 }
 
@@ -375,15 +322,11 @@ function NovelSpellingConventionSection({
 function NovelAntiAiTelemetrySection({
   antiAiTelemetryConsent,
   consentError,
-  kbShadowRun,
   onToggleConsent,
-  onRunKbShadow,
 }: {
   antiAiTelemetryConsent: boolean | null
   consentError: string | null
-  kbShadowRun: KbShadowRunState
   onToggleConsent: () => Promise<void>
-  onRunKbShadow: () => Promise<void>
 }) {
   const { t } = useTranslation()
   return (
@@ -399,39 +342,6 @@ function NovelAntiAiTelemetrySection({
             {t("novel.settings.antiAiTelemetryConsentError", { message: consentError })}
           </p>
         ) : null}
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5">
-            <h4 className="text-sm leading-none font-medium">{t("novel.settings.kbShadowCollectionSection")}</h4>
-            <NovelSettingTooltip tipKey="kbShadowCollectionHint" />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={kbShadowRun.running}
-              onClick={() => { void onRunKbShadow() }}
-            >
-              {t("novel.settings.kbShadowRunButton")}
-            </Button>
-            {kbShadowRun.running ? (
-              <span className="text-xs text-muted-foreground">{t("novel.settings.kbShadowRunning")}</span>
-            ) : null}
-          </div>
-          {kbShadowRun.skipped ? (
-            <p className="text-xs text-muted-foreground">{t("novel.settings.kbShadowSkipped")}</p>
-          ) : null}
-          {kbShadowRun.written !== null && !kbShadowRun.skipped ? (
-            <p className="text-xs text-muted-foreground">
-              {t("novel.settings.kbShadowDone", { written: kbShadowRun.written, failed: kbShadowRun.failed })}
-            </p>
-          ) : null}
-          {kbShadowRun.error ? (
-            <p className="text-xs text-destructive">
-              {t("novel.settings.kbShadowError", { message: kbShadowRun.error })}
-            </p>
-          ) : null}
-        </div>
     </div>
   )
 }
@@ -447,9 +357,7 @@ function NovelAdvancedCollapsibleSections({
   setNovelConfigStore,
   antiAiTelemetryConsent,
   consentError,
-  kbShadowRun,
   toggleAntiAiTelemetryConsent,
-  runKbShadowCollection,
 }: {
   ids: string
   draft: SettingsDraft
@@ -461,9 +369,7 @@ function NovelAdvancedCollapsibleSections({
   setNovelConfigStore: (config: Partial<NovelConfig>) => void
   antiAiTelemetryConsent: boolean | null
   consentError: string | null
-  kbShadowRun: KbShadowRunState
   toggleAntiAiTelemetryConsent: () => Promise<void>
-  runKbShadowCollection: () => Promise<void>
 }) {
   const { t } = useTranslation()
   return (
@@ -552,9 +458,7 @@ function NovelAdvancedCollapsibleSections({
         <NovelAntiAiTelemetrySection
           antiAiTelemetryConsent={antiAiTelemetryConsent}
           consentError={consentError}
-          kbShadowRun={kbShadowRun}
           onToggleConsent={toggleAntiAiTelemetryConsent}
-          onRunKbShadow={runKbShadowCollection}
         />
       </NovelCollapsibleSection>
 
@@ -595,9 +499,7 @@ export function NovelSection({ draft, setDraft }: Props) {
   const {
     antiAiTelemetryConsent,
     consentError,
-    kbShadowRun,
     toggleAntiAiTelemetryConsent,
-    runKbShadowCollection,
   } = useAntiAiTelemetryState(project?.path)
 
   return (
@@ -644,9 +546,7 @@ export function NovelSection({ draft, setDraft }: Props) {
           setNovelConfigStore={setNovelConfigStore}
           antiAiTelemetryConsent={antiAiTelemetryConsent}
           consentError={consentError}
-          kbShadowRun={kbShadowRun}
           toggleAntiAiTelemetryConsent={toggleAntiAiTelemetryConsent}
-          runKbShadowCollection={runKbShadowCollection}
         />
       </div>
     </TooltipProvider>

@@ -45,13 +45,6 @@ vi.mock("@/lib/trash", () => ({
   moveFileToTrash: (...args: unknown[]) => mocks.moveFileToTrash(...args),
 }))
 
-vi.mock("./layout/planned-views", () => ({
-  getPlannedView: (view: string) =>
-    view === "known-planned"
-      ? { view: "known-planned", labelKey: "planned.title", descKey: "planned.desc" }
-      : undefined,
-}))
-
 vi.mock("./novel/craft/thrill-echarts", () => ({
   TensionCurveChart: () => {
     if (mocks.thrillChartShouldThrow) {
@@ -69,7 +62,6 @@ vi.mock("./novel/antigravity-acp-view", () => ({
 
 import { useFileSyncStore } from "@/stores/file-sync-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { PlannedView } from "./layout/planned-view"
 import {
   isBelowBookOptSidebarBreakpoint,
   requestSidebarExpand,
@@ -196,21 +188,8 @@ describe("release v2.52 coverage UI batch 10", () => {
     unsubExpand()
   })
 
-  it("covers PlannedView and ExemplarMarkDialog branches", () => {
-    // 1. PlannedView: known & unknown spec
-    const known = render(<PlannedView view="known-planned" />)
-    expect(screen.getByTestId("planned-view-title")).toHaveTextContent("planned.title")
-    expect(screen.getByTestId("planned-view-desc")).toHaveTextContent("planned.desc")
-    fireEvent.click(screen.getByTestId("planned-view-back"))
-    expect(useWikiStore.getState().activeView).toBe("workbench")
-    known.unmount()
-
-    const unknown = render(<PlannedView view="mystery-view" />)
-    expect(screen.getByTestId("planned-view-title")).toHaveTextContent("mystery-view")
-    expect(screen.queryByTestId("planned-view-desc")).toBeNull()
-    unknown.unmount()
-
-    // 2. ExemplarMarkDialog: all mark types, >60 char truncation, chapterId branches, delete confirm/cancel, A/B score, feedback
+  it("covers ExemplarMarkDialog branches", () => {
+    // ExemplarMarkDialog: all mark types, >60 char truncation, chapterId branches, delete confirm/cancel, A/B score, feedback
     const callbacks = {
       onClose: vi.fn(),
       onMarkTypeChange: vi.fn(),

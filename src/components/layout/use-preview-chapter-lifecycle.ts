@@ -122,9 +122,7 @@ export interface UsePreviewChapterLifecycleParams {
   setSaveStatus: Dispatch<SetStateAction<string>>
   setSelectionTransformOpen: Dispatch<SetStateAction<boolean>>
   setShowCognition: Dispatch<SetStateAction<boolean>>
-  setShowPersona: Dispatch<SetStateAction<boolean>>
   showCognition: boolean
-  showPersona: boolean
   t: TFunction
   tRef: RefObject<TFunction>
   writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>

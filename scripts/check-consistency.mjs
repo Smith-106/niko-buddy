@@ -1206,35 +1206,6 @@ export function validateI18nLocales(zhRaw, enRaw) {
   return { ok: details.length === 0, zhCount: zhKeys.size, enCount: enKeys.size, details }
 }
 
-// ── 视图 union ↔ 渲染/计划态 ───────────────────────────────────────────────
-
-/** 取从 openIndex 的 `{` 起、括号配平的代码块（跳过字符串，避免花括号误判）。 */
-function balancedBlock(source, openIndex) {
-  if (source[openIndex] !== "{") return null
-  const close = findMatchingClose(source, openIndex, "{", "}")
-  return close < 0 ? null : source.slice(openIndex, close + 1)
-}
-
-/**
- * 占位页是否真的**位于**守卫块内部。
- *
- * 只比较「守卫出现在 <PlannedView 之前」会被 `if (false && guard) {}` 加后面
- * 无条件渲染的死代码骗过；这里按括号配平取守卫控制的块，要求渲染落在块里。
- */
-function rendersInsideGuard(source, guardPattern, bracePosition) {
-  const re = new RegExp(guardPattern, "g")
-  let match
-  while ((match = re.exec(source)) !== null) {
-    const open = bracePosition === "after"
-      ? source.indexOf("{", match.index + match[0].length - 1)
-      : source.lastIndexOf("{", match.index)
-    if (open === -1) continue
-    const block = balancedBlock(source, open)
-    if (block && /<PlannedView[\s/>]/.test(block)) return true
-  }
-  return false
-}
-
 // ── 主流程 ─────────────────────────────────────────────────────────────────
 
 export function main(argv = process.argv.slice(2)) {
@@ -1383,62 +1354,16 @@ export function main(argv = process.argv.slice(2)) {
     const conditions = new Set(
       [...contentArea.matchAll(/activeView\s*===?\s*["']([^"']+)["']/g)].map((m) => m[1]),
     )
-    const plannedRegistry = readFileSync(join(SRC, "components/layout/planned-views.ts"), "utf8")
-    const planned = new Set(
-      [...plannedRegistry.matchAll(/\{\s*view:\s*["']([^"']+)["']/g)].map((m) => m[1]),
-    )
-    const plannedGuards = new Set(
-      [...contentArea.matchAll(/(?:const|let)\s+(\w+)\s*=\s*[^;\n]*isPlannedView\(\s*activeView\s*\)/g)].map((m) => m[1]),
-    )
-    const hasPlannedIfGuard = /if\s*\(\s*isPlannedView\(\s*activeView\s*\)\s*\)/.test(contentArea)
-    const plannedRendered =
-      [...plannedGuards].some(
-        (name) =>
-          rendersInsideGuard(contentArea, `\\{\\s*${name}\\s*(?:\\?|&&)`, "before") ||
-          rendersInsideGuard(contentArea, `if\\s*\\(\\s*${name}\\s*\\)`, "after"),
-      ) ||
-      (hasPlannedIfGuard &&
-        rendersInsideGuard(contentArea, `if\\s*\\(\\s*isPlannedView\\(\\s*activeView\\s*\\)\\s*\\)`, "after"))
     const nav = readFileSync(join(SRC, "components/layout/nav-items.ts"), "utf8")
     const navViews = new Set([...nav.matchAll(/view:\s*["']([^"']+)["']/g)].map((m) => m[1]))
 
-    const dead = union.filter(
-      (v) =>
-        !cases.has(v) &&
-        !conditions.has(v) &&
-        !(planned.has(v) && plannedRendered),
-    )
+    const dead = union.filter((v) => !cases.has(v) && !conditions.has(v))
     record(
       "views/union-is-renderable",
       dead.length === 0,
       dead.length === 0
-        ? [
-            `${union.length} 个视图 = ${cases.size} 渲染 + ${conditions.size} 条件 + ${planned.size} 计划态占位` +
-              (planned.size > 0 ? (plannedRendered ? "（占位页已接线）" : "（占位页未接线）") : ""),
-          ]
-        : dead.map((v) =>
-            planned.has(v)
-              ? `activeView 计划态成员已登记但 content-area 未接占位渲染（会落到 default）: ${v}`
-              : `activeView 成员既无渲染分支也非计划态（点开落到 default）: ${v}`,
-          ),
-    )
-
-    const strayPlanned = [...planned].filter((v) => !union.includes(v))
-    record(
-      "views/planned-in-union",
-      strayPlanned.length === 0,
-      strayPlanned.length === 0
-        ? [`${planned.size} 个计划态视图均在 activeView union 内`]
-        : strayPlanned.map((v) => `planned-views 登记了 union 外的视图: ${v}`),
-    )
-
-    const shadowedPlanned = [...planned].filter((v) => cases.has(v) || conditions.has(v))
-    record(
-      "views/planned-not-shadowed",
-      shadowedPlanned.length === 0,
-      shadowedPlanned.length === 0
-        ? ["计划态登记表未与真实渲染分支重叠"]
-        : shadowedPlanned.map((v) => `planned-views 登记了已实现的视图（登记表说谎）: ${v}`),
+        ? [`${union.length} 个视图 = ${cases.size} 渲染 + ${conditions.size} 条件`]
+        : dead.map((v) => `activeView 成员无渲染分支（点开落到 default）: ${v}`),
     )
 
     const strayCases = [...cases].filter((v) => !union.includes(v))

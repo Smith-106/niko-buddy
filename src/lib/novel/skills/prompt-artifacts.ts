@@ -30,7 +30,7 @@ import { deepFreeze } from "../kernel/deep-freeze"
  * PromptArtifact 契约（strict）。appliesTo 建议键法：`gate:<key>` / `stage:<action>` /
  * `module:<id>`；testRefs 指向回归 fixture（门级重试差分与提示词回归的挂点）。
  */
-export const PROMPT_ARTIFACT_SCHEMA = z
+const PROMPT_ARTIFACT_SCHEMA = z
   .object({
     artifactId: z.string().min(1).max(128),
     version: z.string().min(1).max(32),

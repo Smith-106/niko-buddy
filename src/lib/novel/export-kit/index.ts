@@ -6,10 +6,6 @@
  * novel/export-kit 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export { buildCoverBrief, coverBriefToPrompt, validateCoverBrief } from "./cover-brief"
-export type { BookCoverMeta } from "./cover-brief"
-export { buildCoverImageTask, runCoverImageGeneration } from "./cover-image-provider"
-export type { CoverAspect, CoverImagePort } from "./cover-image-provider"
 export { DATA_DOMAINS, domainRequiresTypedConfirm } from "./data-domain-registry"
 export type { DataDomain } from "./data-domain-registry"
 export { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "./data-manager"

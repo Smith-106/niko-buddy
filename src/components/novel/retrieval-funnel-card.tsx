@@ -3,7 +3,8 @@
 
 "use client"
 
-import { AlertTriangle, CheckCircle2, Filter } from "lucide-react"
+import { useState } from "react"
+import { AlertTriangle, CheckCircle2, ChevronRight, Filter } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
   diagnoseFirstEvidenceLoss,
@@ -23,6 +24,7 @@ export interface RetrievalFunnelCardProps {
   readonly stages: readonly RetrievalFunnelStageSnapshot[]
   readonly expectedEvidenceIds?: readonly string[]
   readonly title?: string
+  readonly defaultExpanded?: boolean
 }
 
 const CONTEXT_SOURCE_KEYS = [
@@ -262,28 +264,87 @@ function FunnelLossCallout({ report }: { readonly report: FirstEvidenceLossRepor
   )
 }
 
+function RetrievalFunnelStageBars({
+  stages,
+  baselineCount,
+}: {
+  readonly stages: readonly RetrievalFunnelStageSnapshot[]
+  readonly baselineCount: number
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-1.5">
+      {stages.map((st, idx) => {
+        const pct = Math.min(100, Math.round((st.keptIds.length / baselineCount) * 100))
+        return (
+          <div key={`${st.stage}-${idx}`} data-testid={`retrieval-funnel-stage-${idx}`} className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-foreground">{st.stage}</span>
+              <span className="tabular-nums text-muted-foreground">
+                {t("novel.replay.funnel.stageCounts", {
+                  kept: st.keptIds.length,
+                  dropped: st.droppedCount,
+                  pct,
+                })}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-primary/80 transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function RetrievalFunnelCard({
   stages,
   expectedEvidenceIds,
   title,
+  defaultExpanded = false,
 }: RetrievalFunnelCardProps) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const resolvedTitle = title ?? t("novel.replay.funnel.title")
 
   if (stages.length === 0) {
     return (
-      <div
+      <details
+        open={expanded}
         data-testid="retrieval-funnel-card"
-        className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs"
+        className="group rounded-lg border border-border/60 bg-muted/20 text-xs"
       >
-        <div className="flex items-center gap-1.5 font-semibold text-muted-foreground">
-          <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          <span>{resolvedTitle}</span>
+        <summary
+          data-testid="retrieval-funnel-toggle"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.preventDefault()
+            setExpanded((prev) => !prev)
+          }}
+          className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
+            <ChevronRight
+              className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
+              aria-hidden="true"
+            />
+            <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+            <span>{resolvedTitle}</span>
+          </span>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {t("novel.replay.funnel.emptyBadge")}
+          </span>
+        </summary>
+        <div data-testid="retrieval-funnel-body" className="border-t border-border/50 px-3 pb-3 pt-2">
+          <p data-testid="retrieval-funnel-empty" className="text-muted-foreground">
+            {t("novel.replay.funnel.empty")}
+          </p>
         </div>
-        <p data-testid="retrieval-funnel-empty" className="text-muted-foreground">
-          {t("novel.replay.funnel.empty")}
-        </p>
-      </div>
+      </details>
     )
   }
 
@@ -298,67 +359,61 @@ export function RetrievalFunnelCard({
   )
 
   return (
-    <div
+    <details
+      open={expanded}
       data-testid="retrieval-funnel-card"
-      className="space-y-2.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs"
+      className="group rounded-lg border border-border/60 bg-muted/20 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <summary
+        data-testid="retrieval-funnel-toggle"
+        aria-expanded={expanded}
+        onClick={(e) => {
+          e.preventDefault()
+          setExpanded((prev) => !prev)
+        }}
+        className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-lg p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+      >
         <div className="flex items-center gap-1.5 font-semibold text-foreground">
+          <ChevronRight
+            className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
+            aria-hidden="true"
+          />
           <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
           <span>{resolvedTitle}</span>
         </div>
-        <span
-          data-testid="retrieval-funnel-monotonic-badge"
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-            report.monotonicValid
-              ? "bg-success/15 text-success-foreground"
-              : "bg-destructive/15 text-destructive"
-          }`}
-        >
-          {report.monotonicValid ? (
-            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-          ) : (
-            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-          )}
-          {report.monotonicValid
-            ? t("novel.replay.funnel.monotonicPass")
-            : t("novel.replay.funnel.monotonicFail", {
-                count: report.monotonicViolations.length,
-              })}
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+            {t("novel.replay.funnel.stageSummary", { count: stages.length })}
+          </span>
+          <span
+            data-testid="retrieval-funnel-monotonic-badge"
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              report.monotonicValid
+                ? "bg-success/15 text-success-foreground"
+                : "bg-destructive/15 text-destructive"
+            }`}
+          >
+            {report.monotonicValid ? (
+              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+            )}
+            {report.monotonicValid
+              ? t("novel.replay.funnel.monotonicPass")
+              : t("novel.replay.funnel.monotonicFail", {
+                  count: report.monotonicViolations.length,
+                })}
+          </span>
+        </div>
+      </summary>
+
+      <div data-testid="retrieval-funnel-body" className="space-y-2.5 border-t border-border/50 px-3 pb-3 pt-2.5">
+        <RetrievalFunnelStageBars stages={stages} baselineCount={baselineCount} />
+        {!report.monotonicValid ? (
+          <FunnelMonotonicViolationsBox violations={report.monotonicViolations} />
+        ) : null}
+        {report.totalGold > 0 ? <FunnelLossCallout report={report} /> : null}
       </div>
-
-      <div className="space-y-1.5">
-        {stages.map((st, idx) => {
-          const pct = Math.min(100, Math.round((st.keptIds.length / baselineCount) * 100))
-          return (
-            <div key={`${st.stage}-${idx}`} data-testid={`retrieval-funnel-stage-${idx}`} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-medium text-foreground">{st.stage}</span>
-                <span className="tabular-nums text-muted-foreground">
-                  {t("novel.replay.funnel.stageCounts", {
-                    kept: st.keptIds.length,
-                    dropped: st.droppedCount,
-                    pct,
-                  })}
-                </span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-primary/80 transition-all"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-
-      {!report.monotonicValid ? (
-        <FunnelMonotonicViolationsBox violations={report.monotonicViolations} />
-      ) : null}
-
-      {report.totalGold > 0 ? <FunnelLossCallout report={report} /> : null}
-    </div>
+    </details>
   )
 }

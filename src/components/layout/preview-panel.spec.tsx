@@ -487,15 +487,6 @@ vi.mock("@/components/novel/cognition-panel", () => ({
   ),
 }))
 
-vi.mock("@/components/novel/persona-critique-panel", () => ({
-  PersonaCritiquePanel: (props: { projectPath: string; onClose: () => void }) => (
-    <div data-testid="persona-panel">
-      <span>{props.projectPath}</span>
-      <button data-testid="persona-close" onClick={props.onClose}>close</button>
-    </div>
-  ),
-}))
-
 vi.mock("@/components/novel/de-ai-preview-dialog", () => ({
   DeAiPreviewDialog: (props: Record<string, any>) => (
     <div
@@ -2457,7 +2448,7 @@ describe("PreviewPanel 工具栏（compact / expanded）", () => {
     cleanup()
   })
 
-  it("compact 模式：角色认知 + 人设批判面板", async () => {
+  it("compact 模式：角色认知面板", async () => {
     mocks.state.selectedFile = CHAPTER_PATH
     mocks.state.fileContent = CHAPTER_MD
     mocks.readFile.mockResolvedValue(CHAPTER_MD)
@@ -2467,27 +2458,15 @@ describe("PreviewPanel 工具栏（compact / expanded）", () => {
     expect(screen.getByTestId("cognition-panel")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("cognition-close"))
     expect(screen.queryByTestId("cognition-panel")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByLabelText("更多功能"))
-    fireEvent.click(screen.getByText("多视角评审"))
-    expect(screen.getByTestId("persona-panel")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("persona-close"))
-    expect(screen.queryByTestId("persona-panel")).not.toBeInTheDocument()
     cleanup()
   })
 
-  // ui-audit-20261016 P1-02（W-02）：两个全屏遮罩面板旧版只能靠面板内关闭钮退出。
-  it("P1-02：全屏遮罩面板可用 Esc 退出（人设点评 → 认知面板依次关闭）", async () => {
+  // ui-audit-20261016 P1-02（W-02）：全屏遮罩面板可用 Esc 退出。
+  it("P1-02：全屏遮罩面板可用 Esc 退出（认知面板关闭）", async () => {
     mocks.state.selectedFile = CHAPTER_PATH
     mocks.state.fileContent = CHAPTER_MD
     mocks.readFile.mockResolvedValue(CHAPTER_MD)
     const { cleanup } = await renderPanel()
-    fireEvent.click(screen.getByLabelText("更多功能"))
-    fireEvent.click(screen.getByText("多视角评审"))
-    expect(screen.getByTestId("persona-panel")).toBeInTheDocument()
-    fireEvent.keyDown(window, { key: "Escape" })
-    expect(screen.queryByTestId("persona-panel")).not.toBeInTheDocument()
-
     fireEvent.click(screen.getByLabelText("更多功能"))
     fireEvent.click(screen.getByText("角色认知状态"))
     expect(screen.getByTestId("cognition-panel")).toBeInTheDocument()
@@ -2531,7 +2510,6 @@ describe("PreviewPanel 工具栏（compact / expanded）", () => {
     expect(screen.getByText("一键排版")).toBeInTheDocument()
     expect(screen.getByText("查看记忆")).toBeInTheDocument()
     expect(screen.getByText("角色认知状态")).toBeInTheDocument()
-    expect(screen.getByText("多视角评审")).toBeInTheDocument()
     fireEvent.click(screen.getByText("角色认知状态"))
     expect(screen.getByTestId("cognition-panel")).toBeInTheDocument()
     cleanup()
@@ -3012,18 +2990,6 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     cleanup()
   })
 
-  it("expanded 人设批判面板按钮", async () => {
-    mocks.compactToolbar.value = false
-    mocks.state.selectedFile = CHAPTER_PATH
-    mocks.state.fileContent = CHAPTER_MD
-    mocks.readFile.mockResolvedValue(CHAPTER_MD)
-    const { cleanup } = await renderPanel()
-    fireEvent.click(screen.getByTestId("chapter-toolbar-more-btn"))
-    fireEvent.click(screen.getByText("多视角评审"))
-    expect(screen.getByTestId("persona-panel")).toBeInTheDocument()
-    cleanup()
-  })
-
   it("大纲快照关闭 → onClose", async () => {
     mocks.state.selectedFile = OUTLINE_PATH
     mocks.state.fileContent = "# 大纲"
@@ -3279,7 +3245,7 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     cleanup()
   })
 
-  it("compact + novelMode=false → 无角色认知/人设按钮", async () => {
+  it("compact + novelMode=false → 无角色认知按钮", async () => {
     mocks.state.novelMode = false
     mocks.state.selectedFile = CHAPTER_PATH
     mocks.state.fileContent = CHAPTER_MD
@@ -3287,7 +3253,6 @@ describe("PreviewPanel 全口径补盲（W4E4 迭代）", () => {
     const { cleanup } = await renderPanel()
     fireEvent.click(screen.getByLabelText("更多功能"))
     expect(screen.queryByText("角色认知状态")).not.toBeInTheDocument()
-    expect(screen.queryByText("多视角评审")).not.toBeInTheDocument()
     cleanup()
   })
 

@@ -528,27 +528,9 @@
     "craftWorkbench": "Craft workbench",
     "craftToggle": "Craft · Unblock guide",
     "craftTabs": {
-      "arcWorkbench": "Arc workbench",
       "thrillDashboard": "Thrill dashboard",
-      "techniquePanel": "Technique panel",
-      "wishDrive": "Unblock guide",
       "styleRadar": "Style & rhythm radar",
-      "l9Calibration": "L9 Calibration",
       "editorialReview": "Editorial review"
-    },
-    "l9Calibration": {
-      "title": "Cross-Model Literary Calibration Report (L9)",
-      "subtitle": "Read-only offline verifier (zero LLM): paste L9 JSON samples to inspect P0 Consistency > P1 Anti-AI > P2 Quality readiness and cross-judge agreement.",
-      "loadDemo": "Load offline demo sample",
-      "inputLabel": "L9 calibration payload JSON",
-      "inputPlaceholder": "{\"samples\": [...], \"mechanicalGates\": [...]}",
-      "emptyHint": "No L9 payload loaded yet. Paste real multi-vendor judge results or load the offline demo sample.",
-      "demoNotice": "Showing synthetic offline demo data to verify calibration logic and UI only — not real manuscript LLM scores.",
-      "bookMedian": "Book median",
-      "rawAgreement": "Pre-calibration agreement",
-      "calibratedAgreement": "Post-calibration agreement",
-      "chaptersTitle": "Chapter gates & calibrated medians",
-      "pairwiseTitle": "Bradley-Terry pairwise ranking"
     },
     "closeCraft": "Close craft panel",
     "bookOptimizationTab": "Book Optimization",
@@ -3377,7 +3359,6 @@
       "diagnosticsCenter": "Health Check",
       "settings": "Model & Writing Settings",
       "switchProject": "Switch Project",
-      "coverWorkbench": "Cover Workbench",
       "director": "Director",
       "translationWorkbench": "Translation Workbench",
       "groupSi": "Start a book",
@@ -3700,14 +3681,6 @@
       "enableUserMcpToolsHint": "Off by default. Controls whether Main Control and chapter-writing sessions opt in by default to injecting connected user MCP tools (manage server toggles, commands, and transport permissions in Settings -> MCP, with a trusted workspace).",
       "workflowOverrideNotice": "Project-level overrides are active in Workflow Editor and take precedence over the defaults above:",
       "workflowOverrideOpenEditor": "Open Workflow Editor",
-      "kbShadowCollectionSection": "KB shadow collection (R5 dual-arm)",
-      "kbShadowCollectionHint": "Runs golden-34 reference-KB retrieval regression set through both arms (baseline all-off / experiment all-on), writing {project}/.novel/telemetry/kb-shadow/dual-arm-*.jsonl; consume with npm run eval:gov -- --shadow-input (ADR-47 retrieval-dimension unlock). Requires anti-AI telemetry consent first.",
-      "kbShadowRunButton": "Start collection (golden 34 × dual-arm)",
-      "kbShadowRunning": "Collecting… (serial mutex, do not close project)",
-      "kbShadowDone": "Collection finished: {{written}} lines written, {{failed}} failed.",
-      "kbShadowSkipped": "Anti-AI telemetry consent is off; nothing collected (zero IO). Enable the consent toggle above first.",
-      "kbShadowNoProject": "No project open: shadow collection writes per-project directories; open a project first.",
-      "kbShadowError": "Collection failed: {{message}}",
       "outlineThrillChecklistTitle": "Outline structure check",
       "outlineThrillChecklistHint": "A pre-write reminder for reference; it does not decide whether a draft ships.",
       "outlineThrillAckButton": "Got it, continue with this outline",
@@ -3720,24 +3693,10 @@
       "communitySummaryFailed": "Community summary generation failed: {{message}}. Will retry on next trigger.",
       "literaryPolishAfterGate": "One extra prose polish after checks pass",
       "literaryPolishAfterGateHint": "When consistency and AI-tone checks raise nothing, run at most one optional polish for thrill, pacing and pull. Does not block shipping and never reveals setup early. Off by default.",
-      "l9AutoLiftEnabled": "Bounded multi-round literary auto-polish",
-      "l9AutoLiftEnabledHint": "When enabled and both consistency and Anti-AI gates are green, runs bounded multi-round targeted lifting, plateau structural surgery, and monotonic rollback toward the L9 target score (never a product hard gate; never overrides P0/P1 blocks). Off by default.",
-      "l9TargetOverall": "L9 target overall score",
-      "l9TargetOverallHint": "Target 6-dimension average score for auto-polish (range 7.5–9.8, default 9.0); stops early once reached.",
-      "l9MaxLiftRounds": "L9 max lifting rounds",
-      "l9MaxLiftRoundsHint": "Maximum auto-polish rounds per chapter (range 1–5, default 3); automatically rolls back to the best draft on any regression or conflict.",
       "autoGenerateChapterTitle": "Auto-generate chapter titles",
       "autoGenerateChapterTitleHint": "When on, deep generation calls the model once more to title the chapter after the body is written. If the call fails or returns nothing, it falls back to \"Chapter N\" and the body still lands untouched. When off, no title model is called at all. On by default.",
       "autoPlanningEnabled": "Auto-assemble the chapter plan",
       "autoPlanningEnabledHint": "When on, deep generation with no hand-written chapter plan assembles this chapter's plan and injects it into the task brief; a failed assembly degrades silently and never blocks generation. When off, only a hand-written plan is used. On by default.",
-      "residualCampaignEnabled": "Structure-first rewrite for below-target chapters",
-      "residualCampaignEnabledHint": "When on, chapters still below a score of 9 (default chapters 1/2/3/5; 4/6 already meet it and are left alone) get a score target plus a structure, thrill and pacing rewrite plan; works even with literary polish off. Off by default; normal drafts unchanged. A score of 9+ is not a must-pass.",
-      "residualCampaignIncludeFreezeChapters": "Let sealed chapters (Ch4/Ch6) join structure rewrites",
-      "residualCampaignIncludeFreezeChaptersHint": "Warning: chapters 4 and 6 are product-sealed because they already meet target, and by default they never enter residual rewrites. Turning this on lifts the seal, so either chapter is hit by the residual (structure, thrill, pacing) rewrite as soon as its score falls short. This breaks a product seal rather than flipping an ordinary toggle; prefer leaving it on only while reworking those two chapters. Off by default.",
-      "stageJournalEnabled": "Task-brief cache",
-      "stageJournalEnabledHint": "When on, the stage-2 task brief of a deep-gen run is cached and reused: if the same run is retried after a crash, the already-computed brief is reused instead of calling the model again, with a cache-hit note in the thinking stream. When off, it regenerates via the model every time (legacy behavior). On by default.",
-      "journalTtlMs": "Task-brief cache TTL (ms)",
-      "journalTtlMsHint": "Leave empty to use the default TTL (1 hour) and write nothing to the config; a number applies to this project only and overrides the default (1 minute minimum, 7 days maximum). Never enter 0: a TTL of 0 expires the cache immediately.",
       "outlineThrillLiveStatusTitle": "Pre-write structure check",
       "outlineThrillLiveStatusHint": "Estimated from the current chapter outline, as a reminder. An early-spoiler warning cannot be acknowledged away.",
       "outlineThrillStatusPass": "pass",
@@ -3773,6 +3732,8 @@
       "taskCustom_extract": "Setting extraction",
       "experimentalOptions": "Experimental options",
       "experimentalOptionsHint": "Defaults keep behavior unchanged; read each description before changing",
+      "advancedGovernanceOptions": "Advanced & Governance Settings",
+      "advancedGovernanceOptionsHint": "Low-frequency expert, memory, and governance controls — collapsed by default",
       "taskCustomPromptAria": "{{task}} extra prompt",
       "consensusSummary": "Multi-model collaborative writing and 6-dimension review debate (off by default)",
       "taskCustomSummary": "Per-task skill lists and extra prompts (empty uses defaults)",
@@ -4263,27 +4224,6 @@
       "loadError": "Failed to load cognition data",
       "retry": "Retry"
     },
-    "persona": {
-      "title": "Multi-persona Critique",
-      "advisoryHint": "Advisory sidecar · does not change gates · never writes status.json",
-      "isolationTitle": "ADR-34 isolation",
-      "isolationBody": "Reads ready/accepted drafts only; writes .novel/sidecars/personas/; never writes decision_gates.",
-      "pickPersonas": "Personas",
-      "run": "Run critique",
-      "running": "Running…",
-      "needLlm": "Configure a usable LLM first",
-      "noDraft": "No current draft found (needs a deep-chapter session draft)",
-      "pickOne": "Select at least one persona",
-      "draftNotReady": "Draft status is {{status}}; only ready/accepted can run (Draft-first)",
-      "draftMissing": "Draft file missing",
-      "emptyPersonas": "No valid personas selected",
-      "draftMeta": "Draft {{id}} · status {{status}}",
-      "results": "Results",
-      "statusOk": "ok",
-      "statusError": "error",
-      "statusSkipped": "skipped",
-      "written": "Wrote {{path}}"
-    },
     "timeline": {
       "title": "Novel Timeline",
       "loading": "Loading timeline...",
@@ -4347,26 +4287,6 @@
         "cliffhanger": "Cliffhanger",
         "resolved": "Resolved"
       }
-    },
-    "coverWorkbench": {
-      "title": "Cover Prompt Workbench",
-      "dialogHint": "Pick a platform → fill in book info → copy the generated cover prompt (generated locally, no AI call)",
-      "platform": "Platform",
-      "styleLabel": "Style",
-      "noStyle": "No style configured",
-      "dimensions": "Dimensions",
-      "bookTitle": "Book title",
-      "bookTitlePlaceholder": "Enter the novel title",
-      "genre": "Genre",
-      "genrePlaceholder": "e.g. Eastern fantasy / urban / historical romance",
-      "keywords": "Mood keywords",
-      "keywordsPlaceholder": "e.g. hot-blooded, comeback, intrigue",
-      "promptPreview": "Prompt preview",
-      "copy": "Copy prompt",
-      "copied": "Copied",
-      "hint": "Pure client-side one-shot output: no AI call, no draft flow. Paste into any text-to-image tool.",
-      "emptyTemplates": "No platform templates (config/cover-platform-templates.json is empty or malformed)",
-      "brief": "Structured cover brief (cover-brief)"
     },
     "foreshadowing": {
       "title": "Foreshadowing Management",
@@ -4934,11 +4854,6 @@
       "noPending": "No merge draft yet",
       "previewFailed": "Preview failed"
     },
-    "coverGen": {
-      "failed": "Cover generation failed",
-      "noPort": "No image port injected",
-      "generate": "Generate cover"
-    },
     "webhook": {
       "title": "Webhook Guard",
       "urlRequired": "Callback URL required",
@@ -4976,6 +4891,9 @@
       "reconciling": "Reconciling...",
       "reconcileHealNote": "Vector reconcile ok={{ok}} {{detail}}",
       "reconcileSkipped": "Skipped (no prebuilt index manifest yet; run index build first)",
+      "backfillLegacyFacts": "Backfill legacy facts",
+      "backfillingLegacyFacts": "Backfilling...",
+      "backfillLegacyFactsNote": "Legacy facts backfill ({{ok}}): {{detail}}",
       "capabilityReplay": "Capability replay",
       "capabilityReplayEmpty": "No capability planning records yet",
       "onboardingSummary": "Onboarding: {{status}} · Steps {{steps}}/3 · Tone {{tone}} · Profile {{depth}} · Completed {{completedCount}} · Skipped {{skippedCount}} · Rate {{rate}} · Resets {{resetCount}}",
@@ -5205,9 +5123,13 @@
       "diagSkillDropped": "Dropped (over budget): ",
       "noAssembly": "No assembly excerpt.",
       "gaps": "Compression / truncation / load failures (gaps)",
+      "toggleExpandHint": "Expand details",
+      "toggleCollapseHint": "Collapse details",
       "funnel": {
         "title": "Retrieval Funnel & Evidence-Loss Diagnostics",
         "empty": "No retrieval funnel stage data available for this context pack.",
+        "emptyBadge": "No data",
+        "stageSummary": "{{count}} stages",
         "monotonicPass": "Monotonicity Healthy",
         "monotonicFail": "{{count}} Monotonicity Violations",
         "stageCounts": "Kept {{kept}} · Dropped {{dropped}} ({{pct}}%)",
@@ -5352,58 +5274,6 @@
       "empty": "No sub-gate or alert records yet (recorded only when triggered)",
       "evidenceCount": "Evidence {{count}}",
       "loading": "Loading records…"
-    },
-    "wishDriveTitle": "Unblock guide · wish-driven",
-    "wishNoCraft": "Protagonist craft fields not ingested yet.",
-    "wishIngestFirst": "In the Canon Editor, fill in the protagonist's wish/motive/arc stage, then return here for the unblock guide.",
-    "wishIngestFirstShort": "Go to Canon Editor to fill wish/motive/arc stage",
-    "wishIngestExample": "Example: wish = \"reclaim the stolen family sword manual\", motive = \"avenge the family\", ghost (past wound) = \"watched the massacre helplessly\", arc stage = \"active\".",
-    "wishAssemblyBlocked": "Assembly check failed — unblock guide entry closed",
-    "wishAssembledCraft": "Assembled craft fields",
-    "wishAssembledList": "Assembled wish list",
-    "wishMotive": "Motive: ",
-    "wishActionEvidence": "Action evidence: ",
-    "wishQuestionQueue": "Unblock guide question queue",
-    "wishStageBadge": "Arc stage: {{label}}",
-    "wishActionCount": "{{count}}",
-    "wishStageLabel": "Arc stage",
-    "wishUndecidedStage": "Undecided stage",
-    "wishStageGuidePrefix": "Stage guide: ",
-    "wishFallbackTitle": "Protagonist",
-    "wishSourceNote": "Source: Canon craft fields (wish/motive/action/arc stage) · assembly-gate checked",
-    "wishFallbackStageHint": "Correct the arc stage first, then deepen the stage guide",
-    "wishStepWishQ": "What does the protagonist want most right now?",
-    "wishStepWishHint": "Pick this chapter's drive from the assembled wish list; when wishes conflict, pick the most urgent one",
-    "wishStepMotiveQ": "Why does he want it?",
-    "wishStepMotiveHintWith": "Keep motive separate from wish: wish = what is wanted, motive = why it is wanted",
-    "wishStepMotiveHintWithout": "Motive list is empty: answer \"why\" first, otherwise actions have no emotional root",
-    "wishStepActionQ": "What is the smallest visible action he can take this chapter to get it?",
-    "wishStepConfrontQ": "Who or what is stopping him?",
-    "wishStepConfrontHint": "The wishes of major characters should collide to build confrontational plot; write down the force crashing into this wish",
-    "wishStageLabels": {
-      "ghost_exposed": "Ghost exposed",
-      "refusal": "Refusal",
-      "commitment": "Commitment",
-      "active": "Driving forward",
-      "crisis": "Crisis escalates",
-      "climax": "Climactic showdown",
-      "resolution": "Resolution"
-    },
-    "wishStageHints": {
-      "ghost_exposed": "Let a past wound surface in a concrete scene this chapter, explaining why the wish takes root",
-      "refusal": "Write why the protagonist refuses to act: give him good reason to say no, then let events take that reason away",
-      "commitment": "Let the protagonist make an irrevocable commitment; the commitment itself must cost something visible",
-      "active": "Build an escalating action chain around the wish; each action shifts the balance of power",
-      "crisis": "Let the opposing force suppress the wish: the protagonist strains but must not fall back to the start",
-      "climax": "Wish collides head-on with opposition; the outcome is decided by the protagonist's choice, no coincidental endings",
-      "resolution": "Show the new normal after the wish is fulfilled or transformed, cashing in the reader's wish-destiny expectation"
-    },
-    "wishViolation": {
-      "profile_missing": "Protagonist craft profile is missing (wish/motive/arc stage not ingested yet); the unblock guide entry is closed",
-      "wish_empty": "Wish list is empty: fill in the protagonist's wish first, then enter the unblock guide",
-      "arc_stage_missing": "Arc stage not ingested yet; cannot verify consistency with the wish list",
-      "arc_stage_invalid": "Arc stage \"{{stage}}\" is invalid; cannot verify consistency with the wish list (must be one of the 7 stages)",
-      "stage_action_gap": "Arc is at the \"{{stageLabel}}\" stage but has no action evidence: the wish-action gap is the block root cause; register one minimal visible action first"
     },
     "outlineNewChat": "New outline chat",
     "outlineAskPlaceholder": "Ask about the outline...",
@@ -6956,26 +6826,6 @@
   "batchreplace.replace.label": "Replace with",
   "batchreplace.preview.action": "Preview (read-only)",
   "craft": {
-    "arcWorkbench": {
-      "confidence": "Confidence",
-      "current": "Current",
-      "currentStage": "Current stage",
-      "noData": "No arc data yet. Ingest entity technique fields first.",
-      "reason": "Evidence",
-      "title": "Arc Workbench",
-      "titleWithChar": "Arc Workbench — {{name}}",
-      "progressed": "Stage progressed: {{from}} → {{to}}"
-    },
-    "techniquePanel": {
-      "noData": "No technique data yet. Compile the technique rules pack first.",
-      "title": "Technique Panel",
-      "statPacks": "Rule packs",
-      "statHookTypes": "Hook types",
-      "statSnapshotVersion": "Snapshot version",
-      "hookRegistry": "Hook type registry",
-      "packDetails": "Rule pack details ({{n}} packs)",
-      "params": "Parameters"
-    },
     "thrillDashboard": {
       "chartFailed": "Failed to load chart. Make sure the echarts dependency is installed.",
       "noData": "No thrill point quantification data yet. Run thrill point quantification first.",
@@ -7710,7 +7560,6 @@
       "followUp": "Handle follow-ups",
       "followUpDesc": "Pending drafts and revision tasks in one place"
     },
-    "planned": "Coming soon",
     "group": {
       "production": "Production",
       "assets": "Assets",
@@ -7785,10 +7634,6 @@
       "exportCenterDesc": "Unified export of all formats & scenes",
       "statusDashboard": "Status Dashboard",
       "statusDashboardDesc": "Overview of entity graph, foreshadowing swimlanes, and project health metrics"
-    },
-    "plannedView": {
-      "hint": "This module is not implemented yet; this is a placeholder page.",
-      "back": "Back to workbench"
     }
   },
   "skillLibrary": {
@@ -10170,7 +10015,6 @@
         "favorite": "Add to favorites",
         "loadFailed": "Failed to load skill library",
         "title": "Skill Library",
-        "agentCapabilityMatrix": "Agent Capability Matrix (Roles × Skills)",
         "noMatchingSkills": "No matching skills."
       },
       "unifiedView": {
@@ -10295,36 +10139,6 @@
       }
     },
     "novelCraft": {
-      "arcWorkbench": {
-        "stageGhostExposed": "Ghost Exposed",
-        "stageRefusal": "Refusal of the Call",
-        "stageCommitment": "Commitment to Action",
-        "stageActive": "Active Pursuit",
-        "stageCrisis": "Crisis Escalation",
-        "stageClimax": "Climax Showdown",
-        "stageResolution": "Resolution",
-        "stageDescGhostExposed": "The protagonist's past wound or unresolved trauma is revealed",
-        "stageDescRefusal": "The protagonist hesitates or avoids conflict, reluctant to face the challenge",
-        "stageDescCommitment": "The protagonist makes a clear commitment, embracing inner desires and needs",
-        "stageDescActive": "The protagonist actively drives events forward as baseline arc score rises steadily",
-        "stageDescCrisis": "Conflict escalates and the protagonist faces the harshest trial",
-        "stageDescClimax": "The protagonist confronts the core conflict head-on and makes the final choice",
-        "stageDescResolution": "The arc closes as the protagonist completes transformation or accepts the outcome",
-        "emptyHint": "Write Chapter 1 or import a book analysis first, then return to view the seven-stage arc progression.",
-        "goWrite": "Write Chapter 1",
-        "goImport": "Import Book Analysis",
-        "confidenceTooltip": "Confidence = rule hit rate; higher means more reliable"
-      },
-      "techniquePanel": {
-        "packSummary": "{{fields}} canon fields · {{blocks}} prompt blocks · {{params}} params",
-        "canonFieldTargets": "Canon Field Targets",
-        "promptBlocksCount": "Prompt Blocks ({{count}})",
-        "provenance": "Snapshot version: {{version}} · Memory sources: {{sources}}",
-        "noHookTypes": "No hook types registered",
-        "openingHooks": "Opening Hooks (edges.hook_type, {{count}} types)",
-        "endingHooks": "Ending Hooks (episodes.hook_type, {{count}} types)",
-        "sourceMemoryTitle": "Source: {{id}}"
-      },
       "thrillDashboard": {
         "tensionCurveTooltip": "Raw = stacked raw payoff intensity at this position; Smoothed = moving-average reading pace; range 0–1",
         "tensionCurveHeading": "Tension Curve (Raw Stacked / Smoothed Pace, 0–1)",
@@ -10344,7 +10158,11 @@
         "emptyDescription": "Write Chapter 1 or import a book analysis first, then return to generate the tension curve and payoff details.",
         "goWrite": "Write Chapter 1",
         "goImport": "Import Book Analysis",
-        "hitsTableTitle": "Quantified Payoff Details ({{count}} items)"
+        "hitsTableTitle": "Quantified Payoff Details ({{count}} items)",
+        "nonGatingBadge": "Non-gating",
+        "analyticsToggle": "Expand charts & quantified details ({{count}} items)",
+        "analyticsCollapseHint": "Click to expand/collapse detailed analytics",
+        "styleRadarSubheading": "Style & Pacing Proxy Radar"
       },
       "thrillEcharts": {
         "rawTension": "Raw Tension",
@@ -10512,28 +10330,6 @@
       }
     },
     "novelA": {
-      "agentCapabilityMatrixPanel": {
-        "notApplicableNoSkills": "N/A (no matching skills)",
-        "listSeparator": ", ",
-        "andMoreTotal": "({{count}} total)",
-        "title": "Agent Capability Matrix (Roles × Skills)",
-        "scope": "Capability = role-declared kind/stage tags ∩ skill-declared tags (reusing existing kinds/stages from the skill library). This panel does not generate skills, modify the skill library, or control model routing.",
-        "summaryRolesLabel": "Roles: ",
-        "summarySkillsLabel": " · Skills: ",
-        "summaryCoveredRolesLabel": " · Covered roles: ",
-        "summaryMissingCapabilitiesLabel": " · Uncovered capabilities: ",
-        "summaryUnusedSkillsLabel": " · Unused skills: ",
-        "skillsUnloadedSummary": "Skill library not loaded: coverage summary is N/A (omits 0 to avoid mistaking unloaded state for zero coverage).",
-        "emptyRoles": "No role definitions found (this does not mean no skills are needed; see N/A notes below).",
-        "availableSkillsLabel": "Available skills: ",
-        "notApplicableUnloaded": "N/A (skill library not loaded)",
-        "srNotApplicableUnloaded": "N/A (skill library not loaded)",
-        "gapLabel": "Gaps: ",
-        "globalMissingLabel": "Uncovered across all roles: ",
-        "unusedSkillsLabel": "Skills declared but not required by any role (redundancy candidates, not errors): ",
-        "naHeading": "N/A Notes",
-        "none": "None"
-      },
       "agentStudioPanel": {
         "statusOk": "Consistent",
         "statusDuplicated": "Duplicate source",
@@ -11083,20 +10879,9 @@
         "noMissingSources": "No missing sources: all three facets have backing data.",
         "naSourceItem": "N/A: {{reason}}",
         "missingDataFallback": "Missing data"
-      },
-      "coverGenerateCard": {
-        "defaultComposition": "Vertical portrait centered",
-        "defaultPalette": "Theme color palette",
-        "defaultConstraint": "No close-up real human faces"
       }
     },
     "novelC": {
-      "coverPromptWorkbench": {
-        "untitled": "Untitled",
-        "untagged": "Unspecified",
-        "neutralTone": "Neutral",
-        "contractHint": "[Contract notice] {{errors}}"
-      },
       "creativeHubView": {
         "gateConsistency": "Consistency Gate",
         "gateAntiAi": "Anti-AI Gate",
@@ -11492,7 +11277,11 @@
         "axisLabelPrefix": "{{label}}: ",
         "mechanicalAverageLabel": "Mechanical Average: ",
         "emptyChart": "No plottable axes: missing chapter prose (or fewer than 3 axes) — a zero-score radar is not drawn.",
-        "notApplicableHeading": "Explicitly Not Applicable (Anti-Fabrication)"
+        "notApplicableHeading": "Explicitly Not Applicable (Anti-Fabrication)",
+        "nonGatingBadge": "Non-gating",
+        "collapsedSummary": "Avg {{score}}",
+        "collapsedEmptyBadge": "Awaiting prose",
+        "detailsToggle": "Target scope & applicability notes"
       },
       "titleStudioView": {
         "reasonNoSeedMatch": "No seed pattern matched",
@@ -12256,6 +12045,16 @@
     "loading": "Loading...",
     "emptyList": "No annotations yet. Add an exact quote and editorial note above.",
     "reopenBtn": "Reopen",
-    "resolveBtn": "Mark resolved"
+    "resolveBtn": "Mark resolved",
+    "ttsAnchorAnnotateBtn": "Anchor & annotate sentence",
+    "patchPlanManualReview": "Needs manual review",
+    "patchPlanCopied": "Copied",
+    "patchPlanCopyJson": "Copy JSON",
+    "drawerCopiedPlan": "Copied patch plan JSON",
+    "drawerNoChapter": "Selected file \"{{fileName}}\" has no recognized chapter number; editorial review skipped.",
+    "drawerPlanSummary": "Generated Chapter {{chapterNumber}} patch plan ({{count}} edits, {{status}})",
+    "drawerPlanReady": "ready for draft.patch",
+    "drawerPlanNeedsReview": "contains unmatched or over-limit items",
+    "drawerCopyPlanBtn": "Copy patch plan JSON"
   }
 }

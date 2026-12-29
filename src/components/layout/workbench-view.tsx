@@ -35,7 +35,6 @@ import {
 } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
-import { isPlannedView } from "./planned-views"
 import { readRecentViews } from "./workbench-helpers"
 import {
   deriveWorkbenchStatusProjection,
@@ -73,7 +72,7 @@ import type { FileNode } from "@/types/wiki"
 type NavView = WikiState["activeView"]
 
 interface ModuleCard {
-  /** 跳转的 activeView；计划态模块走 planned-views 登记表（同一真源），卡片置灰。 */
+  /** 跳转的 activeView。 */
   view: NavView
   icon: LucideIcon
   labelKey: string
@@ -128,29 +127,18 @@ function WorkbenchModuleCatalog({
             <div className="grid grid-cols-1 gap-2 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
               {cards.map((card) => {
                 const Icon = card.icon
-                const planned = isPlannedView(card.view)
                 return (
                   <button
                     key={card.labelKey}
                     type="button"
-                    disabled={planned}
                     onClick={() => onSelectView(card.view)}
                     data-workbench-card={card.view}
-                    className={`editorial-press group flex min-w-0 flex-col items-start gap-2 rounded-xl border border-transparent bg-transparent p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                      planned
-                        ? "cursor-not-allowed opacity-50"
-                        : "hover:border-border/75 hover:bg-accent/50"
-                    }`}
+                    className="editorial-press group flex min-w-0 flex-col items-start gap-2 rounded-xl border border-transparent bg-transparent p-3.5 text-left transition-colors hover:border-border/75 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex w-full items-center justify-between">
                       <span className="flex h-9 w-9 items-center justify-center rounded-full bg-secondary/80 text-foreground transition-colors group-hover:bg-accent">
                         <Icon className="h-4 w-4" aria-hidden="true" />
                       </span>
-                      {planned && (
-                        <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-                          {t("wb.planned")}
-                        </span>
-                      )}
                     </div>
                     <span className="text-sm font-semibold text-foreground">{t(card.labelKey)}</span>
                     <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">

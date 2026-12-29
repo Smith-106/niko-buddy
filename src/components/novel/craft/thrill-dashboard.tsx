@@ -14,8 +14,9 @@
 import { Component, useMemo, useState, Suspense, lazy, useId, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 // @tanstack/react-table v9 API 不兼容 v8 行/列模型，此处使用原生 HTML 表格
-import { BarChart3, RefreshCw } from "lucide-react"
+import { BarChart3, ChevronRight, RefreshCw } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { StyleRadarPanel, type StyleRadarPanelProps } from "@/components/novel/style-radar-panel"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { ThrillQuantifierResult, TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
 
@@ -235,6 +236,10 @@ export interface ThrillDashboardProps {
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
   /** 章节标题（可选） */
   chapterTitle?: string
+  /** 可选风格/节奏代理雷达输入，合并收敛至同一非门控折叠分析卡。 */
+  styleRadar?: StyleRadarPanelProps
+  /** 详细图表与量化明细的默认展开态（默认折叠）。 */
+  defaultExpanded?: boolean
 }
 
 // ============================================================================
@@ -268,40 +273,25 @@ class ChartErrorBoundary extends Component<
   }
 }
 
-export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDashboardProps) {
+function ThrillAnalyticsBody({
+  result,
+  sixDimScores,
+  styleRadar,
+  echartsError,
+  onEchartsError,
+}: {
+  result: ThrillQuantifierResult
+  sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
+  styleRadar?: StyleRadarPanelProps
+  echartsError: boolean
+  onEchartsError: () => void
+}) {
   const { t } = useTranslation()
-  const headingId = useId()
-  const [echartsError, setEchartsError] = useState(false)
-
-  if (!result) {
-    const goWrite = () => useWikiStore.getState().setActiveView("wiki")
-    const goImport = () => useWikiStore.getState().setActiveView("bookAnalysis")
-    return (
-      <EditorialEmptyState
-        className="min-h-full flex-1"
-        icon={<BarChart3 className="h-5 w-5" />}
-        title={t("craft.thrillDashboard.noData")}
-        description={t("components.novelCraft.thrillDashboard.emptyDescription")}
-        primaryAction={{ label: t("components.novelCraft.thrillDashboard.goWrite"), onClick: goWrite }}
-        secondaryAction={{ label: t("components.novelCraft.thrillDashboard.goImport"), onClick: goImport }}
-      />
-    )
-  }
-
   return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" role="region" aria-labelledby={headingId}>
-      <h3 id={headingId} className="text-sm font-semibold text-foreground">
-        {chapterTitle
-          ? t("craft.thrillDashboard.titleWithChapter", { title: chapterTitle })
-          : t("craft.thrillDashboard.title")}
-      </h3>
-
-      {/* 张弛比指标卡片 */}
-      <TensionRelaxRatio hits={result.hits} />
-
+    <div data-testid="thrill-analytics-body" className="space-y-3 border-t border-border/60 p-3">
       {/* ECharts 图表（懒加载，带 Suspense fallback 和错误兜底） */}
       {!echartsError ? (
-        <ChartErrorBoundary onError={() => setEchartsError(true)}>
+        <ChartErrorBoundary onError={onEchartsError}>
           <Suspense
             fallback={
               <div className="flex h-48 items-center justify-center rounded-lg border bg-card">
@@ -329,6 +319,100 @@ export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDa
         </div>
         <HitsTable hits={result.hits} />
       </div>
+
+      {/* 可选收敛的风格/节奏代理雷达（非门控参考） */}
+      {styleRadar ? (
+        <div data-testid="thrill-converged-style-radar" className="space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">
+            {t("components.novelCraft.thrillDashboard.styleRadarSubheading")}
+          </div>
+          <StyleRadarPanel {...styleRadar} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export function ThrillDashboard({
+  result,
+  sixDimScores,
+  chapterTitle,
+  styleRadar,
+  defaultExpanded = false,
+}: ThrillDashboardProps) {
+  const { t } = useTranslation()
+  const headingId = useId()
+  const [echartsError, setEchartsError] = useState(false)
+  const [analyticsExpanded, setAnalyticsExpanded] = useState(defaultExpanded)
+
+  if (!result) {
+    const goWrite = () => useWikiStore.getState().setActiveView("wiki")
+    const goImport = () => useWikiStore.getState().setActiveView("bookAnalysis")
+    return (
+      <EditorialEmptyState
+        className="min-h-full flex-1"
+        icon={<BarChart3 className="h-5 w-5" />}
+        title={t("craft.thrillDashboard.noData")}
+        description={t("components.novelCraft.thrillDashboard.emptyDescription")}
+        primaryAction={{ label: t("components.novelCraft.thrillDashboard.goWrite"), onClick: goWrite }}
+        secondaryAction={{ label: t("components.novelCraft.thrillDashboard.goImport"), onClick: goImport }}
+      />
+    )
+  }
+
+  return (
+    <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" role="region" aria-labelledby={headingId}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id={headingId} className="text-sm font-semibold text-foreground">
+          {chapterTitle
+            ? t("craft.thrillDashboard.titleWithChapter", { title: chapterTitle })
+            : t("craft.thrillDashboard.title")}
+        </h3>
+        <span
+          data-testid="thrill-non-gating-badge"
+          className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+        >
+          {t("components.novelCraft.thrillDashboard.nonGatingBadge")}
+        </span>
+      </div>
+
+      {/* 张弛比指标卡片（精简摘要常驻） */}
+      <TensionRelaxRatio hits={result.hits} />
+
+      {/* 低频图表、量化明细与风格雷达收敛为单一非门控默认折叠卡 */}
+      <details
+        open={analyticsExpanded}
+        data-testid="thrill-analytics-disclosure"
+        className="group rounded-lg border bg-card"
+      >
+        <summary
+          data-testid="thrill-analytics-toggle"
+          aria-expanded={analyticsExpanded}
+          onClick={(e) => {
+            e.preventDefault()
+            setAnalyticsExpanded((prev) => !prev)
+          }}
+          className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex items-center gap-1.5 font-medium text-foreground">
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${analyticsExpanded ? "rotate-90" : ""}`}
+              aria-hidden="true"
+            />
+            {t("components.novelCraft.thrillDashboard.analyticsToggle", { count: result.hits.length })}
+          </span>
+          <span className="text-muted-foreground">
+            {t("components.novelCraft.thrillDashboard.analyticsCollapseHint")}
+          </span>
+        </summary>
+        <ThrillAnalyticsBody
+          result={result}
+          sixDimScores={sixDimScores}
+          styleRadar={styleRadar}
+          echartsError={echartsError}
+          onEchartsError={() => setEchartsError(true)}
+        />
+      </details>
     </div>
   )
 }

@@ -12,7 +12,7 @@
 // 真实实现，这样测的是接线本身，而不是我自己的桩。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent } from "@testing-library/react"
+import { act, cleanup, fireEvent, within } from "@testing-library/react"
 import { render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import {
   __resetDiscardedWritingConfigForTest,
@@ -496,35 +496,6 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ sceneBreakdownEnabled: false })
   })
 
-  it("Track L9 自动抬分开关与目标均分/最大轮次控件：切换开关并提交小数/整数配置", () => {
-    renderFull()
-    const l9Switch = screen.getByRole("switch", { name: "novel.settings.l9AutoLiftEnabled" })
-    expect(l9Switch).toHaveAttribute("aria-checked", "false")
-    fireEvent.click(l9Switch)
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9AutoLiftEnabled: true })
-
-    cleanup()
-    const l9Draft = buildDraft()
-    renderFull({
-      ...l9Draft,
-      novelConfig: {
-        ...(l9Draft.novelConfig as Record<string, unknown>),
-        l9AutoLiftEnabled: true,
-        l9TargetOverall: 9.0,
-        l9MaxLiftRounds: 3,
-      },
-    })
-    const targetInput = screen.getByLabelText("novel.settings.l9TargetOverall") as HTMLInputElement
-    fireEvent.change(targetInput, { target: { value: "9.3" } })
-    fireEvent.blur(targetInput)
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9TargetOverall: 9.3 })
-
-    const roundsInput = screen.getByLabelText("novel.settings.l9MaxLiftRounds") as HTMLInputElement
-    fireEvent.change(roundsInput, { target: { value: "4" } })
-    fireEvent.blur(roundsInput)
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ l9MaxLiftRounds: 4 })
-  })
-
   it("Wave 6A: 写前成本预估徽章展示调用次数与 Token 区间，并随审稿/L9 开关变化动态更新", () => {
     const lowDraft = buildDraft()
     renderFull(lowDraft)
@@ -595,5 +566,48 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     const tinyCall = t.mock.calls.find(([key]) => key === "novel.settings.chapterBudgetEstimateRange")
     const tinyOpts = tinyCall?.[1] as { minTokens: number; maxTokens: number }
     expect(zeroOpts.minTokens).toBeGreaterThan(tinyOpts.minTokens)
+  })
+
+  it("Issue #154：低频专家与治理设置收进默认折叠的高级设置区，点击可展开与收起，核心写作控件保持外露", () => {
+    renderFull()
+    const advDetails = screen.getByTestId("novel-advanced-settings-details") as HTMLDetailsElement
+    const advToggle = screen.getByTestId("novel-advanced-settings-details-toggle")
+    expect(advDetails.tagName).toBe("DETAILS")
+    expect(advDetails.open).toBe(false)
+    expect(advToggle).toHaveAttribute("aria-expanded", "false")
+
+    // 低频专家与治理控件收进高级折叠区
+    expect(within(advDetails).getByText("novel.settings.reviewReasoningEffort")).toBeInTheDocument()
+    expect(within(advDetails).getByText("novel.settings.communitySummaryEnabled")).toBeInTheDocument()
+    expect(within(advDetails).getByText("novel.settings.temporalFactsEnabled")).toBeInTheDocument()
+    expect(within(advDetails).getByText("novel.settings.entityBoostEnabled")).toBeInTheDocument()
+    expect(within(advDetails).getByText("novel.settings.stateDeltaLightCheckEnabled")).toBeInTheDocument()
+    expect(within(advDetails).getByText("novel.settings.outlineThrillSoftGateEnabled")).toBeInTheDocument()
+    expect(within(advDetails).getByTestId("novel-experimental-details")).toBeInTheDocument()
+
+    // 日常核心控件保留在主视图外露
+    expect(within(advDetails).queryByTestId("novel-genre-select")).toBeNull()
+    expect(within(advDetails).queryByText("novel.settings.autoIngestOnSave")).toBeNull()
+
+    // 点击展开与收起
+    fireEvent.click(advToggle)
+    expect(advDetails.open).toBe(true)
+    expect(advToggle).toHaveAttribute("aria-expanded", "true")
+
+    // 嵌套实验性折叠区同样支持展开与收起
+    const expDetails = screen.getByTestId("novel-experimental-details") as HTMLDetailsElement
+    const expToggle = screen.getByTestId("novel-experimental-details-toggle")
+    expect(expDetails.open).toBe(false)
+    expect(expToggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(expToggle)
+    expect(expDetails.open).toBe(true)
+    expect(expToggle).toHaveAttribute("aria-expanded", "true")
+    fireEvent.click(expToggle)
+    expect(expDetails.open).toBe(false)
+    expect(expToggle).toHaveAttribute("aria-expanded", "false")
+
+    fireEvent.click(advToggle)
+    expect(advDetails.open).toBe(false)
+    expect(advToggle).toHaveAttribute("aria-expanded", "false")
   })
 })

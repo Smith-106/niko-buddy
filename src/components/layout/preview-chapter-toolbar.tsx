@@ -52,7 +52,6 @@ export interface ChapterToolbarHeaderProps {
   onShowSnapshot: () => void
   novelMode: boolean
   onShowCognition: () => void
-  onShowPersona: () => void
   onClosePreview: () => void
   onTitleFocus: () => void
   onTitleChange: (value: string) => void
@@ -256,7 +255,6 @@ function buildSecondaryCompactMenuItems(
   if (p.novelMode && p.hasProject) {
     items.push(
       { key: "cognition", label: t("novel.cognition.title"), onSelect: p.onShowCognition },
-      { key: "persona", label: t("novel.persona.title"), onSelect: p.onShowPersona },
     )
   }
   if (p.onToggleSplitReference) {
@@ -399,9 +397,6 @@ function ChapterToolbarExpandedMoreMenu({ p }: { p: ChapterToolbarHeaderProps })
             ) : null}
             {p.novelMode && p.hasProject ? (
               <CompactMenuItem label={t("novel.cognition.title")} onSelect={runAndClose(p.onShowCognition)} />
-            ) : null}
-            {p.novelMode && p.hasProject ? (
-              <CompactMenuItem label={t("novel.persona.title")} onSelect={runAndClose(p.onShowPersona)} />
             ) : null}
           </Popover.Popup>
         </Popover.Positioner>

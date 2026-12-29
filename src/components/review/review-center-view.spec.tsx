@@ -123,10 +123,7 @@ vi.mock("@/lib/novel/review/start-six-dimension-review-run", async (importOrigin
 
 // F-010: retired storyboard views removed in Phase 3 Wave 3A-1
 
-// F8: craft 子面板三视图占位 mock（入口/tab 逻辑测试不测内部渲染；wish-drive 走独立 spec 测真实装配/校验）
-vi.mock("@/components/novel/craft/arc-workbench", () => ({
-  ArcWorkbench: () => <div data-craft-placeholder="arc-workbench" />,
-}))
+// craft 子面板占位 mock（入口/tab 逻辑测试不测内部渲染）
 vi.mock("@/components/novel/craft/thrill-dashboard", () => ({
   // TASK-008：记录传入的 sixDimScores，供「分数透传」断言（旧版忽略 props，第三处零消费不可见）
   ThrillDashboard: (props: { sixDimScores?: Record<string, number> }) => (
@@ -136,22 +133,9 @@ vi.mock("@/components/novel/craft/thrill-dashboard", () => ({
     />
   ),
 }))
-vi.mock("@/components/novel/craft/technique-panel", () => ({
-  TechniquePanel: () => <div data-craft-placeholder="technique-panel" />,
-}))
-vi.mock("@/components/novel/wish-drive", () => ({
-  WishDrive: () => <div data-craft-placeholder="wish-drive" />,
-}))
 vi.mock("@/components/novel/book-optimization-panel", () => ({
   BookOptimizationPanel: () => <div data-testid="book-optimization-panel-placeholder" />,
 }))
-vi.mock("@/lib/novel/canon", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
-  return {
-    ...actual,
-    queryCanonBatch: vi.fn(async () => ({ results: [[]], max_revision: 0 })),
-  }
-})
 
 // TASK-008：六维雷达走 thrill-echarts 的懒加载导出（测试里换成占位，断言分数逐维透传）
 vi.mock("@/components/novel/craft/thrill-echarts", () => ({
@@ -397,14 +381,14 @@ describe("ReviewStartButton — 启动审查", () => {
   })
 })
 
-describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive）", () => {
+describe("ReviewCenterView — craft 子面板（F-07 爽点仪表盘 / 风格雷达 / 批注审阅）", () => {
   it("默认隐藏：仅渲染 opt-in 悬浮按钮，不渲染子面板", () => {
     render(<ReviewCenterView />)
     expect(document.querySelector("[data-craft-toggle]")).toBeTruthy()
     expect(document.querySelector("[data-craft-panel]")).toBeNull()
   })
 
-  it("点击顶栏技法开关 → 打开子面板并默认显示 arc-workbench tab，顶栏按钮 aria-expanded=true", async () => {
+  it("点击顶栏技法开关 → 打开子面板并默认显示 thrill-dashboard tab，顶栏按钮 aria-expanded=true", async () => {
     render(<ReviewCenterView />)
     const toggle = document.querySelector("[data-craft-toggle]") as HTMLElement
     expect(toggle.getAttribute("aria-expanded")).toBe("false")
@@ -412,26 +396,24 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
     expect(document.querySelector("[data-craft-panel]")).toBeTruthy()
     expect(toggle.getAttribute("aria-expanded")).toBe("true")
     await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="arc-workbench"]')).toBeTruthy(),
+      expect(document.querySelector('[data-craft-placeholder="thrill-dashboard"]')).toBeTruthy(),
     )
   })
 
-  it("tab 切换：thrill-dashboard / technique-panel / wish-drive 占位渲染", async () => {
+  it("tab 切换：thrill-dashboard / style-radar / editorial-review 可达", async () => {
     render(<ReviewCenterView />)
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-craft-tab="thrill-dashboard"]') as HTMLElement)
     await waitFor(() =>
       expect(document.querySelector('[data-craft-placeholder="thrill-dashboard"]')).toBeTruthy(),
     )
-    fireEvent.click(document.querySelector('[data-craft-tab="technique-panel"]') as HTMLElement)
-    await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="technique-panel"]')).toBeTruthy(),
-    )
-    // F8: wish-drive 卡文引导 tab 可达（数据源懒取失败→空态由 WishDrive 真实组件 spec 覆盖，此处只断言入口可达）
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="wish-drive"]')).toBeTruthy(),
-    )
+    fireEvent.click(document.querySelector('[data-craft-tab="style-radar"]') as HTMLElement)
+    await waitFor(() => {
+      expect(document.querySelector('[data-craft-tab="style-radar"]')?.getAttribute("aria-selected")).toBe("true")
+    })
+    fireEvent.click(document.querySelector('[data-craft-tab="editorial-review"]') as HTMLElement)
+    await waitFor(() => {
+      expect(document.querySelector('[data-craft-tab="editorial-review"]')?.getAttribute("aria-selected")).toBe("true")
+    })
   })
 
   it("F10-3：craft tab 标签走 i18n（reviewCenter.craftTabs.*），悬浮按钮走 craftToggle", async () => {
@@ -440,10 +422,9 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
     const tabText = (key: string) =>
       (document.querySelector(`[data-craft-tab="${key}"]`) as HTMLElement | null)?.textContent
-    expect(tabText("arc-workbench")).toBe("弧光工作台")
     expect(tabText("thrill-dashboard")).toBe("爽点仪表盘")
-    expect(tabText("technique-panel")).toBe("技法面板")
-    expect(tabText("wish-drive")).toBe("卡文引导")
+    expect(tabText("style-radar")).toBe(lookupZhLocale("reviewCenter.craftTabs.styleRadar"))
+    expect(tabText("editorial-review")).toBe(lookupZhLocale("reviewCenter.craftTabs.editorialReview"))
   })
 
   it("F11-3：同文件硬编码收敛（characterEmptyHint/selectChapterFirst 走 i18n，中英成对）", async () => {
@@ -454,7 +435,7 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
       lookupZhLocale("reviewCenter.characterEmptyHint"),
     )
     mocks.state.selectedReviewDimension = "thrill"
-    // 双语成对：在位、非空、中英不等、无交叉污染（en 无 CJK、zh 无 stage-journal 代号残留）。
+    // 双语成对：在位、非空、中英不等、无交叉污染（en 无 CJK）。
     for (const key of ["reviewCenter.characterEmptyHint", "reviewCenter.selectChapterFirst"]) {
       const zh = lookupLocale(zhLocale, key)
       const en = lookupLocale(enLocale, key)
@@ -463,8 +444,6 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
       expect(en).not.toBe(zh)
       expect(en).not.toMatch(/[\u4e00-\u9fff]/)
     }
-    expect(lookupLocale(zhLocale, "novel.settings.stageJournalEnabled")).toBe("任务书缓存")
-    expect(lookupLocale(enLocale, "novel.settings.stageJournalEnabled")).toBe("Task-brief cache")
   })
 
   it("关闭子面板 → 面板消失、悬浮按钮恢复", async () => {
@@ -482,45 +461,9 @@ describe("ReviewCenterView — craft 子面板（F-06/F-07/F-08 + F8 wish-drive�
     expect(document.querySelector("[data-review-view]")).toBeTruthy()
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
     await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="arc-workbench"]')).toBeTruthy(),
+      expect(document.querySelector('[data-craft-placeholder="thrill-dashboard"]')).toBeTruthy(),
     )
     expect(document.querySelector("[data-review-view]")).toBeTruthy()
-  })
-})
-
-describe("projectWishDriveProfile（F8 wish-drive 数据源投影）", () => {
-  it("空边集 → null（WishDrive 空态，不拦其余 tab）", async () => {
-    const { projectWishDriveProfile } = await import("./review-center-view")
-    expect(projectWishDriveProfile([])).toBeNull()
-    expect(projectWishDriveProfile([{ edge_kind: "world_fact", predicate: "x", target_id: "y" }])).toBeNull()
-  })
-
-  it("motivation/arc 边 → 投影 wish/motive/arcStage（fail-open 只读映射）", async () => {
-    const { projectWishDriveProfile } = await import("./review-center-view")
-    const p = projectWishDriveProfile([
-      { edge_kind: "motivation", predicate: "找到失踪的妹妹。为此不惜一切。", target_id: "林晚" },
-      { edge_kind: "motivation", predicate: "偿还童年亏欠", target_id: "林晚" },
-      { edge_kind: "arc", predicate: "commitment", target_id: "林晚" },
-    ])
-    expect(p).not.toBeNull()
-    expect(p!.entityId).toBe("canon:protagonist")
-    // wish 取 motivation 边 predicate 首句（。切分）
-    expect(p!.wish).toEqual(["找到失踪的妹妹", "偿还童年亏欠"])
-    // motive 取 target_id 去重
-    expect(p!.motive).toEqual(["林晚"])
-    // arc 边 predicate 经 isArcStage 兜底（commitment 为 U-04 合法值）
-    expect(p!.arcStage).toBe("commitment")
-    expect(p!.wmaAction).toEqual([])
-  })
-
-  it("arc 脏值 → arcStage null（arc_stage_invalid 门拦下，不带病进入引导流）", async () => {
-    const { projectWishDriveProfile } = await import("./review-center-view")
-    const p = projectWishDriveProfile([
-      { edge_kind: "motivation", predicate: "活下去", target_id: "无名" },
-      { edge_kind: "arc", predicate: "not_a_stage", target_id: "无名" },
-    ])
-    expect(p).not.toBeNull()
-    expect(p!.arcStage).toBeNull()
   })
 })
 
@@ -611,40 +554,6 @@ describe("ReviewCenterView — TASK-036 增补缺口", () => {
     expect(document.querySelector('[data-testid="review-center-six-dim-radar"]')).toBeNull()
   })
 
-  it("wish-drive 数据源成功映射（165-171）", async () => {
-    const client = await import("@/lib/novel/canon")
-    vi.mocked(client.queryCanonBatch).mockResolvedValueOnce({
-      results: [
-        [
-          { edge_kind: "motivation", predicate: "活下去。加油", target_id: " 无名 " },
-          { edge_kind: "arc", predicate: "not_a_stage", target_id: "x" },
-        ],
-      ],
-      max_revision: 3,
-    } as never)
-    render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() => expect(client.queryCanonBatch).toHaveBeenCalledWith("/p", [
-      { edge_kinds: ["motivation", "arc"] },
-    ]))
-    await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="wish-drive"]')).toBeTruthy(),
-    )
-  })
-
-  it("wish-drive 数据源失败 → 空数组兜底（175）", async () => {
-    const client = await import("@/lib/novel/canon")
-    vi.mocked(client.queryCanonBatch).mockRejectedValueOnce(new Error("canon-down"))
-    render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() => expect(client.queryCanonBatch).toHaveBeenCalled())
-    await waitFor(() =>
-      expect(document.querySelector('[data-craft-placeholder="wish-drive"]')).toBeTruthy(),
-    )
-  })
-
   it("style-radar tab 可达并挂载真实面板（363）", async () => {
     render(<ReviewCenterView />)
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
@@ -652,62 +561,6 @@ describe("ReviewCenterView — TASK-036 增补缺口", () => {
     await waitFor(() => {
       expect(document.querySelector("[data-craft-panel]")?.textContent).toBeTruthy()
     })
-  })
-})
-
-describe("projectWishDriveProfile — 单边集合（TASK-036 变异锚点）", () => {
-  it("仅 motivation 边 → 非空（wish/motive 有值，arcStage null）", async () => {
-    const { projectWishDriveProfile } = await import("./review-center-view")
-    const p = projectWishDriveProfile([
-      { edge_kind: "motivation", predicate: "活下去", target_id: "无名" },
-    ])
-    expect(p).not.toBeNull()
-    expect(p!.wish).toEqual(["活下去"])
-    expect(p!.arcStage).toBeNull()
-  })
-
-  it("仅 arc 边 → 非空（wish/motive 缺省，arcStage 生效）", async () => {
-    const { projectWishDriveProfile } = await import("./review-center-view")
-    const p = projectWishDriveProfile([
-      { edge_kind: "arc", predicate: "commitment", target_id: "x" },
-    ])
-    expect(p).not.toBeNull()
-    expect(p!.wish).toBeUndefined()
-    expect(p!.arcStage).toBe("commitment")
-  })
-})
-
-describe("ReviewCenterView — F8 wish-drive 懒取竞态守卫", () => {
-  it("面板关闭后才返回的 batch 结果被丢弃（wishEdges 不落地，重开面板重新懒取）", async () => {
-    const { queryCanonBatch } = await import("@/lib/novel/canon")
-    const qb = vi.mocked(queryCanonBatch)
-    type BatchRes = Awaited<ReturnType<typeof queryCanonBatch>>
-    let resolveBatch!: (value: BatchRes) => void
-    const deferred = new Promise<BatchRes>((resolve) => {
-      resolveBatch = resolve
-    })
-    qb.mockImplementationOnce(() => deferred)
-
-    render(<ReviewCenterView />)
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() => expect(qb).toHaveBeenCalledTimes(1))
-
-    // 关闭面板 → effect cleanup 置 cancelled=true
-    fireEvent.click(document.querySelector("[data-craft-close]") as HTMLElement)
-    // 关闭之后 Promise 才 resolve：cancelled 守卫必须丢弃结果
-    await act(async () => {
-      resolveBatch({
-        results: [[{ edge_kind: "motivation", predicate: "复仇", target_id: "敌手" }]],
-        max_revision: 1,
-      } as BatchRes)
-    })
-
-    // 重开面板：wishEdges 仍为 null → 必须重新懒取（若守卫缺失，旧结果已填 → 不再取）
-    fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() => expect(qb).toHaveBeenCalledTimes(2))
-    expect(document.querySelector('[data-craft-placeholder="wish-drive"]')).toBeTruthy()
   })
 })
 

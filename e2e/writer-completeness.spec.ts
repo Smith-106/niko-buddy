@@ -78,32 +78,6 @@ test("P1-1 默认作家导航 <= 2 步直达工作台与全部 6 大创作工作
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
 })
 
-test("P1-3 审查中心技法抽屉 L9 只读校准报告：加载离线样本与非法 JSON 报错", async ({ page }) => {
-  const errors = collectErrors(page)
-
-  await openMockProjectDefaultWriterMode(page)
-  await page.locator('[data-view="reviewCenter"]').click()
-  await expect(page.getByTestId("review-center-summary-craft")).toBeVisible({ timeout: 15000 })
-  await page.getByTestId("review-center-summary-craft").click()
-
-  const l9Tab = page.locator('[data-craft-tab="l9-calibration"]')
-  await expect(l9Tab).toBeVisible({ timeout: 10000 })
-  await l9Tab.click()
-
-  await expect(page.getByTestId("l9-calibration-report-panel")).toBeVisible({ timeout: 10000 })
-  await page.getByTestId("l9-load-demo-btn").click()
-  await expect(page.getByTestId("l9-demo-banner")).toBeVisible()
-  await expect(page.getByTestId("l9-verdict-badge")).toHaveText("PASS")
-  await expect(page.getByTestId("l9-pairwise-ranking")).toBeVisible()
-
-  // 输入非法 JSON，应呈现可读错误且不触发未捕获异常
-  await page.getByTestId("l9-json-input").fill("{invalid-json")
-  await expect(page.getByTestId("l9-report-summary")).toHaveCount(0)
-  await expect(page.getByTestId("l9-calibration-report-panel").getByRole("alert")).toBeVisible()
-
-  expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
-})
-
 test("P2-3 写作编辑器 `/` Slash Command 菜单触发、Esc 关闭与局部模板插入", async ({ page }) => {
   const errors = collectErrors(page)
 

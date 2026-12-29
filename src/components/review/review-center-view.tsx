@@ -2,12 +2,10 @@
 
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactNode } from "react"
 import { ReviewView } from "./review-view"
 import { DashboardView } from "@/components/dashboard/dashboard-view"
 import { Button } from "@/components/ui/button"
-import type { WishDriveProfile } from "@/components/novel/wish-drive"
-import { isArcStage, queryCanonBatch } from "@/lib/novel/canon"
 import { readFile } from "@/commands/fs"
 import { startSixDimensionReviewRun, SIX_REVIEW_DIMENSION_ORDER } from "@/lib/novel/review"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
@@ -26,12 +24,6 @@ import {
 
 function isSixReviewDimensionKey(value: string | null): value is SixReviewDimensionKey {
   return SIX_REVIEW_DIMENSION_ORDER.includes(value as SixReviewDimensionKey)
-}
-
-export interface WishDriveEdgeProjection {
-  edge_kind: string
-  predicate: string
-  target_id: string
 }
 
 export function deriveSixDimScores(
@@ -142,22 +134,6 @@ function renderReviewCenterContent(args: {
   )
 }
 
-export function projectWishDriveProfile(edges: WishDriveEdgeProjection[]): WishDriveProfile | null {
-  const motivations = edges.filter((e) => e.edge_kind === "motivation")
-  const arcs = edges.filter((e) => e.edge_kind === "arc")
-  if (motivations.length === 0 && arcs.length === 0) return null
-  const wish = motivations.map((e) => e.predicate.split("\u3002")[0]?.trim()).filter((s): s is string => Boolean(s))
-  const motive = [...new Set(motivations.map((e) => e.target_id.trim()).filter(Boolean))]
-  const rawStage = arcs[0]?.predicate.trim() ?? ""
-  return {
-    entityId: "canon:protagonist",
-    wish: wish.length > 0 ? wish : undefined,
-    motive: motive.length > 0 ? motive : undefined,
-    wmaAction: [],
-    arcStage: (isArcStage(rawStage) ? rawStage : null) as WishDriveProfile["arcStage"],
-  }
-}
-
 export function ReviewCenterView() {
   const { t } = useTranslation()
   const selectedReviewDimension = useWikiStore((s) => s.selectedReviewDimension)
@@ -169,42 +145,13 @@ export function ReviewCenterView() {
   const reviewRun = useWikiStore((s) => s.reviewRun)
 
   const [activeDrawer, setActiveDrawer] = useState<ReviewCenterActiveDrawer>(null)
-  const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
-  const [wishEdges, setWishEdges] = useState<WishDriveEdgeProjection[] | null>(null)
+  const [craftTab, setCraftTab] = useState<CraftTab>("thrill-dashboard")
   const craftTriggerRef = useRef<HTMLButtonElement | null>(null)
   const lastDrawerRef = useRef<ReviewCenterActiveDrawer>(null)
 
   const sixDimScores = useMemo(
     () => deriveSixDimScores(reviewRun?.dimensionResults),
     [reviewRun?.dimensionResults],
-  )
-
-  useEffect(() => {
-    if (activeDrawer !== "craft" || craftTab !== "wish-drive" || wishEdges !== null || !projectPath) return
-    let cancelled = false
-    void queryCanonBatch(projectPath, [{ edge_kinds: ["motivation", "arc"] }]).then(
-      (res) => {
-        if (cancelled) return
-        setWishEdges(
-          (res.results[0] ?? []).map((e) => ({
-            edge_kind: String(e.edge_kind),
-            predicate: String(e.predicate ?? ""),
-            target_id: String(e.target_id ?? ""),
-          })),
-        )
-      },
-      () => {
-        if (!cancelled) setWishEdges([])
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [activeDrawer, craftTab, wishEdges, projectPath])
-
-  const wishProfile = useMemo(
-    () => (wishEdges === null ? null : projectWishDriveProfile(wishEdges)),
-    [wishEdges],
   )
 
   const handleToggleDrawer = useCallback((drawer: Exclude<ReviewCenterActiveDrawer, null>) => {
@@ -263,7 +210,6 @@ export function ReviewCenterView() {
         craftTab={craftTab}
         projectPath={projectPath}
         sixDimScores={sixDimScores}
-        wishProfile={wishProfile}
         onCraftTabChange={setCraftTab}
         onCloseDrawer={handleCloseDrawer}
       />

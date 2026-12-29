@@ -157,7 +157,6 @@ const mocks = vi.hoisted(() => {
     chatState,
     outlineState,
     bookState,
-    plannedViews: new Set<string>(),
     capturedSplitters: new Map<string, CapturedSplitter>(),
     listDirectory: vi.fn<(path: string) => Promise<FileNode[]>>(async () => []),
     readFile: vi.fn<(path: string) => Promise<string>>(async () => ""),
@@ -289,14 +288,6 @@ vi.mock("@/lib/novel/memory", async (importOriginal) => {
   return {
     ...actual,
     loadForeshadowingTracker: () => mocks.loadForeshadowingTracker(),
-  }
-})
-
-vi.mock("./planned-views", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./planned-views")>()
-  return {
-    ...actual,
-    isPlannedView: (view: string) => mocks.plannedViews.has(view),
   }
 })
 
@@ -507,10 +498,6 @@ vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
   },
 }))
 
-vi.mock("@/components/novel/cover-prompt-workbench", () => ({
-  CoverPromptWorkbench: () => <div data-testid="stub-cover-prompt-workbench" />,
-}))
-
 vi.mock("@/components/export/PdfExportDialog", () => ({
   PdfExportDialog: () => <div data-testid="stub-pdf-export-dialog" />,
 }))
@@ -689,7 +676,6 @@ function createControllableMatchMedia(initial: { mobile: boolean; tablet: boolea
 
 function resetMocks() {
   vi.clearAllMocks()
-  mocks.plannedViews.clear()
   mocks.capturedSplitters.clear()
   mocks.capturedDraftDockProps = {}
   mocks.capturedIngestFileTree = undefined
@@ -1037,18 +1023,16 @@ describe("AppLayout wave2 uncovered branches", () => {
 })
 
 describe("WorkbenchView wave2 uncovered branches", () => {
-  it("loads project metrics, renders planned cards, asset chips, rhythm chapter open (success & failure), and mode tabs", async () => {
-    mocks.plannedViews.add("canonEditor")
+  it("loads project metrics, asset chips, rhythm chapter open (success & failure), and mode tabs", async () => {
     mocks.readFile
       .mockResolvedValueOnce("# 第一章正文")
       .mockRejectedValueOnce(new Error("read failed"))
 
     render(<WorkbenchView />)
 
-    // Planned card renders disabled state and badge
-    const plannedBtn = document.querySelector('[data-workbench-card="canonEditor"]') as HTMLButtonElement
-    expect(plannedBtn.disabled).toBe(true)
-    expect(screen.getByText("wb.planned")).toBeTruthy()
+    // All module cards are live and enabled
+    const canonBtn = document.querySelector('[data-workbench-card="canonEditor"]') as HTMLButtonElement
+    expect(canonBtn.disabled).toBe(false)
 
     // Async metrics resolve -> asset chips appear in right rail
     await waitFor(() => {
@@ -1651,12 +1635,8 @@ describe("IconSidebar wave2 uncovered branches", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }))
     })
 
-    // CoverPromptWorkbench lazy dialog entry
-    const coverBtn = document.querySelector('[data-cover-workbench-entry="true"]') as HTMLButtonElement
-    fireEvent.click(coverBtn)
-    await waitFor(() => {
-      expect(screen.getByTestId("stub-cover-prompt-workbench")).toBeTruthy()
-    })
+    // CoverPromptWorkbench entry removed in Issue #154 P0
+    expect(document.querySelector('[data-cover-workbench-entry="true"]')).toBeNull()
   })
 })
 

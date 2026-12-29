@@ -118,8 +118,8 @@ function DoctorFindings({
                   onClick={() => onQuickHeal("backfill-legacy-facts")}
                 >
                   {healing === "backfill-legacy-facts"
-                    ? t("novel.doctor.backfillingLegacyFacts", { defaultValue: "回填中…" })
-                    : t("novel.doctor.backfillLegacyFacts", { defaultValue: "回填历史事实" })}
+                    ? t("novel.doctor.backfillingLegacyFacts")
+                    : t("novel.doctor.backfillLegacyFacts")}
                 </Button>
               ) : null}
             </li>
@@ -238,7 +238,6 @@ async function runDoctorHealAction(
     return t("novel.doctor.backfillLegacyFactsNote", {
       ok: String(r.ok),
       detail: r.detail,
-      defaultValue: `历史事实回填（${String(r.ok)}）：${r.detail}`,
     })
   }
   const r = await safeRunVectorReconcile(projectPath)

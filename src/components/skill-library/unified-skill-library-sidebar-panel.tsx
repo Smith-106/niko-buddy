@@ -7,11 +7,9 @@ import { Star } from "lucide-react"
 import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
-import { AgentCapabilityMatrixPanel } from "@/components/novel/agent-capability-matrix-panel"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { getAllDeAiSkills, loadDeAiSkillConfig, type DeAiSkill } from "@/lib/novel/de-ai"
 import { loadUserSkillConfig, resolveBuiltinWritingSkillDisplayName, SKILL_KIND_LABELS, type SkillKind, type UserSkill } from "@/lib/novel/skills"
-import { WRITING_PIPELINE_ROLES } from "@/lib/novel/tools"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 type UnifiedSkillCategory = "all" | SkillKind
@@ -216,9 +214,6 @@ export function UnifiedSkillLibrarySidebarPanel() {
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState<UnifiedSkillCategory>("all")
   const [loadError, setLoadError] = useState("")
-  // 技能库是否真的装载成功：失败/未完成时能力矩阵必须整段 N/A，
-  // 否则「空 entries」会被读成「没有任何角色需要技能」。
-  const [skillsLoaded, setSkillsLoaded] = useState(false)
   const [skillPage, setSkillPage] = useState(0)
   const SKILL_PAGE_SIZE = PAGINATION_PAGE_SIZE
 
@@ -232,13 +227,11 @@ export function UnifiedSkillLibrarySidebarPanel() {
           ...writingConfig.skills.map(writingSkillToEntry),
           ...getAllDeAiSkills(deAiConfig).map(deAiSkillToEntry),
         ])
-        setSkillsLoaded(true)
       })
       .catch((err) => {
         logger.warn("UnifiedSkillLibrary", "load unified skill configs failed", { error: toErrorMessage(err) })
         if (cancelled) return
         setEntries([])
-        setSkillsLoaded(false)
         setLoadError(i18n.t("components.skillLibrary.unifiedSidebar.loadFailed"))
       })
     return () => { cancelled = true }
@@ -265,19 +258,6 @@ export function UnifiedSkillLibrarySidebarPanel() {
   useEffect(() => {
     if (skillPage > skillPageCount - 1) setSkillPage(0)
   }, [skillPage, skillPageCount])
-
-  const capabilityInput = useMemo(
-    () => ({
-      skills: filteredEntries.map((entry) => ({
-        name: entry.name,
-        description: entry.description,
-        kinds: entry.kinds,
-      })),
-      roles: [...WRITING_PIPELINE_ROLES],
-      skillsLoaded,
-    }),
-    [filteredEntries, skillsLoaded],
-  )
 
   function handleSelectEntry(entry: UnifiedSkillEntry) {
     if (entry.type === "writing") {
@@ -316,14 +296,6 @@ export function UnifiedSkillLibrarySidebarPanel() {
       {loadError ? (
         <div className="border-b px-3 py-2 text-xs text-muted-foreground">{loadError}</div>
       ) : null}
-      <details className="shrink-0 border-b px-3 py-2" data-testid="unified-skill-capability">
-        <summary className="cursor-pointer text-xs text-muted-foreground">
-          {t("components.skillLibrary.unifiedSidebar.agentCapabilityMatrix")}
-        </summary>
-        <div className="mt-2">
-          <AgentCapabilityMatrixPanel input={capabilityInput} />
-        </div>
-      </details>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filteredEntries.length === 0 ? (
           <div className="rounded-md border border-dashed p-3 text-xs leading-5 text-muted-foreground">

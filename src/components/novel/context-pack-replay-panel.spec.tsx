@@ -80,10 +80,36 @@ describe("buildPackReplay (pure derivation)", () => {
 })
 
 describe("ContextPackReplayPanel (render + interaction)", () => {
-  it("renders empty data safely for null pack", () => {
+  it("renders empty data safely for null pack and starts collapsed by default", async () => {
+    const user = userEvent.setup()
     render(<ContextPackReplayPanel pack={null} />)
     expect(screen.getByTestId("context-pack-replay-panel")).toBeInTheDocument()
+    const disclosure = screen.getByTestId("context-pack-replay-disclosure")
+    const toggle = screen.getByTestId("context-pack-replay-toggle")
+    expect(disclosure).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await user.click(toggle)
+    expect(disclosure).toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByText(/无 ContextPack 数据/)).toBeInTheDocument()
+    await user.click(toggle)
+    expect(disclosure).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("supports defaultExpanded=true while defaulting to collapsed for populated pack", async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<ContextPackReplayPanel pack={pack()} />)
+    const disclosure = screen.getByTestId("context-pack-replay-disclosure")
+    const toggle = screen.getByTestId("context-pack-replay-toggle")
+    expect(disclosure).not.toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await user.click(toggle)
+    expect(disclosure).toHaveAttribute("open")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+
+    rerender(<ContextPackReplayPanel key="expanded" pack={pack()} defaultExpanded />)
+    expect(screen.getByTestId("context-pack-replay-disclosure")).toHaveAttribute("open")
   })
 
   it("renders source rows with selected/unselected badges", () => {

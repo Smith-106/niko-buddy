@@ -919,7 +919,7 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(30)
+    expect(payload.results).toHaveLength(28)
     const complexityRatchetCheck = payload.results.find((r) => r.name === "maintainability/complexity-ratchet")
     expect(complexityRatchetCheck?.ok).toBe(true)
     const licenseHeadersCheck = payload.results.find((r) => r.name === "legal/license-headers")

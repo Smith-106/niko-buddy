@@ -57,7 +57,6 @@ interface CapturedToolbarProps {
   onFormatWriting?: () => void
   onShowSnapshot?: () => void
   onShowCognition?: () => void
-  onShowPersona?: () => void
   onClosePreview?: () => void
   onTitleCommit?: () => void
   onTitleCancel?: () => void
@@ -507,7 +506,6 @@ describe("PreviewPanel complementary branch coverage", () => {
       tb?.onFormatWriting?.()
       tb?.onShowSnapshot?.()
       tb?.onShowCognition?.()
-      tb?.onShowPersona?.()
       tb?.onTitleCommit?.()
       tb?.onTitleCancel?.()
       tb?.onToggleSplitReference?.()

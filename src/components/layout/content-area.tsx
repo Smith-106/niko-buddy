@@ -5,8 +5,6 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { WritingWorkspace } from "./writing-workspace"
-import { PlannedView } from "./planned-view"
-import { isPlannedView } from "./planned-views"
 
 const SearchView = lazy(async () => {
   const mod = await import("@/components/search/search-view")
@@ -154,13 +152,10 @@ export function ContentArea() {
   const projectId = useWikiStore((s) => s.project?.id ?? "")
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const showWritingWorkspace = activeView === "wiki" || activeView === "trash"
-  const showPlannedView = !showWritingWorkspace && isPlannedView(activeView)
 
   const content = showWritingWorkspace
     ? <WritingWorkspace />
-    : showPlannedView
-      ? <PlannedView view={activeView} />
-      : renderCoreWorkspaceView(activeView, projectPath)
+    : renderCoreWorkspaceView(activeView, projectPath)
 
   // F1（Round-1 评估）：内容区单点 ErrorBoundary——任一视图渲染崩溃时只降级内容区，不白屏整个应用；key 随视图切换重置。
   return (

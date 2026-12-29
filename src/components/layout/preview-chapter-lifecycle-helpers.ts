@@ -556,9 +556,7 @@ export function useChapterLifecycleGuards(
     | "loadingGuardWaitersRef"
     | "saveTimerRef"
     | "setShowCognition"
-    | "setShowPersona"
     | "showCognition"
-    | "showPersona"
     | "writeOwnerRef"
   >,
   localRefs: Pick<ChapterLocalRefs, "selectedFileRef" | "fileContentRef" | "flushChapterRef">,
@@ -569,26 +567,20 @@ export function useChapterLifecycleGuards(
     loadingGuardWaitersRef,
     saveTimerRef,
     setShowCognition,
-    setShowPersona,
     showCognition,
-    showPersona,
     writeOwnerRef,
   } = params
 
   useEffect(() => {
-    if (!showCognition && !showPersona) return
+    if (!showCognition) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
       event.stopPropagation()
-      if (showPersona) {
-        setShowPersona(false)
-        return
-      }
       setShowCognition(false)
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [setShowCognition, setShowPersona, showCognition, showPersona])
+  }, [setShowCognition, showCognition])
 
   useEffect(() => {
     const adoptionStarts = adoptionStartsRef.current

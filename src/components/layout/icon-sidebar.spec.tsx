@@ -461,14 +461,11 @@ describe("IconSidebar", () => {
     ).toBe("2")
   })
 
-  it("底部工具入口：封面 Prompt 工作台弹窗可打开，无端口的翻译/同人死弹窗已下架（P1-02）", async () => {
+  it("底部工具入口：封面/翻译/同人死弹窗入口均已下架（Issue #154 P0）", () => {
     renderSidebar()
-    const entry = document.querySelector('[data-cover-workbench-entry="true"]') as HTMLButtonElement
-    expect(entry).toBeTruthy()
+    expect(document.querySelector('[data-cover-workbench-entry="true"]')).toBeNull()
     expect(document.querySelector('[data-translation-workbench-entry="true"]')).toBeNull()
     expect(document.querySelector('[data-fanfic-merge-entry="true"]')).toBeNull()
-    fireEvent.click(entry)
-    expect(await screen.findByText("novel.coverWorkbench.title")).toBeTruthy()
   })
 })
 

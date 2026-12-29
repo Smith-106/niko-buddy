@@ -281,7 +281,7 @@ export function extractTelemetryOutcomeAndGates(
   return { outcome: "pass", blockingGates: [] }
 }
 
-export async function recordBridgePipelineTelemetry(
+async function recordBridgePipelineTelemetry(
   payload: StateRequestPayload,
   response: StateResponse,
   deps: StateBridgeDeps,

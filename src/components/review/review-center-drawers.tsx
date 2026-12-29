@@ -6,13 +6,9 @@ import { useTranslation } from "react-i18next"
 import { X } from "lucide-react"
 import { readFile } from "@/commands/fs"
 import { useStudioTabs } from "@/components/ui/studio-tabs"
-import { ArcWorkbench } from "@/components/novel/craft/arc-workbench"
 import { ThrillDashboard } from "@/components/novel/craft/thrill-dashboard"
 import { StyleRadarPanel } from "@/components/novel/style-radar-panel"
-import { TechniquePanel } from "@/components/novel/craft/technique-panel"
-import { WishDrive, type WishDriveProfile } from "@/components/novel/wish-drive"
 import { EditorialReviewPanel } from "./editorial-review-panel"
-import { L9CalibrationReportPanel } from "./l9-calibration-report-panel"
 import {
   extractChapterNumber,
   findChapterFileByNumber,
@@ -27,21 +23,13 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import type { ReviewCenterActiveDrawer } from "./review-center-header"
 
 export type CraftTab =
-  | "arc-workbench"
   | "thrill-dashboard"
-  | "technique-panel"
-  | "wish-drive"
   | "style-radar"
-  | "l9-calibration"
   | "editorial-review"
 
 const CRAFT_TABS: Array<{ key: CraftTab; labelKey: string }> = [
-  { key: "arc-workbench", labelKey: "reviewCenter.craftTabs.arcWorkbench" },
   { key: "thrill-dashboard", labelKey: "reviewCenter.craftTabs.thrillDashboard" },
-  { key: "technique-panel", labelKey: "reviewCenter.craftTabs.techniquePanel" },
-  { key: "wish-drive", labelKey: "reviewCenter.craftTabs.wishDrive" },
   { key: "style-radar", labelKey: "reviewCenter.craftTabs.styleRadar" },
-  { key: "l9-calibration", labelKey: "reviewCenter.craftTabs.l9Calibration" },
   { key: "editorial-review", labelKey: "reviewCenter.craftTabs.editorialReview" },
 ]
 
@@ -102,7 +90,6 @@ export interface ReviewCenterDrawersProps {
   craftTab: CraftTab
   projectPath: string
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
-  wishProfile: WishDriveProfile | null
   previousContent?: string
   onPatchPlanCompiled?: (plan: unknown) => void
   onCraftTabChange: (tab: CraftTab) => void
@@ -113,7 +100,6 @@ function CraftDrawer({
   craftTab,
   projectPath,
   sixDimScores,
-  wishProfile,
   previousContent,
   onPatchPlanCompiled,
   onCraftTabChange,
@@ -122,7 +108,6 @@ function CraftDrawer({
   craftTab: CraftTab
   projectPath: string
   sixDimScores?: Partial<Record<SixReviewDimensionKey, number>>
-  wishProfile: WishDriveProfile | null
   previousContent?: string
   onPatchPlanCompiled?: (plan: unknown) => void
   onCraftTabChange: (tab: CraftTab) => void
@@ -170,7 +155,6 @@ function CraftDrawer({
         </button>
       </div>
       <div {...tabs.getTabPanelProps(craftTab)} className="min-h-0 flex-1">
-        {craftTab === "arc-workbench" && <ArcWorkbench />}
         {craftTab === "thrill-dashboard" && (
           <div className="flex h-full min-h-0 flex-col overflow-y-auto">
             {sixDimScores ? (
@@ -183,14 +167,11 @@ function CraftDrawer({
             </div>
           </div>
         )}
-        {craftTab === "technique-panel" && <TechniquePanel />}
-        {craftTab === "wish-drive" && <WishDrive profile={wishProfile} />}
         {craftTab === "style-radar" && (
           <StyleRadarPanel
             loader={() => (projectPath ? loadStyleRadarInput(projectPath) : Promise.resolve(null))}
           />
         )}
-        {craftTab === "l9-calibration" && <L9CalibrationReportPanel />}
         {craftTab === "editorial-review" && (
           <EditorialReviewDrawerTab
             projectPath={projectPath}
@@ -307,9 +288,9 @@ function EditorialReviewDrawerTab({
     if (!compiledPlan) return
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(JSON.stringify(compiledPlan, null, 2))
-      setCopyStatus("已复制施工单 JSON")
+      setCopyStatus(t("editorialReview.drawerCopiedPlan"))
     }
-  }, [compiledPlan])
+  }, [compiledPlan, t])
 
   if (!projectPath || !selectedReviewFilePath) {
     return (
@@ -325,7 +306,7 @@ function EditorialReviewDrawerTab({
         className="flex h-full items-center justify-center p-4 text-center text-xs text-muted-foreground"
         data-testid="editorial-drawer-no-chapter"
       >
-        当前选中文件「{fileName}」未识别到有效章号，已跳过主编终审挂载。
+        {t("editorialReview.drawerNoChapter", { fileName })}
       </div>
     )
   }
@@ -341,7 +322,12 @@ function EditorialReviewDrawerTab({
     )
   }
 
-  const resolvedPreviousContent = propPreviousContent ?? autoPreviousContent
+  const planStatusLabel = compiledPlan?.readyForDraftPatch
+    ? t("editorialReview.drawerPlanReady")
+    : t("editorialReview.drawerPlanNeedsReview")
+  const planSummaryText = compiledPlan
+    ? t("editorialReview.drawerPlanSummary", { chapterNumber: compiledPlan.chapterNumber, count: compiledPlan.edits.length, status: planStatusLabel })
+    : ""
 
   return (
     <div className="h-full space-y-3 overflow-y-auto p-3">
@@ -351,7 +337,7 @@ function EditorialReviewDrawerTab({
         chapterNumber={chapterNumber}
         chapterTitle={fileName.replace(/\.md$/i, "")}
         content={content}
-        previousContent={resolvedPreviousContent}
+        previousContent={propPreviousContent ?? autoPreviousContent}
         onPatchPlanCompiled={handlePatchPlanCompiled}
       />
       {compiledPlan && (
@@ -359,10 +345,7 @@ function EditorialReviewDrawerTab({
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs"
           data-testid="editorial-drawer-patch-actions"
         >
-          <span>
-            已生成第 {compiledPlan.chapterNumber} 章施工单（{compiledPlan.edits.length} 条替换，
-            {compiledPlan.readyForDraftPatch ? "可直接交由 draft.patch 执行" : "含未命中或超限项需先复核"}）
-          </span>
+          <span>{planSummaryText}</span>
           <div className="flex items-center gap-2">
             {copyStatus && <span data-testid="editorial-drawer-copy-status">{copyStatus}</span>}
             <button
@@ -371,7 +354,7 @@ function EditorialReviewDrawerTab({
               onClick={() => void handleCopyCompiledPlan()}
               data-testid="editorial-drawer-copy-plan-btn"
             >
-              复制施工单 JSON
+              {t("editorialReview.drawerCopyPlanBtn")}
             </button>
           </div>
         </div>
@@ -385,7 +368,6 @@ export function ReviewCenterDrawers({
   craftTab,
   projectPath,
   sixDimScores,
-  wishProfile,
   previousContent,
   onPatchPlanCompiled,
   onCraftTabChange,
@@ -410,7 +392,6 @@ export function ReviewCenterDrawers({
         craftTab={craftTab}
         projectPath={projectPath}
         sixDimScores={sixDimScores}
-        wishProfile={wishProfile}
         previousContent={previousContent}
         onPatchPlanCompiled={onPatchPlanCompiled}
         onCraftTabChange={onCraftTabChange}

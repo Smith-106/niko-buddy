@@ -119,9 +119,7 @@ function makeParams(
     setSaveStatus: vi.fn(),
     setSelectionTransformOpen: vi.fn(),
     setShowCognition: vi.fn(),
-    setShowPersona: vi.fn(),
     showCognition: false,
-    showPersona: false,
     t: fakeT,
     tRef: { current: fakeT },
     writeCoordinator: coordinator,
@@ -429,7 +427,6 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
     const params = makeParams(coordinator, {
       selectedFile: path,
       showCognition: true,
-      showPersona: true,
     })
 
     const { result, rerender, unmount } = renderHook(
@@ -440,12 +437,7 @@ describe("usePreviewChapterLifecycle branch coverage", () => {
       expect(params.setLoadedFilePath).toHaveBeenCalledWith(path)
     })
 
-    // Esc key closes persona then cognition
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
-    })
-    expect(params.setShowPersona).toHaveBeenCalledWith(false)
-    rerender(makeParams(coordinator, { selectedFile: path, showPersona: false, showCognition: true, setShowCognition: params.setShowCognition, setShowPersona: params.setShowPersona }))
+    // Esc key closes cognition
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     })

@@ -447,7 +447,6 @@ describe("Wave E UX / Editor / IME Hardening Regressions", () => {
       const [, setDeAiProcessing] = useState(false)
       const [, setSelectionTransformOpen] = useState(false)
       const [, setShowCognition] = useState(false)
-      const [, setShowPersona] = useState(false)
       const [, setRecoveryReloadToken] = useState(0)
       const adoptionLeaseRef = useRef(null)
       const adoptionRefreshTokenRef = useRef(0)
@@ -502,9 +501,7 @@ describe("Wave E UX / Editor / IME Hardening Regressions", () => {
         setSaveStatus,
         setSelectionTransformOpen,
         setShowCognition,
-        setShowPersona,
         showCognition: false,
-        showPersona: false,
         t: stableT,
         tRef,
         writeCoordinator: coord,

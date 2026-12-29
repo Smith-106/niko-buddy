@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** 风格/节奏雷达面板：SVG 多边形来自投影、无正文不画、目标风格与目标节奏分栏、暂无声明三条。 */
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { StyleRadarPanel } from "./style-radar-panel"
 import { projectStyleRadar } from "@/lib/novel/de-ai"
@@ -22,6 +22,33 @@ const SAMPLE = [
 ].join("\n\n")
 
 afterEach(cleanup)
+
+describe("Issue #154 非门控默认折叠行为", () => {
+  it("默认折叠并展示非门控徽章与均分摘要，点击展开与收起主面板及二级说明", () => {
+    render(<StyleRadarPanel projection={projectStyleRadar({ text: SAMPLE })} />)
+    const disclosure = screen.getByTestId("style-radar-disclosure") as HTMLDetailsElement
+    const toggle = screen.getByTestId("style-radar-toggle")
+    expect(disclosure.open).toBe(false)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.getByTestId("style-radar-non-gating-badge")).toBeTruthy()
+
+    fireEvent.click(toggle)
+    expect(disclosure.open).toBe(true)
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+
+    const metaDisclosure = screen.getByTestId("style-radar-meta-disclosure") as HTMLDetailsElement
+    const metaToggle = screen.getByTestId("style-radar-meta-toggle")
+    expect(metaDisclosure.open).toBe(false)
+    expect(metaToggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(metaToggle)
+    expect(metaDisclosure.open).toBe(true)
+    expect(metaToggle.getAttribute("aria-expanded")).toBe("true")
+
+    fireEvent.click(toggle)
+    expect(disclosure.open).toBe(false)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+  })
+})
 
 describe("有正文：画雷达", () => {
   it("svg 与 polygon 都在，且 polygon points 非空、不是全零（不画 0 分雷达）", () => {

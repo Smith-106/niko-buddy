@@ -15,7 +15,7 @@
 
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Radar } from "lucide-react"
+import { ChevronRight, Radar } from "lucide-react"
 
 import { toErrorMessage } from "@/lib/utils"
 import { projectStyleRadar, radarPoints, toPointsAttr, type StyleRadarInput, type StyleRadarProjection } from "@/lib/novel/de-ai"
@@ -31,6 +31,8 @@ export interface StyleRadarPanelProps {
   readonly input?: StyleRadarInput
   /** 注入装载器；缺省不读盘（面板为纯展示，读盘由外层注入）。 */
   readonly loader?: () => Promise<StyleRadarInput | null>
+  /** 默认折叠状态（低频非门控诊断卡默认收起，点击展开）。 */
+  readonly defaultExpanded?: boolean
 }
 
 /**
@@ -179,8 +181,76 @@ function StyleRadarTargetCards({
   )
 }
 
-export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelProps) {
+function StyleRadarSecondaryMeta({
+  resolved,
+}: {
+  resolved: StyleRadarProjection
+}) {
   const { t } = useTranslation()
+  const [metaExpanded, setMetaExpanded] = useState(false)
+  return (
+    <details
+      open={metaExpanded}
+      data-testid="style-radar-meta-disclosure"
+      className="rounded-lg border border-border/60 bg-background/50"
+    >
+      <summary
+        data-testid="style-radar-meta-toggle"
+        aria-expanded={metaExpanded}
+        onClick={(e) => {
+          e.preventDefault()
+          setMetaExpanded((prev) => !prev)
+        }}
+        className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+      >
+        <ChevronRight
+          className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${metaExpanded ? "rotate-90" : ""}`}
+          aria-hidden="true"
+        />
+        <span>{t("components.novelE.styleRadarPanel.detailsToggle")}</span>
+      </summary>
+      <div className="space-y-2.5 border-t border-border/50 p-3">
+        <StyleRadarTargetCards target={resolved.target} targetStyleText={resolved.targetStyleText} />
+
+        <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-na">
+          <li className="font-medium text-foreground">
+            {t("components.novelE.styleRadarPanel.notApplicableHeading")}
+          </li>
+          {resolved.notApplicable.map((item) => (
+            <li key={item.id} data-testid={`style-radar-na-${item.id}`}>
+              {t("components.novelE.styleRadarPanel.labelValuePair", {
+                label: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.label`, {
+                  defaultValue: item.label,
+                }),
+                value: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.reason`, {
+                  defaultValue: item.reason,
+                }),
+              })}
+            </li>
+          ))}
+        </ul>
+
+        {resolved.missingSources.length > 0 ? (
+          <ul className="space-y-0.5 text-xs text-warning-foreground" data-testid="style-radar-missing">
+            {resolved.missingSources.map((line, index) => {
+              const key = resolved.missingSourceKeys?.[index]
+              return <li key={line}>{key ? t(key, { defaultValue: line }) : line}</li>
+            })}
+          </ul>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
+export function StyleRadarPanel({
+  projection,
+  input,
+  loader,
+  defaultExpanded = false,
+}: StyleRadarPanelProps) {
+  const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [loaded, setLoaded] = useState<StyleRadarInput | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
 
@@ -212,103 +282,110 @@ export function StyleRadarPanel({ projection, input, loader }: StyleRadarPanelPr
   const unavailable = t("components.novelE.styleRadarPanel.unavailable")
 
   return (
-    <section data-testid="style-radar-panel" className="editorial-paper-sheet space-y-3 p-4">
-      <header className="space-y-1 border-b border-border/60 pb-2.5">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
-          {t("components.novelE.styleRadarPanel.panelTitle")}
-        </h3>
-        <p className="text-xs text-muted-foreground" data-testid="style-radar-scope">
-          {t("components.novelE.styleRadarPanel.scopePrefix")}
-          <strong className="font-medium text-foreground">
-            {t("components.novelE.styleRadarPanel.scopeProxyBold")}
-          </strong>
-          {t("components.novelE.styleRadarPanel.scopeMiddle")}
-          <strong className="font-medium text-foreground">
-            {t("components.novelE.styleRadarPanel.scopeScaleBold")}
-          </strong>
-          {t("components.novelE.styleRadarPanel.scopeSuffix")}
-        </p>
-      </header>
-
-      {errorDetail ? (
-        <p className="text-xs text-warning-foreground" data-testid="style-radar-error">
-          {t("components.novelE.styleRadarPanel.loadFailed", { error: errorDetail })}
-        </p>
-      ) : null}
-
-      {drawable ? (
-        <div className="flex flex-wrap items-center gap-5">
-          <div className="rounded-xl border border-border/60 bg-background/60 p-2">
-            <StyleRadarChart
-              axes={resolved.axes}
-              plottedAxes={plottedAxes}
-              plottedIndexes={plottedIndexes}
-              polygon={polygon}
+    <section data-testid="style-radar-panel" className="editorial-paper-sheet">
+      <details
+        open={expanded}
+        data-testid="style-radar-disclosure"
+        className="group"
+      >
+        <summary
+          data-testid="style-radar-toggle"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.preventDefault()
+            setExpanded((prev) => !prev)
+          }}
+          className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
+              aria-hidden="true"
             />
-          </div>
+            <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
+            {t("components.novelE.styleRadarPanel.panelTitle")}
+          </span>
+          <span className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span
+              data-testid="style-radar-non-gating-badge"
+              className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground"
+            >
+              {t("components.novelE.styleRadarPanel.nonGatingBadge")}
+            </span>
+            <span className="rounded-full bg-primary/10 px-2 py-0.5 tabular-nums font-medium text-primary">
+              {resolved.overall !== null
+                ? t("components.novelE.styleRadarPanel.collapsedSummary", { score: resolved.overall.toFixed(1) })
+                : t("components.novelE.styleRadarPanel.collapsedEmptyBadge")}
+            </span>
+          </span>
+        </summary>
 
-          <ul className="grid min-w-[240px] flex-1 grid-cols-1 gap-x-4 gap-y-2 text-xs text-muted-foreground sm:grid-cols-2" data-testid="style-radar-axes">
-            {resolved.axes.map((axis) => (
-              <li key={axis.key} data-testid={`style-radar-axis-${axis.key}`} className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span>
-                    {t("components.novelE.styleRadarPanel.axisLabelPrefix", {
-                      label: t(`components.novelFinal.runtimeLabels.styleRadar.axes.${axis.key}`, {
-                        defaultValue: axis.label,
-                      }),
-                    })}
-                    <b className="tabular-nums text-foreground">{axis.value === null ? unavailable : axis.value.toFixed(1)}</b>
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/65">
-                  <div
-                    className="h-full rounded-full bg-success/80"
-                    style={{ width: `${axis.value === null ? 0 : Math.max(4, Math.min(100, Math.round(axis.value)))}%` }}
-                  />
-                </div>
-              </li>
-            ))}
-            <li className="border-t border-border/60 pt-2 sm:col-span-2">
-              {t("components.novelE.styleRadarPanel.mechanicalAverageLabel")}
-              <b className="tabular-nums text-foreground">{resolved.overall === null ? unavailable : resolved.overall.toFixed(1)}</b>
-            </li>
-          </ul>
+        <div data-testid="style-radar-body" className="space-y-3 border-t border-border/60 p-4 pt-3">
+          <p className="text-xs text-muted-foreground" data-testid="style-radar-scope">
+            {t("components.novelE.styleRadarPanel.scopePrefix")}
+            <strong className="font-medium text-foreground">
+              {t("components.novelE.styleRadarPanel.scopeProxyBold")}
+            </strong>
+            {t("components.novelE.styleRadarPanel.scopeMiddle")}
+            <strong className="font-medium text-foreground">
+              {t("components.novelE.styleRadarPanel.scopeScaleBold")}
+            </strong>
+            {t("components.novelE.styleRadarPanel.scopeSuffix")}
+          </p>
+
+          {errorDetail ? (
+            <p className="text-xs text-warning-foreground" data-testid="style-radar-error">
+              {t("components.novelE.styleRadarPanel.loadFailed", { error: errorDetail })}
+            </p>
+          ) : null}
+
+          {drawable ? (
+            <div className="flex flex-wrap items-center gap-5">
+              <div className="rounded-xl border border-border/60 bg-background/60 p-2">
+                <StyleRadarChart
+                  axes={resolved.axes}
+                  plottedAxes={plottedAxes}
+                  plottedIndexes={plottedIndexes}
+                  polygon={polygon}
+                />
+              </div>
+
+              <ul className="grid min-w-[240px] flex-1 grid-cols-1 gap-x-4 gap-y-2 text-xs text-muted-foreground sm:grid-cols-2" data-testid="style-radar-axes">
+                {resolved.axes.map((axis) => (
+                  <li key={axis.key} data-testid={`style-radar-axis-${axis.key}`} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        {t("components.novelE.styleRadarPanel.axisLabelPrefix", {
+                          label: t(`components.novelFinal.runtimeLabels.styleRadar.axes.${axis.key}`, {
+                            defaultValue: axis.label,
+                          }),
+                        })}
+                        <b className="tabular-nums text-foreground">{axis.value === null ? unavailable : axis.value.toFixed(1)}</b>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/65">
+                      <div
+                        className="h-full rounded-full bg-success/80"
+                        style={{ width: `${axis.value === null ? 0 : Math.max(4, Math.min(100, Math.round(axis.value)))}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+                <li className="border-t border-border/60 pt-2 sm:col-span-2">
+                  {t("components.novelE.styleRadarPanel.mechanicalAverageLabel")}
+                  <b className="tabular-nums text-foreground">{resolved.overall === null ? unavailable : resolved.overall.toFixed(1)}</b>
+                </li>
+              </ul>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground" data-testid="style-radar-empty">
+              {t("components.novelE.styleRadarPanel.emptyChart")}
+            </p>
+          )}
+
+          <StyleRadarSecondaryMeta resolved={resolved} />
         </div>
-      ) : (
-        <p className="text-xs text-muted-foreground" data-testid="style-radar-empty">
-          {t("components.novelE.styleRadarPanel.emptyChart")}
-        </p>
-      )}
-
-      <StyleRadarTargetCards target={resolved.target} targetStyleText={resolved.targetStyleText} />
-
-      <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="style-radar-na">
-        <li className="font-medium text-foreground">
-          {t("components.novelE.styleRadarPanel.notApplicableHeading")}
-        </li>
-        {resolved.notApplicable.map((item) => (
-          <li key={item.id} data-testid={`style-radar-na-${item.id}`}>
-            {t("components.novelE.styleRadarPanel.labelValuePair", {
-              label: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.label`, {
-                defaultValue: item.label,
-              }),
-              value: t(`components.novelFinal.runtimeLabels.styleRadar.notApplicable.${item.id}.reason`, {
-                defaultValue: item.reason,
-              }),
-            })}
-          </li>
-        ))}
-      </ul>
-
-      {resolved.missingSources.length > 0 ? (
-        <ul className="space-y-0.5 text-xs text-warning-foreground" data-testid="style-radar-missing">
-          {resolved.missingSources.map((line, index) => {
-            const key = resolved.missingSourceKeys?.[index]
-            return <li key={line}>{key ? t(key, { defaultValue: line }) : line}</li>
-          })}
-        </ul>
-      ) : null}
+      </details>
     </section>
   )
 }

@@ -206,23 +206,62 @@ export function NovelDecimalField({
   )
 }
 
+/** 高级/低频设置折叠区：默认收起，支持受控展开/收起与 aria-expanded，summary 可聚焦且具可见焦点环。 */
+export function NovelAdvancedDetails({
+  testId,
+  title,
+  hint,
+  badge,
+  defaultOpen = false,
+  children,
+}: {
+  testId: string
+  title: string
+  hint?: string
+  badge?: ReactNode
+  defaultOpen?: boolean
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <details open={open} className="group rounded-md border" data-testid={testId}>
+      <summary
+        data-testid={`${testId}-toggle`}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.preventDefault()
+          setOpen((prev) => !prev)
+        }}
+        className="flex min-h-9 cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+      >
+        <span className="flex flex-wrap items-center gap-1.5">
+          <ChevronRight
+            className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+            aria-hidden="true"
+          />
+          <span>{title}</span>
+          {hint ? (
+            <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+          ) : null}
+        </span>
+        {badge ? <span className="shrink-0">{badge}</span> : null}
+      </summary>
+      <div className="space-y-3 border-t p-3">{children}</div>
+    </details>
+  )
+}
+
 /** 实验性选项折叠区：默认收起，summary 可聚焦，有可见焦点环。 */
 export function NovelExperimentalDetails({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   return (
-    <details className="group rounded-md border" data-testid="novel-experimental-details">
-      <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <ChevronRight
-          className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none"
-          aria-hidden="true"
-        />
-        {t("novel.settings.experimentalOptions")}
-        <span className="text-xs font-normal text-muted-foreground">
-          {t("novel.settings.experimentalOptionsHint")}
-        </span>
-      </summary>
-      <div className="space-y-3 border-t p-3">{children}</div>
-    </details>
+    <NovelAdvancedDetails
+      testId="novel-experimental-details"
+      title={t("novel.settings.experimentalOptions")}
+      hint={t("novel.settings.experimentalOptionsHint")}
+    >
+      {children}
+    </NovelAdvancedDetails>
   )
 }
 

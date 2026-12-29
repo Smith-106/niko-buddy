@@ -170,7 +170,6 @@ vi.mock("@/components/editor/wiki-editor", () => ({ WikiEditor: (p: any) => <div
 vi.mock("@/components/editor/wiki-reader", () => ({ WikiReader: () => <div /> }))
 vi.mock("@/components/editor/file-preview", () => ({ FilePreview: () => <div /> }))
 vi.mock("@/components/novel/cognition-panel", () => ({ CognitionPanel: () => <div /> }))
-vi.mock("@/components/novel/persona-critique-panel", () => ({ PersonaCritiquePanel: () => <div /> }))
 vi.mock("@/components/novel/de-ai-preview-dialog", () => ({ DeAiPreviewDialog: (p: any) => <div data-testid="deai" data-open={String(p.open)} /> }))
 vi.mock("@/components/novel/text-transform-preview-dialog", () => ({ TextTransformPreviewDialog: (p: any) => <div data-testid="tt" data-open={String(p.open)} /> }))
 vi.mock("@/components/novel/snapshot-viewer", () => ({ SnapshotViewer: () => <div /> }))

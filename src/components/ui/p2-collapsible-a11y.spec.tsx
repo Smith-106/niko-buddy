@@ -13,7 +13,6 @@ const ROOT = resolve(import.meta.dirname, "../../..")
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), "utf8")
 
 const SWEPT = [
-  "src/components/novel/craft/technique-panel.tsx",
   "src/components/graph/mindmap-views.tsx",
   "src/components/project/create-project-llm-service-section.tsx",
   "src/components/novel/director-view.tsx",

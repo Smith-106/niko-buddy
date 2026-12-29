@@ -135,6 +135,7 @@ function TtsActiveSentenceBanner({
   total: number
   onAnchorSentence?: (sentence: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div
       className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs"
@@ -155,7 +156,7 @@ function TtsActiveSentenceBanner({
           onClick={() => onAnchorSentence(sentence)}
           data-testid="tts-anchor-annotate-btn"
         >
-          一键打锚点批注
+          {t("editorialReview.ttsAnchorAnnotateBtn")}
         </button>
       )}
     </div>
@@ -591,7 +592,7 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
             className="rounded border px-1.5 py-0.5 text-[11px]"
             data-testid="patch-plan-ready-badge"
           >
-            {plan.readyForDraftPatch ? "readyForDraftPatch" : "需人工复核"}
+            {plan.readyForDraftPatch ? "readyForDraftPatch" : t("editorialReview.patchPlanManualReview")}
           </span>
           <button
             type="button"
@@ -599,7 +600,7 @@ function PatchPlanPreviewCard({ plan }: { plan: CompiledEditorialPatchPlan }) {
             onClick={() => void handleCopyJson()}
             data-testid="patch-plan-copy-btn"
           >
-            {copied ? "已复制" : "复制 JSON"}
+            {copied ? t("editorialReview.patchPlanCopied") : t("editorialReview.patchPlanCopyJson")}
           </button>
         </div>
       </div>

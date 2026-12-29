@@ -68,7 +68,6 @@ function makeProps(overrides: Partial<ChapterToolbarHeaderProps> = {}): ChapterT
     onShowSnapshot: vi.fn(),
     novelMode: false,
     onShowCognition: vi.fn(),
-    onShowPersona: vi.fn(),
     onClosePreview: vi.fn(),
     onTitleFocus: vi.fn(),
     onTitleChange: vi.fn(),
@@ -298,7 +297,6 @@ describe("ChapterToolbarHeader — 展开态三槽位收敛与 Base UI 更多弹
     expect(screen.getByText("novel.chapter.reingestButton")).toBeInTheDocument()
     expect(screen.getByText("preview.deAiIngested")).toBeInTheDocument()
     expect(screen.getByText("novel.cognition.title")).toBeInTheDocument()
-    expect(screen.getByText("novel.persona.title")).toBeInTheDocument()
 
     // 展开态无任何次级操作时隐藏更多按钮 + chapterHeader 为 null
     rerender(

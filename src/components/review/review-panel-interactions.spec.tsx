@@ -19,7 +19,6 @@ import type { ReviewRewriteEdit } from "@/lib/review-rewrite-plan"
 import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
 import type { LlmConfig, ReviewRunState } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
-import type { WishDriveProfile } from "@/components/novel/wish-drive"
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -208,7 +207,6 @@ const mocks = vi.hoisted(() => {
     formatMeasurementFingerprintSummary: vi.fn(() => "fp:v1:abc123"),
     loadStyleRadarInput: vi.fn(async () => null),
     lastFindingCompareProps: null as Record<string, unknown> | null,
-    lastWishProfile: null as WishDriveProfile | null,
   }
 })
 
@@ -411,18 +409,10 @@ vi.mock("@/components/dashboard/dashboard-view", () => ({
 vi.mock("@/components/novel/book-optimization-panel", () => ({
   BookOptimizationPanel: () => <div data-testid="mock-book-opt" />,
 }))
-vi.mock("@/components/novel/craft/arc-workbench", () => ({ ArcWorkbench: () => <div data-testid="mock-arc" /> }))
 vi.mock("@/components/novel/craft/thrill-dashboard", () => ({ ThrillDashboard: () => <div data-testid="mock-thrill" /> }))
-vi.mock("@/components/novel/craft/technique-panel", () => ({ TechniquePanel: () => <div data-testid="mock-technique" /> }))
 vi.mock("@/components/novel/style-radar-panel", () => ({ StyleRadarPanel: () => <div data-testid="mock-style-radar" /> }))
 vi.mock("@/components/novel/craft/thrill-echarts", () => ({
   SixDimRadarChart: () => <div data-testid="mock-six-dim-radar" />,
-}))
-vi.mock("@/components/novel/wish-drive", () => ({
-  WishDrive: ({ profile }: { profile: WishDriveProfile | null }) => {
-    mocks.lastWishProfile = profile
-    return <div data-testid="mock-wish-drive" data-has-profile={String(Boolean(profile))} />
-  },
 }))
 
 vi.mock("@/components/ui/dialog", () => ({
@@ -481,7 +471,6 @@ import {
 import {
   ReviewCenterView,
   deriveSixDimScores,
-  projectWishDriveProfile,
 } from "./review-center-view"
 import { useReviewRewrite } from "./use-review-rewrite"
 import { useFindingRewriteController } from "./use-finding-rewrite-controller"
@@ -543,7 +532,6 @@ function resetMocks(): void {
 
   mocks.isNarrowViewport = false
   mocks.lastFindingCompareProps = null
-  mocks.lastWishProfile = null
   mocks.requestSidebarExpand.mockReset()
   mocks.requestConfirm.mockReset().mockResolvedValue(true)
   mocks.hasUsableLlm.mockReset().mockReturnValue(true)
@@ -984,7 +972,7 @@ describe("review-section-panels", () => {
 // ── 2. review-center-view ───────────────────────────────────────────────────────
 
 describe("review-center-view", () => {
-  it("纯函数 deriveSixDimScores 与 projectWishDriveProfile 覆盖全部边界分支", () => {
+  it("纯函数 deriveSixDimScores 覆盖全部边界分支", () => {
     expect(deriveSixDimScores(null)).toBeUndefined()
     expect(deriveSixDimScores(undefined)).toBeUndefined()
     expect(
@@ -998,34 +986,9 @@ describe("review-center-view", () => {
         pacing: { score: Number.POSITIVE_INFINITY, status: "pass", issues: [] } as unknown as DimensionReviewResult,
       }),
     ).toEqual({ consistency: 9.1 })
-
-    expect(projectWishDriveProfile([])).toBeNull()
-    expect(projectWishDriveProfile([{ edge_kind: "other", predicate: "x", target_id: "y" }])).toBeNull()
-    expect(
-      projectWishDriveProfile([
-        { edge_kind: "motivation", predicate: "复仇。细节", target_id: "t1" },
-        { edge_kind: "motivation", predicate: "   ", target_id: "t1" },
-        { edge_kind: "arc", predicate: "invalid_stage", target_id: "" },
-      ]),
-    ).toEqual({
-      entityId: "canon:protagonist",
-      wish: ["复仇"],
-      motive: ["t1"],
-      wmaAction: [],
-      arcStage: null,
-    })
-    expect(
-      projectWishDriveProfile([{ edge_kind: "arc", predicate: "climax", target_id: "" }]),
-    ).toEqual({
-      entityId: "canon:protagonist",
-      wish: undefined,
-      motive: undefined,
-      wmaAction: [],
-      arcStage: "climax",
-    })
   })
 
-  it("所有路由分支、雷达卡片、窄屏侧栏展开、抽屉切换/关闭与 wish-drive 查询全覆盖", async () => {
+  it("所有路由分支、雷达卡片、窄屏侧栏展开、抽屉切换与关闭全覆盖", async () => {
     // 1) DashboardView（带六维雷达）+ ReviewStartButton 全状态
     mocks.wikiState.selectedReviewDimension = null
     mocks.wikiState.reviewRun = {
@@ -1115,13 +1078,11 @@ describe("review-center-view", () => {
     rerender(<ReviewCenterView />)
     expect(screen.getAllByText("reviewCenter.dimension.consistency").length).toBeGreaterThan(0)
 
-    // 3) 抽屉开关：craft（wish-drive 查询成功 + 关闭回焦）
-    mocks.queryCanonBatch.mockResolvedValueOnce({
-      results: [[{ edge_kind: "motivation", predicate: "守护家园。", target_id: "home" }]],
-    })
+    // 3) 抽屉开关：craft（tab 切换 + 关闭回焦）
     fireEvent.click(screen.getByTestId("review-center-summary-craft"))
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]')!)
-    await waitFor(() => expect(screen.getByTestId("mock-wish-drive")).toHaveAttribute("data-has-profile", "true"))
+    await waitFor(() => expect(screen.getByTestId("mock-thrill")).toBeInTheDocument())
+    fireEvent.click(document.querySelector('[data-craft-tab="style-radar"]')!)
+    await waitFor(() => expect(screen.getByTestId("mock-style-radar")).toBeInTheDocument())
     fireEvent.click(document.querySelector('[data-craft-close="true"]')!)
     expect(document.querySelector('[data-craft-panel="true"]')).toBeNull()
     // 再次切换同抽屉关闭
@@ -1129,24 +1090,6 @@ describe("review-center-view", () => {
     fireEvent.click(screen.getByTestId("review-center-summary-craft"))
     expect(document.querySelector('[data-craft-panel="true"]')).toBeNull()
     unmount()
-
-    // 4) wish-drive 查询失败降级为空列表 & 卸载取消
-    mocks.wikiState.selectedReviewDimension = null
-    mocks.queryCanonBatch.mockRejectedValueOnce(new Error("canon fail"))
-    const vFail = render(<ReviewCenterView />)
-    fireEvent.click(screen.getByTestId("review-center-summary-craft"))
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]')!)
-    await waitFor(() => expect(mocks.queryCanonBatch).toHaveBeenCalled())
-    vFail.unmount()
-
-    const canonDef = createDeferred<{ results: Array<Array<{ edge_kind: string; predicate?: string; target_id?: string }>> }>()
-    mocks.queryCanonBatch.mockReturnValueOnce(canonDef.promise)
-    const vCancel = render(<ReviewCenterView />)
-    fireEvent.click(screen.getByTestId("review-center-summary-craft"))
-    fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]')!)
-    vCancel.unmount()
-    canonDef.resolve({ results: [[]] })
-    await Promise.resolve()
   })
 })
 

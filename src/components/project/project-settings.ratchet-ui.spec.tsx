@@ -24,7 +24,6 @@ const mocks = vi.hoisted(() => ({
   loadAntiAiTelemetryConsent: vi.fn(async () => false),
   saveAntiAiTelemetryConsent: vi.fn(async () => {}),
   applyAntiAiTelemetryConsentOnProjectOpen: vi.fn(async () => {}),
-  runKbShadowArmsIfConsented: vi.fn(async () => ({ written: 0, failed: 0, skipped: true })),
 }))
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -52,14 +51,6 @@ vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
     loadAntiAiTelemetryConsent: mocks.loadAntiAiTelemetryConsent,
     saveAntiAiTelemetryConsent: mocks.saveAntiAiTelemetryConsent,
     applyAntiAiTelemetryConsentOnProjectOpen: mocks.applyAntiAiTelemetryConsentOnProjectOpen,
-  }
-})
-
-vi.mock("@/lib/novel/memory", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
-  return {
-    ...actual,
-    runKbShadowArmsIfConsented: mocks.runKbShadowArmsIfConsented,
   }
 })
 

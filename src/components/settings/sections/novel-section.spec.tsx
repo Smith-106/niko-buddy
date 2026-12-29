@@ -55,11 +55,6 @@ const mocks = vi.hoisted(() => {
     loadAntiAiTelemetryConsent: vi.fn(async () => false),
     saveAntiAiTelemetryConsent: vi.fn(async () => {}),
     applyAntiAiTelemetryConsentOnProjectOpen: vi.fn(async () => {}),
-    runKbShadowArmsIfConsented: vi.fn(async () => ({ written: 68, failed: 0, skipped: true })),
-    goldenKbShadowCases: vi.fn(() => [
-      { caseId: "GOLDEN-01", query: "q1", obligationCoverage: null, scaleViolation: false, minHits: 1 },
-    ]),
-    goldenCoverageOf: vi.fn(() => 1),
     toastError: vi.fn(),
   }
 })
@@ -96,17 +91,6 @@ vi.mock("@/lib/novel/de-ai/anti-ai-telemetry-wiring", async (importOriginal) => 
       loadAntiAiTelemetryConsent: mocks.loadAntiAiTelemetryConsent,
       saveAntiAiTelemetryConsent: mocks.saveAntiAiTelemetryConsent,
       applyAntiAiTelemetryConsentOnProjectOpen: mocks.applyAntiAiTelemetryConsentOnProjectOpen,
-    
-  }
-})
-
-vi.mock("@/lib/novel/canon/kb-shadow-wiring", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon/kb-shadow-wiring")>()
-  return {
-    ...actual,
-      runKbShadowArmsIfConsented: mocks.runKbShadowArmsIfConsented,
-      goldenKbShadowCases: mocks.goldenKbShadowCases,
-      goldenCoverageOf: mocks.goldenCoverageOf,
     
   }
 })
@@ -245,11 +229,6 @@ function commitValue(input: HTMLElement, value: string): void {
   fireEvent.blur(input)
 }
 
-/** 按 label 关联取数字输入（NovelNumberField 的 Label htmlFor ↔ input id）。 */
-function numberInputFor(labelText: string): HTMLInputElement {
-  return screen.getByLabelText(labelText) as HTMLInputElement
-}
-
 /** 最近一次落盘的完整 novelConfig（saveNovelConfig 第一参）。 */
 function lastSavedNovelConfig(): Record<string, unknown> {
   const calls = mocks.saveNovelConfig.mock.calls as unknown as Array<[Record<string, unknown>]>
@@ -342,10 +321,11 @@ describe("NovelSection", () => {
     expect(screen.queryByText("novel.settings.decayEnabledReadonly")).not.toBeInTheDocument()
     expect(screen.queryByText("novel.settings.supersessionFilterEnabledReadonly")).not.toBeInTheDocument()
     expect(screen.queryByText("novel.settings.governanceBadgeNotWired")).not.toBeInTheDocument()
-    // R5 影子采集区（默认折叠在反 AI 遥测分组内）
+    // F-34 反 AI 遥测同意开关（默认折叠在反 AI 遥测分组内；Golden34 影子采集 UI 已移除）
     expandGroup("novel-section-anti-ai-telemetry")
-    expect(screen.getByText("novel.settings.kbShadowCollectionSection")).toBeInTheDocument()
-    expect(screen.getByText("novel.settings.kbShadowRunButton")).toBeInTheDocument()
+    expect(screen.getByText("novel.settings.antiAiTelemetryConsent")).toBeInTheDocument()
+    expect(screen.queryByText("novel.settings.kbShadowCollectionSection")).not.toBeInTheDocument()
+    expect(screen.queryByText("novel.settings.kbShadowRunButton")).not.toBeInTheDocument()
   })
 
   it("渐进披露：6 个高级/低频分组默认折叠（aria-expanded=false + aria-controls），点击可展开与收起", () => {
@@ -484,9 +464,6 @@ describe("NovelSection", () => {
       ["novel.settings.literaryPolishAfterGate", () => !!currentDraft.novelConfig.literaryPolishAfterGate],
       // 组件 12：autoGenerateChapterTitle 曾是死字段（UI 无处可改），现已由 ensureChapterTitle 消费，此断言防止控件回退。
       ["novel.settings.autoGenerateChapterTitle", () => !!currentDraft.novelConfig.autoGenerateChapterTitle],
-      ["novel.settings.residualCampaignEnabled", () => !!currentDraft.novelConfig.residualCampaignEnabled],
-      // R9（Round-9 用户可感知开关）：stageJournalEnabled 默认开，用 !== false 读值（与 novel-section.tsx 一致）。
-      ["novel.settings.stageJournalEnabled", () => currentDraft.novelConfig.stageJournalEnabled !== false],
       ["novel.settings.temporalFactsEnabled", () => currentDraft.novelConfig.retrieval?.temporalFactsEnabled ?? currentDraft.novelConfig.temporalFactsEnabled ?? true],
       ["novel.settings.entityBoostEnabled", () => (currentDraft.novelConfig.retrieval?.entityBoostEnabled ?? currentDraft.novelConfig.entityBoostEnabled) !== false],
       ["novel.settings.stateDeltaLightCheckEnabled", () => currentDraft.novelConfig.stateDeltaLightCheckEnabled !== false],
@@ -546,45 +523,6 @@ describe("NovelSection", () => {
     ;(currentDraft.novelConfig as { autoPlanningEnabled?: boolean }).autoPlanningEnabled = undefined
     renderSection()
     expect(toggleButtonFor("novel.settings.autoPlanningEnabled").getAttribute("aria-checked")).toBe("true")
-  })
-
-  it("TASK-004 residualCampaignIncludeFreezeChapters：默认关，封印章警告常驻可见", async () => {
-    const { rerender } = renderSection()
-    // 封印提示必须始终可见（不折进 tooltip）——这是产品封印而非普通开关
-    expect(screen.getByText("novel.settings.residualCampaignIncludeFreezeChaptersHint")).toBeInTheDocument()
-    const btn = toggleButtonFor("novel.settings.residualCampaignIncludeFreezeChapters")
-    expect(btn.getAttribute("aria-checked")).toBe("false")
-    fireEvent.click(btn)
-    await waitFor(() => expect(currentDraft.novelConfig.residualCampaignIncludeFreezeChapters).toBe(true))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ residualCampaignIncludeFreezeChapters: true })
-
-    rerender()
-    fireEvent.click(toggleButtonFor("novel.settings.residualCampaignIncludeFreezeChapters"))
-    await waitFor(() => expect(currentDraft.novelConfig.residualCampaignIncludeFreezeChapters).toBe(false))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ residualCampaignIncludeFreezeChapters: false })
-  })
-
-  it("TASK-004 journalTtlMs：默认留空不写键，填值写入，再清空回到「不写入」且绝不为 0", async () => {
-    const { rerender } = renderSection()
-    // 默认 undefined → 输入框为空（不显示 0）
-    expect(numberInputFor("novel.settings.journalTtlMs").value).toBe("")
-
-    commitValue(numberInputFor("novel.settings.journalTtlMs"), "7200000")
-    await waitFor(() => expect(currentDraft.novelConfig.journalTtlMs).toBe(7_200_000))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ journalTtlMs: 7_200_000 })
-    const savedAfterSet = lastSavedNovelConfig()
-    expect(savedAfterSet.journalTtlMs).toBe(7_200_000)
-
-    rerender()
-    commitValue(numberInputFor("novel.settings.journalTtlMs"), "")
-    await waitFor(() => expect(currentDraft.novelConfig.journalTtlMs).toBeUndefined())
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ journalTtlMs: undefined })
-    const savedAfterClear = lastSavedNovelConfig()
-    expect(savedAfterClear.journalTtlMs).toBeUndefined()
-    // 关键回归：留空绝不写成 0（0 会让 journal 立即过期）
-    expect(savedAfterClear.journalTtlMs).not.toBe(0)
-    // 留空 = 不写入该键：JSON 落盘时 undefined 键消失，回读仍是缺席
-    expect(Object.prototype.hasOwnProperty.call(JSON.parse(JSON.stringify(savedAfterClear)), "journalTtlMs")).toBe(false)
   })
 
   it("反馈窗口 toggle 开关（直接 setDraft，不持久化）", async () => {
@@ -805,49 +743,6 @@ describe("NovelSection", () => {
       expect(String(toggleButtonFor("novel.settings.antiAiTelemetryConsent").className)).toContain("bg-primary")
     })
   })
-
-  describe("R5 KB 影子采集触发", () => {
-    it("未同意（skipped=true）→ 显示未采集文案；点击调 runKbShadowArmsIfConsented（golden cases + coverageOf）", async () => {
-      mocks.runKbShadowArmsIfConsented.mockResolvedValueOnce({ written: 0, failed: 0, skipped: true })
-      renderSection()
-      expandGroup("novel-section-anti-ai-telemetry")
-      fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
-      await waitFor(() =>
-        expect(mocks.runKbShadowArmsIfConsented).toHaveBeenCalledWith(
-          "/p1",
-          "golden34",
-          mocks.goldenKbShadowCases(),
-          undefined,
-          undefined,
-          mocks.goldenCoverageOf,
-        ),
-      )
-      await waitFor(() => expect(screen.getByText("novel.settings.kbShadowSkipped")).toBeInTheDocument())
-    })
-
-    it("同意开 → 显示写入行数（kbShadowDone）", async () => {
-      mocks.runKbShadowArmsIfConsented.mockResolvedValueOnce({ written: 68, failed: 0, skipped: false })
-      renderSection()
-      expandGroup("novel-section-anti-ai-telemetry")
-      fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
-      await waitFor(() => expect(screen.getByText("novel.settings.kbShadowDone")).toBeInTheDocument())
-    })
-
-    it("采集中 → 按钮禁用 + running 文案", async () => {
-      let resolveRun: (v: { written: number; failed: number; skipped: boolean }) => void = () => {}
-      mocks.runKbShadowArmsIfConsented.mockImplementationOnce(
-        () => new Promise((res) => { resolveRun = res as typeof resolveRun }),
-      )
-      renderSection()
-      expandGroup("novel-section-anti-ai-telemetry")
-      const button = screen.getByText("novel.settings.kbShadowRunButton")
-      fireEvent.click(button)
-      await waitFor(() => expect(screen.getByText("novel.settings.kbShadowRunning")).toBeInTheDocument())
-      expect((button as HTMLButtonElement).disabled).toBe(true)
-      resolveRun({ written: 68, failed: 0, skipped: false })
-      await waitFor(() => expect(screen.getByText("novel.settings.kbShadowDone")).toBeInTheDocument())
-    })
-  })
 })
 
 describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
@@ -901,28 +796,6 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
     rejectLoad(new Error("late-down"))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByText("novel.settings.antiAiTelemetryConsent")).toBeNull()
-  })
-
-  it("无项目时点 KB 采集：直接报错 kbShadowNoProject，不调后端", async () => {
-    mocks.wikiState.project = null
-    renderSection()
-    expandGroup("novel-section-anti-ai-telemetry")
-    fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
-    await waitFor(() => {
-      // 错误经 kbShadowError 键包装展示（message 透传），断言组合后文本。
-      expect(screen.getByText("novel.settings.kbShadowError:novel.settings.kbShadowNoProject")).toBeInTheDocument()
-    })
-    expect(mocks.runKbShadowArmsIfConsented).not.toHaveBeenCalled()
-  })
-
-  it("KB 采集抛错：错误文案展示 toErrorMessage", async () => {
-    mocks.runKbShadowArmsIfConsented.mockRejectedValueOnce(new Error("shadow-down"))
-    renderSection()
-    expandGroup("novel-section-anti-ai-telemetry")
-    fireEvent.click(screen.getByText("novel.settings.kbShadowRunButton"))
-    await waitFor(() => {
-      expect(screen.getByText("novel.settings.kbShadowError:shadow-down")).toBeInTheDocument()
-    })
   })
 
   it("持久化前 store 抛非 NovelConfigPersistError：按空回滚 + toast，不落盘", async () => {

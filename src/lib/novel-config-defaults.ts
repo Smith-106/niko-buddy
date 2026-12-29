@@ -46,12 +46,12 @@ const MAIN_CONTROL_MAX_ROUNDS_MIN = 8
 const MAIN_CONTROL_MAX_ROUNDS_MAX = 48
 
 /** Track L9 自动抬分目标均分与有界轮次默认边界（productHardGate=false）。 */
-export const L9_TARGET_OVERALL_DEFAULT = 9.0
-export const L9_TARGET_OVERALL_MIN = 7.5
-export const L9_TARGET_OVERALL_MAX = 9.8
+const L9_TARGET_OVERALL_DEFAULT = 9.0
+const L9_TARGET_OVERALL_MIN = 7.5
+const L9_TARGET_OVERALL_MAX = 9.8
 export const L9_MAX_LIFT_ROUNDS_DEFAULT = 3
-export const L9_MAX_LIFT_ROUNDS_MIN = 1
-export const L9_MAX_LIFT_ROUNDS_MAX = 5
+const L9_MAX_LIFT_ROUNDS_MIN = 1
+const L9_MAX_LIFT_ROUNDS_MAX = 5
 
 /** Track L9 目标均分钳制：非有限数或 <=0 回退默认 9.0，其余夹到 [7.5, 9.8] 并保留 1 位小数。 */
 export function clampL9TargetOverall(value: unknown): number {

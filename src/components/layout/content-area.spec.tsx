@@ -12,8 +12,7 @@ import { ContentArea } from "./content-area"
 
 const mocks = vi.hoisted(() => {
   const state: { activeView: string; novelMode: boolean } = { activeView: "wiki", novelMode: true }
-  const plannedSet = new Set<string>()
-  return { state, plannedSet }
+  return { state }
 })
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -61,18 +60,6 @@ vi.mock("@/components/review/review-center-view", () => ({
 
 vi.mock("@/components/novel/book-analysis-view", () => ({
   BookAnalysisView: () => <div>mock-book-analysis</div>,
-}))
-
-vi.mock("./planned-views", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./planned-views")>()
-  return {
-    ...actual,
-    isPlannedView: (view: string) => mocks.plannedSet.has(view) || actual.isPlannedView(view),
-  }
-})
-
-vi.mock("./planned-view", () => ({
-  PlannedView: ({ view }: { view: string }) => <div>mock-planned-{view}</div>,
 }))
 
 vi.mock("@/components/novel/foreshadowing-studio-view", () => ({
@@ -243,12 +230,10 @@ describe("ContentArea — 16 核心视图全路由", () => {
     vi.clearAllMocks()
     mocks.state.activeView = "wiki"
     mocks.state.novelMode = true
-    mocks.plannedSet.clear()
   })
 
   afterEach(() => {
     document.body.innerHTML = ""
-    mocks.plannedSet.clear()
   })
 
   const cases: Array<[string, string]> = [
@@ -271,14 +256,4 @@ describe("ContentArea — 16 核心视图全路由", () => {
       cleanup()
     })
   }
-
-  it("计划态视图 → PlannedView（占位而非聊天面板）", async () => {
-    mocks.plannedSet.add("fakePlanned")
-    mocks.state.activeView = "fakePlanned"
-    const { container, cleanup } = renderContentArea()
-    await flushAsync()
-    expect(container.textContent).toContain("mock-planned-fakePlanned")
-    expect(container.textContent).not.toContain("mock-chat")
-    cleanup()
-  })
 })
