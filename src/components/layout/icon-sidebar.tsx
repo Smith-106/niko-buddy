@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next"
 import logoImg from "@/assets/niko-buddy-logo.png"
 import { ThemePickerPopover } from "./theme-picker-popover"
 import { WriterStudiosDrawer } from "./writer-studios-drawer"
+import { isChapterPath, isOutlinePath } from "./preview-panel-helpers"
 import {
   NAV_COLLAPSED_GROUPS_KEY,
   NAV_EXPERIENCE_MODE_EVENT,
@@ -339,8 +340,8 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
   const handleNavClick = (view: NavView) => {
     setSearchPanelOpen(false)
     const normalizedSelectedFile = selectedFile?.replace(/\\/g, "/") ?? ""
-    if (view === "wiki" && normalizedSelectedFile && !normalizedSelectedFile.includes("/wiki/chapters/")) setSelectedFile(null)
-    if (view === "sources" && normalizedSelectedFile && !normalizedSelectedFile.includes("/wiki/outlines/")) setSelectedFile(null)
+    if (view === "wiki" && normalizedSelectedFile && !isChapterPath(normalizedSelectedFile)) setSelectedFile(null)
+    if (view === "sources" && normalizedSelectedFile && !isOutlinePath(normalizedSelectedFile)) setSelectedFile(null)
     setActiveView(view)
     onNavigate?.()
   }

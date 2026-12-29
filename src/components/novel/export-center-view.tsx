@@ -17,7 +17,7 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2 } from "lucide-react"
@@ -130,19 +130,27 @@ const EXPORT_FORMAT_BUTTONS: ReadonlyArray<{
   },
 ]
 
+function sanitizeRelativeExportFolder(rawFolder: string): string {
+  const segments = rawFolder.split(/[\\/]+/).map((seg) => seg.trim()).filter(Boolean)
+  if (segments.length === 0) return "exports"
+  if (segments.some((seg) => seg === ".." || seg.includes(".."))) return "exports"
+  const safeSegments = segments.filter((seg) => seg !== ".")
+  return safeSegments.length > 0 ? safeSegments.join("/") : "exports"
+}
+
 export function manuscriptExportPath(
   projectPath: string,
   folderName: string,
   baseName: string,
   format: ManuscriptExportFormat,
 ): string {
-  // 目录支持绝对路径（目录选择器回填）与项目内相对目录；绝对路径直接拼接文件名。
+  // 目录支持绝对路径（目录选择器回填）与项目内相对子目录（如 exports/vol1），拒绝 `..` 越权路径。
   const trimmedFolder = folderName.trim()
   const isAbsolute = /^[a-zA-Z]:[\\/]/.test(trimmedFolder) || trimmedFolder.startsWith("/")
   const folder = isAbsolute
     ? trimmedFolder.replace(/[\\/]+$/, "")
-    : trimmedFolder.replace(/[\\/]/g, "") || "exports"
-  const base = baseName.trim().replace(/[\\/]/g, "") || "complete-novel"
+    : sanitizeRelativeExportFolder(trimmedFolder)
+  const base = baseName.trim().replace(/[\\/]/g, "").replace(/\.\.+/g, "") || "complete-novel"
   const ext = FORMAT_EXTENSION[format]
   if (isAbsolute && folder !== "") return `${folder}/${base}.${ext}`
   return `${projectPath}/${folder}/${base}.${ext}`
@@ -316,21 +324,33 @@ function useManuscriptExportRunner(params: {
 }) {
   const [exporting, setExporting] = useState<ManuscriptExportFormat | null>(null)
   const [pendingOverwrite, setPendingOverwrite] = useState<ManuscriptExportFormat | null>(null)
+  const activeProjectPathRef = useRef(params.projectPath)
+  activeProjectPathRef.current = params.projectPath
 
-  async function recordHistory(entry: ManuscriptExportHistoryEntry) {
+  useEffect(() => {
+    setPendingOverwrite(null)
+    setExporting(null)
+  }, [params.projectPath])
+
+  async function recordHistory(targetProjectPath: string, entry: ManuscriptExportHistoryEntry) {
+    // #165.5: 异步导出期间若已切书，禁止把书 A 的导出历史串写入书 B 或污染当前列表
+    if (activeProjectPathRef.current !== targetProjectPath) return
     try {
-      const updated = await params.historyStore.append(params.projectPath, entry)
+      const updated = await params.historyStore.append(targetProjectPath, entry)
+      if (activeProjectPathRef.current !== targetProjectPath) return
       params.setRecords(sortHistoryDesc(updated))
     } catch (err) {
       logger.warn("ExportCenterView", "append manuscript export history failed", { error: toErrorMessage(err) })
       // 落盘历史失败不覆盖本次导出反馈，仍保留内存展示
+      if (activeProjectPathRef.current !== targetProjectPath) return
       params.setRecords((current) => sortHistoryDesc([...current, entry]))
     }
   }
 
   async function handleExport(format: ManuscriptExportFormat, confirmed = false) {
-    if (exporting !== null || params.projectPath === "" || params.rangeInvalid) return
-    const exportPath = manuscriptExportPath(params.projectPath, params.folderName, params.baseName, format)
+    const capturedProjectPath = params.projectPath
+    if (exporting !== null || capturedProjectPath === "" || params.rangeInvalid) return
+    const exportPath = manuscriptExportPath(capturedProjectPath, params.folderName, params.baseName, format)
     if (!confirmed) {
       let occupied = true
       try {
@@ -338,6 +358,7 @@ function useManuscriptExportRunner(params: {
       } catch (err) {
         logger.warn("ExportCenterView", "fileExists check failed, assuming occupied", { exportPath, error: toErrorMessage(err) }); occupied = true
       }
+      if (activeProjectPathRef.current !== capturedProjectPath) return
       if (occupied) {
         setPendingOverwrite(format)
         return
@@ -358,7 +379,7 @@ function useManuscriptExportRunner(params: {
       const outcome = await runManuscriptFormatExport({
         format,
         resolvedActions: params.resolvedActions,
-        projectPath: params.projectPath,
+        projectPath: capturedProjectPath,
         projectTitle: params.projectTitle,
         exportPath,
         scope,
@@ -369,7 +390,7 @@ function useManuscriptExportRunner(params: {
         includeBom: params.includeBom,
         snapshotDraftCount: params.snapshot?.draftCount ?? 0,
       })
-      await recordHistory({
+      await recordHistory(capturedProjectPath, {
         id,
         format,
         path: outcome.exportedPath,
@@ -383,7 +404,7 @@ function useManuscriptExportRunner(params: {
         exportedAt,
       })
     } catch (err) {
-      await recordHistory({
+      await recordHistory(capturedProjectPath, {
         id,
         format,
         path: exportPath,
@@ -397,7 +418,9 @@ function useManuscriptExportRunner(params: {
         exportedAt,
       })
     } finally {
-      setExporting(null)
+      if (activeProjectPathRef.current === capturedProjectPath) {
+        setExporting(null)
+      }
     }
   }
 

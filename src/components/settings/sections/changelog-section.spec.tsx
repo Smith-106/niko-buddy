@@ -165,6 +165,9 @@ describe("ChangelogSection", () => {
   it("zh 语言：当前版本徽标 + 收起/展开长条目", () => {
     render(<ChangelogSection />)
     expect(screen.getByText((_, el) => el?.tagName === "SPAN" && el.textContent === `v${__APP_VERSION__}`)).toBeInTheDocument()
+    const fingerprint = screen.getByTestId("changelog-build-fingerprint")
+    expect(fingerprint.textContent).toContain(`#${__APP_GIT_SHA__}`)
+    expect(fingerprint.textContent).toContain("UTC")
     expect(screen.getByText("← 当前版本")).toBeInTheDocument()
     expect(screen.getByText((_, el) => el?.tagName === "SPAN" && el.textContent === "v2.4.0")).toBeInTheDocument()
     // 长条目：默认只显示前 5 条 + 查看更多按钮

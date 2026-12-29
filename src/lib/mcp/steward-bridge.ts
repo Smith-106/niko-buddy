@@ -667,14 +667,29 @@ function annotateOutlineSourcesInStewardResult(
   if (op !== "steward-world-read" || action !== "list_sources") return parsed
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed
   const rec = parsed as Record<string, unknown>
-  const rawBuckets = rec.buckets
-  if (!rawBuckets || typeof rawBuckets !== "object" || Array.isArray(rawBuckets)) return parsed
-  const outlines = (rawBuckets as Record<string, unknown>)["wiki/outlines"]
-  if (!Array.isArray(outlines)) return parsed
+  // #170.2: 优先读取真实返回字段 `directories`，向后兼容旧桩 `buckets`，同时兼容 QM/outlines 与 wiki/outlines
+  const rawDirs = rec.directories ?? rec.buckets
+  if (!rawDirs || typeof rawDirs !== "object" || Array.isArray(rawDirs)) return parsed
+  const dirMap = rawDirs as Record<string, unknown>
+  const qmOutlines = dirMap["QM/outlines"]
+  const wikiOutlines = dirMap["wiki/outlines"]
+  const outlines: unknown[] = []
+  let foundArray = false
+  if (Array.isArray(qmOutlines)) {
+    foundArray = true
+    outlines.push(...qmOutlines)
+  }
+  if (Array.isArray(wikiOutlines)) {
+    foundArray = true
+    outlines.push(...wikiOutlines)
+  }
+  if (!foundArray) return parsed
   const primaryOutlineFiles: string[] = []
   const archivedOutlineFiles: string[] = []
+  const seen = new Set<string>()
   for (const item of outlines) {
-    if (typeof item !== "string") continue
+    if (typeof item !== "string" || seen.has(item)) continue
+    seen.add(item)
     if (isArchivedOutlinePath(item)) archivedOutlineFiles.push(item)
     else primaryOutlineFiles.push(item)
   }

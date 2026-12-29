@@ -674,14 +674,9 @@ describe("KnowledgeTree", () => {
 
   it("文件夹删除：外层异常（子树刷新 list 失败）→ console.error", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
-    let wikiListCount = 0
     mocks.listDirectory.mockImplementation(async (p: string) => {
-      if (p === `${PROJ}/wiki`) {
-        wikiListCount += 1
-        // 前两次为初始挂载 + loadPages；第三次为子树刷新 refreshKnowledgeTreeSubtree
-        if (wikiListCount >= 3) throw new Error("subtree-refresh-fail")
-        return defaultWikiTree()
-      }
+      // #126.6e 挂载阶段复用 store.fileTree，删除卷后首次 listDirectory(${PROJ}/wiki) 即为子树刷新
+      if (p === `${PROJ}/wiki`) throw new Error("subtree-refresh-fail")
       if (p === `${CHAPTERS}/卷1`) return []
       throw new Error("root-fail")
     })
@@ -1293,6 +1288,8 @@ describe("KnowledgeTree", () => {
 
   it("加载失败：wiki 目录读取失败 → console.error + 空页列表", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    // #126.6e 清空缓存树以触发 listDirectory 回退路径
+    mocks.wikiState.fileTree = []
     mocks.listDirectory.mockImplementation(async (p: string) => {
       if (p === `${PROJ}/wiki`) throw new Error("wiki-fail")
       return []

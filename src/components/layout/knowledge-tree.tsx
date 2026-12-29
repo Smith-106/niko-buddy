@@ -6,6 +6,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { useWikiStore } from "@/stores/wiki-store"
 import { openFileLocation } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { updateFrontmatterFields } from "@/lib/frontmatter"
 import { toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
@@ -60,21 +61,11 @@ export type { BatchExtractScopeDialogProps } from "./batch-extract-scope-dialog"
 export { RawSourcesSection } from "./raw-sources-section"
 
 function updateChapterNumberContent(content: string, newChapterNumber: number): string {
-  const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
-  if (!frontmatterMatch) {
-    return `---\nchapter_number: ${newChapterNumber}\n---\n${content}`
-  }
-
-  let frontmatterBody = frontmatterMatch[1]
-  if (/^chapter_number:\s*.*$/m.test(frontmatterBody)) {
-    frontmatterBody = frontmatterBody.replace(/^chapter_number:\s*.*$/m, `chapter_number: ${newChapterNumber}`)
-  } else {
-    frontmatterBody = `${frontmatterBody}\nchapter_number: ${newChapterNumber}`
-  }
-
-  return content.replace(/^---[\s\S]*?---/, `---
-${frontmatterBody}
----`)
+  return updateFrontmatterFields(
+    content,
+    { chapter_number: String(newChapterNumber) },
+    { createIfMissing: true },
+  )
 }
 
 type NonNullWikiProject = NonNullable<ReturnType<typeof useWikiStore.getState>["project"]>

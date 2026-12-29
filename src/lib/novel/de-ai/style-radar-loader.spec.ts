@@ -10,7 +10,7 @@ import { chapterDraftPath, loadStyleRadarInput, parseOutlinePositionBullets } fr
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, readFile: vi.fn(async () => "") }
+  return { ...actual, readFile: vi.fn(async () => ""), listDirectory: vi.fn(async () => []) }
 })
 
 vi.mock("../novel-session-status", async (importOriginal) => {
@@ -23,7 +23,7 @@ vi.mock("../context/context-engine-outline", async (importOriginal) => {
   return { ...actual, readChapterOutlineContent: vi.fn(async () => "") }
 })
 
-import { readFile } from "@/commands/fs"
+import { listDirectory, readFile } from "@/commands/fs"
 import { readChapterOutlineContent } from "../context/context-engine-outline"
 import { loadNovelSessionStatus } from "../novel-session-status"
 
@@ -113,5 +113,38 @@ describe("loadStyleRadarInput（风格雷达唯一读盘入口）", () => {
     vi.mocked(readChapterOutlineContent).mockRejectedValueOnce(new Error("outline gone"))
     const input = await loadStyleRadarInput("/p/book")
     expect(input?.target).toEqual({ chapterLabel: "第 9 章", pressureLevel: null, emotionIntensity: null })
+  })
+
+  it("#146.1: 优先通过 chapter-dir-discovery 从 QM/chapters 定位正式章，再回退 draft.md / status.draft.file_path", async () => {
+    vi.mocked(loadNovelSessionStatus).mockResolvedValueOnce(statusOf(63) as never)
+    vi.mocked(listDirectory).mockResolvedValueOnce([
+      { name: "chapter-063.md", path: "/p/book/QM/chapters/chapter-063.md", is_dir: false },
+    ] as never)
+    vi.mocked(readFile).mockResolvedValueOnce("# 第63章\n\n封桥困兽亮死牌。")
+    vi.mocked(readChapterOutlineContent).mockResolvedValueOnce("- 压力级：4\n- 情绪强度：8")
+
+    const formalInput = await loadStyleRadarInput("/p/book")
+    expect(formalInput?.text).toContain("封桥困兽亮死牌")
+    expect(readFile).toHaveBeenCalledWith("/p/book/QM/chapters/chapter-063.md")
+
+    // 无正式章且 .novel/chapters/{n}/draft.md 缺失时，回退 status.draft.file_path
+    vi.mocked(loadNovelSessionStatus).mockResolvedValueOnce({
+      current_task: { chapter_number: 64 },
+      draft: {
+        draft_id: "d-64",
+        file_path: ".qm-drafts/draft_64.md",
+        draft_status: "ready",
+        updated_at: "2026-12-29T00:00:00Z",
+      },
+    } as never)
+    vi.mocked(listDirectory).mockResolvedValue([])
+    vi.mocked(readFile)
+      .mockRejectedValueOnce(new Error("ENOENT"))
+      .mockResolvedValueOnce("草稿正文内容")
+    vi.mocked(readChapterOutlineContent).mockResolvedValueOnce("")
+
+    const fallbackInput = await loadStyleRadarInput("/p/book")
+    expect(fallbackInput?.text).toBe("草稿正文内容")
+    expect(readFile).toHaveBeenCalledWith("/p/book/.qm-drafts/draft_64.md")
   })
 })

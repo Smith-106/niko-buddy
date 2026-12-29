@@ -570,10 +570,9 @@ async function reembedSourceSummary(pp: string, fileName: string): Promise<void>
   const sourceSummaryFullPath = `${pp}/wiki/sources/${sourceBaseName}.md`
   try {
     const content = await readFile(sourceSummaryFullPath)
-    const titleMatch = content.match(
-      /^---\n[\s\S]*?^title:\s*["']?(.+?)["']?\s*$/m,
-    )
-    const title = titleMatch ? titleMatch[1].trim() : sourceBaseName
+    const { frontmatter } = parseFrontmatter(content)
+    const rawTitle = typeof frontmatter?.title === "string" ? frontmatter.title.trim() : ""
+    const title = rawTitle || sourceBaseName
     // ISS-20260709-048: 同上 —— embedding 显式懒加载依赖声明（第二调用点）。
     type EmbeddingModuleLocal = typeof import("@/lib/embedding")
     const embeddingModuleLocal: EmbeddingModuleLocal = await import("@/lib/embedding")

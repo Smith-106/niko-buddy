@@ -8,6 +8,8 @@
  * canonical inline form is always written back.
  */
 
+import { extractLeadingFrontmatterBlock } from "./frontmatter"
+
 // ── Generic helpers ────────────────────────────────────────────────
 
 /**
@@ -19,18 +21,18 @@
  * frontmatter.
  */
 export function parseFrontmatterArray(content: string, fieldName: string): string[] {
-  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
+  const fmMatch = extractLeadingFrontmatterBlock(content)
   if (!fmMatch) return []
-  const body = fmMatch[1]
+  const body = fmMatch.body
 
   const escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
   // Try block form first: field:\n  - item\n  - item
-  const blockRe = new RegExp(`^${escaped}:\\s*\\n((?:[ \\t]+-\\s+.+\\n?)+)`, "m")
+  const blockRe = new RegExp(`^${escaped}:[ \\t]*\\r?\\n((?:[ \\t]+-[ \\t]+[^\\r\\n]+(?:\\r?\\n)?)+)`, "m")
   const blockHit = body.match(blockRe)
   if (blockHit) {
     const items: string[] = []
-    for (const line of blockHit[1].split("\n")) {
+    for (const line of blockHit[1].split(/\r?\n/)) {
       const m = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
       if (m?.[1]) items.push(m[1].trim())
     }
@@ -38,7 +40,7 @@ export function parseFrontmatterArray(content: string, fieldName: string): strin
   }
 
   // Inline form: field: ["a", "b"] or field: [a, b]
-  const inlineRe = new RegExp(`^${escaped}:\\s*\\[([^\\]]*)\\]`, "m")
+  const inlineRe = new RegExp(`^${escaped}:[ \\t]*\\[([^\\]\\r\\n]*)\\]`, "m")
   const inlineHit = body.match(inlineRe)
   if (!inlineHit) return []
   const raw = inlineHit[1].trim()
@@ -64,28 +66,32 @@ export function writeFrontmatterArray(
   fieldName: string,
   values: string[],
 ): string {
-  const fmMatch = content.match(/^(---\n)([\s\S]*?)(\n---)/)
-  if (!fmMatch) return content
+  const fm = extractLeadingFrontmatterBlock(content)
+  if (!fm) return content
 
-  const [, open, body, close] = fmMatch
   const escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const serialised = values.map((v) => `"${v}"`).join(", ")
   const newLine = `${fieldName}: [${serialised}]`
+  const closePrefix = fm.beforeCloseEol || fm.eol
 
   // Replace existing inline form
-  const inlineRe = new RegExp(`^${escaped}:\\s*\\[[^\\]]*\\]`, "m")
-  if (inlineRe.test(body)) {
-    return `${open}${body.replace(inlineRe, newLine)}${close}${content.slice(fmMatch[0].length)}`
+  const inlineRe = new RegExp(`^${escaped}:[ \\t]*\\[[^\\]\\r\\n]*\\]`, "m")
+  if (inlineRe.test(fm.body)) {
+    return `${fm.bom}${fm.openFence}${fm.body.replace(inlineRe, newLine)}${closePrefix}${fm.closeDashes}${fm.afterClose}`
   }
 
   // Replace existing block form, normalising to inline
-  const blockRe = new RegExp(`^${escaped}:\\s*\\n((?:[ \\t]+-\\s+.+\\n?)+)`, "m")
-  if (blockRe.test(body)) {
-    return `${open}${body.replace(blockRe, newLine)}${close}${content.slice(fmMatch[0].length)}`
+  const blockRe = new RegExp(
+    `^${escaped}:[ \\t]*\\r?\\n(?:[ \\t]+-[ \\t]+[^\\r\\n]+(?:\\r?\\n(?=[ \\t]+-))?)+`,
+    "m",
+  )
+  if (blockRe.test(fm.body)) {
+    return `${fm.bom}${fm.openFence}${fm.body.replace(blockRe, newLine)}${closePrefix}${fm.closeDashes}${fm.afterClose}`
   }
 
   // Field absent — append
-  return `${open}${body}\n${newLine}${close}${content.slice(fmMatch[0].length)}`
+  const nextBody = fm.body.length > 0 ? `${fm.body}${fm.eol}${newLine}` : newLine
+  return `${fm.bom}${fm.openFence}${nextBody}${closePrefix}${fm.closeDashes}${fm.afterClose}`
 }
 
 // ── List merging ───────────────────────────────────────────────────
@@ -122,7 +128,7 @@ export function mergeArrayFieldsIntoContent(
   fields: readonly string[],
 ): string {
   if (!existingContent) return newContent
-  if (!/^---\n/.test(existingContent)) return newContent
+  if (!extractLeadingFrontmatterBlock(existingContent)) return newContent
 
   let output = newContent
   let mutated = false

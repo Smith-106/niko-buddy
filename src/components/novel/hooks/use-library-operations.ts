@@ -8,6 +8,7 @@ import { setEnabledWritingStyle, upsertWritingStylePreset } from "@/lib/novel/sk
 import type { BookAnalysisLibraryState, BookAnalysisLibraryBook, BookAnalysisConfig } from "@/lib/novel/character"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, listDirectory, deleteFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -41,16 +42,14 @@ async function loadReextractChapterEntry(file: { name: string; path: string }, i
   let wordCount = 0
   try {
     const content = await readFile(file.path)
-    const fmMatch = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/)
-    if (fmMatch) {
-      const fm = fmMatch[1]
-      const body = fmMatch[2]
-      const titleMatch = fm.match(/title:\s*(.+)/)
-      const orderMatch = fm.match(/order:\s*(\d+)/)
-      const wordCountMatch = fm.match(/wordCount:\s*(\d+)/)
-      if (titleMatch) title = titleMatch[1].trim()
-      if (orderMatch) order = parseInt(orderMatch[1], 10)
-      if (wordCountMatch) wordCount = parseInt(wordCountMatch[1], 10)
+    const { frontmatter, body } = parseFrontmatter(content)
+    if (frontmatter) {
+      const rawTitle = typeof frontmatter.title === "string" ? frontmatter.title.trim() : ""
+      if (rawTitle) title = rawTitle
+      const parsedOrder = typeof frontmatter.order === "string" ? Number.parseInt(frontmatter.order, 10) : Number.NaN
+      if (Number.isFinite(parsedOrder)) order = parsedOrder
+      const parsedWordCount = typeof frontmatter.wordCount === "string" ? Number.parseInt(frontmatter.wordCount, 10) : Number.NaN
+      if (Number.isFinite(parsedWordCount)) wordCount = parsedWordCount
       else wordCount = body.length
     }
   } catch (err) {

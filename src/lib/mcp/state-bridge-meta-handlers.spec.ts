@@ -157,4 +157,31 @@ describe("Issue #148: state-bridge-meta-handlers snapshot-backfill-legacy-facts"
     expect((repairDry.value as { dryRun: boolean }).dryRun).toBe(true)
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
   })
+
+  it("#170.3: handles read-only canon.auto_supersede_preview without invoking onDraftWritten or mutating disk", async () => {
+    readFileMock.mockImplementation(async () => {
+      const err = new Error("ENOENT") as NodeJS.ErrnoException
+      err.code = "ENOENT"
+      throw err
+    })
+    const deps = makeDeps()
+
+    const previewRes = await handleMetaAndL9Op(
+      { id: "req-prev-1", op: "canon.auto_supersede_preview", params: {} },
+      deps,
+      async () => [],
+    )
+    expect(previewRes.ok).toBe(true)
+    expect((previewRes.value as { dryRun: boolean }).dryRun).toBe(true)
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+    expect(deps.onDraftWritten).not.toHaveBeenCalled()
+
+    await expect(
+      handleMetaAndL9Op(
+        { id: "req-prev-2", op: "canon.auto_supersede_preview", params: { dryRun: false } },
+        deps,
+        async () => [],
+      ),
+    ).rejects.toThrow(/dryRun/)
+  })
 })

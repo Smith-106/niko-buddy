@@ -62,23 +62,37 @@ export interface StateLedgerViewProps {
   readonly powerSystemsLoader?: (projectPath: string) => Promise<readonly WorldPowerSystemSpec[]>
 }
 
+const RECONCILE_READ_CONCURRENCY = 10
+
 async function scanProjectChaptersForReconcile(projectPath: string): Promise<ChapterResourceDraftInput[]> {
   const tree = await listDirectory(`${projectPath}/wiki/chapters`)
-  const files = flattenMdFiles(tree).filter((file) => !isDraftChapterFile(file.name))
+  const candidates = flattenMdFiles(tree)
+    .filter((file) => !isDraftChapterFile(file.name))
+    .map((file) => ({ file, chNum: extractChapterNumber(file.name) }))
+    .filter((item): item is { file: (typeof tree)[number]; chNum: number } => Boolean(item.chNum && item.chNum > 0))
+  if (candidates.length === 0) return []
+
   const results: ChapterResourceDraftInput[] = []
-  for (const file of files) {
-    const chNum = extractChapterNumber(file.name)
-    if (!chNum || chNum <= 0) continue
-    try {
-      const text = await readFile(file.path)
-      if (text.trim()) results.push({ chapter: chNum, text })
-    } catch (err) {
-      logger.warn("StateLedgerView", "read chapter failed during resource reconcile", {
-        path: file.path,
-        error: toErrorMessage(err),
-      })
-    }
-  }
+  let cursor = 0
+  const workerCount = Math.min(RECONCILE_READ_CONCURRENCY, candidates.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < candidates.length) {
+        const index = cursor
+        cursor += 1
+        const { file, chNum } = candidates[index]!
+        try {
+          const text = await readFile(file.path)
+          if (text.trim()) results.push({ chapter: chNum, text })
+        } catch (err) {
+          logger.warn("StateLedgerView", "read chapter failed during resource reconcile", {
+            path: file.path,
+            error: toErrorMessage(err),
+          })
+        }
+      }
+    }),
+  )
   return results.sort((a, b) => a.chapter - b.chapter)
 }
 

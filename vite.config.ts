@@ -1,5 +1,6 @@
 import path from "path"
 import { readFileSync } from "fs"
+import { execFileSync } from "child_process"
 import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
@@ -16,6 +17,24 @@ const port = Number(process.env.QMAI_PORT ?? 2420)
 // Read version from package.json at config-load time so the Settings
 // UI can show the running app version without duplicating the string.
 const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8"))
+
+function resolveBuildGitSha(): string {
+  const envSha = (process.env.GITHUB_SHA ?? process.env.VITE_APP_GIT_SHA ?? "").trim()
+  if (envSha) return envSha.slice(0, 7)
+  try {
+    const out = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: import.meta.dirname,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim()
+    return out || "dev"
+  } catch {
+    return "dev"
+  }
+}
+
+const appGitSha = resolveBuildGitSha()
+const appBuildTime = new Date().toISOString()
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
@@ -56,7 +75,9 @@ export default defineConfig(async () => ({
 
   define: {
     __APP_VERSION__: JSON.stringify(pkgJson.version),
-    __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    __BUILD_TIME__: JSON.stringify(appBuildTime),
+    __APP_GIT_SHA__: JSON.stringify(appGitSha),
+    __APP_BUILD_TIME__: JSON.stringify(appBuildTime),
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

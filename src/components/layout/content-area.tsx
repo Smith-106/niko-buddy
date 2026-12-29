@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { Suspense, lazy } from "react"
+import { Suspense, lazy, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ErrorBoundary } from "@/components/error-boundary"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { WritingWorkspace } from "./writing-workspace"
 
 const SearchView = lazy(async () => {
@@ -109,9 +110,71 @@ function LoadingView() {
   )
 }
 
+function useCanonPovAllowlist(
+  activeView: string,
+  projectPath: string,
+  dataVersion: number,
+): readonly string[] {
+  const [povAllowlist, setPovAllowlist] = useState<string[]>([])
+
+  useEffect(() => {
+    if (activeView !== "canonEditor" || !projectPath) {
+      setPovAllowlist([])
+      return
+    }
+    let cancelled = false
+    setPovAllowlist([])
+
+    void (async () => {
+      const { listBindableNovelCharacters, loadCharacterStates } = await import(
+        "@/lib/novel/character"
+      )
+      const [bindableNames, characterStore] = await Promise.all([
+        listBindableNovelCharacters(projectPath).catch((err) => {
+          logger.warn("ContentArea", "listBindableNovelCharacters failed for CanonEditor povAllowlist", {
+            projectPath,
+            error: toErrorMessage(err),
+          })
+          return [] as string[]
+        }),
+        loadCharacterStates(projectPath).catch((err) => {
+          logger.warn("ContentArea", "loadCharacterStates failed for CanonEditor povAllowlist", {
+            projectPath,
+            error: toErrorMessage(err),
+          })
+          return { characters: [] as Array<{ characterName?: string }> }
+        }),
+      ])
+      if (cancelled) return
+      const merged = new Set<string>()
+      for (const name of bindableNames) {
+        const trimmed = name.trim()
+        if (trimmed) merged.add(trimmed)
+      }
+      for (const entry of characterStore.characters) {
+        const trimmed = typeof entry.characterName === "string" ? entry.characterName.trim() : ""
+        if (trimmed) merged.add(trimmed)
+      }
+      setPovAllowlist([...merged].sort((a, b) => a.localeCompare(b, "zh-CN")))
+    })().catch((err) => {
+      logger.warn("ContentArea", "resolve CanonEditor povAllowlist failed", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeView, projectPath, dataVersion])
+
+  return povAllowlist
+}
+
 function renderCoreWorkspaceView(
   activeView: string,
   projectPath: string,
+  canonPovAllowlist: readonly string[],
 ): React.ReactNode {
   switch (activeView) {
     case "settings":
@@ -131,7 +194,11 @@ function renderCoreWorkspaceView(
     case "backupExport":
       return <Suspense fallback={<LoadingView />}><BackupExportView /></Suspense>
     case "canonEditor":
-      return <Suspense fallback={<LoadingView />}><CanonEditor projectId={projectPath} /></Suspense>
+      return (
+        <Suspense fallback={<LoadingView />}>
+          <CanonEditor projectId={projectPath} povAllowlist={canonPovAllowlist} />
+        </Suspense>
+      )
     case "director":
       return <Suspense fallback={<LoadingView />}><DirectorView projectId={projectPath} /></Suspense>
     case "antigravityAcp":
@@ -151,11 +218,13 @@ export function ContentArea() {
   const activeView = useWikiStore((s) => s.activeView)
   const projectId = useWikiStore((s) => s.project?.id ?? "")
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
+  const dataVersion = useWikiStore((s) => s.dataVersion ?? 0)
+  const canonPovAllowlist = useCanonPovAllowlist(activeView, projectPath, dataVersion)
   const showWritingWorkspace = activeView === "wiki" || activeView === "trash"
 
   const content = showWritingWorkspace
     ? <WritingWorkspace />
-    : renderCoreWorkspaceView(activeView, projectPath)
+    : renderCoreWorkspaceView(activeView, projectPath, canonPovAllowlist)
 
   // F1（Round-1 评估）：内容区单点 ErrorBoundary——任一视图渲染崩溃时只降级内容区，不白屏整个应用；key 随视图切换重置。
   return (

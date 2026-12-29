@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   handleCanonAutoSupersedePlan,
+  handleCanonAutoSupersedePreview,
   handleCanonDetectContradictions,
   handleOpsAcquireLease,
   handleOpsPipelineTelemetry,
@@ -188,5 +189,34 @@ describe("phase4-ops-handlers", () => {
     await expect(
       handleOpsPipelineTelemetry({ fromChapter: 12, toChapter: 5 }, PROJECT_PATH),
     ).rejects.toThrow(/fromChapter/)
+  })
+
+  it("#170.3: handleCanonAutoSupersedePreview 强制 dryRun=true 并 fail-closed 拒绝 dryRun=false", async () => {
+    barrelMocks.planCanonAutoSupersede.mockResolvedValue({
+      projectPath: PROJECT_PATH,
+      dryRun: true,
+      minAutoConfidence: 0.85,
+      totalActiveFacts: 2,
+      autoSupersedeOps: [],
+      reviewerArbitrationQueue: [],
+      appliedCount: 0,
+      skippedCount: 0,
+      remainingActiveFacts: 2,
+    })
+
+    const res = await handleCanonAutoSupersedePreview({ subject: "周守业", chapter: 10 }, PROJECT_PATH)
+    expect(res.ok).toBe(true)
+    expect(barrelMocks.planCanonAutoSupersede).toHaveBeenCalledWith(PROJECT_PATH, {
+      dryRun: true,
+      minAutoConfidence: undefined,
+      actor: undefined,
+      subject: "周守业",
+      chapter: 10,
+      numericJumpRatio: undefined,
+    })
+
+    await expect(
+      handleCanonAutoSupersedePreview({ dryRun: false }, PROJECT_PATH),
+    ).rejects.toThrow(/dryRun/)
   })
 })

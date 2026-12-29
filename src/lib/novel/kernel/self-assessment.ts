@@ -12,7 +12,7 @@
  *   - dialogueRatio    对话-叙事平衡    对话字符占比落 [0.15, 0.5] 得满分
  *   - paragraphRhythm  段落节奏        平均段长落 [60, 220] 字符区间得满分
  *   - sentenceVariety  句式变化        中文健康句长变异系数曲线（CV∈[0.40,0.75] 得 80-100）
- *   - sceneBreaks      场景分段        显式分隔符/连续空行/时空转场密度（约每 600 字一个断点）
+ *   - sceneBreaks      场景分段        显式分隔符/连续空行/时空转场密度（约每 1800 字一个断点，单场景保底 65-70）
  *   - openingHook      开篇钩子        首 1-2 句综合评估（对话/悬念标点/具象动作感官/短句张力）
  *
  *   每维输出 0-100 分 + 可审计证据（evidence 含抽样统计值）。
@@ -191,9 +191,16 @@ const OPENING_ACTION_SENSORY_RE =
 const SCENE_SEPARATOR_RE =
   /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:=\s*){3,}|(?:·\s*){3,}|(?:•\s*){3,}|(?:—\s*){3,}|(?:─\s*){3,}|＿{3,}|…{3,})\s*$/
 
-/** 明确时空切换段首转场（不含对话引语开头）。 */
+/** Markdown 标题行（`# 第X章 ...` / `## 第一节` 等），统计正文信号时跳过（#146.2）。 */
+const MARKDOWN_HEADING_RE = /^#{1,6}\s+/
+
+/** 明确时空/地点/视角切换段首转场（不含对话引语开头，#147.1）。 */
 const SCENE_TRANSITION_RE =
-  /^(?:(?:[一二三四五六七八九十两\d]+(?:天|日|周|月|年|小时|个时辰|刻钟)(?:后|之后|以后))|(?:次日|翌日|第二天|第三天|数日后|几日后|几天后|数天后|数月后|半年后|一年后|半个时辰后|一个时辰后|一炷香后|片刻后|半小时后|一小时后|几个小时后|入夜|深夜|午夜|黎明|破晓|天亮时|次晨|傍晚时分|黄昏时分|与此同时|同一时间|同一时刻|另一边|另一头|另一侧|而在另一边|此时此刻|转眼间|转眼已是))(?:[，,、：\s]|清晨|一早|上午|午后|下午|傍晚|黄昏|入夜|深夜|午夜)/
+  /^(?:(?:[一二三四五六七八九十两\d]+(?:天|日|周|月|年|小时|个时辰|刻钟)(?:后|之后|以后))|(?:次日|翌日|第二天|第三天|数日后|几日后|几天后|数天后|数月后|半年后|一年后|半个时辰后|一个时辰后|一炷香后|片刻后|半小时后|一小时后|几个小时后|入夜|深夜|午夜|黎明|破晓|天亮时|次晨|傍晚时分|黄昏时分|当夜|是夜|暮色四合|夜幕降临|天色渐暗|东方泛白|一觉醒来|与此同时|同一时间|同一时刻|另一边|另一头|另一侧|而在另一边|此时此刻|转眼间|转眼已是|镜头一转|视线转回|画面一转))(?:[，,、：\s]|清晨|一早|上午|午后|下午|傍晚|黄昏|入夜|深夜|午夜)/
+
+/** 自然地点/视角切换段首短语（如「回到客栈，…」「走出院门后，…」，#147.1）。 */
+const NATURAL_LOCATION_TRANSITION_RE =
+  /^(?:(?:回到|离开|走出|踏入|来到|赶到|转眼来到|折返)[^\s，,。！？!?]{1,12}(?:后|时)?[，,、])/
 
 /** 空 YAML Frontmatter 块。 */
 const EMPTY_FRONTMATTER_RE = /^---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/
@@ -278,10 +285,10 @@ function countDialogueChars(content: string): number {
   return dialogueChars
 }
 
-/** 判断段落是否以明确的时空切换词开篇。 */
+/** 判断段落是否以明确的时空/地点/视角切换词开篇。 */
 function isSceneTransitionParagraph(line: string): boolean {
   if (!line || DIALOGUE_QUOTE_RE.test(line[0]!)) return false
-  return SCENE_TRANSITION_RE.test(line)
+  return SCENE_TRANSITION_RE.test(line) || NATURAL_LOCATION_TRANSITION_RE.test(line)
 }
 
 /**
@@ -354,9 +361,13 @@ function extractOpeningSentence(firstParagraph: string): {
 
 /** 从纯文本抽取可度量信号（无副作用、纯函数）。 */
 export function extractSignals(text: string): ChapterSignals {
-  const content = stripFrontmatter(text ?? "")
+  const stripped = stripFrontmatter(text ?? "")
+  // #146.2: 跳过 Markdown 标题行（# 第X章 ... / ## 小节），避免标题污染字数、段长与开篇钩子。
+  const rawLines = stripped
+    .split(/\r?\n/)
+    .filter((line) => !MARKDOWN_HEADING_RE.test(line.trim()))
+  const content = rawLines.join("\n")
   const charCount = content.replace(/\s+/g, "").length
-  const rawLines = content.split(/\r?\n/)
 
   // 段落：忽略空行与分隔行。
   const paragraphs: string[] = []
@@ -484,6 +495,32 @@ function scoreOpeningHook(signals: ChapterSignals): { score: number; evidence: s
 }
 
 /**
+ * 场景分段平滑曲线（#147.1）：
+ *   - 基准期待 `expected = Math.max(1, Math.round(charCount / 1800))`
+ *   - 0 断点（单场景连贯章）保底 65–70，不误判 0 分
+ *   - 1–3 断点（或 ≤ 2×expected）映射 85–100，过度碎切（> 6 断点）温和回落
+ */
+function scoreSceneBreaks(signals: ChapterSignals): { score: number; evidence: string } {
+  const n = signals.sceneBreakCount
+  const expected = Math.max(1, Math.round(signals.charCount / 1800))
+  const upperIdeal = Math.max(3, expected * 2)
+  let score: number
+  if (n === 0) {
+    const lengthPenalty = Math.min(5, Math.max(0, (signals.charCount - 2500) / 500))
+    score = clamp(70 - lengthPenalty)
+  } else if (n < expected) {
+    score = clamp(85 + (n / expected) * 15)
+  } else if (n <= upperIdeal) {
+    score = 100
+  } else if (n <= 6) {
+    score = clamp(100 - (n - upperIdeal) * 4)
+  } else {
+    score = clamp(Math.max(55, 88 - (n - 6) * 6))
+  }
+  return { score, evidence: `breaks=${n} expect=${expected} → ${score}/100` }
+}
+
+/**
  * 单维机械打分（零 LLM）。返回该维 0-100 分 + evidence。
  * 纯函数：输入 signals + 目标长度，输出稳定分数与可审计理由。
  */
@@ -528,10 +565,7 @@ export function scoreDimension(
       return { score, evidence: `sentCv=${cv.toFixed(2)} → ${score}/100` }
     }
     case "sceneBreaks": {
-      const n = signals.sceneBreakCount
-      const expected = Math.max(1, Math.round(signals.charCount / 600))
-      const score = clamp((n / expected) * 100)
-      return { score, evidence: `breaks=${n} expect=${expected} → ${score}/100` }
+      return scoreSceneBreaks(signals)
     }
     case "openingHook": {
       return scoreOpeningHook(signals)
@@ -580,7 +614,7 @@ export function buildFix(assessment: DimensionAssessment): FixSuggestion {
       tail = " 穿插长短句：关键情绪用短促句收束，描述推进用长句延展，提升句长变异系数。"
       break
     case "sceneBreaks":
-      tail = " 在时间/地点/视角切换处用分隔符（如 *** / ---）或连续空行切断场景，约每 600 字制造一个断点。"
+      tail = " 在时间/地点/视角切换处用分隔符（如 *** / ---）、连续空行或自然转场词分段，建议约每 1800 字安排 1 处场景过渡。"
       break
     case "openingHook":
       tail = " 用设问、对话引语或酷烈冲突作首句，收束短促有力，避免长篇静态铺陈开头。"

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -43,18 +43,34 @@ export interface PdfExportDialogProps {
  * 确认门（可选 `chapterPath`）：导出前断言章节磁盘内容为 final（门禁 1），
  * 成功后追加导出历史（门禁 7/9）；失败/取消不留完成记录（门禁 5）。
  */
-export function PdfExportDialog({ projectPath, title, paragraphs, chapterPath }: PdfExportDialogProps) {
-  const { t } = useTranslation();
-  const [target, setTarget] = useState("exports/book.pdf");
+function usePdfExportRunner(params: {
+  projectPath: string;
+  title: string;
+  paragraphs: string[];
+  chapterPath?: string;
+  target: string;
+  t: ReturnType<typeof useTranslation>["t"];
+}) {
+  const { projectPath, title, paragraphs, chapterPath, target, t } = params;
   const [report, setReport] = useState<PdfExportReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState<PdfExportHistoryEntry | null>(null);
   const [historyCount, setHistoryCount] = useState<number | null>(null);
+  const exportSeqRef = useRef(0);
 
-  const targetIssue = useMemo(() => validateExportTarget(target, projectPath), [target, projectPath]);
+  // #165.5: 切书或切章时清空上次导出结果、确认态与错误信息
+  useEffect(() => {
+    exportSeqRef.current += 1;
+    setReport(null);
+    setConfirmed(null);
+    setError(null);
+    setHistoryCount(null);
+    setBusy(false);
+  }, [projectPath, chapterPath]);
 
   const run = async () => {
+    const seq = ++exportSeqRef.current;
     setError(null);
     setConfirmed(null);
     setBusy(true);
@@ -64,7 +80,6 @@ export function PdfExportDialog({ projectPath, title, paragraphs, chapterPath }:
         const resolvedChapterPath = isAbsolutePath(chapterPath)
           ? normalizePath(chapterPath)
           : `${normalizedProject}/${normalizePath(chapterPath).replace(/^\/+/, "")}`;
-        // 确认导出通道：final 断言 → 后端 → 成功落历史。
         const { report: gated, entry } = await exportConfirmedChapterPdf({
           projectPath,
           chapterPath,
@@ -73,13 +88,19 @@ export function PdfExportDialog({ projectPath, title, paragraphs, chapterPath }:
           paragraphs,
           readChapterContent: () => readFile(resolvedChapterPath),
         });
+        if (exportSeqRef.current !== seq) return;
         setReport(gated);
         setConfirmed(entry);
-        setHistoryCount((await loadPdfExportHistory(projectPath)).length);
+        const history = await loadPdfExportHistory(projectPath);
+        if (exportSeqRef.current !== seq) return;
+        setHistoryCount(history.length);
       } else {
-        setReport(await exportPdf(projectPath, target, title, paragraphs));
+        const nextReport = await exportPdf(projectPath, target, title, paragraphs);
+        if (exportSeqRef.current !== seq) return;
+        setReport(nextReport);
       }
     } catch (cause) {
+      if (exportSeqRef.current !== seq) return;
       setReport(null);
       setConfirmed(null);
       const text = toErrorMessage(cause);
@@ -93,9 +114,27 @@ export function PdfExportDialog({ projectPath, title, paragraphs, chapterPath }:
               : text,
       );
     } finally {
-      setBusy(false);
+      if (exportSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   };
+
+  return { report, error, busy, confirmed, historyCount, run };
+}
+
+export function PdfExportDialog({ projectPath, title, paragraphs, chapterPath }: PdfExportDialogProps) {
+  const { t } = useTranslation();
+  const [target, setTarget] = useState("exports/book.pdf");
+  const targetIssue = useMemo(() => validateExportTarget(target, projectPath), [target, projectPath]);
+  const { report, error, busy, confirmed, historyCount, run } = usePdfExportRunner({
+    projectPath,
+    title,
+    paragraphs,
+    chapterPath,
+    target,
+    t,
+  });
 
   return (
     <section data-testid="pdf-export-dialog" className="flex flex-col gap-3 p-4">

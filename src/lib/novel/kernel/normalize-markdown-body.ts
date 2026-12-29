@@ -7,18 +7,18 @@
  * 纯函数零 LLM; 无 frontmatter 的输入等价于直接 normalize。
  */
 
+import { extractLeadingFrontmatterBlock } from "@/lib/frontmatter"
 import { formatNormalize } from "../export-kit/format-normalizer"
 
-const FRONTMATTER_RE = /^---\n[\s\S]*?\n---\n?/
-
 /**
- * 对 Markdown 正文做规范化, frontmatter 头块逐字节保留。
+ * 对 Markdown 正文做规范化, frontmatter 头块逐字节保留（CRLF + BOM 安全）。
  * @returns 规范化后的完整文本 (frontmatter 原样 + body 规范化)。
  */
 export function normalizeMarkdownBody(content: string): string {
-  const match = content.match(FRONTMATTER_RE)
+  const match = extractLeadingFrontmatterBlock(content)
   if (!match) return formatNormalize(content).text
-  const frontmatter = match[0]
-  const body = content.slice(frontmatter.length)
+  const trailingEol = match.afterClose.match(/^\r?\n/)?.[0] ?? ""
+  const frontmatter = match.fullMatch + trailingEol
+  const body = match.afterClose.slice(trailingEol.length)
   return frontmatter + formatNormalize(body).text
 }

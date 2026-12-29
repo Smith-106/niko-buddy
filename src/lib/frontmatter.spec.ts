@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { parseFrontmatter } from "./frontmatter"
+import { extractLeadingFrontmatterBlock, parseFrontmatter, updateFrontmatterFields } from "./frontmatter"
 
 describe("parseFrontmatter", () => {
   it("returns null frontmatter and the raw body when none exists", () => {
@@ -145,5 +145,30 @@ describe("parseFrontmatter", () => {
     const content = "---\ntitle: 原样\n---\n\n正文"
     const result = parseFrontmatter(content)
     expect(result.rawBlock + result.body).toBe(content)
+  })
+})
+
+describe("#165.1 CRLF + BOM additive frontmatter helpers", () => {
+  it("updateFrontmatterFields updates CRLF + BOM frontmatter in-place without inserting a second block", () => {
+    const content = '\uFEFF---\r\ntitle: "第一章"\r\nchapter_number: 1\r\n---\r\n\r\n# 第一章\r\n正文'
+    const updated = updateFrontmatterFields(content, { chapter_number: "7", title: '"第七章"' })
+    expect(updated).toBe('\uFEFF---\r\ntitle: "第七章"\r\nchapter_number: 7\r\n---\r\n\r\n# 第一章\r\n正文')
+    expect(updated.match(/---/g)).toHaveLength(2)
+  })
+
+  it("updateFrontmatterFields appends missing fields and creates CRLF block when createIfMissing=true", () => {
+    const existing = "---\r\ntitle: x\r\n---\r\nbody"
+    expect(updateFrontmatterFields(existing, { chapter_number: "3" })).toBe(
+      "---\r\ntitle: x\r\nchapter_number: 3\r\n---\r\nbody",
+    )
+
+    const noFm = "\uFEFF# 第一章\r\n正文"
+    expect(updateFrontmatterFields(noFm, { chapter_number: "1" }, { createIfMissing: true })).toBe(
+      "\uFEFF---\r\nchapter_number: 1\r\n---\r\n# 第一章\r\n正文",
+    )
+  })
+
+  it("extractLeadingFrontmatterBlock rejects leading horizontal rule followed by blank line + body", () => {
+    expect(extractLeadingFrontmatterBlock("---\r\n\r\n第一段正文\r\n\r\n---")).toBeNull()
   })
 })

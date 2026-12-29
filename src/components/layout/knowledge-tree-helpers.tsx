@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { fileExists } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
+import { parseFrontmatter, updateFrontmatterFields } from "@/lib/frontmatter"
 import { normalizeChapterStatus, resolveChapterTitle } from "@/lib/novel/chapter"
 import { rebindChapterSourceTaintInStore } from "@/lib/novel/governance"
 import { buildChapterWordCountLabel, getChapterStatusLabel } from "@/lib/chapter-display"
@@ -14,6 +15,7 @@ import {
   ChapterAdoptionUnavailableError,
   getChapterWriteCoordinator,
   isChapterPath,
+  isOutlinePath,
   resetChapterWriteCoordinator,
   type ChapterWriteIntent,
   type ChapterWriteKind,
@@ -196,26 +198,13 @@ export function updatePageTitleContent(
   newChapterNumber?: number | null,
 ): string {
   const escapedTitle = newTitle.replace(/"/g, '\\"')
-  let next = content
-  const frontmatterMatch = next.match(/^---\n([\s\S]*?)\n---/)
-  if (frontmatterMatch) {
-    let frontmatterBody = frontmatterMatch[1]
-    if (/^title:\s*.*$/m.test(frontmatterBody)) {
-      frontmatterBody = frontmatterBody.replace(/^title:\s*.*$/m, `title: "${escapedTitle}"`)
-    } else {
-      frontmatterBody = `${frontmatterBody}\ntitle: "${escapedTitle}"`
-    }
-    if (typeof newChapterNumber === "number" && newChapterNumber > 0) {
-      if (/^chapter_number:\s*.*$/m.test(frontmatterBody)) {
-        frontmatterBody = frontmatterBody.replace(/^chapter_number:\s*.*$/m, `chapter_number: ${newChapterNumber}`)
-      } else {
-        frontmatterBody = `${frontmatterBody}\nchapter_number: ${newChapterNumber}`
-      }
-    }
-    next = next.replace(/^---[\s\S]*?---/, `---\n${frontmatterBody}\n---`)
+  const fields: Record<string, string> = { title: `"${escapedTitle}"` }
+  if (typeof newChapterNumber === "number" && newChapterNumber > 0) {
+    fields.chapter_number = String(newChapterNumber)
   }
-  if (/^#\s+.+$/m.test(next)) {
-    next = next.replace(/^#\s+.+$/m, `# ${newTitle}`)
+  let next = updateFrontmatterFields(content, fields)
+  if (/^#\s+[^\r\n]+/m.test(next)) {
+    next = next.replace(/^#\s+[^\r\n]+/m, `# ${newTitle}`)
   }
   return next
 }
@@ -338,40 +327,44 @@ export async function cleanupDeletedSourceMemory(
   await deleteNovelSourceMemory(projectPath, input)
 }
 
+function parseFrontmatterPageTags(rawTags: unknown): string[] {
+  if (Array.isArray(rawTags)) {
+    return rawTags.map((value) => String(value).trim()).filter(Boolean)
+  }
+  if (typeof rawTags === "string" && rawTags.trim()) {
+    return rawTags.split(",").map((value) => value.trim().replace(/^["']|["']$/g, "")).filter(Boolean)
+  }
+  return []
+}
+
+function extractFrontmatterPageMeta(
+  content: string,
+  type: "chapter" | "outline",
+  defaultTitle: string,
+): { title: string; tags: string[]; origin?: string; status?: ChapterStatus } {
+  const { frontmatter, body } = parseFrontmatter(content)
+  const fmTitle = typeof frontmatter?.title === "string" ? frontmatter.title.trim() : ""
+  const headingTitle = body.match(/^#\s+([^\r\n]+)$/m)?.[1]?.trim() ?? ""
+  const title = fmTitle || headingTitle || defaultTitle
+  const tags = parseFrontmatterPageTags(frontmatter?.tags)
+  const origin = typeof frontmatter?.origin === "string" && frontmatter.origin.trim()
+    ? frontmatter.origin.trim()
+    : undefined
+  const status = type === "chapter" && typeof frontmatter?.chapter_status === "string"
+    ? normalizeChapterStatus(frontmatter.chapter_status)
+    : undefined
+  return { title, tags, origin, status }
+}
+
 export function parsePageInfo(path: string, fileName: string, content: string): WikiPageInfo | null {
   const normalizedPath = normalizePath(path)
-  const type = normalizedPath.includes("/wiki/chapters/") ? "chapter" : normalizedPath.includes("/wiki/outlines/") ? "outline" : null
+  const type = isChapterPath(normalizedPath) ? "chapter" : isOutlinePath(normalizedPath) ? "outline" : null
   if (!type) return null
 
-  let title = fileName.replace(/\.md$/, "").replace(/-/g, " ")
-  const tags: string[] = []
-  let origin: string | undefined
-  let status: ChapterStatus | undefined
-
-  const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
-  if (frontmatterMatch) {
-    const frontmatter = frontmatterMatch[1]
-    const titleMatch = frontmatter.match(/^title:\s*["']?(.+?)["']?\s*$/m)
-    if (titleMatch?.[1]) title = titleMatch[1].trim()
-
-    const tagsMatch = frontmatter.match(/^tags:\s*\[(.+?)\]/m)
-    if (tagsMatch?.[1]) {
-      tags.push(...tagsMatch[1].split(",").map((value) => value.trim().replace(/["']/g, "")))
-    }
-
-    const originMatch = frontmatter.match(/^origin:\s*(.+)$/m)
-    if (originMatch?.[1]) origin = originMatch[1].trim()
-
-    if (type === "chapter") {
-      const statusMatch = frontmatter.match(/^chapter_status:\s*["']?(.+?)["']?\s*$/m)
-      status = normalizeChapterStatus(statusMatch?.[1])
-    }
-  }
-
-  if (title === fileName.replace(/\.md$/, "").replace(/-/g, " ")) {
-    const headingMatch = content.match(/^#\s+(.+)$/m)
-    if (headingMatch?.[1]) title = headingMatch[1].trim()
-  }
+  const defaultTitle = fileName.replace(/\.md$/, "").replace(/-/g, " ")
+  const meta = extractFrontmatterPageMeta(content, type, defaultTitle)
+  let title = meta.title
+  const { tags, origin, status } = meta
 
   // 裸标签升级：frontmatter 只有「第N章」时，用正文富 H1 的章节名（resolveChapterTitle 只升级不降级）
   if (type === "chapter") title = resolveChapterTitle(content, title)

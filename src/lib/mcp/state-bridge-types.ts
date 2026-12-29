@@ -130,6 +130,7 @@ export type StateOp =
   | "world.upsert_topology"
   | "gate.check_spatiotemporal"
   | "canon.detect_contradictions"
+  | "canon.auto_supersede_preview"
   | "canon.auto_supersede_plan"
   | "ops.acquire_lease"
   | "ops.release_lease"

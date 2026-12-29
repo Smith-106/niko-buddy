@@ -547,4 +547,59 @@ describe("ExportCenterView", () => {
       }),
     )
   })
+
+  it("#165.5: manuscriptExportPath 保留合法子目录（exports/vol1）并拦截 .. 路径穿越", () => {
+    expect(manuscriptExportPath("C:/proj", "exports/vol1", "book", "TXT")).toBe(
+      "C:/proj/exports/vol1/book.txt",
+    )
+    expect(manuscriptExportPath("C:/proj", "exports\\vol1\\part2", "book", "EPUB")).toBe(
+      "C:/proj/exports/vol1/part2/book.epub",
+    )
+    expect(manuscriptExportPath("C:/proj", "../outside", "book", "DOCX")).toBe(
+      "C:/proj/exports/book.docx",
+    )
+    expect(manuscriptExportPath("C:/proj", "exports/../secret", "book", "PDF")).toBe(
+      "C:/proj/exports/book.pdf",
+    )
+  })
+
+  it("#165.5: 异步导出期间切书，拒绝把旧书导出历史串写入新书", async () => {
+    mockOneFinalChapter()
+    const historyStore = createMemoryHistoryStore()
+    let resolveExport!: (v: { success: boolean; exportedPath: string; chapterCount: number; draftCount: number; message: string }) => void
+    const exportTxt = vi.fn(
+      () => new Promise<{ success: boolean; exportedPath: string; chapterCount: number; draftCount: number; message: string }>((res) => {
+        resolveExport = res
+      }),
+    )
+
+    const { rerender } = render(
+      <ExportCenterView
+        projectPath="C:/book-a"
+        historyStore={historyStore}
+        actions={{ exportTxt, exportDocx: vi.fn(), exportEpub: vi.fn() }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("export-center-count")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("export-txt-button"))
+    await waitFor(() => expect(exportTxt).toHaveBeenCalledTimes(1))
+
+    // 导出尚未完成即切到 book-b
+    rerender(
+      <ExportCenterView
+        projectPath="C:/book-b"
+        historyStore={historyStore}
+        actions={{ exportTxt, exportDocx: vi.fn(), exportEpub: vi.fn() }}
+      />,
+    )
+    resolveExport({
+      success: true,
+      exportedPath: "C:/book-a/exports/complete-novel.txt",
+      chapterCount: 1,
+      draftCount: 0,
+      message: "ok",
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(historyStore.append).not.toHaveBeenCalled()
+  })
 })

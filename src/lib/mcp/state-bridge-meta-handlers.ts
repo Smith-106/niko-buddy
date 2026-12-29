@@ -97,6 +97,8 @@ const READ_META_HANDLERS: Record<string, MetaOpHandler> = {
     (await import("./phase4-drift-handlers")).handleGateCheckSpatiotemporal(params, projectPath),
   "canon.detect_contradictions": async (projectPath, params) =>
     (await import("./phase4-ops-handlers")).handleCanonDetectContradictions(params, projectPath),
+  "canon.auto_supersede_preview": async (projectPath, params) =>
+    (await import("./phase4-ops-handlers")).handleCanonAutoSupersedePreview(params, projectPath),
   "ops.pipeline_telemetry": async (projectPath, params) =>
     (await import("./phase4-ops-handlers")).handleOpsPipelineTelemetry(params, projectPath),
   "audit.setup_payoff_sufficiency": async (projectPath, params) =>

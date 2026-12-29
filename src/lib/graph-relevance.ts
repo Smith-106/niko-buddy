@@ -6,7 +6,7 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
-import { parseFrontmatter as parseFrontmatterCanonical } from "@/lib/frontmatter"
+import { extractLeadingFrontmatterBlock, parseFrontmatter as parseFrontmatterCanonical } from "@/lib/frontmatter"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -113,16 +113,16 @@ function parseFrontmatter(content: string): { title: string; type: string; sourc
     ? fm["sources"].map((x) => String(x).trim()).filter(Boolean)
     : []
   if (sources.length === 0) {
-    const fmMatch = content.match(/^---\n([\s\S]*?)\n---/)
-    const rawFm = fmMatch ? fmMatch[1] : ""
-    const blockMatch = rawFm.match(/^sources:\s*\n((?:\s+-\s+.+\n?)*)/m)
+    const fmMatch = extractLeadingFrontmatterBlock(content)
+    const rawFm = fmMatch ? fmMatch.body : ""
+    const blockMatch = rawFm.match(/^sources:[ \t]*\r?\n((?:[ \t]+-[ \t]+[^\r\n]+(?:\r?\n)?)*)/m)
     if (blockMatch) {
-      for (const line of blockMatch[1].split("\n")) {
+      for (const line of blockMatch[1].split(/\r?\n/)) {
         const m = line.match(/^\s+-\s+["']?(.+?)["']?\s*$/)
         if (m) sources.push(m[1])
       }
     } else {
-      const inlineMatch = rawFm.match(/^sources:\s*\[([^\]]*)\]/m)
+      const inlineMatch = rawFm.match(/^sources:[ \t]*\[([^\]\r\n]*)\]/m)
       if (inlineMatch) {
         for (const item of inlineMatch[1].split(",")) {
           const trimmed = item.trim().replace(/^["']|["']$/g, "")

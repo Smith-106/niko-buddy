@@ -236,4 +236,37 @@ describe("BatchReplacePanel — 提交分支", () => {
       expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(true);
     });
   });
+
+  it("#165.2: 修改 find / replace 或切换 projectPath 立即作废旧预览并禁用应用按钮", async () => {
+    mocks.previewBatchReplace.mockResolvedValue(DIFF_OK);
+    const { rerender } = renderPanel();
+    await setFindReplace("林舟", "林舟舟");
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => {
+      expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // 修改 find 词 → 立即清空旧预览，禁用 Apply
+    fireEvent.change(screen.getByTestId("batchreplace-find"), { target: { value: "陈远" } });
+    expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("batchreplace-empty-hint")).toBeTruthy();
+    expect(screen.queryByTestId("batchreplace-canon-gate-state")).toBeNull();
+
+    // 重新预览后，修改 replace 词 → 再次失效
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => {
+      expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.change(screen.getByTestId("batchreplace-replace"), { target: { value: "陈远山" } });
+    expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(true);
+
+    // 重新预览后，切书（projectPath 变更）→ 再次清空并禁用 Apply
+    fireEvent.click(screen.getByTestId("batchreplace-preview"));
+    await waitFor(() => {
+      expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(false);
+    });
+    rerender(<BatchReplacePanel projectPath="C:/proj-other" targets={["book/c1.md"]} />);
+    expect((screen.getByTestId("batchreplace-apply") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("batchreplace-empty-hint")).toBeTruthy();
+  });
 });

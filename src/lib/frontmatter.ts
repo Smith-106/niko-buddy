@@ -199,3 +199,83 @@ function stringifyScalar(v: unknown): string {
     return String(v)
   }
 }
+
+export interface LeadingFrontmatterMatch {
+  bom: string
+  eol: "\r\n" | "\n"
+  openFence: string
+  body: string
+  beforeCloseEol: string
+  closeDashes: string
+  afterClose: string
+  fullMatch: string
+}
+
+const LEADING_FM_RE =
+  /^(\uFEFF?)(---[ \t]*(\r?\n))(?:\r?\n(?=---[ \t]*(?:\r?\n|$))|(?!\r?\n)([\s\S]*?)(\r?\n))?(---[ \t]*)(?=\r?\n|$)/
+
+/**
+ * CRLF + UTF-8 BOM safe strict top-of-file frontmatter locator.
+ * Additive helper that preserves `parseFrontmatter` / `rawBlock` semantics verbatim.
+ */
+export function extractLeadingFrontmatterBlock(content: string): LeadingFrontmatterMatch | null {
+  const match = content.match(LEADING_FM_RE)
+  if (!match) return null
+  const bom = match[1] ?? ""
+  const openFence = match[2] ?? ""
+  const eol: "\r\n" | "\n" = match[3] === "\r\n" ? "\r\n" : "\n"
+  const body = match[4] ?? ""
+  const beforeCloseEol = match[5] ?? (body.length === 0 && match[0].length > bom.length + openFence.length + (match[6]?.length ?? 0) ? eol : "")
+  const closeDashes = match[6] ?? "---"
+  const fullMatch = match[0]
+  return {
+    bom,
+    eol,
+    openFence,
+    body,
+    beforeCloseEol,
+    closeDashes,
+    afterClose: content.slice(fullMatch.length),
+    fullMatch,
+  }
+}
+
+/**
+ * CRLF + UTF-8 BOM safe YAML frontmatter scalar field updater.
+ * Updates existing keys in-place or appends missing keys while preserving
+ * existing BOM, line endings, and surrounding frontmatter fields.
+ */
+export function updateFrontmatterFields(
+  content: string,
+  fields: Record<string, string>,
+  options?: { createIfMissing?: boolean },
+): string {
+  const entries = Object.entries(fields)
+  if (entries.length === 0) return content
+
+  const located = extractLeadingFrontmatterBlock(content)
+  if (!located) {
+    if (!options?.createIfMissing) return content
+    const hasBom = content.startsWith("\uFEFF")
+    const bom = hasBom ? "\uFEFF" : ""
+    const rest = hasBom ? content.slice(1) : content
+    const eol: "\r\n" | "\n" = /\r\n/.test(rest) ? "\r\n" : "\n"
+    const lines = entries.map(([key, value]) => `${key}: ${value}`).join(eol)
+    return `${bom}---${eol}${lines}${eol}---${eol}${rest}`
+  }
+
+  let updatedBody = located.body
+  for (const [key, value] of entries) {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const lineRe = new RegExp(`^${escapedKey}:[ \\t]*[^\\r\\n]*`, "m")
+    if (lineRe.test(updatedBody)) {
+      updatedBody = updatedBody.replace(lineRe, `${key}: ${value}`)
+    } else {
+      updatedBody = updatedBody.length > 0
+        ? `${updatedBody}${located.eol}${key}: ${value}`
+        : `${key}: ${value}`
+    }
+  }
+  const closePrefix = updatedBody.length > 0 ? (located.beforeCloseEol || located.eol) : located.beforeCloseEol
+  return `${located.bom}${located.openFence}${updatedBody}${closePrefix}${located.closeDashes}${located.afterClose}`
+}

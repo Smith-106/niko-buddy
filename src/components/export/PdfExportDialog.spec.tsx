@@ -215,4 +215,33 @@ describe("PdfExportDialog — 确认导出通道", () => {
     expect(screen.queryByTestId("pdfexport-confirm")).toBeNull();
     expect(screen.queryByTestId("pdfexport-report")).toBeNull();
   });
+
+  it("#165.5: 切换 projectPath 或 chapterPath 时重置 report / confirmed / error", async () => {
+    mocks.exportConfirmedChapterPdf.mockResolvedValue({ report: REPORT, entry: ENTRY });
+    mocks.loadPdfExportHistory.mockResolvedValue([ENTRY]);
+    const { rerender } = render(
+      <PdfExportDialog
+        projectPath="/proj-a"
+        title="T"
+        paragraphs={["p1"]}
+        chapterPath="chapters/c01.md"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("pdfexport-submit"));
+    expect(await screen.findByTestId("pdfexport-report")).toBeTruthy();
+    expect(await screen.findByTestId("pdfexport-confirm")).toBeTruthy();
+
+    // 切章 → 清空 report & confirmed
+    rerender(
+      <PdfExportDialog
+        projectPath="/proj-a"
+        title="T2"
+        paragraphs={["p2"]}
+        chapterPath="chapters/c02.md"
+      />,
+    );
+    expect(screen.queryByTestId("pdfexport-report")).toBeNull();
+    expect(screen.queryByTestId("pdfexport-confirm")).toBeNull();
+    expect(screen.queryByTestId("pdfexport-error")).toBeNull();
+  });
 });

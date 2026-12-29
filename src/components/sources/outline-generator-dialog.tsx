@@ -21,6 +21,7 @@ import { useOutlineGenerationStore, type OutlineGenerationState, type OutlineGen
 import { useWikiStore } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { isOutlinePath } from "@/components/layout/preview-panel-helpers"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 const GENRE_KEYS = [
@@ -469,7 +470,7 @@ export function OutlineGeneratorDialog({
   const canAppendToCurrentOutline = Boolean(
     selectedFile &&
     selectedFile.replace(/\\/g, "/").endsWith(".md") &&
-    selectedFile.replace(/\\/g, "/").includes("/wiki/outlines/"),
+    isOutlinePath(selectedFile),
   )
 
   useOutlineTaskSyncEffects({

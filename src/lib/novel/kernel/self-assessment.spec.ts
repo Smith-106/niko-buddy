@@ -412,7 +412,10 @@ describe("Issue #110 校准：Frontmatter / openingHook / sentenceVariety / scen
     const mdParagraphs = Array.from({ length: 12 }, (_, i) => `第${i + 1}段普通叙事内容，人物沿着长街继续向前行走，周围商铺陆续亮起灯笼，人群熙攘往来。`).join("\n\n")
     const mdSignals = extractSignals(mdParagraphs)
     expect(mdSignals.sceneBreakCount).toBe(0)
-    expect(scoreDimension("sceneBreaks", mdSignals).score).toBe(0)
+    // #147.1: 单场景连贯章（0 断点）保底 65–70，不误判 0 分，且显著低于含真实转场/断点的章节
+    const zeroBreakScore = scoreDimension("sceneBreaks", mdSignals).score
+    expect(zeroBreakScore).toBeGreaterThanOrEqual(65)
+    expect(zeroBreakScore).toBeLessThanOrEqual(70)
 
     const explicitBreaks = [
       "第一场正文。",
@@ -458,5 +461,63 @@ describe("Issue #110 校准：Frontmatter / openingHook / sentenceVariety / scen
       "与此同时，城北茶楼二层雅间内却静得可怕。",
     ].join("\n")
     expect(extractSignals(doubleBlankAndTransition).sceneBreakCount).toBe(3)
+  })
+
+  it("#146.2: extractSignals 跳过 Markdown # 标题行，不污染字数与开篇钩子", () => {
+    const prose = [
+      "陈明坐在会议室第三排，看着投影幕布上的季度报表，慢慢合上了手里的笔记本。",
+      "",
+      "窗外的城市正渐渐暗下来，雨点打在玻璃上发出细碎的声响。",
+    ].join("\n")
+    const withHeading = [
+      "---",
+      "type: chapter",
+      "chapter: 63",
+      "title: 封桥困兽亮死牌",
+      "---",
+      "",
+      "# 第63章 封桥困兽亮死牌，茶壶暗点破阵门",
+      "",
+      "## 第一节 静室对峙",
+      "",
+      prose,
+    ].join("\n")
+
+    const plainSignals = extractSignals(prose)
+    const headingSignals = extractSignals(withHeading)
+    expect(headingSignals.charCount).toBe(plainSignals.charCount)
+    expect(headingSignals.openingSentenceLength).toBe(plainSignals.openingSentenceLength)
+    expect(headingSignals.openingHasDialogue).toBe(plainSignals.openingHasDialogue)
+    expect(scoreDimension("openingHook", headingSignals).score).toBe(
+      scoreDimension("openingHook", plainSignals).score,
+    )
+  })
+
+  it("#147.1: sceneBreaks 按 charCount/1800 平滑校准，0 断点保底 65-70，1-3 断点 85-100，过度碎切回落且识别自然转场", () => {
+    const singleScene3k = signals({ charCount: 3000, sceneBreakCount: 0 })
+    const oneBreak3k = signals({ charCount: 2900, sceneBreakCount: 1 })
+    const twoBreaks3k = signals({ charCount: 3200, sceneBreakCount: 2 })
+    const fragmented3k = signals({ charCount: 3000, sceneBreakCount: 10 })
+
+    const s0 = scoreDimension("sceneBreaks", singleScene3k).score
+    const s1 = scoreDimension("sceneBreaks", oneBreak3k).score
+    const s2 = scoreDimension("sceneBreaks", twoBreaks3k).score
+    const s10 = scoreDimension("sceneBreaks", fragmented3k).score
+
+    expect(s0).toBeGreaterThanOrEqual(65)
+    expect(s0).toBeLessThanOrEqual(70)
+    expect(s1).toBeGreaterThanOrEqual(85)
+    expect(s1).toBeLessThanOrEqual(100)
+    expect(s2).toBe(100)
+    expect(s10).toBeLessThan(s2)
+
+    const naturalTransitions = [
+      "两人在院中商议妥当，各自散去。",
+      "",
+      "回到客栈后，他第一时间反锁了房门。",
+      "",
+      "夜幕降临，码头上的雾气越来越重。",
+    ].join("\n")
+    expect(extractSignals(naturalTransitions).sceneBreakCount).toBe(2)
   })
 })

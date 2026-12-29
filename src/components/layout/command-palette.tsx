@@ -13,6 +13,7 @@ import { applyTheme, type ThemeMode } from "@/lib/theme-utils"
 import { SETTINGS_NAV_GROUPS, SETTINGS_SEARCH_ALIASES } from "@/components/settings/settings-nav-config"
 import { useWikiStore, type SettingsCategoryId } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
+import { isChapterPath } from "./preview-panel-helpers"
 import {
   NAV_EXPERIENCE_MODE_EVENT,
   NAV_EXPERIENCE_MODE_KEY,
@@ -92,7 +93,7 @@ function renderEntryIcon(kind: PaletteEntryKind) {
 const NAV_EXTRA_KEYWORD_KEYS: Partial<Record<NavView, string>> = {}
 
 function isChapterFile(node: FileNode): boolean {
-  return !node.is_dir && /\.md$/i.test(node.name) && node.path.replace(/\\/g, "/").includes("/wiki/chapters/")
+  return !node.is_dir && /\.md$/i.test(node.name) && isChapterPath(node.path)
 }
 
 function collectChapterEntries(nodes: FileNode[]): { path: string; title: string }[] {

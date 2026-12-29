@@ -17,7 +17,8 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 import { readChapterOutlineContent } from "../context/context-engine-outline"
-import { loadNovelSessionStatus } from "../novel-session-status"
+import { loadNovelSessionStatus, type NovelSessionStatus } from "../novel-session-status"
+import { discoverProjectChapterFiles } from "../planning/chapter-dir-discovery"
 import type { StyleRadarInput } from "./style-radar-projection"
 
 /** 正式正文路径（Draft-first 落点）。 */
@@ -50,6 +51,105 @@ export function parseOutlinePositionBullets(outline: string): {
   }
 }
 
+function resolveDraftFallbackPath(
+  projectPath: string,
+  chapterNumber: number,
+  status: NovelSessionStatus,
+): string | null {
+  const draft = status.draft as
+    | (NovelSessionStatus["draft"] & { chapter_number?: number })
+    | undefined
+  if (!draft || typeof draft.file_path !== "string") return null
+  const rawPath = draft.file_path.trim()
+  if (!rawPath) return null
+  const draftStatus = String(draft.draft_status ?? "")
+  if (draftStatus === "rejected" || draftStatus === "archived") return null
+  if (
+    typeof draft.chapter_number === "number" &&
+    Number.isFinite(draft.chapter_number) &&
+    draft.chapter_number !== chapterNumber
+  ) {
+    return null
+  }
+  const normalized = normalizePath(rawPath)
+  if (/^(?:[A-Za-z]:\/|\/)/.test(normalized)) return normalized
+  return `${normalizePath(projectPath).replace(/\/+$/, "")}/${normalized.replace(/^\/+/, "")}`
+}
+
+function extractDraftText(filePath: string, raw: string): string {
+  if (!filePath.toLowerCase().endsWith(".json")) return raw
+  try {
+    const parsed = JSON.parse(raw) as { content?: unknown } | null
+    if (parsed && typeof parsed.content === "string") return parsed.content
+  } catch (err) {
+    logger.warn("StyleRadarLoader", "parse draft json failed, falling back to raw text", {
+      filePath,
+      error: toErrorMessage(err),
+    })
+  }
+  return raw
+}
+
+async function resolveChapterTextForRadar(
+  projectPath: string,
+  chapterNumber: number,
+  status: NovelSessionStatus,
+): Promise<string> {
+  // 1. 优先通过 chapter-dir-discovery 按 QM/chapters → wiki/chapters → chapters 定位正式章节（#146.1）
+  const discovered = await discoverProjectChapterFiles(projectPath, "StyleRadarLoader").catch(
+    (err) => {
+      logger.warn("StyleRadarLoader", "discoverProjectChapterFiles failed", {
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+      return []
+    },
+  )
+  const formalMatch = discovered.find((file) => file.byName === chapterNumber)
+  if (formalMatch) {
+    try {
+      const formalText = await readFile(formalMatch.path)
+      if (formalText) return formalText
+    } catch (err) {
+      logger.warn("StyleRadarLoader", "readFile formal chapter failed, trying fallback", {
+        chapterNumber,
+        path: formalMatch.path,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+
+  // 2. 回退 .novel/chapters/{n}/draft.md
+  const draftPath = chapterDraftPath(projectPath, chapterNumber)
+  try {
+    const draftText = await readFile(draftPath)
+    if (draftText) return draftText
+  } catch (err) {
+    logger.warn("StyleRadarLoader", "readFile chapter draft failed", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
+
+  // 3. 回退 status.json 中未归档的 draft.file_path
+  const statusDraftPath = resolveDraftFallbackPath(projectPath, chapterNumber, status)
+  if (statusDraftPath && statusDraftPath !== draftPath) {
+    try {
+      const raw = await readFile(statusDraftPath)
+      const content = extractDraftText(statusDraftPath, raw)
+      if (content) return content
+    } catch (err) {
+      logger.warn("StyleRadarLoader", "readFile status draft.file_path failed", {
+        chapterNumber,
+        path: statusDraftPath,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+
+  return ""
+}
+
 /**
  * 从项目读出风格雷达输入。
  *
@@ -66,17 +166,9 @@ export async function loadStyleRadarInput(projectPath: string): Promise<StyleRad
   const rawNumber = status?.current_task?.chapter_number
   const chapterNumber =
     typeof rawNumber === "number" && Number.isFinite(rawNumber) && rawNumber > 0 ? rawNumber : null
-  if (chapterNumber === null) return null
+  if (chapterNumber === null || !status) return null
 
-  const text = await readFile(chapterDraftPath(projectPath, chapterNumber))
-    .then((raw) => raw)
-    .catch((err) => {
-      logger.warn("StyleRadarLoader", "readFile chapter draft failed", {
-        chapterNumber,
-        error: toErrorMessage(err),
-      })
-      return ""
-    })
+  const text = await resolveChapterTextForRadar(projectPath, chapterNumber, status)
 
   const outline = await readChapterOutlineContent(normalizePath(projectPath), chapterNumber).catch((err) => {
     logger.warn("StyleRadarLoader", "readChapterOutlineContent failed", {

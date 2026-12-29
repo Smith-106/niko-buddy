@@ -263,6 +263,41 @@ function releaseUpdateHandle(ref: { current: unknown }, next: unknown = null): v
  * Displays version history, checks for updates, and handles
  * download + install via the Tauri updater plugin.
  */
+function formatBuildFingerprint(): { sha: string; builtAt: string } {
+  const sha = typeof __APP_GIT_SHA__ === "string" && __APP_GIT_SHA__.trim() ? __APP_GIT_SHA__.trim() : "dev"
+  const rawTime = typeof __APP_BUILD_TIME__ === "string" ? __APP_BUILD_TIME__.trim() : ""
+  const builtAt = rawTime ? `${rawTime.replace("T", " ").slice(0, 16)} UTC` : ""
+  return { sha, builtAt }
+}
+
+function ChangelogHeader({ t }: { t: TFunction }) {
+  const buildFingerprint = formatBuildFingerprint()
+  return (
+    <div>
+      <h2 className="text-xl font-semibold">
+        {t("settings.sections.changelog.title")}
+      </h2>
+      <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <p>
+          {t("settings.sections.changelog.currentVersion", { version: __APP_VERSION__ })}
+        </p>
+        <span
+          data-testid="changelog-build-fingerprint"
+          className="inline-flex items-center gap-1.5 rounded bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground"
+        >
+          <span>#{buildFingerprint.sha}</span>
+          {buildFingerprint.builtAt && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{buildFingerprint.builtAt}</span>
+            </>
+          )}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function ChangelogSection() {
   const { t, i18n } = useTranslation()
   const lang: "en" | "zh" = i18n.language?.startsWith("zh") ? "zh" : "en"
@@ -421,15 +456,7 @@ export function ChangelogSection() {
 
   return (
     <div className="space-y-6">
-      {/* Header with current version */}
-      <div>
-        <h2 className="text-xl font-semibold">
-          {t("settings.sections.changelog.title")}
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.changelog.currentVersion", { version: __APP_VERSION__ })}
-        </p>
-      </div>
+      <ChangelogHeader t={t} />
 
       <ChangelogUpdateStatusPanel
         t={t}

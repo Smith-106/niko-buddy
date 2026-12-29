@@ -497,4 +497,39 @@ describe("sanitizeMermaidSvg", () => {
       vNoDom.unmount()
     }
   })
+
+  it("#165.6a: 检测 .dark / .deep-blue 主题并随 documentElement class 变更重渲染", async () => {
+    document.documentElement.classList.add("dark")
+    try {
+      renderDiagram("graph TD; Dark-->Theme")
+      triggerIntersect(true)
+      await waitFor(() => {
+        expect(mocks.initialize).toHaveBeenCalledWith(
+          expect.objectContaining({ theme: "dark" }),
+        )
+      })
+
+      mocks.initialize.mockClear()
+      act(() => {
+        document.documentElement.classList.remove("dark")
+      })
+      await waitFor(() => {
+        expect(mocks.initialize).toHaveBeenCalledWith(
+          expect.objectContaining({ theme: "default" }),
+        )
+      })
+
+      mocks.initialize.mockClear()
+      act(() => {
+        document.documentElement.classList.add("deep-blue")
+      })
+      await waitFor(() => {
+        expect(mocks.initialize).toHaveBeenCalledWith(
+          expect.objectContaining({ theme: "dark" }),
+        )
+      })
+    } finally {
+      document.documentElement.classList.remove("dark", "deep-blue")
+    }
+  })
 })

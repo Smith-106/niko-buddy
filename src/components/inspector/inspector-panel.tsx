@@ -269,18 +269,36 @@ export function InspectorPanel({ projectPath, chapterId, refreshKey }: Inspector
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const requestSeqRef = useRef(0)
+
+  // #165.5: 切换项目时立即作废在途请求并清空旧快照，防止跨书残留
+  useEffect(() => {
+    requestSeqRef.current += 1
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current)
+      debounceTimer.current = null
+    }
+    setSnapshot(null)
+    setError(null)
+    setLoading(false)
+  }, [projectPath])
 
   const fetchSnapshot = useCallback(async () => {
     if (!projectPath) return
+    const seq = ++requestSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const next = await queryInspectorState(projectPath, chapterId)
+      if (requestSeqRef.current !== seq) return
       setSnapshot(next)
     } catch (err) {
+      if (requestSeqRef.current !== seq) return
       setError(formatOperationError(t, err))
     } finally {
-      setLoading(false)
+      if (requestSeqRef.current === seq) {
+        setLoading(false)
+      }
     }
   }, [projectPath, chapterId, t])
 

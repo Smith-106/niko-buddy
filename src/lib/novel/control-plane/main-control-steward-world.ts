@@ -329,6 +329,31 @@ async function handleUpsertCanonFact(
   })
 }
 
+interface StewardSourceFileNode {
+  path: string
+  is_dir?: boolean
+  children?: readonly StewardSourceFileNode[]
+}
+
+function flattenSourceFileNodes(nodes: readonly StewardSourceFileNode[]): string[] {
+  const out: string[] = []
+  const walk = (list: readonly StewardSourceFileNode[]) => {
+    for (const item of list) {
+      if (item.is_dir) {
+        if (Array.isArray(item.children) && item.children.length > 0) {
+          walk(item.children)
+        }
+        continue
+      }
+      if (typeof item.path === "string" && item.path.length > 0) {
+        out.push(item.path)
+      }
+    }
+  }
+  walk(nodes)
+  return out
+}
+
 async function handleListSources(projectPath: string): Promise<string> {
   const [{ listDirectory }, { resolveProjectKnowledgeDirName, toProjectKnowledgeDisplayPath }] =
     await Promise.all([
@@ -342,10 +367,10 @@ async function handleListSources(projectPath: string): Promise<string> {
   for (const dir of dirs) {
     const entries = await stewardCatchFallback("steward-world", `列出目录 ${dir}`, listDirectory(dir), [])
     const bucketKey = dir.slice(root.length + 1)
-    buckets[bucketKey] = entries
+    buckets[bucketKey] = flattenSourceFileNodes(entries as readonly StewardSourceFileNode[])
       .slice(0, 80)
-      .map((item) => {
-        const normalized = normalizePath(item.path)
+      .map((itemPath) => {
+        const normalized = normalizePath(itemPath)
         const rel = normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized
         return toProjectKnowledgeDisplayPath(root, rel, knowledgeDir)
       })

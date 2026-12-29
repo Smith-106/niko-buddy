@@ -552,19 +552,107 @@ function renderSanitizedSvgReactNode(safeSvg: string): ReactNode {
 
 const MERMAID_STREAM_DEBOUNCE_MS = 260
 
+function detectMermaidTheme(): "dark" | "default" {
+  if (typeof document === "undefined") return "default"
+  const { classList } = document.documentElement
+  return classList.contains("dark") || classList.contains("deep-blue") ? "dark" : "default"
+}
+
+function useMermaidTheme(): "dark" | "default" {
+  const [mermaidTheme, setMermaidTheme] = useState<"dark" | "default">(() => detectMermaidTheme())
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return
+    const syncTheme = () => {
+      const next = detectMermaidTheme()
+      setMermaidTheme((prev) => (prev === next ? prev : next))
+    }
+    syncTheme()
+    const observer = new MutationObserver(syncTheme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] })
+    return () => observer.disconnect()
+  }, [])
+  return mermaidTheme
+}
+
+function useMermaidSvgRender(
+  visible: boolean,
+  code: string,
+  mermaidTheme: "dark" | "default",
+  tRef: { current: ReturnType<typeof useTranslation>["t"] },
+) {
+  const [error, setError] = useState<string | null>(null)
+  const [svg, setSvg] = useState<string | null>(null)
+  const hasRenderedOnceRef = useRef(false)
+  const lastRenderedKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!visible) return
+    const renderKey = `${mermaidTheme}\0${code}`
+    if (lastRenderedKeyRef.current === renderKey) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    async function render() {
+      try {
+        const mermaid = (await import("mermaid")).default
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: mermaidTheme,
+          securityLevel: "strict",
+          htmlLabels: false,
+        })
+
+        const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`
+        const { svg: rendered } = await mermaid.render(id, code)
+        const sanitized = sanitizeMermaidSvg(rendered)
+        if (!cancelled) {
+          lastRenderedKeyRef.current = renderKey
+          if (!sanitized) {
+            setError(formatOperationError(tRef.current, new Error("Invalid Mermaid SVG output")))
+            setSvg(null)
+          } else {
+            setSvg(sanitized)
+            setError(null)
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          lastRenderedKeyRef.current = renderKey
+          setError(formatOperationError(tRef.current, err))
+          setSvg(null)
+        }
+      }
+    }
+
+    if (!hasRenderedOnceRef.current) {
+      hasRenderedOnceRef.current = true
+      void render()
+    } else {
+      timer = setTimeout(() => {
+        timer = null
+        if (!cancelled) void render()
+      }, MERMAID_STREAM_DEBOUNCE_MS)
+    }
+    return () => {
+      cancelled = true
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [visible, code, mermaidTheme, tRef])
+
+  return { svg, error }
+}
+
 export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiagramProps) {
   const { t } = useTranslation()
   const tRef = useRef(t)
   tRef.current = t
   const containerRef = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [svg, setSvg] = useState<string | null>(null)
   const [visible, setVisible] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const mermaidTheme = useMermaidTheme()
+  const { svg, error } = useMermaidSvgRender(visible, code, mermaidTheme, tRef)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
-  const hasRenderedOnceRef = useRef(false)
-  const lastRenderedCodeRef = useRef<string | null>(null)
   const hasError = error !== null
   useFocusTrap(overlayRef, {
     active: Boolean(expanded && svg),
@@ -596,60 +684,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
     observer.observe(el)
     return () => observer.disconnect()
   }, [visible, hasError])
-
-  // Render mermaid SVG once visible; debounce subsequent streaming `code` updates
-  useEffect(() => {
-    if (!visible) return
-    if (lastRenderedCodeRef.current === code) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    async function render() {
-      try {
-        const mermaid = (await import("mermaid")).default
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: "default",
-          securityLevel: "strict",
-          htmlLabels: false,
-        })
-
-        const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`
-        const { svg: rendered } = await mermaid.render(id, code)
-        const sanitized = sanitizeMermaidSvg(rendered)
-        if (!cancelled) {
-          lastRenderedCodeRef.current = code
-          if (!sanitized) {
-            setError(formatOperationError(tRef.current, new Error("Invalid Mermaid SVG output")))
-            setSvg(null)
-          } else {
-            setSvg(sanitized)
-            setError(null)
-          }
-        }
-      } catch (err) {
-        if (!cancelled) {
-          lastRenderedCodeRef.current = code
-          setError(formatOperationError(tRef.current, err))
-          setSvg(null)
-        }
-      }
-    }
-
-    if (!hasRenderedOnceRef.current) {
-      hasRenderedOnceRef.current = true
-      void render()
-    } else {
-      timer = setTimeout(() => {
-        timer = null
-        if (!cancelled) void render()
-      }, MERMAID_STREAM_DEBOUNCE_MS)
-    }
-    return () => {
-      cancelled = true
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [visible, code])
 
   // Prevent layout shift: compute a stable min-height from code line count
   const estimatedHeight = useMemo(() => Math.max(80, code.split("\n").length * 20), [code])

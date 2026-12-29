@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 7912,
-  "loc": 498919
+  "edges": 7928,
+  "loc": 499471
  },
  "modules": [
   {
@@ -1777,7 +1777,7 @@
   {
    "p": "src/components/export/PdfExportDialog.tsx",
    "s": 16,
-   "l": 194,
+   "l": 233,
    "r": true,
    "o": false,
    "x": false,
@@ -2353,7 +2353,7 @@
   {
    "p": "src/components/inspector/inspector-panel.tsx",
    "s": 16,
-   "l": 365,
+   "l": 383,
    "r": true,
    "o": false,
    "x": false,
@@ -2637,13 +2637,14 @@
   {
    "p": "src/components/layout/command-palette.tsx",
    "s": 16,
-   "l": 527,
+   "l": 528,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     135,
+    143,
     377,
     406,
     426,
@@ -2663,7 +2664,7 @@
   {
    "p": "src/components/layout/content-area.tsx",
    "s": 16,
-   "l": 169,
+   "l": 238,
    "r": true,
    "o": false,
    "x": false,
@@ -2686,6 +2687,8 @@
     325,
     381,
     401,
+    859,
+    1361,
     1398
    ],
    "e": [
@@ -2758,13 +2761,14 @@
   {
    "p": "src/components/layout/icon-sidebar.tsx",
    "s": 16,
-   "l": 402,
+   "l": 403,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     135,
+    143,
     157,
     178,
     1394,
@@ -2807,7 +2811,7 @@
   {
    "p": "src/components/layout/knowledge-tree-helpers.tsx",
    "s": 16,
-   "l": 525,
+   "l": 518,
    "r": true,
    "o": false,
    "x": false,
@@ -2820,6 +2824,7 @@
     426,
     490,
     494,
+    538,
     830,
     1028,
     1072,
@@ -2875,7 +2880,7 @@
   {
    "p": "src/components/layout/knowledge-tree.tsx",
    "s": 16,
-   "l": 1013,
+   "l": 1004,
    "r": true,
    "o": false,
    "x": false,
@@ -2891,6 +2896,7 @@
     152,
     162,
     416,
+    538,
     1072,
     1293,
     1348,
@@ -3079,7 +3085,7 @@
   {
    "p": "src/components/layout/preview-panel.tsx",
    "s": 16,
-   "l": 1156,
+   "l": 1186,
    "r": true,
    "o": false,
    "x": false,
@@ -3091,6 +3097,7 @@
     63,
     65,
     66,
+    77,
     78,
     122,
     123,
@@ -3114,9 +3121,11 @@
     565,
     830,
     992,
+    1211,
     1293,
     1348,
     1352,
+    1361,
     1377,
     1392,
     1398
@@ -3787,7 +3796,7 @@
   {
    "p": "src/components/layout/workbench-view.tsx",
    "s": 16,
-   "l": 518,
+   "l": 527,
    "r": true,
    "o": false,
    "x": false,
@@ -3982,7 +3991,7 @@
   {
    "p": "src/components/mermaid-diagram.tsx",
    "s": 16,
-   "l": 770,
+   "l": 804,
    "r": true,
    "o": false,
    "x": false,
@@ -5647,7 +5656,7 @@
   {
    "p": "src/components/novel/export-center-view.tsx",
    "s": 16,
-   "l": 1089,
+   "l": 1112,
    "r": true,
    "o": false,
    "x": false,
@@ -5927,7 +5936,7 @@
   {
    "p": "src/components/novel/hooks/use-library-operations.ts",
    "s": 16,
-   "l": 421,
+   "l": 420,
    "r": true,
    "o": false,
    "x": false,
@@ -5937,6 +5946,7 @@
     273,
     426,
     502,
+    538,
     695,
     859,
     1242,
@@ -6212,7 +6222,7 @@
   {
    "p": "src/components/novel/state-ledger-view.tsx",
    "s": 16,
-   "l": 818,
+   "l": 832,
    "r": true,
    "o": false,
    "x": false,
@@ -7180,7 +7190,7 @@
   {
    "p": "src/components/settings/sections/changelog-section.tsx",
    "s": 16,
-   "l": 457,
+   "l": 484,
    "r": true,
    "o": false,
    "x": false,
@@ -8625,13 +8635,14 @@
   {
    "p": "src/components/sources/outline-generator-dialog.tsx",
    "s": 16,
-   "l": 995,
+   "l": 996,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    143,
     404,
     406,
     410,
@@ -8696,7 +8707,7 @@
   {
    "p": "src/components/tools/BatchReplacePanel.tsx",
    "s": 16,
-   "l": 309,
+   "l": 331,
    "r": true,
    "o": false,
    "x": false,
@@ -8704,6 +8715,7 @@
    "i": [
     753,
     1211,
+    1361,
     1398
    ],
    "e": [
@@ -10785,7 +10797,7 @@
   {
    "p": "src/lib/frontmatter.ts",
    "s": 18,
-   "l": 202,
+   "l": 282,
    "r": true,
    "o": false,
    "x": false,
@@ -11133,7 +11145,7 @@
   {
    "p": "src/lib/ingest.ts",
    "s": 18,
-   "l": 745,
+   "l": 744,
    "r": true,
    "o": false,
    "x": false,
@@ -12406,7 +12418,7 @@
   {
    "p": "src/lib/mcp/phase4-ops-handlers.ts",
    "s": 18,
-   "l": 204,
+   "l": 229,
    "r": true,
    "o": false,
    "x": false,
@@ -12649,7 +12661,7 @@
   {
    "p": "src/lib/mcp/state-bridge-handlers.ts",
    "s": 18,
-   "l": 980,
+   "l": 981,
    "r": true,
    "o": false,
    "x": false,
@@ -12698,7 +12710,7 @@
   {
    "p": "src/lib/mcp/state-bridge-meta-handlers.ts",
    "s": 18,
-   "l": 376,
+   "l": 378,
    "r": true,
    "o": false,
    "x": false,
@@ -12791,7 +12803,7 @@
   {
    "p": "src/lib/mcp/state-bridge-types.ts",
    "s": 18,
-   "l": 486,
+   "l": 487,
    "r": true,
    "o": false,
    "x": false,
@@ -12857,7 +12869,7 @@
   {
    "p": "src/lib/mcp/steward-bridge.ts",
    "s": 18,
-   "l": 720,
+   "l": 735,
    "r": true,
    "o": false,
    "x": false,
@@ -18215,7 +18227,7 @@
   {
    "p": "src/lib/novel/control-plane/main-control-steward-world.ts",
    "s": 18,
-   "l": 516,
+   "l": 541,
    "r": true,
    "o": false,
    "x": false,
@@ -19110,7 +19122,7 @@
   {
    "p": "src/lib/novel/de-ai/style-radar-loader.ts",
    "s": 15,
-   "l": 99,
+   "l": 191,
    "r": true,
    "o": false,
    "x": false,
@@ -19120,6 +19132,7 @@
     880,
     1008,
     1099,
+    1132,
     1293,
     1361
    ]
@@ -19744,6 +19757,7 @@
    "x": false,
    "b": false,
    "i": [
+    538,
     1018
    ]
   },
@@ -19796,7 +19810,7 @@
   {
    "p": "src/lib/novel/kernel/self-assessment.ts",
    "s": 18,
-   "l": 645,
+   "l": 679,
    "r": true,
    "o": false,
    "x": false,
@@ -21506,13 +21520,14 @@
   {
    "p": "src/lib/novel/planning/outline-import.ts",
    "s": 4,
-   "l": 180,
+   "l": 181,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     6,
+    538,
     1164,
     1293,
     1361,
@@ -24256,12 +24271,14 @@
   {
    "p": "src/lib/sources-merge.ts",
    "s": 18,
-   "l": 170,
+   "l": 176,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": []
+   "i": [
+    538
+   ]
   },
   {
    "p": "src/lib/sources-tree-delete.ts",

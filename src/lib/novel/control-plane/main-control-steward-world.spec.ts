@@ -580,6 +580,34 @@ describe("main-control-steward-world · 资料源、题材目录与题材设置"
     expect(out.directories["wiki/outlines"]).toEqual(["E:/External/ext.md"])
   })
 
+  it("#170.2: list_sources 递归展平子目录，暴露 sources/clipped/*.md 剪藏文件", async () => {
+    const tool = createWorldStudioTool("D:/Novel/Book", "high_autonomy")
+    hoisted.listDirectory
+      .mockResolvedValueOnce([
+        {
+          name: "clipped",
+          path: "D:/Novel/Book/sources/clipped",
+          is_dir: true,
+          children: [
+            {
+              name: "2026-article.md",
+              path: "D:/Novel/Book/sources/clipped/2026-article.md",
+              is_dir: false,
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+
+    const out = JSON.parse(await tool.execute({ action: "list_sources" })) as {
+      ok: boolean
+      directories: Record<string, string[]>
+    }
+    expect(out.ok).toBe(true)
+    expect(out.directories.sources).toEqual(["sources/clipped/2026-article.md"])
+  })
+
   it("read_source_file：沙箱边界校验（相对/POSIX/Windows 绝对路径、越界拦截、非法项目路径与 7500 字截断）", async () => {
     const posixTool = createWorldStudioTool("/proj", "high_autonomy")
 

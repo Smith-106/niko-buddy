@@ -940,6 +940,7 @@ const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
   "world.upsert_topology": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "gate.check_spatiotemporal": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "canon.detect_contradictions": (p, d, f) => handleMetaAndL9Op(p, d, f),
+  "canon.auto_supersede_preview": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "canon.auto_supersede_plan": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.acquire_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),
   "ops.release_lease": (p, d, f) => handleMetaAndL9Op(p, d, f),

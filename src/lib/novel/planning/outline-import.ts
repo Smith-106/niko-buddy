@@ -1,4 +1,5 @@
 import { createDirectory, listDirectory, readFile, writeFile } from "@/commands/fs"
+import { extractLeadingFrontmatterBlock } from "@/lib/frontmatter"
 import { getFileName, getFileStem, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { getUniqueOutlinePath } from "./outline-path"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -36,12 +37,12 @@ export interface OutlineImportCandidate {
 }
 
 function sanitizeImportedBody(content: string): string {
-  let next = content.replace(/^\uFEFF/, "").trim()
-  const frontmatterMatch = next.match(/^---\n[\s\S]*?\n---\n?/)
-  if (frontmatterMatch) {
-    next = next.slice(frontmatterMatch[0].length).trim()
+  const trimmed = content.replace(/^\uFEFF/, "").trim()
+  const fm = extractLeadingFrontmatterBlock(trimmed)
+  if (fm) {
+    return fm.afterClose.trim()
   }
-  return next
+  return trimmed
 }
 
 function buildOutlineMarkdown(title: string, content: string): string {

@@ -111,6 +111,31 @@ export async function handleCanonDetectContradictions(
   }
 }
 
+/** 处理 `canon.auto_supersede_preview` 只读预览 MCP 请求（#170.3：fail-closed 强制 dryRun=true）。 */
+export async function handleCanonAutoSupersedePreview(
+  payload: Record<string, unknown>,
+  projectPath: string,
+): Promise<Record<string, unknown>> {
+  const toolName = "canon.auto_supersede_preview"
+  const dryRun = readOptionalBoolean(payload, "dryRun", toolName)
+  if (dryRun === false) {
+    throw new Error(`${toolName}: 只读预览模式禁止 \`dryRun: false\``)
+  }
+  const options: PlanCanonAutoSupersedeOptions = {
+    dryRun: true,
+    minAutoConfidence: readOptionalFiniteNumber(payload, "minAutoConfidence", toolName, 0, 1),
+    actor: readOptionalNonEmptyString(payload, "actor", toolName),
+    subject: readOptionalNonEmptyString(payload, "subject", toolName),
+    chapter: readOptionalPositiveInt(payload, "chapter", toolName),
+    numericJumpRatio: readOptionalFiniteNumber(payload, "numericJumpRatio", toolName, 1.1, 10_000),
+  }
+  const result = await planCanonAutoSupersede(projectPath, options)
+  return {
+    ok: true,
+    ...result,
+  }
+}
+
 /** 处理 `canon.auto_supersede_plan` MCP 请求。 */
 export async function handleCanonAutoSupersedePlan(
   payload: Record<string, unknown>,

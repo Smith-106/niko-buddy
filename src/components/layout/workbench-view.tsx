@@ -171,6 +171,8 @@ function WorkbenchModuleCatalog({
   )
 }
 
+let openChapterSeq = 0
+
 function openChapterInEditor(
   filePath: string,
   actions: {
@@ -179,9 +181,16 @@ function openChapterInEditor(
     setActiveView: (view: NavView) => void
   },
 ) {
+  const seq = ++openChapterSeq
+  const normalizedTarget = normalizePath(filePath)
   actions.setSelectedFile?.(filePath)
   void readFile(filePath)
     .then((content) => {
+      if (openChapterSeq !== seq) return
+      const storeState = typeof useWikiStore.getState === "function" ? useWikiStore.getState() : undefined
+      if (storeState && normalizePath(storeState.selectedFile ?? "") !== normalizedTarget) {
+        return
+      }
       actions.setFileContent?.(content)
     })
     .catch((error: unknown) => {

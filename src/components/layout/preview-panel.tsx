@@ -9,9 +9,11 @@ import { isChapterPage, parseChapterMeta } from "@/lib/novel/chapter"
 import { DEFAULT_DE_AI_MODE, type DeAiBatchProgress, type DeAiBatchSummary, type DeAiMode, type DeAiDetectResult, type DeAiSpanApplyResult, type DeAiEditError } from "@/lib/novel/de-ai"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { restoreTrashItem } from "@/lib/trash"
 import { getFileCategory } from "@/lib/file-types"
 import { WikiEditor } from "@/components/editor/wiki-editor"
+import type { InlineSuggestionNote } from "@/components/editor/wiki-editor-inline-hints"
 import { FilePreview } from "@/components/editor/file-preview"
 import { EditorDiskConflictBanner } from "@/components/editor/editor-disk-conflict-banner"
 import { EditorShortcutsDialog, useEditorShortcutsHotkey } from "@/components/editor/editor-shortcuts-dialog"
@@ -728,6 +730,7 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
   selectionActionPending,
   activeHighlightRequest,
   onHighlightHandled,
+  onAdoptHintNote,
 }: {
   selectedFile: string
   fileContent: string
@@ -745,6 +748,7 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
   selectionActionPending: boolean
   activeHighlightRequest: WikiState["pendingEditorHighlight"]
   onHighlightHandled: () => void
+  onAdoptHintNote?: (note: InlineSuggestionNote) => void
 }) {
   const category = getFileCategory(selectedFile)
   const editorNode = (
@@ -771,6 +775,7 @@ const PreviewEditorBody = memo(function PreviewEditorBody({
           selectionActionDisabled={selectionActionPending}
           highlightRequest={activeHighlightRequest}
           onHighlightHandled={onHighlightHandled}
+          onAdoptHintNote={onAdoptHintNote}
         />
       ) : (
         <FilePreview key={selectedFile} filePath={selectedFile} textContent={fileContent} />
@@ -1012,6 +1017,29 @@ function buildToolbarHeaderProps({
   }
 }
 
+function useAdoptHintNoteHandler(
+  projectPath: string | undefined,
+  selectedFile: string | null,
+  chapterNumber: number | null,
+  t: TFunction,
+) {
+  return useCallback((note: InlineSuggestionNote) => {
+    if (!projectPath || !selectedFile) return
+    void import("@/lib/novel/review")
+      .then(({ upsertEditorialAnnotation }) => upsertEditorialAnnotation(projectPath, {
+        id: note.id, chapterNumber: chapterNumber ?? 1, targetFile: normalizePath(selectedFile),
+        lineStart: Math.max(1, Math.trunc(note.line)), lineEnd: Math.max(1, Math.trunc(note.line)),
+        quote: note.excerpt.trim() || note.noteText.trim(), category: note.kind === "show-tell" ? "wording" : "tone",
+        severity: "p2", comment: note.noteText.trim(),
+      }))
+      .then(() => { toast.success(t("editor.inlineHints.adoptNote")) })
+      .catch((err) => {
+        logger.warn("PreviewPanel", "persist adopted inline hint note failed", { targetFile: selectedFile, error: toErrorMessage(err) })
+        toast.error(toErrorMessage(err))
+      })
+  }, [chapterNumber, projectPath, selectedFile, t])
+}
+
 export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "", writeGateRef }: PreviewPanelProps) {
   const { t, i18n } = useTranslation()
   const tRef = useRef(t)
@@ -1087,6 +1115,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     if (activeHighlightRequest) setPendingEditorHighlight(null)
   }, [activeHighlightRequest, setPendingEditorHighlight])
   const handleSelectChapter = useCallback((path: string) => setSelectedFile(path), [setSelectedFile])
+  const handleAdoptHintNote = useAdoptHintNoteHandler(store.project?.path, store.selectedFile, chapterNumber, t)
 
   // Check if we're showing a trash item
   if (store.selectedTrashItem && trashPreviewCategory) {
@@ -1148,6 +1177,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
         selectionActionPending={deAi.selectionActionPending}
         activeHighlightRequest={activeHighlightRequest}
         onHighlightHandled={handleHighlightHandled}
+        onAdoptHintNote={handleAdoptHintNote}
       />
       <PreviewDialogs ctx={ctx} chapterNumber={chapterNumber} deAiHandlers={deAiHandlers} selectionHandlers={selectionHandlers} />
     </div>

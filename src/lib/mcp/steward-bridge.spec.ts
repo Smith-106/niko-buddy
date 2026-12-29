@@ -569,6 +569,32 @@ describe("steward-bridge (ACP Steward-to-MCP Parity)", () => {
       { createStewardTools: () => makeStubTools(() => ["raw"]) },
     )
     expect(arrOut).toEqual(["raw"])
+
+    // #170.2: 读取真实字段 directories 并同时支持 QM/outlines 与 wiki/outlines
+    const qmAnnotated = await runStewardBridgeRequest(
+      "steward-world-read",
+      "/book/demo",
+      { action: "list_sources" },
+      {
+        createStewardTools: () =>
+          makeStubTools(() => ({
+            ok: true,
+            directories: {
+              "QM/outlines": [
+                "QM/outlines/总大纲.md",
+                "QM/outlines/archive/旧大纲.md",
+              ],
+            },
+          })),
+      },
+    ) as {
+      primaryOutlineFiles: string[]
+      archivedOutlineFiles: string[]
+      archivedOutlineCount: number
+    }
+    expect(qmAnnotated.primaryOutlineFiles).toEqual(["QM/outlines/总大纲.md"])
+    expect(qmAnnotated.archivedOutlineFiles).toEqual(["QM/outlines/archive/旧大纲.md"])
+    expect(qmAnnotated.archivedOutlineCount).toBe(1)
   })
 
   it("Wave B: dispatches steward-creative-write actions, preserves empty enableStyleId, and validates frameworkId", async () => {
